@@ -1,0 +1,107 @@
+version: "2"
+
+run:
+  concurrency: 4
+  relative-path-mode: cfg
+
+linters:
+  default: standard
+
+  enable:
+    # Bugs & Security
+    - bodyclose
+    - gosec
+    - noctx
+    - rowserrcheck
+
+    # Modern Go & Performance
+    - copyloopvar
+    - intrange
+    - perfsprint
+    - usestdlibvars
+
+    # Quality & Reliability
+    - errorlint
+    - misspell
+    - nilerr
+    - nolintlint
+    - revive
+    - sloglint
+    - unconvert
+    - unparam
+
+  settings:
+    nolintlint:
+      require-explanation: true # Enforces explanation (e.g., "//nolint:gosec // false positive on test mock")
+      require-specific: true # Enforces specifying the exact linter name
+      allow-unused: false # Keeps code clean by catching obsolete directives
+    gosec:
+      excludes:
+        - G104 # Duplicate of errcheck
+        - G304 # File path provided as variable
+    misspell:
+      locale: US
+    sloglint:
+      no-global: "all" # Discourages using global slog functions
+    gocyclo:
+      min-complexity: 20
+    revive:
+      rules:
+        - name: exported
+          arguments: ["checkPrivateReceivers"]
+    mnd:
+      ignored-numbers:
+        - "0"
+        - "1"
+        - "1024"
+        - "8192" # e.g., standard page sizes
+      ignored-functions:
+        - "make"
+        - "strconv.*"
+  exclusions:
+    presets:
+      - comments # Relaxes mandatory package/method comment rules
+      - common-false-positives # Filters known false-positive edge cases across tools
+    warn-unused: true
+    rules:
+      # Ignore security and unused param checks in tests
+      - path: _test\.go
+        linters:
+          - gosec
+          - errcheck
+          - unparam
+          - noctx
+
+      # Ignore long-line checks on generated code
+      - path: \.pb\.go$
+        linters:
+          - errcheck
+          - govet
+      - path: _test\.go
+        linters:
+          - gosec
+          - errcheck
+          - unparam
+formatters:
+  enable:
+    - gci
+    - gofmt
+    - gofumpt
+    - goimports
+    - golines
+
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - Prefix(github.com/your-org/your-repo)
+      custom-order: true
+    gofumpt:
+      extra-rules: true
+    golines:
+      max-len: 120
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

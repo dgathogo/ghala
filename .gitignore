@@ -1,0 +1,53 @@
+# .gitignore
+
+# Go files
+*.a
+*.o
+*.exe
+*.test
+*.prof
+*.pp
+*.swp
+*.swo
+*.swn
+
+# Binaries
+/bin
+/out
+
+# IDE files
+.vscode/
+.idea/
+*.iml
+
+# Editor files
+*.swp
+*.swo
+*.swn
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+
+# Build artifacts
+*.a
+*.o
+*.so
+*.dll
+
+# Vendor directory
+/vendor/
+
+# Go module files
+go.sum
+
+# Executables
+*.exe
+*.out

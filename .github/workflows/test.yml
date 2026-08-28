@@ -1,0 +1,53 @@
+name: test-and-coverage
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  test:
+    name: Run Unit Tests & Coverage
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Run Go Tests with Coverage
+        run: |
+          # -race detects data races in concurrent code
+          go test -race -v -coverprofile=coverage.out -covermode=atomic ./...
+
+      - name: Filter Out Generated Files
+        run: |
+          grep -v "\.pb\.go" coverage.out | grep -v "docs/" > coverage.filtered.out || true
+
+      - name: Check Coverage Threshold
+        run: |
+          # Extract overall coverage percentage
+          TOTAL_COVERAGE=$(go tool cover -func=coverage.filtered.out | grep total: | awk '{print $3}' | sed 's/%//')
+          echo "Total Coverage: ${TOTAL_COVERAGE}%"
+
+          # Enforce minimum threshold
+          THRESHOLD=75.0
+
+          # Compare floating point numbers
+          IS_SUFFICIENT=$(echo "$TOTAL_COVERAGE >= $THRESHOLD" | bc -l)
+
+          if [ "$IS_SUFFICIENT" -eq 0 ]; then
+            echo "Error: Test coverage (${TOTAL_COVERAGE}%) is below the minimum required threshold (${THRESHOLD}%)."
+            exit 1
+          fi
+
+      - name: Upload Coverage Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.filtered.out

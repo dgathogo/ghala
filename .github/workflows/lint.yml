@@ -1,0 +1,39 @@
+name: golangci-lint
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+permissions:
+  contents: read
+  # Required if you want inline PR annotations (GitHub Code Scanning / SARIF)
+  pull-requests: read
+  checks: write
+
+jobs:
+  golangci:
+    name: runner / golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: false # Let official golangci-lint action handle linter-specific caching
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          # Pin to the exact version matching your local setup
+          version: v1.64.5
+
+          # Pass CLI flags
+          args: --timeout=5m --out-format=github-actions
+
+          # Enable only on PRs to isolate new issues
+          only-new-issues: ${{ github.event_name == 'pull_request' }}
