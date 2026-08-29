@@ -33,7 +33,7 @@ jobs:
           version: v2.12.2
 
           # Pass CLI flags
-          args: --timeout=5m --out-format=github-actions
+          args: --timeout=5m --output-format=github-actions
 
           # Enable only on PRs to isolate new issues
           only-new-issues: ${{ github.event_name == 'pull_request' }}
