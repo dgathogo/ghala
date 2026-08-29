@@ -51,3 +51,4 @@ go.sum
 # Executables
 *.exe
 *.out
+.gocache/
