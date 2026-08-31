@@ -77,11 +77,6 @@ linters:
         linters:
           - errcheck
           - govet
-      - path: _test\.go
-        linters:
-          - gosec
-          - errcheck
-          - unparam
 formatters:
   enable:
     - gci
@@ -95,7 +90,7 @@ formatters:
       sections:
         - standard
         - default
-        - Prefix(github.com/your-org/your-repo)
+        - Prefix(zenithdb)
       custom-order: true
     gofumpt:
       extra-rules: true

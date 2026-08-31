@@ -39,7 +39,7 @@ jobs:
           THRESHOLD=75.0
 
           # Compare floating point numbers
-          IS_SUFFICIENT=$(echo "$TOTAL_COVERAGE >= $THRESHOLD" | bc -l)
+          IS_SUFFICIENT=$(awk -v cov="$TOTAL_COVERAGE" -v thresh="$THRESHOLD" 'BEGIN {print (cov >= thresh) ? 1 : 0}')
 
           if [ "$IS_SUFFICIENT" -eq 0 ]; then
             echo "Error: Test coverage (${TOTAL_COVERAGE}%) is below the minimum required threshold (${THRESHOLD}%)."
@@ -47,6 +47,7 @@ jobs:
           fi
 
       - name: Upload Coverage Artifacts
+        if: ${{ !env.ACT }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
