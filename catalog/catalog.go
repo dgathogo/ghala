@@ -1,0 +1,282 @@
+package catalog
+
+import (
+	"math"
+	"sync"
+	"unsafe"
+)
+
+// Catalog manages schema metadata in memory with zero-GC overhead.
+type Catalog struct {
+	mu          sync.RWMutex
+	arena       []byte         // Contiguous string storage for table and column names
+	tables      []TableSchema  // Flat array of table descriptors
+	columns     []ColumnSchema // Flat array of column descriptors
+	indexes     []IndexSchema  // Flat array of index descriptors
+	nextTableID uint32
+}
+
+// NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.
+func NewCatalog() *Catalog {
+	c := &Catalog{
+		arena:       make([]byte, 0, 4096),
+		tables:      make([]TableSchema, 0, 32),
+		columns:     make([]ColumnSchema, 0, 128),
+		indexes:     make([]IndexSchema, 0, 32),
+		nextTableID: SysEnumsTableID + 1,
+	}
+
+	c.bootstrapSystemTables()
+	return c
+}
+
+// bootstrapSystemTables hardcodes the schemas for fixed Page IDs 2-6.
+func (c *Catalog) bootstrapSystemTables() {
+	// Table 1: sys_tables (Root Page ID 2)
+	_, _ = c.addInternalTable(SysTablesTableID, "sys_tables", SysTablesPageID, []ColumnDef{
+		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "table_name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "root_page_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "created_at", TypeID: TypeTimestampTZ, IsNullable: false},
+	})
+
+	// Table 2: sys_columns (Root Page ID 3)
+	_, _ = c.addInternalTable(SysColumnsTableID, "sys_columns", SysColumnsPageID, []ColumnDef{
+		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "column_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "column_name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "type_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "is_nullable", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "field_offset", TypeID: TypeInt, IsNullable: false},
+	})
+
+	// Table 3: sys_indexes (Root Page ID 4)
+	_, _ = c.addInternalTable(SysIndexesTableID, "sys_indexes", SysIndexesPageID, []ColumnDef{
+		{Name: "index_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "index_name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "root_page_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "is_unique", TypeID: TypeBoolean, IsNullable: false},
+	})
+
+	// Table 4: sys_types (Root Page ID 5)
+	_, _ = c.addInternalTable(SysTypesTableID, "sys_types", SysTypesPageID, []ColumnDef{
+		{Name: "type_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "type_name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "field_count", TypeID: TypeInt, IsNullable: false},
+	})
+
+	// Table 5: sys_enums (Root Page ID 6)
+	_, _ = c.addInternalTable(SysEnumsTableID, "sys_enums", SysEnumsPageID, []ColumnDef{
+		{Name: "enum_id", TypeID: TypeInt, IsNullable: false},
+		{Name: "enum_name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "value_index", TypeID: TypeInt, IsNullable: false},
+		{Name: "value_string", TypeID: TypeVarchar, IsNullable: false},
+	})
+}
+
+// safeUint16 checks bounds and safely casts int to uint16.
+func safeUint16(n int) (uint16, error) {
+	if n < 0 || n > math.MaxUint16 {
+		return 0, ErrNameTooLong
+	}
+	return uint16(n), nil
+}
+
+// safeUint32 checks bounds and safely casts int to uint32.
+func safeUint32(n int) (uint32, error) {
+	if n < 0 || n > math.MaxUint32 {
+		return 0, ErrArenaOverflow
+	}
+	return uint32(n), nil
+}
+
+// addInternalTable registers a table with a predetermined table ID (used during bootstrap).
+func (c *Catalog) addInternalTable(
+	tableID uint32,
+	name string,
+	rootPageID uint32,
+	cols []ColumnDef,
+) (*TableSchema, error) {
+	nameOffset, err := safeUint32(len(c.arena))
+	if err != nil {
+		return nil, err
+	}
+	nameLen, err := safeUint16(len(name))
+	if err != nil {
+		return nil, err
+	}
+	colStart, err := safeUint16(len(c.columns))
+	if err != nil {
+		return nil, err
+	}
+	colCount, err := safeUint16(len(cols))
+	if err != nil {
+		return nil, err
+	}
+
+	c.arena = append(c.arena, name...)
+
+	var fieldOffset uint16
+	for i, col := range cols {
+		cNameOffset, err := safeUint32(len(c.arena))
+		if err != nil {
+			return nil, err
+		}
+		cNameLen, err := safeUint16(len(col.Name))
+		if err != nil {
+			return nil, err
+		}
+		cColID, err := safeUint16(i + 1)
+		if err != nil {
+			return nil, err
+		}
+
+		c.arena = append(c.arena, col.Name...)
+
+		c.columns = append(c.columns, ColumnSchema{
+			TableID:     tableID,
+			ColumnID:    cColID,
+			NameOffset:  cNameOffset,
+			NameLen:     cNameLen,
+			TypeID:      col.TypeID,
+			IsNullable:  col.IsNullable,
+			FieldOffset: fieldOffset,
+		})
+		fieldOffset += typeSize(col.TypeID)
+	}
+
+	tbl := TableSchema{
+		TableID:     tableID,
+		NameOffset:  nameOffset,
+		NameLen:     nameLen,
+		RootPageID:  rootPageID,
+		ColumnStart: colStart,
+		ColumnCount: colCount,
+	}
+	c.tables = append(c.tables, tbl)
+	return &c.tables[len(c.tables)-1], nil
+}
+
+// AddTable creates and registers a user-defined table schema in the catalog.
+func (c *Catalog) AddTable(name string, rootPageID uint32, cols []ColumnDef) (*TableSchema, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Ensure no duplicate table name exists
+	for i := range c.tables {
+		tName := c.arena[c.tables[i].NameOffset : c.tables[i].NameOffset+uint32(c.tables[i].NameLen)]
+		if stringMatches(tName, name) {
+			return nil, ErrTableAlreadyExists
+		}
+	}
+
+	tableID := c.nextTableID
+	c.nextTableID++
+
+	return c.addInternalTable(tableID, name, rootPageID, cols)
+}
+
+// GetTableByName performs an allocation-free lookup for a table by name.
+func (c *Catalog) GetTableByName(name string) (*TableSchema, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	for i := range c.tables {
+		tbl := &c.tables[i]
+		tName := c.arena[tbl.NameOffset : tbl.NameOffset+uint32(tbl.NameLen)]
+		if stringMatches(tName, name) {
+			return tbl, true
+		}
+	}
+	return nil, false
+}
+
+// GetTableByID performs an allocation-free lookup for a table by ID.
+func (c *Catalog) GetTableByID(id uint32) (*TableSchema, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	for i := range c.tables {
+		if c.tables[i].TableID == id {
+			return &c.tables[i], true
+		}
+	}
+	return nil, false
+}
+
+// GetColumnsByTableID returns the slice of columns for the specified table ID.
+func (c *Catalog) GetColumnsByTableID(tableID uint32) ([]ColumnSchema, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	for i := range c.tables {
+		tbl := &c.tables[i]
+		if tbl.TableID == tableID {
+			end := tbl.ColumnStart + tbl.ColumnCount
+			return c.columns[tbl.ColumnStart:end], true
+		}
+	}
+	return nil, false
+}
+
+// TableName returns the string name of a table from the arena without allocating memory.
+func (c *Catalog) TableName(tbl *TableSchema) string {
+	if tbl == nil || tbl.NameLen == 0 {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return unsafe.String(&c.arena[tbl.NameOffset], tbl.NameLen)
+}
+
+// ColumnName returns the string name of a column from the arena without allocating memory.
+func (c *Catalog) ColumnName(col *ColumnSchema) string {
+	if col == nil || col.NameLen == 0 {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return unsafe.String(&c.arena[col.NameOffset], col.NameLen)
+}
+
+// IsSystemTable returns true if the table ID corresponds to a reserved system table.
+func (c *Catalog) IsSystemTable(tableID uint32) bool {
+	return tableID >= SysTablesTableID && tableID <= SysEnumsTableID
+}
+
+// stringMatches compares a byte slice to a string with zero heap allocations.
+func stringMatches(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
+	}
+	for i := range b {
+		if b[i] != s[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// typeSize returns the fixed byte size for column types, or 2 for variable-length prefixes.
+func typeSize(t TypeID) uint16 {
+	switch t {
+	case TypeInt:
+		return 8
+	case TypeBoolean:
+		return 1
+	case TypeDouble:
+		return 8
+	case TypeUUID:
+		return 16
+	case TypeTimestampTZ:
+		return 10
+	case TypeDecimal:
+		return 9
+	case TypeEnum:
+		return 4
+	default:
+		// Variable length types (VARCHAR, BLOB, JSONB, Composite) use 2-byte length prefix
+		return 2
+	}
+}
