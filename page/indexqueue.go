@@ -1,6 +1,7 @@
 package page
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -193,4 +194,43 @@ func (q *DeferredIndexQueue) Flush() error {
 	defer q.mu.Unlock()
 	q.committedQueue = make([]IndexChange, 0, 16)
 	return nil
+}
+
+// Lookup returns the effective (rowID, found) state for a key, merging the B+Tree leaf scan
+// result with pending deferred index changes (SPEC.md Section 4, Read-Your-Writes Guarantee).
+//
+// The session queue (uncommitted, per-transaction) takes precedence over the committed queue,
+// which takes precedence over the B+Tree base state. The most recent operation for a key wins.
+func (q *DeferredIndexQueue) Lookup(key []byte, treeRowID RowID, treeFound bool) (RowID, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	found := treeFound
+	rowID := treeRowID
+
+	// Apply committed queue operations (in chronological order).
+	for _, ic := range q.committedQueue {
+		if bytes.Equal(ic.Key, key) {
+			if ic.Op == IndexOpInsert {
+				found = true
+				rowID = ic.RowID
+			} else {
+				found = false
+			}
+		}
+	}
+
+	// Apply session queue operations last (highest precedence for the owning transaction).
+	for _, ic := range q.sessionQueue {
+		if bytes.Equal(ic.Key, key) {
+			if ic.Op == IndexOpInsert {
+				found = true
+				rowID = ic.RowID
+			} else {
+				found = false
+			}
+		}
+	}
+
+	return rowID, found
 }
