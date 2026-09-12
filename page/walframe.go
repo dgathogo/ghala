@@ -1,0 +1,185 @@
+package page
+
+import (
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+)
+
+const (
+	// WALFrameHeaderSize is the fixed size in bytes of a WAL frame header.
+	WALFrameHeaderSize = 24
+
+	// FrameTypePageWrite identifies a Page Write frame.
+	FrameTypePageWrite uint16 = 1
+
+	// FrameTypeCommitMark identifies a Commit Mark frame.
+	FrameTypeCommitMark uint16 = 3
+
+	// FrameTypeAbortMark identifies an Abort Mark frame.
+	FrameTypeAbortMark uint16 = 4
+
+	// FrameTypeIndexChange identifies an Index Queue Change frame.
+	FrameTypeIndexChange uint16 = 5
+
+	// InvalidPageIDMarker is the Page ID value used for Index Change / Commit markers.
+	InvalidPageIDMarker ID = 0xFFFFFFFF
+)
+
+var (
+	// ErrInvalidFrameType indicates a WAL frame header contains an unknown frame type.
+	ErrInvalidFrameType = errors.New("invalid WAL frame type")
+
+	// ErrInvalidFrameSize indicates a buffer is smaller than the WAL frame header size.
+	ErrInvalidFrameSize = errors.New("buffer size is smaller than WAL frame header")
+)
+
+var zeroCRCBytes [4]byte
+
+// WALFrame represents a 24-byte Write-Ahead Log frame header.
+//
+// Header Layout (Little-Endian, SPEC.md Section 5):
+//   - Bytes 0-3:   uint32 Frame Sequence Number (LSN)
+//   - Bytes 4-7:   uint32 Transaction ID
+//   - Bytes 8-11:  uint32 Page ID (or 0xFFFFFFFF for Index Change / Commit markers)
+//   - Bytes 12-13: uint16 Frame Type (1=Page Write, 3=Commit, 4=Abort, 5=Index Change)
+//   - Bytes 14-15: uint16 Data Payload Length
+//   - Bytes 16-19: uint32 CRC32-IEEE Checksum (over header + payload, with bytes 16-19 zeroed)
+//   - Bytes 20-23: uint32 Reserved / Alignment
+//
+// The frame data payload immediately follows the 24-byte header.
+type WALFrame struct {
+	lsn           uint32
+	txID          uint32
+	pageID        ID
+	frameType     uint16
+	payloadLength uint16
+	checksum      uint32
+	reserved      uint32
+}
+
+// NewWALFrame creates a WALFrame with the given header fields.
+// The payload length is clamped to a single page (PageSize) which is within uint16 range.
+func NewWALFrame(lsn, txID uint32, pageID ID, frameType uint16, payloadLength int) *WALFrame {
+	if payloadLength < 0 {
+		payloadLength = 0
+	}
+	if payloadLength > PageSize {
+		payloadLength = PageSize
+	}
+	return &WALFrame{
+		lsn:           lsn,
+		txID:          txID,
+		pageID:        pageID,
+		frameType:     frameType,
+		payloadLength: uint16(payloadLength),
+	}
+}
+
+// LSN returns the frame sequence number.
+func (f *WALFrame) LSN() uint32 { return f.lsn }
+
+// TxID returns the transaction ID.
+func (f *WALFrame) TxID() uint32 { return f.txID }
+
+// PageID returns the modified page ID.
+func (f *WALFrame) PageID() ID { return f.pageID }
+
+// FrameType returns the frame type.
+func (f *WALFrame) FrameType() uint16 { return f.frameType }
+
+// PayloadLength returns the data payload length.
+func (f *WALFrame) PayloadLength() uint16 { return f.payloadLength }
+
+// Checksum returns the stored CRC32-IEEE checksum.
+func (f *WALFrame) Checksum() uint32 { return f.checksum }
+
+// HeaderSize returns the fixed WAL frame header size (24 bytes).
+func (f *WALFrame) HeaderSize() int { return WALFrameHeaderSize }
+
+// TotalSize returns the total frame size in bytes (header + payload).
+func (f *WALFrame) TotalSize() int {
+	return WALFrameHeaderSize + int(f.payloadLength)
+}
+
+// IsPageWrite reports whether the frame is a Page Write frame.
+func (f *WALFrame) IsPageWrite() bool { return f.frameType == FrameTypePageWrite }
+
+// IsCommitMark reports whether the frame is a Commit Mark.
+func (f *WALFrame) IsCommitMark() bool { return f.frameType == FrameTypeCommitMark }
+
+// IsAbortMark reports whether the frame is an Abort Mark.
+func (f *WALFrame) IsAbortMark() bool { return f.frameType == FrameTypeAbortMark }
+
+// IsIndexChange reports whether the frame is an Index Queue Change.
+func (f *WALFrame) IsIndexChange() bool { return f.frameType == FrameTypeIndexChange }
+
+// computeChecksum computes the CRC32-IEEE checksum over the 24-byte header (with bytes 16-19
+// zeroed) plus the payload, without mutating the buffer or allocating memory.
+func computeWALFrameChecksum(buf, payload []byte) uint32 {
+	crc := crc32.ChecksumIEEE(buf[0:16])
+	crc = crc32.Update(crc, crc32.IEEETable, zeroCRCBytes[:])
+	crc = crc32.Update(crc, crc32.IEEETable, buf[20:24])
+	if len(payload) > 0 {
+		crc = crc32.Update(crc, crc32.IEEETable, payload)
+	}
+	return crc
+}
+
+// Encode serializes the 24-byte header and payload into buf, computing the CRC32-IEEE checksum
+// over the header (with bytes 16-19 zeroed) plus the payload.
+func (f *WALFrame) Encode(buf, payload []byte) error {
+	if len(buf) < f.TotalSize() {
+		return ErrInvalidFrameSize
+	}
+
+	binary.LittleEndian.PutUint32(buf[0:4], f.lsn)
+	binary.LittleEndian.PutUint32(buf[4:8], f.txID)
+	binary.LittleEndian.PutUint32(buf[8:12], uint32(f.pageID))
+	binary.LittleEndian.PutUint16(buf[12:14], f.frameType)
+	binary.LittleEndian.PutUint16(buf[14:16], f.payloadLength)
+	binary.LittleEndian.PutUint32(buf[16:20], 0) // CRC zeroed during calculation
+	binary.LittleEndian.PutUint32(buf[20:24], f.reserved)
+
+	if len(payload) > 0 {
+		copy(buf[WALFrameHeaderSize:WALFrameHeaderSize+len(payload)], payload)
+	}
+
+	crc := computeWALFrameChecksum(buf, payload)
+	binary.LittleEndian.PutUint32(buf[16:20], crc)
+	f.checksum = crc
+
+	return nil
+}
+
+// Decode deserializes and validates a 24-byte WAL frame header from buf.
+// It verifies the frame type and CRC32-IEEE checksum over the header (with bytes 16-19 zeroed)
+// plus the payload.
+func (f *WALFrame) Decode(buf []byte) error {
+	if len(buf) < WALFrameHeaderSize {
+		return ErrInvalidFrameSize
+	}
+
+	frameType := binary.LittleEndian.Uint16(buf[12:14])
+	if frameType != FrameTypePageWrite && frameType != FrameTypeCommitMark &&
+		frameType != FrameTypeAbortMark && frameType != FrameTypeIndexChange {
+		return ErrInvalidFrameType
+	}
+
+	f.lsn = binary.LittleEndian.Uint32(buf[0:4])
+	f.txID = binary.LittleEndian.Uint32(buf[4:8])
+	f.pageID = ID(binary.LittleEndian.Uint32(buf[8:12]))
+	f.frameType = frameType
+	f.payloadLength = binary.LittleEndian.Uint16(buf[14:16])
+	f.checksum = binary.LittleEndian.Uint32(buf[16:20])
+	f.reserved = binary.LittleEndian.Uint32(buf[20:24])
+
+	// Verify checksum over header (with bytes 16-19 zeroed) + payload
+	payload := buf[WALFrameHeaderSize : WALFrameHeaderSize+int(f.payloadLength)]
+	computed := computeWALFrameChecksum(buf, payload)
+	if computed != f.checksum {
+		return ErrChecksumMismatch
+	}
+
+	return nil
+}
