@@ -1,0 +1,155 @@
+package page
+
+import (
+	"errors"
+	"sync"
+)
+
+// SessionState enumerates the connection-level transaction states.
+type SessionState uint8
+
+const (
+	// SessionIdle indicates no active transaction.
+	SessionIdle SessionState = 0
+
+	// SessionInTransaction indicates an active transaction.
+	SessionInTransaction SessionState = 1
+
+	// SessionError indicates the transaction was aborted by a statement failure;
+	// only ROLLBACK is accepted (PostgreSQL behavior).
+	SessionError SessionState = 2
+)
+
+var (
+	// ErrTransactionAborted indicates an operation was rejected because the connection is in
+	// an error state after a statement failure; only ROLLBACK is accepted.
+	ErrTransactionAborted = errors.New("current transaction is aborted, only ROLLBACK accepted")
+
+	// ErrNoActiveTransaction indicates an operation requires an active transaction.
+	ErrNoActiveTransaction = errors.New("no active transaction")
+)
+
+// Session tracks connection-level transaction state and enforces strict abort-on-error
+// semantics (SPEC.md Section 5):
+//
+// On any statement failure, the transaction is automatically marked as aborted (Abort Mark,
+// Type 4) and the connection enters an error state where only ROLLBACK is accepted.
+// ROLLBACK clears the error state, allowing a new transaction to begin.
+type Session struct {
+	mu    sync.Mutex
+	tl    *TransactionLog
+	state SessionState
+	txID  uint32
+}
+
+// NewSession creates a Session bound to the given TransactionLog.
+func NewSession(tl *TransactionLog) *Session {
+	return &Session{
+		tl:    tl,
+		state: SessionIdle,
+	}
+}
+
+// State returns the current session state.
+func (s *Session) State() SessionState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// TxID returns the current transaction ID (0 if none active).
+func (s *Session) TxID() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txID
+}
+
+// InTransaction reports whether a transaction is active.
+func (s *Session) InTransaction() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == SessionInTransaction
+}
+
+// IsInErrorState reports whether the connection is in an error state.
+func (s *Session) IsInErrorState() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == SessionError
+}
+
+// Begin starts a new transaction, assigning a monotonically increasing TxID.
+func (s *Session) Begin() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state == SessionError {
+		return ErrTransactionAborted
+	}
+
+	s.txID++
+	if err := s.tl.Begin(s.txID); err != nil {
+		return err
+	}
+	s.state = SessionInTransaction
+	return nil
+}
+
+// StatementError is invoked on any statement failure. It appends an Abort Mark (Type 4) and
+// enters the error state where only ROLLBACK is accepted.
+func (s *Session) StatementError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state == SessionError {
+		return ErrTransactionAborted
+	}
+	if s.state != SessionInTransaction {
+		return ErrNoActiveTransaction
+	}
+
+	if err := s.tl.Rollback(s.txID); err != nil {
+		return err
+	}
+	s.state = SessionError
+	return nil
+}
+
+// Commit commits the active transaction and returns to the idle state.
+func (s *Session) Commit() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state == SessionError {
+		return ErrTransactionAborted
+	}
+	if s.state != SessionInTransaction {
+		return ErrNoActiveTransaction
+	}
+
+	if err := s.tl.Commit(s.txID); err != nil {
+		return err
+	}
+	s.state = SessionIdle
+	return nil
+}
+
+// Rollback rolls back the active transaction or clears the error state, returning to idle.
+func (s *Session) Rollback() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state == SessionError {
+		s.state = SessionIdle
+		return nil
+	}
+	if s.state != SessionInTransaction {
+		return ErrNoActiveTransaction
+	}
+
+	if err := s.tl.Rollback(s.txID); err != nil {
+		return err
+	}
+	s.state = SessionIdle
+	return nil
+}
