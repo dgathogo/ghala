@@ -143,42 +143,42 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 	}
 
 	// 1. Initial allocation with empty freelist
-	// Page 0 is root header, so first allocated page is Page 1
+	// Pages 0-6 are reserved system pages, so first allocated page is Page 7 (FirstUserPageID)
 	p1, err := alloc.Allocate()
 	if err != nil {
 		t.Fatalf("Allocate 1 failed: %v", err)
 	}
-	if p1 != 1 {
-		t.Errorf("expected first page ID 1, got %d", p1)
+	if p1 != FirstUserPageID {
+		t.Errorf("expected first page ID %d, got %d", FirstUserPageID, p1)
 	}
 
 	p2, err := alloc.Allocate()
 	if err != nil {
 		t.Fatalf("Allocate 2 failed: %v", err)
 	}
-	if p2 != 2 {
-		t.Errorf("expected second page ID 2, got %d", p2)
+	if p2 != FirstUserPageID+1 {
+		t.Errorf("expected second page ID %d, got %d", FirstUserPageID+1, p2)
 	}
 
 	p3, err := alloc.Allocate()
 	if err != nil {
 		t.Fatalf("Allocate 3 failed: %v", err)
 	}
-	if p3 != 3 {
-		t.Errorf("expected third page ID 3, got %d", p3)
+	if p3 != FirstUserPageID+2 {
+		t.Errorf("expected third page ID %d, got %d", FirstUserPageID+2, p3)
 	}
 
 	// Verify total page count
-	if alloc.TotalPageCount() != 4 { // Page 0, 1, 2, 3
-		t.Errorf("expected total page count 4, got %d", alloc.TotalPageCount())
+	if alloc.TotalPageCount() != FirstUserPageID+3 { // Pages 0-6 reserved + 3 user pages
+		t.Errorf("expected total page count %d, got %d", FirstUserPageID+3, alloc.TotalPageCount())
 	}
 
-	// 2. Free page 2
+	// 2. Free page 2 (p2)
 	if err := alloc.Free(p2); err != nil {
 		t.Fatalf("Free(p2) failed: %v", err)
 	}
 
-	// 3. Allocate again: must recycle page 2 instead of growing file to page 4
+	// 3. Allocate again: must recycle page p2 instead of growing file
 	recycled, err := alloc.Allocate()
 	if err != nil {
 		t.Fatalf("Allocate recycled failed: %v", err)
@@ -186,13 +186,15 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 	if recycled != p2 {
 		t.Errorf("expected recycled page %d, got %d", p2, recycled)
 	}
-	if alloc.TotalPageCount() != 4 {
-		t.Errorf("total page count should remain 4, got %d", alloc.TotalPageCount())
+	if alloc.TotalPageCount() != FirstUserPageID+3 {
+		t.Errorf("total page count should remain %d, got %d", FirstUserPageID+3, alloc.TotalPageCount())
 	}
 
-	// 4. Freeing Page 0 must be rejected
-	if err := alloc.Free(0); !errors.Is(err, ErrCannotFreeSystemPage) {
-		t.Errorf("expected ErrCannotFreeSystemPage for page 0, got %v", err)
+	// 4. Freeing any reserved system page (Pages 0-6) must be rejected
+	for id := ID(0); id < FirstUserPageID; id++ {
+		if err := alloc.Free(id); !errors.Is(err, ErrCannotFreeSystemPage) {
+			t.Errorf("expected ErrCannotFreeSystemPage for reserved page %d, got %v", id, err)
+		}
 	}
 }
 

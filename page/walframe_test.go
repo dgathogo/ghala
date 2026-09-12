@@ -199,6 +199,22 @@ func TestWALFrame_Errors(t *testing.T) {
 	if err := decoded.Decode(badType); !errors.Is(err, ErrInvalidFrameType) {
 		t.Errorf("expected ErrInvalidFrameType, got %v", err)
 	}
+
+	// Torn payload: header says 100 bytes, buffer only has 50 bytes (cap == len)
+	tornBuf := make([]byte, WALFrameHeaderSize+50)
+	binary.LittleEndian.PutUint16(tornBuf[12:14], FrameTypePageWrite)
+	binary.LittleEndian.PutUint16(tornBuf[14:16], 100)
+	if err := decoded.Decode(tornBuf); !errors.Is(err, ErrInvalidFrameSize) {
+		t.Errorf("expected ErrInvalidFrameSize on torn payload, got %v", err)
+	}
+
+	// Payload exceeding max page size
+	oversizedBuf := make([]byte, WALFrameHeaderSize+10)
+	binary.LittleEndian.PutUint16(oversizedBuf[12:14], FrameTypePageWrite)
+	binary.LittleEndian.PutUint16(oversizedBuf[14:16], PageSize+1)
+	if err := decoded.Decode(oversizedBuf); !errors.Is(err, ErrInvalidFrameSize) {
+		t.Errorf("expected ErrInvalidFrameSize on oversized payload, got %v", err)
+	}
 }
 
 func TestWALFrame_CommitMarkUsesInvalidPageID(t *testing.T) {

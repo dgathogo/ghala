@@ -166,11 +166,16 @@ func (f *WALFrame) Decode(buf []byte) error {
 		return ErrInvalidFrameType
 	}
 
+	payloadLength := binary.LittleEndian.Uint16(buf[14:16])
+	if payloadLength > PageSize || len(buf) < WALFrameHeaderSize+int(payloadLength) {
+		return ErrInvalidFrameSize
+	}
+
 	f.lsn = binary.LittleEndian.Uint32(buf[0:4])
 	f.txID = binary.LittleEndian.Uint32(buf[4:8])
 	f.pageID = ID(binary.LittleEndian.Uint32(buf[8:12]))
 	f.frameType = frameType
-	f.payloadLength = binary.LittleEndian.Uint16(buf[14:16])
+	f.payloadLength = payloadLength
 	f.checksum = binary.LittleEndian.Uint32(buf[16:20])
 	f.reserved = binary.LittleEndian.Uint32(buf[20:24])
 

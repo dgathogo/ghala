@@ -38,6 +38,7 @@ var (
 type Session struct {
 	mu    sync.Mutex
 	tl    *TransactionLog
+	iq    *DeferredIndexQueue
 	state SessionState
 	txID  uint32
 }
@@ -64,6 +65,13 @@ func (s *Session) TxID() uint32 {
 	return s.txID
 }
 
+// SetIndexQueue associates a DeferredIndexQueue with this session.
+func (s *Session) SetIndexQueue(iq *DeferredIndexQueue) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.iq = iq
+}
+
 // InTransaction reports whether a transaction is active.
 func (s *Session) InTransaction() bool {
 	s.mu.Lock()
@@ -88,6 +96,9 @@ func (s *Session) Begin() error {
 	}
 
 	s.txID++
+	if s.iq != nil {
+		s.iq.SetTxID(s.txID)
+	}
 	if err := s.tl.Begin(s.txID); err != nil {
 		return err
 	}
@@ -108,6 +119,9 @@ func (s *Session) StatementError() error {
 		return ErrNoActiveTransaction
 	}
 
+	if s.iq != nil {
+		_ = s.iq.Rollback()
+	}
 	if err := s.tl.Rollback(s.txID); err != nil {
 		return err
 	}
@@ -127,6 +141,11 @@ func (s *Session) Commit() error {
 		return ErrNoActiveTransaction
 	}
 
+	if s.iq != nil {
+		if err := s.iq.Commit(s.txID); err != nil {
+			return err
+		}
+	}
 	if err := s.tl.Commit(s.txID); err != nil {
 		return err
 	}
@@ -140,6 +159,9 @@ func (s *Session) Rollback() error {
 	defer s.mu.Unlock()
 
 	if s.state == SessionError {
+		if s.iq != nil {
+			_ = s.iq.Rollback()
+		}
 		s.state = SessionIdle
 		return nil
 	}
@@ -147,6 +169,9 @@ func (s *Session) Rollback() error {
 		return ErrNoActiveTransaction
 	}
 
+	if s.iq != nil {
+		_ = s.iq.Rollback()
+	}
 	if err := s.tl.Rollback(s.txID); err != nil {
 		return err
 	}

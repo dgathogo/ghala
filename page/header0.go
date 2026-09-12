@@ -19,6 +19,14 @@ const (
 
 	// CatalogRootPageID is the fixed page ID for the system catalog root (sys_tables).
 	CatalogRootPageID = 2
+
+	// ReservedPageCount is the total number of reserved system pages (Pages 0-6: Page 0 Header,
+	// Page 1 Catalog Root, Pages 2-6 System Catalog Tables: sys_tables, sys_columns, sys_indexes,
+	// sys_types, sys_enums per SPEC.md Section 1 and 1.5).
+	ReservedPageCount ID = 7
+
+	// FirstUserPageID is the first Page ID available for user table and index allocations.
+	FirstUserPageID ID = ReservedPageCount
 )
 
 var (
@@ -58,7 +66,7 @@ func NewDefaultHeader0() Header0 {
 	h.Version = FileVersion
 	h.PageSize = PageSize
 	h.CatalogRootID = CatalogRootPageID
-	h.TotalPageCount = 1 // Page 0 is allocated
+	h.TotalPageCount = ReservedPageCount // Pages 0-6 are reserved system pages
 	return h
 }
 

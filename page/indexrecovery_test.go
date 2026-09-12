@@ -1,6 +1,8 @@
 package page
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -162,5 +164,63 @@ func TestIndexRecovery_EmptyWAL(t *testing.T) {
 	}
 	if result.ReplayedCount() != 0 {
 		t.Errorf("replayed count = %d, expected 0", result.ReplayedCount())
+	}
+}
+
+func TestIndexRecovery_EndToEndWithWALWriterAndQueue(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "recovery.wal")
+	wal, err := OpenWALWriter(walPath)
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+
+	q := NewDeferredIndexQueue(wal)
+	q.SetTxID(42)
+
+	// Enqueue insert through the queue
+	if err := q.EnqueueInsert([]byte("user:100"), NewRowID(10, 1)); err != nil {
+		t.Fatalf("EnqueueInsert failed: %v", err)
+	}
+
+	// Commit queue and commit WAL with TxID 42
+	if err := q.Commit(42); err != nil {
+		t.Fatalf("queue Commit failed: %v", err)
+	}
+	if err := wal.Commit(42); err != nil {
+		t.Fatalf("wal Commit failed: %v", err)
+	}
+
+	walSize := wal.Offset()
+	_ = wal.Close()
+
+	// Read WAL back from disk
+	f, err := os.Open(walPath)
+	if err != nil {
+		t.Fatalf("open WAL file failed: %v", err)
+	}
+	buf := make([]byte, walSize)
+	_, err = f.Read(buf)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("read WAL file failed: %v", err)
+	}
+
+	// Replay into B+Tree
+	tree := NewBTreePage(PageTypeBTreeLeaf)
+	res, err := ReplayIndexChanges(buf, tree)
+	if err != nil {
+		t.Fatalf("ReplayIndexChanges failed: %v", err)
+	}
+	if res.ReplayedCount() != 1 {
+		t.Fatalf("replayed count = %d, expected 1", res.ReplayedCount())
+	}
+
+	rowID, found, err := tree.LookupLeaf([]byte("user:100"))
+	if err != nil {
+		t.Fatalf("LookupLeaf failed: %v", err)
+	}
+	if !found || rowID != NewRowID(10, 1) {
+		t.Fatalf("expected rowID (10, 1) for user:100, got found=%v rowID=%v", found, rowID)
 	}
 }

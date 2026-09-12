@@ -83,6 +83,7 @@ func (ic *IndexChange) Decode(src []byte) error {
 type DeferredIndexQueue struct {
 	mu             sync.Mutex
 	wal            *WALWriter
+	txID           uint32
 	sessionQueue   []IndexChange
 	committedQueue []IndexChange
 }
@@ -94,6 +95,20 @@ func NewDeferredIndexQueue(wal *WALWriter) *DeferredIndexQueue {
 		sessionQueue:   make([]IndexChange, 0, 16),
 		committedQueue: make([]IndexChange, 0, 16),
 	}
+}
+
+// SetTxID sets the active transaction ID for subsequent enqueued index changes.
+func (q *DeferredIndexQueue) SetTxID(txID uint32) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.txID = txID
+}
+
+// TxID returns the active transaction ID.
+func (q *DeferredIndexQueue) TxID() uint32 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.txID
 }
 
 // SessionCount returns the number of uncommitted session changes.
@@ -139,7 +154,7 @@ func (q *DeferredIndexQueue) GetCommitted(i int) (IndexChange, bool) {
 
 // enqueue appends an index change to the session queue and logs it to the WAL as an
 // Index Change Frame (Type 5). The caller must hold q.mu.
-func (q *DeferredIndexQueue) enqueue(op IndexOp, key []byte, rowID RowID) error {
+func (q *DeferredIndexQueue) enqueue(txID uint32, op IndexOp, key []byte, rowID RowID) error {
 	ic := IndexChange{Op: op, Key: key, RowID: rowID}
 
 	// Log to WAL as an Index Change Frame (Type 5)
@@ -147,7 +162,7 @@ func (q *DeferredIndexQueue) enqueue(op IndexOp, key []byte, rowID RowID) error 
 	if err := ic.Encode(payload); err != nil {
 		return err
 	}
-	frame := NewWALFrame(0, 0, InvalidPageIDMarker, FrameTypeIndexChange, len(payload))
+	frame := NewWALFrame(0, txID, InvalidPageIDMarker, FrameTypeIndexChange, len(payload))
 	if _, err := q.wal.AppendFrame(frame, payload); err != nil {
 		return err
 	}
@@ -160,14 +175,30 @@ func (q *DeferredIndexQueue) enqueue(op IndexOp, key []byte, rowID RowID) error 
 func (q *DeferredIndexQueue) EnqueueInsert(key []byte, rowID RowID) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.enqueue(IndexOpInsert, key, rowID)
+	return q.enqueue(q.txID, IndexOpInsert, key, rowID)
+}
+
+// EnqueueInsertTx appends an index insertion to the session queue with an explicit TxID.
+func (q *DeferredIndexQueue) EnqueueInsertTx(txID uint32, key []byte, rowID RowID) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.txID = txID
+	return q.enqueue(txID, IndexOpInsert, key, rowID)
 }
 
 // EnqueueDelete appends an index deletion to the session queue.
 func (q *DeferredIndexQueue) EnqueueDelete(key []byte, rowID RowID) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.enqueue(IndexOpDelete, key, rowID)
+	return q.enqueue(q.txID, IndexOpDelete, key, rowID)
+}
+
+// EnqueueDeleteTx appends an index deletion to the session queue with an explicit TxID.
+func (q *DeferredIndexQueue) EnqueueDeleteTx(txID uint32, key []byte, rowID RowID) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.txID = txID
+	return q.enqueue(txID, IndexOpDelete, key, rowID)
 }
 
 // Commit moves all uncommitted session changes to the global committed queue.
@@ -177,6 +208,7 @@ func (q *DeferredIndexQueue) Commit(txID uint32) error {
 
 	q.committedQueue = append(q.committedQueue, q.sessionQueue...)
 	q.sessionQueue = make([]IndexChange, 0, 16)
+	q.txID = 0
 	return nil
 }
 
@@ -185,6 +217,7 @@ func (q *DeferredIndexQueue) Rollback() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.sessionQueue = make([]IndexChange, 0, 16)
+	q.txID = 0
 	return nil
 }
 

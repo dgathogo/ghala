@@ -163,3 +163,28 @@ func TestWALRecovery_ShouldReplayNonDataFrame(t *testing.T) {
 		t.Error("commit mark should not be replayed as data")
 	}
 }
+
+func TestWALRecovery_TornPayloadDoesNotPanic(t *testing.T) {
+	// A PageWrite frame claiming PageSize (8192) bytes payload, but truncated
+	// mid-payload with cap == len so slicing out of bounds panics.
+	frame := NewWALFrame(1, 10, 1, FrameTypePageWrite, PageSize)
+	full := make([]byte, frame.TotalSize())
+	_ = frame.Encode(full, make([]byte, PageSize))
+
+	torn := make([]byte, WALFrameHeaderSize+10)
+	copy(torn, full)
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("AnalyzeWAL panicked on torn payload: %v", r)
+		}
+	}()
+
+	rec := AnalyzeWAL(torn)
+	if rec.FrameCount() != 0 {
+		t.Errorf("frame count = %d, expected 0 for torn payload", rec.FrameCount())
+	}
+	if rec.TruncatedOffset() != 0 {
+		t.Errorf("truncated offset = %d, expected 0", rec.TruncatedOffset())
+	}
+}

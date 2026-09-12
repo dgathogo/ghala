@@ -222,9 +222,9 @@ func (a *Allocator) Allocate() (ID, error) {
 }
 
 // Free releases an allocated page and recycles it to the freelist.
-// Attempting to free Page 0 returns ErrCannotFreeSystemPage.
+// Attempting to free any reserved system page (Pages 0-6) returns ErrCannotFreeSystemPage.
 func (a *Allocator) Free(id ID) error {
-	if id == 0 {
+	if id < FirstUserPageID {
 		return ErrCannotFreeSystemPage
 	}
 

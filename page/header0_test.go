@@ -56,8 +56,8 @@ func TestHeader0_NewDefault(t *testing.T) {
 	if h.FreelistHead != 0 {
 		t.Errorf("expected freelist head 0, got %d", h.FreelistHead)
 	}
-	if h.TotalPageCount != 1 { // Page 0 itself allocated
-		t.Errorf("expected total page count 1, got %d", h.TotalPageCount)
+	if h.TotalPageCount != ReservedPageCount { // Pages 0-6 are reserved system pages
+		t.Errorf("expected total page count %d, got %d", ReservedPageCount, h.TotalPageCount)
 	}
 	if h.CheckpointLSN != 0 {
 		t.Errorf("expected checkpoint LSN 0, got %d", h.CheckpointLSN)
