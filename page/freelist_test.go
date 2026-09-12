@@ -1,0 +1,285 @@
+package page
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+func TestFreelistConstants(t *testing.T) {
+	if PageTypeFreelist != 4 {
+		t.Fatalf("expected PageTypeFreelist to be 4, got %d", PageTypeFreelist)
+	}
+	if FreelistHeaderSize != 24 {
+		t.Fatalf("expected FreelistHeaderSize to be 24, got %d", FreelistHeaderSize)
+	}
+	expectedMax := (PageSize - FreelistHeaderSize) / 4
+	if MaxFreelistEntries != expectedMax {
+		t.Fatalf("expected MaxFreelistEntries to be %d, got %d", expectedMax, MaxFreelistEntries)
+	}
+}
+
+func TestFreelistPage_PushPopRoundTrip(t *testing.T) {
+	var fp FreelistPage
+	fp.Init(0) // NextPageID = 0
+
+	if !fp.IsEmpty() {
+		t.Fatal("expected new freelist page to be empty")
+	}
+	if fp.IsFull() {
+		t.Fatal("expected new freelist page not to be full")
+	}
+
+	// Push 10 page IDs
+	for i := 1; i <= 10; i++ {
+		if !fp.Push(ID(i * 10)) {
+			t.Fatalf("failed to push page ID %d", i*10)
+		}
+	}
+	if fp.Count() != 10 {
+		t.Fatalf("expected count 10, got %d", fp.Count())
+	}
+
+	// Serialize
+	buf := make([]byte, PageSize)
+	if err := fp.Encode(buf); err != nil {
+		t.Fatalf("encode failed: %v", err)
+	}
+
+	// Deserialize
+	var decoded FreelistPage
+	if err := decoded.Decode(buf); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+
+	if decoded.Count() != 10 {
+		t.Fatalf("decoded count mismatch: expected 10, got %d", decoded.Count())
+	}
+
+	// Pop and verify LIFO order
+	for i := 10; i >= 1; i-- {
+		id, ok := decoded.Pop()
+		if !ok {
+			t.Fatalf("failed to pop page ID at iteration %d", i)
+		}
+		if id != ID(i*10) {
+			t.Errorf("pop mismatch: expected %d, got %d", i*10, id)
+		}
+	}
+
+	if !decoded.IsEmpty() {
+		t.Fatal("expected decoded page to be empty after popping all entries")
+	}
+	if _, ok := decoded.Pop(); ok {
+		t.Fatal("expected Pop() on empty page to return false")
+	}
+}
+
+func TestFreelistPage_CapacityLimit(t *testing.T) {
+	var fp FreelistPage
+	fp.Init(0)
+
+	for i := range MaxFreelistEntries {
+		if !fp.Push(ID(i + 1)) {
+			t.Fatalf("failed to push entry %d", i)
+		}
+	}
+
+	if !fp.IsFull() {
+		t.Fatal("expected freelist page to be full")
+	}
+
+	// Next push must fail
+	if fp.Push(ID(99999)) {
+		t.Fatal("expected Push on full page to return false")
+	}
+}
+
+func TestFreelistPage_ValidationErrors(t *testing.T) {
+	var fp FreelistPage
+	fp.Init(0)
+
+	t.Run("short buffer encode", func(t *testing.T) {
+		shortBuf := make([]byte, PageSize-1)
+		err := fp.Encode(shortBuf)
+		if !errors.Is(err, ErrInvalidPageSize) {
+			t.Errorf("expected ErrInvalidPageSize, got %v", err)
+		}
+	})
+
+	t.Run("short buffer decode", func(t *testing.T) {
+		shortBuf := make([]byte, PageSize-1)
+		err := fp.Decode(shortBuf)
+		if !errors.Is(err, ErrInvalidPageSize) {
+			t.Errorf("expected ErrInvalidPageSize, got %v", err)
+		}
+	})
+
+	t.Run("wrong page type decode", func(t *testing.T) {
+		buf := make([]byte, PageSize)
+		// Leave PageType as 0 or 1
+		err := fp.Decode(buf)
+		if !errors.Is(err, ErrInvalidPageType) {
+			t.Errorf("expected ErrInvalidPageType, got %v", err)
+		}
+	})
+}
+
+func TestAllocator_AllocateAndFree(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "alloc_test.db")
+
+	fm, err := OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager failed: %v", err)
+	}
+	defer fm.Close()
+
+	alloc, err := NewAllocator(fm)
+	if err != nil {
+		t.Fatalf("NewAllocator failed: %v", err)
+	}
+
+	// 1. Initial allocation with empty freelist
+	// Page 0 is root header, so first allocated page is Page 1
+	p1, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate 1 failed: %v", err)
+	}
+	if p1 != 1 {
+		t.Errorf("expected first page ID 1, got %d", p1)
+	}
+
+	p2, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate 2 failed: %v", err)
+	}
+	if p2 != 2 {
+		t.Errorf("expected second page ID 2, got %d", p2)
+	}
+
+	p3, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate 3 failed: %v", err)
+	}
+	if p3 != 3 {
+		t.Errorf("expected third page ID 3, got %d", p3)
+	}
+
+	// Verify total page count
+	if alloc.TotalPageCount() != 4 { // Page 0, 1, 2, 3
+		t.Errorf("expected total page count 4, got %d", alloc.TotalPageCount())
+	}
+
+	// 2. Free page 2
+	if err := alloc.Free(p2); err != nil {
+		t.Fatalf("Free(p2) failed: %v", err)
+	}
+
+	// 3. Allocate again: must recycle page 2 instead of growing file to page 4
+	recycled, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate recycled failed: %v", err)
+	}
+	if recycled != p2 {
+		t.Errorf("expected recycled page %d, got %d", p2, recycled)
+	}
+	if alloc.TotalPageCount() != 4 {
+		t.Errorf("total page count should remain 4, got %d", alloc.TotalPageCount())
+	}
+
+	// 4. Freeing Page 0 must be rejected
+	if err := alloc.Free(0); !errors.Is(err, ErrCannotFreeSystemPage) {
+		t.Errorf("expected ErrCannotFreeSystemPage for page 0, got %v", err)
+	}
+}
+
+func TestAllocator_ChainedFreelistPages(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "chained_freelist.db")
+
+	fm, err := OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager failed: %v", err)
+	}
+	defer fm.Close()
+
+	alloc, err := NewAllocator(fm)
+	if err != nil {
+		t.Fatalf("NewAllocator failed: %v", err)
+	}
+
+	// Allocate enough pages to fill more than 1 freelist page
+	const numPages = 2500
+	pages := make([]ID, numPages)
+	for i := range numPages {
+		p, err := alloc.Allocate()
+		if err != nil {
+			t.Fatalf("Allocate(%d) failed: %v", i, err)
+		}
+		pages[i] = p
+	}
+
+	// Free all pages
+	for i := range numPages {
+		if err := alloc.Free(pages[i]); err != nil {
+			t.Fatalf("Free(%d) failed: %v", pages[i], err)
+		}
+	}
+
+	// Allocate all pages back; all should be recycled without expanding TotalPageCount
+	initialTotal := alloc.TotalPageCount()
+	for i := range numPages {
+		_, err := alloc.Allocate()
+		if err != nil {
+			t.Fatalf("Re-allocate(%d) failed: %v", i, err)
+		}
+	}
+
+	if alloc.TotalPageCount() != initialTotal {
+		t.Errorf("total page count expanded from %d to %d during recycling", initialTotal, alloc.TotalPageCount())
+	}
+}
+
+func TestAllocator_ConcurrentAllocFree(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "concurrent_alloc.db")
+
+	fm, err := OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager failed: %v", err)
+	}
+	defer fm.Close()
+
+	alloc, err := NewAllocator(fm)
+	if err != nil {
+		t.Fatalf("NewAllocator failed: %v", err)
+	}
+
+	const goroutines = 8
+	const opsPerGoroutine = 50
+
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+
+	for range goroutines {
+		go func() {
+			defer wg.Done()
+			for range opsPerGoroutine {
+				p, err := alloc.Allocate()
+				if err != nil {
+					t.Errorf("concurrent Allocate failed: %v", err)
+					return
+				}
+				if err := alloc.Free(p); err != nil {
+					t.Errorf("concurrent Free failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+}
