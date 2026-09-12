@@ -209,10 +209,68 @@ func TestSQLLexer_Errors(t *testing.T) {
 		t.Errorf("expected ErrUnterminatedComment, got %v", err)
 	}
 
+	// Unterminated double-quoted identifier
+	lex = NewSQLLexer([]byte("\"unterminated"))
+	_, err = lex.Next()
+	if !errors.Is(err, ErrUnterminatedIdentifier) {
+		t.Errorf("expected ErrUnterminatedIdentifier, got %v", err)
+	}
+
+	// Unterminated BLOB literal
+	lex = NewSQLLexer([]byte("`unterminated"))
+	_, err = lex.Next()
+	if !errors.Is(err, ErrUnterminatedBlob) {
+		t.Errorf("expected ErrUnterminatedBlob, got %v", err)
+	}
+
 	// Invalid character
 	lex = NewSQLLexer([]byte("@"))
 	_, err = lex.Next()
 	if !errors.Is(err, ErrInvalidCharacter) {
 		t.Errorf("expected ErrInvalidCharacter, got %v", err)
+	}
+}
+
+func TestSQLLexer_DoubleQuotedIdentifiers(t *testing.T) {
+	// 1. Basic double-quoted identifier
+	descs := tokenizeAll(t, []byte(`"username"`))
+	if len(descs) != 1 || descs[0] != "id:username" {
+		t.Errorf("quoted identifier = %q, expected id:username", descs)
+	}
+
+	// 2. Case preservation for double-quoted identifiers (PostgreSQL standard)
+	descs = tokenizeAll(t, []byte(`"MixedCaseIdentifier"`))
+	if len(descs) != 1 || descs[0] != "id:MixedCaseIdentifier" {
+		t.Errorf("quoted identifier case = %q, expected id:MixedCaseIdentifier", descs)
+	}
+
+	// 3. Keyword used as quoted identifier
+	descs = tokenizeAll(t, []byte(`"select"`))
+	if len(descs) != 1 || descs[0] != "id:select" {
+		t.Errorf("quoted keyword = %q, expected id:select", descs)
+	}
+
+	// 4. Escaped double quote ("" inside quotes)
+	descs = tokenizeAll(t, []byte(`"first""last"`))
+	if len(descs) != 1 || descs[0] != `id:first"last` {
+		t.Errorf("doubled quote = %q, expected id:first\"last", descs)
+	}
+
+	// 5. Backslash escape in quoted identifier
+	descs = tokenizeAll(t, []byte(`"escaped\"quote"`))
+	if len(descs) != 1 || descs[0] != `id:escaped"quote` {
+		t.Errorf("backslash quote = %q, expected id:escaped\"quote", descs)
+	}
+
+	// 6. Statement with mixed quoted and unquoted identifiers
+	descs = tokenizeAll(t, []byte(`select "Name", age from "UserTable"`))
+	expected := []string{"kw:select", "id:Name", "punct:,", "id:age", "kw:from", "id:UserTable"}
+	if len(descs) != len(expected) {
+		t.Fatalf("token count = %d, expected %d", len(descs), len(expected))
+	}
+	for i, exp := range expected {
+		if descs[i] != exp {
+			t.Errorf("token %d = %q, expected %q", i, descs[i], exp)
+		}
 	}
 }

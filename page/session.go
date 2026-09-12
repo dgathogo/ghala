@@ -29,6 +29,12 @@ var (
 	ErrNoActiveTransaction = errors.New("no active transaction")
 )
 
+// IndexFlusher defines the interface for flushing deferred index changes to the B+Tree
+// before the transaction's Commit Mark is written (SPEC.md Section 5).
+type IndexFlusher interface {
+	FlushIndexes() error
+}
+
 // Session tracks connection-level transaction state and enforces strict abort-on-error
 // semantics (SPEC.md Section 5):
 //
@@ -36,11 +42,12 @@ var (
 // Type 4) and the connection enters an error state where only ROLLBACK is accepted.
 // ROLLBACK clears the error state, allowing a new transaction to begin.
 type Session struct {
-	mu    sync.Mutex
-	tl    *TransactionLog
-	iq    *DeferredIndexQueue
-	state SessionState
-	txID  uint32
+	mu      sync.Mutex
+	tl      *TransactionLog
+	iq      *DeferredIndexQueue
+	flusher IndexFlusher
+	state   SessionState
+	txID    uint32
 }
 
 // NewSession creates a Session bound to the given TransactionLog.
@@ -70,6 +77,14 @@ func (s *Session) SetIndexQueue(iq *DeferredIndexQueue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iq = iq
+}
+
+// SetIndexFlusher sets the IndexFlusher (e.g. *FlushTrigger) that flushes deferred index
+// changes to the B+Tree before the transaction's Commit Mark is written (SPEC.md Section 5).
+func (s *Session) SetIndexFlusher(flusher IndexFlusher) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flusher = flusher
 }
 
 // InTransaction reports whether a transaction is active.
@@ -146,6 +161,11 @@ func (s *Session) Commit() error {
 			return err
 		}
 	}
+	if s.flusher != nil {
+		if err := s.flusher.FlushIndexes(); err != nil {
+			return err
+		}
+	}
 	if err := s.tl.Commit(s.txID); err != nil {
 		return err
 	}
@@ -176,5 +196,17 @@ func (s *Session) Rollback() error {
 		return err
 	}
 	s.state = SessionIdle
+	return nil
+}
+
+// Close closes the session, performing an implicit commit if a transaction is active (SPEC.md Section 5).
+func (s *Session) Close() error {
+	s.mu.Lock()
+	inTx := s.state == SessionInTransaction
+	s.mu.Unlock()
+
+	if inTx {
+		return s.Commit()
+	}
 	return nil
 }

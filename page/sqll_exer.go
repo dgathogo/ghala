@@ -40,6 +40,12 @@ var (
 	// ErrUnterminatedString indicates a string literal was not closed.
 	ErrUnterminatedString = errors.New("unterminated string literal")
 
+	// ErrUnterminatedIdentifier indicates a quoted identifier was not closed.
+	ErrUnterminatedIdentifier = errors.New("unterminated quoted identifier")
+
+	// ErrUnterminatedBlob indicates a BLOB literal was not closed.
+	ErrUnterminatedBlob = errors.New("unterminated blob literal")
+
 	// ErrUnterminatedComment indicates a block comment was not closed.
 	ErrUnterminatedComment = errors.New("unterminated block comment")
 
@@ -180,6 +186,11 @@ func (lx *SQLLexer) Next() (Token, error) {
 		return lx.lexString(start)
 	}
 
+	// Double-quoted identifier (case-preserving, SPEC.md / PostgreSQL standard)
+	if c == '"' {
+		return lx.lexQuotedIdentifier(start)
+	}
+
 	// BLOB literal
 	if c == '`' {
 		return lx.lexBlob(start)
@@ -255,11 +266,42 @@ func (lx *SQLLexer) lexBlob(start int) (Token, error) {
 		lx.pos++
 	}
 	if lx.pos >= len(lx.input) {
-		return Token{}, ErrInvalidCharacter
+		return Token{}, ErrUnterminatedBlob
 	}
 	content := lx.input[contentStart:lx.pos]
 	lx.pos++ // consume closing backtick
 	return Token{Type: TokenBlob, Text: content, Pos: start}, nil
+}
+
+// lexQuotedIdentifier tokenizes a double-quoted identifier ("name"), preserving case
+// and supporting doubled-quote ("") and backslash (\") escapes.
+func (lx *SQLLexer) lexQuotedIdentifier(start int) (Token, error) {
+	lx.pos++ // consume opening quote
+	var out []byte
+	for {
+		if lx.pos >= len(lx.input) {
+			return Token{}, ErrUnterminatedIdentifier
+		}
+		c := lx.input[lx.pos]
+		if c == '"' {
+			if lx.pos+1 < len(lx.input) && lx.input[lx.pos+1] == '"' {
+				// Escaped double quote ("")
+				out = append(out, '"')
+				lx.pos += 2
+				continue
+			}
+			lx.pos++ // consume closing quote
+			return Token{Type: TokenIdentifier, Text: out, Pos: start}, nil
+		}
+		if c == '\\' && lx.pos+1 < len(lx.input) {
+			// Backslash escape: take the next character literally
+			out = append(out, lx.input[lx.pos+1])
+			lx.pos += 2
+			continue
+		}
+		out = append(out, c)
+		lx.pos++
+	}
 }
 
 // isKeyword reports whether the lowercase text is a SQL keyword.

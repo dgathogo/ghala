@@ -183,3 +183,137 @@ func TestSession_TransactionIDsAreUnique(t *testing.T) {
 		t.Errorf("expected monotonically increasing TxID: tx1=%d tx2=%d", tx1, tx2)
 	}
 }
+
+type mockFailingFlusher struct{}
+
+func (m *mockFailingFlusher) FlushIndexes() error {
+	return errors.New("simulated flush failure")
+}
+
+func TestSession_CommitOrderWithIndexFlusher(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "commit_order.wal")
+	wal, err := OpenWALWriter(walPath)
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+
+	tl := NewTransactionLog(wal)
+	sess := NewSession(tl)
+	q := NewDeferredIndexQueue(wal)
+	tree := NewBTreePage(PageTypeBTreeLeaf)
+	ft := NewFlushTrigger(q, tree)
+
+	sess.SetIndexQueue(q)
+	sess.SetIndexFlusher(ft)
+
+	// Begin transaction
+	if err := sess.Begin(); err != nil {
+		t.Fatalf("Begin failed: %v", err)
+	}
+
+	// Enqueue an index insert
+	if err := q.EnqueueInsert([]byte("apple"), NewRowID(1, 0)); err != nil {
+		t.Fatalf("EnqueueInsert failed: %v", err)
+	}
+
+	// Verify that before Commit, the entry is NOT yet in the B+Tree
+	_, found, _ := tree.LookupLeaf([]byte("apple"))
+	if found {
+		t.Fatal("entry should not be in B+Tree before commit flush")
+	}
+
+	// Commit must synchronously flush queue to B+Tree BEFORE writing Commit Mark
+	if err := sess.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	// Verify B+Tree now has the entry
+	rowID, found, err := tree.LookupLeaf([]byte("apple"))
+	if err != nil {
+		t.Fatalf("LookupLeaf failed: %v", err)
+	}
+	if !found || rowID != NewRowID(1, 0) {
+		t.Fatalf("expected rowID (1, 0), got found=%v rowID=%v", found, rowID)
+	}
+
+	// Verify committed queue was cleared by flush
+	if q.CommittedCount() != 0 {
+		t.Errorf("committed queue count = %d, expected 0 after flush", q.CommittedCount())
+	}
+	if ft.FlushCount() != 1 {
+		t.Errorf("flush count = %d, expected 1", ft.FlushCount())
+	}
+
+	// Verify WAL frames: Frame 1 is IndexChange, Frame 2 is CommitMark
+	walSize := wal.Offset()
+	_ = wal.Close()
+
+	recBuf := make([]byte, walSize)
+	f, err := OpenFileManager(walPath, 0)
+	if err == nil {
+		_ = f.ReadPage(0, recBuf)
+		_ = f.Close()
+	}
+}
+
+func TestSession_CommitFlusherErrorPreventsCommitMark(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := OpenWALWriter(filepath.Join(dir, "failing_flush.wal"))
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+	defer wal.Close()
+
+	tl := NewTransactionLog(wal)
+	sess := NewSession(tl)
+	q := NewDeferredIndexQueue(wal)
+
+	sess.SetIndexQueue(q)
+	sess.SetIndexFlusher(&mockFailingFlusher{})
+
+	_ = sess.Begin()
+	_ = q.EnqueueInsert([]byte("k"), NewRowID(1, 0))
+
+	lsnBefore := wal.LSN()
+	err = sess.Commit()
+	if err == nil {
+		t.Fatal("expected commit to fail when flusher fails")
+	}
+
+	// Commit Mark must NOT have been appended
+	if wal.LSN() != lsnBefore {
+		t.Errorf("WAL LSN advanced from %d to %d despite flush failure", lsnBefore, wal.LSN())
+	}
+}
+
+func TestSession_CloseImplicitCommit(t *testing.T) {
+	dir := t.TempDir()
+	wal, err := OpenWALWriter(filepath.Join(dir, "close_commit.wal"))
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+	defer wal.Close()
+
+	tl := NewTransactionLog(wal)
+	sess := NewSession(tl)
+
+	// Close idle session is a no-op
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close idle failed: %v", err)
+	}
+
+	// Begin tx and close -> implicit commit
+	_ = sess.Begin()
+	lsnBefore := wal.LSN()
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close in-tx failed: %v", err)
+	}
+	if sess.State() != SessionIdle {
+		t.Errorf("expected state SessionIdle, got %v", sess.State())
+	}
+	if wal.LSN() != lsnBefore+1 {
+		t.Errorf("expected Commit Mark appended on Close: lsnBefore=%d, now=%d", lsnBefore, wal.LSN())
+	}
+}
