@@ -176,6 +176,50 @@ func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) 
 	return bp.insertAt(pos, payload)
 }
 
+// DeleteLeaf removes the entry with the given key from a leaf node, shifting subsequent
+// entries left and compacting to reclaim the freed slot. A missing key is a no-op.
+func (bp *BTreePage) DeleteLeaf(key []byte) error {
+	if !bp.IsLeaf() {
+		return ErrWrongNodeType
+	}
+
+	pos, err := bp.findSlot(key)
+	if err != nil {
+		return err
+	}
+	if pos >= bp.Count() {
+		return nil
+	}
+	gotKey, _, err := bp.GetLeaf(pos)
+	if err != nil {
+		return err
+	}
+	if compareKeys(gotKey, key) != 0 {
+		return nil
+	}
+
+	// Shift entries [pos+1, count-1] left by one to fill the gap.
+	count := bp.Count()
+	for i := pos; i+1 < count; i++ {
+		nextKey, nextValue, err := bp.GetEntry(i + 1)
+		if err != nil {
+			return err
+		}
+		nextPayload := make([]byte, len(nextKey)+len(nextValue))
+		copy(nextPayload[:len(nextKey)], nextKey)
+		copy(nextPayload[len(nextKey):], nextValue)
+		if err := bp.sp.Update(i, nextPayload); err != nil {
+			return err
+		}
+	}
+
+	// Mark the trailing duplicate slot deleted, then compact to trim it.
+	if err := bp.sp.Delete(count - 1); err != nil {
+		return err
+	}
+	return bp.sp.Compact()
+}
+
 // insertAt inserts a payload at the given slot position, shifting subsequent entries.
 func (bp *BTreePage) insertAt(pos uint16, payload []byte) (uint16, error) {
 	count := bp.Count()
