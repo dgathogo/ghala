@@ -1,0 +1,421 @@
+package page
+
+import (
+	"encoding/binary"
+	"errors"
+)
+
+const (
+	// PageTypeHeap identifies a heap data storage page.
+	PageTypeHeap uint16 = 1
+
+	// PageTypeBTreeLeaf identifies a B+Tree leaf index page.
+	PageTypeBTreeLeaf uint16 = 2
+
+	// PageTypeBTreeInterior identifies a B+Tree interior index page.
+	PageTypeBTreeInterior uint16 = 3
+
+	// SlottedHeaderSize is the fixed size in bytes of a slotted page header.
+	SlottedHeaderSize = 24
+
+	// SlotSize is the fixed size in bytes of a slot entry in the slot directory.
+	SlotSize = 4
+)
+
+var (
+	// ErrPageFull indicates insufficient free space to insert the slot and payload.
+	ErrPageFull = errors.New("slotted page is full")
+
+	// ErrInvalidSlotIndex indicates the requested slot index is out of range.
+	ErrInvalidSlotIndex = errors.New("invalid slot index")
+
+	// ErrSlotDeleted indicates the requested slot has been deleted.
+	ErrSlotDeleted = errors.New("slot is deleted")
+
+	// ErrCorruptedPage indicates the slotted page layout or header is corrupted.
+	ErrCorruptedPage = errors.New("corrupted slotted page")
+)
+
+// Slot represents an entry in the slot directory pointing to a row payload.
+type Slot struct {
+	Offset uint16
+	Length uint16
+}
+
+// SlottedPage wraps an 8192-byte page buffer implementing slotted page architecture.
+//
+// Header (24 Bytes Little-Endian):
+//   - Bytes 0-1:   Page Type (1 = Heap, 2 = BTree Leaf, 3 = BTree Interior, 4 = Freelist)
+//   - Bytes 2-3:   Slot Count (N)
+//   - Bytes 4-5:   Free Space Pointer (Offset to the end of free contiguous space)
+//   - Bytes 6-7:   Reserved / Alignment padding
+//   - Bytes 8-11:  Next Page ID (uint32)
+//   - Bytes 12-15: Prev Leaf Page ID (uint32)
+//   - Bytes 16-19: Page LSN (uint32)
+//   - Bytes 20-23: Reserved (uint32)
+//
+// Slot Directory:
+//   - Starts at byte 24, contains N 4-byte slots: [Offset uint16, Length uint16]
+//
+// Payload:
+//   - Grows backward from byte 8191 toward the slot directory.
+type SlottedPage struct {
+	data []byte
+}
+
+// InitSlottedPage initializes a new slotted page in buf with the given pageType.
+func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
+	if len(buf) < PageSize {
+		return nil, ErrInvalidPageSize
+	}
+	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
+		pageType != PageTypeBTreeInterior && pageType != PageTypeFreelist {
+		return nil, ErrInvalidPageType
+	}
+
+	clear(buf[:PageSize])
+	sp := &SlottedPage{data: buf[:PageSize]}
+	sp.SetPageType(pageType)
+	sp.SetSlotCount(0)
+	sp.SetFreeSpacePointer(PageSize) // 8192
+	return sp, nil
+}
+
+// WrapSlottedPage validates and wraps an existing 8192-byte buffer as a SlottedPage with zero allocations.
+func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
+	if len(buf) < PageSize {
+		return nil, ErrInvalidPageSize
+	}
+
+	sp := &SlottedPage{data: buf[:PageSize]}
+
+	pageType := sp.PageType()
+	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
+		pageType != PageTypeBTreeInterior && pageType != PageTypeFreelist {
+		return nil, ErrInvalidPageType
+	}
+
+	slotCount := sp.SlotCount()
+	freeSpacePtr := sp.FreeSpacePointer()
+
+	slotDirEnd := uint16(SlottedHeaderSize) + slotCount*uint16(SlotSize)
+	if slotDirEnd > freeSpacePtr || freeSpacePtr > PageSize {
+		return nil, ErrCorruptedPage
+	}
+
+	return sp, nil
+}
+
+// NewSlottedPage allocates a new in-memory 8KB SlottedPage.
+func NewSlottedPage(pageType uint16) *SlottedPage {
+	buf := make([]byte, PageSize)
+	sp, _ := InitSlottedPage(buf, pageType)
+	return sp
+}
+
+// Data returns the underlying 8192-byte page slice.
+func (sp *SlottedPage) Data() []byte {
+	return sp.data
+}
+
+// PageType returns the uint16 page type from the header.
+func (sp *SlottedPage) PageType() uint16 {
+	return binary.LittleEndian.Uint16(sp.data[0:2])
+}
+
+// SetPageType updates the uint16 page type in the header.
+func (sp *SlottedPage) SetPageType(t uint16) {
+	binary.LittleEndian.PutUint16(sp.data[0:2], t)
+}
+
+// SlotCount returns the number of slots in the slot directory.
+func (sp *SlottedPage) SlotCount() uint16 {
+	return binary.LittleEndian.Uint16(sp.data[2:4])
+}
+
+// SetSlotCount updates the slot count in the header.
+func (sp *SlottedPage) SetSlotCount(count uint16) {
+	binary.LittleEndian.PutUint16(sp.data[2:4], count)
+}
+
+// FreeSpacePointer returns the offset to the lower boundary of payload data.
+func (sp *SlottedPage) FreeSpacePointer() uint16 {
+	return binary.LittleEndian.Uint16(sp.data[4:6])
+}
+
+// SetFreeSpacePointer updates the free space pointer in the header.
+func (sp *SlottedPage) SetFreeSpacePointer(ptr uint16) {
+	binary.LittleEndian.PutUint16(sp.data[4:6], ptr)
+}
+
+// NextPageID returns the Next Page ID from the header.
+func (sp *SlottedPage) NextPageID() ID {
+	return ID(binary.LittleEndian.Uint32(sp.data[8:12]))
+}
+
+// SetNextPageID updates the Next Page ID in the header.
+func (sp *SlottedPage) SetNextPageID(id ID) {
+	binary.LittleEndian.PutUint32(sp.data[8:12], uint32(id))
+}
+
+// PrevPageID returns the Prev Leaf Page ID from the header.
+func (sp *SlottedPage) PrevPageID() ID {
+	return ID(binary.LittleEndian.Uint32(sp.data[12:16]))
+}
+
+// SetPrevPageID updates the Prev Leaf Page ID in the header.
+func (sp *SlottedPage) SetPrevPageID(id ID) {
+	binary.LittleEndian.PutUint32(sp.data[12:16], uint32(id))
+}
+
+// PageLSN returns the Page LSN from the header.
+func (sp *SlottedPage) PageLSN() uint32 {
+	return binary.LittleEndian.Uint32(sp.data[16:20])
+}
+
+// SetPageLSN updates the Page LSN in the header.
+func (sp *SlottedPage) SetPageLSN(lsn uint32) {
+	binary.LittleEndian.PutUint32(sp.data[16:20], lsn)
+}
+
+// FreeSpace returns the contiguous free space available between the slot directory and the payload area.
+func (sp *SlottedPage) FreeSpace() uint16 {
+	slotDirEnd := uint16(SlottedHeaderSize) + sp.SlotCount()*uint16(SlotSize)
+	freePtr := sp.FreeSpacePointer()
+	if freePtr < slotDirEnd {
+		return 0
+	}
+	return freePtr - slotDirEnd
+}
+
+// TotalFreeSpace returns the total unallocated space including fragmented dead space from deleted slots.
+func (sp *SlottedPage) TotalFreeSpace() uint16 {
+	slotCount := sp.SlotCount()
+	var livePayloadTotal uint16
+	for i := range slotCount {
+		slot := sp.getSlot(i)
+		if slot.Length > 0 && slot.Offset > 0 {
+			livePayloadTotal += slot.Length
+		}
+	}
+	used := uint16(SlottedHeaderSize) + slotCount*uint16(SlotSize) + livePayloadTotal
+	if used > PageSize {
+		return 0
+	}
+	return uint16(PageSize) - used
+}
+
+// getSlot reads a slot entry at the given index without bounds checking.
+func (sp *SlottedPage) getSlot(index uint16) Slot {
+	offset := SlottedHeaderSize + int(index)*SlotSize
+	return Slot{
+		Offset: binary.LittleEndian.Uint16(sp.data[offset : offset+2]),
+		Length: binary.LittleEndian.Uint16(sp.data[offset+2 : offset+4]),
+	}
+}
+
+// putSlot writes a slot entry at the given index without bounds checking.
+func (sp *SlottedPage) putSlot(index uint16, slot Slot) {
+	offset := SlottedHeaderSize + int(index)*SlotSize
+	binary.LittleEndian.PutUint16(sp.data[offset:offset+2], slot.Offset)
+	binary.LittleEndian.PutUint16(sp.data[offset+2:offset+4], slot.Length)
+}
+
+// GetSlot retrieves the slot metadata at the given index.
+func (sp *SlottedPage) GetSlot(index uint16) (Slot, error) {
+	if index >= sp.SlotCount() {
+		return Slot{}, ErrInvalidSlotIndex
+	}
+	slot := sp.getSlot(index)
+	if slot.Offset == 0 && slot.Length == 0 {
+		return Slot{}, ErrSlotDeleted
+	}
+	return slot, nil
+}
+
+// Get returns a subslice to the payload data for the specified slot with zero allocations.
+func (sp *SlottedPage) Get(index uint16) ([]byte, error) {
+	if index >= sp.SlotCount() {
+		return nil, ErrInvalidSlotIndex
+	}
+	slot := sp.getSlot(index)
+	if slot.Offset == 0 && slot.Length == 0 {
+		return nil, ErrSlotDeleted
+	}
+
+	freePtr := sp.FreeSpacePointer()
+	if slot.Offset < freePtr || int(slot.Offset)+int(slot.Length) > PageSize {
+		return nil, ErrCorruptedPage
+	}
+
+	return sp.data[slot.Offset : slot.Offset+slot.Length], nil
+}
+
+// Insert appends a new row payload to the page, writing the payload backward from the free space pointer
+// and creating a new slot directory entry.
+func (sp *SlottedPage) Insert(payload []byte) (uint16, error) {
+	payloadLen := len(payload)
+	if payloadLen > MaxRowSize {
+		return 0, ErrRowTooLarge
+	}
+
+	requiredSpace := uint16(SlotSize + payloadLen)
+	if sp.FreeSpace() < requiredSpace {
+		if sp.TotalFreeSpace() >= requiredSpace {
+			if err := sp.Compact(); err != nil {
+				return 0, err
+			}
+		}
+		if sp.FreeSpace() < requiredSpace {
+			return 0, ErrPageFull
+		}
+	}
+
+	slotIndex := sp.SlotCount()
+	newFreePtr := sp.FreeSpacePointer() - uint16(payloadLen)
+
+	copy(sp.data[newFreePtr:newFreePtr+uint16(payloadLen)], payload)
+
+	sp.putSlot(slotIndex, Slot{
+		Offset: newFreePtr,
+		Length: uint16(payloadLen),
+	})
+
+	sp.SetSlotCount(slotIndex + 1)
+	sp.SetFreeSpacePointer(newFreePtr)
+
+	return slotIndex, nil
+}
+
+// Delete marks a slot as deleted by setting its offset and length to 0.
+func (sp *SlottedPage) Delete(index uint16) error {
+	if index >= sp.SlotCount() {
+		return ErrInvalidSlotIndex
+	}
+	slot := sp.getSlot(index)
+	if slot.Offset == 0 && slot.Length == 0 {
+		return ErrSlotDeleted
+	}
+
+	sp.putSlot(index, Slot{Offset: 0, Length: 0})
+	return nil
+}
+
+// Update replaces the payload for an existing slot.
+// If the payload size is unchanged, it overwrites in-place.
+// If smaller, it overwrites in-place and updates the slot length.
+// If larger, it places the payload in free space; if contiguous space is insufficient, it compacts first.
+func (sp *SlottedPage) Update(index uint16, payload []byte) error {
+	if index >= sp.SlotCount() {
+		return ErrInvalidSlotIndex
+	}
+	slot := sp.getSlot(index)
+	if slot.Offset == 0 && slot.Length == 0 {
+		return ErrSlotDeleted
+	}
+
+	payloadLen := len(payload)
+	if payloadLen > MaxRowSize {
+		return ErrRowTooLarge
+	}
+
+	oldLen := int(slot.Length)
+	if payloadLen <= oldLen {
+		copy(sp.data[slot.Offset:slot.Offset+uint16(payloadLen)], payload)
+		slot.Length = uint16(payloadLen)
+		sp.putSlot(index, slot)
+		return nil
+	}
+
+	// Payload is expanding.
+	delta := uint16(payloadLen)
+	if sp.FreeSpace() < delta {
+		if sp.TotalFreeSpace() >= delta {
+			if err := sp.Compact(); err != nil {
+				return err
+			}
+		}
+		if sp.FreeSpace() < delta {
+			return ErrPageFull
+		}
+	}
+
+	newFreePtr := sp.FreeSpacePointer() - uint16(payloadLen)
+	copy(sp.data[newFreePtr:newFreePtr+uint16(payloadLen)], payload)
+
+	sp.putSlot(index, Slot{
+		Offset: newFreePtr,
+		Length: uint16(payloadLen),
+	})
+	sp.SetFreeSpacePointer(newFreePtr)
+
+	return nil
+}
+
+// Compact defragments the page by packing live payloads toward byte 8192 and reclaiming dead space.
+// Slot indices remain invariant to preserve RowID stability.
+func (sp *SlottedPage) Compact() error {
+	tempBuf := GetBuffer()
+	defer PutBuffer(tempBuf)
+
+	// Copy header
+	copy(tempBuf[:SlottedHeaderSize], sp.data[:SlottedHeaderSize])
+
+	slotCount := sp.SlotCount()
+	currPayloadPtr := uint16(PageSize)
+
+	for i := range slotCount {
+		slot := sp.getSlot(i)
+		if slot.Length == 0 || slot.Offset == 0 {
+			// Keep deleted slot marker
+			offset := SlottedHeaderSize + int(i)*SlotSize
+			binary.LittleEndian.PutUint16(tempBuf[offset:offset+2], 0)
+			binary.LittleEndian.PutUint16(tempBuf[offset+2:offset+4], 0)
+			continue
+		}
+
+		currPayloadPtr -= slot.Length
+		copy(tempBuf[currPayloadPtr:currPayloadPtr+slot.Length], sp.data[slot.Offset:slot.Offset+slot.Length])
+
+		offset := SlottedHeaderSize + int(i)*SlotSize
+		binary.LittleEndian.PutUint16(tempBuf[offset:offset+2], currPayloadPtr)
+		binary.LittleEndian.PutUint16(tempBuf[offset+2:offset+4], slot.Length)
+	}
+
+	// Trim trailing deleted slots
+	for slotCount > 0 {
+		offset := SlottedHeaderSize + int(slotCount-1)*SlotSize
+		off := binary.LittleEndian.Uint16(tempBuf[offset : offset+2])
+		lenVal := binary.LittleEndian.Uint16(tempBuf[offset+2 : offset+4])
+		if off == 0 && lenVal == 0 {
+			slotCount--
+		} else {
+			break
+		}
+	}
+
+	binary.LittleEndian.PutUint16(tempBuf[2:4], slotCount)
+	binary.LittleEndian.PutUint16(tempBuf[4:6], currPayloadPtr)
+
+	copy(sp.data, tempBuf[:])
+	return nil
+}
+
+// Encode writes the full 8192-byte slotted page into dst with zero allocations.
+func (sp *SlottedPage) Encode(dst []byte) error {
+	if len(dst) < PageSize {
+		return ErrInvalidPageSize
+	}
+	copy(dst[:PageSize], sp.data)
+	return nil
+}
+
+// Decode loads and validates an 8192-byte slotted page from src with zero allocations.
+func (sp *SlottedPage) Decode(src []byte) error {
+	if len(src) < PageSize {
+		return ErrInvalidPageSize
+	}
+	copy(sp.data, src[:PageSize])
+	_, err := WrapSlottedPage(sp.data)
+	return err
+}
