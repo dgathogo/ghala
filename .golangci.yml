@@ -94,6 +94,7 @@ formatters:
       custom-order: true
     gofumpt:
       extra-rules: true
+      module-path: zenithdb
     golines:
       max-len: 120
 
