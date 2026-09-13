@@ -45,6 +45,11 @@ func (nb *NullBitmap) ByteCount() int {
 	return NullBitmapByteCount(nb.leafFields)
 }
 
+// TotalByteCount returns the total encoded byte count (leaf bitmap bytes + parent null bytes).
+func (nb *NullBitmap) TotalByteCount() int {
+	return nb.ByteCount() + NullBitmapByteCount(nb.parentCount)
+}
+
 // LeafFields returns the number of leaf fields tracked by this bitmap.
 func (nb *NullBitmap) LeafFields() int {
 	return nb.leafFields
@@ -112,6 +117,11 @@ func (nb *NullBitmap) SetParentCount(count int) {
 	nb.parentCount = count
 }
 
+// ParentCount returns the number of composite parent fields tracked for parent-null flags.
+func (nb *NullBitmap) ParentCount() int {
+	return nb.parentCount
+}
+
 // Encode serializes the null bitmap into dst with zero allocations.
 // The parent-null flag byte is appended after the leaf-field bitmap bytes.
 func (nb *NullBitmap) Encode(dst []byte) error {
@@ -129,10 +139,21 @@ func (nb *NullBitmap) Encode(dst []byte) error {
 }
 
 // Decode deserializes a null bitmap from src with zero allocations.
-// The parent-null flag bytes are read after the leaf-field bitmap bytes.
-func (nb *NullBitmap) Decode(src []byte, leafFields int) error {
+// leafFields specifies the number of scalar leaf fields.
+// parentCount specifies the number of composite parent fields tracked for parent-null flags.
+func (nb *NullBitmap) Decode(src []byte, leafFields, parentCount int) error {
+	if leafFields < 0 {
+		leafFields = 0
+	}
+	if parentCount < 0 {
+		parentCount = 0
+	}
+	if leafFields > MaxLeafFields {
+		leafFields = MaxLeafFields
+	}
+
 	leafBytes := NullBitmapByteCount(leafFields)
-	parentBytes := NullBitmapByteCount(nb.parentCount)
+	parentBytes := NullBitmapByteCount(parentCount)
 	total := leafBytes + parentBytes
 
 	if len(src) < total {
@@ -140,7 +161,10 @@ func (nb *NullBitmap) Decode(src []byte, leafFields int) error {
 	}
 
 	nb.leafFields = leafFields
-	copy(nb.bitmap[:], src[:leafBytes])
-	copy(nb.parentNull[:], src[leafBytes:leafBytes+parentBytes])
+	nb.parentCount = parentCount
+	clear(nb.bitmap[:])
+	clear(nb.parentNull[:])
+	copy(nb.bitmap[:leafBytes], src[:leafBytes])
+	copy(nb.parentNull[:parentBytes], src[leafBytes:total])
 	return nil
 }

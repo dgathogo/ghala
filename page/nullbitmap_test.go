@@ -90,7 +90,7 @@ func TestNullBitmap_EncodeDecode(t *testing.T) {
 	}
 
 	var decoded NullBitmap
-	if err := decoded.Decode(buf, 20); err != nil {
+	if err := decoded.Decode(buf, 20, 0); err != nil {
 		t.Fatalf("Decode failed: %v", err)
 	}
 
@@ -128,6 +128,53 @@ func TestNullBitmap_ParentNullFlags(t *testing.T) {
 	}
 }
 
+func TestNullBitmap_ParentNullEncodeDecodeRoundTrip(t *testing.T) {
+	nb := NewNullBitmap(12)
+	nb.SetParentCount(2)
+
+	nb.SetNull(0)
+	nb.SetNull(5)
+	nb.SetNull(11)
+	nb.SetParentNull(1) // parent 0 is NOT null, parent 1 IS null
+
+	if nb.TotalByteCount() != 3 { // ceil(12/8) = 2 leaf bytes + ceil(2/8) = 1 parent byte
+		t.Fatalf("expected TotalByteCount 3, got %d", nb.TotalByteCount())
+	}
+
+	buf := make([]byte, nb.TotalByteCount())
+	if err := nb.Encode(buf); err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	var decoded NullBitmap
+	if err := decoded.Decode(buf, 12, 2); err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if decoded.LeafFields() != 12 {
+		t.Errorf("decoded leaf fields = %d, expected 12", decoded.LeafFields())
+	}
+	if decoded.ParentCount() != 2 {
+		t.Errorf("decoded parent count = %d, expected 2", decoded.ParentCount())
+	}
+
+	// Verify leaf null states
+	for i := range 12 {
+		expected := i == 0 || i == 5 || i == 11
+		if decoded.IsNull(i) != expected {
+			t.Errorf("field %d IsNull = %v, expected %v", i, decoded.IsNull(i), expected)
+		}
+	}
+
+	// Verify parent null states
+	if decoded.IsParentNull(0) {
+		t.Error("parent 0 should NOT be null")
+	}
+	if !decoded.IsParentNull(1) {
+		t.Error("parent 1 should be null")
+	}
+}
+
 func TestNullBitmap_Errors(t *testing.T) {
 	nb := NewNullBitmap(8)
 
@@ -139,12 +186,12 @@ func TestNullBitmap_Errors(t *testing.T) {
 
 	// Short buffer decode
 	var decoded NullBitmap
-	if err := decoded.Decode(shortBuf, 8); !errors.Is(err, ErrInvalidNullBitmapSize) {
+	if err := decoded.Decode(shortBuf, 8, 0); !errors.Is(err, ErrInvalidNullBitmapSize) {
 		t.Errorf("expected ErrInvalidNullBitmapSize on short decode, got %v", err)
 	}
 
 	// Decode with mismatched leaf field count
-	if err := decoded.Decode(make([]byte, 1), 16); !errors.Is(err, ErrInvalidNullBitmapSize) {
+	if err := decoded.Decode(make([]byte, 1), 16, 0); !errors.Is(err, ErrInvalidNullBitmapSize) {
 		t.Errorf("expected ErrInvalidNullBitmapSize on mismatched leaf count, got %v", err)
 	}
 

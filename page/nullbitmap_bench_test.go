@@ -41,7 +41,7 @@ func BenchmarkNullBitmap_Decode(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := decoded.Decode(buf, 100); err != nil {
+		if err := decoded.Decode(buf, 100, 0); err != nil {
 			b.Fatal(err)
 		}
 	}
