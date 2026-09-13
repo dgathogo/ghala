@@ -1,11 +1,16 @@
 package page
 
 import (
+	"fmt"
 	"testing"
 )
 
 func BenchmarkBTreePage_LeafInsert(b *testing.B) {
-	key := []byte("benchmark-key-0001")
+	const numKeys = 100
+	keys := make([][]byte, numKeys)
+	for i := range numKeys {
+		keys[i] = []byte(fmt.Sprintf("benchmark-key-%04d-payload", i))
+	}
 	rowID := NewRowID(1, 0)
 
 	b.ReportAllocs()
@@ -15,8 +20,8 @@ func BenchmarkBTreePage_LeafInsert(b *testing.B) {
 		bp := NewBTreePage(PageTypeBTreeLeaf)
 		b.StartTimer()
 
-		for range 100 {
-			_, err := bp.InsertLeaf(key, rowID)
+		for i := range numKeys {
+			_, err := bp.InsertLeaf(keys[i], rowID)
 			if err != nil {
 				b.Fatal(err)
 			}

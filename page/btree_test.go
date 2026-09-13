@@ -2,6 +2,7 @@ package page
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -201,5 +202,106 @@ func TestBTreePage_EncodeDecodeRoundTrip(t *testing.T) {
 	}
 	if string(key) != "one" || rowID != NewRowID(1, 0) {
 		t.Errorf("decoded entry mismatch: %q %v", key, rowID)
+	}
+}
+
+func TestBTreePage_InsertDistinctKeys(t *testing.T) {
+	bp := NewBTreePage(PageTypeBTreeLeaf)
+
+	// Insert 100 distinct keys in reverse order to exercise shifting
+	for i := 99; i >= 0; i-- {
+		key := []byte(fmt.Sprintf("key-%04d-test-payload", i))
+		_, err := bp.InsertLeaf(key, NewRowID(ID(i), 0))
+		if err != nil {
+			t.Fatalf("InsertLeaf %d failed: %v", i, err)
+		}
+	}
+
+	if bp.Count() != 100 {
+		t.Fatalf("expected count 100, got %d", bp.Count())
+	}
+
+	// Verify entries are in strictly sorted ascending order
+	for i := range 100 {
+		expectedKey := fmt.Sprintf("key-%04d-test-payload", i)
+		key, rowID, err := bp.GetLeaf(uint16(i))
+		if err != nil {
+			t.Fatalf("GetLeaf(%d) failed: %v", i, err)
+		}
+		if string(key) != expectedKey {
+			t.Errorf("entry %d key = %q, expected %q", i, key, expectedKey)
+		}
+		if rowID != NewRowID(ID(i), 0) {
+			t.Errorf("entry %d rowID = %v, expected %v", i, rowID, NewRowID(ID(i), 0))
+		}
+	}
+}
+
+func TestBTreePage_DeleteLeaf(t *testing.T) {
+	bp := NewBTreePage(PageTypeBTreeLeaf)
+
+	keys := []string{"apple", "banana", "cherry", "date", "elderberry"}
+	for i, k := range keys {
+		_, err := bp.InsertLeaf([]byte(k), NewRowID(ID(i+1), 0))
+		if err != nil {
+			t.Fatalf("InsertLeaf(%s) failed: %v", k, err)
+		}
+	}
+
+	// Delete a middle key ("cherry")
+	if err := bp.DeleteLeaf([]byte("cherry")); err != nil {
+		t.Fatalf("DeleteLeaf(cherry) failed: %v", err)
+	}
+	if bp.Count() != 4 {
+		t.Fatalf("expected count 4 after delete, got %d", bp.Count())
+	}
+
+	// Lookup for deleted key must return false
+	_, found, err := bp.LookupLeaf([]byte("cherry"))
+	if err != nil {
+		t.Fatalf("LookupLeaf(cherry) failed: %v", err)
+	}
+	if found {
+		t.Error("cherry should not be found after delete")
+	}
+
+	// Remaining keys must be sorted and present
+	expected := []string{"apple", "banana", "date", "elderberry"}
+	for i, exp := range expected {
+		key, _, err := bp.GetLeaf(uint16(i))
+		if err != nil {
+			t.Fatalf("GetLeaf(%d) failed: %v", i, err)
+		}
+		if string(key) != exp {
+			t.Errorf("slot %d: expected %q, got %q", i, exp, key)
+		}
+	}
+
+	// Delete non-existent key is a no-op
+	if err := bp.DeleteLeaf([]byte("non-existent")); err != nil {
+		t.Fatalf("DeleteLeaf non-existent failed: %v", err)
+	}
+	if bp.Count() != 4 {
+		t.Errorf("count should remain 4, got %d", bp.Count())
+	}
+
+	// Delete first key ("apple")
+	if err := bp.DeleteLeaf([]byte("apple")); err != nil {
+		t.Fatalf("DeleteLeaf(apple) failed: %v", err)
+	}
+	if bp.Count() != 3 {
+		t.Errorf("expected count 3, got %d", bp.Count())
+	}
+	key0, _, _ := bp.GetLeaf(0)
+	if string(key0) != "banana" {
+		t.Errorf("first key = %q, expected banana", key0)
+	}
+
+	// Delete last key ("elderberry")
+	if err := bp.DeleteLeaf([]byte("elderberry")); err != nil {
+		t.Fatalf("DeleteLeaf(elderberry) failed: %v", err)
+	}
+	if bp.Count() != 2 {
+		t.Errorf("expected count 2, got %d", bp.Count())
 	}
 }

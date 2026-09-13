@@ -287,6 +287,27 @@ func (sp *SlottedPage) Insert(payload []byte) (uint16, error) {
 	return slotIndex, nil
 }
 
+// InsertAt inserts a new row payload and places its slot directory entry at index pos,
+// shifting existing slot directory entries [pos .. slotCount-1] to the right.
+// The payload data is written to free space without moving or reallocating existing payloads.
+func (sp *SlottedPage) InsertAt(pos uint16, payload []byte) (uint16, error) {
+	slotIndex, err := sp.Insert(payload)
+	if err != nil {
+		return 0, err
+	}
+	if pos >= slotIndex {
+		return slotIndex, nil
+	}
+
+	newSlot := sp.getSlot(slotIndex)
+	for i := slotIndex; i > pos; i-- {
+		sp.putSlot(i, sp.getSlot(i-1))
+	}
+	sp.putSlot(pos, newSlot)
+
+	return pos, nil
+}
+
 // Delete marks a slot as deleted by setting its offset and length to 0.
 func (sp *SlottedPage) Delete(index uint16) error {
 	if index >= sp.SlotCount() {

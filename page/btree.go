@@ -149,7 +149,21 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
 	if !bp.IsLeaf() {
 		return 0, ErrWrongNodeType
 	}
-	payload := make([]byte, len(key)+RowIDSize)
+	totalLen := len(key) + RowIDSize
+	if totalLen > MaxRowSize {
+		return 0, ErrRowTooLarge
+	}
+
+	var stackBuf [128]byte
+	var payload []byte
+	if totalLen <= len(stackBuf) {
+		payload = stackBuf[:totalLen]
+	} else {
+		buf := GetBuffer()
+		defer PutBuffer(buf)
+		payload = buf[:totalLen]
+	}
+
 	copy(payload[:len(key)], key)
 	_ = rowID.Encode(payload[len(key):])
 
@@ -157,7 +171,7 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	return bp.insertAt(pos, payload)
+	return bp.sp.InsertAt(pos, payload)
 }
 
 // InsertInterior inserts a (key, Child Page ID) pair into an interior node, keeping entries sorted.
@@ -165,7 +179,21 @@ func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) 
 	if bp.IsLeaf() {
 		return 0, ErrWrongNodeType
 	}
-	payload := make([]byte, len(key)+4)
+	totalLen := len(key) + 4
+	if totalLen > MaxRowSize {
+		return 0, ErrRowTooLarge
+	}
+
+	var stackBuf [128]byte
+	var payload []byte
+	if totalLen <= len(stackBuf) {
+		payload = stackBuf[:totalLen]
+	} else {
+		buf := GetBuffer()
+		defer PutBuffer(buf)
+		payload = buf[:totalLen]
+	}
+
 	copy(payload[:len(key)], key)
 	binary.LittleEndian.PutUint32(payload[len(key):], uint32(childPageID))
 
@@ -173,7 +201,7 @@ func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) 
 	if err != nil {
 		return 0, err
 	}
-	return bp.insertAt(pos, payload)
+	return bp.sp.InsertAt(pos, payload)
 }
 
 // DeleteLeaf removes the entry with the given key from a leaf node, shifting subsequent
@@ -198,70 +226,15 @@ func (bp *BTreePage) DeleteLeaf(key []byte) error {
 		return nil
 	}
 
-	// Shift entries [pos+1, count-1] left by one to fill the gap.
+	// Shift slot directory entries [pos+1, count-1] left by one.
 	count := bp.Count()
 	for i := pos; i+1 < count; i++ {
-		nextKey, nextValue, err := bp.GetEntry(i + 1)
-		if err != nil {
-			return err
-		}
-		nextPayload := make([]byte, len(nextKey)+len(nextValue))
-		copy(nextPayload[:len(nextKey)], nextKey)
-		copy(nextPayload[len(nextKey):], nextValue)
-		if err := bp.sp.Update(i, nextPayload); err != nil {
-			return err
-		}
+		bp.sp.putSlot(i, bp.sp.getSlot(i+1))
 	}
+	bp.sp.putSlot(count-1, Slot{Offset: 0, Length: 0})
+	bp.sp.SetSlotCount(count - 1)
 
-	// Mark the trailing duplicate slot deleted, then compact to trim it.
-	if err := bp.sp.Delete(count - 1); err != nil {
-		return err
-	}
 	return bp.sp.Compact()
-}
-
-// insertAt inserts a payload at the given slot position, shifting subsequent entries.
-func (bp *BTreePage) insertAt(pos uint16, payload []byte) (uint16, error) {
-	count := bp.Count()
-	if pos > count {
-		pos = count
-	}
-
-	// Append the new payload at the end (slot == count).
-	slot, err := bp.sp.Insert(payload)
-	if err != nil {
-		return 0, err
-	}
-
-	// Save the new payload before shifting (slot will be overwritten by the rotation).
-	newKey, newValue, err := bp.GetEntry(slot)
-	if err != nil {
-		return 0, err
-	}
-	newPayload := make([]byte, len(newKey)+len(newValue))
-	copy(newPayload[:len(newKey)], newKey)
-	copy(newPayload[len(newKey):], newValue)
-
-	// Shift entries [pos, count-1] right by one to make room at position pos.
-	for i := count; i > pos; i-- {
-		prevKey, prevValue, err := bp.GetEntry(i - 1)
-		if err != nil {
-			return 0, err
-		}
-		prevPayload := make([]byte, len(prevKey)+len(prevValue))
-		copy(prevPayload[:len(prevKey)], prevKey)
-		copy(prevPayload[len(prevKey):], prevValue)
-		if err := bp.sp.Update(i, prevPayload); err != nil {
-			return 0, err
-		}
-	}
-
-	// Write the new payload into position pos.
-	if err := bp.sp.Update(pos, newPayload); err != nil {
-		return 0, err
-	}
-
-	return pos, nil
 }
 
 // LookupLeaf finds the RowID for a key in a leaf node via binary search.
