@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -273,5 +274,70 @@ func TestCatalogNotFoundHandling(t *testing.T) {
 	}
 	if _, ok := c.GetColumnsByTableID(9999); ok {
 		t.Error("expected false for nonexistent table columns")
+	}
+}
+
+func TestCatalog_BoundsCheckingAndSafety(t *testing.T) {
+	c := NewCatalog()
+
+	// 1. Table with NameOffset beyond arena length must not panic
+	corruptTbl1 := &TableSchema{
+		TableID:    100,
+		NameOffset: 999999,
+		NameLen:    10,
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("TableName panicked on out-of-bounds NameOffset: %v", r)
+		}
+	}()
+	if name := c.TableName(corruptTbl1); name != "" {
+		t.Errorf("expected empty string for out-of-bounds NameOffset, got %q", name)
+	}
+
+	// 2. Table with NameOffset + NameLen exceeding arena length
+	corruptTbl2 := &TableSchema{
+		TableID:    101,
+		NameOffset: uint32(len(c.arena) - 2),
+		NameLen:    10,
+	}
+	if name := c.TableName(corruptTbl2); name != "" {
+		t.Errorf("expected empty string for overflowing NameLen, got %q", name)
+	}
+
+	// 3. Column with NameOffset beyond arena length
+	corruptCol := &ColumnSchema{
+		ColumnID:   1,
+		NameOffset: 999999,
+		NameLen:    10,
+	}
+	if name := c.ColumnName(corruptCol); name != "" {
+		t.Errorf("expected empty string for out-of-bounds col NameOffset, got %q", name)
+	}
+
+	// 4. Lifetime across arena reallocation
+	tbl, err := c.AddTable("persistent_table", 20, []ColumnDef{
+		{Name: "id", TypeID: TypeInt, IsNullable: false},
+	})
+	if err != nil {
+		t.Fatalf("AddTable failed: %v", err)
+	}
+	initialName := c.TableName(tbl)
+	if initialName != "persistent_table" {
+		t.Fatalf("expected persistent_table, got %q", initialName)
+	}
+
+	// Force arena reallocation by adding many tables with large names
+	for i := range 100 {
+		_, err := c.AddTable(fmt.Sprintf("table_with_very_long_name_to_force_arena_growth_%04d", i), uint32(100+i), nil)
+		if err != nil {
+			t.Fatalf("AddTable %d failed: %v", i, err)
+		}
+	}
+
+	// TableName on the original tbl descriptor must still resolve correctly
+	nameAfterGrowth := c.TableName(tbl)
+	if nameAfterGrowth != "persistent_table" {
+		t.Errorf("TableName after arena growth = %q, expected persistent_table", nameAfterGrowth)
 	}
 }

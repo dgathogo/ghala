@@ -164,8 +164,13 @@ func (c *Catalog) AddTable(name string, rootPageID uint32, cols []ColumnDef) (*T
 	defer c.mu.Unlock()
 
 	// Ensure no duplicate table name exists
+	arenaLen := int64(len(c.arena))
 	for i := range c.tables {
-		tName := c.arena[c.tables[i].NameOffset : c.tables[i].NameOffset+uint32(c.tables[i].NameLen)]
+		end := int64(c.tables[i].NameOffset) + int64(c.tables[i].NameLen)
+		if end > arenaLen {
+			continue
+		}
+		tName := c.arena[c.tables[i].NameOffset:end]
 		if stringMatches(tName, name) {
 			return nil, ErrTableAlreadyExists
 		}
@@ -182,9 +187,14 @@ func (c *Catalog) GetTableByName(name string) (*TableSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	arenaLen := int64(len(c.arena))
 	for i := range c.tables {
 		tbl := &c.tables[i]
-		tName := c.arena[tbl.NameOffset : tbl.NameOffset+uint32(tbl.NameLen)]
+		end := int64(tbl.NameOffset) + int64(tbl.NameLen)
+		if end > arenaLen {
+			continue
+		}
+		tName := c.arena[tbl.NameOffset:end]
 		if stringMatches(tName, name) {
 			return tbl, true
 		}
@@ -221,22 +231,48 @@ func (c *Catalog) GetColumnsByTableID(tableID uint32) ([]ColumnSchema, bool) {
 }
 
 // TableName returns the string name of a table from the arena without allocating memory.
+//
+// Memory safety: The returned string is backed directly by the catalog's in-memory arena
+// without heap allocation. It remains valid for read operations as long as the catalog arena
+// is not reallocated by subsequent AddTable calls. For persistent retention across DDL
+// mutations, callers should make an explicit copy (e.g. strings.Clone).
+// Returns "" if tbl is nil, NameLen is 0, or offsets exceed arena bounds.
 func (c *Catalog) TableName(tbl *TableSchema) string {
 	if tbl == nil || tbl.NameLen == 0 {
 		return ""
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+
+	arenaLen := int64(len(c.arena))
+	start := int64(tbl.NameOffset)
+	end := start + int64(tbl.NameLen)
+	if start >= arenaLen || end > arenaLen {
+		return ""
+	}
 	return unsafe.String(&c.arena[tbl.NameOffset], tbl.NameLen)
 }
 
 // ColumnName returns the string name of a column from the arena without allocating memory.
+//
+// Memory safety: The returned string is backed directly by the catalog's in-memory arena
+// without heap allocation. It remains valid for read operations as long as the catalog arena
+// is not reallocated by subsequent AddTable calls. For persistent retention across DDL
+// mutations, callers should make an explicit copy (e.g. strings.Clone).
+// Returns "" if col is nil, NameLen is 0, or offsets exceed arena bounds.
 func (c *Catalog) ColumnName(col *ColumnSchema) string {
 	if col == nil || col.NameLen == 0 {
 		return ""
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+
+	arenaLen := int64(len(c.arena))
+	start := int64(col.NameOffset)
+	end := start + int64(col.NameLen)
+	if start >= arenaLen || end > arenaLen {
+		return ""
+	}
 	return unsafe.String(&c.arena[col.NameOffset], col.NameLen)
 }
 
