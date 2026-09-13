@@ -3,6 +3,7 @@ package txn
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"zenithdb/index"
@@ -307,17 +308,88 @@ func TestSession_CloseImplicitCommit(t *testing.T) {
 		t.Fatalf("Close idle failed: %v", err)
 	}
 
-	// Begin tx and close -> implicit commit
-	_ = sess.Begin()
+	// Begin tx and close on active session -> implicit commit
+	sess2 := NewSession(tl)
+	if err := sess2.Begin(); err != nil {
+		t.Fatalf("Begin failed: %v", err)
+	}
 	lsnBefore := w.LSN()
 
-	if err := sess.Close(); err != nil {
+	if err := sess2.Close(); err != nil {
 		t.Fatalf("Close in-tx failed: %v", err)
 	}
-	if sess.State() != SessionIdle {
-		t.Errorf("expected state SessionIdle, got %v", sess.State())
+	if sess2.State() != SessionIdle {
+		t.Errorf("expected state SessionIdle, got %v", sess2.State())
 	}
 	if w.LSN() != lsnBefore+1 {
 		t.Errorf("expected Commit Mark appended on Close: lsnBefore=%d, now=%d", lsnBefore, w.LSN())
+	}
+}
+
+func TestSession_CloseIdempotentAndRejectsOperations(t *testing.T) {
+	dir := t.TempDir()
+	w, err := wal.OpenWriter(filepath.Join(dir, "close_idempotent.wal"))
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+	defer w.Close()
+
+	tl := NewTransactionLog(w)
+	sess := NewSession(tl)
+
+	_ = sess.Begin()
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	if !sess.IsClosed() {
+		t.Error("expected IsClosed to be true after Close")
+	}
+
+	// Idempotent close
+	if err := sess.Close(); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+
+	// Operations on closed session must return ErrSessionClosed
+	if err := sess.Begin(); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("Begin on closed = %v, expected ErrSessionClosed", err)
+	}
+	if err := sess.Commit(); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("Commit on closed = %v, expected ErrSessionClosed", err)
+	}
+	if err := sess.Rollback(); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("Rollback on closed = %v, expected ErrSessionClosed", err)
+	}
+	if err := sess.StatementError(); !errors.Is(err, ErrSessionClosed) {
+		t.Errorf("StatementError on closed = %v, expected ErrSessionClosed", err)
+	}
+}
+
+func TestSession_ConcurrentClose(t *testing.T) {
+	dir := t.TempDir()
+	w, err := wal.OpenWriter(filepath.Join(dir, "concurrent_close.wal"))
+	if err != nil {
+		t.Fatalf("OpenWALWriter failed: %v", err)
+	}
+	defer w.Close()
+
+	tl := NewTransactionLog(w)
+	sess := NewSession(tl)
+	_ = sess.Begin()
+
+	var wg sync.WaitGroup
+	const closers = 16
+	wg.Add(closers)
+	for range closers {
+		go func() {
+			defer wg.Done()
+			_ = sess.Close()
+		}()
+	}
+	wg.Wait()
+
+	if !sess.IsClosed() {
+		t.Error("expected session to be closed")
 	}
 }

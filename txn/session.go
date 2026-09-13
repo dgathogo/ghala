@@ -27,6 +27,9 @@ var (
 
 	// ErrNoActiveTransaction indicates an operation requires an active transaction.
 	ErrNoActiveTransaction = errors.New("no active transaction")
+
+	// ErrSessionClosed indicates an operation was attempted on a closed session.
+	ErrSessionClosed = errors.New("session is closed")
 )
 
 // SessionIndexQueue represents the transaction lifecycle hooks for a deferred index queue.
@@ -55,6 +58,7 @@ type Session struct {
 	flusher IndexFlusher
 	state   SessionState
 	txID    uint32
+	closed  bool
 }
 
 // NewSession creates a Session bound to the given TransactionLog.
@@ -94,6 +98,13 @@ func (s *Session) SetIndexFlusher(flusher IndexFlusher) {
 	s.flusher = flusher
 }
 
+// IsClosed reports whether the session has been closed.
+func (s *Session) IsClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 // InTransaction reports whether a transaction is active.
 func (s *Session) InTransaction() bool {
 	s.mu.Lock()
@@ -113,6 +124,9 @@ func (s *Session) Begin() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return ErrSessionClosed
+	}
 	if s.state == SessionError {
 		return ErrTransactionAborted
 	}
@@ -134,6 +148,9 @@ func (s *Session) StatementError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return ErrSessionClosed
+	}
 	if s.state == SessionError {
 		return ErrTransactionAborted
 	}
@@ -151,11 +168,8 @@ func (s *Session) StatementError() error {
 	return nil
 }
 
-// Commit commits the active transaction and returns to the idle state.
-func (s *Session) Commit() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+// commitLocked commits the active transaction. Caller must hold s.mu.
+func (s *Session) commitLocked() error {
 	if s.state == SessionError {
 		return ErrTransactionAborted
 	}
@@ -180,10 +194,25 @@ func (s *Session) Commit() error {
 	return nil
 }
 
+// Commit commits the active transaction and returns to the idle state.
+func (s *Session) Commit() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrSessionClosed
+	}
+	return s.commitLocked()
+}
+
 // Rollback rolls back the active transaction or clears the error state, returning to idle.
 func (s *Session) Rollback() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrSessionClosed
+	}
 
 	if s.state == SessionError {
 		if s.iq != nil {
@@ -206,14 +235,19 @@ func (s *Session) Rollback() error {
 	return nil
 }
 
-// Close closes the session, performing an implicit commit if a transaction is active (SPEC.md Section 5).
+// Close closes the session, performing an atomic implicit commit if a transaction is active (SPEC.md Section 5).
+// Subsequent calls to Close are no-ops.
 func (s *Session) Close() error {
 	s.mu.Lock()
-	inTx := s.state == SessionInTransaction
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	if inTx {
-		return s.Commit()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+
+	if s.state == SessionInTransaction {
+		return s.commitLocked()
 	}
 	return nil
 }
