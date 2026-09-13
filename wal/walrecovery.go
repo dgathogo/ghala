@@ -1,5 +1,11 @@
 package wal
 
+import (
+	"errors"
+	"fmt"
+	"os"
+)
+
 // Recovery performs two-pass crash recovery over a WAL buffer (SPEC.md Section 5).
 //
 // Pass 1 (Analysis): Scans the WAL sequentially, verifying CRC32-IEEE checksums, and builds
@@ -14,6 +20,7 @@ type Recovery struct {
 	committedTxIDs  []uint32
 	truncatedOffset int64
 	frameCount      int
+	maxLSN          uint32
 }
 
 // AnalyzeWAL runs Pass 1 (Analysis) over the WAL buffer, returning the recovery state.
@@ -34,6 +41,9 @@ func AnalyzeWAL(buf []byte) *Recovery {
 		}
 
 		r.frameCount++
+		if frame.LSN() > r.maxLSN {
+			r.maxLSN = frame.LSN()
+		}
 		if frame.IsCommitMark() {
 			r.addCommitted(frame.TxID())
 		}
@@ -82,6 +92,45 @@ func (r *Recovery) TruncatedOffset() int64 {
 // FrameCount returns the number of valid frames scanned during Pass 1.
 func (r *Recovery) FrameCount() int {
 	return r.frameCount
+}
+
+// MaxLSN returns the highest valid frame sequence number (LSN) observed.
+func (r *Recovery) MaxLSN() uint32 {
+	return r.maxLSN
+}
+
+// RecoverWALFile inspects a WAL file on disk, verifies checksums, truncates any torn or
+// corrupted trailing data, and returns the recovery analysis.
+func RecoverWALFile(path string) (*Recovery, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &Recovery{truncatedOffset: -1}, nil
+		}
+		return nil, fmt.Errorf("read WAL file: %w", err)
+	}
+
+	rec := AnalyzeWAL(data)
+	if rec.TruncatedOffset() != -1 {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open WAL for truncate: %w", err)
+		}
+
+		if err := f.Truncate(rec.TruncatedOffset()); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("truncate WAL file: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("sync truncated WAL file: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("close truncated WAL file: %w", err)
+		}
+	}
+
+	return rec, nil
 }
 
 // ShouldReplay determines whether a frame should be replayed during Pass 2 (Redo).

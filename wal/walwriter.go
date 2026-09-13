@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"sync"
 
@@ -26,14 +27,51 @@ type Writer struct {
 }
 
 // OpenWriter opens or creates a WAL file for append-only frame writes.
+// If the file already exists with frames, it scans the existing frames, recovers
+// the highest LSN and write offset, and truncates any torn or corrupted trailing frames.
 func OpenWriter(path string) (*Writer, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open WAL writer: %w", err)
 	}
-	return &Writer{
+
+	w := &Writer{
 		file: f,
-	}, nil
+	}
+
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat WAL file: %w", err)
+	}
+
+	if fi.Size() == 0 {
+		return w, nil
+	}
+
+	data := make([]byte, fi.Size())
+	if _, err := io.ReadFull(f, data); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("read WAL file: %w", err)
+	}
+
+	rec := AnalyzeWAL(data)
+	if rec.TruncatedOffset() != -1 {
+		if err := f.Truncate(rec.TruncatedOffset()); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("truncate torn WAL: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("sync truncated WAL: %w", err)
+		}
+		w.offset = rec.TruncatedOffset()
+	} else {
+		w.offset = fi.Size()
+	}
+	w.lsn = rec.MaxLSN()
+
+	return w, nil
 }
 
 // LSN returns the current frame sequence number (number of frames appended).
@@ -160,6 +198,42 @@ func (w *Writer) Abort(txID uint32) error {
 	}
 
 	w.offset += int64(WALFrameHeaderSize)
+	return nil
+}
+
+// Truncate resizes the WAL file to the specified byte offset and updates the writer's offset.
+// If offset is 0, LSN is reset to 0. If offset > 0, LSN is recalibrated to match the highest
+// valid frame sequence number up to that offset.
+func (w *Writer) Truncate(offset int64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return ErrWALClosed
+	}
+	if offset < 0 {
+		return errors.New("negative WAL truncate offset")
+	}
+
+	if err := w.file.Truncate(offset); err != nil {
+		return fmt.Errorf("truncate WAL to offset %d: %w", offset, err)
+	}
+	if err := w.file.Sync(); err != nil {
+		return fmt.Errorf("sync WAL after truncate: %w", err)
+	}
+
+	w.offset = offset
+	if offset == 0 {
+		w.lsn = 0
+		return nil
+	}
+
+	buf := make([]byte, offset)
+	if _, err := w.file.ReadAt(buf, 0); err == nil {
+		rec := AnalyzeWAL(buf)
+		w.lsn = rec.MaxLSN()
+	}
+
 	return nil
 }
 

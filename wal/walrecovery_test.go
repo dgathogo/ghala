@@ -1,6 +1,8 @@
 package wal
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"zenithdb/page"
@@ -188,5 +190,73 @@ func TestWALRecovery_TornPayloadDoesNotPanic(t *testing.T) {
 	}
 	if rec.TruncatedOffset() != 0 {
 		t.Errorf("truncated offset = %d, expected 0", rec.TruncatedOffset())
+	}
+}
+
+func TestWALRecovery_MaxLSN(t *testing.T) {
+	frames := []struct {
+		frame   *Frame
+		payload []byte
+	}{
+		{frame: NewFrame(10, 1, 1, FrameTypePageWrite, 0), payload: nil},
+		{frame: NewFrame(25, 1, InvalidPageIDMarker, FrameTypeCommitMark, 0), payload: nil},
+	}
+	buf := buildWALBuffer(frames)
+	rec := AnalyzeWAL(buf)
+	if rec.MaxLSN() != 25 {
+		t.Fatalf("expected max LSN 25, got %d", rec.MaxLSN())
+	}
+}
+
+func TestWALRecovery_RecoverWALFile(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, "recover_test.wal")
+
+	// 1. Non-existent file returns clean recovery
+	rec, err := RecoverWALFile(walPath)
+	if err != nil {
+		t.Fatalf("RecoverWALFile on missing file failed: %v", err)
+	}
+	if rec.TruncatedOffset() != -1 {
+		t.Errorf("expected truncatedOffset -1, got %d", rec.TruncatedOffset())
+	}
+
+	// 2. File with valid frames + torn trailing bytes
+	f1 := NewFrame(1, 10, 1, FrameTypePageWrite, 4)
+	f2 := NewFrame(2, 10, InvalidPageIDMarker, FrameTypeCommitMark, 0)
+	validBuf := buildWALBuffer([]struct {
+		frame   *Frame
+		payload []byte
+	}{
+		{frame: f1, payload: []byte("data")},
+		{frame: f2, payload: nil},
+	})
+
+	corruptData := append(validBuf, []byte("garbage-torn-write")...)
+	if err := os.WriteFile(walPath, corruptData, 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	rec, err = RecoverWALFile(walPath)
+	if err != nil {
+		t.Fatalf("RecoverWALFile failed: %v", err)
+	}
+	if rec.FrameCount() != 2 {
+		t.Errorf("expected 2 frames, got %d", rec.FrameCount())
+	}
+	if rec.TruncatedOffset() != int64(len(validBuf)) {
+		t.Errorf("expected truncatedOffset %d, got %d", len(validBuf), rec.TruncatedOffset())
+	}
+	if !rec.IsCommitted(10) {
+		t.Errorf("Tx 10 should be committed")
+	}
+
+	// Verify file was truncated on disk
+	fi, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	if fi.Size() != int64(len(validBuf)) {
+		t.Errorf("file size on disk = %d, expected %d", fi.Size(), len(validBuf))
 	}
 }
