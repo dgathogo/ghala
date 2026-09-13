@@ -403,18 +403,6 @@ func (sp *SlottedPage) Compact() error {
 		binary.LittleEndian.PutUint16(tempBuf[offset+2:offset+4], slot.Length)
 	}
 
-	// Trim trailing deleted slots
-	for slotCount > 0 {
-		offset := SlottedHeaderSize + int(slotCount-1)*SlotSize
-		off := binary.LittleEndian.Uint16(tempBuf[offset : offset+2])
-		lenVal := binary.LittleEndian.Uint16(tempBuf[offset+2 : offset+4])
-		if off == 0 && lenVal == 0 {
-			slotCount--
-		} else {
-			break
-		}
-	}
-
 	binary.LittleEndian.PutUint16(tempBuf[2:4], slotCount)
 	binary.LittleEndian.PutUint16(tempBuf[4:6], currPayloadPtr)
 

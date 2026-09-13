@@ -265,6 +265,60 @@ func TestSlottedPage_DeleteAndCompact(t *testing.T) {
 	}
 }
 
+func TestSlottedPage_RowIDStabilityOnTrailingDeleteAndCompact(t *testing.T) {
+	sp := NewSlottedPage(PageTypeHeap)
+
+	s0, _ := sp.Insert([]byte("row 0"))
+	s1, _ := sp.Insert([]byte("row 1"))
+	s2, _ := sp.Insert([]byte("row 2 (trailing)"))
+
+	if s2 != 2 {
+		t.Fatalf("expected s2 to be slot 2, got %d", s2)
+	}
+
+	// Delete trailing slot 2
+	if err := sp.Delete(s2); err != nil {
+		t.Fatalf("delete s2 failed: %v", err)
+	}
+
+	// Compact page
+	if err := sp.Compact(); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+
+	// Slot count must remain 3 to preserve RowID stability
+	if sp.SlotCount() != 3 {
+		t.Fatalf("expected slot count to remain 3 after compact, got %d", sp.SlotCount())
+	}
+
+	// Get(2) must return ErrSlotDeleted, NOT ErrInvalidSlotIndex
+	if _, err := sp.Get(s2); !errors.Is(err, ErrSlotDeleted) {
+		t.Fatalf("expected ErrSlotDeleted for slot 2 after compact, got %v", err)
+	}
+
+	// Next insert must be assigned slot 3, NOT reusing deleted slot 2
+	s3, err := sp.Insert([]byte("row 3 (new row)"))
+	if err != nil {
+		t.Fatalf("insert s3 failed: %v", err)
+	}
+	if s3 != 3 {
+		t.Fatalf("expected new row to get slot 3, got %d (RowID reused!)", s3)
+	}
+
+	// Slot 2 must still be reported deleted
+	if _, err := sp.Get(s2); !errors.Is(err, ErrSlotDeleted) {
+		t.Fatalf("expected slot 2 to remain ErrSlotDeleted, got %v", err)
+	}
+
+	// Live slots must be intact
+	r0, _ := sp.Get(s0)
+	r1, _ := sp.Get(s1)
+	r3, _ := sp.Get(s3)
+	if string(r0) != "row 0" || string(r1) != "row 1" || string(r3) != "row 3 (new row)" {
+		t.Fatalf("row contents mismatch: %q, %q, %q", r0, r1, r3)
+	}
+}
+
 func TestSlottedPage_Update(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
 
