@@ -1,6 +1,7 @@
 package index
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,6 +94,52 @@ func TestDeferredQueue_CommitMovesToCommitted(t *testing.T) {
 	}
 	if q.CommittedCount() != 2 {
 		t.Errorf("committed count after commit = %d, expected 2", q.CommittedCount())
+	}
+}
+
+func TestDeferredQueue_CommitTxIDValidation(t *testing.T) {
+	dir := t.TempDir()
+	w, err := wal.OpenWriter(filepath.Join(dir, "test.wal"))
+	if err != nil {
+		t.Fatalf("OpenWriter failed: %v", err)
+	}
+	defer w.Close()
+
+	q := NewDeferredIndexQueue(w)
+
+	// 1. Commit with TxID 0 is rejected
+	_ = q.EnqueueInsert([]byte("k1"), page.NewRowID(1, 0))
+	if err := q.Commit(0); !errors.Is(err, ErrInvalidTxID) {
+		t.Fatalf("expected ErrInvalidTxID for Commit(0), got %v", err)
+	}
+	if q.SessionCount() != 1 {
+		t.Errorf("session count should remain 1 after rejected commit, got %d", q.SessionCount())
+	}
+	if q.CommittedCount() != 0 {
+		t.Errorf("committed count should remain 0 after rejected commit, got %d", q.CommittedCount())
+	}
+
+	// 2. SetTxID to 10 and commit with mismatched TxID 20 -> rejected
+	q.SetTxID(10)
+	if err := q.Commit(20); !errors.Is(err, ErrTransactionMismatch) {
+		t.Fatalf("expected ErrTransactionMismatch for Commit(20), got %v", err)
+	}
+	if q.SessionCount() != 1 {
+		t.Errorf("session count should remain 1 after mismatched commit, got %d", q.SessionCount())
+	}
+	if q.CommittedCount() != 0 {
+		t.Errorf("committed count should remain 0 after mismatched commit, got %d", q.CommittedCount())
+	}
+
+	// 3. Commit with matching TxID 10 -> succeeds
+	if err := q.Commit(10); err != nil {
+		t.Fatalf("Commit(10) with matching TxID failed: %v", err)
+	}
+	if q.SessionCount() != 0 {
+		t.Errorf("session count after valid commit = %d, expected 0", q.SessionCount())
+	}
+	if q.CommittedCount() != 1 {
+		t.Errorf("committed count after valid commit = %d, expected 1", q.CommittedCount())
 	}
 }
 

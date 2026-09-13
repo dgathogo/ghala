@@ -25,6 +25,14 @@ const (
 // ErrInvalidIndexChange indicates an index change buffer is malformed.
 var ErrInvalidIndexChange = errors.New("invalid index change encoding")
 
+var (
+	// ErrInvalidTxID indicates a transaction ID of 0 was provided for commit.
+	ErrInvalidTxID = errors.New("invalid transaction ID: must be non-zero")
+
+	// ErrTransactionMismatch indicates the commit txID does not match the active queue txID.
+	ErrTransactionMismatch = errors.New("transaction ID mismatch in index queue")
+)
+
 // Change represents a single deferred index operation (SPEC.md Section 4).
 //
 // Binary encoding (used in WAL Index Change Frames, Type 5):
@@ -205,9 +213,17 @@ func (q *DeferredIndexQueue) EnqueueDeleteTx(txID uint32, key []byte, rowID page
 }
 
 // Commit moves all uncommitted session changes to the global committed queue.
+// It verifies that txID is non-zero and matches the active transaction ID if one was set.
 func (q *DeferredIndexQueue) Commit(txID uint32) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if txID == 0 {
+		return ErrInvalidTxID
+	}
+	if q.txID != 0 && q.txID != txID {
+		return ErrTransactionMismatch
+	}
 
 	q.committedQueue = append(q.committedQueue, q.sessionQueue...)
 	q.sessionQueue = make([]Change, 0, 16)
