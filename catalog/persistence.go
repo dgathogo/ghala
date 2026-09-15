@@ -88,7 +88,17 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 6 (sys_enums) is initialized as empty slotted heap page for future user enums
+	// Page 6: sys_enums (one row per enum value)
+	sysEnumsPage := pages[SysEnumsPageID]
+	for _, et := range c.enumTypes {
+		for valueIndex, valueString := range et.Values {
+			rowBytes := encodeSysEnumsRow(et.EnumID, uint16(valueIndex), et.Name, valueString)
+			if _, err := sysEnumsPage.Insert(rowBytes); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	return pages, nil
 }
 
@@ -298,6 +308,58 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	cat.nextTypeID = maxTypeID + 1
 	if cat.nextTypeID < FirstUserTypeID {
 		cat.nextTypeID = FirstUserTypeID
+	}
+
+	// Load sys_enums (Page 6): one row per enum value, grouped by (enumID, name)
+	sysEnumsPage := pages[SysEnumsPageID]
+	enumSlots := sysEnumsPage.SlotCount()
+	var maxEnumID uint16
+	enumOrder := make([]uint16, 0, 8)
+	enumByName := make(map[uint16]*EnumTypeSchema, 8)
+	for i := range enumSlots {
+		row, err := sysEnumsPage.Get(i)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return nil, ErrCorruptedCatalog
+		}
+
+		enumID, valueIndex, enumName, valueString, err := decodeSysEnumsRow(row)
+		if err != nil {
+			return nil, err
+		}
+
+		et, ok := enumByName[enumID]
+		if !ok {
+			et = &EnumTypeSchema{
+				EnumID: enumID,
+				Name:   enumName,
+				Values: make([]string, 0, 4),
+			}
+			enumByName[enumID] = et
+			enumOrder = append(enumOrder, enumID)
+		}
+
+		// Expand value slice to fit the value index
+		for int(valueIndex) >= len(et.Values) {
+			et.Values = append(et.Values, "")
+		}
+		et.Values[valueIndex] = valueString
+
+		if enumID > maxEnumID {
+			maxEnumID = enumID
+		}
+	}
+
+	// Preserve registration order
+	for _, enumID := range enumOrder {
+		cat.enumTypes = append(cat.enumTypes, enumByName[enumID])
+	}
+
+	cat.nextEnumID = maxEnumID + 1
+	if cat.nextEnumID == 0 {
+		cat.nextEnumID = 1
 	}
 
 	cat.nextTableID = maxTableID + 1
@@ -531,6 +593,16 @@ func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []ColumnD
 	}
 
 	return typeID, name, fields, nil
+}
+
+// splitNUL splits a combined string on the first NUL separator byte.
+func splitNUL(s string) []string {
+	for i := range len(s) {
+		if s[i] == 0x00 {
+			return []string{s[:i], s[i+1:]}
+		}
+	}
+	return []string{s}
 }
 
 // IndexName returns the name of an index from the arena without allocations.

@@ -15,8 +15,10 @@ type Catalog struct {
 	columns        []ColumnSchema         // Flat array of column descriptors
 	indexes        []IndexSchema          // Flat array of index descriptors
 	compositeTypes []*CompositeTypeSchema // Registered composite type schemas
+	enumTypes      []*EnumTypeSchema      // Registered enum type schemas
 	nextTableID    uint32
 	nextTypeID     TypeID
+	nextEnumID     uint16
 	createdAt      time.Time
 }
 
@@ -28,8 +30,10 @@ func NewCatalog() *Catalog {
 		columns:        make([]ColumnSchema, 0, 128),
 		indexes:        make([]IndexSchema, 0, 32),
 		compositeTypes: make([]*CompositeTypeSchema, 0, 8),
+		enumTypes:      make([]*EnumTypeSchema, 0, 8),
 		nextTableID:    SysEnumsTableID + 1,
 		nextTypeID:     FirstUserTypeID,
+		nextEnumID:     1,
 	}
 
 	c.bootstrapSystemTables()
