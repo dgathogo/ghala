@@ -12,6 +12,16 @@ import (
 	"zenithdb/page"
 )
 
+// MaxWALFrameSize is the maximum size of a WAL frame (24-byte header + 8192-byte page payload).
+const MaxWALFrameSize = WALFrameHeaderSize + page.PageSize
+
+var walBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, MaxWALFrameSize)
+		return &buf
+	},
+}
+
 // ErrWALClosed indicates an operation was attempted on a closed WAL writer.
 var ErrWALClosed = errors.New("WAL writer is closed")
 
@@ -101,10 +111,15 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 	w.lsn++
 	frame.lsn = w.lsn
 
-	buf := page.GetBuffer()
-	defer page.PutBuffer(buf)
+	bufPtr, ok := walBufferPool.Get().(*[]byte)
+	if !ok {
+		b := make([]byte, MaxWALFrameSize)
+		bufPtr = &b
+	}
+	defer walBufferPool.Put(bufPtr)
+	buf := *bufPtr
 
-	if err := frame.Encode(buf[:], payload); err != nil {
+	if err := frame.Encode(buf, payload); err != nil {
 		return 0, fmt.Errorf("encode WAL frame: %w", err)
 	}
 
