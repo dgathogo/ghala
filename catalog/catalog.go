@@ -9,23 +9,27 @@ import (
 
 // Catalog manages schema metadata in memory with zero-GC overhead.
 type Catalog struct {
-	mu          sync.RWMutex
-	arena       []byte         // Contiguous string storage for table and column names
-	tables      []TableSchema  // Flat array of table descriptors
-	columns     []ColumnSchema // Flat array of column descriptors
-	indexes     []IndexSchema  // Flat array of index descriptors
-	nextTableID uint32
-	createdAt   time.Time
+	mu             sync.RWMutex
+	arena          []byte                 // Contiguous string storage for table and column names
+	tables         []TableSchema          // Flat array of table descriptors
+	columns        []ColumnSchema         // Flat array of column descriptors
+	indexes        []IndexSchema          // Flat array of index descriptors
+	compositeTypes []*CompositeTypeSchema // Registered composite type schemas
+	nextTableID    uint32
+	nextTypeID     TypeID
+	createdAt      time.Time
 }
 
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.
 func NewCatalog() *Catalog {
 	c := &Catalog{
-		arena:       make([]byte, 0, 4096),
-		tables:      make([]TableSchema, 0, 32),
-		columns:     make([]ColumnSchema, 0, 128),
-		indexes:     make([]IndexSchema, 0, 32),
-		nextTableID: SysEnumsTableID + 1,
+		arena:          make([]byte, 0, 4096),
+		tables:         make([]TableSchema, 0, 32),
+		columns:        make([]ColumnSchema, 0, 128),
+		indexes:        make([]IndexSchema, 0, 32),
+		compositeTypes: make([]*CompositeTypeSchema, 0, 8),
+		nextTableID:    SysEnumsTableID + 1,
+		nextTypeID:     FirstUserTypeID,
 	}
 
 	c.bootstrapSystemTables()

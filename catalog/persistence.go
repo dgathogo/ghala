@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/binary"
 	"errors"
+	"strings"
 	"time"
 
 	"zenithdb/page"
@@ -78,7 +79,16 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Pages 5 & 6 (sys_types and sys_enums) are initialized as empty slotted heap pages for future user types
+	// Page 5: sys_types
+	sysTypesPage := pages[SysTypesPageID]
+	for _, ct := range c.compositeTypes {
+		rowBytes := encodeSysTypesRow(ct.TypeID, ct.Name, ct.Fields)
+		if _, err := sysTypesPage.Insert(rowBytes); err != nil {
+			return nil, err
+		}
+	}
+
+	// Page 6 (sys_enums) is initialized as empty slotted heap page for future user enums
 	return pages, nil
 }
 
@@ -254,6 +264,40 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			RootPageID: rootPageID,
 			IsUnique:   isUnique,
 		})
+	}
+
+	// Load sys_types (Page 5)
+	sysTypesPage := pages[SysTypesPageID]
+	typesSlots := sysTypesPage.SlotCount()
+	var maxTypeID TypeID
+	for i := range typesSlots {
+		row, err := sysTypesPage.Get(i)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return nil, ErrCorruptedCatalog
+		}
+
+		typeID, name, fields, err := decodeSysTypesRow(row)
+		if err != nil {
+			return nil, err
+		}
+
+		cat.compositeTypes = append(cat.compositeTypes, &CompositeTypeSchema{
+			TypeID: typeID,
+			Name:   name,
+			Fields: fields,
+		})
+
+		if typeID > maxTypeID {
+			maxTypeID = typeID
+		}
+	}
+
+	cat.nextTypeID = maxTypeID + 1
+	if cat.nextTypeID < FirstUserTypeID {
+		cat.nextTypeID = FirstUserTypeID
 	}
 
 	cat.nextTableID = maxTableID + 1
@@ -442,6 +486,51 @@ func decodeSysIndexesRow(
 
 	name = string(row[29 : 29+nameLen])
 	return indexID, tableID, name, rootPageID, isUnique, nil
+}
+
+func encodeSysTypesRow(typeID TypeID, name string, fields []ColumnDef) []byte {
+	encodedFields := encodeCompositeFieldDefs(fields)
+	combined := name + "\x00" + encodedFields
+	nameLen := len(combined)
+	rowLen := 4 + 16 + nameLen
+	buf := make([]byte, rowLen)
+
+	buf[0] = 0x01
+	buf[1] = 0x00
+	//nolint:gosec // nameLen checked within uint16
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+
+	binary.LittleEndian.PutUint64(buf[4:12], uint64(typeID))
+	binary.LittleEndian.PutUint64(buf[12:20], uint64(len(fields)))
+
+	copy(buf[20:], combined)
+	return buf
+}
+
+func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []ColumnDef, err error) {
+	if len(row) < 20 {
+		return 0, "", nil, ErrCorruptedCatalog
+	}
+	if row[0] != 0x01 {
+		return 0, "", nil, ErrCorruptedCatalog
+	}
+
+	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
+	if len(row) < 20+nameLen {
+		return 0, "", nil, ErrCorruptedCatalog
+	}
+
+	//nolint:gosec // bounds checked
+	typeID = TypeID(binary.LittleEndian.Uint64(row[4:12]))
+
+	combined := string(row[20 : 20+nameLen])
+	parts := strings.SplitN(combined, "\x00", 2)
+	name = parts[0]
+	if len(parts) > 1 {
+		fields = decodeCompositeFieldDefs(parts[1])
+	}
+
+	return typeID, name, fields, nil
 }
 
 // IndexName returns the name of an index from the arena without allocations.
