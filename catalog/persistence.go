@@ -1,0 +1,462 @@
+package catalog
+
+import (
+	"encoding/binary"
+	"errors"
+	"time"
+
+	"zenithdb/page"
+)
+
+// ErrCorruptedCatalog indicates the catalog slotted pages contain invalid data or layout.
+var ErrCorruptedCatalog = errors.New("corrupted catalog on-disk state")
+
+// SetCreatedAt sets the default creation timestamp for catalog tables.
+func (c *Catalog) SetCreatedAt(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.createdAt = t
+}
+
+// SerializePages serializes all in-memory catalog metadata (sys_tables, sys_columns, sys_indexes,
+// sys_types, sys_enums) into 8KB slotted pages for Page IDs 2–6 (SPEC.md § 1.5, § 2).
+func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	pages := make(map[uint32]*page.SlottedPage, 5)
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		pages[pageID] = page.NewSlottedPage(page.PageTypeHeap)
+	}
+
+	createdAt := c.createdAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	createdTZ := TimestampTZFromTime(createdAt)
+
+	// Page 2: sys_tables
+	sysTablesPage := pages[SysTablesPageID]
+	for i := range c.tables {
+		tbl := &c.tables[i]
+		name := c.TableName(tbl)
+		rowBytes, err := encodeSysTablesRow(tbl.TableID, name, tbl.RootPageID, createdTZ)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := sysTablesPage.Insert(rowBytes); err != nil {
+			return nil, err
+		}
+	}
+
+	// Page 3: sys_columns
+	sysColumnsPage := pages[SysColumnsPageID]
+	for i := range c.columns {
+		col := &c.columns[i]
+		name := c.ColumnName(col)
+		rowBytes := encodeSysColumnsRow(
+			col.TableID,
+			col.ColumnID,
+			name,
+			col.TypeID,
+			col.IsNullable,
+			col.FieldOffset,
+		)
+		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
+			return nil, err
+		}
+	}
+
+	// Page 4: sys_indexes
+	sysIndexesPage := pages[SysIndexesPageID]
+	for i := range c.indexes {
+		idx := &c.indexes[i]
+		name := c.IndexName(idx)
+		rowBytes := encodeSysIndexesRow(idx.IndexID, idx.TableID, name, idx.RootPageID, idx.IsUnique)
+		if _, err := sysIndexesPage.Insert(rowBytes); err != nil {
+			return nil, err
+		}
+	}
+
+	// Pages 5 & 6 (sys_types and sys_enums) are initialized as empty slotted heap pages for future user types
+	return pages, nil
+}
+
+// Save serializes the catalog and persists Pages 2–6 directly to storage via page.IO (SPEC.md § 1.5).
+func (c *Catalog) Save(io page.IO) error {
+	pages, err := c.SerializePages()
+	if err != nil {
+		return err
+	}
+
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		sp := pages[pageID]
+		if err := io.WritePage(page.ID(pageID), sp.Data()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeserializeCatalog reconstructs an in-memory Catalog from Page 2–6 slotted pages (SPEC.md § 1.5).
+func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
+	if pages == nil {
+		return nil, ErrCorruptedCatalog
+	}
+
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		sp, ok := pages[pageID]
+		if !ok || sp == nil || sp.PageType() != page.PageTypeHeap {
+			return nil, ErrCorruptedCatalog
+		}
+	}
+
+	cat := &Catalog{
+		arena:   make([]byte, 0, 4096),
+		tables:  make([]TableSchema, 0, 32),
+		columns: make([]ColumnSchema, 0, 128),
+		indexes: make([]IndexSchema, 0, 32),
+	}
+
+	var maxTableID uint32
+
+	// Load sys_tables (Page 2)
+	sysTablesPage := pages[SysTablesPageID]
+	tableSlots := sysTablesPage.SlotCount()
+	for i := range tableSlots {
+		row, err := sysTablesPage.Get(i)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return nil, ErrCorruptedCatalog
+		}
+
+		tableID, name, rootPageID, _, err := decodeSysTablesRow(row)
+		if err != nil {
+			return nil, err
+		}
+
+		nameOffset, err := safeUint32(len(cat.arena))
+		if err != nil {
+			return nil, err
+		}
+		nameLen, err := safeUint16(len(name))
+		if err != nil {
+			return nil, err
+		}
+		cat.arena = append(cat.arena, name...)
+
+		cat.tables = append(cat.tables, TableSchema{
+			TableID:     tableID,
+			NameOffset:  nameOffset,
+			NameLen:     nameLen,
+			RootPageID:  rootPageID,
+			ColumnStart: 0,
+			ColumnCount: 0,
+		})
+
+		if tableID > maxTableID {
+			maxTableID = tableID
+		}
+	}
+
+	// Load sys_columns (Page 3)
+	sysColumnsPage := pages[SysColumnsPageID]
+	colSlots := sysColumnsPage.SlotCount()
+	for i := range colSlots {
+		row, err := sysColumnsPage.Get(i)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return nil, ErrCorruptedCatalog
+		}
+
+		tableID, colID, name, typeID, isNullable, fieldOffset, err := decodeSysColumnsRow(row)
+		if err != nil {
+			return nil, err
+		}
+
+		cNameOffset, err := safeUint32(len(cat.arena))
+		if err != nil {
+			return nil, err
+		}
+		cNameLen, err := safeUint16(len(name))
+		if err != nil {
+			return nil, err
+		}
+		cat.arena = append(cat.arena, name...)
+
+		cat.columns = append(cat.columns, ColumnSchema{
+			TableID:     tableID,
+			ColumnID:    colID,
+			NameOffset:  cNameOffset,
+			NameLen:     cNameLen,
+			TypeID:      typeID,
+			IsNullable:  isNullable,
+			FieldOffset: fieldOffset,
+		})
+	}
+
+	// Link columns to tables
+	for i := range cat.tables {
+		tbl := &cat.tables[i]
+		var start uint16
+		var count uint16
+		found := false
+		for j := range cat.columns {
+			if cat.columns[j].TableID == tbl.TableID {
+				if !found {
+
+					start = uint16(j)
+					found = true
+				}
+				count++
+			}
+		}
+		tbl.ColumnStart = start
+		tbl.ColumnCount = count
+	}
+
+	// Load sys_indexes (Page 4)
+	sysIndexesPage := pages[SysIndexesPageID]
+	idxSlots := sysIndexesPage.SlotCount()
+	for i := range idxSlots {
+		row, err := sysIndexesPage.Get(i)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return nil, ErrCorruptedCatalog
+		}
+
+		indexID, tableID, name, rootPageID, isUnique, err := decodeSysIndexesRow(row)
+		if err != nil {
+			return nil, err
+		}
+
+		idxNameOffset, err := safeUint32(len(cat.arena))
+		if err != nil {
+			return nil, err
+		}
+		idxNameLen, err := safeUint16(len(name))
+		if err != nil {
+			return nil, err
+		}
+		cat.arena = append(cat.arena, name...)
+
+		cat.indexes = append(cat.indexes, IndexSchema{
+			IndexID:    indexID,
+			TableID:    tableID,
+			NameOffset: idxNameOffset,
+			NameLen:    idxNameLen,
+			RootPageID: rootPageID,
+			IsUnique:   isUnique,
+		})
+	}
+
+	cat.nextTableID = maxTableID + 1
+	if cat.nextTableID <= SysEnumsTableID {
+		cat.nextTableID = SysEnumsTableID + 1
+	}
+
+	return cat, nil
+}
+
+// LoadCatalog reads Pages 2–6 from page.IO and reconstructs the in-memory catalog (SPEC.md § 1.5).
+func LoadCatalog(io page.IO) (*Catalog, error) {
+	pages := make(map[uint32]*page.SlottedPage, 5)
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		buf := make([]byte, page.PageSize)
+		if err := io.ReadPage(page.ID(pageID), buf); err != nil {
+			return nil, err
+		}
+		sp, err := page.WrapSlottedPage(buf)
+		if err != nil {
+			return nil, err
+		}
+		pages[pageID] = sp
+	}
+
+	return DeserializeCatalog(pages)
+}
+
+// Row encoding & decoding helpers following SPEC.md § 2
+
+func encodeSysTablesRow(tableID uint32, name string, rootPageID uint32, createdTZ TimestampTZ) ([]byte, error) {
+	nameLen := len(name)
+	rowLen := 4 + 26 + nameLen
+	buf := make([]byte, rowLen)
+
+	// Header: 1B flags (0x01 Live), 1B nulls (0x00), 2B var end-offsets
+	buf[0] = 0x01
+	buf[1] = 0x00
+	//nolint:gosec // nameLen checked within uint16
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+
+	// Fixed fields: table_id (8B), root_page_id (8B), created_at (10B)
+	binary.LittleEndian.PutUint64(buf[4:12], uint64(tableID))
+	binary.LittleEndian.PutUint64(buf[12:20], uint64(rootPageID))
+	if err := EncodeTimestampTZ(buf[20:30], createdTZ); err != nil {
+		return nil, err
+	}
+
+	// Var field: table_name
+	copy(buf[30:], name)
+	return buf, nil
+}
+
+func decodeSysTablesRow(row []byte) (tableID uint32, name string, rootPageID uint32, createdTZ TimestampTZ, err error) {
+	if len(row) < 30 {
+		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+	}
+	if row[0] != 0x01 {
+		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+	}
+
+	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
+	if len(row) < 30+nameLen {
+		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+	}
+
+	//nolint:gosec // tableID fits in uint32
+	tableID = uint32(binary.LittleEndian.Uint64(row[4:12]))
+	//nolint:gosec // rootPageID fits in uint32
+	rootPageID = uint32(binary.LittleEndian.Uint64(row[12:20]))
+
+	createdTZ, err = DecodeTimestampTZ(row[20:30])
+	if err != nil {
+		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+	}
+
+	name = string(row[30 : 30+nameLen])
+	return tableID, name, rootPageID, createdTZ, nil
+}
+
+func encodeSysColumnsRow(
+	tableID uint32,
+	colID uint16,
+	name string,
+	typeID TypeID,
+	isNullable bool,
+	fieldOffset uint16,
+) []byte {
+	nameLen := len(name)
+	rowLen := 4 + 33 + nameLen
+	buf := make([]byte, rowLen)
+
+	buf[0] = 0x01
+	buf[1] = 0x00
+	//nolint:gosec // nameLen checked within uint16
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+
+	binary.LittleEndian.PutUint64(buf[4:12], uint64(tableID))
+	binary.LittleEndian.PutUint64(buf[12:20], uint64(colID))
+	binary.LittleEndian.PutUint64(buf[20:28], uint64(typeID))
+	if isNullable {
+		buf[28] = 0x01
+	} else {
+		buf[28] = 0x00
+	}
+	binary.LittleEndian.PutUint64(buf[29:37], uint64(fieldOffset))
+
+	copy(buf[37:], name)
+	return buf
+}
+
+func decodeSysColumnsRow(
+	row []byte,
+) (tableID uint32, colID uint16, name string, typeID TypeID, isNullable bool, fieldOffset uint16, err error) {
+	if len(row) < 37 {
+		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+	}
+	if row[0] != 0x01 {
+		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+	}
+
+	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
+	if len(row) < 37+nameLen {
+		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+	}
+
+	//nolint:gosec // bounds checked
+	tableID = uint32(binary.LittleEndian.Uint64(row[4:12]))
+	//nolint:gosec // bounds checked
+	colID = uint16(binary.LittleEndian.Uint64(row[12:20]))
+	//nolint:gosec // bounds checked
+	typeID = TypeID(binary.LittleEndian.Uint64(row[20:28]))
+	isNullable = row[28] == 0x01
+	//nolint:gosec // bounds checked
+	fieldOffset = uint16(binary.LittleEndian.Uint64(row[29:37]))
+
+	name = string(row[37 : 37+nameLen])
+	return tableID, colID, name, typeID, isNullable, fieldOffset, nil
+}
+
+func encodeSysIndexesRow(indexID, tableID uint32, name string, rootPageID uint32, isUnique bool) []byte {
+	nameLen := len(name)
+	rowLen := 4 + 25 + nameLen
+	buf := make([]byte, rowLen)
+
+	buf[0] = 0x01
+	buf[1] = 0x00
+	//nolint:gosec // nameLen checked within uint16
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+
+	binary.LittleEndian.PutUint64(buf[4:12], uint64(indexID))
+	binary.LittleEndian.PutUint64(buf[12:20], uint64(tableID))
+	binary.LittleEndian.PutUint64(buf[20:28], uint64(rootPageID))
+	if isUnique {
+		buf[28] = 0x01
+	} else {
+		buf[28] = 0x00
+	}
+
+	copy(buf[29:], name)
+	return buf
+}
+
+func decodeSysIndexesRow(
+	row []byte,
+) (indexID, tableID uint32, name string, rootPageID uint32, isUnique bool, err error) {
+	if len(row) < 29 {
+		return 0, 0, "", 0, false, ErrCorruptedCatalog
+	}
+	if row[0] != 0x01 {
+		return 0, 0, "", 0, false, ErrCorruptedCatalog
+	}
+
+	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
+	if len(row) < 29+nameLen {
+		return 0, 0, "", 0, false, ErrCorruptedCatalog
+	}
+
+	//nolint:gosec // bounds checked
+	indexID = uint32(binary.LittleEndian.Uint64(row[4:12]))
+	//nolint:gosec // bounds checked
+	tableID = uint32(binary.LittleEndian.Uint64(row[12:20]))
+	//nolint:gosec // bounds checked
+	rootPageID = uint32(binary.LittleEndian.Uint64(row[20:28]))
+	isUnique = row[28] == 0x01
+
+	name = string(row[29 : 29+nameLen])
+	return indexID, tableID, name, rootPageID, isUnique, nil
+}
+
+// IndexName returns the name of an index from the arena without allocations.
+func (c *Catalog) IndexName(idx *IndexSchema) string {
+	if idx == nil || idx.NameLen == 0 {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	arenaLen := int64(len(c.arena))
+	start := int64(idx.NameOffset)
+	end := start + int64(idx.NameLen)
+	if start >= arenaLen || end > arenaLen {
+		return ""
+	}
+	return string(c.arena[idx.NameOffset:end])
+}

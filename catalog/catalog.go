@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -14,6 +15,7 @@ type Catalog struct {
 	columns     []ColumnSchema // Flat array of column descriptors
 	indexes     []IndexSchema  // Flat array of index descriptors
 	nextTableID uint32
+	createdAt   time.Time
 }
 
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.
