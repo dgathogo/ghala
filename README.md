@@ -1,6 +1,6 @@
 # ZenithDB
 
-ZenithDB is a lightweight, zero-dependency, local-first SQL database engine written in pure Go (`CGO_ENABLED=0`). It provides an embedded relational storage engine through Go’s standard `database/sql/driver` interface, featuring a 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID guarantees, and lock-free page directory reads with Epoch-based memory reclamation.
+ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended bracket DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface as well as a direct programmatic Go query builder, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
 
 ---
 
@@ -10,7 +10,9 @@ ZenithDB is a lightweight, zero-dependency, local-first SQL database engine writ
 * **Slotted-Page Architecture:** 8KB fixed-size disk pages with self-contained row offsets, single-hop row forwarding, and memory-arena-backed catalog metadata.
 * **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums and two-pass crash recovery (Analysis + Redo).
 * **Concurrent Readers:** Lock-free Page Directory reads (`atomic.Pointer`) paired with CoW updates and Epoch-based memory reclamation.
-* **Rich Data Types:** Full support for standard primitives (`INT`, `TEXT`, `TIMESTAMP`, `DECIMAL`), binary `JSONB`, non-indexing `NULL`s, and flattened user-defined composite types (`CREATE TYPE`).
+* **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
+* **Extended Declarative DDL & DML:** Native bracket syntax for custom enums (`create enum [...]`), composite types (`create type [...]`), tables (`create table [...]`), and pipelined mutations (`insert`, `update`, `delete`).
+* **Programmatic Go API:** In addition to PRQL string queries, construct zero-allocation query plans directly in Go using a typed builder (`db.From("users").Filter(...)`).
 * **Deferred Secondary Indexes:** Asynchronous B+Tree index operations backed by local session queues and WAL-logged change frames.
 * **Local Telemetry & Observability:** Zero outbound network calls; exposes structured engine metrics via `log/slog` or an in-memory `TelemetrySnapshot`.
 
@@ -59,26 +61,44 @@ func main() {
 	}
 	defer db.Close()
 
-	// 1. Create a composite type and a table
+	// 1. Create enum, composite type, and table using PRQL extended DDL
 	_, err = db.Exec(`
-		CREATE TYPE address (street TEXT, zip INT);
-		CREATE TABLE users (id INT, name VARCHAR, location address);
+		create enum UserRole [ 'admin', 'member', 'guest' ]
+
+		create type Address [
+			street: string,
+			zip: int64
+		]
+
+		create table users [
+			id: int64 primary_key,
+			name: string not_null,
+			role: UserRole,
+			location: Address
+		]
 	`)
 	if err != nil {
 		log.Fatalf("DDL execution failed: %v", err)
 	}
 
 	// 2. Insert records using positional parameters
-	_, err = db.Exec(
-		`INSERT INTO users (id, name, location) VALUES ($1, $2, $3)`,
-		1, "Jane Doe", Address{Street: "123 Main St", Zip: 95110},
-	)
+	_, err = db.Exec(`
+		insert users [
+			{ id: $1, name: "Jane Doe", role: "admin", location: $2 }
+		]
+	`, 1, Address{Street: "123 Main St", Zip: 95110})
 	if err != nil {
 		log.Fatalf("insert failed: %v", err)
 	}
 
-	// 3. Query flattened fields using dot notation
-	rows, err := db.Query(`SELECT id, name, location.street, location.zip FROM users WHERE location.zip = $1`, 95110)
+	// 3. Query flattened fields using a PRQL pipeline with dot notation
+	rows, err := db.Query(`
+		from users
+		filter location.zip == $1
+		select { id, name, location.street, location.zip }
+		sort { id }
+		take 10
+	`, 95110)
 	if err != nil {
 		log.Fatalf("query failed: %v", err)
 	}
@@ -96,39 +116,117 @@ func main() {
 ```
 
 
-## Type System & SQL Surface
+## PRQL & Extended Language Surface
 
-### Supported Data Types
+ZenithDB uses **PRQL** for queries, paired with a declarative bracket syntax for schema definitions (DDL) and mutations (DML).
 
-| Type | On-Disk Format | Details |
-| --- | --- | --- |
-| `INT` / `BIGINT` | Int64 (8 bytes) | Signed 64-bit integer (Little-Endian). |
-| `DOUBLE` | Float64 (8 bytes) | IEEE 754 in heap; Memcomparable Big-Endian in B+Tree keys. |
-| `VARCHAR` / `TEXT` | `uint16` len + UTF-8 | Variable length payload. Length 0 is distinct from `NULL`. |
-| `TIMESTAMP WITH TZ` | Int64 nanos + Int16 offset | UTC nanoseconds + minute zone offset (-1439 to 1439). |
-| `DECIMAL` | Int64 value + Int8 scale | Scaled precise decimal representation (*Value* x 10^-*Scale*). |
-| `JSON` / `JSONB` | Binary JSONB | Structured, deduplicated binary tree format (PostgreSQL-compatible). |
-| `Composite Types` | Flattened Fields | Defined via `CREATE TYPE`; flattened into contiguous heap offsets. |
-| `ENUM` | Enum ID (INT) | Predefined type constants stored in the system catalog, accessible via `CREATE TYPE` or direct enum references. |
+### Language Design Principles
+* **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
+* **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
+* **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
 
-### Supported Syntax
+### PRQL Query Examples
 
-```sql
--- DDL
-CREATE TYPE address (street TEXT, zip INT);
-CREATE TABLE users (id INT, name VARCHAR, location address);
-CREATE INDEX idx_user_zip ON users(location.zip);
-ALTER TABLE users ADD COLUMN age INT;
+```prql
+# 1. Pipelined filtering, projection, and pagination
+from users
+filter status == "active" and age >= 18
+select { id, name, email, location.city }
+sort { id, -created_at }
+take 20
 
--- DML & Queries
-INSERT INTO users (id, name, location) VALUES ($1, $2, $3);
-UPDATE users SET name = $1 WHERE id = $2;
-SELECT id, location.street FROM users WHERE location.zip = $1 ORDER BY id LIMIT 10;
+# 2. Inline transforms with pipe operators
+from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 
--- Maintenance
-PRAGMA checkpoint;
-FLUSH INDEXES;
+# 3. Joins
+from users
+join profiles [on: id == profiles.user_id, side: left]
+select { id, name, profiles.bio }
+```
 
+### Programmatic Go Query Builder Examples
+
+You can also construct and execute queries programmatically in pure Go without string parsing overhead:
+
+```go
+// 1. Pipelined filtering, projection, and pagination
+rows, err := db.From("users").
+    Filter(prql.Eq("status", "active")).
+    Select("id", "name", "location.city").
+    Sort("id").
+    Take(20).
+    Execute(ctx)
+
+// 2. Computed fields with Derive
+rows, err := db.From("orders").
+    Derive(prql.Assign("discounted_price", prql.Mul("price", 0.9))).
+    Filter(prql.Gt("discounted_price", 50.0)).
+    Execute(ctx)
+
+// 3. Joins
+rows, err := db.From("users").
+    Join("profiles", prql.Eq("id", "profiles.user_id"), prql.LeftJoin).
+    Select("id", "name", "profiles.bio").
+    Execute(ctx)
+```
+
+### Extended DDL (Schema Definition)
+
+```prql
+# Enum definition
+create enum UserRole [
+  'admin',
+  'member',
+  'guest'
+]
+
+# Composite / Struct type definition
+create type Address [
+  street: string,
+  city: string,
+  zip: int64
+]
+
+# Table with primary key, not-null constraints, and custom types
+create table users [
+  id: int64 primary_key,
+  name: string not_null,
+  role: UserRole,
+  location: Address,
+  created_at: timestamp
+]
+
+# Secondary Index
+create index idx_user_zip on users [ location.zip ]
+
+# Drops
+drop index idx_user_zip
+drop table users
+```
+
+### Extended DML (Mutations)
+
+```prql
+# Insert rows
+insert users [
+  { id: $1, name: "Alice", role: "admin", location: $2 }
+]
+
+# Pipeline-driven Update
+from users | filter id == $1 | update { status: "inactive" }
+
+# Pipeline-driven Delete
+from users | filter id == $1 | delete
+```
+
+### Administrative Statements
+
+```prql
+checkpoint
+flush indexes
+begin
+commit
+rollback
 ```
 
 ---
