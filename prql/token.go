@@ -1,0 +1,204 @@
+package prql
+
+import "fmt"
+
+// TokenType enumerates PRQL and extended DDL/DML token types.
+type TokenType uint8
+
+const (
+	TokenEOF TokenType = iota
+	TokenIllegal
+	TokenNewline
+
+	// Literals and identifiers
+	TokenIdentifier
+	TokenKeyword
+	TokenString
+	TokenNumber
+	TokenDate
+	TokenBlob
+	TokenParam
+
+	// Punctuation & Delimiters
+	TokenPipe   // |
+	TokenLBrack // [
+	TokenRBrack // ]
+	TokenLBrace // {
+	TokenRBrace // }
+	TokenLParen // (
+	TokenRParen // )
+	TokenColon  // :
+	TokenComma  // ,
+	TokenDot    // .
+
+	// Operators
+	TokenEq      // ==
+	TokenNeq     // !=
+	TokenLt      // <
+	TokenLte     // <=
+	TokenGt      // >
+	TokenGte     // >=
+	TokenAssign  // =
+	TokenPlus    // +
+	TokenMinus   // -
+	TokenStar    // *
+	TokenSlash   // /
+	TokenPercent // %
+	TokenAnd     // &&
+	TokenOr      // ||
+	TokenNot     // !
+)
+
+// Pos describes a source position (1-based line and column, 0-based byte offset).
+type Pos struct {
+	Offset int
+	Line   int
+	Column int
+}
+
+func (p Pos) String() string {
+	return fmt.Sprintf("%d:%d", p.Line, p.Column)
+}
+
+// Token represents a lexical token with its type, string literal, and position.
+type Token struct {
+	Type    TokenType
+	Literal string
+	Pos     Pos
+}
+
+func (t Token) String() string {
+	return fmt.Sprintf("Token(%s, %q, %s)", t.Type, t.Literal, t.Pos)
+}
+
+// String returns a human-readable name for the TokenType.
+func (t TokenType) String() string {
+	switch t {
+	case TokenEOF:
+		return "EOF"
+	case TokenIllegal:
+		return "ILLEGAL"
+	case TokenNewline:
+		return "NEWLINE"
+	case TokenIdentifier:
+		return "IDENT"
+	case TokenKeyword:
+		return "KEYWORD"
+	case TokenString:
+		return "STRING"
+	case TokenNumber:
+		return "NUMBER"
+	case TokenDate:
+		return "DATE"
+	case TokenBlob:
+		return "BLOB"
+	case TokenParam:
+		return "PARAM"
+	case TokenPipe:
+		return "PIPE"
+	case TokenLBrack:
+		return "LBRACK"
+	case TokenRBrack:
+		return "RBRACK"
+	case TokenLBrace:
+		return "LBRACE"
+	case TokenRBrace:
+		return "RBRACE"
+	case TokenLParen:
+		return "LPAREN"
+	case TokenRParen:
+		return "RPAREN"
+	case TokenColon:
+		return "COLON"
+	case TokenComma:
+		return "COMMA"
+	case TokenDot:
+		return "DOT"
+	case TokenEq:
+		return "EQ"
+	case TokenNeq:
+		return "NEQ"
+	case TokenLt:
+		return "LT"
+	case TokenLte:
+		return "LTE"
+	case TokenGt:
+		return "GT"
+	case TokenGte:
+		return "GTE"
+	case TokenAssign:
+		return "ASSIGN"
+	case TokenPlus:
+		return "PLUS"
+	case TokenMinus:
+		return "MINUS"
+	case TokenStar:
+		return "STAR"
+	case TokenSlash:
+		return "SLASH"
+	case TokenPercent:
+		return "PERCENT"
+	case TokenAnd:
+		return "AND"
+	case TokenOr:
+		return "OR"
+	case TokenNot:
+		return "NOT"
+	default:
+		return fmt.Sprintf("TokenType(%d)", uint8(t))
+	}
+}
+
+// keywords maps lowercased keywords to true.
+var keywords = map[string]bool{
+	// Pipeline transforms
+	"from":   true,
+	"filter": true,
+	"select": true,
+	"derive": true,
+	"sort":   true,
+	"take":   true,
+	"join":   true,
+	"side":   true,
+	"on":     true,
+
+	// DDL statements & attributes
+	"create":      true,
+	"enum":        true,
+	"type":        true,
+	"table":       true,
+	"index":       true,
+	"drop":        true,
+	"primary_key": true,
+	"not_null":    true,
+	"unique":      true,
+
+	// DML statements
+	"insert": true,
+	"update": true,
+	"delete": true,
+
+	// Transaction & Session
+	"begin":      true,
+	"commit":     true,
+	"rollback":   true,
+	"flush":      true,
+	"checkpoint": true,
+
+	// Logical & Literal constants
+	"and":   true,
+	"or":    true,
+	"not":   true,
+	"true":  true,
+	"false": true,
+	"null":  true,
+	"as":    true,
+}
+
+// LookupKeyword returns TokenKeyword if the literal is a keyword, else TokenIdentifier.
+func LookupKeyword(ident string) TokenType {
+	if keywords[ident] {
+		return TokenKeyword
+	}
+	return TokenIdentifier
+}

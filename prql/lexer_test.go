@@ -1,0 +1,298 @@
+package prql
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestLexerPipelineInline(t *testing.T) {
+	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := []struct {
+		typ TokenType
+		lit string
+	}{
+		{TokenKeyword, "from"},
+		{TokenIdentifier, "users"},
+		{TokenPipe, "|"},
+		{TokenKeyword, "filter"},
+		{TokenIdentifier, "status"},
+		{TokenEq, "=="},
+		{TokenString, "active"},
+		{TokenPipe, "|"},
+		{TokenKeyword, "select"},
+		{TokenLBrace, "{"},
+		{TokenIdentifier, "id"},
+		{TokenComma, ","},
+		{TokenIdentifier, "name"},
+		{TokenComma, ","},
+		{TokenIdentifier, "location"},
+		{TokenDot, "."},
+		{TokenIdentifier, "city"},
+		{TokenRBrace, "}"},
+		{TokenPipe, "|"},
+		{TokenKeyword, "take"},
+		{TokenNumber, "10"},
+	}
+
+	if len(tokens) != len(expected) {
+		t.Fatalf("token count mismatch: got %d, want %d", len(tokens), len(expected))
+	}
+
+	for i, exp := range expected {
+		if tokens[i].Type != exp.typ {
+			t.Errorf("[%d] type mismatch: got %v, want %v (literal %q)", i, tokens[i].Type, exp.typ, tokens[i].Literal)
+		}
+		if tokens[i].Literal != exp.lit {
+			t.Errorf("[%d] literal mismatch: got %q, want %q", i, tokens[i].Literal, exp.lit)
+		}
+	}
+}
+
+func TestLexerPipelineMultiline(t *testing.T) {
+	input := "from users\nfilter status == 'active'\nselect { id, name }\ntake 10"
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// In multiline pipeline outside brackets, newlines separate transforms
+	expectedTypes := []TokenType{
+		TokenKeyword, TokenIdentifier, TokenNewline,
+		TokenKeyword, TokenIdentifier, TokenEq, TokenString, TokenNewline,
+		TokenKeyword, TokenLBrace, TokenIdentifier, TokenComma, TokenIdentifier, TokenRBrace, TokenNewline,
+		TokenKeyword, TokenNumber,
+	}
+
+	if len(tokens) != len(expectedTypes) {
+		t.Fatalf("token count mismatch: got %d, want %d", len(tokens), len(expectedTypes))
+	}
+
+	for i, typ := range expectedTypes {
+		if tokens[i].Type != typ {
+			t.Errorf("[%d] got %v, want %v (%q)", i, tokens[i].Type, typ, tokens[i].Literal)
+		}
+	}
+}
+
+func TestLexerDDLExtensions(t *testing.T) {
+	input := `
+create enum UserRole [
+  'admin',
+  'member',
+  'guest'
+]
+
+create type Address [
+  street: string,
+  city: string,
+  zip: int32
+]
+
+create table Users [
+  id: uuid primary_key,
+  role: UserRole,
+  location: Address
+]
+
+create index idx_users_role on users [ role ]
+drop table users
+drop index idx_users_role
+`
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Verify key tokens exist in stream
+	foundEnum := false
+	foundType := false
+	foundTable := false
+	foundIndex := false
+	foundDrop := false
+
+	for _, tok := range tokens {
+		switch tok.Literal {
+		case "enum":
+			foundEnum = true
+		case "type":
+			foundType = true
+		case "table":
+			foundTable = true
+		case "index":
+			foundIndex = true
+		case "drop":
+			foundDrop = true
+		}
+	}
+
+	if !foundEnum || !foundType || !foundTable || !foundIndex || !foundDrop {
+		t.Errorf("missing DDL keywords: enum=%v, type=%v, table=%v, index=%v, drop=%v",
+			foundEnum, foundType, foundTable, foundIndex, foundDrop)
+	}
+}
+
+func TestLexerDMLExtensions(t *testing.T) {
+	input := `
+insert users [ { id: $1, name: "Alice" } ]
+from users | filter id == $1 | update { status: "inactive" }
+from users | filter id == $1 | delete
+`
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	hasParam := false
+	hasUpdate := false
+	hasDelete := false
+	hasInsert := false
+
+	for _, tok := range tokens {
+		if tok.Type == TokenParam && tok.Literal == "$1" {
+			hasParam = true
+		}
+		if tok.Type == TokenKeyword && tok.Literal == "update" {
+			hasUpdate = true
+		}
+		if tok.Type == TokenKeyword && tok.Literal == "delete" {
+			hasDelete = true
+		}
+		if tok.Type == TokenKeyword && tok.Literal == "insert" {
+			hasInsert = true
+		}
+	}
+
+	if !hasParam || !hasUpdate || !hasDelete || !hasInsert {
+		t.Errorf("missing DML elements: param=%v, update=%v, delete=%v, insert=%v",
+			hasParam, hasUpdate, hasDelete, hasInsert)
+	}
+}
+
+func TestLexerOperatorsAndLiterals(t *testing.T) {
+	input := `== != <= >= < > = + - * / % && || ! @2026-09-15 @2026-09-15T12:00:00Z 123 45.67 ` + "`blobdata`" + ` # comment`
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expectedTypes := []TokenType{
+		TokenEq, TokenNeq, TokenLte, TokenGte, TokenLt, TokenGt,
+		TokenAssign, TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
+		TokenAnd, TokenOr, TokenNot,
+		TokenDate, TokenDate,
+		TokenNumber, TokenNumber,
+		TokenBlob,
+	}
+
+	if len(tokens) != len(expectedTypes) {
+		t.Fatalf("count mismatch: got %d, want %d", len(tokens), len(expectedTypes))
+	}
+
+	for i, typ := range expectedTypes {
+		if tokens[i].Type != typ {
+			t.Errorf("[%d] got %v, want %v (%q)", i, tokens[i].Type, typ, tokens[i].Literal)
+		}
+	}
+}
+
+func TestLexerErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantErr error
+	}{
+		{"unterminated double string", `"hello world`, ErrUnterminatedString},
+		{"unterminated single string", `'hello world`, ErrUnterminatedString},
+		{"unterminated blob", "`blob", ErrUnterminatedBlob},
+		{"invalid date", "@", ErrInvalidDate},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := TokenizeAll(tt.input)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got error %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLexerPositions(t *testing.T) {
+	input := "from users\nfilter id == 1"
+	l := NewLexer(input)
+
+	tok1, _ := l.NextToken()
+	if tok1.Literal != "from" || tok1.Pos.Line != 1 || tok1.Pos.Column != 1 {
+		t.Errorf("tok1 pos mismatch: %v", tok1)
+	}
+
+	tok2, _ := l.NextToken()
+	if tok2.Literal != "users" || tok2.Pos.Line != 1 || tok2.Pos.Column != 6 {
+		t.Errorf("tok2 pos mismatch: %v", tok2)
+	}
+
+	tok3, _ := l.NextToken()
+	if tok3.Type != TokenNewline {
+		t.Errorf("tok3 newline mismatch: %v", tok3)
+	}
+
+	tok4, _ := l.NextToken()
+	if tok4.Literal != "filter" || tok4.Pos.Line != 2 || tok4.Pos.Column != 1 {
+		t.Errorf("tok4 pos mismatch: %v", tok4)
+	}
+}
+
+func TestAllTokenTypesString(t *testing.T) {
+	for i := uint8(0); i <= uint8(TokenNot)+2; i++ {
+		str := TokenType(i).String()
+		if str == "" {
+			t.Errorf("token type %d has empty string", i)
+		}
+	}
+}
+
+func TestLexerStringEscapes(t *testing.T) {
+	input := "\"hello\\nworld\\t\\r\\\\'\\\"\""
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(tokens) != 1 || tokens[0].Type != TokenString {
+		t.Fatalf("unexpected tokens: %v", tokens)
+	}
+	expected := "hello\nworld\t\r\\'\""
+	if tokens[0].Literal != expected {
+		t.Errorf("literal mismatch: got %q, want %q", tokens[0].Literal, expected)
+	}
+}
+
+func TestLexerEdgeCases(t *testing.T) {
+	// Single '&' is illegal
+	toks, err := TokenizeAll("&")
+	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
+		t.Errorf("expected TokenIllegal for '&', got %v, err: %v", toks, err)
+	}
+
+	// Single '$' without digits is illegal
+	toks, err = TokenizeAll("$")
+	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
+		t.Errorf("expected TokenIllegal for '$', got %v, err: %v", toks, err)
+	}
+
+	// Unknown character (e.g. ~)
+	toks, err = TokenizeAll("~")
+	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
+		t.Errorf("expected TokenIllegal for '~', got %v, err: %v", toks, err)
+	}
+
+	// Closing brackets without opening
+	toks, err = TokenizeAll("] } )")
+	if err != nil || len(toks) != 3 {
+		t.Errorf("unexpected tokens for closing brackets: %v, err: %v", toks, err)
+	}
+}
