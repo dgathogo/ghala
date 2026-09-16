@@ -60,7 +60,7 @@ type Token struct {
 	Pos  int
 }
 
-// Lexer tokenizes a SQL statement into a stream of tokens (SPEC.md Section 6).
+// Lexer tokenizes a SQL statement into a stream of tokens.
 type Lexer struct {
 	input []byte
 	pos   int
@@ -186,7 +186,7 @@ func (lx *Lexer) Next() (Token, error) {
 		return lx.lexString(start)
 	}
 
-	// Double-quoted identifier (case-preserving, SPEC.md / PostgreSQL standard)
+	// Double-quoted identifier (case-preserving, PostgreSQL standard)
 	if c == '"' {
 		return lx.lexQuotedIdentifier(start)
 	}

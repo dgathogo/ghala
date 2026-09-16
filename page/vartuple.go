@@ -7,7 +7,7 @@ import (
 
 const (
 	// MaxVarFields is the maximum number of variable-length columns supported by a single row header.
-	// Derived from SPEC.md: max 32-byte header for 100 leaf fields / 10 var fields.
+	// Max 32-byte header for 100 leaf fields / 10 var fields.
 	MaxVarFields = 10
 )
 
@@ -17,7 +17,7 @@ var ErrInvalidVarTupleSize = errors.New("buffer size is smaller than required va
 // VarTuple manages the end-offset header array for variable-length columns in a heap record.
 //
 // For every variable-length leaf column, a 2-byte end-offset (uint16) is stored relative to the
-// start of the data payload (SPEC.md Section 2):
+// start of the data payload:
 //   - To read field i: start = end_offset[i-1] (or 0 for the first field), end = end_offset[i].
 //   - The last field's end boundary is self-contained (no lookup of payload_length required).
 //

@@ -22,7 +22,7 @@ const (
 
 	// ReservedPageCount is the total number of reserved system pages (Pages 0-6: Page 0 Header,
 	// Page 1 Catalog Root, Pages 2-6 System Catalog Tables: sys_tables, sys_columns, sys_indexes,
-	// sys_types, sys_enums per SPEC.md Section 1 and 1.5).
+	// sys_types, sys_enums).
 	ReservedPageCount ID = 7
 
 	// FirstUserPageID is the first Page ID available for user table and index allocations.

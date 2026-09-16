@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Fixed byte sizes for ZenithDB primitive types (SPEC.md § 3).
+// Fixed byte sizes for ZenithDB primitive types.
 const (
 	// IntSize is the on-disk size in bytes for INT / BIGINT (Int64 Little-Endian).
 	IntSize = 8
@@ -99,7 +99,7 @@ func ParseUUID(s string) (UUID, error) {
 	return u, nil
 }
 
-// TimestampTZ represents a timestamp with timezone (SPEC.md § 3).
+// TimestampTZ represents a timestamp with timezone.
 // Stored on disk as 8 bytes UTC Epoch Nanos + 2 bytes Minute Offset (10 bytes total).
 type TimestampTZ struct {
 	Nanos         int64 // UTC nanoseconds since Unix Epoch (Jan 1 1970 00:00:00 UTC)
@@ -130,7 +130,7 @@ func (tz TimestampTZ) ToTime() time.Time {
 	return time.Unix(sec, nsec).In(loc)
 }
 
-// Decimal represents a fixed-point decimal value (SPEC.md § 3).
+// Decimal represents a fixed-point decimal value.
 // Stored on disk as 8 bytes Int64 unscaled value + 1 byte Int8 scale exponent (9 bytes total).
 // Value = Unscaled * 10^(-Scale).
 type Decimal struct {
@@ -177,7 +177,7 @@ func (d Decimal) String() string {
 	return b.String()
 }
 
-// EncodeInt serializes a 64-bit signed integer into dst in Little-Endian format (SPEC.md § 3).
+// EncodeInt serializes a 64-bit signed integer into dst in Little-Endian format.
 func EncodeInt(dst []byte, val int64) error {
 	if len(dst) < IntSize {
 		return ErrBufferTooSmall
@@ -187,7 +187,7 @@ func EncodeInt(dst []byte, val int64) error {
 	return nil
 }
 
-// DecodeInt deserializes a 64-bit signed integer from src in Little-Endian format (SPEC.md § 3).
+// DecodeInt deserializes a 64-bit signed integer from src in Little-Endian format.
 func DecodeInt(src []byte) (int64, error) {
 	if len(src) < IntSize {
 		return 0, ErrBufferTooSmall
@@ -196,7 +196,7 @@ func DecodeInt(src []byte) (int64, error) {
 	return int64(binary.LittleEndian.Uint64(src[:IntSize])), nil
 }
 
-// EncodeBoolean serializes a boolean into dst (0x00 for false, 0x01 for true, SPEC.md § 3).
+// EncodeBoolean serializes a boolean into dst (0x00 for false, 0x01 for true).
 func EncodeBoolean(dst []byte, val bool) error {
 	if len(dst) < BooleanSize {
 		return ErrBufferTooSmall
@@ -209,7 +209,7 @@ func EncodeBoolean(dst []byte, val bool) error {
 	return nil
 }
 
-// DecodeBoolean deserializes a boolean from src (SPEC.md § 3).
+// DecodeBoolean deserializes a boolean from src.
 // Returns ErrInvalidBoolean if the byte is neither 0x00 nor 0x01.
 func DecodeBoolean(src []byte) (bool, error) {
 	if len(src) < BooleanSize {
@@ -225,7 +225,7 @@ func DecodeBoolean(src []byte) (bool, error) {
 	}
 }
 
-// EncodeDouble serializes a float64 into dst as IEEE 754 Little-Endian binary (SPEC.md § 3).
+// EncodeDouble serializes a float64 into dst as IEEE 754 Little-Endian binary.
 func EncodeDouble(dst []byte, val float64) error {
 	if len(dst) < DoubleSize {
 		return ErrBufferTooSmall
@@ -234,7 +234,7 @@ func EncodeDouble(dst []byte, val float64) error {
 	return nil
 }
 
-// DecodeDouble deserializes a float64 from src as IEEE 754 Little-Endian binary (SPEC.md § 3).
+// DecodeDouble deserializes a float64 from src as IEEE 754 Little-Endian binary.
 func DecodeDouble(src []byte) (float64, error) {
 	if len(src) < DoubleSize {
 		return 0, ErrBufferTooSmall
@@ -242,7 +242,7 @@ func DecodeDouble(src []byte) (float64, error) {
 	return math.Float64frombits(binary.LittleEndian.Uint64(src[:DoubleSize])), nil
 }
 
-// EncodeUUID serializes a 16-byte raw UUID into dst (SPEC.md § 3).
+// EncodeUUID serializes a 16-byte raw UUID into dst.
 func EncodeUUID(dst []byte, val UUID) error {
 	if len(dst) < UUIDSize {
 		return ErrBufferTooSmall
@@ -251,7 +251,7 @@ func EncodeUUID(dst []byte, val UUID) error {
 	return nil
 }
 
-// DecodeUUID deserializes a 16-byte raw UUID from src (SPEC.md § 3).
+// DecodeUUID deserializes a 16-byte raw UUID from src.
 func DecodeUUID(src []byte) (UUID, error) {
 	if len(src) < UUIDSize {
 		return UUID{}, ErrBufferTooSmall
@@ -261,7 +261,7 @@ func DecodeUUID(src []byte) (UUID, error) {
 	return u, nil
 }
 
-// EncodeTimestampTZ serializes a TimestampTZ into dst (SPEC.md § 3).
+// EncodeTimestampTZ serializes a TimestampTZ into dst.
 // Stored as 8 bytes Int64 UTC nanos + 2 bytes Int16 minute offset (Little-Endian).
 func EncodeTimestampTZ(dst []byte, val TimestampTZ) error {
 	if len(dst) < TimestampTZSize {
@@ -278,7 +278,7 @@ func EncodeTimestampTZ(dst []byte, val TimestampTZ) error {
 	return nil
 }
 
-// DecodeTimestampTZ deserializes a TimestampTZ from src (SPEC.md § 3).
+// DecodeTimestampTZ deserializes a TimestampTZ from src.
 func DecodeTimestampTZ(src []byte) (TimestampTZ, error) {
 	if len(src) < TimestampTZSize {
 		return TimestampTZ{}, ErrBufferTooSmall
@@ -299,7 +299,7 @@ func DecodeTimestampTZ(src []byte) (TimestampTZ, error) {
 	}, nil
 }
 
-// EncodeDecimal serializes a Decimal into dst (SPEC.md § 3).
+// EncodeDecimal serializes a Decimal into dst.
 // Stored as 8 bytes Int64 unscaled value + 1 byte Int8 scale exponent (Little-Endian).
 func EncodeDecimal(dst []byte, val Decimal) error {
 	if len(dst) < DecimalSize {
@@ -315,7 +315,7 @@ func EncodeDecimal(dst []byte, val Decimal) error {
 	return nil
 }
 
-// DecodeDecimal deserializes a Decimal from src (SPEC.md § 3).
+// DecodeDecimal deserializes a Decimal from src.
 func DecodeDecimal(src []byte) (Decimal, error) {
 	if len(src) < DecimalSize {
 		return Decimal{}, ErrBufferTooSmall
@@ -337,7 +337,7 @@ func DecodeDecimal(src []byte) (Decimal, error) {
 }
 
 // FixedTypeSize returns the fixed on-disk byte size for a primitive TypeID,
-// or (0, false) if the type is variable-length or not fixed (SPEC.md § 3).
+// or (0, false) if the type is variable-length or not fixed.
 func FixedTypeSize(t TypeID) (int, bool) {
 	switch t {
 	case TypeInt:

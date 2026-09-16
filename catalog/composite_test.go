@@ -9,7 +9,7 @@ import (
 	"zenithdb/page"
 )
 
-// Tests in this file validate SPEC.md § 3:
+// Tests in this file validate the following requirements:
 //
 // "Flattened Composite Types (CREATE TYPE)
 //  * Defined via CREATE TYPE address (street TEXT, zip INT).

@@ -22,21 +22,21 @@ var (
 	ErrEnumTooManyValues = errors.New("enum type exceeds maximum value count")
 )
 
-// EnumNullSentinel is the reserved 16-bit value index marking a NULL enum (SPEC.md § 2).
+// EnumNullSentinel is the reserved 16-bit value index marking a NULL enum.
 // It is distinct from the first enum value (index 0).
 const EnumNullSentinel uint16 = 0xFFFF
 
 // maxEnumValues is the maximum number of enum values (sentinel 0xFFFF reserved for NULL).
 const maxEnumValues = int(EnumNullSentinel)
 
-// EnumTypeSchema defines a user-defined ENUM type schema (SPEC.md § 3).
+// EnumTypeSchema defines a user-defined ENUM type schema.
 type EnumTypeSchema struct {
 	EnumID uint16
 	Name   string
 	Values []string
 }
 
-// AddEnumType registers a user-defined ENUM type with its ordered value list (SPEC.md § 3).
+// AddEnumType registers a user-defined ENUM type with its ordered value list.
 // Value indices are assigned by position: the first value gets index 0.
 func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, error) {
 	if len(values) == 0 {
@@ -97,7 +97,7 @@ func (c *Catalog) GetEnumTypeByID(enumID uint16) (*EnumTypeSchema, bool) {
 	return nil, false
 }
 
-// EnumValueIndex returns the 16-bit value index for the given enum value name (SPEC.md § 3).
+// EnumValueIndex returns the 16-bit value index for the given enum value name.
 func (c *Catalog) EnumValueIndex(enumID uint16, value string) (uint16, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -116,7 +116,7 @@ func (c *Catalog) EnumValueIndex(enumID uint16, value string) (uint16, error) {
 	return 0, ErrEnumTypeNotFound
 }
 
-// EnumValueByIndex returns the enum value name for the given 16-bit value index (SPEC.md § 3).
+// EnumValueByIndex returns the enum value name for the given 16-bit value index.
 func (c *Catalog) EnumValueByIndex(enumID, index uint16) (string, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -134,7 +134,7 @@ func (c *Catalog) EnumValueByIndex(enumID, index uint16) (string, error) {
 }
 
 // ValidateEnumIndex checks whether the given value index is valid for the enum type.
-// The NULL sentinel (0xFFFF) is always valid (SPEC.md § 2).
+// The NULL sentinel (0xFFFF) is always valid.
 func (c *Catalog) ValidateEnumIndex(enumID, index uint16) error {
 	if index == EnumNullSentinel {
 		return nil
@@ -154,13 +154,13 @@ func (c *Catalog) ValidateEnumIndex(enumID, index uint16) error {
 	return ErrEnumTypeNotFound
 }
 
-// IsEnumNull reports whether the given 16-bit value index is the NULL sentinel (SPEC.md § 2).
+// IsEnumNull reports whether the given 16-bit value index is the NULL sentinel.
 func IsEnumNull(valueIndex uint16) bool {
 	return valueIndex == EnumNullSentinel
 }
 
 // EncodeEnum serializes an ENUM value into dst as 2-byte uint16 EnumID + 2-byte uint16
-// ValueIndex in Little-Endian format (SPEC.md § 3).
+// ValueIndex in Little-Endian format.
 func EncodeEnum(dst []byte, enumID, valueIndex uint16) error {
 	if len(dst) < EnumSize {
 		return ErrBufferTooSmall
@@ -171,7 +171,7 @@ func EncodeEnum(dst []byte, enumID, valueIndex uint16) error {
 }
 
 // DecodeEnum deserializes an ENUM value from src as 2-byte uint16 EnumID + 2-byte uint16
-// ValueIndex in Little-Endian format (SPEC.md § 3).
+// ValueIndex in Little-Endian format.
 func DecodeEnum(src []byte) (enumID, valueIndex uint16, err error) {
 	if len(src) < EnumSize {
 		return 0, 0, ErrBufferTooSmall

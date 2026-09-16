@@ -10,7 +10,7 @@ import (
 // (e.g., a leaf operation on an interior node).
 var ErrWrongNodeType = errors.New("operation not valid for this B+Tree node type")
 
-// BTreePage wraps a slotted page as a B+Tree index page (SPEC.md Section 4).
+// BTreePage wraps a slotted page as a B+Tree index page.
 //
 // Interior Nodes (Type 3): array of (Key, Child Page ID) pairs.
 // Leaf Nodes (Type 2): array of (Key, RowID) pairs, with Next/Prev Leaf Page ID pointers

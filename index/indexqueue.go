@@ -33,7 +33,7 @@ var (
 	ErrTransactionMismatch = errors.New("transaction ID mismatch in index queue")
 )
 
-// Change represents a single deferred index operation (SPEC.md Section 4).
+// Change represents a single deferred index operation.
 //
 // Binary encoding (used in WAL Index Change Frames, Type 5):
 //   - Bytes 0:     uint8 operation (1 = Insert, 2 = Delete)
@@ -86,7 +86,7 @@ func (ic *Change) Decode(src []byte) error {
 	return nil
 }
 
-// DeferredIndexQueue manages deferred secondary index changes (SPEC.md Section 4).
+// DeferredIndexQueue manages deferred secondary index changes.
 //
 // Uncommitted changes are held in the per-transaction session queue; on commit they move to
 // the global committed queue (visible to all readers until flushed to the B+Tree). Each
@@ -249,7 +249,7 @@ func (q *DeferredIndexQueue) Flush() error {
 }
 
 // Lookup returns the effective (rowID, found) state for a key, merging the B+Tree leaf scan
-// result with pending deferred index changes (SPEC.md Section 4, Read-Your-Writes Guarantee).
+// result with pending deferred index changes.
 //
 // The session queue (uncommitted, per-transaction) takes precedence over the committed queue,
 // which takes precedence over the B+Tree base state. The most recent operation for a key wins.

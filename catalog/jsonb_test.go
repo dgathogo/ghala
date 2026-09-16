@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Tests in this file validate SPEC.md § 3:
+// Tests in this file validate the following requirements:
 //
 // "3. Type System & Binary Encoding
 //  JSON / JSONB: Binary JSONB format (postgreSQL-compatible).

@@ -6,7 +6,7 @@ import (
 
 const (
 	// MaxLeafFields is the maximum number of leaf columns supported by a single row header.
-	// Derived from SPEC.md: max 32-byte header for 100 leaf fields / 10 var fields.
+	// Max 32-byte header for 100 leaf fields / 10 var fields.
 	MaxLeafFields = 100
 
 	// MaxNullBitmapBytes is the maximum null bitmap size in bytes (ceil(100/8) = 13).
@@ -25,7 +25,7 @@ func NullBitmapByteCount(leafFields int) int {
 // NullBitmap tracks per-leaf-field NULL state (1 bit per leaf column) plus a parent-null flag
 // byte to distinguish a NULL composite struct from a non-NULL struct with all children NULL.
 //
-// Bit semantics (SPEC.md Section 2): 1 = NULL, 0 = Not NULL.
+// Bit semantics: 1 = NULL, 0 = Not NULL.
 type NullBitmap struct {
 	bitmap      [MaxNullBitmapBytes]byte // 1 bit per leaf field
 	parentNull  [MaxNullBitmapBytes]byte // 1 bit per composite parent field

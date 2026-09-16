@@ -9,7 +9,7 @@ import (
 	"zenithdb/wal"
 )
 
-// Tests in this file validate SPEC.md § 1:
+// Tests in this file validate the following requirements:
 //
 // "Shadow Page Catalog Atomicity & DDL Crash Safety
 //  WAL-Routed DDL: All catalog mutations (DDL) are routed through the standard WAL

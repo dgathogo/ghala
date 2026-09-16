@@ -1,6 +1,6 @@
 package page
 
-// Row flag constants (SPEC.md Section 2).
+// Row flag constants.
 const (
 	// FlagLive marks a live row payload.
 	FlagLive RowFlags = 0x01

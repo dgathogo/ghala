@@ -20,7 +20,7 @@ func (c *Catalog) SetCreatedAt(t time.Time) {
 }
 
 // SerializePages serializes all in-memory catalog metadata (sys_tables, sys_columns, sys_indexes,
-// sys_types, sys_enums) into 8KB slotted pages for Page IDs 2–6 (SPEC.md § 1.5, § 2).
+// sys_types, sys_enums) into 8KB slotted pages for Page IDs 2–6.
 func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -102,7 +102,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	return pages, nil
 }
 
-// Save serializes the catalog and persists Pages 2–6 directly to storage via page.IO (SPEC.md § 1.5).
+// Save serializes the catalog and persists Pages 2–6 directly to storage via page.IO.
 func (c *Catalog) Save(io page.IO) error {
 	pages, err := c.SerializePages()
 	if err != nil {
@@ -118,7 +118,7 @@ func (c *Catalog) Save(io page.IO) error {
 	return nil
 }
 
-// DeserializeCatalog reconstructs an in-memory Catalog from Page 2–6 slotted pages (SPEC.md § 1.5).
+// DeserializeCatalog reconstructs an in-memory Catalog from Page 2–6 slotted pages.
 func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	if pages == nil {
 		return nil, ErrCorruptedCatalog
@@ -370,7 +370,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	return cat, nil
 }
 
-// LoadCatalog reads Pages 2–6 from page.IO and reconstructs the in-memory catalog (SPEC.md § 1.5).
+// LoadCatalog reads Pages 2–6 from page.IO and reconstructs the in-memory catalog.
 func LoadCatalog(io page.IO) (*Catalog, error) {
 	pages := make(map[uint32]*page.SlottedPage, 5)
 	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
@@ -388,7 +388,7 @@ func LoadCatalog(io page.IO) (*Catalog, error) {
 	return DeserializeCatalog(pages)
 }
 
-// Row encoding & decoding helpers following SPEC.md § 2
+// Row encoding & decoding helpers
 
 func encodeSysTablesRow(tableID uint32, name string, rootPageID uint32, createdTZ TimestampTZ) ([]byte, error) {
 	nameLen := len(name)

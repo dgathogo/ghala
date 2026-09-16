@@ -27,7 +27,7 @@ const (
 	FirstUserTypeID TypeID = 100
 )
 
-// CompositeTypeSchema defines a user-defined composite struct schema (SPEC.md § 3).
+// CompositeTypeSchema defines a user-defined composite struct schema.
 type CompositeTypeSchema struct {
 	TypeID TypeID
 	Name   string
@@ -42,7 +42,7 @@ type CompositeFieldMapping struct {
 	LeafCount      int // number of scalar leaf fields in the composite struct
 }
 
-// AddCompositeType registers a user-defined composite type schema (SPEC.md § 3).
+// AddCompositeType registers a user-defined composite type schema.
 func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeTypeSchema, error) {
 	if len(fields) == 0 {
 		return nil, ErrEmptyCompositeType
@@ -99,7 +99,7 @@ func (c *Catalog) GetCompositeTypeByID(typeID TypeID) (*CompositeTypeSchema, boo
 	return nil, false
 }
 
-// FlattenColumns recursively flattens composite struct columns into scalar leaf columns (SPEC.md § 3).
+// FlattenColumns recursively flattens composite struct columns into scalar leaf columns.
 // Returns the flattened leaf columns and the composite mappings for NullBitmap tracking.
 func (c *Catalog) FlattenColumns(cols []ColumnDef) ([]ColumnDef, []CompositeFieldMapping, error) {
 	c.mu.RLock()
@@ -172,7 +172,7 @@ func (c *Catalog) flattenRecursive(
 }
 
 // SetCompositeNull marks all leaf fields of a composite struct as NULL in the NullBitmap,
-// and sets the dedicated parent-null flag (SPEC.md § 2, § 3).
+// and sets the dedicated parent-null flag.
 func SetCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) {
 	for i := mapping.StartLeafIndex; i < mapping.StartLeafIndex+mapping.LeafCount; i++ {
 		nb.SetNull(i)
@@ -180,7 +180,7 @@ func SetCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) {
 	nb.SetParentNull(mapping.ParentIndex)
 }
 
-// IsCompositeNull reports whether a composite struct parent is marked NULL (SPEC.md § 2, § 3).
+// IsCompositeNull reports whether a composite struct parent is marked NULL.
 func IsCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) bool {
 	return nb.IsParentNull(mapping.ParentIndex)
 }

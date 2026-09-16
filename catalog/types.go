@@ -4,7 +4,7 @@ import (
 	"errors"
 )
 
-// Fixed System Page IDs as specified in SPEC.md § 1.5
+// Fixed System Page IDs
 const (
 	// SysTablesPageID is the fixed root page ID for sys_tables (user and system tables).
 	SysTablesPageID = uint32(2)
@@ -102,7 +102,6 @@ var (
 )
 
 // TableSchema defines a table's schema in memory using offsets into the string arena.
-// Layout conforms strictly to SPEC.md § 1.5.
 type TableSchema struct {
 	TableID     uint32
 	NameOffset  uint32 // Byte offset into the global string arena

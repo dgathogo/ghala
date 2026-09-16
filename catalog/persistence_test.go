@@ -10,7 +10,7 @@ import (
 	"zenithdb/page"
 )
 
-// Tests in this file validate SPEC.md § 1.5 & § 2:
+// Tests in this file validate the following requirements:
 //
 // "1.5 System Catalog Tables (Heap Objects)
 //  The catalog is implemented as reserved system heap objects starting at fixed internal Page IDs.

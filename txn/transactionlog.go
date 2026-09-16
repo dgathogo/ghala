@@ -11,8 +11,8 @@ type txStartOffset struct {
 // TransactionLog manages transaction lifecycle in the WAL with append-only abort semantics.
 //
 // On rollback, an Abort Mark (Type 4) is appended to the WAL and the transaction's frames are
-// discarded during recovery. No on-disk WAL truncation is performed for statement rollbacks
-// (SPEC.md Section 5): the WAL grows append-only, and the Abort Mark simply marks the
+// discarded during recovery. No on-disk WAL truncation is performed for statement rollbacks:
+// the WAL grows append-only, and the Abort Mark simply marks the
 // transaction as aborted so recovery skips its frames.
 type TransactionLog struct {
 	wal          *wal.Writer

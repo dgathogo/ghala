@@ -148,7 +148,7 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 }
 
 func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
-	// Verify strict byte offsets according to SPEC.md § 1
+	// Verify strict byte offsets
 	h := NewDefaultHeader0()
 	h.CatalogRevision = 0x12345678
 	h.CatalogRootLSN = 0x9abcdef0

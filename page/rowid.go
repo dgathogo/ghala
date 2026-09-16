@@ -19,7 +19,7 @@ var ErrInvalidRowIDSize = errors.New("buffer size is smaller than required rowid
 
 // RowID represents a fixed 64-bit record identifier in ZenithDB.
 //
-// Binary Bit Layout (SPEC.md Section 2):
+// Binary Bit Layout:
 //   - Bits 32–63: uint32 Page ID
 //   - Bits 16–31: uint16 Slot Index
 //   - Bits 0–15:  uint16 Reserved / Flags (set to 0x0000 by default)

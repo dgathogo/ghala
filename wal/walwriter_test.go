@@ -184,7 +184,7 @@ func TestWALWriter_ConcurrentAppends(t *testing.T) {
 	}
 }
 
-// SPEC.md Section 5: Crash Recovery Process and WAL Append-Only Durability
+// Crash Recovery Process and WAL Append-Only Durability
 func TestWALWriter_ReopenPreservesExistingFrames(t *testing.T) {
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "test.wal")

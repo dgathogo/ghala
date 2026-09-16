@@ -21,12 +21,12 @@ var (
 )
 
 // VarcharEncodedSize returns the number of bytes required to serialize a VARCHAR string on disk
-// (2 bytes Little-Endian length prefix + string byte length, SPEC.md § 3).
+// (2 bytes Little-Endian length prefix + string byte length).
 func VarcharEncodedSize(s string) int {
 	return 2 + len(s)
 }
 
-// EncodeVarchar serializes a UTF-8 string into dst with a 2-byte uint16 Little-Endian length prefix (SPEC.md § 3).
+// EncodeVarchar serializes a UTF-8 string into dst with a 2-byte uint16 Little-Endian length prefix.
 // Returns the total bytes written (2 + len(s)) or an error.
 func EncodeVarchar(dst []byte, s string) (int, error) {
 	if len(s) > math.MaxUint16 {
@@ -43,7 +43,7 @@ func EncodeVarchar(dst []byte, s string) (int, error) {
 	return needed, nil
 }
 
-// DecodeVarchar deserializes a VARCHAR string from src (SPEC.md § 3).
+// DecodeVarchar deserializes a VARCHAR string from src.
 // Validates UTF-8 encoding. Returns the decoded string, the total bytes consumed (2 + len), or an error.
 func DecodeVarchar(src []byte) (string, int, error) {
 	if len(src) < 2 {
@@ -63,7 +63,7 @@ func DecodeVarchar(src []byte) (string, int, error) {
 	return string(payload), needed, nil
 }
 
-// DecodeVarcharBytes returns a zero-copy byte slice view of the VARCHAR payload directly from src without allocating (SPEC.md § 3).
+// DecodeVarcharBytes returns a zero-copy byte slice view of the VARCHAR payload directly from src without allocating.
 // Does not allocate a string. Returns the slice, total bytes consumed (2 + len), or an error.
 func DecodeVarcharBytes(src []byte) ([]byte, int, error) {
 	if len(src) < 2 {
@@ -79,12 +79,12 @@ func DecodeVarcharBytes(src []byte) ([]byte, int, error) {
 }
 
 // BlobEncodedSize returns the number of bytes required to serialize raw binary BLOB data on disk
-// (2 bytes Little-Endian length prefix + binary length, SPEC.md § 3).
+// (2 bytes Little-Endian length prefix + binary length).
 func BlobEncodedSize(b []byte) int {
 	return 2 + len(b)
 }
 
-// EncodeBlob serializes raw binary BLOB data into dst with a 2-byte uint16 Little-Endian length prefix (SPEC.md § 3).
+// EncodeBlob serializes raw binary BLOB data into dst with a 2-byte uint16 Little-Endian length prefix.
 // Returns the total bytes written (2 + len(b)) or an error.
 func EncodeBlob(dst, b []byte) (int, error) {
 	if len(b) > math.MaxUint16 {
@@ -103,7 +103,7 @@ func EncodeBlob(dst, b []byte) (int, error) {
 	return needed, nil
 }
 
-// DecodeBlob deserializes raw binary BLOB data from src into a newly allocated byte slice (SPEC.md § 3).
+// DecodeBlob deserializes raw binary BLOB data from src into a newly allocated byte slice.
 // Returns the decoded slice, total bytes consumed (2 + len), or an error.
 func DecodeBlob(src []byte) ([]byte, int, error) {
 	if len(src) < 2 {
@@ -124,7 +124,7 @@ func DecodeBlob(src []byte) ([]byte, int, error) {
 	return out, needed, nil
 }
 
-// DecodeBlobZeroCopy returns a zero-copy byte slice view of the BLOB payload directly from src without heap allocation (SPEC.md § 3).
+// DecodeBlobZeroCopy returns a zero-copy byte slice view of the BLOB payload directly from src without heap allocation.
 // Returns the slice, total bytes consumed (2 + len), or an error.
 func DecodeBlobZeroCopy(src []byte) ([]byte, int, error) {
 	if len(src) < 2 {
@@ -139,7 +139,7 @@ func DecodeBlobZeroCopy(src []byte) ([]byte, int, error) {
 	return src[2:needed], needed, nil
 }
 
-// BlobToBase64 encodes raw binary bytes to standard base64 string for SQL query literals (SPEC.md § 3).
+// BlobToBase64 encodes raw binary bytes to standard base64 string for SQL query literals.
 func BlobToBase64(b []byte) string {
 	if len(b) == 0 {
 		return ""
@@ -152,7 +152,7 @@ func Base64DecodedLen(s string) int {
 	return base64.StdEncoding.DecodedLen(len(s))
 }
 
-// DecodeBlobBase64 decodes a base64 string from a SQL BLOB literal into raw binary bytes (SPEC.md § 3).
+// DecodeBlobBase64 decodes a base64 string from a SQL BLOB literal into raw binary bytes.
 func DecodeBlobBase64(s string) ([]byte, error) {
 	if len(s) == 0 {
 		return []byte{}, nil
@@ -164,7 +164,7 @@ func DecodeBlobBase64(s string) ([]byte, error) {
 	return data, nil
 }
 
-// DecodeBlobBase64To decodes a base64 string from a SQL BLOB literal directly into dst with zero heap allocation (SPEC.md § 3).
+// DecodeBlobBase64To decodes a base64 string from a SQL BLOB literal directly into dst with zero heap allocation.
 // Returns the number of bytes written to dst or an error.
 func DecodeBlobBase64To(dst []byte, s string) (int, error) {
 	if len(s) == 0 {

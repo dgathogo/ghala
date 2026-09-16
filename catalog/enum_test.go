@@ -9,12 +9,12 @@ import (
 	"zenithdb/page"
 )
 
-// Tests in this file validate SPEC.md § 3:
+// Tests in this file validate the following requirements:
 //
 // "ENUM | Uint16 EnumID + Uint16 ValueIndex | References a user-defined enum definition
 //  via sys_enums table. Enum values are stored as 16-bit indices into a global enum value array."
 //
-// And SPEC.md § 2 (NULL Handling Foot Guns):
+// And the NULL handling foot gun rule:
 // "ENUM NULL Handling: ENUM values are stored as 16-bit indices. Mitigation: A NULL enum
 //  column stores a sentinel index value (0xFFFF) distinct from the first enum value (index 0)."
 

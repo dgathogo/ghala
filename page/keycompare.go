@@ -10,7 +10,7 @@ import (
 // ErrInvalidKeySize indicates a key buffer is smaller than the required encoding size.
 var ErrInvalidKeySize = errors.New("key buffer is smaller than required encoding size")
 
-// KeyType enumerates the B+Tree key types with type-specific comparators (SPEC.md Section 4).
+// KeyType enumerates the B+Tree key types with type-specific comparators.
 type KeyType uint16
 
 const (
@@ -28,7 +28,7 @@ const (
 )
 
 // EncodeDoubleKey encodes a float64 into an 8-byte memcomparable uint64 that sorts correctly
-// via bytes.Compare (SPEC.md Section 4):
+// via bytes.Compare:
 //   - Positive floats: flip the sign bit (val ^ (1 << 63)).
 //   - Negative floats: flip all bits (^val).
 //   - NaN: encoded as 0xFFFFFFFFFFFFFFFF (greater than all non-NaN values).

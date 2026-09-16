@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-// Recovery performs two-pass crash recovery over a WAL buffer (SPEC.md Section 5).
+// Recovery performs two-pass crash recovery over a WAL buffer.
 //
 // Pass 1 (Analysis): Scans the WAL sequentially, verifying CRC32-IEEE checksums, and builds
 // the set of Transaction IDs that contain a valid Commit Mark (Type 3). If a corrupted or torn

@@ -59,7 +59,7 @@ func TestRowID_BitLayout(t *testing.T) {
 				t.Errorf("Flags mismatch: expected 0x%04X, got 0x%04X", tc.flags, r.Flags())
 			}
 
-			// Validate explicit bit positions according to SPEC.md:
+			// Validate explicit bit positions:
 			// Bits 32-63: Page ID
 			// Bits 16-31: Slot Index
 			// Bits 0-15: Reserved / Flags
@@ -142,7 +142,7 @@ func TestRowID_LittleEndianSerialization(t *testing.T) {
 }
 
 func TestRowID_BackPointer6Byte(t *testing.T) {
-	// 6-byte back-pointer used in forwarding target payloads (SPEC.md Section 2):
+	// 6-byte back-pointer used in forwarding target payloads:
 	// uint32 page_id (4 bytes) + uint16 slot_index (2 bytes) = 6 bytes Little-Endian
 	pageID := ID(12345)
 	slotIndex := uint16(88)

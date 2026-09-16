@@ -5,7 +5,7 @@ import (
 	"zenithdb/wal"
 )
 
-// AddTableDDL registers a user table and routes all catalog mutations through the WAL (SPEC.md § 1).
+// AddTableDDL registers a user table and routes all catalog mutations through the WAL.
 //
 // Protocol:
 //  1. Mutates in-memory catalog descriptors.
@@ -64,7 +64,7 @@ func (c *Catalog) AddTableDDL(
 	return tbl, nil
 }
 
-// ReplayCatalogWAL scans a WAL buffer and replays committed Page Write frames into storage (SPEC.md § 1, § 5).
+// ReplayCatalogWAL scans a WAL buffer and replays committed Page Write frames into storage.
 // Uncommitted transactions lacking a Commit Mark are discarded. Replay is skipped if the target page
 // already has an embedded Page LSN >= frame LSN. Returns the count of replayed pages.
 func ReplayCatalogWAL(walBuf []byte, io page.IO) (int, error) {

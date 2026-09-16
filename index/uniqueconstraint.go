@@ -14,8 +14,7 @@ var (
 	ErrNullNotAllowed = errors.New("NULL value not allowed in unique index")
 )
 
-// UniqueConstraint enforces synchronous Primary Key / UNIQUE constraint validation
-// (SPEC.md Section 4).
+// UniqueConstraint enforces synchronous Primary Key / UNIQUE constraint validation.
 //
 // Unique/PK validations cannot be asynchronously deferred. Before an INSERT or UPDATE succeeds,
 // the engine must synchronously inspect both the B+Tree and all active session queues

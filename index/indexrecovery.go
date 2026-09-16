@@ -16,7 +16,7 @@ func (r *Recovery) ReplayedCount() int {
 }
 
 // ReplayIndexChanges replays committed index change frames (Type 5) from a WAL buffer into the
-// target B+Tree during startup recovery (SPEC.md Section 4). Uncommitted transactions lacking a
+// target B+Tree during startup recovery. Uncommitted transactions lacking a
 // Commit Mark are discarded. Returns the recovery result.
 func ReplayIndexChanges(buf []byte, tree *page.BTreePage) (*Recovery, error) {
 	rec := wal.AnalyzeWAL(buf)

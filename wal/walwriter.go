@@ -27,7 +27,7 @@ var ErrWALClosed = errors.New("WAL writer is closed")
 
 // Writer appends WAL frames to a companion `<dbname>.wal` file and enforces the
 // durability guarantee: a transaction is committed if and only if a Commit Mark (Type 3)
-// frame is written and flushed with fsync (SPEC.md Section 5).
+// frame is written and flushed with fsync.
 type Writer struct {
 	mu     sync.Mutex
 	file   *os.File

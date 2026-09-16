@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// JSONBType represents the 1-byte type tag for binary JSONB elements (SPEC.md § 3).
+// JSONBType represents the 1-byte type tag for binary JSONB elements.
 type JSONBType uint8
 
 const (
@@ -70,14 +70,14 @@ func ValidateJSON(rawJSON []byte) error {
 	return nil
 }
 
-// JSONBIsNull reports whether the binary JSONB represents a JSON `null` literal (SPEC.md § 3).
+// JSONBIsNull reports whether the binary JSONB represents a JSON `null` literal.
 // This is distinct from SQL NULL (which is marked in a row's NullBitmap).
 func JSONBIsNull(bin []byte) bool {
 	return len(bin) > 0 && bin[0] == byte(JSONBTypeNull)
 }
 
 // EncodeJSONB validates raw JSON, deduplicates object keys, sorts keys lexicographically,
-// and produces a binary JSONB representation (SPEC.md § 3).
+// and produces a binary JSONB representation.
 func EncodeJSONB(rawJSON []byte) ([]byte, error) {
 	if err := ValidateJSON(rawJSON); err != nil {
 		return nil, err
@@ -512,7 +512,7 @@ func renderObject(b *strings.Builder, bin []byte) error {
 }
 
 // EncodeJSONBColumn serializes raw JSON into dst in on-disk column format
-// (2-byte uint16 Little-Endian length prefix + binary JSONB payload, SPEC.md § 3).
+// (2-byte uint16 Little-Endian length prefix + binary JSONB payload).
 func EncodeJSONBColumn(dst, rawJSON []byte) (int, error) {
 	bin, err := EncodeJSONB(rawJSON)
 	if err != nil {
@@ -534,7 +534,7 @@ func EncodeJSONBColumn(dst, rawJSON []byte) (int, error) {
 }
 
 // DecodeJSONBColumn extracts the binary JSONB slice from an on-disk column buffer
-// (2-byte uint16 Little-Endian length prefix + binary JSONB payload, SPEC.md § 3).
+// (2-byte uint16 Little-Endian length prefix + binary JSONB payload).
 // Returns the binary JSONB payload, total bytes consumed (2 + len), or an error.
 func DecodeJSONBColumn(src []byte) ([]byte, int, error) {
 	if len(src) < 2 {

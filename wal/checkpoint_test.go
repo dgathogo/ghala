@@ -10,7 +10,7 @@ import (
 	"zenithdb/page"
 )
 
-// Tests in this file validate SPEC.md Section 8, Checkpoint Trigger Rules:
+// Tests in this file validate the checkpoint trigger rules:
 //
 // "1. Passive Checkpoint: Flushes dirty database pages from the buffer cache to the main
 //     file when the WAL reaches 1,000 frames.

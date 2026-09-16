@@ -2,7 +2,7 @@ package index
 
 import "zenithdb/page"
 
-// FlushTrigger provides synchronous index flush (SPEC.md Section 4).
+// FlushTrigger provides synchronous index flush.
 //
 // Executing a `FLUSH INDEXES` SQL statement or closing a transaction forces an immediate
 // synchronous flush of the deferred index queue into the B+Tree. The committed queue changes

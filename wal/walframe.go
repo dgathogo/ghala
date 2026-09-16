@@ -43,7 +43,7 @@ var zeroCRCBytes [4]byte
 
 // Frame represents a 24-byte Write-Ahead Log frame header.
 //
-// Header Layout (Little-Endian, SPEC.md Section 5):
+// Header Layout (Little-Endian):
 //   - Bytes 0-3:   uint32 Frame Sequence Number (LSN)
 //   - Bytes 4-7:   uint32 Transaction ID
 //   - Bytes 8-11:  uint32 Page ID (or 0xFFFFFFFF for Index Change / Commit markers)

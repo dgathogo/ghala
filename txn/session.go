@@ -40,13 +40,13 @@ type SessionIndexQueue interface {
 }
 
 // IndexFlusher defines the interface for flushing deferred index changes to the B+Tree
-// before the transaction's Commit Mark is written (SPEC.md Section 5).
+// before the transaction's Commit Mark is written.
 type IndexFlusher interface {
 	FlushIndexes() error
 }
 
 // Session tracks connection-level transaction state and enforces strict abort-on-error
-// semantics (SPEC.md Section 5):
+// semantics:
 //
 // On any statement failure, the transaction is automatically marked as aborted (Abort Mark,
 // Type 4) and the connection enters an error state where only ROLLBACK is accepted.
@@ -91,7 +91,7 @@ func (s *Session) SetIndexQueue(iq SessionIndexQueue) {
 }
 
 // SetIndexFlusher sets the IndexFlusher (e.g. *FlushTrigger) that flushes deferred index
-// changes to the B+Tree before the transaction's Commit Mark is written (SPEC.md Section 5).
+// changes to the B+Tree before the transaction's Commit Mark is written.
 func (s *Session) SetIndexFlusher(flusher IndexFlusher) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,7 +235,7 @@ func (s *Session) Rollback() error {
 	return nil
 }
 
-// Close closes the session, performing an atomic implicit commit if a transaction is active (SPEC.md Section 5).
+// Close closes the session, performing an atomic implicit commit if a transaction is active.
 // Subsequent calls to Close are no-ops.
 func (s *Session) Close() error {
 	s.mu.Lock()

@@ -9,8 +9,8 @@ import (
 
 const (
 	// PassiveFlushThreshold is the number of WAL frames written since the last checkpoint
-	// that triggers a passive checkpoint (SPEC.md Section 8: "Flushes dirty database pages
-	// from the buffer cache to the main file when the WAL reaches 1,000 frames").
+	// that triggers a passive checkpoint: dirty database pages are flushed from the buffer
+	// cache to the main file when the WAL reaches 1,000 frames.
 	PassiveFlushThreshold uint32 = 1000
 )
 
@@ -37,7 +37,7 @@ type DirtyPageSource interface {
 	Clear(ids []page.ID)
 }
 
-// Checkpointer implements the passive checkpoint trigger (SPEC.md Section 8):
+// Checkpointer implements the passive checkpoint trigger:
 // when the WAL reaches 1,000 frames since the last checkpoint (Header0.CheckpointLSN),
 // dirty pages are flushed to the main file via page.IO and the checkpoint LSN is persisted.
 //
