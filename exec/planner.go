@@ -80,6 +80,21 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 			}
 			currentOp = NewLimitOperator(currentOp, t.Limit, t.Offset)
 
+		case *prql.JoinTransform:
+			if t.On == nil {
+				return nil, errors.New("join transform missing 'on' condition")
+			}
+			innerTable, err := provider.GetTable(t.Table)
+			if err != nil {
+				return nil, err
+			}
+			innerScan := NewTableScanOperator(t.Table, innerTable)
+			joinOp, err := NewNestedLoopJoinOperator(currentOp, innerScan, t.Table, t.On, t.Side, params)
+			if err != nil {
+				return nil, err
+			}
+			currentOp = joinOp
+
 		default:
 			return nil, fmt.Errorf("unsupported transform type %T", transform)
 		}
@@ -103,6 +118,14 @@ func columnExists(schema []string, col string) bool {
 	for _, c := range schema {
 		if strings.EqualFold(c, col) {
 			return true
+		}
+	}
+	if !strings.Contains(col, ".") {
+		suffix := "." + strings.ToLower(col)
+		for _, c := range schema {
+			if strings.HasSuffix(strings.ToLower(c), suffix) {
+				return true
+			}
 		}
 	}
 	parts := strings.Split(col, ".")

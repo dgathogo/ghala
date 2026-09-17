@@ -98,6 +98,26 @@ func (q *QueryBuilder) Offset(offset int64) *QueryBuilder {
 	return q
 }
 
+// Join constants
+const (
+	InnerJoin = "inner"
+	LeftJoin  = "left"
+)
+
+// Join appends a relational join transform.
+func (q *QueryBuilder) Join(table string, on prql.Expr, side ...string) *QueryBuilder {
+	joinSide := InnerJoin
+	if len(side) > 0 && side[0] != "" {
+		joinSide = side[0]
+	}
+	q.transforms = append(q.transforms, &prql.JoinTransform{
+		Table: table,
+		On:    on,
+		Side:  joinSide,
+	})
+	return q
+}
+
 // Build generates the underlying prql.PipelineStmt AST.
 func (q *QueryBuilder) Build() *prql.PipelineStmt {
 	return &prql.PipelineStmt{

@@ -119,6 +119,23 @@ func TestBuilderExecute(t *testing.T) {
 	}
 }
 
+func TestBuilderJoin(t *testing.T) {
+	cat := newMockCatalog()
+	ctx := context.Background()
+
+	results, err := From("users").
+		Join("orders", Eq("id", "orders.user_id"), LeftJoin).
+		Select("id", "name", "orders.price").
+		Sort("id").
+		Execute(ctx, cat)
+	if err != nil {
+		t.Fatalf("join execution error: %v", err)
+	}
+	if len(results) != 4 {
+		t.Fatalf("expected 4 results for left join, got %d", len(results))
+	}
+}
+
 func TestBuilderDerive(t *testing.T) {
 	cat := newMockCatalog()
 	ctx := context.Background()

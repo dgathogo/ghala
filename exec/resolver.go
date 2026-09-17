@@ -23,6 +23,29 @@ func ResolveField(tuple *Tuple, schema []string, fieldPath string) (any, error) 
 		}
 	}
 
+	// 1b. Suffix match for unqualified column (e.g. "price" matches "orders.price")
+	if !strings.Contains(fieldPath, ".") {
+		suffix := "." + strings.ToLower(fieldPath)
+		matchIdx := -1
+		for i, col := range schema {
+			if strings.HasSuffix(strings.ToLower(col), suffix) {
+				if matchIdx == -1 {
+					matchIdx = i
+				} else {
+					// Ambiguous
+					matchIdx = -2
+					break
+				}
+			}
+		}
+		if matchIdx >= 0 {
+			if matchIdx < len(tuple.Values) {
+				return tuple.Values[matchIdx], nil
+			}
+			return nil, nil
+		}
+	}
+
 	parts := strings.Split(fieldPath, ".")
 	if len(parts) <= 1 {
 		return nil, fmt.Errorf("column %q not found in schema %v", fieldPath, schema)
