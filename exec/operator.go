@@ -27,10 +27,18 @@ type Operator interface {
 	Schema() []string
 }
 
-// TableData holds schema and rows for in-memory or scanned table data.
+// IndexMeta describes a secondary or primary key index on a table.
+type IndexMeta struct {
+	Name     string
+	Column   string
+	IsUnique bool
+}
+
+// TableData holds schema, rows, and indexes for in-memory or scanned table data.
 type TableData struct {
-	Schema []string
-	Rows   [][]any
+	Schema  []string
+	Rows    [][]any
+	Indexes []IndexMeta
 }
 
 // TableProvider provides schema and row access for table scans.

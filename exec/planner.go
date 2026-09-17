@@ -24,11 +24,41 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 
 	var currentOp Operator = NewTableScanOperator(stmt.Source, table)
 
-	for _, transform := range stmt.Transforms {
+	// Rules-based optimization: check for index scan candidates in filter
+	var indexOp Operator
+	matchedFilterIdx := -1
+
+	for idx, transform := range stmt.Transforms {
+		if ft, ok := transform.(*prql.FilterTransform); ok {
+			if bin, isBin := ft.Predicate.(*prql.BinaryExpr); isBin {
+				col, err := extractFieldName(bin.Left)
+				if err == nil {
+					if idxMeta, found := FindMatchingIndex(table, col); found {
+						targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
+						if err == nil {
+							indexOp = NewIndexScanOperator(stmt.Source, idxMeta.Name, col, bin.Op, targetVal, table)
+							matchedFilterIdx = idx
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if indexOp != nil {
+		currentOp = indexOp
+	}
+
+	for idx, transform := range stmt.Transforms {
 		switch t := transform.(type) {
 		case *prql.FilterTransform:
 			if t.Predicate == nil {
 				return nil, errors.New("filter transform missing predicate")
+			}
+			// Skip filter if completely pushed down to IndexScan
+			if idx == matchedFilterIdx && indexOp != nil {
+				continue
 			}
 			currentOp = NewFilterOperator(currentOp, t.Predicate, params)
 
