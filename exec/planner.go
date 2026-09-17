@@ -105,5 +105,14 @@ func columnExists(schema []string, col string) bool {
 			return true
 		}
 	}
+	parts := strings.Split(col, ".")
+	for k := len(parts) - 1; k >= 1; k-- {
+		prefix := strings.Join(parts[:k], ".")
+		for _, c := range schema {
+			if strings.EqualFold(c, prefix) {
+				return true
+			}
+		}
+	}
 	return false
 }

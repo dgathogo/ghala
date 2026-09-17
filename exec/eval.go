@@ -94,15 +94,7 @@ func evalIdent(name string, ctx *EvalContext) (any, error) {
 	if ctx.Tuple == nil {
 		return nil, errors.New("cannot evaluate identifier without active tuple")
 	}
-	for i, col := range ctx.Schema {
-		if strings.EqualFold(col, name) {
-			if i < len(ctx.Tuple.Values) {
-				return ctx.Tuple.Values[i], nil
-			}
-			return nil, nil
-		}
-	}
-	return nil, fmt.Errorf("column %q not found in schema %v", name, ctx.Schema)
+	return ResolveField(ctx.Tuple, ctx.Schema, name)
 }
 
 func extractDottedPath(fa *prql.FieldAccessExpr) string {
