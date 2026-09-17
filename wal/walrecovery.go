@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 )
 
 // Recovery performs two-pass crash recovery over a WAL buffer.
@@ -61,22 +62,15 @@ func AnalyzeWAL(buf []byte) *Recovery {
 
 // addCommitted adds a TxID to the committed set, avoiding duplicates.
 func (r *Recovery) addCommitted(txID uint32) {
-	for _, id := range r.committedTxIDs {
-		if id == txID {
-			return
-		}
+	if slices.Contains(r.committedTxIDs, txID) {
+		return
 	}
 	r.committedTxIDs = append(r.committedTxIDs, txID)
 }
 
 // IsCommitted reports whether the given TxID contains a valid Commit Mark.
 func (r *Recovery) IsCommitted(txID uint32) bool {
-	for _, id := range r.committedTxIDs {
-		if id == txID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.committedTxIDs, txID)
 }
 
 // CommittedTxIDs returns the set of committed transaction IDs.

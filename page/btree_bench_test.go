@@ -9,7 +9,7 @@ func BenchmarkBTreePage_LeafInsert(b *testing.B) {
 	const numKeys = 100
 	keys := make([][]byte, numKeys)
 	for i := range numKeys {
-		keys[i] = []byte(fmt.Sprintf("benchmark-key-%04d-payload", i))
+		keys[i] = fmt.Appendf(nil, "benchmark-key-%04d-payload", i)
 	}
 	rowID := NewRowID(1, 0)
 

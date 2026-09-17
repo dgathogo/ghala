@@ -210,7 +210,7 @@ func TestBTreePage_InsertDistinctKeys(t *testing.T) {
 
 	// Insert 100 distinct keys in reverse order to exercise shifting
 	for i := 99; i >= 0; i-- {
-		key := []byte(fmt.Sprintf("key-%04d-test-payload", i))
+		key := fmt.Appendf(nil, "key-%04d-test-payload", i)
 		_, err := bp.InsertLeaf(key, NewRowID(ID(i), 0))
 		if err != nil {
 			t.Fatalf("InsertLeaf %d failed: %v", i, err)

@@ -317,14 +317,12 @@ func TestPassiveFlusher_ConcurrentMaybeCheckpoint(t *testing.T) {
 	var wg sync.WaitGroup
 	goroutines := 8
 	for range goroutines {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			// Concurrent callers must either run the checkpoint safely or observe it done
 			if _, err := cp.MaybeCheckpoint(false); err != nil {
 				t.Errorf("concurrent MaybeCheckpoint failed: %v", err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

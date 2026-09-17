@@ -191,7 +191,7 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 	}
 
 	// 4. Freeing any reserved system page (Pages 0-6) must be rejected
-	for id := ID(0); id < FirstUserPageID; id++ {
+	for id := range FirstUserPageID {
 		if err := alloc.Free(id); !errors.Is(err, ErrCannotFreeSystemPage) {
 			t.Errorf("expected ErrCannotFreeSystemPage for reserved page %d, got %v", id, err)
 		}

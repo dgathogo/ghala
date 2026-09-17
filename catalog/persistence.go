@@ -305,10 +305,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
-	cat.nextTypeID = maxTypeID + 1
-	if cat.nextTypeID < FirstUserTypeID {
-		cat.nextTypeID = FirstUserTypeID
-	}
+	cat.nextTypeID = max(maxTypeID+1, FirstUserTypeID)
 
 	// Load sys_enums (Page 6): one row per enum value, grouped by (enumID, name)
 	sysEnumsPage := pages[SysEnumsPageID]

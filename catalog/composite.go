@@ -57,10 +57,7 @@ func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeT
 		}
 	}
 
-	typeID := c.nextTypeID
-	if typeID < FirstUserTypeID {
-		typeID = FirstUserTypeID
-	}
+	typeID := max(c.nextTypeID, FirstUserTypeID)
 	c.nextTypeID = typeID + 1
 
 	comp := &CompositeTypeSchema{
