@@ -8,6 +8,7 @@ import (
 
 	"zenithdb/exec"
 	"zenithdb/prql"
+	"zenithdb/telemetry"
 )
 
 // Conn implements driver.Conn, driver.ExecerContext, driver.QueryerContext, and driver.Pinger.
@@ -60,6 +61,21 @@ func (c *Conn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error)
 	}
 	c.activeTx = tx
 	return tx, nil
+}
+
+// Snapshot returns a copy of current telemetry metrics.
+func (c *Conn) Snapshot() telemetry.TelemetrySnapshot {
+	if c.db != nil {
+		return c.db.Snapshot()
+	}
+	return telemetry.TelemetrySnapshot{}
+}
+
+// ResetTelemetry zeroes all metrics counters and gauges.
+func (c *Conn) ResetTelemetry() {
+	if c.db != nil {
+		c.db.ResetTelemetry()
+	}
 }
 
 func (c *Conn) Ping(_ context.Context) error {

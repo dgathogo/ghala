@@ -11,6 +11,7 @@ import (
 
 	"zenithdb/catalog"
 	"zenithdb/exec"
+	"zenithdb/telemetry"
 	"zenithdb/wal"
 )
 
@@ -185,6 +186,16 @@ func (r *Result) LastInsertId() (int64, error) {
 
 func (r *Result) RowsAffected() (int64, error) {
 	return r.rowsAffected, nil
+}
+
+// Snapshot returns a point-in-time snapshot of engine metrics.
+func (db *Database) Snapshot() telemetry.TelemetrySnapshot {
+	return telemetry.Default.Snapshot()
+}
+
+// ResetTelemetry zeroes all metrics counters and gauges.
+func (db *Database) ResetTelemetry() {
+	telemetry.Default.Reset()
 }
 
 // RemoveDatabaseForTest closes and cleans up a database instance.
