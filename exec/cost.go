@@ -60,7 +60,7 @@ func ExplainPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) 
 	for curr != nil {
 		switch op := curr.(type) {
 		case *ProjectOperator:
-			sb.WriteString("  -> Projection: " + strings.Join(op.Schema(), ", ") + "\n")
+			fmt.Fprintf(&sb, "  -> Projection: %s\n", strings.Join(op.Schema(), ", "))
 			curr = op.Child
 		case *FilterOperator:
 			sb.WriteString("  -> Filter\n")
