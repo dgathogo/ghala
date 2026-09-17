@@ -204,10 +204,10 @@ func (p *Parser) parseCreateTable(pos Pos) (*CreateTableStmt, error) {
 }
 
 func (p *Parser) parseColumnDef() (ColumnDef, error) {
-	if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
-		return ColumnDef{}, &ParseError{Pos: p.cur().Pos, Msg: "expected column name"}
+	colName, err := p.parseDottedIdentifier()
+	if err != nil {
+		return ColumnDef{}, err
 	}
-	colName := p.advance().Literal
 
 	if p.cur().Type != TokenColon {
 		return ColumnDef{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' after column name"}

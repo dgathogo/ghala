@@ -1,0 +1,199 @@
+package driver
+
+import (
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+
+	"zenithdb/catalog"
+	"zenithdb/exec"
+	"zenithdb/wal"
+)
+
+func init() {
+	sql.Register("zenithdb", &Driver{})
+}
+
+// Driver implements database/sql/driver.Driver.
+type Driver struct{}
+
+// Open opens a database connection to the specified DSN.
+func (d *Driver) Open(name string) (driver.Conn, error) {
+	cfg, err := ParseDSN(name)
+	if err != nil {
+		return nil, err
+	}
+
+	db, err := getOrCreateDatabase(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return db.NewConn(), nil
+}
+
+var (
+	registryMu sync.Mutex
+	registry   = make(map[string]*Database)
+)
+
+func getOrCreateDatabase(cfg *Config) (*Database, error) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+
+	cleanPath := cfg.Path
+	if cleanPath != ":memory:" {
+		abs, err := filepath.Abs(cleanPath)
+		if err == nil {
+			cleanPath = abs
+		}
+	}
+
+	if db, exists := registry[cleanPath]; exists && !db.isClosed() {
+		db.connCount.Add(1)
+		return db, nil
+	}
+
+	cat := catalog.NewCatalog()
+	provider := newSharedTableProvider(cat)
+
+	var walWriter *wal.Writer
+	if cleanPath != ":memory:" {
+		walPath := cleanPath + ".wal"
+		w, err := wal.OpenWriter(walPath)
+		if err == nil {
+			walWriter = w
+		}
+	}
+
+	db := &Database{
+		path:      cleanPath,
+		cat:       cat,
+		provider:  provider,
+		walWriter: walWriter,
+		nextTxID:  atomic.Uint32{},
+	}
+	db.nextTxID.Store(1)
+	db.connCount.Store(1)
+
+	registry[cleanPath] = db
+	return db, nil
+}
+
+// Database represents shared database state across connections.
+type Database struct {
+	mu        sync.RWMutex
+	path      string
+	cat       *catalog.Catalog
+	provider  *sharedTableProvider
+	walWriter *wal.Writer
+	closed    bool
+	connCount atomic.Int64
+	nextTxID  atomic.Uint32
+}
+
+func (db *Database) isClosed() bool {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.closed
+}
+
+func (db *Database) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
+	if db.closed {
+		return nil
+	}
+	db.closed = true
+
+	if db.walWriter != nil {
+		_ = db.walWriter.Close()
+	}
+
+	registryMu.Lock()
+	delete(registry, db.path)
+	registryMu.Unlock()
+
+	return nil
+}
+
+func (db *Database) NewConn() *Conn {
+	return &Conn{
+		db: db,
+	}
+}
+
+// sharedTableProvider integrates catalog.Catalog and mutable TableData in-memory.
+type sharedTableProvider struct {
+	mu     sync.RWMutex
+	cat    *catalog.Catalog
+	info   *exec.CatalogTableProvider
+	tables map[string]*exec.TableData
+}
+
+func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
+	return &sharedTableProvider{
+		cat:    cat,
+		info:   exec.NewCatalogTableProvider(cat),
+		tables: make(map[string]*exec.TableData),
+	}
+}
+
+func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	tbl, err := p.info.GetTable(name)
+	if err == nil {
+		// If table exists in mutable memory, return it with rows
+		if userTbl, ok := p.tables[name]; ok {
+			return userTbl, nil
+		}
+		return tbl, nil
+	}
+
+	if userTbl, ok := p.tables[name]; ok {
+		return userTbl, nil
+	}
+
+	return nil, fmt.Errorf("table not found: %s", name)
+}
+
+func (p *sharedTableProvider) addTable(name string, cols []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tables[name] = &exec.TableData{
+		Schema: cols,
+		Rows:   nil,
+	}
+}
+
+// Result implements driver.Result.
+type Result struct {
+	lastInsertID int64
+	rowsAffected int64
+}
+
+func (r *Result) LastInsertId() (int64, error) {
+	return r.lastInsertID, nil
+}
+
+func (r *Result) RowsAffected() (int64, error) {
+	return r.rowsAffected, nil
+}
+
+// RemoveDatabaseForTest closes and cleans up a database instance.
+func RemoveDatabaseForTest(path string) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if db, ok := registry[path]; ok {
+		_ = db.Close()
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(path + ".wal")
+}

@@ -108,8 +108,11 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	}
 
 	// Allocate root page ID beyond reserved catalog pages (Pages 0-6)
-	tableCount := max(len(e.Catalog.Tables()), 0)
-	rootPageID := uint32(10 + uint(tableCount))
+	tableCount := len(e.Catalog.Tables())
+	var rootPageID uint32 = 10
+	if tableCount >= 0 && tableCount <= 1_000_000 {
+		rootPageID = uint32(10 + tableCount)
+	}
 
 	if e.WALWriter != nil {
 		_, err := e.Catalog.AddTableDDL(

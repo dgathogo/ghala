@@ -1,0 +1,107 @@
+package driver
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
+
+type TestAddress struct {
+	Street string `zenithdb:"street"`
+	Zip    int64  `zenithdb:"zip"`
+}
+
+type TestUser struct {
+	ID       int64       `zenithdb:"id"`
+	Name     string      `zenithdb:"name"`
+	Location TestAddress `zenithdb:"location"`
+}
+
+func TestScanStructNested(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "scan.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open db error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`
+create table users [
+  id: int64,
+  name: string,
+  location.street: string,
+  location.zip: int64
+]
+`)
+	if err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	_, err = db.Exec(`
+insert users [
+  { id: 1, name: "Alice", location.street: "742 Evergreen Terr", location.zip: 97477 }
+]
+`)
+	if err != nil {
+		t.Fatalf("insert error: %v", err)
+	}
+
+	rows, err := db.Query(`from users | select { id, name, location.street, location.zip }`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		t.Fatal("expected at least one row")
+	}
+
+	var u TestUser
+	if err := ScanStruct(rows, &u); err != nil {
+		t.Fatalf("ScanStruct error: %v", err)
+	}
+
+	if u.ID != 1 || u.Name != "Alice" {
+		t.Errorf("scanned scalar values mismatch: %+v", u)
+	}
+	if u.Location.Street != "742 Evergreen Terr" || u.Location.Zip != 97477 {
+		t.Errorf("scanned nested struct mismatch: %+v", u.Location)
+	}
+}
+
+func TestScanStructErrors(t *testing.T) {
+	var notPtr TestUser
+	err := ScanStruct(nil, &notPtr)
+	if err == nil {
+		t.Error("expected error for nil rows")
+	}
+
+	tmpDir := t.TempDir()
+	db, _ := sql.Open("zenithdb", filepath.Join(tmpDir, "dummy.zdb"))
+	defer func() { _ = db.Close() }()
+
+	_, _ = db.Exec(`create table t [ a: int ]`)
+	_, _ = db.Exec(`insert t [ { a: 1 } ]`)
+	rows, _ := db.Query(`from t | select { a }`)
+	defer func() { _ = rows.Close() }()
+
+	if rows.Next() {
+		// Non-pointer
+		if err := ScanStruct(rows, notPtr); err == nil {
+			t.Error("expected error for non-pointer dest")
+		}
+
+		// Nil dest
+		if err := ScanStruct(rows, nil); err == nil {
+			t.Error("expected error for nil dest")
+		}
+
+		// Pointer to non-struct
+		var notStruct int
+		if err := ScanStruct(rows, &notStruct); err == nil {
+			t.Error("expected error for pointer to non-struct")
+		}
+	}
+}

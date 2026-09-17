@@ -1,0 +1,371 @@
+package driver
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+// Tests implementation of SPEC.md Section 7:
+// "Driver Integration & Programmatic Go API"
+// driver.Driver implementation, DSN parsing, sql.Open adapter, connection lifecycle
+
+func TestDriverRegistrationAndOpen(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "test.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.Ping(); err != nil {
+		t.Fatalf("db.Ping failed: %v", err)
+	}
+}
+
+func TestParseDSN(t *testing.T) {
+	tests := []struct {
+		name         string
+		dsn          string
+		wantPath     string
+		wantCache    int
+		wantReadOnly bool
+		wantErr      bool
+	}{
+		{
+			name:      "simple path",
+			dsn:       "/path/to/data.zdb",
+			wantPath:  "/path/to/data.zdb",
+			wantCache: 1000,
+		},
+		{
+			name:         "path with query params",
+			dsn:          "data.zdb?cache=500&readonly=true",
+			wantPath:     "data.zdb",
+			wantCache:    500,
+			wantReadOnly: true,
+		},
+		{
+			name:      "memory",
+			dsn:       ":memory:",
+			wantPath:  ":memory:",
+			wantCache: 1000,
+		},
+		{
+			name:    "empty dsn",
+			dsn:     "",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseDSN(tt.dsn)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil", tt.dsn)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tt.dsn, err)
+			}
+			if cfg.Path != tt.wantPath {
+				t.Errorf("got path %q, want %q", cfg.Path, tt.wantPath)
+			}
+			if cfg.CacheSize != tt.wantCache {
+				t.Errorf("got cache %d, want %d", cfg.CacheSize, tt.wantCache)
+			}
+			if cfg.ReadOnly != tt.wantReadOnly {
+				t.Errorf("got readonly %v, want %v", cfg.ReadOnly, tt.wantReadOnly)
+			}
+		})
+	}
+}
+
+func TestDriverExecutePRQL(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "prql.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// 1. DDL: Create enum, type, table
+	_, err = db.Exec(`
+create enum UserRole [ 'admin', 'member' ]
+create type Address [ street: string, zip: int64 ]
+create table users [ id: int64 primary_key, name: string not_null, role: UserRole, location: Address ]
+`)
+	if err != nil {
+		t.Fatalf("exec DDL error: %v", err)
+	}
+
+	// 2. DML: Insert records
+	res, err := db.Exec(`insert users [ { id: $1, name: "Alice", role: "admin" } ]`, 1)
+	if err != nil {
+		t.Fatalf("exec insert error: %v", err)
+	}
+	rowsAffected, err := res.RowsAffected()
+	if err != nil || rowsAffected != 1 {
+		t.Errorf("expected 1 row affected, got %d, err: %v", rowsAffected, err)
+	}
+
+	_, err = db.Exec(`insert users [ { id: 2, name: "Bob", role: "member" } ]`)
+	if err != nil {
+		t.Fatalf("exec insert 2 error: %v", err)
+	}
+
+	// 3. Query: PRQL pipeline
+	rows, err := db.Query(`from users | filter id == $1 | select { id, name }`, 1)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols, err := rows.Columns()
+	if err != nil || len(cols) != 2 {
+		t.Fatalf("columns error: %v, cols: %v", err, cols)
+	}
+
+	count := 0
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			t.Fatalf("scan error: %v", err)
+		}
+		if id != 1 || name != "Alice" {
+			t.Errorf("unexpected scanned row: %d, %s", id, name)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows iteration error: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 result row, got %d", count)
+	}
+
+	// 4. DML: Update
+	_, err = db.Exec(`from users | filter id == 1 | update { name: "Alice Smith" }`)
+	if err != nil {
+		t.Fatalf("exec update error: %v", err)
+	}
+
+	// 5. DML: Delete
+	resDel, err := db.Exec(`from users | filter id == 2 | delete`)
+	if err != nil {
+		t.Fatalf("exec delete error: %v", err)
+	}
+	delAffected, _ := resDel.RowsAffected()
+	if delAffected != 1 {
+		t.Errorf("expected 1 deleted row, got %d", delAffected)
+	}
+}
+
+func TestDriverTransactions(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "tx.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`create table items [ id: int64, val: string ]`)
+	if err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	// 1. Commit transaction
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx error: %v", err)
+	}
+	_, err = tx.Exec(`insert items [ { id: 1, val: "one" } ]`)
+	if err != nil {
+		t.Fatalf("tx exec error: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("tx commit error: %v", err)
+	}
+
+	// 2. Rollback transaction
+	txRollback, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx rollback error: %v", err)
+	}
+	_, err = txRollback.Exec(`insert items [ { id: 2, val: "two" } ]`)
+	if err != nil {
+		t.Fatalf("tx exec error: %v", err)
+	}
+	if err := txRollback.Rollback(); err != nil {
+		t.Fatalf("tx rollback error: %v", err)
+	}
+
+	// Verify only item 1 committed
+	rows, err := db.Query(`from items | select { id } | sort { id }`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		_ = rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows iteration error: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != 1 {
+		t.Errorf("expected only id 1 committed, got %v", ids)
+	}
+}
+
+func TestDriverPreparedStatements(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "stmt.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, _ = db.Exec(`create table users [ id: int64, name: string ]`)
+
+	// 1. Prepared Exec
+	stmt, err := db.Prepare(`insert users [ { id: $1, name: $2 } ]`)
+	if err != nil {
+		t.Fatalf("prepare exec error: %v", err)
+	}
+	res, err := stmt.Exec(10, "Zoe")
+	if err != nil {
+		t.Fatalf("stmt.Exec error: %v", err)
+	}
+	_, _ = res.LastInsertId()
+	_ = stmt.Close()
+
+	// 2. Prepared Query
+	qStmt, err := db.Prepare(`from users | filter id == $1 | select { id, name }`)
+	if err != nil {
+		t.Fatalf("prepare query error: %v", err)
+	}
+	rows, err := qStmt.Query(10)
+	if err != nil {
+		t.Fatalf("stmt.Query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if rows.Next() {
+		var id int64
+		var name string
+		_ = rows.Scan(&id, &name)
+		if id != 10 || name != "Zoe" {
+			t.Errorf("unexpected scanned: %d, %s", id, name)
+		}
+	}
+	_ = rows.Err()
+	_ = qStmt.Close()
+}
+
+func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "tx_revert.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, _ = db.Exec(`create table users [ id: int64, name: string ]`)
+	_, _ = db.Exec(`insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
+
+	// Transaction updating Alice and deleting Bob, then rolling back
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin error: %v", err)
+	}
+
+	_, err = tx.Exec(`from users | filter id == 1 | update { name: "Alice Modified" }`)
+	if err != nil {
+		t.Fatalf("tx update error: %v", err)
+	}
+
+	_, err = tx.Exec(`from users | filter id == 2 | delete`)
+	if err != nil {
+		t.Fatalf("tx delete error: %v", err)
+	}
+
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback error: %v", err)
+	}
+
+	// Verify both Alice and Bob are in their original state
+	rows, err := db.Query(`from users | select { id, name } | sort { id }`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var names []string
+	for rows.Next() {
+		var id int64
+		var name string
+		_ = rows.Scan(&id, &name)
+		names = append(names, name)
+	}
+	_ = rows.Err()
+
+	if len(names) != 2 || names[0] != "Alice" || names[1] != "Bob" {
+		t.Errorf("rollback failed to revert state: %v", names)
+	}
+}
+
+func TestDriverCleanup(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cleanup.zdb")
+
+	db, _ := sql.Open("zenithdb", dbPath)
+	_ = db.Ping()
+	_ = db.Close()
+
+	RemoveDatabaseForTest(dbPath)
+}
+
+func TestDriverErrors(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "err.zdb")
+
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open error: %v", err)
+	}
+
+	// 1. Table not found error
+	var dummy int
+	err = db.QueryRow(`from non_existent | select { id }`).Scan(&dummy)
+	if err == nil {
+		t.Error("expected error for non-existent table")
+	}
+	if !errors.Is(err, ErrTableNotFound) {
+		t.Logf("returned error: %v", err)
+	}
+
+	// 2. Operation on closed database
+	_ = db.Close()
+	_, err = db.Exec(`create table t [ id: int ]`)
+	if err == nil {
+		t.Error("expected error operating on closed database")
+	}
+}

@@ -22,6 +22,28 @@ func ParseStatement(input string) (Statement, error) {
 	return p.ParseStatement()
 }
 
+// ParseStatements parses one or more PRQL statements from the input string.
+func ParseStatements(input string) ([]Statement, error) {
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		return nil, err
+	}
+	p := NewParser(tokens)
+	var stmts []Statement
+	for {
+		p.skipSeparators()
+		if p.cur().Type == TokenEOF {
+			break
+		}
+		stmt, err := p.ParseStatement()
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, stmt)
+	}
+	return stmts, nil
+}
+
 // ParseStatement parses any top-level statement based on the leading keyword.
 func (p *Parser) ParseStatement() (Statement, error) {
 	p.skipSeparators()

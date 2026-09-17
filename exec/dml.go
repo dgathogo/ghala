@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"zenithdb/prql"
@@ -130,10 +131,11 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			return 0, err
 		}
 
-		rowIdx := int(tup.RowID) - 1
-		if rowIdx < 0 || rowIdx >= len(table.Rows) {
+		rowIDVal := uint64(tup.RowID)
+		if rowIDVal == 0 || rowIDVal > uint64(len(table.Rows)) || rowIDVal > math.MaxInt {
 			continue
 		}
+		rowIdx := int(rowIDVal) - 1
 
 		evalCtx.Tuple = tup
 		for _, assign := range stmt.Assignments {
@@ -203,8 +205,11 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		if err != nil {
 			return 0, err
 		}
-		rowIdx := int(tup.RowID) - 1
-		toDelete[rowIdx] = true
+		rowIDVal := uint64(tup.RowID)
+		if rowIDVal > 0 && rowIDVal <= uint64(len(table.Rows)) && rowIDVal <= math.MaxInt {
+			rowIdx := int(rowIDVal) - 1
+			toDelete[rowIdx] = true
+		}
 	}
 
 	var newRows [][]any

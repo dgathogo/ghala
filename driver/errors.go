@@ -1,0 +1,26 @@
+package driver
+
+import "errors"
+
+var (
+	// ErrConstraintViolation indicates a primary key or unique index constraint collision.
+	ErrConstraintViolation = errors.New("zenithdb: constraint violation")
+
+	// ErrRowTooLarge indicates row binary payload exceeds 8100 bytes.
+	ErrRowTooLarge = errors.New("zenithdb: row payload exceeds 8100 bytes")
+
+	// ErrTableNotFound indicates a reference to an undefined table.
+	ErrTableNotFound = errors.New("zenithdb: table not found")
+
+	// ErrColumnNotFound indicates a reference to an undefined column or struct field.
+	ErrColumnNotFound = errors.New("zenithdb: column not found")
+
+	// ErrTypeMismatch indicates an expression type mismatch.
+	ErrTypeMismatch = errors.New("zenithdb: type mismatch")
+
+	// ErrTxClosed indicates an operation was executed on a closed transaction.
+	ErrTxClosed = errors.New("zenithdb: transaction closed")
+
+	// ErrDatabaseClosed indicates an operation was attempted on a closed database.
+	ErrDatabaseClosed = errors.New("zenithdb: database closed")
+)
