@@ -27,7 +27,13 @@ type Operator interface {
 	Schema() []string
 }
 
+// TableData holds schema and rows for in-memory or scanned table data.
+type TableData struct {
+	Schema []string
+	Rows   [][]any
+}
+
 // TableProvider provides schema and row access for table scans.
 type TableProvider interface {
-	GetTable(name string) (*MockTable, error)
+	GetTable(name string) (*TableData, error)
 }

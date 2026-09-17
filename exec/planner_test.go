@@ -17,17 +17,12 @@ import (
 
 // MockTableProvider provides sample in-memory data for planner and operator tests.
 type MockTableProvider struct {
-	tables map[string]MockTable
-}
-
-type MockTable struct {
-	Schema []string
-	Rows   [][]any
+	tables map[string]TableData
 }
 
 func newMockCatalog() *MockTableProvider {
 	return &MockTableProvider{
-		tables: map[string]MockTable{
+		tables: map[string]TableData{
 			"users": {
 				Schema: []string{"id", "name", "age", "status", "location.city"},
 				Rows: [][]any{
@@ -49,7 +44,7 @@ func newMockCatalog() *MockTableProvider {
 	}
 }
 
-func (m *MockTableProvider) GetTable(name string) (*MockTable, error) {
+func (m *MockTableProvider) GetTable(name string) (*TableData, error) {
 	t, ok := m.tables[name]
 	if !ok {
 		return nil, errors.New("table not found: " + name)

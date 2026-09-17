@@ -13,12 +13,12 @@ import (
 // TableScanOperator sequentially scans rows from a table.
 type TableScanOperator struct {
 	TableName string
-	table     *MockTable
+	table     *TableData
 	cursor    int
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
-func NewTableScanOperator(name string, table *MockTable) *TableScanOperator {
+func NewTableScanOperator(name string, table *TableData) *TableScanOperator {
 	return &TableScanOperator{
 		TableName: name,
 		table:     table,
