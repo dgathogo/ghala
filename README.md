@@ -39,7 +39,7 @@ import (
 	"fmt"
 	"log"
 
-	_ "github.com/zenithdb/zenithdb"
+	"zenithdb/driver"
 )
 
 type Address struct {
@@ -84,14 +84,14 @@ func main() {
 	// 2. Insert records using positional parameters
 	_, err = db.Exec(`
 		insert users [
-			{ id: $1, name: "Jane Doe", role: "admin", location: $2 }
+			{ id: $1, name: "Jane Doe", role: "admin", location.street: "123 Main St", location.zip: 95110 }
 		]
-	`, 1, Address{Street: "123 Main St", Zip: 95110})
+	`, 1)
 	if err != nil {
 		log.Fatalf("insert failed: %v", err)
 	}
 
-	// 3. Query flattened fields using a PRQL pipeline with dot notation
+	// 3. Query fields using a PRQL pipeline with dot notation
 	rows, err := db.Query(`
 		from users
 		filter location.zip == $1
@@ -106,13 +106,16 @@ func main() {
 
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Location.Street, &u.Location.Zip); err != nil {
+		// Automatically scan into flat or nested structs using zenithdb tags
+		if err := driver.ScanStruct(rows, &u); err != nil {
 			log.Fatalf("scan failed: %v", err)
 		}
 		fmt.Printf("User: %d | Name: %s | Street: %s | Zip: %d\n", u.ID, u.Name, u.Location.Street, u.Location.Zip)
 	}
+	if err := rows.Err(); err != nil {
+		log.Fatalf("rows error: %v", err)
+	}
 }
-
 ```
 
 
@@ -149,25 +152,60 @@ select { id, name, profiles.bio }
 You can also construct and execute queries programmatically in pure Go without string parsing overhead:
 
 ```go
+import "zenithdb/api"
+
 // 1. Pipelined filtering, projection, and pagination
-rows, err := db.From("users").
-    Filter(prql.Eq("status", "active")).
+query := api.From("users").
+    Filter(api.Eq("status", "active")).
     Select("id", "name", "location.city").
     Sort("id").
-    Take(20).
-    Execute(ctx)
+    Take(20)
+
+results, err := query.Execute(ctx, provider)
 
 // 2. Computed fields with Derive
-rows, err := db.From("orders").
-    Derive(prql.Assign("discounted_price", prql.Mul("price", 0.9))).
-    Filter(prql.Gt("discounted_price", 50.0)).
-    Execute(ctx)
+orderQuery := api.From("orders").
+    Derive(api.Assign("discounted_price", api.Mul("price", 0.9))).
+    Filter(api.Gt("discounted_price", 50.0))
 
-// 3. Joins
-rows, err := db.From("users").
-    Join("profiles", prql.Eq("id", "profiles.user_id"), prql.LeftJoin).
-    Select("id", "name", "profiles.bio").
-    Execute(ctx)
+// 3. Relational Joins
+joinQuery := api.From("users").
+    Join("profiles", api.Eq("id", "profiles.user_id"), api.LeftJoin).
+    Select("id", "name", "profiles.bio")
+```
+
+### Schema Introspection (`information_schema`)
+
+ZenithDB provides first-class schema introspection views queryable directly with PRQL:
+
+```prql
+# 1. Inspect table schemas (logical columns remain intact, not prematurely decomposed)
+from information_schema.columns
+filter table_name == "users"
+select { column_name, ordinal_position, data_type, type_category, is_nullable }
+sort { ordinal_position }
+
+# 2. Inspect composite struct definitions and subfields
+from information_schema.attributes
+filter udt_name == "Address"
+select { attribute_name, data_type, ordinal_position, is_nullable }
+sort { ordinal_position }
+
+# 3. Inspect custom enum variants and 0-based index values
+from information_schema.enums
+filter enum_name == "UserRole"
+select { value_index, value_string }
+sort { value_index }
+
+# 4. List all base tables
+from information_schema.tables
+filter table_type == "BASE TABLE"
+select { table_name }
+
+# 5. Query live engine performance metrics and memory stats
+from information_schema.telemetry
+filter metric_type == "gauge"
+select { metric_name, value }
 ```
 
 ### Extended DDL (Schema Definition)
@@ -233,46 +271,61 @@ rollback
 
 ## Observability & Diagnostics
 
-ZenithDB includes zero-dependency local telemetry. No external requests or background reporting routines are ever executed.
+ZenithDB includes zero-dependency, local-only telemetry. No external requests or background reporting routines are ever executed.
 
-### Collecting Engine Snapshots
+### 1. Introspecting Metrics via PRQL
+
+```prql
+from information_schema.telemetry
+filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
+select { metric_name, value, metric_type }
+```
+
+### 2. In-Process Go Snapshot API
 
 ```go
-snapshot := db.Driver().(*zenithdb.Driver).Snapshot()
-fmt.Printf("Pages Read: %d | Active Transactions: %d\n", 
-    snapshot.PagesReadTotal, 
+import "zenithdb/telemetry"
+
+snapshot := telemetry.Default.Snapshot()
+fmt.Printf("Pages Read: %d | Active Transactions: %d | Goroutines: %d\n",
+    snapshot.PagesReadTotal,
     snapshot.TransactionsActive,
+    snapshot.GoroutinesActive,
 )
 
+// Zero counters for benchmarking:
+telemetry.Default.Reset()
 ```
 
-### Logging Integration
+### 3. Structured Logging Integration
 
-Configure structured logging using Go’s standard `log/slog` package:
+Configure structured logging using Go’s standard `log/slog` package or any `io.Writer`:
 
 ```go
-import "log/slog"
+import (
+    "log/slog"
+    "zenithdb/telemetry"
+)
 
-cfg := zenithdb.Config{
-    Logger: slog.Default(),
-}
-
+logger := telemetry.NewLogger(slog.Default())
+logger.Info("database started", "path", "./data.zdb")
 ```
 
-*Note: For minimal production binary builds, compile with `-tags notelem` to completely strip telemetry instrumentation.*
+*Note: For minimal production binary builds, compile with `-tags notelem` to replace all telemetry hooks with zero-cost, inlined no-op stubs.*
 
 ---
 
 ## Errors & Sentinel Types
 
-ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons:
+ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (available in `zenithdb/driver`):
 
-* `zenithdb.ErrConstraintViolation`: Primary key or unique index constraint collision.
-* `zenithdb.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
-* `zenithdb.ErrTableNotFound`: Attempted to query or modify an undefined table.
-* `zenithdb.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
-* `zenithdb.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
-* `zenithdb.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
+* `driver.ErrConstraintViolation`: Primary key or unique index constraint collision.
+* `driver.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
+* `driver.ErrTableNotFound`: Reference to an undefined table.
+* `driver.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
+* `driver.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
+* `driver.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
+* `driver.ErrDatabaseClosed`: Executing operations on a closed database instance.
 
 ---
 
