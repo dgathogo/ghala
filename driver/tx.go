@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"slices"
 	"sync"
 )
 
@@ -42,8 +43,8 @@ func (tx *Tx) Rollback() error {
 	}
 	tx.closed = true
 
-	for i := len(tx.onRollback) - 1; i >= 0; i-- {
-		tx.onRollback[i]()
+	for _, v := range slices.Backward(tx.onRollback) {
+		v()
 	}
 
 	if tx.conn != nil {

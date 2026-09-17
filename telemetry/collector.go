@@ -110,10 +110,7 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
-	activeTx := c.transactionsActive.Load()
-	if activeTx < 0 {
-		activeTx = 0
-	}
+	activeTx := max(c.transactionsActive.Load(), 0)
 
 	numGoroutine := runtime.NumGoroutine()
 	var activeGoroutines uint32

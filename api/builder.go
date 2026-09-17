@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,8 +86,8 @@ func (q *QueryBuilder) Take(limit int64) *QueryBuilder {
 
 // Offset sets pagination offset.
 func (q *QueryBuilder) Offset(offset int64) *QueryBuilder {
-	for i := len(q.transforms) - 1; i >= 0; i-- {
-		if t, ok := q.transforms[i].(*prql.TakeTransform); ok {
+	for _, v := range slices.Backward(q.transforms) {
+		if t, ok := v.(*prql.TakeTransform); ok {
 			t.Offset = offset
 			return q
 		}

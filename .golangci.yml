@@ -3,6 +3,7 @@ version: "2"
 run:
   concurrency: 4
   relative-path-mode: cfg
+  go: "1.26"
 
 linters:
   default: standard

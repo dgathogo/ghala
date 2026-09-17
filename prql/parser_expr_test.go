@@ -220,8 +220,7 @@ func TestParseExprErrors(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected error for input %q, got nil", tt.input)
 			}
-			var parseErr *ParseError
-			if !errors.As(err, &parseErr) {
+			if _, ok := errors.AsType[*ParseError](err); !ok {
 				t.Logf("error returned: %v", err)
 			}
 		})
