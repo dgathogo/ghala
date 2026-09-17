@@ -106,7 +106,7 @@ func (c *Collector) Reset() {
 }
 
 // Snapshot returns a point-in-time copy of all engine metrics.
-func (c *Collector) Snapshot() TelemetrySnapshot {
+func (c *Collector) Snapshot() Snapshot {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
@@ -118,7 +118,7 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		activeGoroutines = uint32(numGoroutine)
 	}
 
-	return TelemetrySnapshot{
+	return Snapshot{
 		PagesReadTotal:             c.pagesReadTotal.Load(),
 		PagesWrittenTotal:          c.pagesWrittenTotal.Load(),
 		PagesEvictedTotal:          c.pagesEvictedTotal.Load(),

@@ -189,7 +189,7 @@ func (r *Result) RowsAffected() (int64, error) {
 }
 
 // Snapshot returns a point-in-time snapshot of engine metrics.
-func (db *Database) Snapshot() telemetry.TelemetrySnapshot {
+func (db *Database) Snapshot() telemetry.Snapshot {
 	return telemetry.Default.Snapshot()
 }
 

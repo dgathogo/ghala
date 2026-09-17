@@ -11,7 +11,7 @@ import (
 )
 
 // Tests local telemetry and observability:
-// In-process atomic metric counters, TelemetrySnapshot, ResetTelemetry, structured logging via log/slog.
+// In-process atomic metric counters, Snapshot, ResetTelemetry, structured logging via log/slog.
 
 func TestTelemetrySnapshotCollection(t *testing.T) {
 	col := NewCollector()

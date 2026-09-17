@@ -60,7 +60,6 @@ func (ic *Change) Encode(dst []byte) error {
 		return ErrInvalidIndexChange
 	}
 	dst[0] = byte(ic.Op)
-	//nolint:gosec // guarded by the len(ic.Key) > math.MaxUint16 check above
 	binary.LittleEndian.PutUint16(dst[1:3], uint16(len(ic.Key)))
 	copy(dst[3:3+len(ic.Key)], ic.Key)
 	_ = ic.RowID.Encode(dst[3+len(ic.Key):])

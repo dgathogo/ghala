@@ -66,7 +66,6 @@ func EncodeDoubleKeyBytes(dst []byte, val float64) error {
 // EncodeInt64Key encodes a signed int64 into an 8-byte memcomparable big-endian uint64
 // (sign bit flipped) so that byte-wise comparison preserves numeric order.
 func EncodeInt64Key(val int64) uint64 {
-	//nolint:gosec // intentional two's-complement reinterpretation for memcomparable key encoding
 	return uint64(val) ^ (1 << 63)
 }
 

@@ -29,6 +29,6 @@ func (c *Collector) RecordIndexQueueFlushed(count uint64) {}
 func (c *Collector) RecordError()                         {}
 func (c *Collector) Reset()                               {}
 
-func (c *Collector) Snapshot() TelemetrySnapshot {
-	return TelemetrySnapshot{}
+func (c *Collector) Snapshot() Snapshot {
+	return Snapshot{}
 }

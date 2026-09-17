@@ -64,11 +64,11 @@ func (c *Conn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error)
 }
 
 // Snapshot returns a copy of current telemetry metrics.
-func (c *Conn) Snapshot() telemetry.TelemetrySnapshot {
+func (c *Conn) Snapshot() telemetry.Snapshot {
 	if c.db != nil {
 		return c.db.Snapshot()
 	}
-	return telemetry.TelemetrySnapshot{}
+	return telemetry.Snapshot{}
 }
 
 // ResetTelemetry zeroes all metrics counters and gauges.

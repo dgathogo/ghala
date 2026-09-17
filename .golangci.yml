@@ -39,6 +39,7 @@ linters:
     gosec:
       excludes:
         - G104 # Duplicate of errcheck
+        - G115 # Integer overflow conversion (false positives on binary serialization)
         - G304 # File path provided as variable
     misspell:
       locale: US

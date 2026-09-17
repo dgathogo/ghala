@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 )
 
 var (
@@ -194,13 +195,15 @@ func DecodeEnum(src []byte) (enumID, valueIndex uint16, err error) {
 // Layout: 4B header + 16B fixed (enum_id 8B, value_index 8B) + var payload (name\0value_string).
 func encodeSysEnumsRow(enumID, valueIndex uint16, enumName, valueString string) []byte {
 	combined := enumName + "\x00" + valueString
+	if len(combined) > math.MaxUint16 {
+		combined = combined[:math.MaxUint16]
+	}
 	combinedLen := len(combined)
 	rowLen := 4 + 16 + combinedLen
 	buf := make([]byte, rowLen)
 
 	buf[0] = 0x01
 	buf[1] = 0x00
-	//nolint:gosec // combinedLen checked within uint16
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(combinedLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(enumID))
@@ -224,10 +227,13 @@ func decodeSysEnumsRow(row []byte) (enumID, valueIndex uint16, enumName, valueSt
 		return 0, 0, "", "", ErrCorruptedCatalog
 	}
 
-	//nolint:gosec // bounds checked
-	enumID = uint16(binary.LittleEndian.Uint64(row[4:12]))
-	//nolint:gosec // bounds checked
-	valueIndex = uint16(binary.LittleEndian.Uint64(row[12:20]))
+	rawEnumID := binary.LittleEndian.Uint64(row[4:12])
+	rawValueIndex := binary.LittleEndian.Uint64(row[12:20])
+	if rawEnumID > math.MaxUint16 || rawValueIndex > math.MaxUint16 {
+		return 0, 0, "", "", ErrCorruptedCatalog
+	}
+	enumID = uint16(rawEnumID)
+	valueIndex = uint16(rawValueIndex)
 
 	combined := string(row[20 : 20+combinedLen])
 	parts := splitNUL(combined)

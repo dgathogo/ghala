@@ -109,7 +109,6 @@ type TimestampTZ struct {
 // TimestampTZFromTime constructs a TimestampTZ from a Go time.Time.
 func TimestampTZFromTime(t time.Time) TimestampTZ {
 	_, offsetSec := t.Zone()
-	//nolint:gosec // zone offset is bounded to ±24h in seconds (±1440 min)
 	offsetMinutes := int16(offsetSec / 60)
 	return TimestampTZ{
 		Nanos:         t.UTC().UnixNano(),
@@ -182,7 +181,6 @@ func EncodeInt(dst []byte, val int64) error {
 	if len(dst) < IntSize {
 		return ErrBufferTooSmall
 	}
-	//nolint:gosec // intentional reinterpretation of bits
 	binary.LittleEndian.PutUint64(dst[:IntSize], uint64(val))
 	return nil
 }
@@ -192,7 +190,6 @@ func DecodeInt(src []byte) (int64, error) {
 	if len(src) < IntSize {
 		return 0, ErrBufferTooSmall
 	}
-	//nolint:gosec // intentional reinterpretation of bits
 	return int64(binary.LittleEndian.Uint64(src[:IntSize])), nil
 }
 
@@ -271,9 +268,7 @@ func EncodeTimestampTZ(dst []byte, val TimestampTZ) error {
 		return ErrInvalidTimestampOffset
 	}
 
-	//nolint:gosec // intentional bit reinterpretation
 	binary.LittleEndian.PutUint64(dst[0:8], uint64(val.Nanos))
-	//nolint:gosec // guarded by offset bounds check
 	binary.LittleEndian.PutUint16(dst[8:10], uint16(val.OffsetMinutes))
 	return nil
 }
@@ -284,9 +279,7 @@ func DecodeTimestampTZ(src []byte) (TimestampTZ, error) {
 		return TimestampTZ{}, ErrBufferTooSmall
 	}
 
-	//nolint:gosec // intentional bit reinterpretation
 	nanos := int64(binary.LittleEndian.Uint64(src[0:8]))
-	//nolint:gosec // intentional bit reinterpretation
 	offset := int16(binary.LittleEndian.Uint16(src[8:10]))
 
 	if offset < -1439 || offset > 1439 {
@@ -309,7 +302,6 @@ func EncodeDecimal(dst []byte, val Decimal) error {
 		return ErrInvalidDecimalScale
 	}
 
-	//nolint:gosec // intentional bit reinterpretation
 	binary.LittleEndian.PutUint64(dst[0:8], uint64(val.Unscaled))
 	dst[8] = byte(val.Scale)
 	return nil
@@ -321,9 +313,7 @@ func DecodeDecimal(src []byte) (Decimal, error) {
 		return Decimal{}, ErrBufferTooSmall
 	}
 
-	//nolint:gosec // intentional bit reinterpretation
 	unscaled := int64(binary.LittleEndian.Uint64(src[0:8]))
-	//nolint:gosec // intentional bit reinterpretation
 	scale := int8(src[8])
 
 	if scale < 0 || scale > 38 {

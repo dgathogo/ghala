@@ -30,7 +30,7 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           # Pin to the exact version matching your local setup
-          version: v2.12.2
+          version: v2.13.2
 
           # Pass CLI flags
           args: --timeout=5m

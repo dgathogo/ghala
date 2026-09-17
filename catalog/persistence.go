@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -395,7 +396,6 @@ func encodeSysTablesRow(tableID uint32, name string, rootPageID uint32, createdT
 	// Header: 1B flags (0x01 Live), 1B nulls (0x00), 2B var end-offsets
 	buf[0] = 0x01
 	buf[1] = 0x00
-	//nolint:gosec // nameLen checked within uint16
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
 	// Fixed fields: table_id (8B), root_page_id (8B), created_at (10B)
@@ -423,10 +423,13 @@ func decodeSysTablesRow(row []byte) (tableID uint32, name string, rootPageID uin
 		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 
-	//nolint:gosec // tableID fits in uint32
-	tableID = uint32(binary.LittleEndian.Uint64(row[4:12]))
-	//nolint:gosec // rootPageID fits in uint32
-	rootPageID = uint32(binary.LittleEndian.Uint64(row[12:20]))
+	rawTableID := binary.LittleEndian.Uint64(row[4:12])
+	rawRootPageID := binary.LittleEndian.Uint64(row[12:20])
+	if rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
+		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+	}
+	tableID = uint32(rawTableID)
+	rootPageID = uint32(rawRootPageID)
 
 	createdTZ, err = DecodeTimestampTZ(row[20:30])
 	if err != nil {
@@ -451,7 +454,6 @@ func encodeSysColumnsRow(
 
 	buf[0] = 0x01
 	buf[1] = 0x00
-	//nolint:gosec // nameLen checked within uint16
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(tableID))
@@ -483,15 +485,18 @@ func decodeSysColumnsRow(
 		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
 	}
 
-	//nolint:gosec // bounds checked
-	tableID = uint32(binary.LittleEndian.Uint64(row[4:12]))
-	//nolint:gosec // bounds checked
-	colID = uint16(binary.LittleEndian.Uint64(row[12:20]))
-	//nolint:gosec // bounds checked
-	typeID = TypeID(binary.LittleEndian.Uint64(row[20:28]))
+	rawTableID := binary.LittleEndian.Uint64(row[4:12])
+	rawColID := binary.LittleEndian.Uint64(row[12:20])
+	rawTypeID := binary.LittleEndian.Uint64(row[20:28])
+	rawFieldOffset := binary.LittleEndian.Uint64(row[29:37])
+	if rawTableID > math.MaxUint32 || rawColID > math.MaxUint16 || rawTypeID > math.MaxUint16 || rawFieldOffset > math.MaxUint16 {
+		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+	}
+	tableID = uint32(rawTableID)
+	colID = uint16(rawColID)
+	typeID = TypeID(rawTypeID)
 	isNullable = row[28] == 0x01
-	//nolint:gosec // bounds checked
-	fieldOffset = uint16(binary.LittleEndian.Uint64(row[29:37]))
+	fieldOffset = uint16(rawFieldOffset)
 
 	name = string(row[37 : 37+nameLen])
 	return tableID, colID, name, typeID, isNullable, fieldOffset, nil
@@ -504,7 +509,6 @@ func encodeSysIndexesRow(indexID, tableID uint32, name string, rootPageID uint32
 
 	buf[0] = 0x01
 	buf[1] = 0x00
-	//nolint:gosec // nameLen checked within uint16
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(indexID))
@@ -535,12 +539,15 @@ func decodeSysIndexesRow(
 		return 0, 0, "", 0, false, ErrCorruptedCatalog
 	}
 
-	//nolint:gosec // bounds checked
-	indexID = uint32(binary.LittleEndian.Uint64(row[4:12]))
-	//nolint:gosec // bounds checked
-	tableID = uint32(binary.LittleEndian.Uint64(row[12:20]))
-	//nolint:gosec // bounds checked
-	rootPageID = uint32(binary.LittleEndian.Uint64(row[20:28]))
+	rawIndexID := binary.LittleEndian.Uint64(row[4:12])
+	rawTableID := binary.LittleEndian.Uint64(row[12:20])
+	rawRootPageID := binary.LittleEndian.Uint64(row[20:28])
+	if rawIndexID > math.MaxUint32 || rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
+		return 0, 0, "", 0, false, ErrCorruptedCatalog
+	}
+	indexID = uint32(rawIndexID)
+	tableID = uint32(rawTableID)
+	rootPageID = uint32(rawRootPageID)
 	isUnique = row[28] == 0x01
 
 	name = string(row[29 : 29+nameLen])
@@ -556,7 +563,6 @@ func encodeSysTypesRow(typeID TypeID, name string, fields []ColumnDef) []byte {
 
 	buf[0] = 0x01
 	buf[1] = 0x00
-	//nolint:gosec // nameLen checked within uint16
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(typeID))
@@ -579,8 +585,11 @@ func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []ColumnD
 		return 0, "", nil, ErrCorruptedCatalog
 	}
 
-	//nolint:gosec // bounds checked
-	typeID = TypeID(binary.LittleEndian.Uint64(row[4:12]))
+	rawTypeID := binary.LittleEndian.Uint64(row[4:12])
+	if rawTypeID > math.MaxUint16 {
+		return 0, "", nil, ErrCorruptedCatalog
+	}
+	typeID = TypeID(rawTypeID)
 
 	combined := string(row[20 : 20+nameLen])
 	parts := strings.SplitN(combined, "\x00", 2)

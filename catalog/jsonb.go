@@ -129,7 +129,6 @@ func encodeValue(val any) ([]byte, error) {
 		}
 		buf := make([]byte, 3+len(v))
 		buf[0] = byte(JSONBTypeString)
-		//nolint:gosec // guarded by MaxUint16 check above
 		binary.LittleEndian.PutUint16(buf[1:3], uint16(len(v)))
 		copy(buf[3:], v)
 		return buf, nil
@@ -183,15 +182,12 @@ func encodeArray(arr []any) ([]byte, error) {
 	buf[0] = byte(JSONBTypeArray)
 
 	binary.LittleEndian.PutUint16(buf[1:3], uint16(currentOffset))
-	//nolint:gosec // guarded by MaxUint16 check above
 	binary.LittleEndian.PutUint16(buf[3:5], uint16(elemCount))
 
 	offset := payloadStart
 	for i, e := range encodedElems {
 		dirPos := 5 + i*4
-		//nolint:gosec // offsets within uint16
 		binary.LittleEndian.PutUint16(buf[dirPos:dirPos+2], uint16(offset))
-		//nolint:gosec // lengths within uint16
 		binary.LittleEndian.PutUint16(buf[dirPos+2:dirPos+4], uint16(len(e)))
 		copy(buf[offset:offset+len(e)], e)
 		offset += len(e)
@@ -253,7 +249,6 @@ func encodeObject(obj map[string]any) ([]byte, error) {
 	buf[0] = byte(JSONBTypeObject)
 
 	binary.LittleEndian.PutUint16(buf[1:3], uint16(currentOffset))
-	//nolint:gosec // guarded by MaxUint16 check above
 	binary.LittleEndian.PutUint16(buf[3:5], uint16(numPairs))
 
 	offset := payloadStart
@@ -270,13 +265,9 @@ func encodeObject(obj map[string]any) ([]byte, error) {
 		copy(buf[valOff:valOff+valLen], p.val)
 		offset += valLen
 
-		//nolint:gosec // bounded by uint16
 		binary.LittleEndian.PutUint16(buf[dirPos:dirPos+2], uint16(keyOff))
-		//nolint:gosec // bounded by uint16
 		binary.LittleEndian.PutUint16(buf[dirPos+2:dirPos+4], uint16(keyLen))
-		//nolint:gosec // bounded by uint16
 		binary.LittleEndian.PutUint16(buf[dirPos+4:dirPos+6], uint16(valOff))
-		//nolint:gosec // bounded by uint16
 		binary.LittleEndian.PutUint16(buf[dirPos+6:dirPos+8], uint16(valLen))
 	}
 
@@ -527,7 +518,6 @@ func EncodeJSONBColumn(dst, rawJSON []byte) (int, error) {
 		return 0, ErrBufferTooSmall
 	}
 
-	//nolint:gosec // guarded by MaxUint16 check above
 	binary.LittleEndian.PutUint16(dst[:2], uint16(len(bin)))
 	copy(dst[2:needed], bin)
 	return needed, nil

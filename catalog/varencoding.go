@@ -37,7 +37,6 @@ func EncodeVarchar(dst []byte, s string) (int, error) {
 		return 0, ErrBufferTooSmall
 	}
 
-	//nolint:gosec // guarded by MaxUint16 check above
 	binary.LittleEndian.PutUint16(dst[:2], uint16(len(s)))
 	copy(dst[2:needed], s)
 	return needed, nil
@@ -95,7 +94,6 @@ func EncodeBlob(dst, b []byte) (int, error) {
 		return 0, ErrBufferTooSmall
 	}
 
-	//nolint:gosec // guarded by MaxUint16 check above
 	binary.LittleEndian.PutUint16(dst[:2], uint16(len(b)))
 	if len(b) > 0 {
 		copy(dst[2:needed], b)
