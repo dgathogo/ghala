@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Extended DML: insert, pipeline update, pipeline delete
+// Tests Extended DML: insert, pipeline update, pipeline delete
 
 func TestParseInsertSingleRow(t *testing.T) {
 	input := `insert users [ { id: $1, name: "Alice", role: "admin" } ]`

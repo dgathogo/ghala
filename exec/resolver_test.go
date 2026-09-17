@@ -9,9 +9,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Dot Notation Resolver: nested composite field access in filter and projection.
+// Tests Dot Notation Resolver: nested composite field access in filter and projection.
 
 type Address struct {
 	Street string `zenithdb:"street"`

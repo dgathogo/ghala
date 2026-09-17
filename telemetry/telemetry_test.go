@@ -10,8 +10,7 @@ import (
 	"testing"
 )
 
-// Tests implementation of SPEC.md Section 9:
-// "Local-Only Telemetry & Observability"
+// Tests local telemetry and observability:
 // In-process atomic metric counters, TelemetrySnapshot, ResetTelemetry, structured logging via log/slog.
 
 func TestTelemetrySnapshotCollection(t *testing.T) {

@@ -9,9 +9,7 @@ import (
 	"zenithdb/wal"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// DML Execution Engine Integration:
+// Tests DML Execution Engine Integration:
 // Executing insert, pipelined update, and pipelined delete against table storage and WAL.
 
 func setupDMLCatalog() *MockTableProvider {

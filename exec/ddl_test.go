@@ -10,9 +10,7 @@ import (
 	"zenithdb/wal"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// DDL Execution Engine Integration:
+// Tests DDL Execution Engine Integration:
 // Applying create enum, create type, create table, create index, drop table, drop index to catalog and WAL.
 
 func TestExecuteCreateEnum(t *testing.T) {

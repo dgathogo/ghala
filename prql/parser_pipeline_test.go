@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Pipelined queries: from, filter, select, derive, sort, take, join
+// Tests pipelined queries: from, filter, select, derive, sort, take, join
 
 func TestParsePipelineBasic(t *testing.T) {
 	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`

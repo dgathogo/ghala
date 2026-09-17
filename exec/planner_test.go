@@ -10,9 +10,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Pipeline to Volcano execution operators:
+// Tests pipeline to Volcano execution operators:
 // from -> TableScan, filter -> Filter, select/derive -> Project, sort -> Sort, take -> Limit
 
 // MockTableProvider provides sample in-memory data for planner and operator tests.

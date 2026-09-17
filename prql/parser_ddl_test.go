@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Extended DDL: create enum, create type, create table, create index, drop table, drop index
+// Tests Extended DDL: create enum, create type, create table, create index, drop table, drop index
 
 func TestParseCreateEnum(t *testing.T) {
 	input := `create enum UserRole [ 'admin', 'member', 'guest' ]`

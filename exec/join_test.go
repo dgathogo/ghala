@@ -9,9 +9,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Nested Loop Joins: INNER JOIN and LEFT JOIN execution
+// Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution
 
 func TestInnerJoin(t *testing.T) {
 	cat := newMockCatalog()

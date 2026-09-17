@@ -9,8 +9,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 7:
-// "Programmatic Go Query Builder API"
+// Tests programmatic Go Query Builder API:
 // Fluent query building directly constructing AST without string parsing.
 
 type mockTableProvider struct {

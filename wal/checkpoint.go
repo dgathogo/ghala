@@ -23,8 +23,8 @@ var (
 )
 
 // DirtyPageSource provides the set of dirty pages and their latest images for checkpointing.
-// Until Phase 9 introduces the CoW Page Directory buffer cache, writers register dirty pages
-// explicitly via this interface; the checkpoint trigger logic is independent of the source.
+// Writers register dirty pages explicitly via this interface; the checkpoint trigger logic is
+// independent of the source.
 type DirtyPageSource interface {
 	// DirtyPages returns the page IDs modified since the last checkpoint.
 	DirtyPages() []page.ID

@@ -10,9 +10,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.
+// Tests Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.
 
 func newMockCatalogWithIndexes() *MockTableProvider {
 	return &MockTableProvider{

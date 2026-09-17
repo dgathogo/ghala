@@ -10,9 +10,7 @@ import (
 	"zenithdb/prql"
 )
 
-// Tests implementation of SPEC.md Section 6:
-// "PRQL Surface, Lexer, Parser & Query Interface"
-// ANSI information_schema Virtual Tables:
+// Tests ANSI information_schema Virtual Tables:
 // 1. information_schema.schemata (schema_name)
 // 2. information_schema.tables (table_schema, table_name, table_type)
 // 3. information_schema.columns (table_schema, table_name, column_name, ordinal_position, data_type, is_nullable)

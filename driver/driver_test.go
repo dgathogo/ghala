@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// Tests implementation of SPEC.md Section 7:
-// "Driver Integration & Programmatic Go API"
+// Tests driver integration & programmatic Go API:
 // driver.Driver implementation, DSN parsing, sql.Open adapter, connection lifecycle
 
 func TestDriverRegistrationAndOpen(t *testing.T) {

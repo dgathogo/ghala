@@ -2,7 +2,7 @@ package telemetry
 
 // TelemetrySnapshot is a point-in-time snapshot of engine metrics.
 //
-//nolint:revive // TelemetrySnapshot explicitly matches formal SPEC.md naming
+//nolint:revive // Keep TelemetrySnapshot name despite package name repetition
 type TelemetrySnapshot struct {
 	PagesReadTotal             uint64
 	PagesWrittenTotal          uint64

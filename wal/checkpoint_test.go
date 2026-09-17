@@ -20,8 +20,7 @@ import (
 // checkpoint LSN is persisted, so a crash mid-checkpoint remains recoverable via the
 // two-pass WAL replay (Pass 2 skips frames with LSN <= Page LSN / CheckpointLSN).
 
-// mapDirtySource is a simple DirtyPageSource backed by a map (simulates explicit dirty
-// tracking until Phase 9's CoW Page Directory buffer cache exists).
+// mapDirtySource is a simple DirtyPageSource backed by a map.
 type mapDirtySource struct {
 	mu    sync.Mutex
 	pages map[page.ID][]byte
