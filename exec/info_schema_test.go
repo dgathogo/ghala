@@ -1,0 +1,204 @@
+package exec
+
+import (
+	"context"
+	"errors"
+	"io"
+	"testing"
+
+	"zenithdb/catalog"
+	"zenithdb/prql"
+)
+
+// Tests implementation of SPEC.md Section 6:
+// "PRQL Surface, Lexer, Parser & Query Interface"
+// ANSI information_schema Virtual Tables:
+// 1. information_schema.schemata (schema_name)
+// 2. information_schema.tables (table_schema, table_name, table_type)
+// 3. information_schema.columns (table_schema, table_name, column_name, ordinal_position, data_type, is_nullable)
+
+func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
+	cat := catalog.NewCatalog()
+	// Add user table 'users'
+	_, err := cat.AddTable("users", 10, []catalog.ColumnDef{
+		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "email", TypeID: catalog.TypeVarchar, IsNullable: true},
+	})
+	if err != nil {
+		t.Fatalf("failed to add users table: %v", err)
+	}
+
+	// Add user table 'orders'
+	_, err = cat.AddTable("orders", 11, []catalog.ColumnDef{
+		{Name: "order_id", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "total", TypeID: catalog.TypeDouble, IsNullable: false},
+	})
+	if err != nil {
+		t.Fatalf("failed to add orders table: %v", err)
+	}
+
+	return cat
+}
+
+func TestInformationSchemaSchemata(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	input := `from information_schema.schemata | select { schema_name } | sort { schema_name }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	plan, err := BuildPlan(stmt, provider, nil)
+	if err != nil {
+		t.Fatalf("build plan error: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var schemas []string
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		schemas = append(schemas, tuple.Values[0].(string))
+	}
+
+	if len(schemas) != 2 {
+		t.Fatalf("expected 2 schemas, got %d (%v)", len(schemas), schemas)
+	}
+	if schemas[0] != "information_schema" || schemas[1] != "public" {
+		t.Errorf("schemas mismatch: %v", schemas)
+	}
+}
+
+func TestInformationSchemaTables(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	input := `
+from information_schema.tables
+filter table_type == "BASE TABLE"
+select { table_name }
+sort { table_name }
+`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	plan, err := BuildPlan(stmt, provider, nil)
+	if err != nil {
+		t.Fatalf("build plan error: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var tableNames []string
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		tableNames = append(tableNames, tuple.Values[0].(string))
+	}
+
+	// Base tables added: orders, users
+	if len(tableNames) != 2 {
+		t.Fatalf("expected 2 base tables, got %d (%v)", len(tableNames), tableNames)
+	}
+	if tableNames[0] != "orders" || tableNames[1] != "users" {
+		t.Errorf("table names mismatch: %v", tableNames)
+	}
+}
+
+func TestInformationSchemaColumns(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	input := `
+from information_schema.columns
+filter table_name == "users"
+select { column_name, ordinal_position, data_type, is_nullable }
+sort { ordinal_position }
+`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	plan, err := BuildPlan(stmt, provider, nil)
+	if err != nil {
+		t.Fatalf("build plan error: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var colNames []string
+	var colTypes []string
+	var nullables []string
+
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		colNames = append(colNames, tuple.Values[0].(string))
+		colTypes = append(colTypes, tuple.Values[2].(string))
+		nullables = append(nullables, tuple.Values[3].(string))
+	}
+
+	if len(colNames) != 3 {
+		t.Fatalf("expected 3 columns for users, got %d (%v)", len(colNames), colNames)
+	}
+
+	expectedCols := []string{"id", "name", "email"}
+	expectedTypes := []string{"INT", "VARCHAR", "VARCHAR"}
+	expectedNull := []string{"NO", "NO", "YES"}
+
+	for i := range expectedCols {
+		if colNames[i] != expectedCols[i] {
+			t.Errorf("[%d] colName got %q, want %q", i, colNames[i], expectedCols[i])
+		}
+		if colTypes[i] != expectedTypes[i] {
+			t.Errorf("[%d] colType got %q, want %q", i, colTypes[i], expectedTypes[i])
+		}
+		if nullables[i] != expectedNull[i] {
+			t.Errorf("[%d] nullable got %q, want %q", i, nullables[i], expectedNull[i])
+		}
+	}
+}
+
+func TestInformationSchemaUnknownTable(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	_, err := provider.GetTable("information_schema.unknown_table")
+	if err == nil {
+		t.Error("expected error for unknown information_schema table")
+	}
+}

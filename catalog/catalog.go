@@ -240,6 +240,15 @@ func (c *Catalog) GetColumnsByTableID(tableID uint32) ([]ColumnSchema, bool) {
 	return nil, false
 }
 
+// Tables returns a copy of all registered table schemas.
+func (c *Catalog) Tables() []TableSchema {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]TableSchema, len(c.tables))
+	copy(out, c.tables)
+	return out
+}
+
 // TableName returns the string name of a table from the arena without allocating memory.
 //
 // Memory safety: The returned string is backed directly by the catalog's in-memory arena
