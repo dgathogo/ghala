@@ -4,10 +4,9 @@ import "testing"
 
 func BenchmarkLexerPipeline(b *testing.B) {
 	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		l := NewLexer(input)
 		for {
 			tok, err := l.NextToken()
@@ -27,10 +26,9 @@ create table Users [
   location: Address
 ]
 `
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		l := NewLexer(input)
 		for {
 			tok, err := l.NextToken()

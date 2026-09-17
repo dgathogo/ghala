@@ -15,10 +15,9 @@ func BenchmarkPlannerIndexScan(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := BuildPlan(stmt, cat, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -34,10 +33,9 @@ func BenchmarkExplainPlan(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := ExplainPlan(stmt, cat, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -54,10 +52,9 @@ func BenchmarkIndexScanExecution(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, cat, nil)
 		if err != nil {
 			b.Fatal(err)

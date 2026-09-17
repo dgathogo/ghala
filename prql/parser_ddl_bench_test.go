@@ -11,10 +11,9 @@ create table users [
   location: Address
 ]
 `
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := ParseDDL(input)
 		if err != nil {
 			b.Fatal(err)
@@ -24,10 +23,9 @@ create table users [
 
 func BenchmarkParseCreateEnum(b *testing.B) {
 	input := `create enum UserRole [ 'admin', 'member', 'guest' ]`
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := ParseDDL(input)
 		if err != nil {
 			b.Fatal(err)

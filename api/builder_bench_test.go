@@ -9,7 +9,7 @@ func BenchmarkBuilderAST(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_ = From("users").
 			Filter(And(Eq("status", "active"), Gte("age", 18))).
 			Select("id", "name", "age").
@@ -26,7 +26,7 @@ func BenchmarkBuilderExecute(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := From("users").
 			Filter(And(Eq("status", "active"), Gte("age", 18))).
 			Select("id", "name", "age").

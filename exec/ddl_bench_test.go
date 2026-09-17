@@ -13,10 +13,9 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		cat := catalog.NewCatalog()
 		exec := NewDDLExecutor(cat, nil, nil, 1)
 		if err := exec.Execute(stmt); err != nil {
@@ -31,10 +30,9 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		cat := catalog.NewCatalog()
 		exec := NewDDLExecutor(cat, nil, nil, 1)
 		if err := exec.Execute(stmt); err != nil {

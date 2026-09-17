@@ -16,10 +16,9 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, cat, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -46,10 +45,9 @@ func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, cat, nil)
 		if err != nil {
 			b.Fatal(err)

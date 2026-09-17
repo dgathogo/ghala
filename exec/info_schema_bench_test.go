@@ -21,10 +21,9 @@ func BenchmarkInfoSchemaTables(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, provider, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -56,10 +55,9 @@ func BenchmarkInfoSchemaColumns(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, provider, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -88,10 +86,9 @@ func BenchmarkInfoSchemaEnums(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, provider, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -123,10 +120,9 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, provider, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -154,10 +150,9 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 	}
 	ctx := context.Background()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		plan, err := BuildPlan(stmt, provider, nil)
 		if err != nil {
 			b.Fatal(err)

@@ -6,10 +6,9 @@ import "testing"
 
 func BenchmarkRecordPageRead(b *testing.B) {
 	col := NewCollector()
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		col.RecordPageRead()
 	}
 }
@@ -20,10 +19,9 @@ func BenchmarkSnapshot(b *testing.B) {
 	col.RecordPageWrite()
 	col.RecordWALFrameWritten()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_ = col.Snapshot()
 	}
 }

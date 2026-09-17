@@ -8,10 +8,9 @@ func BenchmarkResolveFieldFlat(b *testing.B) {
 		Values: []any{int64(1), "San Francisco", int64(94105)},
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, _ = ResolveField(tuple, schema, "address.city")
 	}
 }
@@ -32,10 +31,9 @@ func BenchmarkResolveFieldNested(b *testing.B) {
 		},
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, _ = ResolveField(tuple, schema, "profile.address.city")
 	}
 }

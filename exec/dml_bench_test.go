@@ -15,10 +15,9 @@ func BenchmarkDMLInsert(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := exec.Execute(stmt)
 		if err != nil {
 			b.Fatal(err)
@@ -34,10 +33,9 @@ func BenchmarkDMLUpdate(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
-	for range b.N {
+	for b.Loop() {
 		_, err := exec.Execute(stmt)
 		if err != nil {
 			b.Fatal(err)
