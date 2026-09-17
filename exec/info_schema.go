@@ -29,10 +29,10 @@ func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
 		return p.buildTablesTable(), nil
 	case "information_schema.columns", "columns":
 		return p.buildColumnsTable(), nil
+	case "information_schema.attributes", "attributes", "information_schema.types", "types":
+		return p.buildAttributesTable(), nil
 	case "information_schema.enums", "enums":
 		return p.buildEnumsTable(), nil
-	case "information_schema.types", "types":
-		return p.buildTypesTable(), nil
 	}
 
 	if strings.HasPrefix(lowerName, "information_schema.") {
@@ -106,6 +106,7 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 		"column_name",
 		"ordinal_position",
 		"data_type",
+		"type_category",
 		"is_nullable",
 	}
 	if p.cat == nil {
@@ -131,7 +132,21 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 		for colIdx := range cols {
 			col := &cols[colIdx]
 			colName := p.cat.ColumnName(col)
-			colType := typeIDToString(col.TypeID)
+
+			var dataType string
+			var typeCategory string
+
+			if comp, ok := p.cat.GetCompositeTypeByID(col.TypeID); ok {
+				dataType = comp.Name
+				typeCategory = "COMPOSITE"
+			} else if col.TypeID == catalog.TypeEnum {
+				dataType = "ENUM"
+				typeCategory = "ENUM"
+			} else {
+				dataType = typeIDToString(col.TypeID)
+				typeCategory = "PRIMITIVE"
+			}
+
 			isNullable := "NO"
 			if col.IsNullable {
 				isNullable = "YES"
@@ -142,8 +157,52 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 				tblName,
 				colName,
 				int64(colIdx + 1),
-				colType,
+				dataType,
+				typeCategory,
 				isNullable,
+			})
+		}
+	}
+
+	return &TableData{
+		Schema: schema,
+		Rows:   rows,
+	}
+}
+
+func (p *CatalogTableProvider) buildAttributesTable() *TableData {
+	schema := []string{
+		"udt_name",
+		"attribute_name",
+		"data_type",
+		"ordinal_position",
+		"is_nullable",
+	}
+	if p.cat == nil {
+		return &TableData{Schema: schema}
+	}
+
+	compTypes := p.cat.CompositeTypes()
+	var rows [][]any
+
+	for _, ct := range compTypes {
+		for idx, f := range ct.Fields {
+			fType := typeIDToString(f.TypeID)
+			if nestedComp, ok := p.cat.GetCompositeTypeByID(f.TypeID); ok {
+				fType = nestedComp.Name
+			}
+
+			isNull := "NO"
+			if f.IsNullable {
+				isNull = "YES"
+			}
+
+			rows = append(rows, []any{
+				ct.Name,
+				f.Name,
+				fType,
+				int64(idx + 1),
+				isNull,
 			})
 		}
 	}
@@ -166,32 +225,6 @@ func (p *CatalogTableProvider) buildEnumsTable() *TableData {
 	for _, et := range enums {
 		for idx, val := range et.Values {
 			rows = append(rows, []any{et.Name, int64(idx), val})
-		}
-	}
-
-	return &TableData{
-		Schema: schema,
-		Rows:   rows,
-	}
-}
-
-func (p *CatalogTableProvider) buildTypesTable() *TableData {
-	schema := []string{"type_name", "field_name", "field_type", "ordinal_position"}
-	if p.cat == nil {
-		return &TableData{Schema: schema}
-	}
-
-	compTypes := p.cat.CompositeTypes()
-	var rows [][]any
-
-	for _, ct := range compTypes {
-		for idx, f := range ct.Fields {
-			rows = append(rows, []any{
-				ct.Name,
-				f.Name,
-				typeIDToString(f.TypeID),
-				int64(idx + 1),
-			})
 		}
 	}
 

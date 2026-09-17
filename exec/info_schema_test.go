@@ -19,11 +19,28 @@ import (
 
 func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 	cat := catalog.NewCatalog()
-	// Add user table 'users'
-	_, err := cat.AddTable("users", 10, []catalog.ColumnDef{
+
+	// Add enum type 'UserRole'
+	_, err := cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
+	if err != nil {
+		t.Fatalf("failed to add enum: %v", err)
+	}
+
+	// Add composite type 'Address'
+	compType, err := cat.AddCompositeType("Address", []catalog.ColumnDef{
+		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
+	})
+	if err != nil {
+		t.Fatalf("failed to add composite type: %v", err)
+	}
+
+	// Add user table 'users' with primitive, enum, and composite columns
+	_, err = cat.AddTable("users", 10, []catalog.ColumnDef{
 		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
 		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
-		{Name: "email", TypeID: catalog.TypeVarchar, IsNullable: true},
+		{Name: "role", TypeID: catalog.TypeEnum, IsNullable: false},
+		{Name: "location", TypeID: compType.TypeID, IsNullable: true},
 	})
 	if err != nil {
 		t.Fatalf("failed to add users table: %v", err)
@@ -36,21 +53,6 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 	})
 	if err != nil {
 		t.Fatalf("failed to add orders table: %v", err)
-	}
-
-	// Add enum type 'UserRole'
-	_, err = cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
-	if err != nil {
-		t.Fatalf("failed to add enum: %v", err)
-	}
-
-	// Add composite type 'Address'
-	_, err = cat.AddCompositeType("Address", []catalog.ColumnDef{
-		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
-	})
-	if err != nil {
-		t.Fatalf("failed to add composite type: %v", err)
 	}
 
 	return cat
@@ -151,7 +153,7 @@ func TestInformationSchemaColumns(t *testing.T) {
 	input := `
 from information_schema.columns
 filter table_name == "users"
-select { column_name, ordinal_position, data_type, is_nullable }
+select { column_name, ordinal_position, data_type, type_category, is_nullable }
 sort { ordinal_position }
 `
 	stmt, err := prql.ParsePipeline(input)
@@ -172,6 +174,7 @@ sort { ordinal_position }
 
 	var colNames []string
 	var colTypes []string
+	var categories []string
 	var nullables []string
 
 	for {
@@ -184,16 +187,19 @@ sort { ordinal_position }
 		}
 		colNames = append(colNames, tuple.Values[0].(string))
 		colTypes = append(colTypes, tuple.Values[2].(string))
-		nullables = append(nullables, tuple.Values[3].(string))
+		categories = append(categories, tuple.Values[3].(string))
+		nullables = append(nullables, tuple.Values[4].(string))
 	}
 
-	if len(colNames) != 3 {
-		t.Fatalf("expected 3 columns for users, got %d (%v)", len(colNames), colNames)
+	// 4 logical columns: id, name, role, location (composite is not decomposed!)
+	if len(colNames) != 4 {
+		t.Fatalf("expected 4 logical columns for users, got %d (%v)", len(colNames), colNames)
 	}
 
-	expectedCols := []string{"id", "name", "email"}
-	expectedTypes := []string{"INT", "VARCHAR", "VARCHAR"}
-	expectedNull := []string{"NO", "NO", "YES"}
+	expectedCols := []string{"id", "name", "role", "location"}
+	expectedTypes := []string{"INT", "VARCHAR", "ENUM", "Address"}
+	expectedCategories := []string{"PRIMITIVE", "PRIMITIVE", "ENUM", "COMPOSITE"}
+	expectedNull := []string{"NO", "NO", "NO", "YES"}
 
 	for i := range expectedCols {
 		if colNames[i] != expectedCols[i] {
@@ -202,9 +208,67 @@ sort { ordinal_position }
 		if colTypes[i] != expectedTypes[i] {
 			t.Errorf("[%d] colType got %q, want %q", i, colTypes[i], expectedTypes[i])
 		}
+		if categories[i] != expectedCategories[i] {
+			t.Errorf("[%d] category got %q, want %q", i, categories[i], expectedCategories[i])
+		}
 		if nullables[i] != expectedNull[i] {
 			t.Errorf("[%d] nullable got %q, want %q", i, nullables[i], expectedNull[i])
 		}
+	}
+}
+
+func TestInformationSchemaAttributes(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	input := `
+from information_schema.attributes
+filter udt_name == "Address"
+select { attribute_name, data_type, ordinal_position, is_nullable }
+sort { ordinal_position }
+`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	plan, err := BuildPlan(stmt, provider, nil)
+	if err != nil {
+		t.Fatalf("build plan error: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var attrNames []string
+	var attrTypes []string
+	var ordinals []int64
+	var nullables []string
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		attrNames = append(attrNames, tuple.Values[0].(string))
+		attrTypes = append(attrTypes, tuple.Values[1].(string))
+		ordinals = append(ordinals, tuple.Values[2].(int64))
+		nullables = append(nullables, tuple.Values[3].(string))
+	}
+
+	if len(attrNames) != 2 {
+		t.Fatalf("expected 2 composite attributes, got %d (%v)", len(attrNames), attrNames)
+	}
+	if attrNames[0] != "street" || attrTypes[0] != "VARCHAR" || ordinals[0] != 1 || nullables[0] != "NO" {
+		t.Errorf("attr 0 mismatch: %v, %v, %v, %v", attrNames[0], attrTypes[0], ordinals[0], nullables[0])
+	}
+	if attrNames[1] != "zip" || attrTypes[1] != "INT" || ordinals[1] != 2 || nullables[1] != "NO" {
+		t.Errorf("attr 1 mismatch: %v, %v, %v, %v", attrNames[1], attrTypes[1], ordinals[1], nullables[1])
 	}
 }
 
@@ -259,59 +323,6 @@ sort { value_index }
 		if values[i] != expectedVals[i] {
 			t.Errorf("[%d] value got %q, want %q", i, values[i], expectedVals[i])
 		}
-	}
-}
-
-func TestInformationSchemaTypes(t *testing.T) {
-	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
-
-	input := `
-from information_schema.types
-filter type_name == "Address"
-select { field_name, field_type, ordinal_position }
-sort { ordinal_position }
-`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
-
-	ctx := context.Background()
-	if err := plan.Init(ctx); err != nil {
-		t.Fatalf("init error: %v", err)
-	}
-	defer func() { _ = plan.Close() }()
-
-	var fieldNames []string
-	var fieldTypes []string
-	var ordinals []int64
-	for {
-		tuple, err := plan.Next(ctx)
-		if errors.Is(err, io.EOF) || tuple == nil {
-			break
-		}
-		if err != nil {
-			t.Fatalf("next error: %v", err)
-		}
-		fieldNames = append(fieldNames, tuple.Values[0].(string))
-		fieldTypes = append(fieldTypes, tuple.Values[1].(string))
-		ordinals = append(ordinals, tuple.Values[2].(int64))
-	}
-
-	if len(fieldNames) != 2 {
-		t.Fatalf("expected 2 composite fields, got %d (%v)", len(fieldNames), fieldNames)
-	}
-	if fieldNames[0] != "street" || fieldTypes[0] != "VARCHAR" || ordinals[0] != 1 {
-		t.Errorf("field 0 mismatch: %v, %v, %v", fieldNames[0], fieldTypes[0], ordinals[0])
-	}
-	if fieldNames[1] != "zip" || fieldTypes[1] != "INT" || ordinals[1] != 2 {
-		t.Errorf("field 1 mismatch: %v, %v, %v", fieldNames[1], fieldTypes[1], ordinals[1])
 	}
 }
 

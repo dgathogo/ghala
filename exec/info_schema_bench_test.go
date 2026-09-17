@@ -109,14 +109,14 @@ func BenchmarkInfoSchemaEnums(b *testing.B) {
 	}
 }
 
-func BenchmarkInfoSchemaTypes(b *testing.B) {
+func BenchmarkInfoSchemaAttributes(b *testing.B) {
 	cat := catalog.NewCatalog()
 	_, _ = cat.AddCompositeType("Address", []catalog.ColumnDef{
 		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
 		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
 	})
 	provider := NewCatalogTableProvider(cat)
-	input := `from information_schema.types | filter type_name == "Address" | select { field_name, field_type }`
+	input := `from information_schema.attributes | filter udt_name == "Address" | select { attribute_name, data_type }`
 	stmt, err := prql.ParsePipeline(input)
 	if err != nil {
 		b.Fatal(err)
