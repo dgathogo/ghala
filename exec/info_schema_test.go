@@ -326,6 +326,57 @@ sort { value_index }
 	}
 }
 
+func TestInformationSchemaTelemetry(t *testing.T) {
+	cat := setupTestCatalogWithTables(t)
+	provider := NewCatalogTableProvider(cat)
+
+	input := `
+from information_schema.telemetry
+filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
+select { metric_name, metric_type }
+sort { metric_name }
+`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	plan, err := BuildPlan(stmt, provider, nil)
+	if err != nil {
+		t.Fatalf("build plan error: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var metricNames []string
+	var metricTypes []string
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		metricNames = append(metricNames, tuple.Values[0].(string))
+		metricTypes = append(metricTypes, tuple.Values[1].(string))
+	}
+
+	if len(metricNames) != 2 {
+		t.Fatalf("expected 2 metrics, got %d (%v)", len(metricNames), metricNames)
+	}
+	if metricNames[0] != "goroutines_active" || metricTypes[0] != "gauge" {
+		t.Errorf("metric 0 mismatch: %s, %s", metricNames[0], metricTypes[0])
+	}
+	if metricNames[1] != "pages_read_total" || metricTypes[1] != "counter" {
+		t.Errorf("metric 1 mismatch: %s, %s", metricNames[1], metricTypes[1])
+	}
+}
+
 func TestInformationSchemaUnknownTable(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
 	provider := NewCatalogTableProvider(cat)

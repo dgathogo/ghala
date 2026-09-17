@@ -143,3 +143,34 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 		_ = plan.Close()
 	}
 }
+
+func BenchmarkInfoSchemaTelemetry(b *testing.B) {
+	cat := catalog.NewCatalog()
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.telemetry | filter metric_name == "pages_read_total" | select { value }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for range b.N {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}

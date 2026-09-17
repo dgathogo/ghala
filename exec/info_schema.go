@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"zenithdb/catalog"
+	"zenithdb/telemetry"
 )
 
 // CatalogTableProvider adapts catalog.Catalog into an exec.TableProvider,
@@ -33,6 +34,8 @@ func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
 		return p.buildAttributesTable(), nil
 	case "information_schema.enums", "enums":
 		return p.buildEnumsTable(), nil
+	case "information_schema.telemetry", "telemetry":
+		return p.buildTelemetryTable(), nil
 	}
 
 	if strings.HasPrefix(lowerName, "information_schema.") {
@@ -232,6 +235,41 @@ func (p *CatalogTableProvider) buildEnumsTable() *TableData {
 		Schema: schema,
 		Rows:   rows,
 	}
+}
+
+func (p *CatalogTableProvider) buildTelemetryTable() *TableData {
+	schema := []string{"metric_name", "value", "metric_type"}
+	snap := telemetry.Default.Snapshot()
+
+	rows := [][]any{
+		{"pages_read_total", safeInt64(snap.PagesReadTotal), "counter"},
+		{"pages_written_total", safeInt64(snap.PagesWrittenTotal), "counter"},
+		{"pages_evicted_total", safeInt64(snap.PagesEvictedTotal), "counter"},
+		{"wal_frames_written_total", safeInt64(snap.WALFramesWrittenTotal), "counter"},
+		{"wal_frames_replayed_total", safeInt64(snap.WALFramesReplayedTotal), "counter"},
+		{"transactions_committed_total", safeInt64(snap.TransactionsCommittedTotal), "counter"},
+		{"transactions_aborted_total", safeInt64(snap.TransactionsAbortedTotal), "counter"},
+		{"transactions_active", int64(snap.TransactionsActive), "gauge"},
+		{"lock_conflicts_total", safeInt64(snap.LockConflictsTotal), "counter"},
+		{"btree_node_splits_total", safeInt64(snap.BTreeNodeSplitsTotal), "counter"},
+		{"index_queue_pending", safeInt64(snap.IndexQueuePending), "gauge"},
+		{"index_queue_flushed_total", safeInt64(snap.IndexQueueFlushedTotal), "counter"},
+		{"errors_total", safeInt64(snap.ErrorsTotal), "counter"},
+		{"gc_allocations_bytes", safeInt64(snap.GCAllocationsBytes), "gauge"},
+		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},
+	}
+
+	return &TableData{
+		Schema: schema,
+		Rows:   rows,
+	}
+}
+
+func safeInt64(u uint64) int64 {
+	if u > 9_223_372_036_854_775_807 {
+		return 9_223_372_036_854_775_807
+	}
+	return int64(u)
 }
 
 func typeIDToString(typeID catalog.TypeID) string {
