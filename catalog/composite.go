@@ -73,6 +73,15 @@ func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeT
 	return comp, nil
 }
 
+// CompositeTypes returns a copy of all registered composite type schemas.
+func (c *Catalog) CompositeTypes() []*CompositeTypeSchema {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]*CompositeTypeSchema, len(c.compositeTypes))
+	copy(out, c.compositeTypes)
+	return out
+}
+
 // GetCompositeTypeByName retrieves a composite type schema by name.
 func (c *Catalog) GetCompositeTypeByName(name string) (*CompositeTypeSchema, bool) {
 	c.mu.RLock()

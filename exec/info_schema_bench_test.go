@@ -76,3 +76,70 @@ func BenchmarkInfoSchemaColumns(b *testing.B) {
 		_ = plan.Close()
 	}
 }
+
+func BenchmarkInfoSchemaEnums(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.enums | filter enum_name == "UserRole" | select { value_string }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for range b.N {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkInfoSchemaTypes(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddCompositeType("Address", []catalog.ColumnDef{
+		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
+	})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.types | filter type_name == "Address" | select { field_name, field_type }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for range b.N {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}

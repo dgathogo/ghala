@@ -71,6 +71,15 @@ func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, er
 	return et, nil
 }
 
+// EnumTypes returns a copy of all registered enum type schemas.
+func (c *Catalog) EnumTypes() []*EnumTypeSchema {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]*EnumTypeSchema, len(c.enumTypes))
+	copy(out, c.enumTypes)
+	return out
+}
+
 // GetEnumTypeByName retrieves an enum type schema by name.
 func (c *Catalog) GetEnumTypeByName(name string) (*EnumTypeSchema, bool) {
 	c.mu.RLock()

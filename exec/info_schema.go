@@ -29,6 +29,10 @@ func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
 		return p.buildTablesTable(), nil
 	case "information_schema.columns", "columns":
 		return p.buildColumnsTable(), nil
+	case "information_schema.enums", "enums":
+		return p.buildEnumsTable(), nil
+	case "information_schema.types", "types":
+		return p.buildTypesTable(), nil
 	}
 
 	if strings.HasPrefix(lowerName, "information_schema.") {
@@ -140,6 +144,53 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 				int64(colIdx + 1),
 				colType,
 				isNullable,
+			})
+		}
+	}
+
+	return &TableData{
+		Schema: schema,
+		Rows:   rows,
+	}
+}
+
+func (p *CatalogTableProvider) buildEnumsTable() *TableData {
+	schema := []string{"enum_name", "value_index", "value_string"}
+	if p.cat == nil {
+		return &TableData{Schema: schema}
+	}
+
+	enums := p.cat.EnumTypes()
+	var rows [][]any
+
+	for _, et := range enums {
+		for idx, val := range et.Values {
+			rows = append(rows, []any{et.Name, int64(idx), val})
+		}
+	}
+
+	return &TableData{
+		Schema: schema,
+		Rows:   rows,
+	}
+}
+
+func (p *CatalogTableProvider) buildTypesTable() *TableData {
+	schema := []string{"type_name", "field_name", "field_type", "ordinal_position"}
+	if p.cat == nil {
+		return &TableData{Schema: schema}
+	}
+
+	compTypes := p.cat.CompositeTypes()
+	var rows [][]any
+
+	for _, ct := range compTypes {
+		for idx, f := range ct.Fields {
+			rows = append(rows, []any{
+				ct.Name,
+				f.Name,
+				typeIDToString(f.TypeID),
+				int64(idx + 1),
 			})
 		}
 	}
