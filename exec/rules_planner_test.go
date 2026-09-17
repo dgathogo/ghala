@@ -16,7 +16,7 @@ import (
 
 func newMockCatalogWithIndexes() *MockTableProvider {
 	return &MockTableProvider{
-		tables: map[string]TableData{
+		tables: map[string]*TableData{
 			"users": {
 				Schema: []string{"id", "name", "age", "status", "location.zip"},
 				Rows: [][]any{

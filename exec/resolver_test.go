@@ -97,7 +97,7 @@ func TestResolveFieldStruct(t *testing.T) {
 
 func TestPipelineDotNotationEndToEnd(t *testing.T) {
 	provider := &MockTableProvider{
-		tables: map[string]TableData{
+		tables: map[string]*TableData{
 			"users": {
 				Schema: []string{"id", "profile"},
 				Rows: [][]any{

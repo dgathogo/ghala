@@ -143,10 +143,10 @@ func (p *Parser) parseRowValue() (RowValue, error) {
 			return RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in row value"}
 		}
 
-		if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
-			return RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "expected field name in row value"}
+		fieldName, err := p.parseDottedIdentifier()
+		if err != nil {
+			return RowValue{}, err
 		}
-		fieldName := p.advance().Literal
 
 		if p.cur().Type != TokenColon && p.cur().Type != TokenAssign {
 			return RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' or '=' after field name"}
@@ -290,10 +290,10 @@ func (p *Parser) parseUpdateAssignments() ([]Assignment, error) {
 }
 
 func (p *Parser) parseUpdateAssignment() (Assignment, error) {
-	if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
-		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected field name in update"}
+	name, err := p.parseDottedIdentifier()
+	if err != nil {
+		return Assignment{}, err
 	}
-	name := p.advance().Literal
 
 	if p.cur().Type != TokenColon && p.cur().Type != TokenAssign {
 		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' or '=' after field name in update"}
