@@ -34,6 +34,3 @@ jobs:
 
           # Pass CLI flags
           args: --timeout=5m
-
-          # Enable only on PRs to isolate new issues
-          only-new-issues: ${{ github.event_name == 'pull_request' }}

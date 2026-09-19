@@ -95,7 +95,8 @@ formatters:
         - Prefix(zenithdb)
       custom-order: true
     gofumpt:
-      extra-rules: true
+      extra:
+        group-params: true
       module-path: zenithdb
     golines:
       max-len: 120
