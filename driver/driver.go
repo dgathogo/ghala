@@ -165,10 +165,10 @@ func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
 	return nil, fmt.Errorf("table not found: %s", name)
 }
 
-func (p *sharedTableProvider) addTable(name string, cols []string) {
+func (p *sharedTableProvider) addTableWithMeta(name string, cols []string, meta []exec.ColumnMeta) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.tables[name] = exec.NewTableData(cols)
+	p.tables[name] = exec.NewTableDataWithMeta(cols, meta)
 }
 
 // Result implements driver.Result.

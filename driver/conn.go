@@ -122,10 +122,16 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		}
 
 		cols := make([]string, len(s.Columns))
+		colMetas := make([]exec.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
 			cols[i] = col.Name
+			colMetas[i] = exec.ColumnMeta{
+				Name:       col.Name,
+				IsNullable: !col.NotNull && !col.PrimaryKey,
+				IsPrimary:  col.PrimaryKey,
+			}
 		}
-		c.db.provider.addTable(s.Name, cols)
+		c.db.provider.addTableWithMeta(s.Name, cols, colMetas)
 		return 0, nil
 
 	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt, *prql.DropTableStmt, *prql.DropIndexStmt:
@@ -158,7 +164,14 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		}
 
 		dml := exec.NewDMLExecutor(c.db.provider, c.db.walWriter, txID)
-		return dml.Execute(s, params...)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+		return res, nil
 
 	case *prql.UpdateStmt:
 		c.db.mu.Lock()
@@ -178,7 +191,14 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		}
 
 		dml := exec.NewDMLExecutor(c.db.provider, c.db.walWriter, txID)
-		return dml.Execute(s, params...)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+		return res, nil
 
 	case *prql.DeleteStmt:
 		c.db.mu.Lock()
@@ -198,7 +218,14 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		}
 
 		dml := exec.NewDMLExecutor(c.db.provider, c.db.walWriter, txID)
-		return dml.Execute(s, params...)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+		return res, nil
 
 	default:
 		return 0, errors.New("cannot execute query with Exec, use Query instead")

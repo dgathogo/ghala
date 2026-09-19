@@ -420,3 +420,36 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestDriver_ConstraintViolation(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "constraints.zdb")
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`create table accounts [ id: int64 primary_key, email: string not_null ]`)
+	if err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	// First valid insert
+	_, err = db.Exec(`insert accounts [ { id: 1, email: "first@example.com" } ]`)
+	if err != nil {
+		t.Fatalf("valid insert error: %v", err)
+	}
+
+	// Duplicate PK should fail with ErrConstraintViolation
+	_, err = db.Exec(`insert accounts [ { id: 1, email: "duplicate@example.com" } ]`)
+	if !errors.Is(err, ErrConstraintViolation) {
+		t.Fatalf("expected ErrConstraintViolation on duplicate PK, got: %v", err)
+	}
+
+	// Null in not_null column should fail with ErrConstraintViolation
+	_, err = db.Exec(`insert accounts [ { id: 2, email: null } ]`)
+	if !errors.Is(err, ErrConstraintViolation) {
+		t.Fatalf("expected ErrConstraintViolation on null value in not_null column, got: %v", err)
+	}
+}
