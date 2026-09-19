@@ -116,9 +116,12 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		c.db.mu.Lock()
 		defer c.db.mu.Unlock()
 
-		ddl := exec.NewDDLExecutor(c.db.cat, c.db.walWriter, nil, txID)
+		ddl := exec.NewDDLExecutor(c.db.cat, c.db.walWriter, c.db.fm, txID)
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
+		}
+		if c.db.fm != nil {
+			_ = c.db.cat.Save(c.db.fm)
 		}
 
 		cols := make([]string, len(s.Columns))
@@ -138,9 +141,12 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		c.db.mu.Lock()
 		defer c.db.mu.Unlock()
 
-		ddl := exec.NewDDLExecutor(c.db.cat, c.db.walWriter, nil, txID)
+		ddl := exec.NewDDLExecutor(c.db.cat, c.db.walWriter, c.db.fm, txID)
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
+		}
+		if c.db.fm != nil {
+			_ = c.db.cat.Save(c.db.fm)
 		}
 		return 0, nil
 

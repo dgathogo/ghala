@@ -3,9 +3,12 @@ package driver
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"zenithdb/page"
 )
 
 // Tests driver integration & programmatic Go API:
@@ -498,5 +501,52 @@ func TestDriverAdminStatements(t *testing.T) {
 	var count int
 	if err := db.QueryRow("from t | select { id }").Scan(&count); err == nil {
 		t.Fatalf("expected 0 rows after rollback, found row with id %d", count)
+	}
+}
+
+func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "persist.zdb")
+
+	// Phase 1: Open, create schema, close
+	{
+		db, err := sql.Open("zenithdb", dbPath)
+		if err != nil {
+			t.Fatalf("open 1 failed: %v", err)
+		}
+		_, err = db.Exec(`create table products [ id: int64 primary_key, title: string not_null ]`)
+		if err != nil {
+			_ = db.Close()
+			t.Fatalf("create table failed: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("close 1 failed: %v", err)
+		}
+	}
+
+	// Verify database file was created on disk
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("expected database file %q to exist on disk: %v", dbPath, err)
+	}
+	if fi.Size() < int64(page.PageSize*page.ReservedPageCount) {
+		t.Fatalf("expected db file size >= %d bytes, got %d", page.PageSize*page.ReservedPageCount, fi.Size())
+	}
+
+	// Phase 2: Reopen same database file, verify table exists in catalog and can be queried
+	{
+		db, err := sql.Open("zenithdb", dbPath)
+		if err != nil {
+			t.Fatalf("reopen failed: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		// Querying table schema should find 'products' without 'table not found' error
+		rows, err := db.Query("from products | select { id, title }")
+		if err != nil {
+			t.Fatalf("expected table products to persist across reopen: %v", err)
+		}
+		_ = rows.Err()
+		_ = rows.Close()
 	}
 }

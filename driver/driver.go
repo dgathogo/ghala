@@ -11,6 +11,7 @@ import (
 
 	"zenithdb/catalog"
 	"zenithdb/exec"
+	"zenithdb/page"
 	"zenithdb/telemetry"
 	"zenithdb/wal"
 )
@@ -63,11 +64,82 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 	provider := newSharedTableProvider(cat)
 
 	var walWriter *wal.Writer
+	var fm *page.FileManager
+
 	if cleanPath != ":memory:" {
+		m, err := page.OpenFileManager(cleanPath, os.O_CREATE|os.O_RDWR)
+		if err != nil {
+			return nil, err
+		}
+		fm = m
+
+		pageCount, err := fm.PageCount()
+		if err != nil {
+			_ = fm.Close()
+			return nil, err
+		}
+
+		if pageCount == 0 {
+			// Initialize Page 0
+			h0 := page.NewDefaultHeader0()
+			buf0 := make([]byte, page.PageSize)
+			if err := h0.Encode(buf0); err != nil {
+				_ = fm.Close()
+				return nil, err
+			}
+			if err := fm.WritePage(0, buf0); err != nil {
+				_ = fm.Close()
+				return nil, err
+			}
+			// Save bootstrap catalog
+			if err := cat.Save(fm); err != nil {
+				_ = fm.Close()
+				return nil, err
+			}
+		} else {
+			// Existing database: load catalog from Pages 2-6
+			loadedCat, err := catalog.LoadCatalog(fm)
+			if err == nil {
+				cat = loadedCat
+				provider = newSharedTableProvider(cat)
+			}
+		}
+
 		walPath := cleanPath + ".wal"
 		w, err := wal.OpenWriter(walPath)
 		if err == nil {
 			walWriter = w
+			// Replay WAL on startup if companion file exists
+			walData, err := os.ReadFile(walPath)
+			if err == nil && len(walData) > 0 {
+				_, _ = catalog.ReplayCatalogWAL(walData, fm)
+				loadedCat, err := catalog.LoadCatalog(fm)
+				if err == nil {
+					cat = loadedCat
+					provider = newSharedTableProvider(cat)
+				}
+			}
+		}
+
+		// Restore existing user tables into provider
+		for _, tbl := range cat.Tables() {
+			if !cat.IsSystemTable(tbl.TableID) {
+				tblCopy := tbl
+				tblName := cat.TableName(&tblCopy)
+				cols, _ := cat.GetColumnsByTableID(tbl.TableID)
+				colNames := make([]string, len(cols))
+				colMetas := make([]exec.ColumnMeta, len(cols))
+				for i, col := range cols {
+					colCopy := col
+					colNames[i] = cat.ColumnName(&colCopy)
+					colMetas[i] = exec.ColumnMeta{
+						Name:       colNames[i],
+						IsNullable: col.IsNullable,
+						IsPrimary:  !col.IsNullable,
+					}
+				}
+				provider.addTableWithMeta(tblName, colNames, colMetas)
+			}
 		}
 	}
 
@@ -76,6 +148,7 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 		cat:       cat,
 		provider:  provider,
 		walWriter: walWriter,
+		fm:        fm,
 		nextTxID:  atomic.Uint32{},
 	}
 	db.nextTxID.Store(1)
@@ -92,6 +165,7 @@ type Database struct {
 	cat       *catalog.Catalog
 	provider  *sharedTableProvider
 	walWriter *wal.Writer
+	fm        *page.FileManager
 	closed    bool
 	connCount atomic.Int64
 	nextTxID  atomic.Uint32
@@ -114,6 +188,9 @@ func (db *Database) Close() error {
 
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
+	}
+	if db.fm != nil {
+		_ = db.fm.Close()
 	}
 
 	registryMu.Lock()
