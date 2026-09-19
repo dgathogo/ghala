@@ -28,10 +28,13 @@ const (
 	precMember
 )
 
+const maxExprDepth = 500
+
 // Parser parses PRQL tokens into AST nodes.
 type Parser struct {
 	tokens []Token
 	pos    int
+	depth  int
 }
 
 // NewParser creates a Parser over the provided token slice.
@@ -109,6 +112,12 @@ func ParseExpr(input string) (Expr, error) {
 
 // ParseExpression parses an expression using Pratt top-down operator precedence.
 func (p *Parser) ParseExpression(precedence int) (Expr, error) {
+	p.depth++
+	defer func() { p.depth-- }()
+	if p.depth > maxExprDepth {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "maximum expression nesting depth exceeded"}
+	}
+
 	tok := p.cur()
 	if tok.Type == TokenEOF {
 		return nil, &ParseError{Pos: tok.Pos, Msg: "unexpected end of expression"}

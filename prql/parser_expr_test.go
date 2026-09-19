@@ -2,6 +2,7 @@ package prql
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -224,5 +225,20 @@ func TestParseExprErrors(t *testing.T) {
 				t.Logf("error returned: %v", err)
 			}
 		})
+	}
+}
+
+func TestParseExpr_RecursionDepthLimit(t *testing.T) {
+	nested := strings.Repeat("(", 600) + "1" + strings.Repeat(")", 600)
+	_, err := ParseExpr(nested)
+	if err == nil {
+		t.Fatal("expected error on deeply nested expression, got nil")
+	}
+	var parseErr *ParseError
+	if !errors.As(err, &parseErr) {
+		t.Fatalf("expected *ParseError, got %T: %v", err, err)
+	}
+	if !strings.Contains(parseErr.Msg, "maximum expression nesting depth exceeded") {
+		t.Fatalf("unexpected error message: %q", parseErr.Msg)
 	}
 }
