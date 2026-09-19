@@ -53,6 +53,16 @@ type TableData struct {
 	ColumnMeta []ColumnMeta
 	Rows       [][]any
 	Indexes    []IndexMeta
+	RootPageID uint32
+	Page       *page.SlottedPage
+}
+
+// GetSlottedPage returns or lazily initializes the underlying 8KB heap slotted page.
+func (t *TableData) GetSlottedPage() *page.SlottedPage {
+	if t.Page == nil {
+		t.Page = page.NewSlottedPage(page.PageTypeHeap)
+	}
+	return t.Page
 }
 
 // NewTableData creates an initialized TableData instance with thread-safe locking.

@@ -162,6 +162,22 @@ func TestDMLWithWAL(t *testing.T) {
 	if !rec.IsCommitted(77) {
 		t.Errorf("expected tx 77 committed in WAL")
 	}
+
+	var hasPageWrite bool
+	offset := 0
+	for offset+wal.WALFrameHeaderSize <= len(data) {
+		var frame wal.Frame
+		if err := frame.Decode(data[offset:]); err != nil {
+			break
+		}
+		if frame.IsPageWrite() && frame.TxID() == 77 {
+			hasPageWrite = true
+		}
+		offset += frame.TotalSize()
+	}
+	if !hasPageWrite {
+		t.Errorf("expected Page Write frame in WAL for tx 77")
+	}
 }
 
 func TestDMLErrors(t *testing.T) {

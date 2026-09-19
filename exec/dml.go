@@ -2,12 +2,14 @@ package exec
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strings"
 
+	"zenithdb/page"
 	"zenithdb/prql"
 	"zenithdb/wal"
 )
@@ -129,11 +131,27 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	table.WriteLock()
+	sp := table.GetSlottedPage()
+	for _, r := range newRows {
+		payload := serializeRowPayload(r)
+		_, _ = sp.Insert(payload)
+	}
 	table.Rows = append(table.Rows, newRows...)
 	inserted := int64(len(newRows))
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
+		rootPageID := table.RootPageID
+		if rootPageID == 0 {
+			rootPageID = 10
+		}
+		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+		if err != nil {
+			return 0, err
+		}
+		sp.SetPageLSN(lsn)
+
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
@@ -215,6 +233,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 
 	table.WriteLock()
+	sp := table.GetSlottedPage()
 	for _, cu := range cellUpdates {
 		if cu.rowIdx < len(table.Rows) {
 			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
@@ -223,6 +242,17 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
+		rootPageID := table.RootPageID
+		if rootPageID == 0 {
+			rootPageID = 10
+		}
+		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+		if err != nil {
+			return 0, err
+		}
+		sp.SetPageLSN(lsn)
+
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
@@ -242,8 +272,20 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		table.WriteLock()
 		deleted := int64(len(table.Rows))
 		table.Rows = nil
+		sp := table.GetSlottedPage()
 		table.WriteUnlock()
 		if e.WALWriter != nil {
+			rootPageID := table.RootPageID
+			if rootPageID == 0 {
+				rootPageID = 10
+			}
+			frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+			if err != nil {
+				return 0, err
+			}
+			sp.SetPageLSN(lsn)
+
 			if err := e.WALWriter.Commit(e.TxID); err != nil {
 				return 0, err
 			}
@@ -288,13 +330,78 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 	deleted := int64(len(toDelete))
 	table.Rows = newRows
+	sp := table.GetSlottedPage()
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
+		rootPageID := table.RootPageID
+		if rootPageID == 0 {
+			rootPageID = 10
+		}
+		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+		if err != nil {
+			return 0, err
+		}
+		sp.SetPageLSN(lsn)
+
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
 	}
 
 	return deleted, nil
+}
+
+func serializeRowPayload(values []any) []byte {
+	var buf []byte
+	colCount := uint16(len(values))
+	var countBytes [2]byte
+	binary.LittleEndian.PutUint16(countBytes[:], colCount)
+	buf = append(buf, countBytes[:]...)
+
+	for _, v := range values {
+		switch val := v.(type) {
+		case nil:
+			buf = append(buf, 0)
+		case int64:
+			buf = append(buf, 1)
+			var b [8]byte
+			binary.LittleEndian.PutUint64(b[:], uint64(val))
+			buf = append(buf, b[:]...)
+		case int:
+			buf = append(buf, 1)
+			var b [8]byte
+			binary.LittleEndian.PutUint64(b[:], uint64(val))
+			buf = append(buf, b[:]...)
+		case float64:
+			buf = append(buf, 2)
+			var b [8]byte
+			binary.LittleEndian.PutUint64(b[:], math.Float64bits(val))
+			buf = append(buf, b[:]...)
+		case string:
+			buf = append(buf, 3)
+			strBytes := []byte(val)
+			var l [2]byte
+			binary.LittleEndian.PutUint16(l[:], uint16(len(strBytes)))
+			buf = append(buf, l[:]...)
+			buf = append(buf, strBytes...)
+		case bool:
+			buf = append(buf, 4)
+			if val {
+				buf = append(buf, 1)
+			} else {
+				buf = append(buf, 0)
+			}
+		default:
+			str := fmt.Sprintf("%v", val)
+			buf = append(buf, 3)
+			strBytes := []byte(str)
+			var l [2]byte
+			binary.LittleEndian.PutUint16(l[:], uint16(len(strBytes)))
+			buf = append(buf, l[:]...)
+			buf = append(buf, strBytes...)
+		}
+	}
+	return buf
 }
