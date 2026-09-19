@@ -2,10 +2,14 @@ package exec
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"zenithdb/page"
 )
+
+// ErrConstraintViolation indicates a primary key or not-null constraint violation.
+var ErrConstraintViolation = errors.New("constraint violation")
 
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {
@@ -35,12 +39,20 @@ type IndexMeta struct {
 	IsUnique bool
 }
 
+// ColumnMeta describes nullability and constraint metadata for a table column.
+type ColumnMeta struct {
+	Name       string
+	IsNullable bool
+	IsPrimary  bool
+}
+
 // TableData holds schema, rows, and indexes for in-memory or scanned table data.
 type TableData struct {
-	mu      *sync.RWMutex
-	Schema  []string
-	Rows    [][]any
-	Indexes []IndexMeta
+	mu         *sync.RWMutex
+	Schema     []string
+	ColumnMeta []ColumnMeta
+	Rows       [][]any
+	Indexes    []IndexMeta
 }
 
 // NewTableData creates an initialized TableData instance with thread-safe locking.
@@ -48,6 +60,15 @@ func NewTableData(schema []string) *TableData {
 	return &TableData{
 		mu:     new(sync.RWMutex),
 		Schema: schema,
+	}
+}
+
+// NewTableDataWithMeta creates an initialized TableData instance with column metadata.
+func NewTableDataWithMeta(schema []string, meta []ColumnMeta) *TableData {
+	return &TableData{
+		mu:         new(sync.RWMutex),
+		Schema:     schema,
+		ColumnMeta: meta,
 	}
 }
 

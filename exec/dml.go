@@ -78,6 +78,53 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 			rowSlice[colIdx] = val
 		}
+
+		// Enforce schema constraints if column metadata is configured
+		for i, colName := range table.Schema {
+			val := rowSlice[i]
+			isNullable := true
+			isPrimary := false
+			if i < len(table.ColumnMeta) {
+				isNullable = table.ColumnMeta[i].IsNullable
+				isPrimary = table.ColumnMeta[i].IsPrimary
+			}
+
+			// 1. Not-null validation (primary keys are also inherently not null)
+			if (!isNullable || isPrimary) && val == nil {
+				return 0, fmt.Errorf("%w: column %q cannot be null", ErrConstraintViolation, colName)
+			}
+
+			// 2. Primary key uniqueness validation
+			if isPrimary {
+				// Check against existing rows
+				table.ReadLock()
+				for _, existingRow := range table.Rows {
+					if i < len(existingRow) && compareValues(existingRow[i], val) == 0 {
+						table.ReadUnlock()
+						return 0, fmt.Errorf(
+							"%w: duplicate primary key value %v for column %q",
+							ErrConstraintViolation,
+							val,
+							colName,
+						)
+					}
+				}
+				table.ReadUnlock()
+
+				// Check against prior rows in this batch
+				for _, priorRow := range newRows {
+					if i < len(priorRow) && compareValues(priorRow[i], val) == 0 {
+						return 0, fmt.Errorf(
+							"%w: duplicate primary key value %v in insert batch for column %q",
+							ErrConstraintViolation,
+							val,
+							colName,
+						)
+					}
+				}
+			}
+		}
+
 		newRows = append(newRows, rowSlice)
 	}
 

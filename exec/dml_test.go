@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -186,4 +187,75 @@ func TestDMLErrors(t *testing.T) {
 	if err == nil {
 		t.Error("expected error updating non-existent column")
 	}
+}
+
+func TestDML_Constraints(t *testing.T) {
+	provider := &MockTableProvider{
+		tables: map[string]*TableData{
+			"constrained_users": {
+				Schema: []string{"id", "email", "bio"},
+				ColumnMeta: []ColumnMeta{
+					{Name: "id", IsNullable: false, IsPrimary: true},
+					{Name: "email", IsNullable: false, IsPrimary: false},
+					{Name: "bio", IsNullable: true, IsPrimary: false},
+				},
+				Rows: [][]any{
+					{int64(1), "alice@example.com", "Alice bio"},
+				},
+			},
+		},
+	}
+
+	exec := NewDMLExecutor(provider, nil, 1)
+
+	t.Run("DuplicatePrimaryKeyRejected", func(t *testing.T) {
+		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 1, email: "bob@example.com", bio: "Bob bio" } ]`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		_, err = exec.Execute(stmt)
+		if !errors.Is(err, ErrConstraintViolation) {
+			t.Fatalf("expected ErrConstraintViolation on duplicate PK, got: %v", err)
+		}
+	})
+
+	t.Run("BatchDuplicatePrimaryKeyRejected", func(t *testing.T) {
+		stmt, err := prql.ParseDML(`insert constrained_users [
+		{ id: 2, email: "bob@example.com", bio: "Bob" },
+		{ id: 2, email: "charlie@example.com", bio: "Charlie" }
+	]`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		_, err = exec.Execute(stmt)
+		if !errors.Is(err, ErrConstraintViolation) {
+			t.Fatalf("expected ErrConstraintViolation on duplicate PK in batch, got: %v", err)
+		}
+	})
+
+	t.Run("NotNullViolationRejected", func(t *testing.T) {
+		// id is not null, email is not null. Here email is omitted/nil
+		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 3, bio: "No email" } ]`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		_, err = exec.Execute(stmt)
+		if !errors.Is(err, ErrConstraintViolation) {
+			t.Fatalf("expected ErrConstraintViolation when not-null column is omitted, got: %v", err)
+		}
+	})
+
+	t.Run("ValidInsertAllowed", func(t *testing.T) {
+		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 10, email: "valid@example.com", bio: null } ]`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		count, err := exec.Execute(stmt)
+		if err != nil {
+			t.Fatalf("expected successful insert, got: %v", err)
+		}
+		if count != 1 {
+			t.Fatalf("expected 1 inserted row, got %d", count)
+		}
+	})
 }
