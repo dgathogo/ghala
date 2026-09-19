@@ -201,3 +201,88 @@ func TestParseDMLErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseAdminStatements(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		validate func(t *testing.T, stmt Statement)
+	}{
+		{
+			name:  "checkpoint",
+			input: "checkpoint",
+			validate: func(t *testing.T, stmt Statement) {
+				cp, ok := stmt.(*CheckpointStmt)
+				if !ok {
+					t.Fatalf("expected *CheckpointStmt, got %T", stmt)
+				}
+				if cp.Pos().Line != 1 {
+					t.Errorf("unexpected position line: %d", cp.Pos().Line)
+				}
+			},
+		},
+		{
+			name:  "flush indexes",
+			input: "flush indexes",
+			validate: func(t *testing.T, stmt Statement) {
+				fl, ok := stmt.(*FlushStmt)
+				if !ok {
+					t.Fatalf("expected *FlushStmt, got %T", stmt)
+				}
+				if fl.Target != "indexes" {
+					t.Errorf("expected target 'indexes', got %q", fl.Target)
+				}
+			},
+		},
+		{
+			name:  "flush",
+			input: "flush",
+			validate: func(t *testing.T, stmt Statement) {
+				fl, ok := stmt.(*FlushStmt)
+				if !ok {
+					t.Fatalf("expected *FlushStmt, got %T", stmt)
+				}
+				if fl.Target != "" {
+					t.Errorf("expected empty target, got %q", fl.Target)
+				}
+			},
+		},
+		{
+			name:  "begin",
+			input: "begin",
+			validate: func(t *testing.T, stmt Statement) {
+				if _, ok := stmt.(*BeginStmt); !ok {
+					t.Fatalf("expected *BeginStmt, got %T", stmt)
+				}
+			},
+		},
+		{
+			name:  "commit",
+			input: "commit",
+			validate: func(t *testing.T, stmt Statement) {
+				if _, ok := stmt.(*CommitStmt); !ok {
+					t.Fatalf("expected *CommitStmt, got %T", stmt)
+				}
+			},
+		},
+		{
+			name:  "rollback",
+			input: "rollback",
+			validate: func(t *testing.T, stmt Statement) {
+				if _, ok := stmt.(*RollbackStmt); !ok {
+					t.Fatalf("expected *RollbackStmt, got %T", stmt)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := ParseStatement(tt.input)
+			if err != nil {
+				t.Fatalf("failed to parse %q: %v", tt.input, err)
+			}
+			tt.validate(t, stmt)
+		})
+	}
+}

@@ -296,3 +296,48 @@ type DeleteStmt struct {
 
 func (s *DeleteStmt) Pos() Pos       { return s.Position }
 func (s *DeleteStmt) statementNode() {}
+
+// -------------------------------------------------------------------------
+// Administrative & Transaction Statements
+// -------------------------------------------------------------------------
+
+// CheckpointStmt represents `checkpoint`.
+type CheckpointStmt struct {
+	Position Pos
+}
+
+func (s *CheckpointStmt) Pos() Pos       { return s.Position }
+func (s *CheckpointStmt) statementNode() {}
+
+// FlushStmt represents `flush indexes` or `flush`.
+type FlushStmt struct {
+	Target   string // "indexes" or ""
+	Position Pos
+}
+
+func (s *FlushStmt) Pos() Pos       { return s.Position }
+func (s *FlushStmt) statementNode() {}
+
+// BeginStmt represents `begin`.
+type BeginStmt struct {
+	Position Pos
+}
+
+func (s *BeginStmt) Pos() Pos       { return s.Position }
+func (s *BeginStmt) statementNode() {}
+
+// CommitStmt represents `commit`.
+type CommitStmt struct {
+	Position Pos
+}
+
+func (s *CommitStmt) Pos() Pos       { return s.Position }
+func (s *CommitStmt) statementNode() {}
+
+// RollbackStmt represents `rollback`.
+type RollbackStmt struct {
+	Position Pos
+}
+
+func (s *RollbackStmt) Pos() Pos       { return s.Position }
+func (s *RollbackStmt) statementNode() {}

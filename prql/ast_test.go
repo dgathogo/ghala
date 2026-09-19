@@ -145,4 +145,34 @@ func TestASTNodes(t *testing.T) {
 	if del.Pos() != pos {
 		t.Errorf("delete pos mismatch: %v", del.Pos())
 	}
+
+	chk := &CheckpointStmt{Position: pos}
+	chk.statementNode()
+	if chk.Pos() != pos {
+		t.Errorf("checkpoint pos mismatch: %v", chk.Pos())
+	}
+
+	fl := &FlushStmt{Target: "indexes", Position: pos}
+	fl.statementNode()
+	if fl.Pos() != pos {
+		t.Errorf("flush pos mismatch: %v", fl.Pos())
+	}
+
+	beg := &BeginStmt{Position: pos}
+	beg.statementNode()
+	if beg.Pos() != pos {
+		t.Errorf("begin pos mismatch: %v", beg.Pos())
+	}
+
+	com := &CommitStmt{Position: pos}
+	com.statementNode()
+	if com.Pos() != pos {
+		t.Errorf("commit pos mismatch: %v", com.Pos())
+	}
+
+	rb := &RollbackStmt{Position: pos}
+	rb.statementNode()
+	if rb.Pos() != pos {
+		t.Errorf("rollback pos mismatch: %v", rb.Pos())
+	}
 }

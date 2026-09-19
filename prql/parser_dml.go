@@ -66,6 +66,16 @@ func (p *Parser) ParseStatement() (Statement, error) {
 		return p.parseInsert()
 	case "from":
 		return p.parseFromStatement()
+	case "checkpoint":
+		return p.parseCheckpoint(), nil
+	case "flush":
+		return p.parseFlush(), nil
+	case "begin":
+		return p.parseBegin(), nil
+	case "commit":
+		return p.parseCommit(), nil
+	case "rollback":
+		return p.parseRollback(), nil
 	default:
 		return nil, &ParseError{
 			Pos: tok.Pos,
@@ -328,4 +338,33 @@ func (p *Parser) parseUpdateAssignment() (Assignment, error) {
 	}
 
 	return Assignment{Name: name, Value: val}, nil
+}
+
+func (p *Parser) parseCheckpoint() *CheckpointStmt {
+	pos := p.advance().Pos // consume 'checkpoint'
+	return &CheckpointStmt{Position: pos}
+}
+
+func (p *Parser) parseFlush() *FlushStmt {
+	pos := p.advance().Pos // consume 'flush'
+	target := ""
+	if p.cur().Type == TokenKeyword || p.cur().Type == TokenIdentifier {
+		target = p.advance().Literal
+	}
+	return &FlushStmt{Target: target, Position: pos}
+}
+
+func (p *Parser) parseBegin() *BeginStmt {
+	pos := p.advance().Pos // consume 'begin'
+	return &BeginStmt{Position: pos}
+}
+
+func (p *Parser) parseCommit() *CommitStmt {
+	pos := p.advance().Pos // consume 'commit'
+	return &CommitStmt{Position: pos}
+}
+
+func (p *Parser) parseRollback() *RollbackStmt {
+	pos := p.advance().Pos // consume 'rollback'
+	return &RollbackStmt{Position: pos}
 }
