@@ -79,3 +79,156 @@ func TestOperatorsLifecycle(t *testing.T) {
 	_ = filtOp.Init(ctx)
 	_ = filtOp.Close()
 }
+
+func TestOperators_ContextCancellation(t *testing.T) {
+	cat := newMockCatalog()
+	tbl, err := cat.GetTable("users")
+	if err != nil {
+		t.Fatalf("get table error: %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel() // pre-cancel context
+
+	t.Run("TableScanOperator_CancelledContext", func(t *testing.T) {
+		scan := NewTableScanOperator("users", tbl)
+		if err := scan.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := scan.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("FilterOperator_CancelledContext", func(t *testing.T) {
+		scan := NewTableScanOperator("users", tbl)
+		filt := NewFilterOperator(scan, &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "true"}, nil)
+		if err := filt.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := filt.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("ProjectOperator_CancelledContext", func(t *testing.T) {
+		scan := NewTableScanOperator("users", tbl)
+		proj := NewProjectOperator(scan, []prql.Expr{&prql.IdentExpr{Name: "id"}}, []string{"id"}, nil)
+		if err := proj.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := proj.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("SortOperator_CancelledContext", func(t *testing.T) {
+		scan := NewTableScanOperator("users", tbl)
+		sortOp := NewSortOperator(scan, []prql.SortField{
+			{Expr: &prql.IdentExpr{Name: "id"}, Desc: false},
+		})
+		if err := sortOp.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := sortOp.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("LimitOperator_CancelledContext", func(t *testing.T) {
+		scan := NewTableScanOperator("users", tbl)
+		limitOp := NewLimitOperator(scan, 2, 1)
+		if err := limitOp.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := limitOp.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("IndexScanOperator_CancelledContext", func(t *testing.T) {
+		idxScan := NewIndexScanOperator("users", "idx_users_id", "id", prql.TokenEq, int64(1), tbl)
+		if err := idxScan.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err := idxScan.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+
+	t.Run("NestedLoopJoinOperator_CancelledContext", func(t *testing.T) {
+		outerScan := NewTableScanOperator("users", tbl)
+		innerScan := NewTableScanOperator("users", tbl)
+		joinOp, err := NewNestedLoopJoinOperator(
+			outerScan,
+			innerScan,
+			"users",
+			&prql.LiteralExpr{Type: prql.TokenKeyword, Value: "true"},
+			"inner",
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("NewNestedLoopJoinOperator failed: %v", err)
+		}
+		if err := joinOp.Init(canceledCtx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Init, got: %v", err)
+		}
+		_, err = joinOp.Next(canceledCtx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Next, got: %v", err)
+		}
+	})
+}
+
+func TestSortOperator_SchwartzianTransform(t *testing.T) {
+	cat := newMockCatalog()
+	tbl, err := cat.GetTable("users")
+	if err != nil {
+		t.Fatalf("get table error: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// Sort by age DESC, id ASC
+	scan := NewTableScanOperator("users", tbl)
+	sortOp := NewSortOperator(scan, []prql.SortField{
+		{Expr: &prql.IdentExpr{Name: "age"}, Desc: true},
+		{Expr: &prql.IdentExpr{Name: "id"}, Desc: false},
+	})
+
+	if err := sortOp.Init(ctx); err != nil {
+		t.Fatalf("sort init failed: %v", err)
+	}
+
+	var results []*Tuple
+	for {
+		tup, err := sortOp.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("sort next failed: %v", err)
+		}
+		results = append(results, tup)
+	}
+
+	if len(results) != 4 {
+		t.Fatalf("expected 4 results, got %d", len(results))
+	}
+
+	// Verify descending order by age: 40 (Diana), 30 (Alice), 25 (Charlie), 17 (Bob)
+	age0, _ := results[0].Values[2].(int64)
+	age1, _ := results[1].Values[2].(int64)
+	age2, _ := results[2].Values[2].(int64)
+	age3, _ := results[3].Values[2].(int64)
+
+	if age0 != 40 || age1 != 30 || age2 != 25 || age3 != 17 {
+		t.Fatalf("results not properly sorted descending: %d, %d, %d, %d", age0, age1, age2, age3)
+	}
+}

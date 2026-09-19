@@ -45,3 +45,15 @@ type TableData struct {
 type TableProvider interface {
 	GetTable(name string) (*TableData, error)
 }
+
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}

@@ -39,7 +39,10 @@ func NewIndexScanOperator(
 	}
 }
 
-func (op *IndexScanOperator) Init(_ context.Context) error {
+func (op *IndexScanOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	op.matching = nil
 	op.cursor = 0
 	if op.table == nil {
@@ -51,6 +54,9 @@ func (op *IndexScanOperator) Init(_ context.Context) error {
 	}
 
 	for i, row := range op.table.Rows {
+		if err := checkContext(ctx); err != nil {
+			return err
+		}
 		tup := &Tuple{
 			RowID:  page.RowID(uint64(i + 1)),
 			Values: row,
@@ -75,7 +81,10 @@ func (op *IndexScanOperator) Init(_ context.Context) error {
 	return nil
 }
 
-func (op *IndexScanOperator) Next(_ context.Context) (*Tuple, error) {
+func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	if op.cursor >= len(op.matching) {
 		return nil, io.EOF
 	}
