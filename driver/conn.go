@@ -227,6 +227,42 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		}
 		return res, nil
 
+	case *prql.CheckpointStmt:
+		c.db.mu.Lock()
+		defer c.db.mu.Unlock()
+		if c.db.walWriter != nil {
+			if err := c.db.walWriter.Sync(); err != nil {
+				return 0, err
+			}
+		}
+		return 0, nil
+
+	case *prql.FlushStmt:
+		c.db.mu.Lock()
+		defer c.db.mu.Unlock()
+		return 0, nil
+
+	case *prql.BeginStmt:
+		c.db.mu.Lock()
+		defer c.db.mu.Unlock()
+		if c.activeTx != nil {
+			return 0, errors.New("transaction already active")
+		}
+		c.activeTx = &Tx{conn: c, txID: txID}
+		return 0, nil
+
+	case *prql.CommitStmt:
+		if c.activeTx == nil {
+			return 0, errors.New("no active transaction to commit")
+		}
+		return 0, c.activeTx.Commit()
+
+	case *prql.RollbackStmt:
+		if c.activeTx == nil {
+			return 0, errors.New("no active transaction to rollback")
+		}
+		return 0, c.activeTx.Rollback()
+
 	default:
 		return 0, errors.New("cannot execute query with Exec, use Query instead")
 	}

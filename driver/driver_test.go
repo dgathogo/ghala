@@ -453,3 +453,50 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 		t.Fatalf("expected ErrConstraintViolation on null value in not_null column, got: %v", err)
 	}
 }
+
+func TestDriverAdminStatements(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "admin.zdb")
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Execute checkpoint
+	if _, err := db.Exec("checkpoint"); err != nil {
+		t.Fatalf("checkpoint execution failed: %v", err)
+	}
+
+	// Execute flush indexes
+	if _, err := db.Exec("flush indexes"); err != nil {
+		t.Fatalf("flush indexes execution failed: %v", err)
+	}
+
+	// Execute flush
+	if _, err := db.Exec("flush"); err != nil {
+		t.Fatalf("flush execution failed: %v", err)
+	}
+
+	// Create table
+	if _, err := db.Exec("create table t [ id: int64 ]"); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	// Begin, insert, rollback via PRQL admin statements
+	if _, err := db.Exec("begin"); err != nil {
+		t.Fatalf("begin failed: %v", err)
+	}
+	if _, err := db.Exec("insert t [ { id: 99 } ]"); err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+	if _, err := db.Exec("rollback"); err != nil {
+		t.Fatalf("rollback failed: %v", err)
+	}
+
+	// Verify row was rolled back
+	var count int
+	if err := db.QueryRow("from t | select { id }").Scan(&count); err == nil {
+		t.Fatalf("expected 0 rows after rollback, found row with id %d", count)
+	}
+}
