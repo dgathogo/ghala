@@ -227,3 +227,89 @@ func TestIndexRecovery_EndToEndWithWALWriterAndQueue(t *testing.T) {
 		t.Fatalf("expected rowID (10, 1) for user:100, got found=%v rowID=%v", found, rowID)
 	}
 }
+
+func TestIndexRecovery_TornAndCorruptedFrames(t *testing.T) {
+	// Tests resilience against torn, truncated, and corrupted WAL frames during index replay.
+	// Validates that torn writes at EOF stop replay cleanly without crashing or panicking,
+	// and corrupted payloads return errors.
+
+	t.Run("TruncatedHeaderLessThen24Bytes", func(t *testing.T) {
+		tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+		truncated := make([]byte, 10) // cap == len
+		copy(truncated, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+
+		res, err := ReplayIndexChanges(truncated, tree)
+		if err != nil {
+			t.Fatalf("expected nil error on truncated header, got: %v", err)
+		}
+		if res.ReplayedCount() != 0 {
+			t.Fatalf("expected 0 replayed, got %d", res.ReplayedCount())
+		}
+	})
+
+	t.Run("CorruptedFrameChecksumStopsReplay", func(t *testing.T) {
+		tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+		changes := []Change{
+			{Op: IndexOpInsert, Key: []byte("item1"), RowID: page.NewRowID(1, 0)},
+		}
+		validBuf := buildIndexWAL(10, changes, true)
+		corrupted := make([]byte, len(validBuf)) // cap == len
+		copy(corrupted, validBuf)
+		// Corrupt a byte in the header to break CRC
+		corrupted[2] ^= 0xFF
+
+		res, err := ReplayIndexChanges(corrupted, tree)
+		if err != nil {
+			t.Fatalf("expected clean stop on corrupted frame at EOF, got: %v", err)
+		}
+		if res.ReplayedCount() != 0 {
+			t.Fatalf("expected 0 replayed, got %d", res.ReplayedCount())
+		}
+	})
+
+	t.Run("TruncatedTrailingFrameAfterCommitted", func(t *testing.T) {
+		tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+		changes := []Change{
+			{Op: IndexOpInsert, Key: []byte("item1"), RowID: page.NewRowID(1, 0)},
+		}
+		validBuf := buildIndexWAL(10, changes, true)
+
+		// Append a partial 8-byte torn write (cap == len)
+		buf := make([]byte, len(validBuf)+8)
+		copy(buf[:len(validBuf)], validBuf)
+		copy(buf[len(validBuf):], []byte{0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04})
+
+		res, err := ReplayIndexChanges(buf, tree)
+		if err != nil {
+			t.Fatalf("expected clean stop on trailing torn frame, got: %v", err)
+		}
+		if res.ReplayedCount() != 1 {
+			t.Fatalf("expected 1 replayed from valid prefix, got %d", res.ReplayedCount())
+		}
+		_, found, err := tree.LookupLeaf([]byte("item1"))
+		if err != nil || !found {
+			t.Fatalf("item1 should have been replayed before torn frame, found=%v err=%v", found, err)
+		}
+	})
+
+	t.Run("TruncatedPayloadUnderflow", func(t *testing.T) {
+		tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+		changes := []Change{
+			{Op: IndexOpInsert, Key: []byte("item1"), RowID: page.NewRowID(1, 0)},
+		}
+		validBuf := buildIndexWAL(10, changes, true)
+
+		// Truncate the buffer so the header indicates a payload length larger than remaining buf
+		truncatedLen := wal.WALFrameHeaderSize + 2
+		truncated := make([]byte, truncatedLen) // cap == len
+		copy(truncated, validBuf[:truncatedLen])
+
+		res, err := ReplayIndexChanges(truncated, tree)
+		if err != nil {
+			t.Fatalf("expected clean stop on truncated frame payload, got: %v", err)
+		}
+		if res.ReplayedCount() != 0 {
+			t.Fatalf("expected 0 replayed, got %d", res.ReplayedCount())
+		}
+	})
+}

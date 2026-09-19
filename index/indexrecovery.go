@@ -51,5 +51,6 @@ func ReplayIndexChanges(buf []byte, tree *page.BTreePage) (*Recovery, error) {
 		offset += frame.TotalSize()
 	}
 
+	//nolint:nilerr // torn or corrupted frame at EOF terminates replay cleanly during crash recovery
 	return result, nil
 }
