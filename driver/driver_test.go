@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -367,4 +368,55 @@ func TestDriverErrors(t *testing.T) {
 	if err == nil {
 		t.Error("expected error operating on closed database")
 	}
+}
+
+func TestDriverConcurrentReadWrite(t *testing.T) {
+	// Tests thread safety under concurrent reader and writer operations.
+	// Must pass clean execution with the Go race detector enabled.
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "concurrent.zdb")
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`create table logs [ id: int64, msg: string ]`)
+	if err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	// Concurrently insert records
+	for g := range 4 {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := range 40 {
+				_, _ = db.Exec(`insert logs [ { id: $1, msg: "log-event" } ]`, gid*1000+i)
+			}
+		}(g)
+	}
+
+	// Concurrently query records
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				rows, err := db.Query(`from logs | select { id, msg }`)
+				if err == nil {
+					for rows.Next() {
+						var id int64
+						var msg string
+						_ = rows.Scan(&id, &msg)
+					}
+					_ = rows.Err()
+					_ = rows.Close()
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
 }

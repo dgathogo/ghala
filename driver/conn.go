@@ -144,9 +144,15 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 
 		if c.activeTx != nil {
 			if tbl, err := c.db.provider.GetTable(s.Table); err == nil {
+				tbl.ReadLock()
 				startLen := len(tbl.Rows)
+				tbl.ReadUnlock()
 				c.activeTx.onRollback = append(c.activeTx.onRollback, func() {
-					tbl.Rows = tbl.Rows[:startLen]
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
+					if len(tbl.Rows) >= startLen {
+						tbl.Rows = tbl.Rows[:startLen]
+					}
 				})
 			}
 		}
@@ -160,8 +166,12 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 
 		if c.activeTx != nil {
 			if tbl, err := c.db.provider.GetTable(s.Source.Source); err == nil {
+				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
+				tbl.ReadUnlock()
 				c.activeTx.onRollback = append(c.activeTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
 					tbl.Rows = orig
 				})
 			}
@@ -176,8 +186,12 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 
 		if c.activeTx != nil {
 			if tbl, err := c.db.provider.GetTable(s.Source.Source); err == nil {
+				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
+				tbl.ReadUnlock()
 				c.activeTx.onRollback = append(c.activeTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
 					tbl.Rows = orig
 				})
 			}

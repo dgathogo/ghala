@@ -168,10 +168,7 @@ func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
 func (p *sharedTableProvider) addTable(name string, cols []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.tables[name] = &exec.TableData{
-		Schema: cols,
-		Rows:   nil,
-	}
+	p.tables[name] = exec.NewTableData(cols)
 }
 
 // Result implements driver.Result.
