@@ -550,3 +550,51 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 		_ = rows.Close()
 	}
 }
+
+func TestDriver_CheckpointerIntegration(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "checkpointer.zdb")
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec("create table items [ id: int64 ]")
+	if err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	// Insert row to generate WAL frames
+	_, err = db.Exec("insert items [ { id: 1 } ]")
+	if err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	// Trigger explicit checkpoint via PRQL
+	_, err = db.Exec("checkpoint")
+	if err != nil {
+		t.Fatalf("checkpoint execution failed: %v", err)
+	}
+
+	// Verify Page 0 on disk has non-zero CheckpointLSN
+	f, err := os.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open db file failed: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	buf := make([]byte, page.PageSize)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		t.Fatalf("read page 0 failed: %v", err)
+	}
+
+	var h0 page.Header0
+	if err := h0.Decode(buf); err != nil {
+		t.Fatalf("decode page 0 header failed: %v", err)
+	}
+
+	if h0.CheckpointLSN == 0 {
+		t.Fatalf("expected non-zero CheckpointLSN after checkpoint, got 0")
+	}
+}

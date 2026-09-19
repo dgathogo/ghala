@@ -177,6 +177,9 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 			}
 			return 0, err
 		}
+		if c.db.checkpointer != nil {
+			_, _ = c.db.checkpointer.MaybeCheckpoint(false)
+		}
 		return res, nil
 
 	case *prql.UpdateStmt:
@@ -203,6 +206,9 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 				return 0, ErrConstraintViolation
 			}
 			return 0, err
+		}
+		if c.db.checkpointer != nil {
+			_, _ = c.db.checkpointer.MaybeCheckpoint(false)
 		}
 		return res, nil
 
@@ -231,11 +237,20 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 			}
 			return 0, err
 		}
+		if c.db.checkpointer != nil {
+			_, _ = c.db.checkpointer.MaybeCheckpoint(false)
+		}
 		return res, nil
 
 	case *prql.CheckpointStmt:
 		c.db.mu.Lock()
 		defer c.db.mu.Unlock()
+		if c.db.checkpointer != nil {
+			if _, err := c.db.checkpointer.MaybeCheckpoint(true); err != nil {
+				return 0, err
+			}
+			return 0, nil
+		}
 		if c.db.walWriter != nil {
 			if err := c.db.walWriter.Sync(); err != nil {
 				return 0, err

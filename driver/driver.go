@@ -65,6 +65,7 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 
 	var walWriter *wal.Writer
 	var fm *page.FileManager
+	var checkpointer *wal.Checkpointer
 
 	if cleanPath != ":memory:" {
 		m, err := page.OpenFileManager(cleanPath, os.O_CREATE|os.O_RDWR)
@@ -79,9 +80,9 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 			return nil, err
 		}
 
+		h0 := page.NewDefaultHeader0()
 		if pageCount == 0 {
 			// Initialize Page 0
-			h0 := page.NewDefaultHeader0()
 			buf0 := make([]byte, page.PageSize)
 			if err := h0.Encode(buf0); err != nil {
 				_ = fm.Close()
@@ -98,6 +99,13 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 			}
 		} else {
 			// Existing database: load catalog from Pages 2-6
+			buf0 := make([]byte, page.PageSize)
+			if err := fm.ReadPage(0, buf0); err == nil {
+				var decodedH0 page.Header0
+				if err := decodedH0.Decode(buf0); err == nil {
+					h0 = decodedH0
+				}
+			}
 			loadedCat, err := catalog.LoadCatalog(fm)
 			if err == nil {
 				cat = loadedCat
@@ -118,6 +126,13 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 					cat = loadedCat
 					provider = newSharedTableProvider(cat)
 				}
+			}
+
+			// Instantiate runtime checkpointer
+			dirtySrc := &driverDirtySource{cat: cat}
+			cp, err := wal.NewCheckpointer(walWriter, fm, dirtySrc, &h0)
+			if err == nil {
+				checkpointer = cp
 			}
 		}
 
@@ -144,12 +159,13 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 	}
 
 	db := &Database{
-		path:      cleanPath,
-		cat:       cat,
-		provider:  provider,
-		walWriter: walWriter,
-		fm:        fm,
-		nextTxID:  atomic.Uint32{},
+		path:         cleanPath,
+		cat:          cat,
+		provider:     provider,
+		walWriter:    walWriter,
+		fm:           fm,
+		checkpointer: checkpointer,
+		nextTxID:     atomic.Uint32{},
 	}
 	db.nextTxID.Store(1)
 	db.connCount.Store(1)
@@ -160,15 +176,16 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 
 // Database represents shared database state across connections.
 type Database struct {
-	mu        sync.RWMutex
-	path      string
-	cat       *catalog.Catalog
-	provider  *sharedTableProvider
-	walWriter *wal.Writer
-	fm        *page.FileManager
-	closed    bool
-	connCount atomic.Int64
-	nextTxID  atomic.Uint32
+	mu           sync.RWMutex
+	path         string
+	cat          *catalog.Catalog
+	provider     *sharedTableProvider
+	walWriter    *wal.Writer
+	fm           *page.FileManager
+	checkpointer *wal.Checkpointer
+	closed       bool
+	connCount    atomic.Int64
+	nextTxID     atomic.Uint32
 }
 
 func (db *Database) isClosed() bool {
@@ -186,6 +203,9 @@ func (db *Database) Close() error {
 	}
 	db.closed = true
 
+	if db.checkpointer != nil {
+		db.checkpointer.Close()
+	}
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
 	}
@@ -247,6 +267,42 @@ func (p *sharedTableProvider) addTableWithMeta(name string, cols []string, meta 
 	defer p.mu.Unlock()
 	p.tables[name] = exec.NewTableDataWithMeta(cols, meta)
 }
+
+// driverDirtySource implements wal.DirtyPageSource for runtime checkpointing.
+type driverDirtySource struct {
+	cat *catalog.Catalog
+}
+
+func (s *driverDirtySource) DirtyPages() []page.ID {
+	if s.cat == nil {
+		return nil
+	}
+	return []page.ID{
+		page.ID(catalog.SysTablesPageID),
+		page.ID(catalog.SysColumnsPageID),
+		page.ID(catalog.SysIndexesPageID),
+		page.ID(catalog.SysTypesPageID),
+		page.ID(catalog.SysEnumsPageID),
+	}
+}
+
+func (s *driverDirtySource) PageImage(id page.ID, dst []byte) bool {
+	if s.cat == nil || id < page.ID(catalog.SysTablesPageID) || id > page.ID(catalog.SysEnumsPageID) {
+		return false
+	}
+	serialized, err := s.cat.SerializePages()
+	if err != nil {
+		return false
+	}
+	sp, ok := serialized[uint32(id)]
+	if !ok {
+		return false
+	}
+	copy(dst, sp.Data())
+	return true
+}
+
+func (s *driverDirtySource) Clear(_ []page.ID) {}
 
 // Result implements driver.Result.
 type Result struct {
