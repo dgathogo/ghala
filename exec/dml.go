@@ -56,7 +56,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	evalCtx := &EvalContext{Params: params}
-	var inserted int64
+	var newRows [][]any
 
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(table.Schema))
@@ -78,10 +78,13 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 			rowSlice[colIdx] = val
 		}
-
-		table.Rows = append(table.Rows, rowSlice)
-		inserted++
+		newRows = append(newRows, rowSlice)
 	}
+
+	table.WriteLock()
+	table.Rows = append(table.Rows, newRows...)
+	inserted := int64(len(newRows))
+	table.WriteUnlock()
 
 	if e.WALWriter != nil {
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
@@ -121,7 +124,14 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		Params: params,
 	}
 
+	type cellUpdate struct {
+		rowIdx int
+		colIdx int
+		newVal any
+	}
+	var cellUpdates []cellUpdate
 	var updated int64
+
 	for {
 		tup, err := plan.Next(ctx)
 		if errors.Is(err, io.EOF) || tup == nil {
@@ -151,11 +161,19 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				if err != nil {
 					return 0, err
 				}
-				table.Rows[rowIdx][colIdx] = newVal
+				cellUpdates = append(cellUpdates, cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: newVal})
 			}
 		}
 		updated++
 	}
+
+	table.WriteLock()
+	for _, cu := range cellUpdates {
+		if cu.rowIdx < len(table.Rows) {
+			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
+		}
+	}
+	table.WriteUnlock()
 
 	if e.WALWriter != nil {
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
@@ -174,8 +192,10 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 
 	// Unconditional delete
 	if len(stmt.Source.Transforms) == 0 {
+		table.WriteLock()
 		deleted := int64(len(table.Rows))
 		table.Rows = nil
+		table.WriteUnlock()
 		if e.WALWriter != nil {
 			if err := e.WALWriter.Commit(e.TxID); err != nil {
 				return 0, err
@@ -212,6 +232,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		}
 	}
 
+	table.WriteLock()
 	var newRows [][]any
 	for i, r := range table.Rows {
 		if !toDelete[i] {
@@ -220,6 +241,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 	deleted := int64(len(toDelete))
 	table.Rows = newRows
+	table.WriteUnlock()
 
 	if e.WALWriter != nil {
 		if err := e.WALWriter.Commit(e.TxID); err != nil {

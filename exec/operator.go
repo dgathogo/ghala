@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"sync"
 
 	"zenithdb/page"
 )
@@ -36,9 +37,46 @@ type IndexMeta struct {
 
 // TableData holds schema, rows, and indexes for in-memory or scanned table data.
 type TableData struct {
+	mu      *sync.RWMutex
 	Schema  []string
 	Rows    [][]any
 	Indexes []IndexMeta
+}
+
+// NewTableData creates an initialized TableData instance with thread-safe locking.
+func NewTableData(schema []string) *TableData {
+	return &TableData{
+		mu:     new(sync.RWMutex),
+		Schema: schema,
+	}
+}
+
+// ReadLock acquires a read lock on the table data.
+func (t *TableData) ReadLock() {
+	if t != nil && t.mu != nil {
+		t.mu.RLock()
+	}
+}
+
+// ReadUnlock releases a read lock on the table data.
+func (t *TableData) ReadUnlock() {
+	if t != nil && t.mu != nil {
+		t.mu.RUnlock()
+	}
+}
+
+// WriteLock acquires a write lock on the table data.
+func (t *TableData) WriteLock() {
+	if t != nil && t.mu != nil {
+		t.mu.Lock()
+	}
+}
+
+// WriteUnlock releases a write lock on the table data.
+func (t *TableData) WriteUnlock() {
+	if t != nil && t.mu != nil {
+		t.mu.Unlock()
+	}
 }
 
 // TableProvider provides schema and row access for table scans.

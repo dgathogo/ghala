@@ -38,15 +38,22 @@ func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
-	if op.table == nil || op.cursor >= len(op.table.Rows) {
+	if op.table == nil {
 		return nil, io.EOF
 	}
-	row := op.table.Rows[op.cursor]
-	op.cursor++
-	cursorVal := uint64(0)
-	if op.cursor >= 0 {
-		cursorVal = uint64(op.cursor)
+
+	op.table.ReadLock()
+	if op.cursor >= len(op.table.Rows) {
+		op.table.ReadUnlock()
+		return nil, io.EOF
 	}
+	rawRow := op.table.Rows[op.cursor]
+	row := make([]any, len(rawRow))
+	copy(row, rawRow)
+	op.table.ReadUnlock()
+
+	op.cursor++
+	cursorVal := uint64(op.cursor)
 	return &Tuple{
 		RowID:  page.RowID(cursorVal),
 		Values: row,
