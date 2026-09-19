@@ -489,7 +489,8 @@ func decodeSysColumnsRow(
 	rawColID := binary.LittleEndian.Uint64(row[12:20])
 	rawTypeID := binary.LittleEndian.Uint64(row[20:28])
 	rawFieldOffset := binary.LittleEndian.Uint64(row[29:37])
-	if rawTableID > math.MaxUint32 || rawColID > math.MaxUint16 || rawTypeID > math.MaxUint16 || rawFieldOffset > math.MaxUint16 {
+	if rawTableID > math.MaxUint32 || rawColID > math.MaxUint16 ||
+		rawTypeID > math.MaxUint16 || rawFieldOffset > math.MaxUint16 {
 		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
 	}
 	tableID = uint32(rawTableID)
