@@ -340,4 +340,8 @@ func TestCatalog_BoundsCheckingAndSafety(t *testing.T) {
 	if nameAfterGrowth != "persistent_table" {
 		t.Errorf("TableName after arena growth = %q, expected persistent_table", nameAfterGrowth)
 	}
+	// String captured prior to reallocation must also retain its value without memory corruption
+	if initialName != "persistent_table" {
+		t.Errorf("initialName corrupted after arena reallocation: %q", initialName)
+	}
 }

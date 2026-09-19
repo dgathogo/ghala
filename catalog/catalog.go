@@ -4,7 +4,6 @@ import (
 	"math"
 	"sync"
 	"time"
-	"unsafe"
 )
 
 // Catalog manages schema metadata in memory with zero-GC overhead.
@@ -269,15 +268,11 @@ func (c *Catalog) TableName(tbl *TableSchema) string {
 	if start >= arenaLen || end > arenaLen {
 		return ""
 	}
-	return unsafe.String(&c.arena[tbl.NameOffset], tbl.NameLen)
+	return string(c.arena[start:end])
 }
 
-// ColumnName returns the string name of a column from the arena without allocating memory.
+// ColumnName returns the string name of a column from the arena.
 //
-// Memory safety: The returned string is backed directly by the catalog's in-memory arena
-// without heap allocation. It remains valid for read operations as long as the catalog arena
-// is not reallocated by subsequent AddTable calls. For persistent retention across DDL
-// mutations, callers should make an explicit copy (e.g. strings.Clone).
 // Returns "" if col is nil, NameLen is 0, or offsets exceed arena bounds.
 func (c *Catalog) ColumnName(col *ColumnSchema) string {
 	if col == nil || col.NameLen == 0 {
@@ -292,7 +287,7 @@ func (c *Catalog) ColumnName(col *ColumnSchema) string {
 	if start >= arenaLen || end > arenaLen {
 		return ""
 	}
-	return unsafe.String(&c.arena[col.NameOffset], col.NameLen)
+	return string(c.arena[start:end])
 }
 
 // IsSystemTable returns true if the table ID corresponds to a reserved system table.
