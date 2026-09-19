@@ -305,3 +305,83 @@ func TestBTreePage_DeleteLeaf(t *testing.T) {
 		t.Errorf("expected count 2, got %d", bp.Count())
 	}
 }
+
+func TestBTreePage_SplitLeaf(t *testing.T) {
+	bp := NewBTreePage(PageTypeBTreeLeaf)
+	for i := range 10 {
+		key := fmt.Sprintf("key-%02d", i)
+		_, err := bp.InsertLeaf([]byte(key), NewRowID(ID(i+1), 0))
+		if err != nil {
+			t.Fatalf("InsertLeaf failed: %v", err)
+		}
+	}
+	bp.SetNextLeaf(99)
+
+	right := NewBTreePage(PageTypeBTreeLeaf)
+	splitKey, err := bp.Split(right)
+	if err != nil {
+		t.Fatalf("Split failed: %v", err)
+	}
+
+	// Mid is 5, so bp has 5 entries (0-4), right has 5 entries (5-9)
+	if bp.Count() != 5 {
+		t.Errorf("left count = %d, expected 5", bp.Count())
+	}
+	if right.Count() != 5 {
+		t.Errorf("right count = %d, expected 5", right.Count())
+	}
+	if string(splitKey) != "key-05" {
+		t.Errorf("splitKey = %q, expected 'key-05'", splitKey)
+	}
+
+	// Verify all keys in left
+	for i := range 5 {
+		k, _, _ := bp.GetLeaf(uint16(i))
+		exp := fmt.Sprintf("key-%02d", i)
+		if string(k) != exp {
+			t.Errorf("left[%d] = %q, expected %q", i, k, exp)
+		}
+	}
+
+	// Verify all keys in right
+	for i := range 5 {
+		k, _, _ := right.GetLeaf(uint16(i))
+		exp := fmt.Sprintf("key-%02d", i+5)
+		if string(k) != exp {
+			t.Errorf("right[%d] = %q, expected %q", i, k, exp)
+		}
+	}
+
+	// NextLeaf on right should inherit bp's previous NextLeaf (99)
+	if right.NextLeaf() != 99 {
+		t.Errorf("right NextLeaf = %d, expected 99", right.NextLeaf())
+	}
+}
+
+func TestBTreePage_SplitInterior(t *testing.T) {
+	bp := NewBTreePage(PageTypeBTreeInterior)
+	for i := range 9 {
+		key := fmt.Sprintf("key-%02d", i)
+		_, err := bp.InsertInterior([]byte(key), ID(i+10))
+		if err != nil {
+			t.Fatalf("InsertInterior failed: %v", err)
+		}
+	}
+
+	right := NewBTreePage(PageTypeBTreeInterior)
+	splitKey, err := bp.Split(right)
+	if err != nil {
+		t.Fatalf("Split interior failed: %v", err)
+	}
+
+	// Count: 9, mid is 4. Promoted key is key-04. Left gets 0-3 (4 items), right gets 5-8 (4 items).
+	if bp.Count() != 4 {
+		t.Errorf("left count = %d, expected 4", bp.Count())
+	}
+	if right.Count() != 4 {
+		t.Errorf("right count = %d, expected 4", right.Count())
+	}
+	if string(splitKey) != "key-04" {
+		t.Errorf("splitKey = %q, expected 'key-04'", splitKey)
+	}
+}

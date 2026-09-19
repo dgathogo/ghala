@@ -51,3 +51,28 @@ func BenchmarkBTreePage_LeafLookup(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkBTreePage_Split(b *testing.B) {
+	bpTemplate := NewBTreePage(PageTypeBTreeLeaf)
+	for i := range 60 {
+		key := fmt.Appendf(nil, "key-%04d", i)
+		_, _ = bpTemplate.InsertLeaf(key, NewRowID(ID(i), 0))
+	}
+	buf := make([]byte, PageSize)
+	_ = bpTemplate.Encode(buf)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		bp := NewBTreePage(PageTypeBTreeLeaf)
+		_ = bp.Decode(buf)
+		right := NewBTreePage(PageTypeBTreeLeaf)
+		b.StartTimer()
+
+		_, err := bp.Split(right)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}

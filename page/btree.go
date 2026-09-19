@@ -290,3 +290,98 @@ func (bp *BTreePage) Encode(dst []byte) error {
 func (bp *BTreePage) Decode(src []byte) error {
 	return bp.sp.Decode(src)
 }
+
+// Split splits the current node into two halves, moving approximately half of its entries
+// into rightSibling (which must be an empty BTreePage of the same node type).
+//
+// For Leaf nodes:
+// - Entries from index mid (count/2) to count-1 are copied to rightSibling.
+// - Returns splitKey, which is the first key in rightSibling.
+// - The current node is truncated to retain entries [0, mid-1] and compacted.
+// - The NextLeaf link of rightSibling inherits bp.NextLeaf().
+//
+// For Interior nodes:
+// - The middle entry's key at mid is promoted and returned as splitKey.
+// - Entries from mid+1 to count-1 are copied to rightSibling.
+// - The current node is truncated to retain entries [0, mid-1] and compacted.
+func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
+	if rightSibling == nil {
+		return nil, errors.New("right sibling must not be nil")
+	}
+	if rightSibling.sp.PageType() != bp.sp.PageType() {
+		return nil, ErrWrongNodeType
+	}
+	if rightSibling.Count() != 0 {
+		return nil, errors.New("right sibling must be empty")
+	}
+
+	count := bp.Count()
+	if count < 2 {
+		return nil, errors.New("cannot split node with fewer than 2 entries")
+	}
+
+	mid := count / 2
+
+	if bp.IsLeaf() {
+		splitKey, _, err := bp.GetLeaf(mid)
+		if err != nil {
+			return nil, err
+		}
+		splitKeyCopy := make([]byte, len(splitKey))
+		copy(splitKeyCopy, splitKey)
+
+		// Move entries [mid, count-1] to rightSibling
+		for i := mid; i < count; i++ {
+			k, rID, err := bp.GetLeaf(i)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := rightSibling.InsertLeaf(k, rID); err != nil {
+				return nil, err
+			}
+		}
+
+		rightSibling.SetNextLeaf(bp.NextLeaf())
+
+		// Truncate left node to mid entries
+		for i := mid; i < count; i++ {
+			bp.sp.putSlot(i, Slot{Offset: 0, Length: 0})
+		}
+		bp.sp.SetSlotCount(mid)
+		if err := bp.sp.Compact(); err != nil {
+			return nil, err
+		}
+
+		return splitKeyCopy, nil
+	}
+
+	// Interior node
+	promotedKey, _, err := bp.GetInterior(mid)
+	if err != nil {
+		return nil, err
+	}
+	promotedKeyCopy := make([]byte, len(promotedKey))
+	copy(promotedKeyCopy, promotedKey)
+
+	// Move entries [mid+1, count-1] to rightSibling
+	for i := mid + 1; i < count; i++ {
+		k, childID, err := bp.GetInterior(i)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := rightSibling.InsertInterior(k, childID); err != nil {
+			return nil, err
+		}
+	}
+
+	// Truncate left node to mid entries
+	for i := mid; i < count; i++ {
+		bp.sp.putSlot(i, Slot{Offset: 0, Length: 0})
+	}
+	bp.sp.SetSlotCount(mid)
+	if err := bp.sp.Compact(); err != nil {
+		return nil, err
+	}
+
+	return promotedKeyCopy, nil
+}
