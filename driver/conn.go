@@ -9,6 +9,7 @@ import (
 	"zenithdb/exec"
 	"zenithdb/prql"
 	"zenithdb/telemetry"
+	"zenithdb/txn"
 )
 
 // Conn implements driver.Conn, driver.ExecerContext, driver.QueryerContext, and driver.Pinger.
@@ -55,9 +56,19 @@ func (c *Conn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error)
 		return nil, ErrDatabaseClosed
 	}
 	txID := c.db.nextTxID.Add(1)
+	var session *txn.Session
+	if c.db != nil && c.db.walWriter != nil {
+		tl := txn.NewTransactionLog(c.db.walWriter)
+		s := txn.NewSession(tl)
+		if err := s.Begin(); err == nil {
+			session = s
+			txID = s.TxID()
+		}
+	}
 	tx := &Tx{
-		conn: c,
-		txID: txID,
+		conn:    c,
+		txID:    txID,
+		session: session,
 	}
 	c.activeTx = tx
 	return tx, nil
@@ -154,18 +165,14 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		c.db.mu.Lock()
 		defer c.db.mu.Unlock()
 
+		var startLen int
+		var tbl *exec.TableData
 		if c.activeTx != nil {
-			if tbl, err := c.db.provider.GetTable(s.Table); err == nil {
+			if t, err := c.db.provider.GetTable(s.Table); err == nil {
+				tbl = t
 				tbl.ReadLock()
-				startLen := len(tbl.Rows)
+				startLen = len(tbl.Rows)
 				tbl.ReadUnlock()
-				c.activeTx.onRollback = append(c.activeTx.onRollback, func() {
-					tbl.WriteLock()
-					defer tbl.WriteUnlock()
-					if len(tbl.Rows) >= startLen {
-						tbl.Rows = tbl.Rows[:startLen]
-					}
-				})
 			}
 		}
 
@@ -177,6 +184,42 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 			}
 			return 0, err
 		}
+
+		if c.activeTx != nil && tbl != nil {
+			tbl.ReadLock()
+			var insertedRows [][]any
+			if len(tbl.Rows) > startLen {
+				insertedRows = make([][]any, len(tbl.Rows)-startLen)
+				for i, r := range tbl.Rows[startLen:] {
+					copied := make([]any, len(r))
+					copy(copied, r)
+					insertedRows[i] = copied
+				}
+			}
+			tbl.ReadUnlock()
+
+			if len(insertedRows) > 0 {
+				c.activeTx.onRollback = append(c.activeTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
+					filtered := make([][]any, 0, len(tbl.Rows))
+					for _, r := range tbl.Rows {
+						isIns := false
+						for _, ins := range insertedRows {
+							if sameRow(r, ins) {
+								isIns = true
+								break
+							}
+						}
+						if !isIns {
+							filtered = append(filtered, r)
+						}
+					}
+					tbl.Rows = filtered
+				})
+			}
+		}
+
 		if c.db.checkpointer != nil {
 			_, _ = c.db.checkpointer.MaybeCheckpoint(false)
 		}
@@ -269,7 +312,16 @@ func (c *Conn) executeSingleStmt(stmt prql.Statement, params []any) (int64, erro
 		if c.activeTx != nil {
 			return 0, errors.New("transaction already active")
 		}
-		c.activeTx = &Tx{conn: c, txID: txID}
+		var session *txn.Session
+		if c.db != nil && c.db.walWriter != nil {
+			tl := txn.NewTransactionLog(c.db.walWriter)
+			s := txn.NewSession(tl)
+			if err := s.Begin(); err == nil {
+				session = s
+				txID = s.TxID()
+			}
+		}
+		c.activeTx = &Tx{conn: c, txID: txID, session: session}
 		return 0, nil
 
 	case *prql.CommitStmt:
@@ -295,6 +347,21 @@ func copyRows(rows [][]any) [][]any {
 		out[i] = append([]any(nil), r...)
 	}
 	return out
+}
+
+func sameRow(r1, r2 []any) bool {
+	if len(r1) != len(r2) {
+		return false
+	}
+	if len(r1) > 0 && &r1[0] == &r2[0] {
+		return true
+	}
+	for i := range r1 {
+		if r1[i] != r2[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {

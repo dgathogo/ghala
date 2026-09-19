@@ -598,3 +598,77 @@ func TestDriver_CheckpointerIntegration(t *testing.T) {
 		t.Fatalf("expected non-zero CheckpointLSN after checkpoint, got 0")
 	}
 }
+
+func TestDriver_TransactionRollbackIsolation(t *testing.T) {
+	// Tests that rolling back Transaction A does not erase or corrupt concurrent rows from Transaction B.
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "tx_isolation.zdb")
+	db, err := sql.Open("zenithdb", dbPath)
+	if err != nil {
+		t.Fatalf("open failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec("create table entries [ id: int64, label: string ]")
+	if err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	// Tx A starts
+	txA, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin txA failed: %v", err)
+	}
+
+	// Tx A inserts row 1
+	_, err = txA.Exec(`insert entries [ { id: 1, label: "from-A" } ]`)
+	if err != nil {
+		t.Fatalf("txA insert failed: %v", err)
+	}
+
+	// Tx B starts
+	txB, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin txB failed: %v", err)
+	}
+
+	// Tx B inserts row 2
+	_, err = txB.Exec(`insert entries [ { id: 2, label: "from-B" } ]`)
+	if err != nil {
+		t.Fatalf("txB insert failed: %v", err)
+	}
+
+	// Tx A rolls back
+	if err := txA.Rollback(); err != nil {
+		t.Fatalf("txA rollback failed: %v", err)
+	}
+
+	// Tx B commits
+	if err := txB.Commit(); err != nil {
+		t.Fatalf("txB commit failed: %v", err)
+	}
+
+	// Verify entries table: row 1 must be gone, row 2 must be present!
+	rows, err := db.Query("from entries | select { id, label }")
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var label string
+		if err := rows.Scan(&id, &label); err != nil {
+			t.Fatalf("scan failed: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows err: %v", err)
+	}
+
+	if len(ids) != 1 || ids[0] != 2 {
+		t.Fatalf("expected only row 2 from Tx B to remain, got rows with ids: %v", ids)
+	}
+}

@@ -3,12 +3,15 @@ package driver
 import (
 	"slices"
 	"sync"
+
+	"zenithdb/txn"
 )
 
 // Tx implements driver.Tx.
 type Tx struct {
 	conn       *Conn
 	txID       uint32
+	session    *txn.Session
 	mu         sync.Mutex
 	closed     bool
 	onRollback []func()
@@ -24,11 +27,14 @@ func (tx *Tx) Commit() error {
 	}
 	tx.closed = true
 
+	if tx.session != nil {
+		_ = tx.session.Commit()
+	} else if tx.conn != nil && tx.conn.db != nil && tx.conn.db.walWriter != nil {
+		_ = tx.conn.db.walWriter.Commit(tx.txID)
+	}
+
 	if tx.conn != nil {
 		tx.conn.activeTx = nil
-		if tx.conn.db != nil && tx.conn.db.walWriter != nil {
-			return tx.conn.db.walWriter.Commit(tx.txID)
-		}
 	}
 	return nil
 }
@@ -42,6 +48,10 @@ func (tx *Tx) Rollback() error {
 		return ErrTxClosed
 	}
 	tx.closed = true
+
+	if tx.session != nil {
+		_ = tx.session.Rollback()
+	}
 
 	for _, v := range slices.Backward(tx.onRollback) {
 		v()
