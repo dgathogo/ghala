@@ -8,6 +8,7 @@ import (
 
 	"zenithdb/internal/index"
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/wal"
 )
 
@@ -255,7 +256,7 @@ func TestSession_CommitOrderWithIndexFlusher(t *testing.T) {
 	_ = w.Close()
 
 	recBuf := make([]byte, walSize)
-	f, err := page.OpenFileManager(walPath, 0)
+	f, err := storage.OpenFileManager(walPath, 0)
 	if err == nil {
 		_ = f.ReadPage(0, recBuf)
 		_ = f.Close()

@@ -36,7 +36,7 @@ var (
 	ErrInvalidFrameSize = errors.New("buffer size is smaller than WAL frame header")
 
 	// ErrChecksumMismatch indicates a WAL frame checksum mismatch.
-	ErrChecksumMismatch = page.ErrChecksumMismatch
+	ErrChecksumMismatch = errors.New("checksum mismatch")
 )
 
 var zeroCRCBytes [4]byte

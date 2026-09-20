@@ -2,6 +2,7 @@ package page
 
 import (
 	"bytes"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -148,6 +149,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 					readOps.Add(1)
 				}
 				reclaimer.Exit(readerID)
+				runtime.Gosched()
 			}
 		})
 	}

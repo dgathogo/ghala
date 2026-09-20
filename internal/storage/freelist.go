@@ -1,4 +1,4 @@
-package page
+package storage
 
 import (
 	"encoding/binary"
@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"zenithdb/internal/page"
 )
 
 const (
 	// PageTypeFreelist identifies a page storing recycled free page IDs.
-	PageTypeFreelist uint16 = 4
+	PageTypeFreelist = page.PageTypeFreelist
 
 	// FreelistHeaderSize is the fixed size in bytes of a freelist page header.
 	FreelistHeaderSize = 24
@@ -21,7 +23,7 @@ const (
 
 var (
 	// ErrInvalidPageType indicates a page header type does not match the expected type.
-	ErrInvalidPageType = errors.New("invalid page type")
+	ErrInvalidPageType = page.ErrInvalidPageType
 
 	// ErrCannotFreeSystemPage indicates an attempt to free Page 0 or another reserved system page.
 	ErrCannotFreeSystemPage = errors.New("cannot free system page")

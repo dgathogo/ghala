@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 // Tests in this file validate the following requirements:
@@ -84,14 +85,14 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test_catalog.db")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
 	defer fm.Close()
 
 	// Initialize Page 0
-	h0 := page.NewDefaultHeader0()
+	h0 := storage.NewDefaultHeader0()
 	buf0 := make([]byte, page.PageSize)
 	if err := h0.Encode(buf0); err != nil {
 		t.Fatalf("Encode Header0 failed: %v", err)
@@ -135,7 +136,7 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 	}
 
 	// Reopen file manager (simulate restart)
-	reopenedFM, err := page.OpenFileManager(dbPath, os.O_RDWR)
+	reopenedFM, err := storage.OpenFileManager(dbPath, os.O_RDWR)
 	if err != nil {
 		t.Fatalf("reopen OpenFileManager failed: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"zenithdb/internal/catalog"
 	"zenithdb/internal/exec"
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/telemetry"
 	"zenithdb/internal/wal"
 )
@@ -46,11 +47,11 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	provider := newSharedTableProvider(cat)
 
 	var walWriter *wal.Writer
-	var fm *page.FileManager
+	var fm *storage.FileManager
 	var checkpointer *wal.Checkpointer
 
 	if targetPath != ":memory:" {
-		m, err := page.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
+		m, err := storage.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +63,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			return nil, err
 		}
 
-		h0 := page.NewDefaultHeader0()
+		h0 := storage.NewDefaultHeader0()
 		if pageCount == 0 {
 			// Initialize Page 0
 			buf0 := make([]byte, page.PageSize)
@@ -83,7 +84,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			// Existing database: load catalog from Pages 2-6
 			buf0 := make([]byte, page.PageSize)
 			if err := fm.ReadPage(0, buf0); err == nil {
-				var decodedH0 page.Header0
+				var decodedH0 storage.Header0
 				if err := decodedH0.Decode(buf0); err == nil {
 					h0 = decodedH0
 				}
@@ -164,7 +165,7 @@ type Database struct {
 	cat          *catalog.Catalog
 	provider     *sharedTableProvider
 	walWriter    *wal.Writer
-	fm           *page.FileManager
+	fm           *storage.FileManager
 	checkpointer *wal.Checkpointer
 	closed       bool
 	connCount    atomic.Int64

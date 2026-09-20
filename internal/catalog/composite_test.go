@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 // Tests in this file validate the following requirements:
@@ -170,7 +171,7 @@ func TestCompositeType_PersistenceSysTypes(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "comp_test.db")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}

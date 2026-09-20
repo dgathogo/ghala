@@ -10,6 +10,7 @@ import (
 
 	"zenithdb/internal/engine"
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 // Tests driver integration & programmatic Go API:
@@ -554,8 +555,8 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected database file %q to exist on disk: %v", dbPath, err)
 	}
-	if fi.Size() < int64(page.PageSize*page.ReservedPageCount) {
-		t.Fatalf("expected db file size >= %d bytes, got %d", page.PageSize*page.ReservedPageCount, fi.Size())
+	if fi.Size() < int64(page.PageSize*storage.ReservedPageCount) {
+		t.Fatalf("expected db file size >= %d bytes, got %d", page.PageSize*storage.ReservedPageCount, fi.Size())
 	}
 
 	// Phase 2: Reopen same database file, verify table exists in catalog and can be queried
@@ -614,7 +615,7 @@ func TestDriver_CheckpointerIntegration(t *testing.T) {
 		t.Fatalf("read page 0 failed: %v", err)
 	}
 
-	var h0 page.Header0
+	var h0 storage.Header0
 	if err := h0.Decode(buf); err != nil {
 		t.Fatalf("decode page 0 header failed: %v", err)
 	}

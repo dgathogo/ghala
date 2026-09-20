@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 func BenchmarkCheckpointer_FrameDelta(b *testing.B) {
@@ -63,7 +64,7 @@ func BenchmarkCheckpointer_FullCheckpoint(b *testing.B) {
 }
 
 // newBenchCheckpointer wires a Checkpointer with on-disk files in the bench temp dir.
-func newBenchCheckpointer(b *testing.B) (*Checkpointer, *Writer, page.IO, *mapDirtySource, *page.Header0) {
+func newBenchCheckpointer(b *testing.B) (*Checkpointer, *Writer, storage.IO, *mapDirtySource, *storage.Header0) {
 	b.Helper()
 
 	dir := b.TempDir()
@@ -73,13 +74,13 @@ func newBenchCheckpointer(b *testing.B) (*Checkpointer, *Writer, page.IO, *mapDi
 	}
 	b.Cleanup(func() { _ = w.Close() })
 
-	fm, err := page.OpenFileManager(dir+"/bench.db", os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dir+"/bench.db", os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = fm.Close() })
 
-	header := page.NewDefaultHeader0()
+	header := storage.NewDefaultHeader0()
 	buf0 := make([]byte, page.PageSize)
 	if err := header.Encode(buf0); err != nil {
 		b.Fatal(err)

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/wal"
 )
 
@@ -15,7 +16,7 @@ import (
 //  5. Opportunistically flushes modified pages to main database storage if io is non-nil.
 func (c *Catalog) AddTableDDL(
 	w *wal.Writer,
-	io page.IO,
+	io storage.IO,
 	txID uint32,
 	name string,
 	rootPageID uint32,
@@ -67,7 +68,7 @@ func (c *Catalog) AddTableDDL(
 // ReplayCatalogWAL scans a WAL buffer and replays committed Page Write frames into storage.
 // Uncommitted transactions lacking a Commit Mark are discarded. Replay is skipped if the target page
 // already has an embedded Page LSN >= frame LSN. Returns the count of replayed pages.
-func ReplayCatalogWAL(walBuf []byte, io page.IO) (int, error) {
+func ReplayCatalogWAL(walBuf []byte, io storage.IO) (int, error) {
 	if len(walBuf) < wal.WALFrameHeaderSize || io == nil {
 		return 0, nil
 	}

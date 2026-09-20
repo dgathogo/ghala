@@ -8,6 +8,7 @@ import (
 	"zenithdb/internal/catalog"
 	"zenithdb/internal/page"
 	"zenithdb/internal/prql"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/wal"
 )
 
@@ -15,12 +16,12 @@ import (
 type DDLExecutor struct {
 	Catalog   *catalog.Catalog
 	WALWriter *wal.Writer
-	PageIO    page.IO
+	PageIO    storage.IO
 	TxID      uint32
 }
 
 // NewDDLExecutor creates a DDLExecutor.
-func NewDDLExecutor(cat *catalog.Catalog, w *wal.Writer, pIO page.IO, txID uint32) *DDLExecutor {
+func NewDDLExecutor(cat *catalog.Catalog, w *wal.Writer, pIO storage.IO, txID uint32) *DDLExecutor {
 	return &DDLExecutor{
 		Catalog:   cat,
 		WALWriter: w,

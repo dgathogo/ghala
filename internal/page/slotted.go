@@ -15,6 +15,9 @@ const (
 	// PageTypeBTreeInterior identifies a B+Tree interior index page.
 	PageTypeBTreeInterior uint16 = 3
 
+	// PageTypeFreelist identifies a page storing recycled free page IDs.
+	PageTypeFreelist uint16 = 4
+
 	// SlottedHeaderSize is the fixed size in bytes of a slotted page header.
 	SlottedHeaderSize = 24
 
@@ -23,6 +26,9 @@ const (
 )
 
 var (
+	// ErrInvalidPageType indicates a page header type does not match the expected type.
+	ErrInvalidPageType = errors.New("invalid page type")
+
 	// ErrPageFull indicates insufficient free space to insert the slot and payload.
 	ErrPageFull = errors.New("slotted page is full")
 

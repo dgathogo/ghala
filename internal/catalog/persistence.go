@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 // ErrCorruptedCatalog indicates the catalog slotted pages contain invalid data or layout.
@@ -103,8 +104,8 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	return pages, nil
 }
 
-// Save serializes the catalog and persists Pages 2–6 directly to storage via page.IO.
-func (c *Catalog) Save(io page.IO) error {
+// Save serializes the catalog and persists Pages 2–6 directly to storage via storage.IO.
+func (c *Catalog) Save(io storage.IO) error {
 	pages, err := c.SerializePages()
 	if err != nil {
 		return err
@@ -368,8 +369,8 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	return cat, nil
 }
 
-// LoadCatalog reads Pages 2–6 from page.IO and reconstructs the in-memory catalog.
-func LoadCatalog(io page.IO) (*Catalog, error) {
+// LoadCatalog reads Pages 2–6 from storage.IO and reconstructs the in-memory catalog.
+func LoadCatalog(io storage.IO) (*Catalog, error) {
 	pages := make(map[uint32]*page.SlottedPage, 5)
 	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
 		buf := make([]byte, page.PageSize)

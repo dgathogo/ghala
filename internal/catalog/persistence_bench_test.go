@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 func BenchmarkCatalog_SerializePages(b *testing.B) {
@@ -55,7 +55,7 @@ func BenchmarkCatalog_DeserializeCatalog(b *testing.B) {
 func BenchmarkCatalog_SaveAndLoad(b *testing.B) {
 	tmpDir := b.TempDir()
 	dbPath := filepath.Join(tmpDir, "bench_catalog.db")
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		b.Fatal(err)
 	}

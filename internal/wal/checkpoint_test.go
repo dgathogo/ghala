@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 // Tests in this file validate the checkpoint trigger rules:
@@ -73,14 +74,14 @@ func (m *mapDirtySource) len() int {
 	return len(m.pages)
 }
 
-func newTestCheckpointer(t *testing.T) (*Checkpointer, *Writer, page.IO, *mapDirtySource, *page.Header0) {
+func newTestCheckpointer(t *testing.T) (*Checkpointer, *Writer, storage.IO, *mapDirtySource, *storage.Header0) {
 	t.Helper()
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "cp.db")
 	walPath := filepath.Join(dir, "cp.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
@@ -92,7 +93,7 @@ func newTestCheckpointer(t *testing.T) (*Checkpointer, *Writer, page.IO, *mapDir
 	}
 	t.Cleanup(func() { _ = w.Close() })
 
-	header := page.NewDefaultHeader0()
+	header := storage.NewDefaultHeader0()
 	buf0 := make([]byte, page.PageSize)
 	if err := header.Encode(buf0); err != nil {
 		t.Fatalf("encode header0 failed: %v", err)
@@ -182,7 +183,7 @@ func TestPassiveFlusher_TriggersAt1000Frames(t *testing.T) {
 	}
 
 	// Header0 on disk must carry the new CheckpointLSN
-	var decoded page.Header0
+	var decoded storage.Header0
 	buf0 := make([]byte, page.PageSize)
 	if err := fm.ReadPage(0, buf0); err != nil {
 		t.Fatalf("ReadPage(0) failed: %v", err)
@@ -278,13 +279,13 @@ func TestPassiveFlusher_NilDependenciesRejected(t *testing.T) {
 	}
 	defer w.Close()
 
-	fm, err := page.OpenFileManager(filepath.Join(dir, "nil.db"), os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(filepath.Join(dir, "nil.db"), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
 	defer fm.Close()
 
-	header := page.NewDefaultHeader0()
+	header := storage.NewDefaultHeader0()
 	dirty := newMapDirtySource()
 
 	if _, err := NewCheckpointer(nil, fm, dirty, &header); err == nil {

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 )
 
 const (
@@ -57,11 +58,11 @@ type ReaderRetentionSource interface {
 //     LSN > disk Page LSN (pages) or LSN > Header0.CheckpointLSN.
 type Checkpointer struct {
 	mu         sync.Mutex
-	io         page.IO
+	io         storage.IO
 	w          *Writer
 	dirty      DirtyPageSource
 	retention  ReaderRetentionSource
-	header     *page.Header0
+	header     *storage.Header0
 	checkpoint uint32 // in-memory mirror of Header0.CheckpointLSN
 	lastLSN    uint32 // last WAL LSN observed
 	closed     bool
@@ -70,7 +71,7 @@ type Checkpointer struct {
 // NewCheckpointer creates a passive checkpoint trigger bound to a WAL writer, main-file
 // page I/O, a dirty page source, and the database header (Header0) whose CheckpointLSN
 // is persisted on each checkpoint.
-func NewCheckpointer(w *Writer, io page.IO, dirty DirtyPageSource, header *page.Header0) (*Checkpointer, error) {
+func NewCheckpointer(w *Writer, io storage.IO, dirty DirtyPageSource, header *storage.Header0) (*Checkpointer, error) {
 	if w == nil {
 		return nil, ErrNilDirtySource
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/wal"
 )
 
@@ -24,7 +25,7 @@ func TestCatalogWAL_AddTableCommittedAndPersisted(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "test.db")
 	walPath := filepath.Join(tmpDir, "test.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestCatalogWAL_CrashRecoveryReplaysCommittedDDL(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "crash.db")
 	walPath := filepath.Join(tmpDir, "crash.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
@@ -160,7 +161,7 @@ func TestCatalogWAL_CrashRecoveryDiscardsUncommittedDDL(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "uncommitted.db")
 	walPath := filepath.Join(tmpDir, "uncommitted.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}
@@ -211,7 +212,7 @@ func TestCatalogWAL_LSNCheckSkipsOlderWALFrames(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "lsn_check.db")
 	walPath := filepath.Join(tmpDir, "lsn_check.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatalf("OpenFileManager failed: %v", err)
 	}

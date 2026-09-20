@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/page"
+	"zenithdb/internal/storage"
 	"zenithdb/internal/wal"
 )
 
@@ -15,7 +15,7 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	dbPath := filepath.Join(dir, "bench.db")
 	walPath := filepath.Join(dir, "bench.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func BenchmarkCatalogWAL_ReplayCatalogWAL(b *testing.B) {
 	dbPath := filepath.Join(dir, "replay.db")
 	walPath := filepath.Join(dir, "replay.db.wal")
 
-	fm, err := page.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		b.Fatal(err)
 	}
