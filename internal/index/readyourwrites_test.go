@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 func newTestQueue(t *testing.T) (*wal.Writer, *DeferredIndexQueue) {

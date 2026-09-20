@@ -4,8 +4,8 @@ package zenith
 import (
 	"database/sql"
 
-	driverpkg "zenithdb/internal/driver"
-	"zenithdb/internal/engine"
+	driverpkg "github.com/dgathogo/zenithdb/internal/driver"
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 // Driver is the Zenith database/sql driver.

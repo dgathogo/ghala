@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 func BenchmarkSession_StatementError(b *testing.B) {

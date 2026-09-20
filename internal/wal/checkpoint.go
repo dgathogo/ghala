@@ -4,8 +4,8 @@ import (
 	"errors"
 	"sync"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 const (

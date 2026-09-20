@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 
-	"zenithdb/internal/engine"
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 func init() {

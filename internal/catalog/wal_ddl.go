@@ -1,9 +1,9 @@
 package catalog
 
 import (
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // AddTableDDL registers a user table and routes all catalog mutations through the WAL.

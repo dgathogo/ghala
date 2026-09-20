@@ -1,6 +1,6 @@
 package index
 
-import "zenithdb/internal/page"
+import "github.com/dgathogo/zenithdb/internal/page"
 
 // FlushTrigger provides synchronous index flush.
 //

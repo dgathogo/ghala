@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 var (

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // EvalContext provides execution context for evaluating PRQL expressions on a tuple.

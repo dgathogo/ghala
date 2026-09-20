@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution

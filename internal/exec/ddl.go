@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/page"
-	"zenithdb/internal/prql"
-	"zenithdb/internal/storage"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // DDLExecutor executes declarative DDL statements against the system catalog and WAL.

@@ -6,8 +6,8 @@ import (
 	"io"
 	"testing"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests pipeline to Volcano execution operators:

@@ -9,9 +9,9 @@ import (
 	"math"
 	"strings"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/prql"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // DMLExecutor executes insert, pipelined update, and pipelined delete against table storage.

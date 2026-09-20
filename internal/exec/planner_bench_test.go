@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 func BenchmarkBuildPlan(b *testing.B) {

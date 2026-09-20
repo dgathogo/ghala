@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sync"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/exec"
 )
 
 // sharedTableProvider integrates catalog.Catalog and mutable TableData in-memory.

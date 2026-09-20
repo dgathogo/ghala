@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // engineDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.

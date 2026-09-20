@@ -3,8 +3,8 @@ package exec
 import (
 	"testing"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	"zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/exec"
 )
 
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.

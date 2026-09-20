@@ -6,8 +6,8 @@ import (
 	"io"
 	"sort"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // TableScanOperator sequentially scans rows from a table.

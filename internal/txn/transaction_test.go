@@ -6,10 +6,10 @@ import (
 	"sync"
 	"testing"
 
-	"zenithdb/internal/index"
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 func TestSession_BeginCommit(t *testing.T) {

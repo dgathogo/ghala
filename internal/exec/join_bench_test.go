@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 func BenchmarkNestedLoopJoinInner(b *testing.B) {

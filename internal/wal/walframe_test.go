@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 func TestWALFrame_Constants(t *testing.T) {

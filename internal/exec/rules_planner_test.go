@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.

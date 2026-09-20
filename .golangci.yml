@@ -92,12 +92,12 @@ formatters:
       sections:
         - standard
         - default
-        - Prefix(zenithdb)
+        - Prefix(github.com/dgathogo/zenithdb)
       custom-order: true
     gofumpt:
       extra:
         group-params: true
-      module-path: zenithdb
+      module-path: github.com/dgathogo/zenithdb
     golines:
       max-len: 120
 

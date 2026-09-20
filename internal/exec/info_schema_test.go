@@ -6,8 +6,8 @@ import (
 	"io"
 	"testing"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests ANSI information_schema Virtual Tables:

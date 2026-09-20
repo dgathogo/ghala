@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 func BenchmarkInfoSchemaTables(b *testing.B) {

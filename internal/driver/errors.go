@@ -1,7 +1,7 @@
 package driver
 
 import (
-	"zenithdb/internal/engine"
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 var (

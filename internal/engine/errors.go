@@ -4,8 +4,8 @@ package engine
 import (
 	"errors"
 
-	"zenithdb/internal/exec"
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 var (

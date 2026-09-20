@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/telemetry"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // CatalogTableProvider adapts catalog.Catalog into an exec.TableProvider,

@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests Dot Notation Resolver: nested composite field access in filter and projection.

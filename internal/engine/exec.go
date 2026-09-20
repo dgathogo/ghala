@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"zenithdb/internal/exec"
-	"zenithdb/internal/prql"
-	"zenithdb/internal/txn"
+	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.

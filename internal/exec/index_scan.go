@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // IndexScanOperator retrieves tuples by index lookup on an indexed column.

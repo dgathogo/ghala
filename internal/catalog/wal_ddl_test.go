@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // Tests in this file validate the following requirements:

@@ -7,7 +7,7 @@ import (
 	"math"
 	"sync"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 const (

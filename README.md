@@ -34,13 +34,13 @@ ZenithDB plugs directly into Go’s standard `database/sql` package:
 ```go
 package main
 
-import (
-	"database/sql"
-	"fmt"
-	"log"
+	import (
+		"database/sql"
+		"fmt"
+		"log"
 
-	"zenithdb"
-)
+		"github.com/dgathogo/zenithdb"
+	)
 
 type Address struct {
 	Street string `zenithdb:"street"`

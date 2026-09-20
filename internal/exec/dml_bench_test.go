@@ -3,7 +3,7 @@ package exec
 import (
 	"testing"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 func BenchmarkDMLInsert(b *testing.B) {

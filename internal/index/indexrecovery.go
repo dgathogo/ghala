@@ -1,8 +1,8 @@
 package index
 
 import (
-	"zenithdb/internal/page"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // Recovery holds the outcome of replaying index changes from the WAL during startup.

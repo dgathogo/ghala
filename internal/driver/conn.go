@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 
-	"zenithdb/internal/engine"
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 // Conn implements driver.Conn, driver.ExecerContext, driver.QueryerContext, and driver.Pinger.

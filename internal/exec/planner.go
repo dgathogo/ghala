@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // BuildPlan constructs a Volcano physical operator tree from a PRQL PipelineStmt.

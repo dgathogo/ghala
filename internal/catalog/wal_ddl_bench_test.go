@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/storage"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // Tests in this file validate the following requirements:

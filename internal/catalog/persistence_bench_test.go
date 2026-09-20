@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 func BenchmarkCatalog_SerializePages(b *testing.B) {

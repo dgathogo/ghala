@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/prql"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // Tests DML Execution Engine Integration:

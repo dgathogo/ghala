@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // ErrConstraintViolation indicates a primary key or not-null constraint violation.

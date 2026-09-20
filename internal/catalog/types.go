@@ -3,7 +3,7 @@ package catalog
 import (
 	"errors"
 
-	"zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Fixed System Page IDs

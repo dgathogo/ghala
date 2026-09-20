@@ -7,12 +7,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"zenithdb/internal/catalog"
-	"zenithdb/internal/exec"
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
-	"zenithdb/internal/telemetry"
-	"zenithdb/internal/wal"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 var (

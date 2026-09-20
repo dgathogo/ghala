@@ -3,7 +3,7 @@ package catalog
 import (
 	"testing"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 func BenchmarkCompositeType_AddCompositeType(b *testing.B) {

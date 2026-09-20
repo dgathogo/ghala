@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"zenithdb/internal/engine"
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/engine"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // Tests driver integration & programmatic Go API:

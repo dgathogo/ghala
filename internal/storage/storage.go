@@ -2,7 +2,7 @@
 package storage
 
 import (
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // ID represents a 32-bit unique page identifier.

@@ -1,6 +1,6 @@
 package txn
 
-import "zenithdb/internal/wal"
+import "github.com/dgathogo/zenithdb/internal/wal"
 
 // txStartOffset records the WAL offset at which a transaction began.
 type txStartOffset struct {

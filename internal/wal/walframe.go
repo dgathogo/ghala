@@ -5,7 +5,7 @@ import (
 	"errors"
 	"hash/crc32"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 const (

@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"zenithdb/internal/page"
-	"zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 func BenchmarkCheckpointer_FrameDelta(b *testing.B) {

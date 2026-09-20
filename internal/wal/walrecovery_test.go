@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // buildWALBuffer appends the given (frame, payload) pairs into a single WAL buffer.

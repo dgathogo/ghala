@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"zenithdb/internal/txn"
+	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
 // Tx represents an active engine transaction.
