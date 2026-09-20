@@ -1,3 +1,4 @@
+// Package driver provides a database/sql driver for ZenithDB.
 package driver
 
 import (
@@ -9,11 +10,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"zenithdb/catalog"
-	"zenithdb/exec"
-	"zenithdb/page"
+	"zenithdb/internal/catalog"
+	"zenithdb/internal/exec"
+	"zenithdb/internal/page"
+	"zenithdb/internal/wal"
 	"zenithdb/telemetry"
-	"zenithdb/wal"
 )
 
 func init() {
@@ -336,15 +337,4 @@ func (db *Database) Snapshot() telemetry.Snapshot {
 // ResetTelemetry zeroes all metrics counters and gauges.
 func (db *Database) ResetTelemetry() {
 	telemetry.Default.Reset()
-}
-
-// RemoveDatabaseForTest closes and cleans up a database instance.
-func RemoveDatabaseForTest(path string) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	if db, ok := registry[path]; ok {
-		_ = db.Close()
-	}
-	_ = os.Remove(path)
-	_ = os.Remove(path + ".wal")
 }

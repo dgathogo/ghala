@@ -8,7 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"zenithdb/page"
+	"zenithdb/internal/exec"
+	"zenithdb/internal/page"
 )
 
 // Tests driver integration & programmatic Go API:
@@ -335,6 +336,16 @@ func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 	}
 }
 
+func removeDatabaseForTest(path string) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if db, ok := registry[path]; ok {
+		_ = db.Close()
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(path + ".wal")
+}
+
 func TestDriverCleanup(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "cleanup.zdb")
@@ -343,7 +354,7 @@ func TestDriverCleanup(t *testing.T) {
 	_ = db.Ping()
 	_ = db.Close()
 
-	RemoveDatabaseForTest(dbPath)
+	removeDatabaseForTest(dbPath)
 }
 
 func TestDriverErrors(t *testing.T) {
@@ -454,6 +465,15 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 	_, err = db.Exec(`insert accounts [ { id: 2, email: null } ]`)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation on null value in not_null column, got: %v", err)
+	}
+}
+
+func TestSentinelErrors(t *testing.T) {
+	if !errors.Is(ErrRowTooLarge, page.ErrRowTooLarge) {
+		t.Error("expected ErrRowTooLarge to match page.ErrRowTooLarge")
+	}
+	if !errors.Is(ErrConstraintViolation, exec.ErrConstraintViolation) {
+		t.Error("expected ErrConstraintViolation to match exec.ErrConstraintViolation")
 	}
 }
 

@@ -152,7 +152,7 @@ select { id, name, profiles.bio }
 You can also construct and execute queries programmatically in pure Go without string parsing overhead:
 
 ```go
-import "zenithdb/api"
+import "zenithdb/internal/api"
 
 // 1. Pipelined filtering, projection, and pagination
 query := api.From("users").

@@ -1,13 +1,18 @@
 package driver
 
-import "errors"
+import (
+	"errors"
+
+	"zenithdb/internal/exec"
+	"zenithdb/internal/page"
+)
 
 var (
 	// ErrConstraintViolation indicates a primary key or unique index constraint collision.
-	ErrConstraintViolation = errors.New("zenithdb: constraint violation")
+	ErrConstraintViolation = exec.ErrConstraintViolation
 
 	// ErrRowTooLarge indicates row binary payload exceeds 8100 bytes.
-	ErrRowTooLarge = errors.New("zenithdb: row payload exceeds 8100 bytes")
+	ErrRowTooLarge = page.ErrRowTooLarge
 
 	// ErrTableNotFound indicates a reference to an undefined table.
 	ErrTableNotFound = errors.New("zenithdb: table not found")

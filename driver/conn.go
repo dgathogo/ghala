@@ -6,10 +6,10 @@ import (
 	"errors"
 	"strings"
 
-	"zenithdb/exec"
-	"zenithdb/prql"
+	"zenithdb/internal/exec"
+	"zenithdb/internal/prql"
+	"zenithdb/internal/txn"
 	"zenithdb/telemetry"
-	"zenithdb/txn"
 )
 
 // Conn implements driver.Conn, driver.ExecerContext, driver.QueryerContext, and driver.Pinger.

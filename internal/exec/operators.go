@@ -1,0 +1,361 @@
+package exec
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sort"
+
+	"zenithdb/internal/page"
+	"zenithdb/internal/prql"
+)
+
+// TableScanOperator sequentially scans rows from a table.
+type TableScanOperator struct {
+	TableName string
+	table     *TableData
+	cursor    int
+}
+
+// NewTableScanOperator creates a TableScanOperator for the specified table.
+func NewTableScanOperator(name string, table *TableData) *TableScanOperator {
+	return &TableScanOperator{
+		TableName: name,
+		table:     table,
+		cursor:    0,
+	}
+}
+
+func (op *TableScanOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	op.cursor = 0
+	return nil
+}
+
+func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.table == nil {
+		return nil, io.EOF
+	}
+
+	op.table.ReadLock()
+	if op.cursor >= len(op.table.Rows) {
+		op.table.ReadUnlock()
+		return nil, io.EOF
+	}
+	rawRow := op.table.Rows[op.cursor]
+	row := make([]any, len(rawRow))
+	copy(row, rawRow)
+	op.table.ReadUnlock()
+
+	op.cursor++
+	cursorVal := uint64(op.cursor)
+	return &Tuple{
+		RowID:  page.RowID(cursorVal),
+		Values: row,
+	}, nil
+}
+
+func (op *TableScanOperator) Close() error {
+	return nil
+}
+
+func (op *TableScanOperator) Schema() []string {
+	if op.table == nil {
+		return nil
+	}
+	return op.table.Schema
+}
+
+// FilterOperator filters child tuples using a boolean PRQL expression.
+type FilterOperator struct {
+	Child     Operator
+	Predicate prql.Expr
+	Params    []any
+}
+
+// NewFilterOperator creates a FilterOperator wrapping child.
+func NewFilterOperator(child Operator, pred prql.Expr, params []any) *FilterOperator {
+	return &FilterOperator{
+		Child:     child,
+		Predicate: pred,
+		Params:    params,
+	}
+}
+
+func (op *FilterOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	return op.Child.Init(ctx)
+}
+
+func (op *FilterOperator) Next(ctx context.Context) (*Tuple, error) {
+	evalCtx := &EvalContext{
+		Schema: op.Child.Schema(),
+		Params: op.Params,
+	}
+
+	for {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		tuple, err := op.Child.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		evalCtx.Tuple = tuple
+		res, err := Eval(op.Predicate, evalCtx)
+		if err != nil {
+			return nil, err
+		}
+
+		matched, ok := res.(bool)
+		if ok && matched {
+			return tuple, nil
+		}
+	}
+}
+
+func (op *FilterOperator) Close() error {
+	return op.Child.Close()
+}
+
+func (op *FilterOperator) Schema() []string {
+	return op.Child.Schema()
+}
+
+// ProjectOperator projects or derives output columns from child tuples.
+type ProjectOperator struct {
+	Child       Operator
+	Projections []prql.Expr
+	schema      []string
+	Params      []any
+}
+
+// NewProjectOperator creates a ProjectOperator wrapping child.
+func NewProjectOperator(child Operator, exprs []prql.Expr, schema []string, params []any) *ProjectOperator {
+	return &ProjectOperator{
+		Child:       child,
+		Projections: exprs,
+		schema:      schema,
+		Params:      params,
+	}
+}
+
+func (op *ProjectOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	return op.Child.Init(ctx)
+}
+
+func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	tuple, err := op.Child.Next(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	evalCtx := &EvalContext{
+		Schema: op.Child.Schema(),
+		Tuple:  tuple,
+		Params: op.Params,
+	}
+
+	outValues := make([]any, len(op.Projections))
+	for i, expr := range op.Projections {
+		val, err := Eval(expr, evalCtx)
+		if err != nil {
+			return nil, err
+		}
+		outValues[i] = val
+	}
+
+	return &Tuple{
+		RowID:  tuple.RowID,
+		Values: outValues,
+	}, nil
+}
+
+func (op *ProjectOperator) Close() error {
+	return op.Child.Close()
+}
+
+func (op *ProjectOperator) Schema() []string {
+	return op.schema
+}
+
+// SortOperator sorts child tuples based on one or more ordering criteria.
+type SortOperator struct {
+	Child  Operator
+	Fields []prql.SortField
+	tuples []*Tuple
+	cursor int
+}
+
+// NewSortOperator creates a SortOperator wrapping child.
+func NewSortOperator(child Operator, fields []prql.SortField) *SortOperator {
+	return &SortOperator{
+		Child:  child,
+		Fields: fields,
+	}
+}
+
+func (op *SortOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if err := op.Child.Init(ctx); err != nil {
+		return err
+	}
+	op.tuples = nil
+	op.cursor = 0
+
+	for {
+		if err := checkContext(ctx); err != nil {
+			return err
+		}
+		tuple, err := op.Child.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		op.tuples = append(op.tuples, tuple)
+	}
+
+	schema := op.Child.Schema()
+	evalCtx := &EvalContext{Schema: schema}
+
+	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals instead of O(N log N))
+	type sortedItem struct {
+		tuple *Tuple
+		keys  []any
+	}
+	items := make([]sortedItem, len(op.tuples))
+	for idx, tup := range op.tuples {
+		if err := checkContext(ctx); err != nil {
+			return err
+		}
+		evalCtx.Tuple = tup
+		keys := make([]any, len(op.Fields))
+		for fIdx, sf := range op.Fields {
+			val, _ := Eval(sf.Expr, evalCtx)
+			keys[fIdx] = val
+		}
+		items[idx] = sortedItem{tuple: tup, keys: keys}
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		for fIdx, sf := range op.Fields {
+			cmp := compareValues(items[i].keys[fIdx], items[j].keys[fIdx])
+			if cmp == 0 {
+				continue
+			}
+			if sf.Desc {
+				return cmp > 0
+			}
+			return cmp < 0
+		}
+		return false
+	})
+
+	for idx := range items {
+		op.tuples[idx] = items[idx].tuple
+	}
+
+	return nil
+}
+
+func (op *SortOperator) Next(ctx context.Context) (*Tuple, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.cursor >= len(op.tuples) {
+		return nil, io.EOF
+	}
+	t := op.tuples[op.cursor]
+	op.cursor++
+	return t, nil
+}
+
+func (op *SortOperator) Close() error {
+	op.tuples = nil
+	return op.Child.Close()
+}
+
+func (op *SortOperator) Schema() []string {
+	return op.Child.Schema()
+}
+
+// LimitOperator limits the number of tuples produced and skips an offset.
+type LimitOperator struct {
+	Child   Operator
+	Limit   int64
+	Offset  int64
+	count   int64
+	skipped int64
+}
+
+// NewLimitOperator creates a LimitOperator wrapping child.
+func NewLimitOperator(child Operator, limit, offset int64) *LimitOperator {
+	return &LimitOperator{
+		Child:  child,
+		Limit:  limit,
+		Offset: offset,
+	}
+}
+
+func (op *LimitOperator) Init(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	op.count = 0
+	op.skipped = 0
+	return op.Child.Init(ctx)
+}
+
+func (op *LimitOperator) Next(ctx context.Context) (*Tuple, error) {
+	for op.skipped < op.Offset {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		_, err := op.Child.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		op.skipped++
+	}
+
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+
+	if op.Limit >= 0 && op.count >= op.Limit {
+		return nil, io.EOF
+	}
+
+	tuple, err := op.Child.Next(ctx)
+	if err != nil {
+		return nil, err
+	}
+	op.count++
+	return tuple, nil
+}
+
+func (op *LimitOperator) Close() error {
+	return op.Child.Close()
+}
+
+func (op *LimitOperator) Schema() []string {
+	return op.Child.Schema()
+}

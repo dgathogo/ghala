@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	"zenithdb/exec"
+	"zenithdb/internal/exec"
 )
 
 // Rows implements driver.Rows for iterating Volcano operator results.

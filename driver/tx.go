@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sync"
 
-	"zenithdb/txn"
+	"zenithdb/internal/txn"
 )
 
 // Tx implements driver.Tx.

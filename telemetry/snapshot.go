@@ -1,3 +1,4 @@
+// Package telemetry provides zero-dependency, local-only metric collection and structured logging.
 package telemetry
 
 // Snapshot is a point-in-time snapshot of engine metrics.
