@@ -10,8 +10,8 @@ import (
 	"zenithdb/internal/catalog"
 	"zenithdb/internal/exec"
 	"zenithdb/internal/page"
+	"zenithdb/internal/telemetry"
 	"zenithdb/internal/wal"
-	"zenithdb/telemetry"
 )
 
 var (

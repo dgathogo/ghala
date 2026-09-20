@@ -14,7 +14,7 @@ ZenithDB is a lightweight, zero-dependency, local-first embedded relational data
 * **Extended Declarative DDL & DML:** Native bracket syntax for custom enums (`create enum [...]`), composite types (`create type [...]`), tables (`create table [...]`), and pipelined mutations (`insert`, `update`, `delete`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
 * **Deferred Secondary Indexes:** Asynchronous B+Tree index operations backed by local session queues and WAL-logged change frames.
-* **Local Telemetry & Observability:** Zero outbound network calls; exposes structured engine metrics via `log/slog` or an in-memory `TelemetrySnapshot`.
+* **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
 
 ---
 
@@ -244,44 +244,12 @@ rollback
 
 ## Observability & Diagnostics
 
-ZenithDB includes zero-dependency, local-only telemetry. No external requests or background reporting routines are ever executed.
-
-### 1. Introspecting Metrics via PRQL
+ZenithDB includes zero-dependency, local-only telemetry. No external requests or background reporting routines are ever executed. Live performance metrics, memory stats, and counters are introspected directly using PRQL:
 
 ```prql
 from information_schema.telemetry
 filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
 select { metric_name, value, metric_type }
-```
-
-### 2. In-Process Go Snapshot API
-
-```go
-import "zenithdb/telemetry"
-
-snapshot := telemetry.Default.Snapshot()
-fmt.Printf("Pages Read: %d | Active Transactions: %d | Goroutines: %d\n",
-    snapshot.PagesReadTotal,
-    snapshot.TransactionsActive,
-    snapshot.GoroutinesActive,
-)
-
-// Zero counters for benchmarking:
-telemetry.Default.Reset()
-```
-
-### 3. Structured Logging Integration
-
-Configure structured logging using Go’s standard `log/slog` package or any `io.Writer`:
-
-```go
-import (
-    "log/slog"
-    "zenithdb/telemetry"
-)
-
-logger := telemetry.NewLogger(slog.Default())
-logger.Info("database started", "path", "./data.zdb")
 ```
 
 *Note: For minimal production binary builds, compile with `-tags notelem` to replace all telemetry hooks with zero-cost, inlined no-op stubs.*

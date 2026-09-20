@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"zenithdb/internal/catalog"
-	"zenithdb/telemetry"
+	"zenithdb/internal/telemetry"
 )
 
 // CatalogTableProvider adapts catalog.Catalog into an exec.TableProvider,
