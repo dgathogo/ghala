@@ -24,6 +24,10 @@ type NestedLoopJoinOperator struct {
 	currentOuter        *Tuple
 	innerCursor         int
 	matchedCurrentOuter bool
+	// Reusable evaluation context to reduce allocations
+	evalCtx *EvalContext
+	// Reusable tuple values slice to reduce allocations
+	reuseVals []any
 }
 
 // NewNestedLoopJoinOperator creates a NestedLoopJoinOperator.
@@ -63,6 +67,8 @@ func NewNestedLoopJoinOperator(
 		}
 	}
 
+	totalLen := len(outerSchema) + len(innerSchema)
+
 	return &NestedLoopJoinOperator{
 		Outer:        outer,
 		Inner:        inner,
@@ -73,6 +79,8 @@ func NewNestedLoopJoinOperator(
 		schema:       combinedSchema,
 		currentOuter: nil,
 		innerCursor:  0,
+		evalCtx:      &EvalContext{Schema: combinedSchema, Params: params},
+		reuseVals:    make([]any, totalLen),
 	}, nil
 }
 
@@ -108,10 +116,8 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 }
 
 func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
-	evalCtx := &EvalContext{
-		Schema: op.schema,
-		Params: op.Params,
-	}
+	// Reuse the evaluation context
+	op.evalCtx.Tuple = nil
 
 	for {
 		if err := checkContext(ctx); err != nil {
@@ -136,9 +142,9 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.innerCursor++
 
 			combined := op.combineTuples(op.currentOuter, innerTup)
-			evalCtx.Tuple = combined
+			op.evalCtx.Tuple = combined
 
-			matched, err := Eval(op.On, evalCtx)
+			matched, err := Eval(op.On, op.evalCtx)
 			if err != nil {
 				return nil, err
 			}
@@ -163,13 +169,23 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 func (op *NestedLoopJoinOperator) combineTuples(outer, inner *Tuple) *Tuple {
 	outerLen := len(op.Outer.Schema())
 	innerLen := len(op.Inner.Schema())
-	vals := make([]any, outerLen+innerLen)
+
+	// Reuse the pre-allocated slice
+	vals := op.reuseVals
+	if len(vals) < outerLen+innerLen {
+		vals = make([]any, outerLen+innerLen)
+	}
+
+	// Initialize all values to nil first to handle left joins properly
+	for i := range vals {
+		vals[i] = nil
+	}
 
 	if outer != nil {
 		copy(vals[:outerLen], outer.Values)
 	}
 	if inner != nil {
-		copy(vals[outerLen:], inner.Values)
+		copy(vals[outerLen:outerLen+innerLen], inner.Values)
 	}
 
 	rowID := page.RowID(0)
@@ -177,9 +193,10 @@ func (op *NestedLoopJoinOperator) combineTuples(outer, inner *Tuple) *Tuple {
 		rowID = outer.RowID
 	}
 
+	// Create new tuple but reuse the values slice
 	return &Tuple{
 		RowID:  rowID,
-		Values: vals,
+		Values: vals[:outerLen+innerLen],
 	}
 }
 

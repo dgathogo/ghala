@@ -3,6 +3,7 @@ package exec
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
@@ -12,11 +13,21 @@ import (
 // implementing ANSI information_schema virtual views.
 type CatalogTableProvider struct {
 	cat *catalog.Catalog
+
+	// Cache for information schema views to reduce allocations
+	mu              sync.RWMutex
+	tablesCache     *TableData
+	columnsCache    *TableData
+	attributesCache *TableData
+	enumsCache      *TableData
+	telemetryCache  *TableData
 }
 
 // NewCatalogTableProvider creates a TableProvider backed by a catalog.Catalog.
 func NewCatalogTableProvider(cat *catalog.Catalog) *CatalogTableProvider {
-	return &CatalogTableProvider{cat: cat}
+	return &CatalogTableProvider{
+		cat: cat,
+	}
 }
 
 // GetTable returns TableData for user tables or virtual information_schema tables.
@@ -27,15 +38,15 @@ func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
 	case "information_schema.schemata", "schemata":
 		return p.buildSchemataTable(), nil
 	case "information_schema.tables", "tables":
-		return p.buildTablesTable(), nil
+		return p.getTablesView(), nil
 	case "information_schema.columns", "columns":
-		return p.buildColumnsTable(), nil
+		return p.getColumnsView(), nil
 	case "information_schema.attributes", "attributes", "information_schema.types", "types":
-		return p.buildAttributesTable(), nil
+		return p.getAttributesView(), nil
 	case "information_schema.enums", "enums":
-		return p.buildEnumsTable(), nil
+		return p.getEnumsView(), nil
 	case "information_schema.telemetry", "telemetry":
-		return p.buildTelemetryTable(), nil
+		return p.getTelemetryView(), nil
 	}
 
 	if strings.HasPrefix(lowerName, "information_schema.") {
@@ -263,6 +274,101 @@ func (p *CatalogTableProvider) buildTelemetryTable() *TableData {
 		Schema: schema,
 		Rows:   rows,
 	}
+}
+
+func (p *CatalogTableProvider) getTablesView() *TableData {
+	p.mu.RLock()
+	cached := p.tablesCache
+	p.mu.RUnlock()
+
+	if cached != nil {
+		return cached
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Double-check after acquiring write lock
+	if p.tablesCache != nil {
+		return p.tablesCache
+	}
+	p.tablesCache = p.buildTablesTable()
+	return p.tablesCache
+}
+
+func (p *CatalogTableProvider) getColumnsView() *TableData {
+	p.mu.RLock()
+	cached := p.columnsCache
+	p.mu.RUnlock()
+
+	if cached != nil {
+		return cached
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Double-check after acquiring write lock
+	if p.columnsCache != nil {
+		return p.columnsCache
+	}
+	p.columnsCache = p.buildColumnsTable()
+	return p.columnsCache
+}
+
+func (p *CatalogTableProvider) getAttributesView() *TableData {
+	p.mu.RLock()
+	cached := p.attributesCache
+	p.mu.RUnlock()
+
+	if cached != nil {
+		return cached
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Double-check after acquiring write lock
+	if p.attributesCache != nil {
+		return p.attributesCache
+	}
+	p.attributesCache = p.buildAttributesTable()
+	return p.attributesCache
+}
+
+func (p *CatalogTableProvider) getEnumsView() *TableData {
+	p.mu.RLock()
+	cached := p.enumsCache
+	p.mu.RUnlock()
+
+	if cached != nil {
+		return cached
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Double-check after acquiring write lock
+	if p.enumsCache != nil {
+		return p.enumsCache
+	}
+	p.enumsCache = p.buildEnumsTable()
+	return p.enumsCache
+}
+
+func (p *CatalogTableProvider) getTelemetryView() *TableData {
+	p.mu.RLock()
+	cached := p.telemetryCache
+	p.mu.RUnlock()
+
+	if cached != nil {
+		return cached
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Double-check after acquiring write lock
+	if p.telemetryCache != nil {
+		return p.telemetryCache
+	}
+	p.telemetryCache = p.buildTelemetryTable()
+	return p.telemetryCache
 }
 
 func safeInt64(u uint64) int64 {
