@@ -1,4 +1,4 @@
-package driver
+package engine
 
 import (
 	"context"
@@ -9,11 +9,19 @@ import (
 	"zenithdb/internal/exec"
 )
 
-// Rows implements driver.Rows for iterating Volcano operator results.
+// Rows implements database/sql/driver.Rows for Volcano execution iterators.
 type Rows struct {
 	plan   exec.Operator
 	schema []string
 	closed bool
+}
+
+// NewRows wraps a Volcano operator plan into driver.Rows.
+func NewRows(plan exec.Operator) *Rows {
+	return &Rows{
+		plan:   plan,
+		schema: plan.Schema(),
+	}
 }
 
 // Columns returns the ordered column names produced by the query plan.

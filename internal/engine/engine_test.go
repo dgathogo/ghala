@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"path/filepath"
@@ -384,5 +385,78 @@ func TestEngineRegistryAndDirtySource(t *testing.T) {
 	RemoveForTest(dbPath)
 	if !db1.IsClosed() {
 		t.Fatal("expected db to be closed after RemoveForTest")
+	}
+}
+
+func TestEngineSessionAndRows(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "session_test.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	sess := db.NewSession()
+	if sess.IsClosed() {
+		t.Fatal("session should not be closed")
+	}
+	if err := sess.Ping(); err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+
+	ctx := context.Background()
+	_, err = sess.Exec(ctx, "create table test_session [ id: int64, val: string ]", nil)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+
+	// BeginTx on session
+	tx, err := sess.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginTx failed: %v", err)
+	}
+	_, err = sess.Exec(ctx, `insert test_session [ { id: 1, val: "hello" } ]`, nil)
+	if err != nil {
+		t.Fatalf("insert in tx failed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit failed: %v", err)
+	}
+
+	// Query via session
+	rows, err := sess.Query(ctx, "from test_session | select { id, val }", nil)
+	if err != nil {
+		t.Fatalf("Query failed: %v", err)
+	}
+	cols := rows.Columns()
+	if len(cols) != 2 || cols[0] != "id" || cols[1] != "val" {
+		t.Fatalf("unexpected columns: %v", cols)
+	}
+
+	dest := make([]driver.Value, 2)
+	if err := rows.Next(dest); err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	if dest[0] != int64(1) || dest[1] != "hello" {
+		t.Fatalf("unexpected row: %v", dest)
+	}
+
+	// Next at EOF
+	if err := rows.Next(dest); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+	_ = rows.Close()
+
+	// Close session
+	if err := sess.Close(); err != nil {
+		t.Fatalf("session Close failed: %v", err)
+	}
+	if !sess.IsClosed() {
+		t.Fatal("session should be closed")
+	}
+	if err := sess.Ping(); !errors.Is(err, ErrDatabaseClosed) {
+		t.Fatalf("expected ErrDatabaseClosed on closed session ping, got %v", err)
 	}
 }

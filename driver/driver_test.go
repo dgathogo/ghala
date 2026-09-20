@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"zenithdb/internal/engine"
-	"zenithdb/internal/exec"
 	"zenithdb/internal/page"
 )
 
@@ -36,8 +35,6 @@ func TestDriverRegistrationAndOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Driver.Open failed: %v", err)
 	}
-	_ = c.(*Conn).Snapshot()
-	c.(*Conn).ResetTelemetry()
 	tx, err := c.(*Conn).Begin()
 	if err != nil {
 		t.Fatalf("Conn.Begin failed: %v", err)
@@ -477,11 +474,11 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 }
 
 func TestSentinelErrors(t *testing.T) {
-	if !errors.Is(ErrRowTooLarge, page.ErrRowTooLarge) {
-		t.Error("expected ErrRowTooLarge to match page.ErrRowTooLarge")
+	if !errors.Is(ErrRowTooLarge, engine.ErrRowTooLarge) {
+		t.Error("expected ErrRowTooLarge to match engine.ErrRowTooLarge")
 	}
-	if !errors.Is(ErrConstraintViolation, exec.ErrConstraintViolation) {
-		t.Error("expected ErrConstraintViolation to match exec.ErrConstraintViolation")
+	if !errors.Is(ErrConstraintViolation, engine.ErrConstraintViolation) {
+		t.Error("expected ErrConstraintViolation to match engine.ErrConstraintViolation")
 	}
 }
 
