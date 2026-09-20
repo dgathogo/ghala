@@ -6,7 +6,7 @@ func BenchmarkPageDirectory_LockFreeRead(b *testing.B) {
 	reclaimer := NewEpochReclaimer(16)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(100, reclaimer)
+	pd := NewDirectory(100, reclaimer)
 	buf := reclaimer.Allocate()
 	pd.Store(1, buf)
 
@@ -24,7 +24,7 @@ func BenchmarkCoW_UpdateAndSwap(b *testing.B) {
 	reclaimer := NewEpochReclaimer(16)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(100, reclaimer)
+	pd := NewDirectory(100, reclaimer)
 	cow := NewCoWManager(pd, reclaimer)
 
 	initBuf := reclaimer.Allocate()
@@ -37,7 +37,7 @@ func BenchmarkCoW_UpdateAndSwap(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		newBuf.Data[0] = 0x42
+		newBuf[0] = 0x42
 		if !cow.CommitCoW(1, oldBuf, newBuf) {
 			b.Fatal("commit failed")
 		}

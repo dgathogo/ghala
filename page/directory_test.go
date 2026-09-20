@@ -15,24 +15,24 @@ func TestPageDirectory_AtomicPointerSwap(t *testing.T) {
 	reclaimer := NewEpochReclaimer(16)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(100, reclaimer)
+	pd := NewDirectory(100, reclaimer)
 
 	bufA := reclaimer.Allocate()
-	bufA.Data[0] = 0xAA
-	bufA.Data[PageSize-1] = 0xAA
+	bufA[0] = 0xAA
+	bufA[PageSize-1] = 0xAA
 
 	// Set initial page 1 to Version A
 	pd.Store(1, bufA)
 
 	loaded := pd.Load(1)
-	if loaded == nil || loaded.Data[0] != 0xAA || loaded.Data[PageSize-1] != 0xAA {
+	if loaded == nil || loaded[0] != 0xAA || loaded[PageSize-1] != 0xAA {
 		t.Fatalf("failed to load initial page buffer")
 	}
 
 	// Prepare Version B
 	bufB := reclaimer.Allocate()
-	bufB.Data[0] = 0xBB
-	bufB.Data[PageSize-1] = 0xBB
+	bufB[0] = 0xBB
+	bufB[PageSize-1] = 0xBB
 
 	// Atomically swap 1 from Version A to Version B
 	swapped := pd.CompareAndSwap(1, bufA, bufB)
@@ -41,7 +41,7 @@ func TestPageDirectory_AtomicPointerSwap(t *testing.T) {
 	}
 
 	loadedB := pd.Load(1)
-	if loadedB == nil || loadedB.Data[0] != 0xBB || loadedB.Data[PageSize-1] != 0xBB {
+	if loadedB == nil || loadedB[0] != 0xBB || loadedB[PageSize-1] != 0xBB {
 		t.Fatalf("failed to load swapped page buffer B")
 	}
 }
@@ -50,19 +50,19 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 	reclaimer := NewEpochReclaimer(8)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(10, reclaimer)
+	pd := NewDirectory(10, reclaimer)
 	cow := NewCoWManager(pd, reclaimer)
 
 	// Initialize page 5 with initial data
 	initBuf := reclaimer.Allocate()
-	copy(initBuf.Data[:4], []byte("INIT"))
+	copy(initBuf[:4], []byte("INIT"))
 	pd.Store(5, initBuf)
 
 	// Reader 1 enters epoch
 	readerID, epoch := reclaimer.Enter()
 	rBuf := pd.Load(5)
-	if string(rBuf.Data[:4]) != "INIT" {
-		t.Fatalf("reader 1 saw unexpected data: %s", string(rBuf.Data[:4]))
+	if string(rBuf[:4]) != "INIT" {
+		t.Fatalf("reader 1 saw unexpected data: %s", string(rBuf[:4]))
 	}
 
 	// Writer performs CoW update
@@ -70,7 +70,7 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginCoW failed: %v", err)
 	}
-	copy(newBuf.Data[:4], []byte("VER2"))
+	copy(newBuf[:4], []byte("VER2"))
 	cow.CommitCoW(5, oldBuf, newBuf)
 
 	// Old buffer should NOT be reclaimed yet because Reader 1 is still active in old epoch
@@ -80,8 +80,8 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 	}
 
 	// Reader 1 should still safely see its buffer unchanged
-	if string(rBuf.Data[:4]) != "INIT" {
-		t.Fatalf("active reader buffer corrupted: %s", string(rBuf.Data[:4]))
+	if string(rBuf[:4]) != "INIT" {
+		t.Fatalf("active reader buffer corrupted: %s", string(rBuf[:4]))
 	}
 
 	// Reader 1 exits
@@ -95,7 +95,7 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 
 	// The retired buffer must have been zeroed (memclr)
 	zeroBuf := [PageSize]byte{}
-	if !bytes.Equal(oldBuf.Data[:], zeroBuf[:]) {
+	if !bytes.Equal(oldBuf[:], zeroBuf[:]) {
 		t.Fatalf("reclaimed buffer was not cleared before returning to pool")
 	}
 	_ = epoch
@@ -103,18 +103,18 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 
 func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 	// Stress test: 32 concurrent readers continuously reading via atomic.Pointer.Load()
-	// and 4 concurrent writers updating pages via CoW pointer swaps.
+	// and a concurrent writer updating pages via CoW pointer swaps.
 	reclaimer := NewEpochReclaimer(64)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(16, reclaimer)
+	pd := NewDirectory(16, reclaimer)
 	cow := NewCoWManager(pd, reclaimer)
 
 	const numPages = 8
 	for i := ID(0); i < numPages; i++ {
 		buf := reclaimer.Allocate()
-		buf.Data[0] = byte(i)
-		buf.Data[PageSize-1] = byte(i)
+		buf[0] = byte(i)
+		buf[PageSize-1] = byte(i)
 		pd.Store(i, buf)
 	}
 
@@ -141,8 +141,8 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 					pBuf := pd.Load(i)
 					if pBuf != nil {
 						// Invariant: first byte must equal last byte (atomicity check)
-						first := pBuf.Data[0]
-						last := pBuf.Data[PageSize-1]
+						first := pBuf[0]
+						last := pBuf[PageSize-1]
 						if first != last {
 							t.Errorf("atomic torn page observed: first=%d last=%d", first, last)
 						}
@@ -169,8 +169,8 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 			for i := ID(0); i < numPages; i++ {
 				oldBuf, newBuf, err := cow.BeginCoW(i)
 				if err == nil && newBuf != nil {
-					newBuf.Data[0] = val
-					newBuf.Data[PageSize-1] = val
+					newBuf[0] = val
+					newBuf[PageSize-1] = val
 					if cow.CommitCoW(i, oldBuf, newBuf) {
 						writeOps.Add(1)
 					}
@@ -195,18 +195,18 @@ func TestCoW_MultipleWritersCAS(t *testing.T) {
 	reclaimer := NewEpochReclaimer(16)
 	defer reclaimer.Close()
 
-	pd := NewPageDirectory(10, reclaimer)
+	pd := NewDirectory(10, reclaimer)
 	cow := NewCoWManager(pd, reclaimer)
 
 	initBuf := reclaimer.Allocate()
-	initBuf.Data[0] = 10
+	initBuf[0] = 10
 	pd.Store(1, initBuf)
 
 	oldBuf1, newBuf1, _ := cow.BeginCoW(1)
 	oldBuf2, newBuf2, _ := cow.BeginCoW(1)
 
-	newBuf1.Data[0] = 20
-	newBuf2.Data[0] = 30
+	newBuf1[0] = 20
+	newBuf2[0] = 30
 
 	// First commit succeeds
 	ok1 := cow.CommitCoW(1, oldBuf1, newBuf1)
@@ -221,7 +221,7 @@ func TestCoW_MultipleWritersCAS(t *testing.T) {
 	}
 
 	finalBuf := pd.Load(1)
-	if finalBuf.Data[0] != 20 {
-		t.Fatalf("expected final data 20 from successful writer, got %d", finalBuf.Data[0])
+	if finalBuf[0] != 20 {
+		t.Fatalf("expected final data 20 from successful writer, got %d", finalBuf[0])
 	}
 }

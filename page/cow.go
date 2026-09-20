@@ -2,34 +2,34 @@ package page
 
 // CoWManager coordinates Copy-on-Write (CoW) page modifications.
 type CoWManager struct {
-	pd        *PageDirectory
+	pd        *Directory
 	reclaimer *EpochReclaimer
 }
 
-// NewCoWManager creates a CoWManager bound to a PageDirectory and EpochReclaimer.
-func NewCoWManager(pd *PageDirectory, reclaimer *EpochReclaimer) *CoWManager {
+// NewCoWManager creates a CoWManager bound to a Directory and EpochReclaimer.
+func NewCoWManager(pd *Directory, reclaimer *EpochReclaimer) *CoWManager {
 	return &CoWManager{
 		pd:        pd,
 		reclaimer: reclaimer,
 	}
 }
 
-// BeginCoW loads the current PageBuffer for id, allocates a fresh 8KB PageBuffer
+// BeginCoW loads the current Buffer for id, allocates a fresh 8KB Buffer
 // from the reclaimer pool, and copies the existing bytes into the new buffer.
 // If the page was not previously stored, an empty initialized buffer is returned.
-func (m *CoWManager) BeginCoW(id ID) (oldBuf, newBuf *PageBuffer, err error) {
+func (m *CoWManager) BeginCoW(id ID) (oldBuf, newBuf *Buffer, err error) {
 	oldBuf = m.pd.Load(id)
 	newBuf = m.reclaimer.Allocate()
 	if oldBuf != nil {
-		copy(newBuf.Data[:], oldBuf.Data[:])
+		copy(newBuf[:], oldBuf[:])
 	}
 	return oldBuf, newBuf, nil
 }
 
-// CommitCoW atomically swaps the new page buffer into the PageDirectory using CAS,
+// CommitCoW atomically swaps the new page buffer into the Directory using CAS,
 // retires the old buffer into the EpochReclaimer, and advances the global epoch.
 // Returns true if the swap succeeded, or false if the old buffer was changed by another writer.
-func (m *CoWManager) CommitCoW(id ID, oldBuf, newBuf *PageBuffer) bool {
+func (m *CoWManager) CommitCoW(id ID, oldBuf, newBuf *Buffer) bool {
 	if !m.pd.CompareAndSwap(id, oldBuf, newBuf) {
 		m.reclaimer.Retire(newBuf)
 		return false

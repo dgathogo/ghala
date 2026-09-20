@@ -6,7 +6,7 @@ import (
 )
 
 type retiredBuffer struct {
-	buf   *PageBuffer
+	buf   *Buffer
 	epoch uint64
 }
 
@@ -19,7 +19,7 @@ type EpochReclaimer struct {
 	globalEpoch atomic.Uint64
 	readers     []*atomic.Uint64
 	retired     []retiredBuffer
-	pool        []*PageBuffer
+	pool        []*Buffer
 	closed      bool
 }
 
@@ -36,25 +36,25 @@ func NewEpochReclaimer(maxReaders int) *EpochReclaimer {
 	er := &EpochReclaimer{
 		readers: readers,
 		retired: make([]retiredBuffer, 0, 64),
-		pool:    make([]*PageBuffer, 0, 64),
+		pool:    make([]*Buffer, 0, 64),
 	}
 	er.globalEpoch.Store(1)
 	return er
 }
 
-// Allocate retrieves an 8KB PageBuffer from the internal pool or allocates a new one.
+// Allocate retrieves an 8KB Buffer from the internal pool or allocates a new one.
 // The returned buffer is guaranteed to be zeroed.
-func (er *EpochReclaimer) Allocate() *PageBuffer {
+func (er *EpochReclaimer) Allocate() *Buffer {
 	er.mu.Lock()
 	if n := len(er.pool); n > 0 {
 		buf := er.pool[n-1]
 		er.pool = er.pool[:n-1]
 		er.mu.Unlock()
-		clear(buf.Data[:])
+		clear(buf[:])
 		return buf
 	}
 	er.mu.Unlock()
-	return new(PageBuffer)
+	return new(Buffer)
 }
 
 // Enter registers an active reader at the current global epoch.
@@ -96,6 +96,8 @@ func (er *EpochReclaimer) CurrentEpoch() uint64 {
 // MinActiveEpoch returns the minimum epoch among all active readers,
 // or the current global epoch if there are no active readers.
 func (er *EpochReclaimer) MinActiveEpoch() uint64 {
+	er.mu.Lock()
+	defer er.mu.Unlock()
 	minActive := er.globalEpoch.Load()
 	for _, r := range er.readers {
 		e := r.Load()
@@ -117,8 +119,8 @@ func (er *EpochReclaimer) ActiveReaderCount() int {
 	return count
 }
 
-// Retire places an old PageBuffer into the retirement queue at the current global epoch.
-func (er *EpochReclaimer) Retire(buf *PageBuffer) {
+// Retire places an old Buffer into the retirement queue at the current global epoch.
+func (er *EpochReclaimer) Retire(buf *Buffer) {
 	if buf == nil {
 		return
 	}
@@ -155,7 +157,7 @@ func (er *EpochReclaimer) Reclaim() int {
 	for _, item := range er.retired {
 		if item.epoch < minActive {
 			// Memory safety: memclr before recycling
-			clear(item.buf.Data[:])
+			clear(item.buf[:])
 			er.pool = append(er.pool, item.buf)
 			reclaimedCount++
 		} else {
@@ -173,7 +175,7 @@ func (er *EpochReclaimer) Close() {
 	defer er.mu.Unlock()
 	er.closed = true
 	for _, item := range er.retired {
-		clear(item.buf.Data[:])
+		clear(item.buf[:])
 		er.pool = append(er.pool, item.buf)
 	}
 	er.retired = nil
