@@ -1,6 +1,6 @@
 # ZenithDB
 
-ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended bracket DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface as well as a direct programmatic Go query builder, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
+ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended bracket DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
 
 ---
 
@@ -12,7 +12,7 @@ ZenithDB is a lightweight, zero-dependency, local-first embedded relational data
 * **Concurrent Readers:** Lock-free Page Directory reads (`atomic.Pointer`) paired with CoW updates and Epoch-based memory reclamation.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native bracket syntax for custom enums (`create enum [...]`), composite types (`create type [...]`), tables (`create table [...]`), and pipelined mutations (`insert`, `update`, `delete`).
-* **Programmatic Go API:** In addition to PRQL string queries, construct zero-allocation query plans directly in Go using a typed builder (`db.From("users").Filter(...)`).
+* **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
 * **Deferred Secondary Indexes:** Asynchronous B+Tree index operations backed by local session queues and WAL-logged change frames.
 * **Local Telemetry & Observability:** Zero outbound network calls; exposes structured engine metrics via `log/slog` or an in-memory `TelemetrySnapshot`.
 
@@ -145,33 +145,6 @@ from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 from users
 join profiles [on: id == profiles.user_id, side: left]
 select { id, name, profiles.bio }
-```
-
-### Programmatic Go Query Builder Examples
-
-You can also construct and execute queries programmatically in pure Go without string parsing overhead:
-
-```go
-import "zenithdb/internal/api"
-
-// 1. Pipelined filtering, projection, and pagination
-query := api.From("users").
-    Filter(api.Eq("status", "active")).
-    Select("id", "name", "location.city").
-    Sort("id").
-    Take(20)
-
-results, err := query.Execute(ctx, provider)
-
-// 2. Computed fields with Derive
-orderQuery := api.From("orders").
-    Derive(api.Assign("discounted_price", api.Mul("price", 0.9))).
-    Filter(api.Gt("discounted_price", 50.0))
-
-// 3. Relational Joins
-joinQuery := api.From("users").
-    Join("profiles", api.Eq("id", "profiles.user_id"), api.LeftJoin).
-    Select("id", "name", "profiles.bio")
 ```
 
 ### Schema Introspection (`information_schema`)
