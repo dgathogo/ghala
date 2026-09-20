@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"errors"
+
+	"zenithdb/internal/encoding"
 )
 
 // Fixed System Page IDs
@@ -41,41 +43,82 @@ const (
 )
 
 // TypeID represents ZenithDB's primitive and user-defined type identifiers.
-type TypeID uint16
+type TypeID = encoding.TypeID
 
 const (
 	// TypeInt represents a 64-bit signed integer (INT / BIGINT).
-	TypeInt TypeID = 1
+	TypeInt = encoding.TypeInt
 
 	// TypeBoolean represents an 8-bit boolean (0x00 = false, 0x01 = true).
-	TypeBoolean TypeID = 2
+	TypeBoolean = encoding.TypeBoolean
 
 	// TypeDouble represents an IEEE 754 64-bit float.
-	TypeDouble TypeID = 3
+	TypeDouble = encoding.TypeDouble
 
 	// TypeUUID represents a 16-byte raw binary array (RFC 4122).
-	TypeUUID TypeID = 4
+	TypeUUID = encoding.TypeUUID
 
 	// TypeTimestampTZ represents a 10-byte timestamp with timezone (8B epoch nanos + 2B min offset).
-	TypeTimestampTZ TypeID = 5
+	TypeTimestampTZ = encoding.TypeTimestampTZ
 
 	// TypeDecimal represents a 9-byte arbitrary decimal (8B unscaled int + 1B scale).
-	TypeDecimal TypeID = 6
+	TypeDecimal = encoding.TypeDecimal
 
 	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
-	TypeVarchar TypeID = 7
+	TypeVarchar = encoding.TypeVarchar
 
 	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
-	TypeBlob TypeID = 8
+	TypeBlob = encoding.TypeBlob
 
 	// TypeEnum represents a 16-bit enum reference (2B EnumID + 2B ValueIndex).
-	TypeEnum TypeID = 9
+	TypeEnum = encoding.TypeEnum
 
 	// TypeJSONB represents a binary-encoded JSON structure.
-	TypeJSONB TypeID = 10
+	TypeJSONB = encoding.TypeJSONB
 
 	// TypeComposite represents a flattened user-defined composite type.
-	TypeComposite TypeID = 11
+	TypeComposite = encoding.TypeComposite
+)
+
+// Re-export primitive sizes, types, and helpers from encoding.
+const (
+	// EnumSize is the on-disk size in bytes for ENUM (2B EnumID + 2B ValueIndex).
+	EnumSize = encoding.EnumSize
+
+	// IntSize is the on-disk size in bytes for INT / BIGINT (8B).
+	IntSize = encoding.IntSize
+
+	// BooleanSize is the on-disk size in bytes for BOOLEAN (1B).
+	BooleanSize = encoding.BooleanSize
+
+	// DoubleSize is the on-disk size in bytes for DOUBLE (8B).
+	DoubleSize = encoding.DoubleSize
+
+	// UUIDSize is the on-disk size in bytes for UUID (16B).
+	UUIDSize = encoding.UUIDSize
+
+	// TimestampTZSize is the on-disk size in bytes for TIMESTAMP WITH TIMEZONE (10B).
+	TimestampTZSize = encoding.TimestampTZSize
+
+	// DecimalSize is the on-disk size in bytes for DECIMAL (9B).
+	DecimalSize = encoding.DecimalSize
+)
+
+// TimestampTZ represents a 10-byte timestamp with timezone.
+type TimestampTZ = encoding.TimestampTZ
+
+var (
+	// TimestampTZFromTime converts a time.Time into TimestampTZ.
+	TimestampTZFromTime = encoding.TimestampTZFromTime
+
+	// EncodeTimestampTZ serializes TimestampTZ into dst.
+	EncodeTimestampTZ = encoding.EncodeTimestampTZ
+
+	// DecodeTimestampTZ deserializes TimestampTZ from src.
+	DecodeTimestampTZ = encoding.DecodeTimestampTZ
+
+	// ErrBufferTooSmall indicates buffer is smaller than required encoding size.
+	ErrBufferTooSmall = encoding.ErrBufferTooSmall
 )
 
 var (

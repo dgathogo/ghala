@@ -1,4 +1,5 @@
-package catalog
+// Package encoding provides binary serialization for primitive types, variable-length fields, and JSONB payloads.
+package encoding
 
 import (
 	"encoding/binary"
@@ -8,6 +9,44 @@ import (
 	"strconv"
 	"strings"
 	"time"
+)
+
+// TypeID represents ZenithDB's primitive and user-defined type identifiers.
+type TypeID uint16
+
+const (
+	// TypeInt represents a 64-bit signed integer (INT / BIGINT).
+	TypeInt TypeID = 1
+
+	// TypeBoolean represents an 8-bit boolean (0x00 = false, 0x01 = true).
+	TypeBoolean TypeID = 2
+
+	// TypeDouble represents an IEEE 754 64-bit float.
+	TypeDouble TypeID = 3
+
+	// TypeUUID represents a 16-byte raw binary array (RFC 4122).
+	TypeUUID TypeID = 4
+
+	// TypeTimestampTZ represents a 10-byte timestamp with timezone (8B epoch nanos + 2B min offset).
+	TypeTimestampTZ TypeID = 5
+
+	// TypeDecimal represents a 9-byte arbitrary decimal (8B unscaled int + 1B scale).
+	TypeDecimal TypeID = 6
+
+	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
+	TypeVarchar TypeID = 7
+
+	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
+	TypeBlob TypeID = 8
+
+	// TypeEnum represents a 16-bit enum reference (2B EnumID + 2B ValueIndex).
+	TypeEnum TypeID = 9
+
+	// TypeJSONB represents a binary-encoded JSON structure.
+	TypeJSONB TypeID = 10
+
+	// TypeComposite represents a flattened user-defined composite type.
+	TypeComposite TypeID = 11
 )
 
 // Fixed byte sizes for ZenithDB primitive types.
