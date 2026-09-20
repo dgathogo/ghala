@@ -7,6 +7,18 @@ import (
 	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
 // Conn implements driver.Conn, driver.ExecerContext, driver.QueryerContext, and driver.Pinger.
 type Conn struct {
 	session *engine.Session
@@ -35,6 +47,9 @@ func (c *Conn) Begin() (driver.Tx, error) {
 
 // BeginTx starts a transaction with context.
 func (c *Conn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	tx, err := c.session.BeginTx(ctx)
 	if err != nil {
 		return nil, err
@@ -43,12 +58,18 @@ func (c *Conn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx, erro
 }
 
 // Ping verifies connection connectivity.
-func (c *Conn) Ping(_ context.Context) error {
+func (c *Conn) Ping(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	return c.session.Ping()
 }
 
 // ExecContext executes a query without returning rows.
 func (c *Conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	affected, err := c.session.Exec(ctx, query, args)
 	if err != nil {
 		return nil, err
@@ -58,5 +79,8 @@ func (c *Conn) ExecContext(ctx context.Context, query string, args []driver.Name
 
 // QueryContext executes a query that returns rows.
 func (c *Conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	return c.session.Query(ctx, query, args)
 }

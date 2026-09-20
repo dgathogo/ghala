@@ -1,7 +1,9 @@
 package driver
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"os"
 	"path/filepath"
@@ -389,6 +391,76 @@ func TestDriverErrors(t *testing.T) {
 	_, err = db.Exec(`create table t [ id: int ]`)
 	if err == nil {
 		t.Error("expected error operating on closed database")
+	}
+}
+
+func TestDriverDirectEdgeCases(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "direct.zdb")
+
+	d := &Driver{}
+	// 1. Invalid DSN
+	if _, err := d.Open(""); err == nil {
+		t.Error("expected error opening empty DSN")
+	}
+
+	// 2. Open valid connection
+	connIface, err := d.Open(dbPath)
+	if err != nil {
+		t.Fatalf("d.Open failed: %v", err)
+	}
+	c := connIface.(*Conn)
+
+	// Context cancellation on Conn methods directly
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := c.Ping(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled on Conn.Ping, got: %v", err)
+	}
+	if _, err := c.BeginTx(ctx, driver.TxOptions{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled on Conn.BeginTx, got: %v", err)
+	}
+	if _, err := c.ExecContext(ctx, "insert t [ { id: 1 } ]", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled on Conn.ExecContext, got: %v", err)
+	}
+	if _, err := c.QueryContext(ctx, "from t | select { id }", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled on Conn.QueryContext, got: %v", err)
+	}
+
+	// Prepare statement on open connection
+	stmtIface, err := c.Prepare("from t | select { id }")
+	if err != nil {
+		t.Fatalf("c.Prepare failed: %v", err)
+	}
+	s := stmtIface.(*Stmt)
+
+	// Close statement and verify Exec and Query fail with ErrDatabaseClosed
+	if err := s.Close(); err != nil {
+		t.Fatalf("stmt.Close failed: %v", err)
+	}
+	if _, err := s.Exec(nil); !errors.Is(err, ErrDatabaseClosed) {
+		t.Errorf("expected ErrDatabaseClosed on closed Stmt.Exec, got: %v", err)
+	}
+	if _, err := s.Query(nil); !errors.Is(err, ErrDatabaseClosed) {
+		t.Errorf("expected ErrDatabaseClosed on closed Stmt.Query, got: %v", err)
+	}
+
+	// Close connection and verify Prepare fails with ErrDatabaseClosed
+	if err := c.Close(); err != nil {
+		t.Fatalf("c.Close failed: %v", err)
+	}
+	if _, err := c.Prepare("from t | select { id }"); !errors.Is(err, ErrDatabaseClosed) {
+		t.Errorf("expected ErrDatabaseClosed on closed Conn.Prepare, got: %v", err)
+	}
+
+	// Nil Tx Commit and Rollback
+	nilTx := &Tx{engineTx: nil}
+	if err := nilTx.Commit(); !errors.Is(err, ErrTxClosed) {
+		t.Errorf("expected ErrTxClosed on nil Tx.Commit, got: %v", err)
+	}
+	if err := nilTx.Rollback(); !errors.Is(err, ErrTxClosed) {
+		t.Errorf("expected ErrTxClosed on nil Tx.Rollback, got: %v", err)
 	}
 }
 

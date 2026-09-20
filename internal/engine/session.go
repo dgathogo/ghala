@@ -107,7 +107,7 @@ func (s *Session) Query(ctx context.Context, query string, args []driver.NamedVa
 		return nil, err
 	}
 
-	return NewRows(plan), nil
+	return NewRowsWithContext(ctx, plan), nil
 }
 
 func namedValuesToAny(args []driver.NamedValue) []any {

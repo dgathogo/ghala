@@ -393,6 +393,12 @@ func serializeRowPayload(values []any) []byte {
 			} else {
 				buf = append(buf, 0)
 			}
+		case []byte:
+			buf = append(buf, 5)
+			var l [2]byte
+			binary.LittleEndian.PutUint16(l[:], uint16(len(val)))
+			buf = append(buf, l[:]...)
+			buf = append(buf, val...)
 		default:
 			str := fmt.Sprintf("%v", val)
 			buf = append(buf, 3)

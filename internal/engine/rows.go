@@ -11,6 +11,7 @@ import (
 
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.
 type Rows struct {
+	ctx    context.Context
 	plan   exec.Operator
 	schema []string
 	closed bool
@@ -18,7 +19,13 @@ type Rows struct {
 
 // NewRows wraps a Volcano operator plan into driver.Rows.
 func NewRows(plan exec.Operator) *Rows {
+	return NewRowsWithContext(context.Background(), plan)
+}
+
+// NewRowsWithContext wraps a Volcano operator plan into driver.Rows with context tracking.
+func NewRowsWithContext(ctx context.Context, plan exec.Operator) *Rows {
 	return &Rows{
+		ctx:    ctx,
 		plan:   plan,
 		schema: plan.Schema(),
 	}
@@ -49,8 +56,17 @@ func (r *Rows) Next(dest []driver.Value) error {
 	if r.closed {
 		return io.EOF
 	}
+	if err := checkContext(r.ctx); err != nil {
+		_ = r.Close()
+		return err
+	}
 
-	tuple, err := r.plan.Next(context.Background())
+	callCtx := context.Background()
+	if r.ctx != nil {
+		callCtx = r.ctx
+	}
+
+	tuple, err := r.plan.Next(callCtx)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			_ = r.Close()

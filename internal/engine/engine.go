@@ -230,9 +230,12 @@ func (db *Database) ResetTelemetry() {
 }
 
 // BeginTx creates a new transaction session in the engine.
-func (db *Database) BeginTx(_ context.Context) (*Tx, error) {
+func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
+	}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 
 	txID := db.nextTxID.Add(1)

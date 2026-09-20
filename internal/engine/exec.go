@@ -10,10 +10,25 @@ import (
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
 func (db *Database) Query(ctx context.Context, query string, params ...any) (exec.Operator, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
+	}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 
 	stmt, err := prql.ParsePipeline(query)
@@ -41,12 +56,18 @@ func (db *Database) Exec(ctx context.Context, query string, params ...any) (int6
 	if db.IsClosed() {
 		return 0, ErrDatabaseClosed
 	}
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	var nilTx *Tx
 	return db.ExecStatements(ctx, &nilTx, query, params)
 }
 
 // ExecStatements executes statements with an active transaction pointer (which can be modified by begin/commit/rollback).
-func (db *Database) ExecStatements(_ context.Context, activeTx **Tx, query string, params []any) (int64, error) {
+func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query string, params []any) (int64, error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
 	stmts, err := prql.ParseStatements(query)
 	if err != nil {
 		return 0, err
@@ -54,6 +75,9 @@ func (db *Database) ExecStatements(_ context.Context, activeTx **Tx, query strin
 
 	var totalAffected int64
 	for _, stmt := range stmts {
+		if err := checkContext(ctx); err != nil {
+			return 0, err
+		}
 		affected, err := db.executeSingleStmt(activeTx, stmt, params)
 		if err != nil {
 			return 0, err
