@@ -1,0 +1,453 @@
+package exec
+
+import (
+	"context"
+	"errors"
+	"io"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/prql"
+)
+
+func BenchmarkExecuteCreateEnum(b *testing.B) {
+	stmt, err := prql.ParseDDL(`create enum UserRole [ 'admin', 'member', 'guest' ]`)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		cat := catalog.NewCatalog()
+		exec := NewDDLExecutor(cat, nil, nil, 1)
+		if err := exec.Execute(stmt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkExecuteCreateTable(b *testing.B) {
+	stmt, err := prql.ParseDDL(`create table users [ id: int64 primary_key, name: string not_null ]`)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		cat := catalog.NewCatalog()
+		exec := NewDDLExecutor(cat, nil, nil, 1)
+		if err := exec.Execute(stmt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDMLInsert(b *testing.B) {
+	cat := setupDMLCatalog()
+	exec := NewDMLExecutor(cat, nil, 1)
+	query := `insert users [ { id: 10, name: "Jack", age: 30, status: "active", location.zip: 94105 } ]`
+	stmt, err := prql.ParseDML(query)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := exec.Execute(stmt)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDMLUpdate(b *testing.B) {
+	cat := setupDMLCatalog()
+	exec := NewDMLExecutor(cat, nil, 1)
+	stmt, err := prql.ParseDML(`from users | filter id == 1 | update { status: "inactive" }`)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := exec.Execute(stmt)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkInfoSchemaTables(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddTable("users", 10, []catalog.ColumnDef{
+		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
+	})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.tables | filter table_type == "BASE TABLE" | select { table_name }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkInfoSchemaColumns(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddTable("users", 10, []catalog.ColumnDef{
+		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
+	})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.columns | filter table_name == "users" | select { column_name, data_type }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkInfoSchemaEnums(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.enums | filter enum_name == "UserRole" | select { value_string }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkInfoSchemaAttributes(b *testing.B) {
+	cat := catalog.NewCatalog()
+	_, _ = cat.AddCompositeType("Address", []catalog.ColumnDef{
+		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
+	})
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.attributes | filter udt_name == "Address" | select { attribute_name, data_type }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkInfoSchemaTelemetry(b *testing.B) {
+	cat := catalog.NewCatalog()
+	provider := NewCatalogTableProvider(cat)
+	input := `from information_schema.telemetry | filter metric_name == "pages_read_total" | select { value }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, provider, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkNestedLoopJoinInner(b *testing.B) {
+	cat := newMockCatalog()
+	input := `from users | join orders [on: id == orders.user_id] | select { id, name, orders.price }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkNestedLoopJoinLeft(b *testing.B) {
+	cat := newMockCatalog()
+	input := `from users | join orders [on: id == orders.user_id, side: left] | select { id, name, orders.price }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkBuildPlan(b *testing.B) {
+	cat := newMockCatalog()
+	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkExecutePlan(b *testing.B) {
+	cat := newMockCatalog()
+	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if errors.Is(err, io.EOF) || tup == nil {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkResolveFieldFlat(b *testing.B) {
+	schema := []string{"id", "address.city", "address.zip"}
+	tuple := &Tuple{
+		Values: []any{int64(1), "San Francisco", int64(94105)},
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, _ = ResolveField(tuple, schema, "address.city")
+	}
+}
+
+func BenchmarkResolveFieldNested(b *testing.B) {
+	schema := []string{"id", "profile"}
+	tuple := &Tuple{
+		Values: []any{
+			int64(1),
+			UserProfile{
+				Address: Address{
+					Street: "Market St",
+					City:   "Austin",
+					Zip:    78701,
+				},
+				Score: 99.0,
+			},
+		},
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, _ = ResolveField(tuple, schema, "profile.address.city")
+	}
+}
+
+func BenchmarkPlannerIndexScan(b *testing.B) {
+	cat := newMockCatalogWithIndexes()
+	input := `from users | filter id == 2 | select { id, name }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkExplainPlan(b *testing.B) {
+	cat := newMockCatalogWithIndexes()
+	input := `from users | filter id == 2 | select { id, name }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ExplainPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkIndexScanExecution(b *testing.B) {
+	cat := newMockCatalogWithIndexes()
+	input := `from users | filter id == 2 | select { id, name }`
+	stmt, err := prql.ParsePipeline(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(stmt, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
