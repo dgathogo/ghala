@@ -1,31 +1,28 @@
 package driver
 
 import (
-	"errors"
-
-	"zenithdb/internal/exec"
-	"zenithdb/internal/page"
+	"zenithdb/internal/engine"
 )
 
 var (
 	// ErrConstraintViolation indicates a primary key or unique index constraint collision.
-	ErrConstraintViolation = exec.ErrConstraintViolation
+	ErrConstraintViolation = engine.ErrConstraintViolation
 
 	// ErrRowTooLarge indicates row binary payload exceeds 8100 bytes.
-	ErrRowTooLarge = page.ErrRowTooLarge
+	ErrRowTooLarge = engine.ErrRowTooLarge
 
 	// ErrTableNotFound indicates a reference to an undefined table.
-	ErrTableNotFound = errors.New("zenithdb: table not found")
+	ErrTableNotFound = engine.ErrTableNotFound
 
 	// ErrColumnNotFound indicates a reference to an undefined column or struct field.
-	ErrColumnNotFound = errors.New("zenithdb: column not found")
+	ErrColumnNotFound = engine.ErrColumnNotFound
 
 	// ErrTypeMismatch indicates an expression type mismatch.
-	ErrTypeMismatch = errors.New("zenithdb: type mismatch")
+	ErrTypeMismatch = engine.ErrTypeMismatch
 
 	// ErrTxClosed indicates an operation was executed on a closed transaction.
-	ErrTxClosed = errors.New("zenithdb: transaction closed")
+	ErrTxClosed = engine.ErrTxClosed
 
 	// ErrDatabaseClosed indicates an operation was attempted on a closed database.
-	ErrDatabaseClosed = errors.New("zenithdb: database closed")
+	ErrDatabaseClosed = engine.ErrDatabaseClosed
 )

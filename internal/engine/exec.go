@@ -1,0 +1,337 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"zenithdb/internal/exec"
+	"zenithdb/internal/prql"
+	"zenithdb/internal/txn"
+)
+
+// Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
+func (db *Database) Query(ctx context.Context, query string, params ...any) (exec.Operator, error) {
+	if db.IsClosed() {
+		return nil, ErrDatabaseClosed
+	}
+
+	stmt, err := prql.ParsePipeline(query)
+	if err != nil {
+		return nil, err
+	}
+
+	plan, err := exec.BuildPlan(stmt, db.provider, params)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "table not found") {
+			return nil, ErrTableNotFound
+		}
+		return nil, err
+	}
+
+	if err := plan.Init(ctx); err != nil {
+		return nil, err
+	}
+
+	return plan, nil
+}
+
+// Exec executes one or more PRQL statements outside an explicit transaction.
+func (db *Database) Exec(ctx context.Context, query string, params ...any) (int64, error) {
+	if db.IsClosed() {
+		return 0, ErrDatabaseClosed
+	}
+	var nilTx *Tx
+	return db.ExecStatements(ctx, &nilTx, query, params)
+}
+
+// ExecStatements executes statements with an active transaction pointer (which can be modified by begin/commit/rollback).
+func (db *Database) ExecStatements(_ context.Context, activeTx **Tx, query string, params []any) (int64, error) {
+	stmts, err := prql.ParseStatements(query)
+	if err != nil {
+		return 0, err
+	}
+
+	var totalAffected int64
+	for _, stmt := range stmts {
+		affected, err := db.executeSingleStmt(activeTx, stmt, params)
+		if err != nil {
+			return 0, err
+		}
+		totalAffected += affected
+	}
+
+	return totalAffected, nil
+}
+
+func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params []any) (int64, error) {
+	txID := db.nextTxID.Add(1)
+	var currentTx *Tx
+	if activeTx != nil && *activeTx != nil {
+		currentTx = *activeTx
+		txID = currentTx.txID
+	}
+
+	switch s := stmt.(type) {
+	case *prql.CreateTableStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		if err := ddl.Execute(s); err != nil {
+			return 0, err
+		}
+		if db.fm != nil {
+			_ = db.cat.Save(db.fm)
+		}
+
+		cols := make([]string, len(s.Columns))
+		colMetas := make([]exec.ColumnMeta, len(s.Columns))
+		for i, col := range s.Columns {
+			cols[i] = col.Name
+			colMetas[i] = exec.ColumnMeta{
+				Name:       col.Name,
+				IsNullable: !col.NotNull && !col.PrimaryKey,
+				IsPrimary:  col.PrimaryKey,
+			}
+		}
+		db.provider.addTableWithMeta(s.Name, cols, colMetas)
+		return 0, nil
+
+	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt, *prql.DropTableStmt, *prql.DropIndexStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		if err := ddl.Execute(s); err != nil {
+			return 0, err
+		}
+		if db.fm != nil {
+			_ = db.cat.Save(db.fm)
+		}
+		return 0, nil
+
+	case *prql.InsertStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		var startLen int
+		var tbl *exec.TableData
+		if currentTx != nil {
+			if t, err := db.provider.GetTable(s.Table); err == nil {
+				tbl = t
+				tbl.ReadLock()
+				startLen = len(tbl.Rows)
+				tbl.ReadUnlock()
+			}
+		}
+
+		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+
+		if currentTx != nil && tbl != nil {
+			tbl.ReadLock()
+			var insertedRows [][]any
+			if len(tbl.Rows) > startLen {
+				insertedRows = make([][]any, len(tbl.Rows)-startLen)
+				for i, r := range tbl.Rows[startLen:] {
+					copied := make([]any, len(r))
+					copy(copied, r)
+					insertedRows[i] = copied
+				}
+			}
+			tbl.ReadUnlock()
+
+			if len(insertedRows) > 0 {
+				currentTx.onRollback = append(currentTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
+					filtered := make([][]any, 0, len(tbl.Rows))
+					for _, r := range tbl.Rows {
+						isIns := false
+						for _, ins := range insertedRows {
+							if sameRow(r, ins) {
+								isIns = true
+								break
+							}
+						}
+						if !isIns {
+							filtered = append(filtered, r)
+						}
+					}
+					tbl.Rows = filtered
+				})
+			}
+		}
+
+		if db.checkpointer != nil {
+			_, _ = db.checkpointer.MaybeCheckpoint(false)
+		}
+		return res, nil
+
+	case *prql.UpdateStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		if currentTx != nil {
+			if tbl, err := db.provider.GetTable(s.Source.Source); err == nil {
+				tbl.ReadLock()
+				orig := copyRows(tbl.Rows)
+				tbl.ReadUnlock()
+				currentTx.onRollback = append(currentTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
+					tbl.Rows = orig
+				})
+			}
+		}
+
+		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+		if db.checkpointer != nil {
+			_, _ = db.checkpointer.MaybeCheckpoint(false)
+		}
+		return res, nil
+
+	case *prql.DeleteStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		if currentTx != nil {
+			if tbl, err := db.provider.GetTable(s.Source.Source); err == nil {
+				tbl.ReadLock()
+				orig := copyRows(tbl.Rows)
+				tbl.ReadUnlock()
+				currentTx.onRollback = append(currentTx.onRollback, func() {
+					tbl.WriteLock()
+					defer tbl.WriteUnlock()
+					tbl.Rows = orig
+				})
+			}
+		}
+
+		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		res, err := dml.Execute(s, params...)
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
+		}
+		if db.checkpointer != nil {
+			_, _ = db.checkpointer.MaybeCheckpoint(false)
+		}
+		return res, nil
+
+	case *prql.CheckpointStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		if db.checkpointer != nil {
+			if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
+				return 0, err
+			}
+			return 0, nil
+		}
+		if db.walWriter != nil {
+			if err := db.walWriter.Sync(); err != nil {
+				return 0, err
+			}
+		}
+		return 0, nil
+
+	case *prql.FlushStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return 0, nil
+
+	case *prql.BeginStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		if currentTx != nil {
+			return 0, errors.New("transaction already active")
+		}
+		newTx, err := db.beginTxWithID(db.nextTxID.Add(1))
+		if err != nil {
+			return 0, err
+		}
+		if activeTx != nil {
+			*activeTx = newTx
+		}
+		return 0, nil
+
+	case *prql.CommitStmt:
+		if currentTx == nil {
+			return 0, errors.New("no active transaction to commit")
+		}
+		err := currentTx.Commit()
+		if activeTx != nil {
+			*activeTx = nil
+		}
+		return 0, err
+
+	case *prql.RollbackStmt:
+		if currentTx == nil {
+			return 0, errors.New("no active transaction to rollback")
+		}
+		err := currentTx.Rollback()
+		if activeTx != nil {
+			*activeTx = nil
+		}
+		return 0, err
+
+	default:
+		return 0, errors.New("cannot execute query with Exec, use Query instead")
+	}
+}
+
+func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
+	var session *txn.Session
+	if db.walWriter != nil {
+		tl := txn.NewTransactionLog(db.walWriter)
+		s := txn.NewSession(tl)
+		if err := s.Begin(); err == nil {
+			session = s
+			txID = s.TxID()
+		}
+	}
+	return &Tx{
+		db:      db,
+		txID:    txID,
+		session: session,
+	}, nil
+}
+
+func copyRows(rows [][]any) [][]any {
+	out := make([][]any, len(rows))
+	for i, r := range rows {
+		out[i] = append([]any(nil), r...)
+	}
+	return out
+}
+
+func sameRow(r1, r2 []any) bool {
+	if len(r1) != len(r2) {
+		return false
+	}
+	if len(r1) > 0 && &r1[0] == &r2[0] {
+		return true
+	}
+	for i := range r1 {
+		if r1[i] != r2[i] {
+			return false
+		}
+	}
+	return true
+}

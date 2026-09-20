@@ -111,7 +111,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 	cow := NewCoWManager(pd, reclaimer)
 
 	const numPages = 8
-	for i := ID(0); i < numPages; i++ {
+	for i := range ID(numPages) {
 		buf := reclaimer.Allocate()
 		buf[0] = byte(i)
 		buf[PageSize-1] = byte(i)
@@ -126,9 +126,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 
 	// 32 Readers
 	for range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -137,7 +135,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 				}
 
 				readerID, _ := reclaimer.Enter()
-				for i := ID(0); i < numPages; i++ {
+				for i := range ID(numPages) {
 					pBuf := pd.Load(i)
 					if pBuf != nil {
 						// Invariant: first byte must equal last byte (atomicity check)
@@ -151,13 +149,11 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 				}
 				reclaimer.Exit(readerID)
 			}
-		}()
+		})
 	}
 
 	// 1 Writer (Single-Writer / Multiple-Readers per SPEC)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		val := byte(1)
 		for {
 			select {
@@ -166,7 +162,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 			default:
 			}
 
-			for i := ID(0); i < numPages; i++ {
+			for i := range ID(numPages) {
 				oldBuf, newBuf, err := cow.BeginCoW(i)
 				if err == nil && newBuf != nil {
 					newBuf[0] = val
@@ -179,7 +175,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 			val++
 			reclaimer.Reclaim()
 		}
-	}()
+	})
 
 	time.Sleep(300 * time.Millisecond)
 	close(stop)

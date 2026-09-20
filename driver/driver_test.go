@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"zenithdb/internal/engine"
 	"zenithdb/internal/exec"
 	"zenithdb/internal/page"
 )
@@ -28,6 +29,21 @@ func TestDriverRegistrationAndOpen(t *testing.T) {
 	if err := db.Ping(); err != nil {
 		t.Fatalf("db.Ping failed: %v", err)
 	}
+
+	// Directly test driver connection methods
+	d := &Driver{}
+	c, err := d.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Driver.Open failed: %v", err)
+	}
+	_ = c.(*Conn).Snapshot()
+	c.(*Conn).ResetTelemetry()
+	tx, err := c.(*Conn).Begin()
+	if err != nil {
+		t.Fatalf("Conn.Begin failed: %v", err)
+	}
+	_ = tx.Rollback()
+	_ = c.Close()
 }
 
 func TestParseDSN(t *testing.T) {
@@ -337,13 +353,7 @@ func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 }
 
 func removeDatabaseForTest(path string) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	if db, ok := registry[path]; ok {
-		_ = db.Close()
-	}
-	_ = os.Remove(path)
-	_ = os.Remove(path + ".wal")
+	engine.RemoveForTest(path)
 }
 
 func TestDriverCleanup(t *testing.T) {
@@ -414,9 +424,7 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 
 	// Concurrently query records
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 40 {
 				rows, err := db.Query(`from logs | select { id, msg }`)
 				if err == nil {
@@ -429,7 +437,7 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 					_ = rows.Close()
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

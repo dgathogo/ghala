@@ -36,3 +36,14 @@ func (s *Stmt) Query(args []driver.Value) (driver.Rows, error) {
 	named := valuesToNamedValues(args)
 	return s.conn.QueryContext(context.Background(), s.query, named)
 }
+
+func valuesToNamedValues(vals []driver.Value) []driver.NamedValue {
+	out := make([]driver.NamedValue, len(vals))
+	for i, v := range vals {
+		out[i] = driver.NamedValue{
+			Ordinal: i + 1,
+			Value:   v,
+		}
+	}
+	return out
+}
