@@ -39,7 +39,7 @@ import (
 	"fmt"
 	"log"
 
-	"zenithdb/driver"
+	"zenithdb"
 )
 
 type Address struct {
@@ -55,7 +55,7 @@ type User struct {
 
 func main() {
 	// Open or create a ZenithDB database file
-	db, err := sql.Open("zenithdb", "./data.zdb")
+	db, err := sql.Open("zenith", "./data.zdb")
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
 	}
@@ -107,7 +107,7 @@ func main() {
 	for rows.Next() {
 		var u User
 		// Automatically scan into flat or nested structs using zenithdb tags
-		if err := driver.ScanStruct(rows, &u); err != nil {
+		if err := zenith.ScanStruct(rows, &u); err != nil {
 			log.Fatalf("scan failed: %v", err)
 		}
 		fmt.Printf("User: %d | Name: %s | Street: %s | Zip: %d\n", u.ID, u.Name, u.Location.Street, u.Location.Zip)
@@ -258,15 +258,15 @@ select { metric_name, value, metric_type }
 
 ## Errors & Sentinel Types
 
-ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (available in `zenithdb/driver`):
+ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (available directly from `zenith`):
 
-* `driver.ErrConstraintViolation`: Primary key or unique index constraint collision.
-* `driver.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
-* `driver.ErrTableNotFound`: Reference to an undefined table.
-* `driver.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
-* `driver.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
-* `driver.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
-* `driver.ErrDatabaseClosed`: Executing operations on a closed database instance.
+* `zenith.ErrConstraintViolation`: Primary key or unique index constraint collision.
+* `zenith.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
+* `zenith.ErrTableNotFound`: Reference to an undefined table.
+* `zenith.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
+* `zenith.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
+* `zenith.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
+* `zenith.ErrDatabaseClosed`: Executing operations on a closed database instance.
 
 ---
 

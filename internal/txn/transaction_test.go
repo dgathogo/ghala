@@ -20,17 +20,17 @@ func TestSession_BeginCommit(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
-	if sess.State() != SessionIdle {
-		t.Errorf("initial state = %v, expected SessionIdle", sess.State())
+	if sess.State() != TxIdle {
+		t.Errorf("initial state = %v, expected TxIdle", sess.State())
 	}
 
 	if err := sess.Begin(); err != nil {
 		t.Fatalf("Begin failed: %v", err)
 	}
-	if sess.State() != SessionInTransaction {
-		t.Errorf("state after Begin = %v, expected SessionInTransaction", sess.State())
+	if sess.State() != TxActive {
+		t.Errorf("state after Begin = %v, expected TxActive", sess.State())
 	}
 	if !sess.InTransaction() {
 		t.Error("expected InTransaction after Begin")
@@ -39,8 +39,8 @@ func TestSession_BeginCommit(t *testing.T) {
 	if err := sess.Commit(); err != nil {
 		t.Fatalf("Commit failed: %v", err)
 	}
-	if sess.State() != SessionIdle {
-		t.Errorf("state after Commit = %v, expected SessionIdle", sess.State())
+	if sess.State() != TxIdle {
+		t.Errorf("state after Commit = %v, expected TxIdle", sess.State())
 	}
 }
 
@@ -53,7 +53,7 @@ func TestSession_StatementErrorEntersErrorState(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	_ = sess.Begin()
 	lsnBefore := w.LSN()
@@ -63,8 +63,8 @@ func TestSession_StatementErrorEntersErrorState(t *testing.T) {
 		t.Fatalf("StatementError failed: %v", err)
 	}
 
-	if sess.State() != SessionError {
-		t.Errorf("state after StatementError = %v, expected SessionError", sess.State())
+	if sess.State() != TxAborted {
+		t.Errorf("state after StatementError = %v, expected TxAborted", sess.State())
 	}
 	if !sess.IsInErrorState() {
 		t.Error("expected IsInErrorState after StatementError")
@@ -85,7 +85,7 @@ func TestSession_ErrorStateOnlyRollbackAccepted(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	_ = sess.Begin()
 	_ = sess.StatementError()
@@ -105,8 +105,8 @@ func TestSession_ErrorStateOnlyRollbackAccepted(t *testing.T) {
 	if err := sess.Rollback(); err != nil {
 		t.Fatalf("Rollback in error state failed: %v", err)
 	}
-	if sess.State() != SessionIdle {
-		t.Errorf("state after Rollback = %v, expected SessionIdle", sess.State())
+	if sess.State() != TxIdle {
+		t.Errorf("state after Rollback = %v, expected TxIdle", sess.State())
 	}
 }
 
@@ -119,7 +119,7 @@ func TestSession_RollbackClearsErrorState(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	_ = sess.Begin()
 	_ = sess.StatementError()
@@ -148,7 +148,7 @@ func TestSession_OperationsWithoutTransaction(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	// Commit without an active transaction
 	if err := sess.Commit(); !errors.Is(err, ErrNoActiveTransaction) {
@@ -175,7 +175,7 @@ func TestSession_TransactionIDsAreUnique(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	_ = sess.Begin()
 	tx1 := sess.TxID()
@@ -204,7 +204,7 @@ func TestSession_CommitOrderWithIndexFlusher(t *testing.T) {
 	}
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 	q := index.NewDeferredIndexQueue(w)
 	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
 	ft := index.NewFlushTrigger(q, tree)
@@ -271,7 +271,7 @@ func TestSession_CommitFlusherErrorPreventsCommitMark(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 	q := index.NewDeferredIndexQueue(w)
 
 	sess.SetIndexQueue(q)
@@ -301,7 +301,7 @@ func TestSession_CloseImplicitCommit(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	// Close idle session is a no-op
 	if err := sess.Close(); err != nil {
@@ -309,7 +309,7 @@ func TestSession_CloseImplicitCommit(t *testing.T) {
 	}
 
 	// Begin tx and close on active session -> implicit commit
-	sess2 := NewSession(tl)
+	sess2 := NewTransaction(tl)
 	if err := sess2.Begin(); err != nil {
 		t.Fatalf("Begin failed: %v", err)
 	}
@@ -318,8 +318,8 @@ func TestSession_CloseImplicitCommit(t *testing.T) {
 	if err := sess2.Close(); err != nil {
 		t.Fatalf("Close in-tx failed: %v", err)
 	}
-	if sess2.State() != SessionIdle {
-		t.Errorf("expected state SessionIdle, got %v", sess2.State())
+	if sess2.State() != TxIdle {
+		t.Errorf("expected state TxIdle, got %v", sess2.State())
 	}
 	if w.LSN() != lsnBefore+1 {
 		t.Errorf("expected Commit Mark appended on Close: lsnBefore=%d, now=%d", lsnBefore, w.LSN())
@@ -335,7 +335,7 @@ func TestSession_CloseIdempotentAndRejectsOperations(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	_ = sess.Begin()
 	if err := sess.Close(); err != nil {
@@ -351,18 +351,18 @@ func TestSession_CloseIdempotentAndRejectsOperations(t *testing.T) {
 		t.Fatalf("second Close failed: %v", err)
 	}
 
-	// Operations on closed session must return ErrSessionClosed
-	if err := sess.Begin(); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("Begin on closed = %v, expected ErrSessionClosed", err)
+	// Operations on closed session must return ErrTransactionClosed
+	if err := sess.Begin(); !errors.Is(err, ErrTransactionClosed) {
+		t.Errorf("Begin on closed = %v, expected ErrTransactionClosed", err)
 	}
-	if err := sess.Commit(); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("Commit on closed = %v, expected ErrSessionClosed", err)
+	if err := sess.Commit(); !errors.Is(err, ErrTransactionClosed) {
+		t.Errorf("Commit on closed = %v, expected ErrTransactionClosed", err)
 	}
-	if err := sess.Rollback(); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("Rollback on closed = %v, expected ErrSessionClosed", err)
+	if err := sess.Rollback(); !errors.Is(err, ErrTransactionClosed) {
+		t.Errorf("Rollback on closed = %v, expected ErrTransactionClosed", err)
 	}
-	if err := sess.StatementError(); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("StatementError on closed = %v, expected ErrSessionClosed", err)
+	if err := sess.StatementError(); !errors.Is(err, ErrTransactionClosed) {
+		t.Errorf("StatementError on closed = %v, expected ErrTransactionClosed", err)
 	}
 }
 
@@ -375,7 +375,7 @@ func TestSession_ConcurrentClose(t *testing.T) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 	_ = sess.Begin()
 
 	var wg sync.WaitGroup

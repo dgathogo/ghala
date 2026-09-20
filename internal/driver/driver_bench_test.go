@@ -10,7 +10,7 @@ func BenchmarkDriverExec(b *testing.B) {
 	tmpDir := b.TempDir()
 	dbPath := filepath.Join(tmpDir, "bench_exec.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func BenchmarkDriverQuery(b *testing.B) {
 	tmpDir := b.TempDir()
 	dbPath := filepath.Join(tmpDir, "bench_query.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func BenchmarkDriverScanStruct(b *testing.B) {
 	tmpDir := b.TempDir()
 	dbPath := filepath.Join(tmpDir, "bench_struct.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		b.Fatal(err)
 	}

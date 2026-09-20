@@ -16,7 +16,7 @@ func BenchmarkSession_StatementError(b *testing.B) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -41,7 +41,7 @@ func BenchmarkSession_StateTransition(b *testing.B) {
 	defer w.Close()
 
 	tl := NewTransactionLog(w)
-	sess := NewSession(tl)
+	sess := NewTransaction(tl)
 
 	b.ReportAllocs()
 	b.ResetTimer()

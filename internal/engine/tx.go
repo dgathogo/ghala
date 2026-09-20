@@ -13,7 +13,7 @@ type Tx struct {
 	mu         sync.Mutex
 	db         *Database
 	txID       uint32
-	session    *txn.Session
+	txn        *txn.Transaction
 	onRollback []func()
 	closed     bool
 }
@@ -33,8 +33,8 @@ func (tx *Tx) Commit() error {
 	}
 	tx.closed = true
 
-	if tx.session != nil {
-		if err := tx.session.Commit(); err != nil {
+	if tx.txn != nil {
+		if err := tx.txn.Commit(); err != nil {
 			return err
 		}
 	} else if tx.db != nil && tx.db.walWriter != nil {
@@ -55,8 +55,8 @@ func (tx *Tx) Rollback() error {
 	}
 	tx.closed = true
 
-	if tx.session != nil {
-		_ = tx.session.Rollback()
+	if tx.txn != nil {
+		_ = tx.txn.Rollback()
 	}
 
 	for _, v := range slices.Backward(tx.onRollback) {

@@ -19,7 +19,7 @@ func TestDriverRegistrationAndOpen(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestDriverExecutePRQL(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "prql.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestDriverTransactions(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "tx.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestDriverPreparedStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "stmt.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "tx_revert.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestDriverCleanup(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "cleanup.zdb")
 
-	db, _ := sql.Open("zenithdb", dbPath)
+	db, _ := sql.Open("zenith", dbPath)
 	_ = db.Ping()
 	_ = db.Close()
 
@@ -368,7 +368,7 @@ func TestDriverErrors(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "err.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 	// Must pass clean execution with the Go race detector enabled.
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "concurrent.zdb")
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 func TestDriver_ConstraintViolation(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "constraints.zdb")
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestSentinelErrors(t *testing.T) {
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -535,7 +535,7 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 
 	// Phase 1: Open, create schema, close
 	{
-		db, err := sql.Open("zenithdb", dbPath)
+		db, err := sql.Open("zenith", dbPath)
 		if err != nil {
 			t.Fatalf("open 1 failed: %v", err)
 		}
@@ -560,7 +560,7 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 
 	// Phase 2: Reopen same database file, verify table exists in catalog and can be queried
 	{
-		db, err := sql.Open("zenithdb", dbPath)
+		db, err := sql.Open("zenith", dbPath)
 		if err != nil {
 			t.Fatalf("reopen failed: %v", err)
 		}
@@ -579,7 +579,7 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 func TestDriver_CheckpointerIntegration(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "checkpointer.zdb")
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
@@ -628,7 +628,7 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 	// Tests that rolling back Transaction A does not erase or corrupt concurrent rows from Transaction B.
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "tx_isolation.zdb")
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}

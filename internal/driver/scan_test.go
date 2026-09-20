@@ -21,7 +21,7 @@ func TestScanStructNested(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "scan.zdb")
 
-	db, err := sql.Open("zenithdb", dbPath)
+	db, err := sql.Open("zenith", dbPath)
 	if err != nil {
 		t.Fatalf("open db error: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestScanStructErrors(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
-	db, _ := sql.Open("zenithdb", filepath.Join(tmpDir, "dummy.zdb"))
+	db, _ := sql.Open("zenith", filepath.Join(tmpDir, "dummy.zdb"))
 	defer func() { _ = db.Close() }()
 
 	_, _ = db.Exec(`create table t [ a: int ]`)

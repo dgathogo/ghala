@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	sql.Register("zenithdb", &Driver{})
+	sql.Register("zenith", &Driver{})
 }
 
 // Driver implements database/sql/driver.Driver.

@@ -297,19 +297,19 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 }
 
 func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
-	var session *txn.Session
+	var txnCtx *txn.Transaction
 	if db.walWriter != nil {
 		tl := txn.NewTransactionLog(db.walWriter)
-		s := txn.NewSession(tl)
-		if err := s.Begin(); err == nil {
-			session = s
-			txID = s.TxID()
+		t := txn.NewTransaction(tl)
+		if err := t.Begin(); err == nil {
+			txnCtx = t
+			txID = t.TxID()
 		}
 	}
 	return &Tx{
-		db:      db,
-		txID:    txID,
-		session: session,
+		db:   db,
+		txID: txID,
+		txn:  txnCtx,
 	}, nil
 }
 
