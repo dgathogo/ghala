@@ -128,10 +128,12 @@ func getOrCreateDatabase(cfg *Config) (*Database, error) {
 				}
 			}
 
-			// Instantiate runtime checkpointer
-			dirtySrc := &driverDirtySource{cat: cat}
+			// Instantiate runtime checkpointer with reader retention awareness
+			reclaimer := page.NewEpochReclaimer(64)
+			dirtySrc := &driverDirtySource{cat: cat, reclaimer: reclaimer}
 			cp, err := wal.NewCheckpointer(walWriter, fm, dirtySrc, &h0)
 			if err == nil {
+				cp.SetRetentionSource(dirtySrc)
 				checkpointer = cp
 			}
 		}
@@ -268,9 +270,17 @@ func (p *sharedTableProvider) addTableWithMeta(name string, cols []string, meta 
 	p.tables[name] = exec.NewTableDataWithMeta(cols, meta)
 }
 
-// driverDirtySource implements wal.DirtyPageSource for runtime checkpointing.
+// driverDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.
 type driverDirtySource struct {
-	cat *catalog.Catalog
+	cat       *catalog.Catalog
+	reclaimer *page.EpochReclaimer
+}
+
+func (s *driverDirtySource) RequiresWALRetention() bool {
+	if s.reclaimer != nil {
+		return s.reclaimer.MinActiveEpoch() < s.reclaimer.CurrentEpoch()
+	}
+	return false
 }
 
 func (s *driverDirtySource) DirtyPages() []page.ID {
