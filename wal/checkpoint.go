@@ -37,6 +37,12 @@ type DirtyPageSource interface {
 	Clear(ids []page.ID)
 }
 
+// ReaderRetentionSource checks whether any active readers require older WAL frames or pages.
+type ReaderRetentionSource interface {
+	// RequiresWALRetention reports whether active readers are currently reading older snapshots.
+	RequiresWALRetention() bool
+}
+
 // Checkpointer implements the passive checkpoint trigger:
 // when the WAL reaches 1,000 frames since the last checkpoint (Header0.CheckpointLSN),
 // dirty pages are flushed to the main file via page.IO and the checkpoint LSN is persisted.
@@ -54,6 +60,7 @@ type Checkpointer struct {
 	io         page.IO
 	w          *Writer
 	dirty      DirtyPageSource
+	retention  ReaderRetentionSource
 	header     *page.Header0
 	checkpoint uint32 // in-memory mirror of Header0.CheckpointLSN
 	lastLSN    uint32 // last WAL LSN observed
@@ -85,6 +92,13 @@ func NewCheckpointer(w *Writer, io page.IO, dirty DirtyPageSource, header *page.
 		checkpoint: header.CheckpointLSN,
 		lastLSN:    w.LSN(),
 	}, nil
+}
+
+// SetRetentionSource associates a ReaderRetentionSource with the checkpointer.
+func (c *Checkpointer) SetRetentionSource(retention ReaderRetentionSource) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retention = retention
 }
 
 // FrameDelta returns the number of WAL frames written since the last checkpoint.
@@ -119,6 +133,10 @@ func (c *Checkpointer) MaybeCheckpoint(force bool) (bool, error) {
 
 	if c.closed {
 		return false, ErrCheckpointerClosed
+	}
+
+	if c.retention != nil && c.retention.RequiresWALRetention() {
+		return false, nil
 	}
 
 	if !force && c.frameDeltaLocked() < PassiveFlushThreshold {

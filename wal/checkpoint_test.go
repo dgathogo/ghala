@@ -332,3 +332,49 @@ func TestPassiveFlusher_ConcurrentMaybeCheckpoint(t *testing.T) {
 		t.Errorf("dirty set must be empty after concurrent checkpoints, got %d", dirty.len())
 	}
 }
+
+type mockRetentionSource struct {
+	active bool
+}
+
+func (m *mockRetentionSource) RequiresWALRetention() bool {
+	return m.active
+}
+
+func TestCheckpointer_WALRetentionWithActiveReaders(t *testing.T) {
+	cp, w, _, dirty, _ := newTestCheckpointer(t)
+
+	img := make([]byte, page.PageSize)
+	dirty.Mark(page.ID(7), img)
+
+	retention := &mockRetentionSource{active: true}
+	cp.SetRetentionSource(retention)
+
+	// Append 1,000 frames to cross passive threshold
+	for range PassiveFlushThreshold {
+		if _, err := w.AppendFrame(NewFrame(0, 1, 1, FrameTypePageWrite, 0), nil); err != nil {
+			t.Fatalf("AppendFrame failed: %v", err)
+		}
+	}
+
+	// MaybeCheckpoint must defer flush because active readers require WAL retention
+	ran, err := cp.MaybeCheckpoint(false)
+	if err != nil {
+		t.Fatalf("MaybeCheckpoint failed: %v", err)
+	}
+	if ran {
+		t.Fatalf("expected checkpoint to be deferred while active readers require retention")
+	}
+
+	// Active readers complete
+	retention.active = false
+
+	// Now MaybeCheckpoint should execute
+	ran, err = cp.MaybeCheckpoint(false)
+	if err != nil {
+		t.Fatalf("MaybeCheckpoint failed: %v", err)
+	}
+	if !ran {
+		t.Fatalf("expected checkpoint to run after active readers completed")
+	}
+}
