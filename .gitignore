@@ -54,3 +54,6 @@ go.sum
 *.out
 .gocache/
 profile-*/
+
+# Performance
+perf/
