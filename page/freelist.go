@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 )
 
@@ -132,13 +133,20 @@ func (fp *FreelistPage) Decode(buf []byte) error {
 	return nil
 }
 
+type deferredFreePage struct {
+	id    ID
+	epoch uint64
+}
+
 // Allocator manages page allocation, deallocation, and recycling via Page 0 and freelist pages.
 type Allocator struct {
-	mu  sync.Mutex
-	fm  *FileManager
-	h   Header0
-	fp  FreelistPage
-	buf Buffer
+	mu               sync.Mutex
+	fm               *FileManager
+	h                Header0
+	fp               FreelistPage
+	buf              Buffer
+	reclaimer        *EpochReclaimer
+	deferredFreelist []deferredFreePage
 }
 
 // NewAllocator creates an Allocator bound to the given FileManager.
@@ -170,11 +178,80 @@ func NewAllocator(fm *FileManager) (*Allocator, error) {
 	return alloc, nil
 }
 
+// SetReclaimer associates an EpochReclaimer with this allocator for epoch-deferred recycling.
+func (a *Allocator) SetReclaimer(er *EpochReclaimer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reclaimer = er
+}
+
+// FreeDeferred registers a page to be freed once all readers active at or before
+// the current epoch have exited (min(Active Readers Epoch) > Retirement Epoch).
+func (a *Allocator) FreeDeferred(id ID) error {
+	if id < FirstUserPageID {
+		return ErrCannotFreeSystemPage
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if id >= a.h.TotalPageCount {
+		return fmt.Errorf("page ID %d: %w", id, ErrInvalidPageID)
+	}
+
+	var epoch uint64
+	if a.reclaimer != nil {
+		epoch = a.reclaimer.CurrentEpoch()
+	}
+
+	a.deferredFreelist = append(a.deferredFreelist, deferredFreePage{id: id, epoch: epoch})
+	return nil
+}
+
+// ReconcileDeferred promotes deferred freed pages whose retirement epoch is strictly
+// less than the minimum active reader epoch into the active Freelist.
+// Returns the count of pages transferred to the freelist.
+func (a *Allocator) ReconcileDeferred() (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reconcileDeferredLocked()
+}
+
+func (a *Allocator) reconcileDeferredLocked() (int, error) {
+	if len(a.deferredFreelist) == 0 {
+		return 0, nil
+	}
+
+	minEpoch := uint64(math.MaxUint64)
+	if a.reclaimer != nil {
+		minEpoch = a.reclaimer.MinActiveEpoch()
+	}
+
+	var remaining []deferredFreePage
+	reconciled := 0
+
+	for _, df := range a.deferredFreelist {
+		if df.epoch < minEpoch {
+			if err := a.freeLocked(df.id); err != nil {
+				return reconciled, err
+			}
+			reconciled++
+		} else {
+			remaining = append(remaining, df)
+		}
+	}
+
+	a.deferredFreelist = remaining
+	return reconciled, nil
+}
+
 // Allocate allocates a new 8KB page, recycling from the freelist if available,
 // or appending to EOF and advancing TotalPageCount.
 func (a *Allocator) Allocate() (ID, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	_, _ = a.reconcileDeferredLocked()
 
 	if a.h.FreelistHead == 0 {
 		newPageID := a.h.TotalPageCount
@@ -235,6 +312,10 @@ func (a *Allocator) Free(id ID) error {
 		return fmt.Errorf("page ID %d: %w", id, ErrInvalidPageID)
 	}
 
+	return a.freeLocked(id)
+}
+
+func (a *Allocator) freeLocked(id ID) error {
 	if a.h.FreelistHead == 0 {
 		a.fp.Init(0)
 		clear(a.buf[:])

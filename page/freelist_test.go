@@ -285,3 +285,77 @@ func TestAllocator_ConcurrentAllocFree(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestAllocator_EpochDeferredRecycling(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "epoch_freelist.db")
+
+	fm, err := OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager failed: %v", err)
+	}
+	defer fm.Close()
+
+	alloc, err := NewAllocator(fm)
+	if err != nil {
+		t.Fatalf("NewAllocator failed: %v", err)
+	}
+
+	reclaimer := NewEpochReclaimer(16)
+	defer reclaimer.Close()
+	alloc.SetReclaimer(reclaimer)
+
+	// Allocate page 7
+	p1, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate p1 failed: %v", err)
+	}
+
+	// Reader enters epoch
+	readerID, _ := reclaimer.Enter()
+
+	// Defer free of page p1 at current epoch
+	if err := alloc.FreeDeferred(p1); err != nil {
+		t.Fatalf("FreeDeferred failed: %v", err)
+	}
+
+	// ReconcileDeferred should not promote p1 because reader is active at or before retirement epoch
+	n, err := alloc.ReconcileDeferred()
+	if err != nil {
+		t.Fatalf("ReconcileDeferred failed: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("expected 0 reconciled pages while reader active, got %d", n)
+	}
+
+	// Allocating now should expand total pages rather than reusing p1
+	p2, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate p2 failed: %v", err)
+	}
+	if p2 == p1 {
+		t.Fatalf("page %d was recycled prematurely while reader was active!", p1)
+	}
+
+	// Reader exits, advance epoch
+	reclaimer.Exit(readerID)
+	reclaimer.Advance()
+
+	// ReconcileDeferred now promotes p1 to freelist
+	n, err = alloc.ReconcileDeferred()
+	if err != nil {
+		t.Fatalf("ReconcileDeferred failed: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 reconciled page, got %d", n)
+	}
+
+	// Allocating now should recycle p1
+	recycled, err := alloc.Allocate()
+	if err != nil {
+		t.Fatalf("Allocate recycled failed: %v", err)
+	}
+	if recycled != p1 {
+		t.Fatalf("expected recycled page %d, got %d", p1, recycled)
+	}
+}

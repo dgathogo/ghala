@@ -93,6 +93,30 @@ func (er *EpochReclaimer) CurrentEpoch() uint64 {
 	return er.globalEpoch.Load()
 }
 
+// MinActiveEpoch returns the minimum epoch among all active readers,
+// or the current global epoch if there are no active readers.
+func (er *EpochReclaimer) MinActiveEpoch() uint64 {
+	minActive := er.globalEpoch.Load()
+	for _, r := range er.readers {
+		e := r.Load()
+		if e > 0 && e < minActive {
+			minActive = e
+		}
+	}
+	return minActive
+}
+
+// ActiveReaderCount returns the count of currently registered active readers.
+func (er *EpochReclaimer) ActiveReaderCount() int {
+	count := 0
+	for _, r := range er.readers {
+		if r.Load() > 0 {
+			count++
+		}
+	}
+	return count
+}
+
 // Retire places an old PageBuffer into the retirement queue at the current global epoch.
 func (er *EpochReclaimer) Retire(buf *PageBuffer) {
 	if buf == nil {
