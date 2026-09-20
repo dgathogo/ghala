@@ -19,6 +19,7 @@
 .vscode/
 .idea/
 *.iml
+.agents/
 
 # Editor files
 *.swp
