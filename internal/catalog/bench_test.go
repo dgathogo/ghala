@@ -64,16 +64,28 @@ func BenchmarkCatalog_TableName(b *testing.B) {
 	}
 }
 
+func BenchmarkCatalog_NewCatalog(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		c := NewCatalog()
+		if len(c.tables) != 5 {
+			b.Fatal("expected 5 system tables")
+		}
+	}
+}
+
 func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
 	fields := []ColumnDef{
 		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
 		{Name: "zip", TypeID: TypeInt, IsNullable: false},
 	}
+	c := NewCatalog()
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; b.Loop(); i++ {
-		c := NewCatalog()
+	for b.Loop() {
+		c.ResetUserEntitiesForTest()
 		if _, err := c.AddCompositeType("address", fields); err != nil {
 			b.Fatal(err)
 		}
@@ -129,11 +141,12 @@ func BenchmarkCompositeType_SetCompositeNull(b *testing.B) {
 
 func BenchmarkEnumType_AddEnumType(b *testing.B) {
 	values := []string{"red", "green", "blue", "yellow", "purple"}
+	c := NewCatalog()
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; b.Loop(); i++ {
-		c := NewCatalog()
+	for b.Loop() {
+		c.ResetUserEntitiesForTest()
 		if _, err := c.AddEnumType("color", values); err != nil {
 			b.Fatal(err)
 		}
@@ -290,6 +303,11 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	cat := NewCatalog()
 	_ = cat.Save(fm)
 
+	tableNames := make([]string, 50)
+	for i := range 50 {
+		tableNames[i] = fmt.Sprintf("tbl_%d", i)
+	}
+
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
@@ -297,7 +315,7 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 			cat = NewCatalog()
 			_ = cat.Save(fm)
 		}
-		tableName := fmt.Sprintf("tbl_%d", i%50)
+		tableName := tableNames[i%50]
 		_, err := cat.AddTableDDL(w, fm, uint32(i+1), tableName, uint32(100+i), cols)
 		if err != nil {
 			b.Fatal(err)

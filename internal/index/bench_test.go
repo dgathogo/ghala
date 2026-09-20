@@ -54,7 +54,28 @@ func BenchmarkIndexChange_Encode(b *testing.B) {
 
 func BenchmarkDeferredQueue_Enqueue(b *testing.B) {
 	dir := b.TempDir()
-	w, err := wal.OpenWriter(filepath.Join(dir, "bench.wal"))
+	w, err := wal.OpenWriter(filepath.Join(dir, "bench_enqueue.wal"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
+
+	q := NewDeferredIndexQueue(w)
+	key := []byte("user:benchmark-key")
+	rowID := page.NewRowID(1, 0)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := q.EnqueueInsert(key, rowID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDeferredQueue_Enqueue100Batch(b *testing.B) {
+	dir := b.TempDir()
+	w, err := wal.OpenWriter(filepath.Join(dir, "bench_batch.wal"))
 	if err != nil {
 		b.Fatal(err)
 	}

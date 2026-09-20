@@ -10,17 +10,21 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
+var benchSink any
+
 func BenchmarkExecuteCreateEnum(b *testing.B) {
 	stmt, err := prql.ParseDDL(`create enum UserRole [ 'admin', 'member', 'guest' ]`)
 	if err != nil {
 		b.Fatal(err)
 	}
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
+	b.ResetTimer()
 
 	for b.Loop() {
-		cat := catalog.NewCatalog()
-		exec := NewDDLExecutor(cat, nil, nil, 1)
+		cat.ResetUserEntitiesForTest()
 		if err := exec.Execute(stmt); err != nil {
 			b.Fatal(err)
 		}
@@ -32,12 +36,14 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
+	b.ResetTimer()
 
 	for b.Loop() {
-		cat := catalog.NewCatalog()
-		exec := NewDDLExecutor(cat, nil, nil, 1)
+		cat.ResetUserEntitiesForTest()
 		if err := exec.Execute(stmt); err != nil {
 			b.Fatal(err)
 		}
@@ -53,9 +59,17 @@ func BenchmarkDMLInsert(b *testing.B) {
 		b.Fatal(err)
 	}
 
+	tbl, err := cat.GetTable("users")
+	if err != nil {
+		b.Fatal(err)
+	}
+	startLen := len(tbl.Rows)
+
 	b.ReportAllocs()
+	b.ResetTimer()
 
 	for b.Loop() {
+		tbl.Rows = tbl.Rows[:startLen]
 		_, err := exec.Execute(stmt)
 		if err != nil {
 			b.Fatal(err)
@@ -360,7 +374,7 @@ func BenchmarkResolveFieldFlat(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, _ = ResolveField(tuple, schema, "address.city")
+		benchSink, _ = ResolveField(tuple, schema, "address.city")
 	}
 }
 
@@ -383,7 +397,7 @@ func BenchmarkResolveFieldNested(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, _ = ResolveField(tuple, schema, "profile.address.city")
+		benchSink, _ = ResolveField(tuple, schema, "profile.address.city")
 	}
 }
 
