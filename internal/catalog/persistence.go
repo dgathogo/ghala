@@ -154,6 +154,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	}
 
 	var maxTableID uint32
+	var firstCreated TimestampTZ
 
 	for i := range tableSlots {
 		row, err := sysTablesPage.Get(i)
@@ -164,9 +165,15 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		tableID, nameBytes, rootPageID, _, err := decodeSysTablesRow(row)
+		tableID, nameBytes, rootPageID, createdTZ, err := decodeSysTablesRow(row)
 		if err != nil {
 			return nil, err
+		}
+		if i == 0 {
+			// Restore the catalog creation timestamp so re-serialization is
+			// stable; previously it was discarded and every checkpoint after a
+			// reload re-stamped all tables with time.Now().
+			firstCreated = createdTZ
 		}
 
 		nameOffset, err := safeUint32(len(cat.arena))
@@ -369,6 +376,10 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	cat.nextTableID = maxTableID + 1
 	if cat.nextTableID <= SysEnumsTableID {
 		cat.nextTableID = SysEnumsTableID + 1
+	}
+
+	if firstCreated.Nanos != 0 {
+		cat.createdAt = firstCreated.ToTime()
 	}
 
 	return cat, nil

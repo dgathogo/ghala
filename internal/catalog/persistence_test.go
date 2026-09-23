@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -266,5 +267,40 @@ func TestCatalogPersistence_TimestampHandling(t *testing.T) {
 	}
 	if tbl == nil {
 		t.Fatalf("tbl is nil")
+	}
+}
+
+// TestCatalogPersistence_CreatedAtRoundTrip locks in the fuzz finding that
+// DeserializeCatalog must restore the catalog creation timestamp: previously it
+// was discarded, leaving createdAt zero so every re-serialization after a
+// reload re-stamped all sys_tables rows with time.Now().
+func TestCatalogPersistence_CreatedAtRoundTrip(t *testing.T) {
+	c := NewCatalog()
+	now := time.Date(2026, 9, 14, 23, 0, 0, 0, time.UTC)
+	c.SetCreatedAt(now)
+	_, _ = c.AddTable("users", 100, []ColumnDef{{Name: "id", TypeID: TypeInt}})
+
+	pages, err := c.SerializePages()
+	if err != nil {
+		t.Fatalf("SerializePages failed: %v", err)
+	}
+
+	loaded, err := DeserializeCatalog(pages)
+	if err != nil {
+		t.Fatalf("DeserializeCatalog failed: %v", err)
+	}
+	if loaded.createdAt.IsZero() {
+		t.Fatal("DeserializeCatalog did not restore createdAt")
+	}
+
+	// Re-serialization must be byte-identical: no fresh time.Now() stamps.
+	pages2, err := loaded.SerializePages()
+	if err != nil {
+		t.Fatalf("re-SerializePages failed: %v", err)
+	}
+	for pid := SysTablesPageID; pid <= SysEnumsPageID; pid++ {
+		if !bytes.Equal(pages[pid].Data(), pages2[pid].Data()) {
+			t.Fatalf("re-serialization diverged on page %d (createdAt lost)", pid)
+		}
 	}
 }
