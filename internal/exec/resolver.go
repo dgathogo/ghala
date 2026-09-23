@@ -15,7 +15,7 @@ func ResolveField(tuple *Tuple, schema []string, fieldPath string) (any, error) 
 
 	// 1. Direct match (e.g. flattened column "address.city")
 	for i, col := range schema {
-		if strings.EqualFold(col, fieldPath) {
+		if col == fieldPath || strings.EqualFold(col, fieldPath) {
 			if i < len(tuple.Values) {
 				return tuple.Values[i], nil
 			}

@@ -37,8 +37,10 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 
 	case *prql.FieldAccessExpr:
 		// Full dotted identifier: e.g. location.city
-		fullName := extractDottedPath(e)
-		return evalIdent(fullName, ctx)
+		if e.CachedPath == "" {
+			e.CachedPath = extractDottedPath(e)
+		}
+		return evalIdent(e.CachedPath, ctx)
 
 	case *prql.UnaryExpr:
 		val, err := Eval(e.Expr, ctx)
@@ -64,30 +66,43 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 }
 
 func evalLiteral(lit *prql.LiteralExpr) (any, error) {
+	if lit.ParsedValue != nil {
+		return lit.ParsedValue, nil
+	}
+	var (
+		val any
+		err error
+	)
 	switch lit.Type {
 	case prql.TokenString:
-		return lit.Value, nil
+		val = lit.Value
 	case prql.TokenNumber:
 		if strings.Contains(lit.Value, ".") {
-			return strconv.ParseFloat(lit.Value, 64)
+			val, err = strconv.ParseFloat(lit.Value, 64)
+		} else {
+			val, err = strconv.ParseInt(lit.Value, 10, 64)
 		}
-		return strconv.ParseInt(lit.Value, 10, 64)
+		if err != nil {
+			return nil, err
+		}
 	case prql.TokenKeyword:
 		switch lit.Value {
 		case "true":
-			return true, nil
+			val = true
 		case "false":
-			return false, nil
+			val = false
 		case "null":
-			return nil, nil
+			val = nil
 		default:
-			return lit.Value, nil
+			val = lit.Value
 		}
 	case prql.TokenDate, prql.TokenBlob:
-		return lit.Value, nil
+		val = lit.Value
 	default:
-		return lit.Value, nil
+		val = lit.Value
 	}
+	lit.ParsedValue = val
+	return val, nil
 }
 
 func evalIdent(name string, ctx *EvalContext) (any, error) {

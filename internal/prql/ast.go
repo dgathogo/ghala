@@ -38,9 +38,10 @@ func (e *IdentExpr) exprNode() {}
 
 // LiteralExpr represents a literal constant (string, number, date, bool, null, blob).
 type LiteralExpr struct {
-	Type     TokenType
-	Value    string
-	Position Pos
+	Type        TokenType
+	Value       string
+	Position    Pos
+	ParsedValue any
 }
 
 func (e *LiteralExpr) Pos() Pos  { return e.Position }
@@ -78,9 +79,10 @@ func (e *BinaryExpr) exprNode() {}
 
 // FieldAccessExpr represents a nested struct field access (e.g. location.zip).
 type FieldAccessExpr struct {
-	Parent   Expr
-	Field    string
-	Position Pos
+	Parent     Expr
+	Field      string
+	Position   Pos
+	CachedPath string
 }
 
 func (e *FieldAccessExpr) Pos() Pos  { return e.Position }

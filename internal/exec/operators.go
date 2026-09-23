@@ -48,15 +48,13 @@ func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
 		return nil, io.EOF
 	}
 	rawRow := op.table.Rows[op.cursor]
-	row := make([]any, len(rawRow))
-	copy(row, rawRow)
 	op.table.ReadUnlock()
 
 	op.cursor++
 	cursorVal := uint64(op.cursor)
 	return &Tuple{
 		RowID:  page.RowID(cursorVal),
-		Values: row,
+		Values: rawRow,
 	}, nil
 }
 
@@ -76,6 +74,7 @@ type FilterOperator struct {
 	Child     Operator
 	Predicate prql.Expr
 	Params    []any
+	evalCtx   EvalContext
 }
 
 // NewFilterOperator creates a FilterOperator wrapping child.
@@ -91,15 +90,14 @@ func (op *FilterOperator) Init(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
+	op.evalCtx = EvalContext{
+		Schema: op.Child.Schema(),
+		Params: op.Params,
+	}
 	return op.Child.Init(ctx)
 }
 
 func (op *FilterOperator) Next(ctx context.Context) (*Tuple, error) {
-	evalCtx := &EvalContext{
-		Schema: op.Child.Schema(),
-		Params: op.Params,
-	}
-
 	for {
 		if err := checkContext(ctx); err != nil {
 			return nil, err
@@ -109,14 +107,13 @@ func (op *FilterOperator) Next(ctx context.Context) (*Tuple, error) {
 			return nil, err
 		}
 
-		evalCtx.Tuple = tuple
-		res, err := Eval(op.Predicate, evalCtx)
+		op.evalCtx.Tuple = tuple
+		res, err := Eval(op.Predicate, &op.evalCtx)
 		if err != nil {
 			return nil, err
 		}
 
-		matched, ok := res.(bool)
-		if ok && matched {
+		if b, ok := res.(bool); ok && b {
 			return tuple, nil
 		}
 	}
@@ -131,11 +128,13 @@ func (op *FilterOperator) Schema() []string {
 }
 
 // ProjectOperator projects or derives output columns from child tuples.
+// ProjectOperator projects child tuples into a new schema via expressions.
 type ProjectOperator struct {
 	Child       Operator
 	Projections []prql.Expr
 	schema      []string
 	Params      []any
+	evalCtx     EvalContext
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
@@ -152,6 +151,10 @@ func (op *ProjectOperator) Init(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
+	op.evalCtx = EvalContext{
+		Schema: op.Child.Schema(),
+		Params: op.Params,
+	}
 	return op.Child.Init(ctx)
 }
 
@@ -164,15 +167,11 @@ func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
 		return nil, err
 	}
 
-	evalCtx := &EvalContext{
-		Schema: op.Child.Schema(),
-		Tuple:  tuple,
-		Params: op.Params,
-	}
+	op.evalCtx.Tuple = tuple
 
 	outValues := make([]any, len(op.Projections))
 	for i, expr := range op.Projections {
-		val, err := Eval(expr, evalCtx)
+		val, err := Eval(expr, &op.evalCtx)
 		if err != nil {
 			return nil, err
 		}
