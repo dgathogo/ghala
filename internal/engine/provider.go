@@ -25,20 +25,20 @@ func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
 }
 
 func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
+	// Fast path: user tables registered in mutable memory (the dominant OLTP
+	// pattern). Checking the cache first avoids the catalog lookup entirely,
+	// which allocates a schema string per column on every call.
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-
-	tbl, err := p.info.GetTable(name)
-	if err == nil {
-		// If table exists in mutable memory, return it with rows
-		if userTbl, ok := p.tables[name]; ok {
-			return userTbl, nil
-		}
-		return tbl, nil
+	userTbl, ok := p.tables[name]
+	p.mu.RUnlock()
+	if ok {
+		return userTbl, nil
 	}
 
-	if userTbl, ok := p.tables[name]; ok {
-		return userTbl, nil
+	// Slow path: information_schema views and catalog-only tables.
+	tbl, err := p.info.GetTable(name)
+	if err == nil {
+		return tbl, nil
 	}
 
 	return nil, fmt.Errorf("table not found: %s", name)

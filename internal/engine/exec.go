@@ -42,17 +42,50 @@ func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error
 	if db.stmtCache == nil {
 		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
 	}
-	// Bound the cache to avoid unbounded growth from unique query texts.
-	if len(db.stmtCache) >= 512 {
-		for k := range db.stmtCache {
-			delete(db.stmtCache, k)
-			break
-		}
-	}
+	evictStmtCacheLocked(&db.stmtCache)
 	db.stmtCache[query] = stmt
 	db.stmtCacheMu.Unlock()
 
 	return stmt, nil
+}
+
+// parseStatementsCached mirrors parsePipelineCached for ExecStatements inputs
+// (DML, DDL, and admin statement lists). Parsed statements are read-only during
+// execution: expression evaluation only writes idempotent caches on AST nodes.
+func (db *Database) parseStatementsCached(query string) ([]prql.Statement, error) {
+	db.stmtCacheMu.RLock()
+	stmts, ok := db.stmtListCache[query]
+	db.stmtCacheMu.RUnlock()
+	if ok {
+		return stmts, nil
+	}
+
+	stmts, err := prql.ParseStatements(query)
+	if err != nil {
+		return nil, err
+	}
+
+	db.stmtCacheMu.Lock()
+	if db.stmtListCache == nil {
+		db.stmtListCache = make(map[string][]prql.Statement, 64)
+	}
+	evictStmtCacheLocked(&db.stmtListCache)
+	db.stmtListCache[query] = stmts
+	db.stmtCacheMu.Unlock()
+
+	return stmts, nil
+}
+
+// evictStmtCacheLocked drops one arbitrary entry when the cache reaches its
+// 512-entry bound, avoiding unbounded growth from unique query texts.
+// stmtCacheMu must already be held for writing.
+func evictStmtCacheLocked[T any](cache *map[string]T) {
+	if len(*cache) >= 512 {
+		for k := range *cache {
+			delete(*cache, k)
+			break
+		}
+	}
 }
 
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
@@ -101,7 +134,7 @@ func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query str
 	if err := checkContext(ctx); err != nil {
 		return 0, err
 	}
-	stmts, err := prql.ParseStatements(query)
+	stmts, err := db.parseStatementsCached(query)
 	if err != nil {
 		return 0, err
 	}

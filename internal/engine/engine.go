@@ -145,13 +145,14 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	}
 
 	db := &Database{
-		path:         targetPath,
-		cat:          cat,
-		provider:     provider,
-		walWriter:    walWriter,
-		fm:           fm,
-		checkpointer: checkpointer,
-		stmtCache:    make(map[string]*prql.PipelineStmt, 64),
+		path:          targetPath,
+		cat:           cat,
+		provider:      provider,
+		walWriter:     walWriter,
+		fm:            fm,
+		checkpointer:  checkpointer,
+		stmtCache:     make(map[string]*prql.PipelineStmt, 64),
+		stmtListCache: make(map[string][]prql.Statement, 64),
 	}
 	db.nextTxID.Store(1)
 	db.connCount.Store(1)
@@ -179,6 +180,10 @@ type Database struct {
 	// so sharing a parsed statement across executions is safe.
 	stmtCacheMu sync.RWMutex
 	stmtCache   map[string]*prql.PipelineStmt
+
+	// stmtListCache mirrors stmtCache for ExecStatements inputs (DML, DDL,
+	// and admin statement lists).
+	stmtListCache map[string][]prql.Statement
 }
 
 // IsClosed reports whether the database instance is closed.
