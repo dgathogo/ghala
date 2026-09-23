@@ -193,14 +193,18 @@ func DecodeEnum(src []byte) (enumID, valueIndex uint16, err error) {
 
 // encodeSysEnumsRow encodes an enum value row for the sys_enums table (Page 6).
 // Layout: 4B header + 16B fixed (enum_id 8B, value_index 8B) + var payload (name\0value_string).
-func encodeSysEnumsRow(enumID, valueIndex uint16, enumName, valueString string) []byte {
-	combined := enumName + "\x00" + valueString
-	if len(combined) > math.MaxUint16 {
-		combined = combined[:math.MaxUint16]
+func encodeSysEnumsRow(dst []byte, enumID, valueIndex uint16, enumName, valueString string) []byte {
+	combinedLen := len(enumName) + 1 + len(valueString)
+	if combinedLen > math.MaxUint16 {
+		combinedLen = math.MaxUint16
 	}
-	combinedLen := len(combined)
 	rowLen := 4 + 16 + combinedLen
-	buf := make([]byte, rowLen)
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
 
 	buf[0] = 0x01
 	buf[1] = 0x00
@@ -209,7 +213,10 @@ func encodeSysEnumsRow(enumID, valueIndex uint16, enumName, valueString string) 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(enumID))
 	binary.LittleEndian.PutUint64(buf[12:20], uint64(valueIndex))
 
-	copy(buf[20:], combined)
+	// Write enumName + 0x00 + valueString directly without string concatenation
+	copy(buf[20:], enumName)
+	buf[20+len(enumName)] = 0x00
+	copy(buf[20+len(enumName)+1:], valueString)
 	return buf
 }
 

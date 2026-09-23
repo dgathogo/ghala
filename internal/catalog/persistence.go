@@ -38,12 +38,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	}
 	createdTZ := TimestampTZFromTime(createdAt)
 
+	var rowBuf [512]byte
+
 	// Page 2: sys_tables
 	sysTablesPage := pages[SysTablesPageID]
 	for i := range c.tables {
 		tbl := &c.tables[i]
-		name := c.TableName(tbl)
-		rowBytes, err := encodeSysTablesRow(tbl.TableID, name, tbl.RootPageID, createdTZ)
+		nameBytes := c.arena[tbl.NameOffset : tbl.NameOffset+uint32(tbl.NameLen)]
+		rowBytes, err := encodeSysTablesRow(rowBuf[:], tbl.TableID, nameBytes, tbl.RootPageID, createdTZ)
 		if err != nil {
 			return nil, err
 		}
@@ -56,11 +58,12 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	sysColumnsPage := pages[SysColumnsPageID]
 	for i := range c.columns {
 		col := &c.columns[i]
-		name := c.ColumnName(col)
+		nameBytes := c.arena[col.NameOffset : col.NameOffset+uint32(col.NameLen)]
 		rowBytes := encodeSysColumnsRow(
+			rowBuf[:],
 			col.TableID,
 			col.ColumnID,
-			name,
+			nameBytes,
 			col.TypeID,
 			col.IsNullable,
 			col.FieldOffset,
@@ -74,8 +77,8 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	sysIndexesPage := pages[SysIndexesPageID]
 	for i := range c.indexes {
 		idx := &c.indexes[i]
-		name := c.IndexName(idx)
-		rowBytes := encodeSysIndexesRow(idx.IndexID, idx.TableID, name, idx.RootPageID, idx.IsUnique)
+		nameBytes := c.arena[idx.NameOffset : idx.NameOffset+uint32(idx.NameLen)]
+		rowBytes := encodeSysIndexesRow(rowBuf[:], idx.IndexID, idx.TableID, nameBytes, idx.RootPageID, idx.IsUnique)
 		if _, err := sysIndexesPage.Insert(rowBytes); err != nil {
 			return nil, err
 		}
@@ -84,7 +87,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	// Page 5: sys_types
 	sysTypesPage := pages[SysTypesPageID]
 	for _, ct := range c.compositeTypes {
-		rowBytes := encodeSysTypesRow(ct.TypeID, ct.Name, ct.Fields)
+		rowBytes := encodeSysTypesRow(rowBuf[:], ct.TypeID, ct.Name, ct.Fields)
 		if _, err := sysTypesPage.Insert(rowBytes); err != nil {
 			return nil, err
 		}
@@ -94,7 +97,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	sysEnumsPage := pages[SysEnumsPageID]
 	for _, et := range c.enumTypes {
 		for valueIndex, valueString := range et.Values {
-			rowBytes := encodeSysEnumsRow(et.EnumID, uint16(valueIndex), et.Name, valueString)
+			rowBytes := encodeSysEnumsRow(rowBuf[:], et.EnumID, uint16(valueIndex), et.Name, valueString)
 			if _, err := sysEnumsPage.Insert(rowBytes); err != nil {
 				return nil, err
 			}
@@ -133,18 +136,25 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
+	// Load sys_tables (Page 2)
+	sysTablesPage := pages[SysTablesPageID]
+	tableSlots := sysTablesPage.SlotCount()
+
+	// Pre-read slot counts to size initial capacities
+	sysColumnsPage := pages[SysColumnsPageID]
+	colSlots := sysColumnsPage.SlotCount()
+	sysIndexesPage := pages[SysIndexesPageID]
+	idxSlots := sysIndexesPage.SlotCount()
+
 	cat := &Catalog{
 		arena:   make([]byte, 0, 4096),
-		tables:  make([]TableSchema, 0, 32),
-		columns: make([]ColumnSchema, 0, 128),
-		indexes: make([]IndexSchema, 0, 32),
+		tables:  make([]TableSchema, 0, tableSlots),
+		columns: make([]ColumnSchema, 0, colSlots),
+		indexes: make([]IndexSchema, 0, idxSlots),
 	}
 
 	var maxTableID uint32
 
-	// Load sys_tables (Page 2)
-	sysTablesPage := pages[SysTablesPageID]
-	tableSlots := sysTablesPage.SlotCount()
 	for i := range tableSlots {
 		row, err := sysTablesPage.Get(i)
 		if err != nil {
@@ -154,7 +164,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		tableID, name, rootPageID, _, err := decodeSysTablesRow(row)
+		tableID, nameBytes, rootPageID, _, err := decodeSysTablesRow(row)
 		if err != nil {
 			return nil, err
 		}
@@ -163,11 +173,11 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		if err != nil {
 			return nil, err
 		}
-		nameLen, err := safeUint16(len(name))
+		nameLen, err := safeUint16(len(nameBytes))
 		if err != nil {
 			return nil, err
 		}
-		cat.arena = append(cat.arena, name...)
+		cat.arena = append(cat.arena, nameBytes...)
 
 		cat.tables = append(cat.tables, TableSchema{
 			TableID:     tableID,
@@ -184,8 +194,6 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	}
 
 	// Load sys_columns (Page 3)
-	sysColumnsPage := pages[SysColumnsPageID]
-	colSlots := sysColumnsPage.SlotCount()
 	for i := range colSlots {
 		row, err := sysColumnsPage.Get(i)
 		if err != nil {
@@ -195,7 +203,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		tableID, colID, name, typeID, isNullable, fieldOffset, err := decodeSysColumnsRow(row)
+		tableID, colID, cNameBytes, typeID, isNullable, fieldOffset, err := decodeSysColumnsRow(row)
 		if err != nil {
 			return nil, err
 		}
@@ -204,11 +212,11 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		if err != nil {
 			return nil, err
 		}
-		cNameLen, err := safeUint16(len(name))
+		cNameLen, err := safeUint16(len(cNameBytes))
 		if err != nil {
 			return nil, err
 		}
-		cat.arena = append(cat.arena, name...)
+		cat.arena = append(cat.arena, cNameBytes...)
 
 		cat.columns = append(cat.columns, ColumnSchema{
 			TableID:     tableID,
@@ -230,7 +238,6 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		for j := range cat.columns {
 			if cat.columns[j].TableID == tbl.TableID {
 				if !found {
-
 					start = uint16(j)
 					found = true
 				}
@@ -242,8 +249,6 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	}
 
 	// Load sys_indexes (Page 4)
-	sysIndexesPage := pages[SysIndexesPageID]
-	idxSlots := sysIndexesPage.SlotCount()
 	for i := range idxSlots {
 		row, err := sysIndexesPage.Get(i)
 		if err != nil {
@@ -253,7 +258,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		indexID, tableID, name, rootPageID, isUnique, err := decodeSysIndexesRow(row)
+		indexID, tableID, idxNameBytes, rootPageID, isUnique, err := decodeSysIndexesRow(row)
 		if err != nil {
 			return nil, err
 		}
@@ -262,11 +267,11 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		if err != nil {
 			return nil, err
 		}
-		idxNameLen, err := safeUint16(len(name))
+		idxNameLen, err := safeUint16(len(idxNameBytes))
 		if err != nil {
 			return nil, err
 		}
-		cat.arena = append(cat.arena, name...)
+		cat.arena = append(cat.arena, idxNameBytes...)
 
 		cat.indexes = append(cat.indexes, IndexSchema{
 			IndexID:    indexID,
@@ -389,10 +394,21 @@ func LoadCatalog(io storage.IO) (*Catalog, error) {
 
 // Row encoding & decoding helpers
 
-func encodeSysTablesRow(tableID uint32, name string, rootPageID uint32, createdTZ TimestampTZ) ([]byte, error) {
+func encodeSysTablesRow(
+	dst []byte,
+	tableID uint32,
+	name []byte,
+	rootPageID uint32,
+	createdTZ TimestampTZ,
+) ([]byte, error) {
 	nameLen := len(name)
 	rowLen := 4 + 26 + nameLen
-	buf := make([]byte, rowLen)
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
 
 	// Header: 1B flags (0x01 Live), 1B nulls (0x00), 2B var end-offsets
 	buf[0] = 0x01
@@ -411,47 +427,53 @@ func encodeSysTablesRow(tableID uint32, name string, rootPageID uint32, createdT
 	return buf, nil
 }
 
-func decodeSysTablesRow(row []byte) (tableID uint32, name string, rootPageID uint32, createdTZ TimestampTZ, err error) {
+func decodeSysTablesRow(row []byte) (tableID uint32, name []byte, rootPageID uint32, createdTZ TimestampTZ, err error) {
 	if len(row) < 30 {
-		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 	if row[0] != 0x01 {
-		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 
 	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
 	if len(row) < 30+nameLen {
-		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 
 	rawTableID := binary.LittleEndian.Uint64(row[4:12])
 	rawRootPageID := binary.LittleEndian.Uint64(row[12:20])
 	if rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
-		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 	tableID = uint32(rawTableID)
 	rootPageID = uint32(rawRootPageID)
 
 	createdTZ, err = DecodeTimestampTZ(row[20:30])
 	if err != nil {
-		return 0, "", 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 
-	name = string(row[30 : 30+nameLen])
+	name = row[30 : 30+nameLen]
 	return tableID, name, rootPageID, createdTZ, nil
 }
 
 func encodeSysColumnsRow(
+	dst []byte,
 	tableID uint32,
 	colID uint16,
-	name string,
+	name []byte,
 	typeID TypeID,
 	isNullable bool,
 	fieldOffset uint16,
 ) []byte {
 	nameLen := len(name)
 	rowLen := 4 + 33 + nameLen
-	buf := make([]byte, rowLen)
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
 
 	buf[0] = 0x01
 	buf[1] = 0x00
@@ -473,17 +495,17 @@ func encodeSysColumnsRow(
 
 func decodeSysColumnsRow(
 	row []byte,
-) (tableID uint32, colID uint16, name string, typeID TypeID, isNullable bool, fieldOffset uint16, err error) {
+) (tableID uint32, colID uint16, name []byte, typeID TypeID, isNullable bool, fieldOffset uint16, err error) {
 	if len(row) < 37 {
-		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
 	}
 	if row[0] != 0x01 {
-		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
 	}
 
 	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
 	if len(row) < 37+nameLen {
-		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
 	}
 
 	rawTableID := binary.LittleEndian.Uint64(row[4:12])
@@ -492,7 +514,7 @@ func decodeSysColumnsRow(
 	rawFieldOffset := binary.LittleEndian.Uint64(row[29:37])
 	if rawTableID > math.MaxUint32 || rawColID > math.MaxUint16 ||
 		rawTypeID > math.MaxUint16 || rawFieldOffset > math.MaxUint16 {
-		return 0, 0, "", 0, false, 0, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
 	}
 	tableID = uint32(rawTableID)
 	colID = uint16(rawColID)
@@ -500,14 +522,19 @@ func decodeSysColumnsRow(
 	isNullable = row[28] == 0x01
 	fieldOffset = uint16(rawFieldOffset)
 
-	name = string(row[37 : 37+nameLen])
+	name = row[37 : 37+nameLen]
 	return tableID, colID, name, typeID, isNullable, fieldOffset, nil
 }
 
-func encodeSysIndexesRow(indexID, tableID uint32, name string, rootPageID uint32, isUnique bool) []byte {
+func encodeSysIndexesRow(dst []byte, indexID, tableID uint32, name []byte, rootPageID uint32, isUnique bool) []byte {
 	nameLen := len(name)
 	rowLen := 4 + 25 + nameLen
-	buf := make([]byte, rowLen)
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
 
 	buf[0] = 0x01
 	buf[1] = 0x00
@@ -528,49 +555,55 @@ func encodeSysIndexesRow(indexID, tableID uint32, name string, rootPageID uint32
 
 func decodeSysIndexesRow(
 	row []byte,
-) (indexID, tableID uint32, name string, rootPageID uint32, isUnique bool, err error) {
+) (indexID, tableID uint32, name []byte, rootPageID uint32, isUnique bool, err error) {
 	if len(row) < 29 {
-		return 0, 0, "", 0, false, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, ErrCorruptedCatalog
 	}
 	if row[0] != 0x01 {
-		return 0, 0, "", 0, false, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, ErrCorruptedCatalog
 	}
 
 	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
 	if len(row) < 29+nameLen {
-		return 0, 0, "", 0, false, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, ErrCorruptedCatalog
 	}
 
 	rawIndexID := binary.LittleEndian.Uint64(row[4:12])
 	rawTableID := binary.LittleEndian.Uint64(row[12:20])
 	rawRootPageID := binary.LittleEndian.Uint64(row[20:28])
 	if rawIndexID > math.MaxUint32 || rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
-		return 0, 0, "", 0, false, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, ErrCorruptedCatalog
 	}
 	indexID = uint32(rawIndexID)
 	tableID = uint32(rawTableID)
 	rootPageID = uint32(rawRootPageID)
 	isUnique = row[28] == 0x01
 
-	name = string(row[29 : 29+nameLen])
+	name = row[29 : 29+nameLen]
 	return indexID, tableID, name, rootPageID, isUnique, nil
 }
 
-func encodeSysTypesRow(typeID TypeID, name string, fields []ColumnDef) []byte {
+func encodeSysTypesRow(dst []byte, typeID TypeID, name string, fields []ColumnDef) []byte {
 	encodedFields := encodeCompositeFieldDefs(fields)
-	combined := name + "\x00" + encodedFields
-	nameLen := len(combined)
-	rowLen := 4 + 16 + nameLen
-	buf := make([]byte, rowLen)
+	combinedLen := len(name) + 1 + len(encodedFields)
+	rowLen := 4 + 16 + combinedLen
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
 
 	buf[0] = 0x01
 	buf[1] = 0x00
-	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(combinedLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(typeID))
 	binary.LittleEndian.PutUint64(buf[12:20], uint64(len(fields)))
 
-	copy(buf[20:], combined)
+	copy(buf[20:], name)
+	buf[20+len(name)] = 0x00
+	copy(buf[20+len(name)+1:], encodedFields)
 	return buf
 }
 
@@ -627,5 +660,5 @@ func (c *Catalog) IndexName(idx *IndexSchema) string {
 	if start >= arenaLen || end > arenaLen {
 		return ""
 	}
-	return string(c.arena[idx.NameOffset:end])
+	return string(c.arena[start:end])
 }
