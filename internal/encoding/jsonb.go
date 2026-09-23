@@ -327,7 +327,8 @@ func JSONBGet(bin []byte, targetKey string) ([]byte, error) {
 	}
 
 	numPairs := int(binary.LittleEndian.Uint16(bin[3:5]))
-	if 5+numPairs*8 > totalLen {
+	payloadStart := 5 + numPairs*8
+	if payloadStart > totalLen {
 		return nil, ErrInvalidJSONB
 	}
 
@@ -336,7 +337,7 @@ func JSONBGet(bin []byte, targetKey string) ([]byte, error) {
 		dirPos := 5 + i*8
 		keyOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
 		keyLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		if keyOff+keyLen > totalLen {
+		if keyOff < payloadStart || keyOff+keyLen > totalLen {
 			return true
 		}
 		key := string(bin[keyOff : keyOff+keyLen])
@@ -347,15 +348,13 @@ func JSONBGet(bin []byte, targetKey string) ([]byte, error) {
 		dirPos := 5 + idx*8
 		keyOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
 		keyLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		if keyOff+keyLen > totalLen {
+		valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
+		valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
+		if keyOff < payloadStart || keyOff+keyLen > totalLen ||
+			valOff < payloadStart || valOff+valLen > totalLen {
 			return nil, ErrInvalidJSONB
 		}
 		if string(bin[keyOff:keyOff+keyLen]) == targetKey {
-			valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
-			valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
-			if valOff+valLen > totalLen {
-				return nil, ErrInvalidJSONB
-			}
 			return bin[valOff : valOff+valLen], nil
 		}
 	}
@@ -379,18 +378,18 @@ func JSONBGetIndex(bin []byte, index int) ([]byte, error) {
 	}
 
 	elemCount := int(binary.LittleEndian.Uint16(bin[3:5]))
+	payloadStart := 5 + elemCount*4
+	if payloadStart > totalLen {
+		return nil, ErrInvalidJSONB
+	}
 	if index < 0 || index >= elemCount {
 		return nil, ErrJSONBIndexOutOfBounds
 	}
 
 	dirPos := 5 + index*4
-	if dirPos+4 > totalLen {
-		return nil, ErrInvalidJSONB
-	}
-
 	elemOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
 	elemLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-	if elemOff+elemLen > totalLen {
+	if elemOff < payloadStart || elemOff+elemLen > totalLen {
 		return nil, ErrInvalidJSONB
 	}
 
@@ -404,14 +403,22 @@ func JSONBToJSON(bin []byte) ([]byte, error) {
 	}
 
 	var b strings.Builder
-	if err := renderJSONB(&b, bin); err != nil {
+	if err := renderJSONB(&b, bin, 0); err != nil {
 		return nil, err
 	}
 	return []byte(b.String()), nil
 }
 
+// jsonbMaxRenderDepth bounds container recursion in renderJSONB. Legitimate
+// payloads cannot exceed this (each nesting level costs >= 5 payload bytes of
+// a 65535-byte container), so exceeding it implies a self-referential cycle.
+const jsonbMaxRenderDepth = 1024
+
 // renderJSONB recursively writes formatted JSON into builder b.
-func renderJSONB(b *strings.Builder, bin []byte) error {
+func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
+	if depth > jsonbMaxRenderDepth {
+		return ErrInvalidJSONB
+	}
 	if len(bin) == 0 {
 		return ErrBufferTooSmall
 	}
@@ -454,21 +461,21 @@ func renderJSONB(b *strings.Builder, bin []byte) error {
 		if !utf8.Valid(strBytes) {
 			return ErrInvalidUTF8
 		}
-		b.WriteString(strconv.Quote(string(strBytes)))
+		writeJSONString(b, string(strBytes))
 		return nil
 
 	case JSONBTypeArray:
-		return renderArray(b, bin)
+		return renderArray(b, bin, depth)
 
 	case JSONBTypeObject:
-		return renderObject(b, bin)
+		return renderObject(b, bin, depth)
 
 	default:
 		return ErrInvalidJSONB
 	}
 }
 
-func renderArray(b *strings.Builder, bin []byte) error {
+func renderArray(b *strings.Builder, bin []byte, depth int) error {
 	if len(bin) < 5 {
 		return ErrBufferTooSmall
 	}
@@ -477,7 +484,8 @@ func renderArray(b *strings.Builder, bin []byte) error {
 		return ErrBufferTooSmall
 	}
 	elemCount := int(binary.LittleEndian.Uint16(bin[3:5]))
-	if 5+elemCount*4 > totalLen {
+	payloadStart := 5 + elemCount*4
+	if payloadStart > totalLen {
 		return ErrInvalidJSONB
 	}
 
@@ -489,10 +497,12 @@ func renderArray(b *strings.Builder, bin []byte) error {
 		dirPos := 5 + i*4
 		elemOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
 		elemLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		if elemOff+elemLen > totalLen {
+		// Elements must live entirely within the payload region; an offset into
+		// the container's own header would make rendering self-referential.
+		if elemOff < payloadStart || elemOff+elemLen > totalLen {
 			return ErrInvalidJSONB
 		}
-		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen]); err != nil {
+		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1); err != nil {
 			return err
 		}
 	}
@@ -500,7 +510,52 @@ func renderArray(b *strings.Builder, bin []byte) error {
 	return nil
 }
 
-func renderObject(b *strings.Builder, bin []byte) error {
+// writeJSONString writes s into b as a JSON string literal with JSON-compliant
+// escaping. Unlike strconv.Quote (which emits Go escapes such as \x7f that are
+// INVALID in JSON), control characters are escaped as \u00XX and only the
+// standard JSON short escapes (\" \\ \b \f \n \r \t) are used. s must be
+// valid UTF-8 (callers validate).
+func writeJSONString(b *strings.Builder, s string) {
+	b.WriteByte('"')
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			i++
+			switch c {
+			case '"':
+				b.WriteString(`\"`)
+			case '\\':
+				b.WriteString(`\\`)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\f':
+				b.WriteString(`\f`)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				if c < 0x20 || c == 0x7f {
+					b.WriteString(`\u00`)
+					const hex = "0123456789abcdef"
+					b.WriteByte(hex[c>>4])
+					b.WriteByte(hex[c&0xf])
+				} else {
+					b.WriteByte(c)
+				}
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteRune(r)
+		i += size
+	}
+	b.WriteByte('"')
+}
+
+func renderObject(b *strings.Builder, bin []byte, depth int) error {
 	if len(bin) < 5 {
 		return ErrBufferTooSmall
 	}
@@ -509,7 +564,8 @@ func renderObject(b *strings.Builder, bin []byte) error {
 		return ErrBufferTooSmall
 	}
 	numPairs := int(binary.LittleEndian.Uint16(bin[3:5]))
-	if 5+numPairs*8 > totalLen {
+	payloadStart := 5 + numPairs*8
+	if payloadStart > totalLen {
 		return ErrInvalidJSONB
 	}
 
@@ -524,14 +580,20 @@ func renderObject(b *strings.Builder, bin []byte) error {
 		valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
 		valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
 
-		if keyOff+keyLen > totalLen || valOff+valLen > totalLen {
+		// Keys and values must live entirely within the payload region; offsets
+		// into the container's own header would make rendering self-referential.
+		if keyOff < payloadStart || keyOff+keyLen > totalLen ||
+			valOff < payloadStart || valOff+valLen > totalLen {
 			return ErrInvalidJSONB
 		}
 
-		keyStr := string(bin[keyOff : keyOff+keyLen])
-		b.WriteString(strconv.Quote(keyStr))
+		keyBytes := bin[keyOff : keyOff+keyLen]
+		if !utf8.Valid(keyBytes) {
+			return ErrInvalidUTF8
+		}
+		writeJSONString(b, string(keyBytes))
 		b.WriteString(": ")
-		if err := renderJSONB(b, bin[valOff:valOff+valLen]); err != nil {
+		if err := renderJSONB(b, bin[valOff:valOff+valLen], depth+1); err != nil {
 			return err
 		}
 	}

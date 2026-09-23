@@ -2,6 +2,7 @@ package encoding
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -313,6 +314,71 @@ func TestJSONB_ColumnFormatRoundTrip(t *testing.T) {
 	expected := `{"code": 200, "status": "ok"}`
 	if string(jsonOut) != expected {
 		t.Errorf("jsonOut = %q, expected %q", string(jsonOut), expected)
+	}
+}
+
+// TestJSONB_RenderEscapingAndSelfReference locks in two fuzz findings:
+//
+//  1. JSONBToJSON must emit JSON-compliant escapes: strconv.Quote's Go escapes
+//     (e.g. \x7f) are INVALID JSON, so control characters must be rendered as
+//     \u00XX and the rendered form must re-encode cleanly.
+//  2. Container offsets pointing into their own header (offset < payloadStart)
+//     previously caused infinite recursion (stack overflow) in the render path.
+//     Such payloads must be rejected with ErrInvalidJSONB.
+func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
+	// 1. Control characters in keys and values escape as \uXXXX.
+	bin, err := EncodeJSONB([]byte(`{"\u007f": "line\nbreak"}`))
+	if err != nil {
+		t.Fatalf("EncodeJSONB failed: %v", err)
+	}
+	rendered, err := JSONBToJSON(bin)
+	if err != nil {
+		t.Fatalf("JSONBToJSON failed: %v", err)
+	}
+	if !strings.Contains(string(rendered), `\u007f`) {
+		t.Errorf("expected \\u007f escape in rendered output, got %q", rendered)
+	}
+	if strings.Contains(string(rendered), "\\x") {
+		t.Errorf("rendered output contains invalid JSON \\x escape: %q", rendered)
+	}
+
+	// Rendered output must be re-encodable (the exact fuzz finding).
+	if _, err := EncodeJSONB(rendered); err != nil {
+		t.Fatalf("re-encode of rendered JSON failed: %v (rendered: %q)", err, rendered)
+	}
+
+	// 2. Self-referential array: element offset 0 points at the container's own
+	// header, which previously caused infinite recursion (stack overflow).
+	hostileArr := []byte{
+		0x05,       // JSONBTypeArray
+		0x30, 0x00, // totalLen = 48
+		0x05, 0x00, // elemCount = 5
+		0x00, 0x00, 0x00, 0x00, // elem[0]: off 0, len 0  (header overlap)
+		0x00, 0x00, 0x1f, 0x00, // elem[1]: off 0, len 31 (header overlap, cycle)
+	}
+	hostileArr = append(hostileArr, make([]byte, 40)...)
+	if _, err := JSONBToJSON(hostileArr); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB for self-referential array, got %v", err)
+	}
+
+	// Self-referential object: key/value offsets into the header.
+	hostileObj := []byte{
+		0x06,       // JSONBTypeObject
+		0x18, 0x00, // totalLen = 24
+		0x01, 0x00, // numPairs = 1
+		0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, // key off 0, val off 0 (header overlap)
+	}
+	hostileObj = append(hostileObj, make([]byte, 16)...)
+	if _, err := JSONBToJSON(hostileObj); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB for self-referential object, got %v", err)
+	}
+
+	// Accessors must also reject header-overlapping offsets.
+	if _, err := JSONBGet(hostileObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from JSONBGet, got %v", err)
+	}
+	if _, err := JSONBGetIndex(hostileArr, 1); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from JSONBGetIndex, got %v", err)
 	}
 }
 
