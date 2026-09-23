@@ -286,3 +286,38 @@ func TestParseAdminStatements(t *testing.T) {
 		})
 	}
 }
+
+// TestParseStatements_SeparatorOnlyInput locks in the fuzz-calibrated contract:
+// input whose tokens are all separators (pipes/newlines) or comments parses to
+// zero statements with nil error, and trailing separators after valid statements
+// are tolerated. Non-separator tokens must always parse or error — never drop.
+func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
+	// Separator-only and comment-only inputs legitimately yield zero statements.
+	// Note "||" is a single TokenOr (logical OR), not two pipes, so it is NOT a
+	// separator — it belongs in the rejected list below.
+	for _, input := range []string{"", "   ", "\n\n", "# just a comment", "|", "| | |", "\n|\n"} {
+		stmts, err := ParseStatements(input)
+		if err != nil {
+			t.Errorf("ParseStatements(%q) unexpected error: %v", input, err)
+		}
+		if len(stmts) != 0 {
+			t.Errorf("ParseStatements(%q) expected 0 statements, got %d", input, len(stmts))
+		}
+	}
+
+	// Non-separator tokens must be rejected, not silently dropped.
+	for _, input := range []string{"||", "| garbage"} {
+		if _, err := ParseStatements(input); err == nil {
+			t.Errorf("ParseStatements(%q) expected error for non-separator token, got nil", input)
+		}
+	}
+
+	// Trailing separators after valid statements are tolerated.
+	stmts, err := ParseStatements("begin\n|")
+	if err != nil {
+		t.Errorf("ParseStatements with trailing separator unexpected error: %v", err)
+	}
+	if len(stmts) != 1 {
+		t.Errorf("expected 1 statement, got %d", len(stmts))
+	}
+}

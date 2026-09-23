@@ -23,6 +23,9 @@ func ParseStatement(input string) (Statement, error) {
 }
 
 // ParseStatements parses one or more PRQL statements from the input string.
+// An input whose tokens are all separators (pipes/newlines/comments) yields a
+// nil error with zero statements; any non-separator token is either parsed
+// into a statement or reported as an error — tokens are never silently dropped.
 func ParseStatements(input string) ([]Statement, error) {
 	tokens, err := TokenizeAll(input)
 	if err != nil {
