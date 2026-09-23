@@ -292,7 +292,15 @@ func (l *Lexer) NextToken() (Token, error) {
 
 	if isIdentStart(l.ch) {
 		identLit := l.readIdentifier()
-		lower := strings.ToLower(identLit)
+		// Fast path: identifiers are conventionally already lowercase; only
+		// pay for strings.ToLower when an uppercase rune is present.
+		lower := identLit
+		for _, r := range identLit {
+			if unicode.ToLower(r) != r {
+				lower = strings.ToLower(identLit)
+				break
+			}
+		}
 		tokType := LookupKeyword(lower)
 		return Token{Type: tokType, Literal: lower, Pos: startPos}, nil
 	}
@@ -317,39 +325,58 @@ func (l *Lexer) skipComment() {
 
 func (l *Lexer) readString(quote rune) (string, error) {
 	l.readRune() // consume opening quote
-	var b strings.Builder
+	start := l.pos
+
+	// Scan for the closing quote, tracking whether escapes appear.
 	for l.ch != quote {
 		if l.ch == 0 {
 			return "", ErrUnterminatedString
 		}
 		if l.ch == '\\' {
-			l.readRune()
-			switch l.ch {
-			case 'n':
-				b.WriteByte('\n')
-			case 'r':
-				b.WriteByte('\r')
-			case 't':
-				b.WriteByte('\t')
-			case '\\':
-				b.WriteByte('\\')
-			case '\'':
-				b.WriteByte('\'')
-			case '"':
-				b.WriteByte('"')
-			case 0:
-				return "", ErrUnterminatedString
-			default:
+			// Slow path: escapes require rewriting, so decode the remainder
+			// through a builder, prefixed with the raw run scanned so far.
+			var b strings.Builder
+			b.WriteString(l.input[start:l.pos])
+			for l.ch != quote {
+				if l.ch == 0 {
+					return "", ErrUnterminatedString
+				}
+				if l.ch == '\\' {
+					l.readRune()
+					switch l.ch {
+					case 'n':
+						b.WriteByte('\n')
+					case 'r':
+						b.WriteByte('\r')
+					case 't':
+						b.WriteByte('\t')
+					case '\\':
+						b.WriteByte('\\')
+					case '\'':
+						b.WriteByte('\'')
+					case '"':
+						b.WriteByte('"')
+					case 0:
+						return "", ErrUnterminatedString
+					default:
+						b.WriteRune(l.ch)
+					}
+					l.readRune()
+					continue
+				}
 				b.WriteRune(l.ch)
+				l.readRune()
 			}
-			l.readRune()
-			continue
+			l.readRune() // consume closing quote
+			return b.String(), nil
 		}
-		b.WriteRune(l.ch)
 		l.readRune()
 	}
+
+	// Fast path: no escapes — return a zero-copy slice of the input.
+	lit := l.input[start:l.pos]
 	l.readRune() // consume closing quote
-	return b.String(), nil
+	return lit, nil
 }
 
 func (l *Lexer) readNumber() string {
@@ -391,7 +418,9 @@ func isDateChar(ch rune) bool {
 // TokenizeAll is a helper that returns all non-EOF tokens or the first encountered error.
 func TokenizeAll(input string) ([]Token, error) {
 	l := NewLexer(input)
-	var tokens []Token
+	// Capacity hint: real-world queries average one token per ~3 input bytes.
+	// Preallocating avoids repeated slice-growth copies during scanning.
+	tokens := make([]Token, 0, 16+len(input)/3)
 	for {
 		tok, err := l.NextToken()
 		if err != nil {
