@@ -78,200 +78,237 @@ func JSONBIsNull(bin []byte) bool {
 
 // EncodeJSONB validates raw JSON, deduplicates object keys, sorts keys lexicographically,
 // and produces a binary JSONB representation.
+//
+// Encoding is single-pass: values are read directly from the json.Decoder token
+// stream and appended into one output buffer, avoiding the intermediate
+// map[string]any / []any unmarshal and a separate json.Valid pre-parse.
 func EncodeJSONB(rawJSON []byte) ([]byte, error) {
-	if err := ValidateJSON(rawJSON); err != nil {
-		return nil, err
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		return nil, ErrInvalidJSON
 	}
 
 	decoder := json.NewDecoder(bytes.NewReader(rawJSON))
 	decoder.UseNumber()
 
-	var val any
-	if err := decoder.Decode(&val); err != nil {
+	buf, err := appendStreamValue(make([]byte, 0, 128), decoder)
+	if err != nil {
+		return nil, err
+	}
+	// Reject any trailing content after the single top-level JSON value
+	// (equivalent to the json.Valid pre-check, without a second full parse).
+	if decoder.More() {
 		return nil, ErrInvalidJSON
 	}
-
-	return encodeValue(val)
+	return buf, nil
 }
 
-// encodeValue recursively encodes an unmarshaled JSON value into binary JSONB.
-func encodeValue(val any) ([]byte, error) {
-	if val == nil {
-		return []byte{byte(JSONBTypeNull)}, nil
+// kvPair tracks where an object member's encoded value landed in the scratch buffer.
+type kvPair struct {
+	key        string
+	start, end int
+}
+
+// appendStreamValue encodes the next value from the decoder stream into dst.
+func appendStreamValue(dst []byte, dec *json.Decoder) ([]byte, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, ErrInvalidJSON
 	}
+	return appendTokenValue(dst, dec, tok)
+}
 
-	switch v := val.(type) {
-	case bool:
-		if v {
-			return []byte{byte(JSONBTypeTrue)}, nil
+// appendTokenValue encodes one scalar or container value into dst.
+func appendTokenValue(dst []byte, dec *json.Decoder, tok json.Token) ([]byte, error) {
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			return appendStreamObject(dst, dec)
+		case '[':
+			return appendStreamArray(dst, dec)
+		default:
+			return nil, ErrInvalidJSON
 		}
-		return []byte{byte(JSONBTypeFalse)}, nil
-
+	case string:
+		if len(t) > math.MaxUint16 {
+			return nil, ErrVarLengthTooLarge
+		}
+		dst = append(dst, byte(JSONBTypeString))
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(len(t)))
+		return append(dst, t...), nil
 	case json.Number:
-		f, err := v.Float64()
+		f, err := t.Float64()
 		if err != nil {
 			return nil, ErrInvalidJSON
 		}
-		buf := make([]byte, 9)
-		buf[0] = byte(JSONBTypeNumber)
-		binary.LittleEndian.PutUint64(buf[1:9], math.Float64bits(f))
-		return buf, nil
-
+		dst = append(dst, byte(JSONBTypeNumber))
+		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(f)), nil
 	case float64:
-		buf := make([]byte, 9)
-		buf[0] = byte(JSONBTypeNumber)
-		binary.LittleEndian.PutUint64(buf[1:9], math.Float64bits(v))
-		return buf, nil
-
-	case string:
-		if len(v) > math.MaxUint16 {
-			return nil, ErrVarLengthTooLarge
+		dst = append(dst, byte(JSONBTypeNumber))
+		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(t)), nil
+	case bool:
+		if t {
+			return append(dst, byte(JSONBTypeTrue)), nil
 		}
-		buf := make([]byte, 3+len(v))
-		buf[0] = byte(JSONBTypeString)
-		binary.LittleEndian.PutUint16(buf[1:3], uint16(len(v)))
-		copy(buf[3:], v)
-		return buf, nil
-
-	case []any:
-		return encodeArray(v)
-
-	case map[string]any:
-		return encodeObject(v)
-
+		return append(dst, byte(JSONBTypeFalse)), nil
+	case nil:
+		return append(dst, byte(JSONBTypeNull)), nil
 	default:
 		return nil, ErrInvalidJSON
 	}
 }
 
-// encodeArray serializes a slice of JSON values into JSONBTypeArray format with an element directory.
-func encodeArray(arr []any) ([]byte, error) {
-	if len(arr) > math.MaxUint16 {
-		return nil, ErrVarLengthTooLarge
-	}
-
-	elemCount := len(arr)
-	encodedElems := make([][]byte, elemCount)
-	for i, elem := range arr {
-		encoded, err := encodeValue(elem)
+// appendStreamObject reads object members from the decoder stream, encoding each
+// value into the tail of dst, then assembles the sorted-key JSONB object layout.
+func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
+	base := len(dst)
+	var pairs []kvPair
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, ErrInvalidJSON
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, ErrInvalidJSON
+		}
+		start := len(dst)
+		dst, err = appendStreamValue(dst, dec)
 		if err != nil {
 			return nil, err
 		}
-		encodedElems[i] = encoded
+		pairs = append(pairs, kvPair{key: key, start: start, end: len(dst)})
 	}
-
-	// Layout:
-	// 1 byte: JSONBTypeArray (0x05)
-	// 2 bytes: total container length
-	// 2 bytes: elemCount
-	// elemCount * 4 bytes: directory [offset uint16, len uint16]
-	// elements payload
-	dirSize := elemCount * 4
-	payloadStart := 5 + dirSize
-
-	currentOffset := payloadStart
-	for _, e := range encodedElems {
-		currentOffset += len(e)
-	}
-
-	if currentOffset > math.MaxUint16 {
-		return nil, ErrVarLengthTooLarge
-	}
-
-	buf := make([]byte, currentOffset)
-	buf[0] = byte(JSONBTypeArray)
-
-	binary.LittleEndian.PutUint16(buf[1:3], uint16(currentOffset))
-	binary.LittleEndian.PutUint16(buf[3:5], uint16(elemCount))
-
-	offset := payloadStart
-	for i, e := range encodedElems {
-		dirPos := 5 + i*4
-		binary.LittleEndian.PutUint16(buf[dirPos:dirPos+2], uint16(offset))
-		binary.LittleEndian.PutUint16(buf[dirPos+2:dirPos+4], uint16(len(e)))
-		copy(buf[offset:offset+len(e)], e)
-		offset += len(e)
-	}
-
-	return buf, nil
-}
-
-type objPair struct {
-	key string
-	val []byte
-}
-
-// encodeObject serializes a JSON object into JSONBTypeObject format with sorted keys and a directory.
-func encodeObject(obj map[string]any) ([]byte, error) {
-	if len(obj) > math.MaxUint16 {
-		return nil, ErrVarLengthTooLarge
-	}
-
-	// Extract and sort keys lexicographically (PostgreSQL compatibility)
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	pairs := make([]objPair, 0, len(keys))
-	for _, k := range keys {
-		encVal, err := encodeValue(obj[k])
-		if err != nil {
-			return nil, err
-		}
-		pairs = append(pairs, objPair{key: k, val: encVal})
+	if _, err := dec.Token(); err != nil { // consume '}'
+		return nil, ErrInvalidJSON
 	}
 
 	numPairs := len(pairs)
-	// Layout:
-	// 1 byte: JSONBTypeObject (0x06)
-	// 2 bytes: total container length
-	// 2 bytes: numPairs
-	// numPairs * 8 bytes: directory [keyOffset uint16, keyLen uint16, valOffset uint16, valLen uint16]
-	// keys & values payload
-	dirSize := numPairs * 8
-	payloadStart := 5 + dirSize
-
-	currentOffset := payloadStart
-	for _, p := range pairs {
-		if len(p.key) > math.MaxUint16 {
-			return nil, ErrVarLengthTooLarge
-		}
-		currentOffset += len(p.key) + len(p.val)
-	}
-
-	if currentOffset > math.MaxUint16 {
+	if numPairs > math.MaxUint16 {
 		return nil, ErrVarLengthTooLarge
 	}
 
-	buf := make([]byte, currentOffset)
-	buf[0] = byte(JSONBTypeObject)
+	// Sort member indices by key (stable), keeping the last occurrence of
+	// duplicate keys to match map-dedup semantics.
+	idx := make([]int, numPairs)
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return pairs[idx[a]].key < pairs[idx[b]].key })
 
-	binary.LittleEndian.PutUint16(buf[1:3], uint16(currentOffset))
-	binary.LittleEndian.PutUint16(buf[3:5], uint16(numPairs))
+	kept := idx[:0:0]
+	for r := 0; r < numPairs; {
+		e := r
+		for e+1 < numPairs && pairs[idx[e+1]].key == pairs[idx[r]].key {
+			e++
+		}
+		kept = append(kept, idx[e])
+		r = e + 1
+	}
+
+	dirSize := len(kept) * 8
+	payloadStart := 5 + dirSize
+	total := payloadStart
+	for _, pi := range kept {
+		p := &pairs[pi]
+		if len(p.key) > math.MaxUint16 {
+			return nil, ErrVarLengthTooLarge
+		}
+		total += len(p.key) + (p.end - p.start)
+	}
+	if total > math.MaxUint16 {
+		return nil, ErrVarLengthTooLarge
+	}
+
+	out := make([]byte, 0, len(dst[:base])+total)
+	out = append(out, dst[:base]...)
+	out = append(out, byte(JSONBTypeObject))
+	out = binary.LittleEndian.AppendUint16(out, uint16(total))
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(kept)))
+	dirStart := len(out)
+	for range kept {
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+	}
 
 	offset := payloadStart
-	for i, p := range pairs {
-		dirPos := 5 + i*8
-
+	for slot, pi := range kept {
+		p := &pairs[pi]
 		keyOff := offset
 		keyLen := len(p.key)
-		copy(buf[keyOff:keyOff+keyLen], p.key)
+		out = append(out, p.key...)
 		offset += keyLen
 
 		valOff := offset
-		valLen := len(p.val)
-		copy(buf[valOff:valOff+valLen], p.val)
+		valLen := p.end - p.start
+		out = append(out, dst[p.start:p.end]...)
 		offset += valLen
 
-		binary.LittleEndian.PutUint16(buf[dirPos:dirPos+2], uint16(keyOff))
-		binary.LittleEndian.PutUint16(buf[dirPos+2:dirPos+4], uint16(keyLen))
-		binary.LittleEndian.PutUint16(buf[dirPos+4:dirPos+6], uint16(valOff))
-		binary.LittleEndian.PutUint16(buf[dirPos+6:dirPos+8], uint16(valLen))
+		dirPos := dirStart + slot*8
+		binary.LittleEndian.PutUint16(out[dirPos:dirPos+2], uint16(keyOff))
+		binary.LittleEndian.PutUint16(out[dirPos+2:dirPos+4], uint16(keyLen))
+		binary.LittleEndian.PutUint16(out[dirPos+4:dirPos+6], uint16(valOff))
+		binary.LittleEndian.PutUint16(out[dirPos+6:dirPos+8], uint16(valLen))
+	}
+	return out, nil
+}
+
+// appendStreamArray reads array elements from the decoder stream, encoding each
+// into the tail of dst, then assembles the JSONB array layout.
+func appendStreamArray(dst []byte, dec *json.Decoder) ([]byte, error) {
+	base := len(dst)
+	type elemRef struct{ start, end int }
+	var elems []elemRef
+	for dec.More() {
+		start := len(dst)
+		var err error
+		dst, err = appendStreamValue(dst, dec)
+		if err != nil {
+			return nil, err
+		}
+		elems = append(elems, elemRef{start: start, end: len(dst)})
+	}
+	if _, err := dec.Token(); err != nil { // consume ']'
+		return nil, ErrInvalidJSON
 	}
 
-	return buf, nil
+	elemCount := len(elems)
+	if elemCount > math.MaxUint16 {
+		return nil, ErrVarLengthTooLarge
+	}
+	dirSize := elemCount * 4
+	payloadStart := 5 + dirSize
+
+	total := payloadStart
+	for _, e := range elems {
+		total += e.end - e.start
+	}
+	if total > math.MaxUint16 {
+		return nil, ErrVarLengthTooLarge
+	}
+
+	out := make([]byte, 0, len(dst[:base])+total)
+	out = append(out, dst[:base]...)
+	out = append(out, byte(JSONBTypeArray))
+	out = binary.LittleEndian.AppendUint16(out, uint16(total))
+	out = binary.LittleEndian.AppendUint16(out, uint16(elemCount))
+	dirStart := len(out)
+	for range elems {
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+	}
+
+	offset := payloadStart
+	for i, e := range elems {
+		dirPos := dirStart + i*4
+		binary.LittleEndian.PutUint16(out[dirPos:dirPos+2], uint16(offset))
+		binary.LittleEndian.PutUint16(out[dirPos+2:dirPos+4], uint16(e.end-e.start))
+		out = append(out, dst[e.start:e.end]...)
+		offset += e.end - e.start
+	}
+	return out, nil
 }
 
 // JSONBGet looks up a key in a JSONB object using O(log K) binary search on the sorted key directory.

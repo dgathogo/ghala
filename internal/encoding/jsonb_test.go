@@ -54,6 +54,46 @@ func TestJSONB_ValidateJSON(t *testing.T) {
 	}
 }
 
+// TestJSONB_EncodeRejectsInvalid ensures EncodeJSONB's single-pass validation
+// rejects the same malformed inputs as ValidateJSON (no separate pre-parse).
+func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
+	invalid := []string{
+		"",
+		"   ",
+		"foo",
+		"{",
+		`{"a": 1,}`,
+		"[1, 2,]",
+		`"unterminated`,
+		"undefined",
+		// Trailing content after a complete value must also be rejected.
+		`{} garbage`,
+		"123 456",
+		`{"a": 1} trailing`,
+	}
+
+	for _, s := range invalid {
+		if _, err := EncodeJSONB([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
+			t.Errorf("EncodeJSONB(%q) expected ErrInvalidJSON, got %v", s, err)
+		}
+	}
+
+	valid := []string{
+		"null",
+		"  true  ",
+		"0",
+		"[]",
+		"{}",
+		`{"a": 1, "b": "two"}`,
+		`{"nested": {"array": [null, false]}}`,
+	}
+	for _, s := range valid {
+		if _, err := EncodeJSONB([]byte(s)); err != nil {
+			t.Errorf("EncodeJSONB(%q) unexpectedly failed: %v", s, err)
+		}
+	}
+}
+
 func TestJSONB_RoundTripPrimitives(t *testing.T) {
 	tests := []struct {
 		name       string
