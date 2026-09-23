@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -150,6 +151,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		walWriter:    walWriter,
 		fm:           fm,
 		checkpointer: checkpointer,
+		stmtCache:    make(map[string]*prql.PipelineStmt, 64),
 	}
 	db.nextTxID.Store(1)
 	db.connCount.Store(1)
@@ -170,6 +172,13 @@ type Database struct {
 	closed       bool
 	connCount    atomic.Int64
 	nextTxID     atomic.Uint32
+
+	// stmtCache caches parsed PRQL pipeline ASTs keyed by query text,
+	// avoiding repeated lexing/parsing for hot queries. AST nodes are
+	// immutable during plan construction (caches on nodes are idempotent),
+	// so sharing a parsed statement across executions is safe.
+	stmtCacheMu sync.RWMutex
+	stmtCache   map[string]*prql.PipelineStmt
 }
 
 // IsClosed reports whether the database instance is closed.

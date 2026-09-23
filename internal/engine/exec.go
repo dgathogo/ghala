@@ -22,6 +22,39 @@ func checkContext(ctx context.Context) error {
 	}
 }
 
+// parsePipelineCached returns a parsed pipeline AST for the query text, reusing
+// a previously parsed AST when available. This skips tokenization and parsing
+// entirely for repeated queries (the dominant OLTP pattern).
+func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error) {
+	db.stmtCacheMu.RLock()
+	stmt, ok := db.stmtCache[query]
+	db.stmtCacheMu.RUnlock()
+	if ok {
+		return stmt, nil
+	}
+
+	stmt, err := prql.ParsePipeline(query)
+	if err != nil {
+		return nil, err
+	}
+
+	db.stmtCacheMu.Lock()
+	if db.stmtCache == nil {
+		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
+	}
+	// Bound the cache to avoid unbounded growth from unique query texts.
+	if len(db.stmtCache) >= 512 {
+		for k := range db.stmtCache {
+			delete(db.stmtCache, k)
+			break
+		}
+	}
+	db.stmtCache[query] = stmt
+	db.stmtCacheMu.Unlock()
+
+	return stmt, nil
+}
+
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
 func (db *Database) Query(ctx context.Context, query string, params ...any) (exec.Operator, error) {
 	if db.IsClosed() {
@@ -31,7 +64,7 @@ func (db *Database) Query(ctx context.Context, query string, params ...any) (exe
 		return nil, err
 	}
 
-	stmt, err := prql.ParsePipeline(query)
+	stmt, err := db.parsePipelineCached(query)
 	if err != nil {
 		return nil, err
 	}
