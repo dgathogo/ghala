@@ -389,6 +389,10 @@ func (sp *SlottedPage) Compact() error {
 	copy(tempBuf[:SlottedHeaderSize], sp.data[:SlottedHeaderSize])
 
 	slotCount := sp.SlotCount()
+	dirEnd := SlottedHeaderSize + int(slotCount)*SlotSize
+	if dirEnd > PageSize {
+		return ErrCorruptedPage
+	}
 	currPayloadPtr := uint16(PageSize)
 
 	for i := range slotCount {
@@ -399,6 +403,16 @@ func (sp *SlottedPage) Compact() error {
 			binary.LittleEndian.PutUint16(tempBuf[offset:offset+2], 0)
 			binary.LittleEndian.PutUint16(tempBuf[offset+2:offset+4], 0)
 			continue
+		}
+
+		// Validate slot bounds: live payloads must sit above the slot directory
+		// and inside the page. Hostile/corrupted directories (e.g. from a
+		// corrupted file) must fail cleanly instead of slicing out of bounds.
+		if int(slot.Offset) < dirEnd || int(slot.Offset)+int(slot.Length) > PageSize {
+			return ErrCorruptedPage
+		}
+		if currPayloadPtr < slot.Length {
+			return ErrCorruptedPage
 		}
 
 		currPayloadPtr -= slot.Length
