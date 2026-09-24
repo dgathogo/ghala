@@ -238,6 +238,8 @@ type ColumnSchema struct {
 	NameLen     uint16 // Length of column name in bytes
 	TypeID      TypeID // Data type identifier
 	IsNullable  bool   // Whether NULL values are permitted
+	IsPrimary   bool   // Primary key column
+	IsUnique    bool   // Unique constraint column
 	FieldOffset uint16 // Byte offset in physical fixed tuple or slot index
 }
 
@@ -256,4 +258,6 @@ type ColumnDef struct {
 	Name       string
 	TypeID     TypeID
 	IsNullable bool
+	IsPrimary  bool
+	IsUnique   bool
 }

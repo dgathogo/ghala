@@ -181,6 +181,8 @@ func (c *Catalog) addInternalTable(
 			NameLen:     cNameLen,
 			TypeID:      col.TypeID,
 			IsNullable:  col.IsNullable,
+			IsPrimary:   col.IsPrimary,
+			IsUnique:    col.IsUnique,
 			FieldOffset: fieldOffset,
 		})
 		fieldOffset += typeSize(col.TypeID)

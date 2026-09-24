@@ -1,9 +1,6 @@
 package catalog
 
 import (
-	"strconv"
-	"strings"
-
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -227,55 +224,4 @@ func IsCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) bool {
 	return nb.IsParentNull(mapping.ParentIndex)
 }
 
-// encodeCompositeFieldDefs encodes field definitions into a string format for
-// sys_types storage: id:name:typeid:notnull entries joined by ';'.
-func encodeCompositeFieldDefs(fields []CompositeField) string {
-	var sb strings.Builder
-	for i, f := range fields {
-		if i > 0 {
-			sb.WriteByte(';')
-		}
-		nullByte := byte('0')
-		if !f.NotNull {
-			nullByte = '1'
-		}
-		sb.WriteString(strconv.FormatUint(uint64(f.ID), 10))
-		sb.WriteByte(':')
-		sb.WriteString(f.Name)
-		sb.WriteByte(':')
-		sb.WriteString(strconv.FormatUint(uint64(f.TypeID), 10))
-		sb.WriteByte(':')
-		sb.WriteByte(nullByte)
-	}
-	return sb.String()
-}
-
-// decodeCompositeFieldDefs decodes field definitions from the string format stored in sys_types.
-func decodeCompositeFieldDefs(raw string) []CompositeField {
-	if raw == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ";")
-	fields := make([]CompositeField, 0, len(parts))
-	for _, p := range parts {
-		sub := strings.Split(p, ":")
-		if len(sub) < 4 {
-			continue
-		}
-		idVal, err := strconv.ParseUint(sub[0], 10, 16)
-		if err != nil {
-			continue
-		}
-		typeIDVal, err := strconv.ParseUint(sub[2], 10, 16)
-		if err != nil {
-			continue
-		}
-		fields = append(fields, CompositeField{
-			ID:      FieldID(idVal),
-			Name:    sub[1],
-			TypeID:  TypeID(typeIDVal),
-			NotNull: sub[3] == "0",
-		})
-	}
-	return fields
-}
+// SetCompositeNull marks all leaf fields of a composite struct as NULL in the NullBitmap,

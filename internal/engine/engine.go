@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -91,10 +92,12 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				}
 			}
 			loadedCat, err := catalog.LoadCatalog(fm)
-			if err == nil {
-				cat = loadedCat
-				provider = newSharedTableProvider(cat)
+			if err != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("load catalog: %w", err)
 			}
+			cat = loadedCat
+			provider = newSharedTableProvider(cat)
 		}
 
 		walPath := targetPath + ".wal"
@@ -106,10 +109,13 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			if err == nil && len(walData) > 0 {
 				_, _ = catalog.ReplayCatalogWAL(walData, fm)
 				loadedCat, err := catalog.LoadCatalog(fm)
-				if err == nil {
-					cat = loadedCat
-					provider = newSharedTableProvider(cat)
+				if err != nil {
+					_ = w.Close()
+					_ = fm.Close()
+					return nil, fmt.Errorf("reload catalog after wal replay: %w", err)
 				}
+				cat = loadedCat
+				provider = newSharedTableProvider(cat)
 			}
 
 			// Instantiate runtime checkpointer with reader retention awareness
@@ -136,7 +142,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					colMetas[i] = exec.ColumnMeta{
 						Name:       colNames[i],
 						IsNullable: col.IsNullable,
-						IsPrimary:  !col.IsNullable,
+						IsPrimary:  col.IsPrimary,
 					}
 				}
 				provider.addTableWithMeta(tblName, colNames, colMetas)

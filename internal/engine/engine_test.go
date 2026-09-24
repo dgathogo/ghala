@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 func TestEngineLifecycle(t *testing.T) {
@@ -458,5 +463,39 @@ func TestEngineSessionAndRows(t *testing.T) {
 	}
 	if err := sess.Ping(); !errors.Is(err, ErrDatabaseClosed) {
 		t.Fatalf("expected ErrDatabaseClosed on closed session ping, got %v", err)
+	}
+}
+
+// TestOpenFailsOnCorruptCatalog pins the loud-failure contract: opening a
+// database whose catalog pages are unreadable must return an error instead of
+// silently continuing with an empty catalog (which a later save would then
+// persist over the existing file).
+func TestOpenFailsOnCorruptCatalog(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "corrupt.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("initial open failed: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
+	}
+
+	fm, err := storage.OpenFileManager(dbPath, os.O_RDWR)
+	if err != nil {
+		t.Fatalf("reopen storage failed: %v", err)
+	}
+	garbage := bytes.Repeat([]byte{0xFF}, page.PageSize)
+	for pid := uint32(2); pid <= 6; pid++ {
+		if err := fm.WritePage(storage.ID(pid), garbage); err != nil {
+			_ = fm.Close()
+			t.Fatalf("corrupting page %d failed: %v", pid, err)
+		}
+	}
+	_ = fm.Close()
+
+	if _, err := Open(dbPath); err == nil {
+		t.Fatal("expected Open to fail loudly on a corrupt catalog")
 	}
 }

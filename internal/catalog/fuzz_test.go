@@ -39,16 +39,40 @@ func FuzzDecodeSysRows(f *testing.F) {
 		make([]byte, 64), 7, []byte("users"), 42,
 		TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)),
 	)
-	validCols := encodeSysColumnsRow(make([]byte, 64), 7, 3, []byte("email"), TypeVarchar, true, 8)
+	validCols := encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
+		TableID: 7, ColumnID: 3, TypeID: TypeVarchar, IsNullable: true, FieldOffset: 8,
+	}, []byte("email"))
+	validLeaf := encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{
+		TableID: 7, ColumnID: 4, ParentColumnID: 2, FieldPath: []FieldID{1},
+		LogicalName: "loc.zip", TypeID: TypeInt, PhysicalOrdinal: 1,
+	})
 	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true)
-	validTypes := encodeSysTypesRow(make([]byte, 128), 100, "address", []CompositeField{
-		{ID: 1, Name: "street", TypeID: TypeVarchar, NotNull: true},
-		{ID: 2, Name: "zip", TypeID: TypeInt, NotNull: true},
+	validTypes := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
+		TypeID: 100,
+		Name:   "address",
+		Fields: []CompositeField{
+			{ID: 1, Name: "street", TypeID: TypeVarchar, NotNull: true},
+			{ID: 2, Name: "zip", TypeID: TypeInt, NotNull: true},
+		},
+	})
+	validTomb := encodeSysTombstoneRowV2(make([]byte, 8), 101)
+	// Cyclic composite pair: each row references the other's TypeID. These
+	// seeds pin the decoder + depth-computation path against the hostile-graph
+	// case that once overflowed the stack.
+	cycA := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
+		TypeID: 100,
+		Name:   "cyc_a",
+		Fields: []CompositeField{{ID: 1, Name: "b_ref", TypeID: 101, NotNull: true}},
+	})
+	cycB := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
+		TypeID: 101,
+		Name:   "cyc_b",
+		Fields: []CompositeField{{ID: 1, Name: "a_ref", TypeID: 100, NotNull: true}},
 	})
 	// encodeSysEnumsRow requires a pre-sized dst in production; pass exact size.
 	enumRow := encodeSysEnumsRow(make([]byte, 128), 1, 2, "UserRole", "admin")
 
-	for _, row := range [][]byte{validTables, validCols, validIdx, validTypes, enumRow} {
+	for _, row := range [][]byte{validTables, validCols, validLeaf, validIdx, validTypes, validTomb, cycA, cycB, enumRow} {
 		f.Add(row)
 		// Truncations at every boundary of the first valid row.
 		for i := 1; i < len(row) && i <= 48; i++ {
@@ -71,12 +95,12 @@ func FuzzDecodeSysRows(f *testing.F) {
 			t.Fatalf("decodeSysTablesRow unexpected error: %v", err)
 		}
 
-		if _, _, name, _, _, _, err := decodeSysColumnsRow(data); err == nil {
-			if len(name) > len(data) {
-				t.Fatalf("decodeSysColumnsRow name exceeds input: %d", len(name))
+		if parsed, err := decodeSysColumnRowV2(data); err == nil {
+			if len(parsed.name) > len(data) {
+				t.Fatalf("decodeSysColumnRowV2 name exceeds input: %d", len(parsed.name))
 			}
 		} else if !errors.Is(err, ErrCorruptedCatalog) {
-			t.Fatalf("decodeSysColumnsRow unexpected error: %v", err)
+			t.Fatalf("decodeSysColumnRowV2 unexpected error: %v", err)
 		}
 
 		if _, _, name, _, _, err := decodeSysIndexesRow(data); err == nil {
@@ -87,8 +111,8 @@ func FuzzDecodeSysRows(f *testing.F) {
 			t.Fatalf("decodeSysIndexesRow unexpected error: %v", err)
 		}
 
-		if _, _, _, err := decodeSysTypesRow(data); err != nil && !errors.Is(err, ErrCorruptedCatalog) {
-			t.Fatalf("decodeSysTypesRow unexpected error: %v", err)
+		if _, _, _, _, err := decodeSysTypeRowV2(data); err != nil && !errors.Is(err, ErrCorruptedCatalog) {
+			t.Fatalf("decodeSysTypeRowV2 unexpected error: %v", err)
 		}
 
 		if _, _, _, _, err := decodeSysEnumsRow(data); err != nil && !errors.Is(err, ErrCorruptedCatalog) {
@@ -194,6 +218,28 @@ func FuzzDeserializeReserialize(f *testing.F) {
 			}
 		}
 		if _, err := c.AddEnumType("Role", []string{"admin", "member", "guest"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Exercise v2 structures: composite types, physical leaves, tombstones.
+		addr, err := c.AddCompositeType("addr", []ColumnDef{
+			{Name: "street", TypeID: TypeVarchar, IsNullable: true},
+			{Name: "zip", TypeID: TypeInt},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.AddTable("withaddr", 200, []ColumnDef{
+			{Name: "id", TypeID: TypeInt, IsPrimary: true, IsUnique: true},
+			{Name: "a", TypeID: addr.TypeID},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tmpEnum, err := c.AddEnumType("tmp", []string{"x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.tombstoneType(tmpEnum.TypeID); err != nil {
 			t.Fatal(err)
 		}
 

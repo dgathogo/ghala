@@ -126,34 +126,56 @@ func (c *Catalog) restoreEnumLocked(et *EnumTypeSchema) {
 }
 
 // computeCompositeDepthsLocked recomputes nesting depths after restore.
-// Missing references (corrupt pages) are tolerated: the branch contributes
-// depth 1 so deserialization never fails on depth accounting alone.
-func (c *Catalog) computeCompositeDepthsLocked() {
+// Missing references (corrupt pages) are tolerated for depth accounting, but
+// reference cycles are impossible in validated catalogs and are reported as
+// corruption instead of recursing forever.
+func (c *Catalog) computeCompositeDepthsLocked() error {
+	if len(c.typeOrder) == 0 {
+		return nil
+	}
+	visiting := make(map[TypeID]bool, 8)
 	for _, id := range c.typeOrder {
 		entry, ok := c.typesByID[id]
 		if !ok || entry.kind != TypeKindComposite {
 			continue
 		}
-		entry.composite.Depth = c.compositeDepthLocked(entry.composite, make(map[TypeID]int, 8))
+		if _, err := c.compositeDepthLocked(entry.composite, make(map[TypeID]int, 8), visiting); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (c *Catalog) compositeDepthLocked(comp *CompositeTypeSchema, memo map[TypeID]int) int {
+func (c *Catalog) compositeDepthLocked(
+	comp *CompositeTypeSchema,
+	memo map[TypeID]int,
+	visiting map[TypeID]bool,
+) (int, error) {
 	if d, ok := memo[comp.TypeID]; ok {
-		return d
+		return d, nil
 	}
+	if visiting[comp.TypeID] {
+		return 0, fmt.Errorf("%w: type %d", ErrRecursiveCompositeType, comp.TypeID)
+	}
+	visiting[comp.TypeID] = true
+	defer delete(visiting, comp.TypeID)
+
 	best := 1
 	for _, f := range comp.Fields {
 		entry, ok := c.typesByID[f.TypeID]
 		if !ok || entry.kind != TypeKindComposite {
 			continue
 		}
-		if d := c.compositeDepthLocked(entry.composite, memo) + 1; d > best {
-			best = d
+		d, err := c.compositeDepthLocked(entry.composite, memo, visiting)
+		if err != nil {
+			return 0, err
+		}
+		if d+1 > best {
+			best = d + 1
 		}
 	}
 	memo[comp.TypeID] = best
-	return best
+	return best, nil
 }
 
 // LookupTypeByName resolves a case-folded type name to its descriptor.

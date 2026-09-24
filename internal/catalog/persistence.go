@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -54,20 +54,18 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 3: sys_columns
+	// Page 3: sys_columns (v2: logical rows, then physical leaf rows)
 	sysColumnsPage := pages[SysColumnsPageID]
 	for i := range c.columns {
 		col := &c.columns[i]
 		nameBytes := c.arena[col.NameOffset : col.NameOffset+uint32(col.NameLen)]
-		rowBytes := encodeSysColumnsRow(
-			rowBuf[:],
-			col.TableID,
-			col.ColumnID,
-			nameBytes,
-			col.TypeID,
-			col.IsNullable,
-			col.FieldOffset,
-		)
+		rowBytes := encodeSysColumnRowV2(rowBuf[:], *col, nameBytes)
+		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
+			return nil, err
+		}
+	}
+	for i := range c.leaves {
+		rowBytes := encodeSysLeafRowV2(rowBuf[:], c.leaves[i])
 		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
 			return nil, err
 		}
@@ -84,7 +82,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 5: sys_types (one row per registered composite type)
+	// Page 5: sys_types (v2: composite rows, then sorted tombstone rows)
 	sysTypesPage := pages[SysTypesPageID]
 	for _, id := range c.typeOrder {
 		entry := c.typesByID[id]
@@ -92,9 +90,22 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 			continue
 		}
 		ct := entry.composite
-		rowBytes := encodeSysTypesRow(rowBuf[:], ct.TypeID, ct.Name, ct.Fields)
+		rowBytes := encodeSysCompositeRowV2(rowBuf[:], ct)
 		if _, err := sysTypesPage.Insert(rowBytes); err != nil {
 			return nil, err
+		}
+	}
+	if len(c.tombstonedTypeIDs) > 0 {
+		tombIDs := make([]TypeID, 0, len(c.tombstonedTypeIDs))
+		for id := range c.tombstonedTypeIDs {
+			tombIDs = append(tombIDs, id)
+		}
+		slices.Sort(tombIDs)
+		for _, id := range tombIDs {
+			rowBytes := encodeSysTombstoneRowV2(rowBuf[:], id)
+			if _, err := sysTypesPage.Insert(rowBytes); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -215,7 +226,8 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
-	// Load sys_columns (Page 3)
+	// Load sys_columns (Page 3): v2 kind-discriminated rows route logical
+	// columns and physical leaves into their respective stores.
 	for i := range colSlots {
 		row, err := sysColumnsPage.Get(i)
 		if err != nil {
@@ -225,29 +237,45 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		tableID, colID, cNameBytes, typeID, isNullable, fieldOffset, err := decodeSysColumnsRow(row)
+		parsed, err := decodeSysColumnRowV2(row)
 		if err != nil {
 			return nil, err
+		}
+
+		if parsed.kind == sysColKindLeaf {
+			cat.leaves = append(cat.leaves, LeafColumnSchema{
+				TableID:         parsed.tableID,
+				ColumnID:        parsed.columnID,
+				ParentColumnID:  parsed.parentID,
+				FieldPath:       parsed.path,
+				LogicalName:     string(parsed.name),
+				TypeID:          parsed.typeID,
+				Nullable:        parsed.nullable,
+				PhysicalOrdinal: parsed.ordinal,
+			})
+			continue
 		}
 
 		cNameOffset, err := safeUint32(len(cat.arena))
 		if err != nil {
 			return nil, err
 		}
-		cNameLen, err := safeUint16(len(cNameBytes))
+		cNameLen, err := safeUint16(len(parsed.name))
 		if err != nil {
 			return nil, err
 		}
-		cat.arena = append(cat.arena, cNameBytes...)
+		cat.arena = append(cat.arena, parsed.name...)
 
 		cat.columns = append(cat.columns, ColumnSchema{
-			TableID:     tableID,
-			ColumnID:    colID,
+			TableID:     parsed.tableID,
+			ColumnID:    parsed.columnID,
 			NameOffset:  cNameOffset,
 			NameLen:     cNameLen,
-			TypeID:      typeID,
-			IsNullable:  isNullable,
-			FieldOffset: fieldOffset,
+			TypeID:      parsed.typeID,
+			IsNullable:  parsed.nullable,
+			IsPrimary:   parsed.isPrimary,
+			IsUnique:    parsed.isUnique,
+			FieldOffset: parsed.fieldOffset,
 		})
 	}
 
@@ -268,6 +296,25 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 		tbl.ColumnStart = start
 		tbl.ColumnCount = count
+	}
+
+	// Link leaves to tables (serialized contiguously per table)
+	for i := range cat.tables {
+		tbl := &cat.tables[i]
+		var start uint16
+		var count uint16
+		found := false
+		for j := range cat.leaves {
+			if cat.leaves[j].TableID == tbl.TableID {
+				if !found {
+					start = uint16(j)
+					found = true
+				}
+				count++
+			}
+		}
+		tbl.LeafStart = start
+		tbl.LeafCount = count
 	}
 
 	// Load sys_indexes (Page 4)
@@ -305,7 +352,8 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		})
 	}
 
-	// Load sys_types (Page 5): composites restore under their persisted TypeIDs
+	// Load sys_types (Page 5): v2 rows are composites or tombstones; both
+	// advance the watermark monotonically (D3: IDs are never reused).
 	sysTypesPage := pages[SysTypesPageID]
 	typesSlots := sysTypesPage.SlotCount()
 	for i := range typesSlots {
@@ -317,9 +365,20 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		typeID, name, fields, err := decodeSysTypesRow(row)
+		kind, typeID, name, fields, err := decodeSysTypeRowV2(row)
 		if err != nil {
 			return nil, err
+		}
+
+		if kind == sysTypeKindTombstone {
+			if cat.tombstonedTypeIDs == nil {
+				cat.tombstonedTypeIDs = make(map[TypeID]struct{}, 4)
+			}
+			cat.tombstonedTypeIDs[typeID] = struct{}{}
+			if int(typeID) >= cat.nextTypeID {
+				cat.nextTypeID = int(typeID) + 1
+			}
+			continue
 		}
 
 		cat.restoreCompositeLocked(&CompositeTypeSchema{
@@ -328,7 +387,9 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			Fields: fields,
 		})
 	}
-	cat.computeCompositeDepthsLocked()
+	if err := cat.computeCompositeDepthsLocked(); err != nil {
+		return nil, ErrCorruptedCatalog
+	}
 
 	// Load sys_enums (Page 6): one row per enum value, grouped by (typeID, name)
 	sysEnumsPage := pages[SysEnumsPageID]
@@ -470,17 +531,41 @@ func decodeSysTablesRow(row []byte) (tableID uint32, name []byte, rootPageID uin
 	return tableID, name, rootPageID, createdTZ, nil
 }
 
-func encodeSysColumnsRow(
-	dst []byte,
-	tableID uint32,
-	colID uint16,
-	name []byte,
-	typeID TypeID,
-	isNullable bool,
-	fieldOffset uint16,
-) []byte {
+// Catalog row format v2: kind-discriminated rows with a 0x02 tag.
+//   - sys_columns page: kind 1 = logical column, kind 2 = physical leaf column.
+//   - sys_types page: kind 2 = composite type, kind 3 = tombstone (dropped ID).
+const (
+	sysRowTagV2          byte = 0x02
+	sysColKindLogical    byte = 1
+	sysColKindLeaf       byte = 2
+	sysTypeKindComposite byte = 2
+	sysTypeKindTombstone byte = 3
+
+	sysColFlagNullable byte = 1 << 0
+	sysColFlagPrimary  byte = 1 << 1
+	sysColFlagUnique   byte = 1 << 2
+)
+
+// sysColumnRowV2 is the neutral decode form of a v2 sys_columns row.
+type sysColumnRowV2 struct {
+	kind        byte
+	tableID     uint32
+	columnID    uint16
+	parentID    uint16
+	typeID      TypeID
+	nullable    bool
+	isPrimary   bool
+	isUnique    bool
+	fieldOffset uint16
+	path        []FieldID
+	ordinal     uint16
+	name        []byte
+}
+
+// encodeSysColumnRowV2 serializes a logical column row.
+func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) []byte {
 	nameLen := len(name)
-	rowLen := 4 + 33 + nameLen
+	rowLen := 20 + nameLen
 	buf := dst
 	if len(buf) < rowLen {
 		buf = make([]byte, rowLen)
@@ -488,55 +573,254 @@ func encodeSysColumnsRow(
 		buf = buf[:rowLen]
 	}
 
-	buf[0] = 0x01
-	buf[1] = 0x00
-	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
+	buf[0] = sysRowTagV2
+	buf[1] = sysColKindLogical
+	binary.LittleEndian.PutUint32(buf[2:6], col.TableID)
+	binary.LittleEndian.PutUint16(buf[6:8], col.ColumnID)
+	binary.LittleEndian.PutUint16(buf[8:10], 0) // parent
+	binary.LittleEndian.PutUint16(buf[10:12], uint16(col.TypeID))
 
-	binary.LittleEndian.PutUint64(buf[4:12], uint64(tableID))
-	binary.LittleEndian.PutUint64(buf[12:20], uint64(colID))
-	binary.LittleEndian.PutUint64(buf[20:28], uint64(typeID))
-	if isNullable {
-		buf[28] = 0x01
-	} else {
-		buf[28] = 0x00
+	var flags byte
+	if col.IsNullable {
+		flags |= sysColFlagNullable
 	}
-	binary.LittleEndian.PutUint64(buf[29:37], uint64(fieldOffset))
-
-	copy(buf[37:], name)
+	if col.IsPrimary {
+		flags |= sysColFlagPrimary
+	}
+	if col.IsUnique {
+		flags |= sysColFlagUnique
+	}
+	buf[12] = flags
+	binary.LittleEndian.PutUint16(buf[13:15], col.FieldOffset)
+	buf[15] = 0                                  // pathLen
+	binary.LittleEndian.PutUint16(buf[16:18], 0) // ordinal
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(nameLen))
+	copy(buf[20:], name)
 	return buf
 }
 
-func decodeSysColumnsRow(
-	row []byte,
-) (tableID uint32, colID uint16, name []byte, typeID TypeID, isNullable bool, fieldOffset uint16, err error) {
-	if len(row) < 37 {
-		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
-	}
-	if row[0] != 0x01 {
-		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
-	}
-
-	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
-	if len(row) < 37+nameLen {
-		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
+// encodeSysLeafRowV2 serializes a physical leaf column row.
+func encodeSysLeafRowV2(dst []byte, leaf LeafColumnSchema) []byte {
+	nameLen := len(leaf.LogicalName)
+	pathLen := len(leaf.FieldPath)
+	rowLen := 20 + nameLen + 2*pathLen
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
 	}
 
-	rawTableID := binary.LittleEndian.Uint64(row[4:12])
-	rawColID := binary.LittleEndian.Uint64(row[12:20])
-	rawTypeID := binary.LittleEndian.Uint64(row[20:28])
-	rawFieldOffset := binary.LittleEndian.Uint64(row[29:37])
-	if rawTableID > math.MaxUint32 || rawColID > math.MaxUint16 ||
-		rawTypeID > math.MaxUint16 || rawFieldOffset > math.MaxUint16 {
-		return 0, 0, nil, 0, false, 0, ErrCorruptedCatalog
+	buf[0] = sysRowTagV2
+	buf[1] = sysColKindLeaf
+	binary.LittleEndian.PutUint32(buf[2:6], leaf.TableID)
+	binary.LittleEndian.PutUint16(buf[6:8], leaf.ColumnID)
+	binary.LittleEndian.PutUint16(buf[8:10], leaf.ParentColumnID)
+	binary.LittleEndian.PutUint16(buf[10:12], uint16(leaf.TypeID))
+	var flags byte
+	if leaf.Nullable {
+		flags = sysColFlagNullable
 	}
-	tableID = uint32(rawTableID)
-	colID = uint16(rawColID)
-	typeID = TypeID(rawTypeID)
-	isNullable = row[28] == 0x01
-	fieldOffset = uint16(rawFieldOffset)
+	buf[12] = flags
+	binary.LittleEndian.PutUint16(buf[13:15], 0) // fieldOffset
+	buf[15] = byte(pathLen)
+	binary.LittleEndian.PutUint16(buf[16:18], leaf.PhysicalOrdinal)
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(nameLen))
+	copy(buf[20:], leaf.LogicalName)
+	for i, id := range leaf.FieldPath {
+		binary.LittleEndian.PutUint16(buf[20+nameLen+2*i:], uint16(id))
+	}
+	return buf
+}
 
-	name = row[37 : 37+nameLen]
-	return tableID, colID, name, typeID, isNullable, fieldOffset, nil
+// decodeSysColumnRowV2 parses a v2 sys_columns row (logical or leaf).
+func decodeSysColumnRowV2(row []byte) (sysColumnRowV2, error) {
+	if len(row) < 20 || row[0] != sysRowTagV2 {
+		return sysColumnRowV2{}, ErrCorruptedCatalog
+	}
+	kind := row[1]
+	if kind != sysColKindLogical && kind != sysColKindLeaf {
+		return sysColumnRowV2{}, ErrCorruptedCatalog
+	}
+
+	parsed := sysColumnRowV2{kind: kind}
+	parsed.tableID = binary.LittleEndian.Uint32(row[2:6])
+	parsed.columnID = binary.LittleEndian.Uint16(row[6:8])
+	parsed.parentID = binary.LittleEndian.Uint16(row[8:10])
+	parsed.typeID = TypeID(binary.LittleEndian.Uint16(row[10:12]))
+	flags := row[12]
+	parsed.nullable = flags&sysColFlagNullable != 0
+	parsed.isPrimary = flags&sysColFlagPrimary != 0
+	parsed.isUnique = flags&sysColFlagUnique != 0
+	parsed.fieldOffset = binary.LittleEndian.Uint16(row[13:15])
+	pathLen := int(row[15])
+	parsed.ordinal = binary.LittleEndian.Uint16(row[16:18])
+	nameLen := int(binary.LittleEndian.Uint16(row[18:20]))
+	if len(row) < 20+nameLen+2*pathLen {
+		return sysColumnRowV2{}, ErrCorruptedCatalog
+	}
+	if parsed.columnID == 0 {
+		return sysColumnRowV2{}, ErrCorruptedCatalog
+	}
+	if kind == sysColKindLogical {
+		if pathLen != 0 {
+			return sysColumnRowV2{}, ErrCorruptedCatalog
+		}
+	} else if parsed.parentID == 0 || pathLen == 0 {
+		// Every physical leaf must name its logical parent column and carry
+		// at least one field ID — otherwise the identity mapping is broken.
+		return sysColumnRowV2{}, ErrCorruptedCatalog
+	}
+
+	parsed.name = row[20 : 20+nameLen]
+	if pathLen > 0 {
+		parsed.path = make([]FieldID, pathLen)
+		for i := range pathLen {
+			id := binary.LittleEndian.Uint16(row[20+nameLen+2*i:])
+			if id == 0 {
+				return sysColumnRowV2{}, ErrCorruptedCatalog
+			}
+			parsed.path[i] = FieldID(id)
+		}
+	}
+	return parsed, nil
+}
+
+// encodeSysCompositeRowV2 serializes a composite type row.
+// Layout: tag, kind, typeID u16, nameLen u16, fieldCount u16, name, then per
+// field: fieldID u16, nameLen u16, name, typeID u16, notNull u8.
+func encodeSysCompositeRowV2(dst []byte, ct *CompositeTypeSchema) []byte {
+	nameLen := len(ct.Name)
+	fieldsLen := 0
+	for _, f := range ct.Fields {
+		fieldsLen += 2 + 2 + len(f.Name) + 2 + 1
+	}
+	rowLen := 8 + nameLen + fieldsLen
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
+
+	buf[0] = sysRowTagV2
+	buf[1] = sysTypeKindComposite
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(ct.TypeID))
+	binary.LittleEndian.PutUint16(buf[4:6], uint16(nameLen))
+	binary.LittleEndian.PutUint16(buf[6:8], uint16(len(ct.Fields)))
+	off := 8
+	copy(buf[off:], ct.Name)
+	off += nameLen
+	for _, f := range ct.Fields {
+		binary.LittleEndian.PutUint16(buf[off:], uint16(f.ID))
+		off += 2
+		binary.LittleEndian.PutUint16(buf[off:], uint16(len(f.Name)))
+		off += 2
+		copy(buf[off:], f.Name)
+		off += len(f.Name)
+		binary.LittleEndian.PutUint16(buf[off:], uint16(f.TypeID))
+		off += 2
+		if f.NotNull {
+			buf[off] = 1
+		} else {
+			buf[off] = 0
+		}
+		off++
+	}
+	return buf
+}
+
+// encodeSysTombstoneRowV2 serializes a dropped-type tombstone row.
+func encodeSysTombstoneRowV2(dst []byte, typeID TypeID) []byte {
+	const rowLen = 8
+	buf := dst
+	if len(buf) < rowLen {
+		buf = make([]byte, rowLen)
+	} else {
+		buf = buf[:rowLen]
+	}
+	buf[0] = sysRowTagV2
+	buf[1] = sysTypeKindTombstone
+	binary.LittleEndian.PutUint16(buf[2:4], uint16(typeID))
+	binary.LittleEndian.PutUint16(buf[4:6], 0) // nameLen
+	binary.LittleEndian.PutUint16(buf[6:8], 0) // fieldCount
+	return buf
+}
+
+// decodeSysTypeRowV2 parses a v2 sys_types row (composite or tombstone).
+func decodeSysTypeRowV2(row []byte) (kind byte, typeID TypeID, name string, fields []CompositeField, err error) {
+	if len(row) < 8 || row[0] != sysRowTagV2 {
+		return 0, 0, "", nil, ErrCorruptedCatalog
+	}
+	kind = row[1]
+	if kind != sysTypeKindComposite && kind != sysTypeKindTombstone {
+		return 0, 0, "", nil, ErrCorruptedCatalog
+	}
+
+	typeID = TypeID(binary.LittleEndian.Uint16(row[2:4]))
+	nameLen := int(binary.LittleEndian.Uint16(row[4:6]))
+	fieldCount := int(binary.LittleEndian.Uint16(row[6:8]))
+	if len(row) < 8+nameLen {
+		return 0, 0, "", nil, ErrCorruptedCatalog
+	}
+
+	name = string(row[8 : 8+nameLen])
+	off := 8 + nameLen
+
+	if kind == sysTypeKindTombstone {
+		if nameLen != 0 || fieldCount != 0 || off != len(row) {
+			return 0, 0, "", nil, ErrCorruptedCatalog
+		}
+		return kind, typeID, "", nil, nil
+	}
+
+	// Composites must carry a name and at least one field, and field IDs must
+	// be unique within the type — otherwise leaf paths become ambiguous.
+	if nameLen == 0 || fieldCount == 0 || fieldCount > MaxTypeFieldsPerType {
+		return 0, 0, "", nil, ErrCorruptedCatalog
+	}
+	if fieldCount > 0 {
+		fields = make([]CompositeField, 0, fieldCount)
+	}
+	for range fieldCount {
+		if off+2 > len(row) {
+			return 0, 0, "", nil, ErrCorruptedCatalog
+		}
+		fieldID := binary.LittleEndian.Uint16(row[off:])
+		off += 2
+		if off+2 > len(row) || fieldID == 0 {
+			return 0, 0, "", nil, ErrCorruptedCatalog
+		}
+		fNameLen := int(binary.LittleEndian.Uint16(row[off:]))
+		off += 2
+		if off+fNameLen+2+1 > len(row) {
+			return 0, 0, "", nil, ErrCorruptedCatalog
+		}
+		fName := string(row[off : off+fNameLen])
+		off += fNameLen
+		fTypeID := TypeID(binary.LittleEndian.Uint16(row[off:]))
+		off += 2
+		notNullByte := row[off]
+		off++
+		if notNullByte > 1 {
+			return 0, 0, "", nil, ErrCorruptedCatalog
+		}
+		fields = append(fields, CompositeField{
+			ID:      FieldID(fieldID),
+			Name:    fName,
+			TypeID:  fTypeID,
+			NotNull: notNullByte == 1,
+		})
+		for j := range len(fields) - 1 {
+			if fields[j].ID == fields[len(fields)-1].ID {
+				return 0, 0, "", nil, ErrCorruptedCatalog
+			}
+		}
+	}
+	if off != len(row) {
+		return 0, 0, "", nil, ErrCorruptedCatalog
+	}
+	return kind, typeID, name, fields, nil
 }
 
 func encodeSysIndexesRow(dst []byte, indexID, tableID uint32, name []byte, rootPageID uint32, isUnique bool) []byte {
@@ -594,59 +878,6 @@ func decodeSysIndexesRow(
 
 	name = row[29 : 29+nameLen]
 	return indexID, tableID, name, rootPageID, isUnique, nil
-}
-
-func encodeSysTypesRow(dst []byte, typeID TypeID, name string, fields []CompositeField) []byte {
-	encodedFields := encodeCompositeFieldDefs(fields)
-	combinedLen := len(name) + 1 + len(encodedFields)
-	rowLen := 4 + 16 + combinedLen
-	buf := dst
-	if len(buf) < rowLen {
-		buf = make([]byte, rowLen)
-	} else {
-		buf = buf[:rowLen]
-	}
-
-	buf[0] = 0x01
-	buf[1] = 0x00
-	binary.LittleEndian.PutUint16(buf[2:4], uint16(combinedLen))
-
-	binary.LittleEndian.PutUint64(buf[4:12], uint64(typeID))
-	binary.LittleEndian.PutUint64(buf[12:20], uint64(len(fields)))
-
-	copy(buf[20:], name)
-	buf[20+len(name)] = 0x00
-	copy(buf[20+len(name)+1:], encodedFields)
-	return buf
-}
-
-func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []CompositeField, err error) {
-	if len(row) < 20 {
-		return 0, "", nil, ErrCorruptedCatalog
-	}
-	if row[0] != 0x01 {
-		return 0, "", nil, ErrCorruptedCatalog
-	}
-
-	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
-	if len(row) < 20+nameLen {
-		return 0, "", nil, ErrCorruptedCatalog
-	}
-
-	rawTypeID := binary.LittleEndian.Uint64(row[4:12])
-	if rawTypeID > math.MaxUint16 {
-		return 0, "", nil, ErrCorruptedCatalog
-	}
-	typeID = TypeID(rawTypeID)
-
-	combined := string(row[20 : 20+nameLen])
-	parts := strings.SplitN(combined, "\x00", 2)
-	name = parts[0]
-	if len(parts) > 1 {
-		fields = decodeCompositeFieldDefs(parts[1])
-	}
-
-	return typeID, name, fields, nil
 }
 
 // splitNUL splits a combined string on the first NUL separator byte.

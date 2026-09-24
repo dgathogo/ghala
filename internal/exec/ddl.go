@@ -105,6 +105,8 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			Name:       col.Name,
 			TypeID:     typeID,
 			IsNullable: !col.NotNull,
+			IsPrimary:  col.PrimaryKey,
+			IsUnique:   col.Unique,
 		}
 	}
 
