@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -9,10 +10,11 @@ import (
 // Catalog manages schema metadata in memory with zero-GC overhead.
 type Catalog struct {
 	mu      sync.RWMutex
-	arena   []byte         // Contiguous string storage for table and column names
-	tables  []TableSchema  // Flat array of table descriptors
-	columns []ColumnSchema // Flat array of column descriptors
-	indexes []IndexSchema  // Flat array of index descriptors
+	arena   []byte             // Contiguous string storage for table and column names
+	tables  []TableSchema      // Flat array of table descriptors
+	columns []ColumnSchema     // Flat array of column descriptors
+	indexes []IndexSchema      // Flat array of index descriptors
+	leaves  []LeafColumnSchema // Physical leaf columns of tables with composite columns
 
 	// Unified type registry: enums and composites share one TypeID space
 	// and one case-folded namespace. Base types are pre-registered and reserved.
@@ -29,20 +31,20 @@ type Catalog struct {
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.
 func NewCatalog() *Catalog {
 	c := &Catalog{
-		arena:             make([]byte, 0, 4096),
-		tables:            make([]TableSchema, 0, 32),
-		columns:           make([]ColumnSchema, 0, 128),
-		indexes:           make([]IndexSchema, 0, 32),
-		typesByID:         make(map[TypeID]*typeEntry, 32),
-		typesByName:       make(map[string]TypeID, 32),
-		typeOrder:         make([]TypeID, 0, 16),
-		tombstonedTypeIDs: make(map[TypeID]struct{}),
-		nextTableID:       SysEnumsTableID + 1,
-		nextTypeID:        int(FirstUserTypeID),
+		arena:       make([]byte, 0, 4096),
+		tables:      make([]TableSchema, 0, 32),
+		columns:     make([]ColumnSchema, 0, 128),
+		indexes:     make([]IndexSchema, 0, 32),
+		typesByID:   make(map[TypeID]*typeEntry, 16),
+		typesByName: make(map[string]TypeID, 16),
+		// typeOrder and tombstonedTypeIDs stay nil until first use: fresh
+		// catalogs have neither registered user types nor dropped ones.
+		nextTableID: SysEnumsTableID + 1,
+		nextTypeID:  int(FirstUserTypeID),
 	}
 
-	c.bootstrapSystemTables()
 	c.registerBaseTypes()
+	c.bootstrapSystemTables()
 	return c
 }
 
@@ -114,6 +116,28 @@ func (c *Catalog) addInternalTable(
 	rootPageID uint32,
 	cols []ColumnDef,
 ) (*TableSchema, error) {
+	// Validate column types and names before mutating any state: every column
+	// must reference a registered, non-reserved type, and names must be unique
+	// so column resolution is never ambiguous.
+	seenColNames := make(map[string]struct{}, len(cols))
+	for _, col := range cols {
+		entry, ok := c.typesByID[col.TypeID]
+		if !ok || entry.kind == TypeKindReserved {
+			return nil, fmt.Errorf("%w: column %q references type %d", ErrUnknownType, col.Name, col.TypeID)
+		}
+		folded := foldTypeName(col.Name)
+		if _, dup := seenColNames[folded]; dup {
+			return nil, fmt.Errorf("%w: %q", ErrDuplicateColumnName, col.Name)
+		}
+		seenColNames[folded] = struct{}{}
+	}
+
+	// Materialize physical leaves for composite columns before mutating state.
+	leaves, err := c.materializeLeavesLocked(tableID, uint16(len(cols)), cols)
+	if err != nil {
+		return nil, err
+	}
+
 	nameOffset, err := safeUint32(len(c.arena))
 	if err != nil {
 		return nil, err
@@ -169,8 +193,11 @@ func (c *Catalog) addInternalTable(
 		RootPageID:  rootPageID,
 		ColumnStart: colStart,
 		ColumnCount: colCount,
+		LeafStart:   uint16(len(c.leaves)),
+		LeafCount:   uint16(len(leaves)),
 	}
 	c.tables = append(c.tables, tbl)
+	c.leaves = append(c.leaves, leaves...)
 	return &c.tables[len(c.tables)-1], nil
 }
 

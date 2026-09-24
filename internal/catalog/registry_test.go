@@ -149,8 +149,8 @@ func TestRegistry_CompositeRegistration(t *testing.T) {
 		t.Errorf("nested composite depth = %d, want 2", outer.Depth)
 	}
 
-	// Nullability flags must be preserved on fields.
-	if inner.Fields[0].IsNullable != true || inner.Fields[1].IsNullable != false {
+	// Nullability flags must be preserved on fields (NotNull mapping).
+	if inner.Fields[0].NotNull != false || inner.Fields[1].NotNull != true {
 		t.Errorf("field nullability not preserved: %+v", inner.Fields)
 	}
 }

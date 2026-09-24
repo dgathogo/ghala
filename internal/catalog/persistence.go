@@ -157,15 +157,14 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	idxSlots := sysIndexesPage.SlotCount()
 
 	cat := &Catalog{
-		arena:             make([]byte, 0, 4096),
-		tables:            make([]TableSchema, 0, tableSlots),
-		columns:           make([]ColumnSchema, 0, colSlots),
-		indexes:           make([]IndexSchema, 0, idxSlots),
-		typesByID:         make(map[TypeID]*typeEntry, 32),
-		typesByName:       make(map[string]TypeID, 32),
-		typeOrder:         make([]TypeID, 0, 16),
-		tombstonedTypeIDs: make(map[TypeID]struct{}),
-		nextTypeID:        int(FirstUserTypeID),
+		arena:       make([]byte, 0, 4096),
+		tables:      make([]TableSchema, 0, tableSlots),
+		columns:     make([]ColumnSchema, 0, colSlots),
+		indexes:     make([]IndexSchema, 0, idxSlots),
+		typesByID:   make(map[TypeID]*typeEntry, 16),
+		typesByName: make(map[string]TypeID, 16),
+		// typeOrder and tombstonedTypeIDs grow lazily on first use.
+		nextTypeID: int(FirstUserTypeID),
 	}
 	cat.registerBaseTypes()
 
@@ -334,8 +333,11 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	// Load sys_enums (Page 6): one row per enum value, grouped by (typeID, name)
 	sysEnumsPage := pages[SysEnumsPageID]
 	enumSlots := sysEnumsPage.SlotCount()
-	enumOrder := make([]TypeID, 0, 8)
-	enumByID := make(map[uint16]*EnumTypeSchema, 8)
+	var enumOrder []TypeID
+	var enumByID map[uint16]*EnumTypeSchema
+	if enumSlots > 0 {
+		enumByID = make(map[uint16]*EnumTypeSchema, enumSlots)
+	}
 	for i := range enumSlots {
 		row, err := sysEnumsPage.Get(i)
 		if err != nil {
@@ -594,7 +596,7 @@ func decodeSysIndexesRow(
 	return indexID, tableID, name, rootPageID, isUnique, nil
 }
 
-func encodeSysTypesRow(dst []byte, typeID TypeID, name string, fields []ColumnDef) []byte {
+func encodeSysTypesRow(dst []byte, typeID TypeID, name string, fields []CompositeField) []byte {
 	encodedFields := encodeCompositeFieldDefs(fields)
 	combinedLen := len(name) + 1 + len(encodedFields)
 	rowLen := 4 + 16 + combinedLen
@@ -618,7 +620,7 @@ func encodeSysTypesRow(dst []byte, typeID TypeID, name string, fields []ColumnDe
 	return buf
 }
 
-func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []ColumnDef, err error) {
+func decodeSysTypesRow(row []byte) (typeID TypeID, name string, fields []CompositeField, err error) {
 	if len(row) < 20 {
 		return 0, "", nil, ErrCorruptedCatalog
 	}

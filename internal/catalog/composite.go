@@ -10,6 +10,19 @@ import (
 // FirstUserTypeID is the initial TypeID assigned to user-defined types.
 const FirstUserTypeID TypeID = 100
 
+// FieldID identifies a field within a composite type. IDs are 1-based,
+// assigned in declaration order at create time, and stable for the type's
+// lifetime. Field paths — never names — are the durable identity of leaves.
+type FieldID uint16
+
+// CompositeField is one typed field of a composite type.
+type CompositeField struct {
+	ID      FieldID
+	Name    string // case-folded canonical name
+	TypeID  TypeID
+	NotNull bool
+}
+
 // CompositeTypeSchema defines a user-defined composite struct schema.
 //
 // Name is the case-folded canonical form. Depth is the nesting depth: 1 for a
@@ -18,7 +31,7 @@ const FirstUserTypeID TypeID = 100
 type CompositeTypeSchema struct {
 	TypeID TypeID
 	Name   string
-	Fields []ColumnDef
+	Fields []CompositeField
 	Depth  int
 }
 
@@ -62,21 +75,24 @@ func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeT
 	comp := &CompositeTypeSchema{
 		TypeID: typeID,
 		Name:   foldTypeName(name),
-		Fields: foldFieldDefs(fields),
+		Fields: toCompositeFields(fields),
 		Depth:  depth,
 	}
 	c.registerTypeLocked(&typeEntry{kind: TypeKindComposite, composite: comp})
 	return comp, nil
 }
 
-// foldFieldDefs copies field definitions with case-folded canonical names.
-func foldFieldDefs(fields []ColumnDef) []ColumnDef {
-	out := make([]ColumnDef, len(fields))
+// toCompositeFields converts creation-time field definitions into stored
+// CompositeField records, assigning stable 1-based FieldIDs in declaration
+// order and mapping IsNullable to NotNull.
+func toCompositeFields(fields []ColumnDef) []CompositeField {
+	out := make([]CompositeField, len(fields))
 	for i, f := range fields {
-		out[i] = ColumnDef{
-			Name:       foldTypeName(f.Name),
-			TypeID:     f.TypeID,
-			IsNullable: f.IsNullable,
+		out[i] = CompositeField{
+			ID:      FieldID(i + 1),
+			Name:    foldTypeName(f.Name),
+			TypeID:  f.TypeID,
+			NotNull: !f.IsNullable,
 		}
 	}
 	return out
@@ -189,7 +205,7 @@ func (c *Catalog) flattenRecursive(
 			*dst = append(*dst, ColumnDef{
 				Name:       fieldName,
 				TypeID:     f.TypeID,
-				IsNullable: f.IsNullable,
+				IsNullable: !f.NotNull,
 			})
 		}
 	}
@@ -211,17 +227,20 @@ func IsCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) bool {
 	return nb.IsParentNull(mapping.ParentIndex)
 }
 
-// encodeCompositeFieldDefs encodes field definitions into a string format for sys_types storage.
-func encodeCompositeFieldDefs(fields []ColumnDef) string {
+// encodeCompositeFieldDefs encodes field definitions into a string format for
+// sys_types storage: id:name:typeid:notnull entries joined by ';'.
+func encodeCompositeFieldDefs(fields []CompositeField) string {
 	var sb strings.Builder
 	for i, f := range fields {
 		if i > 0 {
 			sb.WriteByte(';')
 		}
 		nullByte := byte('0')
-		if f.IsNullable {
+		if !f.NotNull {
 			nullByte = '1'
 		}
+		sb.WriteString(strconv.FormatUint(uint64(f.ID), 10))
+		sb.WriteByte(':')
 		sb.WriteString(f.Name)
 		sb.WriteByte(':')
 		sb.WriteString(strconv.FormatUint(uint64(f.TypeID), 10))
@@ -232,27 +251,30 @@ func encodeCompositeFieldDefs(fields []ColumnDef) string {
 }
 
 // decodeCompositeFieldDefs decodes field definitions from the string format stored in sys_types.
-func decodeCompositeFieldDefs(raw string) []ColumnDef {
+func decodeCompositeFieldDefs(raw string) []CompositeField {
 	if raw == "" {
 		return nil
 	}
 	parts := strings.Split(raw, ";")
-	fields := make([]ColumnDef, 0, len(parts))
+	fields := make([]CompositeField, 0, len(parts))
 	for _, p := range parts {
 		sub := strings.Split(p, ":")
-		if len(sub) < 3 {
+		if len(sub) < 4 {
 			continue
 		}
-		name := sub[0]
-		typeIDVal, err := strconv.ParseUint(sub[1], 10, 16)
+		idVal, err := strconv.ParseUint(sub[0], 10, 16)
 		if err != nil {
 			continue
 		}
-		isNullable := sub[2] == "1"
-		fields = append(fields, ColumnDef{
-			Name:       name,
-			TypeID:     TypeID(typeIDVal),
-			IsNullable: isNullable,
+		typeIDVal, err := strconv.ParseUint(sub[2], 10, 16)
+		if err != nil {
+			continue
+		}
+		fields = append(fields, CompositeField{
+			ID:      FieldID(idVal),
+			Name:    sub[1],
+			TypeID:  TypeID(typeIDVal),
+			NotNull: sub[3] == "0",
 		})
 	}
 	return fields

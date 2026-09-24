@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -40,8 +41,9 @@ func FuzzDecodeSysRows(f *testing.F) {
 	)
 	validCols := encodeSysColumnsRow(make([]byte, 64), 7, 3, []byte("email"), TypeVarchar, true, 8)
 	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true)
-	validTypes := encodeSysTypesRow(make([]byte, 128), 100, "address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar}, {Name: "zip", TypeID: TypeInt},
+	validTypes := encodeSysTypesRow(make([]byte, 128), 100, "address", []CompositeField{
+		{ID: 1, Name: "street", TypeID: TypeVarchar, NotNull: true},
+		{ID: 2, Name: "zip", TypeID: TypeInt, NotNull: true},
 	})
 	// encodeSysEnumsRow requires a pre-sized dst in production; pass exact size.
 	enumRow := encodeSysEnumsRow(make([]byte, 128), 1, 2, "UserRole", "admin")
@@ -213,6 +215,52 @@ func FuzzDeserializeReserialize(f *testing.F) {
 			if !bytes.Equal(pages[pid].Data(), pages2[pid].Data()) {
 				t.Fatalf("re-serialization diverged on page %d", pid)
 			}
+		}
+	})
+}
+
+// FuzzLeafMaterialization drives AddTable's leaf walk over arbitrary composite
+// type graphs — including self-references, cycles, and over-deep chains that
+// only arise from hostile catalog restores (creation-time validation forbids
+// them). Contract: no panic; the outcome is a materialized table or one of the
+// documented sentinel errors.
+func FuzzLeafMaterialization(f *testing.F) {
+	f.Add(uint8(1), []byte{0})
+	f.Add(uint8(3), []byte{1, 0, 2, 1})
+	f.Add(uint8(8), []byte{0, 1, 2, 3, 4, 5, 6, 7})
+	f.Add(uint8(12), []byte{11, 10, 9, 8})
+
+	f.Fuzz(func(t *testing.T, n uint8, refs []byte) {
+		if n == 0 {
+			n = 1
+		}
+		if len(refs) == 0 {
+			refs = []byte{0}
+		}
+
+		c := NewCatalog()
+		for i := range n {
+			ref := TypeID(100 + uint16(refs[int(i)%len(refs)])%uint16(n))
+			comp := &CompositeTypeSchema{
+				TypeID: TypeID(100 + uint16(i)),
+				Name:   "t" + strconv.FormatUint(uint64(i), 10),
+				Depth:  1,
+				Fields: []CompositeField{
+					{ID: 1, Name: "f" + strconv.FormatUint(uint64(i), 10), TypeID: ref, NotNull: true},
+				},
+			}
+			c.restoreCompositeLocked(comp)
+		}
+
+		colType := TypeID(100 + uint16(refs[0])%uint16(n))
+		_, err := c.AddTable("fuzz_table", 10, []ColumnDef{
+			{Name: "col", TypeID: colType},
+		})
+		if err != nil &&
+			!errors.Is(err, ErrRecursiveCompositeType) &&
+			!errors.Is(err, ErrCompositeDepthExceeded) &&
+			!errors.Is(err, ErrUnknownType) {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 }

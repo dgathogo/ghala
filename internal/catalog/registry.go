@@ -50,16 +50,23 @@ func foldTypeName(name string) string {
 	return strings.ToLower(name)
 }
 
+// Immutable registry entries shared by every catalog instance: base and
+// reserved kinds carry no payload, so registering them must not allocate.
+var (
+	baseTypeEntry     = &typeEntry{kind: TypeKindBase}
+	reservedTypeEntry = &typeEntry{kind: TypeKindReserved}
+)
+
 // registerBaseTypes seeds the reserved base types into an unlocked catalog.
 func (c *Catalog) registerBaseTypes() {
 	for id, name := range baseTypeNames {
-		c.typesByID[id] = &typeEntry{kind: TypeKindBase}
+		c.typesByID[id] = baseTypeEntry
 		c.typesByName[name] = id
 	}
 	// Physical encoding tags are reserved forever: never allocated as user
 	// type IDs, never valid as field references.
-	c.typesByID[TypeEnum] = &typeEntry{kind: TypeKindReserved}
-	c.typesByID[TypeComposite] = &typeEntry{kind: TypeKindReserved}
+	c.typesByID[TypeEnum] = reservedTypeEntry
+	c.typesByID[TypeComposite] = reservedTypeEntry
 }
 
 // allocateTypeIDLocked returns the next user TypeID from the monotonic
@@ -205,6 +212,9 @@ func (c *Catalog) tombstoneType(typeID TypeID) error {
 	if !ok || (entry.kind != TypeKindEnum && entry.kind != TypeKindComposite) {
 		return ErrTypeNotFound
 	}
+	if c.tombstonedTypeIDs == nil {
+		c.tombstonedTypeIDs = make(map[TypeID]struct{}, 4)
+	}
 
 	switch entry.kind {
 	case TypeKindEnum:
@@ -227,22 +237,26 @@ func (c *Catalog) tombstoneType(typeID TypeID) error {
 // unique case-folded field names, known non-reserved field references, and
 // the depth limit. Returns the computed depth.
 func (c *Catalog) validateCompositeTypeLocked(fields []ColumnDef) (int, error) {
-	seen := make(map[string]struct{}, len(fields))
 	depth := 1
-	for _, f := range fields {
-		folded := foldTypeName(f.Name)
-		if _, dup := seen[folded]; dup {
-			return 0, fmt.Errorf("%w: %q", ErrDuplicateFieldName, f.Name)
+	// Duplicate detection via linear scan: field counts are tiny in practice
+	// and this keeps the DDL path allocation-free beyond one small slice.
+	folded := make([]string, len(fields))
+	for i := range fields {
+		folded[i] = foldTypeName(fields[i].Name)
+		for j := range i {
+			if folded[j] == folded[i] {
+				return 0, fmt.Errorf("%w: %q", ErrDuplicateFieldName, fields[i].Name)
+			}
 		}
-		seen[folded] = struct{}{}
 
-		entry, ok := c.typesByID[f.TypeID]
+		entry, ok := c.typesByID[fields[i].TypeID]
 		if !ok {
-			return 0, fmt.Errorf("%w: field %q references TypeID %d", ErrUnknownType, f.Name, f.TypeID)
+			return 0, fmt.Errorf("%w: field %q references TypeID %d", ErrUnknownType, fields[i].Name, fields[i].TypeID)
 		}
 		switch entry.kind {
 		case TypeKindReserved:
-			return 0, fmt.Errorf("%w: field %q references reserved tag %d", ErrUnknownType, f.Name, f.TypeID)
+			return 0, fmt.Errorf("%w: field %q references reserved tag %d",
+				ErrUnknownType, fields[i].Name, fields[i].TypeID)
 		case TypeKindComposite:
 			if d := entry.composite.Depth + 1; d > depth {
 				depth = d

@@ -13,10 +13,11 @@ func (c *Catalog) ResetUserEntitiesForTest() {
 		c.columns = c.columns[:22]
 	}
 	c.indexes = c.indexes[:0]
-	c.typesByID = make(map[TypeID]*typeEntry, 32)
-	c.typesByName = make(map[string]TypeID, 32)
+	c.leaves = c.leaves[:0]
+	c.typesByID = make(map[TypeID]*typeEntry, 16)
+	c.typesByName = make(map[string]TypeID, 16)
 	c.typeOrder = c.typeOrder[:0]
-	c.tombstonedTypeIDs = make(map[TypeID]struct{})
+	c.tombstonedTypeIDs = nil
 	c.nextTableID = SysEnumsTableID + 1
 	c.nextTypeID = int(FirstUserTypeID)
 	c.registerBaseTypes()

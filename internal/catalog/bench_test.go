@@ -366,3 +366,61 @@ func BenchmarkCatalogWAL_ReplayCatalogWAL(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkAddTableWithLeaves measures table creation with a composite
+// column, including leaf materialization and registry reset overhead
+// (mirrors BenchmarkCompositeType_AddCompositeType's reset-in-loop style).
+func BenchmarkAddTableWithLeaves(b *testing.B) {
+	fields := []ColumnDef{
+		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+	}
+	cols := []ColumnDef{
+		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "location", TypeID: 0},
+	}
+	c := NewCatalog()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		c.ResetUserEntitiesForTest()
+		addr, err := c.AddCompositeType("address", fields)
+		if err != nil {
+			b.Fatal(err)
+		}
+		cols[1].TypeID = addr.TypeID
+		if _, err := c.AddTable("users", 10, cols); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkGetLeavesByTableID measures leaf retrieval including the
+// defensive FieldPath copy.
+func BenchmarkGetLeavesByTableID(b *testing.B) {
+	c := NewCatalog()
+	addr, err := c.AddCompositeType("address", []ColumnDef{
+		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	tbl, err := c.AddTable("users", 10, []ColumnDef{
+		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "location", TypeID: addr.TypeID},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		leaves, ok := c.GetLeavesByTableID(tbl.TableID)
+		if !ok || len(leaves) != 2 {
+			b.Fatalf("unexpected leaves: %d (ok=%v)", len(leaves), ok)
+		}
+	}
+}

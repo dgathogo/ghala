@@ -210,6 +210,10 @@ var (
 	// TypeIDs are never reused, so this is permanent for the database.
 	ErrTypeSpaceExhausted = errors.New("type ID space exhausted")
 
+	// ErrDuplicateColumnName indicates two logical columns of one table share
+	// a case-folded name.
+	ErrDuplicateColumnName = errors.New("duplicate column name in table")
+
 	// ErrRecursiveCompositeType indicates a cyclic composite type definition.
 	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
 )
@@ -222,6 +226,8 @@ type TableSchema struct {
 	RootPageID  uint32 // Root B+Tree or Heap Page ID
 	ColumnStart uint16 // Index into the flat pre-allocated Column array
 	ColumnCount uint16 // Total number of columns
+	LeafStart   uint16 // Index into the flat LeafColumnSchema array
+	LeafCount   uint16 // Total number of physical leaf columns
 }
 
 // ColumnSchema defines a column's metadata using offsets into the string arena.

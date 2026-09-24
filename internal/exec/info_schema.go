@@ -207,7 +207,7 @@ func (p *CatalogTableProvider) buildAttributesTable() *TableData {
 			}
 
 			isNull := "NO"
-			if f.IsNullable {
+			if !f.NotNull {
 				isNull = "YES"
 			}
 
