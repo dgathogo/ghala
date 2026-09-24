@@ -70,6 +70,42 @@ func BenchmarkParseCreateEnum(b *testing.B) {
 	}
 }
 
+func BenchmarkParseCreateType(b *testing.B) {
+	input := `create type Address [ street: string, zip: int64 not_null ]`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParseDDL(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseDropType(b *testing.B) {
+	input := `drop type Address`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParseDDL(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseIsNull(b *testing.B) {
+	input := `location.zip is not null`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParseExpr(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkParseInsert(b *testing.B) {
 	input := `insert users [ { id: $1, name: "Alice", role: "admin" } ]`
 	b.ReportAllocs()

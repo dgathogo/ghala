@@ -128,6 +128,24 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("drop index pos mismatch: %v", dIndex.Pos())
 	}
 
+	dType := &DropTypeStmt{Name: "address", Position: pos}
+	dType.statementNode()
+	if dType.Pos() != pos {
+		t.Errorf("drop type pos mismatch: %v", dType.Pos())
+	}
+
+	dEnum := &DropEnumStmt{Name: "userrole", Position: pos}
+	dEnum.statementNode()
+	if dEnum.Pos() != pos {
+		t.Errorf("drop enum pos mismatch: %v", dEnum.Pos())
+	}
+
+	isNull := &IsNullExpr{Expr: ident, Not: false, Position: pos}
+	isNull.exprNode()
+	if isNull.Pos() != pos {
+		t.Errorf("is null pos mismatch: %v", isNull.Pos())
+	}
+
 	ins := &InsertStmt{Table: "users", Rows: []RowValue{{Fields: map[string]Expr{"id": lit}}}, Position: pos}
 	ins.statementNode()
 	if ins.Pos() != pos {

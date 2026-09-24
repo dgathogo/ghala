@@ -1,6 +1,9 @@
 package prql
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ParseDDL parses a DDL statement string into a Statement AST node.
 func ParseDDL(input string) (Statement, error) {
@@ -146,7 +149,21 @@ func (p *Parser) parseCreateType(pos Pos) (*CreateTypeStmt, error) {
 		}
 		fieldType := p.advance().Literal
 
-		fields = append(fields, TypeField{Name: fieldName, Type: fieldType})
+		var notNull bool
+		for p.cur().Type == TokenKeyword {
+			switch p.cur().Literal {
+			case "not_null":
+				notNull = true
+				p.advance()
+			default:
+				return nil, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: fmt.Sprintf("composite type field does not support %q attribute", p.cur().Literal),
+				}
+			}
+		}
+
+		fields = append(fields, TypeField{Name: fieldName, Type: fieldType, NotNull: notNull})
 
 		if p.cur().Type == TokenComma {
 			p.advance()
@@ -207,6 +224,12 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 	colName, err := p.parseDottedIdentifier()
 	if err != nil {
 		return ColumnDef{}, err
+	}
+	if strings.Contains(colName, ".") {
+		return ColumnDef{}, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("dotted column name %q not allowed in table definition", colName),
+		}
 	}
 
 	if p.cur().Type != TokenColon {
@@ -321,10 +344,22 @@ func (p *Parser) parseDrop() (Statement, error) {
 		}
 		indexName := p.advance().Literal
 		return &DropIndexStmt{Name: indexName, Position: startPos}, nil
+	case "type":
+		if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected type name after 'drop type'"}
+		}
+		typeName := p.advance().Literal
+		return &DropTypeStmt{Name: typeName, Position: startPos}, nil
+	case "enum":
+		if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected enum name after 'drop enum'"}
+		}
+		enumName := p.advance().Literal
+		return &DropEnumStmt{Name: enumName, Position: startPos}, nil
 	default:
 		return nil, &ParseError{
 			Pos: entityTok.Pos,
-			Msg: fmt.Sprintf("expected 'table' or 'index' after 'drop', got %q", entityTok.Literal),
+			Msg: fmt.Sprintf("expected entity type (table, index, type, enum) after 'drop', got %q", entityTok.Literal),
 		}
 	}
 }

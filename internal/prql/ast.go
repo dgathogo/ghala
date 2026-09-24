@@ -88,6 +88,16 @@ type FieldAccessExpr struct {
 func (e *FieldAccessExpr) Pos() Pos  { return e.Position }
 func (e *FieldAccessExpr) exprNode() {}
 
+// IsNullExpr represents `expr is null` or `expr is not null`.
+type IsNullExpr struct {
+	Expr     Expr
+	Not      bool
+	Position Pos
+}
+
+func (e *IsNullExpr) Pos() Pos  { return e.Position }
+func (e *IsNullExpr) exprNode() {}
+
 // CallExpr represents a function invocation (e.g. count(), sum(price)).
 type CallExpr struct {
 	Func     string
@@ -197,8 +207,9 @@ func (s *CreateEnumStmt) statementNode() {}
 
 // TypeField represents a typed attribute in a custom type.
 type TypeField struct {
-	Name string
-	Type string
+	Name    string
+	Type    string
+	NotNull bool
 }
 
 // CreateTypeStmt represents `create type Name [ field: type, ... ]`.
@@ -258,6 +269,24 @@ type DropIndexStmt struct {
 
 func (s *DropIndexStmt) Pos() Pos       { return s.Position }
 func (s *DropIndexStmt) statementNode() {}
+
+// DropTypeStmt represents `drop type Name`.
+type DropTypeStmt struct {
+	Name     string
+	Position Pos
+}
+
+func (s *DropTypeStmt) Pos() Pos       { return s.Position }
+func (s *DropTypeStmt) statementNode() {}
+
+// DropEnumStmt represents `drop enum Name`.
+type DropEnumStmt struct {
+	Name     string
+	Position Pos
+}
+
+func (s *DropEnumStmt) Pos() Pos       { return s.Position }
+func (s *DropEnumStmt) statementNode() {}
 
 // -------------------------------------------------------------------------
 // Extended DML Nodes

@@ -42,6 +42,17 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		}
 		return evalIdent(e.CachedPath, ctx)
 
+	case *prql.IsNullExpr:
+		val, err := Eval(e.Expr, ctx)
+		if err != nil {
+			return nil, err
+		}
+		isNull := val == nil
+		if e.Not {
+			return !isNull, nil
+		}
+		return isNull, nil
+
 	case *prql.UnaryExpr:
 		val, err := Eval(e.Expr, ctx)
 		if err != nil {

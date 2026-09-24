@@ -193,6 +193,7 @@ var keywords = map[string]bool{
 	"false": true,
 	"null":  true,
 	"as":    true,
+	"is":    true,
 }
 
 // LookupKeyword returns TokenKeyword if the literal is a keyword, else TokenIdentifier.

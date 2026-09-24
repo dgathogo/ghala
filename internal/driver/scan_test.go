@@ -31,8 +31,8 @@ func TestScanStructNested(t *testing.T) {
 create table users [
   id: int64,
   name: string,
-  location.street: string,
-  location.zip: int64
+  street: string,
+  zip: int64
 ]
 `)
 	if err != nil {
@@ -41,14 +41,15 @@ create table users [
 
 	_, err = db.Exec(`
 insert users [
-  { id: 1, name: "Alice", location.street: "742 Evergreen Terr", location.zip: 97477 }
+  { id: 1, name: "Alice", street: "742 Evergreen Terr", zip: 97477 }
 ]
 `)
 	if err != nil {
 		t.Fatalf("insert error: %v", err)
 	}
 
-	rows, err := db.Query(`from users | select { id, name, location.street, location.zip }`)
+	query := `from users | derive { location.street = street, location.zip = zip } | select { id, name, location.street, location.zip }`
+	rows, err := db.Query(query)
 	if err != nil {
 		t.Fatalf("query error: %v", err)
 	}

@@ -201,10 +201,10 @@ func (p *Parser) parseDeriveTransform() (*DeriveTransform, error) {
 }
 
 func (p *Parser) parseAssignment() (Assignment, error) {
-	if p.cur().Type != TokenIdentifier {
+	name, err := p.parseDottedIdentifier()
+	if err != nil {
 		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected assignment target identifier"}
 	}
-	name := p.advance().Literal
 
 	if p.cur().Type != TokenAssign {
 		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("expected '=' after %q", name)}

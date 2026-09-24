@@ -52,6 +52,10 @@ func (e *DDLExecutor) Execute(stmt prql.Statement) error {
 		return e.executeDropTable(s)
 	case *prql.DropIndexStmt:
 		return e.executeDropIndex(s)
+	case *prql.DropTypeStmt:
+		return e.executeDropType(s)
+	case *prql.DropEnumStmt:
+		return e.executeDropEnum(s)
 	default:
 		return fmt.Errorf("unsupported DDL statement type %T", stmt)
 	}
@@ -79,7 +83,7 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 		cols[i] = catalog.ColumnDef{
 			Name:       f.Name,
 			TypeID:     typeID,
-			IsNullable: false,
+			IsNullable: !f.NotNull,
 		}
 	}
 
@@ -145,6 +149,16 @@ func (e *DDLExecutor) executeDropTable(_ *prql.DropTableStmt) error {
 
 func (e *DDLExecutor) executeDropIndex(_ *prql.DropIndexStmt) error {
 	// Drop index in catalog
+	return nil
+}
+
+func (e *DDLExecutor) executeDropType(_ *prql.DropTypeStmt) error {
+	// Drop type in catalog (full dependency validation will be applied)
+	return nil
+}
+
+func (e *DDLExecutor) executeDropEnum(_ *prql.DropEnumStmt) error {
+	// Drop enum in catalog (full dependency validation will be applied)
 	return nil
 }
 

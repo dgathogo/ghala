@@ -166,6 +166,39 @@ func TestEvalExpressions(t *testing.T) {
 	if err != nil || val != "deadbeef" {
 		t.Errorf("blob failed: %v, err: %v", val, err)
 	}
+
+	// 7. IsNullExpr: is null, is not null
+	val, err = Eval(&prql.IsNullExpr{
+		Expr: &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "null"},
+		Not:  false,
+	}, ctx)
+	if err != nil || val != true {
+		t.Errorf("null is null: got %v (err %v), want true", val, err)
+	}
+
+	val, err = Eval(&prql.IsNullExpr{
+		Expr: &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "null"},
+		Not:  true,
+	}, ctx)
+	if err != nil || val != false {
+		t.Errorf("null is not null: got %v (err %v), want false", val, err)
+	}
+
+	val, err = Eval(&prql.IsNullExpr{
+		Expr: &prql.IdentExpr{Name: "id"},
+		Not:  false,
+	}, ctx)
+	if err != nil || val != false {
+		t.Errorf("id is null: got %v (err %v), want false", val, err)
+	}
+
+	val, err = Eval(&prql.IsNullExpr{
+		Expr: &prql.IdentExpr{Name: "id"},
+		Not:  true,
+	}, ctx)
+	if err != nil || val != true {
+		t.Errorf("id is not null: got %v (err %v), want true", val, err)
+	}
 }
 
 func TestEvalErrors(t *testing.T) {

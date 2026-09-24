@@ -188,7 +188,8 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.provider.addTableWithMeta(s.Name, cols, colMetas)
 		return 0, nil
 
-	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt, *prql.DropTableStmt, *prql.DropIndexStmt:
+	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt,
+		*prql.DropTableStmt, *prql.DropIndexStmt, *prql.DropTypeStmt, *prql.DropEnumStmt:
 		db.mu.Lock()
 		defer db.mu.Unlock()
 

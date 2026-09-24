@@ -72,6 +72,9 @@ func (p *Parser) precedenceOf(tok Token) int {
 	if tok.Type == TokenAnd || (tok.Type == TokenKeyword && tok.Literal == "and") {
 		return precAnd
 	}
+	if tok.Type == TokenKeyword && tok.Literal == "is" {
+		return precRelational
+	}
 	switch tok.Type {
 	case TokenEq, TokenNeq:
 		return precEquality
@@ -223,6 +226,22 @@ func (p *Parser) parseInfix(left Expr) (Expr, error) {
 			return nil, err
 		}
 		return &CallExpr{Func: ident.Name, Args: args, Position: ident.Pos()}, nil
+
+	case TokenKeyword:
+		if tok.Literal == "is" {
+			isPos := p.advance().Pos // consume 'is'
+			not := false
+			if p.cur().Type == TokenKeyword && p.cur().Literal == "not" {
+				p.advance() // consume 'not'
+				not = true
+			}
+			if p.cur().Type != TokenKeyword || p.cur().Literal != "null" {
+				return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'null' after 'is'"}
+			}
+			p.advance() // consume 'null'
+			return &IsNullExpr{Expr: left, Not: not, Position: isPos}, nil
+		}
+		fallthrough
 
 	default:
 		// Binary operators
