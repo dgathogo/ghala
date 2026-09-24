@@ -36,7 +36,8 @@ func FuzzDecodeSysRows(f *testing.F) {
 	// Valid rows produced by the encoders, as baseline seeds.
 	validTables, _ := encodeSysTablesRow(
 		make([]byte, 64), 7, []byte("users"), 42,
-		TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)))
+		TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)),
+	)
 	validCols := encodeSysColumnsRow(make([]byte, 64), 7, 3, []byte("email"), TypeVarchar, true, 8)
 	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true)
 	validTypes := encodeSysTypesRow(make([]byte, 128), 100, "address", []ColumnDef{

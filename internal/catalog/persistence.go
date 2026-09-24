@@ -84,9 +84,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 5: sys_types
+	// Page 5: sys_types (one row per registered composite type)
 	sysTypesPage := pages[SysTypesPageID]
-	for _, ct := range c.compositeTypes {
+	for _, id := range c.typeOrder {
+		entry := c.typesByID[id]
+		if entry == nil || entry.kind != TypeKindComposite {
+			continue
+		}
+		ct := entry.composite
 		rowBytes := encodeSysTypesRow(rowBuf[:], ct.TypeID, ct.Name, ct.Fields)
 		if _, err := sysTypesPage.Insert(rowBytes); err != nil {
 			return nil, err
@@ -95,9 +100,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 
 	// Page 6: sys_enums (one row per enum value)
 	sysEnumsPage := pages[SysEnumsPageID]
-	for _, et := range c.enumTypes {
+	for _, id := range c.typeOrder {
+		entry := c.typesByID[id]
+		if entry == nil || entry.kind != TypeKindEnum {
+			continue
+		}
+		et := entry.enum
 		for valueIndex, valueString := range et.Values {
-			rowBytes := encodeSysEnumsRow(rowBuf[:], et.EnumID, uint16(valueIndex), et.Name, valueString)
+			rowBytes := encodeSysEnumsRow(rowBuf[:], uint16(et.TypeID), uint16(valueIndex), et.Name, valueString)
 			if _, err := sysEnumsPage.Insert(rowBytes); err != nil {
 				return nil, err
 			}
@@ -147,11 +157,17 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	idxSlots := sysIndexesPage.SlotCount()
 
 	cat := &Catalog{
-		arena:   make([]byte, 0, 4096),
-		tables:  make([]TableSchema, 0, tableSlots),
-		columns: make([]ColumnSchema, 0, colSlots),
-		indexes: make([]IndexSchema, 0, idxSlots),
+		arena:             make([]byte, 0, 4096),
+		tables:            make([]TableSchema, 0, tableSlots),
+		columns:           make([]ColumnSchema, 0, colSlots),
+		indexes:           make([]IndexSchema, 0, idxSlots),
+		typesByID:         make(map[TypeID]*typeEntry, 32),
+		typesByName:       make(map[string]TypeID, 32),
+		typeOrder:         make([]TypeID, 0, 16),
+		tombstonedTypeIDs: make(map[TypeID]struct{}),
+		nextTypeID:        int(FirstUserTypeID),
 	}
+	cat.registerBaseTypes()
 
 	var maxTableID uint32
 	var firstCreated TimestampTZ
@@ -290,10 +306,9 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		})
 	}
 
-	// Load sys_types (Page 5)
+	// Load sys_types (Page 5): composites restore under their persisted TypeIDs
 	sysTypesPage := pages[SysTypesPageID]
 	typesSlots := sysTypesPage.SlotCount()
-	var maxTypeID TypeID
 	for i := range typesSlots {
 		row, err := sysTypesPage.Get(i)
 		if err != nil {
@@ -308,25 +323,19 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, err
 		}
 
-		cat.compositeTypes = append(cat.compositeTypes, &CompositeTypeSchema{
+		cat.restoreCompositeLocked(&CompositeTypeSchema{
 			TypeID: typeID,
 			Name:   name,
 			Fields: fields,
 		})
-
-		if typeID > maxTypeID {
-			maxTypeID = typeID
-		}
 	}
+	cat.computeCompositeDepthsLocked()
 
-	cat.nextTypeID = max(maxTypeID+1, FirstUserTypeID)
-
-	// Load sys_enums (Page 6): one row per enum value, grouped by (enumID, name)
+	// Load sys_enums (Page 6): one row per enum value, grouped by (typeID, name)
 	sysEnumsPage := pages[SysEnumsPageID]
 	enumSlots := sysEnumsPage.SlotCount()
-	var maxEnumID uint16
-	enumOrder := make([]uint16, 0, 8)
-	enumByName := make(map[uint16]*EnumTypeSchema, 8)
+	enumOrder := make([]TypeID, 0, 8)
+	enumByID := make(map[uint16]*EnumTypeSchema, 8)
 	for i := range enumSlots {
 		row, err := sysEnumsPage.Get(i)
 		if err != nil {
@@ -341,15 +350,15 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, err
 		}
 
-		et, ok := enumByName[enumID]
+		et, ok := enumByID[enumID]
 		if !ok {
 			et = &EnumTypeSchema{
-				EnumID: enumID,
+				TypeID: TypeID(enumID),
 				Name:   enumName,
 				Values: make([]string, 0, 4),
 			}
-			enumByName[enumID] = et
-			enumOrder = append(enumOrder, enumID)
+			enumByID[enumID] = et
+			enumOrder = append(enumOrder, TypeID(enumID))
 		}
 
 		// Expand value slice to fit the value index
@@ -357,20 +366,11 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			et.Values = append(et.Values, "")
 		}
 		et.Values[valueIndex] = valueString
-
-		if enumID > maxEnumID {
-			maxEnumID = enumID
-		}
 	}
 
-	// Preserve registration order
-	for _, enumID := range enumOrder {
-		cat.enumTypes = append(cat.enumTypes, enumByName[enumID])
-	}
-
-	cat.nextEnumID = maxEnumID + 1
-	if cat.nextEnumID == 0 {
-		cat.nextEnumID = 1
+	// Preserve registration order and advance the watermark monotonically
+	for _, typeID := range enumOrder {
+		cat.restoreEnumLocked(enumByID[uint16(typeID)])
 	}
 
 	cat.nextTableID = maxTableID + 1

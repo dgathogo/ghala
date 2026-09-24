@@ -197,8 +197,10 @@ func resolveTypeID(cat *catalog.Catalog, typeName string) (catalog.TypeID, error
 			if ct, ok := cat.GetCompositeTypeByName(norm); ok {
 				return ct.TypeID, nil
 			}
-			if _, ok := cat.GetEnumTypeByName(norm); ok {
-				return catalog.TypeEnum, nil
+			if et, ok := cat.GetEnumTypeByName(norm); ok {
+				// Columns reference the enum's own unified registry TypeID;
+				// returning the TypeEnum tag here was the legacy identity-loss bug.
+				return et.TypeID, nil
 			}
 		}
 		return 0, fmt.Errorf("unknown type %q", typeName)

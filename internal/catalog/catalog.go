@@ -8,34 +8,41 @@ import (
 
 // Catalog manages schema metadata in memory with zero-GC overhead.
 type Catalog struct {
-	mu             sync.RWMutex
-	arena          []byte                 // Contiguous string storage for table and column names
-	tables         []TableSchema          // Flat array of table descriptors
-	columns        []ColumnSchema         // Flat array of column descriptors
-	indexes        []IndexSchema          // Flat array of index descriptors
-	compositeTypes []*CompositeTypeSchema // Registered composite type schemas
-	enumTypes      []*EnumTypeSchema      // Registered enum type schemas
-	nextTableID    uint32
-	nextTypeID     TypeID
-	nextEnumID     uint16
-	createdAt      time.Time
+	mu      sync.RWMutex
+	arena   []byte         // Contiguous string storage for table and column names
+	tables  []TableSchema  // Flat array of table descriptors
+	columns []ColumnSchema // Flat array of column descriptors
+	indexes []IndexSchema  // Flat array of index descriptors
+
+	// Unified type registry: enums and composites share one TypeID space
+	// and one case-folded namespace. Base types are pre-registered and reserved.
+	typesByID         map[TypeID]*typeEntry
+	typesByName       map[string]TypeID
+	typeOrder         []TypeID            // Registration order (user types only)
+	tombstonedTypeIDs map[TypeID]struct{} // Dropped IDs, pinned against reuse
+
+	nextTableID uint32
+	nextTypeID  int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
+	createdAt   time.Time
 }
 
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.
 func NewCatalog() *Catalog {
 	c := &Catalog{
-		arena:          make([]byte, 0, 4096),
-		tables:         make([]TableSchema, 0, 32),
-		columns:        make([]ColumnSchema, 0, 128),
-		indexes:        make([]IndexSchema, 0, 32),
-		compositeTypes: make([]*CompositeTypeSchema, 0, 8),
-		enumTypes:      make([]*EnumTypeSchema, 0, 8),
-		nextTableID:    SysEnumsTableID + 1,
-		nextTypeID:     FirstUserTypeID,
-		nextEnumID:     1,
+		arena:             make([]byte, 0, 4096),
+		tables:            make([]TableSchema, 0, 32),
+		columns:           make([]ColumnSchema, 0, 128),
+		indexes:           make([]IndexSchema, 0, 32),
+		typesByID:         make(map[TypeID]*typeEntry, 32),
+		typesByName:       make(map[string]TypeID, 32),
+		typeOrder:         make([]TypeID, 0, 16),
+		tombstonedTypeIDs: make(map[TypeID]struct{}),
+		nextTableID:       SysEnumsTableID + 1,
+		nextTypeID:        int(FirstUserTypeID),
 	}
 
 	c.bootstrapSystemTables()
+	c.registerBaseTypes()
 	return c
 }
 

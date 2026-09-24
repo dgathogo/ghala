@@ -11,8 +11,9 @@ import (
 
 // Tests in this file validate the following requirements:
 //
-// "ENUM | Uint16 EnumID + Uint16 ValueIndex | References a user-defined enum definition
-//  via sys_enums table. Enum values are stored as 16-bit indices into a global enum value array."
+// "ENUM | Uint16 TypeID + Uint16 ValueIndex | References a user-defined enum definition
+//  via sys_enums table. Enum values are stored as 16-bit indices into a global enum value array.
+//  The enum's unified registry identity is its TypeID; declaration order is value identity."
 //
 // And the NULL handling foot gun rule:
 // "ENUM NULL Handling: ENUM values are stored as 16-bit indices. Mitigation: A NULL enum
@@ -28,25 +29,25 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	if enum == nil || enum.Name != "color" || len(enum.Values) != 3 {
 		t.Fatalf("invalid enum type returned: %+v", enum)
 	}
-	if enum.EnumID == 0 {
-		t.Errorf("EnumID must be non-zero")
+	if enum.TypeID < FirstUserTypeID {
+		t.Errorf("enum TypeID %d below user watermark %d", enum.TypeID, FirstUserTypeID)
 	}
 
 	// Lookup by name
 	found, ok := c.GetEnumTypeByName("color")
-	if !ok || found.EnumID != enum.EnumID {
+	if !ok || found.TypeID != enum.TypeID {
 		t.Errorf("GetEnumTypeByName failed: %+v", found)
 	}
 
 	// Lookup by ID
-	foundByID, ok := c.GetEnumTypeByID(enum.EnumID)
+	foundByID, ok := c.GetEnumTypeByID(enum.TypeID)
 	if !ok || foundByID.Name != "color" {
 		t.Errorf("GetEnumTypeByID failed: %+v", foundByID)
 	}
 
-	// Duplicate registration error
-	if _, err := c.AddEnumType("color", []string{"cyan"}); !errors.Is(err, ErrEnumAlreadyExists) {
-		t.Errorf("expected ErrEnumAlreadyExists, got %v", err)
+	// Duplicate registration error (unified type namespace)
+	if _, err := c.AddEnumType("color", []string{"cyan"}); !errors.Is(err, ErrTypeAlreadyExists) {
+		t.Errorf("expected ErrTypeAlreadyExists, got %v", err)
 	}
 
 	// Empty values error
@@ -73,17 +74,17 @@ func TestEnumType_ValueIndexLookup(t *testing.T) {
 	}
 
 	// Value -> Index
-	idx, err := c.EnumValueIndex(enum.EnumID, "active")
+	idx, err := c.EnumValueIndex(enum.TypeID, "active")
 	if err != nil || idx != 0 {
 		t.Errorf("EnumValueIndex(active) = %d, %v; expected 0, nil", idx, err)
 	}
-	idx, err = c.EnumValueIndex(enum.EnumID, "pending")
+	idx, err = c.EnumValueIndex(enum.TypeID, "pending")
 	if err != nil || idx != 2 {
 		t.Errorf("EnumValueIndex(pending) = %d, %v; expected 2, nil", idx, err)
 	}
 
 	// Unknown value
-	if _, err := c.EnumValueIndex(enum.EnumID, "unknown"); !errors.Is(err, ErrEnumValueNotFound) {
+	if _, err := c.EnumValueIndex(enum.TypeID, "unknown"); !errors.Is(err, ErrEnumValueNotFound) {
 		t.Errorf("expected ErrEnumValueNotFound, got %v", err)
 	}
 
@@ -93,13 +94,13 @@ func TestEnumType_ValueIndexLookup(t *testing.T) {
 	}
 
 	// Index -> Value
-	val, err := c.EnumValueByIndex(enum.EnumID, 1)
+	val, err := c.EnumValueByIndex(enum.TypeID, 1)
 	if err != nil || val != "inactive" {
 		t.Errorf("EnumValueByIndex(1) = %q, %v; expected inactive, nil", val, err)
 	}
 
 	// Out of bounds index
-	if _, err := c.EnumValueByIndex(enum.EnumID, 3); !errors.Is(err, ErrEnumValueNotFound) {
+	if _, err := c.EnumValueByIndex(enum.TypeID, 3); !errors.Is(err, ErrEnumValueNotFound) {
 		t.Errorf("expected ErrEnumValueNotFound for out-of-bounds index, got %v", err)
 	}
 }
@@ -116,7 +117,7 @@ func TestEnumType_NullSentinel(t *testing.T) {
 
 	// Encode NULL enum
 	buf := make([]byte, EnumSize)
-	if err := EncodeEnum(buf, enum.EnumID, EnumNullSentinel); err != nil {
+	if err := EncodeEnum(buf, uint16(enum.TypeID), EnumNullSentinel); err != nil {
 		t.Fatalf("EncodeEnum(NULL) failed: %v", err)
 	}
 
@@ -125,15 +126,15 @@ func TestEnumType_NullSentinel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeEnum failed: %v", err)
 	}
-	if decodedEnumID != enum.EnumID {
-		t.Errorf("decoded EnumID = %d, expected %d", decodedEnumID, enum.EnumID)
+	if decodedEnumID != uint16(enum.TypeID) {
+		t.Errorf("decoded TypeID = %d, expected %d", decodedEnumID, enum.TypeID)
 	}
 	if !IsEnumNull(decodedIdx) {
 		t.Errorf("IsEnumNull(0xFFFF) must be true")
 	}
 
 	// First enum value (index 0) must NOT be detected as NULL
-	if err := EncodeEnum(buf, enum.EnumID, 0); err != nil {
+	if err := EncodeEnum(buf, uint16(enum.TypeID), 0); err != nil {
 		t.Fatalf("EncodeEnum(0) failed: %v", err)
 	}
 	_, decodedIdx, err = DecodeEnum(buf)
@@ -162,7 +163,7 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			buf := make([]byte, EnumSize)
-			if err := EncodeEnum(buf, enum.EnumID, tc.valueIndex); err != nil {
+			if err := EncodeEnum(buf, uint16(enum.TypeID), tc.valueIndex); err != nil {
 				t.Fatalf("EncodeEnum failed: %v", err)
 			}
 
@@ -170,8 +171,8 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeEnum failed: %v", err)
 			}
-			if decodedEnumID != enum.EnumID || decodedIdx != tc.valueIndex {
-				t.Errorf("decoded (%d, %d), expected (%d, %d)", decodedEnumID, decodedIdx, enum.EnumID, tc.valueIndex)
+			if decodedEnumID != uint16(enum.TypeID) || decodedIdx != tc.valueIndex {
+				t.Errorf("decoded (%d, %d), expected (%d, %d)", decodedEnumID, decodedIdx, enum.TypeID, tc.valueIndex)
 			}
 		})
 	}
@@ -192,14 +193,14 @@ func TestEnumType_EncodeValidation(t *testing.T) {
 	// Value index beyond enum's value count
 	c := NewCatalog()
 	enum, _ := c.AddEnumType("tiny", []string{"only"})
-	if err := c.ValidateEnumIndex(enum.EnumID, 1); !errors.Is(err, ErrEnumValueNotFound) {
+	if err := c.ValidateEnumIndex(enum.TypeID, 1); !errors.Is(err, ErrEnumValueNotFound) {
 		t.Errorf("expected ErrEnumValueNotFound for index 1, got %v", err)
 	}
-	if err := c.ValidateEnumIndex(enum.EnumID, 0); err != nil {
+	if err := c.ValidateEnumIndex(enum.TypeID, 0); err != nil {
 		t.Errorf("ValidateEnumIndex(0) failed: %v", err)
 	}
 	// NULL sentinel is always valid
-	if err := c.ValidateEnumIndex(enum.EnumID, EnumNullSentinel); err != nil {
+	if err := c.ValidateEnumIndex(enum.TypeID, TypeID(EnumNullSentinel)); err != nil {
 		t.Errorf("ValidateEnumIndex(NULL sentinel) failed: %v", err)
 	}
 }
@@ -245,12 +246,12 @@ func TestEnumType_PersistenceSysEnums(t *testing.T) {
 		}
 	}
 
-	// Verify nextEnumID monotonicity: new enum must not collide
+	// Verify watermark monotonicity across reload: new enum must not collide
 	second, err := loaded.AddEnumType("month", []string{"jan", "feb"})
 	if err != nil {
 		t.Fatalf("AddEnumType month failed: %v", err)
 	}
-	if second.EnumID <= day.EnumID {
-		t.Errorf("new EnumID %d must be > day EnumID %d", second.EnumID, day.EnumID)
+	if second.TypeID <= day.TypeID {
+		t.Errorf("new TypeID %d must be > day TypeID %d", second.TypeID, day.TypeID)
 	}
 }

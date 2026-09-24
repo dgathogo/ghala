@@ -109,8 +109,14 @@ create table users [
 	if cat.ColumnName(&cols[0]) != "id" || cols[0].TypeID != catalog.TypeInt {
 		t.Errorf("col 0 mismatch: %+v", cols[0])
 	}
-	if cat.ColumnName(&cols[2]) != "role" || cols[2].TypeID != catalog.TypeEnum {
-		t.Errorf("col 2 mismatch: %+v", cols[2])
+	// The role column must reference the enum's own unified TypeID,
+	// not the legacy TypeEnum physical tag.
+	roleDesc, ok := cat.LookupTypeByName("userrole")
+	if !ok || roleDesc.Kind != catalog.TypeKindEnum {
+		t.Fatalf("expected enum 'userrole' registered in unified type namespace")
+	}
+	if cat.ColumnName(&cols[2]) != "role" || cols[2].TypeID != roleDesc.TypeID {
+		t.Errorf("col 2 mismatch: %+v (want TypeID %d)", cols[2], roleDesc.TypeID)
 	}
 }
 

@@ -1,8 +1,8 @@
 package catalog
 
 // ResetUserEntitiesForTest resets the in-memory catalog state back to the initial
-// 5 bootstrap system tables, clearing any user tables, columns, indexes, composites,
-// and enums registered during tests and benchmarks.
+// 5 bootstrap system tables plus reserved base types, clearing any user tables,
+// columns, indexes, and registry entries created during tests and benchmarks.
 func (c *Catalog) ResetUserEntitiesForTest() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -13,9 +13,11 @@ func (c *Catalog) ResetUserEntitiesForTest() {
 		c.columns = c.columns[:22]
 	}
 	c.indexes = c.indexes[:0]
-	c.compositeTypes = c.compositeTypes[:0]
-	c.enumTypes = c.enumTypes[:0]
+	c.typesByID = make(map[TypeID]*typeEntry, 32)
+	c.typesByName = make(map[string]TypeID, 32)
+	c.typeOrder = c.typeOrder[:0]
+	c.tombstonedTypeIDs = make(map[TypeID]struct{})
 	c.nextTableID = SysEnumsTableID + 1
-	c.nextTypeID = FirstUserTypeID
-	c.nextEnumID = 1
+	c.nextTypeID = int(FirstUserTypeID)
+	c.registerBaseTypes()
 }

@@ -18,8 +18,8 @@ import (
 func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 	cat := catalog.NewCatalog()
 
-	// Add enum type 'UserRole'
-	_, err := cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
+	// Add enum type 'UserRole' (stored case-folded per A2)
+	roleEnum, err := cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
 	if err != nil {
 		t.Fatalf("failed to add enum: %v", err)
 	}
@@ -37,7 +37,7 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 	_, err = cat.AddTable("users", 10, []catalog.ColumnDef{
 		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
 		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
-		{Name: "role", TypeID: catalog.TypeEnum, IsNullable: false},
+		{Name: "role", TypeID: roleEnum.TypeID, IsNullable: false}, // columns reference the enum's own TypeID
 		{Name: "location", TypeID: compType.TypeID, IsNullable: true},
 	})
 	if err != nil {
@@ -195,7 +195,7 @@ sort { ordinal_position }
 	}
 
 	expectedCols := []string{"id", "name", "role", "location"}
-	expectedTypes := []string{"INT", "VARCHAR", "ENUM", "Address"}
+	expectedTypes := []string{"INT", "VARCHAR", "ENUM", "address"}
 	expectedCategories := []string{"PRIMITIVE", "PRIMITIVE", "ENUM", "COMPOSITE"}
 	expectedNull := []string{"NO", "NO", "NO", "YES"}
 
@@ -221,7 +221,7 @@ func TestInformationSchemaAttributes(t *testing.T) {
 
 	input := `
 from information_schema.attributes
-filter udt_name == "Address"
+	filter udt_name == "address"
 select { attribute_name, data_type, ordinal_position, is_nullable }
 sort { ordinal_position }
 `
@@ -276,7 +276,7 @@ func TestInformationSchemaEnums(t *testing.T) {
 
 	input := `
 from information_schema.enums
-filter enum_name == "UserRole"
+	filter enum_name == "userrole"
 select { value_index, value_string }
 sort { value_index }
 `

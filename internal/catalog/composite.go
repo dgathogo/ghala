@@ -1,37 +1,25 @@
 package catalog
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-var (
-	// ErrTypeAlreadyExists indicates a composite type with the same name is already registered.
-	ErrTypeAlreadyExists = errors.New("type already exists in catalog")
-
-	// ErrTypeNotFound indicates a composite type was not found in the catalog.
-	ErrTypeNotFound = errors.New("type not found in catalog")
-
-	// ErrEmptyCompositeType indicates a composite type definition has no fields.
-	ErrEmptyCompositeType = errors.New("composite type must contain at least one field")
-
-	// ErrRecursiveCompositeType indicates a cyclic or recursive composite type definition.
-	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
-)
-
-const (
-	// FirstUserTypeID is the initial TypeID assigned to user-defined composite types.
-	FirstUserTypeID TypeID = 100
-)
+// FirstUserTypeID is the initial TypeID assigned to user-defined types.
+const FirstUserTypeID TypeID = 100
 
 // CompositeTypeSchema defines a user-defined composite struct schema.
+//
+// Name is the case-folded canonical form. Depth is the nesting depth: 1 for a
+// flat composite, 1 + max(field depths) when fields reference other composites
+// (bounded by MaxCompositeDepth at creation time).
 type CompositeTypeSchema struct {
 	TypeID TypeID
 	Name   string
 	Fields []ColumnDef
+	Depth  int
 }
 
 // CompositeFieldMapping tracks the mapping of a parent composite struct to its flattened leaf columns.
@@ -42,67 +30,99 @@ type CompositeFieldMapping struct {
 	LeafCount      int // number of scalar leaf fields in the composite struct
 }
 
-// AddCompositeType registers a user-defined composite type schema.
+// AddCompositeType registers a user-defined composite type schema after
+// creation-time validation: non-empty, at most MaxTypeFieldsPerType
+// fields, unique case-folded field names, field references to known
+// non-reserved types, and total nesting depth within MaxCompositeDepth.
 func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeTypeSchema, error) {
 	if len(fields) == 0 {
 		return nil, ErrEmptyCompositeType
+	}
+	if len(fields) > MaxTypeFieldsPerType {
+		return nil, ErrTooManyTypeFields
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for _, ct := range c.compositeTypes {
-		if ct.Name == name {
-			return nil, ErrTypeAlreadyExists
-		}
+	if _, exists := c.lookupTypeIDLocked(name); exists {
+		return nil, ErrTypeAlreadyExists
 	}
 
-	typeID := max(c.nextTypeID, FirstUserTypeID)
-	c.nextTypeID = typeID + 1
+	depth, err := c.validateCompositeTypeLocked(fields)
+	if err != nil {
+		return nil, err
+	}
+
+	typeID, err := c.allocateTypeIDLocked()
+	if err != nil {
+		return nil, err
+	}
 
 	comp := &CompositeTypeSchema{
 		TypeID: typeID,
-		Name:   name,
-		Fields: append([]ColumnDef(nil), fields...),
+		Name:   foldTypeName(name),
+		Fields: foldFieldDefs(fields),
+		Depth:  depth,
 	}
-
-	c.compositeTypes = append(c.compositeTypes, comp)
+	c.registerTypeLocked(&typeEntry{kind: TypeKindComposite, composite: comp})
 	return comp, nil
 }
 
-// CompositeTypes returns a copy of all registered composite type schemas.
-func (c *Catalog) CompositeTypes() []*CompositeTypeSchema {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make([]*CompositeTypeSchema, len(c.compositeTypes))
-	copy(out, c.compositeTypes)
+// foldFieldDefs copies field definitions with case-folded canonical names.
+func foldFieldDefs(fields []ColumnDef) []ColumnDef {
+	out := make([]ColumnDef, len(fields))
+	for i, f := range fields {
+		out[i] = ColumnDef{
+			Name:       foldTypeName(f.Name),
+			TypeID:     f.TypeID,
+			IsNullable: f.IsNullable,
+		}
+	}
 	return out
 }
 
-// GetCompositeTypeByName retrieves a composite type schema by name.
+// CompositeTypes returns a copy of all registered composite type schemas in
+// registration order.
+func (c *Catalog) CompositeTypes() []*CompositeTypeSchema {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	out := make([]*CompositeTypeSchema, 0, len(c.typeOrder))
+	for _, id := range c.typeOrder {
+		if entry := c.typesByID[id]; entry != nil && entry.kind == TypeKindComposite {
+			out = append(out, entry.composite)
+		}
+	}
+	return out
+}
+
+// GetCompositeTypeByName retrieves a composite type schema by (case-folded) name.
 func (c *Catalog) GetCompositeTypeByName(name string) (*CompositeTypeSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	for _, ct := range c.compositeTypes {
-		if ct.Name == name {
-			return ct, true
-		}
+	id, ok := c.typesByName[foldTypeName(name)]
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	entry := c.typesByID[id]
+	if entry == nil || entry.kind != TypeKindComposite {
+		return nil, false
+	}
+	return entry.composite, true
 }
 
-// GetCompositeTypeByID retrieves a composite type schema by its unique TypeID.
+// GetCompositeTypeByID retrieves a composite type schema by its unified TypeID.
 func (c *Catalog) GetCompositeTypeByID(typeID TypeID) (*CompositeTypeSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	for _, ct := range c.compositeTypes {
-		if ct.TypeID == typeID {
-			return ct, true
-		}
+	entry, ok := c.typesByID[typeID]
+	if !ok || entry.kind != TypeKindComposite {
+		return nil, false
 	}
-	return nil, false
+	return entry.composite, true
 }
 
 // FlattenColumns recursively flattens composite struct columns into scalar leaf columns.
@@ -138,13 +158,13 @@ func (c *Catalog) FlattenColumns(cols []ColumnDef) ([]ColumnDef, []CompositeFiel
 	return flattened, mappings, nil
 }
 
+// getCompositeTypeLocked resolves a TypeID to a composite schema, if composite.
 func (c *Catalog) getCompositeTypeLocked(typeID TypeID) (*CompositeTypeSchema, bool) {
-	for _, ct := range c.compositeTypes {
-		if ct.TypeID == typeID {
-			return ct, true
-		}
+	entry, ok := c.typesByID[typeID]
+	if !ok || entry.kind != TypeKindComposite {
+		return nil, false
 	}
-	return nil, false
+	return entry.composite, true
 }
 
 func (c *Catalog) flattenRecursive(

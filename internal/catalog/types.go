@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"math"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
 )
@@ -44,6 +45,39 @@ const (
 
 // TypeID represents ZenithDB's primitive and user-defined type identifiers.
 type TypeID = encoding.TypeID
+
+// Registry bounds.
+const (
+	// MaxTypeID is the upper bound of the uint16 type ID space.
+	MaxTypeID TypeID = TypeID(math.MaxUint16)
+
+	// MaxTypeFieldsPerType bounds the field count of a single composite type.
+	MaxTypeFieldsPerType = 256
+
+	// MaxCompositeDepth bounds composite nesting depth; a flat composite has depth 1.
+	MaxCompositeDepth = 8
+)
+
+// TypeKind classifies a type registry entry.
+type TypeKind uint8
+
+const (
+	// TypeKindInvalid is the zero value; no type is registered under it.
+	TypeKindInvalid TypeKind = iota
+
+	// TypeKindBase marks the reserved built-in scalar types (IDs 1-11 minus tags).
+	TypeKindBase
+
+	// TypeKindReserved marks physical encoding tags (TypeEnum, TypeComposite) that
+	// are permanently blocked from allocation and are not valid field references.
+	TypeKindReserved
+
+	// TypeKindEnum marks a user-defined enum type.
+	TypeKindEnum
+
+	// TypeKindComposite marks a user-defined composite type.
+	TypeKindComposite
+)
 
 const (
 	// TypeInt represents a 64-bit signed integer (INT / BIGINT).
@@ -142,6 +176,42 @@ var (
 
 	// ErrArenaOverflow indicates the string arena exceeds uint32 limit.
 	ErrArenaOverflow = errors.New("string arena exceeds 4GB limit")
+)
+
+// Type registry sentinels.
+var (
+	// ErrTypeAlreadyExists indicates a type with the same (case-folded) name is
+	// already registered in the unified type namespace (enums and composites
+	// share one namespace; base type names are reserved).
+	ErrTypeAlreadyExists = errors.New("type already exists in catalog")
+
+	// ErrTypeNotFound indicates no type is registered under the given ID or name.
+	ErrTypeNotFound = errors.New("type not found in catalog")
+
+	// ErrUnknownType indicates a reference to a TypeID that is not registered
+	// (or is a reserved physical encoding tag).
+	ErrUnknownType = errors.New("unknown type reference in catalog")
+
+	// ErrEmptyCompositeType indicates a composite type definition has no fields.
+	ErrEmptyCompositeType = errors.New("composite type must contain at least one field")
+
+	// ErrTooManyTypeFields indicates a composite type exceeds MaxTypeFieldsPerType.
+	ErrTooManyTypeFields = errors.New("composite type exceeds maximum field count")
+
+	// ErrDuplicateFieldName indicates two fields of one composite type share a
+	// case-folded name.
+	ErrDuplicateFieldName = errors.New("duplicate field name in composite type")
+
+	// ErrCompositeDepthExceeded indicates a composite type would exceed
+	// MaxCompositeDepth nesting levels.
+	ErrCompositeDepthExceeded = errors.New("composite type nesting exceeds maximum depth")
+
+	// ErrTypeSpaceExhausted indicates the uint16 type ID space is exhausted.
+	// TypeIDs are never reused, so this is permanent for the database.
+	ErrTypeSpaceExhausted = errors.New("type ID space exhausted")
+
+	// ErrRecursiveCompositeType indicates a cyclic composite type definition.
+	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
 )
 
 // TableSchema defines a table's schema in memory using offsets into the string arena.

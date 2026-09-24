@@ -163,7 +163,7 @@ func BenchmarkEnumType_EnumValueIndex(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		idx, err := c.EnumValueIndex(enum.EnumID, "pending")
+		idx, err := c.EnumValueIndex(enum.TypeID, "pending")
 		if err != nil || idx != 2 {
 			b.Fatal(err)
 		}
@@ -180,7 +180,7 @@ func BenchmarkEnumType_EnumValueByIndex(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		val, err := c.EnumValueByIndex(enum.EnumID, 2)
+		val, err := c.EnumValueByIndex(enum.TypeID, 2)
 		if err != nil || val != "pending" {
 			b.Fatal(err)
 		}
