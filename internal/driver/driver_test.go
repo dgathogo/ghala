@@ -553,6 +553,27 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(ErrConstraintViolation, engine.ErrConstraintViolation) {
 		t.Error("expected ErrConstraintViolation to match engine.ErrConstraintViolation")
 	}
+	if !errors.Is(ErrTypeMismatch, engine.ErrTypeMismatch) {
+		t.Error("expected ErrTypeMismatch to match engine.ErrTypeMismatch")
+	}
+	if !errors.Is(ErrUnknownType, engine.ErrUnknownType) {
+		t.Error("expected ErrUnknownType to match engine.ErrUnknownType")
+	}
+	if !errors.Is(ErrInvalidEnumLabel, engine.ErrInvalidEnumLabel) {
+		t.Error("expected ErrInvalidEnumLabel to match engine.ErrInvalidEnumLabel")
+	}
+	if !errors.Is(ErrTypeInUse, engine.ErrTypeInUse) {
+		t.Error("expected ErrTypeInUse to match engine.ErrTypeInUse")
+	}
+	if !errors.Is(ErrSchemaMismatch, engine.ErrSchemaMismatch) {
+		t.Error("expected ErrSchemaMismatch to match engine.ErrSchemaMismatch")
+	}
+	if !errors.Is(ErrCorruptedRow, engine.ErrCorruptedRow) {
+		t.Error("expected ErrCorruptedRow to match engine.ErrCorruptedRow")
+	}
+	if !errors.Is(ErrCorruptedCatalog, engine.ErrCorruptedCatalog) {
+		t.Error("expected ErrCorruptedCatalog to match engine.ErrCorruptedCatalog")
+	}
 }
 
 func TestDriverAdminStatements(t *testing.T) {

@@ -1,9 +1,10 @@
-// Package engine provides the core embedded database engine, managing storage, transactions, catalog, WAL, and execution.
 package engine
 
 import (
 	"errors"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -21,8 +22,26 @@ var (
 	// ErrColumnNotFound indicates a reference to an undefined column or struct field.
 	ErrColumnNotFound = errors.New("zenithdb: column not found")
 
-	// ErrTypeMismatch indicates an expression type mismatch.
-	ErrTypeMismatch = errors.New("zenithdb: type mismatch")
+	// ErrTypeMismatch indicates an expression or value type mismatch.
+	ErrTypeMismatch = exec.ErrTypeMismatch
+
+	// ErrUnknownType indicates an unmapped or unresolvable type reference.
+	ErrUnknownType = catalog.ErrUnknownType
+
+	// ErrInvalidEnumLabel indicates a string does not match any declared enum label.
+	ErrInvalidEnumLabel = exec.ErrInvalidEnumLabel
+
+	// ErrTypeInUse indicates a type or enum is actively referenced and cannot be dropped.
+	ErrTypeInUse = catalog.ErrTypeInUse
+
+	// ErrSchemaMismatch indicates a schema or version mismatch.
+	ErrSchemaMismatch = encoding.ErrSchemaMismatch
+
+	// ErrCorruptedRow indicates a structurally corrupted row binary record.
+	ErrCorruptedRow = encoding.ErrCorruptedRow
+
+	// ErrCorruptedCatalog indicates a corrupted catalog slotted page.
+	ErrCorruptedCatalog = catalog.ErrCorruptedCatalog
 
 	// ErrTxClosed indicates an operation was executed on a closed transaction.
 	ErrTxClosed = errors.New("zenithdb: transaction closed")
