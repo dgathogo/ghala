@@ -1,0 +1,186 @@
+package driver
+
+import (
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+)
+
+// CompositeValuer is an interface allowing custom user types to marshal themselves
+// into map[string]any for composite column binding.
+type CompositeValuer interface {
+	DatabaseValue() (map[string]any, error)
+}
+
+// CheckNamedValue implements driver.NamedValueChecker on Conn.
+// It intercepts composite structs, maps, pointers, and custom types before database/sql default conversions.
+func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
+	if nv == nil {
+		return nil
+	}
+	if nv.Value == nil {
+		return nil
+	}
+
+	// 1. If type implements CompositeValuer
+	if cv, ok := nv.Value.(CompositeValuer); ok {
+		m, err := cv.DatabaseValue()
+		if err != nil {
+			return err
+		}
+		nv.Value = m
+		return nil
+	}
+
+	// 2. If type implements driver.Valuer (e.g. sql.NullString)
+	if dv, ok := nv.Value.(driver.Valuer); ok {
+		v, err := dv.Value()
+		if err != nil {
+			return err
+		}
+		nv.Value = v
+		return nil
+	}
+
+	// 3. Pointer unwrapping
+	rv := reflect.ValueOf(nv.Value)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			nv.Value = nil
+			return nil
+		}
+		nv.Value = rv.Elem().Interface()
+		return c.CheckNamedValue(nv)
+	}
+
+	// 4. Struct normalization to map[string]any
+	if rv.Kind() == reflect.Struct {
+		m, err := structToMap(rv)
+		if err != nil {
+			return err
+		}
+		nv.Value = m
+		return nil
+	}
+
+	// 5. Map normalization
+	if rv.Kind() == reflect.Map {
+		m, err := normalizeMap(rv)
+		if err != nil {
+			return err
+		}
+		nv.Value = m
+		return nil
+	}
+
+	// 6. Base primitive scalar types and custom types supported by ZenithDB
+	switch v := nv.Value.(type) {
+	case int:
+		nv.Value = int64(v)
+	case int32:
+		nv.Value = int64(v)
+	case int16:
+		nv.Value = int64(v)
+	case int8:
+		nv.Value = int64(v)
+	case uint:
+		nv.Value = int64(v)
+	case uint64:
+		nv.Value = int64(v)
+	case uint32:
+		nv.Value = int64(v)
+	case uint16:
+		nv.Value = int64(v)
+	case uint8:
+		nv.Value = int64(v)
+	case float32:
+		nv.Value = float64(v)
+	case []byte:
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		nv.Value = cp
+	case int64, float64, bool, string:
+		// Standard driver.Value types pass through directly
+	}
+
+	return nil
+}
+
+func structToMap(rv reflect.Value) (map[string]any, error) {
+	rt := rv.Type()
+	out := make(map[string]any, rt.NumField())
+
+	for i := range rt.NumField() {
+		sf := rt.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		name := strings.ToLower(sf.Name)
+		tag := sf.Tag.Get("zenithdb")
+		if tag != "" {
+			name = strings.ToLower(tag)
+		}
+
+		fieldVal := rv.Field(i)
+		if fieldVal.Kind() == reflect.Pointer {
+			if fieldVal.IsNil() {
+				out[name] = nil
+				continue
+			}
+			fieldVal = fieldVal.Elem()
+		}
+
+		if fieldVal.Kind() == reflect.Struct {
+			nestedMap, err := structToMap(fieldVal)
+			if err != nil {
+				return nil, err
+			}
+			out[name] = nestedMap
+		} else {
+			out[name] = fieldVal.Interface()
+		}
+	}
+
+	return out, nil
+}
+
+func normalizeMap(rv reflect.Value) (map[string]any, error) {
+	out := make(map[string]any, rv.Len())
+	iter := rv.MapRange()
+	for iter.Next() {
+		k := iter.Key()
+		strKey, ok := k.Interface().(string)
+		if !ok {
+			return nil, fmt.Errorf("composite map keys must be string, got %T", k.Interface())
+		}
+		val := iter.Value().Interface()
+		if val != nil {
+			vVal := reflect.ValueOf(val)
+			if vVal.Kind() == reflect.Map {
+				nested, err := normalizeMap(vVal)
+				if err != nil {
+					return nil, err
+				}
+				val = nested
+			} else if vVal.Kind() == reflect.Struct {
+				nested, err := structToMap(vVal)
+				if err != nil {
+					return nil, err
+				}
+				val = nested
+			}
+		}
+		out[strings.ToLower(strKey)] = val
+	}
+	return out, nil
+}
+
+// CheckNamedValue implements driver.NamedValueChecker on Stmt.
+func (s *Stmt) CheckNamedValue(nv *driver.NamedValue) error {
+	if s.conn == nil {
+		return errors.New("statement has no connection")
+	}
+	return s.conn.CheckNamedValue(nv)
+}
