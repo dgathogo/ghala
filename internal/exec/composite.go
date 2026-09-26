@@ -154,16 +154,20 @@ func (cv *CompositeValue) ToMap(schema *catalog.CompositeTypeSchema) map[string]
 		return nil
 	}
 	out := make(map[string]any, len(cv.Fields))
-	fieldMap := make(map[catalog.FieldID]catalog.CompositeField, len(schema.Fields))
-	for _, f := range schema.Fields {
-		fieldMap[f.ID] = f
+	var fieldMap map[catalog.FieldID]catalog.CompositeField
+	if schema != nil && len(schema.Fields) > 0 {
+		fieldMap = make(map[catalog.FieldID]catalog.CompositeField, len(schema.Fields))
+		for _, f := range schema.Fields {
+			fieldMap[f.ID] = f
+		}
 	}
 
 	for fid, val := range cv.Fields {
-		fDef, ok := fieldMap[fid]
 		name := fmt.Sprintf("field_%d", fid)
-		if ok {
-			name = fDef.Name
+		if fieldMap != nil {
+			if fDef, ok := fieldMap[fid]; ok {
+				name = fDef.Name
+			}
 		}
 		if nested, ok := val.(*CompositeValue); ok {
 			out[name] = nested.ToMap(nil)
