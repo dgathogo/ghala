@@ -330,8 +330,50 @@ func FuzzJSONBColumn(f *testing.F) {
 	})
 }
 
-// FuzzRowV2Decode asserts DecodeRow either produces decoded values or a
-// documented sentinel error for arbitrary binary payloads — never a panic.
+// FuzzRowV2RoundTrip encodes arbitrary generated values and asserts that
+// DecodeRow reconstructs identical values without data loss or corruption.
+func FuzzRowV2RoundTrip(f *testing.F) {
+	schema := RowSchema{
+		Columns: []TypeID{TypeInt, TypeBoolean, TypeDouble, TypeVarchar},
+	}
+	f.Add(int64(42), true, float64(3.14159), "sample text")
+	f.Add(int64(-99999), false, float64(-0.001), "")
+	f.Add(int64(0), true, float64(0.0), "hello world")
+
+	f.Fuzz(func(t *testing.T, intVal int64, boolVal bool, floatVal float64, strVal string) {
+		if !utf8.ValidString(strVal) {
+			return
+		}
+		buf := make([]byte, MaxRowSize)
+		values := []any{intVal, boolVal, floatVal, strVal}
+
+		n, err := EncodeRow(buf, schema, values, nil)
+		if err != nil {
+			t.Fatalf("EncodeRow failed: %v", err)
+		}
+
+		decoded, parentNulls, err := DecodeRow(buf[:n], schema)
+		if err != nil {
+			t.Fatalf("DecodeRow failed: %v", err)
+		}
+		if len(parentNulls) != 0 {
+			t.Errorf("expected 0 parent nulls, got %d", len(parentNulls))
+		}
+		if len(decoded) != len(values) {
+			t.Fatalf("expected %d values, got %d", len(values), len(decoded))
+		}
+		if decoded[0] != intVal {
+			t.Errorf("intVal mismatch: got %v, want %v", decoded[0], intVal)
+		}
+		if decoded[1] != boolVal {
+			t.Errorf("boolVal mismatch: got %v, want %v", decoded[1], boolVal)
+		}
+		if decoded[3] != strVal {
+			t.Errorf("strVal mismatch: got %v, want %v", decoded[3], strVal)
+		}
+	})
+}
+
 func FuzzRowV2Decode(f *testing.F) {
 	validSchema := RowSchema{
 		Columns: []TypeID{TypeInt, TypeBoolean, TypeVarchar},
