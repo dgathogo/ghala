@@ -195,7 +195,7 @@ sort { ordinal_position }
 	}
 
 	expectedCols := []string{"id", "name", "role", "location"}
-	expectedTypes := []string{"INT", "VARCHAR", "ENUM", "address"}
+	expectedTypes := []string{"INT", "VARCHAR", "userrole", "address"}
 	expectedCategories := []string{"PRIMITIVE", "PRIMITIVE", "ENUM", "COMPOSITE"}
 	expectedNull := []string{"NO", "NO", "NO", "YES"}
 

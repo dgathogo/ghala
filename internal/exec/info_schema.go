@@ -153,6 +153,9 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 			if comp, ok := p.cat.GetCompositeTypeByID(col.TypeID); ok {
 				dataType = comp.Name
 				typeCategory = "COMPOSITE"
+			} else if et, ok := p.cat.GetEnumTypeByID(col.TypeID); ok {
+				dataType = et.Name
+				typeCategory = "ENUM"
 			} else if kind, kindOK := p.cat.TypeKindOf(col.TypeID); kindOK && kind == catalog.TypeKindEnum {
 				dataType = "ENUM"
 				typeCategory = "ENUM"
