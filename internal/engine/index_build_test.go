@@ -68,6 +68,25 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 	if _, err := db2.Exec(ctx, `insert users [ { id: 4, email: "a@x" } ]`); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected unique violation after reopen, got %v", err)
 	}
+
+	// Equality filters on the indexed column resolve through the tree via the
+	// planner's index-scan route.
+	plan, err := db2.Query(ctx, `from users | filter email == "b@x"`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	var ids []int64
+	for {
+		tup, err := plan.Next(ctx)
+		if err != nil {
+			break
+		}
+		ids = append(ids, tup.Values[0].(int64))
+	}
+	_ = plan.Close()
+	if len(ids) != 1 || ids[0] != 2 {
+		t.Fatalf("index-scan query returned %v, want [2]", ids)
+	}
 }
 
 func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
