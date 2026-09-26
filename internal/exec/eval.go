@@ -48,7 +48,12 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		isNull := val == nil
+		var isNull bool
+		if val == nil {
+			isNull = true
+		} else if cv, ok := val.(*CompositeValue); ok && (cv == nil || cv.Null) {
+			isNull = true
+		}
 		if e.Not {
 			return !isNull, nil
 		}
@@ -164,6 +169,28 @@ func evalUnary(op prql.TokenType, val any) (any, error) {
 }
 
 func evalBinary(op prql.TokenType, left, right any) (any, error) {
+	// Handle CompositeValue 3VL comparison
+	lc, lIsComp := left.(*CompositeValue)
+	rc, rIsComp := right.(*CompositeValue)
+	if lIsComp || rIsComp {
+		switch op {
+		case prql.TokenEq:
+			cmp, unknown := CompareComposites(lc, rc)
+			if unknown {
+				return nil, nil // 3VL unknown
+			}
+			return cmp == 0, nil
+		case prql.TokenNeq:
+			cmp, unknown := CompareComposites(lc, rc)
+			if unknown {
+				return nil, nil // 3VL unknown
+			}
+			return cmp != 0, nil
+		default:
+			return nil, fmt.Errorf("%w: composite types do not support ordering operators", ErrTypeMismatch)
+		}
+	}
+
 	switch op {
 	case prql.TokenEq:
 		return compareValues(left, right) == 0, nil

@@ -93,6 +93,25 @@ func extractField(obj any, fieldName string) (any, bool, error) {
 	}
 
 	switch v := obj.(type) {
+	case *CompositeValue:
+		if v == nil || v.Null {
+			return nil, false, nil
+		}
+		// If the CompositeValue fields were populated with FieldID, we also support
+		// looking up when schema is available or if field is mapped.
+		// For unkeyed FieldIDs, check child values:
+		for _, val := range v.Fields {
+			if val != nil {
+				// If nested composite
+				if nested, ok := val.(*CompositeValue); ok {
+					if res, found, _ := extractField(nested, fieldName); found {
+						return res, true, nil
+					}
+				}
+			}
+		}
+		return nil, false, nil
+
 	case map[string]any:
 		for k, val := range v {
 			if strings.EqualFold(k, fieldName) {
