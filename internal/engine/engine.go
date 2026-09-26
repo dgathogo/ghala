@@ -59,6 +59,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	var checkpointer *wal.Checkpointer
 	var headerRef *storage.Header0
 	var durableWatermark uint32
+	var startTxID uint32 = 1
 
 	if targetPath != ":memory:" {
 		m, err := storage.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
@@ -114,6 +115,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		}
 
 		walPath := targetPath + ".wal"
+		var startTxSessionID uint32 = 1
 		w, err := wal.OpenWriter(walPath)
 		if err == nil {
 			walWriter = w
@@ -122,12 +124,18 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			// rather than continue from a half-applied state.
 			walData, err := os.ReadFile(walPath)
 			if err == nil && len(walData) > 0 {
+				// The transaction ID watermark derives from the WAL itself: IDs
+				// must never repeat across sessions, or a committed mark from an
+				// earlier session would resurrect a later session's aborted
+				// frames that reused the same ID.
+				if rec := wal.AnalyzeWAL(walData); rec.MaxTxID() != ^uint32(0) && rec.MaxTxID()+1 > startTxSessionID {
+					startTxSessionID = rec.MaxTxID() + 1
+				}
 				if _, err := replayCatalog(walData, fm); err != nil {
 					_ = w.Close()
 					_ = fm.Close()
 					return nil, fmt.Errorf("replay wal: %w", err)
 				}
-				_, _ = catalog.ReplayCatalogWAL(walData, fm)
 				loadedCat, err := catalog.LoadCatalog(fm)
 				if err != nil {
 					_ = w.Close()
@@ -264,6 +272,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			}
 			headerRef = &h0
 			durableWatermark = h0.NextUserPageID
+			startTxID = startTxSessionID
 		}
 	}
 
@@ -298,7 +307,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	for _, pg := range rederiveOrphans(watermark, referenced) {
 		db.orphans.Orphan(pg)
 	}
-	db.nextTxID.Store(1)
+	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
 
 	registry[targetPath] = db

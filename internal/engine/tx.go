@@ -15,6 +15,7 @@ type Tx struct {
 	txID       uint32
 	txn        *txn.Transaction
 	onRollback []func()
+	onCommit   []func()
 	closed     bool
 }
 
@@ -41,6 +42,13 @@ func (tx *Tx) Commit() error {
 		_ = tx.db.walWriter.Commit(tx.txID)
 	}
 
+	// Post-commit hooks run only after the commit mark is durable. A crash
+	// between the mark and the hooks is safe: recovery replays the committed
+	// frames and re-derives any state the hooks would have recorded.
+	for _, v := range tx.onCommit {
+		v()
+	}
+	tx.onCommit = nil
 	tx.onRollback = nil
 	return nil
 }

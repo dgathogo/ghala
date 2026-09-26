@@ -206,10 +206,13 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
 		ddl.NextPageID = db.allocateUserPage
+		ddl.DeferCommit = currentTx != nil
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
 		}
-		if db.fm != nil {
+		// Inside a transaction the in-place catalog save is deferred with the
+		// commit: a rollback must leave the main file at its pre-statement state.
+		if db.fm != nil && currentTx == nil {
 			_ = db.cat.Save(db.fm)
 		}
 
@@ -284,11 +287,20 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
 		dropDDL.Provider = db.provider
+		dropDDL.DeferCommit = currentTx != nil
 		if err := dropDDL.Execute(s); err != nil {
 			return 0, err
 		}
 		if droppedPage != 0 {
-			db.orphans.Orphan(droppedPage)
+			if currentTx != nil {
+				// The page becomes reclaimable only if the drop commits; a
+				// mid-transaction checkpoint must never zero it.
+				currentTx.onCommit = append(currentTx.onCommit, func() {
+					db.orphans.Orphan(droppedPage)
+				})
+			} else {
+				db.orphans.Orphan(droppedPage)
+			}
 			// Evict the dropped table from the runtime provider so it stops
 			// serving queries and its heap image is not flushed over the
 			// sweep at close.
@@ -319,6 +331,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		dml.DeferCommit = currentTx != nil
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
@@ -358,6 +371,10 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 						}
 					}
 					tbl.Rows = filtered
+					// Rebuild the heap page from the surviving rows: the aborted
+					// WAL frame is discarded at recovery, so the page image that
+					// reaches disk must not retain the uncommitted slots.
+					tbl.RebuildPage()
 				})
 			}
 		}
@@ -378,11 +395,13 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					tbl.WriteLock()
 					defer tbl.WriteUnlock()
 					tbl.Rows = orig
+					tbl.RebuildPage()
 				})
 			}
 		}
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		dml.DeferCommit = currentTx != nil
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
@@ -406,11 +425,13 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					tbl.WriteLock()
 					defer tbl.WriteUnlock()
 					tbl.Rows = orig
+					tbl.RebuildPage()
 				})
 			}
 		}
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+		dml.DeferCommit = currentTx != nil
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
@@ -487,7 +508,9 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 	var txnCtx *txn.Transaction
 	if db.walWriter != nil {
 		tl := txn.NewTransactionLog(db.walWriter)
-		t := txn.NewTransaction(tl)
+		// The engine-assigned ID seeds the transaction so concurrent
+		// transactions never share a WAL TxID.
+		t := txn.NewTransactionWithID(tl, txID)
 		if err := t.Begin(); err == nil {
 			txnCtx = t
 			txID = t.TxID()

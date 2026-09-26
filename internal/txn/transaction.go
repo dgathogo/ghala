@@ -57,6 +57,7 @@ type Transaction struct {
 	flusher IndexFlusher
 	state   TxState
 	txID    uint32
+	seeded  bool
 	closed  bool
 }
 
@@ -65,6 +66,18 @@ func NewTransaction(tl *TransactionLog) *Transaction {
 	return &Transaction{
 		tl:    tl,
 		state: TxIdle,
+	}
+}
+
+// NewTransactionWithID creates a Transaction whose transactions use the given
+// engine-assigned ID instead of a per-instance counter, so WAL frames from
+// concurrent transactions never share a TxID.
+func NewTransactionWithID(tl *TransactionLog, id uint32) *Transaction {
+	return &Transaction{
+		tl:     tl,
+		state:  TxIdle,
+		txID:   id,
+		seeded: true,
 	}
 }
 
@@ -130,7 +143,9 @@ func (t *Transaction) Begin() error {
 		return ErrTransactionAborted
 	}
 
-	t.txID++
+	if !t.seeded {
+		t.txID++
+	}
 	if t.iq != nil {
 		t.iq.SetTxID(t.txID)
 	}

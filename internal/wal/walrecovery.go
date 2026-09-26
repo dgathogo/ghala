@@ -22,6 +22,7 @@ type Recovery struct {
 	truncatedOffset int64
 	frameCount      int
 	maxLSN          uint32
+	maxTxID         uint32
 }
 
 // AnalyzeWAL runs Pass 1 (Analysis) over the WAL buffer, returning the recovery state.
@@ -44,6 +45,9 @@ func AnalyzeWAL(buf []byte) *Recovery {
 		r.frameCount++
 		if frame.LSN() > r.maxLSN {
 			r.maxLSN = frame.LSN()
+		}
+		if frame.TxID() > r.maxTxID {
+			r.maxTxID = frame.TxID()
 		}
 		if frame.IsCommitMark() {
 			r.addCommitted(frame.TxID())
@@ -91,6 +95,13 @@ func (r *Recovery) FrameCount() int {
 // MaxLSN returns the highest valid frame sequence number (LSN) observed.
 func (r *Recovery) MaxLSN() uint32 {
 	return r.maxLSN
+}
+
+// MaxTxID returns the highest transaction ID observed in any frame. Recovery
+// uses it to re-seed the engine's transaction ID watermark so IDs never
+// collide across sessions.
+func (r *Recovery) MaxTxID() uint32 {
+	return r.maxTxID
 }
 
 // RecoverWALFile inspects a WAL file on disk, verifies checksums, truncates any torn or

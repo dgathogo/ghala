@@ -29,7 +29,7 @@ func TestCatalogWAL_ReplayWriteFailurePropagates(t *testing.T) {
 	if _, err := cat.AddTableDDL(w, nil, txID, "faulty", 40, []ColumnDef{
 		{Name: "id", TypeID: TypeInt, IsNullable: false},
 		{Name: "name", TypeID: TypeVarchar, IsNullable: false},
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatalf("AddTableDDL failed: %v", err)
 	}
 

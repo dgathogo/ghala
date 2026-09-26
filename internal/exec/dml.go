@@ -12,14 +12,21 @@ import (
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // DMLExecutor executes insert, pipelined update, and pipelined delete against table storage.
+// DMLExecutor executes insert, update, and delete statements.
 type DMLExecutor struct {
 	Provider  TableProvider
 	WALWriter *wal.Writer
 	TxID      uint32
+
+	// DeferCommit, when set, keeps the executor from writing the WAL terminal
+	// commit mark: the enclosing transaction's own Commit/Rollback terminates
+	// the transaction's frames, so a rollback discards them at recovery.
+	DeferCommit bool
 }
 
 // NewDMLExecutor creates a DMLExecutor.
@@ -211,6 +218,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 		sp.SetPageLSN(lsn)
 
+		if e.DeferCommit {
+			return inserted, nil
+		}
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
@@ -352,6 +362,9 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		}
 		sp.SetPageLSN(lsn)
 
+		if e.DeferCommit {
+			return updated, nil
+		}
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
@@ -386,6 +399,9 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 			}
 			sp.SetPageLSN(lsn)
 
+			if e.DeferCommit {
+				return deleted, nil
+			}
 			if err := e.WALWriter.Commit(e.TxID); err != nil {
 				return 0, err
 			}
@@ -451,12 +467,35 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		}
 		sp.SetPageLSN(lsn)
 
+		if e.DeferCommit {
+			return deleted, nil
+		}
 		if err := e.WALWriter.Commit(e.TxID); err != nil {
 			return 0, err
 		}
 	}
 
 	return deleted, nil
+}
+
+// RebuildPage re-serializes the table's rows into a fresh heap page. Used by
+// transaction rollback: the aborted WAL frame is discarded at recovery, so the
+// page image that reaches disk must not retain uncommitted slots. A row that
+// fails re-serialization was serialized successfully at write time, so failure
+// here is a corruption signal, not a normal path.
+func (t *TableData) RebuildPage() {
+	sp := page.NewSlottedPage(page.PageTypeHeap)
+	for _, r := range t.Rows {
+		payload, err := serializeRow(t, r)
+		if err != nil {
+			telemetry.Default.RecordError()
+			continue
+		}
+		if _, err := sp.Insert(payload); err != nil {
+			telemetry.Default.RecordError()
+		}
+	}
+	t.Page = sp
 }
 
 func serializeRow(table *TableData, values []any) ([]byte, error) {

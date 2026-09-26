@@ -26,6 +26,12 @@ type DDLExecutor struct {
 	// the call, but without a durable watermark.
 	NextPageID func() uint32
 
+	// DeferCommit, when set, keeps the executor from writing the WAL terminal
+	// commit mark and from flushing pages in place: the enclosing transaction's
+	// own Commit/Rollback writes the terminal mark, so a rollback discards the
+	// frames at recovery and leaves the main file untouched.
+	DeferCommit bool
+
 	// AllocatedPages records the root pages allocated by executed DDL so the
 	// caller can register rollback hooks that defer their reclamation.
 	AllocatedPages []uint32
@@ -149,6 +155,7 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			stmt.Name,
 			rootPageID,
 			cols,
+			e.DeferCommit,
 		)
 		return err
 	}
@@ -251,6 +258,13 @@ func (e *DDLExecutor) logCatalogPage(pageID uint32) error {
 		return err
 	}
 	p.SetPageLSN(lsn)
+
+	// Inside an explicit transaction the terminal commit mark belongs to the
+	// transaction itself, and in-place page writes are deferred with it: a
+	// rollback must leave neither committed frames nor a mutated main file.
+	if e.DeferCommit {
+		return nil
+	}
 
 	if err := e.WALWriter.Commit(e.TxID); err != nil {
 		return err

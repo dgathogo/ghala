@@ -316,7 +316,7 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 			_ = cat.Save(fm)
 		}
 		tableName := tableNames[i%50]
-		_, err := cat.AddTableDDL(w, fm, uint32(i+1), tableName, uint32(100+i), cols)
+		_, err := cat.AddTableDDL(w, fm, uint32(i+1), tableName, uint32(100+i), cols, false)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -349,7 +349,7 @@ func BenchmarkCatalogWAL_ReplayCatalogWAL(b *testing.B) {
 	}
 
 	for i := range 10 {
-		_, _ = cat.AddTableDDL(w, nil, uint32(i+1), fmt.Sprintf("tbl_%d", i), uint32(100+i), cols)
+		_, _ = cat.AddTableDDL(w, nil, uint32(i+1), fmt.Sprintf("tbl_%d", i), uint32(100+i), cols, false)
 	}
 
 	walData, err := os.ReadFile(walPath)
