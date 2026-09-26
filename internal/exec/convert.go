@@ -4,12 +4,23 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // ValidateAndConvertValue strictly converts and validates an incoming value against expected ColumnMeta.
 // Invalid enum labels return ErrInvalidEnumLabel; type mismatches return ErrTypeMismatch.
+// isUpdate indicates whether this is an UPDATE (which permits partial composite fields to be merged).
 func ValidateAndConvertValue(meta ColumnMeta, val any) (any, error) {
+	return validateAndConvertValueInternal(meta, val, false)
+}
+
+// ValidateAndConvertUpdateValue validates an incoming value for UPDATE operations.
+func ValidateAndConvertUpdateValue(meta ColumnMeta, val any) (any, error) {
+	return validateAndConvertValueInternal(meta, val, true)
+}
+
+func validateAndConvertValueInternal(meta ColumnMeta, val any, isUpdate bool) (any, error) {
 	if val == nil {
 		if !meta.IsNullable || meta.IsPrimary {
 			return nil, fmt.Errorf("%w: column %q cannot be null", ErrConstraintViolation, meta.Name)
@@ -22,7 +33,58 @@ func ValidateAndConvertValue(meta ColumnMeta, val any) (any, error) {
 		return val, nil
 	}
 
-	// 1. Enum types
+	// 3. Composite types
+	if len(meta.CompositeFields) > 0 {
+		switch v := val.(type) {
+		case *CompositeValue:
+			if v == nil || v.Null {
+				return nil, nil
+			}
+			// On insert, verify not_null constraint on fields
+			if !isUpdate {
+				for _, f := range meta.CompositeFields {
+					fVal := v.Fields[f.ID]
+					if f.NotNull && fVal == nil {
+						return nil, fmt.Errorf("%w: composite field %q cannot be null", ErrConstraintViolation, f.Name)
+					}
+				}
+			}
+			return v, nil
+		case map[string]any:
+			if v == nil {
+				return nil, nil
+			}
+			compVal := &CompositeValue{
+				TypeID: targetType,
+				Fields: make(map[catalog.FieldID]any, len(meta.CompositeFields)),
+			}
+			for _, f := range meta.CompositeFields {
+				var foundVal any
+				found := false
+				for k, val := range v {
+					if strings.EqualFold(k, f.Name) {
+						foundVal = val
+						found = true
+						break
+					}
+				}
+				if !isUpdate && f.NotNull && (!found || foundVal == nil) {
+					return nil, fmt.Errorf("%w: composite field %q cannot be null", ErrConstraintViolation, f.Name)
+				}
+				if found {
+					compVal.Fields[f.ID] = foundVal
+				}
+			}
+			return compVal, nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected composite value or map, got %T",
+				ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
+		}
+	}
 	if (targetType >= 100 || targetType == encoding.TypeEnum) && len(meta.EnumValues) > 0 {
 		switch v := val.(type) {
 		case encoding.EnumValue:

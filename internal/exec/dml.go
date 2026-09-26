@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -238,7 +239,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				} else {
 					meta = ColumnMeta{Name: assign.Name, IsNullable: true}
 				}
-				convertedVal, err := ValidateAndConvertValue(meta, newVal)
+				convertedVal, err := ValidateAndConvertUpdateValue(meta, newVal)
 				if err != nil {
 					return 0, err
 				}
@@ -251,6 +252,29 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	table.WriteLock()
 	for _, cu := range cellUpdates {
 		if cu.rowIdx < len(table.Rows) {
+			// If target column is composite and partial composite update is provided, preserve other leaves
+			targetMeta := ColumnMeta{}
+			if cu.colIdx < len(table.ColumnMeta) {
+				targetMeta = table.ColumnMeta[cu.colIdx]
+			}
+			if len(targetMeta.CompositeFields) > 0 {
+				oldComp, okOld := table.Rows[cu.rowIdx][cu.colIdx].(*CompositeValue)
+				newComp, okNew := cu.newVal.(*CompositeValue)
+				if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
+					merged := &CompositeValue{
+						TypeID: targetMeta.TypeID,
+						Fields: make(map[catalog.FieldID]any, len(targetMeta.CompositeFields)),
+					}
+					for _, f := range targetMeta.CompositeFields {
+						merged.Fields[f.ID] = oldComp.Fields[f.ID]
+					}
+					for fid, v := range newComp.Fields {
+						merged.Fields[fid] = v
+					}
+					table.Rows[cu.rowIdx][cu.colIdx] = merged
+					continue
+				}
+			}
 			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
 		}
 	}
@@ -394,6 +418,12 @@ func serializeRow(table *TableData, values []any) ([]byte, error) {
 				colTypes[i] = inferTypeID(values[i])
 			} else {
 				colTypes[i] = cm.TypeID
+			}
+
+			// If column is composite, encode as flattened leaf values or placeholder bytes
+			if len(cm.CompositeFields) > 0 {
+				colTypes[i] = encoding.TypeVarchar
+				encodedValues[i] = ""
 			}
 
 			// Convert string to EnumValue if column is an enum

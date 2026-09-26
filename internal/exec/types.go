@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -42,11 +43,12 @@ type IndexMeta struct {
 
 // ColumnMeta describes nullability and constraint metadata for a table column.
 type ColumnMeta struct {
-	Name       string
-	TypeID     encoding.TypeID
-	IsNullable bool
-	IsPrimary  bool
-	EnumValues []string
+	Name            string
+	TypeID          encoding.TypeID
+	IsNullable      bool
+	IsPrimary       bool
+	EnumValues      []string
+	CompositeFields []catalog.CompositeField
 }
 
 // TableData holds schema, rows, and indexes for in-memory or scanned table data.

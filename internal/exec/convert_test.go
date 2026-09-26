@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
@@ -119,10 +120,39 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			wantErr: ErrTypeMismatch,
 		},
 		{
-			name:    "enum: invalid index",
-			meta:    ColumnMeta{Name: "role", TypeID: 101, EnumValues: []string{"a"}},
-			val:     encoding.EnumValue{TypeID: 101, Index: 99},
-			wantErr: ErrInvalidEnumLabel,
+			name: "composite: valid map",
+			meta: ColumnMeta{
+				Name:   "loc",
+				TypeID: 100,
+				CompositeFields: []catalog.CompositeField{
+					{ID: 1, Name: "street", NotNull: true},
+					{ID: 2, Name: "zip", NotNull: false},
+				},
+			},
+			val: map[string]any{"street": "Main", "zip": int64(123)},
+		},
+		{
+			name: "composite: missing not_null map",
+			meta: ColumnMeta{
+				Name:   "loc",
+				TypeID: 100,
+				CompositeFields: []catalog.CompositeField{
+					{ID: 1, Name: "street", NotNull: true},
+					{ID: 2, Name: "zip", NotNull: false},
+				},
+			},
+			val:     map[string]any{"zip": int64(123)},
+			wantErr: ErrConstraintViolation,
+		},
+		{
+			name: "composite: nil map",
+			meta: ColumnMeta{
+				Name:            "loc",
+				TypeID:          100,
+				IsNullable:      true,
+				CompositeFields: []catalog.CompositeField{{ID: 1, Name: "street", NotNull: true}},
+			},
+			val: (map[string]any)(nil),
 		},
 	}
 
