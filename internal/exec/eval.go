@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
@@ -324,8 +325,20 @@ func compareValues(left, right any) int {
 		return 1
 	}
 
-	if fmt.Sprintf("%v", left) == fmt.Sprintf("%v", right) {
+	// Try EnumValue comparison
+	le, lok := left.(encoding.EnumValue)
+	re, rok := right.(encoding.EnumValue)
+	if lok && rok {
+		if le.TypeID != re.TypeID {
+			return -1
+		}
+		if le.Index < re.Index {
+			return -1
+		} else if le.Index > re.Index {
+			return 1
+		}
 		return 0
 	}
+
 	return -1
 }

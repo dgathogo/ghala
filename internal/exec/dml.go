@@ -81,22 +81,24 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			rowSlice[colIdx] = val
 		}
 
-		// Enforce schema constraints if column metadata is configured
+		// Enforce schema constraints and type validation if column metadata is configured
 		for i, colName := range table.Schema {
 			val := rowSlice[i]
-			isNullable := true
-			isPrimary := false
+			var meta ColumnMeta
 			if i < len(table.ColumnMeta) {
-				isNullable = table.ColumnMeta[i].IsNullable
-				isPrimary = table.ColumnMeta[i].IsPrimary
+				meta = table.ColumnMeta[i]
+			} else {
+				meta = ColumnMeta{Name: colName, IsNullable: true}
 			}
 
-			// 1. Not-null validation (primary keys are also inherently not null)
-			if (!isNullable || isPrimary) && val == nil {
-				return 0, fmt.Errorf("%w: column %q cannot be null", ErrConstraintViolation, colName)
+			convertedVal, err := ValidateAndConvertValue(meta, val)
+			if err != nil {
+				return 0, err
 			}
+			rowSlice[i] = convertedVal
+			val = convertedVal
 
-			// 2. Primary key uniqueness validation
+			isPrimary := meta.IsPrimary
 			if isPrimary {
 				// Check against existing rows
 				table.ReadLock()
@@ -230,7 +232,17 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				if err != nil {
 					return 0, err
 				}
-				cellUpdates = append(cellUpdates, cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: newVal})
+				var meta ColumnMeta
+				if colIdx < len(table.ColumnMeta) {
+					meta = table.ColumnMeta[colIdx]
+				} else {
+					meta = ColumnMeta{Name: assign.Name, IsNullable: true}
+				}
+				convertedVal, err := ValidateAndConvertValue(meta, newVal)
+				if err != nil {
+					return 0, err
+				}
+				cellUpdates = append(cellUpdates, cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: convertedVal})
 			}
 		}
 		updated++
