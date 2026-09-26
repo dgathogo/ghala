@@ -19,6 +19,16 @@ type DDLExecutor struct {
 	PageIO    storage.IO
 	TxID      uint32
 	Provider  TableProvider
+
+	// NextPageID, when set, allocates root page IDs for new tables from the
+	// engine's durable monotonic watermark. When nil, the ID is derived as one
+	// past the highest page the catalog currently references — monotonic within
+	// the call, but without a durable watermark.
+	NextPageID func() uint32
+
+	// AllocatedPages records the root pages allocated by executed DDL so the
+	// caller can register rollback hooks that defer their reclamation.
+	AllocatedPages []uint32
 }
 
 // NewDDLExecutor creates a DDLExecutor.
@@ -115,12 +125,21 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 		}
 	}
 
-	// Allocate root page ID beyond reserved catalog pages (Pages 0-6)
-	tableCount := len(e.Catalog.Tables())
-	var rootPageID uint32 = 10
-	if tableCount >= 0 && tableCount <= 1_000_000 {
-		rootPageID = uint32(10 + tableCount)
+	// Allocate the root page beyond any page the catalog references. The
+	// engine's watermark keeps IDs monotonic across drops so a page with a
+	// possible stale image is never handed to a new owner before its sweep.
+	var rootPageID uint32
+	if e.NextPageID != nil {
+		rootPageID = e.NextPageID()
+	} else {
+		rootPageID = 10
+		for pg := range e.Catalog.ReferencedRootPages() {
+			if pg >= rootPageID {
+				rootPageID = pg + 1
+			}
+		}
 	}
+	e.AllocatedPages = append(e.AllocatedPages, rootPageID)
 
 	if e.WALWriter != nil {
 		_, err := e.Catalog.AddTableDDL(

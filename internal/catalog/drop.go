@@ -4,6 +4,23 @@ import (
 	"fmt"
 )
 
+// ReferencedRootPages returns the set of physical root pages currently
+// referenced by any table or index in the catalog. The deferred-reclamation
+// sweep uses it to guarantee a page is never reclaimed while still live.
+func (c *Catalog) ReferencedRootPages() map[uint32]struct{} {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	out := make(map[uint32]struct{}, len(c.tables)+len(c.indexes))
+	for i := range c.tables {
+		out[c.tables[i].RootPageID] = struct{}{}
+	}
+	for i := range c.indexes {
+		out[c.indexes[i].RootPageID] = struct{}{}
+	}
+	return out
+}
+
 // DropTable removes a user table from the catalog along with its columns, leaves, and indexes.
 // System tables cannot be dropped.
 func (c *Catalog) DropTable(tableID uint32) error {

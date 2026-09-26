@@ -88,6 +88,8 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 				FreelistHead:    ID(15),
 				TotalPageCount:  ID(100),
 				CheckpointLSN:   2048,
+				NextUserPageID:  77,
+				Reserved2:       [8]byte{1, 2, 3, 4, 5, 6, 7, 8},
 			},
 		},
 	}
@@ -139,6 +141,13 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 			}
 			if decoded.CheckpointLSN != tt.header.CheckpointLSN {
 				t.Errorf("checkpoint LSN mismatch: expected %d, got %d", tt.header.CheckpointLSN, decoded.CheckpointLSN)
+			}
+			if decoded.NextUserPageID != tt.header.NextUserPageID {
+				t.Errorf("next user page watermark mismatch: expected %d, got %d",
+					tt.header.NextUserPageID, decoded.NextUserPageID)
+			}
+			if decoded.Reserved2 != tt.header.Reserved2 {
+				t.Errorf("reserved2 mismatch: expected %v, got %v", tt.header.Reserved2, decoded.Reserved2)
 			}
 			if decoded.Checksum != tt.header.Checksum {
 				t.Errorf("checksum mismatch: expected 0x%08x, got 0x%08x", tt.header.Checksum, decoded.Checksum)

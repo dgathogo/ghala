@@ -205,11 +205,21 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 
 		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		ddl.NextPageID = db.allocateUserPage
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
 		}
 		if db.fm != nil {
 			_ = db.cat.Save(db.fm)
+		}
+
+		// Pages allocated by this DDL are deferred to the orphan registry if
+		// the transaction rolls back; the watermark itself never rolls back.
+		if currentTx != nil && len(ddl.AllocatedPages) > 0 {
+			allocated := append([]uint32(nil), ddl.AllocatedPages...)
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				db.orphans.Orphan(allocated...)
+			})
 		}
 
 		cols := make([]string, len(s.Columns))
@@ -248,17 +258,45 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		if currentTx != nil {
 			catSnap := db.cat.Snapshot()
+			var droppedRoot uint32
+			if drop, ok := s.(*prql.DropTableStmt); ok {
+				if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
+					droppedRoot = tbl.RootPageID
+				}
+			}
 			currentTx.onRollback = append(currentTx.onRollback, func() {
 				db.mu.Lock()
 				defer db.mu.Unlock()
 				db.cat.Restore(catSnap)
+				if droppedRoot != 0 {
+					db.orphans.Release(droppedRoot)
+				}
 			})
 		}
 
-		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
-		ddl.Provider = db.provider
-		if err := ddl.Execute(s); err != nil {
+		droppedPage := uint32(0)
+		var droppedName string
+		if drop, ok := s.(*prql.DropTableStmt); ok {
+			if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
+				droppedPage = tbl.RootPageID
+				droppedName = drop.Name
+			}
+		}
+		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		dropDDL.Provider = db.provider
+		if err := dropDDL.Execute(s); err != nil {
 			return 0, err
+		}
+		if droppedPage != 0 {
+			db.orphans.Orphan(droppedPage)
+			// Evict the dropped table from the runtime provider so it stops
+			// serving queries and its heap image is not flushed over the
+			// sweep at close.
+			if droppedName != "" {
+				db.provider.mu.Lock()
+				delete(db.provider.tables, droppedName)
+				db.provider.mu.Unlock()
+			}
 		}
 		if db.fm != nil {
 			_ = db.cat.Save(db.fm)
@@ -324,9 +362,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			}
 		}
 
-		if db.checkpointer != nil {
-			_, _ = db.checkpointer.MaybeCheckpoint(false)
-		}
+		db.maybeCheckpointSweep(false)
 		return res, nil
 
 	case *prql.UpdateStmt:
@@ -354,9 +390,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			}
 			return 0, err
 		}
-		if db.checkpointer != nil {
-			_, _ = db.checkpointer.MaybeCheckpoint(false)
-		}
+		db.maybeCheckpointSweep(false)
 		return res, nil
 
 	case *prql.DeleteStmt:
@@ -384,9 +418,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			}
 			return 0, err
 		}
-		if db.checkpointer != nil {
-			_, _ = db.checkpointer.MaybeCheckpoint(false)
-		}
+		db.maybeCheckpointSweep(false)
 		return res, nil
 
 	case *prql.CheckpointStmt:
@@ -396,6 +428,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
 				return 0, err
 			}
+			db.sweepOrphans()
 			return 0, nil
 		}
 		if db.walWriter != nil {

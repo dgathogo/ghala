@@ -57,6 +57,8 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	var walWriter *wal.Writer
 	var fm *storage.FileManager
 	var checkpointer *wal.Checkpointer
+	var headerRef *storage.Header0
+	var durableWatermark uint32
 
 	if targetPath != ":memory:" {
 		m, err := storage.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
@@ -260,18 +262,41 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				cp.SetRetentionSource(dirtySrc)
 				checkpointer = cp
 			}
+			headerRef = &h0
+			durableWatermark = h0.NextUserPageID
+		}
+	}
+
+	// Derive the durable page watermark and re-derive orphans left unswept by
+	// a crash. Pages below the watermark that the catalog no longer references
+	// are registered so the next checkpoint sweep reclaims them; the sweep is
+	// idempotent, so a page swept before the crash is simply not re-derived.
+	referenced := cat.ReferencedRootPages()
+	watermark := durableWatermark
+	if watermark < firstRootPageID {
+		watermark = firstRootPageID
+	}
+	for pg := range referenced {
+		if pg >= watermark && pg < ^uint32(0) {
+			watermark = pg + 1
 		}
 	}
 
 	db := &Database{
-		path:          targetPath,
-		cat:           cat,
-		provider:      provider,
-		walWriter:     walWriter,
-		fm:            fm,
-		checkpointer:  checkpointer,
-		stmtCache:     make(map[string]*prql.PipelineStmt, 64),
-		stmtListCache: make(map[string][]prql.Statement, 64),
+		path:           targetPath,
+		cat:            cat,
+		provider:       provider,
+		walWriter:      walWriter,
+		fm:             fm,
+		checkpointer:   checkpointer,
+		header:         headerRef,
+		nextUserPageID: watermark,
+		orphans:        newOrphanRegistry(),
+		stmtCache:      make(map[string]*prql.PipelineStmt, 64),
+		stmtListCache:  make(map[string][]prql.Statement, 64),
+	}
+	for _, pg := range rederiveOrphans(watermark, referenced) {
+		db.orphans.Orphan(pg)
 	}
 	db.nextTxID.Store(1)
 	db.connCount.Store(1)
@@ -292,6 +317,19 @@ type Database struct {
 	closed       bool
 	connCount    atomic.Int64
 	nextTxID     atomic.Uint32
+
+	// header points at the Page 0 header whose NextUserPageID watermark the
+	// checkpointer persists at every checkpoint. nil for :memory: databases.
+	header *storage.Header0
+
+	// pageMu guards the monotonic user-page allocation watermark. It never
+	// rolls back with a catalog snapshot: pages allocated by a rolled-back
+	// DDL are deferred to the orphan registry instead of being reused.
+	pageMu         sync.Mutex
+	nextUserPageID uint32
+
+	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
+	orphans *orphanRegistry
 
 	// stmtCache caches parsed PRQL pipeline ASTs keyed by query text,
 	// avoiding repeated lexing/parsing for hot queries. AST nodes are
@@ -338,20 +376,29 @@ func (db *Database) Close() error {
 	db.closed = true
 
 	if db.checkpointer != nil {
-		_, _ = db.checkpointer.MaybeCheckpoint(true)
+		if ran, _ := db.checkpointer.MaybeCheckpoint(true); ran {
+			db.sweepOrphans()
+		}
 		db.checkpointer.Close()
 	}
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
 	}
 
-	// Flush all user table heap pages to disk before closing so crash recovery
-	// can replay committed catalog WAL and load intact rows.
+	// Flush heap pages of tables that still exist in the catalog. A dropped
+	// table must not have its stale image written back over the sweep.
 	if db.fm != nil && db.provider != nil {
 		db.provider.mu.RLock()
-		for _, tbl := range db.provider.tables {
-			if tbl.Page != nil && tbl.RootPageID > 0 {
-				_ = db.fm.WritePage(storage.ID(tbl.RootPageID), tbl.Page.Data())
+		for name, tbl := range db.provider.tables {
+			if _, live := db.cat.GetTableByName(name); !live {
+				continue
+			}
+			tbl.ReadLock()
+			pg := tbl.Page
+			root := tbl.RootPageID
+			tbl.ReadUnlock()
+			if pg != nil && root > 0 {
+				_ = db.fm.WritePage(storage.ID(root), pg.Data())
 			}
 		}
 		db.provider.mu.RUnlock()
@@ -395,6 +442,39 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	_ = session
 
 	return db.beginTxWithID(txID)
+}
+
+// allocateUserPage returns the next user root page ID from the durable
+// monotonic watermark. The watermark advances even when the allocating DDL
+// later rolls back — the abandoned page is deferred to the orphan registry
+// for the checkpoint sweep instead of being reused.
+func (db *Database) allocateUserPage() uint32 {
+	db.pageMu.Lock()
+	defer db.pageMu.Unlock()
+
+	id := db.nextUserPageID
+	if id < firstRootPageID {
+		id = firstRootPageID
+	}
+	db.nextUserPageID = id + 1
+
+	if db.header != nil && db.header.NextUserPageID < db.nextUserPageID {
+		db.header.NextUserPageID = db.nextUserPageID
+	}
+	return id
+}
+
+// maybeCheckpointSweep runs a possibly-forced checkpoint and, when one
+// actually executed, reclaims orphaned pages. Sweeping only after a real
+// checkpoint keeps the replay barrier (PageLSN stamp) consistent with the
+// persisted CheckpointLSN.
+func (db *Database) maybeCheckpointSweep(force bool) {
+	if db.checkpointer == nil {
+		return
+	}
+	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {
+		db.sweepOrphans()
+	}
 }
 
 // RemoveForTest closes and cleans up a database instance from the registry.
