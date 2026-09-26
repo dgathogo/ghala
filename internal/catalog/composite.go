@@ -224,5 +224,3 @@ func SetCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) {
 func IsCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) bool {
 	return nb.IsParentNull(mapping.ParentIndex)
 }
-
-// SetCompositeNull marks all leaf fields of a composite struct as NULL in the NullBitmap,

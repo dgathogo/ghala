@@ -31,6 +31,24 @@ var (
 	// ErrTypeMismatch indicates an expression type mismatch.
 	ErrTypeMismatch = engine.ErrTypeMismatch
 
+	// ErrUnknownType indicates an unmapped or unresolvable type reference.
+	ErrUnknownType = engine.ErrUnknownType
+
+	// ErrInvalidEnumLabel indicates a string does not match any declared enum label.
+	ErrInvalidEnumLabel = engine.ErrInvalidEnumLabel
+
+	// ErrTypeInUse indicates a type or enum is actively referenced and cannot be dropped.
+	ErrTypeInUse = engine.ErrTypeInUse
+
+	// ErrSchemaMismatch indicates a schema or version mismatch.
+	ErrSchemaMismatch = engine.ErrSchemaMismatch
+
+	// ErrCorruptedRow indicates a structurally corrupted row binary record.
+	ErrCorruptedRow = engine.ErrCorruptedRow
+
+	// ErrCorruptedCatalog indicates a corrupted catalog slotted page.
+	ErrCorruptedCatalog = engine.ErrCorruptedCatalog
+
 	// ErrTxClosed indicates an operation was executed on a closed transaction.
 	ErrTxClosed = engine.ErrTxClosed
 

@@ -127,6 +127,7 @@ ZenithDB uses **PRQL** for queries, paired with a declarative bracket syntax for
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
 * **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
 * **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
+* **Strict Enums & 3VL Logic:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). Composite comparisons obey 3-valued logic (3VL) leaf-by-leaf, with `is null` / `is not null` operators testing parent and field nullness.
 
 ### PRQL Query Examples
 
@@ -265,6 +266,12 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 * `zenith.ErrTableNotFound`: Reference to an undefined table.
 * `zenith.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
 * `zenith.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
+* `zenith.ErrUnknownType`: Reference to an undeclared type or enum in a schema definition.
+* `zenith.ErrInvalidEnumLabel`: Assigning or comparing a string label not present in the declared enum.
+* `zenith.ErrTypeInUse`: Attempting to drop an enum or composite type that is still referenced by a table or composite field.
+* `zenith.ErrSchemaMismatch`: Row or file schema does not match the catalog layout.
+* `zenith.ErrCorruptedRow`: Row binary record payload failed validation or structural bounds.
+* `zenith.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
 * `zenith.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
 * `zenith.ErrDatabaseClosed`: Executing operations on a closed database instance.
 
