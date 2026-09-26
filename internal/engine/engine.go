@@ -111,9 +111,16 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		w, err := wal.OpenWriter(walPath)
 		if err == nil {
 			walWriter = w
-			// Replay WAL on startup if companion file exists
+			// Replay WAL on startup if companion file exists. A replay write
+			// failure leaves the main file partially recovered; refuse to open
+			// rather than continue from a half-applied state.
 			walData, err := os.ReadFile(walPath)
 			if err == nil && len(walData) > 0 {
+				if _, err := catalog.ReplayCatalogWAL(walData, fm); err != nil {
+					_ = w.Close()
+					_ = fm.Close()
+					return nil, fmt.Errorf("replay wal: %w", err)
+				}
 				_, _ = catalog.ReplayCatalogWAL(walData, fm)
 				loadedCat, err := catalog.LoadCatalog(fm)
 				if err != nil {
@@ -194,6 +201,10 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 									}
 									leafValues, parentNulls, err := encoding.DecodeRow(rowBytes, rowSchema)
 									if err != nil {
+										// One corrupt slot must not prevent the database from
+										// opening, but the skip is counted so corruption is
+										// observable rather than silent.
+										telemetry.Default.RecordError()
 										continue
 									}
 									row := make([]any, len(cols))

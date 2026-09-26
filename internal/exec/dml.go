@@ -460,9 +460,28 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 }
 
 func serializeRow(table *TableData, values []any) ([]byte, error) {
-	var colTypes []encoding.TypeID
-	var encodedValues []any
+	// Preallocate exact physical capacity: composites expand to one leaf per
+	// declared field, scalars contribute one leaf each. serializeRow runs per
+	// row on insert/update/delete, so per-row growth reallocations add up.
+	leafCap := len(values)
+	parentCap := 0
+	if len(table.ColumnMeta) == len(values) {
+		leafCap = 0
+		for _, cm := range table.ColumnMeta {
+			if len(cm.CompositeFields) > 0 {
+				leafCap += len(cm.CompositeFields)
+				parentCap++
+			} else {
+				leafCap++
+			}
+		}
+	}
+	colTypes := make([]encoding.TypeID, 0, leafCap)
+	encodedValues := make([]any, 0, leafCap)
 	var parentNulls []bool
+	if parentCap > 0 {
+		parentNulls = make([]bool, 0, parentCap)
+	}
 
 	if len(table.ColumnMeta) == len(values) {
 		for i, val := range values {
