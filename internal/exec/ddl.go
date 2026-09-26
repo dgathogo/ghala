@@ -35,6 +35,10 @@ type DDLExecutor struct {
 	// AllocatedPages records the root pages allocated by executed DDL so the
 	// caller can register rollback hooks that defer their reclamation.
 	AllocatedPages []uint32
+
+	// DroppedIndexPages records root pages of indexes removed by drop DDL so
+	// the caller can defer their reclamation to the orphan sweep.
+	DroppedIndexPages []uint32
 }
 
 // NewDDLExecutor creates a DDLExecutor.
@@ -169,34 +173,111 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	if !ok {
 		return catalog.ErrTableNotFound
 	}
+	if _, exists := e.Catalog.GetIndexByName(stmt.Name); exists {
+		return fmt.Errorf("%w: index %q", catalog.ErrDuplicateIndexName, stmt.Name)
+	}
+	if len(stmt.Columns) != 1 {
+		return fmt.Errorf("%w: multi-column indexes are not supported", ErrInvalidOperation)
+	}
+	colPath := stmt.Columns[0]
 
-	for _, colPath := range stmt.Columns {
-		// If indexing whole composite column, reject with ErrInvalidOperation
-		if !strings.Contains(colPath, ".") {
-			cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
-			for _, col := range cols {
-				colCopy := col
-				if strings.EqualFold(e.Catalog.ColumnName(&colCopy), colPath) {
-					if _, isComp := e.Catalog.GetCompositeTypeByID(col.TypeID); isComp {
-						return fmt.Errorf(
-							"%w: indexes on whole composite column %q are not supported; index a leaf path instead",
-							ErrInvalidOperation,
-							colPath,
-						)
-					}
+	// If indexing whole composite column, reject with ErrInvalidOperation
+	if !strings.Contains(colPath, ".") {
+		cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
+		for _, col := range cols {
+			colCopy := col
+			if strings.EqualFold(e.Catalog.ColumnName(&colCopy), colPath) {
+				if _, isComp := e.Catalog.GetCompositeTypeByID(col.TypeID); isComp {
+					return fmt.Errorf(
+						"%w: indexes on whole composite column %q are not supported; index a leaf path instead",
+						ErrInvalidOperation,
+						colPath,
+					)
 				}
 			}
 		}
+	}
 
-		// Register on runtime TableData if provider available
-		if e.Provider != nil {
-			if tData, err := e.Provider.GetTable(stmt.Table); err == nil && tData != nil {
-				tData.Indexes = append(tData.Indexes, IndexMeta{
-					Name:     stmt.Name,
-					Column:   colPath,
-					IsUnique: false,
-				})
+	// Build the index over existing rows into a scratch tree first: any build
+	// failure (unencodable value, duplicate under unique) leaves no catalog
+	// entry, no runtime registration, and no allocated page behind.
+	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	if e.Provider != nil {
+		tData, err := e.Provider.GetTable(stmt.Table)
+		if err != nil || tData == nil {
+			return fmt.Errorf("table %q not available for index build", stmt.Table)
+		}
+		tData.ReadLock()
+		for i, row := range tData.Rows {
+			val, leafMeta, rerr := ResolveIndexedValue(tData, row, colPath, e.Catalog)
+			if rerr != nil {
+				tData.ReadUnlock()
+				return rerr
 			}
+			key, ok, kerr := EncodeIndexKey(leafMeta, val)
+			if kerr != nil {
+				tData.ReadUnlock()
+				return fmt.Errorf("row %d: %w", i, kerr)
+			}
+			if !ok {
+				continue // NULL keys are excluded by index semantics
+			}
+			if stmt.Unique {
+				if _, found, lerr := tree.LookupLeaf(key); lerr == nil && found {
+					tData.ReadUnlock()
+					return fmt.Errorf(
+						"%w: duplicate value for unique index %q on %q",
+						ErrConstraintViolation,
+						stmt.Name,
+						colPath,
+					)
+				}
+			}
+			if _, ierr := tree.InsertLeaf(key, page.RowID(uint64(i+1))); ierr != nil {
+				tData.ReadUnlock()
+				return fmt.Errorf("index build row %d: %w", i, ierr)
+			}
+		}
+		tData.ReadUnlock()
+	}
+
+	// Allocate the durable root page and register in the catalog.
+	rootPageID := uint32(0)
+	if e.NextPageID != nil {
+		rootPageID = e.NextPageID()
+	} else {
+		rootPageID = 10
+		for pg := range e.Catalog.ReferencedRootPages() {
+			if pg >= rootPageID {
+				rootPageID = pg + 1
+			}
+		}
+	}
+	if _, err := e.Catalog.AddIndex(
+		stmt.Name,
+		tbl.TableID,
+		rootPageID,
+		stmt.Unique,
+		colPath,
+	); err != nil {
+		return err
+	}
+	e.AllocatedPages = append(e.AllocatedPages, rootPageID)
+
+	// Register the built tree on the runtime table.
+	if e.Provider != nil {
+		if tData, err := e.Provider.GetTable(stmt.Table); err == nil && tData != nil {
+			tData.WriteLock()
+			tData.Indexes = append(tData.Indexes, IndexMeta{
+				Name:     stmt.Name,
+				Column:   colPath,
+				IsUnique: stmt.Unique,
+			})
+			if tData.IndexTrees == nil {
+				tData.IndexTrees = make(map[string]*page.BTreePage)
+			}
+			tData.IndexTrees[stmt.Name] = tree
+			tData.WriteUnlock()
 		}
 	}
 
@@ -220,8 +301,41 @@ func (e *DDLExecutor) executeDropTable(stmt *prql.DropTableStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropIndex(_ *prql.DropIndexStmt) error {
-	// Drop index in catalog
+func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
+	idx, ok := e.Catalog.GetIndexByName(stmt.Name)
+	if !ok {
+		return catalog.ErrIndexNotFound
+	}
+	tableName := ""
+	if tbl, ok := e.Catalog.GetTableByID(idx.TableID); ok {
+		tableName = e.Catalog.TableName(tbl)
+	}
+	root := idx.RootPageID
+
+	if _, err := e.Catalog.DropIndexByName(stmt.Name); err != nil {
+		return err
+	}
+	e.DroppedIndexPages = append(e.DroppedIndexPages, root)
+
+	// Remove runtime registration from the owning table.
+	if e.Provider != nil && tableName != "" {
+		if tData, terr := e.Provider.GetTable(tableName); terr == nil && tData != nil {
+			tData.WriteLock()
+			kept := tData.Indexes[:0]
+			for _, im := range tData.Indexes {
+				if !strings.EqualFold(im.Name, stmt.Name) {
+					kept = append(kept, im)
+				}
+			}
+			tData.Indexes = kept
+			delete(tData.IndexTrees, stmt.Name)
+			tData.WriteUnlock()
+		}
+	}
+
+	if e.WALWriter != nil {
+		return e.logCatalogPage(catalog.SysIndexesPageID)
+	}
 	return nil
 }
 

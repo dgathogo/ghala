@@ -258,6 +258,32 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 						}
 					}
 
+					// Restore index trees from their persisted root pages.
+					for _, catIdx := range cat.GetIndexesByTableID(tbl.TableID) {
+						if catIdx.RootPageID == 0 {
+							continue
+						}
+						idxBuf := make([]byte, 8192)
+						if err := fm.ReadPage(storage.ID(catIdx.RootPageID), idxBuf); err != nil {
+							continue
+						}
+						sp, err := page.WrapSlottedPage(idxBuf)
+						if err != nil {
+							continue
+						}
+						tree, err := page.WrapBTreePage(sp)
+						if err != nil {
+							continue
+						}
+						idxName := cat.IndexName(&catIdx)
+						userTbl.Indexes = append(userTbl.Indexes, exec.IndexMeta{
+							Name:     idxName,
+							Column:   cat.IndexColumn(&catIdx),
+							IsUnique: catIdx.IsUnique,
+						})
+						userTbl.IndexTrees[idxName] = tree
+					}
+
 					provider.addTable(tblName, userTbl)
 				}
 			}
@@ -394,8 +420,9 @@ func (db *Database) Close() error {
 		_ = db.walWriter.Close()
 	}
 
-	// Flush heap pages of tables that still exist in the catalog. A dropped
-	// table must not have its stale image written back over the sweep.
+	// Flush heap pages and index trees of tables that still exist in the
+	// catalog. A dropped table must not have its stale image written back over
+	// the sweep.
 	if db.fm != nil && db.provider != nil {
 		db.provider.mu.RLock()
 		for name, tbl := range db.provider.tables {
@@ -405,9 +432,25 @@ func (db *Database) Close() error {
 			tbl.ReadLock()
 			pg := tbl.Page
 			root := tbl.RootPageID
+			trees := make(map[string]*page.BTreePage, len(tbl.IndexTrees))
+			for n, tr := range tbl.IndexTrees {
+				trees[n] = tr
+			}
 			tbl.ReadUnlock()
 			if pg != nil && root > 0 {
 				_ = db.fm.WritePage(storage.ID(root), pg.Data())
+			}
+			for _, idx := range tbl.Indexes {
+				tree := trees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				if catIdx, ok := db.cat.GetIndexByName(idx.Name); ok && catIdx.RootPageID > 0 {
+					var buf [8192]byte
+					if err := tree.Encode(buf[:]); err == nil {
+						_ = db.fm.WritePage(storage.ID(catIdx.RootPageID), buf[:])
+					}
+				}
 			}
 		}
 		db.provider.mu.RUnlock()

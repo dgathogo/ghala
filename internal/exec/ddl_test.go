@@ -235,16 +235,17 @@ func TestExecuteIndexAndDrop(t *testing.T) {
 		t.Errorf("create index failed: %v", err)
 	}
 
+	// Drop index (while the table still exists; dropping the table cascades
+	// to its indexes)
+	dropIdxStmt, _ := prql.ParseDDL(`drop index idx_name`)
+	if err := exec.Execute(dropIdxStmt); err != nil {
+		t.Errorf("drop index failed: %v", err)
+	}
+
 	// Drop table
 	dropTableStmt, _ := prql.ParseDDL(`drop table users`)
 	if err := exec.Execute(dropTableStmt); err != nil {
 		t.Errorf("drop table failed: %v", err)
-	}
-
-	// Drop index
-	dropIdxStmt, _ := prql.ParseDDL(`drop index idx_name`)
-	if err := exec.Execute(dropIdxStmt); err != nil {
-		t.Errorf("drop index failed: %v", err)
 	}
 
 	// Drop type & enum

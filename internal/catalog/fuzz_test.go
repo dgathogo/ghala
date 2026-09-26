@@ -46,7 +46,7 @@ func FuzzDecodeSysRows(f *testing.F) {
 		TableID: 7, ColumnID: 4, ParentColumnID: 2, FieldPath: []FieldID{1},
 		LogicalName: "loc.zip", TypeID: TypeInt, PhysicalOrdinal: 1,
 	})
-	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true)
+	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true, []byte("email"))
 	validTypes := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
 		TypeID: 100,
 		Name:   "address",
@@ -103,7 +103,7 @@ func FuzzDecodeSysRows(f *testing.F) {
 			t.Fatalf("decodeSysColumnRowV2 unexpected error: %v", err)
 		}
 
-		if _, _, name, _, _, err := decodeSysIndexesRow(data); err == nil {
+		if _, _, name, _, _, _, err := decodeSysIndexesRow(data); err == nil {
 			if len(name) > len(data) {
 				t.Fatalf("decodeSysIndexesRow name exceeds input: %d", len(name))
 			}

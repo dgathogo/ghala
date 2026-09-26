@@ -262,10 +262,31 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if currentTx != nil {
 			catSnap := db.cat.Snapshot()
 			var droppedRoot uint32
+			var droppedIndexPages []uint32
 			if drop, ok := s.(*prql.DropTableStmt); ok {
 				if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
 					droppedRoot = tbl.RootPageID
 				}
+			}
+			if ci, ok := s.(*prql.CreateIndexStmt); ok {
+				idxName := ci.Name
+				tblName := ci.Table
+				currentTx.onRollback = append(currentTx.onRollback, func() {
+					db.mu.Lock()
+					defer db.mu.Unlock()
+					if tbl, err := db.provider.GetTable(tblName); err == nil && tbl != nil {
+						tbl.WriteLock()
+						kept := tbl.Indexes[:0]
+						for _, im := range tbl.Indexes {
+							if !strings.EqualFold(im.Name, idxName) {
+								kept = append(kept, im)
+							}
+						}
+						tbl.Indexes = kept
+						delete(tbl.IndexTrees, idxName)
+						tbl.WriteUnlock()
+					}
+				})
 			}
 			currentTx.onRollback = append(currentTx.onRollback, func() {
 				db.mu.Lock()
@@ -273,6 +294,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				db.cat.Restore(catSnap)
 				if droppedRoot != 0 {
 					db.orphans.Release(droppedRoot)
+				}
+				for _, pg := range droppedIndexPages {
+					db.orphans.Release(pg)
 				}
 			})
 		}
@@ -290,6 +314,16 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		dropDDL.DeferCommit = currentTx != nil
 		if err := dropDDL.Execute(s); err != nil {
 			return 0, err
+		}
+		if len(dropDDL.DroppedIndexPages) > 0 {
+			if currentTx != nil {
+				pages := append([]uint32(nil), dropDDL.DroppedIndexPages...)
+				currentTx.onCommit = append(currentTx.onCommit, func() {
+					db.orphans.Orphan(pages...)
+				})
+			} else {
+				db.orphans.Orphan(dropDDL.DroppedIndexPages...)
+			}
 		}
 		if droppedPage != 0 {
 			if currentTx != nil {
@@ -332,6 +366,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
 		dml.DeferCommit = currentTx != nil
+		dml.Catalog = db.cat
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {

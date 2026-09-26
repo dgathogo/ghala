@@ -168,6 +168,12 @@ var (
 	// ErrSystemTableLocked indicates an attempt was made to modify system catalog tables directly.
 	ErrSystemTableLocked = errors.New("system table cannot be modified directly")
 
+	// ErrDuplicateIndexName indicates an index with the same name already exists.
+	ErrDuplicateIndexName = errors.New("index already exists in catalog")
+
+	// ErrIndexNotFound indicates an index does not exist in the catalog.
+	ErrIndexNotFound = errors.New("index not found in catalog")
+
 	// ErrNameTooLong indicates an identifier exceeds the 65535 byte length limit.
 	ErrNameTooLong = errors.New("identifier name exceeds uint16 limit")
 
@@ -252,12 +258,14 @@ type ColumnSchema struct {
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
 type IndexSchema struct {
-	IndexID    uint32
-	TableID    uint32
-	NameOffset uint32
-	NameLen    uint16
-	RootPageID uint32
-	IsUnique   bool
+	IndexID      uint32
+	TableID      uint32
+	NameOffset   uint32
+	NameLen      uint16
+	ColumnOffset uint32 // indexed column or dotted leaf path, in the arena
+	ColumnLen    uint16
+	RootPageID   uint32
+	IsUnique     bool
 }
 
 // ColumnDef is used by callers to define new columns when creating a table.

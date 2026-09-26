@@ -26,6 +26,7 @@ type Catalog struct {
 	tombstonedTypeIDs map[TypeID]struct{} // Dropped IDs, pinned against reuse
 
 	nextTableID uint32
+	nextIndexID uint32
 	nextTypeID  int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
 	epoch       uint64
 	createdAt   time.Time
@@ -43,6 +44,7 @@ func NewCatalog() *Catalog {
 		// typeOrder and tombstonedTypeIDs stay nil until first use: fresh
 		// catalogs have neither registered user types nor dropped ones.
 		nextTableID: SysEnumsTableID + 1,
+		nextIndexID: 1,
 		nextTypeID:  int(FirstUserTypeID),
 	}
 

@@ -63,6 +63,20 @@ func (p *Parser) parseCreate() (Statement, error) {
 		return p.parseCreateTable(startPos)
 	case "index":
 		return p.parseCreateIndex(startPos)
+	case "unique":
+		if p.cur().Type != TokenKeyword || p.cur().Literal != "index" {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected 'index' after 'unique'",
+			}
+		}
+		p.advance() // consume 'index'
+		stmt, err := p.parseCreateIndex(startPos)
+		if err != nil {
+			return nil, err
+		}
+		stmt.Unique = true
+		return stmt, nil
 	default:
 		return nil, &ParseError{
 			Pos: entityTok.Pos,

@@ -246,6 +246,7 @@ type CreateIndexStmt struct {
 	Name     string
 	Table    string
 	Columns  []string
+	Unique   bool
 	Position Pos
 }
 

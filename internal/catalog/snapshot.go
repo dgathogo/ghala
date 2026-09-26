@@ -16,6 +16,7 @@ func (c *Catalog) Snapshot() *Catalog {
 		typeOrder:         append([]TypeID(nil), c.typeOrder...),
 		tombstonedTypeIDs: make(map[TypeID]struct{}, len(c.tombstonedTypeIDs)),
 		nextTableID:       c.nextTableID,
+		nextIndexID:       c.nextIndexID,
 		nextTypeID:        c.nextTypeID,
 		epoch:             c.epoch,
 		createdAt:         c.createdAt,
@@ -68,6 +69,7 @@ func (c *Catalog) Restore(snap *Catalog) {
 	c.leaves = append([]LeafColumnSchema(nil), snap.leaves...)
 	c.typeOrder = append([]TypeID(nil), snap.typeOrder...)
 	c.nextTableID = snap.nextTableID
+	c.nextIndexID = snap.nextIndexID
 	c.nextTypeID = snap.nextTypeID
 	c.epoch = snap.epoch
 	c.createdAt = snap.createdAt
