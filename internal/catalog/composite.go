@@ -76,6 +76,7 @@ func (c *Catalog) AddCompositeType(name string, fields []ColumnDef) (*CompositeT
 		Depth:  depth,
 	}
 	c.registerTypeLocked(&typeEntry{kind: TypeKindComposite, composite: comp})
+	c.BumpEpochLocked()
 	return comp, nil
 }
 

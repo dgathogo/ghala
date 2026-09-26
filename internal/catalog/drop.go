@@ -54,7 +54,7 @@ func (c *Catalog) DropTable(tableID uint32) error {
 		}
 	}
 	c.indexes = newIdx
-
+	c.BumpEpochLocked()
 	return nil
 }
 
@@ -98,5 +98,9 @@ func (c *Catalog) DropType(name string) error {
 	}
 
 	// 3. Perform drop: tombstone under lock
-	return c.tombstoneTypeLocked(typeID)
+	if err := c.tombstoneTypeLocked(typeID); err != nil {
+		return err
+	}
+	c.BumpEpochLocked()
+	return nil
 }

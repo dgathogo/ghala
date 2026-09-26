@@ -27,6 +27,7 @@ type Catalog struct {
 
 	nextTableID uint32
 	nextTypeID  int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
+	epoch       uint64
 	createdAt   time.Time
 }
 
@@ -288,7 +289,11 @@ func (c *Catalog) AddTable(name string, rootPageID uint32, cols []ColumnDef) (*T
 	tableID := c.nextTableID
 	c.nextTableID++
 
-	return c.addInternalTable(tableID, name, rootPageID, cols)
+	tbl, err := c.addInternalTable(tableID, name, rootPageID, cols)
+	if err == nil {
+		c.BumpEpochLocked()
+	}
+	return tbl, err
 }
 
 // GetTableByName performs an allocation-free lookup for a table by name.
@@ -429,4 +434,16 @@ func typeSize(t TypeID) uint16 {
 		// Variable length types (VARCHAR, BLOB, JSONB, Composite) use 2-byte length prefix
 		return 2
 	}
+}
+
+// Epoch returns the current monotonic catalog epoch, incremented on any DDL change.
+func (c *Catalog) Epoch() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.epoch
+}
+
+// BumpEpochLocked advances the catalog epoch. Caller must hold c.mu.
+func (c *Catalog) BumpEpochLocked() {
+	c.epoch++
 }

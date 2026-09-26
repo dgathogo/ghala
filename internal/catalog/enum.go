@@ -67,6 +67,7 @@ func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, er
 		Values: append([]string(nil), values...),
 	}
 	c.registerTypeLocked(&typeEntry{kind: TypeKindEnum, enum: et})
+	c.BumpEpochLocked()
 	return et, nil
 }
 

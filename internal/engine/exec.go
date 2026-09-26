@@ -26,10 +26,16 @@ func checkContext(ctx context.Context) error {
 // a previously parsed AST when available. This skips tokenization and parsing
 // entirely for repeated queries (the dominant OLTP pattern).
 func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error) {
+	currentEpoch := uint64(0)
+	if db.cat != nil {
+		currentEpoch = db.cat.Epoch()
+	}
+
 	db.stmtCacheMu.RLock()
+	epochChanged := db.cachedCatalogEpoch != currentEpoch
 	stmt, ok := db.stmtCache[query]
 	db.stmtCacheMu.RUnlock()
-	if ok {
+	if ok && !epochChanged {
 		return stmt, nil
 	}
 
@@ -39,6 +45,12 @@ func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error
 	}
 
 	db.stmtCacheMu.Lock()
+	if db.cachedCatalogEpoch != currentEpoch {
+		// Invalidate cache on catalog epoch change
+		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
+		db.stmtListCache = make(map[string][]prql.Statement, 64)
+		db.cachedCatalogEpoch = currentEpoch
+	}
 	if db.stmtCache == nil {
 		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
 	}
@@ -53,10 +65,16 @@ func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error
 // (DML, DDL, and admin statement lists). Parsed statements are read-only during
 // execution: expression evaluation only writes idempotent caches on AST nodes.
 func (db *Database) parseStatementsCached(query string) ([]prql.Statement, error) {
+	currentEpoch := uint64(0)
+	if db.cat != nil {
+		currentEpoch = db.cat.Epoch()
+	}
+
 	db.stmtCacheMu.RLock()
+	epochChanged := db.cachedCatalogEpoch != currentEpoch
 	stmts, ok := db.stmtListCache[query]
 	db.stmtCacheMu.RUnlock()
-	if ok {
+	if ok && !epochChanged {
 		return stmts, nil
 	}
 
@@ -66,6 +84,12 @@ func (db *Database) parseStatementsCached(query string) ([]prql.Statement, error
 	}
 
 	db.stmtCacheMu.Lock()
+	if db.cachedCatalogEpoch != currentEpoch {
+		// Invalidate cache on catalog epoch change
+		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
+		db.stmtListCache = make(map[string][]prql.Statement, 64)
+		db.cachedCatalogEpoch = currentEpoch
+	}
 	if db.stmtListCache == nil {
 		db.stmtListCache = make(map[string][]prql.Statement, 64)
 	}

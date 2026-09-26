@@ -231,6 +231,8 @@ type Database struct {
 	// stmtListCache mirrors stmtCache for ExecStatements inputs (DML, DDL,
 	// and admin statement lists).
 	stmtListCache map[string][]prql.Statement
+
+	cachedCatalogEpoch uint64
 }
 
 // IsClosed reports whether the database instance is closed.
