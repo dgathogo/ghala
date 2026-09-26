@@ -24,6 +24,10 @@ var (
 	registry   = make(map[string]*Database)
 )
 
+// replayCatalog is the WAL replay entry point used at open. A package-level
+// variable so tests can inject replay failures through fault-injecting storage.
+var replayCatalog = catalog.ReplayCatalogWAL
+
 // Open opens or creates a database at cleanPath.
 func Open(cleanPath string) (*Database, error) {
 	return GetOrCreate(cleanPath)
@@ -116,7 +120,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			// rather than continue from a half-applied state.
 			walData, err := os.ReadFile(walPath)
 			if err == nil && len(walData) > 0 {
-				if _, err := catalog.ReplayCatalogWAL(walData, fm); err != nil {
+				if _, err := replayCatalog(walData, fm); err != nil {
 					_ = w.Close()
 					_ = fm.Close()
 					return nil, fmt.Errorf("replay wal: %w", err)
