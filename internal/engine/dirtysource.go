@@ -33,8 +33,12 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		for _, tbl := range s.provider.tables {
-			if tbl.Page != nil && tbl.RootPageID > 0 {
-				pages = append(pages, page.ID(tbl.RootPageID))
+			tbl.ReadLock()
+			pg := tbl.Page
+			root := tbl.RootPageID
+			tbl.ReadUnlock()
+			if pg != nil && root > 0 {
+				pages = append(pages, page.ID(root))
 			}
 		}
 		s.provider.mu.RUnlock()
@@ -59,13 +63,21 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 		copy(dst, sp.Data())
 		return true
 	}
-	// User table heap pages: copy the live slotted page image.
+	// User table heap pages: copy the live slotted page image under the
+	// table's read lock so concurrent inserts cannot mutate it mid-copy.
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		defer s.provider.mu.RUnlock()
 		for _, tbl := range s.provider.tables {
-			if tbl.RootPageID == uint32(id) && tbl.Page != nil {
-				copy(dst, tbl.Page.Data())
+			tbl.ReadLock()
+			match := tbl.RootPageID == uint32(id) && tbl.Page != nil
+			var data []byte
+			if match {
+				data = tbl.Page.Data()
+			}
+			tbl.ReadUnlock()
+			if match {
+				copy(dst, data)
 				return true
 			}
 		}

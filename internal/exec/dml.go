@@ -465,8 +465,11 @@ func serializeRow(table *TableData, values []any) ([]byte, error) {
 	var parentNulls []bool
 
 	if len(table.ColumnMeta) == len(values) {
-		for i, cm := range table.ColumnMeta {
-			val := values[i]
+		for i, val := range values {
+			if i >= len(table.ColumnMeta) {
+				break
+			}
+			cm := table.ColumnMeta[i]
 
 			// Composite columns flatten into one physical leaf per declared field,
 			// in declaration order. A NULL parent contributes NULL leaves plus a
