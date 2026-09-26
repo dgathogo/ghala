@@ -63,7 +63,14 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(table.Schema))
+		// First pass: collect direct and dotted field assignments
 		for colName, expr := range row.Fields {
+			val, err := Eval(expr, evalCtx)
+			if err != nil {
+				return 0, err
+			}
+
+			// Direct column match first
 			colIdx := -1
 			for i, col := range table.Schema {
 				if strings.EqualFold(col, colName) {
@@ -71,15 +78,60 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 					break
 				}
 			}
-			if colIdx == -1 {
-				return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
+			if colIdx >= 0 {
+				rowSlice[colIdx] = val
+				continue
 			}
 
-			val, err := Eval(expr, evalCtx)
-			if err != nil {
-				return 0, err
+			if strings.Contains(colName, ".") {
+				parts := strings.SplitN(colName, ".", 2)
+				parentName := parts[0]
+				leafName := parts[1]
+
+				parentIdx := -1
+				for i, col := range table.Schema {
+					if strings.EqualFold(col, parentName) {
+						parentIdx = i
+						break
+					}
+				}
+				if parentIdx == -1 {
+					return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
+				}
+
+				var meta ColumnMeta
+				if parentIdx < len(table.ColumnMeta) {
+					meta = table.ColumnMeta[parentIdx]
+				}
+				// Find field ID in composite metadata
+				var fid catalog.FieldID
+				for _, f := range meta.CompositeFields {
+					if strings.EqualFold(f.Name, leafName) {
+						fid = f.ID
+						break
+					}
+				}
+
+				cv, ok := rowSlice[parentIdx].(*CompositeValue)
+				if !ok || cv == nil {
+					fnMap := make(map[string]catalog.FieldID, len(meta.CompositeFields))
+					for _, f := range meta.CompositeFields {
+						fnMap[strings.ToLower(f.Name)] = f.ID
+					}
+					cv = &CompositeValue{
+						TypeID:     meta.TypeID,
+						Fields:     make(map[catalog.FieldID]any),
+						FieldNames: fnMap,
+					}
+					rowSlice[parentIdx] = cv
+				}
+				if fid != 0 {
+					cv.Fields[fid] = val
+				}
+				continue
 			}
-			rowSlice[colIdx] = val
+
+			return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
 		}
 
 		// Enforce schema constraints and type validation if column metadata is configured

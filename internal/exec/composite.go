@@ -11,9 +11,10 @@ import (
 // CompositeValue represents the internal canonical representation of a composite struct.
 // Keys are durable FieldIDs, never strings.
 type CompositeValue struct {
-	TypeID encoding.TypeID
-	Null   bool
-	Fields map[catalog.FieldID]any
+	TypeID     encoding.TypeID
+	Null       bool
+	Fields     map[catalog.FieldID]any
+	FieldNames map[string]catalog.FieldID
 }
 
 // FlattenComposite maps a CompositeValue into physical leaf values ordered by the table's leaf schema.

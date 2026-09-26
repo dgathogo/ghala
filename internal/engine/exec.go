@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/txn"
@@ -207,13 +208,18 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			if et, ok := db.cat.GetEnumTypeByID(typeID); ok {
 				enumValues = et.Values
 			}
+			var compFields []catalog.CompositeField
+			if ct, ok := db.cat.GetCompositeTypeByID(typeID); ok {
+				compFields = ct.Fields
+			}
 			cols[i] = col.Name
 			colMetas[i] = exec.ColumnMeta{
-				Name:       col.Name,
-				TypeID:     typeID,
-				IsNullable: !col.NotNull && !col.PrimaryKey,
-				IsPrimary:  col.PrimaryKey,
-				EnumValues: enumValues,
+				Name:            col.Name,
+				TypeID:          typeID,
+				IsNullable:      !col.NotNull && !col.PrimaryKey,
+				IsPrimary:       col.PrimaryKey,
+				EnumValues:      enumValues,
+				CompositeFields: compFields,
 			}
 		}
 		newTable := exec.NewTableDataWithMeta(cols, colMetas)

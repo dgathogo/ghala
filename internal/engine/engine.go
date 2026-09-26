@@ -151,12 +151,17 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					if et, ok := cat.GetEnumTypeByID(col.TypeID); ok {
 						enumValues = et.Values
 					}
+					var compFields []catalog.CompositeField
+					if ct, ok := cat.GetCompositeTypeByID(col.TypeID); ok {
+						compFields = ct.Fields
+					}
 					colMetas[i] = exec.ColumnMeta{
-						Name:       colNames[i],
-						TypeID:     col.TypeID,
-						IsNullable: col.IsNullable,
-						IsPrimary:  col.IsPrimary,
-						EnumValues: enumValues,
+						Name:            colNames[i],
+						TypeID:          col.TypeID,
+						IsNullable:      col.IsNullable,
+						IsPrimary:       col.IsPrimary,
+						EnumValues:      enumValues,
+						CompositeFields: compFields,
 					}
 				}
 				userTbl := exec.NewTableDataWithMeta(colNames, colMetas)

@@ -268,10 +268,21 @@ func TestDML_Constraints(t *testing.T) {
 		}
 		count, err := exec.Execute(stmt)
 		if err != nil {
-			t.Fatalf("expected successful insert, got: %v", err)
+			t.Fatalf("unexpected error: %v", err)
 		}
 		if count != 1 {
-			t.Fatalf("expected 1 inserted row, got %d", count)
+			t.Fatalf("expected 1 row inserted, got %d", count)
+		}
+	})
+
+	t.Run("UnknownColumnRejected", func(t *testing.T) {
+		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 11, unknown_col: "val" } ]`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		_, err = exec.Execute(stmt)
+		if err == nil {
+			t.Fatal("expected error on unknown column, got nil")
 		}
 	})
 }

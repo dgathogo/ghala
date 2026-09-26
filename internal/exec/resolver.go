@@ -97,8 +97,11 @@ func extractField(obj any, fieldName string) (any, bool, error) {
 		if v == nil || v.Null {
 			return nil, false, nil
 		}
-		// If the CompositeValue fields were populated with FieldID, we also support
-		// looking up when schema is available or if field is mapped.
+		if v.FieldNames != nil {
+			if fid, ok := v.FieldNames[strings.ToLower(fieldName)]; ok {
+				return v.Fields[fid], true, nil
+			}
+		}
 		// For unkeyed FieldIDs, check child values:
 		for _, val := range v.Fields {
 			if val != nil {
