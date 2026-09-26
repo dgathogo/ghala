@@ -229,7 +229,10 @@ func (c *Catalog) TypeKindOf(typeID TypeID) (TypeKind, bool) {
 func (c *Catalog) tombstoneType(typeID TypeID) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.tombstoneTypeLocked(typeID)
+}
 
+func (c *Catalog) tombstoneTypeLocked(typeID TypeID) error {
 	entry, ok := c.typesByID[typeID]
 	if !ok || (entry.kind != TypeKindEnum && entry.kind != TypeKindComposite) {
 		return ErrTypeNotFound

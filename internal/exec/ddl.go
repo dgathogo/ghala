@@ -142,8 +142,17 @@ func (e *DDLExecutor) executeCreateIndex(_ *prql.CreateIndexStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropTable(_ *prql.DropTableStmt) error {
-	// Drop table in catalog
+func (e *DDLExecutor) executeDropTable(stmt *prql.DropTableStmt) error {
+	tbl, ok := e.Catalog.GetTableByName(stmt.Name)
+	if !ok {
+		return catalog.ErrTableNotFound
+	}
+	if err := e.Catalog.DropTable(tbl.TableID); err != nil {
+		return err
+	}
+	if e.WALWriter != nil {
+		return e.logCatalogPage(catalog.SysTablesPageID)
+	}
 	return nil
 }
 
@@ -152,13 +161,23 @@ func (e *DDLExecutor) executeDropIndex(_ *prql.DropIndexStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropType(_ *prql.DropTypeStmt) error {
-	// Drop type in catalog (full dependency validation will be applied)
+func (e *DDLExecutor) executeDropType(stmt *prql.DropTypeStmt) error {
+	if err := e.Catalog.DropType(stmt.Name); err != nil {
+		return err
+	}
+	if e.WALWriter != nil {
+		return e.logCatalogPage(catalog.SysTypesPageID)
+	}
 	return nil
 }
 
-func (e *DDLExecutor) executeDropEnum(_ *prql.DropEnumStmt) error {
-	// Drop enum in catalog (full dependency validation will be applied)
+func (e *DDLExecutor) executeDropEnum(stmt *prql.DropEnumStmt) error {
+	if err := e.Catalog.DropType(stmt.Name); err != nil {
+		return err
+	}
+	if e.WALWriter != nil {
+		return e.logCatalogPage(catalog.SysEnumsPageID)
+	}
 	return nil
 }
 

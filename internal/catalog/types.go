@@ -217,6 +217,10 @@ var (
 	// ErrRowTooLarge indicates the minimum provable row size exceeds 8100 bytes.
 	ErrRowTooLarge = encoding.ErrRowTooLarge
 
+	// ErrTypeInUse indicates a type or enum cannot be dropped because other
+	// catalog objects (tables, columns, nested fields) still depend on it.
+	ErrTypeInUse = errors.New("type is in use and cannot be dropped")
+
 	// ErrRecursiveCompositeType indicates a cyclic composite type definition.
 	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
 )

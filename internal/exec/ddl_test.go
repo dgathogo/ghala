@@ -223,6 +223,12 @@ func TestExecuteIndexAndDrop(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
+	// Table
+	createTableStmt, _ := prql.ParseDDL(`create table users [ id: int64 ]`)
+	if err := exec.Execute(createTableStmt); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
 	// Index
 	idxStmt, _ := prql.ParseDDL(`create index idx_name on users [ id ]`)
 	if err := exec.Execute(idxStmt); err != nil {
@@ -239,6 +245,25 @@ func TestExecuteIndexAndDrop(t *testing.T) {
 	dropIdxStmt, _ := prql.ParseDDL(`drop index idx_name`)
 	if err := exec.Execute(dropIdxStmt); err != nil {
 		t.Errorf("drop index failed: %v", err)
+	}
+
+	// Drop type & enum
+	createTypeStmt, _ := prql.ParseDDL(`create type custom_point [ x: int64, y: int64 ]`)
+	if err := exec.Execute(createTypeStmt); err != nil {
+		t.Fatalf("create type failed: %v", err)
+	}
+	dropTypeStmt, _ := prql.ParseDDL(`drop type custom_point`)
+	if err := exec.Execute(dropTypeStmt); err != nil {
+		t.Errorf("drop type failed: %v", err)
+	}
+
+	createEnumStmt, _ := prql.ParseDDL(`create enum custom_status [ 'on', 'off' ]`)
+	if err := exec.Execute(createEnumStmt); err != nil {
+		t.Fatalf("create enum failed: %v", err)
+	}
+	dropEnumStmt, _ := prql.ParseDDL(`drop enum custom_status`)
+	if err := exec.Execute(dropEnumStmt); err != nil {
+		t.Errorf("drop enum failed: %v", err)
 	}
 }
 
