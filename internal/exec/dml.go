@@ -2,13 +2,13 @@ package exec
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -133,7 +133,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	table.WriteLock()
 	sp := table.GetSlottedPage()
 	for _, r := range newRows {
-		payload := serializeRowPayload(r)
+		payload, err := serializeRow(table, r)
+		if err != nil {
+			table.WriteUnlock()
+			return 0, err
+		}
 		_, _ = sp.Insert(payload)
 	}
 	table.Rows = append(table.Rows, newRows...)
@@ -233,12 +237,19 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 
 	table.WriteLock()
-	sp := table.GetSlottedPage()
 	for _, cu := range cellUpdates {
 		if cu.rowIdx < len(table.Rows) {
 			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
 		}
 	}
+	newSP := page.NewSlottedPage(page.PageTypeHeap)
+	for _, r := range table.Rows {
+		if payload, err := serializeRow(table, r); err == nil {
+			_, _ = newSP.Insert(payload)
+		}
+	}
+	table.Page = newSP
+	sp := newSP
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
@@ -272,7 +283,8 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		table.WriteLock()
 		deleted := int64(len(table.Rows))
 		table.Rows = nil
-		sp := table.GetSlottedPage()
+		sp := page.NewSlottedPage(page.PageTypeHeap)
+		table.Page = sp
 		table.WriteUnlock()
 		if e.WALWriter != nil {
 			rootPageID := table.RootPageID
@@ -330,7 +342,13 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 	deleted := int64(len(toDelete))
 	table.Rows = newRows
-	sp := table.GetSlottedPage()
+	sp := page.NewSlottedPage(page.PageTypeHeap)
+	for _, r := range newRows {
+		if payload, err := serializeRow(table, r); err == nil {
+			_, _ = sp.Insert(payload)
+		}
+	}
+	table.Page = sp
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
@@ -353,61 +371,76 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	return deleted, nil
 }
 
-func serializeRowPayload(values []any) []byte {
-	var buf []byte
-	colCount := uint16(len(values))
-	var countBytes [2]byte
-	binary.LittleEndian.PutUint16(countBytes[:], colCount)
-	buf = append(buf, countBytes[:]...)
+func serializeRow(table *TableData, values []any) ([]byte, error) {
+	colTypes := make([]encoding.TypeID, len(values))
+	encodedValues := make([]any, len(values))
+	copy(encodedValues, values)
 
-	for _, v := range values {
-		switch val := v.(type) {
-		case nil:
-			buf = append(buf, 0)
-		case int64:
-			buf = append(buf, 1)
-			var b [8]byte
-			binary.LittleEndian.PutUint64(b[:], uint64(val))
-			buf = append(buf, b[:]...)
-		case int:
-			buf = append(buf, 1)
-			var b [8]byte
-			binary.LittleEndian.PutUint64(b[:], uint64(val))
-			buf = append(buf, b[:]...)
-		case float64:
-			buf = append(buf, 2)
-			var b [8]byte
-			binary.LittleEndian.PutUint64(b[:], math.Float64bits(val))
-			buf = append(buf, b[:]...)
-		case string:
-			buf = append(buf, 3)
-			strBytes := []byte(val)
-			var l [2]byte
-			binary.LittleEndian.PutUint16(l[:], uint16(len(strBytes)))
-			buf = append(buf, l[:]...)
-			buf = append(buf, strBytes...)
-		case bool:
-			buf = append(buf, 4)
-			if val {
-				buf = append(buf, 1)
+	if len(table.ColumnMeta) == len(values) {
+		for i, cm := range table.ColumnMeta {
+			if cm.TypeID == 0 {
+				colTypes[i] = inferTypeID(values[i])
 			} else {
-				buf = append(buf, 0)
+				colTypes[i] = cm.TypeID
 			}
-		case []byte:
-			buf = append(buf, 5)
-			var l [2]byte
-			binary.LittleEndian.PutUint16(l[:], uint16(len(val)))
-			buf = append(buf, l[:]...)
-			buf = append(buf, val...)
-		default:
-			str := fmt.Sprintf("%v", val)
-			buf = append(buf, 3)
-			strBytes := []byte(str)
-			var l [2]byte
-			binary.LittleEndian.PutUint16(l[:], uint16(len(strBytes)))
-			buf = append(buf, l[:]...)
-			buf = append(buf, strBytes...)
+
+			// Convert string to EnumValue if column is an enum
+			if (colTypes[i] >= 100 || colTypes[i] == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
+				if str, ok := values[i].(string); ok {
+					foundIdx := -1
+					for idx, v := range cm.EnumValues {
+						if strings.EqualFold(v, str) {
+							foundIdx = idx
+							break
+						}
+					}
+					if foundIdx >= 0 {
+						encodedValues[i] = encoding.EnumValue{
+							TypeID: colTypes[i],
+							Index:  uint16(foundIdx),
+						}
+					}
+				}
+			}
+		}
+	} else {
+		for i, v := range values {
+			colTypes[i] = inferTypeID(v)
 		}
 	}
-	return buf
+
+	schema := encoding.RowSchema{Columns: colTypes}
+	var buf [page.PageSize]byte
+	n, err := encoding.EncodeRow(buf[:], schema, encodedValues, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, n)
+	copy(out, buf[:n])
+	return out, nil
+}
+
+func inferTypeID(v any) encoding.TypeID {
+	switch v.(type) {
+	case int, int64, int32, uint, uint64, uint32:
+		return encoding.TypeInt
+	case float64, float32:
+		return encoding.TypeDouble
+	case bool:
+		return encoding.TypeBoolean
+	case string:
+		return encoding.TypeVarchar
+	case []byte:
+		return encoding.TypeBlob
+	case encoding.UUID:
+		return encoding.TypeUUID
+	case encoding.TimestampTZ:
+		return encoding.TypeTimestampTZ
+	case encoding.Decimal:
+		return encoding.TypeDecimal
+	case encoding.EnumValue:
+		return encoding.TypeEnum
+	default:
+		return encoding.TypeVarchar
+	}
 }

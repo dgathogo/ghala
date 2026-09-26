@@ -29,7 +29,12 @@ func sentinelErr(err error) bool {
 		errors.Is(err, ErrBufferTooSmall) ||
 		errors.Is(err, ErrVarLengthTooLarge) ||
 		errors.Is(err, ErrInvalidUTF8) ||
-		errors.Is(err, ErrInvalidBlobBase64)
+		errors.Is(err, ErrInvalidBlobBase64) ||
+		errors.Is(err, ErrCorruptedRow) ||
+		errors.Is(err, ErrRowTooLarge) ||
+		errors.Is(err, ErrUnsupportedRowVersion) ||
+		errors.Is(err, ErrSchemaMismatch) ||
+		errors.Is(err, ErrTypeMismatch)
 }
 
 // FuzzEncodeJSONB asserts EncodeJSONB either produces binary JSONB or a
@@ -321,6 +326,27 @@ func FuzzJSONBColumn(f *testing.F) {
 			if wrapped != len(core)+2 || !bytes.Equal(dst[2:wrapped], core) {
 				t.Fatalf("column payload disagrees with EncodeJSONB output")
 			}
+		}
+	})
+}
+
+// FuzzRowV2Decode asserts DecodeRow either produces decoded values or a
+// documented sentinel error for arbitrary binary payloads — never a panic.
+func FuzzRowV2Decode(f *testing.F) {
+	validSchema := RowSchema{
+		Columns: []TypeID{TypeInt, TypeBoolean, TypeVarchar},
+	}
+	buf := make([]byte, 64)
+	n, _ := EncodeRow(buf, validSchema, []any{int64(42), true, "test"}, nil)
+	f.Add(buf[:n])
+	f.Add([]byte{})
+	f.Add([]byte{0x02, 0x03, 0x00, 0x00, 0x00})
+	f.Add([]byte{0x00, 0x00, 0x00, 0x00})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _, err := DecodeRow(data, validSchema)
+		if !sentinelErr(err) {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 }

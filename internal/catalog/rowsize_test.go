@@ -1,0 +1,30 @@
+package catalog
+
+import (
+	"errors"
+	"strconv"
+	"testing"
+)
+
+// Contract tests for table row-size DDL precheck:
+//   - Tables whose provable minimum encoded footprint exceeds 8100 bytes
+//     must be rejected at DDL time (create table) with ErrRowTooLarge.
+
+func TestAddTable_RejectsRowTooLarge(t *testing.T) {
+	c := NewCatalog()
+
+	// 1015 int64 columns:
+	// 4 bytes header + 127 bytes null bitmap + 1015 * 8 (8120 bytes) = 8251 bytes > 8100.
+	cols := make([]ColumnDef, 1015)
+	for i := range cols {
+		cols[i] = ColumnDef{
+			Name:   "c" + strconv.Itoa(i),
+			TypeID: TypeInt,
+		}
+	}
+
+	_, err := c.AddTable("huge_table", 20, cols)
+	if !errors.Is(err, ErrRowTooLarge) {
+		t.Fatalf("expected ErrRowTooLarge, got %v", err)
+	}
+}

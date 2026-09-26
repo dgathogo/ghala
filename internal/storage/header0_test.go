@@ -23,8 +23,8 @@ func TestHeader0Constants(t *testing.T) {
 		t.Fatalf("expected MagicString length to be 16, got %d", len(MagicString))
 	}
 
-	if FileVersion != 1 {
-		t.Fatalf("expected FileVersion to be 1, got %d", FileVersion)
+	if FileVersion != 2 {
+		t.Fatalf("expected FileVersion to be 2, got %d", FileVersion)
 	}
 
 	if CatalogRootPageID != 2 {
@@ -165,8 +165,8 @@ func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	if !bytes.Equal(buf[0:16], []byte(MagicString)) {
 		t.Errorf("offset 0-15: magic mismatch %q", buf[0:16])
 	}
-	// Bytes 16-17: uint16 Version (1) Little Endian
-	if binary.LittleEndian.Uint16(buf[16:18]) != 1 {
+	// Bytes 16-17: uint16 Version (2) Little Endian
+	if binary.LittleEndian.Uint16(buf[16:18]) != 2 {
 		t.Errorf("offset 16-17: version mismatch %d", binary.LittleEndian.Uint16(buf[16:18]))
 	}
 	// Bytes 18-19: uint16 PageSize (8192) Little Endian
@@ -258,8 +258,8 @@ func TestHeader0_ValidationErrors(t *testing.T) {
 	t.Run("invalid version", func(t *testing.T) {
 		corruptBuf := make([]byte, PageSize)
 		copy(corruptBuf, validBuf)
-		// Change version to 99
-		binary.LittleEndian.PutUint16(corruptBuf[16:18], 99)
+		// Change version to 1 (legacy version rejected)
+		binary.LittleEndian.PutUint16(corruptBuf[16:18], 1)
 		// Recalculate checksum so version check is triggered
 		binary.LittleEndian.PutUint32(corruptBuf[32:36], 0)
 		crc := crc32.ChecksumIEEE(corruptBuf[:Header0Size])

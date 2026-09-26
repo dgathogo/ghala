@@ -1,0 +1,443 @@
+package encoding
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"unicode/utf8"
+)
+
+// Row format v2 constants and sentinels.
+const (
+	// RowFormatV2Tag is the 1-byte version tag identifying a v2 row payload.
+	RowFormatV2Tag byte = 0x02
+
+	// MaxRowSize is the maximum binary size of an on-disk row (8100 bytes).
+	MaxRowSize = 8100
+)
+
+var (
+	// ErrCorruptedRow indicates a row payload is malformed, truncated, or contains unexpected trailing bytes.
+	ErrCorruptedRow = errors.New("corrupted row binary payload")
+
+	// ErrRowTooLarge indicates the encoded row exceeds the 8100-byte page boundary limit.
+	ErrRowTooLarge = errors.New("row size exceeds page limit (8100 bytes)")
+
+	// ErrUnsupportedRowVersion indicates the row header does not carry the expected 0x02 version tag.
+	ErrUnsupportedRowVersion = errors.New("unsupported row format version")
+
+	// ErrSchemaMismatch indicates the row's physical column count or parent count does not match the schema.
+	ErrSchemaMismatch = errors.New("row schema mismatch")
+
+	// ErrTypeMismatch indicates a value passed for encoding does not match the column's expected TypeID.
+	ErrTypeMismatch = errors.New("value type mismatch for column encoding")
+)
+
+// EnumValue represents a typed enum value in the engine.
+// It is directly comparable and carries a 4-byte on-disk footprint.
+type EnumValue struct {
+	TypeID TypeID
+	Index  uint16
+}
+
+// IsNull reports whether the enum value represents NULL (index 0xFFFF).
+func (e EnumValue) IsNull() bool {
+	return e.Index == 0xFFFF
+}
+
+// RowSchema describes the physical layout expected by the row encoder/decoder.
+type RowSchema struct {
+	Columns     []TypeID // Ordered TypeID for each physical leaf or top-level column
+	ParentCount int      // Number of composite parents tracked for parent-null flags
+}
+
+// EncodeRow serializes a row of values into dst according to the provided schema.
+// Schema ordering is strictly maintained with zero inline tags.
+// Returns the total number of bytes written, or an error.
+func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (int, error) {
+	colCount := len(schema.Columns)
+	if len(values) != colCount {
+		return 0, fmt.Errorf("%w: expected %d values, got %d", ErrSchemaMismatch, colCount, len(values))
+	}
+	if schema.ParentCount > 0 && parentNulls != nil && len(parentNulls) != schema.ParentCount {
+		return 0, fmt.Errorf(
+			"%w: expected %d parent null flags, got %d",
+			ErrSchemaMismatch,
+			schema.ParentCount,
+			len(parentNulls),
+		)
+	}
+
+	leafBytes := (colCount + 7) / 8
+	parentBytes := (schema.ParentCount + 7) / 8
+	bitmapSize := leafBytes + parentBytes
+	headerSize := 4 + bitmapSize
+
+	if len(dst) < headerSize {
+		return 0, ErrBufferTooSmall
+	}
+
+	dst[0] = RowFormatV2Tag
+	binary.LittleEndian.PutUint16(dst[1:3], uint16(colCount))
+	dst[3] = byte(schema.ParentCount)
+
+	// Clear null bitmap bytes
+	clear(dst[4:headerSize])
+
+	// Populate leaf null bits
+	for i, v := range values {
+		if v == nil {
+			dst[4+i/8] |= 1 << uint(i%8)
+		}
+	}
+
+	// Populate parent null bits
+	for p := range parentNulls {
+		if parentNulls[p] {
+			dst[4+leafBytes+p/8] |= 1 << uint(p%8)
+		}
+	}
+
+	off := headerSize
+
+	// Encode non-null values sequentially in schema order
+	for i, v := range values {
+		if v == nil {
+			continue
+		}
+
+		typeID := schema.Columns[i]
+		switch typeID {
+		case TypeInt:
+			val, ok := toInt64(v)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected int64, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < IntSize {
+				return 0, ErrBufferTooSmall
+			}
+			binary.LittleEndian.PutUint64(dst[off:off+IntSize], uint64(val))
+			off += IntSize
+
+		case TypeBoolean:
+			val, ok := v.(bool)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected bool, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < BooleanSize {
+				return 0, ErrBufferTooSmall
+			}
+			if val {
+				dst[off] = 0x01
+			} else {
+				dst[off] = 0x00
+			}
+			off += BooleanSize
+
+		case TypeDouble:
+			val, ok := toFloat64(v)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected float64, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < DoubleSize {
+				return 0, ErrBufferTooSmall
+			}
+			if err := EncodeDouble(dst[off:], val); err != nil {
+				return 0, err
+			}
+			off += DoubleSize
+
+		case TypeUUID:
+			val, ok := v.(UUID)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected UUID, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < UUIDSize {
+				return 0, ErrBufferTooSmall
+			}
+			copy(dst[off:off+UUIDSize], val[:])
+			off += UUIDSize
+
+		case TypeTimestampTZ:
+			val, ok := v.(TimestampTZ)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected TimestampTZ, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < TimestampTZSize {
+				return 0, ErrBufferTooSmall
+			}
+			if err := EncodeTimestampTZ(dst[off:], val); err != nil {
+				return 0, err
+			}
+			off += TimestampTZSize
+
+		case TypeDecimal:
+			val, ok := v.(Decimal)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected Decimal, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(dst)-off < DecimalSize {
+				return 0, ErrBufferTooSmall
+			}
+			if err := EncodeDecimal(dst[off:], val); err != nil {
+				return 0, err
+			}
+			off += DecimalSize
+
+		case TypeVarchar:
+			val, ok := v.(string)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected string, got %T", ErrTypeMismatch, i, v)
+			}
+			n, err := EncodeVarchar(dst[off:], val)
+			if err != nil {
+				return 0, err
+			}
+			off += n
+
+		case TypeBlob, TypeJSONB:
+			val, ok := v.([]byte)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected []byte, got %T", ErrTypeMismatch, i, v)
+			}
+			n, err := EncodeBlob(dst[off:], val)
+			if err != nil {
+				return 0, err
+			}
+			off += n
+
+		default:
+			// Enum types: either generic TypeEnum or specific user TypeID >= 100
+			ev, ok := v.(EnumValue)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected EnumValue, got %T", ErrTypeMismatch, i, v)
+			}
+			if typeID != TypeEnum && ev.TypeID != typeID {
+				return 0, fmt.Errorf(
+					"%w: enum TypeID mismatch: expected %d, got %d",
+					ErrTypeMismatch,
+					typeID,
+					ev.TypeID,
+				)
+			}
+			if len(dst)-off < EnumSize {
+				return 0, ErrBufferTooSmall
+			}
+			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(ev.TypeID))
+			binary.LittleEndian.PutUint16(dst[off+2:off+4], ev.Index)
+			off += EnumSize
+		}
+
+		if off > MaxRowSize {
+			return 0, ErrRowTooLarge
+		}
+	}
+
+	return off, nil
+}
+
+// DecodeRow deserializes a row binary payload into values and parent-null flags according to schema.
+// Rejects unexpected trailing bytes, corrupt fields, or header mismatches.
+func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, err error) {
+	if len(src) < 4 {
+		return nil, nil, ErrCorruptedRow
+	}
+	if src[0] != RowFormatV2Tag {
+		return nil, nil, ErrUnsupportedRowVersion
+	}
+
+	colCount := int(binary.LittleEndian.Uint16(src[1:3]))
+	if colCount != len(schema.Columns) {
+		return nil, nil, ErrSchemaMismatch
+	}
+
+	parentCount := int(src[3])
+	if parentCount != schema.ParentCount {
+		return nil, nil, ErrSchemaMismatch
+	}
+
+	leafBytes := (colCount + 7) / 8
+	parentBytes := (parentCount + 7) / 8
+	bitmapSize := leafBytes + parentBytes
+	headerSize := 4 + bitmapSize
+
+	if len(src) < headerSize {
+		return nil, nil, ErrCorruptedRow
+	}
+
+	// Decode parent-null flags
+	if parentCount > 0 {
+		parentNulls = make([]bool, parentCount)
+		for p := range parentCount {
+			parentNulls[p] = (src[4+leafBytes+p/8] & (1 << uint(p%8))) != 0
+		}
+	}
+
+	values = make([]any, colCount)
+	off := headerSize
+
+	// Decode values in schema order
+	for i, expectedType := range schema.Columns {
+		// Check leaf null bit
+		if (src[4+i/8] & (1 << uint(i%8))) != 0 {
+			values[i] = nil
+			continue
+		}
+
+		if off >= len(src) {
+			return nil, nil, ErrCorruptedRow
+		}
+
+		switch expectedType {
+		case TypeInt:
+			if len(src)-off < IntSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val := int64(binary.LittleEndian.Uint64(src[off : off+IntSize]))
+			values[i] = val
+			off += IntSize
+
+		case TypeBoolean:
+			if len(src)-off < BooleanSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			switch src[off] {
+			case 0x01:
+				values[i] = true
+			case 0x00:
+				values[i] = false
+			default:
+				return nil, nil, ErrCorruptedRow
+			}
+			off += BooleanSize
+
+		case TypeDouble:
+			if len(src)-off < DoubleSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeDouble(src[off : off+DoubleSize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += DoubleSize
+
+		case TypeUUID:
+			if len(src)-off < UUIDSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeUUID(src[off : off+UUIDSize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += UUIDSize
+
+		case TypeTimestampTZ:
+			if len(src)-off < TimestampTZSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeTimestampTZ(src[off : off+TimestampTZSize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += TimestampTZSize
+
+		case TypeDecimal:
+			if len(src)-off < DecimalSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeDecimal(src[off : off+DecimalSize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += DecimalSize
+
+		case TypeVarchar:
+			if len(src)-off < 2 {
+				return nil, nil, ErrCorruptedRow
+			}
+			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
+			if len(src)-off < 2+length {
+				return nil, nil, ErrCorruptedRow
+			}
+			payload := src[off+2 : off+2+length]
+			if !utf8.Valid(payload) {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = string(payload)
+			off += 2 + length
+
+		case TypeBlob, TypeJSONB:
+			if len(src)-off < 2 {
+				return nil, nil, ErrCorruptedRow
+			}
+			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
+			if len(src)-off < 2+length {
+				return nil, nil, ErrCorruptedRow
+			}
+			payload := make([]byte, length)
+			copy(payload, src[off+2:off+2+length])
+			values[i] = payload
+			off += 2 + length
+
+		default:
+			// Enum column
+			if len(src)-off < EnumSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			embeddedTypeID := TypeID(binary.LittleEndian.Uint16(src[off : off+2]))
+			valIndex := binary.LittleEndian.Uint16(src[off+2 : off+4])
+
+			// Consistency tag check: schema TypeID is authoritative
+			if expectedType != TypeEnum && embeddedTypeID != expectedType {
+				return nil, nil, ErrCorruptedRow
+			}
+
+			values[i] = EnumValue{
+				TypeID: embeddedTypeID,
+				Index:  valIndex,
+			}
+			off += EnumSize
+		}
+	}
+
+	// Any unconsumed bytes represent trailing garbage/corruption
+	if off != len(src) {
+		return nil, nil, ErrCorruptedRow
+	}
+
+	return values, parentNulls, nil
+}
+
+func toInt64(v any) (int64, bool) {
+	switch val := v.(type) {
+	case int64:
+		return val, true
+	case int:
+		return int64(val), true
+	case int32:
+		return int64(val), true
+	case uint64:
+		return int64(val), true
+	case uint32:
+		return int64(val), true
+	case uint:
+		return int64(val), true
+	default:
+		return 0, false
+	}
+}
+
+func toFloat64(v any) (float64, bool) {
+	switch val := v.(type) {
+	case float64:
+		return val, true
+	case float32:
+		return float64(val), true
+	default:
+		return 0, false
+	}
+}

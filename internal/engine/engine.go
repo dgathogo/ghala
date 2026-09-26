@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -85,12 +86,17 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		} else {
 			// Existing database: load catalog from Pages 2-6
 			buf0 := make([]byte, page.PageSize)
-			if err := fm.ReadPage(0, buf0); err == nil {
-				var decodedH0 storage.Header0
-				if err := decodedH0.Decode(buf0); err == nil {
-					h0 = decodedH0
-				}
+			if err := fm.ReadPage(0, buf0); err != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("read header0: %w", err)
 			}
+			var decodedH0 storage.Header0
+			if err := decodedH0.Decode(buf0); err != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("decode header0: %w", err)
+			}
+			h0 = decodedH0
+
 			loadedCat, err := catalog.LoadCatalog(fm)
 			if err != nil {
 				_ = fm.Close()
@@ -136,16 +142,51 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				cols, _ := cat.GetColumnsByTableID(tbl.TableID)
 				colNames := make([]string, len(cols))
 				colMetas := make([]exec.ColumnMeta, len(cols))
+				colTypes := make([]encoding.TypeID, len(cols))
 				for i, col := range cols {
 					colCopy := col
 					colNames[i] = cat.ColumnName(&colCopy)
+					colTypes[i] = col.TypeID
+					var enumValues []string
+					if et, ok := cat.GetEnumTypeByID(col.TypeID); ok {
+						enumValues = et.Values
+					}
 					colMetas[i] = exec.ColumnMeta{
 						Name:       colNames[i],
+						TypeID:     col.TypeID,
 						IsNullable: col.IsNullable,
 						IsPrimary:  col.IsPrimary,
+						EnumValues: enumValues,
 					}
 				}
-				provider.addTableWithMeta(tblName, colNames, colMetas)
+				userTbl := exec.NewTableDataWithMeta(colNames, colMetas)
+				userTbl.RootPageID = tbl.RootPageID
+
+				// Restore rows from the heap slotted page on startup.
+				if fm != nil && tbl.RootPageID > 0 {
+					pageBuf := make([]byte, page.PageSize)
+					if err := fm.ReadPage(storage.ID(tbl.RootPageID), pageBuf); err == nil {
+						if sp, err := page.WrapSlottedPage(pageBuf); err == nil {
+							userTbl.Page = sp
+							slotCount := sp.SlotCount()
+							rowSchema := encoding.RowSchema{
+								Columns: colTypes,
+							}
+							for s := range slotCount {
+								rowBytes, err := sp.Get(s)
+								if err != nil {
+									continue
+								}
+								values, _, err := encoding.DecodeRow(rowBytes, rowSchema)
+								if err == nil {
+									userTbl.Rows = append(userTbl.Rows, values)
+								}
+							}
+						}
+					}
+				}
+
+				provider.addTable(tblName, userTbl)
 			}
 		}
 	}

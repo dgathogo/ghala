@@ -402,3 +402,39 @@ func BenchmarkDecodeBlobBase64To(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkEncodeRow(b *testing.B) {
+	schema := RowSchema{
+		Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean, TypeInt},
+	}
+	values := []any{int64(1), "Alice in Wonderland", true, int64(95110)}
+	buf := make([]byte, 256)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, err := EncodeRow(buf, schema, values, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeRow(b *testing.B) {
+	schema := RowSchema{
+		Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean, TypeInt},
+	}
+	values := []any{int64(1), "Alice in Wonderland", true, int64(95110)}
+	buf := make([]byte, 256)
+	n, _ := EncodeRow(buf, schema, values, nil)
+	rowBytes := buf[:n]
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _, err := DecodeRow(rowBytes, schema)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}

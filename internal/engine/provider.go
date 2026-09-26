@@ -44,8 +44,8 @@ func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
 	return nil, fmt.Errorf("table not found: %s", name)
 }
 
-func (p *sharedTableProvider) addTableWithMeta(name string, cols []string, meta []exec.ColumnMeta) {
+func (p *sharedTableProvider) addTable(name string, tbl *exec.TableData) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.tables[name] = exec.NewTableDataWithMeta(cols, meta)
+	p.tables[name] = tbl
 }

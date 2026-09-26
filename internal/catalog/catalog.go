@@ -5,6 +5,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Catalog manages schema metadata in memory with zero-GC overhead.
@@ -93,6 +95,60 @@ func (c *Catalog) bootstrapSystemTables() {
 	})
 }
 
+func (c *Catalog) provableMinimumRowSize(cols []ColumnDef) (int, error) {
+	colCount := len(cols)
+	leafBytes := (colCount + 7) / 8
+	headerSize := 4 + leafBytes
+
+	visiting := make(map[TypeID]bool, 8)
+	minPayload := 0
+	for _, col := range cols {
+		if ct, ok := c.getCompositeTypeLocked(col.TypeID); ok {
+			size, err := c.provableCompositeMinSize(ct, visiting, 1)
+			if err != nil {
+				return 0, err
+			}
+			minPayload += size
+			continue
+		}
+		if size, ok := encoding.FixedTypeSize(col.TypeID); ok {
+			minPayload += size
+		} else {
+			minPayload += 2 // 2-byte length prefix for empty var-length
+		}
+	}
+	return headerSize + minPayload, nil
+}
+
+func (c *Catalog) provableCompositeMinSize(ct *CompositeTypeSchema, visiting map[TypeID]bool, depth int) (int, error) {
+	if visiting[ct.TypeID] {
+		return 0, fmt.Errorf("%w: type %d", ErrRecursiveCompositeType, ct.TypeID)
+	}
+	if depth > MaxCompositeDepth {
+		return 0, fmt.Errorf("%w: type %d", ErrCompositeDepthExceeded, ct.TypeID)
+	}
+	visiting[ct.TypeID] = true
+	defer delete(visiting, ct.TypeID)
+
+	size := 0
+	for _, f := range ct.Fields {
+		if nested, ok := c.getCompositeTypeLocked(f.TypeID); ok {
+			nestedSize, err := c.provableCompositeMinSize(nested, visiting, depth+1)
+			if err != nil {
+				return 0, err
+			}
+			size += nestedSize
+			continue
+		}
+		if s, ok := encoding.FixedTypeSize(f.TypeID); ok {
+			size += s
+		} else {
+			size += 2
+		}
+	}
+	return size, nil
+}
+
 // safeUint16 checks bounds and safely casts int to uint16.
 func safeUint16(n int) (uint16, error) {
 	if n < 0 || n > math.MaxUint16 {
@@ -130,6 +186,14 @@ func (c *Catalog) addInternalTable(
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateColumnName, col.Name)
 		}
 		seenColNames[folded] = struct{}{}
+	}
+
+	minSize, err := c.provableMinimumRowSize(cols)
+	if err != nil {
+		return nil, err
+	}
+	if minSize > encoding.MaxRowSize {
+		return nil, ErrRowTooLarge
 	}
 
 	// Materialize physical leaves for composite columns before mutating state.

@@ -214,6 +214,9 @@ var (
 	// a case-folded name.
 	ErrDuplicateColumnName = errors.New("duplicate column name in table")
 
+	// ErrRowTooLarge indicates the minimum provable row size exceeds 8100 bytes.
+	ErrRowTooLarge = encoding.ErrRowTooLarge
+
 	// ErrRecursiveCompositeType indicates a cyclic composite type definition.
 	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
 )

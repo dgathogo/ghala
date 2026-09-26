@@ -76,7 +76,7 @@ func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
 func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Fields))
 	for i, f := range stmt.Fields {
-		typeID, err := resolveTypeID(e.Catalog, f.Type)
+		typeID, err := ResolveTypeID(e.Catalog, f.Type)
 		if err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Columns))
 	for i, col := range stmt.Columns {
-		typeID, err := resolveTypeID(e.Catalog, col.Type)
+		typeID, err := ResolveTypeID(e.Catalog, col.Type)
 		if err != nil {
 			return err
 		}
@@ -187,7 +187,8 @@ func (e *DDLExecutor) logCatalogPage(pageID uint32) error {
 	return nil
 }
 
-func resolveTypeID(cat *catalog.Catalog, typeName string) (catalog.TypeID, error) {
+// ResolveTypeID resolves a type name string into a catalog TypeID.
+func ResolveTypeID(cat *catalog.Catalog, typeName string) (catalog.TypeID, error) {
 	norm := strings.ToLower(typeName)
 	switch norm {
 	case "int", "int64", "int32", "bigint":

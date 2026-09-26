@@ -499,3 +499,60 @@ func TestOpenFailsOnCorruptCatalog(t *testing.T) {
 		t.Fatal("expected Open to fail loudly on a corrupt catalog")
 	}
 }
+
+// TestEngine_RowsSurviveRestart pins the durability contract: rows inserted
+// before Close() must be restored upon Open() and queryable.
+func TestEngine_RowsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "restart.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	ctx := context.Background()
+	_, err = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	if err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	_, err = db.Exec(ctx, "insert users [ { id: 1, name: 'Alice' }, { id: 2, name: 'Bob' } ]")
+	if err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	// Close database
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
+	}
+
+	// Reopen database
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	plan, err := db2.Query(ctx, "from users | select { id, name } | sort { id }")
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	tup1, err := plan.Next(ctx)
+	if err != nil || tup1 == nil {
+		t.Fatalf("expected row 1, got tup=%v err=%v", tup1, err)
+	}
+	if tup1.Values[0] != int64(1) || tup1.Values[1] != "Alice" {
+		t.Errorf("row 1 mismatch: %v", tup1.Values)
+	}
+
+	tup2, err := plan.Next(ctx)
+	if err != nil || tup2 == nil {
+		t.Fatalf("expected row 2, got tup=%v err=%v", tup2, err)
+	}
+	if tup2.Values[0] != int64(2) || tup2.Values[1] != "Bob" {
+		t.Errorf("row 2 mismatch: %v", tup2.Values)
+	}
+}

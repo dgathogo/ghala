@@ -353,7 +353,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	}
 
 	// Load sys_types (Page 5): v2 rows are composites or tombstones; both
-	// advance the watermark monotonically (D3: IDs are never reused).
+	// advance the watermark monotonically (type IDs are never reused).
 	sysTypesPage := pages[SysTypesPageID]
 	typesSlots := sysTypesPage.SlotCount()
 	for i := range typesSlots {

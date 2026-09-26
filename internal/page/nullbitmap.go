@@ -6,10 +6,9 @@ import (
 
 const (
 	// MaxLeafFields is the maximum number of leaf columns supported by a single row header.
-	// Max 32-byte header for 100 leaf fields / 10 var fields.
-	MaxLeafFields = 100
+	MaxLeafFields = 256
 
-	// MaxNullBitmapBytes is the maximum null bitmap size in bytes (ceil(100/8) = 13).
+	// MaxNullBitmapBytes is the maximum null bitmap size in bytes (ceil(256/8) = 32).
 	MaxNullBitmapBytes = (MaxLeafFields + 7) / 8
 )
 

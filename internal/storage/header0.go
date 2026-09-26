@@ -15,7 +15,7 @@ const (
 	MagicString = "ZENITHDB_SQL_GO_"
 
 	// FileVersion is the current supported ZenithDB file version.
-	FileVersion = 1
+	FileVersion = 2
 
 	// CatalogRootPageID is the fixed page ID for the system catalog root (sys_tables).
 	CatalogRootPageID = 2

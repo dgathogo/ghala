@@ -178,14 +178,25 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		cols := make([]string, len(s.Columns))
 		colMetas := make([]exec.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
+			typeID, _ := exec.ResolveTypeID(db.cat, col.Type)
+			var enumValues []string
+			if et, ok := db.cat.GetEnumTypeByID(typeID); ok {
+				enumValues = et.Values
+			}
 			cols[i] = col.Name
 			colMetas[i] = exec.ColumnMeta{
 				Name:       col.Name,
+				TypeID:     typeID,
 				IsNullable: !col.NotNull && !col.PrimaryKey,
 				IsPrimary:  col.PrimaryKey,
+				EnumValues: enumValues,
 			}
 		}
-		db.provider.addTableWithMeta(s.Name, cols, colMetas)
+		newTable := exec.NewTableDataWithMeta(cols, colMetas)
+		if tbl, ok := db.cat.GetTableByName(s.Name); ok {
+			newTable.RootPageID = tbl.RootPageID
+		}
+		db.provider.addTable(s.Name, newTable)
 		return 0, nil
 
 	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt,
