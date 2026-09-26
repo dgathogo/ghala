@@ -126,7 +126,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 
 			// Instantiate runtime checkpointer with reader retention awareness
 			reclaimer := page.NewEpochReclaimer(64)
-			dirtySrc := &engineDirtySource{cat: cat, reclaimer: reclaimer}
+			dirtySrc := &engineDirtySource{cat: cat, reclaimer: reclaimer, provider: provider}
 			cp, err := wal.NewCheckpointer(walWriter, fm, dirtySrc, &h0)
 			if err == nil {
 				cp.SetRetentionSource(dirtySrc)
@@ -271,11 +271,26 @@ func (db *Database) Close() error {
 	db.closed = true
 
 	if db.checkpointer != nil {
+		_, _ = db.checkpointer.MaybeCheckpoint(true)
 		db.checkpointer.Close()
 	}
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
 	}
+
+	// Flush all user table heap pages to disk before closing so crash recovery
+	// can replay committed catalog WAL and load intact rows.
+	if db.fm != nil && db.provider != nil {
+		db.provider.mu.RLock()
+		for _, tbl := range db.provider.tables {
+			if tbl.Page != nil && tbl.RootPageID > 0 {
+				_ = db.fm.WritePage(storage.ID(tbl.RootPageID), tbl.Page.Data())
+			}
+		}
+		db.provider.mu.RUnlock()
+		_ = db.fm.Sync()
+	}
+
 	if db.fm != nil {
 		_ = db.fm.Close()
 	}

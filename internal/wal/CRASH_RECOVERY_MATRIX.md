@@ -1,0 +1,22 @@
+# ZenithDB Crash Recovery Matrix
+
+This document defines the formal crash recovery matrix for ZenithDB across the 4 core storage components (`Catalog`, `WAL`, `Heap Slotted Pages`, and `Secondary Indexes`) under each transaction lifecycle state.
+
+---
+
+## Recovery Matrix
+
+| Component | Committed State | Rolled Back State | Torn / Corrupted Frame | Uncommitted at Crash |
+|:---|:---|:---|:---|:---|
+| **Catalog Metadata** (Pages 2–6) | Replayed from WAL to disk via Redo pass; schema versions & monotonic type watermarks match committed DDL | Reverted to pre-tx snapshot in memory; uncommitted WAL frames ignored | Truncated at first invalid frame; prior committed frames replayed safely | Ignored during WAL analysis; disk pages retain last committed checkpoint |
+| **Write-Ahead Log (WAL)** | Contains Page Write frames + trailing Commit Mark (Type 3) | Contains Page Write frames + Abort Mark (Type 4) | CRC32 mismatch or truncated header detected; truncated cleanly | Discarded during Redo pass (no Commit Mark found in Pass 1) |
+| **Heap Pages (Slotted Rows)** | Persisted to disk slotted page; reloaded into table data via heap scan on startup | Memory rows reverted to pre-tx copy; uncommitted page writes skipped | Truncated at WAL level; pages remain at last committed LSN | Slotted pages retain prior state; uncommitted LSN frames never applied |
+| **Secondary Indexes** | DeferredQueue committed items replayed and flushed to B+Tree | Uncommitted session queue cleared; compensation hooks undo mutations | Truncated at WAL level; index recovery ignores torn frames | Uncommitted index change frames (Type 5) discarded during recovery |
+
+---
+
+## Invariant Guarantees
+1. **Analysis Pass (Pass 1)**: `wal.AnalyzeWAL` identifies all committed TxIDs before any page writes occur. Uncommitted or aborted TxIDs are never written to disk pages.
+2. **Idempotent Redo (Pass 2)**: Replay compares frame LSN with `diskLSN`. If `diskLSN >= frame.LSN()`, replay is safely skipped.
+3. **No Phantom Re-use**: Dropped types write persistent tombstones; the watermark monotonically increases past dropped IDs even across crashes.
+4. **Crash Safety for Torn Frames**: Any partial write at EOF terminates analysis; the WAL is truncated at the clean boundary without data corruption.
