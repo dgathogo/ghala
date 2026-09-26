@@ -1,0 +1,211 @@
+package exec
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
+)
+
+// Contract tests for row serialization of composite columns:
+// - A populated composite flattens into one physical leaf per declared field,
+//   in declaration order, and decodes back into an equivalent CompositeValue.
+// - A NULL composite serializes with a parent-null flag and NULL leaves, and
+//   decodes back to a nil column value (parent-NULL, not leaf-NULL).
+// - Individual NULL leaves round-trip as nil field values inside a non-null parent.
+// - Enum columns serialize as EnumValue with the declaration-order index.
+// - Rows whose value count does not match the column metadata fall back to
+//   inferred types rather than failing.
+
+func serializeThenDecode(t *testing.T, table *TableData, values []any) ([]any, []bool, error) {
+	t.Helper()
+	payload, err := serializeRow(table, values)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var leafTypes []encoding.TypeID
+	parentCount := 0
+	for _, cm := range table.ColumnMeta {
+		if len(cm.CompositeFields) > 0 {
+			for _, f := range cm.CompositeFields {
+				leafTypes = append(leafTypes, f.TypeID)
+			}
+			parentCount++
+			continue
+		}
+		leafTypes = append(leafTypes, cm.TypeID)
+	}
+	schema := encoding.RowSchema{Columns: leafTypes, ParentCount: parentCount}
+	return encoding.DecodeRow(payload, schema)
+}
+
+func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
+	addrType, err := catalog.NewCatalog().AddCompositeType("address", []catalog.ColumnDef{
+		{Name: "street", TypeID: encoding.TypeVarchar},
+		{Name: "zip", TypeID: encoding.TypeInt},
+	})
+	if err != nil {
+		t.Fatalf("AddCompositeType failed: %v", err)
+	}
+
+	table := NewTableDataWithMeta(
+		[]string{"id", "location"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+		},
+	)
+
+	fnMap := map[string]catalog.FieldID{}
+	for _, f := range addrType.Fields {
+		fnMap[f.Name] = f.ID
+	}
+
+	t.Run("populated composite flattens and reassembles", func(t *testing.T) {
+		cv := &CompositeValue{
+			TypeID:     addrType.TypeID,
+			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
+			FieldNames: fnMap,
+		}
+		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		if err != nil {
+			t.Fatalf("round trip failed: %v", err)
+		}
+		if len(parents) != 1 || parents[0] {
+			t.Fatalf("expected non-null parent flag, got %v", parents)
+		}
+		// Leaves: id, street, zip — declaration order preserved.
+		if leaves[0] != int64(1) || leaves[1] != "Main St" || leaves[2] != int64(95110) {
+			t.Fatalf("leaf mismatch: %v", leaves)
+		}
+	})
+
+	t.Run("null composite sets parent flag and null leaves", func(t *testing.T) {
+		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), nil})
+		if err != nil {
+			t.Fatalf("round trip failed: %v", err)
+		}
+		if len(parents) != 1 || !parents[0] {
+			t.Fatalf("expected null parent flag, got %v", parents)
+		}
+		if leaves[1] != nil || leaves[2] != nil {
+			t.Fatalf("expected null leaves for null parent, got %v", leaves)
+		}
+	})
+
+	t.Run("explicit null composite value sets parent flag", func(t *testing.T) {
+		cv := &CompositeValue{TypeID: addrType.TypeID, Null: true}
+		_, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		if err != nil {
+			t.Fatalf("round trip failed: %v", err)
+		}
+		if len(parents) != 1 || !parents[0] {
+			t.Fatalf("expected null parent flag for Null composite, got %v", parents)
+		}
+	})
+
+	t.Run("null leaf inside non-null parent", func(t *testing.T) {
+		cv := &CompositeValue{
+			TypeID:     addrType.TypeID,
+			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: nil},
+			FieldNames: fnMap,
+		}
+		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		if err != nil {
+			t.Fatalf("round trip failed: %v", err)
+		}
+		if parents[0] {
+			t.Fatal("parent must not be null when only a leaf is null")
+		}
+		if leaves[1] != "Main St" || leaves[2] != nil {
+			t.Fatalf("expected street kept, zip null: %v", leaves)
+		}
+	})
+}
+
+func TestSerializeRow_EnumAndFallback(t *testing.T) {
+	priority, err := catalog.NewCatalog().AddEnumType("priority", []string{"low", "high"})
+	if err != nil {
+		t.Fatalf("AddEnumType failed: %v", err)
+	}
+
+	table := NewTableDataWithMeta(
+		[]string{"id", "level"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values},
+		},
+	)
+
+	t.Run("enum string converts to declaration-order EnumValue", func(t *testing.T) {
+		payload, err := serializeRow(table, []any{int64(1), "high"})
+		if err != nil {
+			t.Fatalf("serializeRow failed: %v", err)
+		}
+		schema := encoding.RowSchema{Columns: []encoding.TypeID{encoding.TypeInt, priority.TypeID}}
+		leaves, _, err := encoding.DecodeRow(payload, schema)
+		if err != nil {
+			t.Fatalf("DecodeRow failed: %v", err)
+		}
+		ev, ok := leaves[1].(encoding.EnumValue)
+		if !ok {
+			t.Fatalf("expected EnumValue, got %T", leaves[1])
+		}
+		if ev.TypeID != priority.TypeID || ev.Index != 1 {
+			t.Fatalf("enum identity mismatch: %+v", ev)
+		}
+	})
+
+	t.Run("column meta count mismatch falls back to inferred types", func(t *testing.T) {
+		// Three values against two columns takes the inferred-type fallback path.
+		payload, err := serializeRow(table, []any{int64(7), "extra", true})
+		if err != nil {
+			t.Fatalf("serializeRow failed: %v", err)
+		}
+		if len(payload) == 0 {
+			t.Fatal("expected non-empty payload")
+		}
+	})
+
+	t.Run("oversized row fails with ErrRowTooLarge", func(t *testing.T) {
+		bigTable := NewTableDataWithMeta(
+			[]string{"body"},
+			[]ColumnMeta{{Name: "body", TypeID: encoding.TypeVarchar}},
+		)
+		huge := make([]byte, encoding.MaxRowSize)
+		_, err := serializeRow(bigTable, []any{string(huge)})
+		if !errors.Is(err, encoding.ErrRowTooLarge) {
+			t.Fatalf("expected ErrRowTooLarge, got: %v", err)
+		}
+	})
+}
+
+func TestInferTypeID(t *testing.T) {
+	cases := []struct {
+		name string
+		val  any
+		want encoding.TypeID
+	}{
+		{"int64", int64(1), encoding.TypeInt},
+		{"int", int(1), encoding.TypeInt},
+		{"uint64", uint64(1), encoding.TypeInt},
+		{"float64", 1.5, encoding.TypeDouble},
+		{"bool", true, encoding.TypeBoolean},
+		{"string", "s", encoding.TypeVarchar},
+		{"bytes", []byte{1}, encoding.TypeBlob},
+		{"uuid", encoding.UUID{}, encoding.TypeUUID},
+		{"timestamptz", encoding.TimestampTZ{}, encoding.TypeTimestampTZ},
+		{"decimal", encoding.Decimal{}, encoding.TypeDecimal},
+		{"enum", encoding.EnumValue{}, encoding.TypeEnum},
+		{"unknown", struct{}{}, encoding.TypeVarchar},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inferTypeID(tc.val); got != tc.want {
+				t.Fatalf("inferTypeID(%T) = %d, want %d", tc.val, got, tc.want)
+			}
+		})
+	}
+}

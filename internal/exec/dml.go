@@ -460,27 +460,41 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 }
 
 func serializeRow(table *TableData, values []any) ([]byte, error) {
-	colTypes := make([]encoding.TypeID, len(values))
-	encodedValues := make([]any, len(values))
-	copy(encodedValues, values)
+	var colTypes []encoding.TypeID
+	var encodedValues []any
+	var parentNulls []bool
 
 	if len(table.ColumnMeta) == len(values) {
 		for i, cm := range table.ColumnMeta {
-			if cm.TypeID == 0 {
-				colTypes[i] = inferTypeID(values[i])
-			} else {
-				colTypes[i] = cm.TypeID
+			val := values[i]
+
+			// Composite columns flatten into one physical leaf per declared field,
+			// in declaration order. A NULL parent contributes NULL leaves plus a
+			// parent-null flag so parent-NULL vs leaf-NULL survives the round trip.
+			if len(cm.CompositeFields) > 0 {
+				cv, _ := val.(*CompositeValue)
+				parentNull := cv == nil || cv.Null
+				parentNulls = append(parentNulls, parentNull)
+				for _, f := range cm.CompositeFields {
+					colTypes = append(colTypes, f.TypeID)
+					if parentNull {
+						encodedValues = append(encodedValues, nil)
+					} else {
+						encodedValues = append(encodedValues, cv.Fields[f.ID])
+					}
+				}
+				continue
 			}
 
-			// If column is composite, encode as flattened leaf values or placeholder bytes
-			if len(cm.CompositeFields) > 0 {
-				colTypes[i] = encoding.TypeVarchar
-				encodedValues[i] = ""
+			typeID := cm.TypeID
+			if typeID == 0 {
+				typeID = inferTypeID(val)
 			}
 
 			// Convert string to EnumValue if column is an enum
-			if (colTypes[i] >= 100 || colTypes[i] == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
-				if str, ok := values[i].(string); ok {
+			encoded := val
+			if (typeID >= 100 || typeID == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
+				if str, ok := val.(string); ok {
 					foundIdx := -1
 					for idx, v := range cm.EnumValues {
 						if strings.EqualFold(v, str) {
@@ -489,23 +503,26 @@ func serializeRow(table *TableData, values []any) ([]byte, error) {
 						}
 					}
 					if foundIdx >= 0 {
-						encodedValues[i] = encoding.EnumValue{
-							TypeID: colTypes[i],
+						encoded = encoding.EnumValue{
+							TypeID: typeID,
 							Index:  uint16(foundIdx),
 						}
 					}
 				}
 			}
+			colTypes = append(colTypes, typeID)
+			encodedValues = append(encodedValues, encoded)
 		}
 	} else {
-		for i, v := range values {
-			colTypes[i] = inferTypeID(v)
+		for _, v := range values {
+			colTypes = append(colTypes, inferTypeID(v))
+			encodedValues = append(encodedValues, v)
 		}
 	}
 
-	schema := encoding.RowSchema{Columns: colTypes}
+	schema := encoding.RowSchema{Columns: colTypes, ParentCount: len(parentNulls)}
 	var buf [page.PageSize]byte
-	n, err := encoding.EncodeRow(buf[:], schema, encodedValues, nil)
+	n, err := encoding.EncodeRow(buf[:], schema, encodedValues, parentNulls)
 	if err != nil {
 		return nil, err
 	}

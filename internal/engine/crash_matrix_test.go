@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Tests the crash recovery matrix across transactions:
@@ -82,13 +84,27 @@ insert markers [
 			t.Fatalf("next tuple failed: %v", err)
 		}
 
-		id := tup.Values[0].(int64)
-		level := tup.Values[1].(string)
-		lat := tup.Values[2].(float64)
-		lon := tup.Values[3].(float64)
+		id, ok := tup.Values[0].(int64)
+		if !ok {
+			t.Fatalf("id column type: got %T", tup.Values[0])
+		}
+		// Enum columns hold the canonical EnumValue (declaration-order index is
+		// the on-disk identity); 'high' is index 1 in [low, high].
+		level, ok := tup.Values[1].(encoding.EnumValue)
+		if !ok {
+			t.Fatalf("level column type: got %T", tup.Values[1])
+		}
+		lat, ok := tup.Values[2].(float64)
+		if !ok {
+			t.Fatalf("pos.lat column type: got %T", tup.Values[2])
+		}
+		lon, ok := tup.Values[3].(float64)
+		if !ok {
+			t.Fatalf("pos.lon column type: got %T", tup.Values[3])
+		}
 
-		if id != 1 || level != "high" || lat != 37.7749 || lon != -122.4194 {
-			t.Errorf("recovered data mismatch: id=%d level=%s lat=%f lon=%f", id, level, lat, lon)
+		if id != 1 || level.Index != 1 || lat != 37.7749 || lon != -122.4194 {
+			t.Errorf("recovered data mismatch: id=%d level=%+v lat=%f lon=%f", id, level, lat, lon)
 		}
 	}
 }

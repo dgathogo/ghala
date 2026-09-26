@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -124,74 +125,125 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				provider = newSharedTableProvider(cat)
 			}
 
-			// Instantiate runtime checkpointer with reader retention awareness
+			// Restore existing user tables into provider
+			for _, tbl := range cat.Tables() {
+				if !cat.IsSystemTable(tbl.TableID) {
+					tblCopy := tbl
+					tblName := cat.TableName(&tblCopy)
+					cols, _ := cat.GetColumnsByTableID(tbl.TableID)
+					colNames := make([]string, len(cols))
+					colMetas := make([]exec.ColumnMeta, len(cols))
+					compFieldsList := make([][]catalog.CompositeField, len(cols))
+					for i, col := range cols {
+						colCopy := col
+						colNames[i] = cat.ColumnName(&colCopy)
+						var enumValues []string
+						if et, ok := cat.GetEnumTypeByID(col.TypeID); ok {
+							enumValues = et.Values
+						}
+						var compFields []catalog.CompositeField
+						if ct, ok := cat.GetCompositeTypeByID(col.TypeID); ok {
+							compFields = ct.Fields
+						}
+						compFieldsList[i] = compFields
+						colMetas[i] = exec.ColumnMeta{
+							Name:            colNames[i],
+							TypeID:          col.TypeID,
+							IsNullable:      col.IsNullable,
+							IsPrimary:       col.IsPrimary,
+							EnumValues:      enumValues,
+							CompositeFields: compFields,
+						}
+					}
+					userTbl := exec.NewTableDataWithMeta(colNames, colMetas)
+					userTbl.RootPageID = tbl.RootPageID
+
+					// Restore rows from the heap slotted page on startup.
+					if fm != nil && tbl.RootPageID > 0 {
+						pageBuf := make([]byte, page.PageSize)
+						if err := fm.ReadPage(storage.ID(tbl.RootPageID), pageBuf); err == nil {
+							if sp, err := page.WrapSlottedPage(pageBuf); err == nil {
+								userTbl.Page = sp
+								slotCount := sp.SlotCount()
+
+								// Build the flattened physical decode schema: composite
+								// columns expand into one leaf per declared field, mirroring
+								// the encoder. Decoded leaves are reassembled into
+								// CompositeValue so runtime rows keep the canonical form.
+								var leafTypes []encoding.TypeID
+								parentCount := 0
+								for i := range cols {
+									if fields := compFieldsList[i]; len(fields) > 0 {
+										for fi := range fields {
+											leafTypes = append(leafTypes, fields[fi].TypeID)
+										}
+										parentCount++
+										continue
+									}
+									leafTypes = append(leafTypes, cols[i].TypeID)
+								}
+								rowSchema := encoding.RowSchema{
+									Columns:     leafTypes,
+									ParentCount: parentCount,
+								}
+
+								for s := range slotCount {
+									rowBytes, err := sp.Get(s)
+									if err != nil {
+										continue
+									}
+									leafValues, parentNulls, err := encoding.DecodeRow(rowBytes, rowSchema)
+									if err != nil {
+										continue
+									}
+									row := make([]any, len(cols))
+									leafIdx := 0
+									parentIdx := 0
+									for i := range cols {
+										if fields := compFieldsList[i]; len(fields) > 0 {
+											parentNull := parentNulls != nil &&
+												parentIdx < len(parentNulls) && parentNulls[parentIdx]
+											if parentNull {
+												row[i] = nil
+											} else {
+												fnMap := make(map[string]catalog.FieldID, len(fields))
+												for _, f := range fields {
+													fnMap[strings.ToLower(f.Name)] = f.ID
+												}
+												cv := &exec.CompositeValue{
+													TypeID:     cols[i].TypeID,
+													Fields:     make(map[catalog.FieldID]any, len(fields)),
+													FieldNames: fnMap,
+												}
+												for _, f := range fields {
+													cv.Fields[f.ID] = leafValues[leafIdx]
+													leafIdx++
+												}
+												row[i] = cv
+											}
+											parentIdx++
+											continue
+										}
+										row[i] = leafValues[leafIdx]
+										leafIdx++
+									}
+									userTbl.Rows = append(userTbl.Rows, row)
+								}
+							}
+						}
+					}
+
+					provider.addTable(tblName, userTbl)
+				}
+			}
+
+			// Instantiate runtime checkpointer after user tables are loaded
 			reclaimer := page.NewEpochReclaimer(64)
 			dirtySrc := &engineDirtySource{cat: cat, reclaimer: reclaimer, provider: provider}
 			cp, err := wal.NewCheckpointer(walWriter, fm, dirtySrc, &h0)
 			if err == nil {
 				cp.SetRetentionSource(dirtySrc)
 				checkpointer = cp
-			}
-		}
-
-		// Restore existing user tables into provider
-		for _, tbl := range cat.Tables() {
-			if !cat.IsSystemTable(tbl.TableID) {
-				tblCopy := tbl
-				tblName := cat.TableName(&tblCopy)
-				cols, _ := cat.GetColumnsByTableID(tbl.TableID)
-				colNames := make([]string, len(cols))
-				colMetas := make([]exec.ColumnMeta, len(cols))
-				colTypes := make([]encoding.TypeID, len(cols))
-				for i, col := range cols {
-					colCopy := col
-					colNames[i] = cat.ColumnName(&colCopy)
-					colTypes[i] = col.TypeID
-					var enumValues []string
-					if et, ok := cat.GetEnumTypeByID(col.TypeID); ok {
-						enumValues = et.Values
-					}
-					var compFields []catalog.CompositeField
-					if ct, ok := cat.GetCompositeTypeByID(col.TypeID); ok {
-						compFields = ct.Fields
-					}
-					colMetas[i] = exec.ColumnMeta{
-						Name:            colNames[i],
-						TypeID:          col.TypeID,
-						IsNullable:      col.IsNullable,
-						IsPrimary:       col.IsPrimary,
-						EnumValues:      enumValues,
-						CompositeFields: compFields,
-					}
-				}
-				userTbl := exec.NewTableDataWithMeta(colNames, colMetas)
-				userTbl.RootPageID = tbl.RootPageID
-
-				// Restore rows from the heap slotted page on startup.
-				if fm != nil && tbl.RootPageID > 0 {
-					pageBuf := make([]byte, page.PageSize)
-					if err := fm.ReadPage(storage.ID(tbl.RootPageID), pageBuf); err == nil {
-						if sp, err := page.WrapSlottedPage(pageBuf); err == nil {
-							userTbl.Page = sp
-							slotCount := sp.SlotCount()
-							rowSchema := encoding.RowSchema{
-								Columns: colTypes,
-							}
-							for s := range slotCount {
-								rowBytes, err := sp.Get(s)
-								if err != nil {
-									continue
-								}
-								values, _, err := encoding.DecodeRow(rowBytes, rowSchema)
-								if err == nil {
-									userTbl.Rows = append(userTbl.Rows, values)
-								}
-							}
-						}
-					}
-				}
-
-				provider.addTable(tblName, userTbl)
 			}
 		}
 	}
