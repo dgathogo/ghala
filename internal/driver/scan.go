@@ -128,6 +128,19 @@ func resolveByIndexChain(root reflect.Value, chain []int) (reflect.Value, bool) 
 // findFieldIndexPath resolves a dotted column path to a field index chain using
 // reflection once; the result is safe to cache because struct layouts are static.
 func findFieldIndexPath(typ reflect.Type, colPath string) ([]int, bool) {
+	// 1. Direct tag match (e.g. tag `zenithdb:"location.street"`)
+	for i := range typ.NumField() {
+		sf := typ.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		tag := sf.Tag.Get("zenithdb")
+		if tag == colPath || strings.EqualFold(tag, colPath) {
+			return []int{i}, true
+		}
+	}
+
+	// 2. Nested traversal
 	parts := strings.Split(colPath, ".")
 	chain := make([]int, 0, len(parts))
 	curr := typ
@@ -154,6 +167,9 @@ func findFieldIndexPath(typ reflect.Type, colPath string) ([]int, bool) {
 func findFieldIndex(typ reflect.Type, name string) (int, bool) {
 	for i := range typ.NumField() {
 		sf := typ.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
 		tag := sf.Tag.Get("zenithdb")
 		if tag == name || sf.Name == name || strings.EqualFold(tag, name) || strings.EqualFold(sf.Name, name) {
 			return i, true
