@@ -13,6 +13,9 @@ import (
 // ErrConstraintViolation indicates a primary key or not-null constraint violation.
 var ErrConstraintViolation = errors.New("zenithdb: constraint violation")
 
+// ErrInvalidOperation indicates an unsupported operation (e.g. whole-composite index).
+var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
+
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {
 	RowID  page.RowID

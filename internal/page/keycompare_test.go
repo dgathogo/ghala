@@ -149,6 +149,17 @@ func TestCompareKeys_Dispatch(t *testing.T) {
 	_ = EncodeDoubleKeyBytes(dblA, 1.0)
 	_ = EncodeDoubleKeyBytes(dblB, 2.0)
 	if CompareKeys(KeyTypeDouble, dblA, dblB) >= 0 {
+		t.Error("Double dispatch should order a before b")
+	}
+
+	enumA := make([]byte, 2)
+	enumB := make([]byte, 2)
+	_ = EncodeEnumKeyBytes(enumA, 0)
+	_ = EncodeEnumKeyBytes(enumB, 1)
+	if CompareKeys(KeyTypeEnum, enumA, enumB) >= 0 {
+		t.Error("Enum dispatch should order index 0 before index 1")
+	}
+	if CompareKeys(KeyTypeDouble, dblA, dblB) >= 0 {
 		t.Error("DOUBLE dispatch should order a before b")
 	}
 

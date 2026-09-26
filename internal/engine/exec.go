@@ -229,6 +229,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		ddl.Provider = db.provider
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
 		}

@@ -25,6 +25,9 @@ const (
 
 	// KeyTypeDouble compares memcomparable big-endian DOUBLE keys.
 	KeyTypeDouble KeyType = 4
+
+	// KeyTypeEnum compares 2-byte declaration-order index enum keys.
+	KeyTypeEnum KeyType = 5
 )
 
 // EncodeDoubleKey encodes a float64 into an 8-byte memcomparable uint64 that sorts correctly
@@ -95,6 +98,20 @@ func CompareDouble(a, b []byte) int {
 	return bytes.Compare(a, b)
 }
 
+// EncodeEnumKeyBytes encodes an enum declaration index into a 2-byte big-endian key.
+func EncodeEnumKeyBytes(dst []byte, index uint16) error {
+	if len(dst) < 2 {
+		return ErrInvalidKeySize
+	}
+	binary.BigEndian.PutUint16(dst[:2], index)
+	return nil
+}
+
+// CompareEnum compares two 2-byte declaration index enum keys.
+func CompareEnum(a, b []byte) int {
+	return bytes.Compare(a, b)
+}
+
 // CompareKeys dispatches to the type-specific comparator for the given key type.
 func CompareKeys(keyType KeyType, a, b []byte) int {
 	switch keyType {
@@ -106,6 +123,8 @@ func CompareKeys(keyType KeyType, a, b []byte) int {
 		return CompareDecimal(a, b)
 	case KeyTypeDouble:
 		return CompareDouble(a, b)
+	case KeyTypeEnum:
+		return CompareEnum(a, b)
 	default:
 		return bytes.Compare(a, b)
 	}

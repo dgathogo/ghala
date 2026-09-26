@@ -18,6 +18,7 @@ type DDLExecutor struct {
 	WALWriter *wal.Writer
 	PageIO    storage.IO
 	TxID      uint32
+	Provider  TableProvider
 }
 
 // NewDDLExecutor creates a DDLExecutor.
@@ -137,8 +138,45 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	return err
 }
 
-func (e *DDLExecutor) executeCreateIndex(_ *prql.CreateIndexStmt) error {
-	// Secondary index registration in catalog
+func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
+	tbl, ok := e.Catalog.GetTableByName(stmt.Table)
+	if !ok {
+		return catalog.ErrTableNotFound
+	}
+
+	for _, colPath := range stmt.Columns {
+		// If indexing whole composite column, reject with ErrInvalidOperation
+		if !strings.Contains(colPath, ".") {
+			cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
+			for _, col := range cols {
+				colCopy := col
+				if strings.EqualFold(e.Catalog.ColumnName(&colCopy), colPath) {
+					if _, isComp := e.Catalog.GetCompositeTypeByID(col.TypeID); isComp {
+						return fmt.Errorf(
+							"%w: indexes on whole composite column %q are not supported; index a leaf path instead",
+							ErrInvalidOperation,
+							colPath,
+						)
+					}
+				}
+			}
+		}
+
+		// Register on runtime TableData if provider available
+		if e.Provider != nil {
+			if tData, err := e.Provider.GetTable(stmt.Table); err == nil && tData != nil {
+				tData.Indexes = append(tData.Indexes, IndexMeta{
+					Name:     stmt.Name,
+					Column:   colPath,
+					IsUnique: false,
+				})
+			}
+		}
+	}
+
+	if e.WALWriter != nil {
+		return e.logCatalogPage(catalog.SysIndexesPageID)
+	}
 	return nil
 }
 
