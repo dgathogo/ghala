@@ -192,6 +192,18 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
+		if currentTx != nil {
+			catSnap := db.cat.Snapshot()
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				db.mu.Lock()
+				defer db.mu.Unlock()
+				db.cat.Restore(catSnap)
+				db.provider.mu.Lock()
+				delete(db.provider.tables, s.Name)
+				db.provider.mu.Unlock()
+			})
+		}
+
 		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
 		if err := ddl.Execute(s); err != nil {
 			return 0, err
@@ -233,6 +245,15 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		*prql.DropTableStmt, *prql.DropIndexStmt, *prql.DropTypeStmt, *prql.DropEnumStmt:
 		db.mu.Lock()
 		defer db.mu.Unlock()
+
+		if currentTx != nil {
+			catSnap := db.cat.Snapshot()
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				db.mu.Lock()
+				defer db.mu.Unlock()
+				db.cat.Restore(catSnap)
+			})
+		}
 
 		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
 		ddl.Provider = db.provider
