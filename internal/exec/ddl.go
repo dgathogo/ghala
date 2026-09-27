@@ -198,10 +198,27 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		}
 	}
 
-	// Build the index over existing rows into a scratch tree first: any build
-	// failure (unencodable value, duplicate under unique) leaves no catalog
-	// entry, no runtime registration, and no allocated page behind.
-	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	// Build the index over existing rows into a fresh tree: any build failure
+	// (unencodable value, duplicate under unique) leaves no catalog entry, no
+	// runtime registration, and no allocated pages behind. Splits allocate
+	// additional pages through the engine's watermark.
+	rootPageID := uint32(0)
+	if e.NextPageID != nil {
+		rootPageID = e.NextPageID()
+	} else {
+		rootPageID = 10
+		for pg := range e.Catalog.ReferencedRootPages() {
+			if pg >= rootPageID {
+				rootPageID = pg + 1
+			}
+		}
+	}
+	tree := NewIndexTree(rootPageID, func() (uint32, error) {
+		if e.NextPageID == nil {
+			return 0, errors.New("no page allocator configured for index splits")
+		}
+		return e.NextPageID(), nil
+	})
 	if e.Provider != nil {
 		tData, err := e.Provider.GetTable(stmt.Table)
 		if err != nil || tData == nil {
@@ -223,7 +240,12 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				continue // NULL keys are excluded by index semantics
 			}
 			if stmt.Unique {
-				if _, found, lerr := tree.LookupLeaf(key); lerr == nil && found {
+				ids, lerr := tree.LookupAll(key)
+				if lerr != nil {
+					tData.ReadUnlock()
+					return lerr
+				}
+				if len(ids) > 0 {
 					tData.ReadUnlock()
 					return fmt.Errorf(
 						"%w: duplicate value for unique index %q on %q",
@@ -233,36 +255,24 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 					)
 				}
 			}
-			if _, ierr := tree.InsertLeaf(key, page.RowID(uint64(i+1))); ierr != nil {
+			if ierr := tree.Insert(key, page.RowID(uint64(i+1))); ierr != nil {
 				tData.ReadUnlock()
 				return fmt.Errorf("index build row %d: %w", i, ierr)
 			}
 		}
 		tData.ReadUnlock()
 	}
+	e.AllocatedPages = append(e.AllocatedPages, tree.PageIDs()...)
 
-	// Allocate the durable root page and register in the catalog.
-	rootPageID := uint32(0)
-	if e.NextPageID != nil {
-		rootPageID = e.NextPageID()
-	} else {
-		rootPageID = 10
-		for pg := range e.Catalog.ReferencedRootPages() {
-			if pg >= rootPageID {
-				rootPageID = pg + 1
-			}
-		}
-	}
 	if _, err := e.Catalog.AddIndex(
 		stmt.Name,
 		tbl.TableID,
-		rootPageID,
+		tree.HeadID(),
 		stmt.Unique,
 		colPath,
 	); err != nil {
 		return err
 	}
-	e.AllocatedPages = append(e.AllocatedPages, rootPageID)
 
 	// Register the built tree on the runtime table.
 	if e.Provider != nil {
@@ -274,7 +284,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				IsUnique: stmt.Unique,
 			})
 			if tData.IndexTrees == nil {
-				tData.IndexTrees = make(map[string]*page.BTreePage)
+				tData.IndexTrees = make(map[string]*IndexTree)
 			}
 			tData.IndexTrees[stmt.Name] = tree
 			tData.WriteUnlock()
@@ -312,10 +322,25 @@ func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
 	}
 	root := idx.RootPageID
 
+	// Collect the whole page chain for deferred reclamation before the
+	// runtime tree is removed.
+	var droppedPages []uint32
+	if e.Provider != nil && tableName != "" {
+		if tData, terr := e.Provider.GetTable(tableName); terr == nil && tData != nil {
+			if tree := tData.IndexTrees[stmt.Name]; tree != nil {
+				droppedPages = tree.PageIDs()
+			}
+		}
+	}
+
 	if _, err := e.Catalog.DropIndexByName(stmt.Name); err != nil {
 		return err
 	}
-	e.DroppedIndexPages = append(e.DroppedIndexPages, root)
+	if len(droppedPages) > 0 {
+		e.DroppedIndexPages = append(e.DroppedIndexPages, droppedPages...)
+	} else {
+		e.DroppedIndexPages = append(e.DroppedIndexPages, root)
+	}
 
 	// Remove runtime registration from the owning table.
 	if e.Provider != nil && tableName != "" {

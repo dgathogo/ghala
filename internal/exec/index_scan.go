@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"strings"
@@ -103,12 +102,12 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	if op.Op != prql.TokenEq {
 		return false, nil
 	}
-	tree := op.table.IndexTrees[op.IndexName]
-	if tree == nil {
-		return false, nil
-	}
 	meta, ok := op.indexColumnMeta()
 	if !ok {
+		return false, nil
+	}
+	tree := op.table.IndexTrees[op.IndexName]
+	if tree == nil {
 		return false, nil
 	}
 	key, usable := indexKeyForTarget(meta, op.TargetVal)
@@ -116,7 +115,11 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	for _, rowID := range lookupEqualRows(tree, key) {
+	rowIDs, err := tree.LookupAll(key)
+	if err != nil {
+		return true, err
+	}
+	for _, rowID := range rowIDs {
 		if err := checkContext(ctx); err != nil {
 			return true, err
 		}
@@ -189,36 +192,6 @@ func indexKeyForTarget(meta ColumnMeta, val any) ([]byte, bool) {
 		return nil, false
 	}
 	return key, true
-}
-
-// lookupEqualRows returns the RowIDs of every entry whose key equals the
-// target, via binary search over the sorted leaf entries. A naive LookupLeaf
-// would silently drop rows sharing a duplicate key on a non-unique index.
-func lookupEqualRows(tree *page.BTreePage, key []byte) []page.RowID {
-	n := int(tree.Count())
-	lo, hi := 0, n
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		k, _, err := tree.GetLeaf(uint16(mid))
-		if err != nil {
-			return nil
-		}
-		if bytes.Compare(k, key) < 0 {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-
-	var out []page.RowID
-	for i := lo; i < n; i++ {
-		k, rid, err := tree.GetLeaf(uint16(i))
-		if err != nil || !bytes.Equal(k, key) {
-			break
-		}
-		out = append(out, rid)
-	}
-	return out
 }
 
 func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {

@@ -48,7 +48,11 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 		{int64(4), nil, int64(40)},   // NULL email: excluded from the index
 	}
 
-	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	var nextID uint32 = 900
+	tree := NewIndexTree(nextID, func() (uint32, error) {
+		nextID++
+		return nextID, nil
+	})
 	for i, row := range table.Rows {
 		meta := table.ColumnMeta[1]
 		key, ok, err := EncodeIndexKey(meta, row[1])
@@ -58,8 +62,8 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 		if !ok {
 			continue
 		}
-		if _, err := tree.InsertLeaf(key, page.RowID(uint64(i+1))); err != nil {
-			t.Fatalf("InsertLeaf failed: %v", err)
+		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
+			t.Fatalf("Insert failed: %v", err)
 		}
 	}
 	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_email", Column: "email", IsUnique: false})
@@ -183,7 +187,11 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		{int64(3), nil},
 	}
 
-	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	var nextID uint32 = 950
+	tree := NewIndexTree(nextID, func() (uint32, error) {
+		nextID++
+		return nextID, nil
+	})
 	for i, row := range table.Rows {
 		val, meta, rerr := ResolveIndexedValue(table, row, "location.zip", cat)
 		if rerr != nil {
@@ -196,8 +204,8 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if _, ierr := tree.InsertLeaf(key, page.RowID(uint64(i+1))); ierr != nil {
-			t.Fatalf("InsertLeaf failed: %v", ierr)
+		if ierr := tree.Insert(key, page.RowID(uint64(i+1))); ierr != nil {
+			t.Fatalf("Insert failed: %v", ierr)
 		}
 	}
 	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false})

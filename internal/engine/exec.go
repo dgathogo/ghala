@@ -312,6 +312,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
 		dropDDL.Provider = db.provider
 		dropDDL.DeferCommit = currentTx != nil
+		dropDDL.NextPageID = db.allocateUserPage
 		if err := dropDDL.Execute(s); err != nil {
 			return 0, err
 		}

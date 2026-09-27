@@ -304,6 +304,17 @@ func (bp *BTreePage) Decode(src []byte) error {
 // - The middle entry's key at mid is promoted and returned as splitKey.
 // - Entries from mid+1 to count-1 are copied to rightSibling.
 // - The current node is truncated to retain entries [0, mid-1] and compacted.
+// Clear removes all entries from the node, keeping its page identity.
+// Rebuild paths use it to refill an existing chain without leaking pages.
+func (bp *BTreePage) Clear() error {
+	count := int(bp.Count())
+	for i := range count {
+		bp.sp.putSlot(uint16(i), Slot{Offset: 0, Length: 0})
+	}
+	bp.sp.SetSlotCount(0)
+	return bp.sp.Compact()
+}
+
 func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
 	if rightSibling == nil {
 		return nil, errors.New("right sibling must not be nil")

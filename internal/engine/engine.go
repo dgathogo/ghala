@@ -258,20 +258,16 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 						}
 					}
 
-					// Restore index trees from their persisted root pages.
+					// Restore index trees by walking each chain from its head.
+					// The allocator is injected after the Database exists.
 					for _, catIdx := range cat.GetIndexesByTableID(tbl.TableID) {
 						if catIdx.RootPageID == 0 {
 							continue
 						}
-						idxBuf := make([]byte, 8192)
-						if err := fm.ReadPage(storage.ID(catIdx.RootPageID), idxBuf); err != nil {
-							continue
+						readFn := func(pageID uint32, buf []byte) error {
+							return fm.ReadPage(storage.ID(pageID), buf)
 						}
-						sp, err := page.WrapSlottedPage(idxBuf)
-						if err != nil {
-							continue
-						}
-						tree, err := page.WrapBTreePage(sp)
+						tree, err := exec.LoadIndexTree(catIdx.RootPageID, readFn, nil)
 						if err != nil {
 							continue
 						}
@@ -332,6 +328,18 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	}
 	for _, pg := range rederiveOrphans(watermark, referenced) {
 		db.orphans.Orphan(pg)
+	}
+	// Wire loaded index trees to the engine's page allocator for splits.
+	if db.provider != nil {
+		db.provider.mu.RLock()
+		for _, tbl := range db.provider.tables {
+			for _, tree := range tbl.IndexTrees {
+				tree.SetAllocator(func() (uint32, error) {
+					return db.allocateUserPage(), nil
+				})
+			}
+		}
+		db.provider.mu.RUnlock()
 	}
 	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
@@ -432,7 +440,7 @@ func (db *Database) Close() error {
 			tbl.ReadLock()
 			pg := tbl.Page
 			root := tbl.RootPageID
-			trees := make(map[string]*page.BTreePage, len(tbl.IndexTrees))
+			trees := make(map[string]*exec.IndexTree, len(tbl.IndexTrees))
 			for n, tr := range tbl.IndexTrees {
 				trees[n] = tr
 			}
@@ -446,9 +454,10 @@ func (db *Database) Close() error {
 					continue
 				}
 				if catIdx, ok := db.cat.GetIndexByName(idx.Name); ok && catIdx.RootPageID > 0 {
-					var buf [8192]byte
-					if err := tree.Encode(buf[:]); err == nil {
-						_ = db.fm.WritePage(storage.ID(catIdx.RootPageID), buf[:])
+					if err := tree.Flush(func(pageID uint32, buf []byte) error {
+						return db.fm.WritePage(storage.ID(pageID), buf)
+					}); err != nil {
+						telemetry.Default.RecordError()
 					}
 				}
 			}

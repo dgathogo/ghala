@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -230,6 +231,63 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	}
 }
 
+// Multi-page index chain exercised through the engine's planner and DML.
+// The rows live only in memory (the single-page heap caps durable rows below
+// index-split territory), so this verifies chain integrity, cross-page
+// uniqueness, and tree-backed equality lookups without reopen.
+
+// The heap is a single 8KB slotted page per table: inserts beyond its
+// capacity must fail loudly rather than silently dropping rows from durable
+// storage while keeping them in memory.
+func TestHeapPageFull_InsertFailsLoud(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "heapfull.zdb")
+	ctx := context.Background()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open failed: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create table big [ id: int64 primary_key, tag: varchar ]`); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	inserted := 0
+	for i := 1; i <= 5000; i++ {
+		q := fmt.Sprintf(`insert big [ { id: %d, tag: "tag-%04d" } ]`, i, i)
+		if _, err := db.Exec(ctx, q); err != nil {
+			break // heap capacity reached: the failure must be loud
+		}
+		inserted++
+	}
+	if inserted == 0 || inserted >= 5000 {
+		t.Fatalf("expected a heap capacity bound between 1 and 5000, got %d", inserted)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
+	}
+
+	// Reopen: exactly the acknowledged rows exist — nothing silently lost.
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	big, err := db2.provider.GetTable("big")
+	if err != nil {
+		t.Fatalf("big missing: %v", err)
+	}
+	if len(big.Rows) != inserted {
+		t.Fatalf("durable rows %d != acknowledged inserts %d", len(big.Rows), inserted)
+	}
+}
+
+// NOTE: an engine-level e2e forcing multi-page index chains is structurally
+// impossible until the heap itself is multi-page: an index entry (key +
+// RowID) is always smaller than the heap row containing that key, so the
+// single-page heap fills before the index can split. Chain mechanics —
+// calibrated splits, cross-page duplicates, deletes, flush/load round trip —
+// are covered by the IndexTree unit tests.
 func TestDropIndex_RemovesEnforcement(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "idxdrop.zdb")

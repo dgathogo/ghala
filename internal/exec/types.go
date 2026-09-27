@@ -64,11 +64,11 @@ type TableData struct {
 	RootPageID uint32
 	Page       *page.SlottedPage
 
-	// IndexTrees holds the live B+Tree for each index on this table, keyed by
-	// index name. Entries are created by a transactional index build and
-	// maintained by DML; the durable identity of an index is its catalog
-	// IndexID, persisted in sys_indexes with the tree's root page.
-	IndexTrees map[string]*page.BTreePage
+	// IndexTrees holds the live multi-page index tree for each index on this
+	// table, keyed by index name. Trees are created by a transactional index
+	// build and maintained by DML; the durable identity of an index is its
+	// catalog IndexID, persisted in sys_indexes with the tree's head page.
+	IndexTrees map[string]*IndexTree
 }
 
 // GetSlottedPage returns or lazily initializes the underlying 8KB heap slotted page.
@@ -84,7 +84,7 @@ func NewTableData(schema []string) *TableData {
 	return &TableData{
 		mu:         new(sync.RWMutex),
 		Schema:     schema,
-		IndexTrees: make(map[string]*page.BTreePage),
+		IndexTrees: make(map[string]*IndexTree),
 	}
 }
 
@@ -94,7 +94,7 @@ func NewTableDataWithMeta(schema []string, meta []ColumnMeta) *TableData {
 		mu:         new(sync.RWMutex),
 		Schema:     schema,
 		ColumnMeta: meta,
-		IndexTrees: make(map[string]*page.BTreePage),
+		IndexTrees: make(map[string]*IndexTree),
 	}
 }
 

@@ -74,19 +74,25 @@ func indexKeyForValues(table *TableData, cat *catalog.Catalog, idx IndexMeta, ro
 	return EncodeIndexKey(meta, val)
 }
 
-// rebuildIndexTree rebuilds an index tree from the table's current rows.
-// Delete compaction shifts row positions, so surgical maintenance by row
-// index is incorrect after a delete; a full rebuild is.
-func rebuildIndexTree(table *TableData, cat *catalog.Catalog, idx IndexMeta) *page.BTreePage {
-	tree := page.NewBTreePage(page.PageTypeBTreeLeaf)
+// rebuildIndexTree refills an existing index tree from the table's current
+// rows. Delete compaction shifts row positions, so surgical maintenance by
+// row index is incorrect after a delete; clearing and re-inserting is. The
+// tree keeps its page chain and allocator, so a rebuild that outgrows the
+// chain still splits cleanly.
+func rebuildIndexTree(table *TableData, cat *catalog.Catalog, idx IndexMeta, tree *IndexTree) error {
+	if err := tree.Clear(); err != nil {
+		return err
+	}
 	for i, row := range table.Rows {
 		key, ok, err := indexKeyForValues(table, cat, idx, row)
 		if err != nil || !ok {
 			continue
 		}
-		_, _ = tree.InsertLeaf(key, page.RowID(uint64(i+1)))
+		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
+			return err
+		}
 	}
-	return tree
+	return nil
 }
 
 func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64, error) {
@@ -241,7 +247,12 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			if !ok {
 				continue
 			}
-			if _, found, lerr := tree.LookupLeaf(key); lerr == nil && found {
+			ids, lerr := tree.LookupAll(key)
+			if lerr != nil {
+				table.WriteUnlock()
+				return 0, lerr
+			}
+			if len(ids) > 0 {
 				table.WriteUnlock()
 				return 0, fmt.Errorf(
 					"%w: duplicate value for unique index %q",
@@ -259,7 +270,10 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			table.WriteUnlock()
 			return 0, err
 		}
-		_, _ = sp.Insert(payload)
+		if _, err := sp.Insert(payload); err != nil {
+			table.WriteUnlock()
+			return 0, fmt.Errorf("insert rejected: %w", err)
+		}
 	}
 	firstNew := len(table.Rows)
 	table.Rows = append(table.Rows, newRows...)
@@ -279,7 +293,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			if !ok {
 				continue
 			}
-			if _, ierr := tree.InsertLeaf(key, rowID); ierr != nil {
+			if ierr := tree.Insert(key, rowID); ierr != nil {
 				table.WriteUnlock()
 				return 0, ierr
 			}
@@ -432,13 +446,22 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			}
 			rowID := page.RowID(uint64(cu.rowIdx + 1))
 			if newOK && idx.IsUnique {
-				if existing, found, lerr := tree.LookupLeaf(newKey); lerr == nil && found && existing != rowID {
-					table.WriteUnlock()
-					return 0, fmt.Errorf(
-						"%w: duplicate value for unique index %q",
-						ErrConstraintViolation,
-						idx.Name,
-					)
+				if existingIDs, lerr := tree.LookupAll(newKey); lerr == nil {
+					conflict := false
+					for _, ex := range existingIDs {
+						if ex != rowID {
+							conflict = true
+							break
+						}
+					}
+					if conflict {
+						table.WriteUnlock()
+						return 0, fmt.Errorf(
+							"%w: duplicate value for unique index %q",
+							ErrConstraintViolation,
+							idx.Name,
+						)
+					}
 				}
 			}
 			keyChanges = append(keyChanges, keyChange{
@@ -482,8 +505,14 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 	newSP := page.NewSlottedPage(page.PageTypeHeap)
 	for _, r := range table.Rows {
-		if payload, err := serializeRow(table, r); err == nil {
-			_, _ = newSP.Insert(payload)
+		payload, err := serializeRow(table, r)
+		if err != nil {
+			table.WriteUnlock()
+			return 0, err
+		}
+		if _, err := newSP.Insert(payload); err != nil {
+			table.WriteUnlock()
+			return 0, fmt.Errorf("update rejected: %w", err)
 		}
 	}
 	table.Page = newSP
@@ -496,10 +525,13 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			continue
 		}
 		if kc.oldOK {
-			_ = tree.DeleteLeaf(kc.oldKey)
+			if err := tree.Delete(kc.oldKey); err != nil {
+				table.WriteUnlock()
+				return 0, err
+			}
 		}
 		if kc.newOK {
-			if _, ierr := tree.InsertLeaf(kc.newKey, kc.rowID); ierr != nil {
+			if ierr := tree.Insert(kc.newKey, kc.rowID); ierr != nil {
 				table.WriteUnlock()
 				return 0, ierr
 			}
@@ -544,7 +576,8 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		sp := page.NewSlottedPage(page.PageTypeHeap)
 		table.Page = sp
 		for name := range table.IndexTrees {
-			table.IndexTrees[name] = page.NewBTreePage(page.PageTypeBTreeLeaf)
+			old := table.IndexTrees[name]
+			table.IndexTrees[name] = NewIndexTree(old.HeadID(), old.allocator())
 		}
 		table.WriteUnlock()
 		if e.WALWriter != nil {
@@ -608,8 +641,14 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	table.Rows = newRows
 	sp := page.NewSlottedPage(page.PageTypeHeap)
 	for _, r := range newRows {
-		if payload, err := serializeRow(table, r); err == nil {
-			_, _ = sp.Insert(payload)
+		payload, err := serializeRow(table, r)
+		if err != nil {
+			table.WriteUnlock()
+			return 0, err
+		}
+		if _, err := sp.Insert(payload); err != nil {
+			table.WriteUnlock()
+			return 0, fmt.Errorf("delete rejected: %w", err)
 		}
 	}
 	table.Page = sp
@@ -620,7 +659,10 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 			break
 		}
 		if _, live := table.IndexTrees[idx.Name]; live {
-			table.IndexTrees[idx.Name] = rebuildIndexTree(table, e.Catalog, idx)
+			if err := rebuildIndexTree(table, e.Catalog, idx, table.IndexTrees[idx.Name]); err != nil {
+				table.WriteUnlock()
+				return 0, err
+			}
 		}
 	}
 	table.WriteUnlock()
