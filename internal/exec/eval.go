@@ -191,6 +191,16 @@ func evalBinary(op prql.TokenType, left, right any) (any, error) {
 		}
 	}
 
+	// Three-valued logic: any comparison with a NULL operand is unknown —
+	// never true, never false. IS NULL / IS NOT NULL are the only nullness
+	// tests. Unknown results are filtered out by consuming operators.
+	switch op {
+	case prql.TokenEq, prql.TokenNeq, prql.TokenLt, prql.TokenLte, prql.TokenGt, prql.TokenGte:
+		if left == nil || right == nil {
+			return nil, nil
+		}
+	}
+
 	switch op {
 	case prql.TokenEq:
 		return compareValues(left, right) == 0, nil

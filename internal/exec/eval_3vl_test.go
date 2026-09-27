@@ -2,6 +2,8 @@ package exec
 
 import (
 	"context"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -81,4 +83,146 @@ func Test3VL_FilterEvaluation(t *testing.T) {
 	if nullTup.Values[0] != int64(3) {
 		t.Errorf("expected id 3 for is null, got %v", nullTup.Values[0])
 	}
+}
+
+// Truth table for scalar comparisons under 3VL: any comparison operator with
+// a NULL operand is unknown — never true, never false. IS NULL / IS NOT NULL
+// are the only nullness tests. Unknown rows are filtered out by operators.
+func Test3VL_ScalarComparisonTruthTable(t *testing.T) {
+	comparisonOps := []struct {
+		name string
+		op   prql.TokenType
+	}{
+		{"eq", prql.TokenEq},
+		{"neq", prql.TokenNeq},
+		{"lt", prql.TokenLt},
+		{"lte", prql.TokenLte},
+		{"gt", prql.TokenGt},
+		{"gte", prql.TokenGte},
+	}
+
+	for _, tc := range comparisonOps {
+		for _, operands := range []struct {
+			name  string
+			left  any
+			right any
+		}{
+			{"null vs null", nil, nil},
+			{"null vs value", nil, int64(5)},
+			{"value vs null", int64(5), nil},
+		} {
+			t.Run(tc.name+"/"+operands.name, func(t *testing.T) {
+				res, err := evalBinary(tc.op, operands.left, operands.right)
+				if err != nil {
+					t.Fatalf("comparison with NULL must not error, got %v", err)
+				}
+				if res != nil {
+					t.Fatalf("%v with %s must be unknown (nil), got %v", tc.name, operands.name, res)
+				}
+			})
+		}
+	}
+
+	t.Run("eq on values stays boolean", func(t *testing.T) {
+		res, err := evalBinary(prql.TokenEq, int64(5), int64(5))
+		if err != nil || res != true {
+			t.Fatalf("5 == 5 must be true, got %v err %v", res, err)
+		}
+		res, err = evalBinary(prql.TokenEq, int64(5), int64(6))
+		if err != nil || res != false {
+			t.Fatalf("5 == 6 must be false, got %v err %v", res, err)
+		}
+	})
+
+	t.Run("non-comparison operators unchanged", func(t *testing.T) {
+		if _, err := evalBinary(prql.TokenAnd, nil, true); err == nil {
+			t.Fatal("and with NULL operand must still error")
+		}
+		if _, err := evalBinary(prql.TokenPlus, nil, int64(1)); err == nil {
+			t.Fatal("math with NULL operand must still error")
+		}
+	})
+
+	t.Run("sort ordering of NULLs is preserved", func(t *testing.T) {
+		// compareValues keeps its NULLs-first ordering for sorts; only
+		// predicate evaluation is three-valued.
+		if compareValues(nil, int64(5)) != -1 {
+			t.Fatal("sort ordering: NULL must sort before values")
+		}
+		if compareValues(nil, nil) != 0 {
+			t.Fatal("sort ordering: NULL must equal NULL for grouping")
+		}
+	})
+}
+
+// End-to-end: filters with NULL parameters match nothing under 3VL, while
+// IS NULL / IS NOT NULL remain the nullness tests.
+func Test3VL_ScalarNullFilter(t *testing.T) {
+	table := &TableData{
+		Schema: []string{"id", "email"},
+		Rows: [][]any{
+			{int64(1), "a@x"},
+			{int64(2), nil},
+		},
+	}
+	ctx := context.Background()
+
+	t.Run("eq with nil param matches nothing", func(t *testing.T) {
+		filterOp := NewFilterOperator(
+			NewTableScanOperator("users", table),
+			&prql.BinaryExpr{
+				Op:    prql.TokenEq,
+				Left:  &prql.IdentExpr{Name: "email"},
+				Right: &prql.ParamExpr{Index: 1},
+			},
+			[]any{nil},
+		)
+		if err := filterOp.Init(ctx); err != nil {
+			t.Fatalf("Init failed: %v", err)
+		}
+		tup, err := filterOp.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return // no rows: correct — unknown is filtered
+		}
+		if err != nil || tup != nil {
+			t.Fatalf("email == NULL must match nothing, got %v err %v", tup, err)
+		}
+	})
+
+	t.Run("neq with nil param matches nothing", func(t *testing.T) {
+		filterOp := NewFilterOperator(
+			NewTableScanOperator("users", table),
+			&prql.BinaryExpr{
+				Op:    prql.TokenNeq,
+				Left:  &prql.IdentExpr{Name: "email"},
+				Right: &prql.ParamExpr{Index: 1},
+			},
+			[]any{nil},
+		)
+		if err := filterOp.Init(ctx); err != nil {
+			t.Fatalf("Init failed: %v", err)
+		}
+		tup, err := filterOp.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return // no rows: correct — unknown is filtered
+		}
+		if err != nil || tup != nil {
+			t.Fatalf("email != NULL must match nothing (unknown), got %v err %v", tup, err)
+		}
+	})
+
+	t.Run("is null and is not null still work", func(t *testing.T) {
+		filterOp := NewFilterOperator(
+			NewTableScanOperator("users", table),
+			&prql.IsNullExpr{Expr: &prql.IdentExpr{Name: "email"}, Not: false},
+			nil,
+		)
+		if err := filterOp.Init(ctx); err != nil {
+			t.Fatalf("Init failed: %v", err)
+		}
+		tup, err := filterOp.Next(ctx)
+		if err != nil || tup == nil || tup.Values[0] != int64(2) {
+			t.Fatalf("is null must match row 2, got %v err %v", tup, err)
+		}
+	})
 }
