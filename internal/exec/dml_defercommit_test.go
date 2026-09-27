@@ -40,7 +40,8 @@ func TestDMLExecutor_DeferCommit(t *testing.T) {
 			defer w.Close()
 
 			tableData.Rows = nil
-			tableData.Page = nil
+			tableData.Heaps = nil
+			tableData.HeapIDs = nil
 
 			const txID = uint32(7)
 			dml := NewDMLExecutor(provider, w, txID)
@@ -80,18 +81,26 @@ func TestTableData_RebuildPage(t *testing.T) {
 	tableData.Rows = [][]any{{int64(1), "one"}, {int64(2), "two"}}
 
 	tableData.RebuildPage()
-	if tableData.Page == nil {
-		t.Fatal("RebuildPage left no page")
+	if len(tableData.Heaps) == 0 {
+		t.Fatal("RebuildPage left no heap page")
 	}
-	if got := tableData.Page.SlotCount(); got != 2 {
-		t.Fatalf("rebuilt page holds %d slots, want 2", got)
+	slots := 0
+	for _, hp := range tableData.Heaps {
+		slots += int(hp.SlotCount())
+	}
+	if slots != 2 {
+		t.Fatalf("rebuilt heap chain holds %d slots, want 2", slots)
 	}
 
-	// Rebuilding from an empty table yields an empty page.
+	// Rebuilding from an empty table yields an empty chain.
 	tableData.Rows = nil
 	tableData.RebuildPage()
-	if got := tableData.Page.SlotCount(); got != 0 {
-		t.Fatalf("rebuilt empty page holds %d slots, want 0", got)
+	slots = 0
+	for _, hp := range tableData.Heaps {
+		slots += int(hp.SlotCount())
+	}
+	if slots != 0 {
+		t.Fatalf("rebuilt empty heap chain holds %d slots, want 0", slots)
 	}
 }
 
@@ -118,7 +127,8 @@ func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
 			defer w.Close()
 
 			tableData.Rows = [][]any{{int64(1)}}
-			tableData.Page = nil
+			tableData.Heaps = nil
+			tableData.HeapIDs = nil
 
 			const txID = uint32(9)
 			dml := NewDMLExecutor(provider, w, txID)

@@ -232,3 +232,59 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		t.Fatalf("expected row id 1 via leaf-path index, got %v", ids)
 	}
 }
+
+// Contract: rows inserted while an index already exists are maintained in the
+// tree under the row's 1-based position, so an equality filter resolves the
+// inserted row through the tree — not just rows present at index build time.
+func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
+	table := NewTableDataWithMeta(
+		[]string{"tag"},
+		[]ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
+	)
+	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false})
+	table.IndexTrees["idx_tag"] = NewIndexTree(0, nil)
+
+	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
+	for i := 1; i <= 3; i++ {
+		stmt, err := prql.ParseDML(`insert t [ { tag: "v` + string(rune('0'+i)) + `" } ]`)
+		if err != nil {
+			t.Fatalf("parse insert %d failed: %v", i, err)
+		}
+		if _, err := dml.Execute(stmt); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+	}
+
+	// The tree must hold every inserted key under the row's 1-based position.
+	tree := table.IndexTrees["idx_tag"]
+	for i := 1; i <= 3; i++ {
+		key, _, err := EncodeIndexKey(table.ColumnMeta[0], "v"+string(rune('0'+i)))
+		if err != nil {
+			t.Fatalf("encode key %d failed: %v", i, err)
+		}
+		ids, err := tree.LookupAll(key)
+		if err != nil {
+			t.Fatalf("lookup key %d failed: %v", i, err)
+		}
+		if len(ids) != 1 || ids[0].Uint64() != uint64(i) {
+			t.Fatalf("key v%d maps to %v (raw %d), want row position %d", i, ids, ids[0].Uint64(), i)
+		}
+	}
+
+	// And the tree-backed equality scan must return the inserted row.
+	op := NewIndexScanOperator("t", "idx_tag", "tag", prql.TokenEq, "v2", table)
+	if err := op.Init(context.Background()); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer func() { _ = op.Close() }()
+	tup, err := op.Next(context.Background())
+	if err != nil {
+		t.Fatalf("tree lookup lost the inserted row: %v", err)
+	}
+	if tup.Values[0] != "v2" {
+		t.Fatalf("tree lookup returned %v, want [v2]", tup.Values)
+	}
+	if _, err := op.Next(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after single match, got %v", err)
+	}
+}

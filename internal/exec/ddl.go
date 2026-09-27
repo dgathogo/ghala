@@ -151,6 +151,28 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	}
 	e.AllocatedPages = append(e.AllocatedPages, rootPageID)
 
+	// Materialize the empty root heap page so the catalog never references a
+	// page absent from the file: restore walks the chain from the root and
+	// must find it even before the first insert. The frame precedes the
+	// catalog frames so replay never applies a table entry whose root page is
+	// missing. Writing the empty image in place is safe even inside a deferred
+	// transaction: the page is freshly allocated and owned by no earlier
+	// schema, and a rollback hands it to the orphan sweep.
+	if e.PageIO != nil {
+		root := page.NewSlottedPage(page.PageTypeHeap)
+		if e.WALWriter != nil {
+			frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+			lsn, err := e.WALWriter.AppendFrame(frame, root.Data())
+			if err != nil {
+				return err
+			}
+			root.SetPageLSN(lsn)
+		}
+		if err := e.PageIO.WritePage(page.ID(rootPageID), root.Data()); err != nil {
+			return err
+		}
+	}
+
 	if e.WALWriter != nil {
 		_, err := e.Catalog.AddTableDDL(
 			e.WALWriter,

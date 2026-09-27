@@ -128,7 +128,10 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				// must never repeat across sessions, or a committed mark from an
 				// earlier session would resurrect a later session's aborted
 				// frames that reused the same ID.
-				if rec := wal.AnalyzeWAL(walData); rec.MaxTxID() != ^uint32(0) && rec.MaxTxID()+1 > startTxSessionID {
+				if rec := wal.AnalyzeWAL(
+					walData,
+				); rec.MaxTxID() != ^uint32(0) &&
+					rec.MaxTxID()+1 > startTxSessionID {
 					startTxSessionID = rec.MaxTxID() + 1
 				}
 				if _, err := replayCatalog(walData, fm); err != nil {
@@ -179,82 +182,110 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					userTbl := exec.NewTableDataWithMeta(colNames, colMetas)
 					userTbl.RootPageID = tbl.RootPageID
 
-					// Restore rows from the heap slotted page on startup.
+					// Restore rows by walking the heap page chain from the root.
+					// Heaps written before overflow pages existed terminate at
+					// NextPageID == 0 after the first page. A chain read or parse
+					// failure refuses the open: continuing would present a truncated
+					// table whose next insert would orphan the unread pages. Per-slot
+					// decode failures stay skip-and-count so one corrupt row cannot
+					// keep the database closed.
 					if fm != nil && tbl.RootPageID > 0 {
-						pageBuf := make([]byte, page.PageSize)
-						if err := fm.ReadPage(storage.ID(tbl.RootPageID), pageBuf); err == nil {
-							if sp, err := page.WrapSlottedPage(pageBuf); err == nil {
-								userTbl.Page = sp
-								slotCount := sp.SlotCount()
+						// Build the flattened physical decode schema: composite
+						// columns expand into one leaf per declared field, mirroring
+						// the encoder. Decoded leaves are reassembled into
+						// CompositeValue so runtime rows keep the canonical form.
+						var leafTypes []encoding.TypeID
+						parentCount := 0
+						for i := range cols {
+							if fields := compFieldsList[i]; len(fields) > 0 {
+								for fi := range fields {
+									leafTypes = append(leafTypes, fields[fi].TypeID)
+								}
+								parentCount++
+								continue
+							}
+							leafTypes = append(leafTypes, cols[i].TypeID)
+						}
+						rowSchema := encoding.RowSchema{
+							Columns:     leafTypes,
+							ParentCount: parentCount,
+						}
 
-								// Build the flattened physical decode schema: composite
-								// columns expand into one leaf per declared field, mirroring
-								// the encoder. Decoded leaves are reassembled into
-								// CompositeValue so runtime rows keep the canonical form.
-								var leafTypes []encoding.TypeID
-								parentCount := 0
+						pageID := tbl.RootPageID
+						visited := make(map[uint32]bool)
+						for pageID != 0 && !visited[pageID] {
+							visited[pageID] = true
+							// Each chain page needs its own buffer: WrapSlottedPage
+							// adopts the buffer in place and the page stays live in
+							// the restored table.
+							pageBuf := make([]byte, page.PageSize)
+							if err := fm.ReadPage(storage.ID(pageID), pageBuf); err != nil {
+								_ = w.Close()
+								_ = fm.Close()
+								return nil, fmt.Errorf("read heap page %d: %w", pageID, err)
+							}
+							sp, err := page.WrapSlottedPage(pageBuf)
+							if err != nil {
+								_ = w.Close()
+								_ = fm.Close()
+								return nil, fmt.Errorf("parse heap page %d: %w", pageID, err)
+							}
+							userTbl.Heaps = append(userTbl.Heaps, sp)
+							userTbl.HeapIDs = append(userTbl.HeapIDs, pageID)
+
+							for s := range sp.SlotCount() {
+								rowBytes, err := sp.Get(s)
+								if err != nil {
+									continue
+								}
+								leafValues, parentNulls, err := encoding.DecodeRow(
+									rowBytes,
+									rowSchema,
+								)
+								if err != nil {
+									// One corrupt slot must not prevent the database from
+									// opening, but the skip is counted so corruption is
+									// observable rather than silent.
+									telemetry.Default.RecordError()
+									continue
+								}
+								row := make([]any, len(cols))
+								leafIdx := 0
+								parentIdx := 0
 								for i := range cols {
 									if fields := compFieldsList[i]; len(fields) > 0 {
-										for fi := range fields {
-											leafTypes = append(leafTypes, fields[fi].TypeID)
-										}
-										parentCount++
-										continue
-									}
-									leafTypes = append(leafTypes, cols[i].TypeID)
-								}
-								rowSchema := encoding.RowSchema{
-									Columns:     leafTypes,
-									ParentCount: parentCount,
-								}
-
-								for s := range slotCount {
-									rowBytes, err := sp.Get(s)
-									if err != nil {
-										continue
-									}
-									leafValues, parentNulls, err := encoding.DecodeRow(rowBytes, rowSchema)
-									if err != nil {
-										// One corrupt slot must not prevent the database from
-										// opening, but the skip is counted so corruption is
-										// observable rather than silent.
-										telemetry.Default.RecordError()
-										continue
-									}
-									row := make([]any, len(cols))
-									leafIdx := 0
-									parentIdx := 0
-									for i := range cols {
-										if fields := compFieldsList[i]; len(fields) > 0 {
-											parentNull := parentNulls != nil &&
-												parentIdx < len(parentNulls) && parentNulls[parentIdx]
-											if parentNull {
-												row[i] = nil
-											} else {
-												fnMap := make(map[string]catalog.FieldID, len(fields))
-												for _, f := range fields {
-													fnMap[strings.ToLower(f.Name)] = f.ID
-												}
-												cv := &exec.CompositeValue{
-													TypeID:     cols[i].TypeID,
-													Fields:     make(map[catalog.FieldID]any, len(fields)),
-													FieldNames: fnMap,
-												}
-												for _, f := range fields {
-													cv.Fields[f.ID] = leafValues[leafIdx]
-													leafIdx++
-												}
-												row[i] = cv
+										parentNull := parentNulls != nil &&
+											parentIdx < len(parentNulls) && parentNulls[parentIdx]
+										if parentNull {
+											row[i] = nil
+										} else {
+											fnMap := make(map[string]catalog.FieldID, len(fields))
+											for _, f := range fields {
+												fnMap[strings.ToLower(f.Name)] = f.ID
 											}
-											parentIdx++
-											continue
+											cv := &exec.CompositeValue{
+												TypeID: cols[i].TypeID,
+												Fields: make(
+													map[catalog.FieldID]any,
+													len(fields),
+												),
+												FieldNames: fnMap,
+											}
+											for _, f := range fields {
+												cv.Fields[f.ID] = leafValues[leafIdx]
+												leafIdx++
+											}
+											row[i] = cv
 										}
-										row[i] = leafValues[leafIdx]
-										leafIdx++
+										parentIdx++
+										continue
 									}
-									userTbl.Rows = append(userTbl.Rows, row)
+									row[i] = leafValues[leafIdx]
+									leafIdx++
 								}
+								userTbl.Rows = append(userTbl.Rows, row)
 							}
+							pageID = uint32(sp.NextPageID())
 						}
 					}
 
@@ -329,14 +360,17 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	for _, pg := range rederiveOrphans(watermark, referenced) {
 		db.orphans.Orphan(pg)
 	}
-	// Wire loaded index trees to the engine's page allocator for splits.
+	// Wire loaded tables and index trees to the engine's page allocator for
+	// heap overflow and index splits.
 	if db.provider != nil {
+		alloc := func() (uint32, error) {
+			return db.allocateUserPage(), nil
+		}
 		db.provider.mu.RLock()
 		for _, tbl := range db.provider.tables {
+			tbl.SetHeapAllocator(alloc)
 			for _, tree := range tbl.IndexTrees {
-				tree.SetAllocator(func() (uint32, error) {
-					return db.allocateUserPage(), nil
-				})
+				tree.SetAllocator(alloc)
 			}
 		}
 		db.provider.mu.RUnlock()
@@ -438,15 +472,27 @@ func (db *Database) Close() error {
 				continue
 			}
 			tbl.ReadLock()
-			pg := tbl.Page
 			root := tbl.RootPageID
+			heapIDs := make([]uint32, len(tbl.HeapIDs))
+			copy(heapIDs, tbl.HeapIDs)
+			images := make([][]byte, len(tbl.Heaps))
+			for i, hp := range tbl.Heaps {
+				if hp != nil {
+					images[i] = hp.Data()
+				}
+			}
 			trees := make(map[string]*exec.IndexTree, len(tbl.IndexTrees))
 			for n, tr := range tbl.IndexTrees {
 				trees[n] = tr
 			}
 			tbl.ReadUnlock()
-			if pg != nil && root > 0 {
-				_ = db.fm.WritePage(storage.ID(root), pg.Data())
+			if root > 0 {
+				for i, id := range heapIDs {
+					if id == 0 || images[i] == nil {
+						continue
+					}
+					_ = db.fm.WritePage(storage.ID(id), images[i])
+				}
 			}
 			for _, idx := range tbl.Indexes {
 				tree := trees[idx.Name]

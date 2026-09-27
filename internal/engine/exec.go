@@ -251,6 +251,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if tbl, ok := db.cat.GetTableByName(s.Name); ok {
 			newTable.RootPageID = tbl.RootPageID
 		}
+		newTable.SetHeapAllocator(func() (uint32, error) {
+			return db.allocateUserPage(), nil
+		})
 		db.provider.addTable(s.Name, newTable)
 		return 0, nil
 

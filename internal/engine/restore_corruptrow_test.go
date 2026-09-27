@@ -53,7 +53,13 @@ func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 		t.Fatalf("close db file failed: %v", err)
 	}
 
-	// 3. Reopen: the corrupt row is skipped and the skip is counted.
+	// 3. Reopen: the corrupt row is skipped and the skip is counted. The WAL
+	// companion is removed so replay cannot restore the empty root page image
+	// over the planted corruption — this contract is about the restore path
+	// reading the main file.
+	if err := os.Remove(dbPath + ".wal"); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove wal failed: %v", err)
+	}
 	telemetry.Default.Reset()
 	db2, err := Open(dbPath)
 	if err != nil {

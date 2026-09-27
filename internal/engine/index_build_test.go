@@ -1,11 +1,16 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // Contract tests for transactional index builds and key maintenance:
@@ -32,7 +37,10 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table users [ id: int64 primary_key, email: varchar ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table users [ id: int64 primary_key, email: varchar ]`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert users [
@@ -66,7 +74,13 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	defer func() { _ = db2.Close() }()
-	if _, err := db2.Exec(ctx, `insert users [ { id: 4, email: "a@x" } ]`); !errors.Is(err, ErrConstraintViolation) {
+	if _, err := db2.Exec(
+		ctx,
+		`insert users [ { id: 4, email: "a@x" } ]`,
+	); !errors.Is(
+		err,
+		ErrConstraintViolation,
+	) {
 		t.Fatalf("expected unique violation after reopen, got %v", err)
 	}
 
@@ -100,10 +114,16 @@ func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 		t.Fatalf("open failed: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(ctx, `create table users [ id: int64 primary_key, email: varchar ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table users [ id: int64 primary_key, email: varchar ]`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `insert users [ { id: 1, email: "dup@x" }, { id: 2, email: "dup@x" } ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`insert users [ { id: 1, email: "dup@x" }, { id: 2, email: "dup@x" } ]`,
+	); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
 
@@ -135,10 +155,16 @@ func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 		t.Fatalf("open failed: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(ctx, `create table users [ id: int64 primary_key, email: varchar ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table users [ id: int64 primary_key, email: varchar ]`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `insert users [ { id: 1, email: "a@x" }, { id: 2, email: "b@x" } ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`insert users [ { id: 1, email: "a@x" }, { id: 2, email: "b@x" } ]`,
+	); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
@@ -146,7 +172,13 @@ func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 	}
 
 	// Insert maintaining keys: duplicate violates, new value is added.
-	if _, err := db.Exec(ctx, `insert users [ { id: 3, email: "a@x" } ]`); !errors.Is(err, ErrConstraintViolation) {
+	if _, err := db.Exec(
+		ctx,
+		`insert users [ { id: 3, email: "a@x" } ]`,
+	); !errors.Is(
+		err,
+		ErrConstraintViolation,
+	) {
 		t.Fatalf("expected unique violation on duplicate insert, got %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 3, email: "c@x" } ]`); err != nil {
@@ -176,7 +208,10 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table users [ id: int64 primary_key, email: varchar ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table users [ id: int64 primary_key, email: varchar ]`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 1, email: "a@x" } ]`); err != nil {
@@ -226,22 +261,166 @@ func TestIndexBuild_Transactional(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	defer func() { _ = db2.Close() }()
-	if _, err := db2.Exec(ctx, `insert users [ { id: 3, email: "a@x" } ]`); !errors.Is(err, ErrConstraintViolation) {
+	if _, err := db2.Exec(
+		ctx,
+		`insert users [ { id: 3, email: "a@x" } ]`,
+	); !errors.Is(
+		err,
+		ErrConstraintViolation,
+	) {
 		t.Fatalf("committed index not enforcing after reopen, got %v", err)
 	}
 }
 
-// Multi-page index chain exercised through the engine's planner and DML.
-// The rows live only in memory (the single-page heap caps durable rows below
-// index-split territory), so this verifies chain integrity, cross-page
-// uniqueness, and tree-backed equality lookups without reopen.
-
-// The heap is a single 8KB slotted page per table: inserts beyond its
-// capacity must fail loudly rather than silently dropping rows from durable
-// storage while keeping them in memory.
-func TestHeapPageFull_InsertFailsLoud(t *testing.T) {
+// End-to-end: heap overflow chains and multi-page index trees exercised
+// through the engine's planner, DML, and durability path. Enough rows
+// overflow the root heap page into a chain, and the unique index over the
+// varchar keys splits its leaf chain. Close/reopen must restore every row,
+// both chains, and a working cross-page unique constraint.
+func TestMultiPageChains_E2E(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "heapfull.zdb")
+	dbPath := filepath.Join(dir, "chains.zdb")
+	ctx := context.Background()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open failed: %v", err)
+	}
+	if _, err := db.Exec(
+		ctx,
+		`create table big [ id: int64 primary_key, tag: varchar ]`,
+	); err != nil {
+		t.Fatalf("create table failed: %v", err)
+	}
+
+	const n = 500
+	for i := 1; i <= n; i++ {
+		q := fmt.Sprintf(`insert big [ { id: %d, tag: "tag-%04d" } ]`, i, i)
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+	}
+
+	big, err := db.provider.GetTable("big")
+	if err != nil {
+		t.Fatalf("big missing: %v", err)
+	}
+	big.ReadLock()
+	heapPages := len(big.Heaps)
+	big.ReadUnlock()
+	if heapPages < 2 {
+		t.Fatalf("heap chain has %d pages after %d rows, want >= 2", heapPages, n)
+	}
+
+	// Unique index over the varchar tags: 500 keys overflow a single leaf page.
+	if _, err := db.Exec(ctx, `create unique index idx_tag on big [ tag ]`); err != nil {
+		t.Fatalf("create index failed: %v", err)
+	}
+	big.ReadLock()
+	tree := big.IndexTrees["idx_tag"]
+	var indexPages int
+	if tree != nil {
+		indexPages = len(tree.PageIDs())
+	}
+	big.ReadUnlock()
+	if tree == nil {
+		t.Fatal("idx_tag tree not registered")
+	}
+	if indexPages < 2 {
+		t.Fatalf("index tree has %d pages after %d keys, want >= 2", indexPages, n)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
+	}
+
+	// Reopen: every row survives, both chains are reloaded whole, and the
+	// index still enforces uniqueness across page boundaries.
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	big2, err := db2.provider.GetTable("big")
+	if err != nil {
+		t.Fatalf("big missing after reopen: %v", err)
+	}
+	if len(big2.Rows) != n {
+		t.Fatalf("durable rows %d != inserted %d", len(big2.Rows), n)
+	}
+	big2.ReadLock()
+	if len(big2.Heaps) != heapPages {
+		t.Fatalf("restored heap chain has %d pages, want %d", len(big2.Heaps), heapPages)
+	}
+	tree2 := big2.IndexTrees["idx_tag"]
+	big2.ReadUnlock()
+	if tree2 == nil {
+		t.Fatal("idx_tag tree not restored")
+	}
+	if got := len(tree2.PageIDs()); got != indexPages {
+		t.Fatalf("restored index tree has %d pages, want %d", got, indexPages)
+	}
+
+	// Cross-page unique violation: the duplicate key must fail no matter
+	// which leaf page the probe starts on.
+	if _, err := db2.Exec(
+		ctx,
+		`insert big [ { id: 10000, tag: "tag-0001" } ]`,
+	); !errors.Is(
+		err,
+		ErrConstraintViolation,
+	) {
+		t.Fatalf("cross-page unique violation not enforced, got %v", err)
+	}
+
+	// Equality lookup resolves through the restored tree to the right row.
+	plan, err := db2.Query(ctx, `from big | filter tag == "tag-0421"`)
+	if err != nil {
+		t.Fatalf("query failed: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+	tup, err := plan.Next(ctx)
+	if err != nil {
+		t.Fatalf("next failed: %v", err)
+	}
+	if tup.Values[0] != int64(421) || tup.Values[1] != "tag-0421" {
+		t.Fatalf("unexpected tuple: %v", tup.Values)
+	}
+	if _, err := plan.Next(ctx); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after single match, got %v", err)
+	}
+
+	// Rows inserted while the index exists are maintained in the tree under
+	// their 1-based position: a tree-backed lookup must find them.
+	for i := 1; i <= 5; i++ {
+		n := 500 + i
+		q := fmt.Sprintf(`insert big [ { id: %d, tag: "post-%d" } ]`, n, i)
+		if _, err := db2.Exec(ctx, q); err != nil {
+			t.Fatalf("post-reopen insert %d failed: %v", i, err)
+		}
+	}
+	plan2, err := db2.Query(ctx, `from big | filter tag == "post-3"`)
+	if err != nil {
+		t.Fatalf("post-reopen query failed: %v", err)
+	}
+	defer func() { _ = plan2.Close() }()
+	tup2, err := plan2.Next(ctx)
+	if err != nil {
+		t.Fatalf("tree lookup lost the post-reopen insert: %v", err)
+	}
+	if tup2.Values[0] != int64(503) || tup2.Values[1] != "post-3" {
+		t.Fatalf("unexpected post-reopen tuple: %v", tup2.Values)
+	}
+}
+
+// Contract: an insert that overflows the root heap page frames every page it
+// mutated — including the full page whose next-page pointer was rewired to
+// reach the overflow page. A stale or missing frame for that page would make
+// replay restore a chain truncated before the overflow, silently dropping
+// the overflow rows on the next open.
+func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "overflow_frames.zdb")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -252,42 +431,72 @@ func TestHeapPageFull_InsertFailsLoud(t *testing.T) {
 		t.Fatalf("create table failed: %v", err)
 	}
 
-	inserted := 0
-	for i := 1; i <= 5000; i++ {
+	const n = 400
+	for i := 1; i <= n; i++ {
 		q := fmt.Sprintf(`insert big [ { id: %d, tag: "tag-%04d" } ]`, i, i)
 		if _, err := db.Exec(ctx, q); err != nil {
-			break // heap capacity reached: the failure must be loud
+			t.Fatalf("insert %d failed: %v", i, err)
 		}
-		inserted++
 	}
-	if inserted == 0 || inserted >= 5000 {
-		t.Fatalf("expected a heap capacity bound between 1 and 5000, got %d", inserted)
+
+	big, err := db.provider.GetTable("big")
+	if err != nil {
+		t.Fatalf("big missing: %v", err)
+	}
+	big.ReadLock()
+	chainIDs := append([]uint32(nil), big.HeapIDs...)
+	liveImages := make(map[uint32][]byte, len(big.HeapIDs))
+	for i, id := range big.HeapIDs {
+		if i < len(big.Heaps) && big.Heaps[i] != nil {
+			img := append([]byte(nil), big.Heaps[i].Data()...)
+			clear(img[16:20]) // PageLSN is stamped after the frame is written
+			liveImages[id] = img
+		}
+	}
+	big.ReadUnlock()
+	if len(chainIDs) < 2 {
+		t.Fatalf("heap chain has %d pages after %d rows, want >= 2", len(chainIDs), n)
+	}
+
+	// The latest page-write frame for each chain page must carry the page's
+	// live image.
+	data, err := os.ReadFile(dbPath + ".wal")
+	if err != nil {
+		t.Fatalf("read wal failed: %v", err)
+	}
+	lastFrameImage := make(map[uint32][]byte)
+	offset := 0
+	for offset+wal.WALFrameHeaderSize <= len(data) {
+		var frame wal.Frame
+		if err := frame.Decode(data[offset:]); err != nil {
+			break
+		}
+		if frame.IsPageWrite() {
+			payloadStart := offset + wal.WALFrameHeaderSize
+			payloadEnd := payloadStart + int(frame.PayloadLength())
+			lastFrameImage[uint32(frame.PageID())] = append(
+				[]byte(nil), data[payloadStart:payloadEnd]...)
+		}
+		offset += frame.TotalSize()
+	}
+	for id, live := range liveImages {
+		framed, ok := lastFrameImage[id]
+		if !ok {
+			t.Fatalf("heap page %d has no WAL frame; replay would truncate the chain", id)
+		}
+		if len(framed) != len(live) {
+			t.Fatalf("heap page %d frame is %d bytes, live image %d bytes", id, len(framed), len(live))
+		}
+		clear(framed[16:20])
+		if !bytes.Equal(framed, live) {
+			t.Fatalf("heap page %d's latest frame predates its live image; replay would restore a stale page", id)
+		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
-
-	// Reopen: exactly the acknowledged rows exist — nothing silently lost.
-	db2, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("reopen failed: %v", err)
-	}
-	defer func() { _ = db2.Close() }()
-	big, err := db2.provider.GetTable("big")
-	if err != nil {
-		t.Fatalf("big missing: %v", err)
-	}
-	if len(big.Rows) != inserted {
-		t.Fatalf("durable rows %d != acknowledged inserts %d", len(big.Rows), inserted)
-	}
 }
 
-// NOTE: an engine-level e2e forcing multi-page index chains is structurally
-// impossible until the heap itself is multi-page: an index entry (key +
-// RowID) is always smaller than the heap row containing that key, so the
-// single-page heap fills before the index can split. Chain mechanics —
-// calibrated splits, cross-page duplicates, deletes, flush/load round trip —
-// are covered by the IndexTree unit tests.
 func TestDropIndex_RemovesEnforcement(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "idxdrop.zdb")
@@ -297,7 +506,10 @@ func TestDropIndex_RemovesEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table users [ id: int64 primary_key, email: varchar ]`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table users [ id: int64 primary_key, email: varchar ]`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 1, email: "a@x" } ]`); err != nil {

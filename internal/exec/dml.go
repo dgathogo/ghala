@@ -66,7 +66,12 @@ func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error)
 
 // indexKeyForValues encodes the index key an index sees for the given row.
 // ok is false for NULL values, which indexes exclude by contract.
-func indexKeyForValues(table *TableData, cat *catalog.Catalog, idx IndexMeta, row []any) ([]byte, bool, error) {
+func indexKeyForValues(
+	table *TableData,
+	cat *catalog.Catalog,
+	idx IndexMeta,
+	row []any,
+) ([]byte, bool, error) {
 	val, meta, err := ResolveIndexedValue(table, row, idx.Column, cat)
 	if err != nil {
 		return nil, false, err
@@ -79,7 +84,12 @@ func indexKeyForValues(table *TableData, cat *catalog.Catalog, idx IndexMeta, ro
 // row index is incorrect after a delete; clearing and re-inserting is. The
 // tree keeps its page chain and allocator, so a rebuild that outgrows the
 // chain still splits cleanly.
-func rebuildIndexTree(table *TableData, cat *catalog.Catalog, idx IndexMeta, tree *IndexTree) error {
+func rebuildIndexTree(
+	table *TableData,
+	cat *catalog.Catalog,
+	idx IndexMeta,
+	tree *IndexTree,
+) error {
 	if err := tree.Clear(); err != nil {
 		return err
 	}
@@ -263,20 +273,28 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 
-	sp := table.GetSlottedPage()
+	// Serialize all payloads first, then append to the heap chain with
+	// overflow. Each touched page is framed so WAL replay restores it.
+	payloads := make([][]byte, 0, len(newRows))
 	for _, r := range newRows {
 		payload, err := serializeRow(table, r)
 		if err != nil {
 			table.WriteUnlock()
 			return 0, err
 		}
-		if _, err := sp.Insert(payload); err != nil {
-			table.WriteUnlock()
-			return 0, fmt.Errorf("insert rejected: %w", err)
-		}
+		payloads = append(payloads, payload)
 	}
+	touched, err := table.heapAppendPayloads(payloads)
+	if err != nil {
+		table.WriteUnlock()
+		return 0, err
+	}
+	// The appended rows land at indices len(Rows)..len(Rows)+n-1; capture the
+	// base BEFORE the append (evaluate-before-append) so key maintenance
+	// assigns each row its 1-based position.
 	firstNew := len(table.Rows)
 	table.Rows = append(table.Rows, newRows...)
+
 	// Key maintenance for the appended rows.
 	for i := range newRows {
 		rowID := page.RowID(uint64(firstNew + i + 1))
@@ -303,16 +321,21 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
-		rootPageID := table.RootPageID
-		if rootPageID == 0 {
-			rootPageID = 10
+		for _, pos := range touched {
+			sp := table.Heaps[pos]
+			frame := wal.NewFrame(
+				0,
+				e.TxID,
+				page.ID(table.HeapIDs[pos]),
+				wal.FrameTypePageWrite,
+				page.PageSize,
+			)
+			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+			if err != nil {
+				return 0, err
+			}
+			sp.SetPageLSN(lsn)
 		}
-		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
-		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-		if err != nil {
-			return 0, err
-		}
-		sp.SetPageLSN(lsn)
 
 		if e.DeferCommit {
 			return inserted, nil
@@ -401,7 +424,10 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				if err != nil {
 					return 0, err
 				}
-				cellUpdates = append(cellUpdates, cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: convertedVal})
+				cellUpdates = append(
+					cellUpdates,
+					cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: convertedVal},
+				)
 			}
 		}
 		updated++
@@ -503,20 +529,19 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
 		}
 	}
-	newSP := page.NewSlottedPage(page.PageTypeHeap)
+	payloads := make([][]byte, 0, len(table.Rows))
 	for _, r := range table.Rows {
 		payload, err := serializeRow(table, r)
 		if err != nil {
 			table.WriteUnlock()
 			return 0, err
 		}
-		if _, err := newSP.Insert(payload); err != nil {
-			table.WriteUnlock()
-			return 0, fmt.Errorf("update rejected: %w", err)
-		}
+		payloads = append(payloads, payload)
 	}
-	table.Page = newSP
-	sp := newSP
+	if err := table.heapReplaceAll(payloads); err != nil {
+		table.WriteUnlock()
+		return 0, err
+	}
 
 	// Apply surgical key changes captured before the mutation.
 	for _, kc := range keyChanges {
@@ -540,16 +565,20 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
-		rootPageID := table.RootPageID
-		if rootPageID == 0 {
-			rootPageID = 10
+		for i, sp := range table.Heaps {
+			frame := wal.NewFrame(
+				0,
+				e.TxID,
+				page.ID(table.HeapIDs[i]),
+				wal.FrameTypePageWrite,
+				page.PageSize,
+			)
+			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+			if err != nil {
+				return 0, err
+			}
+			sp.SetPageLSN(lsn)
 		}
-		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
-		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-		if err != nil {
-			return 0, err
-		}
-		sp.SetPageLSN(lsn)
 
 		if e.DeferCommit {
 			return updated, nil
@@ -573,24 +602,30 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		table.WriteLock()
 		deleted := int64(len(table.Rows))
 		table.Rows = nil
-		sp := page.NewSlottedPage(page.PageTypeHeap)
-		table.Page = sp
+		if err := table.heapReplaceAll(nil); err != nil {
+			table.WriteUnlock()
+			return 0, err
+		}
 		for name := range table.IndexTrees {
 			old := table.IndexTrees[name]
 			table.IndexTrees[name] = NewIndexTree(old.HeadID(), old.allocator())
 		}
 		table.WriteUnlock()
 		if e.WALWriter != nil {
-			rootPageID := table.RootPageID
-			if rootPageID == 0 {
-				rootPageID = 10
+			for i, sp := range table.Heaps {
+				frame := wal.NewFrame(
+					0,
+					e.TxID,
+					page.ID(table.HeapIDs[i]),
+					wal.FrameTypePageWrite,
+					page.PageSize,
+				)
+				lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+				if err != nil {
+					return 0, err
+				}
+				sp.SetPageLSN(lsn)
 			}
-			frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
-			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-			if err != nil {
-				return 0, err
-			}
-			sp.SetPageLSN(lsn)
 
 			if e.DeferCommit {
 				return deleted, nil
@@ -639,19 +674,19 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 	deleted := int64(len(toDelete))
 	table.Rows = newRows
-	sp := page.NewSlottedPage(page.PageTypeHeap)
+	payloads := make([][]byte, 0, len(newRows))
 	for _, r := range newRows {
 		payload, err := serializeRow(table, r)
 		if err != nil {
 			table.WriteUnlock()
 			return 0, err
 		}
-		if _, err := sp.Insert(payload); err != nil {
-			table.WriteUnlock()
-			return 0, fmt.Errorf("delete rejected: %w", err)
-		}
+		payloads = append(payloads, payload)
 	}
-	table.Page = sp
+	if err := table.heapReplaceAll(payloads); err != nil {
+		table.WriteUnlock()
+		return 0, err
+	}
 	// Delete compaction shifts row positions, so index trees are rebuilt
 	// rather than surgically maintained.
 	for _, idx := range table.Indexes {
@@ -659,7 +694,12 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 			break
 		}
 		if _, live := table.IndexTrees[idx.Name]; live {
-			if err := rebuildIndexTree(table, e.Catalog, idx, table.IndexTrees[idx.Name]); err != nil {
+			if err := rebuildIndexTree(
+				table,
+				e.Catalog,
+				idx,
+				table.IndexTrees[idx.Name],
+			); err != nil {
 				table.WriteUnlock()
 				return 0, err
 			}
@@ -668,16 +708,20 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	table.WriteUnlock()
 
 	if e.WALWriter != nil {
-		rootPageID := table.RootPageID
-		if rootPageID == 0 {
-			rootPageID = 10
+		for i, sp := range table.Heaps {
+			frame := wal.NewFrame(
+				0,
+				e.TxID,
+				page.ID(table.HeapIDs[i]),
+				wal.FrameTypePageWrite,
+				page.PageSize,
+			)
+			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
+			if err != nil {
+				return 0, err
+			}
+			sp.SetPageLSN(lsn)
 		}
-		frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
-		lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-		if err != nil {
-			return 0, err
-		}
-		sp.SetPageLSN(lsn)
 
 		if e.DeferCommit {
 			return deleted, nil
@@ -690,24 +734,24 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	return deleted, nil
 }
 
-// RebuildPage re-serializes the table's rows into a fresh heap page. Used by
-// transaction rollback: the aborted WAL frame is discarded at recovery, so the
-// page image that reaches disk must not retain uncommitted slots. A row that
-// fails re-serialization was serialized successfully at write time, so failure
-// here is a corruption signal, not a normal path.
+// RebuildPage re-serializes the table's rows into the heap chain. Used by
+// transaction rollback: the aborted WAL frames are discarded at recovery, so
+// the page images that reach disk must not retain uncommitted slots. A row
+// that fails re-serialization was serialized successfully at write time, so
+// failure here is a corruption signal, not a normal path.
 func (t *TableData) RebuildPage() {
-	sp := page.NewSlottedPage(page.PageTypeHeap)
+	payloads := make([][]byte, 0, len(t.Rows))
 	for _, r := range t.Rows {
 		payload, err := serializeRow(t, r)
 		if err != nil {
 			telemetry.Default.RecordError()
 			continue
 		}
-		if _, err := sp.Insert(payload); err != nil {
-			telemetry.Default.RecordError()
-		}
+		payloads = append(payloads, payload)
 	}
-	t.Page = sp
+	if err := t.heapReplaceAll(payloads); err != nil {
+		telemetry.Default.RecordError()
+	}
 }
 
 func serializeRow(table *TableData, values []any) ([]byte, error) {

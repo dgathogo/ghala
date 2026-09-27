@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -15,6 +16,10 @@ var ErrConstraintViolation = errors.New("zenithdb: constraint violation")
 
 // ErrInvalidOperation indicates an unsupported operation (e.g. whole-composite index).
 var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
+
+// ErrNoPageAllocator indicates a heap insert needed an overflow page but the
+// table has no page allocator configured.
+var ErrNoPageAllocator = errors.New("zenithdb: no page allocator configured for heap overflow")
 
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {
@@ -62,21 +67,97 @@ type TableData struct {
 	Rows       [][]any
 	Indexes    []IndexMeta
 	RootPageID uint32
-	Page       *page.SlottedPage
+
+	// Heaps is the table's heap page chain in order; Heaps[0] is the root page
+	// whose ID mirrors RootPageID. Pages beyond the first are overflow pages
+	// allocated when a full page cannot hold a new row. HeapIDs parallels
+	// Heaps for durable addressing.
+	Heaps   []*page.SlottedPage
+	HeapIDs []uint32
 
 	// IndexTrees holds the live multi-page index tree for each index on this
 	// table, keyed by index name. Trees are created by a transactional index
 	// build and maintained by DML; the durable identity of an index is its
 	// catalog IndexID, persisted in sys_indexes with the tree's head page.
 	IndexTrees map[string]*IndexTree
+
+	heapAlloc func() (uint32, error) // overflow allocator; injected for file-backed tables
 }
 
-// GetSlottedPage returns or lazily initializes the underlying 8KB heap slotted page.
-func (t *TableData) GetSlottedPage() *page.SlottedPage {
-	if t.Page == nil {
-		t.Page = page.NewSlottedPage(page.PageTypeHeap)
+// heapLast returns the last page of the heap chain, creating the root page
+// when the chain is empty.
+func (t *TableData) heapLast() *page.SlottedPage {
+	if len(t.Heaps) == 0 {
+		heap := page.NewSlottedPage(page.PageTypeHeap)
+		t.Heaps = []*page.SlottedPage{heap}
+		t.HeapIDs = []uint32{t.RootPageID}
 	}
-	return t.Page
+	return t.Heaps[len(t.Heaps)-1]
+}
+
+// heapAppendPayloads appends serialized payloads to the heap chain, overflow-
+// allocating a new page through the chain's allocator when the last page is
+// full. Returns the positions of touched pages (indices into Heaps) so the
+// caller can frame each with its own page ID. A page whose next-page pointer
+// was rewired to reach a fresh overflow page counts as touched: its image
+// changed even though no payload landed on it, and a missing frame would
+// make replay restore a chain truncated before the overflow.
+func (t *TableData) heapAppendPayloads(payloads [][]byte) ([]uint16, error) {
+	touched := make([]uint16, 0, len(payloads))
+	framed := make(map[uint16]bool, len(payloads))
+	mark := func(pos uint16) {
+		if !framed[pos] {
+			framed[pos] = true
+			touched = append(touched, pos)
+		}
+	}
+	for _, payload := range payloads {
+		sp := t.heapLast()
+		pos := uint16(len(t.Heaps) - 1)
+		if _, err := sp.Insert(payload); err != nil {
+			if !errors.Is(err, page.ErrPageFull) {
+				return touched, err
+			}
+			if t.heapAlloc == nil {
+				return touched, ErrNoPageAllocator
+			}
+			newID, aerr := t.heapAlloc()
+			if aerr != nil {
+				return touched, fmt.Errorf("allocate heap page: %w", aerr)
+			}
+			overflow := page.NewSlottedPage(page.PageTypeHeap)
+			overflow.SetNextPageID(0)
+			sp.SetNextPageID(page.ID(newID))
+			mark(pos)
+			t.Heaps = append(t.Heaps, overflow)
+			t.HeapIDs = append(t.HeapIDs, newID)
+			pos = uint16(len(t.Heaps) - 1)
+			if _, err := t.Heaps[pos].Insert(payload); err != nil {
+				return touched, err
+			}
+		}
+		mark(pos)
+	}
+	return touched, nil
+}
+
+// heapReplaceAll clears the heap chain and refills it from the given
+// payloads. Used by update and delete rebuilds, which rewrite row positions
+// wholesale; callers frame every page of the chain afterwards, so no touched
+// positions are returned.
+func (t *TableData) heapReplaceAll(payloads [][]byte) error {
+	for i := range t.Heaps {
+		if err := t.Heaps[i].Clear(); err != nil {
+			return err
+		}
+	}
+	_, err := t.heapAppendPayloads(payloads)
+	return err
+}
+
+// SetHeapAllocator injects the overflow-page allocator for file-backed tables.
+func (t *TableData) SetHeapAllocator(alloc func() (uint32, error)) {
+	t.heapAlloc = alloc
 }
 
 // NewTableData creates an initialized TableData instance with thread-safe locking.

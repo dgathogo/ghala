@@ -34,11 +34,14 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 		s.provider.mu.RLock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
-			pg := tbl.Page
+			heapIDs := make([]uint32, len(tbl.HeapIDs))
+			copy(heapIDs, tbl.HeapIDs)
 			root := tbl.RootPageID
 			tbl.ReadUnlock()
-			if pg != nil && root > 0 {
-				pages = append(pages, page.ID(root))
+			if root > 0 {
+				for _, id := range heapIDs {
+					pages = append(pages, page.ID(id))
+				}
 			}
 		}
 		s.provider.mu.RUnlock()
@@ -70,10 +73,14 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 		defer s.provider.mu.RUnlock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
-			match := tbl.RootPageID == uint32(id) && tbl.Page != nil
 			var data []byte
-			if match {
-				data = tbl.Page.Data()
+			match := false
+			for i, hid := range tbl.HeapIDs {
+				if hid == uint32(id) && i < len(tbl.Heaps) && tbl.Heaps[i] != nil {
+					match = true
+					data = tbl.Heaps[i].Data()
+					break
+				}
 			}
 			tbl.ReadUnlock()
 			if match {

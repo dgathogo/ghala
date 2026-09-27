@@ -211,6 +211,18 @@ func (sp *SlottedPage) TotalFreeSpace() uint16 {
 	return uint16(PageSize) - used
 }
 
+// Clear removes all entries from the page, keeping its header identity
+// (type, page links, page LSN). Rebuild paths use it to refill an existing
+// page without changing its address.
+func (sp *SlottedPage) Clear() error {
+	count := sp.SlotCount()
+	for i := range int(count) {
+		sp.putSlot(uint16(i), Slot{Offset: 0, Length: 0})
+	}
+	sp.SetSlotCount(0)
+	return sp.Compact()
+}
+
 // getSlot reads a slot entry at the given index without bounds checking.
 func (sp *SlottedPage) getSlot(index uint16) Slot {
 	offset := SlottedHeaderSize + int(index)*SlotSize
