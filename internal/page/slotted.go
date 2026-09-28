@@ -184,6 +184,18 @@ func (sp *SlottedPage) SetPageLSN(lsn uint32) {
 	binary.LittleEndian.PutUint32(sp.data[16:20], lsn)
 }
 
+// Reserved returns the reserved header word (bytes 20-23). Index trees use it
+// on the head leaf to name the interior entry point; other pages leave it
+// zero.
+func (sp *SlottedPage) Reserved() uint32 {
+	return binary.LittleEndian.Uint32(sp.data[20:24])
+}
+
+// SetReserved updates the reserved header word (bytes 20-23).
+func (sp *SlottedPage) SetReserved(v uint32) {
+	binary.LittleEndian.PutUint32(sp.data[20:24], v)
+}
+
 // FreeSpace returns the contiguous free space available between the slot directory and the payload area.
 func (sp *SlottedPage) FreeSpace() uint16 {
 	slotDirEnd := uint16(SlottedHeaderSize) + sp.SlotCount()*uint16(SlotSize)

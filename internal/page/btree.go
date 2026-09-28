@@ -73,6 +73,17 @@ func (bp *BTreePage) SetPrevLeaf(id ID) {
 	bp.sp.SetPrevPageID(id)
 }
 
+// Reserved returns the reserved header word (bytes 20-23). Index trees use it
+// on the head leaf to name the interior entry point.
+func (bp *BTreePage) Reserved() uint32 {
+	return bp.sp.Reserved()
+}
+
+// SetReserved updates the reserved header word (bytes 20-23).
+func (bp *BTreePage) SetReserved(v uint32) {
+	bp.sp.SetReserved(v)
+}
+
 // compareKeys compares two memcomparable byte-slice keys.
 func compareKeys(a, b []byte) int {
 	return bytes.Compare(a, b)
@@ -176,12 +187,28 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
 
 // InsertInterior inserts a (key, Child Page ID) pair into an interior node, keeping entries sorted.
 func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) {
+	pos, err := bp.findSlot(key)
+	if err != nil {
+		return 0, err
+	}
+	return bp.InsertInteriorAt(pos, key, childPageID)
+}
+
+// InsertInteriorAt inserts a (key, Child Page ID) pair at the given entry
+// position, shifting later entries right. Callers that derive the position
+// from structural alignment (interior entry j ↔ child j) must use this rather
+// than key-positioned insertion, which is ambiguous when duplicate
+// separators exist.
+func (bp *BTreePage) InsertInteriorAt(pos uint16, key []byte, childPageID ID) (uint16, error) {
 	if bp.IsLeaf() {
 		return 0, ErrWrongNodeType
 	}
 	totalLen := len(key) + 4
 	if totalLen > MaxRowSize {
 		return 0, ErrRowTooLarge
+	}
+	if pos > bp.Count() {
+		return 0, ErrInvalidSlotIndex
 	}
 
 	var stackBuf [128]byte
@@ -197,11 +224,27 @@ func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) 
 	copy(payload[:len(key)], key)
 	binary.LittleEndian.PutUint32(payload[len(key):], uint32(childPageID))
 
-	pos, err := bp.findSlot(key)
-	if err != nil {
-		return 0, err
-	}
 	return bp.sp.InsertAt(pos, payload)
+}
+
+// DeleteInteriorAt removes the entry at the given position from an interior
+// node, shifting later entries left and compacting.
+func (bp *BTreePage) DeleteInteriorAt(pos uint16) error {
+	if bp.IsLeaf() {
+		return ErrWrongNodeType
+	}
+	if pos >= bp.Count() {
+		return ErrInvalidSlotIndex
+	}
+
+	count := bp.Count()
+	for i := pos; i+1 < count; i++ {
+		bp.sp.putSlot(i, bp.sp.getSlot(i+1))
+	}
+	bp.sp.putSlot(count-1, Slot{Offset: 0, Length: 0})
+	bp.sp.SetSlotCount(count - 1)
+
+	return bp.sp.Compact()
 }
 
 // DeleteLeaf removes the entry with the given key from a leaf node, shifting subsequent

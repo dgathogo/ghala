@@ -80,15 +80,14 @@ func TestIndexTree_SplitsBeyondPageCapacity(t *testing.T) {
 
 	// Chain entries remain globally sorted by key.
 	var prev []byte
-	for _, pid := range tree.PageIDs() {
-		bp := tree.Page(pid)
-		for i := range bp.Count() {
-			k, _, err := bp.GetLeaf(i)
+	for _, ip := range tree.pages {
+		for i := range ip.bp.Count() {
+			k, _, err := ip.bp.GetLeaf(i)
 			if err != nil {
 				t.Fatalf("GetLeaf failed: %v", err)
 			}
 			if prev != nil && string(k) < string(prev) {
-				t.Fatalf("chain not sorted at page %d entry %d", pid, i)
+				t.Fatalf("chain not sorted at page %d entry %d", ip.id, i)
 			}
 			prev = append([]byte(nil), k...)
 		}
