@@ -3,10 +3,13 @@ package exec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
@@ -463,5 +466,117 @@ func BenchmarkIndexScanExecution(b *testing.B) {
 			}
 		}
 		_ = plan.Close()
+	}
+}
+
+// benchRangeTable builds a single-column table whose rows and index tree are
+// populated directly, mirroring the state DML key maintenance produces: one
+// entry per row, keys in row order.
+func benchRangeTable(b *testing.B, rows int) *TableData {
+	b.Helper()
+	table := NewTableDataWithMeta(
+		[]string{"age"},
+		[]ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
+	)
+	meta := table.ColumnMeta[0]
+	var nextID uint32 = 2
+	tree := NewIndexTree(1, func() (uint32, error) {
+		nextID++
+		return nextID - 1, nil
+	})
+	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_age", Column: "age"})
+	table.IndexTrees["idx_age"] = tree
+	table.Rows = make([][]any, rows)
+	for i := range rows {
+		age := int64(i)
+		table.Rows[i] = []any{age}
+		key, ok, err := EncodeIndexKey(meta, age)
+		if err != nil || !ok {
+			b.Fatalf("encode key %d: ok=%v err=%v", i, ok, err)
+		}
+		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
+			b.Fatalf("tree insert %d failed: %v", i, err)
+		}
+	}
+	return table
+}
+
+// BenchmarkIndexRangeScan quantifies resolving a range predicate through the
+// index tree against the full-table-scan fallback at a scale where the
+// difference is structural: the tree walk descends O(log leaves) and touches
+// only the matching run, while the fallback evaluates the predicate against
+// every row. Selectivity is the fraction of rows the predicate matches; the
+// full-scan cost is flat in it, the tree cost grows with it.
+func BenchmarkIndexRangeScan(b *testing.B) {
+	const rows = 100_000
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		viaTree     bool
+		selectivity int // percent of rows matched by age > threshold
+	}{
+		{true, 1},
+		{true, 50},
+		{false, 1},
+		{false, 50},
+	} {
+		name := "fullscan"
+		if tc.viaTree {
+			name = "tree"
+		}
+		name = fmt.Sprintf("%s_%d%%", name, tc.selectivity)
+		b.Run(name, func(b *testing.B) {
+			table := benchRangeTable(b, rows)
+			if !tc.viaTree {
+				// No registered tree: the operator falls back to the scan.
+				delete(table.IndexTrees, "idx_age")
+			}
+			threshold := int64(rows) * int64(100-tc.selectivity) / 100
+			op := NewIndexScanOperator("t", "idx_age", "age", prql.TokenGt, threshold, table)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for b.Loop() {
+				if err := op.Init(ctx); err != nil {
+					b.Fatal(err)
+				}
+				for {
+					tup, err := op.Next(ctx)
+					if err != nil || tup == nil {
+						break
+					}
+				}
+				_ = op.Close()
+			}
+		})
+	}
+}
+
+// BenchmarkIndexTree_LookupRange isolates the tree walk itself — descent,
+// backward step, run collection — without row materialization or predicate
+// re-verification, so the operator-level numbers above can be decomposed.
+func BenchmarkIndexTree_LookupRange(b *testing.B) {
+	const rows = 100_000
+	table := benchRangeTable(b, rows)
+	tree := table.IndexTrees["idx_age"]
+	meta := table.ColumnMeta[0]
+
+	for _, selectivity := range []int{1, 50} {
+		threshold := int64(rows) * int64(100-selectivity) / 100
+		key, ok, err := EncodeIndexKey(meta, threshold)
+		if err != nil || !ok {
+			b.Fatalf("encode threshold: ok=%v err=%v", ok, err)
+		}
+		b.Run(fmt.Sprintf("%d%%", selectivity), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ids, err := tree.LookupRange(key, nil, false, false)
+				if err != nil {
+					b.Fatal(err)
+				}
+				benchSink = ids
+			}
+		})
 	}
 }
