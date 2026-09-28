@@ -468,10 +468,27 @@ func (t *IndexTree) splitParent(pi int) error {
 // LookupAll returns the RowIDs of every entry whose key equals the target,
 // including duplicates that span page boundaries.
 func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
+	return t.lookupRange(key, key, true, true)
+}
+
+// LookupRange returns the RowIDs of every entry whose key lies between lo and
+// hi, bounds inclusive per inclLo/inclHi, in key order. The start leaf is
+// resolved through the interior (or a linear scan on single-leaf trees),
+// stepping back over predecessor leaves whose last key can still contribute
+// — runs and ranges may begin in earlier leaves than the descent target.
+// Empty pages are holes left by deletes that emptied them mid-run; the walk
+// steps over holes rather than treating them as the end of matching keys.
+// The forward walk stops when a page's last key passes hi, or — when the
+// start was descended — at the first page whose last key proves no later page
+// can match.
+// exact marks the single-key degenerate range where the descent target is
+// provably the last leaf that can match, allowing an early forward-stop.
+func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	exact := inclLo && inclHi && bytes.Equal(lo, hi)
 	start := 0
 	descended := false
 	if len(t.parents) > 0 {
-		idx, err := t.descendLeaf(key)
+		idx, err := t.descendLeaf(lo)
 		if err != nil {
 			return nil, err
 		}
@@ -479,9 +496,11 @@ func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
 		descended = true
 	}
 
-	// A duplicate run may begin in earlier leaves than the descent target:
-	// step back while the previous leaf ends with the key. Empty pages are
-	// order-neutral holes and are stepped over.
+	// Step back while the previous leaf can still contribute entries in
+	// range. With descending, a page whose last key >= lo may hold matching
+	// entries even when its last key is not the probe key itself; without a
+	// descent (single-leaf-tree linear case) only exact equality justifies
+	// stepping back, matching the legacy LookupAll behavior.
 	for start > 0 {
 		prev := t.pages[start-1].bp
 		if prev.Count() == 0 {
@@ -492,7 +511,12 @@ func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(lastKey, key) {
+		contributes := bytes.Compare(lastKey, lo) >= 0 && (inclLo || bytes.Compare(lastKey, lo) > 0)
+		if descended {
+			if !contributes {
+				break
+			}
+		} else if !bytes.Equal(lastKey, lo) {
 			break
 		}
 		start--
@@ -502,48 +526,55 @@ func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
 	for i := start; i < len(t.pages); i++ {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
-			if descended {
-				break // descent guarantees no match beyond the target leaf
-			}
-			continue
+			continue // a hole: matching keys may resume on later pages
 		}
 		lastKey, _, err := p.GetLeaf(p.Count() - 1)
 		if err != nil {
 			return nil, err
 		}
 
-		// Binary search for the first entry >= key.
-		lo, hi := 0, int(p.Count())
-		for lo < hi {
-			mid := int(uint(lo+hi) >> 1)
+		// Binary search for the first entry >= lo (respecting inclLo).
+		lo0, hi0 := 0, int(p.Count())
+		for lo0 < hi0 {
+			mid := int(uint(lo0+hi0) >> 1)
 			k, _, err := p.GetLeaf(uint16(mid))
 			if err != nil {
 				return nil, err
 			}
-			if bytes.Compare(k, key) < 0 {
-				lo = mid + 1
+			cmp := bytes.Compare(k, lo)
+			if cmp < 0 || (!inclLo && cmp == 0) {
+				lo0 = mid + 1
 			} else {
-				hi = mid
+				hi0 = mid
 			}
 		}
-		for j := lo; j < int(p.Count()); j++ {
+		for j := lo0; j < int(p.Count()); j++ {
 			k, rid, err := p.GetLeaf(uint16(j))
 			if err != nil {
 				return nil, err
 			}
-			if !bytes.Equal(k, key) {
+			cmp := bytes.Compare(k, hi)
+			if cmp > 0 || (!inclHi && cmp == 0) {
 				break
 			}
 			out = append(out, rid)
 		}
-		if bytes.Compare(lastKey, key) > 0 {
-			break // no duplicates beyond this page
+		if bytes.Compare(lastKey, hi) > 0 || (bytes.Equal(lastKey, hi) && !inclHi) {
+			break // nothing at or beyond hi can match
 		}
-		if descended && bytes.Compare(lastKey, key) < 0 {
-			break // descent guarantees the run ends at or before this page
+		// Only in the single-key case does the descent target bound the match
+		// from above; a wider range continues into later pages freely.
+		if descended && exact && bytes.Compare(lastKey, hi) < 0 {
+			break
 		}
 	}
 	return out, nil
+}
+
+// LookupRange returns the RowIDs of every entry whose key lies between lo and
+// hi, bounds inclusive per the flags, in key order.
+func (t *IndexTree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	return t.lookupRange(lo, hi, inclLo, inclHi)
 }
 
 // Delete removes one entry per page matching the key. Absent keys are a
@@ -581,7 +612,9 @@ func (t *IndexTree) Delete(key []byte) error {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
 			if descended {
-				break
+				// The descent proves later pages hold larger keys, but the
+				// matching run may continue past this hole: step over it.
+				continue
 			}
 			continue
 		}
@@ -589,9 +622,7 @@ func (t *IndexTree) Delete(key []byte) error {
 			return err
 		}
 		if p.Count() == 0 {
-			if descended {
-				break
-			}
+			// This page just emptied: the run may continue on later pages.
 			continue
 		}
 		lastKey, _, err := p.GetLeaf(p.Count() - 1)
@@ -606,6 +637,117 @@ func (t *IndexTree) Delete(key []byte) error {
 		}
 	}
 	return nil
+}
+
+// FirstAtOrAfter returns the smallest key in the tree that is >= probe, with
+// found=false when no such key exists. The planner uses this to position
+// range scans without materializing the whole range.
+func (t *IndexTree) FirstAtOrAfter(probe []byte) ([]byte, bool, error) {
+	start := 0
+	if len(t.parents) > 0 {
+		idx, err := t.descendLeaf(probe)
+		if err != nil {
+			return nil, false, err
+		}
+		start = idx
+	}
+	// Candidates may sit in earlier leaves: step back over pages whose last
+	// key is >= probe, then holes, mirroring the range walk.
+	for start > 0 {
+		prev := t.pages[start-1].bp
+		if prev.Count() == 0 {
+			start--
+			continue
+		}
+		lastKey, _, err := prev.GetLeaf(prev.Count() - 1)
+		if err != nil {
+			return nil, false, err
+		}
+		if bytes.Compare(lastKey, probe) < 0 {
+			break
+		}
+		start--
+	}
+	for i := start; i < len(t.pages); i++ {
+		p := t.pages[i].bp
+		if p.Count() == 0 {
+			continue // hole: keep walking
+		}
+		// Binary search for the first entry >= probe.
+		lo, hi := 0, int(p.Count())
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			k, _, err := p.GetLeaf(uint16(mid))
+			if err != nil {
+				return nil, false, err
+			}
+			if bytes.Compare(k, probe) < 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < int(p.Count()) {
+			k, _, err := p.GetLeaf(uint16(lo))
+			if err != nil {
+				return nil, false, err
+			}
+			return k, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// LastAtOrBefore returns the largest key in the tree that is <= probe, with
+// found=false when no such key exists. Mirrors FirstAtOrAfter descending
+// instead of ascending.
+func (t *IndexTree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
+	// Walk the whole chain from the start: the largest key <= probe may sit in
+	// any leaf up to the descent target. Single pass, constant memory.
+	var best []byte
+	for i := range t.pages {
+		p := t.pages[i].bp
+		if p.Count() == 0 {
+			continue
+		}
+		k, _, err := p.GetLeaf(p.Count() - 1)
+		if err != nil {
+			return nil, false, err
+		}
+		if bytes.Compare(k, probe) <= 0 {
+			best = append(best[:0], k...)
+			continue
+		}
+		// Page's last key exceeds the probe; its first <= probe entries may
+		// still qualify.
+		lo, hi := 0, int(p.Count())
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			kk, _, err := p.GetLeaf(uint16(mid))
+			if err != nil {
+				return nil, false, err
+			}
+			if bytes.Compare(kk, probe) <= 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			kk, _, err := p.GetLeaf(uint16(lo - 1))
+			if err != nil {
+				return nil, false, err
+			}
+			best = append(best[:0], kk...)
+		}
+		// This page's keys exceed the probe beyond position lo-1; every later
+		// page's keys are larger, so stop.
+		break
+	}
+	if best == nil {
+		return nil, false, nil
+	}
+	return best, true, nil
 }
 
 // Clear removes every entry from every page — leaves and interior levels
