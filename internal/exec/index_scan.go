@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
@@ -19,6 +20,17 @@ type IndexScanOperator struct {
 	table     *TableData
 	matching  []*Tuple
 	cursor    int
+
+	// Column accessor resolved once per Init. colOrdinal is the schema index
+	// holding the value — the column itself, or the parent composite for a
+	// dotted leaf path ("location.zip"). isDotted/leafFieldID distinguish the
+	// two shapes; colMeta types key encoding. colOrdinal stays -1 when the
+	// column cannot be resolved against the schema, and every path then falls
+	// back to per-row resolution.
+	colOrdinal  int
+	isDotted    bool
+	leafFieldID catalog.FieldID
+	colMeta     ColumnMeta
 }
 
 // NewIndexScanOperator creates an IndexScanOperator.
@@ -48,9 +60,10 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
+	op.resolveColumn()
 
-	// Fast path: equality predicates are resolved through the live index
-	// tree. Anything the tree cannot serve (non-equality operators, missing
+	// Fast path: equality and range predicates are resolved through the live
+	// index tree. Anything the tree cannot serve (other operators, missing
 	// tree, unencodable target) falls through to the full scan below.
 	handled, err := op.tryTreeLookup(ctx)
 	if err != nil {
@@ -74,9 +87,15 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		}
 		evalCtx.Tuple = tup
 
-		val, err := ResolveField(tup, op.table.Schema, op.Column)
-		if err != nil {
-			continue
+		var val any
+		if op.colOrdinal >= 0 {
+			val = op.cachedValue(row)
+		} else {
+			v, rerr := ResolveField(tup, op.table.Schema, op.Column)
+			if rerr != nil {
+				continue
+			}
+			val = v
 		}
 
 		matched, err := evalBinary(op.Op, val, op.TargetVal)
@@ -90,6 +109,72 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// resolveColumn resolves the indexed column once per Init: the schema ordinal
+// holding the value, the leaf's field ID for dotted paths, and the metadata
+// that types key encoding. Unresolvable columns leave colOrdinal at -1.
+func (op *IndexScanOperator) resolveColumn() {
+	op.colOrdinal = -1
+	op.isDotted = false
+	op.leafFieldID = 0
+	op.colMeta = ColumnMeta{}
+	if !strings.Contains(op.Column, ".") {
+		for i, col := range op.table.Schema {
+			if strings.EqualFold(col, op.Column) {
+				op.colOrdinal = i
+				if i < len(op.table.ColumnMeta) {
+					op.colMeta = op.table.ColumnMeta[i]
+				} else {
+					op.colMeta = ColumnMeta{Name: col, IsNullable: true}
+				}
+				return
+			}
+		}
+		return
+	}
+
+	parts := strings.SplitN(op.Column, ".", 2)
+	for i, col := range op.table.Schema {
+		if !strings.EqualFold(col, parts[0]) {
+			continue
+		}
+		if i >= len(op.table.ColumnMeta) {
+			return
+		}
+		meta := op.table.ColumnMeta[i]
+		for _, f := range meta.CompositeFields {
+			if strings.EqualFold(f.Name, parts[1]) {
+				op.colOrdinal = i
+				op.isDotted = true
+				op.leafFieldID = f.ID
+				op.colMeta = ColumnMeta{Name: op.Column, TypeID: f.TypeID, IsNullable: !f.NotNull}
+				return
+			}
+		}
+		return
+	}
+}
+
+// cachedValue extracts the indexed value from a row through the accessor
+// resolved at Init. A parent-NULL composite or a missing leaf yields nil so
+// the predicate's three-valued logic excludes the row, matching
+// ResolveIndexedValue's contract. The leaf is addressed by its declared field
+// ID: composite values materialize their FieldNames map from the same
+// declaration, so the ID is the stable address and no per-row name lookup is
+// needed.
+func (op *IndexScanOperator) cachedValue(row []any) any {
+	if op.colOrdinal >= len(row) {
+		return nil
+	}
+	if !op.isDotted {
+		return row[op.colOrdinal]
+	}
+	cv, _ := row[op.colOrdinal].(*CompositeValue)
+	if cv == nil || cv.Null {
+		return nil
+	}
+	return cv.Fields[op.leafFieldID]
 }
 
 // tryTreeLookup resolves a predicate through the live index tree: equality
@@ -106,15 +191,14 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	default:
 		return false, nil
 	}
-	meta, ok := op.indexColumnMeta()
-	if !ok {
+	if op.colOrdinal < 0 {
 		return false, nil
 	}
 	tree := op.table.IndexTrees[op.IndexName]
 	if tree == nil {
 		return false, nil
 	}
-	key, usable := indexKeyForTarget(meta, op.TargetVal)
+	key, usable := indexKeyForTarget(op.colMeta, op.TargetVal)
 	if !usable {
 		return false, nil
 	}
@@ -144,59 +228,19 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
 		rowIdx := int(rowID) - 1
-		tup := &Tuple{
-			RowID:  rowID,
-			Values: op.table.Rows[rowIdx],
-		}
-		// ResolveIndexedValue (not ResolveField) verifies: it handles dotted
-		// leaf paths into composites, which the plain field resolver cannot.
-		val, _, verr := ResolveIndexedValue(op.table, op.table.Rows[rowIdx], op.Column, nil)
-		if verr != nil {
-			continue
-		}
+		row := op.table.Rows[rowIdx]
+		val := op.cachedValue(row)
 		matched, merr := evalBinary(op.Op, val, op.TargetVal)
 		if merr != nil {
 			continue
 		}
 		if b, ok := matched.(bool); ok && b {
-			op.matching = append(op.matching, tup)
+			// The tuple is materialized only for candidates that pass
+			// verification; rejected candidates allocate nothing.
+			op.matching = append(op.matching, &Tuple{RowID: rowID, Values: row})
 		}
 	}
 	return true, nil
-}
-
-// indexColumnMeta resolves the column metadata needed to encode the target
-// value: direct column or composite leaf. Leaf enum values are unavailable
-// here (no catalog reference), so leaf enum targets fall back to the scan.
-func (op *IndexScanOperator) indexColumnMeta() (ColumnMeta, bool) {
-	if !strings.Contains(op.Column, ".") {
-		for i, col := range op.table.Schema {
-			if strings.EqualFold(col, op.Column) {
-				if i < len(op.table.ColumnMeta) {
-					return op.table.ColumnMeta[i], true
-				}
-				return ColumnMeta{Name: col, IsNullable: true}, true
-			}
-		}
-		return ColumnMeta{}, false
-	}
-
-	parts := strings.SplitN(op.Column, ".", 2)
-	for i, col := range op.table.Schema {
-		if !strings.EqualFold(col, parts[0]) {
-			continue
-		}
-		if i >= len(op.table.ColumnMeta) {
-			return ColumnMeta{}, false
-		}
-		meta := op.table.ColumnMeta[i]
-		for _, f := range meta.CompositeFields {
-			if strings.EqualFold(f.Name, parts[1]) {
-				return ColumnMeta{Name: op.Column, TypeID: f.TypeID, IsNullable: !f.NotNull}, true
-			}
-		}
-	}
-	return ColumnMeta{}, false
 }
 
 // indexKeyForTarget encodes a query target value for tree lookup. A false

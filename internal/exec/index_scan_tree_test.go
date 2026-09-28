@@ -328,6 +328,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			op := NewIndexScanOperator("t", "idx_age", "age", tc.op, int64(30), table)
+			op.resolveColumn()
 			handled, err := op.tryTreeLookup(context.Background())
 			if err != nil {
 				t.Fatalf("tryTreeLookup failed: %v", err)
@@ -353,6 +354,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	// Operators the tree cannot serve still fall back.
 	for _, tok := range []prql.TokenType{prql.TokenNeq} {
 		op := NewIndexScanOperator("t", "idx_age", "age", tok, int64(30), table)
+		op.resolveColumn()
 		handled, err := op.tryTreeLookup(context.Background())
 		if err != nil {
 			t.Fatalf("tryTreeLookup failed: %v", err)
