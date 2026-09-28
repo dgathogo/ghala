@@ -24,7 +24,7 @@ import (
 // - Empty trees and single-page trees behave sanely.
 
 // bruteForceRange scans every leaf page for keys in the range with the given
-// inclusivity.
+// inclusivity. A nil bound is open on that side.
 func bruteForceRange(
 	t *testing.T,
 	tree *IndexTree,
@@ -39,8 +39,8 @@ func bruteForceRange(
 			if err != nil {
 				t.Fatalf("GetLeaf failed: %v", err)
 			}
-			loOK := bytes.Compare(k, lo) > 0 || (inclLo && bytes.Equal(k, lo))
-			hiOK := bytes.Compare(k, hi) < 0 || (inclHi && bytes.Equal(k, hi))
+			loOK := lo == nil || bytes.Compare(k, lo) > 0 || (inclLo && bytes.Equal(k, lo))
+			hiOK := hi == nil || bytes.Compare(k, hi) < 0 || (inclHi && bytes.Equal(k, hi))
 			if loOK && hiOK {
 				out = append(out, rid)
 			}
@@ -211,6 +211,79 @@ func TestIndexTree_LookupRangeOverDeleteHoles(t *testing.T) {
 		inclLo, inclHi := rng.Intn(2) == 0, rng.Intn(2) == 0
 		assertRangeParity(t, tree, wideKey(a), wideKey(b), inclLo, inclHi,
 			fmt.Sprintf("post-delete range [%d,%d] incl=%v/%v", a, b, inclLo, inclHi))
+	}
+}
+
+// Contract: a nil bound is open on that side — (key, +inf) and (-inf, key]
+// scans resolve through the tree like bounded ranges do.
+func TestIndexTree_LookupRangeOpenBounds(t *testing.T) {
+	var nextID uint32 = 3600
+	tree := newTestIndexTree(t, &nextID)
+
+	const total = 6000
+	for i := range int64(total) {
+		if err := tree.Insert(wideKey(i), page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+	}
+	assertInteriorStructure(t, tree, true)
+
+	probe := int64(2950)
+	cases := []struct {
+		name           string
+		lo, hi         []byte
+		inclLo, inclHi bool
+	}{
+		{"strictly above", wideKey(probe), nil, false, false},
+		{"at or above", wideKey(probe), nil, true, false},
+		{"strictly below", nil, wideKey(probe), false, false},
+		{"at or below", nil, wideKey(probe), false, true},
+		{"everything", nil, nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tree.LookupRange(tc.lo, tc.hi, tc.inclLo, tc.inclHi)
+			if err != nil {
+				t.Fatalf("LookupRange failed: %v", err)
+			}
+			want := bruteForceRange(t, tree, tc.lo, tc.hi, tc.inclLo, tc.inclHi)
+			if len(got) != len(want) {
+				t.Fatalf("open-bound scan returned %d rows, chain scan %d", len(got), len(want))
+			}
+			for j := range want {
+				if got[j] != want[j] {
+					t.Fatalf("row %d is %d, want %d", j, got[j], want[j])
+				}
+			}
+		})
+	}
+
+	// Open bounds over the duplicate-run tree: the run's tail must survive
+	// the open side.
+	var nextID2 uint32 = 3700
+	runTree := newTestIndexTree(t, &nextID2)
+	for i := range int64(50) {
+		if err := runTree.Insert(wideKey(i), page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+		if err := runTree.Insert(wideKey(1000), page.RowID(100+uint64(i)+1)); err != nil {
+			t.Fatalf("dup insert %d failed: %v", i, err)
+		}
+	}
+	got, err := runTree.LookupRange(wideKey(1000), nil, true, false)
+	if err != nil {
+		t.Fatalf("open-above run scan failed: %v", err)
+	}
+	if len(got) != 50 {
+		t.Fatalf("open-above scan returned %d rows, want the 50 run entries", len(got))
+	}
+	got, err = runTree.LookupRange(nil, wideKey(1000), false, true)
+	if err != nil {
+		t.Fatalf("open-below run scan failed: %v", err)
+	}
+	// At-or-below-1000 takes the 50 low keys AND the 50 run entries.
+	if len(got) != 100 {
+		t.Fatalf("open-below scan returned %d rows, want 100 (50 low keys + 50 run entries)", len(got))
 	}
 }
 

@@ -480,14 +480,15 @@ func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
 // steps over holes rather than treating them as the end of matching keys.
 // The forward walk stops when a page's last key passes hi, or — when the
 // start was descended — at the first page whose last key proves no later page
-// can match.
+// can match. A nil bound is open on that side: (lo, +inf) and (-inf, hi]
+// scans resolve through the tree like bounded ranges.
 // exact marks the single-key degenerate range where the descent target is
 // provably the last leaf that can match, allowing an early forward-stop.
 func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
-	exact := inclLo && inclHi && bytes.Equal(lo, hi)
+	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
 	start := 0
 	descended := false
-	if len(t.parents) > 0 {
+	if lo != nil && len(t.parents) > 0 {
 		idx, err := t.descendLeaf(lo)
 		if err != nil {
 			return nil, err
@@ -500,8 +501,9 @@ func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 	// range. With descending, a page whose last key >= lo may hold matching
 	// entries even when its last key is not the probe key itself; without a
 	// descent (single-leaf-tree linear case) only exact equality justifies
-	// stepping back, matching the legacy LookupAll behavior.
-	for start > 0 {
+	// stepping back, matching the legacy LookupAll behavior. An open lower
+	// bound starts at the chain head.
+	for start > 0 && lo != nil {
 		prev := t.pages[start-1].bp
 		if prev.Count() == 0 {
 			start--
@@ -533,19 +535,22 @@ func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 			return nil, err
 		}
 
-		// Binary search for the first entry >= lo (respecting inclLo).
+		// Binary search for the first entry >= lo (respecting inclLo). An open
+		// lower bound starts the scan at the page's first entry.
 		lo0, hi0 := 0, int(p.Count())
-		for lo0 < hi0 {
-			mid := int(uint(lo0+hi0) >> 1)
-			k, _, err := p.GetLeaf(uint16(mid))
-			if err != nil {
-				return nil, err
-			}
-			cmp := bytes.Compare(k, lo)
-			if cmp < 0 || (!inclLo && cmp == 0) {
-				lo0 = mid + 1
-			} else {
-				hi0 = mid
+		if lo != nil {
+			for lo0 < hi0 {
+				mid := int(uint(lo0+hi0) >> 1)
+				k, _, err := p.GetLeaf(uint16(mid))
+				if err != nil {
+					return nil, err
+				}
+				cmp := bytes.Compare(k, lo)
+				if cmp < 0 || (!inclLo && cmp == 0) {
+					lo0 = mid + 1
+				} else {
+					hi0 = mid
+				}
 			}
 		}
 		for j := lo0; j < int(p.Count()); j++ {
@@ -553,13 +558,15 @@ func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 			if err != nil {
 				return nil, err
 			}
-			cmp := bytes.Compare(k, hi)
-			if cmp > 0 || (!inclHi && cmp == 0) {
-				break
+			if hi != nil {
+				cmp := bytes.Compare(k, hi)
+				if cmp > 0 || (!inclHi && cmp == 0) {
+					break
+				}
 			}
 			out = append(out, rid)
 		}
-		if bytes.Compare(lastKey, hi) > 0 || (bytes.Equal(lastKey, hi) && !inclHi) {
+		if hi != nil && (bytes.Compare(lastKey, hi) > 0 || (bytes.Equal(lastKey, hi) && !inclHi)) {
 			break // nothing at or beyond hi can match
 		}
 		// Only in the single-key case does the descent target bound the match
@@ -572,7 +579,8 @@ func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 }
 
 // LookupRange returns the RowIDs of every entry whose key lies between lo and
-// hi, bounds inclusive per the flags, in key order.
+// hi, bounds inclusive per the flags, in key order. A nil bound is open on
+// that side.
 func (t *IndexTree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	return t.lookupRange(lo, hi, inclLo, inclHi)
 }

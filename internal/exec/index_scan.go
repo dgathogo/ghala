@@ -92,14 +92,18 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	return nil
 }
 
-// tryTreeLookup resolves an equality predicate through the index tree.
-// Returns handled=false when the tree cannot serve the predicate; the caller
-// then falls back to the full scan. Candidates proposed by the tree are
+// tryTreeLookup resolves a predicate through the live index tree: equality
+// via exact-key lookup, and >, >=, <, <= via range scans over the encoded key
+// with the matching bound inclusivity (a nil bound is open). Returns
+// handled=false when the tree cannot serve the predicate; the caller then
+// falls back to the full scan. Candidates proposed by the tree are
 // re-verified with the same predicate evaluation the scan applies, so results
 // are identical even when key encoding collapses distinct values (decimals
 // differing only in scale, timestamps differing only in offset).
 func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
-	if op.Op != prql.TokenEq {
+	switch op.Op {
+	case prql.TokenEq, prql.TokenGt, prql.TokenGte, prql.TokenLt, prql.TokenLte:
+	default:
 		return false, nil
 	}
 	meta, ok := op.indexColumnMeta()
@@ -115,7 +119,20 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	rowIDs, err := tree.LookupAll(key)
+	var rowIDs []page.RowID
+	var err error
+	switch op.Op {
+	case prql.TokenEq:
+		rowIDs, err = tree.LookupAll(key)
+	case prql.TokenGt:
+		rowIDs, err = tree.LookupRange(key, nil, false, false)
+	case prql.TokenGte:
+		rowIDs, err = tree.LookupRange(key, nil, true, false)
+	case prql.TokenLt:
+		rowIDs, err = tree.LookupRange(nil, key, false, false)
+	case prql.TokenLte:
+		rowIDs, err = tree.LookupRange(nil, key, false, true)
+	}
 	if err != nil {
 		return true, err
 	}

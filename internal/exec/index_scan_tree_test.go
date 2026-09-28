@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -286,5 +287,78 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	}
 	if _, err := op.Next(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after single match, got %v", err)
+	}
+}
+
+// Contract: range predicates on an indexed column resolve through the tree —
+// the operator dispatches >, >=, <, <= to range scans over the encoded key
+// with the matching bound inclusivity, and candidates are re-verified against
+// the original predicate. Non-range, non-equality operators still fall back
+// to the full scan.
+func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
+	table := NewTableDataWithMeta(
+		[]string{"age"},
+		[]ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
+	)
+	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_age", Column: "age", IsUnique: false})
+	table.IndexTrees["idx_age"] = NewIndexTree(0, nil)
+
+	ages := []int64{10, 20, 30, 30, 40, 50}
+	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
+	for i, age := range ages {
+		stmt, err := prql.ParseDML(`insert t [ { age: ` + strconv.FormatInt(age, 10) + ` } ]`)
+		if err != nil {
+			t.Fatalf("parse insert %d failed: %v", i, err)
+		}
+		if _, err := dml.Execute(stmt); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+	}
+
+	cases := []struct {
+		name string
+		op   prql.TokenType
+		want []int64 // expected ages in row order
+	}{
+		{"strictly above", prql.TokenGt, []int64{40, 50}},
+		{"at or above", prql.TokenGte, []int64{30, 30, 40, 50}},
+		{"strictly below", prql.TokenLt, []int64{10, 20}},
+		{"at or below", prql.TokenLte, []int64{10, 20, 30, 30}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			op := NewIndexScanOperator("t", "idx_age", "age", tc.op, int64(30), table)
+			handled, err := op.tryTreeLookup(context.Background())
+			if err != nil {
+				t.Fatalf("tryTreeLookup failed: %v", err)
+			}
+			if !handled {
+				t.Fatalf("%s on an indexed column fell back to the full scan", tc.name)
+			}
+			got := make([]int64, 0, len(op.matching))
+			for _, tup := range op.matching {
+				got = append(got, tup.Values[0].(int64))
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("%s returned %v, want %v", tc.name, got, tc.want)
+			}
+			for j := range tc.want {
+				if got[j] != tc.want[j] {
+					t.Fatalf("%s returned %v, want %v", tc.name, got, tc.want)
+				}
+			}
+		})
+	}
+
+	// Operators the tree cannot serve still fall back.
+	for _, tok := range []prql.TokenType{prql.TokenNeq} {
+		op := NewIndexScanOperator("t", "idx_age", "age", tok, int64(30), table)
+		handled, err := op.tryTreeLookup(context.Background())
+		if err != nil {
+			t.Fatalf("tryTreeLookup failed: %v", err)
+		}
+		if handled {
+			t.Fatalf("token %v was served by the tree", tok)
+		}
 	}
 }

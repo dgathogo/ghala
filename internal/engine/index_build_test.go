@@ -411,6 +411,36 @@ func TestMultiPageChains_E2E(t *testing.T) {
 	if tup2.Values[0] != int64(503) || tup2.Values[1] != "post-3" {
 		t.Fatalf("unexpected post-reopen tuple: %v", tup2.Values)
 	}
+
+	// A range filter on the indexed column resolves through the tree: the
+	// planner pushes the predicate into the index scan, which walks the key
+	// range and re-verifies each candidate. "q" sits between the post-* and
+	// tag-* families lexicographically, so exactly the five post rows match.
+	plan3, err := db2.Query(ctx, `from big | filter tag < "q"`)
+	if err != nil {
+		t.Fatalf("range query failed: %v", err)
+	}
+	defer func() { _ = plan3.Close() }()
+	var rangeTags []string
+	for {
+		tup3, err := plan3.Next(ctx)
+		if errors.Is(err, io.EOF) || tup3 == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("range next failed: %v", err)
+		}
+		rangeTags = append(rangeTags, tup3.Values[1].(string))
+	}
+	want := []string{"post-1", "post-2", "post-3", "post-4", "post-5"}
+	if len(rangeTags) != len(want) {
+		t.Fatalf("range query returned %d rows, want %v", len(rangeTags), want)
+	}
+	for i := range want {
+		if rangeTags[i] != want[i] {
+			t.Fatalf("range query returned %v, want %v", rangeTags, want)
+		}
+	}
 }
 
 // Contract: an insert that overflows the root heap page frames every page it
