@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // Contract tests for typed index key encoding:
@@ -94,7 +93,7 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 			"int",
 			KeyMeta{TypeID: encoding.TypeInt},
 			int64(1),
-			page.EncodeInt64KeyBytes(make([]byte, 8), 1),
+			EncodeInt64KeyBytes(make([]byte, 8), 1),
 		},
 		{"double", KeyMeta{TypeID: encoding.TypeDouble}, 1.5, mustDoubleKey(t, 1.5)},
 		{"varchar", KeyMeta{TypeID: encoding.TypeVarchar}, "k", []byte("k")},
@@ -105,13 +104,13 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 			"timestamptz",
 			KeyMeta{TypeID: encoding.TypeTimestampTZ},
 			encoding.TimestampTZ{Nanos: 42},
-			page.EncodeInt64KeyBytes(make([]byte, 8), 42),
+			EncodeInt64KeyBytes(make([]byte, 8), 42),
 		},
 		{
 			"decimal",
 			KeyMeta{TypeID: encoding.TypeDecimal},
 			encoding.Decimal{Unscaled: 7, Scale: 2},
-			page.EncodeInt64KeyBytes(make([]byte, 8), 7),
+			EncodeInt64KeyBytes(make([]byte, 8), 7),
 		},
 		{"blob", KeyMeta{TypeID: encoding.TypeBlob}, []byte{9, 9}, []byte{9, 9}},
 		{"jsonb", KeyMeta{TypeID: encoding.TypeJSONB}, []byte{1}, []byte{1}},
@@ -167,7 +166,7 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 func mustDoubleKey(t *testing.T, val float64) []byte {
 	t.Helper()
 	key := make([]byte, 8)
-	if err := page.EncodeDoubleKeyBytes(key, val); err != nil {
+	if err := EncodeDoubleKeyBytes(key, val); err != nil {
 		t.Fatalf("EncodeDoubleKeyBytes failed: %v", err)
 	}
 	return key

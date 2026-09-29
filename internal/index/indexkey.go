@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // KeyMeta carries the typed facts key encoding needs from a column: its type
@@ -33,7 +32,8 @@ var ErrUnsupportedIndexType = errors.New("unsupported index key type")
 // return is false and no key is produced. It is defined on KeyMeta rather
 // than the executor's column metadata so the index layer stays below exec.
 //
-// Encodings (all byte-comparable, matching page.CompareKeys):
+// Encodings (all byte-comparable; the memcomparable transforms live in
+// keyencoding.go):
 //   - int:        8B sign-flipped big-endian
 //   - double:     8B memcomparable
 //   - varchar:    raw UTF-8 bytes
@@ -55,7 +55,7 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%w: int key from %T", ErrUnsupportedIndexType, val)
 		}
 		key := make([]byte, 8)
-		page.EncodeInt64KeyBytes(key, n)
+		EncodeInt64KeyBytes(key, n)
 		return key, true, nil
 
 	case encoding.TypeDouble:
@@ -64,7 +64,7 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%w: double key from %T", ErrUnsupportedIndexType, val)
 		}
 		key := make([]byte, 8)
-		if err := page.EncodeDoubleKeyBytes(key, f); err != nil {
+		if err := EncodeDoubleKeyBytes(key, f); err != nil {
 			return nil, false, err
 		}
 		return key, true, nil
@@ -99,7 +99,7 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%w: timestamp key from %T", ErrUnsupportedIndexType, val)
 		}
 		key := make([]byte, 8)
-		page.EncodeInt64KeyBytes(key, ts.Nanos)
+		EncodeInt64KeyBytes(key, ts.Nanos)
 		return key, true, nil
 
 	case encoding.TypeDecimal:
@@ -108,7 +108,7 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%w: decimal key from %T", ErrUnsupportedIndexType, val)
 		}
 		key := make([]byte, 8)
-		page.EncodeInt64KeyBytes(key, d.Unscaled)
+		EncodeInt64KeyBytes(key, d.Unscaled)
 		return key, true, nil
 
 	case encoding.TypeBlob, encoding.TypeJSONB:
@@ -130,7 +130,7 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 				return nil, false, fmt.Errorf("%w: enum index %d out of range", ErrUnsupportedIndexType, ev.Index)
 			}
 			key := make([]byte, 2)
-			if err := page.EncodeEnumKeyBytes(key, ev.Index); err != nil {
+			if err := EncodeEnumKeyBytes(key, ev.Index); err != nil {
 				return nil, false, err
 			}
 			return key, true, nil

@@ -10,6 +10,16 @@ import (
 
 var benchSink []page.RowID
 
+func BenchmarkEncodeDoubleKey(b *testing.B) {
+	val := 123.456
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = EncodeDoubleKey(val)
+	}
+}
+
 // benchTree builds a single-column int-key tree populated directly, one entry
 // per row in row order — the state DML key maintenance produces.
 func benchTree(b *testing.B, rows int) *Tree {

@@ -30,7 +30,7 @@ import (
 // filling pages ~4x faster than 8-byte keys.
 func wideKey(i int64) []byte {
 	k := make([]byte, 100)
-	page.EncodeInt64KeyBytes(k, i)
+	EncodeInt64KeyBytes(k, i)
 	return k[:100]
 }
 

@@ -22,7 +22,6 @@ func sentinelPageErr(err error) bool {
 		errors.Is(err, ErrSlotDeleted) ||
 		errors.Is(err, ErrRowTooLarge) ||
 		errors.Is(err, ErrCorruptedPage) ||
-		errors.Is(err, ErrInvalidKeySize) ||
 		errors.Is(err, ErrWrongNodeType) ||
 		errors.Is(err, ErrInvalidNullBitmapSize) ||
 		errors.Is(err, ErrInvalidRowIDSize)

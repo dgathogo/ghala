@@ -23,9 +23,9 @@ import (
 func leafCapacity(t *testing.T) int {
 	t.Helper()
 	bp := page.NewBTreePage(page.PageTypeBTreeLeaf)
-	key := page.EncodeInt64KeyBytes(make([]byte, 8), 0)
+	key := EncodeInt64KeyBytes(make([]byte, 8), 0)
 	for i := 0; ; i++ {
-		page.EncodeInt64KeyBytes(key, int64(i))
+		EncodeInt64KeyBytes(key, int64(i))
 		if _, err := bp.InsertLeaf(key, page.RowID(i+1)); err != nil {
 			if errors.Is(err, page.ErrPageFull) {
 				return i
@@ -53,7 +53,7 @@ func TestIndexTree_SplitsBeyondPageCapacity(t *testing.T) {
 	tree := newTestIndexTree(t, &nextID)
 
 	for i := range total {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}
@@ -68,7 +68,7 @@ func TestIndexTree_SplitsBeyondPageCapacity(t *testing.T) {
 
 	// Every key is still findable after the splits.
 	for i := range total {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		ids, err := tree.LookupAll(key)
 		if err != nil {
 			t.Fatalf("lookup %d failed: %v", i, err)
@@ -124,7 +124,7 @@ func TestIndexTree_DeleteAcrossPages(t *testing.T) {
 	tree := newTestIndexTree(t, &nextID)
 
 	for i := range total {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}
@@ -132,7 +132,7 @@ func TestIndexTree_DeleteAcrossPages(t *testing.T) {
 
 	// Delete from the first page, a middle page, and the last page.
 	for _, i := range []int{0, capacity / 2, total - 1} {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		if err := tree.Delete(key); err != nil {
 			t.Fatalf("delete %d failed: %v", i, err)
 		}
@@ -142,7 +142,7 @@ func TestIndexTree_DeleteAcrossPages(t *testing.T) {
 		t.Fatalf("tree holds %d entries after 3 deletes, want %d", got, total-3)
 	}
 	for _, i := range []int{0, capacity / 2, total - 1} {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		ids, err := tree.LookupAll(key)
 		if err != nil {
 			t.Fatalf("lookup %d failed: %v", i, err)
@@ -160,7 +160,7 @@ func TestIndexTree_FlushLoadRoundTrip(t *testing.T) {
 	tree := newTestIndexTree(t, &nextID)
 
 	for i := range total {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}
@@ -190,7 +190,7 @@ func TestIndexTree_FlushLoadRoundTrip(t *testing.T) {
 		t.Fatalf("loaded tree holds %d entries, want %d", got, total)
 	}
 	for i := range total {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		ids, err := loaded.LookupAll(key)
 		if err != nil {
 			t.Fatalf("loaded lookup %d failed: %v", i, err)
@@ -240,7 +240,7 @@ func TestIndexTree_SplitAllocatorFailure(t *testing.T) {
 
 	var insertErr error
 	for i := range capacity + 10 {
-		key := page.EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
 		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
 			insertErr = err
 			break
