@@ -278,6 +278,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 // varchar keys splits its leaf chain. Close/reopen must restore every row,
 // both chains, and a working cross-page unique constraint.
 func TestMultiPageChains_E2E(t *testing.T) {
+	withoutSync(t)
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "chains.zdb")
 	ctx := context.Background()
@@ -449,6 +450,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 // replay restore a chain truncated before the overflow, silently dropping
 // the overflow rows on the next open.
 func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
+	withoutSync(t)
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "overflow_frames.zdb")
 	ctx := context.Background()
