@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // Recovery performs two-pass crash recovery over a WAL buffer.
@@ -148,4 +151,65 @@ func (r *Recovery) ShouldReplay(frame *Frame, pageLSN uint32) bool {
 		return false
 	}
 	return frame.IsPageWrite() && frame.LSN() > pageLSN
+}
+
+// Redo executes Pass 2 (Redo) using this recovery analysis, replaying committed
+// Page Write frames into storage. A frame is skipped if its LSN <= target page's
+// embedded Page LSN. Replay stops on torn or corrupted frames. Returns the count
+// of replayed pages.
+func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
+	if len(walBuf) < WALFrameHeaderSize || io == nil {
+		return 0, nil
+	}
+
+	replayedCount := 0
+	buf := page.GetBuffer()
+	defer page.PutBuffer(buf)
+
+	offset := 0
+	for offset+WALFrameHeaderSize <= len(walBuf) {
+		var frame Frame
+		if err := frame.Decode(walBuf[offset:]); err != nil {
+			break // torn or corrupted frame stops replay
+		}
+
+		if frame.IsPageWrite() && r.IsCommitted(frame.TxID()) {
+			pageID := frame.PageID()
+			var diskLSN uint32
+
+			if err := io.ReadPage(pageID, buf[:]); err == nil {
+				if curSP, wrapErr := page.WrapSlottedPage(buf[:]); wrapErr == nil {
+					diskLSN = curSP.PageLSN()
+				}
+			}
+
+			if r.ShouldReplay(&frame, diskLSN) {
+				payloadStart := offset + WALFrameHeaderSize
+				payloadEnd := payloadStart + int(frame.PayloadLength())
+				if payloadEnd <= len(walBuf) {
+					payload := walBuf[payloadStart:payloadEnd]
+					if err := io.WritePage(pageID, payload); err != nil {
+						return replayedCount, err
+					}
+					replayedCount++
+				}
+			}
+		}
+
+		offset += frame.TotalSize()
+	}
+
+	return replayedCount, nil
+}
+
+// Replay executes Pass 1 (Analysis) and Pass 2 (Redo) over a WAL buffer,
+// replaying committed Page Write frames into storage. Uncommitted transactions
+// lacking a Commit Mark are discarded. Replay is skipped if the target page
+// already has an embedded Page LSN >= frame LSN. Returns the count of replayed pages.
+func Replay(walBuf []byte, io storage.IO) (int, error) {
+	if len(walBuf) < WALFrameHeaderSize || io == nil {
+		return 0, nil
+	}
+	rec := AnalyzeWAL(walBuf)
+	return rec.Redo(walBuf, io)
 }

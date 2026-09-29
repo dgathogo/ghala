@@ -1,11 +1,13 @@
 package wal
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage/iotest"
 )
 
 // buildWALBuffer appends the given (frame, payload) pairs into a single WAL buffer.
@@ -242,5 +244,62 @@ func TestWALRecovery_RecoverWALFile(t *testing.T) {
 	}
 	if fi.Size() != int64(len(validBuf)) {
 		t.Errorf("file size on disk = %d, expected %d", fi.Size(), len(validBuf))
+	}
+}
+
+func TestWALRecovery_Replay(t *testing.T) {
+	// 1. Nil / short input handling
+	if n, err := Replay(nil, nil); err != nil || n != 0 {
+		t.Fatalf("Replay(nil, nil) = %d, %v; expected 0, nil", n, err)
+	}
+	fio := iotest.NewFaultIO()
+	if n, err := Replay([]byte("short"), fio); err != nil || n != 0 {
+		t.Fatalf("Replay(short, fio) = %d, %v; expected 0, nil", n, err)
+	}
+
+	// 2. Build a WAL with:
+	// - Tx 1: committed, page 10 write (payload of page.PageSize)
+	// - Tx 2: uncommitted, page 11 write
+	// - Tx 3: committed, page 12 write (with LSN=3, but page 12 already has LSN=5 on disk)
+	p10 := page.NewSlottedPage(page.PageTypeHeap)
+	f1 := NewFrame(1, 1, 10, FrameTypePageWrite, page.PageSize)
+	f1Commit := NewFrame(2, 1, InvalidPageIDMarker, FrameTypeCommitMark, 0)
+
+	f2 := NewFrame(3, 2, 11, FrameTypePageWrite, page.PageSize) // uncommitted
+
+	p12 := page.NewSlottedPage(page.PageTypeHeap)
+	f3 := NewFrame(4, 3, 12, FrameTypePageWrite, page.PageSize)
+	f3Commit := NewFrame(5, 3, InvalidPageIDMarker, FrameTypeCommitMark, 0)
+
+	walBuf := buildWALBuffer([]struct {
+		frame   *Frame
+		payload []byte
+	}{
+		{frame: f1, payload: p10.Data()},
+		{frame: f1Commit, payload: nil},
+		{frame: f2, payload: make([]byte, page.PageSize)},
+		{frame: f3, payload: p12.Data()},
+		{frame: f3Commit, payload: nil},
+	})
+
+	// Pre-seed disk: page 12 already has LSN 10 (newer than frame LSN 4)
+	existingP12 := page.NewSlottedPage(page.PageTypeHeap)
+	existingP12.SetPageLSN(10)
+	_ = fio.WritePage(12, existingP12.Data())
+
+	replayed, err := Replay(walBuf, fio)
+	if err != nil {
+		t.Fatalf("Replay failed: %v", err)
+	}
+	if replayed != 1 {
+		t.Fatalf("replayed count = %d, expected 1 (only page 10)", replayed)
+	}
+
+	// 3. Write failure propagates
+	fioFail := iotest.NewFaultIO()
+	fioFail.FailAllWrites = true
+	_, err = Replay(walBuf, fioFail)
+	if !errors.Is(err, iotest.ErrInjected) {
+		t.Fatalf("expected ErrInjected, got %v", err)
 	}
 }

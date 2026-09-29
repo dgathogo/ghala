@@ -74,54 +74,6 @@ func (c *Catalog) AddTableDDL(
 	return tbl, nil
 }
 
-// ReplayCatalogWAL scans a WAL buffer and replays committed Page Write frames into storage.
-// Uncommitted transactions lacking a Commit Mark are discarded. Replay is skipped if the target page
-// already has an embedded Page LSN >= frame LSN. Returns the count of replayed pages.
-func ReplayCatalogWAL(walBuf []byte, io storage.IO) (int, error) {
-	if len(walBuf) < wal.WALFrameHeaderSize || io == nil {
-		return 0, nil
-	}
-
-	// Pass 1: Analysis - scan WAL and identify committed transactions
-	rec := wal.AnalyzeWAL(walBuf)
-	replayedCount := 0
-
-	buf := page.GetBuffer()
-	defer page.PutBuffer(buf)
-
-	// Pass 2: Redo - replay committed Page Write frames
-	offset := 0
-	for offset+wal.WALFrameHeaderSize <= len(walBuf) {
-		var frame wal.Frame
-		if err := frame.Decode(walBuf[offset:]); err != nil {
-			break // torn or corrupted frame stops replay
-		}
-
-		if frame.IsPageWrite() && rec.IsCommitted(frame.TxID()) {
-			pageID := frame.PageID()
-			var diskLSN uint32
-
-			if err := io.ReadPage(pageID, buf[:]); err == nil {
-				if curSP, wrapErr := page.WrapSlottedPage(buf[:]); wrapErr == nil {
-					diskLSN = curSP.PageLSN()
-				}
-			}
-
-			if rec.ShouldReplay(&frame, diskLSN) {
-				payloadStart := offset + wal.WALFrameHeaderSize
-				payloadEnd := payloadStart + int(frame.PayloadLength())
-				if payloadEnd <= len(walBuf) {
-					payload := walBuf[payloadStart:payloadEnd]
-					if err := io.WritePage(pageID, payload); err != nil {
-						return replayedCount, err
-					}
-					replayedCount++
-				}
-			}
-		}
-
-		offset += frame.TotalSize()
-	}
-
-	return replayedCount, nil
-}
+// ReplayCatalogWAL delegates to wal.Replay; retained as an alias for tests
+// and benchmarks that invoke replay through the catalog package.
+var ReplayCatalogWAL = wal.Replay

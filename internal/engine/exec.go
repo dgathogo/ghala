@@ -550,10 +550,11 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 		// The engine-assigned ID seeds the transaction so concurrent
 		// transactions never share a WAL TxID.
 		t := txn.NewTransactionWithID(tl, txID)
-		if err := t.Begin(); err == nil {
-			txnCtx = t
-			txID = t.TxID()
+		if err := t.Begin(); err != nil {
+			return nil, err
 		}
+		txnCtx = t
+		txID = t.TxID()
 	}
 	return &Tx{
 		db:   db,

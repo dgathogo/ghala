@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/storage/iotest"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 // Contract: if WAL replay fails at open (e.g. storage write errors mid-replay),
@@ -34,13 +34,13 @@ func TestOpen_FailsLoudWhenWALReplayFails(t *testing.T) {
 	}
 
 	// Route the open-time replay through storage whose writes all fail.
-	orig := replayCatalog
-	replayCatalog = func(data []byte, io storage.IO) (int, error) {
+	orig := replayWAL
+	replayWAL = func(data []byte, io storage.IO) (int, error) {
 		fio := iotest.NewFaultIO()
 		fio.FailAllWrites = true
-		return catalog.ReplayCatalogWAL(data, fio)
+		return wal.Replay(data, fio)
 	}
-	defer func() { replayCatalog = orig }()
+	defer func() { replayWAL = orig }()
 
 	_, err = Open(dbPath)
 	if err == nil {

@@ -38,8 +38,6 @@ func (tx *Tx) Commit() error {
 		if err := tx.txn.Commit(); err != nil {
 			return err
 		}
-	} else if tx.db != nil && tx.db.walWriter != nil {
-		_ = tx.db.walWriter.Commit(tx.txID)
 	}
 
 	// Post-commit hooks run only after the commit mark is durable. A crash
