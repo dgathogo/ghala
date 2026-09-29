@@ -22,12 +22,16 @@ jobs:
 
       - name: Run Go Tests with Coverage
         run: |
-          # -race detects data races in concurrent code
-          go test -race -v -coverprofile=coverage.out -covermode=atomic ./...
+          # -race detects data races in concurrent code.
+          # -coverpkg=./... attributes coverage across package boundaries, so
+          # functions exercised only by higher layers (e.g. catalog via exec)
+          # are counted instead of reported as uncovered.
+          go test -race -v -coverpkg=./... -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Filter Out Generated Files
         run: |
-          grep -v "\.pb\.go" coverage.out | grep -v "docs/" > coverage.filtered.out || true
+          # Exclude generated code, docs, and the untested dev dashboard tool.
+          grep -v "\.pb\.go" coverage.out | grep -v "docs/" | grep -v "scripts/" > coverage.filtered.out || true
 
       - name: Check Coverage Threshold
         run: |
