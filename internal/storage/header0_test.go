@@ -28,10 +28,6 @@ func TestHeader0Constants(t *testing.T) {
 	if FileVersion != 2 {
 		t.Fatalf("expected FileVersion to be 2, got %d", FileVersion)
 	}
-
-	if CatalogRootPageID != 2 {
-		t.Fatalf("expected CatalogRootPageID to be 2, got %d", CatalogRootPageID)
-	}
 }
 
 func TestHeader0_NewDefault(t *testing.T) {
@@ -45,15 +41,6 @@ func TestHeader0_NewDefault(t *testing.T) {
 	}
 	if h.PageSize != page.PageSize {
 		t.Errorf("expected page size %d, got %d", page.PageSize, h.PageSize)
-	}
-	if h.CatalogRootID != CatalogRootPageID {
-		t.Errorf("expected catalog root id %d, got %d", CatalogRootPageID, h.CatalogRootID)
-	}
-	if h.CatalogRevision != 0 {
-		t.Errorf("expected catalog revision 0, got %d", h.CatalogRevision)
-	}
-	if h.CatalogRootLSN != 0 {
-		t.Errorf("expected catalog root LSN 0, got %d", h.CatalogRootLSN)
 	}
 	if h.FreelistHead != 0 {
 		t.Errorf("expected freelist head 0, got %d", h.FreelistHead)
@@ -82,16 +69,16 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 					'Z', 'E', 'N', 'I', 'T', 'H', 'D', 'B',
 					'_', 'S', 'Q', 'L', '_', 'G', 'O', '_',
 				},
-				Version:         FileVersion,
-				PageSize:        page.PageSize,
-				CatalogRootID:   page.ID(2),
-				CatalogRevision: 42,
-				CatalogRootLSN:  1024,
-				FreelistHead:    page.ID(15),
-				TotalPageCount:  page.ID(100),
-				CheckpointLSN:   2048,
-				NextUserPageID:  77,
-				Reserved2:       [8]byte{1, 2, 3, 4, 5, 6, 7, 8},
+				Version:        FileVersion,
+				PageSize:       page.PageSize,
+				FreelistHead:   page.ID(15),
+				TotalPageCount: page.ID(100),
+				CheckpointLSN:  2048,
+				NextUserPageID: 77,
+				Reserved: [24]byte{
+					1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+					13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+				},
 			},
 		},
 	}
@@ -126,15 +113,6 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 			if decoded.PageSize != tt.header.PageSize {
 				t.Errorf("page size mismatch: expected %d, got %d", tt.header.PageSize, decoded.PageSize)
 			}
-			if decoded.CatalogRootID != tt.header.CatalogRootID {
-				t.Errorf("catalog root mismatch: expected %d, got %d", tt.header.CatalogRootID, decoded.CatalogRootID)
-			}
-			if decoded.CatalogRevision != tt.header.CatalogRevision {
-				t.Errorf("revision mismatch: expected %d, got %d", tt.header.CatalogRevision, decoded.CatalogRevision)
-			}
-			if decoded.CatalogRootLSN != tt.header.CatalogRootLSN {
-				t.Errorf("root LSN mismatch: expected %d, got %d", tt.header.CatalogRootLSN, decoded.CatalogRootLSN)
-			}
 			if decoded.FreelistHead != tt.header.FreelistHead {
 				t.Errorf("freelist head mismatch: expected %d, got %d", tt.header.FreelistHead, decoded.FreelistHead)
 			}
@@ -148,8 +126,8 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 				t.Errorf("next user page watermark mismatch: expected %d, got %d",
 					tt.header.NextUserPageID, decoded.NextUserPageID)
 			}
-			if decoded.Reserved2 != tt.header.Reserved2 {
-				t.Errorf("reserved2 mismatch: expected %v, got %v", tt.header.Reserved2, decoded.Reserved2)
+			if decoded.Reserved != tt.header.Reserved {
+				t.Errorf("reserved mismatch: expected %v, got %v", tt.header.Reserved, decoded.Reserved)
 			}
 			if decoded.Checksum != tt.header.Checksum {
 				t.Errorf("checksum mismatch: expected 0x%08x, got 0x%08x", tt.header.Checksum, decoded.Checksum)
@@ -161,8 +139,6 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	// Verify strict byte offsets
 	h := NewDefaultHeader0()
-	h.CatalogRevision = 0x12345678
-	h.CatalogRootLSN = 0x9abcdef0
 	h.FreelistHead = page.ID(0x01020304)
 	h.TotalPageCount = page.ID(0x05060708)
 	h.CheckpointLSN = 0x090a0b0c
@@ -184,46 +160,30 @@ func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	if binary.LittleEndian.Uint16(buf[18:20]) != page.PageSize {
 		t.Errorf("offset 18-19: page size mismatch %d", binary.LittleEndian.Uint16(buf[18:20]))
 	}
-	// Bytes 20-23: uint32 CatalogRootID (CatalogRootPageID) Little Endian
-	if binary.LittleEndian.Uint32(buf[20:24]) != CatalogRootPageID {
-		t.Errorf("offset 20-23: catalog root mismatch %d", binary.LittleEndian.Uint32(buf[20:24]))
-	}
-	// Bytes 24-27: uint32 CatalogRevision Little Endian
-	if binary.LittleEndian.Uint32(buf[24:28]) != 0x12345678 {
-		t.Errorf("offset 24-27: revision mismatch 0x%x", binary.LittleEndian.Uint32(buf[24:28]))
-	}
-	// Bytes 28-31: uint32 CatalogRootLSN Little Endian
-	if binary.LittleEndian.Uint32(buf[28:32]) != 0x9abcdef0 {
-		t.Errorf("offset 28-31: root LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[28:32]))
-	}
-	// Bytes 32-35: uint32 Checksum (must match manual CRC32 with bytes 32-35 zeroed)
-	storedCRC := binary.LittleEndian.Uint32(buf[32:36])
+	// Bytes 20-23: uint32 Checksum (must match manual CRC32 with bytes 20-23 zeroed)
+	storedCRC := binary.LittleEndian.Uint32(buf[20:24])
 	checkBuf := make([]byte, Header0Size)
 	copy(checkBuf, buf)
-	binary.LittleEndian.PutUint32(checkBuf[32:36], 0)
+	binary.LittleEndian.PutUint32(checkBuf[20:24], 0)
 	expectedCRC := crc32.ChecksumIEEE(checkBuf)
 	if storedCRC != expectedCRC {
-		t.Errorf("offset 32-35: checksum mismatch, stored 0x%08x, expected 0x%08x", storedCRC, expectedCRC)
+		t.Errorf("offset 20-23: checksum mismatch, stored 0x%08x, expected 0x%08x", storedCRC, expectedCRC)
 	}
 
-	// Bytes 36-39: Reserved (zeroed)
-	if binary.LittleEndian.Uint32(buf[36:40]) != 0 {
-		t.Errorf("offset 36-39: reserved not zero: 0x%x", binary.LittleEndian.Uint32(buf[36:40]))
+	// Bytes 24-27: uint32 FreelistHead Little Endian
+	if binary.LittleEndian.Uint32(buf[24:28]) != 0x01020304 {
+		t.Errorf("offset 24-27: freelist head mismatch 0x%x", binary.LittleEndian.Uint32(buf[24:28]))
 	}
-	// Bytes 40-43: uint32 FreelistHead Little Endian
-	if binary.LittleEndian.Uint32(buf[40:44]) != 0x01020304 {
-		t.Errorf("offset 40-43: freelist head mismatch 0x%x", binary.LittleEndian.Uint32(buf[40:44]))
+	// Bytes 28-31: uint32 TotalPageCount Little Endian
+	if binary.LittleEndian.Uint32(buf[28:32]) != 0x05060708 {
+		t.Errorf("offset 28-31: total page count mismatch 0x%x", binary.LittleEndian.Uint32(buf[28:32]))
 	}
-	// Bytes 44-47: uint32 TotalPageCount Little Endian
-	if binary.LittleEndian.Uint32(buf[44:48]) != 0x05060708 {
-		t.Errorf("offset 44-47: total page count mismatch 0x%x", binary.LittleEndian.Uint32(buf[44:48]))
+	// Bytes 32-35: uint32 CheckpointLSN Little Endian
+	if binary.LittleEndian.Uint32(buf[32:36]) != 0x090a0b0c {
+		t.Errorf("offset 32-35: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[32:36]))
 	}
-	// Bytes 48-51: uint32 CheckpointLSN Little Endian
-	if binary.LittleEndian.Uint32(buf[48:52]) != 0x090a0b0c {
-		t.Errorf("offset 48-51: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[48:52]))
-	}
-	// Bytes 52-63: Reserved padding (12 bytes zeroed)
-	for i := 52; i < 64; i++ {
+	// Bytes 40-63: Reserved padding (24 bytes zeroed)
+	for i := 40; i < 64; i++ {
 		if buf[i] != 0 {
 			t.Errorf("offset %d: padding byte not zero: %d", i, buf[i])
 		}
@@ -272,9 +232,9 @@ func TestHeader0_ValidationErrors(t *testing.T) {
 		// Change version to 1 (legacy version rejected)
 		binary.LittleEndian.PutUint16(corruptBuf[16:18], 1)
 		// Recalculate checksum so version check is triggered
-		binary.LittleEndian.PutUint32(corruptBuf[32:36], 0)
+		binary.LittleEndian.PutUint32(corruptBuf[20:24], 0)
 		crc := crc32.ChecksumIEEE(corruptBuf[:Header0Size])
-		binary.LittleEndian.PutUint32(corruptBuf[32:36], crc)
+		binary.LittleEndian.PutUint32(corruptBuf[20:24], crc)
 
 		var dec Header0
 		err := dec.Decode(corruptBuf)
@@ -288,9 +248,9 @@ func TestHeader0_ValidationErrors(t *testing.T) {
 		copy(corruptBuf, validBuf)
 		// Change page size to 4096
 		binary.LittleEndian.PutUint16(corruptBuf[18:20], 4096)
-		binary.LittleEndian.PutUint32(corruptBuf[32:36], 0)
+		binary.LittleEndian.PutUint32(corruptBuf[20:24], 0)
 		crc := crc32.ChecksumIEEE(corruptBuf[:Header0Size])
-		binary.LittleEndian.PutUint32(corruptBuf[32:36], crc)
+		binary.LittleEndian.PutUint32(corruptBuf[20:24], crc)
 
 		var dec Header0
 		err := dec.Decode(corruptBuf)
@@ -326,7 +286,6 @@ func TestHeader0_FileManagerIntegration(t *testing.T) {
 	// Write Page 0
 	h := NewDefaultHeader0()
 	h.TotalPageCount = 5
-	h.CatalogRevision = 3
 
 	buf := make([]byte, page.PageSize)
 	if err := h.Encode(buf); err != nil {
@@ -354,8 +313,5 @@ func TestHeader0_FileManagerIntegration(t *testing.T) {
 
 	if readHeader.TotalPageCount != 5 {
 		t.Errorf("expected TotalPageCount 5, got %d", readHeader.TotalPageCount)
-	}
-	if readHeader.CatalogRevision != 3 {
-		t.Errorf("expected CatalogRevision 3, got %d", readHeader.CatalogRevision)
 	}
 }
