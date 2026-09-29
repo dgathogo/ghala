@@ -13,10 +13,10 @@ import (
 // the set of Transaction IDs that contain a valid Commit Mark (Type 3). If a corrupted or torn
 // frame is encountered, reading stops and the WAL is truncated at that frame offset.
 //
-// Pass 2 (Redo): Replays Page Write (Type 1) and Index Queue Change (Type 5) frames only if
-// their TxID was marked committed in Pass 1. A Page Write frame is skipped if its LSN <= the
-// target page's embedded Page LSN (the page already has a newer state on disk). Uncommitted
-// transactions lacking a Commit Mark are discarded (Crash Rollback).
+// Pass 2 (Redo): Replays Page Write (Type 1) frames only if their TxID was marked committed
+// in Pass 1. A Page Write frame is skipped if its LSN <= the target page's embedded Page LSN
+// (the page already has a newer state on disk). Uncommitted transactions lacking a Commit
+// Mark are discarded (Crash Rollback).
 type Recovery struct {
 	committedTxIDs  []uint32
 	truncatedOffset int64
@@ -140,18 +140,12 @@ func RecoverWALFile(path string) (*Recovery, error) {
 
 // ShouldReplay determines whether a frame should be replayed during Pass 2 (Redo).
 //
-// A frame is replayed only if its TxID was committed in Pass 1. Page Write frames are replayed
-// only when the frame LSN is strictly greater than the target page's embedded Page LSN
-// (avoiding replay over newer disk state). Index Queue Change frames are replayed if committed.
+// A frame is replayed only if its TxID was committed in Pass 1, and only Page Write frames
+// are replayable: they are redone when the frame LSN is strictly greater than the target
+// page's embedded Page LSN (avoiding replay over newer disk state).
 func (r *Recovery) ShouldReplay(frame *Frame, pageLSN uint32) bool {
 	if !r.IsCommitted(frame.TxID()) {
 		return false
 	}
-	if frame.IsPageWrite() {
-		return frame.LSN() > pageLSN
-	}
-	if frame.IsIndexChange() {
-		return true
-	}
-	return false
+	return frame.IsPageWrite() && frame.LSN() > pageLSN
 }

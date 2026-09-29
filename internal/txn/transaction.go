@@ -32,33 +32,18 @@ var (
 	ErrTransactionClosed = errors.New("transaction context is closed")
 )
 
-// TxIndexQueue represents the transaction lifecycle hooks for a deferred index queue.
-type TxIndexQueue interface {
-	SetTxID(txID uint32)
-	Commit(txID uint32) error
-	Rollback() error
-}
-
-// IndexFlusher defines the interface for flushing deferred index changes to the B+Tree
-// before the transaction's Commit Mark is written.
-type IndexFlusher interface {
-	FlushIndexes() error
-}
-
 // Transaction tracks transaction state and enforces strict abort-on-error semantics:
 //
 // On any statement failure, the transaction is automatically marked as aborted (Abort Mark,
 // Type 4) and enters an error state where only ROLLBACK is accepted.
 // ROLLBACK clears the error state, allowing a new transaction to begin.
 type Transaction struct {
-	mu      sync.Mutex
-	tl      *TransactionLog
-	iq      TxIndexQueue
-	flusher IndexFlusher
-	state   TxState
-	txID    uint32
-	seeded  bool
-	closed  bool
+	mu     sync.Mutex
+	tl     *TransactionLog
+	state  TxState
+	txID   uint32
+	seeded bool
+	closed bool
 }
 
 // NewTransaction creates a Transaction bound to the given TransactionLog.
@@ -93,21 +78,6 @@ func (t *Transaction) TxID() uint32 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.txID
-}
-
-// SetIndexQueue associates a TxIndexQueue with this transaction.
-func (t *Transaction) SetIndexQueue(iq TxIndexQueue) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.iq = iq
-}
-
-// SetIndexFlusher sets the IndexFlusher (e.g. *FlushTrigger) that flushes deferred index
-// changes to the B+Tree before the transaction's Commit Mark is written.
-func (t *Transaction) SetIndexFlusher(flusher IndexFlusher) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.flusher = flusher
 }
 
 // IsClosed reports whether the transaction context has been closed.
@@ -146,9 +116,6 @@ func (t *Transaction) Begin() error {
 	if !t.seeded {
 		t.txID++
 	}
-	if t.iq != nil {
-		t.iq.SetTxID(t.txID)
-	}
 	if err := t.tl.Begin(t.txID); err != nil {
 		return err
 	}
@@ -172,9 +139,6 @@ func (t *Transaction) StatementError() error {
 		return ErrNoActiveTransaction
 	}
 
-	if t.iq != nil {
-		_ = t.iq.Rollback()
-	}
 	if err := t.tl.Rollback(t.txID); err != nil {
 		return err
 	}
@@ -191,16 +155,6 @@ func (t *Transaction) commitLocked() error {
 		return ErrNoActiveTransaction
 	}
 
-	if t.iq != nil {
-		if err := t.iq.Commit(t.txID); err != nil {
-			return err
-		}
-	}
-	if t.flusher != nil {
-		if err := t.flusher.FlushIndexes(); err != nil {
-			return err
-		}
-	}
 	if err := t.tl.Commit(t.txID); err != nil {
 		return err
 	}
@@ -229,9 +183,6 @@ func (t *Transaction) Rollback() error {
 	}
 
 	if t.state == TxAborted {
-		if t.iq != nil {
-			_ = t.iq.Rollback()
-		}
 		t.state = TxIdle
 		return nil
 	}
@@ -239,9 +190,6 @@ func (t *Transaction) Rollback() error {
 		return ErrNoActiveTransaction
 	}
 
-	if t.iq != nil {
-		_ = t.iq.Rollback()
-	}
 	if err := t.tl.Rollback(t.txID); err != nil {
 		return err
 	}

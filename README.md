@@ -13,7 +13,7 @@ ZenithDB is a lightweight, zero-dependency, local-first embedded relational data
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native bracket syntax for custom enums (`create enum [...]`), composite types (`create type [...]`), tables (`create table [...]`), and pipelined mutations (`insert`, `update`, `delete`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
-* **Deferred Secondary Indexes:** Asynchronous B+Tree index operations backed by local session queues and WAL-logged change frames.
+* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
 
 ---

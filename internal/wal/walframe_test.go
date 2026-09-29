@@ -21,9 +21,6 @@ func TestWALFrame_Constants(t *testing.T) {
 	if FrameTypeAbortMark != 4 {
 		t.Fatalf("expected FrameTypeAbortMark to be 4, got %d", FrameTypeAbortMark)
 	}
-	if FrameTypeIndexChange != 5 {
-		t.Fatalf("expected FrameTypeIndexChange to be 5, got %d", FrameTypeIndexChange)
-	}
 	if InvalidPageIDMarker != page.ID(0xFFFFFFFF) {
 		t.Fatalf("expected InvalidPageIDMarker to be 0xFFFFFFFF, got %d", InvalidPageIDMarker)
 	}
@@ -61,12 +58,10 @@ func TestWALFrame_TypePredicates(t *testing.T) {
 		page   bool
 		commit bool
 		abort  bool
-		index  bool
 	}{
-		{name: "page write", ftype: FrameTypePageWrite, page: true, commit: false, abort: false, index: false},
-		{name: "commit mark", ftype: FrameTypeCommitMark, page: false, commit: true, abort: false, index: false},
-		{name: "abort mark", ftype: FrameTypeAbortMark, page: false, commit: false, abort: true, index: false},
-		{name: "index change", ftype: FrameTypeIndexChange, page: false, commit: false, abort: false, index: true},
+		{name: "page write", ftype: FrameTypePageWrite, page: true, commit: false, abort: false},
+		{name: "commit mark", ftype: FrameTypeCommitMark, page: false, commit: true, abort: false},
+		{name: "abort mark", ftype: FrameTypeAbortMark, page: false, commit: false, abort: true},
 	}
 
 	for _, tc := range tests {
@@ -80,9 +75,6 @@ func TestWALFrame_TypePredicates(t *testing.T) {
 			}
 			if frame.IsAbortMark() != tc.abort {
 				t.Errorf("IsAbortMark = %v, expected %v", frame.IsAbortMark(), tc.abort)
-			}
-			if frame.IsIndexChange() != tc.index {
-				t.Errorf("IsIndexChange = %v, expected %v", frame.IsIndexChange(), tc.index)
 			}
 		})
 	}

@@ -32,8 +32,6 @@ func TestTelemetrySnapshotCollection(t *testing.T) {
 	col.DecActiveTx()
 	col.RecordLockConflict()
 	col.RecordBTreeSplit()
-	col.SetIndexQueuePending(42)
-	col.RecordIndexQueueFlushed(10)
 	col.RecordError()
 
 	snap := col.Snapshot()
@@ -67,12 +65,6 @@ func TestTelemetrySnapshotCollection(t *testing.T) {
 	}
 	if snap.BTreeNodeSplitsTotal != 1 {
 		t.Errorf("BTreeNodeSplitsTotal got %d, want 1", snap.BTreeNodeSplitsTotal)
-	}
-	if snap.IndexQueuePending != 42 {
-		t.Errorf("IndexQueuePending got %d, want 42", snap.IndexQueuePending)
-	}
-	if snap.IndexQueueFlushedTotal != 10 {
-		t.Errorf("IndexQueueFlushedTotal got %d, want 10", snap.IndexQueueFlushedTotal)
 	}
 	if snap.ErrorsTotal != 1 {
 		t.Errorf("ErrorsTotal got %d, want 1", snap.ErrorsTotal)

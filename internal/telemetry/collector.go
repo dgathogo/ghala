@@ -19,8 +19,6 @@ type Collector struct {
 	transactionsActive         atomic.Int32
 	lockConflictsTotal         atomic.Uint64
 	btreeNodeSplitsTotal       atomic.Uint64
-	indexQueuePending          atomic.Uint64
-	indexQueueFlushedTotal     atomic.Uint64
 	errorsTotal                atomic.Uint64
 }
 
@@ -76,14 +74,6 @@ func (c *Collector) RecordBTreeSplit() {
 	c.btreeNodeSplitsTotal.Add(1)
 }
 
-func (c *Collector) SetIndexQueuePending(count uint64) {
-	c.indexQueuePending.Store(count)
-}
-
-func (c *Collector) RecordIndexQueueFlushed(count uint64) {
-	c.indexQueueFlushedTotal.Add(count)
-}
-
 func (c *Collector) RecordError() {
 	c.errorsTotal.Add(1)
 }
@@ -100,8 +90,6 @@ func (c *Collector) Reset() {
 	c.transactionsActive.Store(0)
 	c.lockConflictsTotal.Store(0)
 	c.btreeNodeSplitsTotal.Store(0)
-	c.indexQueuePending.Store(0)
-	c.indexQueueFlushedTotal.Store(0)
 	c.errorsTotal.Store(0)
 }
 
@@ -129,8 +117,6 @@ func (c *Collector) Snapshot() Snapshot {
 		TransactionsActive:         uint32(activeTx),
 		LockConflictsTotal:         c.lockConflictsTotal.Load(),
 		BTreeNodeSplitsTotal:       c.btreeNodeSplitsTotal.Load(),
-		IndexQueuePending:          c.indexQueuePending.Load(),
-		IndexQueueFlushedTotal:     c.indexQueueFlushedTotal.Load(),
 		ErrorsTotal:                c.errorsTotal.Load(),
 		GCAllocationsBytes:         m.Alloc,
 		GoroutinesActive:           activeGoroutines,

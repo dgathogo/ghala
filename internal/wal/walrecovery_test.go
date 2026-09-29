@@ -142,22 +142,6 @@ func TestWALRecovery_ShouldReplayUncommitted(t *testing.T) {
 	}
 }
 
-func TestWALRecovery_ShouldReplayIndexChange(t *testing.T) {
-	// Committed index change frame -> replay (no page LSN check)
-	indexChange := NewFrame(100, 10, InvalidPageIDMarker, FrameTypeIndexChange, 0)
-	rec := recoveryWithCommittedTxID(10)
-
-	if !rec.ShouldReplay(indexChange, 0) {
-		t.Error("committed index change frame should replay")
-	}
-
-	// Uncommitted index change -> discard
-	uncommittedIndex := NewFrame(101, 99, InvalidPageIDMarker, FrameTypeIndexChange, 0)
-	if rec.ShouldReplay(uncommittedIndex, 0) {
-		t.Error("uncommitted index change should not replay")
-	}
-}
-
 func TestWALRecovery_ShouldReplayNonDataFrame(t *testing.T) {
 	// Commit/Abort marks are never replayed as data
 	commitMark := NewFrame(100, 10, InvalidPageIDMarker, FrameTypeCommitMark, 0)

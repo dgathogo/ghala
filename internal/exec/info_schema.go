@@ -266,8 +266,6 @@ func (p *CatalogTableProvider) buildTelemetryTable() *TableData {
 		{"transactions_active", int64(snap.TransactionsActive), "gauge"},
 		{"lock_conflicts_total", safeInt64(snap.LockConflictsTotal), "counter"},
 		{"btree_node_splits_total", safeInt64(snap.BTreeNodeSplitsTotal), "counter"},
-		{"index_queue_pending", safeInt64(snap.IndexQueuePending), "gauge"},
-		{"index_queue_flushed_total", safeInt64(snap.IndexQueueFlushedTotal), "counter"},
 		{"errors_total", safeInt64(snap.ErrorsTotal), "counter"},
 		{"gc_allocations_bytes", safeInt64(snap.GCAllocationsBytes), "gauge"},
 		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},

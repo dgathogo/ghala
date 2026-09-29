@@ -8,6 +8,10 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
+// TODO(wal): audit numeric literals vs named constants across code and comments
+// (frame types 1/3/4, page-type fields, sys-page IDs, row tags). Call sites use
+// names today; prose comments still hardcode numbers, which renumbering or
+// extension would silently stale. Decide a convention and sweep once.
 const (
 	// WALFrameHeaderSize is the fixed size in bytes of a WAL frame header.
 	WALFrameHeaderSize = 24
@@ -21,10 +25,8 @@ const (
 	// FrameTypeAbortMark identifies an Abort Mark frame.
 	FrameTypeAbortMark uint16 = 4
 
-	// FrameTypeIndexChange identifies an Index Queue Change frame.
-	FrameTypeIndexChange uint16 = 5
-
-	// InvalidPageIDMarker is the Page ID value used for Index Change / Commit markers.
+	// InvalidPageIDMarker is the Page ID value used for frames that target no
+	// page (commit/abort markers).
 	InvalidPageIDMarker page.ID = 0xFFFFFFFF
 )
 
@@ -116,9 +118,6 @@ func (f *Frame) IsCommitMark() bool { return f.frameType == FrameTypeCommitMark 
 // IsAbortMark reports whether the frame is an Abort Mark.
 func (f *Frame) IsAbortMark() bool { return f.frameType == FrameTypeAbortMark }
 
-// IsIndexChange reports whether the frame is an Index Queue Change.
-func (f *Frame) IsIndexChange() bool { return f.frameType == FrameTypeIndexChange }
-
 // computeChecksum computes the CRC32-IEEE checksum over the 24-byte header (with bytes 16-19
 // zeroed) plus the payload, without mutating the buffer or allocating memory.
 func computeWALFrameChecksum(buf, payload []byte) uint32 {
@@ -167,7 +166,7 @@ func (f *Frame) Decode(buf []byte) error {
 
 	frameType := binary.LittleEndian.Uint16(buf[12:14])
 	if frameType != FrameTypePageWrite && frameType != FrameTypeCommitMark &&
-		frameType != FrameTypeAbortMark && frameType != FrameTypeIndexChange {
+		frameType != FrameTypeAbortMark {
 		return ErrInvalidFrameType
 	}
 
