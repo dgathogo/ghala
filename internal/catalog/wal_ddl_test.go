@@ -133,9 +133,9 @@ func TestCatalogWAL_CrashRecoveryReplaysCommittedDDL(t *testing.T) {
 		t.Fatalf("read WAL failed: %v", err)
 	}
 
-	replayed, err := ReplayCatalogWAL(walData, fm)
+	replayed, err := wal.Replay(walData, fm)
 	if err != nil {
-		t.Fatalf("ReplayCatalogWAL failed: %v", err)
+		t.Fatalf("wal.Replay failed: %v", err)
 	}
 	if replayed < 2 {
 		t.Errorf("expected at least 2 replayed pages (Page 2 & 3), got %d", replayed)
@@ -198,9 +198,9 @@ func TestCatalogWAL_CrashRecoveryDiscardsUncommittedDDL(t *testing.T) {
 		t.Fatalf("read WAL failed: %v", err)
 	}
 
-	replayed, err := ReplayCatalogWAL(walData, fm)
+	replayed, err := wal.Replay(walData, fm)
 	if err != nil {
-		t.Fatalf("ReplayCatalogWAL failed: %v", err)
+		t.Fatalf("wal.Replay failed: %v", err)
 	}
 	if replayed != 0 {
 		t.Errorf("expected 0 replayed pages for uncommitted transaction, got %d", replayed)
@@ -247,9 +247,9 @@ func TestCatalogWAL_LSNCheckSkipsOlderWALFrames(t *testing.T) {
 	}
 
 	// Replay must skip the frame because disk LSN (50) >= frame LSN (~1)
-	replayed, err := ReplayCatalogWAL(walData, fm)
+	replayed, err := wal.Replay(walData, fm)
 	if err != nil {
-		t.Fatalf("ReplayCatalogWAL failed: %v", err)
+		t.Fatalf("wal.Replay failed: %v", err)
 	}
 	if replayed != 0 {
 		t.Errorf("expected 0 replayed pages because disk state is newer, got %d", replayed)
@@ -259,9 +259,9 @@ func TestCatalogWAL_LSNCheckSkipsOlderWALFrames(t *testing.T) {
 func TestCatalogWAL_TornWALBuffer(t *testing.T) {
 	// Truncated WAL buffer with cap == len
 	tornWAL := make([]byte, 10)
-	replayed, err := ReplayCatalogWAL(tornWAL, nil)
+	replayed, err := wal.Replay(tornWAL, nil)
 	if err != nil {
-		t.Errorf("ReplayCatalogWAL should handle torn buffer without error, got %v", err)
+		t.Errorf("wal.Replay should handle torn buffer without error, got %v", err)
 	}
 	if replayed != 0 {
 		t.Errorf("replayed = %d, expected 0", replayed)

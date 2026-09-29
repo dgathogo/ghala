@@ -26,7 +26,7 @@ var walBufferPool = sync.Pool{
 var ErrWALClosed = errors.New("WAL writer is closed")
 
 // Writer appends WAL frames to a companion `<dbname>.wal` file and enforces the
-// durability guarantee: a transaction is committed if and only if a Commit Mark (Type 3)
+// durability guarantee: a transaction is committed if and only if a Commit Mark (FrameTypeCommitMark)
 // frame is written and flushed with fsync.
 type Writer struct {
 	mu     sync.Mutex
@@ -153,7 +153,7 @@ func encodeMarkerFrame(buf []byte, lsn, txID uint32, frameType uint16) {
 	binary.LittleEndian.PutUint32(buf[16:20], crc)
 }
 
-// Commit writes a Commit Mark (Type 3) frame for the given transaction and fsyncs the
+// Commit writes a Commit Mark (FrameTypeCommitMark) frame for the given transaction and fsyncs the
 // WAL file to make the commit durable.
 func (w *Writer) Commit(txID uint32) error {
 	w.mu.Lock()
@@ -188,7 +188,7 @@ func (w *Writer) Commit(txID uint32) error {
 	return nil
 }
 
-// Abort writes an Abort Mark (Type 4) frame for the given transaction.
+// Abort writes an Abort Mark (FrameTypeAbortMark) frame for the given transaction.
 func (w *Writer) Abort(txID uint32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

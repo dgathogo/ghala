@@ -12,8 +12,8 @@ var ErrWrongNodeType = errors.New("operation not valid for this B+Tree node type
 
 // BTreePage wraps a slotted page as a B+Tree index page.
 //
-// Interior Nodes (Type 3): array of (Key, Child Page ID) pairs.
-// Leaf Nodes (Type 2): array of (Key, RowID) pairs, with Next/Prev Leaf Page ID pointers
+// Interior Nodes (PageTypeBTreeInterior): array of (Key, Child Page ID) pairs.
+// Leaf Nodes (PageTypeBTreeLeaf): array of (Key, RowID) pairs, with Next/Prev Leaf Page ID pointers
 // for O(1) directional range scans.
 //
 // Entry payload layout (fixed suffix, no length prefix):

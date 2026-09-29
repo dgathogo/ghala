@@ -10,7 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// Contract: when a page write fails mid-replay, ReplayCatalogWAL must return
+// Contract: when a page write fails mid-replay, wal.Replay must return
 // the error (not swallow it) and report the pages persisted before the failure,
 // so callers can refuse to continue from a partially recovered file.
 
@@ -41,7 +41,7 @@ func TestCatalogWAL_ReplayWriteFailurePropagates(t *testing.T) {
 	// Fail the second page write: the first page must already be persisted.
 	fio := iotest.NewFaultIO()
 	fio.WritePageFailOn = []int{2}
-	replayed, err := ReplayCatalogWAL(walData, fio)
+	replayed, err := wal.Replay(walData, fio)
 	if !errors.Is(err, iotest.ErrInjected) {
 		t.Fatalf("expected injected write failure to propagate, got %v", err)
 	}

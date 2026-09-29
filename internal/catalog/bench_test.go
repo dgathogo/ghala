@@ -323,7 +323,7 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	}
 }
 
-func BenchmarkCatalogWAL_ReplayCatalogWAL(b *testing.B) {
+func BenchmarkCatalogWAL_Replay(b *testing.B) {
 	dir := b.TempDir()
 	dbPath := filepath.Join(dir, "replay.db")
 	walPath := filepath.Join(dir, "replay.db.wal")
@@ -360,7 +360,7 @@ func BenchmarkCatalogWAL_ReplayCatalogWAL(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		replayed, err := ReplayCatalogWAL(walData, fm)
+		replayed, err := wal.Replay(walData, fm)
 		if err != nil || replayed == 0 {
 			b.Fatal(err)
 		}

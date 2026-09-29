@@ -47,6 +47,11 @@ const (
 
 	// TypeComposite represents a flattened user-defined composite type.
 	TypeComposite TypeID = 11
+
+	// FirstUserTypeID is the minimum TypeID value assigned to user-defined
+	// types (enums and composite types). TypeIDs below it are reserved for
+	// base system types.
+	FirstUserTypeID TypeID = 100
 )
 
 // Fixed byte sizes for ZenithDB primitive types.

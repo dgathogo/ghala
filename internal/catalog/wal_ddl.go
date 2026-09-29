@@ -10,9 +10,9 @@ import (
 //
 // Protocol:
 //  1. Mutates in-memory catalog descriptors.
-//  2. Serializes modified catalog heap pages (Page 2 sys_tables, Page 3 sys_columns).
-//  3. Appends Page Write frames (Type 1) to the WAL.
-//  4. Appends a Commit Mark (Type 3) and fsyncs the WAL for durability — unless
+//  2. Serializes modified catalog heap pages (SysTablesPageID, SysColumnsPageID).
+//  3. Appends Page Write frames (wal.FrameTypePageWrite) to the WAL.
+//  4. Appends a Commit Mark (wal.FrameTypeCommitMark) and fsyncs the WAL for durability — unless
 //     deferCommit is set, in which case the enclosing transaction's own Commit/Rollback
 //     writes the terminal mark and in-place page flushes are deferred with it.
 //  5. Opportunistically flushes modified pages to main database storage if io is non-nil.
@@ -35,7 +35,7 @@ func (c *Catalog) AddTableDDL(
 		return nil, err
 	}
 
-	// Write Page 2 (sys_tables) frame to WAL
+	// Write sys_tables (SysTablesPageID) frame to WAL
 	p2 := pages[SysTablesPageID]
 	frame2 := wal.NewFrame(0, txID, page.ID(SysTablesPageID), wal.FrameTypePageWrite, page.PageSize)
 	lsn2, err := w.AppendFrame(frame2, p2.Data())
@@ -44,7 +44,7 @@ func (c *Catalog) AddTableDDL(
 	}
 	p2.SetPageLSN(lsn2)
 
-	// Write Page 3 (sys_columns) frame to WAL
+	// Write sys_columns (SysColumnsPageID) frame to WAL
 	p3 := pages[SysColumnsPageID]
 	frame3 := wal.NewFrame(0, txID, page.ID(SysColumnsPageID), wal.FrameTypePageWrite, page.PageSize)
 	lsn3, err := w.AppendFrame(frame3, p3.Data())
@@ -73,7 +73,3 @@ func (c *Catalog) AddTableDDL(
 
 	return tbl, nil
 }
-
-// ReplayCatalogWAL delegates to wal.Replay; retained as an alias for tests
-// and benchmarks that invoke replay through the catalog package.
-var ReplayCatalogWAL = wal.Replay

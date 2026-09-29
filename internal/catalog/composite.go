@@ -1,11 +1,11 @@
 package catalog
 
 import (
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// FirstUserTypeID is the initial TypeID assigned to user-defined types.
-const FirstUserTypeID TypeID = 100
+const FirstUserTypeID = encoding.FirstUserTypeID
 
 // FieldID identifies a field within a composite type. IDs are 1-based,
 // assigned in declaration order at create time, and stable for the type's

@@ -207,7 +207,7 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			off += n
 
 		default:
-			// Enum types: either generic TypeEnum or specific user TypeID >= 100
+			// Enum types: either generic TypeEnum or specific user TypeID >= FirstUserTypeID
 			ev, ok := v.(EnumValue)
 			if !ok {
 				return 0, fmt.Errorf("%w: column %d expected EnumValue, got %T", ErrTypeMismatch, i, v)

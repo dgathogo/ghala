@@ -8,10 +8,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// TODO(wal): audit numeric literals vs named constants across code and comments
-// (frame types 1/3/4, page-type fields, sys-page IDs, row tags). Call sites use
-// names today; prose comments still hardcode numbers, which renumbering or
-// extension would silently stale. Decide a convention and sweep once.
 const (
 	// WALFrameHeaderSize is the fixed size in bytes of a WAL frame header.
 	WALFrameHeaderSize = 24

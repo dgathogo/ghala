@@ -35,7 +35,7 @@ var (
 // Transaction tracks transaction state and enforces strict abort-on-error semantics:
 //
 // On any statement failure, the transaction is automatically marked as aborted (Abort Mark,
-// Type 4) and enters an error state where only ROLLBACK is accepted.
+// FrameTypeAbortMark) and enters an error state where only ROLLBACK is accepted.
 // ROLLBACK clears the error state, allowing a new transaction to begin.
 type Transaction struct {
 	mu     sync.Mutex
@@ -123,7 +123,7 @@ func (t *Transaction) Begin() error {
 	return nil
 }
 
-// StatementError is invoked on any statement failure. It appends an Abort Mark (Type 4) and
+// StatementError is invoked on any statement failure. It appends an Abort Mark (FrameTypeAbortMark) and
 // enters the error state where only ROLLBACK is accepted.
 func (t *Transaction) StatementError() error {
 	t.mu.Lock()

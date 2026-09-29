@@ -811,7 +811,7 @@ func serializeRow(table *TableData, values []any) ([]byte, error) {
 
 			// Convert string to EnumValue if column is an enum
 			encoded := val
-			if (typeID >= 100 || typeID == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
+			if (typeID >= encoding.FirstUserTypeID || typeID == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
 				if str, ok := val.(string); ok {
 					foundIdx := -1
 					for idx, v := range cm.EnumValues {

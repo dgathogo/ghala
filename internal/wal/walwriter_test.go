@@ -86,7 +86,7 @@ func TestWALWriter_CommitFsync(t *testing.T) {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
 
-	// Commit writes a Commit Mark (Type 3) and fsyncs
+	// Commit writes a Commit Mark (FrameTypeCommitMark) and fsyncs
 	if err := w.Commit(42); err != nil {
 		t.Fatalf("Commit failed: %v", err)
 	}

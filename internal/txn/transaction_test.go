@@ -68,7 +68,7 @@ func TestSession_StatementErrorEntersErrorState(t *testing.T) {
 		t.Error("expected IsInErrorState after StatementError")
 	}
 
-	// An Abort Mark (Type 4) must have been appended
+	// An Abort Mark (FrameTypeAbortMark) must have been appended
 	if w.LSN() != lsnBefore+1 {
 		t.Errorf("LSN = %d, expected %d (abort mark appended)", w.LSN(), lsnBefore+1)
 	}

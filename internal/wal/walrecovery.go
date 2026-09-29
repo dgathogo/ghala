@@ -13,10 +13,10 @@ import (
 // Recovery performs two-pass crash recovery over a WAL buffer.
 //
 // Pass 1 (Analysis): Scans the WAL sequentially, verifying CRC32-IEEE checksums, and builds
-// the set of Transaction IDs that contain a valid Commit Mark (Type 3). If a corrupted or torn
+// the set of Transaction IDs that contain a valid Commit Mark (FrameTypeCommitMark). If a corrupted or torn
 // frame is encountered, reading stops and the WAL is truncated at that frame offset.
 //
-// Pass 2 (Redo): Replays Page Write (Type 1) frames only if their TxID was marked committed
+// Pass 2 (Redo): Replays Page Write (FrameTypePageWrite) frames only if their TxID was marked committed
 // in Pass 1. A Page Write frame is skipped if its LSN <= the target page's embedded Page LSN
 // (the page already has a newer state on disk). Uncommitted transactions lacking a Commit
 // Mark are discarded (Crash Rollback).

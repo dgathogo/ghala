@@ -57,7 +57,7 @@ func TestTransactionLog_RollbackAppendOnly(t *testing.T) {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
 
-	// Rollback appends an Abort Mark (Type 4)
+	// Rollback appends an Abort Mark (FrameTypeAbortMark)
 	if err := tl.Rollback(7); err != nil {
 		t.Fatalf("Rollback failed: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestTransactionLog_Commit(t *testing.T) {
 		t.Fatalf("Commit failed: %v", err)
 	}
 
-	// Commit appends a Commit Mark (Type 3) and fsyncs
+	// Commit appends a Commit Mark (FrameTypeCommitMark) and fsyncs
 	if w.LSN() != 2 {
 		t.Errorf("LSN = %d, expected 2", w.LSN())
 	}

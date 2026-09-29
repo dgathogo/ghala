@@ -85,7 +85,7 @@ func validateAndConvertValueInternal(meta ColumnMeta, val any, isUpdate bool) (a
 			)
 		}
 	}
-	if (targetType >= 100 || targetType == encoding.TypeEnum) && len(meta.EnumValues) > 0 {
+	if (targetType >= encoding.FirstUserTypeID || targetType == encoding.TypeEnum) && len(meta.EnumValues) > 0 {
 		switch v := val.(type) {
 		case encoding.EnumValue:
 			if targetType != encoding.TypeEnum && v.TypeID != targetType {

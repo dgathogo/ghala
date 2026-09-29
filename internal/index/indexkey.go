@@ -19,9 +19,10 @@ type KeyMeta struct {
 	EnumValues []string
 }
 
-// EnumTypeIDFloor is the smallest user-declared enum TypeID. Values at or
-// above it are enum types keyed by declaration-order index.
-const EnumTypeIDFloor = 100
+// EnumTypeIDFloor is the smallest user-declared enum TypeID, matching
+// encoding.FirstUserTypeID. Values at or above it are enum types keyed by
+// declaration-order index.
+const EnumTypeIDFloor = encoding.FirstUserTypeID
 
 // ErrUnsupportedIndexType indicates a value type has no order-preserving key
 // encoding.

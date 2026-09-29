@@ -860,7 +860,7 @@ func encodeSysIndexesRow(
 		buf = buf[:rowLen]
 	}
 
-	buf[0] = 0x02 // v2: carries the indexed column path
+	buf[0] = sysRowTagV2 // carries the indexed column path
 	buf[1] = 0x00
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
@@ -882,10 +882,7 @@ func encodeSysIndexesRow(
 func decodeSysIndexesRow(
 	row []byte,
 ) (indexID, tableID uint32, name []byte, rootPageID uint32, isUnique bool, column []byte, err error) {
-	if len(row) < 29 {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
-	}
-	if row[0] != 0x01 && row[0] != 0x02 {
+	if len(row) < 29 || row[0] != sysRowTagV2 {
 		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
 	}
 
@@ -906,16 +903,14 @@ func decodeSysIndexesRow(
 	isUnique = row[28] == 0x01
 
 	name = row[29 : 29+nameLen]
-	if row[0] == 0x02 {
-		if len(row) < 31+nameLen {
-			return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
-		}
-		colLen := int(binary.LittleEndian.Uint16(row[29+nameLen : 31+nameLen]))
-		if len(row) < 31+nameLen+colLen {
-			return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
-		}
-		column = row[31+nameLen : 31+nameLen+colLen]
+	if len(row) < 31+nameLen {
+		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
 	}
+	colLen := int(binary.LittleEndian.Uint16(row[29+nameLen : 31+nameLen]))
+	if len(row) < 31+nameLen+colLen {
+		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+	}
+	column = row[31+nameLen : 31+nameLen+colLen]
 	return indexID, tableID, name, rootPageID, isUnique, column, nil
 }
 
