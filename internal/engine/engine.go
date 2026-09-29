@@ -60,6 +60,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	var checkpointer *wal.Checkpointer
 	var headerRef *storage.Header0
 	var durableWatermark uint32
+	var filePageCount uint32
 	var startTxID uint32 = 1
 
 	if targetPath != ":memory:" {
@@ -74,6 +75,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			_ = fm.Close()
 			return nil, err
 		}
+		filePageCount = uint32(pageCount)
 
 		h0 := storage.NewDefaultHeader0()
 		if pageCount == 0 {
@@ -358,7 +360,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		stmtCache:      make(map[string]*prql.PipelineStmt, 64),
 		stmtListCache:  make(map[string][]prql.Statement, 64),
 	}
-	for _, pg := range rederiveOrphans(watermark, referenced) {
+	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
 		db.orphans.Orphan(pg)
 	}
 	// Wire loaded tables and index trees to the engine's page allocator for

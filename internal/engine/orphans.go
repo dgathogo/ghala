@@ -86,12 +86,17 @@ func sweepCandidates(orphans []uint32, referenced map[uint32]struct{}) []uint32 
 // the allocation watermark that the catalog does not reference is an orphan.
 // This makes the sweep idempotent across crashes — a page missed because the
 // process died before its sweep is re-derived and re-swept at the next
-// checkpoint. The scan is capped so a corrupt watermark cannot stall reopen.
-func rederiveOrphans(watermark uint32, referenced map[uint32]struct{}) []uint32 {
+// checkpoint. The scan is bounded by the file's actual page count (pages beyond
+// it do not exist) and by rederiveScanLimit, so a corrupt watermark cannot
+// stall reopen or trigger a huge sweep.
+func rederiveOrphans(watermark, pageCount uint32, referenced map[uint32]struct{}) []uint32 {
 	if watermark <= firstRootPageID {
 		return nil
 	}
 	limit := watermark
+	if pageCount > 0 && limit > pageCount {
+		limit = pageCount
+	}
 	if limit-firstRootPageID > rederiveScanLimit {
 		limit = firstRootPageID + rederiveScanLimit
 	}
