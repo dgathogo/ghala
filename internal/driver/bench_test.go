@@ -73,8 +73,18 @@ func BenchmarkDriverScanStruct(b *testing.B) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, _ = db.Exec(`create table users [ id: int64, name: string, location.street: string, location.zip: int64 ]`)
-	_, _ = db.Exec(`insert users [ { id: 1, name: "Alice", location.street: "Main St", location.zip: 94105 } ]`)
+	_, err = db.Exec(`create type Address [ street: string, zip: int64 ]`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, err = db.Exec(`create table users [ id: int64, name: string, location: Address ]`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, err = db.Exec(`insert users [ { id: 1, name: "Alice", location.street: "Main St", location.zip: 94105 } ]`)
+	if err != nil {
+		b.Fatal(err)
+	}
 
 	b.ResetTimer()
 	b.ReportAllocs()

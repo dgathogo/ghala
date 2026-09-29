@@ -8,8 +8,20 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
+
+// pageIO exposes the database's page I/O as a storage.IO interface, preserving a
+// true nil for in-memory databases. Passing a nil *storage.FileManager directly
+// into a storage.IO parameter would yield a non-nil interface holding a nil
+// pointer, defeating the exec layer's nil checks and dereferencing nil on write.
+func (db *Database) pageIO() storage.IO {
+	if db.fm == nil {
+		return nil
+	}
+	return db.fm
+}
 
 func checkContext(ctx context.Context) error {
 	if ctx == nil {
@@ -204,7 +216,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			})
 		}
 
-		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		ddl.NextPageID = db.allocateUserPage
 		ddl.DeferCommit = currentTx != nil
 		if err := ddl.Execute(s); err != nil {
@@ -312,7 +324,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				droppedName = drop.Name
 			}
 		}
-		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.fm, txID)
+		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		dropDDL.Provider = db.provider
 		dropDDL.DeferCommit = currentTx != nil
 		dropDDL.NextPageID = db.allocateUserPage
