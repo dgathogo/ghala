@@ -30,7 +30,9 @@ jobs:
 
       - name: Filter Out Generated Files
         run: |
-          # Exclude generated code, docs, and the untested dev dashboard tool.
+          # Exclude generated code, docs, and dev-only tooling (scripts/): its
+          # remainder is side-effectful main()/browser/subprocess orchestration,
+          # which is exercised by tests but not meaningful to gate on coverage.
           grep -v "\.pb\.go" coverage.out | grep -v "docs/" | grep -v "scripts/" > coverage.filtered.out || true
 
       - name: Check Coverage Threshold

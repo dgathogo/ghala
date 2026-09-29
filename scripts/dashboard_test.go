@@ -1,0 +1,158 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestRenderDashboardSmoke exercises the full render path the way main() does,
+// against a profile directory populated with every report the dashboard embeds.
+func TestRenderDashboardSmoke(t *testing.T) {
+	dir := t.TempDir()
+
+	reports := map[string]string{
+		"benchmarks.txt":      "BenchmarkCatalogInsert-8   1000000   1024 ns/op",
+		"cpu.txt":             "flat  flat%   sum%        cum   cum%\n 50.00% 50.00%  Foo",
+		"alloc-space.txt":     "1.50MB 100% 100% 1.50MB 100% Foo",
+		"alloc-count.txt":     "1000 100% 100% 1000 100% Foo",
+		"escape-analysis.txt": "foo.go:10:2: x does not escape",
+		"tests.txt":           "ok  github.com/dgathogo/zenithdb/internal/catalog  0.512s",
+	}
+	for name, content := range reports {
+		writeTestFile(t, filepath.Join(dir, name), content)
+	}
+
+	cfg := serverConfig{
+		profileDir: dir,
+		mainPort:   getFreePort(0),
+		cpuPort:    getFreePort(0),
+		memPort:    getFreePort(0),
+		tracePort:  getFreePort(0),
+		hasCPU:     true,
+		hasMem:     true,
+		hasTrace:   true,
+	}
+
+	rec := httptest.NewRecorder()
+	renderDashboard(rec, cfg)
+
+	res := rec.Result()
+	defer func() { _ = res.Body.Close() }()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", res.StatusCode, http.StatusOK)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want %q", ct, "text/html; charset=utf-8")
+	}
+
+	body := rec.Body.String()
+	checks := []struct {
+		name string
+		want string
+	}{
+		{"dir name", filepath.Base(dir)},
+		{"closing html marker", "</html>"},
+		{"cpu flamegraph url", fmt.Sprintf("http://127.0.0.1:%d/ui/flamegraph", cfg.cpuPort)},
+		{"memory flamegraph url", fmt.Sprintf("http://127.0.0.1:%d/ui/flamegraph", cfg.memPort)},
+		{"trace url", fmt.Sprintf("http://127.0.0.1:%d", cfg.tracePort)},
+	}
+	for name, content := range reports {
+		checks = append(checks, struct {
+			name string
+			want string
+		}{name + " report", content})
+	}
+
+	for _, c := range checks {
+		if !strings.Contains(body, c.want) {
+			t.Errorf("dashboard body missing %s: want substring %q", c.name, c.want)
+		}
+	}
+}
+
+// TestRenderDashboardMissingReports ensures a bare profile directory still
+// renders a complete page rather than erroring or truncating the template.
+func TestRenderDashboardMissingReports(t *testing.T) {
+	cfg := serverConfig{profileDir: t.TempDir()}
+
+	rec := httptest.NewRecorder()
+	renderDashboard(rec, cfg)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "</html>") {
+		t.Error("dashboard body is not a complete HTML document")
+	}
+}
+
+func TestReadFileSafe(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "present.txt")
+	writeTestFile(t, present, "hello")
+
+	if got := readFileSafe(present); got != "hello" {
+		t.Errorf("readFileSafe(present) = %q, want %q", got, "hello")
+	}
+	if got := readFileSafe(filepath.Join(dir, "absent.txt")); got != "" {
+		t.Errorf("readFileSafe(absent) = %q, want empty string", got)
+	}
+}
+
+func TestGetFreePort(t *testing.T) {
+	if port := getFreePort(0); port <= 0 || port > 65535 {
+		t.Fatalf("getFreePort(0) = %d, want a valid ephemeral port", port)
+	}
+
+	// An already-bound preferred port must not be handed back; the call falls
+	// back to an ephemeral allocation instead.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	occupied := l.Addr().(*net.TCPAddr).Port
+	fallback := getFreePort(occupied)
+	if fallback <= 0 || fallback > 65535 {
+		t.Errorf("getFreePort(occupied) = %d, want a valid fallback port", fallback)
+	}
+	if fallback == occupied {
+		t.Errorf("getFreePort(%d) returned the occupied port", occupied)
+	}
+}
+
+func TestFindLatestProfileDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	if got := findLatestProfileDir(); got != "." {
+		t.Errorf("findLatestProfileDir() with no profiles = %q, want %q", got, ".")
+	}
+
+	older := "profile-20260101-000000"
+	newer := "profile-20260102-000000"
+	for _, name := range []string{older, newer} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+	}
+
+	if got := findLatestProfileDir(); got != newer {
+		t.Errorf("findLatestProfileDir() = %q, want newest %q", got, newer)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
