@@ -17,11 +17,6 @@ type Rows struct {
 	closed bool
 }
 
-// NewRows wraps a Volcano operator plan into driver.Rows.
-func NewRows(plan exec.Operator) *Rows {
-	return NewRowsWithContext(context.Background(), plan)
-}
-
 // NewRowsWithContext wraps a Volcano operator plan into driver.Rows with context tracking.
 func NewRowsWithContext(ctx context.Context, plan exec.Operator) *Rows {
 	return &Rows{

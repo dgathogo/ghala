@@ -251,18 +251,6 @@ func (sp *SlottedPage) putSlot(index uint16, slot Slot) {
 	binary.LittleEndian.PutUint16(sp.data[offset+2:offset+4], slot.Length)
 }
 
-// GetSlot retrieves the slot metadata at the given index.
-func (sp *SlottedPage) GetSlot(index uint16) (Slot, error) {
-	if index >= sp.SlotCount() {
-		return Slot{}, ErrInvalidSlotIndex
-	}
-	slot := sp.getSlot(index)
-	if slot.Offset == 0 && slot.Length == 0 {
-		return Slot{}, ErrSlotDeleted
-	}
-	return slot, nil
-}
-
 // Get returns a subslice to the payload data for the specified slot with zero allocations.
 func (sp *SlottedPage) Get(index uint16) ([]byte, error) {
 	if index >= sp.SlotCount() {

@@ -108,17 +108,6 @@ func (er *EpochReclaimer) MinActiveEpoch() uint64 {
 	return minActive
 }
 
-// ActiveReaderCount returns the count of currently registered active readers.
-func (er *EpochReclaimer) ActiveReaderCount() int {
-	count := 0
-	for _, r := range er.readers {
-		if r.Load() > 0 {
-			count++
-		}
-	}
-	return count
-}
-
 // Retire places an old Buffer into the retirement queue at the current global epoch.
 func (er *EpochReclaimer) Retire(buf *Buffer) {
 	if buf == nil {
