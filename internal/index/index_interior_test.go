@@ -170,11 +170,14 @@ func assertInteriorStructure(t *testing.T, tree *Tree, exact bool) {
 	}
 }
 
-// assertLookupParity checks descent-based LookupAll against a full chain scan
-// for every probe key.
+// assertLookupParity checks descent-based LookupAll against a full chain scan.
+// The chain scan is O(entries) per probe, so large probe sets are sampled evenly
+// (always covering the tail, where callers append boundary keys) to keep the
+// check sub-quadratic.
 func assertLookupParity(t *testing.T, tree *Tree, probes [][]byte) {
 	t.Helper()
-	for i, key := range probes {
+	check := func(i int) {
+		key := probes[i]
 		want := bruteForceLookup(t, tree, key)
 		got, err := tree.LookupAll(key)
 		if err != nil {
@@ -187,6 +190,20 @@ func assertLookupParity(t *testing.T, tree *Tree, probes [][]byte) {
 			if got[j] != want[j] {
 				t.Fatalf("probe %d: descent row %d is %d, want %d", i, j, got[j], want[j])
 			}
+		}
+	}
+
+	const maxProbes = 256
+	step := 1
+	if len(probes) > maxProbes {
+		step = (len(probes) + maxProbes - 1) / maxProbes
+	}
+	for i := 0; i < len(probes); i += step {
+		check(i)
+	}
+	for i := max(0, len(probes)-4); i < len(probes); i++ {
+		if i%step != 0 {
+			check(i)
 		}
 	}
 }
