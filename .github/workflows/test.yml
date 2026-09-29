@@ -56,3 +56,24 @@ jobs:
         with:
           name: coverage-report
           path: coverage.filtered.out
+
+  fuzz-corpus:
+    name: Verify Fuzz Corpora
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Replay committed fuzz corpora
+        run: |
+          # Runs every Fuzz* target against its seed corpus and the committed
+          # testdata/fuzz entries (no fuzzing). Catches a regression a change
+          # reintroduces, without paying nightly fuzz cost. Use scripts/fuzz.sh
+          # locally to actually explore.
+          go test -run='^Fuzz' ./...
