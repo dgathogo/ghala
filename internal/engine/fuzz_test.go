@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // FuzzRecoverDatabase drives the real corruption attack surface end to end:
@@ -22,7 +24,13 @@ import (
 // open/query/remove cycle.
 func FuzzRecoverDatabase(f *testing.F) {
 	dbImage, walImage := buildRecoverySeed(f)
+
+	// Recovery does not exercise durability, so disable fsync on the database and
+	// WAL files: Close otherwise fsyncs on every exec, dominating the run.
+	origSync := storage.SyncFile
+	storage.SyncFile = func(*os.File) error { return nil }
 	f.Cleanup(func() {
+		storage.SyncFile = origSync
 		if recoverFuzzDir != "" {
 			_ = os.RemoveAll(recoverFuzzDir)
 		}

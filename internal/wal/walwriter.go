@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // MaxWALFrameSize is the maximum size of a WAL frame (WALFrameHeaderSize header + page.PageSize payload).
@@ -71,7 +72,7 @@ func OpenWriter(path string) (*Writer, error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("truncate torn WAL: %w", err)
 		}
-		if err := f.Sync(); err != nil {
+		if err := storage.SyncFile(f); err != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("sync truncated WAL: %w", err)
 		}
@@ -181,7 +182,7 @@ func (w *Writer) Commit(txID uint32) error {
 	w.offset += int64(WALFrameHeaderSize)
 
 	// fsync makes the commit durable
-	if err := w.file.Sync(); err != nil {
+	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("fsync WAL on commit: %w", err)
 	}
 
@@ -233,7 +234,7 @@ func (w *Writer) Truncate(offset int64) error {
 	if err := w.file.Truncate(offset); err != nil {
 		return fmt.Errorf("truncate WAL to offset %d: %w", offset, err)
 	}
-	if err := w.file.Sync(); err != nil {
+	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("sync WAL after truncate: %w", err)
 	}
 
@@ -261,7 +262,7 @@ func (w *Writer) Sync() error {
 		return ErrWALClosed
 	}
 
-	if err := w.file.Sync(); err != nil {
+	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("fsync WAL: %w", err)
 	}
 	return nil

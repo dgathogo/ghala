@@ -129,9 +129,9 @@ func RecoverWALFile(path string) (*Recovery, error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("truncate WAL file: %w", err)
 		}
-		if err := f.Sync(); err != nil {
+		if err := storage.SyncFile(f); err != nil {
 			_ = f.Close()
-			return nil, fmt.Errorf("sync truncated WAL file: %w", err)
+			return nil, fmt.Errorf("sync truncated WAL: %w", err)
 		}
 		if err := f.Close(); err != nil {
 			return nil, fmt.Errorf("close truncated WAL file: %w", err)

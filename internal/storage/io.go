@@ -25,6 +25,11 @@ var (
 	ErrFileTooLarge = errors.New("database file size exceeds max 32-bit page limit")
 )
 
+// SyncFile fsyncs a file handle. It is a package-level variable so tests that do
+// not exercise durability (e.g. recovery fuzzing) can substitute a no-op and
+// avoid fsync cost. Production always uses the real os.File.Sync.
+var SyncFile = func(f *os.File) error { return f.Sync() }
+
 // SafePageCount converts a byte file size to a 32-bit page count safely without integer overflow.
 func SafePageCount(size int64) (page.ID, error) {
 	if size < 0 {
@@ -166,7 +171,7 @@ func (fm *FileManager) Sync() error {
 		return ErrFileClosed
 	}
 
-	if err := fm.file.Sync(); err != nil {
+	if err := SyncFile(fm.file); err != nil {
 		return fmt.Errorf("sync file: %w", err)
 	}
 	return nil
