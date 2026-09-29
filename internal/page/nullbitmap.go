@@ -8,7 +8,7 @@ const (
 	// MaxLeafFields is the maximum number of leaf columns supported by a single row header.
 	MaxLeafFields = 256
 
-	// MaxNullBitmapBytes is the maximum null bitmap size in bytes (ceil(256/8) = 32).
+	// MaxNullBitmapBytes is the maximum null bitmap size in bytes (ceil(MaxLeafFields/8)).
 	MaxNullBitmapBytes = (MaxLeafFields + 7) / 8
 )
 

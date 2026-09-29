@@ -10,11 +10,11 @@ const (
 	// RowIDSize is the fixed size in bytes of an on-disk/in-memory 64-bit RowID.
 	RowIDSize = 8
 
-	// BackPointerSize is the 6-byte size of a forwarding back-pointer (uint32 Page ID + uint16 Slot Index).
+	// BackPointerSize is the size in bytes of a forwarding back-pointer (uint32 Page ID + uint16 Slot Index).
 	BackPointerSize = 6
 )
 
-// ErrInvalidRowIDSize indicates a buffer is smaller than the required 8 bytes for RowID or 6 bytes for BackPointer.
+// ErrInvalidRowIDSize indicates a buffer is smaller than the required RowIDSize for RowID or BackPointerSize for BackPointer.
 var ErrInvalidRowIDSize = errors.New("buffer size is smaller than required rowid size")
 
 // RowID represents a fixed 64-bit record identifier in ZenithDB.

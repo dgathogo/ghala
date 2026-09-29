@@ -20,9 +20,9 @@ const (
 	// CatalogRootPageID is the fixed page ID for the system catalog root (sys_tables).
 	CatalogRootPageID = 2
 
-	// ReservedPageCount is the total number of reserved system pages (Pages 0-6: Page 0 Header,
-	// Page 1 Catalog Root, Pages 2-6 System Catalog Tables: sys_tables, sys_columns, sys_indexes,
-	// sys_types, sys_enums).
+	// ReservedPageCount is the total number of reserved system pages: the Page 0
+	// header, then the system catalog tables starting at CatalogRootPageID
+	// (sys_tables, sys_columns, sys_indexes, sys_types, sys_enums).
 	ReservedPageCount ID = 7
 
 	// FirstUserPageID is the first Page ID available for user table and index allocations.
@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	// ErrInvalidMagic indicates the file does not start with ZENITHDB_SQL_GO_v1.
+	// ErrInvalidMagic indicates the file does not start with ZENITHDB_SQL_GO_.
 	ErrInvalidMagic = errors.New("invalid page 0 magic bytes")
 
 	// ErrInvalidVersion indicates an unsupported database file version.
@@ -45,10 +45,10 @@ var (
 
 // Header0 represents the 64-byte fixed Page 0 root header of a ZenithDB database file.
 type Header0 struct {
-	Magic           [16]byte // Bytes 0–15: Magic string "ZENITHDB_SQL_GO_v1"
-	Version         uint16   // Bytes 16–17: File version (1)
-	PageSize        uint16   // Bytes 18–19: Page size in bytes (8192)
-	CatalogRootID   ID       // Bytes 20–23: Catalog root page ID (fixed at 2)
+	Magic           [16]byte // Bytes 0–15: Magic string (MagicString)
+	Version         uint16   // Bytes 16–17: File version (FileVersion)
+	PageSize        uint16   // Bytes 18–19: Page size in bytes (PageSize)
+	CatalogRootID   ID       // Bytes 20–23: Catalog root page ID (CatalogRootPageID)
 	CatalogRevision uint32   // Bytes 24–27: Monotonically increasing revision counter
 	CatalogRootLSN  uint32   // Bytes 28–31: Last checkpointed WAL frame sequence number for catalog root
 	Checksum        uint32   // Bytes 32–35: CRC32-IEEE checksum (with bytes 32-35 zeroed during calculation)
@@ -67,7 +67,7 @@ func NewDefaultHeader0() Header0 {
 	h.Version = FileVersion
 	h.PageSize = PageSize
 	h.CatalogRootID = CatalogRootPageID
-	h.TotalPageCount = ReservedPageCount // Pages 0-6 are reserved system pages
+	h.TotalPageCount = ReservedPageCount // reserved system pages below FirstUserPageID
 	return h
 }
 

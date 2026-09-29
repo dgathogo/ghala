@@ -48,10 +48,10 @@ type Slot struct {
 	Length uint16
 }
 
-// SlottedPage wraps an 8192-byte page buffer implementing slotted page architecture.
+// SlottedPage wraps a PageSize-byte page buffer implementing slotted page architecture.
 //
-// Header (24 Bytes Little-Endian):
-//   - Bytes 0-1:   Page Type (1 = Heap, 2 = BTree Leaf, 3 = BTree Interior, 4 = Freelist)
+// Header (SlottedHeaderSize Bytes Little-Endian):
+//   - Bytes 0-1:   Page Type (PageTypeHeap, PageTypeBTreeLeaf, PageTypeBTreeInterior, PageTypeFreelist)
 //   - Bytes 2-3:   Slot Count (N)
 //   - Bytes 4-5:   Free Space Pointer (Offset to the end of free contiguous space)
 //   - Bytes 6-7:   Reserved / Alignment padding
@@ -61,10 +61,10 @@ type Slot struct {
 //   - Bytes 20-23: Reserved (uint32)
 //
 // Slot Directory:
-//   - Starts at byte 24, contains N 4-byte slots: [Offset uint16, Length uint16]
+//   - Starts at SlottedHeaderSize, contains N SlotSize-byte slots: [Offset uint16, Length uint16]
 //
 // Payload:
-//   - Grows backward from byte 8191 toward the slot directory.
+//   - Grows backward from the end of the page toward the slot directory.
 type SlottedPage struct {
 	data []byte
 }
@@ -83,11 +83,11 @@ func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
 	sp := &SlottedPage{data: buf[:PageSize]}
 	sp.SetPageType(pageType)
 	sp.SetSlotCount(0)
-	sp.SetFreeSpacePointer(PageSize) // 8192
+	sp.SetFreeSpacePointer(PageSize)
 	return sp, nil
 }
 
-// WrapSlottedPage validates and wraps an existing 8192-byte buffer as a SlottedPage with zero allocations.
+// WrapSlottedPage validates and wraps an existing PageSize-byte buffer as a SlottedPage with zero allocations.
 func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
 	if len(buf) < PageSize {
 		return nil, ErrInvalidPageSize
@@ -112,14 +112,14 @@ func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
 	return sp, nil
 }
 
-// NewSlottedPage allocates a new in-memory 8KB SlottedPage.
+// NewSlottedPage allocates a new in-memory SlottedPage.
 func NewSlottedPage(pageType uint16) *SlottedPage {
 	buf := make([]byte, PageSize)
 	sp, _ := InitSlottedPage(buf, pageType)
 	return sp
 }
 
-// Data returns the underlying 8192-byte page slice.
+// Data returns the underlying page-sized slice.
 func (sp *SlottedPage) Data() []byte {
 	return sp.data
 }
@@ -403,7 +403,7 @@ func (sp *SlottedPage) Update(index uint16, payload []byte) error {
 	return nil
 }
 
-// Compact defragments the page by packing live payloads toward byte 8192 and reclaiming dead space.
+// Compact defragments the page by packing live payloads toward the end of the page and reclaiming dead space.
 // Slot indices remain invariant to preserve RowID stability.
 func (sp *SlottedPage) Compact() error {
 	tempBuf := GetBuffer()
@@ -454,7 +454,7 @@ func (sp *SlottedPage) Compact() error {
 	return nil
 }
 
-// Encode writes the full 8192-byte slotted page into dst with zero allocations.
+// Encode writes the full slotted page into dst with zero allocations.
 func (sp *SlottedPage) Encode(dst []byte) error {
 	if len(dst) < PageSize {
 		return ErrInvalidPageSize
@@ -463,7 +463,7 @@ func (sp *SlottedPage) Encode(dst []byte) error {
 	return nil
 }
 
-// Decode loads and validates an 8192-byte slotted page from src with zero allocations.
+// Decode loads and validates a slotted page from src with zero allocations.
 func (sp *SlottedPage) Decode(src []byte) error {
 	if len(src) < PageSize {
 		return ErrInvalidPageSize

@@ -93,7 +93,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 				return nil, err
 			}
 		} else {
-			// Existing database: load catalog from Pages 2-6
+			// Existing database: load catalog from the system catalog pages
 			buf0 := make([]byte, page.PageSize)
 			if err := fm.ReadPage(0, buf0); err != nil {
 				_ = fm.Close()
@@ -544,11 +544,6 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	}
 
 	txID := db.nextTxID.Add(1)
-	var session *wal.Writer // wait, txn.Session
-	var s *wal.Writer
-	_ = s
-	_ = session
-
 	return db.beginTxWithID(txID)
 }
 

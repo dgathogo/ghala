@@ -12,7 +12,7 @@ type Tx struct {
 // Commit commits the transaction.
 func (tx *Tx) Commit() error {
 	if tx.engineTx == nil {
-		return ErrTxClosed
+		return engine.ErrTxClosed
 	}
 	return tx.engineTx.Commit()
 }
@@ -20,7 +20,7 @@ func (tx *Tx) Commit() error {
 // Rollback rolls back the transaction and reverts in-memory mutations.
 func (tx *Tx) Rollback() error {
 	if tx.engineTx == nil {
-		return ErrTxClosed
+		return engine.ErrTxClosed
 	}
 	return tx.engineTx.Rollback()
 }

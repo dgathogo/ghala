@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 var (
@@ -20,12 +22,8 @@ var (
 	ErrEnumTooManyValues = errors.New("enum type exceeds maximum value count")
 )
 
-// EnumNullSentinel is the reserved 16-bit value index marking a NULL enum.
-// It is distinct from the first enum value (index 0).
-const EnumNullSentinel uint16 = 0xFFFF
-
-// maxEnumValues is the maximum number of enum values (sentinel 0xFFFF reserved for NULL).
-const maxEnumValues = int(EnumNullSentinel)
+// maxEnumValues is the maximum number of enum values (sentinel encoding.EnumNullSentinel reserved for NULL).
+const maxEnumValues = int(encoding.EnumNullSentinel)
 
 // EnumTypeSchema defines a user-defined ENUM type schema.
 //
@@ -146,9 +144,9 @@ func (c *Catalog) EnumValueByIndex(typeID, index TypeID) (string, error) {
 }
 
 // ValidateEnumIndex checks whether the given value index is valid for the enum type.
-// The NULL sentinel (0xFFFF) is always valid.
+// The NULL sentinel (encoding.EnumNullSentinel) is always valid.
 func (c *Catalog) ValidateEnumIndex(typeID, index TypeID) error {
-	if index == TypeID(EnumNullSentinel) {
+	if index == TypeID(encoding.EnumNullSentinel) {
 		return nil
 	}
 
@@ -167,11 +165,11 @@ func (c *Catalog) ValidateEnumIndex(typeID, index TypeID) error {
 
 // IsEnumNull reports whether the given 16-bit value index is the NULL sentinel.
 func IsEnumNull(valueIndex uint16) bool {
-	return valueIndex == EnumNullSentinel
+	return valueIndex == encoding.EnumNullSentinel
 }
 
-// EncodeEnum serializes an ENUM value into dst as 2-byte uint16 TypeID + 2-byte
-// uint16 ValueIndex in Little-Endian format. The embedded TypeID is a
+// EncodeEnum serializes an ENUM value into dst as EnumSize bytes (uint16 TypeID +
+// uint16 ValueIndex) in Little-Endian format. The embedded TypeID is a
 // consistency tag; the column schema's TypeID remains authoritative.
 func EncodeEnum(dst []byte, typeID, valueIndex uint16) error {
 	if len(dst) < EnumSize {
@@ -193,7 +191,7 @@ func DecodeEnum(src []byte) (typeID, valueIndex uint16, err error) {
 	return typeID, valueIndex, nil
 }
 
-// encodeSysEnumsRow encodes an enum value row for the sys_enums table (Page 6).
+// encodeSysEnumsRow encodes an enum value row for the sys_enums table (SysEnumsPageID).
 // Layout: 4B header + 16B fixed (type_id 8B, value_index 8B) + var payload (name\0value_string).
 func encodeSysEnumsRow(dst []byte, typeID, valueIndex uint16, enumName, valueString string) []byte {
 	combinedLen := len(enumName) + 1 + len(valueString)
@@ -222,7 +220,7 @@ func encodeSysEnumsRow(dst []byte, typeID, valueIndex uint16, enumName, valueStr
 	return buf
 }
 
-// decodeSysEnumsRow decodes an enum value row from the sys_enums table (Page 6).
+// decodeSysEnumsRow decodes an enum value row from the sys_enums table (SysEnumsPageID).
 func decodeSysEnumsRow(row []byte) (typeID, valueIndex uint16, enumName, valueString string, err error) {
 	if len(row) < 20 {
 		return 0, 0, "", "", ErrCorruptedCatalog

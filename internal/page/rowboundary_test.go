@@ -38,7 +38,7 @@ func TestValidateRowSize(t *testing.T) {
 }
 
 func TestValidateRowSize_Consistency(t *testing.T) {
-	// MaxRowSize (8100) must be strictly less than MaxPayloadSize (8164)
+	// MaxRowSize must be strictly less than MaxPayloadSize
 	if MaxRowSize >= MaxPayloadSize {
 		t.Fatalf("MaxRowSize (%d) must be less than MaxPayloadSize (%d)", MaxRowSize, MaxPayloadSize)
 	}
@@ -85,7 +85,7 @@ func TestValidateRowSize_UpdateBoundary(t *testing.T) {
 }
 
 func TestValidateRowSize_OverflowChainsExcluded(t *testing.T) {
-	// Overflow chain pages are excluded from MVP: a single payload over 8100 bytes
+	// Overflow chain pages are excluded from MVP: a single payload over MaxRowSize
 	// is rejected outright rather than split across pages.
 	sp := NewSlottedPage(PageTypeHeap)
 

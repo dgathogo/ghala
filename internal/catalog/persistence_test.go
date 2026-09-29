@@ -50,13 +50,13 @@ func TestCatalogPersistence_BootstrapRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Page 2 (sys_tables) must have 5 slots (one for each system table)
+	// SysTablesPageID (sys_tables) must have 5 slots (one for each system table)
 	sysTablesPage := pages[SysTablesPageID]
 	if sysTablesPage.SlotCount() != 5 {
-		t.Errorf("sys_tables slot count = %d, expected 5", sysTablesPage.SlotCount())
+		t.Fatalf("sys_tables slot count = %d, expected 5", sysTablesPage.SlotCount())
 	}
 
-	// Page 3 (sys_columns) must have 23 columns total (4 + 6 + 5 + 3 + 4 = 22, let's verify exact count)
+	// SysColumnsPageID (sys_columns) must have 23 columns total (4 + 6 + 5 + 3 + 4 = 22, let's verify exact count)
 	sysColumnsPage := pages[SysColumnsPageID]
 	expectedCols := uint16(len(c.columns))
 	if sysColumnsPage.SlotCount() != expectedCols {

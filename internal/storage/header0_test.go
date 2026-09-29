@@ -56,7 +56,7 @@ func TestHeader0_NewDefault(t *testing.T) {
 	if h.FreelistHead != 0 {
 		t.Errorf("expected freelist head 0, got %d", h.FreelistHead)
 	}
-	if h.TotalPageCount != ReservedPageCount { // Pages 0-6 are reserved system pages
+	if h.TotalPageCount != ReservedPageCount { // reserved system pages below FirstUserPageID
 		t.Errorf("expected total page count %d, got %d", ReservedPageCount, h.TotalPageCount)
 	}
 	if h.CheckpointLSN != 0 {
@@ -174,16 +174,16 @@ func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	if !bytes.Equal(buf[0:16], []byte(MagicString)) {
 		t.Errorf("offset 0-15: magic mismatch %q", buf[0:16])
 	}
-	// Bytes 16-17: uint16 Version (2) Little Endian
-	if binary.LittleEndian.Uint16(buf[16:18]) != 2 {
+	// Bytes 16-17: uint16 Version (FileVersion) Little Endian
+	if binary.LittleEndian.Uint16(buf[16:18]) != FileVersion {
 		t.Errorf("offset 16-17: version mismatch %d", binary.LittleEndian.Uint16(buf[16:18]))
 	}
-	// Bytes 18-19: uint16 PageSize (8192) Little Endian
-	if binary.LittleEndian.Uint16(buf[18:20]) != 8192 {
+	// Bytes 18-19: uint16 PageSize Little Endian
+	if binary.LittleEndian.Uint16(buf[18:20]) != PageSize {
 		t.Errorf("offset 18-19: page size mismatch %d", binary.LittleEndian.Uint16(buf[18:20]))
 	}
-	// Bytes 20-23: uint32 CatalogRootID (2) Little Endian
-	if binary.LittleEndian.Uint32(buf[20:24]) != 2 {
+	// Bytes 20-23: uint32 CatalogRootID (CatalogRootPageID) Little Endian
+	if binary.LittleEndian.Uint32(buf[20:24]) != CatalogRootPageID {
 		t.Errorf("offset 20-23: catalog root mismatch %d", binary.LittleEndian.Uint32(buf[20:24]))
 	}
 	// Bytes 24-27: uint32 CatalogRevision Little Endian

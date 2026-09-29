@@ -3,16 +3,18 @@ package catalog
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Contract tests for the unified type registry.
 //
 // Semantics under test:
-//   - One TypeID space: base types reserved, user types from watermark >= 100.
+//   - One TypeID space: base types reserved, user types from watermark >= encoding.FirstUserTypeID.
 //   - Enums and composites share one case-folded type namespace.
 //   - Base type names are reserved and cannot be shadowed.
 //   - TypeIDs are never reused; dropped types become tombstones.
-//   - Composite field validation: count, unique folded names, known references, depth <= 8.
+//   - Composite field validation: count, unique folded names, known references, depth <= MaxCompositeDepth.
 
 func TestRegistry_BaseTypesReserved(t *testing.T) {
 	c := NewCatalog()
@@ -57,8 +59,8 @@ func TestRegistry_BaseTypesReserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
-	if e.TypeID != FirstUserTypeID {
-		t.Errorf("first user TypeID = %d, want %d", e.TypeID, FirstUserTypeID)
+	if e.TypeID != encoding.FirstUserTypeID {
+		t.Errorf("first user TypeID = %d, want %d", e.TypeID, encoding.FirstUserTypeID)
 	}
 }
 
@@ -69,8 +71,8 @@ func TestRegistry_EnumRegistrationAndCaseFolding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
-	if e.TypeID < FirstUserTypeID {
-		t.Fatalf("enum TypeID %d below user watermark %d", e.TypeID, FirstUserTypeID)
+	if e.TypeID < encoding.FirstUserTypeID {
+		t.Fatalf("enum TypeID %d below user watermark %d", e.TypeID, encoding.FirstUserTypeID)
 	}
 	if e.Name != "userrole" {
 		t.Errorf("stored name must be case-folded, got %q", e.Name)
@@ -188,7 +190,7 @@ func TestRegistry_CompositeFieldValidation(t *testing.T) {
 		t.Errorf("unknown field reference: expected ErrUnknownType, got %v", err)
 	}
 
-	// The internal physical tags (TypeEnum=9, TypeComposite=11) are not valid field types.
+	// The internal physical tags (TypeEnum, TypeComposite) are not valid field types.
 	if _, err := c.AddCompositeType("tagref", []ColumnDef{
 		{Name: "x", TypeID: TypeEnum},
 	}); !errors.Is(err, ErrUnknownType) {
@@ -301,7 +303,7 @@ func TestRegistry_TypeSpaceExhaustion(t *testing.T) {
 func TestRegistry_WatermarkMonotonic(t *testing.T) {
 	c := NewCatalog()
 
-	prev := FirstUserTypeID - 1
+	prev := encoding.FirstUserTypeID - 1
 	for i := range 16 {
 		var id TypeID
 		if i%2 == 0 {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
@@ -22,7 +23,7 @@ func (c *Catalog) SetCreatedAt(t time.Time) {
 }
 
 // SerializePages serializes all in-memory catalog metadata (sys_tables, sys_columns, sys_indexes,
-// sys_types, sys_enums) into 8KB slotted pages for Page IDs 2–6.
+// sys_types, sys_enums) into slotted pages for SysTablesPageID–SysEnumsPageID.
 func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -40,7 +41,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 
 	var rowBuf [512]byte
 
-	// Page 2: sys_tables
+	// SysTablesPageID: sys_tables
 	sysTablesPage := pages[SysTablesPageID]
 	for i := range c.tables {
 		tbl := &c.tables[i]
@@ -54,7 +55,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 3: sys_columns (v2: logical rows, then physical leaf rows)
+	// SysColumnsPageID: sys_columns (logical rows, then physical leaf rows)
 	sysColumnsPage := pages[SysColumnsPageID]
 	for i := range c.columns {
 		col := &c.columns[i]
@@ -71,7 +72,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 4: sys_indexes
+	// SysIndexesPageID: sys_indexes
 	sysIndexesPage := pages[SysIndexesPageID]
 	for i := range c.indexes {
 		idx := &c.indexes[i]
@@ -85,7 +86,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 5: sys_types (v2: composite rows, then sorted tombstone rows)
+	// SysTypesPageID: sys_types (composite rows, then sorted tombstone rows)
 	sysTypesPage := pages[SysTypesPageID]
 	for _, id := range c.typeOrder {
 		entry := c.typesByID[id]
@@ -112,7 +113,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
-	// Page 6: sys_enums (one row per enum value)
+	// SysEnumsPageID: sys_enums (one row per enum value)
 	sysEnumsPage := pages[SysEnumsPageID]
 	for _, id := range c.typeOrder {
 		entry := c.typesByID[id]
@@ -131,7 +132,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	return pages, nil
 }
 
-// Save serializes the catalog and persists Pages 2–6 directly to storage via storage.IO.
+// Save serializes the catalog and persists the system catalog pages directly to storage via storage.IO.
 func (c *Catalog) Save(io storage.IO) error {
 	pages, err := c.SerializePages()
 	if err != nil {
@@ -147,7 +148,7 @@ func (c *Catalog) Save(io storage.IO) error {
 	return nil
 }
 
-// DeserializeCatalog reconstructs an in-memory Catalog from Page 2–6 slotted pages.
+// DeserializeCatalog reconstructs an in-memory Catalog from SysTablesPageID–SysEnumsPageID slotted pages.
 func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	if pages == nil {
 		return nil, ErrCorruptedCatalog
@@ -160,7 +161,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
-	// Load sys_tables (Page 2)
+	// Load sys_tables (SysTablesPageID)
 	sysTablesPage := pages[SysTablesPageID]
 	tableSlots := sysTablesPage.SlotCount()
 
@@ -178,7 +179,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		typesByID:   make(map[TypeID]*typeEntry, 16),
 		typesByName: make(map[string]TypeID, 16),
 		// typeOrder and tombstonedTypeIDs grow lazily on first use.
-		nextTypeID:  int(FirstUserTypeID),
+		nextTypeID:  int(encoding.FirstUserTypeID),
 		nextIndexID: 1,
 	}
 	cat.registerBaseTypes()
@@ -230,7 +231,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
-	// Load sys_columns (Page 3): v2 kind-discriminated rows route logical
+	// Load sys_columns (SysColumnsPageID): kind-discriminated rows route logical
 	// columns and physical leaves into their respective stores.
 	for i := range colSlots {
 		row, err := sysColumnsPage.Get(i)
@@ -321,7 +322,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		tbl.LeafCount = count
 	}
 
-	// Load sys_indexes (Page 4)
+	// Load sys_indexes (SysIndexesPageID)
 	for i := range idxSlots {
 		row, err := sysIndexesPage.Get(i)
 		if err != nil {
@@ -371,7 +372,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		}
 	}
 
-	// Load sys_types (Page 5): v2 rows are composites or tombstones; both
+	// Load sys_types (SysTypesPageID): kind-discriminated rows are composites or tombstones; both
 	// advance the watermark monotonically (type IDs are never reused).
 	sysTypesPage := pages[SysTypesPageID]
 	typesSlots := sysTypesPage.SlotCount()
@@ -410,7 +411,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		return nil, ErrCorruptedCatalog
 	}
 
-	// Load sys_enums (Page 6): one row per enum value, grouped by (typeID, name)
+	// Load sys_enums (SysEnumsPageID): one row per enum value, grouped by (typeID, name)
 	sysEnumsPage := pages[SysEnumsPageID]
 	enumSlots := sysEnumsPage.SlotCount()
 	var enumOrder []TypeID
@@ -467,7 +468,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	return cat, nil
 }
 
-// LoadCatalog reads Pages 2–6 from storage.IO and reconstructs the in-memory catalog.
+// LoadCatalog reads the system catalog pages from storage.IO and reconstructs the in-memory catalog.
 func LoadCatalog(io storage.IO) (*Catalog, error) {
 	pages := make(map[uint32]*page.SlottedPage, 5)
 	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
@@ -503,8 +504,8 @@ func encodeSysTablesRow(
 		buf = buf[:rowLen]
 	}
 
-	// Header: 1B flags (0x01 Live), 1B nulls (0x00), 2B var end-offsets
-	buf[0] = 0x01
+	// Header: 1B tag (sysTablesRowTag), 1B nulls, 2B var end-offsets
+	buf[0] = sysTablesRowTag
 	buf[1] = 0x00
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
@@ -524,7 +525,7 @@ func decodeSysTablesRow(row []byte) (tableID uint32, name []byte, rootPageID uin
 	if len(row) < 30 {
 		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
-	if row[0] != 0x01 {
+	if row[0] != sysTablesRowTag {
 		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
 	}
 
@@ -550,15 +551,16 @@ func decodeSysTablesRow(row []byte) (tableID uint32, name []byte, rootPageID uin
 	return tableID, name, rootPageID, createdTZ, nil
 }
 
-// Catalog row format v2: kind-discriminated rows with a 0x02 tag.
-//   - sys_columns page: kind 1 = logical column, kind 2 = physical leaf column.
-//   - sys_types page: kind 2 = composite type, kind 3 = tombstone (dropped ID).
+// Catalog row format v2: kind-discriminated rows tagged with sysRowTagV2.
+//   - sys_columns page: sysColKindLogical = logical column, sysColKindLeaf = physical leaf column.
+//   - sys_types page: sysTypeKindComposite = composite type, sysTypeKindTombstone = tombstone (dropped ID).
 const (
+	sysTablesRowTag      byte = 0x01
 	sysRowTagV2          byte = 0x02
 	sysColKindLogical    byte = 1
 	sysColKindLeaf       byte = 2
-	sysTypeKindComposite byte = 2
-	sysTypeKindTombstone byte = 3
+	sysTypeKindComposite byte = 1
+	sysTypeKindTombstone byte = 2
 
 	sysColFlagNullable byte = 1 << 0
 	sysColFlagPrimary  byte = 1 << 1

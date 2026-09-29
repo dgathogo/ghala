@@ -12,7 +12,7 @@ const (
 	// RowFormatV2Tag is the 1-byte version tag identifying a v2 row payload.
 	RowFormatV2Tag byte = 0x02
 
-	// MaxRowSize is the maximum binary size of an on-disk row (8100 bytes).
+	// MaxRowSize is the maximum binary size of an on-disk row.
 	MaxRowSize = 8100
 )
 
@@ -20,10 +20,10 @@ var (
 	// ErrCorruptedRow indicates a row payload is malformed, truncated, or contains unexpected trailing bytes.
 	ErrCorruptedRow = errors.New("corrupted row binary payload")
 
-	// ErrRowTooLarge indicates the encoded row exceeds the 8100-byte page boundary limit.
+	// ErrRowTooLarge indicates the encoded row exceeds the MaxRowSize page boundary limit.
 	ErrRowTooLarge = errors.New("row size exceeds page limit (8100 bytes)")
 
-	// ErrUnsupportedRowVersion indicates the row header does not carry the expected 0x02 version tag.
+	// ErrUnsupportedRowVersion indicates the row header does not carry the expected RowFormatV2Tag version tag.
 	ErrUnsupportedRowVersion = errors.New("unsupported row format version")
 
 	// ErrSchemaMismatch indicates the row's physical column count or parent count does not match the schema.
@@ -34,15 +34,19 @@ var (
 )
 
 // EnumValue represents a typed enum value in the engine.
-// It is directly comparable and carries a 4-byte on-disk footprint.
+// It is directly comparable and carries an EnumSize on-disk footprint.
 type EnumValue struct {
 	TypeID TypeID
 	Index  uint16
 }
 
-// IsNull reports whether the enum value represents NULL (index 0xFFFF).
+// EnumNullSentinel is the reserved 16-bit value index marking a NULL enum.
+// It is distinct from the first enum value (index 0).
+const EnumNullSentinel uint16 = 0xFFFF
+
+// IsNull reports whether the enum value represents NULL (index EnumNullSentinel).
 func (e EnumValue) IsNull() bool {
-	return e.Index == 0xFFFF
+	return e.Index == EnumNullSentinel
 }
 
 // RowSchema describes the physical layout expected by the row encoder/decoder.

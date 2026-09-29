@@ -39,7 +39,7 @@ func FuzzFrameDecode(f *testing.F) {
 	// Checksum-valid bytes with an unknown frame type must decode as
 	// ErrInvalidFrameType; the fuzzer cannot discover a valid CRC by mutation,
 	// so seed that path directly.
-	unknownType := validFrame(f, 3, 2, 5, bytes.Repeat([]byte{0x01}, 16))
+	unknownType := validFrame(f, 3, 2, 99, bytes.Repeat([]byte{0x01}, 16))
 
 	for _, frameBytes := range [][]byte{pageWrite, commit, unknownType} {
 		f.Add(frameBytes)
@@ -91,7 +91,7 @@ func FuzzFrameDecode(f *testing.F) {
 func FuzzAnalyzeWAL(f *testing.F) {
 	a := validFrame(f, 1, 7, FrameTypePageWrite, []byte("payload-one"))
 	b := validFrame(f, 2, 7, FrameTypeCommitMark, nil)
-	c := validFrame(f, 3, 8, 5, []byte("idx")) // unknown type: analysis stops at it
+	c := validFrame(f, 3, 8, 99, []byte("idx")) // unknown type: analysis stops at it
 
 	f.Add(bytes.Join([][]byte{a, b, c}, nil))
 	f.Add(a)

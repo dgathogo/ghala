@@ -324,12 +324,12 @@ func (bp *BTreePage) LookupInterior(key []byte) (ID, bool, error) {
 	return childID, true, nil
 }
 
-// Encode writes the full 8192-byte B+Tree page into dst.
+// Encode writes the full B+Tree page into dst.
 func (bp *BTreePage) Encode(dst []byte) error {
 	return bp.sp.Encode(dst)
 }
 
-// Decode loads and validates an 8192-byte B+Tree page from src.
+// Decode loads and validates a B+Tree page from src.
 func (bp *BTreePage) Decode(src []byte) error {
 	return bp.sp.Decode(src)
 }

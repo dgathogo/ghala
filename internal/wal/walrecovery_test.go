@@ -155,7 +155,7 @@ func TestWALRecovery_ShouldReplayNonDataFrame(t *testing.T) {
 }
 
 func TestWALRecovery_TornPayloadDoesNotPanic(t *testing.T) {
-	// A PageWrite frame claiming PageSize (8192) bytes payload, but truncated
+	// A PageWrite frame claiming PageSize bytes payload, but truncated
 	// mid-payload with cap == len so slicing out of bounds panics.
 	frame := NewFrame(1, 10, 1, FrameTypePageWrite, page.PageSize)
 	full := make([]byte, frame.TotalSize())

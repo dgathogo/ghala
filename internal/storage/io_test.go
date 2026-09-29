@@ -36,19 +36,19 @@ func TestFilePageIO_ReadWrite(t *testing.T) {
 		{
 			name:    "Page 0 write and read",
 			pageID:  0,
-			data:    bytes.Repeat([]byte("P0_DATA_"), 1024), // 8192 bytes
+			data:    bytes.Repeat([]byte("P0_DATA_"), 1024), // PageSize bytes
 			wantErr: false,
 		},
 		{
 			name:    "Page 1 write and read",
 			pageID:  1,
-			data:    bytes.Repeat([]byte("P1_DATA_"), 1024), // 8192 bytes
+			data:    bytes.Repeat([]byte("P1_DATA_"), 1024), // PageSize bytes
 			wantErr: false,
 		},
 		{
 			name:    "Page 5 sparse write and read",
 			pageID:  5,
-			data:    bytes.Repeat([]byte("P5_DATA_"), 1024), // 8192 bytes
+			data:    bytes.Repeat([]byte("P5_DATA_"), 1024), // PageSize bytes
 			wantErr: false,
 		},
 		{

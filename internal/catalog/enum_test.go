@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
@@ -29,8 +30,8 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	if enum == nil || enum.Name != "color" || len(enum.Values) != 3 {
 		t.Fatalf("invalid enum type returned: %+v", enum)
 	}
-	if enum.TypeID < FirstUserTypeID {
-		t.Errorf("enum TypeID %d below user watermark %d", enum.TypeID, FirstUserTypeID)
+	if enum.TypeID < encoding.FirstUserTypeID {
+		t.Errorf("enum TypeID %d below user watermark %d", enum.TypeID, encoding.FirstUserTypeID)
 	}
 
 	// Lookup by name
@@ -56,7 +57,7 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	}
 
 	// Too many values error (exceeds uint16 sentinel space)
-	tooMany := make([]string, 0x10000) // 65536 values: sentinel 0xFFFF reserved for NULL
+	tooMany := make([]string, 0x10000) // 65536 values: encoding.EnumNullSentinel reserved for NULL
 	for i := range tooMany {
 		tooMany[i] = "v"
 	}
@@ -110,14 +111,14 @@ func TestEnumType_NullSentinel(t *testing.T) {
 
 	enum, _ := c.AddEnumType("mood", []string{"happy", "sad"})
 
-	// NULL sentinel index 0xFFFF must be distinct from first value (index 0)
-	if EnumNullSentinel != 0xFFFF {
-		t.Fatalf("EnumNullSentinel = 0x%04X, expected 0xFFFF", EnumNullSentinel)
+	// encoding.EnumNullSentinel must be distinct from the first value (index 0)
+	if encoding.EnumNullSentinel != 0xFFFF {
+		t.Fatalf("EnumNullSentinel = 0x%04X, expected 0xFFFF", encoding.EnumNullSentinel)
 	}
 
 	// Encode NULL enum
 	buf := make([]byte, EnumSize)
-	if err := EncodeEnum(buf, uint16(enum.TypeID), EnumNullSentinel); err != nil {
+	if err := EncodeEnum(buf, uint16(enum.TypeID), encoding.EnumNullSentinel); err != nil {
 		t.Fatalf("EncodeEnum(NULL) failed: %v", err)
 	}
 
@@ -157,7 +158,7 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 		{"low", 0},
 		{"medium", 1},
 		{"high", 2},
-		{"null sentinel", EnumNullSentinel},
+		{"null sentinel", encoding.EnumNullSentinel},
 	}
 
 	for _, tc := range tests {
@@ -200,7 +201,7 @@ func TestEnumType_EncodeValidation(t *testing.T) {
 		t.Errorf("ValidateEnumIndex(0) failed: %v", err)
 	}
 	// NULL sentinel is always valid
-	if err := c.ValidateEnumIndex(enum.TypeID, TypeID(EnumNullSentinel)); err != nil {
+	if err := c.ValidateEnumIndex(enum.TypeID, TypeID(encoding.EnumNullSentinel)); err != nil {
 		t.Errorf("ValidateEnumIndex(NULL sentinel) failed: %v", err)
 	}
 }
@@ -221,7 +222,7 @@ func TestEnumType_PersistenceSysEnums(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 
-	// Save to disk (Page 6 sys_enums populated)
+	// Save to disk (SysEnumsPageID sys_enums populated)
 	if err := c.Save(fm); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}

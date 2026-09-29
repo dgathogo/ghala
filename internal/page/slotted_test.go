@@ -115,7 +115,7 @@ func TestSlottedPage_InsertAndGet(t *testing.T) {
 		t.Fatalf("expected slot 0, got %d", slot0)
 	}
 
-	// Payload 1 should grow backward from byte 8192
+	// Payload 1 should grow backward from the end of the page
 	expectedOffset0 := uint16(PageSize - len(payload1))
 	if sp.FreeSpacePointer() != expectedOffset0 {
 		t.Fatalf("expected free space pointer %d, got %d", expectedOffset0, sp.FreeSpacePointer())
@@ -160,7 +160,7 @@ func TestSlottedPage_InsertAndGet(t *testing.T) {
 func TestSlottedPage_MaxRowBoundary(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
 
-	// Exact max row boundary: 8100 bytes
+	// Exact max row boundary
 	maxPayload := make([]byte, MaxRowSize)
 	for i := range maxPayload {
 		maxPayload[i] = byte(i % 256)
@@ -168,7 +168,7 @@ func TestSlottedPage_MaxRowBoundary(t *testing.T) {
 
 	slot, err := sp.Insert(maxPayload)
 	if err != nil {
-		t.Fatalf("inserting max row size (8100B) failed: %v", err)
+		t.Fatalf("inserting MaxRowSize payload failed: %v", err)
 	}
 	if slot != 0 {
 		t.Fatalf("expected slot 0, got %d", slot)
@@ -182,12 +182,12 @@ func TestSlottedPage_MaxRowBoundary(t *testing.T) {
 		t.Fatal("max payload content mismatch")
 	}
 
-	// Exceeding 8100 bytes must return ErrRowTooLarge
+	// Exceeding MaxRowSize must return ErrRowTooLarge
 	sp2 := NewSlottedPage(PageTypeHeap)
 	oversizedPayload := make([]byte, MaxRowSize+1)
 	_, err = sp2.Insert(oversizedPayload)
 	if !errors.Is(err, ErrRowTooLarge) {
-		t.Fatalf("expected ErrRowTooLarge for 8101 bytes, got %v", err)
+		t.Fatalf("expected ErrRowTooLarge for MaxRowSize+1 bytes, got %v", err)
 	}
 }
 
@@ -416,7 +416,7 @@ func TestSlottedPage_ValidationErrors(t *testing.T) {
 	t.Run("corrupted slot count beyond page boundary", func(t *testing.T) {
 		buf := make([]byte, PageSize)
 		_, _ = InitSlottedPage(buf, PageTypeHeap)
-		binary.LittleEndian.PutUint16(buf[2:4], 3000) // 3000 * 4 = 12000 > 8192
+		binary.LittleEndian.PutUint16(buf[2:4], 3000) // 3000 * 4 = 12000 > PageSize
 		_, err := WrapSlottedPage(buf)
 		if !errors.Is(err, ErrCorruptedPage) {
 			t.Fatalf("expected ErrCorruptedPage, got %v", err)

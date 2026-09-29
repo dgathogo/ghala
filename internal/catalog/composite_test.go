@@ -186,7 +186,7 @@ func TestCompositeType_PersistenceSysTypes(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	// Save to disk (Page 5 sys_types populated)
+	// Save to disk (SysTypesPageID sys_types populated)
 	if err := c.Save(fm); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}

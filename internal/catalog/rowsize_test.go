@@ -7,14 +7,14 @@ import (
 )
 
 // Contract tests for table row-size DDL precheck:
-//   - Tables whose provable minimum encoded footprint exceeds 8100 bytes
+//   - Tables whose provable minimum encoded footprint exceeds encoding.MaxRowSize
 //     must be rejected at DDL time (create table) with ErrRowTooLarge.
 
 func TestAddTable_RejectsRowTooLarge(t *testing.T) {
 	c := NewCatalog()
 
 	// 1015 int64 columns:
-	// 4 bytes header + 127 bytes null bitmap + 1015 * 8 (8120 bytes) = 8251 bytes > 8100.
+	// 4 bytes header + 127 bytes null bitmap + 1015 * 8 (8120 bytes) = 8251 bytes > encoding.MaxRowSize.
 	cols := make([]ColumnDef, 1015)
 	for i := range cols {
 		cols[i] = ColumnDef{

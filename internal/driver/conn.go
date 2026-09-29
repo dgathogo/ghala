@@ -27,7 +27,7 @@ type Conn struct {
 // Prepare returns a prepared statement bound to this connection.
 func (c *Conn) Prepare(query string) (driver.Stmt, error) {
 	if c.session.IsClosed() {
-		return nil, ErrDatabaseClosed
+		return nil, engine.ErrDatabaseClosed
 	}
 	return &Stmt{
 		conn:  c,

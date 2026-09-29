@@ -3,6 +3,8 @@ package driver
 import (
 	"context"
 	"database/sql/driver"
+
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 // Stmt implements driver.Stmt.
@@ -23,7 +25,7 @@ func (s *Stmt) NumInput() int {
 
 func (s *Stmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.closed {
-		return nil, ErrDatabaseClosed
+		return nil, engine.ErrDatabaseClosed
 	}
 	named := valuesToNamedValues(args)
 	return s.conn.ExecContext(context.Background(), s.query, named)
@@ -31,7 +33,7 @@ func (s *Stmt) Exec(args []driver.Value) (driver.Result, error) {
 
 func (s *Stmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.closed {
-		return nil, ErrDatabaseClosed
+		return nil, engine.ErrDatabaseClosed
 	}
 	named := valuesToNamedValues(args)
 	return s.conn.QueryContext(context.Background(), s.query, named)

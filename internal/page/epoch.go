@@ -42,7 +42,7 @@ func NewEpochReclaimer(maxReaders int) *EpochReclaimer {
 	return er
 }
 
-// Allocate retrieves an 8KB Buffer from the internal pool or allocates a new one.
+// Allocate retrieves a page-sized Buffer from the internal pool or allocates a new one.
 // The returned buffer is guaranteed to be zeroed.
 func (er *EpochReclaimer) Allocate() *Buffer {
 	er.mu.Lock()

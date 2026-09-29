@@ -16,10 +16,10 @@ const (
 	FrameTypePageWrite uint16 = 1
 
 	// FrameTypeCommitMark identifies a Commit Mark frame.
-	FrameTypeCommitMark uint16 = 3
+	FrameTypeCommitMark uint16 = 2
 
 	// FrameTypeAbortMark identifies an Abort Mark frame.
-	FrameTypeAbortMark uint16 = 4
+	FrameTypeAbortMark uint16 = 3
 
 	// InvalidPageIDMarker is the Page ID value used for frames that target no
 	// page (commit/abort markers).
@@ -39,18 +39,18 @@ var (
 
 var zeroCRCBytes [4]byte
 
-// Frame represents a 24-byte Write-Ahead Log frame header.
+// Frame represents a WAL frame header of WALFrameHeaderSize bytes.
 //
 // Header Layout (Little-Endian):
 //   - Bytes 0-3:   uint32 Frame Sequence Number (LSN)
 //   - Bytes 4-7:   uint32 Transaction ID
-//   - Bytes 8-11:  uint32 Page ID (or 0xFFFFFFFF for Index Change / Commit markers)
-//   - Bytes 12-13: uint16 Frame Type (1=Page Write, 3=Commit, 4=Abort, 5=Index Change)
+//   - Bytes 8-11:  uint32 Page ID (or InvalidPageIDMarker for Commit / Abort markers)
+//   - Bytes 12-13: uint16 Frame Type (FrameTypePageWrite, FrameTypeCommitMark, FrameTypeAbortMark)
 //   - Bytes 14-15: uint16 Data Payload Length
 //   - Bytes 16-19: uint32 CRC32-IEEE Checksum (over header + payload, with bytes 16-19 zeroed)
 //   - Bytes 20-23: uint32 Reserved / Alignment
 //
-// The frame data payload immediately follows the 24-byte header.
+// The frame data payload immediately follows the WALFrameHeaderSize header.
 type Frame struct {
 	lsn           uint32
 	txID          uint32
@@ -97,7 +97,7 @@ func (f *Frame) PayloadLength() uint16 { return f.payloadLength }
 // Checksum returns the stored CRC32-IEEE checksum.
 func (f *Frame) Checksum() uint32 { return f.checksum }
 
-// HeaderSize returns the fixed WAL frame header size (24 bytes).
+// HeaderSize returns the fixed WAL frame header size (WALFrameHeaderSize bytes).
 func (f *Frame) HeaderSize() int { return WALFrameHeaderSize }
 
 // TotalSize returns the total frame size in bytes (header + payload).
@@ -114,7 +114,7 @@ func (f *Frame) IsCommitMark() bool { return f.frameType == FrameTypeCommitMark 
 // IsAbortMark reports whether the frame is an Abort Mark.
 func (f *Frame) IsAbortMark() bool { return f.frameType == FrameTypeAbortMark }
 
-// computeChecksum computes the CRC32-IEEE checksum over the 24-byte header (with bytes 16-19
+// computeChecksum computes the CRC32-IEEE checksum over the WALFrameHeaderSize header (with bytes 16-19
 // zeroed) plus the payload, without mutating the buffer or allocating memory.
 func computeWALFrameChecksum(buf, payload []byte) uint32 {
 	crc := crc32.ChecksumIEEE(buf[0:16])
@@ -126,7 +126,7 @@ func computeWALFrameChecksum(buf, payload []byte) uint32 {
 	return crc
 }
 
-// Encode serializes the 24-byte header and payload into buf, computing the CRC32-IEEE checksum
+// Encode serializes the WALFrameHeaderSize header and payload into buf, computing the CRC32-IEEE checksum
 // over the header (with bytes 16-19 zeroed) plus the payload.
 func (f *Frame) Encode(buf, payload []byte) error {
 	if len(buf) < f.TotalSize() {
@@ -152,7 +152,7 @@ func (f *Frame) Encode(buf, payload []byte) error {
 	return nil
 }
 
-// Decode deserializes and validates a 24-byte WAL frame header from buf.
+// Decode deserializes and validates a WALFrameHeaderSize WAL frame header from buf.
 // It verifies the frame type and CRC32-IEEE checksum over the header (with bytes 16-19 zeroed)
 // plus the payload.
 func (f *Frame) Decode(buf []byte) error {

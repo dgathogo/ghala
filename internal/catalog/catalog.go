@@ -45,7 +45,7 @@ func NewCatalog() *Catalog {
 		// catalogs have neither registered user types nor dropped ones.
 		nextTableID: SysEnumsTableID + 1,
 		nextIndexID: 1,
-		nextTypeID:  int(FirstUserTypeID),
+		nextTypeID:  int(encoding.FirstUserTypeID),
 	}
 
 	c.registerBaseTypes()

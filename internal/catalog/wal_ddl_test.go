@@ -56,7 +56,7 @@ func TestCatalogWAL_AddTableCommittedAndPersisted(t *testing.T) {
 		t.Fatalf("invalid table returned: %+v", tbl)
 	}
 
-	// Verify WAL file has frames: Page Write for Page 2, Page Write for Page 3, Commit Mark
+	// Verify WAL file has frames: Page Write for SysTablesPageID, Page Write for SysColumnsPageID, Commit Mark
 	walData, err := os.ReadFile(walPath)
 	if err != nil {
 		t.Fatalf("read WAL file failed: %v", err)
@@ -178,7 +178,7 @@ func TestCatalogWAL_CrashRecoveryDiscardsUncommittedDDL(t *testing.T) {
 		t.Fatalf("cat.Save failed: %v", err)
 	}
 
-	// Write Page 2 frame for uncommitted transaction 999 WITHOUT writing Commit Mark
+	// Write SysTablesPageID frame for uncommitted transaction 999 WITHOUT writing Commit Mark
 	uncommittedTxID := uint32(999)
 	pages, err := cat.SerializePages()
 	if err != nil {

@@ -24,13 +24,15 @@ const (
 	// TypeDouble represents an IEEE 754 64-bit float.
 	TypeDouble TypeID = 3
 
-	// TypeUUID represents a 16-byte raw binary array (RFC 4122).
+	// TypeUUID represents a raw binary array (UUIDSize bytes, RFC 4122).
 	TypeUUID TypeID = 4
 
-	// TypeTimestampTZ represents a 10-byte timestamp with timezone (8B epoch nanos + 2B min offset).
+	// TypeTimestampTZ represents a timestamp with timezone (TimestampTZSize bytes:
+	// IntSize epoch nanos + 2B minute offset).
 	TypeTimestampTZ TypeID = 5
 
-	// TypeDecimal represents a 9-byte arbitrary decimal (8B unscaled int + 1B scale).
+	// TypeDecimal represents an arbitrary decimal (DecimalSize bytes:
+	// IntSize unscaled value + 1B scale exponent).
 	TypeDecimal TypeID = 6
 
 	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
@@ -39,7 +41,7 @@ const (
 	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
 	TypeBlob TypeID = 8
 
-	// TypeEnum represents a 16-bit enum reference (2B EnumID + 2B ValueIndex).
+	// TypeEnum represents an enum reference (EnumSize bytes: EnumID + ValueIndex).
 	TypeEnum TypeID = 9
 
 	// TypeJSONB represents a binary-encoded JSON structure.
@@ -65,15 +67,15 @@ const (
 	// DoubleSize is the on-disk size in bytes for DOUBLE (Float64 IEEE 754 Little-Endian).
 	DoubleSize = 8
 
-	// UUIDSize is the on-disk size in bytes for UUID (Raw 16-byte array).
+	// UUIDSize is the on-disk size in bytes for UUID (raw UUID array).
 	UUIDSize = 16
 
 	// TimestampTZSize is the on-disk size in bytes for TIMESTAMP WITH TIMEZONE
-	// (8B Int64 UTC nanos + 2B Int16 minute offset).
+	// (IntSize Int64 UTC nanos + 2B Int16 minute offset).
 	TimestampTZSize = 10
 
 	// DecimalSize is the on-disk size in bytes for DECIMAL
-	// (8B Int64 unscaled value + 1B Int8 scale exponent).
+	// (IntSize Int64 unscaled value + 1B Int8 scale exponent).
 	DecimalSize = 9
 
 	// EnumSize is the on-disk size in bytes for ENUM

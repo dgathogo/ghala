@@ -19,7 +19,7 @@ var (
 	// ErrConstraintViolation indicates a primary key or unique index constraint collision.
 	ErrConstraintViolation = engine.ErrConstraintViolation
 
-	// ErrRowTooLarge indicates row binary payload exceeds 8100 bytes.
+	// ErrRowTooLarge indicates the row binary payload exceeds the maximum row size.
 	ErrRowTooLarge = engine.ErrRowTooLarge
 
 	// ErrTableNotFound indicates a reference to an undefined table.

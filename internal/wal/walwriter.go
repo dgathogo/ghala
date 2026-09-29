@@ -12,7 +12,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// MaxWALFrameSize is the maximum size of a WAL frame (24-byte header + 8192-byte page payload).
+// MaxWALFrameSize is the maximum size of a WAL frame (WALFrameHeaderSize header + page.PageSize payload).
 const MaxWALFrameSize = WALFrameHeaderSize + page.PageSize
 
 var walBufferPool = sync.Pool{

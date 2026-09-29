@@ -9,9 +9,9 @@ This document defines the formal crash recovery matrix for ZenithDB across the 4
 | Component | Committed State | Rolled Back State | Torn / Corrupted Frame | Uncommitted at Crash |
 |:---|:---|:---|:---|:---|
 | **Catalog Metadata** (Pages 2–6) | Replayed from WAL to disk via Redo pass; schema versions & monotonic type watermarks match committed DDL | Reverted to pre-tx snapshot in memory; uncommitted WAL frames ignored | Truncated at first invalid frame; prior committed frames replayed safely | Ignored during WAL analysis; disk pages retain last committed checkpoint |
-| **Write-Ahead Log (WAL)** | Contains Page Write frames + trailing Commit Mark (Type 3) | Contains Page Write frames + Abort Mark (Type 4) | CRC32 mismatch or truncated header detected; truncated cleanly | Discarded during Redo pass (no Commit Mark found in Pass 1) |
+| **Write-Ahead Log (WAL)** | Contains Page Write frames + trailing Commit Mark (wal.FrameTypeCommitMark) | Contains Page Write frames + Abort Mark (wal.FrameTypeAbortMark) | CRC32 mismatch or truncated header detected; truncated cleanly | Discarded during Redo pass (no Commit Mark found in Pass 1) |
 | **Heap Pages (Slotted Rows)** | Persisted to disk slotted page; reloaded into table data via heap scan on startup | Memory rows reverted to pre-tx copy; uncommitted page writes skipped | Truncated at WAL level; pages remain at last committed LSN | Slotted pages retain prior state; uncommitted LSN frames never applied |
-| **Secondary Indexes** | DeferredQueue committed items replayed and flushed to B+Tree | Uncommitted session queue cleared; compensation hooks undo mutations | Truncated at WAL level; index recovery ignores torn frames | Uncommitted index change frames (Type 5) discarded during recovery |
+| **Secondary Indexes** | B+Tree leaf and interior pages persisted to disk; replayed during Redo pass | Uncommitted in-memory tree state reverted; uncommitted page writes skipped | Truncated at WAL level; pages remain at last committed LSN | Slotted B+Tree pages retain prior state; uncommitted LSN frames never applied |
 
 ---
 

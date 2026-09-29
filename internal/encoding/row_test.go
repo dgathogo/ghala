@@ -12,7 +12,7 @@ import (
 //   - Deterministic golden byte fixture matching the v2 specification.
 //   - All primitive and user-defined scalar types supported.
 //   - Detection of truncated, malformed, or hostile row bytes.
-//   - Enforcing the 8100-byte row boundary limit.
+//   - Enforcing the MaxRowSize row boundary limit.
 
 func TestRowV2_RoundTripAllTypes(t *testing.T) {
 	schema := RowSchema{
@@ -194,7 +194,7 @@ func TestRowV2_GoldenByteFixture(t *testing.T) {
 	}
 
 	// Layout breakdown:
-	// Byte 0: 0x02 (FormatVersionTag)
+	// Byte 0: 0x02 (RowFormatV2Tag)
 	// Byte 1-2: 0x03, 0x00 (3 columns, uint16 LE)
 	// Byte 3: 0x00 (0 parents)
 	// Byte 4: 0x00 (null bitmap for 3 columns: all present, 0b000)

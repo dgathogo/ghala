@@ -43,7 +43,7 @@ func seedLeafPage(t testing.TB, n int) []byte {
 	return buf
 }
 
-// FuzzSlottedPage wraps arbitrary 8KB buffers as pages and reads every slot the
+// FuzzSlottedPage wraps arbitrary page-sized buffers as pages and reads every slot the
 // directory claims. Contract: each slot yields payload or a sentinel error —
 // hostile offsets must be caught by bounds validation, never over-read.
 func FuzzSlottedPage(f *testing.F) {

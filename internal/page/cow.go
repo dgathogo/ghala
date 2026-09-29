@@ -14,7 +14,7 @@ func NewCoWManager(pd *Directory, reclaimer *EpochReclaimer) *CoWManager {
 	}
 }
 
-// BeginCoW loads the current Buffer for id, allocates a fresh 8KB Buffer
+// BeginCoW loads the current Buffer for id, allocates a fresh page-sized Buffer
 // from the reclaimer pool, and copies the existing bytes into the new buffer.
 // If the page was not previously stored, an empty initialized buffer is returned.
 func (m *CoWManager) BeginCoW(id ID) (oldBuf, newBuf *Buffer, err error) {

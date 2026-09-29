@@ -10,8 +10,9 @@ import (
 )
 
 // firstRootPageID is the lowest page ID ever handed to a user table root.
-// Pages below it are reserved system pages and are never tracked here.
-const firstRootPageID uint32 = 10
+// It matches storage.FirstUserPageID: pages below it are reserved system pages
+// and are never tracked here.
+const firstRootPageID uint32 = uint32(storage.FirstUserPageID)
 
 // rederiveScanLimit caps the orphan re-derivation scan so a corrupt watermark
 // cannot turn reopen into an unbounded loop. One million root pages is far

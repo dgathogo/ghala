@@ -145,7 +145,7 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 	}
 
 	// 1. Initial allocation with empty freelist
-	// Pages 0-6 are reserved system pages, so first allocated page is Page 7 (FirstUserPageID)
+	// Pages below FirstUserPageID are reserved system pages, so first allocated page is FirstUserPageID
 	p1, err := alloc.Allocate()
 	if err != nil {
 		t.Fatalf("Allocate 1 failed: %v", err)
@@ -171,7 +171,7 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 	}
 
 	// Verify total page count
-	if alloc.TotalPageCount() != FirstUserPageID+3 { // Pages 0-6 reserved + 3 user pages
+	if alloc.TotalPageCount() != FirstUserPageID+3 { // reserved system pages + 3 user pages
 		t.Errorf("expected total page count %d, got %d", FirstUserPageID+3, alloc.TotalPageCount())
 	}
 
@@ -192,7 +192,7 @@ func TestAllocator_AllocateAndFree(t *testing.T) {
 		t.Errorf("total page count should remain %d, got %d", FirstUserPageID+3, alloc.TotalPageCount())
 	}
 
-	// 4. Freeing any reserved system page (Pages 0-6) must be rejected
+	// 4. Freeing any reserved system page (below FirstUserPageID) must be rejected
 	for id := range FirstUserPageID {
 		if err := alloc.Free(id); !errors.Is(err, ErrCannotFreeSystemPage) {
 			t.Errorf("expected ErrCannotFreeSystemPage for reserved page %d, got %v", id, err)

@@ -6,7 +6,7 @@ import (
 )
 
 // Directory maps 32-bit Page ID to *Buffer using atomic.Pointer[Buffer]
-// to achieve lock-free 8KB page reads without acquiring any mutex.
+// to achieve lock-free page-sized reads without acquiring any mutex.
 type Directory struct {
 	mu        sync.RWMutex
 	ptrs      []*atomic.Pointer[Buffer]

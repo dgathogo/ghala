@@ -17,7 +17,7 @@ const (
 	// FreelistHeaderSize is the fixed size in bytes of a freelist page header.
 	FreelistHeaderSize = 24
 
-	// MaxFreelistEntries is the maximum number of 4-byte page IDs that fit in an 8KB freelist page.
+	// MaxFreelistEntries is the maximum number of 4-byte page IDs that fit in a freelist page.
 	MaxFreelistEntries = (PageSize - FreelistHeaderSize) / 4
 )
 
@@ -25,7 +25,7 @@ var (
 	// ErrInvalidPageType indicates a page header type does not match the expected type.
 	ErrInvalidPageType = page.ErrInvalidPageType
 
-	// ErrCannotFreeSystemPage indicates an attempt to free Page 0 or another reserved system page.
+	// ErrCannotFreeSystemPage indicates an attempt to free a reserved system page (below FirstUserPageID).
 	ErrCannotFreeSystemPage = errors.New("cannot free system page")
 
 	// ErrInvalidPageID indicates a page ID is out of bounds.
@@ -35,8 +35,8 @@ var (
 	ErrCorruptedFreelist = errors.New("corrupted freelist page")
 )
 
-// FreelistPage represents an 8KB storage page (Page Type = 4) containing an array of free page IDs.
-// Memory is laid out with a 24-byte header followed by up to 2042 4-byte page IDs.
+// FreelistPage represents a storage page (PageTypeFreelist) containing an array of free page IDs.
+// Memory is laid out with a FreelistHeaderSize header followed by up to MaxFreelistEntries 4-byte page IDs.
 type FreelistPage struct {
 	NextPageID ID
 	entries    [MaxFreelistEntries]ID
@@ -84,7 +84,7 @@ func (fp *FreelistPage) Pop() (ID, bool) {
 	return id, true
 }
 
-// Encode serializes the FreelistPage into an 8KB buffer with zero allocations.
+// Encode serializes the FreelistPage into a page-sized buffer with zero allocations.
 func (fp *FreelistPage) Encode(buf []byte) error {
 	if len(buf) < PageSize {
 		return ErrInvalidPageSize
@@ -108,7 +108,7 @@ func (fp *FreelistPage) Encode(buf []byte) error {
 	return nil
 }
 
-// Decode deserializes and validates a FreelistPage from an 8KB buffer with zero allocations.
+// Decode deserializes and validates a FreelistPage from a page-sized buffer with zero allocations.
 func (fp *FreelistPage) Decode(buf []byte) error {
 	if len(buf) < PageSize {
 		return ErrInvalidPageSize
@@ -247,7 +247,7 @@ func (a *Allocator) reconcileDeferredLocked() (int, error) {
 	return reconciled, nil
 }
 
-// Allocate allocates a new 8KB page, recycling from the freelist if available,
+// Allocate allocates a new page, recycling from the freelist if available,
 // or appending to EOF and advancing TotalPageCount.
 func (a *Allocator) Allocate() (ID, error) {
 	a.mu.Lock()
@@ -301,7 +301,7 @@ func (a *Allocator) Allocate() (ID, error) {
 }
 
 // Free releases an allocated page and recycles it to the freelist.
-// Attempting to free any reserved system page (Pages 0-6) returns ErrCannotFreeSystemPage.
+// Attempting to free any reserved system page (below FirstUserPageID) returns ErrCannotFreeSystemPage.
 func (a *Allocator) Free(id ID) error {
 	if id < FirstUserPageID {
 		return ErrCannotFreeSystemPage

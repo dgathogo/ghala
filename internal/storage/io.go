@@ -15,12 +15,12 @@ import (
 type ID = page.ID
 
 const (
-	// PageSize is the fixed size in bytes of an 8KB ZenithDB page.
+	// PageSize is the fixed size in bytes of a ZenithDB page.
 	PageSize = page.PageSize
 )
 
 var (
-	// ErrInvalidPageSize indicates a buffer does not match PageSize (8192 bytes).
+	// ErrInvalidPageSize indicates a buffer does not match PageSize.
 	ErrInvalidPageSize = page.ErrInvalidPageSize
 
 	// ErrShortRead indicates fewer than PageSize bytes were read.
@@ -48,7 +48,7 @@ func SafePageCount(size int64) (ID, error) {
 	return ID(pages), nil
 }
 
-// IO defines the interface for low-level 8KB page read/write operations.
+// IO defines the interface for low-level page read/write operations.
 type IO interface {
 	ReadPage(id ID, buf []byte) error
 	WritePage(id ID, buf []byte) error
@@ -58,7 +58,7 @@ type IO interface {
 	Close() error
 }
 
-// FileManager manages low-level file I/O operations strictly aligned on 8KB page boundaries.
+// FileManager manages low-level file I/O operations strictly aligned on PageSize boundaries.
 type FileManager struct {
 	mu     sync.RWMutex
 	file   *os.File
@@ -83,8 +83,8 @@ func NewFileManager(f *os.File) *FileManager {
 	}
 }
 
-// ReadPage reads exactly 8192 bytes for the specified Page ID into buf.
-// The caller must provide a slice of at least 8192 bytes.
+// ReadPage reads exactly PageSize bytes for the specified Page ID into buf.
+// The caller must provide a slice of at least PageSize bytes.
 func (fm *FileManager) ReadPage(id ID, buf []byte) error {
 	if len(buf) < PageSize {
 		return page.ErrInvalidPageSize
@@ -109,8 +109,8 @@ func (fm *FileManager) ReadPage(id ID, buf []byte) error {
 	return nil
 }
 
-// WritePage writes exactly 8192 bytes for the specified Page ID from buf.
-// The caller must provide a slice of at least 8192 bytes.
+// WritePage writes exactly PageSize bytes for the specified Page ID from buf.
+// The caller must provide a slice of at least PageSize bytes.
 func (fm *FileManager) WritePage(id ID, buf []byte) error {
 	if len(buf) < PageSize {
 		return page.ErrInvalidPageSize
@@ -135,7 +135,7 @@ func (fm *FileManager) WritePage(id ID, buf []byte) error {
 	return nil
 }
 
-// PageCount returns the total number of 8KB pages currently in the file.
+// PageCount returns the total number of pages currently in the file.
 func (fm *FileManager) PageCount() (ID, error) {
 	fm.mu.RLock()
 	defer fm.mu.RUnlock()

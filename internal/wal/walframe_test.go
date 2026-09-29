@@ -15,11 +15,11 @@ func TestWALFrame_Constants(t *testing.T) {
 	if FrameTypePageWrite != 1 {
 		t.Fatalf("expected FrameTypePageWrite to be 1, got %d", FrameTypePageWrite)
 	}
-	if FrameTypeCommitMark != 3 {
-		t.Fatalf("expected FrameTypeCommitMark to be 3, got %d", FrameTypeCommitMark)
+	if FrameTypeCommitMark != 2 {
+		t.Fatalf("expected FrameTypeCommitMark to be 2, got %d", FrameTypeCommitMark)
 	}
-	if FrameTypeAbortMark != 4 {
-		t.Fatalf("expected FrameTypeAbortMark to be 4, got %d", FrameTypeAbortMark)
+	if FrameTypeAbortMark != 3 {
+		t.Fatalf("expected FrameTypeAbortMark to be 3, got %d", FrameTypeAbortMark)
 	}
 	if InvalidPageIDMarker != page.ID(0xFFFFFFFF) {
 		t.Fatalf("expected InvalidPageIDMarker to be 0xFFFFFFFF, got %d", InvalidPageIDMarker)
@@ -212,7 +212,7 @@ func TestWALFrame_Errors(t *testing.T) {
 }
 
 func TestWALFrame_CommitMarkUsesInvalidPageID(t *testing.T) {
-	// Commit/Abort/Index markers use InvalidPageIDMarker (0xFFFFFFFF) as Page ID
+	// Commit/Abort markers use InvalidPageIDMarker as Page ID
 	frame := NewFrame(200, 7, InvalidPageIDMarker, FrameTypeCommitMark, 0)
 	if frame.PageID() != InvalidPageIDMarker {
 		t.Errorf("commit mark PageID = %d, expected %d", frame.PageID(), InvalidPageIDMarker)

@@ -382,7 +382,7 @@ func TestDriverErrors(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for non-existent table")
 	}
-	if !errors.Is(err, ErrTableNotFound) {
+	if !errors.Is(err, engine.ErrTableNotFound) {
 		t.Logf("returned error: %v", err)
 	}
 
@@ -439,10 +439,10 @@ func TestDriverDirectEdgeCases(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("stmt.Close failed: %v", err)
 	}
-	if _, err := s.Exec(nil); !errors.Is(err, ErrDatabaseClosed) {
+	if _, err := s.Exec(nil); !errors.Is(err, engine.ErrDatabaseClosed) {
 		t.Errorf("expected ErrDatabaseClosed on closed Stmt.Exec, got: %v", err)
 	}
-	if _, err := s.Query(nil); !errors.Is(err, ErrDatabaseClosed) {
+	if _, err := s.Query(nil); !errors.Is(err, engine.ErrDatabaseClosed) {
 		t.Errorf("expected ErrDatabaseClosed on closed Stmt.Query, got: %v", err)
 	}
 
@@ -450,16 +450,16 @@ func TestDriverDirectEdgeCases(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatalf("c.Close failed: %v", err)
 	}
-	if _, err := c.Prepare("from t | select { id }"); !errors.Is(err, ErrDatabaseClosed) {
+	if _, err := c.Prepare("from t | select { id }"); !errors.Is(err, engine.ErrDatabaseClosed) {
 		t.Errorf("expected ErrDatabaseClosed on closed Conn.Prepare, got: %v", err)
 	}
 
 	// Nil Tx Commit and Rollback
 	nilTx := &Tx{engineTx: nil}
-	if err := nilTx.Commit(); !errors.Is(err, ErrTxClosed) {
+	if err := nilTx.Commit(); !errors.Is(err, engine.ErrTxClosed) {
 		t.Errorf("expected ErrTxClosed on nil Tx.Commit, got: %v", err)
 	}
-	if err := nilTx.Rollback(); !errors.Is(err, ErrTxClosed) {
+	if err := nilTx.Rollback(); !errors.Is(err, engine.ErrTxClosed) {
 		t.Errorf("expected ErrTxClosed on nil Tx.Rollback, got: %v", err)
 	}
 }
@@ -535,44 +535,14 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 
 	// Duplicate PK should fail with ErrConstraintViolation
 	_, err = db.Exec(`insert accounts [ { id: 1, email: "duplicate@example.com" } ]`)
-	if !errors.Is(err, ErrConstraintViolation) {
+	if !errors.Is(err, engine.ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation on duplicate PK, got: %v", err)
 	}
 
 	// Null in not_null column should fail with ErrConstraintViolation
 	_, err = db.Exec(`insert accounts [ { id: 2, email: null } ]`)
-	if !errors.Is(err, ErrConstraintViolation) {
+	if !errors.Is(err, engine.ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation on null value in not_null column, got: %v", err)
-	}
-}
-
-func TestSentinelErrors(t *testing.T) {
-	if !errors.Is(ErrRowTooLarge, engine.ErrRowTooLarge) {
-		t.Error("expected ErrRowTooLarge to match engine.ErrRowTooLarge")
-	}
-	if !errors.Is(ErrConstraintViolation, engine.ErrConstraintViolation) {
-		t.Error("expected ErrConstraintViolation to match engine.ErrConstraintViolation")
-	}
-	if !errors.Is(ErrTypeMismatch, engine.ErrTypeMismatch) {
-		t.Error("expected ErrTypeMismatch to match engine.ErrTypeMismatch")
-	}
-	if !errors.Is(ErrUnknownType, engine.ErrUnknownType) {
-		t.Error("expected ErrUnknownType to match engine.ErrUnknownType")
-	}
-	if !errors.Is(ErrInvalidEnumLabel, engine.ErrInvalidEnumLabel) {
-		t.Error("expected ErrInvalidEnumLabel to match engine.ErrInvalidEnumLabel")
-	}
-	if !errors.Is(ErrTypeInUse, engine.ErrTypeInUse) {
-		t.Error("expected ErrTypeInUse to match engine.ErrTypeInUse")
-	}
-	if !errors.Is(ErrSchemaMismatch, engine.ErrSchemaMismatch) {
-		t.Error("expected ErrSchemaMismatch to match engine.ErrSchemaMismatch")
-	}
-	if !errors.Is(ErrCorruptedRow, engine.ErrCorruptedRow) {
-		t.Error("expected ErrCorruptedRow to match engine.ErrCorruptedRow")
-	}
-	if !errors.Is(ErrCorruptedCatalog, engine.ErrCorruptedCatalog) {
-		t.Error("expected ErrCorruptedCatalog to match engine.ErrCorruptedCatalog")
 	}
 }
 

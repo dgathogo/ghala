@@ -19,11 +19,6 @@ type KeyMeta struct {
 	EnumValues []string
 }
 
-// EnumTypeIDFloor is the smallest user-declared enum TypeID, matching
-// encoding.FirstUserTypeID. Values at or above it are enum types keyed by
-// declaration-order index.
-const EnumTypeIDFloor = encoding.FirstUserTypeID
-
 // ErrUnsupportedIndexType indicates a value type has no order-preserving key
 // encoding.
 var ErrUnsupportedIndexType = errors.New("unsupported index key type")
@@ -120,9 +115,9 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		return append([]byte(nil), b...), true, nil
 
 	default:
-		// Enum columns: user TypeID at or above EnumTypeIDFloor with declared
+		// Enum columns: user TypeID at or above encoding.FirstUserTypeID with declared
 		// values; the declaration-order index is the key identity.
-		if meta.TypeID >= EnumTypeIDFloor && len(meta.EnumValues) > 0 {
+		if meta.TypeID >= encoding.FirstUserTypeID && len(meta.EnumValues) > 0 {
 			ev, ok := val.(encoding.EnumValue)
 			if !ok {
 				return nil, false, fmt.Errorf("%w: enum key from %T", ErrUnsupportedIndexType, val)

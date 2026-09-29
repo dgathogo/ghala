@@ -5,10 +5,10 @@ const (
 	// FlagLive marks a live row payload.
 	FlagLive RowFlags = 0x01
 
-	// FlagForwardedRedirect marks a redirect slot whose 8-byte payload contains the target RowID.
+	// FlagForwardedRedirect marks a redirect slot whose RowIDSize payload contains the target RowID.
 	FlagForwardedRedirect RowFlags = 0x02
 
-	// FlagForwardingTarget marks a forwarding target payload with a 6-byte back-pointer.
+	// FlagForwardingTarget marks a forwarding target payload with a BackPointerSize back-pointer.
 	FlagForwardingTarget RowFlags = 0x04
 )
 
@@ -31,7 +31,7 @@ func (f RowFlags) Set(flag RowFlags) RowFlags { return f | flag }
 func (f RowFlags) Clear(flag RowFlags) RowFlags { return f &^ flag }
 
 // HeaderOffsets describes the byte offsets of the null bitmap and var end-offset array
-// within a row header, accounting for the conditional +6 byte shift for forwarding targets.
+// within a row header, accounting for the conditional BackPointerSize shift for forwarding targets.
 type HeaderOffsets struct {
 	// NullBitmapOffset is the byte offset where the null bitmap begins.
 	NullBitmapOffset int
@@ -42,13 +42,13 @@ type HeaderOffsets struct {
 
 // ComputeHeaderOffsets computes the null bitmap and var end-offset array offsets for a row header.
 //
-// If Flags & 0x04 (Forwarding Target Payload) is set, the null bitmap starts at offset 7
-// (1 flag byte + 6 back-pointer bytes) instead of 1, and var end-offsets start at
-// 7 + ceil(LeafFields/8) instead of 1 + ceil(LeafFields/8).
+// If Flags & FlagForwardingTarget is set, the null bitmap starts at offset 1 + BackPointerSize
+// (1 flag byte + BackPointerSize back-pointer bytes) instead of 1, and var end-offsets start at
+// 1 + BackPointerSize + ceil(LeafFields/8) instead of 1 + ceil(LeafFields/8).
 func ComputeHeaderOffsets(flags RowFlags, leafFields, varCount int) HeaderOffsets {
 	nullBitmapOffset := 1
 	if flags.IsForwardingTarget() {
-		nullBitmapOffset = 1 + BackPointerSize // 7
+		nullBitmapOffset = 1 + BackPointerSize
 	}
 	varEndOffsetOffset := nullBitmapOffset + NullBitmapByteCount(leafFields)
 	return HeaderOffsets{
@@ -59,7 +59,7 @@ func ComputeHeaderOffsets(flags RowFlags, leafFields, varCount int) HeaderOffset
 
 // Forwarding manages single-hop forwarding redirects.
 //
-// The original redirect slot A stays in place with Flags = 0x02 and its 8-byte payload
+// The original redirect slot A stays in place with Flags = FlagForwardedRedirect and its RowIDSize payload
 // contains the current target RowID. When a target expands and moves (B -> C), the redirect
 // is updated to point directly to C (never A -> B -> C). The back-pointer stored in any
 // forwarding target payload always references the original redirect slot A to preserve the
@@ -93,7 +93,7 @@ func (f *Forwarding) BackPointer() RowID {
 	return f.source
 }
 
-// EncodeRedirect writes the 8-byte target RowID into a redirect slot A payload.
+// EncodeRedirect writes the RowIDSize target RowID into a redirect slot A payload.
 func EncodeRedirect(dst []byte, target RowID) error {
 	return target.Encode(dst)
 }

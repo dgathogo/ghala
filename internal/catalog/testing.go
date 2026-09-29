@@ -1,5 +1,7 @@
 package catalog
 
+import "github.com/dgathogo/zenithdb/internal/encoding"
+
 // ResetUserEntitiesForTest resets the in-memory catalog state back to the initial
 // 5 bootstrap system tables plus reserved base types, clearing any user tables,
 // columns, indexes, and registry entries created during tests and benchmarks.
@@ -19,6 +21,6 @@ func (c *Catalog) ResetUserEntitiesForTest() {
 	c.typeOrder = c.typeOrder[:0]
 	c.tombstonedTypeIDs = nil
 	c.nextTableID = SysEnumsTableID + 1
-	c.nextTypeID = int(FirstUserTypeID)
+	c.nextTypeID = int(encoding.FirstUserTypeID)
 	c.registerBaseTypes()
 }

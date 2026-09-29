@@ -65,7 +65,9 @@ const (
 	// TypeKindInvalid is the zero value; no type is registered under it.
 	TypeKindInvalid TypeKind = iota
 
-	// TypeKindBase marks the reserved built-in scalar types (IDs 1-11 minus tags).
+	// TypeKindBase marks the reserved built-in scalar types (the base TypeIDs
+	// below encoding.FirstUserTypeID, excluding the physical encoding tags TypeEnum and
+	// TypeComposite).
 	TypeKindBase
 
 	// TypeKindReserved marks physical encoding tags (TypeEnum, TypeComposite) that
@@ -89,13 +91,13 @@ const (
 	// TypeDouble represents an IEEE 754 64-bit float.
 	TypeDouble = encoding.TypeDouble
 
-	// TypeUUID represents a 16-byte raw binary array (RFC 4122).
+	// TypeUUID represents a raw binary array (RFC 4122).
 	TypeUUID = encoding.TypeUUID
 
-	// TypeTimestampTZ represents a 10-byte timestamp with timezone (8B epoch nanos + 2B min offset).
+	// TypeTimestampTZ represents a timestamp with timezone.
 	TypeTimestampTZ = encoding.TypeTimestampTZ
 
-	// TypeDecimal represents a 9-byte arbitrary decimal (8B unscaled int + 1B scale).
+	// TypeDecimal represents an arbitrary decimal.
 	TypeDecimal = encoding.TypeDecimal
 
 	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
@@ -104,7 +106,7 @@ const (
 	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
 	TypeBlob = encoding.TypeBlob
 
-	// TypeEnum represents a 16-bit enum reference (2B EnumID + 2B ValueIndex).
+	// TypeEnum represents an enum reference.
 	TypeEnum = encoding.TypeEnum
 
 	// TypeJSONB represents a binary-encoded JSON structure.
@@ -116,29 +118,29 @@ const (
 
 // Re-export primitive sizes, types, and helpers from encoding.
 const (
-	// EnumSize is the on-disk size in bytes for ENUM (2B EnumID + 2B ValueIndex).
+	// EnumSize is the on-disk size in bytes for ENUM.
 	EnumSize = encoding.EnumSize
 
-	// IntSize is the on-disk size in bytes for INT / BIGINT (8B).
+	// IntSize is the on-disk size in bytes for INT / BIGINT.
 	IntSize = encoding.IntSize
 
-	// BooleanSize is the on-disk size in bytes for BOOLEAN (1B).
+	// BooleanSize is the on-disk size in bytes for BOOLEAN.
 	BooleanSize = encoding.BooleanSize
 
-	// DoubleSize is the on-disk size in bytes for DOUBLE (8B).
+	// DoubleSize is the on-disk size in bytes for DOUBLE.
 	DoubleSize = encoding.DoubleSize
 
-	// UUIDSize is the on-disk size in bytes for UUID (16B).
+	// UUIDSize is the on-disk size in bytes for UUID.
 	UUIDSize = encoding.UUIDSize
 
-	// TimestampTZSize is the on-disk size in bytes for TIMESTAMP WITH TIMEZONE (10B).
+	// TimestampTZSize is the on-disk size in bytes for TIMESTAMP WITH TIMEZONE.
 	TimestampTZSize = encoding.TimestampTZSize
 
-	// DecimalSize is the on-disk size in bytes for DECIMAL (9B).
+	// DecimalSize is the on-disk size in bytes for DECIMAL.
 	DecimalSize = encoding.DecimalSize
 )
 
-// TimestampTZ represents a 10-byte timestamp with timezone.
+// TimestampTZ represents a timestamp with timezone.
 type TimestampTZ = encoding.TimestampTZ
 
 var (
@@ -220,7 +222,7 @@ var (
 	// a case-folded name.
 	ErrDuplicateColumnName = errors.New("duplicate column name in table")
 
-	// ErrRowTooLarge indicates the minimum provable row size exceeds 8100 bytes.
+	// ErrRowTooLarge indicates the minimum provable row size exceeds encoding.MaxRowSize.
 	ErrRowTooLarge = encoding.ErrRowTooLarge
 
 	// ErrTypeInUse indicates a type or enum cannot be dropped because other
