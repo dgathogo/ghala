@@ -1,4 +1,4 @@
-package exec
+package index
 
 import (
 	"errors"
@@ -35,7 +35,7 @@ func leafCapacity(t *testing.T) int {
 	}
 }
 
-func newTestIndexTree(t *testing.T, nextID *uint32) *IndexTree {
+func newTestIndexTree(t *testing.T, nextID *uint32) *Tree {
 	t.Helper()
 	alloc := func() (uint32, error) {
 		id := *nextID
@@ -43,7 +43,7 @@ func newTestIndexTree(t *testing.T, nextID *uint32) *IndexTree {
 		return id, nil
 	}
 	head, _ := alloc()
-	return NewIndexTree(head, alloc)
+	return NewTree(head, alloc)
 }
 
 func TestIndexTree_SplitsBeyondPageCapacity(t *testing.T) {
@@ -181,7 +181,7 @@ func TestIndexTree_FlushLoadRoundTrip(t *testing.T) {
 		nextID++
 		return id, nil
 	}
-	loaded, err := LoadIndexTree(tree.HeadID(), read, alloc)
+	loaded, err := LoadTree(tree.HeadID(), read, alloc)
 	if err != nil {
 		t.Fatalf("load failed: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestIndexTree_SplitAllocatorFailure(t *testing.T) {
 		return id, nil
 	}
 	head, _ := alloc()
-	tree := NewIndexTree(head, alloc)
+	tree := NewTree(head, alloc)
 
 	var insertErr error
 	for i := range capacity + 10 {

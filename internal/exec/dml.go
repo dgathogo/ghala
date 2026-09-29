@@ -10,6 +10,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
@@ -76,7 +77,7 @@ func indexKeyForValues(
 	if err != nil {
 		return nil, false, err
 	}
-	return EncodeIndexKey(meta, val)
+	return index.EncodeIndexKey(meta.KeyMeta(), val)
 }
 
 // rebuildIndexTree refills an existing index tree from the table's current
@@ -88,7 +89,7 @@ func rebuildIndexTree(
 	table *TableData,
 	cat *catalog.Catalog,
 	idx IndexMeta,
-	tree *IndexTree,
+	tree *index.Tree,
 ) error {
 	if err := tree.Clear(); err != nil {
 		return err
@@ -608,7 +609,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		}
 		for name := range table.IndexTrees {
 			old := table.IndexTrees[name]
-			table.IndexTrees[name] = NewIndexTree(old.HeadID(), old.allocator())
+			table.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
 		}
 		table.WriteUnlock()
 		if e.WALWriter != nil {

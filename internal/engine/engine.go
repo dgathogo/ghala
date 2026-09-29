@@ -12,6 +12,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -298,7 +299,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 						readFn := func(pageID uint32, buf []byte) error {
 							return fm.ReadPage(storage.ID(pageID), buf)
 						}
-						tree, err := exec.LoadIndexTree(catIdx.RootPageID, readFn, nil)
+						tree, err := index.LoadTree(catIdx.RootPageID, readFn, nil)
 						if err != nil {
 							continue
 						}
@@ -481,7 +482,7 @@ func (db *Database) Close() error {
 					images[i] = hp.Data()
 				}
 			}
-			trees := make(map[string]*exec.IndexTree, len(tbl.IndexTrees))
+			trees := make(map[string]*index.Tree, len(tbl.IndexTrees))
 			for n, tr := range tbl.IndexTrees {
 				trees[n] = tr
 			}

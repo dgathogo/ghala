@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -59,6 +60,13 @@ type ColumnMeta struct {
 	CompositeFields []catalog.CompositeField
 }
 
+// KeyMeta narrows the column to the typed facts the index layer's key
+// encoder needs: resolution has already produced the leaf, so composite
+// fields and constraint flags are irrelevant to encoding.
+func (c ColumnMeta) KeyMeta() index.KeyMeta {
+	return index.KeyMeta{Name: c.Name, TypeID: c.TypeID, EnumValues: c.EnumValues}
+}
+
 // TableData holds schema, rows, and indexes for in-memory or scanned table data.
 type TableData struct {
 	mu         *sync.RWMutex
@@ -79,7 +87,7 @@ type TableData struct {
 	// table, keyed by index name. Trees are created by a transactional index
 	// build and maintained by DML; the durable identity of an index is its
 	// catalog IndexID, persisted in sys_indexes with the tree's head page.
-	IndexTrees map[string]*IndexTree
+	IndexTrees map[string]*index.Tree
 
 	heapAlloc func() (uint32, error) // overflow allocator; injected for file-backed tables
 }
@@ -165,7 +173,7 @@ func NewTableData(schema []string) *TableData {
 	return &TableData{
 		mu:         new(sync.RWMutex),
 		Schema:     schema,
-		IndexTrees: make(map[string]*IndexTree),
+		IndexTrees: make(map[string]*index.Tree),
 	}
 }
 
@@ -175,7 +183,7 @@ func NewTableDataWithMeta(schema []string, meta []ColumnMeta) *TableData {
 		mu:         new(sync.RWMutex),
 		Schema:     schema,
 		ColumnMeta: meta,
-		IndexTrees: make(map[string]*IndexTree),
+		IndexTrees: make(map[string]*index.Tree),
 	}
 }
 

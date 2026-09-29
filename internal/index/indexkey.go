@@ -1,14 +1,28 @@
-package exec
+// Package index owns the physical secondary-index layer: the multi-page
+// B+Tree structure that backs every index, and the typed order-preserving key
+// encoding that feeds it.
+package index
 
 import (
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
+
+// KeyMeta carries the typed facts key encoding needs from a column: its type
+// identity and, for enums, the declared values. It is the narrow seam between
+// the index layer and the executor's richer column metadata.
+type KeyMeta struct {
+	Name       string
+	TypeID     encoding.TypeID
+	EnumValues []string
+}
+
+// EnumTypeIDFloor is the smallest user-declared enum TypeID. Values at or
+// above it are enum types keyed by declaration-order index.
+const EnumTypeIDFloor = 100
 
 // ErrUnsupportedIndexType indicates a value type has no order-preserving key
 // encoding.
@@ -16,7 +30,8 @@ var ErrUnsupportedIndexType = errors.New("unsupported index key type")
 
 // EncodeIndexKey encodes a validated value into its typed order-preserving
 // key bytes. NULL values are excluded from indexes by contract: the second
-// return is false and no key is produced.
+// return is false and no key is produced. It is defined on KeyMeta rather
+// than the executor's column metadata so the index layer stays below exec.
 //
 // Encodings (all byte-comparable, matching page.CompareKeys):
 //   - int:        8B sign-flipped big-endian
@@ -28,7 +43,7 @@ var ErrUnsupportedIndexType = errors.New("unsupported index key type")
 //   - timestamptz: 8B sign-flipped UTC nanos (offset is not part of identity)
 //   - decimal:    8B sign-flipped unscaled mantissa (scale is not part of order)
 //   - blob/jsonb: raw bytes
-func EncodeIndexKey(meta ColumnMeta, val any) ([]byte, bool, error) {
+func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 	if val == nil {
 		return nil, false, nil
 	}
@@ -104,9 +119,9 @@ func EncodeIndexKey(meta ColumnMeta, val any) ([]byte, bool, error) {
 		return append([]byte(nil), b...), true, nil
 
 	default:
-		// Enum columns: user TypeID >= 100 with declared values; the
-		// declaration-order index is the key identity.
-		if meta.TypeID >= 100 && len(meta.EnumValues) > 0 {
+		// Enum columns: user TypeID at or above EnumTypeIDFloor with declared
+		// values; the declaration-order index is the key identity.
+		if meta.TypeID >= EnumTypeIDFloor && len(meta.EnumValues) > 0 {
 			ev, ok := val.(encoding.EnumValue)
 			if !ok {
 				return nil, false, fmt.Errorf("%w: enum key from %T", ErrUnsupportedIndexType, val)
@@ -124,64 +139,37 @@ func EncodeIndexKey(meta ColumnMeta, val any) ([]byte, bool, error) {
 	}
 }
 
-// ResolveIndexedValue resolves the value and column metadata an index on
-// colPath sees for the given row. colPath is either a direct column name or a
-// dotted leaf path into a composite column ("location.zip"). The returned
-// metadata describes the leaf so key encoding is typed correctly; cat (may be
-// nil) supplies declared enum values for composite enum leaves.
-func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catalog.Catalog) (any, ColumnMeta, error) {
-	if !strings.Contains(colPath, ".") {
-		for i, col := range table.Schema {
-			if strings.EqualFold(col, colPath) {
-				var meta ColumnMeta
-				if i < len(table.ColumnMeta) {
-					meta = table.ColumnMeta[i]
-				} else {
-					meta = ColumnMeta{Name: col, IsNullable: true}
-				}
-				var val any
-				if i < len(row) {
-					val = row[i]
-				}
-				return val, meta, nil
-			}
-		}
-		return nil, ColumnMeta{}, fmt.Errorf("column %q not found in table %q", colPath, table.Schema)
+// toInt64 coerces the integer-adjacent runtime value kinds key encoding
+// accepts. It mirrors exec's evaluator coercions so a value that compares as
+// an int encodes as one.
+func toInt64(v any) (int64, bool) {
+	switch val := v.(type) {
+	case int64:
+		return val, true
+	case int:
+		return int64(val), true
+	case int32:
+		return int64(val), true
+	default:
+		return 0, false
 	}
+}
 
-	parts := strings.SplitN(colPath, ".", 2)
-	parentName, leafName := parts[0], parts[1]
-	for i, col := range table.Schema {
-		if !strings.EqualFold(col, parentName) {
-			continue
-		}
-		var meta ColumnMeta
-		if i < len(table.ColumnMeta) {
-			meta = table.ColumnMeta[i]
-		}
-		if len(meta.CompositeFields) == 0 {
-			return nil, ColumnMeta{}, fmt.Errorf("column %q is not composite", parentName)
-		}
-		cv, _ := row[i].(*CompositeValue)
-		if cv == nil || cv.Null {
-			return nil, meta, nil // parent NULL: leaf is unreachable, excluded
-		}
-		for _, f := range meta.CompositeFields {
-			if strings.EqualFold(f.Name, leafName) {
-				leafMeta := ColumnMeta{
-					Name:       colPath,
-					TypeID:     f.TypeID,
-					IsNullable: !f.NotNull,
-				}
-				if cat != nil {
-					if et, ok := cat.GetEnumTypeByID(f.TypeID); ok {
-						leafMeta.EnumValues = et.Values
-					}
-				}
-				return cv.Fields[f.ID], leafMeta, nil
-			}
-		}
-		return nil, ColumnMeta{}, fmt.Errorf("field %q not found in composite %q", leafName, parentName)
+// toFloat64 coerces the float-adjacent runtime value kinds key encoding
+// accepts, mirroring exec's evaluator coercions.
+func toFloat64(v any) (float64, bool) {
+	switch val := v.(type) {
+	case float64:
+		return val, true
+	case float32:
+		return float64(val), true
+	case int64:
+		return float64(val), true
+	case int:
+		return float64(val), true
+	case int32:
+		return float64(val), true
+	default:
+		return 0, false
 	}
-	return nil, ColumnMeta{}, fmt.Errorf("column %q not found in table %q", parentName, table.Schema)
 }

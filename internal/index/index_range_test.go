@@ -1,4 +1,4 @@
-package exec
+package index
 
 import (
 	"bytes"
@@ -27,7 +27,7 @@ import (
 // inclusivity. A nil bound is open on that side.
 func bruteForceRange(
 	t *testing.T,
-	tree *IndexTree,
+	tree *Tree,
 	lo, hi []byte,
 	inclLo, inclHi bool,
 ) []page.RowID {
@@ -52,7 +52,7 @@ func bruteForceRange(
 // assertRangeParity checks LookupRange against the brute-force scan.
 func assertRangeParity(
 	t *testing.T,
-	tree *IndexTree,
+	tree *Tree,
 	lo, hi []byte,
 	inclLo, inclHi bool,
 	label string,

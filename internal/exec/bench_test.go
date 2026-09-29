@@ -9,6 +9,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
@@ -480,7 +481,7 @@ func benchRangeTable(b *testing.B, rows int) *TableData {
 	)
 	meta := table.ColumnMeta[0]
 	var nextID uint32 = 2
-	tree := NewIndexTree(1, func() (uint32, error) {
+	tree := index.NewTree(1, func() (uint32, error) {
 		nextID++
 		return nextID - 1, nil
 	})
@@ -490,7 +491,7 @@ func benchRangeTable(b *testing.B, rows int) *TableData {
 	for i := range rows {
 		age := int64(i)
 		table.Rows[i] = []any{age}
-		key, ok, err := EncodeIndexKey(meta, age)
+		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), age)
 		if err != nil || !ok {
 			b.Fatalf("encode key %d: ok=%v err=%v", i, ok, err)
 		}
@@ -548,34 +549,6 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 					}
 				}
 				_ = op.Close()
-			}
-		})
-	}
-}
-
-// BenchmarkIndexTree_LookupRange isolates the tree walk itself — descent,
-// backward step, run collection — without row materialization or predicate
-// re-verification, so the operator-level numbers above can be decomposed.
-func BenchmarkIndexTree_LookupRange(b *testing.B) {
-	const rows = 100_000
-	table := benchRangeTable(b, rows)
-	tree := table.IndexTrees["idx_age"]
-	meta := table.ColumnMeta[0]
-
-	for _, selectivity := range []int{1, 50} {
-		threshold := int64(rows) * int64(100-selectivity) / 100
-		key, ok, err := EncodeIndexKey(meta, threshold)
-		if err != nil || !ok {
-			b.Fatalf("encode threshold: ok=%v err=%v", ok, err)
-		}
-		b.Run(fmt.Sprintf("%d%%", selectivity), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				ids, err := tree.LookupRange(key, nil, false, false)
-				if err != nil {
-					b.Fatal(err)
-				}
-				benchSink = ids
 			}
 		})
 	}

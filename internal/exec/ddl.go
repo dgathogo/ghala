@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -235,7 +236,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 			}
 		}
 	}
-	tree := NewIndexTree(rootPageID, func() (uint32, error) {
+	tree := index.NewTree(rootPageID, func() (uint32, error) {
 		if e.NextPageID == nil {
 			return 0, errors.New("no page allocator configured for index splits")
 		}
@@ -253,7 +254,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				tData.ReadUnlock()
 				return rerr
 			}
-			key, ok, kerr := EncodeIndexKey(leafMeta, val)
+			key, ok, kerr := index.EncodeIndexKey(leafMeta.KeyMeta(), val)
 			if kerr != nil {
 				tData.ReadUnlock()
 				return fmt.Errorf("row %d: %w", i, kerr)
@@ -306,7 +307,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				IsUnique: stmt.Unique,
 			})
 			if tData.IndexTrees == nil {
-				tData.IndexTrees = make(map[string]*IndexTree)
+				tData.IndexTrees = make(map[string]*index.Tree)
 			}
 			tData.IndexTrees[stmt.Name] = tree
 			tData.WriteUnlock()

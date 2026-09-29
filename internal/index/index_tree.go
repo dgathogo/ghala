@@ -1,4 +1,7 @@
-package exec
+// Package index owns the physical secondary-index layer: the multi-page
+// B+Tree structure that backs every index, and the typed order-preserving key
+// encoding that feeds it.
+package index
 
 import (
 	"bytes"
@@ -14,7 +17,7 @@ import (
 // rather than descending on bad bookkeeping.
 var ErrCorruptedIndex = errors.New("zenithdb: corrupted index structure")
 
-// IndexTree is a multi-page index: a chain of sorted leaf pages linked by the
+// Tree is a multi-page index: a chain of sorted leaf pages linked by the
 // page format's NextLeaf pointers, indexed by interior pages once it grows
 // beyond one leaf. The head page ID is the durable identity recorded in
 // sys_indexes; splits allocate fresh pages through the tree's allocator, so
@@ -34,7 +37,7 @@ var ErrCorruptedIndex = errors.New("zenithdb: corrupted index structure")
 // verifies the hierarchy against the leaf chain. The allocator is carried by
 // the tree from creation (DDL build) or load, so later DML-driven splits draw
 // from the same watermark without the caller needing to supply one.
-type IndexTree struct {
+type Tree struct {
 	headID  uint32
 	pages   []indexPage // leaf chain order; pages[0] is the head
 	parents []indexPage // leaf-parent interior pages, ordered by firstLeaf
@@ -49,26 +52,26 @@ type indexPage struct {
 	firstLeaf int // leaf-parent pages: slice index of the first leaf in range
 }
 
-// NewIndexTree creates an empty index tree rooted at headID. alloc supplies
+// NewTree creates an empty index tree rooted at headID. alloc supplies
 // page IDs for splits; nil makes any split fail loudly.
-func NewIndexTree(headID uint32, alloc func() (uint32, error)) *IndexTree {
-	return &IndexTree{
+func NewTree(headID uint32, alloc func() (uint32, error)) *Tree {
+	return &Tree{
 		headID: headID,
 		pages:  []indexPage{{id: headID, bp: page.NewBTreePage(page.PageTypeBTreeLeaf)}},
 		alloc:  alloc,
 	}
 }
 
-// LoadIndexTree reconstructs a tree by walking the page chain from headID and
+// LoadTree reconstructs a tree by walking the page chain from headID and
 // rebuilding the interior hierarchy named by the head leaf's reserved field.
 // A corrupt or cyclic chain, or an interior that disagrees with the leaves,
 // fails loudly rather than hanging or misdescent.
-func LoadIndexTree(
+func LoadTree(
 	headID uint32,
 	read func(pageID uint32, buf []byte) error,
 	alloc func() (uint32, error),
-) (*IndexTree, error) {
-	t := &IndexTree{headID: headID, alloc: alloc}
+) (*Tree, error) {
+	t := &Tree{headID: headID, alloc: alloc}
 	pid := headID
 	seen := make(map[uint32]bool)
 	for {
@@ -107,27 +110,27 @@ func LoadIndexTree(
 }
 
 // HeadID returns the durable head page ID recorded in the catalog.
-func (t *IndexTree) HeadID() uint32 {
+func (t *Tree) HeadID() uint32 {
 	return t.headID
 }
 
-// allocator exposes the tree's page allocator for rebuilding a tree in place
+// Allocator exposes the tree's page allocator for rebuilding a tree in place
 // with the same identity and watermark source.
-func (t *IndexTree) allocator() func() (uint32, error) {
+func (t *Tree) Allocator() func() (uint32, error) {
 	return t.alloc
 }
 
 // SetAllocator injects the page allocator. Load paths create trees before the
 // owning Database exists; the allocator is wired before the database is
 // returned to callers, so no split can observe a nil allocator.
-func (t *IndexTree) SetAllocator(alloc func() (uint32, error)) {
+func (t *Tree) SetAllocator(alloc func() (uint32, error)) {
 	t.alloc = alloc
 }
 
 // PageIDs returns every page ID in the tree — leaves, leaf-parents, root,
 // and retired interiors — so drop paths defer reclamation of the whole
 // structure to the orphan sweep.
-func (t *IndexTree) PageIDs() []uint32 {
+func (t *Tree) PageIDs() []uint32 {
 	out := make([]uint32, 0, len(t.pages)+len(t.parents)+len(t.retired)+1)
 	for _, ip := range t.pages {
 		out = append(out, ip.id)
@@ -145,7 +148,7 @@ func (t *IndexTree) PageIDs() []uint32 {
 }
 
 // Page returns the B+Tree page with the given ID, for inspection.
-func (t *IndexTree) Page(id uint32) *page.BTreePage {
+func (t *Tree) Page(id uint32) *page.BTreePage {
 	for _, ip := range t.pages {
 		if ip.id == id {
 			return ip.bp
@@ -168,7 +171,7 @@ func (t *IndexTree) Page(id uint32) *page.BTreePage {
 }
 
 // Count returns the total number of entries across all leaf pages.
-func (t *IndexTree) Count() int {
+func (t *Tree) Count() int {
 	total := 0
 	for _, ip := range t.pages {
 		total += int(ip.bp.Count())
@@ -177,7 +180,7 @@ func (t *IndexTree) Count() int {
 }
 
 // Insert adds a key→RowID entry, splitting the target leaf when it is full.
-func (t *IndexTree) Insert(key []byte, rowID page.RowID) error {
+func (t *Tree) Insert(key []byte, rowID page.RowID) error {
 	for {
 		idx, err := t.findTargetPage(key)
 		if err != nil {
@@ -201,7 +204,7 @@ func (t *IndexTree) Insert(key []byte, rowID page.RowID) error {
 // containing key: through the interior when one exists, otherwise by scanning
 // the chain for the first page whose last key is >= key (or the first empty
 // page).
-func (t *IndexTree) findTargetPage(key []byte) (int, error) {
+func (t *Tree) findTargetPage(key []byte) (int, error) {
 	if len(t.parents) > 0 {
 		return t.descendLeaf(key)
 	}
@@ -210,7 +213,7 @@ func (t *IndexTree) findTargetPage(key []byte) (int, error) {
 
 // findTargetPageLinear scans the leaf chain for the insert target. Used while
 // the tree has no interior pages.
-func (t *IndexTree) findTargetPageLinear(key []byte) (int, error) {
+func (t *Tree) findTargetPageLinear(key []byte) (int, error) {
 	for i := range t.pages {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
@@ -252,7 +255,7 @@ func lastSepAtOrBefore(bp *page.BTreePage, key []byte) (int, bool, error) {
 
 // descendLeaf returns the slice index of the leaf whose key range contains
 // key, walking root → leaf-parent → leaf position.
-func (t *IndexTree) descendLeaf(key []byte) (int, error) {
+func (t *Tree) descendLeaf(key []byte) (int, error) {
 	if len(t.parents) == 0 {
 		return 0, nil
 	}
@@ -278,7 +281,7 @@ func (t *IndexTree) descendLeaf(key []byte) (int, error) {
 
 // coveringParent returns the index into parents of the parent whose leaf
 // range contains leafIdx, or -1 when none does.
-func (t *IndexTree) coveringParent(leafIdx int) int {
+func (t *Tree) coveringParent(leafIdx int) int {
 	for i := range t.parents {
 		p := &t.parents[i]
 		if leafIdx >= p.firstLeaf && leafIdx <= p.firstLeaf+int(p.bp.Count()) {
@@ -291,7 +294,7 @@ func (t *IndexTree) coveringParent(leafIdx int) int {
 // splitPage splits the leaf at idx, linking the upper half into the chain —
 // reusing the next page when it is empty (a hole left by Clear or deletes) —
 // and recording the new leaf's separator in the leaf-parent level.
-func (t *IndexTree) splitPage(idx int) error {
+func (t *Tree) splitPage(idx int) error {
 	left := t.pages[idx].bp
 
 	// Reuse an empty successor page: no allocation, no chain mutation, and
@@ -346,7 +349,7 @@ func (t *IndexTree) splitPage(idx int) error {
 // replace is true when the split reused an empty successor page: the entry at
 // the aligned position already exists (same page identity, stale separator)
 // and is replaced rather than duplicated.
-func (t *IndexTree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace bool) error {
+func (t *Tree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace bool) error {
 	pi := t.coveringParent(leafIdx)
 	if pi < 0 {
 		if len(t.parents) > 0 {
@@ -402,7 +405,7 @@ func (t *IndexTree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, rep
 
 // graftRetired returns an empty interior page for a split, reusing a retired
 // one when available and allocating otherwise.
-func (t *IndexTree) graftRetired(what string) (indexPage, error) {
+func (t *Tree) graftRetired(what string) (indexPage, error) {
 	if n := len(t.retired); n > 0 {
 		ip := t.retired[n-1]
 		t.retired = t.retired[:n-1]
@@ -420,7 +423,7 @@ func (t *IndexTree) graftRetired(what string) (indexPage, error) {
 
 // splitParent splits the leaf-parent at pi into two halves, growing the root
 // level when this is the first parent split.
-func (t *IndexTree) splitParent(pi int) error {
+func (t *Tree) splitParent(pi int) error {
 	right, err := t.graftRetired("parent")
 	if err != nil {
 		return err
@@ -467,7 +470,7 @@ func (t *IndexTree) splitParent(pi int) error {
 
 // LookupAll returns the RowIDs of every entry whose key equals the target,
 // including duplicates that span page boundaries.
-func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
+func (t *Tree) LookupAll(key []byte) ([]page.RowID, error) {
 	return t.lookupRange(key, key, true, true)
 }
 
@@ -484,7 +487,7 @@ func (t *IndexTree) LookupAll(key []byte) ([]page.RowID, error) {
 // scans resolve through the tree like bounded ranges.
 // exact marks the single-key degenerate range where the descent target is
 // provably the last leaf that can match, allowing an early forward-stop.
-func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
 	start := 0
 	descended := false
@@ -581,7 +584,7 @@ func (t *IndexTree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 // LookupRange returns the RowIDs of every entry whose key lies between lo and
 // hi, bounds inclusive per the flags, in key order. A nil bound is open on
 // that side.
-func (t *IndexTree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+func (t *Tree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	return t.lookupRange(lo, hi, inclLo, inclHi)
 }
 
@@ -589,7 +592,7 @@ func (t *IndexTree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowI
 // no-op. Rows sharing a duplicate key each hold their own entry; surgical
 // deletion of a specific duplicate is not supported — the delete path
 // rebuilds trees instead.
-func (t *IndexTree) Delete(key []byte) error {
+func (t *Tree) Delete(key []byte) error {
 	start := 0
 	descended := false
 	if len(t.parents) > 0 {
@@ -650,7 +653,7 @@ func (t *IndexTree) Delete(key []byte) error {
 // FirstAtOrAfter returns the smallest key in the tree that is >= probe, with
 // found=false when no such key exists. The planner uses this to position
 // range scans without materializing the whole range.
-func (t *IndexTree) FirstAtOrAfter(probe []byte) ([]byte, bool, error) {
+func (t *Tree) FirstAtOrAfter(probe []byte) ([]byte, bool, error) {
 	start := 0
 	if len(t.parents) > 0 {
 		idx, err := t.descendLeaf(probe)
@@ -709,7 +712,7 @@ func (t *IndexTree) FirstAtOrAfter(probe []byte) ([]byte, bool, error) {
 // LastAtOrBefore returns the largest key in the tree that is <= probe, with
 // found=false when no such key exists. Mirrors FirstAtOrAfter descending
 // instead of ascending.
-func (t *IndexTree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
+func (t *Tree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
 	// Walk the whole chain from the start: the largest key <= probe may sit in
 	// any leaf up to the descent target. Single pass, constant memory.
 	var best []byte
@@ -767,7 +770,7 @@ func (t *IndexTree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
 // unreferenced below the allocation watermark and are re-derived as orphans
 // at the next open. Rebuild paths use Clear to refill the existing structure
 // without leaking pages.
-func (t *IndexTree) Clear() error {
+func (t *Tree) Clear() error {
 	for i := range t.pages {
 		if err := t.pages[i].bp.Clear(); err != nil {
 			return err
@@ -799,7 +802,7 @@ func (t *IndexTree) Clear() error {
 // Flush encodes and writes every page in the tree through the write callback.
 // The head leaf's reserved field is stamped with the interior entry point so
 // a reload can find the hierarchy; single-leaf trees keep it zero.
-func (t *IndexTree) Flush(write func(pageID uint32, buf []byte) error) error {
+func (t *Tree) Flush(write func(pageID uint32, buf []byte) error) error {
 	if len(t.parents) > 0 {
 		entry := t.parents[0].id
 		if t.root != nil {
@@ -850,7 +853,7 @@ func (t *IndexTree) Flush(write func(pageID uint32, buf []byte) error) error {
 // page named by the head leaf's reserved field, verifying every separator and
 // child reference against the loaded leaf chain. Any disagreement is
 // corruption and fails the load.
-func (t *IndexTree) loadInterior(read func(pageID uint32, buf []byte) error) error {
+func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 	entryID := t.pages[0].bp.Reserved()
 	bp, err := readInteriorPage(entryID, read)
 	if err != nil {
@@ -973,7 +976,7 @@ func verifyRootEntryZero(root *page.BTreePage, entryID uint32) error {
 // verifyParent checks a loaded parent page against the leaf chain: entry j
 // must reference the leaf at firstLeaf+j+1, and its separator must be a lower
 // bound for that leaf's keys. firstLeaf is derived from entry 0's child.
-func (t *IndexTree) verifyParent(ip *indexPage) error {
+func (t *Tree) verifyParent(ip *indexPage) error {
 	if ip.bp.Count() == 0 {
 		return fmt.Errorf("index parent page %d is empty", ip.id)
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
@@ -50,13 +51,13 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 	}
 
 	var nextID uint32 = 900
-	tree := NewIndexTree(nextID, func() (uint32, error) {
+	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
 		return nextID, nil
 	})
 	for i, row := range table.Rows {
 		meta := table.ColumnMeta[1]
-		key, ok, err := EncodeIndexKey(meta, row[1])
+		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row[1])
 		if err != nil {
 			t.Fatalf("encode failed: %v", err)
 		}
@@ -189,7 +190,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 	}
 
 	var nextID uint32 = 950
-	tree := NewIndexTree(nextID, func() (uint32, error) {
+	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
 		return nextID, nil
 	})
@@ -198,7 +199,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("resolve failed: %v", rerr)
 		}
-		key, ok, kerr := EncodeIndexKey(meta, val)
+		key, ok, kerr := index.EncodeIndexKey(meta.KeyMeta(), val)
 		if kerr != nil {
 			t.Fatalf("encode failed: %v", kerr)
 		}
@@ -243,7 +244,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		[]ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
 	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false})
-	table.IndexTrees["idx_tag"] = NewIndexTree(0, nil)
+	table.IndexTrees["idx_tag"] = index.NewTree(0, nil)
 
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
 	for i := 1; i <= 3; i++ {
@@ -259,7 +260,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	// The tree must hold every inserted key under the row's 1-based position.
 	tree := table.IndexTrees["idx_tag"]
 	for i := 1; i <= 3; i++ {
-		key, _, err := EncodeIndexKey(table.ColumnMeta[0], "v"+string(rune('0'+i)))
+		key, _, err := index.EncodeIndexKey(table.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i)))
 		if err != nil {
 			t.Fatalf("encode key %d failed: %v", i, err)
 		}
@@ -301,7 +302,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		[]ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
 	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_age", Column: "age", IsUnique: false})
-	table.IndexTrees["idx_age"] = NewIndexTree(0, nil)
+	table.IndexTrees["idx_age"] = index.NewTree(0, nil)
 
 	ages := []int64{10, 20, 30, 30, 40, 50}
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)

@@ -1,4 +1,4 @@
-package exec
+package index
 
 import (
 	"bytes"
@@ -35,7 +35,7 @@ func wideKey(i int64) []byte {
 }
 
 // bruteForceLookup scans every leaf page for the key.
-func bruteForceLookup(t *testing.T, tree *IndexTree, key []byte) []page.RowID {
+func bruteForceLookup(t *testing.T, tree *Tree, key []byte) []page.RowID {
 	t.Helper()
 	var out []page.RowID
 	for _, ip := range tree.pages {
@@ -54,7 +54,7 @@ func bruteForceLookup(t *testing.T, tree *IndexTree, key []byte) []page.RowID {
 }
 
 // assertSortedChain asserts the leaf chain is globally key-sorted.
-func assertSortedChain(t *testing.T, tree *IndexTree) {
+func assertSortedChain(t *testing.T, tree *Tree) {
 	t.Helper()
 	var prev []byte
 	for _, ip := range tree.pages {
@@ -77,7 +77,7 @@ func assertSortedChain(t *testing.T, tree *IndexTree) {
 // (deletes can raise a leaf's first key). Parents must tile every leaf up to
 // and including the last non-empty one; empty leaves beyond it are unclaimed
 // until a split reuses them.
-func assertInteriorStructure(t *testing.T, tree *IndexTree, exact bool) {
+func assertInteriorStructure(t *testing.T, tree *Tree, exact bool) {
 	t.Helper()
 	lastNonEmpty := -1
 	for i := range tree.pages {
@@ -172,7 +172,7 @@ func assertInteriorStructure(t *testing.T, tree *IndexTree, exact bool) {
 
 // assertLookupParity checks descent-based LookupAll against a full chain scan
 // for every probe key.
-func assertLookupParity(t *testing.T, tree *IndexTree, probes [][]byte) {
+func assertLookupParity(t *testing.T, tree *Tree, probes [][]byte) {
 	t.Helper()
 	for i, key := range probes {
 		want := bruteForceLookup(t, tree, key)
@@ -340,7 +340,7 @@ func TestIndexTree_FlushLoadRoundTripWithInteriors(t *testing.T) {
 		copy(buf, img)
 		return nil
 	}
-	loaded, err := LoadIndexTree(tree.headID, read, func() (uint32, error) {
+	loaded, err := LoadTree(tree.headID, read, func() (uint32, error) {
 		nextID++
 		return nextID, nil
 	})
@@ -464,7 +464,7 @@ func TestIndexTree_DeleteKeepsDescentCorrect(t *testing.T) {
 // corruptTreeFixture builds a healthy tree with a root and multiple parents,
 // flushes it, and returns the page images plus the structural facts needed by
 // the corruption cases.
-func corruptTreeFixture(t *testing.T) (map[uint32][]byte, *IndexTree, []byte) {
+func corruptTreeFixture(t *testing.T) (map[uint32][]byte, *Tree, []byte) {
 	t.Helper()
 	var nextID uint32 = 2000
 	tree := newTestIndexTree(t, &nextID)
@@ -495,7 +495,7 @@ func loadWith(
 	images map[uint32][]byte,
 	headID uint32,
 	mutate func(pageID uint32, bp *page.BTreePage),
-) (*IndexTree, error) {
+) (*Tree, error) {
 	t.Helper()
 	read := func(pageID uint32, buf []byte) error {
 		img, ok := images[pageID]
@@ -507,7 +507,7 @@ func loadWith(
 	}
 	// Hook by decoding first when a mutation is requested.
 	if mutate == nil {
-		return LoadIndexTree(headID, read, func() (uint32, error) { return 0, errors.New("no alloc") })
+		return LoadTree(headID, read, func() (uint32, error) { return 0, errors.New("no alloc") })
 	}
 	mutated := make(map[uint32][]byte, len(images))
 	for id, img := range images {
@@ -535,7 +535,7 @@ func loadWith(
 		copy(buf, img)
 		return nil
 	}
-	return LoadIndexTree(headID, read2, func() (uint32, error) { return 0, errors.New("no alloc") })
+	return LoadTree(headID, read2, func() (uint32, error) { return 0, errors.New("no alloc") })
 }
 
 // Contract: a load whose interior disagrees with the leaf chain — a child
