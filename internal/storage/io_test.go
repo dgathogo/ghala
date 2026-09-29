@@ -15,12 +15,6 @@ func TestPageConstants(t *testing.T) {
 	if PageSize != 8192 {
 		t.Fatalf("expected PageSize to be 8192, got %d", PageSize)
 	}
-	if MaxPayloadSize != 8164 {
-		t.Fatalf("expected MaxPayloadSize to be 8164, got %d", MaxPayloadSize)
-	}
-	if MaxRowSize != 8100 {
-		t.Fatalf("expected MaxRowSize to be 8100, got %d", MaxRowSize)
-	}
 }
 
 func TestFilePageIO_ReadWrite(t *testing.T) {
@@ -330,26 +324,4 @@ func TestFilePageIO_SyncAndClose(t *testing.T) {
 	if !bytes.Equal(readBuf, pageData) {
 		t.Fatalf("data mismatch after reopen")
 	}
-}
-
-func TestFilePageIO_BufferPool(t *testing.T) {
-	buf := GetBuffer()
-	if len(buf) != PageSize {
-		t.Fatalf("expected buffer length %d, got %d", PageSize, len(buf))
-	}
-	// Zero out check
-	buf[0] = 0xFF
-	PutBuffer(buf)
-
-	buf2 := GetBuffer()
-	defer PutBuffer(buf2)
-	if len(buf2) != PageSize {
-		t.Fatalf("expected buffer length %d, got %d", PageSize, len(buf2))
-	}
-	if buf2[0] != 0 {
-		t.Fatalf("expected buffer to be zero-cleared on get, got %d", buf2[0])
-	}
-
-	// Test nil PutBuffer
-	PutBuffer(nil)
 }

@@ -4,9 +4,49 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
+
+// ID represents a 32-bit unique page identifier.
+type ID = page.ID
+
+const (
+	// PageSize is the fixed size in bytes of an 8KB ZenithDB page.
+	PageSize = page.PageSize
+)
+
+var (
+	// ErrInvalidPageSize indicates a buffer does not match PageSize (8192 bytes).
+	ErrInvalidPageSize = page.ErrInvalidPageSize
+
+	// ErrShortRead indicates fewer than PageSize bytes were read.
+	ErrShortRead = errors.New("short read on page boundary")
+
+	// ErrShortWrite indicates fewer than PageSize bytes were written.
+	ErrShortWrite = errors.New("short write on page boundary")
+
+	// ErrFileClosed indicates an operation was attempted on a closed file manager.
+	ErrFileClosed = errors.New("file manager is closed")
+
+	// ErrFileTooLarge indicates the database file size exceeds uint32 page capacity.
+	ErrFileTooLarge = errors.New("database file size exceeds max 32-bit page limit")
+)
+
+// SafePageCount converts a byte file size to a 32-bit page count safely without integer overflow.
+func SafePageCount(size int64) (ID, error) {
+	if size < 0 {
+		return 0, nil
+	}
+	pages := size / PageSize
+	if pages > math.MaxUint32 {
+		return 0, ErrFileTooLarge
+	}
+	return ID(pages), nil
+}
 
 // IO defines the interface for low-level 8KB page read/write operations.
 type IO interface {
@@ -47,7 +87,7 @@ func NewFileManager(f *os.File) *FileManager {
 // The caller must provide a slice of at least 8192 bytes.
 func (fm *FileManager) ReadPage(id ID, buf []byte) error {
 	if len(buf) < PageSize {
-		return ErrInvalidPageSize
+		return page.ErrInvalidPageSize
 	}
 
 	fm.mu.RLock()
@@ -73,7 +113,7 @@ func (fm *FileManager) ReadPage(id ID, buf []byte) error {
 // The caller must provide a slice of at least 8192 bytes.
 func (fm *FileManager) WritePage(id ID, buf []byte) error {
 	if len(buf) < PageSize {
-		return ErrInvalidPageSize
+		return page.ErrInvalidPageSize
 	}
 
 	fm.mu.Lock()

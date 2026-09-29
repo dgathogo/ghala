@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 func TestFreelistConstants(t *testing.T) {
@@ -301,7 +303,7 @@ func TestAllocator_EpochDeferredRecycling(t *testing.T) {
 		t.Fatalf("NewAllocator failed: %v", err)
 	}
 
-	reclaimer := NewEpochReclaimer(16)
+	reclaimer := page.NewEpochReclaimer(16)
 	defer reclaimer.Close()
 	alloc.SetReclaimer(reclaimer)
 

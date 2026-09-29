@@ -146,8 +146,8 @@ type Allocator struct {
 	fm               *FileManager
 	h                Header0
 	fp               FreelistPage
-	buf              Buffer
-	reclaimer        *EpochReclaimer
+	buf              page.Buffer
+	reclaimer        *page.EpochReclaimer
 	deferredFreelist []deferredFreePage
 }
 
@@ -181,7 +181,7 @@ func NewAllocator(fm *FileManager) (*Allocator, error) {
 }
 
 // SetReclaimer associates an EpochReclaimer with this allocator for epoch-deferred recycling.
-func (a *Allocator) SetReclaimer(er *EpochReclaimer) {
+func (a *Allocator) SetReclaimer(er *page.EpochReclaimer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reclaimer = er

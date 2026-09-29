@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 func BenchmarkHeader0_Encode(b *testing.B) {
@@ -40,8 +42,8 @@ func BenchmarkBufferPool(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		buf := GetBuffer()
-		PutBuffer(buf)
+		buf := page.GetBuffer()
+		page.PutBuffer(buf)
 	}
 }
 
@@ -55,8 +57,8 @@ func BenchmarkFilePageIO_WritePage(b *testing.B) {
 	}
 	defer fio.Close()
 
-	buf := GetBuffer()
-	defer PutBuffer(buf)
+	buf := page.GetBuffer()
+	defer page.PutBuffer(buf)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -80,8 +82,8 @@ func BenchmarkFilePageIO_ReadPage(b *testing.B) {
 	}
 	defer fio.Close()
 
-	buf := GetBuffer()
-	defer PutBuffer(buf)
+	buf := page.GetBuffer()
+	defer page.PutBuffer(buf)
 
 	// Pre-populate 1000 pages
 	for i := range 1000 {
@@ -90,8 +92,8 @@ func BenchmarkFilePageIO_ReadPage(b *testing.B) {
 		}
 	}
 
-	readBuf := GetBuffer()
-	defer PutBuffer(readBuf)
+	readBuf := page.GetBuffer()
+	defer page.PutBuffer(readBuf)
 
 	b.ReportAllocs()
 	b.ResetTimer()

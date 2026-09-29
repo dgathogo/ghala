@@ -2,7 +2,6 @@ package page
 
 import (
 	"errors"
-	"math"
 	"sync"
 )
 
@@ -24,18 +23,6 @@ var (
 
 	// ErrRowTooLarge indicates a record exceeds the 8100-byte hard limit.
 	ErrRowTooLarge = errors.New("record payload exceeds max 8100 bytes")
-
-	// ErrShortRead indicates fewer than PageSize bytes were read.
-	ErrShortRead = errors.New("short read on page boundary")
-
-	// ErrShortWrite indicates fewer than PageSize bytes were written.
-	ErrShortWrite = errors.New("short write on page boundary")
-
-	// ErrFileClosed indicates an operation was attempted on a closed file manager.
-	ErrFileClosed = errors.New("file manager is closed")
-
-	// ErrFileTooLarge indicates the database file size exceeds uint32 page capacity.
-	ErrFileTooLarge = errors.New("database file size exceeds max 32-bit page limit")
 )
 
 // ID represents a 32-bit unique page identifier.
@@ -66,16 +53,4 @@ func PutBuffer(buf *Buffer) {
 	if buf != nil {
 		bufferPool.Put(buf)
 	}
-}
-
-// SafePageCount converts a byte file size to a 32-bit page count safely without integer overflow.
-func SafePageCount(size int64) (ID, error) {
-	if size < 0 {
-		return 0, nil
-	}
-	pages := size / PageSize
-	if pages > math.MaxUint32 {
-		return 0, ErrFileTooLarge
-	}
-	return ID(pages), nil
 }
