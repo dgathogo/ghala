@@ -43,13 +43,10 @@ const (
 	SysEnumsTableID = uint32(5)
 )
 
-// TypeID represents ZenithDB's primitive and user-defined type identifiers.
-type TypeID = encoding.TypeID
-
 // Registry bounds.
 const (
 	// MaxTypeID is the upper bound of the uint16 type ID space.
-	MaxTypeID TypeID = TypeID(math.MaxUint16)
+	MaxTypeID encoding.TypeID = encoding.TypeID(math.MaxUint16)
 
 	// MaxTypeFieldsPerType bounds the field count of a single composite type.
 	MaxTypeFieldsPerType = 256
@@ -79,82 +76,6 @@ const (
 
 	// TypeKindComposite marks a user-defined composite type.
 	TypeKindComposite
-)
-
-const (
-	// TypeInt represents a 64-bit signed integer (INT / BIGINT).
-	TypeInt = encoding.TypeInt
-
-	// TypeBoolean represents an 8-bit boolean (0x00 = false, 0x01 = true).
-	TypeBoolean = encoding.TypeBoolean
-
-	// TypeDouble represents an IEEE 754 64-bit float.
-	TypeDouble = encoding.TypeDouble
-
-	// TypeUUID represents a raw binary array (RFC 4122).
-	TypeUUID = encoding.TypeUUID
-
-	// TypeTimestampTZ represents a timestamp with timezone.
-	TypeTimestampTZ = encoding.TypeTimestampTZ
-
-	// TypeDecimal represents an arbitrary decimal.
-	TypeDecimal = encoding.TypeDecimal
-
-	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
-	TypeVarchar = encoding.TypeVarchar
-
-	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
-	TypeBlob = encoding.TypeBlob
-
-	// TypeEnum represents an enum reference.
-	TypeEnum = encoding.TypeEnum
-
-	// TypeJSONB represents a binary-encoded JSON structure.
-	TypeJSONB = encoding.TypeJSONB
-
-	// TypeComposite represents a flattened user-defined composite type.
-	TypeComposite = encoding.TypeComposite
-)
-
-// Re-export primitive sizes, types, and helpers from encoding.
-const (
-	// EnumSize is the on-disk size in bytes for ENUM.
-	EnumSize = encoding.EnumSize
-
-	// IntSize is the on-disk size in bytes for INT / BIGINT.
-	IntSize = encoding.IntSize
-
-	// BooleanSize is the on-disk size in bytes for BOOLEAN.
-	BooleanSize = encoding.BooleanSize
-
-	// DoubleSize is the on-disk size in bytes for DOUBLE.
-	DoubleSize = encoding.DoubleSize
-
-	// UUIDSize is the on-disk size in bytes for UUID.
-	UUIDSize = encoding.UUIDSize
-
-	// TimestampTZSize is the on-disk size in bytes for TIMESTAMP WITH TIMEZONE.
-	TimestampTZSize = encoding.TimestampTZSize
-
-	// DecimalSize is the on-disk size in bytes for DECIMAL.
-	DecimalSize = encoding.DecimalSize
-)
-
-// TimestampTZ represents a timestamp with timezone.
-type TimestampTZ = encoding.TimestampTZ
-
-var (
-	// TimestampTZFromTime converts a time.Time into TimestampTZ.
-	TimestampTZFromTime = encoding.TimestampTZFromTime
-
-	// EncodeTimestampTZ serializes TimestampTZ into dst.
-	EncodeTimestampTZ = encoding.EncodeTimestampTZ
-
-	// DecodeTimestampTZ deserializes TimestampTZ from src.
-	DecodeTimestampTZ = encoding.DecodeTimestampTZ
-
-	// ErrBufferTooSmall indicates buffer is smaller than required encoding size.
-	ErrBufferTooSmall = encoding.ErrBufferTooSmall
 )
 
 var (
@@ -222,9 +143,6 @@ var (
 	// a case-folded name.
 	ErrDuplicateColumnName = errors.New("duplicate column name in table")
 
-	// ErrRowTooLarge indicates the minimum provable row size exceeds encoding.MaxRowSize.
-	ErrRowTooLarge = encoding.ErrRowTooLarge
-
 	// ErrTypeInUse indicates a type or enum cannot be dropped because other
 	// catalog objects (tables, columns, nested fields) still depend on it.
 	ErrTypeInUse = errors.New("type is in use and cannot be dropped")
@@ -249,13 +167,13 @@ type TableSchema struct {
 type ColumnSchema struct {
 	TableID     uint32
 	ColumnID    uint16
-	NameOffset  uint32 // Byte offset into the global string arena
-	NameLen     uint16 // Length of column name in bytes
-	TypeID      TypeID // Data type identifier
-	IsNullable  bool   // Whether NULL values are permitted
-	IsPrimary   bool   // Primary key column
-	IsUnique    bool   // Unique constraint column
-	FieldOffset uint16 // Byte offset in physical fixed tuple or slot index
+	NameOffset  uint32          // Byte offset into the global string arena
+	NameLen     uint16          // Length of column name in bytes
+	TypeID      encoding.TypeID // Data type identifier
+	IsNullable  bool            // Whether NULL values are permitted
+	IsPrimary   bool            // Primary key column
+	IsUnique    bool            // Unique constraint column
+	FieldOffset uint16          // Byte offset in physical fixed tuple or slot index
 }
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
@@ -273,7 +191,7 @@ type IndexSchema struct {
 // ColumnDef is used by callers to define new columns when creating a table.
 type ColumnDef struct {
 	Name       string
-	TypeID     TypeID
+	TypeID     encoding.TypeID
 	IsNullable bool
 	IsPrimary  bool
 	IsUnique   bool

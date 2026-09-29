@@ -126,7 +126,7 @@ func (db *Database) sweepOrphans() {
 	for _, id := range candidates {
 		sp := page.NewSlottedPage(page.PageTypeHeap)
 		sp.SetPageLSN(lsn)
-		if err := db.fm.WritePage(storage.ID(id), sp.Data()); err != nil {
+		if err := db.fm.WritePage(page.ID(id), sp.Data()); err != nil {
 			// Keep the orphan registered; the next checkpoint retries.
 			telemetry.Default.RecordError()
 			continue

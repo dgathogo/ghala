@@ -11,22 +11,11 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// ID represents a 32-bit unique page identifier.
-type ID = page.ID
-
-const (
-	// PageSize is the fixed size in bytes of a ZenithDB page.
-	PageSize = page.PageSize
-)
-
 var (
-	// ErrInvalidPageSize indicates a buffer does not match PageSize.
-	ErrInvalidPageSize = page.ErrInvalidPageSize
-
-	// ErrShortRead indicates fewer than PageSize bytes were read.
+	// ErrShortRead indicates fewer than page.PageSize bytes were read.
 	ErrShortRead = errors.New("short read on page boundary")
 
-	// ErrShortWrite indicates fewer than PageSize bytes were written.
+	// ErrShortWrite indicates fewer than page.PageSize bytes were written.
 	ErrShortWrite = errors.New("short write on page boundary")
 
 	// ErrFileClosed indicates an operation was attempted on a closed file manager.
@@ -37,28 +26,28 @@ var (
 )
 
 // SafePageCount converts a byte file size to a 32-bit page count safely without integer overflow.
-func SafePageCount(size int64) (ID, error) {
+func SafePageCount(size int64) (page.ID, error) {
 	if size < 0 {
 		return 0, nil
 	}
-	pages := size / PageSize
+	pages := size / page.PageSize
 	if pages > math.MaxUint32 {
 		return 0, ErrFileTooLarge
 	}
-	return ID(pages), nil
+	return page.ID(pages), nil
 }
 
 // IO defines the interface for low-level page read/write operations.
 type IO interface {
-	ReadPage(id ID, buf []byte) error
-	WritePage(id ID, buf []byte) error
-	PageCount() (ID, error)
-	Truncate(pageCount ID) error
+	ReadPage(id page.ID, buf []byte) error
+	WritePage(id page.ID, buf []byte) error
+	PageCount() (page.ID, error)
+	Truncate(pageCount page.ID) error
 	Sync() error
 	Close() error
 }
 
-// FileManager manages low-level file I/O operations strictly aligned on PageSize boundaries.
+// FileManager manages low-level file I/O operations strictly aligned on page.PageSize boundaries.
 type FileManager struct {
 	mu     sync.RWMutex
 	file   *os.File
@@ -83,10 +72,10 @@ func NewFileManager(f *os.File) *FileManager {
 	}
 }
 
-// ReadPage reads exactly PageSize bytes for the specified Page ID into buf.
-// The caller must provide a slice of at least PageSize bytes.
-func (fm *FileManager) ReadPage(id ID, buf []byte) error {
-	if len(buf) < PageSize {
+// ReadPage reads exactly page.PageSize bytes for the specified Page ID into buf.
+// The caller must provide a slice of at least page.PageSize bytes.
+func (fm *FileManager) ReadPage(id page.ID, buf []byte) error {
+	if len(buf) < page.PageSize {
 		return page.ErrInvalidPageSize
 	}
 
@@ -97,22 +86,22 @@ func (fm *FileManager) ReadPage(id ID, buf []byte) error {
 		return ErrFileClosed
 	}
 
-	offset := int64(id) * PageSize
-	n, err := fm.file.ReadAt(buf[:PageSize], offset)
+	offset := int64(id) * page.PageSize
+	n, err := fm.file.ReadAt(buf[:page.PageSize], offset)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read page %d at offset %d: %w", id, offset, err)
 	}
-	if n < PageSize {
+	if n < page.PageSize {
 		return ErrShortRead
 	}
 
 	return nil
 }
 
-// WritePage writes exactly PageSize bytes for the specified Page ID from buf.
-// The caller must provide a slice of at least PageSize bytes.
-func (fm *FileManager) WritePage(id ID, buf []byte) error {
-	if len(buf) < PageSize {
+// WritePage writes exactly page.PageSize bytes for the specified Page ID from buf.
+// The caller must provide a slice of at least page.PageSize bytes.
+func (fm *FileManager) WritePage(id page.ID, buf []byte) error {
+	if len(buf) < page.PageSize {
 		return page.ErrInvalidPageSize
 	}
 
@@ -123,12 +112,12 @@ func (fm *FileManager) WritePage(id ID, buf []byte) error {
 		return ErrFileClosed
 	}
 
-	offset := int64(id) * PageSize
-	n, err := fm.file.WriteAt(buf[:PageSize], offset)
+	offset := int64(id) * page.PageSize
+	n, err := fm.file.WriteAt(buf[:page.PageSize], offset)
 	if err != nil {
 		return fmt.Errorf("write page %d at offset %d: %w", id, offset, err)
 	}
-	if n < PageSize {
+	if n < page.PageSize {
 		return ErrShortWrite
 	}
 
@@ -136,7 +125,7 @@ func (fm *FileManager) WritePage(id ID, buf []byte) error {
 }
 
 // PageCount returns the total number of pages currently in the file.
-func (fm *FileManager) PageCount() (ID, error) {
+func (fm *FileManager) PageCount() (page.ID, error) {
 	fm.mu.RLock()
 	defer fm.mu.RUnlock()
 
@@ -153,7 +142,7 @@ func (fm *FileManager) PageCount() (ID, error) {
 }
 
 // Truncate resizes the file to the given number of pages.
-func (fm *FileManager) Truncate(pageCount ID) error {
+func (fm *FileManager) Truncate(pageCount page.ID) error {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 
@@ -161,7 +150,7 @@ func (fm *FileManager) Truncate(pageCount ID) error {
 		return ErrFileClosed
 	}
 
-	newSize := int64(pageCount) * PageSize
+	newSize := int64(pageCount) * page.PageSize
 	if err := fm.file.Truncate(newSize); err != nil {
 		return fmt.Errorf("truncate file to %d pages (%d bytes): %w", pageCount, newSize, err)
 	}

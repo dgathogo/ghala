@@ -220,7 +220,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							// adopts the buffer in place and the page stays live in
 							// the restored table.
 							pageBuf := make([]byte, page.PageSize)
-							if err := fm.ReadPage(storage.ID(pageID), pageBuf); err != nil {
+							if err := fm.ReadPage(page.ID(pageID), pageBuf); err != nil {
 								_ = w.Close()
 								_ = fm.Close()
 								return nil, fmt.Errorf("read heap page %d: %w", pageID, err)
@@ -297,7 +297,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							continue
 						}
 						readFn := func(pageID uint32, buf []byte) error {
-							return fm.ReadPage(storage.ID(pageID), buf)
+							return fm.ReadPage(page.ID(pageID), buf)
 						}
 						tree, err := index.LoadTree(catIdx.RootPageID, readFn, nil)
 						if err != nil {
@@ -492,7 +492,7 @@ func (db *Database) Close() error {
 					if id == 0 || images[i] == nil {
 						continue
 					}
-					_ = db.fm.WritePage(storage.ID(id), images[i])
+					_ = db.fm.WritePage(page.ID(id), images[i])
 				}
 			}
 			for _, idx := range tbl.Indexes {
@@ -502,7 +502,7 @@ func (db *Database) Close() error {
 				}
 				if catIdx, ok := db.cat.GetIndexByName(idx.Name); ok && catIdx.RootPageID > 0 {
 					if err := tree.Flush(func(pageID uint32, buf []byte) error {
-						return db.fm.WritePage(storage.ID(pageID), buf)
+						return db.fm.WritePage(page.ID(pageID), buf)
 					}); err != nil {
 						telemetry.Default.RecordError()
 					}

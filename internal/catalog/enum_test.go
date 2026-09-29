@@ -31,7 +31,7 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 		t.Fatalf("invalid enum type returned: %+v", enum)
 	}
 	if enum.TypeID < encoding.FirstUserTypeID {
-		t.Errorf("enum TypeID %d below user watermark %d", enum.TypeID, encoding.FirstUserTypeID)
+		t.Errorf("enum encoding.TypeID %d below user watermark %d", enum.TypeID, encoding.FirstUserTypeID)
 	}
 
 	// Lookup by name
@@ -57,7 +57,7 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	}
 
 	// Too many values error (exceeds uint16 sentinel space)
-	tooMany := make([]string, 0x10000) // 65536 values: encoding.EnumNullSentinel reserved for NULL
+	tooMany := make([]string, 0x10000) // 65536 values: EnumNullSentinel reserved for NULL
 	for i := range tooMany {
 		tooMany[i] = "v"
 	}
@@ -111,13 +111,13 @@ func TestEnumType_NullSentinel(t *testing.T) {
 
 	enum, _ := c.AddEnumType("mood", []string{"happy", "sad"})
 
-	// encoding.EnumNullSentinel must be distinct from the first value (index 0)
+	// EnumNullSentinel must be distinct from the first value (index 0)
 	if encoding.EnumNullSentinel != 0xFFFF {
 		t.Fatalf("EnumNullSentinel = 0x%04X, expected 0xFFFF", encoding.EnumNullSentinel)
 	}
 
 	// Encode NULL enum
-	buf := make([]byte, EnumSize)
+	buf := make([]byte, encoding.EnumSize)
 	if err := EncodeEnum(buf, uint16(enum.TypeID), encoding.EnumNullSentinel); err != nil {
 		t.Fatalf("EncodeEnum(NULL) failed: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestEnumType_NullSentinel(t *testing.T) {
 		t.Fatalf("DecodeEnum failed: %v", err)
 	}
 	if decodedEnumID != uint16(enum.TypeID) {
-		t.Errorf("decoded TypeID = %d, expected %d", decodedEnumID, enum.TypeID)
+		t.Errorf("decoded encoding.TypeID = %d, expected %d", decodedEnumID, enum.TypeID)
 	}
 	if !IsEnumNull(decodedIdx) {
 		t.Errorf("IsEnumNull(0xFFFF) must be true")
@@ -163,7 +163,7 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := make([]byte, EnumSize)
+			buf := make([]byte, encoding.EnumSize)
 			if err := EncodeEnum(buf, uint16(enum.TypeID), tc.valueIndex); err != nil {
 				t.Fatalf("EncodeEnum failed: %v", err)
 			}
@@ -181,13 +181,13 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 
 func TestEnumType_EncodeValidation(t *testing.T) {
 	// Undersized destination
-	for i := range EnumSize {
+	for i := range encoding.EnumSize {
 		small := make([]byte, i)
-		if err := EncodeEnum(small, 1, 0); !errors.Is(err, ErrBufferTooSmall) {
-			t.Errorf("EncodeEnum size %d: expected ErrBufferTooSmall, got %v", i, err)
+		if err := EncodeEnum(small, 1, 0); !errors.Is(err, encoding.ErrBufferTooSmall) {
+			t.Errorf("EncodeEnum size %d: expected encoding.ErrBufferTooSmall, got %v", i, err)
 		}
-		if _, _, err := DecodeEnum(small); !errors.Is(err, ErrBufferTooSmall) {
-			t.Errorf("DecodeEnum size %d: expected ErrBufferTooSmall, got %v", i, err)
+		if _, _, err := DecodeEnum(small); !errors.Is(err, encoding.ErrBufferTooSmall) {
+			t.Errorf("DecodeEnum size %d: expected encoding.ErrBufferTooSmall, got %v", i, err)
 		}
 	}
 
@@ -201,7 +201,7 @@ func TestEnumType_EncodeValidation(t *testing.T) {
 		t.Errorf("ValidateEnumIndex(0) failed: %v", err)
 	}
 	// NULL sentinel is always valid
-	if err := c.ValidateEnumIndex(enum.TypeID, TypeID(encoding.EnumNullSentinel)); err != nil {
+	if err := c.ValidateEnumIndex(enum.TypeID, encoding.TypeID(encoding.EnumNullSentinel)); err != nil {
 		t.Errorf("ValidateEnumIndex(NULL sentinel) failed: %v", err)
 	}
 }
@@ -253,6 +253,6 @@ func TestEnumType_PersistenceSysEnums(t *testing.T) {
 		t.Fatalf("AddEnumType month failed: %v", err)
 	}
 	if second.TypeID <= day.TypeID {
-		t.Errorf("new TypeID %d must be > day TypeID %d", second.TypeID, day.TypeID)
+		t.Errorf("new encoding.TypeID %d must be > day encoding.TypeID %d", second.TypeID, day.TypeID)
 	}
 }

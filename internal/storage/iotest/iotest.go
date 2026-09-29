@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
@@ -50,7 +51,7 @@ func NewFaultIO() *FaultIO {
 
 // ReadPage copies the stored page into buf. Reads of pages never written
 // fail, mirroring reads past EOF on a real file.
-func (f *FaultIO) ReadPage(id storage.ID, buf []byte) error {
+func (f *FaultIO) ReadPage(id page.ID, buf []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pages == nil {
@@ -66,7 +67,7 @@ func (f *FaultIO) ReadPage(id storage.ID, buf []byte) error {
 
 // WritePage records the call, consumes an injected failure if one is armed,
 // and otherwise stores a copy of the page. A failed write stores nothing.
-func (f *FaultIO) WritePage(id storage.ID, buf []byte) error {
+func (f *FaultIO) WritePage(id page.ID, buf []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pages == nil {
@@ -100,17 +101,17 @@ func (f *FaultIO) shouldFailWrite() bool {
 }
 
 // PageCount returns the number of pages currently stored.
-func (f *FaultIO) PageCount() (storage.ID, error) {
+func (f *FaultIO) PageCount() (page.ID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pages == nil {
 		return 0, storage.ErrFileClosed
 	}
-	return storage.ID(len(f.pages)), nil
+	return page.ID(len(f.pages)), nil
 }
 
 // Truncate drops stored pages at or beyond the given page count.
-func (f *FaultIO) Truncate(pageCount storage.ID) error {
+func (f *FaultIO) Truncate(pageCount page.ID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pages == nil {

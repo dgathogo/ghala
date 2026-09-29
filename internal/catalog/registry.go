@@ -3,6 +3,8 @@ package catalog
 import (
 	"fmt"
 	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // The unified type registry:
@@ -16,21 +18,21 @@ import (
 // baseTypeNames maps reserved base TypeIDs to their canonical (folded) names.
 // Parser-level aliases (int, bigint, text, ...) resolve to these IDs and are
 // not part of the type namespace itself.
-var baseTypeNames = map[TypeID]string{
-	TypeInt:         "int64",
-	TypeBoolean:     "bool",
-	TypeDouble:      "float64",
-	TypeUUID:        "uuid",
-	TypeTimestampTZ: "timestamptz",
-	TypeDecimal:     "decimal",
-	TypeVarchar:     "varchar",
-	TypeBlob:        "blob",
-	TypeJSONB:       "jsonb",
+var baseTypeNames = map[encoding.TypeID]string{
+	encoding.TypeInt:         "int64",
+	encoding.TypeBoolean:     "bool",
+	encoding.TypeDouble:      "float64",
+	encoding.TypeUUID:        "uuid",
+	encoding.TypeTimestampTZ: "timestamptz",
+	encoding.TypeDecimal:     "decimal",
+	encoding.TypeVarchar:     "varchar",
+	encoding.TypeBlob:        "blob",
+	encoding.TypeJSONB:       "jsonb",
 }
 
 // TypeDescriptor is a read-only view of one registry entry.
 type TypeDescriptor struct {
-	TypeID    TypeID
+	TypeID    encoding.TypeID
 	Kind      TypeKind
 	Enum      *EnumTypeSchema      // non-nil iff Kind == TypeKindEnum
 	Composite *CompositeTypeSchema // non-nil iff Kind == TypeKindComposite
@@ -65,28 +67,28 @@ func (c *Catalog) registerBaseTypes() {
 	}
 	// Physical encoding tags are reserved forever: never allocated as user
 	// type IDs, never valid as field references.
-	c.typesByID[TypeEnum] = reservedTypeEntry
-	c.typesByID[TypeComposite] = reservedTypeEntry
+	c.typesByID[encoding.TypeEnum] = reservedTypeEntry
+	c.typesByID[encoding.TypeComposite] = reservedTypeEntry
 }
 
 // allocateTypeIDLocked returns the next user TypeID from the monotonic
 // watermark. IDs are never reused, so exhaustion is permanent.
-func (c *Catalog) allocateTypeIDLocked() (TypeID, error) {
+func (c *Catalog) allocateTypeIDLocked() (encoding.TypeID, error) {
 	if c.nextTypeID > int(MaxTypeID) {
 		return 0, ErrTypeSpaceExhausted
 	}
-	id := TypeID(c.nextTypeID)
+	id := encoding.TypeID(c.nextTypeID)
 	c.nextTypeID++
 	return id, nil
 }
 
-func (c *Catalog) lookupTypeIDLocked(name string) (TypeID, bool) {
+func (c *Catalog) lookupTypeIDLocked(name string) (encoding.TypeID, bool) {
 	id, ok := c.typesByName[foldTypeName(name)]
 	return id, ok
 }
 
 func (c *Catalog) registerTypeLocked(entry *typeEntry) {
-	var id TypeID
+	var id encoding.TypeID
 	var name string
 	switch entry.kind {
 	case TypeKindEnum:
@@ -133,13 +135,13 @@ func (c *Catalog) computeCompositeDepthsLocked() error {
 	if len(c.typeOrder) == 0 {
 		return nil
 	}
-	visiting := make(map[TypeID]bool, 8)
+	visiting := make(map[encoding.TypeID]bool, 8)
 	for _, id := range c.typeOrder {
 		entry, ok := c.typesByID[id]
 		if !ok || entry.kind != TypeKindComposite {
 			continue
 		}
-		if _, err := c.compositeDepthLocked(entry.composite, make(map[TypeID]int, 8), visiting); err != nil {
+		if _, err := c.compositeDepthLocked(entry.composite, make(map[encoding.TypeID]int, 8), visiting); err != nil {
 			return err
 		}
 	}
@@ -148,8 +150,8 @@ func (c *Catalog) computeCompositeDepthsLocked() error {
 
 func (c *Catalog) compositeDepthLocked(
 	comp *CompositeTypeSchema,
-	memo map[TypeID]int,
-	visiting map[TypeID]bool,
+	memo map[encoding.TypeID]int,
+	visiting map[encoding.TypeID]bool,
 ) (int, error) {
 	if d, ok := memo[comp.TypeID]; ok {
 		return d, nil
@@ -191,14 +193,14 @@ func (c *Catalog) LookupTypeByName(name string) (TypeDescriptor, bool) {
 }
 
 // LookupTypeByID resolves a TypeID to its descriptor.
-func (c *Catalog) LookupTypeByID(typeID TypeID) (TypeDescriptor, bool) {
+func (c *Catalog) LookupTypeByID(typeID encoding.TypeID) (TypeDescriptor, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	return c.descriptorLocked(typeID)
 }
 
-func (c *Catalog) descriptorLocked(typeID TypeID) (TypeDescriptor, bool) {
+func (c *Catalog) descriptorLocked(typeID encoding.TypeID) (TypeDescriptor, bool) {
 	entry, ok := c.typesByID[typeID]
 	if !ok || entry == nil {
 		return TypeDescriptor{}, false
@@ -212,7 +214,7 @@ func (c *Catalog) descriptorLocked(typeID TypeID) (TypeDescriptor, bool) {
 }
 
 // TypeKindOf reports the kind registered under typeID, if any.
-func (c *Catalog) TypeKindOf(typeID TypeID) (TypeKind, bool) {
+func (c *Catalog) TypeKindOf(typeID encoding.TypeID) (TypeKind, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -226,19 +228,19 @@ func (c *Catalog) TypeKindOf(typeID TypeID) (TypeKind, bool) {
 // tombstoneType drops a user type from the in-memory registry while pinning
 // its TypeID against reuse. The name becomes free for re-registration
 // under a fresh ID. Tombstone persistence is handled by catalog persistence.
-func (c *Catalog) tombstoneType(typeID TypeID) error {
+func (c *Catalog) tombstoneType(typeID encoding.TypeID) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.tombstoneTypeLocked(typeID)
 }
 
-func (c *Catalog) tombstoneTypeLocked(typeID TypeID) error {
+func (c *Catalog) tombstoneTypeLocked(typeID encoding.TypeID) error {
 	entry, ok := c.typesByID[typeID]
 	if !ok || (entry.kind != TypeKindEnum && entry.kind != TypeKindComposite) {
 		return ErrTypeNotFound
 	}
 	if c.tombstonedTypeIDs == nil {
-		c.tombstonedTypeIDs = make(map[TypeID]struct{}, 4)
+		c.tombstonedTypeIDs = make(map[encoding.TypeID]struct{}, 4)
 	}
 
 	switch entry.kind {
@@ -276,7 +278,9 @@ func (c *Catalog) validateCompositeTypeLocked(fields []ColumnDef) (int, error) {
 
 		entry, ok := c.typesByID[fields[i].TypeID]
 		if !ok {
-			return 0, fmt.Errorf("%w: field %q references TypeID %d", ErrUnknownType, fields[i].Name, fields[i].TypeID)
+			return 0, fmt.Errorf(
+				"%w: field %q references TypeID %d", ErrUnknownType, fields[i].Name, fields[i].TypeID,
+			)
 		}
 		switch entry.kind {
 		case TypeKindReserved:

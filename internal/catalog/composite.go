@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -13,7 +14,7 @@ type FieldID uint16
 type CompositeField struct {
 	ID      FieldID
 	Name    string // case-folded canonical name
-	TypeID  TypeID
+	TypeID  encoding.TypeID
 	NotNull bool
 }
 
@@ -23,7 +24,7 @@ type CompositeField struct {
 // flat composite, 1 + max(field depths) when fields reference other composites
 // (bounded by MaxCompositeDepth at creation time).
 type CompositeTypeSchema struct {
-	TypeID TypeID
+	TypeID encoding.TypeID
 	Name   string
 	Fields []CompositeField
 	Depth  int
@@ -125,7 +126,7 @@ func (c *Catalog) GetCompositeTypeByName(name string) (*CompositeTypeSchema, boo
 }
 
 // GetCompositeTypeByID retrieves a composite type schema by its unified TypeID.
-func (c *Catalog) GetCompositeTypeByID(typeID TypeID) (*CompositeTypeSchema, bool) {
+func (c *Catalog) GetCompositeTypeByID(typeID encoding.TypeID) (*CompositeTypeSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -144,7 +145,7 @@ func (c *Catalog) FlattenColumns(cols []ColumnDef) ([]ColumnDef, []CompositeFiel
 
 	var flattened []ColumnDef
 	var mappings []CompositeFieldMapping
-	visited := make(map[TypeID]bool)
+	visited := make(map[encoding.TypeID]bool)
 	parentIdx := 0
 
 	for _, col := range cols {
@@ -170,7 +171,7 @@ func (c *Catalog) FlattenColumns(cols []ColumnDef) ([]ColumnDef, []CompositeFiel
 }
 
 // getCompositeTypeLocked resolves a TypeID to a composite schema, if composite.
-func (c *Catalog) getCompositeTypeLocked(typeID TypeID) (*CompositeTypeSchema, bool) {
+func (c *Catalog) getCompositeTypeLocked(typeID encoding.TypeID) (*CompositeTypeSchema, bool) {
 	entry, ok := c.typesByID[typeID]
 	if !ok || entry.kind != TypeKindComposite {
 		return nil, false
@@ -182,7 +183,7 @@ func (c *Catalog) flattenRecursive(
 	prefix string,
 	ct *CompositeTypeSchema,
 	dst *[]ColumnDef,
-	visited map[TypeID]bool,
+	visited map[encoding.TypeID]bool,
 ) error {
 	if visited[ct.TypeID] {
 		return ErrRecursiveCompositeType

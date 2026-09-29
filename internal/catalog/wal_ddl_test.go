@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -46,8 +47,8 @@ func TestCatalogWAL_AddTableCommittedAndPersisted(t *testing.T) {
 	// Add table via DDL routed through WAL
 	txID := uint32(101)
 	tbl, err := cat.AddTableDDL(w, fm, txID, "customers", 20, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 	}, false)
 	if err != nil {
 		t.Fatalf("AddTableDDL failed: %v", err)
@@ -111,8 +112,8 @@ func TestCatalogWAL_CrashRecoveryReplaysCommittedDDL(t *testing.T) {
 	// Add table DDL passing io=nil to simulate crash BEFORE writing to main DB file
 	txID := uint32(202)
 	_, err = cat.AddTableDDL(w, nil, txID, "audit_log", 30, []ColumnDef{
-		{Name: "event_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "action", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "event_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "action", TypeID: encoding.TypeVarchar, IsNullable: false},
 	}, false)
 	if err != nil {
 		t.Fatalf("AddTableDDL with nil io failed: %v", err)

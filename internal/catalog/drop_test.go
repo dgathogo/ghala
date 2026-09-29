@@ -3,6 +3,8 @@ package catalog
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Contract tests for restricted type drops and dependency tracking:
@@ -21,8 +23,8 @@ func TestCatalog_DropDependencies(t *testing.T) {
 	}
 
 	addrType, err := cat.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar},
-		{Name: "zip", TypeID: TypeInt},
+		{Name: "street", TypeID: encoding.TypeVarchar},
+		{Name: "zip", TypeID: encoding.TypeInt},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType failed: %v", err)
@@ -30,7 +32,7 @@ func TestCatalog_DropDependencies(t *testing.T) {
 
 	// 2. Add table referencing both
 	tbl, err := cat.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsPrimary: true},
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 		{Name: "role", TypeID: roleEnum.TypeID},
 		{Name: "loc", TypeID: addrType.TypeID},
 	})
@@ -50,7 +52,7 @@ func TestCatalog_DropDependencies(t *testing.T) {
 
 	// 5. Create nested composite referencing address
 	contactType, err := cat.AddCompositeType("contact", []ColumnDef{
-		{Name: "email", TypeID: TypeVarchar},
+		{Name: "email", TypeID: encoding.TypeVarchar},
 		{Name: "home_addr", TypeID: addrType.TypeID},
 	})
 	if err != nil {

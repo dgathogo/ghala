@@ -4,11 +4,13 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // Contract tests for table row-size DDL precheck:
 //   - Tables whose provable minimum encoded footprint exceeds encoding.MaxRowSize
-//     must be rejected at DDL time (create table) with ErrRowTooLarge.
+//     must be rejected at DDL time (create table) with encoding.ErrRowTooLarge.
 
 func TestAddTable_RejectsRowTooLarge(t *testing.T) {
 	c := NewCatalog()
@@ -19,12 +21,12 @@ func TestAddTable_RejectsRowTooLarge(t *testing.T) {
 	for i := range cols {
 		cols[i] = ColumnDef{
 			Name:   "c" + strconv.Itoa(i),
-			TypeID: TypeInt,
+			TypeID: encoding.TypeInt,
 		}
 	}
 
 	_, err := c.AddTable("huge_table", 20, cols)
-	if !errors.Is(err, ErrRowTooLarge) {
-		t.Fatalf("expected ErrRowTooLarge, got %v", err)
+	if !errors.Is(err, encoding.ErrRowTooLarge) {
+		t.Fatalf("expected encoding.ErrRowTooLarge, got %v", err)
 	}
 }

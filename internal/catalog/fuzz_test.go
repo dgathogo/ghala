@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -37,22 +38,22 @@ func FuzzDecodeSysRows(f *testing.F) {
 	// Valid rows produced by the encoders, as baseline seeds.
 	validTables, _ := encodeSysTablesRow(
 		make([]byte, 64), 7, []byte("users"), 42,
-		TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)),
+		encoding.TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)),
 	)
 	validCols := encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
-		TableID: 7, ColumnID: 3, TypeID: TypeVarchar, IsNullable: true, FieldOffset: 8,
+		TableID: 7, ColumnID: 3, TypeID: encoding.TypeVarchar, IsNullable: true, FieldOffset: 8,
 	}, []byte("email"))
 	validLeaf := encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{
 		TableID: 7, ColumnID: 4, ParentColumnID: 2, FieldPath: []FieldID{1},
-		LogicalName: "loc.zip", TypeID: TypeInt, PhysicalOrdinal: 1,
+		LogicalName: "loc.zip", TypeID: encoding.TypeInt, PhysicalOrdinal: 1,
 	})
 	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true, []byte("email"))
 	validTypes := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
 		TypeID: 100,
 		Name:   "address",
 		Fields: []CompositeField{
-			{ID: 1, Name: "street", TypeID: TypeVarchar, NotNull: true},
-			{ID: 2, Name: "zip", TypeID: TypeInt, NotNull: true},
+			{ID: 1, Name: "street", TypeID: encoding.TypeVarchar, NotNull: true},
+			{ID: 2, Name: "zip", TypeID: encoding.TypeInt, NotNull: true},
 		},
 	})
 	validTomb := encodeSysTombstoneRowV2(make([]byte, 8), 101)
@@ -149,8 +150,8 @@ func FuzzDeserializeCatalog(f *testing.F) {
 	// and truncated variants.
 	c := NewCatalog()
 	_, _ = c.AddTable("users", 100, []ColumnDef{
-		{Name: "id", TypeID: TypeInt},
-		{Name: "name", TypeID: TypeVarchar},
+		{Name: "id", TypeID: encoding.TypeInt},
+		{Name: "name", TypeID: encoding.TypeVarchar},
 	})
 	_, _ = c.AddEnumType("UserRole", []string{"admin", "member"})
 	validPages, err := c.SerializePages()
@@ -210,8 +211,8 @@ func FuzzDeserializeReserialize(f *testing.F) {
 				"tbl"+string(rune('a'+i%26))+"_"+string(rune('0'+i%10)),
 				uint32(100+i),
 				[]ColumnDef{
-					{Name: "id", TypeID: TypeInt},
-					{Name: "val", TypeID: TypeVarchar},
+					{Name: "id", TypeID: encoding.TypeInt},
+					{Name: "val", TypeID: encoding.TypeVarchar},
 				},
 			); err != nil {
 				t.Fatal(err)
@@ -223,14 +224,14 @@ func FuzzDeserializeReserialize(f *testing.F) {
 
 		// Exercise v2 structures: composite types, physical leaves, tombstones.
 		addr, err := c.AddCompositeType("addr", []ColumnDef{
-			{Name: "street", TypeID: TypeVarchar, IsNullable: true},
-			{Name: "zip", TypeID: TypeInt},
+			{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: true},
+			{Name: "zip", TypeID: encoding.TypeInt},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.AddTable("withaddr", 200, []ColumnDef{
-			{Name: "id", TypeID: TypeInt, IsPrimary: true, IsUnique: true},
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true, IsUnique: true},
 			{Name: "a", TypeID: addr.TypeID},
 		}); err != nil {
 			t.Fatal(err)
@@ -286,9 +287,9 @@ func FuzzLeafMaterialization(f *testing.F) {
 
 		c := NewCatalog()
 		for i := range n {
-			ref := TypeID(100 + uint16(refs[int(i)%len(refs)])%uint16(n))
+			ref := encoding.TypeID(100 + uint16(refs[int(i)%len(refs)])%uint16(n))
 			comp := &CompositeTypeSchema{
-				TypeID: TypeID(100 + uint16(i)),
+				TypeID: encoding.TypeID(100 + uint16(i)),
 				Name:   "t" + strconv.FormatUint(uint64(i), 10),
 				Depth:  1,
 				Fields: []CompositeField{
@@ -298,7 +299,7 @@ func FuzzLeafMaterialization(f *testing.F) {
 			c.restoreCompositeLocked(comp)
 		}
 
-		colType := TypeID(100 + uint16(refs[0])%uint16(n))
+		colType := encoding.TypeID(100 + uint16(refs[0])%uint16(n))
 		_, err := c.AddTable("fuzz_table", 10, []ColumnDef{
 			{Name: "col", TypeID: colType},
 		})

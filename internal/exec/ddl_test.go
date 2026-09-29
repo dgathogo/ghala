@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -61,10 +62,10 @@ create type Address [
 	if len(comp.Fields) != 3 {
 		t.Fatalf("expected 3 fields, got %d", len(comp.Fields))
 	}
-	if comp.Fields[0].Name != "street" || comp.Fields[0].TypeID != catalog.TypeVarchar {
+	if comp.Fields[0].Name != "street" || comp.Fields[0].TypeID != encoding.TypeVarchar {
 		t.Errorf("field 0 mismatch: %+v", comp.Fields[0])
 	}
-	if comp.Fields[2].Name != "zip" || comp.Fields[2].TypeID != catalog.TypeInt {
+	if comp.Fields[2].Name != "zip" || comp.Fields[2].TypeID != encoding.TypeInt {
 		t.Errorf("field 2 mismatch: %+v", comp.Fields[2])
 	}
 }
@@ -106,7 +107,7 @@ create table users [
 	if len(cols) != 4 {
 		t.Fatalf("expected 4 columns, got %d", len(cols))
 	}
-	if cat.ColumnName(&cols[0]) != "id" || cols[0].TypeID != catalog.TypeInt {
+	if cat.ColumnName(&cols[0]) != "id" || cols[0].TypeID != encoding.TypeInt {
 		t.Errorf("col 0 mismatch: %+v", cols[0])
 	}
 	// The role column must reference the enum's own unified TypeID,

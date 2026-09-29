@@ -488,7 +488,7 @@ func TestOpenFailsOnCorruptCatalog(t *testing.T) {
 	}
 	garbage := bytes.Repeat([]byte{0xFF}, page.PageSize)
 	for pid := uint32(2); pid <= 6; pid++ {
-		if err := fm.WritePage(storage.ID(pid), garbage); err != nil {
+		if err := fm.WritePage(page.ID(pid), garbage); err != nil {
 			_ = fm.Close()
 			t.Fatalf("corrupting page %d failed: %v", pid, err)
 		}

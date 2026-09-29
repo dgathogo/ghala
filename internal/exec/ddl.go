@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -440,27 +441,27 @@ func (e *DDLExecutor) logCatalogPage(pageID uint32) error {
 }
 
 // ResolveTypeID resolves a type name string into a catalog TypeID.
-func ResolveTypeID(cat *catalog.Catalog, typeName string) (catalog.TypeID, error) {
+func ResolveTypeID(cat *catalog.Catalog, typeName string) (encoding.TypeID, error) {
 	norm := strings.ToLower(typeName)
 	switch norm {
 	case "int", "int64", "int32", "bigint":
-		return catalog.TypeInt, nil
+		return encoding.TypeInt, nil
 	case "float", "double", "float64":
-		return catalog.TypeDouble, nil
+		return encoding.TypeDouble, nil
 	case "string", "varchar", "text":
-		return catalog.TypeVarchar, nil
+		return encoding.TypeVarchar, nil
 	case "bool", "boolean":
-		return catalog.TypeBoolean, nil
+		return encoding.TypeBoolean, nil
 	case "uuid":
-		return catalog.TypeUUID, nil
+		return encoding.TypeUUID, nil
 	case "timestamp", "timestamptz", "timestamp with timezone":
-		return catalog.TypeTimestampTZ, nil
+		return encoding.TypeTimestampTZ, nil
 	case "decimal":
-		return catalog.TypeDecimal, nil
+		return encoding.TypeDecimal, nil
 	case "blob":
-		return catalog.TypeBlob, nil
+		return encoding.TypeBlob, nil
 	case "json", "jsonb":
-		return catalog.TypeJSONB, nil
+		return encoding.TypeJSONB, nil
 	default:
 		if cat != nil {
 			if ct, ok := cat.GetCompositeTypeByName(norm); ok {

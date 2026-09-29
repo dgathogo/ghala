@@ -22,7 +22,7 @@ var (
 	ErrEnumTooManyValues = errors.New("enum type exceeds maximum value count")
 )
 
-// maxEnumValues is the maximum number of enum values (sentinel encoding.EnumNullSentinel reserved for NULL).
+// maxEnumValues is the maximum number of enum values (sentinel EnumNullSentinel reserved for NULL).
 const maxEnumValues = int(encoding.EnumNullSentinel)
 
 // EnumTypeSchema defines a user-defined ENUM type schema.
@@ -32,7 +32,7 @@ const maxEnumValues = int(encoding.EnumNullSentinel)
 // Name is the case-folded canonical form; declaration order of Values is the
 // on-disk identity of value indices and must never be reordered.
 type EnumTypeSchema struct {
-	TypeID TypeID
+	TypeID encoding.TypeID
 	Name   string
 	Values []string
 }
@@ -100,7 +100,7 @@ func (c *Catalog) GetEnumTypeByName(name string) (*EnumTypeSchema, bool) {
 }
 
 // GetEnumTypeByID retrieves an enum type schema by its unified TypeID.
-func (c *Catalog) GetEnumTypeByID(typeID TypeID) (*EnumTypeSchema, bool) {
+func (c *Catalog) GetEnumTypeByID(typeID encoding.TypeID) (*EnumTypeSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -112,7 +112,7 @@ func (c *Catalog) GetEnumTypeByID(typeID TypeID) (*EnumTypeSchema, bool) {
 }
 
 // EnumValueIndex returns the 16-bit value index for the given enum value name.
-func (c *Catalog) EnumValueIndex(typeID TypeID, value string) (uint16, error) {
+func (c *Catalog) EnumValueIndex(typeID encoding.TypeID, value string) (uint16, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -129,7 +129,7 @@ func (c *Catalog) EnumValueIndex(typeID TypeID, value string) (uint16, error) {
 }
 
 // EnumValueByIndex returns the enum value name for the given 16-bit value index.
-func (c *Catalog) EnumValueByIndex(typeID, index TypeID) (string, error) {
+func (c *Catalog) EnumValueByIndex(typeID, index encoding.TypeID) (string, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -144,9 +144,9 @@ func (c *Catalog) EnumValueByIndex(typeID, index TypeID) (string, error) {
 }
 
 // ValidateEnumIndex checks whether the given value index is valid for the enum type.
-// The NULL sentinel (encoding.EnumNullSentinel) is always valid.
-func (c *Catalog) ValidateEnumIndex(typeID, index TypeID) error {
-	if index == TypeID(encoding.EnumNullSentinel) {
+// The NULL sentinel (EnumNullSentinel) is always valid.
+func (c *Catalog) ValidateEnumIndex(typeID, index encoding.TypeID) error {
+	if index == encoding.TypeID(encoding.EnumNullSentinel) {
 		return nil
 	}
 
@@ -172,8 +172,8 @@ func IsEnumNull(valueIndex uint16) bool {
 // uint16 ValueIndex) in Little-Endian format. The embedded TypeID is a
 // consistency tag; the column schema's TypeID remains authoritative.
 func EncodeEnum(dst []byte, typeID, valueIndex uint16) error {
-	if len(dst) < EnumSize {
-		return ErrBufferTooSmall
+	if len(dst) < encoding.EnumSize {
+		return encoding.ErrBufferTooSmall
 	}
 	binary.LittleEndian.PutUint16(dst[0:2], typeID)
 	binary.LittleEndian.PutUint16(dst[2:4], valueIndex)
@@ -183,8 +183,8 @@ func EncodeEnum(dst []byte, typeID, valueIndex uint16) error {
 // DecodeEnum deserializes an ENUM value from src as 2-byte uint16 TypeID +
 // 2-byte uint16 ValueIndex in Little-Endian format.
 func DecodeEnum(src []byte) (typeID, valueIndex uint16, err error) {
-	if len(src) < EnumSize {
-		return 0, 0, ErrBufferTooSmall
+	if len(src) < encoding.EnumSize {
+		return 0, 0, encoding.ErrBufferTooSmall
 	}
 	typeID = binary.LittleEndian.Uint16(src[0:2])
 	valueIndex = binary.LittleEndian.Uint16(src[2:4])

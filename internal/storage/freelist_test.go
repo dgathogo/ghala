@@ -11,13 +11,13 @@ import (
 )
 
 func TestFreelistConstants(t *testing.T) {
-	if PageTypeFreelist != 4 {
-		t.Fatalf("expected PageTypeFreelist to be 4, got %d", PageTypeFreelist)
+	if page.PageTypeFreelist != 4 {
+		t.Fatalf("expected page.PageTypeFreelist to be 4, got %d", page.PageTypeFreelist)
 	}
 	if FreelistHeaderSize != 24 {
 		t.Fatalf("expected FreelistHeaderSize to be 24, got %d", FreelistHeaderSize)
 	}
-	expectedMax := (PageSize - FreelistHeaderSize) / 4
+	expectedMax := (page.PageSize - FreelistHeaderSize) / 4
 	if MaxFreelistEntries != expectedMax {
 		t.Fatalf("expected MaxFreelistEntries to be %d, got %d", expectedMax, MaxFreelistEntries)
 	}
@@ -36,7 +36,7 @@ func TestFreelistPage_PushPopRoundTrip(t *testing.T) {
 
 	// Push 10 page IDs
 	for i := 1; i <= 10; i++ {
-		if !fp.Push(ID(i * 10)) {
+		if !fp.Push(page.ID(i * 10)) {
 			t.Fatalf("failed to push page ID %d", i*10)
 		}
 	}
@@ -45,7 +45,7 @@ func TestFreelistPage_PushPopRoundTrip(t *testing.T) {
 	}
 
 	// Serialize
-	buf := make([]byte, PageSize)
+	buf := make([]byte, page.PageSize)
 	if err := fp.Encode(buf); err != nil {
 		t.Fatalf("encode failed: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestFreelistPage_PushPopRoundTrip(t *testing.T) {
 		if !ok {
 			t.Fatalf("failed to pop page ID at iteration %d", i)
 		}
-		if id != ID(i*10) {
+		if id != page.ID(i*10) {
 			t.Errorf("pop mismatch: expected %d, got %d", i*10, id)
 		}
 	}
@@ -84,7 +84,7 @@ func TestFreelistPage_CapacityLimit(t *testing.T) {
 	fp.Init(0)
 
 	for i := range MaxFreelistEntries {
-		if !fp.Push(ID(i + 1)) {
+		if !fp.Push(page.ID(i + 1)) {
 			t.Fatalf("failed to push entry %d", i)
 		}
 	}
@@ -94,7 +94,7 @@ func TestFreelistPage_CapacityLimit(t *testing.T) {
 	}
 
 	// Next push must fail
-	if fp.Push(ID(99999)) {
+	if fp.Push(page.ID(99999)) {
 		t.Fatal("expected Push on full page to return false")
 	}
 }
@@ -104,27 +104,27 @@ func TestFreelistPage_ValidationErrors(t *testing.T) {
 	fp.Init(0)
 
 	t.Run("short buffer encode", func(t *testing.T) {
-		shortBuf := make([]byte, PageSize-1)
+		shortBuf := make([]byte, page.PageSize-1)
 		err := fp.Encode(shortBuf)
-		if !errors.Is(err, ErrInvalidPageSize) {
-			t.Errorf("expected ErrInvalidPageSize, got %v", err)
+		if !errors.Is(err, page.ErrInvalidPageSize) {
+			t.Errorf("expected page.ErrInvalidPageSize, got %v", err)
 		}
 	})
 
 	t.Run("short buffer decode", func(t *testing.T) {
-		shortBuf := make([]byte, PageSize-1)
+		shortBuf := make([]byte, page.PageSize-1)
 		err := fp.Decode(shortBuf)
-		if !errors.Is(err, ErrInvalidPageSize) {
-			t.Errorf("expected ErrInvalidPageSize, got %v", err)
+		if !errors.Is(err, page.ErrInvalidPageSize) {
+			t.Errorf("expected page.ErrInvalidPageSize, got %v", err)
 		}
 	})
 
 	t.Run("wrong page type decode", func(t *testing.T) {
-		buf := make([]byte, PageSize)
+		buf := make([]byte, page.PageSize)
 		// Leave PageType as 0 or 1
 		err := fp.Decode(buf)
-		if !errors.Is(err, ErrInvalidPageType) {
-			t.Errorf("expected ErrInvalidPageType, got %v", err)
+		if !errors.Is(err, page.ErrInvalidPageType) {
+			t.Errorf("expected page.ErrInvalidPageType, got %v", err)
 		}
 	})
 }
@@ -217,7 +217,7 @@ func TestAllocator_ChainedFreelistPages(t *testing.T) {
 
 	// Allocate enough pages to fill more than 1 freelist page
 	const numPages = 2500
-	pages := make([]ID, numPages)
+	pages := make([]page.ID, numPages)
 	for i := range numPages {
 		p, err := alloc.Allocate()
 		if err != nil {

@@ -126,7 +126,7 @@ func TestProperty_CompositeSelfEquality(t *testing.T) {
 func TestProperty_TypeIDAllocationMonotonic(t *testing.T) {
 	cat := catalog.NewCatalog()
 
-	var lastID catalog.TypeID
+	var lastID encoding.TypeID
 	for i := range 50 {
 		typeName := fmt.Sprintf("type_%d", i)
 		ct, err := cat.AddCompositeType(typeName, []catalog.ColumnDef{

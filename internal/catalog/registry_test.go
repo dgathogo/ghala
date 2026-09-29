@@ -21,17 +21,17 @@ func TestRegistry_BaseTypesReserved(t *testing.T) {
 
 	baseTypes := []struct {
 		name string
-		id   TypeID
+		id   encoding.TypeID
 	}{
-		{"int64", TypeInt},
-		{"bool", TypeBoolean},
-		{"float64", TypeDouble},
-		{"uuid", TypeUUID},
-		{"timestamptz", TypeTimestampTZ},
-		{"decimal", TypeDecimal},
-		{"varchar", TypeVarchar},
-		{"blob", TypeBlob},
-		{"jsonb", TypeJSONB},
+		{"int64", encoding.TypeInt},
+		{"bool", encoding.TypeBoolean},
+		{"float64", encoding.TypeDouble},
+		{"uuid", encoding.TypeUUID},
+		{"timestamptz", encoding.TypeTimestampTZ},
+		{"decimal", encoding.TypeDecimal},
+		{"varchar", encoding.TypeVarchar},
+		{"blob", encoding.TypeBlob},
+		{"jsonb", encoding.TypeJSONB},
 	}
 	for _, tc := range baseTypes {
 		desc, ok := c.LookupTypeByName(tc.name)
@@ -49,7 +49,7 @@ func TestRegistry_BaseTypesReserved(t *testing.T) {
 		t.Errorf("enum shadowing base name: expected ErrTypeAlreadyExists, got %v", err)
 	}
 	if _, err := c.AddCompositeType("int64", []ColumnDef{
-		{Name: "x", TypeID: TypeInt},
+		{Name: "x", TypeID: encoding.TypeInt},
 	}); !errors.Is(err, ErrTypeAlreadyExists) {
 		t.Errorf("composite shadowing base name: expected ErrTypeAlreadyExists, got %v", err)
 	}
@@ -60,7 +60,7 @@ func TestRegistry_BaseTypesReserved(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 	if e.TypeID != encoding.FirstUserTypeID {
-		t.Errorf("first user TypeID = %d, want %d", e.TypeID, encoding.FirstUserTypeID)
+		t.Errorf("first user encoding.TypeID = %d, want %d", e.TypeID, encoding.FirstUserTypeID)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestRegistry_EnumRegistrationAndCaseFolding(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 	if e.TypeID < encoding.FirstUserTypeID {
-		t.Fatalf("enum TypeID %d below user watermark %d", e.TypeID, encoding.FirstUserTypeID)
+		t.Fatalf("enum encoding.TypeID %d below user watermark %d", e.TypeID, encoding.FirstUserTypeID)
 	}
 	if e.Name != "userrole" {
 		t.Errorf("stored name must be case-folded, got %q", e.Name)
@@ -100,7 +100,7 @@ func TestRegistry_EnumRegistrationAndCaseFolding(t *testing.T) {
 
 	// Cross-kind namespace collision.
 	if _, err := c.AddCompositeType("userrole", []ColumnDef{
-		{Name: "x", TypeID: TypeInt},
+		{Name: "x", TypeID: encoding.TypeInt},
 	}); !errors.Is(err, ErrTypeAlreadyExists) {
 		t.Errorf("cross-kind collision: expected ErrTypeAlreadyExists, got %v", err)
 	}
@@ -109,7 +109,7 @@ func TestRegistry_EnumRegistrationAndCaseFolding(t *testing.T) {
 	if _, ok := c.GetCompositeTypeByName("userrole"); ok {
 		t.Error("enum leaked into composite namespace")
 	}
-	comp, err := c.AddCompositeType("addr", []ColumnDef{{Name: "zip", TypeID: TypeInt}})
+	comp, err := c.AddCompositeType("addr", []ColumnDef{{Name: "zip", TypeID: encoding.TypeInt}})
 	if err != nil {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestRegistry_CompositeRegistration(t *testing.T) {
 	}
 
 	inner, err := c.AddCompositeType("inner", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: true},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: true},
 		{Name: "role", TypeID: role.TypeID, IsNullable: false},
 	})
 	if err != nil {
@@ -142,7 +142,7 @@ func TestRegistry_CompositeRegistration(t *testing.T) {
 
 	outer, err := c.AddCompositeType("outer", []ColumnDef{
 		{Name: "inner", TypeID: inner.TypeID, IsNullable: false},
-		{Name: "n", TypeID: TypeInt},
+		{Name: "n", TypeID: encoding.TypeInt},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType(outer) failed: %v", err)
@@ -165,8 +165,8 @@ func TestRegistry_CompositeFieldValidation(t *testing.T) {
 	}
 
 	dup := []ColumnDef{
-		{Name: "Zip", TypeID: TypeInt},
-		{Name: "zip", TypeID: TypeInt},
+		{Name: "Zip", TypeID: encoding.TypeInt},
+		{Name: "zip", TypeID: encoding.TypeInt},
 	}
 	if _, err := c.AddCompositeType("dupfields", dup); !errors.Is(err, ErrDuplicateFieldName) {
 		t.Errorf("duplicate folded field names: expected ErrDuplicateFieldName, got %v", err)
@@ -174,25 +174,25 @@ func TestRegistry_CompositeFieldValidation(t *testing.T) {
 
 	tooMany := make([]ColumnDef, MaxTypeFieldsPerType+1)
 	for i := range tooMany {
-		tooMany[i] = ColumnDef{Name: "f", TypeID: TypeInt}
+		tooMany[i] = ColumnDef{Name: "f", TypeID: encoding.TypeInt}
 	}
 	// Note: duplicated folded names would trip first; use distinct names.
 	for i := range tooMany {
-		tooMany[i] = ColumnDef{Name: "f" + string(rune('a'+i%26)) + string(rune('a'+i/26)), TypeID: TypeInt}
+		tooMany[i] = ColumnDef{Name: "f" + string(rune('a'+i%26)) + string(rune('a'+i/26)), TypeID: encoding.TypeInt}
 	}
 	if _, err := c.AddCompositeType("wide", tooMany); !errors.Is(err, ErrTooManyTypeFields) {
 		t.Errorf(">256 fields: expected ErrTooManyTypeFields, got %v", err)
 	}
 
 	if _, err := c.AddCompositeType("badref", []ColumnDef{
-		{Name: "x", TypeID: TypeID(9999)},
+		{Name: "x", TypeID: encoding.TypeID(9999)},
 	}); !errors.Is(err, ErrUnknownType) {
 		t.Errorf("unknown field reference: expected ErrUnknownType, got %v", err)
 	}
 
 	// The internal physical tags (TypeEnum, TypeComposite) are not valid field types.
 	if _, err := c.AddCompositeType("tagref", []ColumnDef{
-		{Name: "x", TypeID: TypeEnum},
+		{Name: "x", TypeID: encoding.TypeEnum},
 	}); !errors.Is(err, ErrUnknownType) {
 		t.Errorf("reserved tag reference: expected ErrUnknownType, got %v", err)
 	}
@@ -201,7 +201,7 @@ func TestRegistry_CompositeFieldValidation(t *testing.T) {
 func TestRegistry_CompositeDepthLimit(t *testing.T) {
 	c := NewCatalog()
 
-	prev, err := c.AddCompositeType("level1", []ColumnDef{{Name: "v", TypeID: TypeInt}})
+	prev, err := c.AddCompositeType("level1", []ColumnDef{{Name: "v", TypeID: encoding.TypeInt}})
 	if err != nil {
 		t.Fatalf("level1 failed: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestRegistry_TypeIDNeverReused(t *testing.T) {
 
 	// Tombstoned type is invisible.
 	if _, ok := c.LookupTypeByID(first.TypeID); ok {
-		t.Error("tombstoned TypeID still resolves")
+		t.Error("tombstoned encoding.TypeID still resolves")
 	}
 	if _, ok := c.LookupTypeByName("temp"); ok {
 		t.Error("tombstoned name still resolves")
@@ -264,10 +264,10 @@ func TestRegistry_TypeIDNeverReused(t *testing.T) {
 	}
 
 	// Tombstoning an unknown or reserved ID fails.
-	if err := c.tombstoneType(TypeID(4242)); !errors.Is(err, ErrTypeNotFound) {
+	if err := c.tombstoneType(encoding.TypeID(4242)); !errors.Is(err, ErrTypeNotFound) {
 		t.Errorf("tombstone unknown: expected ErrTypeNotFound, got %v", err)
 	}
-	if err := c.tombstoneType(TypeInt); !errors.Is(err, ErrTypeNotFound) {
+	if err := c.tombstoneType(encoding.TypeInt); !errors.Is(err, ErrTypeNotFound) {
 		t.Errorf("tombstone base type: expected ErrTypeNotFound, got %v", err)
 	}
 }
@@ -282,7 +282,7 @@ func TestRegistry_TypeSpaceExhaustion(t *testing.T) {
 		t.Errorf("expected ErrTypeSpaceExhausted, got %v", err)
 	}
 	if _, err := c.AddCompositeType("over2", []ColumnDef{
-		{Name: "x", TypeID: TypeInt},
+		{Name: "x", TypeID: encoding.TypeInt},
 	}); !errors.Is(err, ErrTypeSpaceExhausted) {
 		t.Errorf("composite exhaustion: expected ErrTypeSpaceExhausted, got %v", err)
 	}
@@ -293,10 +293,10 @@ func TestRegistry_TypeSpaceExhaustion(t *testing.T) {
 	c.mu.Unlock()
 	e, err := c.AddEnumType("last", []string{"a"})
 	if err != nil {
-		t.Fatalf("allocating final TypeID failed: %v", err)
+		t.Fatalf("allocating final encoding.TypeID failed: %v", err)
 	}
 	if e.TypeID != MaxTypeID {
-		t.Errorf("final TypeID = %d, want %d", e.TypeID, MaxTypeID)
+		t.Errorf("final encoding.TypeID = %d, want %d", e.TypeID, MaxTypeID)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestRegistry_WatermarkMonotonic(t *testing.T) {
 
 	prev := encoding.FirstUserTypeID - 1
 	for i := range 16 {
-		var id TypeID
+		var id encoding.TypeID
 		if i%2 == 0 {
 			e, err := c.AddEnumType("e"+string(rune('a'+i)), []string{"v"})
 			if err != nil {
@@ -313,7 +313,7 @@ func TestRegistry_WatermarkMonotonic(t *testing.T) {
 			}
 			id = e.TypeID
 		} else {
-			comp, err := c.AddCompositeType("c"+string(rune('a'+i)), []ColumnDef{{Name: "x", TypeID: TypeInt}})
+			comp, err := c.AddCompositeType("c"+string(rune('a'+i)), []ColumnDef{{Name: "x", TypeID: encoding.TypeInt}})
 			if err != nil {
 				t.Fatalf("composite %d failed: %v", i, err)
 			}

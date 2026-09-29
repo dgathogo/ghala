@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 func TestPageConstants(t *testing.T) {
-	if PageSize != 8192 {
-		t.Fatalf("expected PageSize to be 8192, got %d", PageSize)
+	if page.PageSize != 8192 {
+		t.Fatalf("expected page.PageSize to be 8192, got %d", page.PageSize)
 	}
 }
 
@@ -29,26 +31,26 @@ func TestFilePageIO_ReadWrite(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		pageID  ID
+		pageID  page.ID
 		data    []byte
 		wantErr bool
 	}{
 		{
 			name:    "Page 0 write and read",
 			pageID:  0,
-			data:    bytes.Repeat([]byte("P0_DATA_"), 1024), // PageSize bytes
+			data:    bytes.Repeat([]byte("P0_DATA_"), 1024), // page.PageSize bytes
 			wantErr: false,
 		},
 		{
 			name:    "Page 1 write and read",
 			pageID:  1,
-			data:    bytes.Repeat([]byte("P1_DATA_"), 1024), // PageSize bytes
+			data:    bytes.Repeat([]byte("P1_DATA_"), 1024), // page.PageSize bytes
 			wantErr: false,
 		},
 		{
 			name:    "Page 5 sparse write and read",
 			pageID:  5,
-			data:    bytes.Repeat([]byte("P5_DATA_"), 1024), // PageSize bytes
+			data:    bytes.Repeat([]byte("P5_DATA_"), 1024), // page.PageSize bytes
 			wantErr: false,
 		},
 		{
@@ -69,7 +71,7 @@ func TestFilePageIO_ReadWrite(t *testing.T) {
 				return
 			}
 
-			readBuf := make([]byte, PageSize)
+			readBuf := make([]byte, page.PageSize)
 			err = fio.ReadPage(tc.pageID, readBuf)
 			if err != nil {
 				t.Fatalf("ReadPage() unexpected error = %v", err)
@@ -93,15 +95,15 @@ func TestFilePageIO_InvalidReadBuffer(t *testing.T) {
 	defer fio.Close()
 
 	// Write valid Page 0
-	buf := make([]byte, PageSize)
+	buf := make([]byte, page.PageSize)
 	if err := fio.WritePage(0, buf); err != nil {
 		t.Fatalf("WritePage(0) failed: %v", err)
 	}
 
 	// Try reading into undersized buffer
 	smallBuf := make([]byte, 100)
-	if err := fio.ReadPage(0, smallBuf); !errors.Is(err, ErrInvalidPageSize) {
-		t.Fatalf("expected ErrInvalidPageSize reading into small buffer, got %v", err)
+	if err := fio.ReadPage(0, smallBuf); !errors.Is(err, page.ErrInvalidPageSize) {
+		t.Fatalf("expected page.ErrInvalidPageSize reading into small buffer, got %v", err)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestFilePageIO_PageCountAndTruncate(t *testing.T) {
 		t.Fatalf("expected initial page count 0, got %d", count)
 	}
 
-	pageData := make([]byte, PageSize)
+	pageData := make([]byte, page.PageSize)
 	if err := fio.WritePage(2, pageData); err != nil {
 		t.Fatalf("WritePage(2) error: %v", err)
 	}
@@ -150,7 +152,7 @@ func TestFilePageIO_PageCountAndTruncate(t *testing.T) {
 	}
 
 	// Reading truncated page should fail with ErrShortRead
-	readBuf := make([]byte, PageSize)
+	readBuf := make([]byte, page.PageSize)
 	if err := fio.ReadPage(2, readBuf); !errors.Is(err, ErrShortRead) {
 		t.Fatalf("expected ErrShortRead for truncated page, got %v", err)
 	}
@@ -167,7 +169,7 @@ func TestFilePageIO_SafePageCount(t *testing.T) {
 		t.Fatalf("expected 0, nil for negative size; got %d, %v", count, err)
 	}
 
-	hugeSize := int64(math.MaxUint32+1) * int64(PageSize)
+	hugeSize := int64(math.MaxUint32+1) * int64(page.PageSize)
 	_, err = SafePageCount(hugeSize)
 	if !errors.Is(err, ErrFileTooLarge) {
 		t.Fatalf("expected ErrFileTooLarge, got %v", err)
@@ -186,7 +188,7 @@ func TestFilePageIO_NewFileManager(t *testing.T) {
 	fm := NewFileManager(f)
 	defer fm.Close()
 
-	buf := make([]byte, PageSize)
+	buf := make([]byte, page.PageSize)
 	if err := fm.WritePage(0, buf); err != nil {
 		t.Fatalf("WritePage failed: %v", err)
 	}
@@ -210,7 +212,7 @@ func TestFilePageIO_ClosedOperations(t *testing.T) {
 		t.Fatalf("second Close() error: %v", err)
 	}
 
-	buf := make([]byte, PageSize)
+	buf := make([]byte, page.PageSize)
 	if err := fio.ReadPage(0, buf); !errors.Is(err, ErrFileClosed) {
 		t.Fatalf("expected ErrFileClosed on ReadPage, got %v", err)
 	}
@@ -255,8 +257,8 @@ func TestFilePageIO_ConcurrentReadWrite(t *testing.T) {
 		go func(gID int) {
 			defer wg.Done()
 			for p := range pagesPerGoroutine {
-				pageID := ID(gID*pagesPerGoroutine + p)
-				data := make([]byte, PageSize)
+				pageID := page.ID(gID*pagesPerGoroutine + p)
+				data := make([]byte, page.PageSize)
 				data[0] = byte(gID)
 				data[1] = byte(p)
 				if _, err := rand.Read(data[2:]); err != nil {
@@ -269,7 +271,7 @@ func TestFilePageIO_ConcurrentReadWrite(t *testing.T) {
 					return
 				}
 
-				readBuf := make([]byte, PageSize)
+				readBuf := make([]byte, page.PageSize)
 				if err := fio.ReadPage(pageID, readBuf); err != nil {
 					t.Errorf("ReadPage(%d) error: %v", pageID, err)
 					return
@@ -295,7 +297,7 @@ func TestFilePageIO_SyncAndClose(t *testing.T) {
 		t.Fatalf("failed to open file manager: %v", err)
 	}
 
-	pageData := make([]byte, PageSize)
+	pageData := make([]byte, page.PageSize)
 	copy(pageData, "PERSISTED_PAGE_DATA")
 	if err := fio.WritePage(0, pageData); err != nil {
 		t.Fatalf("WritePage failed: %v", err)
@@ -316,7 +318,7 @@ func TestFilePageIO_SyncAndClose(t *testing.T) {
 	}
 	defer fio2.Close()
 
-	readBuf := make([]byte, PageSize)
+	readBuf := make([]byte, page.PageSize)
 	if err := fio2.ReadPage(0, readBuf); err != nil {
 		t.Fatalf("ReadPage after reopen failed: %v", err)
 	}

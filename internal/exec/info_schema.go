@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
@@ -379,29 +380,29 @@ func safeInt64(u uint64) int64 {
 	return int64(u)
 }
 
-func typeIDToString(typeID catalog.TypeID) string {
+func typeIDToString(typeID encoding.TypeID) string {
 	switch typeID {
-	case catalog.TypeInt:
+	case encoding.TypeInt:
 		return "INT"
-	case catalog.TypeDouble:
+	case encoding.TypeDouble:
 		return "DOUBLE"
-	case catalog.TypeVarchar:
+	case encoding.TypeVarchar:
 		return "VARCHAR"
-	case catalog.TypeBoolean:
+	case encoding.TypeBoolean:
 		return "BOOLEAN"
-	case catalog.TypeUUID:
+	case encoding.TypeUUID:
 		return "UUID"
-	case catalog.TypeTimestampTZ:
+	case encoding.TypeTimestampTZ:
 		return "TIMESTAMP"
-	case catalog.TypeDecimal:
+	case encoding.TypeDecimal:
 		return "DECIMAL"
-	case catalog.TypeBlob:
+	case encoding.TypeBlob:
 		return "BLOB"
-	case catalog.TypeEnum:
+	case encoding.TypeEnum:
 		return "ENUM"
-	case catalog.TypeJSONB:
+	case encoding.TypeJSONB:
 		return "JSONB"
-	case catalog.TypeComposite:
+	case encoding.TypeComposite:
 		return "COMPOSITE"
 	default:
 		return "UNKNOWN"

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
@@ -26,8 +27,8 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 
 	// Add composite type 'Address'
 	compType, err := cat.AddCompositeType("Address", []catalog.ColumnDef{
-		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("failed to add composite type: %v", err)
@@ -35,8 +36,8 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 
 	// Add user table 'users' with primitive, enum, and composite columns
 	_, err = cat.AddTable("users", 10, []catalog.ColumnDef{
-		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
-		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 		{Name: "role", TypeID: roleEnum.TypeID, IsNullable: false}, // columns reference the enum's own TypeID
 		{Name: "location", TypeID: compType.TypeID, IsNullable: true},
 	})
@@ -46,8 +47,8 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 
 	// Add user table 'orders'
 	_, err = cat.AddTable("orders", 11, []catalog.ColumnDef{
-		{Name: "order_id", TypeID: catalog.TypeInt, IsNullable: false},
-		{Name: "total", TypeID: catalog.TypeDouble, IsNullable: false},
+		{Name: "order_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "total", TypeID: encoding.TypeDouble, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("failed to add orders table: %v", err)

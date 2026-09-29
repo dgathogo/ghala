@@ -37,7 +37,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
-	createdTZ := TimestampTZFromTime(createdAt)
+	createdTZ := encoding.TimestampTZFromTime(createdAt)
 
 	var rowBuf [512]byte
 
@@ -100,7 +100,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 	if len(c.tombstonedTypeIDs) > 0 {
-		tombIDs := make([]TypeID, 0, len(c.tombstonedTypeIDs))
+		tombIDs := make([]encoding.TypeID, 0, len(c.tombstonedTypeIDs))
 		for id := range c.tombstonedTypeIDs {
 			tombIDs = append(tombIDs, id)
 		}
@@ -176,8 +176,8 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		tables:      make([]TableSchema, 0, tableSlots),
 		columns:     make([]ColumnSchema, 0, colSlots),
 		indexes:     make([]IndexSchema, 0, idxSlots),
-		typesByID:   make(map[TypeID]*typeEntry, 16),
-		typesByName: make(map[string]TypeID, 16),
+		typesByID:   make(map[encoding.TypeID]*typeEntry, 16),
+		typesByName: make(map[string]encoding.TypeID, 16),
 		// typeOrder and tombstonedTypeIDs grow lazily on first use.
 		nextTypeID:  int(encoding.FirstUserTypeID),
 		nextIndexID: 1,
@@ -185,7 +185,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	cat.registerBaseTypes()
 
 	var maxTableID uint32
-	var firstCreated TimestampTZ
+	var firstCreated encoding.TimestampTZ
 
 	for i := range tableSlots {
 		row, err := sysTablesPage.Get(i)
@@ -392,7 +392,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 
 		if kind == sysTypeKindTombstone {
 			if cat.tombstonedTypeIDs == nil {
-				cat.tombstonedTypeIDs = make(map[TypeID]struct{}, 4)
+				cat.tombstonedTypeIDs = make(map[encoding.TypeID]struct{}, 4)
 			}
 			cat.tombstonedTypeIDs[typeID] = struct{}{}
 			if int(typeID) >= cat.nextTypeID {
@@ -414,7 +414,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	// Load sys_enums (SysEnumsPageID): one row per enum value, grouped by (typeID, name)
 	sysEnumsPage := pages[SysEnumsPageID]
 	enumSlots := sysEnumsPage.SlotCount()
-	var enumOrder []TypeID
+	var enumOrder []encoding.TypeID
 	var enumByID map[uint16]*EnumTypeSchema
 	if enumSlots > 0 {
 		enumByID = make(map[uint16]*EnumTypeSchema, enumSlots)
@@ -436,12 +436,12 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		et, ok := enumByID[enumID]
 		if !ok {
 			et = &EnumTypeSchema{
-				TypeID: TypeID(enumID),
+				TypeID: encoding.TypeID(enumID),
 				Name:   enumName,
 				Values: make([]string, 0, 4),
 			}
 			enumByID[enumID] = et
-			enumOrder = append(enumOrder, TypeID(enumID))
+			enumOrder = append(enumOrder, encoding.TypeID(enumID))
 		}
 
 		// Expand value slice to fit the value index
@@ -493,7 +493,7 @@ func encodeSysTablesRow(
 	tableID uint32,
 	name []byte,
 	rootPageID uint32,
-	createdTZ TimestampTZ,
+	createdTZ encoding.TimestampTZ,
 ) ([]byte, error) {
 	nameLen := len(name)
 	rowLen := 4 + 26 + nameLen
@@ -512,7 +512,7 @@ func encodeSysTablesRow(
 	// Fixed fields: table_id (8B), root_page_id (8B), created_at (10B)
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(tableID))
 	binary.LittleEndian.PutUint64(buf[12:20], uint64(rootPageID))
-	if err := EncodeTimestampTZ(buf[20:30], createdTZ); err != nil {
+	if err := encoding.EncodeTimestampTZ(buf[20:30], createdTZ); err != nil {
 		return nil, err
 	}
 
@@ -521,30 +521,32 @@ func encodeSysTablesRow(
 	return buf, nil
 }
 
-func decodeSysTablesRow(row []byte) (tableID uint32, name []byte, rootPageID uint32, createdTZ TimestampTZ, err error) {
+func decodeSysTablesRow(
+	row []byte,
+) (tableID uint32, name []byte, rootPageID uint32, createdTZ encoding.TimestampTZ, err error) {
 	if len(row) < 30 {
-		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, encoding.TimestampTZ{}, ErrCorruptedCatalog
 	}
 	if row[0] != sysTablesRowTag {
-		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, encoding.TimestampTZ{}, ErrCorruptedCatalog
 	}
 
 	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
 	if len(row) < 30+nameLen {
-		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, encoding.TimestampTZ{}, ErrCorruptedCatalog
 	}
 
 	rawTableID := binary.LittleEndian.Uint64(row[4:12])
 	rawRootPageID := binary.LittleEndian.Uint64(row[12:20])
 	if rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
-		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, encoding.TimestampTZ{}, ErrCorruptedCatalog
 	}
 	tableID = uint32(rawTableID)
 	rootPageID = uint32(rawRootPageID)
 
-	createdTZ, err = DecodeTimestampTZ(row[20:30])
+	createdTZ, err = encoding.DecodeTimestampTZ(row[20:30])
 	if err != nil {
-		return 0, nil, 0, TimestampTZ{}, ErrCorruptedCatalog
+		return 0, nil, 0, encoding.TimestampTZ{}, ErrCorruptedCatalog
 	}
 
 	name = row[30 : 30+nameLen]
@@ -573,7 +575,7 @@ type sysColumnRowV2 struct {
 	tableID     uint32
 	columnID    uint16
 	parentID    uint16
-	typeID      TypeID
+	typeID      encoding.TypeID
 	nullable    bool
 	isPrimary   bool
 	isUnique    bool
@@ -668,7 +670,7 @@ func decodeSysColumnRowV2(row []byte) (sysColumnRowV2, error) {
 	parsed.tableID = binary.LittleEndian.Uint32(row[2:6])
 	parsed.columnID = binary.LittleEndian.Uint16(row[6:8])
 	parsed.parentID = binary.LittleEndian.Uint16(row[8:10])
-	parsed.typeID = TypeID(binary.LittleEndian.Uint16(row[10:12]))
+	parsed.typeID = encoding.TypeID(binary.LittleEndian.Uint16(row[10:12]))
 	flags := row[12]
 	parsed.nullable = flags&sysColFlagNullable != 0
 	parsed.isPrimary = flags&sysColFlagPrimary != 0
@@ -752,7 +754,7 @@ func encodeSysCompositeRowV2(dst []byte, ct *CompositeTypeSchema) []byte {
 }
 
 // encodeSysTombstoneRowV2 serializes a dropped-type tombstone row.
-func encodeSysTombstoneRowV2(dst []byte, typeID TypeID) []byte {
+func encodeSysTombstoneRowV2(dst []byte, typeID encoding.TypeID) []byte {
 	const rowLen = 8
 	buf := dst
 	if len(buf) < rowLen {
@@ -769,7 +771,9 @@ func encodeSysTombstoneRowV2(dst []byte, typeID TypeID) []byte {
 }
 
 // decodeSysTypeRowV2 parses a v2 sys_types row (composite or tombstone).
-func decodeSysTypeRowV2(row []byte) (kind byte, typeID TypeID, name string, fields []CompositeField, err error) {
+func decodeSysTypeRowV2(
+	row []byte,
+) (kind byte, typeID encoding.TypeID, name string, fields []CompositeField, err error) {
 	if len(row) < 8 || row[0] != sysRowTagV2 {
 		return 0, 0, "", nil, ErrCorruptedCatalog
 	}
@@ -778,7 +782,7 @@ func decodeSysTypeRowV2(row []byte) (kind byte, typeID TypeID, name string, fiel
 		return 0, 0, "", nil, ErrCorruptedCatalog
 	}
 
-	typeID = TypeID(binary.LittleEndian.Uint16(row[2:4]))
+	typeID = encoding.TypeID(binary.LittleEndian.Uint16(row[2:4]))
 	nameLen := int(binary.LittleEndian.Uint16(row[4:6]))
 	fieldCount := int(binary.LittleEndian.Uint16(row[6:8]))
 	if len(row) < 8+nameLen {
@@ -819,7 +823,7 @@ func decodeSysTypeRowV2(row []byte) (kind byte, typeID TypeID, name string, fiel
 		}
 		fName := string(row[off : off+fNameLen])
 		off += fNameLen
-		fTypeID := TypeID(binary.LittleEndian.Uint16(row[off:]))
+		fTypeID := encoding.TypeID(binary.LittleEndian.Uint16(row[off:]))
 		off += 2
 		notNullByte := row[off]
 		off++

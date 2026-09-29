@@ -20,10 +20,10 @@ type Catalog struct {
 
 	// Unified type registry: enums and composites share one TypeID space
 	// and one case-folded namespace. Base types are pre-registered and reserved.
-	typesByID         map[TypeID]*typeEntry
-	typesByName       map[string]TypeID
-	typeOrder         []TypeID            // Registration order (user types only)
-	tombstonedTypeIDs map[TypeID]struct{} // Dropped IDs, pinned against reuse
+	typesByID         map[encoding.TypeID]*typeEntry
+	typesByName       map[string]encoding.TypeID
+	typeOrder         []encoding.TypeID            // Registration order (user types only)
+	tombstonedTypeIDs map[encoding.TypeID]struct{} // Dropped IDs, pinned against reuse
 
 	nextTableID uint32
 	nextIndexID uint32
@@ -39,8 +39,8 @@ func NewCatalog() *Catalog {
 		tables:      make([]TableSchema, 0, 32),
 		columns:     make([]ColumnSchema, 0, 128),
 		indexes:     make([]IndexSchema, 0, 32),
-		typesByID:   make(map[TypeID]*typeEntry, 16),
-		typesByName: make(map[string]TypeID, 16),
+		typesByID:   make(map[encoding.TypeID]*typeEntry, 16),
+		typesByName: make(map[string]encoding.TypeID, 16),
 		// typeOrder and tombstonedTypeIDs stay nil until first use: fresh
 		// catalogs have neither registered user types nor dropped ones.
 		nextTableID: SysEnumsTableID + 1,
@@ -57,44 +57,44 @@ func NewCatalog() *Catalog {
 func (c *Catalog) bootstrapSystemTables() {
 	// Table 1: sys_tables (Root Page ID 2)
 	_, _ = c.addInternalTable(SysTablesTableID, "sys_tables", SysTablesPageID, []ColumnDef{
-		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "table_name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "root_page_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "created_at", TypeID: TypeTimestampTZ, IsNullable: false},
+		{Name: "table_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "table_name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "root_page_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "created_at", TypeID: encoding.TypeTimestampTZ, IsNullable: false},
 	})
 
 	// Table 2: sys_columns (Root Page ID 3)
 	_, _ = c.addInternalTable(SysColumnsTableID, "sys_columns", SysColumnsPageID, []ColumnDef{
-		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "column_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "column_name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "type_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "is_nullable", TypeID: TypeBoolean, IsNullable: false},
-		{Name: "field_offset", TypeID: TypeInt, IsNullable: false},
+		{Name: "table_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "column_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "column_name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "type_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "is_nullable", TypeID: encoding.TypeBoolean, IsNullable: false},
+		{Name: "field_offset", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 
 	// Table 3: sys_indexes (Root Page ID 4)
 	_, _ = c.addInternalTable(SysIndexesTableID, "sys_indexes", SysIndexesPageID, []ColumnDef{
-		{Name: "index_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "table_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "index_name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "root_page_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "is_unique", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "index_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "table_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "index_name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "root_page_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "is_unique", TypeID: encoding.TypeBoolean, IsNullable: false},
 	})
 
 	// Table 4: sys_types (Root Page ID 5)
 	_, _ = c.addInternalTable(SysTypesTableID, "sys_types", SysTypesPageID, []ColumnDef{
-		{Name: "type_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "type_name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "field_count", TypeID: TypeInt, IsNullable: false},
+		{Name: "type_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "type_name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "field_count", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 
 	// Table 5: sys_enums (Root Page ID 6)
 	_, _ = c.addInternalTable(SysEnumsTableID, "sys_enums", SysEnumsPageID, []ColumnDef{
-		{Name: "enum_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "enum_name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "value_index", TypeID: TypeInt, IsNullable: false},
-		{Name: "value_string", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "enum_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "enum_name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "value_index", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "value_string", TypeID: encoding.TypeVarchar, IsNullable: false},
 	})
 }
 
@@ -103,7 +103,7 @@ func (c *Catalog) provableMinimumRowSize(cols []ColumnDef) (int, error) {
 	leafBytes := (colCount + 7) / 8
 	headerSize := 4 + leafBytes
 
-	visiting := make(map[TypeID]bool, 8)
+	visiting := make(map[encoding.TypeID]bool, 8)
 	minPayload := 0
 	for _, col := range cols {
 		if ct, ok := c.getCompositeTypeLocked(col.TypeID); ok {
@@ -123,7 +123,9 @@ func (c *Catalog) provableMinimumRowSize(cols []ColumnDef) (int, error) {
 	return headerSize + minPayload, nil
 }
 
-func (c *Catalog) provableCompositeMinSize(ct *CompositeTypeSchema, visiting map[TypeID]bool, depth int) (int, error) {
+func (c *Catalog) provableCompositeMinSize(
+	ct *CompositeTypeSchema, visiting map[encoding.TypeID]bool, depth int,
+) (int, error) {
 	if visiting[ct.TypeID] {
 		return 0, fmt.Errorf("%w: type %d", ErrRecursiveCompositeType, ct.TypeID)
 	}
@@ -196,7 +198,7 @@ func (c *Catalog) addInternalTable(
 		return nil, err
 	}
 	if minSize > encoding.MaxRowSize {
-		return nil, ErrRowTooLarge
+		return nil, encoding.ErrRowTooLarge
 	}
 
 	// Materialize physical leaves for composite columns before mutating state.
@@ -416,21 +418,21 @@ func stringMatches(b []byte, s string) bool {
 }
 
 // typeSize returns the fixed byte size for column types, or 2 for variable-length prefixes.
-func typeSize(t TypeID) uint16 {
+func typeSize(t encoding.TypeID) uint16 {
 	switch t {
-	case TypeInt:
+	case encoding.TypeInt:
 		return 8
-	case TypeBoolean:
+	case encoding.TypeBoolean:
 		return 1
-	case TypeDouble:
+	case encoding.TypeDouble:
 		return 8
-	case TypeUUID:
+	case encoding.TypeUUID:
 		return 16
-	case TypeTimestampTZ:
+	case encoding.TypeTimestampTZ:
 		return 10
-	case TypeDecimal:
+	case encoding.TypeDecimal:
 		return 9
-	case TypeEnum:
+	case encoding.TypeEnum:
 		return 4
 	default:
 		// Variable length types (VARCHAR, BLOB, JSONB, Composite) use 2-byte length prefix

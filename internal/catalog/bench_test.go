@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -77,8 +78,8 @@ func BenchmarkCatalog_NewCatalog(b *testing.B) {
 
 func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
 	fields := []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	}
 	c := NewCatalog()
 
@@ -95,17 +96,17 @@ func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
 func BenchmarkCompositeType_FlattenColumns(b *testing.B) {
 	c := NewCatalog()
 	addrType, err := c.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	if err != nil {
 		b.Fatal(err)
 	}
 
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "location", TypeID: addrType.TypeID, IsNullable: true},
-		{Name: "active", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "active", TypeID: encoding.TypeBoolean, IsNullable: false},
 	}
 
 	b.ReportAllocs()
@@ -188,7 +189,7 @@ func BenchmarkEnumType_EnumValueByIndex(b *testing.B) {
 }
 
 func BenchmarkEnumType_EncodeDecode(b *testing.B) {
-	buf := make([]byte, EnumSize)
+	buf := make([]byte, encoding.EnumSize)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -207,9 +208,9 @@ func BenchmarkCatalog_SerializePages(b *testing.B) {
 	c := NewCatalog()
 	for i := range 10 {
 		_, _ = c.AddTable("bench_table_"+string(rune('a'+i)), uint32(100+i), []ColumnDef{
-			{Name: "id", TypeID: TypeInt, IsNullable: false},
-			{Name: "data", TypeID: TypeVarchar, IsNullable: false},
-			{Name: "created_at", TypeID: TypeTimestampTZ, IsNullable: false},
+			{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+			{Name: "data", TypeID: encoding.TypeVarchar, IsNullable: false},
+			{Name: "created_at", TypeID: encoding.TypeTimestampTZ, IsNullable: false},
 		})
 	}
 
@@ -227,9 +228,9 @@ func BenchmarkCatalog_DeserializeCatalog(b *testing.B) {
 	c := NewCatalog()
 	for i := range 10 {
 		_, _ = c.AddTable("bench_table_"+string(rune('a'+i)), uint32(100+i), []ColumnDef{
-			{Name: "id", TypeID: TypeInt, IsNullable: false},
-			{Name: "data", TypeID: TypeVarchar, IsNullable: false},
-			{Name: "created_at", TypeID: TypeTimestampTZ, IsNullable: false},
+			{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+			{Name: "data", TypeID: encoding.TypeVarchar, IsNullable: false},
+			{Name: "created_at", TypeID: encoding.TypeTimestampTZ, IsNullable: false},
 		})
 	}
 	pages, err := c.SerializePages()
@@ -259,8 +260,8 @@ func BenchmarkCatalog_SaveAndLoad(b *testing.B) {
 	c := NewCatalog()
 	for i := range 5 {
 		_, _ = c.AddTable("bench_"+string(rune('a'+i)), uint32(50+i), []ColumnDef{
-			{Name: "id", TypeID: TypeInt, IsNullable: false},
-			{Name: "val", TypeID: TypeVarchar, IsNullable: false},
+			{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+			{Name: "val", TypeID: encoding.TypeVarchar, IsNullable: false},
 		})
 	}
 
@@ -295,9 +296,9 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	defer w.Close()
 
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "name", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "score", TypeID: TypeDouble, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "score", TypeID: encoding.TypeDouble, IsNullable: false},
 	}
 
 	cat := NewCatalog()
@@ -344,8 +345,8 @@ func BenchmarkCatalogWAL_Replay(b *testing.B) {
 	_ = cat.Save(fm)
 
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "val", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "val", TypeID: encoding.TypeVarchar, IsNullable: false},
 	}
 
 	for i := range 10 {
@@ -372,11 +373,11 @@ func BenchmarkCatalogWAL_Replay(b *testing.B) {
 // (mirrors BenchmarkCompositeType_AddCompositeType's reset-in-loop style).
 func BenchmarkAddTableWithLeaves(b *testing.B) {
 	fields := []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	}
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "location", TypeID: 0},
 	}
 	c := NewCatalog()
@@ -401,14 +402,14 @@ func BenchmarkAddTableWithLeaves(b *testing.B) {
 func BenchmarkGetLeavesByTableID(b *testing.B) {
 	c := NewCatalog()
 	addr, err := c.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	if err != nil {
 		b.Fatal(err)
 	}
 	tbl, err := c.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "location", TypeID: addr.TypeID},
 	})
 	if err != nil {

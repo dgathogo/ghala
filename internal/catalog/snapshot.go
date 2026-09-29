@@ -1,5 +1,7 @@
 package catalog
 
+import "github.com/dgathogo/zenithdb/internal/encoding"
+
 // Snapshot captures a full deep copy of the Catalog's in-memory state for transactional rollback.
 func (c *Catalog) Snapshot() *Catalog {
 	c.mu.RLock()
@@ -11,10 +13,10 @@ func (c *Catalog) Snapshot() *Catalog {
 		columns:           append([]ColumnSchema(nil), c.columns...),
 		indexes:           append([]IndexSchema(nil), c.indexes...),
 		leaves:            append([]LeafColumnSchema(nil), c.leaves...),
-		typesByID:         make(map[TypeID]*typeEntry, len(c.typesByID)),
-		typesByName:       make(map[string]TypeID, len(c.typesByName)),
-		typeOrder:         append([]TypeID(nil), c.typeOrder...),
-		tombstonedTypeIDs: make(map[TypeID]struct{}, len(c.tombstonedTypeIDs)),
+		typesByID:         make(map[encoding.TypeID]*typeEntry, len(c.typesByID)),
+		typesByName:       make(map[string]encoding.TypeID, len(c.typesByName)),
+		typeOrder:         append([]encoding.TypeID(nil), c.typeOrder...),
+		tombstonedTypeIDs: make(map[encoding.TypeID]struct{}, len(c.tombstonedTypeIDs)),
 		nextTableID:       c.nextTableID,
 		nextIndexID:       c.nextIndexID,
 		nextTypeID:        c.nextTypeID,
@@ -67,22 +69,22 @@ func (c *Catalog) Restore(snap *Catalog) {
 	c.columns = append([]ColumnSchema(nil), snap.columns...)
 	c.indexes = append([]IndexSchema(nil), snap.indexes...)
 	c.leaves = append([]LeafColumnSchema(nil), snap.leaves...)
-	c.typeOrder = append([]TypeID(nil), snap.typeOrder...)
+	c.typeOrder = append([]encoding.TypeID(nil), snap.typeOrder...)
 	c.nextTableID = snap.nextTableID
 	c.nextIndexID = snap.nextIndexID
 	c.nextTypeID = snap.nextTypeID
 	c.epoch = snap.epoch
 	c.createdAt = snap.createdAt
 
-	c.tombstonedTypeIDs = make(map[TypeID]struct{}, len(snap.tombstonedTypeIDs))
+	c.tombstonedTypeIDs = make(map[encoding.TypeID]struct{}, len(snap.tombstonedTypeIDs))
 	for k, v := range snap.tombstonedTypeIDs {
 		c.tombstonedTypeIDs[k] = v
 	}
-	c.typesByName = make(map[string]TypeID, len(snap.typesByName))
+	c.typesByName = make(map[string]encoding.TypeID, len(snap.typesByName))
 	for k, v := range snap.typesByName {
 		c.typesByName[k] = v
 	}
-	c.typesByID = make(map[TypeID]*typeEntry, len(snap.typesByID))
+	c.typesByID = make(map[encoding.TypeID]*typeEntry, len(snap.typesByID))
 	for id, entry := range snap.typesByID {
 		if entry == nil {
 			continue

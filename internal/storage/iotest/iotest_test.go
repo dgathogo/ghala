@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
@@ -92,7 +93,7 @@ func TestFaultIO_FailAllWritesAndSync(t *testing.T) {
 
 func TestFaultIO_TruncateAndClose(t *testing.T) {
 	fio := NewFaultIO()
-	for id := storage.ID(1); id <= 3; id++ {
+	for id := page.ID(1); id <= 3; id++ {
 		if err := fio.WritePage(id, make([]byte, 8)); err != nil {
 			t.Fatalf("write page %d failed: %v", id, err)
 		}

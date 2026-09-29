@@ -1,6 +1,10 @@
 package catalog
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
+)
 
 // Physical leaf columns (stable ColumnID model):
 //
@@ -17,7 +21,7 @@ type LeafColumnSchema struct {
 	ParentColumnID  uint16    // logical column this leaf belongs to
 	FieldPath       []FieldID // composite field IDs from root type to this leaf
 	LogicalName     string    // dotted display path, e.g. "location.zip"
-	TypeID          TypeID
+	TypeID          encoding.TypeID
 	Nullable        bool
 	PhysicalOrdinal uint16 // 0-based position within the table's flattened layout
 }
@@ -63,7 +67,7 @@ func (c *Catalog) materializeLeavesLocked(
 ) ([]LeafColumnSchema, error) {
 	var leaves []LeafColumnSchema
 	nextID := logicalCount
-	visiting := make(map[TypeID]bool, 8)
+	visiting := make(map[encoding.TypeID]bool, 8)
 
 	for i, col := range cols {
 		ct, ok := c.getCompositeTypeLocked(col.TypeID)
@@ -93,7 +97,7 @@ func (c *Catalog) appendLeafFieldsLocked(
 	prefix string,
 	ct *CompositeTypeSchema,
 	path []FieldID,
-	visiting map[TypeID]bool,
+	visiting map[encoding.TypeID]bool,
 	depth int,
 ) error {
 	if visiting[ct.TypeID] {

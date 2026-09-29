@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/storage/iotest"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -27,8 +28,8 @@ func TestCatalogWAL_ReplayWriteFailurePropagates(t *testing.T) {
 	cat := NewCatalog()
 	txID := uint32(404)
 	if _, err := cat.AddTableDDL(w, nil, txID, "faulty", 40, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 	}, false); err != nil {
 		t.Fatalf("AddTableDDL failed: %v", err)
 	}

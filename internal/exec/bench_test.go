@@ -102,7 +102,7 @@ func BenchmarkDMLUpdate(b *testing.B) {
 func BenchmarkInfoSchemaTables(b *testing.B) {
 	cat := catalog.NewCatalog()
 	_, _ = cat.AddTable("users", 10, []catalog.ColumnDef{
-		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.tables | filter table_type == "BASE TABLE" | select { table_name }`
@@ -135,8 +135,8 @@ func BenchmarkInfoSchemaTables(b *testing.B) {
 func BenchmarkInfoSchemaColumns(b *testing.B) {
 	cat := catalog.NewCatalog()
 	_, _ = cat.AddTable("users", 10, []catalog.ColumnDef{
-		{Name: "id", TypeID: catalog.TypeInt, IsNullable: false},
-		{Name: "name", TypeID: catalog.TypeVarchar, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.columns | filter table_name == "users" | select { column_name, data_type }`
@@ -200,8 +200,8 @@ func BenchmarkInfoSchemaEnums(b *testing.B) {
 func BenchmarkInfoSchemaAttributes(b *testing.B) {
 	cat := catalog.NewCatalog()
 	_, _ = cat.AddCompositeType("Address", []catalog.ColumnDef{
-		{Name: "street", TypeID: catalog.TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: catalog.TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.attributes | filter udt_name == "Address" | select { attribute_name, data_type }`

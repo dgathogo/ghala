@@ -11,20 +11,14 @@ import (
 )
 
 const (
-	// PageTypeFreelist identifies a page storing recycled free page IDs.
-	PageTypeFreelist = page.PageTypeFreelist
-
 	// FreelistHeaderSize is the fixed size in bytes of a freelist page header.
 	FreelistHeaderSize = 24
 
 	// MaxFreelistEntries is the maximum number of 4-byte page IDs that fit in a freelist page.
-	MaxFreelistEntries = (PageSize - FreelistHeaderSize) / 4
+	MaxFreelistEntries = (page.PageSize - FreelistHeaderSize) / 4
 )
 
 var (
-	// ErrInvalidPageType indicates a page header type does not match the expected type.
-	ErrInvalidPageType = page.ErrInvalidPageType
-
 	// ErrCannotFreeSystemPage indicates an attempt to free a reserved system page (below FirstUserPageID).
 	ErrCannotFreeSystemPage = errors.New("cannot free system page")
 
@@ -35,16 +29,16 @@ var (
 	ErrCorruptedFreelist = errors.New("corrupted freelist page")
 )
 
-// FreelistPage represents a storage page (PageTypeFreelist) containing an array of free page IDs.
+// FreelistPage represents a storage page (page.PageTypeFreelist) containing an array of free page IDs.
 // Memory is laid out with a FreelistHeaderSize header followed by up to MaxFreelistEntries 4-byte page IDs.
 type FreelistPage struct {
-	NextPageID ID
-	entries    [MaxFreelistEntries]ID
+	NextPageID page.ID
+	entries    [MaxFreelistEntries]page.ID
 	count      uint16
 }
 
 // Init initializes an empty FreelistPage linking to the next freelist page ID.
-func (fp *FreelistPage) Init(next ID) {
+func (fp *FreelistPage) Init(next page.ID) {
 	fp.NextPageID = next
 	fp.count = 0
 }
@@ -65,7 +59,7 @@ func (fp *FreelistPage) Count() int {
 }
 
 // Push adds a page ID to the freelist page. Returns false if the page is full.
-func (fp *FreelistPage) Push(id ID) bool {
+func (fp *FreelistPage) Push(id page.ID) bool {
 	if fp.IsFull() {
 		return false
 	}
@@ -75,7 +69,7 @@ func (fp *FreelistPage) Push(id ID) bool {
 }
 
 // Pop removes and returns the most recently added page ID (LIFO). Returns false if empty.
-func (fp *FreelistPage) Pop() (ID, bool) {
+func (fp *FreelistPage) Pop() (page.ID, bool) {
 	if fp.IsEmpty() {
 		return 0, false
 	}
@@ -86,11 +80,11 @@ func (fp *FreelistPage) Pop() (ID, bool) {
 
 // Encode serializes the FreelistPage into a page-sized buffer with zero allocations.
 func (fp *FreelistPage) Encode(buf []byte) error {
-	if len(buf) < PageSize {
-		return ErrInvalidPageSize
+	if len(buf) < page.PageSize {
+		return page.ErrInvalidPageSize
 	}
 
-	binary.LittleEndian.PutUint16(buf[0:2], PageTypeFreelist)
+	binary.LittleEndian.PutUint16(buf[0:2], page.PageTypeFreelist)
 	binary.LittleEndian.PutUint16(buf[2:4], fp.count)
 	freeSpace := uint16(FreelistHeaderSize) + fp.count*4
 	binary.LittleEndian.PutUint16(buf[4:6], freeSpace)
@@ -110,13 +104,13 @@ func (fp *FreelistPage) Encode(buf []byte) error {
 
 // Decode deserializes and validates a FreelistPage from a page-sized buffer with zero allocations.
 func (fp *FreelistPage) Decode(buf []byte) error {
-	if len(buf) < PageSize {
-		return ErrInvalidPageSize
+	if len(buf) < page.PageSize {
+		return page.ErrInvalidPageSize
 	}
 
 	pageType := binary.LittleEndian.Uint16(buf[0:2])
-	if pageType != PageTypeFreelist {
-		return ErrInvalidPageType
+	if pageType != page.PageTypeFreelist {
+		return page.ErrInvalidPageType
 	}
 
 	count := binary.LittleEndian.Uint16(buf[2:4])
@@ -124,19 +118,19 @@ func (fp *FreelistPage) Decode(buf []byte) error {
 		return ErrCorruptedFreelist
 	}
 
-	fp.NextPageID = ID(binary.LittleEndian.Uint32(buf[8:12]))
+	fp.NextPageID = page.ID(binary.LittleEndian.Uint32(buf[8:12]))
 	fp.count = count
 
 	for i := range count {
 		offset := FreelistHeaderSize + int(i)*4
-		fp.entries[i] = ID(binary.LittleEndian.Uint32(buf[offset : offset+4]))
+		fp.entries[i] = page.ID(binary.LittleEndian.Uint32(buf[offset : offset+4]))
 	}
 
 	return nil
 }
 
 type deferredFreePage struct {
-	id    ID
+	id    page.ID
 	epoch uint64
 }
 
@@ -189,7 +183,7 @@ func (a *Allocator) SetReclaimer(er *page.EpochReclaimer) {
 
 // FreeDeferred registers a page to be freed once all readers active at or before
 // the current epoch have exited (min(Active Readers Epoch) > Retirement Epoch).
-func (a *Allocator) FreeDeferred(id ID) error {
+func (a *Allocator) FreeDeferred(id page.ID) error {
 	if id < FirstUserPageID {
 		return ErrCannotFreeSystemPage
 	}
@@ -249,7 +243,7 @@ func (a *Allocator) reconcileDeferredLocked() (int, error) {
 
 // Allocate allocates a new page, recycling from the freelist if available,
 // or appending to EOF and advancing TotalPageCount.
-func (a *Allocator) Allocate() (ID, error) {
+func (a *Allocator) Allocate() (page.ID, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -302,7 +296,7 @@ func (a *Allocator) Allocate() (ID, error) {
 
 // Free releases an allocated page and recycles it to the freelist.
 // Attempting to free any reserved system page (below FirstUserPageID) returns ErrCannotFreeSystemPage.
-func (a *Allocator) Free(id ID) error {
+func (a *Allocator) Free(id page.ID) error {
 	if id < FirstUserPageID {
 		return ErrCannotFreeSystemPage
 	}
@@ -317,7 +311,7 @@ func (a *Allocator) Free(id ID) error {
 	return a.freeLocked(id)
 }
 
-func (a *Allocator) freeLocked(id ID) error {
+func (a *Allocator) freeLocked(id page.ID) error {
 	if a.h.FreelistHead == 0 {
 		a.fp.Init(0)
 		clear(a.buf[:])
@@ -361,14 +355,14 @@ func (a *Allocator) freeLocked(id ID) error {
 }
 
 // TotalPageCount returns the total number of pages tracked by Page 0.
-func (a *Allocator) TotalPageCount() ID {
+func (a *Allocator) TotalPageCount() page.ID {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.h.TotalPageCount
 }
 
 // FreelistHead returns the current head page ID of the freelist.
-func (a *Allocator) FreelistHead() ID {
+func (a *Allocator) FreelistHead() page.ID {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.h.FreelistHead

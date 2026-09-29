@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 func TestCatalog_SnapshotRestore(t *testing.T) {
@@ -13,7 +15,7 @@ func TestCatalog_SnapshotRestore(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 	_, err = cat.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsPrimary: true},
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 		{Name: "role", TypeID: e.TypeID},
 	})
 	if err != nil {
@@ -29,7 +31,7 @@ func TestCatalog_SnapshotRestore(t *testing.T) {
 		t.Fatalf("AddEnumType 2 failed: %v", err)
 	}
 	_, err = cat.AddTable("orders", 11, []ColumnDef{
-		{Name: "order_id", TypeID: TypeInt},
+		{Name: "order_id", TypeID: encoding.TypeInt},
 	})
 	if err != nil {
 		t.Fatalf("AddTable 2 failed: %v", err)

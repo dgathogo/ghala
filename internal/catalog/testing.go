@@ -16,8 +16,8 @@ func (c *Catalog) ResetUserEntitiesForTest() {
 	}
 	c.indexes = c.indexes[:0]
 	c.leaves = c.leaves[:0]
-	c.typesByID = make(map[TypeID]*typeEntry, 16)
-	c.typesByName = make(map[string]TypeID, 16)
+	c.typesByID = make(map[encoding.TypeID]*typeEntry, 16)
+	c.typesByName = make(map[string]encoding.TypeID, 16)
 	c.typeOrder = c.typeOrder[:0]
 	c.tombstonedTypeIDs = nil
 	c.nextTableID = SysEnumsTableID + 1

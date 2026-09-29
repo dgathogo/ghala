@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
@@ -23,8 +24,8 @@ func TestCompositeType_RegistrationAndLookup(t *testing.T) {
 	c := NewCatalog()
 
 	fields := []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	}
 
 	comp, err := c.AddCompositeType("address", fields)
@@ -34,8 +35,8 @@ func TestCompositeType_RegistrationAndLookup(t *testing.T) {
 	if comp == nil || comp.Name != "address" || len(comp.Fields) != 2 {
 		t.Fatalf("invalid composite type returned: %+v", comp)
 	}
-	if comp.TypeID <= TypeComposite {
-		t.Errorf("expected user composite TypeID > %d, got %d", TypeComposite, comp.TypeID)
+	if comp.TypeID <= encoding.TypeComposite {
+		t.Errorf("expected user composite encoding.TypeID > %d, got %d", encoding.TypeComposite, comp.TypeID)
 	}
 
 	// Lookup by name
@@ -66,8 +67,8 @@ func TestCompositeType_Flattening(t *testing.T) {
 
 	// Define address (street VARCHAR, zip INT)
 	addrType, err := c.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType address failed: %v", err)
@@ -75,9 +76,9 @@ func TestCompositeType_Flattening(t *testing.T) {
 
 	// Define person (id INT, location address, active BOOL)
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "location", TypeID: addrType.TypeID, IsNullable: true},
-		{Name: "active", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "active", TypeID: encoding.TypeBoolean, IsNullable: false},
 	}
 
 	flattened, mappings, err := c.FlattenColumns(cols)
@@ -92,12 +93,12 @@ func TestCompositeType_Flattening(t *testing.T) {
 
 	expectedCols := []struct {
 		name   string
-		typeID TypeID
+		typeID encoding.TypeID
 	}{
-		{"id", TypeInt},
-		{"location.street", TypeVarchar},
-		{"location.zip", TypeInt},
-		{"active", TypeBoolean},
+		{"id", encoding.TypeInt},
+		{"location.street", encoding.TypeVarchar},
+		{"location.zip", encoding.TypeInt},
+		{"active", encoding.TypeBoolean},
 	}
 
 	for i, exp := range expectedCols {
@@ -122,14 +123,14 @@ func TestCompositeType_NestedNullMapping(t *testing.T) {
 	c := NewCatalog()
 
 	addrType, _ := c.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: true},
-		{Name: "zip", TypeID: TypeInt, IsNullable: true},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: true},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: true},
 	})
 
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "location", TypeID: addrType.TypeID, IsNullable: true},
-		{Name: "active", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "active", TypeID: encoding.TypeBoolean, IsNullable: false},
 	}
 
 	_, mappings, err := c.FlattenColumns(cols)
@@ -179,8 +180,8 @@ func TestCompositeType_PersistenceSysTypes(t *testing.T) {
 
 	c := NewCatalog()
 	_, err = c.AddCompositeType("geo_point", []ColumnDef{
-		{Name: "lat", TypeID: TypeDouble, IsNullable: false},
-		{Name: "lon", TypeID: TypeDouble, IsNullable: false},
+		{Name: "lat", TypeID: encoding.TypeDouble, IsNullable: false},
+		{Name: "lon", TypeID: encoding.TypeDouble, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType failed: %v", err)
@@ -215,11 +216,11 @@ func TestCompositeType_RecursiveDetection(t *testing.T) {
 
 	// Nested composite type: address inside company
 	addrType, _ := c.AddCompositeType("addr", []ColumnDef{
-		{Name: "zip", TypeID: TypeInt, IsNullable: false},
+		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 
 	companyType, err := c.AddCompositeType("company", []ColumnDef{
-		{Name: "name", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 		{Name: "hq", TypeID: addrType.TypeID, IsNullable: false},
 	})
 	if err != nil {

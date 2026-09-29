@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 func TestCatalogConstants(t *testing.T) {
@@ -98,13 +100,13 @@ func TestCatalogBootstrapColumnDefinitions(t *testing.T) {
 		}
 		expected := []struct {
 			name     string
-			typeID   TypeID
+			typeID   encoding.TypeID
 			nullable bool
 		}{
-			{"table_id", TypeInt, false},
-			{"table_name", TypeVarchar, false},
-			{"root_page_id", TypeInt, false},
-			{"created_at", TypeTimestampTZ, false},
+			{"table_id", encoding.TypeInt, false},
+			{"table_name", encoding.TypeVarchar, false},
+			{"root_page_id", encoding.TypeInt, false},
+			{"created_at", encoding.TypeTimestampTZ, false},
 		}
 		if len(cols) != len(expected) {
 			t.Fatalf("expected %d columns, got %d", len(expected), len(cols))
@@ -130,14 +132,14 @@ func TestCatalogBootstrapColumnDefinitions(t *testing.T) {
 		}
 		expected := []struct {
 			name   string
-			typeID TypeID
+			typeID encoding.TypeID
 		}{
-			{"table_id", TypeInt},
-			{"column_id", TypeInt},
-			{"column_name", TypeVarchar},
-			{"type_id", TypeInt},
-			{"is_nullable", TypeBoolean},
-			{"field_offset", TypeInt},
+			{"table_id", encoding.TypeInt},
+			{"column_id", encoding.TypeInt},
+			{"column_name", encoding.TypeVarchar},
+			{"type_id", encoding.TypeInt},
+			{"is_nullable", encoding.TypeBoolean},
+			{"field_offset", encoding.TypeInt},
 		}
 		if len(cols) != len(expected) {
 			t.Fatalf("expected %d columns, got %d", len(expected), len(cols))
@@ -206,10 +208,10 @@ func TestCatalogUserTableRegistration(t *testing.T) {
 	c := NewCatalog()
 
 	cols := []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "username", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "email", TypeID: TypeVarchar, IsNullable: true},
-		{Name: "balance", TypeID: TypeDecimal, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "username", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
+		{Name: "balance", TypeID: encoding.TypeDecimal, IsNullable: false},
 	}
 
 	tbl, err := c.AddTable("users", 10, cols)
@@ -317,7 +319,7 @@ func TestCatalog_BoundsCheckingAndSafety(t *testing.T) {
 
 	// 4. Lifetime across arena reallocation
 	tbl, err := c.AddTable("persistent_table", 20, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddTable failed: %v", err)

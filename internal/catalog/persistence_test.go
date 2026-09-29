@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
@@ -105,19 +106,19 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 	// Create and populate catalog
 	cat := NewCatalog()
 	_, err = cat.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
-		{Name: "email", TypeID: TypeVarchar, IsNullable: false},
-		{Name: "created_at", TypeID: TypeTimestampTZ, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: false},
+		{Name: "created_at", TypeID: encoding.TypeTimestampTZ, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddTable users failed: %v", err)
 	}
 
 	_, err = cat.AddTable("orders", 11, []ColumnDef{
-		{Name: "order_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "user_id", TypeID: TypeInt, IsNullable: false},
-		{Name: "total", TypeID: TypeDecimal, IsNullable: false},
-		{Name: "shipped", TypeID: TypeBoolean, IsNullable: false},
+		{Name: "order_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "user_id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "total", TypeID: encoding.TypeDecimal, IsNullable: false},
+		{Name: "shipped", TypeID: encoding.TypeBoolean, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddTable orders failed: %v", err)
@@ -170,13 +171,13 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 	if !ok || len(usersCols) != 3 {
 		t.Fatalf("expected 3 columns for users, got %d", len(usersCols))
 	}
-	if loadedCat.ColumnName(&usersCols[0]) != "id" || usersCols[0].TypeID != TypeInt {
+	if loadedCat.ColumnName(&usersCols[0]) != "id" || usersCols[0].TypeID != encoding.TypeInt {
 		t.Errorf("unexpected column 0: %s %d", loadedCat.ColumnName(&usersCols[0]), usersCols[0].TypeID)
 	}
-	if loadedCat.ColumnName(&usersCols[1]) != "email" || usersCols[1].TypeID != TypeVarchar {
+	if loadedCat.ColumnName(&usersCols[1]) != "email" || usersCols[1].TypeID != encoding.TypeVarchar {
 		t.Errorf("unexpected column 1: %s %d", loadedCat.ColumnName(&usersCols[1]), usersCols[1].TypeID)
 	}
-	if loadedCat.ColumnName(&usersCols[2]) != "created_at" || usersCols[2].TypeID != TypeTimestampTZ {
+	if loadedCat.ColumnName(&usersCols[2]) != "created_at" || usersCols[2].TypeID != encoding.TypeTimestampTZ {
 		t.Errorf("unexpected column 2: %s %d", loadedCat.ColumnName(&usersCols[2]), usersCols[2].TypeID)
 	}
 
@@ -194,7 +195,7 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 
 	// Verify nextTableID is preserved so newly added tables don't collide
 	newTbl, err := loadedCat.AddTable("products", 12, []ColumnDef{
-		{Name: "sku", TypeID: TypeVarchar, IsNullable: false},
+		{Name: "sku", TypeID: encoding.TypeVarchar, IsNullable: false},
 	})
 	if err != nil {
 		t.Fatalf("AddTable products failed: %v", err)
@@ -278,7 +279,7 @@ func TestCatalogPersistence_CreatedAtRoundTrip(t *testing.T) {
 	c := NewCatalog()
 	now := time.Date(2026, 9, 14, 23, 0, 0, 0, time.UTC)
 	c.SetCreatedAt(now)
-	_, _ = c.AddTable("users", 100, []ColumnDef{{Name: "id", TypeID: TypeInt}})
+	_, _ = c.AddTable("users", 100, []ColumnDef{{Name: "id", TypeID: encoding.TypeInt}})
 
 	pages, err := c.SerializePages()
 	if err != nil {

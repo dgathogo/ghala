@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
@@ -34,8 +35,8 @@ func TestPersistenceV2_CompositeFieldRoundTrip(t *testing.T) {
 
 	c := NewCatalog()
 	original, err := c.AddCompositeType("address", []ColumnDef{
-		{Name: "Street", TypeID: TypeVarchar, IsNullable: true},
-		{Name: "zip", TypeID: TypeInt},
+		{Name: "Street", TypeID: encoding.TypeVarchar, IsNullable: true},
+		{Name: "zip", TypeID: encoding.TypeInt},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType failed: %v", err)
@@ -54,7 +55,7 @@ func TestPersistenceV2_CompositeFieldRoundTrip(t *testing.T) {
 		t.Fatal("composite missing after reload")
 	}
 	if got.TypeID != original.TypeID {
-		t.Errorf("TypeID changed: %d -> %d", original.TypeID, got.TypeID)
+		t.Errorf("encoding.TypeID changed: %d -> %d", original.TypeID, got.TypeID)
 	}
 	if len(got.Fields) != 2 {
 		t.Fatalf("field count changed: %d", len(got.Fields))
@@ -72,22 +73,22 @@ func TestPersistenceV2_LeafStabilityAcrossRestart(t *testing.T) {
 
 	c := NewCatalog()
 	inner, err := c.AddCompositeType("inner", []ColumnDef{
-		{Name: "street", TypeID: TypeVarchar, IsNullable: true},
-		{Name: "zip", TypeID: TypeInt},
+		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: true},
+		{Name: "zip", TypeID: encoding.TypeInt},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType(inner) failed: %v", err)
 	}
 	outer, err := c.AddCompositeType("outer", []ColumnDef{
 		{Name: "inner", TypeID: inner.TypeID, IsNullable: true},
-		{Name: "label", TypeID: TypeVarchar},
+		{Name: "label", TypeID: encoding.TypeVarchar},
 	})
 	if err != nil {
 		t.Fatalf("AddCompositeType(outer) failed: %v", err)
 	}
 
 	tbl, err := c.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "place", TypeID: outer.TypeID, IsNullable: true},
 	})
 	if err != nil {
@@ -149,9 +150,9 @@ func TestPersistenceV2_ConstraintFlags(t *testing.T) {
 
 	c := NewCatalog()
 	if _, err := c.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: TypeInt, IsNullable: false, IsPrimary: true, IsUnique: true},
-		{Name: "email", TypeID: TypeVarchar, IsNullable: false, IsUnique: true},
-		{Name: "bio", TypeID: TypeVarchar, IsNullable: true},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false, IsPrimary: true, IsUnique: true},
+		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: false, IsUnique: true},
+		{Name: "bio", TypeID: encoding.TypeVarchar, IsNullable: true},
 	}); err != nil {
 		t.Fatalf("AddTable failed: %v", err)
 	}
@@ -261,7 +262,7 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 			{"unnamed composite", encodeSysCompositeRowV2(make([]byte, 64), &CompositeTypeSchema{
 				TypeID: 100,
 				Name:   "",
-				Fields: []CompositeField{{ID: 1, Name: "x", TypeID: TypeInt, NotNull: true}},
+				Fields: []CompositeField{{ID: 1, Name: "x", TypeID: encoding.TypeInt, NotNull: true}},
 			})},
 			{"fieldless composite", encodeSysCompositeRowV2(make([]byte, 64), &CompositeTypeSchema{
 				TypeID: 100,
@@ -271,8 +272,8 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 				TypeID: 100,
 				Name:   "x",
 				Fields: []CompositeField{
-					{ID: 1, Name: "a", TypeID: TypeInt, NotNull: true},
-					{ID: 1, Name: "b", TypeID: TypeInt, NotNull: true},
+					{ID: 1, Name: "a", TypeID: encoding.TypeInt, NotNull: true},
+					{ID: 1, Name: "b", TypeID: encoding.TypeInt, NotNull: true},
 				},
 			})},
 		}
@@ -291,19 +292,19 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 			row  []byte
 		}{
 			{"zero column id", encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
-				TableID: 1, ColumnID: 0, TypeID: TypeInt, FieldOffset: 8,
+				TableID: 1, ColumnID: 0, TypeID: encoding.TypeInt, FieldOffset: 8,
 			}, []byte("c"))},
 			{"parentless leaf", encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{
 				TableID: 1, ColumnID: 2, ParentColumnID: 0, FieldPath: []FieldID{1},
-				LogicalName: "a.b", TypeID: TypeInt, PhysicalOrdinal: 1,
+				LogicalName: "a.b", TypeID: encoding.TypeInt, PhysicalOrdinal: 1,
 			})},
 			{"pathless leaf", encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{
 				TableID: 1, ColumnID: 2, ParentColumnID: 1,
-				LogicalName: "a.b", TypeID: TypeInt, PhysicalOrdinal: 1,
+				LogicalName: "a.b", TypeID: encoding.TypeInt, PhysicalOrdinal: 1,
 			})},
 			{"zero column id leaf", encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{
 				TableID: 1, ColumnID: 0, ParentColumnID: 1, FieldPath: []FieldID{1},
-				LogicalName: "a.b", TypeID: TypeInt, PhysicalOrdinal: 1,
+				LogicalName: "a.b", TypeID: encoding.TypeInt, PhysicalOrdinal: 1,
 			})},
 		}
 		for _, tc := range cases {
