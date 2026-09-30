@@ -8,6 +8,8 @@ set -euo pipefail
 #   ./scripts/profile.sh catalog --no-open        (profiles only, headless/CI)
 #   ./scripts/profile.sh --out perf/run1 catalog storage
 #   ./scripts/profile.sh --all --out perf/all --no-open
+#   ./scripts/profile.sh --out perf/run1 --suffix base catalog storage
+#   ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
 #   ./scripts/profile.sh profile-20260920-140405  (re-opens dashboard for existing profile)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,37 +27,39 @@ Packages:
   profile every package that defines benchmarks.
 
 Options:
-  -o, --out DIR     Output directory (default: profile-<timestamp>, or $OUT).
-  -a, --all         Profile every package that defines benchmarks.
-      --open        Open the dashboard when done (default).
-      --no-open     Do not open the dashboard (alias: --headless).
-  -h, --help        Show this help.
-
-Environment:
-  OUT               Default output directory (overridden by --out).
-  BENCH             Benchmark regexp (default: .).
-  DURATION          Benchmark time per case (default: 5s).
-  NO_OPEN=true      Same as --no-open.
+  -o, --out DIR       Output directory (default: profile-<timestamp>).
+  -s, --suffix PATH   Relative path appended to each output directory, e.g.
+                      "base" or "base/test" (default: none).
+  -b, --bench REGEX   Benchmark regexp to run (default: .).
+  -d, --duration TIME Benchmark time per case, e.g. 5s or 100x (default: 5s).
+  -a, --all           Profile every package that defines benchmarks.
+      --open          Open the dashboard when done (default).
+      --no-open       Do not open the dashboard (alias: --headless).
+  -h, --help          Show this help.
 
 Output layout:
   A single package writes its reports directly into the output directory.
   Multiple packages each get a subdirectory named after the package.
+  A --suffix is appended to each of those directories, so with
+  "--out perf/run1 --suffix base" the reports land in perf/run1/<pkg>/base.
 
 Examples:
   ./scripts/profile.sh catalog
   ./scripts/profile.sh --out perf/run1 catalog storage
+  ./scripts/profile.sh --out perf/run1 --suffix base catalog storage
   ./scripts/profile.sh --all --out perf/all --no-open
+  ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
   ./scripts/profile.sh profile-20260920-140405   # re-open an existing profile
 EOF
 }
 
 PACKAGES=()
 OUT_DIR=""
+SUFFIX=""
+BENCH="."
+DURATION="5s"
 ALL="false"
 OPEN_DASHBOARD="true"
-if [[ "${NO_OPEN:-false}" == "true" || "${NO_OPEN:-0}" == "1" ]]; then
-    OPEN_DASHBOARD="false"
-fi
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -71,6 +75,54 @@ while [[ $# -gt 0 ]]; do
             OUT_DIR="${1#*=}"
             if [[ -z "$OUT_DIR" ]]; then
                 echo "Error: --out requires a directory argument" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        -s|--suffix)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: $1 requires a path argument" >&2
+                exit 1
+            fi
+            SUFFIX="$2"
+            shift 2
+            ;;
+        --suffix=*)
+            SUFFIX="${1#*=}"
+            if [[ -z "$SUFFIX" ]]; then
+                echo "Error: --suffix requires a path argument" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        -b|--bench)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: $1 requires a regexp argument" >&2
+                exit 1
+            fi
+            BENCH="$2"
+            shift 2
+            ;;
+        --bench=*)
+            BENCH="${1#*=}"
+            if [[ -z "$BENCH" ]]; then
+                echo "Error: --bench requires a regexp argument" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        -d|--duration)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: $1 requires a time argument" >&2
+                exit 1
+            fi
+            DURATION="$2"
+            shift 2
+            ;;
+        --duration=*)
+            DURATION="${1#*=}"
+            if [[ -z "$DURATION" ]]; then
+                echo "Error: --duration requires a time argument" >&2
                 exit 1
             fi
             shift
@@ -160,11 +212,12 @@ for pkg in "${PACKAGES[@]}"; do
 done
 
 if [[ -z "$OUT_DIR" ]]; then
-    OUT_DIR="${OUT:-profile-$(date +%Y%m%d-%H%M%S)}"
+    OUT_DIR="profile-$(date +%Y%m%d-%H%M%S)"
 fi
 
-BENCH="${BENCH:-.}"
-DURATION="${DURATION:-5s}"
+# Normalize the suffix into a clean relative path (no leading/trailing slashes).
+SUFFIX="${SUFFIX#/}"
+SUFFIX="${SUFFIX%/}"
 
 MULTI="false"
 if [[ ${#NORMALIZED[@]} -gt 1 ]]; then
@@ -281,11 +334,17 @@ echo "Packages:    ${NORMALIZED[*]}"
 echo "Benchmarks:  $BENCH"
 echo "Duration:    $DURATION"
 echo "Output Dir:  $OUT_DIR"
+if [[ -n "$SUFFIX" ]]; then
+    echo "Suffix:      $SUFFIX"
+fi
 echo "============================================================"
 echo
 
 if [[ "$MULTI" == "false" ]]; then
     OUT="$OUT_DIR"
+    if [[ -n "$SUFFIX" ]]; then
+        OUT="$OUT_DIR/$SUFFIX"
+    fi
     run_profile "${NORMALIZED[0]}" "$OUT"
     echo
     print_summary "$OUT"
@@ -325,6 +384,9 @@ else
         SEEN_SLUGS="${SEEN_SLUGS}${SLUG}"$'\n'
 
         PKG_OUT="$OUT_DIR/$SLUG"
+        if [[ -n "$SUFFIX" ]]; then
+            PKG_OUT="$OUT_DIR/$SLUG/$SUFFIX"
+        fi
         echo "============================================================"
         echo " Profiling package: $pkg"
         echo " Output Dir:        $PKG_OUT"
