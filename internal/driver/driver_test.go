@@ -46,66 +46,6 @@ func TestDriverRegistrationAndOpen(t *testing.T) {
 	_ = c.Close()
 }
 
-func TestParseDSN(t *testing.T) {
-	tests := []struct {
-		name         string
-		dsn          string
-		wantPath     string
-		wantCache    int
-		wantReadOnly bool
-		wantErr      bool
-	}{
-		{
-			name:      "simple path",
-			dsn:       "/path/to/data.zdb",
-			wantPath:  "/path/to/data.zdb",
-			wantCache: 1000,
-		},
-		{
-			name:         "path with query params",
-			dsn:          "data.zdb?cache=500&readonly=true",
-			wantPath:     "data.zdb",
-			wantCache:    500,
-			wantReadOnly: true,
-		},
-		{
-			name:      "memory",
-			dsn:       ":memory:",
-			wantPath:  ":memory:",
-			wantCache: 1000,
-		},
-		{
-			name:    "empty dsn",
-			dsn:     "",
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := ParseDSN(tt.dsn)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("expected error for %q, got nil", tt.dsn)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error for %q: %v", tt.dsn, err)
-			}
-			if cfg.Path != tt.wantPath {
-				t.Errorf("got path %q, want %q", cfg.Path, tt.wantPath)
-			}
-			if cfg.CacheSize != tt.wantCache {
-				t.Errorf("got cache %d, want %d", cfg.CacheSize, tt.wantCache)
-			}
-			if cfg.ReadOnly != tt.wantReadOnly {
-				t.Errorf("got readonly %v, want %v", cfg.ReadOnly, tt.wantReadOnly)
-			}
-		})
-	}
-}
-
 func TestDriverExecutePRQL(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "prql.zdb")

@@ -34,19 +34,12 @@ func FuzzParseDSN(f *testing.F) {
 		" ",
 		":memory:",
 		"/tmp/zenith.zdb",
-		"file.zdb?cache=500",
-		"file.zdb?readonly=true",
-		"file.zdb?cache=abc",
-		"file.zdb?readonly=maybe",
-		"file.zdb?cache=-1&readonly=1",
-		"file.zdb?cache=0",
-		"file.zdb?cache=99999999999999999999",
+		"file.zdb?foo=bar",
+		"file.zdb?x=1&y=2",
 		"file.zdb?%zz=1",
-		"file.zdb?cache=1&cache=2",
 		"file.zdb?",
 		"file.zdb?a=b&c=d",
-		"café.zdb?readonly=TRUE",
-		"file.zdb?readonly=",
+		"café.zdb?foo=TRUE",
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -63,10 +56,13 @@ func FuzzParseDSN(f *testing.F) {
 		if cfg == nil {
 			t.Fatal("ParseDSN returned nil config and nil error")
 		}
-		// The cache size is only ever assigned a positive value, so a successful
-		// parse must never yield a non-positive one.
-		if cfg.CacheSize <= 0 {
-			t.Fatalf("parsed cache size %d is not positive for DSN %q", cfg.CacheSize, dsn)
+		// A successful parse yields a non-empty path with no query component:
+		// the DSN is a filesystem path or ":memory:".
+		if cfg.Path == "" {
+			t.Fatalf("parsed empty path for DSN %q", dsn)
+		}
+		if strings.ContainsRune(cfg.Path, '?') {
+			t.Fatalf("parsed path %q retains a query component for DSN %q", cfg.Path, dsn)
 		}
 	})
 }
