@@ -1,6 +1,45 @@
 # ZenithDB
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/dgathogo/zenithdb.svg)](https://pkg.go.dev/github.com/dgathogo/zenithdb)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended bracket DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
+
+> **Status: alpha.** Not yet recommended for production use — APIs and the on-disk format may change.
+
+---
+
+## Project Status
+
+**ZenithDB is alpha software.** It is under active development and is not yet
+recommended for production use. The API, the query-language surface, and the
+on-disk format may change between releases without a migration path.
+
+That said, the storage engine, PRQL surface, and `database/sql` driver are
+implemented and exercised by unit, fuzz, and race-enabled tests; CI enforces a
+minimum coverage threshold and replays committed fuzz corpora on every change.
+The on-disk row format (v2) and the crash-recovery protocol are specified and
+pinned by tests.
+
+---
+
+## Table of Contents
+
+- [Project Status](#project-status)
+- [Key Features](#key-features)
+- [Quick Start](#quick-start)
+  - [Requirements](#requirements)
+  - [Installation](#installation)
+  - [Connection String](#connection-string)
+  - [Usage Example](#usage-example)
+- [PRQL & Extended Language Surface](#prql--extended-language-surface)
+- [Observability & Diagnostics](#observability--diagnostics)
+- [Limitations & Caveats](#limitations--caveats)
+- [Errors & Sentinel Types](#errors--sentinel-types)
+- [Design Documentation](#design-documentation)
+- [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
@@ -20,27 +59,45 @@ ZenithDB is a lightweight, zero-dependency, local-first embedded relational data
 
 ## Quick Start
 
+### Requirements
+
+* **Go 1.27 or newer** (see [`go.mod`](go.mod)).
+* **`CGO_ENABLED=0`** — ZenithDB is pure Go and builds without cgo.
+* Any platform supported by the Go standard library; the engine performs its own
+  page I/O and does not rely on OS-specific memory mapping.
+
 ### Installation
 
 ```bash
 go get github.com/dgathogo/zenithdb
-
 ```
+
+### Connection String
+
+The DSN is a filesystem path, or `:memory:` for a transient in-memory database:
+
+| DSN | Meaning |
+|:---|:---|
+| `./data.zdb` | Open or create a database file (created if absent). |
+| `:memory:` | Transient in-memory database; nothing is persisted. |
+
+Within a single process, multiple `sql.Open` calls for the same absolute path
+share one underlying engine instance.
 
 ### Usage Example
 
-ZenithDB plugs directly into Go’s standard `database/sql` package:
+ZenithDB plugs directly into Go’s standard `database/sql` package. `zenith.Open`
+is a thin convenience wrapper around `sql.Open("zenith", dsn)`:
 
 ```go
 package main
 
-	import (
-		"database/sql"
-		"fmt"
-		"log"
+import (
+	"fmt"
+	"log"
 
-		"github.com/dgathogo/zenithdb"
-	)
+	zenith "github.com/dgathogo/zenithdb"
+)
 
 type Address struct {
 	Street string `zenithdb:"street"`
@@ -54,8 +111,9 @@ type User struct {
 }
 
 func main() {
-	// Open or create a ZenithDB database file
-	db, err := sql.Open("zenith", "./data.zdb")
+	// Open or create a ZenithDB database file.
+	// Equivalent to sql.Open("zenith", "./data.zdb").
+	db, err := zenith.Open("./data.zdb")
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
 	}
@@ -257,6 +315,49 @@ select { metric_name, value, metric_type }
 
 ---
 
+## Limitations & Caveats
+
+ZenithDB is a focused engine, not a full SQL database. Knowing what it does *not*
+do is as important as knowing what it does.
+
+### Query Language
+
+The pipeline surface is intentionally small. The following are **not** supported:
+
+* **Aggregations** — no `group_by`, `aggregate`, `having`, or `count`/`sum`/`avg`.
+* **`distinct`**, **`union`**, and **subqueries**.
+* **Window functions**.
+* **`alter table`** — schema changes are limited to `create`/`drop` of tables,
+  indexes, enums, and composite types.
+* **Foreign keys / referential integrity** — constraints are limited to
+  `primary_key`, `unique`, and `not_null`.
+
+### Concurrency
+
+* **Single writer.** All DDL, DML, and administrative statements are serialized
+  behind one database-level write lock; only one write proceeds at a time.
+* **Concurrent readers.** Reads are lock-free at the page-directory level
+  (`atomic.Pointer` + copy-on-write + epoch reclamation), so many readers can run
+  alongside each other.
+* **Single process.** The engine does not take an OS-level file lock. Opening the
+  same database file from two processes is unsupported and can corrupt the file.
+  Within one process, multiple `sql.Open` calls for the same absolute path share a
+  single engine instance.
+
+### Storage Limits
+
+* **Row size:** a single encoded row must fit in **8100 bytes**; larger rows return
+  `ErrRowTooLarge`.
+* **File size:** the page count is a 32-bit value, capping a database file at
+  roughly **32 TiB** (2³² × 8 KiB).
+
+### Durability
+
+* Durability is provided by the WAL and `fsync`. In-memory databases (`:memory:`)
+  are transient by definition and are not recovered on restart.
+
+---
+
 ## Errors & Sentinel Types
 
 ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (available directly from `zenith`):
@@ -277,6 +378,57 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 
 ---
 
+## Design Documentation
+
+The internal specifications live alongside the code:
+
+* [`internal/encoding/ROW_FORMAT_V2.md`](internal/encoding/ROW_FORMAT_V2.md) — the
+  on-disk row binary format (v2): layout, type encodings, and validation rules.
+* [`internal/wal/CRASH_RECOVERY_MATRIX.md`](internal/wal/CRASH_RECOVERY_MATRIX.md) —
+  the crash-recovery matrix across the catalog, WAL, heap pages, and secondary
+  indexes, plus the two-pass (Analysis + Redo) invariants.
+
+---
+
+## Development
+
+Requires Go 1.27+ and `golangci-lint` v2.13.2 (matching CI).
+
+```bash
+# Unit tests with the race detector and coverage
+go test -race -coverpkg=./... -coverprofile=coverage.out ./...
+
+# Replay committed fuzz corpora (what CI runs)
+go test -run='^Fuzz' ./...
+
+# Explore fuzz targets locally (30s per target by default)
+./scripts/fuzz.sh 60s
+
+# Profile benchmarks for one package (or --all) and open the dashboard
+./scripts/profile.sh catalog
+./scripts/profile.sh --all --out perf --suffix latest --no-open
+
+# Lint
+golangci-lint run --timeout=5m
+```
+
+CI enforces a minimum total coverage of **75%** and replays all committed fuzz
+corpora on every push and pull request.
+
+---
+
+## Contributing
+
+ZenithDB is **not accepting external contributions right now**. The project is in
+early alpha and the API, query language, and on-disk format are still in flux, so
+the maintainer is keeping changes in-house while the design settles.
+
+Bug reports and design feedback are still very welcome — please open an issue.
+If you'd like to propose a change, please start with an issue to discuss it
+rather than sending a pull request.
+
+---
+
 ## License
 
-Licensed under Apache 2.0. See `LICENSE` for details.
+Licensed under the Apache License 2.0. See [`LICENSE`](LICENSE) for details.
