@@ -12,13 +12,16 @@ func BenchmarkBTreePage_LeafInsert(b *testing.B) {
 		keys[i] = fmt.Appendf(nil, "benchmark-key-%04d-payload", i)
 	}
 	rowID := NewRowID(1, 0)
+	buf := make([]byte, PageSize)
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		b.StopTimer()
-		bp := NewBTreePage(PageTypeBTreeLeaf)
-		b.StartTimer()
+		// Reuse a preallocated buffer rather than allocating a fresh page each
+		// iteration: per-iteration StopTimer/StartTimer (to exclude the
+		// allocation) costs ~40µs and makes the benchmark run ~50x longer.
+		sp, _ := InitSlottedPage(buf, PageTypeBTreeLeaf)
+		bp, _ := WrapBTreePage(sp)
 
 		for i := range numKeys {
 			_, err := bp.InsertLeaf(keys[i], rowID)
@@ -61,14 +64,20 @@ func BenchmarkBTreePage_Split(b *testing.B) {
 	buf := make([]byte, PageSize)
 	_ = bpTemplate.Encode(buf)
 
+	leftBuf := make([]byte, PageSize)
+	rightBuf := make([]byte, PageSize)
+
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		b.StopTimer()
-		bp := NewBTreePage(PageTypeBTreeLeaf)
+		// See BenchmarkBTreePage_LeafInsert: preallocated buffers avoid the
+		// per-iteration allocation and the expensive StopTimer that would
+		// otherwise be needed to exclude it.
+		sp, _ := InitSlottedPage(leftBuf, PageTypeBTreeLeaf)
+		bp, _ := WrapBTreePage(sp)
 		_ = bp.Decode(buf)
-		right := NewBTreePage(PageTypeBTreeLeaf)
-		b.StartTimer()
+		rsp, _ := InitSlottedPage(rightBuf, PageTypeBTreeLeaf)
+		right, _ := WrapBTreePage(rsp)
 
 		_, err := bp.Split(right)
 		if err != nil {
@@ -327,14 +336,12 @@ func BenchmarkSlottedPage_Compact(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		b.StopTimer()
 		sp, _ := InitSlottedPage(buf, PageTypeHeap)
 		s0, _ := sp.Insert(payload)
 		s1, _ := sp.Insert(payload)
 		_, _ = sp.Insert(payload)
 		_ = sp.Delete(s0)
 		_ = sp.Delete(s1)
-		b.StartTimer()
 
 		if err := sp.Compact(); err != nil {
 			b.Fatal(err)

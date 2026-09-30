@@ -194,10 +194,21 @@ func BenchmarkEngine_MemoryMode(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 
+	i := 0
 	for b.Loop() {
 		_, err := db.Exec(ctx, `insert fast [ { id: 1, name: "ram" } ]`)
 		if err != nil {
 			b.Fatal(err)
+		}
+		// Bound memory: an in-memory insert per iteration would otherwise
+		// accumulate millions of rows over a full run.
+		i++
+		if i%10_000 == 0 {
+			b.StopTimer()
+			if _, err := db.Exec(ctx, `from fast | delete`); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
 		}
 	}
 }

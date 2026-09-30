@@ -21,10 +21,7 @@ func BenchmarkSession_StatementError(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		b.StopTimer()
 		_ = sess.Begin()
-		b.StartTimer()
-
 		if err := sess.StatementError(); err != nil {
 			b.Fatal(err)
 		}

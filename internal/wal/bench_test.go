@@ -66,10 +66,20 @@ func BenchmarkWALWriter_AppendFrame(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	i := 0
 	for b.Loop() {
-		_, err := w.AppendFrame(frame, payload)
-		if err != nil {
+		if _, err := w.AppendFrame(frame, payload); err != nil {
 			b.Fatal(err)
+		}
+		// Bound the WAL file: appending ~530 B per iteration would otherwise
+		// write roughly a gigabyte over a full run.
+		i++
+		if i%100_000 == 0 {
+			b.StopTimer()
+			if err := w.Truncate(0); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
 		}
 	}
 }
@@ -125,8 +135,11 @@ func BenchmarkWALRecovery_ShouldReplay(b *testing.B) {
 	}
 }
 
-func BenchmarkCheckpointer_FrameDelta(b *testing.B) {
-	_, w, _, _, _ := newBenchCheckpointer(b)
+// BenchmarkCheckpointer_ShouldCheckpoint measures the frame-delta check that
+// gates a passive checkpoint (WAL LSN minus the last checkpoint LSN against the
+// threshold), without running the checkpoint itself.
+func BenchmarkCheckpointer_ShouldCheckpoint(b *testing.B) {
+	cp, w, _, _, _ := newBenchCheckpointer(b)
 
 	for range 10 {
 		_, _ = w.AppendFrame(NewFrame(0, 1, 1, FrameTypePageWrite, 0), nil)
@@ -135,9 +148,7 @@ func BenchmarkCheckpointer_FrameDelta(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if w.LSN() == 0 {
-			b.Fatal("unexpected zero LSN")
-		}
+		_ = cp.ShouldCheckpoint()
 	}
 }
 

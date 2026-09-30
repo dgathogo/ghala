@@ -82,14 +82,27 @@ func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
 		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	}
 	c := NewCatalog()
+	// Reset the catalog periodically rather than every iteration: the reset (two
+	// map allocations plus base-type registration) would otherwise dominate the
+	// measurement, and per-iteration StopTimer/StartTimer is far more expensive
+	// still. Unique names avoid duplicate registration between resets.
+	const batch = 64
+	names := make([]string, batch)
+	for i := range names {
+		names[i] = fmt.Sprintf("address_%d", i)
+	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	i := 0
 	for b.Loop() {
-		c.ResetUserEntitiesForTest()
-		if _, err := c.AddCompositeType("address", fields); err != nil {
+		if i%batch == 0 {
+			c.ResetUserEntitiesForTest()
+		}
+		if _, err := c.AddCompositeType(names[i%batch], fields); err != nil {
 			b.Fatal(err)
 		}
+		i++
 	}
 }
 
@@ -143,14 +156,24 @@ func BenchmarkCompositeType_SetCompositeNull(b *testing.B) {
 func BenchmarkEnumType_AddEnumType(b *testing.B) {
 	values := []string{"red", "green", "blue", "yellow", "purple"}
 	c := NewCatalog()
+	// See BenchmarkCompositeType_AddCompositeType for why the reset is batched.
+	const batch = 64
+	names := make([]string, batch)
+	for i := range names {
+		names[i] = fmt.Sprintf("color_%d", i)
+	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	i := 0
 	for b.Loop() {
-		c.ResetUserEntitiesForTest()
-		if _, err := c.AddEnumType("color", values); err != nil {
+		if i%batch == 0 {
+			c.ResetUserEntitiesForTest()
+		}
+		if _, err := c.AddEnumType(names[i%batch], values); err != nil {
 			b.Fatal(err)
 		}
+		i++
 	}
 }
 
@@ -313,8 +336,10 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
 		if i%50 == 49 {
+			b.StopTimer()
 			cat = NewCatalog()
 			_ = cat.Save(fm)
+			b.StartTimer()
 		}
 		tableName := tableNames[i%50]
 		_, err := cat.AddTableDDL(w, fm, uint32(i+1), tableName, uint32(100+i), cols, false)
@@ -369,8 +394,8 @@ func BenchmarkCatalogWAL_Replay(b *testing.B) {
 }
 
 // BenchmarkAddTableWithLeaves measures table creation with a composite
-// column, including leaf materialization and registry reset overhead
-// (mirrors BenchmarkCompositeType_AddCompositeType's reset-in-loop style).
+// column, including leaf materialization. The catalog is reset in batches (see
+// BenchmarkCompositeType_AddCompositeType) so the reset does not dominate.
 func BenchmarkAddTableWithLeaves(b *testing.B) {
 	fields := []ColumnDef{
 		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
@@ -381,19 +406,30 @@ func BenchmarkAddTableWithLeaves(b *testing.B) {
 		{Name: "location", TypeID: 0},
 	}
 	c := NewCatalog()
+	const batch = 64
+	typeNames := make([]string, batch)
+	tableNames := make([]string, batch)
+	for i := range batch {
+		typeNames[i] = fmt.Sprintf("address_%d", i)
+		tableNames[i] = fmt.Sprintf("users_%d", i)
+	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	i := 0
 	for b.Loop() {
-		c.ResetUserEntitiesForTest()
-		addr, err := c.AddCompositeType("address", fields)
+		if i%batch == 0 {
+			c.ResetUserEntitiesForTest()
+		}
+		addr, err := c.AddCompositeType(typeNames[i%batch], fields)
 		if err != nil {
 			b.Fatal(err)
 		}
 		cols[1].TypeID = addr.TypeID
-		if _, err := c.AddTable("users", 10, cols); err != nil {
+		if _, err := c.AddTable(tableNames[i%batch], 10, cols); err != nil {
 			b.Fatal(err)
 		}
+		i++
 	}
 }
 

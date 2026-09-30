@@ -17,9 +17,18 @@ import (
 var benchSink any
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {
-	stmt, err := prql.ParseDDL(`create enum UserRole [ 'admin', 'member', 'guest' ]`)
-	if err != nil {
-		b.Fatal(err)
+	// Pre-parse a batch of uniquely-named statements so the catalog can be reset
+	// in batches (see catalog.BenchmarkEnumType_AddEnumType): resetting every
+	// iteration would dominate the measurement, and per-iteration
+	// StopTimer/StartTimer is far more expensive still.
+	const batch = 64
+	stmts := make([]prql.Statement, batch)
+	for i := range batch {
+		s, err := prql.ParseDDL(fmt.Sprintf(`create enum UserRole_%d [ 'admin', 'member', 'guest' ]`, i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		stmts[i] = s
 	}
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
@@ -27,18 +36,30 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 
+	i := 0
 	for b.Loop() {
-		cat.ResetUserEntitiesForTest()
-		if err := exec.Execute(stmt); err != nil {
+		if i%batch == 0 {
+			cat.ResetUserEntitiesForTest()
+		}
+		if err := exec.Execute(stmts[i%batch]); err != nil {
 			b.Fatal(err)
 		}
+		i++
 	}
 }
 
 func BenchmarkExecuteCreateTable(b *testing.B) {
-	stmt, err := prql.ParseDDL(`create table users [ id: int64 primary_key, name: string not_null ]`)
-	if err != nil {
-		b.Fatal(err)
+	// See BenchmarkExecuteCreateEnum for why statements are pre-parsed in a batch.
+	const batch = 64
+	stmts := make([]prql.Statement, batch)
+	for i := range batch {
+		s, err := prql.ParseDDL(fmt.Sprintf(
+			`create table users_%d [ id: int64 primary_key, name: string not_null ]`, i,
+		))
+		if err != nil {
+			b.Fatal(err)
+		}
+		stmts[i] = s
 	}
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
@@ -46,11 +67,15 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 
+	i := 0
 	for b.Loop() {
-		cat.ResetUserEntitiesForTest()
-		if err := exec.Execute(stmt); err != nil {
+		if i%batch == 0 {
+			cat.ResetUserEntitiesForTest()
+		}
+		if err := exec.Execute(stmts[i%batch]); err != nil {
 			b.Fatal(err)
 		}
+		i++
 	}
 }
 
@@ -69,13 +94,24 @@ func BenchmarkDMLInsert(b *testing.B) {
 	}
 	startLen := len(tbl.Rows)
 
+	// Establish the root heap page once so each iteration measures a steady-state
+	// insert rather than allocating a fresh 8KB page.
+	root := tbl.heapLast()
+
 	b.ReportAllocs()
 	b.ResetTimer()
 
 	for b.Loop() {
+		// Reset the row slice and heap chain to their starting state. Without
+		// this the heap grows without bound and eventually demands an overflow
+		// allocator the mock provider does not have.
 		tbl.Rows = tbl.Rows[:startLen]
-		_, err := exec.Execute(stmt)
-		if err != nil {
+		if err := root.Clear(); err != nil {
+			b.Fatal(err)
+		}
+		tbl.Heaps = tbl.Heaps[:1]
+		tbl.HeapIDs = tbl.HeapIDs[:1]
+		if _, err := exec.Execute(stmt); err != nil {
 			b.Fatal(err)
 		}
 	}
