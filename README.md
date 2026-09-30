@@ -339,10 +339,10 @@ The pipeline surface is intentionally small. The following are **not** supported
 * **Concurrent readers.** Reads are lock-free at the page-directory level
   (`atomic.Pointer` + copy-on-write + epoch reclamation), so many readers can run
   alongside each other.
-* **Single process.** The engine does not take an OS-level file lock. Opening the
-  same database file from two processes is unsupported and can corrupt the file.
-  Within one process, multiple `sql.Open` calls for the same absolute path share a
-  single engine instance.
+* **Single process.** The engine takes an exclusive OS-level file lock on open, so
+  a second process attempting to open the same database file fails with
+  `ErrDatabaseLocked` rather than risking corruption. Within one process, multiple
+  `sql.Open` calls for the same absolute path share a single engine instance.
 
 ### Storage Limits
 
@@ -375,6 +375,7 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 * `zenith.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
 * `zenith.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
 * `zenith.ErrDatabaseClosed`: Executing operations on a closed database instance.
+* `zenith.ErrDatabaseLocked`: Opening a database file that another process already holds open.
 
 ---
 

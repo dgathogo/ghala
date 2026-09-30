@@ -82,4 +82,7 @@ func TestZenith_SentinelErrors(t *testing.T) {
 	if ErrDatabaseClosed == nil {
 		t.Error("expected non-nil ErrDatabaseClosed")
 	}
+	if ErrDatabaseLocked == nil {
+		t.Error("expected non-nil ErrDatabaseLocked")
+	}
 }

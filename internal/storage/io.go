@@ -23,6 +23,10 @@ var (
 
 	// ErrFileTooLarge indicates the database file size exceeds uint32 page capacity.
 	ErrFileTooLarge = errors.New("database file size exceeds max 32-bit page limit")
+
+	// ErrDatabaseLocked indicates the database file is already locked by another
+	// process. Concurrent multi-process access is not supported.
+	ErrDatabaseLocked = errors.New("database is locked by another process")
 )
 
 // SyncFile fsyncs a file handle. It is a package-level variable so tests that do
@@ -59,11 +63,17 @@ type FileManager struct {
 	closed bool
 }
 
-// OpenFileManager opens or creates a database file with standard file permissions (0600).
+// OpenFileManager opens or creates a database file with standard file permissions (0600)
+// and acquires an exclusive advisory lock on it. It returns ErrDatabaseLocked if
+// another process already holds the lock.
 func OpenFileManager(path string, flag int) (*FileManager, error) {
 	f, err := os.OpenFile(path, flag, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open file manager: %w", err)
+	}
+	if err := lockFile(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock file manager: %w", err)
 	}
 	return &FileManager{
 		file: f,
@@ -187,6 +197,9 @@ func (fm *FileManager) Close() error {
 	}
 
 	fm.closed = true
+	// Release the advisory lock explicitly before closing. Closing the handle
+	// would also release it, but being explicit keeps the intent clear.
+	_ = unlockFile(fm.file)
 	if err := fm.file.Close(); err != nil {
 		return fmt.Errorf("close file: %w", err)
 	}

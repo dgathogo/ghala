@@ -7,6 +7,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 var (
@@ -48,4 +49,8 @@ var (
 
 	// ErrDatabaseClosed indicates an operation was attempted on a closed database.
 	ErrDatabaseClosed = errors.New("zenithdb: database closed")
+
+	// ErrDatabaseLocked indicates the database file is already locked by another
+	// process. Concurrent multi-process access is not supported.
+	ErrDatabaseLocked = storage.ErrDatabaseLocked
 )

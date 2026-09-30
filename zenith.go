@@ -54,6 +54,10 @@ var (
 
 	// ErrDatabaseClosed indicates an operation was attempted on a closed database.
 	ErrDatabaseClosed = engine.ErrDatabaseClosed
+
+	// ErrDatabaseLocked indicates the database file is already locked by another
+	// process. Concurrent multi-process access is not supported.
+	ErrDatabaseLocked = engine.ErrDatabaseLocked
 )
 
 // Open opens a Zenith database handle via database/sql.
