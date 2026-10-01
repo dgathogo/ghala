@@ -85,6 +85,76 @@ func FuzzNextToken(f *testing.F) {
 	})
 }
 
+// FuzzTokenizeAll asserts TokenizeAll never panics or hangs on arbitrary bytes
+// and that it agrees with a manual NextToken drain — the same tokens, in the
+// same order, with the same SpaceBefore flags. TokenizeAll is the entry point
+// the parser uses, so this pins the contract the parser relies on (and guards
+// against a future change that filters or reorders tokens in one path only).
+func FuzzTokenizeAll(f *testing.F) {
+	seeds := []string{
+		"",
+		" ",
+		"from users | filter id == 1",
+		"a..b",
+		"a .. b",
+		"..10",
+		"5..",
+		"..",
+		"# comment\nfrom t",
+		"\\\nfrom t",
+		"`quoted ident` == 'x'",
+		`"unterminated`,
+		"@",
+		"$1 $abc",
+		"[1, 2, {a: [3, {b: 4}]}]",
+		"ident_Ünïcødé != 1 && flag == true",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+	for _, b := range []byte{'|', '[', ']', '{', '}', '(', ')', ':', ',', '.', '=', '!', '<', '>', '&', '+', '-', '*', '/', '%', '$', '@', '`', '\'', '"', '#', '\\', 0x00, 0xFF} {
+		f.Add([]byte{b})
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		input := string(data)
+		got, err := TokenizeAll(input)
+		want, drainErr := drainTokens(input)
+		if (err == nil) != (drainErr == nil) {
+			t.Fatalf("TokenizeAll err=%v but drain err=%v for %q", err, drainErr, input)
+		}
+		if err != nil {
+			return
+		}
+		if len(got) != len(want) {
+			t.Fatalf("TokenizeAll produced %d tokens, drain produced %d for %q", len(got), len(want), input)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("token %d differs for %q: TokenizeAll=%+v drain=%+v", i, input, got[i], want[i])
+			}
+		}
+	})
+}
+
+// drainTokens collects tokens via NextToken until EOF, mirroring TokenizeAll's
+// loop but without its preallocation, so the two paths can be compared.
+func drainTokens(input string) ([]token.Token, error) {
+	l := NewLexer(input)
+	var tokens []token.Token
+	for range maxTokenDrain {
+		tok, err := l.NextToken()
+		if err != nil {
+			return nil, err
+		}
+		if tok.Type == token.TokenEOF {
+			return tokens, nil
+		}
+		tokens = append(tokens, tok)
+	}
+	return nil, errors.New("lexer failed to reach EOF")
+}
+
 // FuzzTokenizeAssertUTF8 checks that every literal the lexer emits for valid
 // UTF-8 input remains valid UTF-8 (raw slice or unescaped rewrite must not
 // corrupt multi-byte runes).

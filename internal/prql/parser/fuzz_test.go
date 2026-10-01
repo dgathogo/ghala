@@ -50,6 +50,97 @@ func FuzzParsePipeline(f *testing.F) {
 	})
 }
 
+// FuzzParseExpr asserts ParseExpr either returns an expression or an error for
+// arbitrary text — never a panic (including stack overflow via pathological
+// nesting, guarded by maxExprDepth) and never a hang. The expression parser is
+// the most recursive part of the grammar and is otherwise only reached through
+// a pipeline, so it gets its own target.
+func FuzzParseExpr(f *testing.F) {
+	seeds := []string{
+		"",
+		"1",
+		"1 + 2 * 3",
+		"a == b && c != d || !e",
+		"x | in 1..10",
+		"lo..hi",
+		"..10",
+		"5..",
+		"..",
+		"f a b",
+		"math.round 2 x",
+		"f k:v",
+		"sum (a + b)",
+		"[1, 2, {a: [3, {b: 4}]}]",
+		"{a = 1, b}",
+		"this",
+		"that.id",
+		"$1 + $id",
+		`f"id={id}"`,
+		"`quoted ident`",
+		"@2026-09-22",
+		"0x80 + 0o777 + 0b0011 + 5e9 + 1_000",
+		"a ?? b ~= c",
+		"a ** b ** c",
+		"a // b % c",
+		strings.Repeat("(", 600) + "1" + strings.Repeat(")", 600),
+		strings.Repeat("!", 600) + "1",
+		"from users",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		expr, err := ParseExpr(string(data))
+		if err != nil {
+			return
+		}
+		if expr == nil {
+			t.Fatal("ParseExpr returned nil expression and nil error")
+		}
+	})
+}
+
+// FuzzParseStatement asserts ParseStatement either returns a statement or an
+// error for arbitrary text — never a panic or hang — and that the dispatching
+// entry point agrees with ParsePipeline: anything the pipeline parser accepts
+// must also be accepted here (ParseStatement is the more permissive superset,
+// since it additionally recognizes `update`/`delete` after a pipeline).
+func FuzzParseStatement(f *testing.F) {
+	seeds := []string{
+		"",
+		"from users",
+		"from users | filter id == 1 | take 5",
+		"from users | filter id == $1 | update { name: $2 }",
+		"from users | filter id == $1 | delete",
+		"create table t [ id: int64 ]",
+		"drop table t",
+		"insert t [ { id: 1 } ]",
+		"checkpoint",
+		"flush indexes",
+		"begin",
+		"commit",
+		"rollback",
+		"prql target:sql.postgres\nfrom t",
+		"bogus",
+		"from",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		input := string(data)
+		stmt, err := ParseStatement(input)
+		if err == nil && stmt == nil {
+			t.Fatal("ParseStatement returned nil statement and nil error")
+		}
+		if _, perr := ParsePipeline(input); perr == nil && err != nil {
+			t.Fatalf("ParsePipeline accepted %q but ParseStatement rejected it: %v", input, err)
+		}
+	})
+}
+
 // FuzzParseDDL asserts ParseDDL either returns a statement or an error for
 // arbitrary text — never a panic or hang.
 func FuzzParseDDL(f *testing.F) {

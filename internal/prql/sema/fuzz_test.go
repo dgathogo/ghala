@@ -6,6 +6,52 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/parser"
 )
 
+// FuzzResolveExpr asserts ResolveExpr either returns an expression or an error
+// for any parseable expression — never a panic or hang. ResolveExpr is the
+// exported entry used for expressions outside a pipeline (e.g. DML assignment
+// values) and is otherwise only reached indirectly through Resolve.
+func FuzzResolveExpr(f *testing.F) {
+	seeds := []string{
+		"",
+		"1",
+		"id + 1",
+		`name == "x"`,
+		"location.city",
+		"location.zip > 100",
+		"this",
+		"this.id",
+		"that.id",
+		"$1",
+		"$id",
+		"nope",
+		"[1, 2, 3]",
+		"{a = 1, b = 2}",
+		"id | in 1..10",
+		`f"id={id}"`,
+		"null == null",
+		"id == null",
+		"a ?? b",
+		"a ** b ** c",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		expr, err := parser.ParseExpr(string(data))
+		if err != nil {
+			return
+		}
+		resolved, err := ResolveExpr(expr, usersProvider()["users"])
+		if err != nil {
+			return
+		}
+		if resolved == nil {
+			t.Fatal("ResolveExpr returned nil expression and nil error")
+		}
+	})
+}
+
 // FuzzResolve asserts Resolve either returns a pipeline or an error for
 // arbitrary input — never a panic or hang. Inputs that fail to parse are
 // skipped, so the fuzzer concentrates on the resolution stage.
