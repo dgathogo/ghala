@@ -1,9 +1,13 @@
-package prql
+package ast
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+)
 
 func TestASTNodes(t *testing.T) {
-	pos := Pos{Offset: 10, Line: 2, Column: 5}
+	pos := token.Pos{Offset: 10, Line: 2, Column: 5}
 
 	// Expressions
 	ident := &IdentExpr{Name: "user", Position: pos}
@@ -12,7 +16,7 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("ident pos mismatch: %v", ident.Pos())
 	}
 
-	lit := &LiteralExpr{Type: TokenString, Value: "active", Position: pos}
+	lit := &LiteralExpr{Type: token.TokenString, Value: "active", Position: pos}
 	lit.exprNode()
 	if lit.Pos() != pos {
 		t.Errorf("lit pos mismatch: %v", lit.Pos())
@@ -24,13 +28,13 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("param pos mismatch: %v", param.Pos())
 	}
 
-	unary := &UnaryExpr{Op: TokenNot, Expr: ident, Position: pos}
+	unary := &UnaryExpr{Op: token.TokenNot, Expr: ident, Position: pos}
 	unary.exprNode()
 	if unary.Pos() != pos {
 		t.Errorf("unary pos mismatch: %v", unary.Pos())
 	}
 
-	bin := &BinaryExpr{Left: ident, Op: TokenEq, Right: lit, Position: pos}
+	bin := &BinaryExpr{Left: ident, Op: token.TokenEq, Right: lit, Position: pos}
 	bin.exprNode()
 	if bin.Pos() != pos {
 		t.Errorf("bin pos mismatch: %v", bin.Pos())

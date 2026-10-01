@@ -1,7 +1,10 @@
-package prql
+package parser
 
 import (
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Contract tests for custom type DDL parsing and null-check expressions:
@@ -22,9 +25,9 @@ create type Address [
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	createType, ok := stmt.(*CreateTypeStmt)
+	createType, ok := stmt.(*ast.CreateTypeStmt)
 	if !ok {
-		t.Fatalf("expected *CreateTypeStmt, got %T", stmt)
+		t.Fatalf("expected *ast.CreateTypeStmt, got %T", stmt)
 	}
 
 	if createType.Name != "address" {
@@ -35,7 +38,7 @@ create type Address [
 		t.Fatalf("expected 3 fields, got %d", len(createType.Fields))
 	}
 
-	expected := []TypeField{
+	expected := []ast.TypeField{
 		{Name: "street", Type: "string", NotNull: false},
 		{Name: "city", Type: "string", NotNull: true},
 		{Name: "zip", Type: "int64", NotNull: false},
@@ -68,9 +71,9 @@ func TestParseDropTypeAndEnum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error parsing drop type: %v", err)
 	}
-	dropType, ok := stmt.(*DropTypeStmt)
+	dropType, ok := stmt.(*ast.DropTypeStmt)
 	if !ok {
-		t.Fatalf("expected *DropTypeStmt, got %T", stmt)
+		t.Fatalf("expected *ast.DropTypeStmt, got %T", stmt)
 	}
 	if dropType.Name != "address" {
 		t.Errorf("expected folded name 'address', got %q", dropType.Name)
@@ -81,9 +84,9 @@ func TestParseDropTypeAndEnum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error parsing drop enum: %v", err)
 	}
-	dropEnum, ok := stmt.(*DropEnumStmt)
+	dropEnum, ok := stmt.(*ast.DropEnumStmt)
 	if !ok {
-		t.Fatalf("expected *DropEnumStmt, got %T", stmt)
+		t.Fatalf("expected *ast.DropEnumStmt, got %T", stmt)
 	}
 	if dropEnum.Name != "userrole" {
 		t.Errorf("expected folded name 'userrole', got %q", dropEnum.Name)
@@ -125,9 +128,9 @@ func TestParseIsNullExpressions(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			isNull, ok := expr.(*IsNullExpr)
+			isNull, ok := expr.(*ast.IsNullExpr)
 			if !ok {
-				t.Fatalf("expected *IsNullExpr, got %T", expr)
+				t.Fatalf("expected *ast.IsNullExpr, got %T", expr)
 			}
 
 			if isNull.Not != tc.isNot {
@@ -135,17 +138,17 @@ func TestParseIsNullExpressions(t *testing.T) {
 			}
 
 			if tc.dotted {
-				fa, ok := isNull.Expr.(*FieldAccessExpr)
+				fa, ok := isNull.Expr.(*ast.FieldAccessExpr)
 				if !ok {
-					t.Fatalf("expected *FieldAccessExpr, got %T", isNull.Expr)
+					t.Fatalf("expected *ast.FieldAccessExpr, got %T", isNull.Expr)
 				}
 				if fa.Field != tc.dotPart {
 					t.Errorf("expected field %q, got %q", tc.dotPart, fa.Field)
 				}
 			} else {
-				id, ok := isNull.Expr.(*IdentExpr)
+				id, ok := isNull.Expr.(*ast.IdentExpr)
 				if !ok {
-					t.Fatalf("expected *IdentExpr, got %T", isNull.Expr)
+					t.Fatalf("expected *ast.IdentExpr, got %T", isNull.Expr)
 				}
 				if id.Name != tc.ident {
 					t.Errorf("expected ident %q, got %q", tc.ident, id.Name)
@@ -161,28 +164,28 @@ func TestParseIsNullPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok := expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenAnd {
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenAnd {
 		t.Fatalf("expected top-level and, got %T (%v)", expr, bin)
 	}
-	if _, ok := bin.Left.(*BinaryExpr); !ok {
-		t.Errorf("expected left to be BinaryExpr, got %T", bin.Left)
+	if _, ok := bin.Left.(*ast.BinaryExpr); !ok {
+		t.Errorf("expected left to be ast.BinaryExpr, got %T", bin.Left)
 	}
-	if _, ok := bin.Right.(*IsNullExpr); !ok {
-		t.Errorf("expected right to be IsNullExpr, got %T", bin.Right)
+	if _, ok := bin.Right.(*ast.IsNullExpr); !ok {
+		t.Errorf("expected right to be ast.IsNullExpr, got %T", bin.Right)
 	}
 
-	// not (x is null) -> UnaryExpr(not, IsNullExpr(x))
+	// not (x is null) -> ast.UnaryExpr(not, ast.IsNullExpr(x))
 	expr, err = ParseExpr("not (x is null)")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	unary, ok := expr.(*UnaryExpr)
-	if !ok || unary.Op != TokenNot {
+	unary, ok := expr.(*ast.UnaryExpr)
+	if !ok || unary.Op != token.TokenNot {
 		t.Fatalf("expected top-level not, got %T", expr)
 	}
-	if _, ok := unary.Expr.(*IsNullExpr); !ok {
-		t.Errorf("expected operand to be IsNullExpr, got %T", unary.Expr)
+	if _, ok := unary.Expr.(*ast.IsNullExpr); !ok {
+		t.Errorf("expected operand to be ast.IsNullExpr, got %T", unary.Expr)
 	}
 
 	// not x is null -> (not x) is null (unary not binds tighter than infix is null)
@@ -190,12 +193,12 @@ func TestParseIsNullPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	isNull, ok := expr.(*IsNullExpr)
+	isNull, ok := expr.(*ast.IsNullExpr)
 	if !ok {
-		t.Fatalf("expected IsNullExpr, got %T", expr)
+		t.Fatalf("expected ast.IsNullExpr, got %T", expr)
 	}
-	if _, ok := isNull.Expr.(*UnaryExpr); !ok {
-		t.Errorf("expected inner expression to be UnaryExpr, got %T", isNull.Expr)
+	if _, ok := isNull.Expr.(*ast.UnaryExpr); !ok {
+		t.Errorf("expected inner expression to be ast.UnaryExpr, got %T", isNull.Expr)
 	}
 }
 

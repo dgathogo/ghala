@@ -1,8 +1,10 @@
-package prql
+package ast
+
+import "github.com/dgathogo/zenithdb/internal/prql/token"
 
 // Node is the root interface for all AST nodes.
 type Node interface {
-	Pos() Pos
+	Pos() token.Pos
 }
 
 // Expr represents any PRQL expression.
@@ -30,83 +32,83 @@ type Transform interface {
 // IdentExpr represents an identifier or column reference.
 type IdentExpr struct {
 	Name     string
-	Position Pos
+	Position token.Pos
 }
 
-func (e *IdentExpr) Pos() Pos  { return e.Position }
-func (e *IdentExpr) exprNode() {}
+func (e *IdentExpr) Pos() token.Pos { return e.Position }
+func (e *IdentExpr) exprNode()      {}
 
 // LiteralExpr represents a literal constant (string, number, date, bool, null, blob).
 type LiteralExpr struct {
-	Type        TokenType
+	Type        token.Type
 	Value       string
-	Position    Pos
+	Position    token.Pos
 	ParsedValue any
 }
 
-func (e *LiteralExpr) Pos() Pos  { return e.Position }
-func (e *LiteralExpr) exprNode() {}
+func (e *LiteralExpr) Pos() token.Pos { return e.Position }
+func (e *LiteralExpr) exprNode()      {}
 
 // ParamExpr represents a positional parameter ($1, $2).
 type ParamExpr struct {
 	Index    int
-	Position Pos
+	Position token.Pos
 }
 
-func (e *ParamExpr) Pos() Pos  { return e.Position }
-func (e *ParamExpr) exprNode() {}
+func (e *ParamExpr) Pos() token.Pos { return e.Position }
+func (e *ParamExpr) exprNode()      {}
 
 // UnaryExpr represents a unary operation (e.g. -x, not active, !active).
 type UnaryExpr struct {
-	Op       TokenType
+	Op       token.Type
 	Expr     Expr
-	Position Pos
+	Position token.Pos
 }
 
-func (e *UnaryExpr) Pos() Pos  { return e.Position }
-func (e *UnaryExpr) exprNode() {}
+func (e *UnaryExpr) Pos() token.Pos { return e.Position }
+func (e *UnaryExpr) exprNode()      {}
 
 // BinaryExpr represents a binary operation (e.g. a == b, x + y, p and q).
 type BinaryExpr struct {
 	Left     Expr
-	Op       TokenType
+	Op       token.Type
 	Right    Expr
-	Position Pos
+	Position token.Pos
 }
 
-func (e *BinaryExpr) Pos() Pos  { return e.Position }
-func (e *BinaryExpr) exprNode() {}
+func (e *BinaryExpr) Pos() token.Pos { return e.Position }
+func (e *BinaryExpr) exprNode()      {}
 
 // FieldAccessExpr represents a nested struct field access (e.g. location.zip).
 type FieldAccessExpr struct {
 	Parent     Expr
 	Field      string
-	Position   Pos
+	Position   token.Pos
 	CachedPath string
 }
 
-func (e *FieldAccessExpr) Pos() Pos  { return e.Position }
-func (e *FieldAccessExpr) exprNode() {}
+func (e *FieldAccessExpr) Pos() token.Pos { return e.Position }
+func (e *FieldAccessExpr) exprNode()      {}
 
 // IsNullExpr represents `expr is null` or `expr is not null`.
 type IsNullExpr struct {
 	Expr     Expr
 	Not      bool
-	Position Pos
+	Position token.Pos
 }
 
-func (e *IsNullExpr) Pos() Pos  { return e.Position }
-func (e *IsNullExpr) exprNode() {}
+func (e *IsNullExpr) Pos() token.Pos { return e.Position }
+func (e *IsNullExpr) exprNode()      {}
 
 // CallExpr represents a function invocation (e.g. count(), sum(price)).
 type CallExpr struct {
 	Func     string
 	Args     []Expr
-	Position Pos
+	Position token.Pos
 }
 
-func (e *CallExpr) Pos() Pos  { return e.Position }
-func (e *CallExpr) exprNode() {}
+func (e *CallExpr) Pos() token.Pos { return e.Position }
+func (e *CallExpr) exprNode()      {}
 
 // -------------------------------------------------------------------------
 // Pipeline Transform Nodes
@@ -116,28 +118,28 @@ func (e *CallExpr) exprNode() {}
 type PipelineStmt struct {
 	Source     string      // Starting table name (from <source>)
 	Transforms []Transform // Sequence of pipeline transforms
-	Position   Pos
+	Position   token.Pos
 }
 
-func (s *PipelineStmt) Pos() Pos       { return s.Position }
+func (s *PipelineStmt) Pos() token.Pos { return s.Position }
 func (s *PipelineStmt) statementNode() {}
 
 // FilterTransform represents a `filter <predicate>` step.
 type FilterTransform struct {
 	Predicate Expr
-	Position  Pos
+	Position  token.Pos
 }
 
-func (t *FilterTransform) Pos() Pos       { return t.Position }
+func (t *FilterTransform) Pos() token.Pos { return t.Position }
 func (t *FilterTransform) transformNode() {}
 
 // SelectTransform represents a `select { col1, col2 }` step.
 type SelectTransform struct {
 	Fields   []Expr
-	Position Pos
+	Position token.Pos
 }
 
-func (t *SelectTransform) Pos() Pos       { return t.Position }
+func (t *SelectTransform) Pos() token.Pos { return t.Position }
 func (t *SelectTransform) transformNode() {}
 
 // Assignment represents a named expression in `derive { x = expr }`.
@@ -149,10 +151,10 @@ type Assignment struct {
 // DeriveTransform represents a `derive { name = expr }` step.
 type DeriveTransform struct {
 	Assignments []Assignment
-	Position    Pos
+	Position    token.Pos
 }
 
-func (t *DeriveTransform) Pos() Pos       { return t.Position }
+func (t *DeriveTransform) Pos() token.Pos { return t.Position }
 func (t *DeriveTransform) transformNode() {}
 
 // SortField represents an ordering key and direction.
@@ -164,20 +166,20 @@ type SortField struct {
 // SortTransform represents a `sort { field, -field }` step.
 type SortTransform struct {
 	Fields   []SortField
-	Position Pos
+	Position token.Pos
 }
 
-func (t *SortTransform) Pos() Pos       { return t.Position }
+func (t *SortTransform) Pos() token.Pos { return t.Position }
 func (t *SortTransform) transformNode() {}
 
 // TakeTransform represents a `take <n>` step (limit/offset).
 type TakeTransform struct {
 	Limit    int64
 	Offset   int64
-	Position Pos
+	Position token.Pos
 }
 
-func (t *TakeTransform) Pos() Pos       { return t.Position }
+func (t *TakeTransform) Pos() token.Pos { return t.Position }
 func (t *TakeTransform) transformNode() {}
 
 // JoinTransform represents a `join <table> [on: ..., side: left|inner]` step.
@@ -185,10 +187,10 @@ type JoinTransform struct {
 	Table    string
 	On       Expr
 	Side     string // "inner", "left", etc.
-	Position Pos
+	Position token.Pos
 }
 
-func (t *JoinTransform) Pos() Pos       { return t.Position }
+func (t *JoinTransform) Pos() token.Pos { return t.Position }
 func (t *JoinTransform) transformNode() {}
 
 // -------------------------------------------------------------------------
@@ -199,10 +201,10 @@ func (t *JoinTransform) transformNode() {}
 type CreateEnumStmt struct {
 	Name     string
 	Values   []string
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CreateEnumStmt) Pos() Pos       { return s.Position }
+func (s *CreateEnumStmt) Pos() token.Pos { return s.Position }
 func (s *CreateEnumStmt) statementNode() {}
 
 // TypeField represents a typed attribute in a custom type.
@@ -216,10 +218,10 @@ type TypeField struct {
 type CreateTypeStmt struct {
 	Name     string
 	Fields   []TypeField
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CreateTypeStmt) Pos() Pos       { return s.Position }
+func (s *CreateTypeStmt) Pos() token.Pos { return s.Position }
 func (s *CreateTypeStmt) statementNode() {}
 
 // ColumnDef represents a column definition in a table.
@@ -235,10 +237,10 @@ type ColumnDef struct {
 type CreateTableStmt struct {
 	Name     string
 	Columns  []ColumnDef
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CreateTableStmt) Pos() Pos       { return s.Position }
+func (s *CreateTableStmt) Pos() token.Pos { return s.Position }
 func (s *CreateTableStmt) statementNode() {}
 
 // CreateIndexStmt represents `create index Name on Table [ col1, col2 ]`.
@@ -247,46 +249,46 @@ type CreateIndexStmt struct {
 	Table    string
 	Columns  []string
 	Unique   bool
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CreateIndexStmt) Pos() Pos       { return s.Position }
+func (s *CreateIndexStmt) Pos() token.Pos { return s.Position }
 func (s *CreateIndexStmt) statementNode() {}
 
 // DropTableStmt represents `drop table Name`.
 type DropTableStmt struct {
 	Name     string
-	Position Pos
+	Position token.Pos
 }
 
-func (s *DropTableStmt) Pos() Pos       { return s.Position }
+func (s *DropTableStmt) Pos() token.Pos { return s.Position }
 func (s *DropTableStmt) statementNode() {}
 
 // DropIndexStmt represents `drop index Name`.
 type DropIndexStmt struct {
 	Name     string
-	Position Pos
+	Position token.Pos
 }
 
-func (s *DropIndexStmt) Pos() Pos       { return s.Position }
+func (s *DropIndexStmt) Pos() token.Pos { return s.Position }
 func (s *DropIndexStmt) statementNode() {}
 
 // DropTypeStmt represents `drop type Name`.
 type DropTypeStmt struct {
 	Name     string
-	Position Pos
+	Position token.Pos
 }
 
-func (s *DropTypeStmt) Pos() Pos       { return s.Position }
+func (s *DropTypeStmt) Pos() token.Pos { return s.Position }
 func (s *DropTypeStmt) statementNode() {}
 
 // DropEnumStmt represents `drop enum Name`.
 type DropEnumStmt struct {
 	Name     string
-	Position Pos
+	Position token.Pos
 }
 
-func (s *DropEnumStmt) Pos() Pos       { return s.Position }
+func (s *DropEnumStmt) Pos() token.Pos { return s.Position }
 func (s *DropEnumStmt) statementNode() {}
 
 // -------------------------------------------------------------------------
@@ -302,10 +304,10 @@ type RowValue struct {
 type InsertStmt struct {
 	Table    string
 	Rows     []RowValue
-	Position Pos
+	Position token.Pos
 }
 
-func (s *InsertStmt) Pos() Pos       { return s.Position }
+func (s *InsertStmt) Pos() token.Pos { return s.Position }
 func (s *InsertStmt) statementNode() {}
 
 // UpdateStmt represents a pipeline-driven update:
@@ -313,20 +315,20 @@ func (s *InsertStmt) statementNode() {}
 type UpdateStmt struct {
 	Source      PipelineStmt
 	Assignments []Assignment
-	Position    Pos
+	Position    token.Pos
 }
 
-func (s *UpdateStmt) Pos() Pos       { return s.Position }
+func (s *UpdateStmt) Pos() token.Pos { return s.Position }
 func (s *UpdateStmt) statementNode() {}
 
 // DeleteStmt represents a pipeline-driven delete:
 // `from Table | filter <expr> | delete`
 type DeleteStmt struct {
 	Source   PipelineStmt
-	Position Pos
+	Position token.Pos
 }
 
-func (s *DeleteStmt) Pos() Pos       { return s.Position }
+func (s *DeleteStmt) Pos() token.Pos { return s.Position }
 func (s *DeleteStmt) statementNode() {}
 
 // -------------------------------------------------------------------------
@@ -335,41 +337,41 @@ func (s *DeleteStmt) statementNode() {}
 
 // CheckpointStmt represents `checkpoint`.
 type CheckpointStmt struct {
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CheckpointStmt) Pos() Pos       { return s.Position }
+func (s *CheckpointStmt) Pos() token.Pos { return s.Position }
 func (s *CheckpointStmt) statementNode() {}
 
 // FlushStmt represents `flush indexes` or `flush`.
 type FlushStmt struct {
 	Target   string // "indexes" or ""
-	Position Pos
+	Position token.Pos
 }
 
-func (s *FlushStmt) Pos() Pos       { return s.Position }
+func (s *FlushStmt) Pos() token.Pos { return s.Position }
 func (s *FlushStmt) statementNode() {}
 
 // BeginStmt represents `begin`.
 type BeginStmt struct {
-	Position Pos
+	Position token.Pos
 }
 
-func (s *BeginStmt) Pos() Pos       { return s.Position }
+func (s *BeginStmt) Pos() token.Pos { return s.Position }
 func (s *BeginStmt) statementNode() {}
 
 // CommitStmt represents `commit`.
 type CommitStmt struct {
-	Position Pos
+	Position token.Pos
 }
 
-func (s *CommitStmt) Pos() Pos       { return s.Position }
+func (s *CommitStmt) Pos() token.Pos { return s.Position }
 func (s *CommitStmt) statementNode() {}
 
 // RollbackStmt represents `rollback`.
 type RollbackStmt struct {
-	Position Pos
+	Position token.Pos
 }
 
-func (s *RollbackStmt) Pos() Pos       { return s.Position }
+func (s *RollbackStmt) Pos() token.Pos { return s.Position }
 func (s *RollbackStmt) statementNode() {}

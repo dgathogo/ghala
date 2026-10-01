@@ -1,10 +1,12 @@
-package prql
+package lexer
 
 import (
 	"errors"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 var (
@@ -67,16 +69,16 @@ func (l *Lexer) peekRune() rune {
 }
 
 // currentPos returns the Pos of the current rune.
-func (l *Lexer) currentPos() Pos {
-	return Pos{
+func (l *Lexer) currentPos() token.Pos {
+	return token.Pos{
 		Offset: l.pos,
 		Line:   l.line,
 		Column: l.col,
 	}
 }
 
-// NextToken scans and returns the next Token from the input stream.
-func (l *Lexer) NextToken() (Token, error) {
+// NextToken scans and returns the next token.Token from the input stream.
+func (l *Lexer) NextToken() (token.Token, error) {
 	for {
 		l.skipWhitespace()
 
@@ -85,14 +87,14 @@ func (l *Lexer) NextToken() (Token, error) {
 			continue
 		}
 
-		// If newline occurs outside bracket/brace nesting, emit TokenNewline
+		// If newline occurs outside bracket/brace nesting, emit token.TokenNewline
 		if l.ch == '\n' {
 			if l.nestingDepth > 0 {
 				l.readRune()
 				continue
 			}
-			tok := Token{
-				Type:    TokenNewline,
+			tok := token.Token{
+				Type:    token.TokenNewline,
 				Literal: "\n",
 				Pos:     l.currentPos(),
 			}
@@ -110,7 +112,7 @@ func (l *Lexer) NextToken() (Token, error) {
 	startPos := l.currentPos()
 
 	if l.ch == 0 {
-		return Token{Type: TokenEOF, Literal: "", Pos: startPos}, nil
+		return token.Token{Type: token.TokenEOF, Literal: "", Pos: startPos}, nil
 	}
 
 	switch l.ch {
@@ -118,124 +120,124 @@ func (l *Lexer) NextToken() (Token, error) {
 		if l.peekRune() == '|' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenOr, Literal: "||", Pos: startPos}, nil
+			return token.Token{Type: token.TokenOr, Literal: "||", Pos: startPos}, nil
 		}
 		l.readRune()
-		return Token{Type: TokenPipe, Literal: "|", Pos: startPos}, nil
+		return token.Token{Type: token.TokenPipe, Literal: "|", Pos: startPos}, nil
 
 	case '[':
 		l.nestingDepth++
 		l.readRune()
-		return Token{Type: TokenLBrack, Literal: "[", Pos: startPos}, nil
+		return token.Token{Type: token.TokenLBrack, Literal: "[", Pos: startPos}, nil
 
 	case ']':
 		if l.nestingDepth > 0 {
 			l.nestingDepth--
 		}
 		l.readRune()
-		return Token{Type: TokenRBrack, Literal: "]", Pos: startPos}, nil
+		return token.Token{Type: token.TokenRBrack, Literal: "]", Pos: startPos}, nil
 
 	case '{':
 		l.nestingDepth++
 		l.readRune()
-		return Token{Type: TokenLBrace, Literal: "{", Pos: startPos}, nil
+		return token.Token{Type: token.TokenLBrace, Literal: "{", Pos: startPos}, nil
 
 	case '}':
 		if l.nestingDepth > 0 {
 			l.nestingDepth--
 		}
 		l.readRune()
-		return Token{Type: TokenRBrace, Literal: "}", Pos: startPos}, nil
+		return token.Token{Type: token.TokenRBrace, Literal: "}", Pos: startPos}, nil
 
 	case '(':
 		l.nestingDepth++
 		l.readRune()
-		return Token{Type: TokenLParen, Literal: "(", Pos: startPos}, nil
+		return token.Token{Type: token.TokenLParen, Literal: "(", Pos: startPos}, nil
 
 	case ')':
 		if l.nestingDepth > 0 {
 			l.nestingDepth--
 		}
 		l.readRune()
-		return Token{Type: TokenRParen, Literal: ")", Pos: startPos}, nil
+		return token.Token{Type: token.TokenRParen, Literal: ")", Pos: startPos}, nil
 
 	case ':':
 		l.readRune()
-		return Token{Type: TokenColon, Literal: ":", Pos: startPos}, nil
+		return token.Token{Type: token.TokenColon, Literal: ":", Pos: startPos}, nil
 
 	case ',':
 		l.readRune()
-		return Token{Type: TokenComma, Literal: ",", Pos: startPos}, nil
+		return token.Token{Type: token.TokenComma, Literal: ",", Pos: startPos}, nil
 
 	case '.':
 		l.readRune()
-		return Token{Type: TokenDot, Literal: ".", Pos: startPos}, nil
+		return token.Token{Type: token.TokenDot, Literal: ".", Pos: startPos}, nil
 
 	case '=':
 		if l.peekRune() == '=' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenEq, Literal: "==", Pos: startPos}, nil
+			return token.Token{Type: token.TokenEq, Literal: "==", Pos: startPos}, nil
 		}
 		l.readRune()
-		return Token{Type: TokenAssign, Literal: "=", Pos: startPos}, nil
+		return token.Token{Type: token.TokenAssign, Literal: "=", Pos: startPos}, nil
 
 	case '!':
 		if l.peekRune() == '=' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenNeq, Literal: "!=", Pos: startPos}, nil
+			return token.Token{Type: token.TokenNeq, Literal: "!=", Pos: startPos}, nil
 		}
 		l.readRune()
-		return Token{Type: TokenNot, Literal: "!", Pos: startPos}, nil
+		return token.Token{Type: token.TokenNot, Literal: "!", Pos: startPos}, nil
 
 	case '<':
 		if l.peekRune() == '=' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenLte, Literal: "<=", Pos: startPos}, nil
+			return token.Token{Type: token.TokenLte, Literal: "<=", Pos: startPos}, nil
 		}
 		l.readRune()
-		return Token{Type: TokenLt, Literal: "<", Pos: startPos}, nil
+		return token.Token{Type: token.TokenLt, Literal: "<", Pos: startPos}, nil
 
 	case '>':
 		if l.peekRune() == '=' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenGte, Literal: ">=", Pos: startPos}, nil
+			return token.Token{Type: token.TokenGte, Literal: ">=", Pos: startPos}, nil
 		}
 		l.readRune()
-		return Token{Type: TokenGt, Literal: ">", Pos: startPos}, nil
+		return token.Token{Type: token.TokenGt, Literal: ">", Pos: startPos}, nil
 
 	case '&':
 		if l.peekRune() == '&' {
 			l.readRune()
 			l.readRune()
-			return Token{Type: TokenAnd, Literal: "&&", Pos: startPos}, nil
+			return token.Token{Type: token.TokenAnd, Literal: "&&", Pos: startPos}, nil
 		}
 		ch := l.ch
 		l.readRune()
-		return Token{Type: TokenIllegal, Literal: string(ch), Pos: startPos}, nil
+		return token.Token{Type: token.TokenIllegal, Literal: string(ch), Pos: startPos}, nil
 
 	case '+':
 		l.readRune()
-		return Token{Type: TokenPlus, Literal: "+", Pos: startPos}, nil
+		return token.Token{Type: token.TokenPlus, Literal: "+", Pos: startPos}, nil
 
 	case '-':
 		l.readRune()
-		return Token{Type: TokenMinus, Literal: "-", Pos: startPos}, nil
+		return token.Token{Type: token.TokenMinus, Literal: "-", Pos: startPos}, nil
 
 	case '*':
 		l.readRune()
-		return Token{Type: TokenStar, Literal: "*", Pos: startPos}, nil
+		return token.Token{Type: token.TokenStar, Literal: "*", Pos: startPos}, nil
 
 	case '/':
 		l.readRune()
-		return Token{Type: TokenSlash, Literal: "/", Pos: startPos}, nil
+		return token.Token{Type: token.TokenSlash, Literal: "/", Pos: startPos}, nil
 
 	case '%':
 		l.readRune()
-		return Token{Type: TokenPercent, Literal: "%", Pos: startPos}, nil
+		return token.Token{Type: token.TokenPercent, Literal: "%", Pos: startPos}, nil
 
 	case '$':
 		// Positional parameter: $1, $2, etc.
@@ -245,10 +247,10 @@ func (l *Lexer) NextToken() (Token, error) {
 			l.readRune()
 		}
 		if l.pos == numStart {
-			return Token{Type: TokenIllegal, Literal: "$", Pos: startPos}, nil
+			return token.Token{Type: token.TokenIllegal, Literal: "$", Pos: startPos}, nil
 		}
 		paramLit := l.input[startPos.Offset:l.pos]
-		return Token{Type: TokenParam, Literal: paramLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenParam, Literal: paramLit, Pos: startPos}, nil
 
 	case '@':
 		// Date / timestamp literal: @2026-09-15 or @2026-09-15T12:00:00Z
@@ -258,10 +260,10 @@ func (l *Lexer) NextToken() (Token, error) {
 			l.readRune()
 		}
 		if l.pos == dateStart {
-			return Token{Type: TokenIllegal, Literal: "@", Pos: startPos}, ErrInvalidDate
+			return token.Token{Type: token.TokenIllegal, Literal: "@", Pos: startPos}, ErrInvalidDate
 		}
 		dateLit := l.input[dateStart:l.pos]
-		return Token{Type: TokenDate, Literal: dateLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenDate, Literal: dateLit, Pos: startPos}, nil
 
 	case '`':
 		// BLOB literal in backticks
@@ -271,23 +273,23 @@ func (l *Lexer) NextToken() (Token, error) {
 			l.readRune()
 		}
 		if l.ch == 0 {
-			return Token{Type: TokenIllegal, Literal: "", Pos: startPos}, ErrUnterminatedBlob
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrUnterminatedBlob
 		}
 		blobLit := l.input[blobStart:l.pos]
 		l.readRune() // consume closing `
-		return Token{Type: TokenBlob, Literal: blobLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenBlob, Literal: blobLit, Pos: startPos}, nil
 
 	case '\'', '"':
 		strLit, err := l.readString(l.ch)
 		if err != nil {
-			return Token{Type: TokenIllegal, Literal: "", Pos: startPos}, err
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
 		}
-		return Token{Type: TokenString, Literal: strLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenString, Literal: strLit, Pos: startPos}, nil
 	}
 
 	if isDigit(l.ch) {
 		numLit := l.readNumber()
-		return Token{Type: TokenNumber, Literal: numLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenNumber, Literal: numLit, Pos: startPos}, nil
 	}
 
 	if isIdentStart(l.ch) {
@@ -301,13 +303,13 @@ func (l *Lexer) NextToken() (Token, error) {
 				break
 			}
 		}
-		tokType := LookupKeyword(lower)
-		return Token{Type: tokType, Literal: lower, Pos: startPos}, nil
+		tokType := token.LookupKeyword(lower)
+		return token.Token{Type: tokType, Literal: lower, Pos: startPos}, nil
 	}
 
 	ch := l.ch
 	l.readRune()
-	return Token{Type: TokenIllegal, Literal: string(ch), Pos: startPos}, nil
+	return token.Token{Type: token.TokenIllegal, Literal: string(ch), Pos: startPos}, nil
 }
 
 func (l *Lexer) skipWhitespace() {
@@ -416,17 +418,17 @@ func isDateChar(ch rune) bool {
 }
 
 // TokenizeAll is a helper that returns all non-EOF tokens or the first encountered error.
-func TokenizeAll(input string) ([]Token, error) {
+func TokenizeAll(input string) ([]token.Token, error) {
 	l := NewLexer(input)
 	// Capacity hint: real-world queries average one token per ~3 input bytes.
 	// Preallocating avoids repeated slice-growth copies during scanning.
-	tokens := make([]Token, 0, 16+len(input)/3)
+	tokens := make([]token.Token, 0, 16+len(input)/3)
 	for {
 		tok, err := l.NextToken()
 		if err != nil {
 			return nil, err
 		}
-		if tok.Type == TokenEOF {
+		if tok.Type == token.TokenEOF {
 			break
 		}
 		tokens = append(tokens, tok)

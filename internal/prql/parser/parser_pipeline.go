@@ -1,14 +1,18 @@
-package prql
+package parser
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/lexer"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// ParsePipeline parses a PRQL pipeline query into a PipelineStmt AST node.
-func ParsePipeline(input string) (*PipelineStmt, error) {
-	tokens, err := TokenizeAll(input)
+// ParsePipeline parses a PRQL pipeline query into a ast.PipelineStmt AST node.
+func ParsePipeline(input string) (*ast.PipelineStmt, error) {
+	tokens, err := lexer.TokenizeAll(input)
 	if err != nil {
 		return nil, err
 	}
@@ -17,14 +21,14 @@ func ParsePipeline(input string) (*PipelineStmt, error) {
 }
 
 // ParsePipeline parses a pipeline statement starting with `from`.
-func (p *Parser) ParsePipeline() (*PipelineStmt, error) {
+func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.skipSeparators()
-	if p.cur().Type == TokenEOF {
+	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty pipeline query"}
 	}
 
 	startTok := p.cur()
-	if startTok.Type != TokenKeyword || startTok.Literal != "from" {
+	if startTok.Type != token.TokenKeyword || startTok.Literal != "from" {
 		return nil, &ParseError{
 			Pos: startTok.Pos,
 			Msg: fmt.Sprintf("pipeline must start with 'from', got %q", startTok.Literal),
@@ -37,14 +41,14 @@ func (p *Parser) ParsePipeline() (*PipelineStmt, error) {
 		return nil, err
 	}
 
-	stmt := &PipelineStmt{
+	stmt := &ast.PipelineStmt{
 		Source:   source,
 		Position: startTok.Pos,
 	}
 
 	for {
 		hasSep := p.skipSeparators()
-		if p.cur().Type == TokenEOF {
+		if p.cur().Type == token.TokenEOF {
 			break
 		}
 		if !hasSep {
@@ -66,7 +70,7 @@ func (p *Parser) ParsePipeline() (*PipelineStmt, error) {
 
 func (p *Parser) skipSeparators() bool {
 	skipped := false
-	for p.cur().Type == TokenPipe || p.cur().Type == TokenNewline {
+	for p.cur().Type == token.TokenPipe || p.cur().Type == token.TokenNewline {
 		p.advance()
 		skipped = true
 	}
@@ -74,15 +78,15 @@ func (p *Parser) skipSeparators() bool {
 }
 
 func (p *Parser) parseDottedIdentifier() (string, error) {
-	if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
+	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
 		return "", &ParseError{Pos: p.cur().Pos, Msg: "expected table name"}
 	}
 	var b strings.Builder
 	b.WriteString(p.advance().Literal)
 
-	for p.cur().Type == TokenDot {
+	for p.cur().Type == token.TokenDot {
 		p.advance() // consume '.'
-		if p.cur().Type != TokenIdentifier && p.cur().Type != TokenKeyword {
+		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
 			return "", &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		b.WriteByte('.')
@@ -91,9 +95,9 @@ func (p *Parser) parseDottedIdentifier() (string, error) {
 	return b.String(), nil
 }
 
-func (p *Parser) parseTransform() (Transform, error) {
+func (p *Parser) parseTransform() (ast.Transform, error) {
 	tok := p.cur()
-	if tok.Type != TokenKeyword {
+	if tok.Type != token.TokenKeyword {
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unknown transform %q", tok.Literal)}
 	}
 
@@ -115,23 +119,23 @@ func (p *Parser) parseTransform() (Transform, error) {
 	}
 }
 
-func (p *Parser) parseFilterTransform() (*FilterTransform, error) {
+func (p *Parser) parseFilterTransform() (*ast.FilterTransform, error) {
 	pos := p.advance().Pos // consume 'filter'
 	pred, err := p.ParseExpression(precLowest)
 	if err != nil {
 		return nil, err
 	}
-	return &FilterTransform{Predicate: pred, Position: pos}, nil
+	return &ast.FilterTransform{Predicate: pred, Position: pos}, nil
 }
 
-func (p *Parser) parseSelectTransform() (*SelectTransform, error) {
+func (p *Parser) parseSelectTransform() (*ast.SelectTransform, error) {
 	pos := p.advance().Pos // consume 'select'
-	var fields []Expr
+	var fields []ast.Expr
 
-	if p.cur().Type == TokenLBrace {
+	if p.cur().Type == token.TokenLBrace {
 		p.advance() // consume '{'
 		for {
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -141,11 +145,11 @@ func (p *Parser) parseSelectTransform() (*SelectTransform, error) {
 			}
 			fields = append(fields, expr)
 
-			if p.cur().Type == TokenComma {
+			if p.cur().Type == token.TokenComma {
 				p.advance()
 				continue
 			}
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -159,17 +163,17 @@ func (p *Parser) parseSelectTransform() (*SelectTransform, error) {
 		fields = append(fields, expr)
 	}
 
-	return &SelectTransform{Fields: fields, Position: pos}, nil
+	return &ast.SelectTransform{Fields: fields, Position: pos}, nil
 }
 
-func (p *Parser) parseDeriveTransform() (*DeriveTransform, error) {
+func (p *Parser) parseDeriveTransform() (*ast.DeriveTransform, error) {
 	pos := p.advance().Pos // consume 'derive'
-	var assignments []Assignment
+	var assignments []ast.Assignment
 
-	if p.cur().Type == TokenLBrace {
+	if p.cur().Type == token.TokenLBrace {
 		p.advance() // consume '{'
 		for {
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -179,11 +183,11 @@ func (p *Parser) parseDeriveTransform() (*DeriveTransform, error) {
 			}
 			assignments = append(assignments, assign)
 
-			if p.cur().Type == TokenComma {
+			if p.cur().Type == token.TokenComma {
 				p.advance()
 				continue
 			}
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -197,35 +201,35 @@ func (p *Parser) parseDeriveTransform() (*DeriveTransform, error) {
 		assignments = append(assignments, assign)
 	}
 
-	return &DeriveTransform{Assignments: assignments, Position: pos}, nil
+	return &ast.DeriveTransform{Assignments: assignments, Position: pos}, nil
 }
 
-func (p *Parser) parseAssignment() (Assignment, error) {
+func (p *Parser) parseAssignment() (ast.Assignment, error) {
 	name, err := p.parseDottedIdentifier()
 	if err != nil {
-		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected assignment target identifier"}
+		return ast.Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected assignment target identifier"}
 	}
 
-	if p.cur().Type != TokenAssign {
-		return Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("expected '=' after %q", name)}
+	if p.cur().Type != token.TokenAssign {
+		return ast.Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("expected '=' after %q", name)}
 	}
 	p.advance() // consume '='
 
 	val, err := p.ParseExpression(precLowest)
 	if err != nil {
-		return Assignment{}, err
+		return ast.Assignment{}, err
 	}
-	return Assignment{Name: name, Value: val}, nil
+	return ast.Assignment{Name: name, Value: val}, nil
 }
 
-func (p *Parser) parseSortTransform() (*SortTransform, error) {
+func (p *Parser) parseSortTransform() (*ast.SortTransform, error) {
 	pos := p.advance().Pos // consume 'sort'
-	var fields []SortField
+	var fields []ast.SortField
 
-	if p.cur().Type == TokenLBrace {
+	if p.cur().Type == token.TokenLBrace {
 		p.advance() // consume '{'
 		for {
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -235,11 +239,11 @@ func (p *Parser) parseSortTransform() (*SortTransform, error) {
 			}
 			fields = append(fields, field)
 
-			if p.cur().Type == TokenComma {
+			if p.cur().Type == token.TokenComma {
 				p.advance()
 				continue
 			}
-			if p.cur().Type == TokenRBrace {
+			if p.cur().Type == token.TokenRBrace {
 				p.advance()
 				break
 			}
@@ -253,26 +257,26 @@ func (p *Parser) parseSortTransform() (*SortTransform, error) {
 		fields = append(fields, field)
 	}
 
-	return &SortTransform{Fields: fields, Position: pos}, nil
+	return &ast.SortTransform{Fields: fields, Position: pos}, nil
 }
 
-func (p *Parser) parseSortField() (SortField, error) {
+func (p *Parser) parseSortField() (ast.SortField, error) {
 	desc := false
-	if p.cur().Type == TokenMinus {
+	if p.cur().Type == token.TokenMinus {
 		desc = true
 		p.advance() // consume '-'
 	}
 	expr, err := p.ParseExpression(precLowest)
 	if err != nil {
-		return SortField{}, err
+		return ast.SortField{}, err
 	}
-	return SortField{Expr: expr, Desc: desc}, nil
+	return ast.SortField{Expr: expr, Desc: desc}, nil
 }
 
-func (p *Parser) parseTakeTransform() (*TakeTransform, error) {
+func (p *Parser) parseTakeTransform() (*ast.TakeTransform, error) {
 	pos := p.advance().Pos // consume 'take'
 
-	if p.cur().Type != TokenNumber {
+	if p.cur().Type != token.TokenNumber {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected integer limit after 'take'"}
 	}
 	numStr := p.advance().Literal
@@ -281,10 +285,10 @@ func (p *Parser) parseTakeTransform() (*TakeTransform, error) {
 		return nil, &ParseError{Pos: pos, Msg: fmt.Sprintf("invalid limit %q: %v", numStr, err)}
 	}
 
-	return &TakeTransform{Limit: limit, Offset: 0, Position: pos}, nil
+	return &ast.TakeTransform{Limit: limit, Offset: 0, Position: pos}, nil
 }
 
-func (p *Parser) parseJoinTransform() (*JoinTransform, error) {
+func (p *Parser) parseJoinTransform() (*ast.JoinTransform, error) {
 	pos := p.advance().Pos // consume 'join'
 
 	table, err := p.parseDottedIdentifier()
@@ -292,27 +296,27 @@ func (p *Parser) parseJoinTransform() (*JoinTransform, error) {
 		return nil, err
 	}
 
-	if p.cur().Type != TokenLBrack {
+	if p.cur().Type != token.TokenLBrack {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after join table name"}
 	}
 	p.advance() // consume '['
 
-	var onExpr Expr
+	var onExpr ast.Expr
 	side := "inner"
 
 	for {
-		if p.cur().Type == TokenRBrack {
+		if p.cur().Type == token.TokenRBrack {
 			p.advance()
 			break
 		}
-		if p.cur().Type == TokenEOF {
+		if p.cur().Type == token.TokenEOF {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in join transform"}
 		}
 
 		keyTok := p.cur()
 		p.advance()
 
-		if p.cur().Type != TokenColon {
+		if p.cur().Type != token.TokenColon {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' after join attribute"}
 		}
 		p.advance() // consume ':'
@@ -326,7 +330,7 @@ func (p *Parser) parseJoinTransform() (*JoinTransform, error) {
 			onExpr = on
 		case "side":
 			sideTok := p.cur()
-			if sideTok.Type != TokenIdentifier && sideTok.Type != TokenKeyword {
+			if sideTok.Type != token.TokenIdentifier && sideTok.Type != token.TokenKeyword {
 				return nil, &ParseError{Pos: sideTok.Pos, Msg: "expected join side (e.g. left, inner)"}
 			}
 			side = p.advance().Literal
@@ -334,18 +338,18 @@ func (p *Parser) parseJoinTransform() (*JoinTransform, error) {
 			return nil, &ParseError{Pos: keyTok.Pos, Msg: fmt.Sprintf("unknown join attribute %q", keyTok.Literal)}
 		}
 
-		if p.cur().Type == TokenComma {
+		if p.cur().Type == token.TokenComma {
 			p.advance()
 			continue
 		}
-		if p.cur().Type == TokenRBrack {
+		if p.cur().Type == token.TokenRBrack {
 			p.advance()
 			break
 		}
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in join options"}
 	}
 
-	return &JoinTransform{
+	return &ast.JoinTransform{
 		Table:    table,
 		On:       onExpr,
 		Side:     side,

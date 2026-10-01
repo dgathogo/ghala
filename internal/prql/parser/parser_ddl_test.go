@@ -1,8 +1,10 @@
-package prql
+package parser
 
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
 )
 
 // Tests Extended DDL: create enum, create type, create table, create index, drop table, drop index
@@ -14,9 +16,9 @@ func TestParseCreateEnum(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	enumStmt, ok := stmt.(*CreateEnumStmt)
+	enumStmt, ok := stmt.(*ast.CreateEnumStmt)
 	if !ok {
-		t.Fatalf("expected *CreateEnumStmt, got %T", stmt)
+		t.Fatalf("expected *ast.CreateEnumStmt, got %T", stmt)
 	}
 
 	if enumStmt.Name != "userrole" {
@@ -46,9 +48,9 @@ create type Address [
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	typeStmt, ok := stmt.(*CreateTypeStmt)
+	typeStmt, ok := stmt.(*ast.CreateTypeStmt)
 	if !ok {
-		t.Fatalf("expected *CreateTypeStmt, got %T", stmt)
+		t.Fatalf("expected *ast.CreateTypeStmt, got %T", stmt)
 	}
 
 	if typeStmt.Name != "address" {
@@ -57,7 +59,7 @@ create type Address [
 	if len(typeStmt.Fields) != 3 {
 		t.Fatalf("expected 3 fields, got %d", len(typeStmt.Fields))
 	}
-	expectedFields := []TypeField{
+	expectedFields := []ast.TypeField{
 		{Name: "street", Type: "string"},
 		{Name: "city", Type: "string"},
 		{Name: "zip", Type: "int64"},
@@ -84,9 +86,9 @@ create table users [
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	tableStmt, ok := stmt.(*CreateTableStmt)
+	tableStmt, ok := stmt.(*ast.CreateTableStmt)
 	if !ok {
-		t.Fatalf("expected *CreateTableStmt, got %T", stmt)
+		t.Fatalf("expected *ast.CreateTableStmt, got %T", stmt)
 	}
 
 	if tableStmt.Name != "users" {
@@ -119,9 +121,9 @@ func TestParseCreateIndex(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	idxStmt, ok := stmt.(*CreateIndexStmt)
+	idxStmt, ok := stmt.(*ast.CreateIndexStmt)
 	if !ok {
-		t.Fatalf("expected *CreateIndexStmt, got %T", stmt)
+		t.Fatalf("expected *ast.CreateIndexStmt, got %T", stmt)
 	}
 
 	if idxStmt.Name != "idx_user_zip" {
@@ -141,7 +143,7 @@ func TestParseDrop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	dropTable, ok := stmt.(*DropTableStmt)
+	dropTable, ok := stmt.(*ast.DropTableStmt)
 	if !ok || dropTable.Name != "users" {
 		t.Fatalf("expected drop table users, got %v", stmt)
 	}
@@ -151,7 +153,7 @@ func TestParseDrop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	dropIdx, ok := stmt.(*DropIndexStmt)
+	dropIdx, ok := stmt.(*ast.DropIndexStmt)
 	if !ok || dropIdx.Name != "idx_user_zip" {
 		t.Fatalf("expected drop index idx_user_zip, got %v", stmt)
 	}

@@ -1,13 +1,17 @@
-package prql
+package parser
 
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/lexer"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // ParseError records the position and description of a syntax error.
 type ParseError struct {
-	Pos Pos
+	Pos token.Pos
 	Msg string
 }
 
@@ -32,28 +36,28 @@ const maxExprDepth = 500
 
 // Parser parses PRQL tokens into AST nodes.
 type Parser struct {
-	tokens []Token
+	tokens []token.Token
 	pos    int
 	depth  int
 }
 
 // NewParser creates a Parser over the provided token slice.
-func NewParser(tokens []Token) *Parser {
+func NewParser(tokens []token.Token) *Parser {
 	return &Parser{tokens: tokens, pos: 0}
 }
 
-func (p *Parser) cur() Token {
+func (p *Parser) cur() token.Token {
 	if p.pos >= len(p.tokens) {
-		lastPos := Pos{Line: 1, Column: 1}
+		lastPos := token.Pos{Line: 1, Column: 1}
 		if len(p.tokens) > 0 {
 			lastPos = p.tokens[len(p.tokens)-1].Pos
 		}
-		return Token{Type: TokenEOF, Literal: "", Pos: lastPos}
+		return token.Token{Type: token.TokenEOF, Literal: "", Pos: lastPos}
 	}
 	return p.tokens[p.pos]
 }
 
-func (p *Parser) advance() Token {
+func (p *Parser) advance() token.Token {
 	tok := p.cur()
 	if p.pos < len(p.tokens) {
 		p.pos++
@@ -65,56 +69,56 @@ func (p *Parser) curPrecedence() int {
 	return p.precedenceOf(p.cur())
 }
 
-func (p *Parser) precedenceOf(tok Token) int {
-	if tok.Type == TokenOr || (tok.Type == TokenKeyword && tok.Literal == "or") {
+func (p *Parser) precedenceOf(tok token.Token) int {
+	if tok.Type == token.TokenOr || (tok.Type == token.TokenKeyword && tok.Literal == "or") {
 		return precOr
 	}
-	if tok.Type == TokenAnd || (tok.Type == TokenKeyword && tok.Literal == "and") {
+	if tok.Type == token.TokenAnd || (tok.Type == token.TokenKeyword && tok.Literal == "and") {
 		return precAnd
 	}
-	if tok.Type == TokenKeyword && tok.Literal == "is" {
+	if tok.Type == token.TokenKeyword && tok.Literal == "is" {
 		return precRelational
 	}
 	switch tok.Type {
-	case TokenEq, TokenNeq:
+	case token.TokenEq, token.TokenNeq:
 		return precEquality
-	case TokenLt, TokenLte, TokenGt, TokenGte:
+	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
 		return precRelational
-	case TokenPlus, TokenMinus:
+	case token.TokenPlus, token.TokenMinus:
 		return precAdditive
-	case TokenStar, TokenSlash, TokenPercent:
+	case token.TokenStar, token.TokenSlash, token.TokenPercent:
 		return precMultiplicative
-	case TokenLParen:
+	case token.TokenLParen:
 		return precCall
-	case TokenDot:
+	case token.TokenDot:
 		return precMember
 	default:
 		return precLowest
 	}
 }
 
-// ParseExpr parses a PRQL expression string into an Expr AST node.
-func ParseExpr(input string) (Expr, error) {
-	tokens, err := TokenizeAll(input)
+// ParseExpr parses a PRQL expression string into an ast.Expr AST node.
+func ParseExpr(input string) (ast.Expr, error) {
+	tokens, err := lexer.TokenizeAll(input)
 	if err != nil {
 		return nil, err
 	}
 	if len(tokens) == 0 {
-		return nil, &ParseError{Pos: Pos{Line: 1, Column: 1}, Msg: "empty expression"}
+		return nil, &ParseError{Pos: token.Pos{Line: 1, Column: 1}, Msg: "empty expression"}
 	}
 	p := NewParser(tokens)
 	expr, err := p.ParseExpression(precLowest)
 	if err != nil {
 		return nil, err
 	}
-	if p.cur().Type != TokenEOF {
+	if p.cur().Type != token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("unexpected extra token %q", p.cur().Literal)}
 	}
 	return expr, nil
 }
 
 // ParseExpression parses an expression using Pratt top-down operator precedence.
-func (p *Parser) ParseExpression(precedence int) (Expr, error) {
+func (p *Parser) ParseExpression(precedence int) (ast.Expr, error) {
 	p.depth++
 	defer func() { p.depth-- }()
 	if p.depth > maxExprDepth {
@@ -122,7 +126,7 @@ func (p *Parser) ParseExpression(precedence int) (Expr, error) {
 	}
 
 	tok := p.cur()
-	if tok.Type == TokenEOF {
+	if tok.Type == token.TokenEOF {
 		return nil, &ParseError{Pos: tok.Pos, Msg: "unexpected end of expression"}
 	}
 
@@ -131,7 +135,7 @@ func (p *Parser) ParseExpression(precedence int) (Expr, error) {
 		return nil, err
 	}
 
-	for p.cur().Type != TokenEOF && precedence < p.curPrecedence() {
+	for p.cur().Type != token.TokenEOF && precedence < p.curPrecedence() {
 		left, err = p.parseInfix(left)
 		if err != nil {
 			return nil, err
@@ -141,15 +145,15 @@ func (p *Parser) ParseExpression(precedence int) (Expr, error) {
 	return left, nil
 }
 
-func (p *Parser) parsePrefix() (Expr, error) {
+func (p *Parser) parsePrefix() (ast.Expr, error) {
 	tok := p.cur()
 
 	switch tok.Type {
-	case TokenNumber, TokenString, TokenDate, TokenBlob:
+	case token.TokenNumber, token.TokenString, token.TokenDate, token.TokenBlob:
 		p.advance()
-		return &LiteralExpr{Type: tok.Type, Value: tok.Literal, Position: tok.Pos}, nil
+		return &ast.LiteralExpr{Type: tok.Type, Value: tok.Literal, Position: tok.Pos}, nil
 
-	case TokenParam:
+	case token.TokenParam:
 		p.advance()
 		index := 1
 		if len(tok.Literal) > 1 {
@@ -157,16 +161,16 @@ func (p *Parser) parsePrefix() (Expr, error) {
 				index = idx
 			}
 		}
-		return &ParamExpr{Index: index, Position: tok.Pos}, nil
+		return &ast.ParamExpr{Index: index, Position: tok.Pos}, nil
 
-	case TokenIdentifier:
+	case token.TokenIdentifier:
 		p.advance()
-		return &IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
+		return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
 
-	case TokenKeyword:
+	case token.TokenKeyword:
 		if tok.Literal == "true" || tok.Literal == "false" || tok.Literal == "null" {
 			p.advance()
-			return &LiteralExpr{Type: TokenKeyword, Value: tok.Literal, Position: tok.Pos}, nil
+			return &ast.LiteralExpr{Type: token.TokenKeyword, Value: tok.Literal, Position: tok.Pos}, nil
 		}
 		if tok.Literal == "not" {
 			p.advance()
@@ -174,25 +178,29 @@ func (p *Parser) parsePrefix() (Expr, error) {
 			if err != nil {
 				return nil, err
 			}
-			return &UnaryExpr{Op: TokenNot, Expr: sub, Position: tok.Pos}, nil
+			return &ast.UnaryExpr{Op: token.TokenNot, Expr: sub, Position: tok.Pos}, nil
+		}
+		if tok.Literal == "this" || tok.Literal == "that" {
+			p.advance()
+			return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
 		}
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal)}
 
-	case TokenMinus, TokenNot:
+	case token.TokenMinus, token.TokenNot:
 		p.advance()
 		sub, err := p.ParseExpression(precUnary)
 		if err != nil {
 			return nil, err
 		}
-		return &UnaryExpr{Op: tok.Type, Expr: sub, Position: tok.Pos}, nil
+		return &ast.UnaryExpr{Op: tok.Type, Expr: sub, Position: tok.Pos}, nil
 
-	case TokenLParen:
+	case token.TokenLParen:
 		p.advance()
 		sub, err := p.ParseExpression(precLowest)
 		if err != nil {
 			return nil, err
 		}
-		if p.cur().Type != TokenRParen {
+		if p.cur().Type != token.TokenRParen {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected closing parenthesis ')'"}
 		}
 		p.advance()
@@ -203,20 +211,20 @@ func (p *Parser) parsePrefix() (Expr, error) {
 	}
 }
 
-func (p *Parser) parseInfix(left Expr) (Expr, error) {
+func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	tok := p.cur()
 
 	switch tok.Type {
-	case TokenDot:
+	case token.TokenDot:
 		p.advance()
-		if p.cur().Type != TokenIdentifier {
+		if p.cur().Type != token.TokenIdentifier {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		identTok := p.advance()
-		return &FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
+		return &ast.FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
 
-	case TokenLParen:
-		ident, ok := left.(*IdentExpr)
+	case token.TokenLParen:
+		ident, ok := left.(*ast.IdentExpr)
 		if !ok {
 			return nil, &ParseError{Pos: tok.Pos, Msg: "expected function identifier before '('"}
 		}
@@ -225,21 +233,21 @@ func (p *Parser) parseInfix(left Expr) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &CallExpr{Func: ident.Name, Args: args, Position: ident.Pos()}, nil
+		return &ast.CallExpr{Func: ident.Name, Args: args, Position: ident.Pos()}, nil
 
-	case TokenKeyword:
+	case token.TokenKeyword:
 		if tok.Literal == "is" {
 			isPos := p.advance().Pos // consume 'is'
 			not := false
-			if p.cur().Type == TokenKeyword && p.cur().Literal == "not" {
+			if p.cur().Type == token.TokenKeyword && p.cur().Literal == "not" {
 				p.advance() // consume 'not'
 				not = true
 			}
-			if p.cur().Type != TokenKeyword || p.cur().Literal != "null" {
+			if p.cur().Type != token.TokenKeyword || p.cur().Literal != "null" {
 				return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'null' after 'is'"}
 			}
 			p.advance() // consume 'null'
-			return &IsNullExpr{Expr: left, Not: not, Position: isPos}, nil
+			return &ast.IsNullExpr{Expr: left, Not: not, Position: isPos}, nil
 		}
 		fallthrough
 
@@ -249,22 +257,22 @@ func (p *Parser) parseInfix(left Expr) (Expr, error) {
 		opType := opTok.Type
 		switch opTok.Literal {
 		case "or":
-			opType = TokenOr
+			opType = token.TokenOr
 		case "and":
-			opType = TokenAnd
+			opType = token.TokenAnd
 		}
 		prec := p.precedenceOf(opTok)
 		right, err := p.ParseExpression(prec)
 		if err != nil {
 			return nil, err
 		}
-		return &BinaryExpr{Left: left, Op: opType, Right: right, Position: opTok.Pos}, nil
+		return &ast.BinaryExpr{Left: left, Op: opType, Right: right, Position: opTok.Pos}, nil
 	}
 }
 
-func (p *Parser) parseCallArgs() ([]Expr, error) {
-	var args []Expr
-	if p.cur().Type == TokenRParen {
+func (p *Parser) parseCallArgs() ([]ast.Expr, error) {
+	var args []ast.Expr
+	if p.cur().Type == token.TokenRParen {
 		p.advance()
 		return args, nil
 	}
@@ -276,11 +284,11 @@ func (p *Parser) parseCallArgs() ([]Expr, error) {
 		}
 		args = append(args, arg)
 
-		if p.cur().Type == TokenComma {
+		if p.cur().Type == token.TokenComma {
 			p.advance()
 			continue
 		}
-		if p.cur().Type == TokenRParen {
+		if p.cur().Type == token.TokenRParen {
 			p.advance()
 			break
 		}

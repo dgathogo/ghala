@@ -1,8 +1,11 @@
-package prql
+package parser
 
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join
@@ -21,29 +24,29 @@ func TestParsePipelineBasic(t *testing.T) {
 		t.Fatalf("expected 3 transforms, got %d", len(stmt.Transforms))
 	}
 
-	// Transform 0: Filter
-	filter, ok := stmt.Transforms[0].(*FilterTransform)
+	// ast.Transform 0: Filter
+	filter, ok := stmt.Transforms[0].(*ast.FilterTransform)
 	if !ok {
-		t.Fatalf("expected FilterTransform, got %T", stmt.Transforms[0])
+		t.Fatalf("expected ast.FilterTransform, got %T", stmt.Transforms[0])
 	}
-	bin, ok := filter.Predicate.(*BinaryExpr)
-	if !ok || bin.Op != TokenEq {
+	bin, ok := filter.Predicate.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenEq {
 		t.Errorf("expected == predicate, got %v", filter.Predicate)
 	}
 
-	// Transform 1: Select
-	sel, ok := stmt.Transforms[1].(*SelectTransform)
+	// ast.Transform 1: Select
+	sel, ok := stmt.Transforms[1].(*ast.SelectTransform)
 	if !ok {
-		t.Fatalf("expected SelectTransform, got %T", stmt.Transforms[1])
+		t.Fatalf("expected ast.SelectTransform, got %T", stmt.Transforms[1])
 	}
 	if len(sel.Fields) != 3 {
 		t.Errorf("expected 3 select fields, got %d", len(sel.Fields))
 	}
 
-	// Transform 2: Take
-	take, ok := stmt.Transforms[2].(*TakeTransform)
+	// ast.Transform 2: Take
+	take, ok := stmt.Transforms[2].(*ast.TakeTransform)
 	if !ok {
-		t.Fatalf("expected TakeTransform, got %T", stmt.Transforms[2])
+		t.Fatalf("expected ast.TakeTransform, got %T", stmt.Transforms[2])
 	}
 	if take.Limit != 10 {
 		t.Errorf("expected limit 10, got %d", take.Limit)
@@ -87,9 +90,9 @@ take 5
 	}
 
 	// Derive
-	derive, ok := stmt.Transforms[0].(*DeriveTransform)
+	derive, ok := stmt.Transforms[0].(*ast.DeriveTransform)
 	if !ok {
-		t.Fatalf("expected DeriveTransform, got %T", stmt.Transforms[0])
+		t.Fatalf("expected ast.DeriveTransform, got %T", stmt.Transforms[0])
 	}
 	if len(derive.Assignments) != 2 {
 		t.Fatalf("expected 2 assignments, got %d", len(derive.Assignments))
@@ -99,9 +102,9 @@ take 5
 	}
 
 	// Sort
-	sort, ok := stmt.Transforms[1].(*SortTransform)
+	sort, ok := stmt.Transforms[1].(*ast.SortTransform)
 	if !ok {
-		t.Fatalf("expected SortTransform, got %T", stmt.Transforms[1])
+		t.Fatalf("expected ast.SortTransform, got %T", stmt.Transforms[1])
 	}
 	if len(sort.Fields) != 2 {
 		t.Fatalf("expected 2 sort fields, got %d", len(sort.Fields))
@@ -126,17 +129,17 @@ func TestParsePipelineSingleItems(t *testing.T) {
 		t.Fatalf("expected 4 transforms, got %d", len(stmt.Transforms))
 	}
 
-	sel, ok := stmt.Transforms[0].(*SelectTransform)
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
 	if !ok || len(sel.Fields) != 1 {
 		t.Fatalf("select transform mismatch: %v", stmt.Transforms[0])
 	}
 
-	derive, ok := stmt.Transforms[1].(*DeriveTransform)
+	derive, ok := stmt.Transforms[1].(*ast.DeriveTransform)
 	if !ok || len(derive.Assignments) != 1 || derive.Assignments[0].Name != "total" {
 		t.Fatalf("derive transform mismatch: %v", stmt.Transforms[1])
 	}
 
-	sort, ok := stmt.Transforms[2].(*SortTransform)
+	sort, ok := stmt.Transforms[2].(*ast.SortTransform)
 	if !ok || len(sort.Fields) != 1 || !sort.Fields[0].Desc {
 		t.Fatalf("sort transform mismatch: %v", stmt.Transforms[2])
 	}
@@ -157,9 +160,9 @@ select { id, name, profiles.bio }
 		t.Fatalf("expected 2 transforms, got %d", len(stmt.Transforms))
 	}
 
-	join, ok := stmt.Transforms[0].(*JoinTransform)
+	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
 	if !ok {
-		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+		t.Fatalf("expected ast.JoinTransform, got %T", stmt.Transforms[0])
 	}
 	if join.Table != "profiles" {
 		t.Errorf("got join table %q, want 'profiles'", join.Table)
@@ -169,6 +172,31 @@ select { id, name, profiles.bio }
 	}
 	if join.On == nil {
 		t.Errorf("expected join on predicate, got nil")
+	}
+}
+
+func TestParsePipelineJoinThisThat(t *testing.T) {
+	input := `from users | join profiles [on: this.id == that.user_id, side: left]`
+	stmt, err := ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
+	if !ok {
+		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	}
+	bin, ok := join.On.(*ast.BinaryExpr)
+	if !ok {
+		t.Fatalf("expected BinaryExpr, got %T", join.On)
+	}
+	left, ok := bin.Left.(*ast.FieldAccessExpr)
+	if !ok {
+		t.Fatalf("expected FieldAccessExpr, got %T", bin.Left)
+	}
+	parent, ok := left.Parent.(*ast.IdentExpr)
+	if !ok || parent.Name != "this" || left.Field != "id" {
+		t.Errorf("left = %#v, want this.id", bin.Left)
 	}
 }
 

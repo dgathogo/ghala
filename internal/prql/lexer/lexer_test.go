@@ -1,8 +1,10 @@
-package prql
+package lexer
 
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 func TestLexerPipelineInline(t *testing.T) {
@@ -13,30 +15,30 @@ func TestLexerPipelineInline(t *testing.T) {
 	}
 
 	expected := []struct {
-		typ TokenType
+		typ token.Type
 		lit string
 	}{
-		{TokenKeyword, "from"},
-		{TokenIdentifier, "users"},
-		{TokenPipe, "|"},
-		{TokenKeyword, "filter"},
-		{TokenIdentifier, "status"},
-		{TokenEq, "=="},
-		{TokenString, "active"},
-		{TokenPipe, "|"},
-		{TokenKeyword, "select"},
-		{TokenLBrace, "{"},
-		{TokenIdentifier, "id"},
-		{TokenComma, ","},
-		{TokenIdentifier, "name"},
-		{TokenComma, ","},
-		{TokenIdentifier, "location"},
-		{TokenDot, "."},
-		{TokenIdentifier, "city"},
-		{TokenRBrace, "}"},
-		{TokenPipe, "|"},
-		{TokenKeyword, "take"},
-		{TokenNumber, "10"},
+		{token.TokenKeyword, "from"},
+		{token.TokenIdentifier, "users"},
+		{token.TokenPipe, "|"},
+		{token.TokenKeyword, "filter"},
+		{token.TokenIdentifier, "status"},
+		{token.TokenEq, "=="},
+		{token.TokenString, "active"},
+		{token.TokenPipe, "|"},
+		{token.TokenKeyword, "select"},
+		{token.TokenLBrace, "{"},
+		{token.TokenIdentifier, "id"},
+		{token.TokenComma, ","},
+		{token.TokenIdentifier, "name"},
+		{token.TokenComma, ","},
+		{token.TokenIdentifier, "location"},
+		{token.TokenDot, "."},
+		{token.TokenIdentifier, "city"},
+		{token.TokenRBrace, "}"},
+		{token.TokenPipe, "|"},
+		{token.TokenKeyword, "take"},
+		{token.TokenNumber, "10"},
 	}
 
 	if len(tokens) != len(expected) {
@@ -61,11 +63,12 @@ func TestLexerPipelineMultiline(t *testing.T) {
 	}
 
 	// In multiline pipeline outside brackets, newlines separate transforms
-	expectedTypes := []TokenType{
-		TokenKeyword, TokenIdentifier, TokenNewline,
-		TokenKeyword, TokenIdentifier, TokenEq, TokenString, TokenNewline,
-		TokenKeyword, TokenLBrace, TokenIdentifier, TokenComma, TokenIdentifier, TokenRBrace, TokenNewline,
-		TokenKeyword, TokenNumber,
+	expectedTypes := []token.Type{
+		token.TokenKeyword, token.TokenIdentifier, token.TokenNewline,
+		token.TokenKeyword, token.TokenIdentifier, token.TokenEq, token.TokenString, token.TokenNewline,
+		token.TokenKeyword, token.TokenLBrace, token.TokenIdentifier, token.TokenComma,
+		token.TokenIdentifier, token.TokenRBrace, token.TokenNewline,
+		token.TokenKeyword, token.TokenNumber,
 	}
 
 	if len(tokens) != len(expectedTypes) {
@@ -153,16 +156,16 @@ from users | filter id == $1 | delete
 	hasInsert := false
 
 	for _, tok := range tokens {
-		if tok.Type == TokenParam && tok.Literal == "$1" {
+		if tok.Type == token.TokenParam && tok.Literal == "$1" {
 			hasParam = true
 		}
-		if tok.Type == TokenKeyword && tok.Literal == "update" {
+		if tok.Type == token.TokenKeyword && tok.Literal == "update" {
 			hasUpdate = true
 		}
-		if tok.Type == TokenKeyword && tok.Literal == "delete" {
+		if tok.Type == token.TokenKeyword && tok.Literal == "delete" {
 			hasDelete = true
 		}
-		if tok.Type == TokenKeyword && tok.Literal == "insert" {
+		if tok.Type == token.TokenKeyword && tok.Literal == "insert" {
 			hasInsert = true
 		}
 	}
@@ -180,13 +183,13 @@ func TestLexerOperatorsAndLiterals(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	expectedTypes := []TokenType{
-		TokenEq, TokenNeq, TokenLte, TokenGte, TokenLt, TokenGt,
-		TokenAssign, TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
-		TokenAnd, TokenOr, TokenNot,
-		TokenDate, TokenDate,
-		TokenNumber, TokenNumber,
-		TokenBlob,
+	expectedTypes := []token.Type{
+		token.TokenEq, token.TokenNeq, token.TokenLte, token.TokenGte, token.TokenLt, token.TokenGt,
+		token.TokenAssign, token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
+		token.TokenAnd, token.TokenOr, token.TokenNot,
+		token.TokenDate, token.TokenDate,
+		token.TokenNumber, token.TokenNumber,
+		token.TokenBlob,
 	}
 
 	if len(tokens) != len(expectedTypes) {
@@ -237,7 +240,7 @@ func TestLexerPositions(t *testing.T) {
 	}
 
 	tok3, _ := l.NextToken()
-	if tok3.Type != TokenNewline {
+	if tok3.Type != token.TokenNewline {
 		t.Errorf("tok3 newline mismatch: %v", tok3)
 	}
 
@@ -248,8 +251,8 @@ func TestLexerPositions(t *testing.T) {
 }
 
 func TestAllTokenTypesString(t *testing.T) {
-	for i := uint8(0); i <= uint8(TokenNot)+2; i++ {
-		str := TokenType(i).String()
+	for i := uint8(0); i <= uint8(token.TokenNot)+2; i++ {
+		str := token.Type(i).String()
 		if str == "" {
 			t.Errorf("token type %d has empty string", i)
 		}
@@ -262,7 +265,7 @@ func TestLexerStringEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(tokens) != 1 || tokens[0].Type != TokenString {
+	if len(tokens) != 1 || tokens[0].Type != token.TokenString {
 		t.Fatalf("unexpected tokens: %v", tokens)
 	}
 	expected := "hello\nworld\t\r\\'\""
@@ -274,20 +277,20 @@ func TestLexerStringEscapes(t *testing.T) {
 func TestLexerEdgeCases(t *testing.T) {
 	// Single '&' is illegal
 	toks, err := TokenizeAll("&")
-	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
-		t.Errorf("expected TokenIllegal for '&', got %v, err: %v", toks, err)
+	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
+		t.Errorf("expected token.TokenIllegal for '&', got %v, err: %v", toks, err)
 	}
 
 	// Single '$' without digits is illegal
 	toks, err = TokenizeAll("$")
-	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
-		t.Errorf("expected TokenIllegal for '$', got %v, err: %v", toks, err)
+	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
+		t.Errorf("expected token.TokenIllegal for '$', got %v, err: %v", toks, err)
 	}
 
 	// Unknown character (e.g. ~)
 	toks, err = TokenizeAll("~")
-	if err != nil || len(toks) != 1 || toks[0].Type != TokenIllegal {
-		t.Errorf("expected TokenIllegal for '~', got %v, err: %v", toks, err)
+	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
+		t.Errorf("expected token.TokenIllegal for '~', got %v, err: %v", toks, err)
 	}
 
 	// Closing brackets without opening

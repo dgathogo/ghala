@@ -1,12 +1,12 @@
-package prql
+package token
 
 import "fmt"
 
-// TokenType enumerates PRQL and extended DDL/DML token types.
-type TokenType uint8
+// Type enumerates PRQL and extended DDL/DML token types.
+type Type uint8
 
 const (
-	TokenEOF TokenType = iota
+	TokenEOF Type = iota
 	TokenIllegal
 	TokenNewline
 
@@ -62,7 +62,7 @@ func (p Pos) String() string {
 
 // Token represents a lexical token with its type, string literal, and position.
 type Token struct {
-	Type    TokenType
+	Type    Type
 	Literal string
 	Pos     Pos
 }
@@ -71,8 +71,8 @@ func (t Token) String() string {
 	return fmt.Sprintf("Token(%s, %q, %s)", t.Type, t.Literal, t.Pos)
 }
 
-// String returns a human-readable name for the TokenType.
-func (t TokenType) String() string {
+// String returns a human-readable name for the Type.
+func (t Type) String() string {
 	switch t {
 	case TokenEOF:
 		return "EOF"
@@ -145,7 +145,7 @@ func (t TokenType) String() string {
 	case TokenNot:
 		return "NOT"
 	default:
-		return fmt.Sprintf("TokenType(%d)", uint8(t))
+		return fmt.Sprintf("Type(%d)", uint8(t))
 	}
 }
 
@@ -194,10 +194,14 @@ var keywords = map[string]bool{
 	"null":  true,
 	"as":    true,
 	"is":    true,
+
+	// Relation qualifiers
+	"this": true,
+	"that": true,
 }
 
 // LookupKeyword returns TokenKeyword if the literal is a keyword, else TokenIdentifier.
-func LookupKeyword(ident string) TokenType {
+func LookupKeyword(ident string) Type {
 	if keywords[ident] {
 		return TokenKeyword
 	}

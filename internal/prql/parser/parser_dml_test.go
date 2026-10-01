@@ -1,8 +1,10 @@
-package prql
+package parser
 
 import (
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
 )
 
 // Tests Extended DML: insert, pipeline update, pipeline delete
@@ -14,9 +16,9 @@ func TestParseInsertSingleRow(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	ins, ok := stmt.(*InsertStmt)
+	ins, ok := stmt.(*ast.InsertStmt)
 	if !ok {
-		t.Fatalf("expected *InsertStmt, got %T", stmt)
+		t.Fatalf("expected *ast.InsertStmt, got %T", stmt)
 	}
 
 	if ins.Table != "users" {
@@ -30,10 +32,10 @@ func TestParseInsertSingleRow(t *testing.T) {
 	if len(fields) != 3 {
 		t.Fatalf("expected 3 fields, got %d", len(fields))
 	}
-	if _, ok := fields["id"].(*ParamExpr); !ok {
+	if _, ok := fields["id"].(*ast.ParamExpr); !ok {
 		t.Errorf("expected param for id, got %T", fields["id"])
 	}
-	nameLit, ok := fields["name"].(*LiteralExpr)
+	nameLit, ok := fields["name"].(*ast.LiteralExpr)
 	if !ok || nameLit.Value != "Alice" {
 		t.Errorf("expected string 'Alice' for name, got %v", fields["name"])
 	}
@@ -51,18 +53,18 @@ insert users [
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	ins, ok := stmt.(*InsertStmt)
+	ins, ok := stmt.(*ast.InsertStmt)
 	if !ok {
-		t.Fatalf("expected *InsertStmt, got %T", stmt)
+		t.Fatalf("expected *ast.InsertStmt, got %T", stmt)
 	}
 
 	if len(ins.Rows) != 2 {
 		t.Fatalf("expected 2 rows, got %d", len(ins.Rows))
 	}
-	if ins.Rows[0].Fields["name"].(*LiteralExpr).Value != "Alice" {
+	if ins.Rows[0].Fields["name"].(*ast.LiteralExpr).Value != "Alice" {
 		t.Errorf("row 0 name mismatch: %v", ins.Rows[0].Fields["name"])
 	}
-	if ins.Rows[1].Fields["name"].(*LiteralExpr).Value != "Bob" {
+	if ins.Rows[1].Fields["name"].(*ast.LiteralExpr).Value != "Bob" {
 		t.Errorf("row 1 name mismatch: %v", ins.Rows[1].Fields["name"])
 	}
 }
@@ -74,9 +76,9 @@ func TestParseUpdatePipeline(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	upd, ok := stmt.(*UpdateStmt)
+	upd, ok := stmt.(*ast.UpdateStmt)
 	if !ok {
-		t.Fatalf("expected *UpdateStmt, got %T", stmt)
+		t.Fatalf("expected *ast.UpdateStmt, got %T", stmt)
 	}
 
 	if upd.Source.Source != "users" {
@@ -101,9 +103,9 @@ func TestParseDeletePipeline(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	del, ok := stmt.(*DeleteStmt)
+	del, ok := stmt.(*ast.DeleteStmt)
 	if !ok {
-		t.Fatalf("expected *DeleteStmt, got %T", stmt)
+		t.Fatalf("expected *ast.DeleteStmt, got %T", stmt)
 	}
 
 	if del.Source.Source != "users" {
@@ -119,7 +121,7 @@ func TestParseDeletePipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error on unconditional delete: %v", err)
 	}
-	del2, ok := stmt2.(*DeleteStmt)
+	del2, ok := stmt2.(*ast.DeleteStmt)
 	if !ok || len(del2.Source.Transforms) != 0 {
 		t.Fatalf("expected delete without transforms, got %v", stmt2)
 	}
@@ -131,8 +133,8 @@ func TestParseStatementUnified(t *testing.T) {
 	if err != nil || stmt == nil {
 		t.Fatalf("expected DDL stmt, got %v, err: %v", stmt, err)
 	}
-	if _, ok := stmt.(*CreateTableStmt); !ok {
-		t.Errorf("expected *CreateTableStmt, got %T", stmt)
+	if _, ok := stmt.(*ast.CreateTableStmt); !ok {
+		t.Errorf("expected *ast.CreateTableStmt, got %T", stmt)
 	}
 
 	// Insert
@@ -140,8 +142,8 @@ func TestParseStatementUnified(t *testing.T) {
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Insert stmt, got %v, err: %v", stmt, err)
 	}
-	if _, ok := stmt.(*InsertStmt); !ok {
-		t.Errorf("expected *InsertStmt, got %T", stmt)
+	if _, ok := stmt.(*ast.InsertStmt); !ok {
+		t.Errorf("expected *ast.InsertStmt, got %T", stmt)
 	}
 
 	// Update
@@ -149,8 +151,8 @@ func TestParseStatementUnified(t *testing.T) {
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Update stmt, got %v, err: %v", stmt, err)
 	}
-	if _, ok := stmt.(*UpdateStmt); !ok {
-		t.Errorf("expected *UpdateStmt, got %T", stmt)
+	if _, ok := stmt.(*ast.UpdateStmt); !ok {
+		t.Errorf("expected *ast.UpdateStmt, got %T", stmt)
 	}
 
 	// Delete
@@ -158,8 +160,8 @@ func TestParseStatementUnified(t *testing.T) {
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Delete stmt, got %v, err: %v", stmt, err)
 	}
-	if _, ok := stmt.(*DeleteStmt); !ok {
-		t.Errorf("expected *DeleteStmt, got %T", stmt)
+	if _, ok := stmt.(*ast.DeleteStmt); !ok {
+		t.Errorf("expected *ast.DeleteStmt, got %T", stmt)
 	}
 
 	// Query
@@ -167,8 +169,8 @@ func TestParseStatementUnified(t *testing.T) {
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Pipeline stmt, got %v, err: %v", stmt, err)
 	}
-	if _, ok := stmt.(*PipelineStmt); !ok {
-		t.Errorf("expected *PipelineStmt, got %T", stmt)
+	if _, ok := stmt.(*ast.PipelineStmt); !ok {
+		t.Errorf("expected *ast.PipelineStmt, got %T", stmt)
 	}
 }
 
@@ -206,15 +208,15 @@ func TestParseAdminStatements(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    string
-		validate func(t *testing.T, stmt Statement)
+		validate func(t *testing.T, stmt ast.Statement)
 	}{
 		{
 			name:  "checkpoint",
 			input: "checkpoint",
-			validate: func(t *testing.T, stmt Statement) {
-				cp, ok := stmt.(*CheckpointStmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				cp, ok := stmt.(*ast.CheckpointStmt)
 				if !ok {
-					t.Fatalf("expected *CheckpointStmt, got %T", stmt)
+					t.Fatalf("expected *ast.CheckpointStmt, got %T", stmt)
 				}
 				if cp.Pos().Line != 1 {
 					t.Errorf("unexpected position line: %d", cp.Pos().Line)
@@ -224,10 +226,10 @@ func TestParseAdminStatements(t *testing.T) {
 		{
 			name:  "flush indexes",
 			input: "flush indexes",
-			validate: func(t *testing.T, stmt Statement) {
-				fl, ok := stmt.(*FlushStmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				fl, ok := stmt.(*ast.FlushStmt)
 				if !ok {
-					t.Fatalf("expected *FlushStmt, got %T", stmt)
+					t.Fatalf("expected *ast.FlushStmt, got %T", stmt)
 				}
 				if fl.Target != "indexes" {
 					t.Errorf("expected target 'indexes', got %q", fl.Target)
@@ -237,10 +239,10 @@ func TestParseAdminStatements(t *testing.T) {
 		{
 			name:  "flush",
 			input: "flush",
-			validate: func(t *testing.T, stmt Statement) {
-				fl, ok := stmt.(*FlushStmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				fl, ok := stmt.(*ast.FlushStmt)
 				if !ok {
-					t.Fatalf("expected *FlushStmt, got %T", stmt)
+					t.Fatalf("expected *ast.FlushStmt, got %T", stmt)
 				}
 				if fl.Target != "" {
 					t.Errorf("expected empty target, got %q", fl.Target)
@@ -250,27 +252,27 @@ func TestParseAdminStatements(t *testing.T) {
 		{
 			name:  "begin",
 			input: "begin",
-			validate: func(t *testing.T, stmt Statement) {
-				if _, ok := stmt.(*BeginStmt); !ok {
-					t.Fatalf("expected *BeginStmt, got %T", stmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				if _, ok := stmt.(*ast.BeginStmt); !ok {
+					t.Fatalf("expected *ast.BeginStmt, got %T", stmt)
 				}
 			},
 		},
 		{
 			name:  "commit",
 			input: "commit",
-			validate: func(t *testing.T, stmt Statement) {
-				if _, ok := stmt.(*CommitStmt); !ok {
-					t.Fatalf("expected *CommitStmt, got %T", stmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				if _, ok := stmt.(*ast.CommitStmt); !ok {
+					t.Fatalf("expected *ast.CommitStmt, got %T", stmt)
 				}
 			},
 		},
 		{
 			name:  "rollback",
 			input: "rollback",
-			validate: func(t *testing.T, stmt Statement) {
-				if _, ok := stmt.(*RollbackStmt); !ok {
-					t.Fatalf("expected *RollbackStmt, got %T", stmt)
+			validate: func(t *testing.T, stmt ast.Statement) {
+				if _, ok := stmt.(*ast.RollbackStmt); !ok {
+					t.Fatalf("expected *ast.RollbackStmt, got %T", stmt)
 				}
 			},
 		},
@@ -293,7 +295,7 @@ func TestParseAdminStatements(t *testing.T) {
 // are tolerated. Non-separator tokens must always parse or error — never drop.
 func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
 	// Separator-only and comment-only inputs legitimately yield zero statements.
-	// Note "||" is a single TokenOr (logical OR), not two pipes, so it is NOT a
+	// Note "||" is a single token.TokenOr (logical OR), not two pipes, so it is NOT a
 	// separator — it belongs in the rejected list below.
 	for _, input := range []string{"", "   ", "\n\n", "# just a comment", "|", "| | |", "\n|\n"} {
 		stmts, err := ParseStatements(input)

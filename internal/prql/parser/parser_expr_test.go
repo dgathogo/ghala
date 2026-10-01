@@ -1,9 +1,12 @@
-package prql
+package parser
 
 import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 func TestParseExprLiteralsAndIdents(t *testing.T) {
@@ -32,25 +35,25 @@ func TestParseExprLiteralsAndIdents(t *testing.T) {
 			}
 			switch tt.wantType {
 			case "number", "string", "date", "bool", "null":
-				lit, ok := expr.(*LiteralExpr)
+				lit, ok := expr.(*ast.LiteralExpr)
 				if !ok {
-					t.Fatalf("expected *LiteralExpr, got %T", expr)
+					t.Fatalf("expected *ast.LiteralExpr, got %T", expr)
 				}
 				if lit.Value != tt.wantVal {
 					t.Errorf("got value %q, want %q", lit.Value, tt.wantVal)
 				}
 			case "param":
-				param, ok := expr.(*ParamExpr)
+				param, ok := expr.(*ast.ParamExpr)
 				if !ok {
-					t.Fatalf("expected *ParamExpr, got %T", expr)
+					t.Fatalf("expected *ast.ParamExpr, got %T", expr)
 				}
 				if param.Index != 1 {
 					t.Errorf("got index %d, want 1", param.Index)
 				}
 			case "ident":
-				ident, ok := expr.(*IdentExpr)
+				ident, ok := expr.(*ast.IdentExpr)
 				if !ok {
-					t.Fatalf("expected *IdentExpr, got %T", expr)
+					t.Fatalf("expected *ast.IdentExpr, got %T", expr)
 				}
 				if ident.Name != tt.wantVal {
 					t.Errorf("got name %q, want %q", ident.Name, tt.wantVal)
@@ -63,11 +66,11 @@ func TestParseExprLiteralsAndIdents(t *testing.T) {
 func TestParseExprPrefix(t *testing.T) {
 	tests := []struct {
 		input  string
-		wantOp TokenType
+		wantOp token.Type
 	}{
-		{"-x", TokenMinus},
-		{"!active", TokenNot},
-		{"not active", TokenNot},
+		{"-x", token.TokenMinus},
+		{"!active", token.TokenNot},
+		{"not active", token.TokenNot},
 	}
 
 	for _, tt := range tests {
@@ -76,9 +79,9 @@ func TestParseExprPrefix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			unary, ok := expr.(*UnaryExpr)
+			unary, ok := expr.(*ast.UnaryExpr)
 			if !ok {
-				t.Fatalf("expected *UnaryExpr, got %T", expr)
+				t.Fatalf("expected *ast.UnaryExpr, got %T", expr)
 			}
 			if unary.Op != tt.wantOp {
 				t.Errorf("got op %v, want %v", unary.Op, tt.wantOp)
@@ -93,12 +96,12 @@ func TestParseExprPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok := expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenPlus {
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenPlus {
 		t.Fatalf("top op should be +, got %T (%v)", expr, bin)
 	}
-	rightBin, ok := bin.Right.(*BinaryExpr)
-	if !ok || rightBin.Op != TokenStar {
+	rightBin, ok := bin.Right.(*ast.BinaryExpr)
+	if !ok || rightBin.Op != token.TokenStar {
 		t.Fatalf("right op should be *, got %T (%v)", bin.Right, rightBin)
 	}
 
@@ -107,15 +110,15 @@ func TestParseExprPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok = expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenAnd {
-		t.Fatalf("top op should be TokenAnd, got %T (%v)", expr, bin)
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenAnd {
+		t.Fatalf("top op should be token.TokenAnd, got %T (%v)", expr, bin)
 	}
-	if _, ok := bin.Left.(*BinaryExpr); !ok {
-		t.Fatalf("left should be BinaryExpr, got %T", bin.Left)
+	if _, ok := bin.Left.(*ast.BinaryExpr); !ok {
+		t.Fatalf("left should be ast.BinaryExpr, got %T", bin.Left)
 	}
-	if _, ok := bin.Right.(*BinaryExpr); !ok {
-		t.Fatalf("right should be BinaryExpr, got %T", bin.Right)
+	if _, ok := bin.Right.(*ast.BinaryExpr); !ok {
+		t.Fatalf("right should be ast.BinaryExpr, got %T", bin.Right)
 	}
 
 	// a and b or c and d => ((a and b) or (c and d))
@@ -123,9 +126,9 @@ func TestParseExprPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok = expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenOr {
-		t.Fatalf("top op should be TokenOr, got %T (%v)", expr, bin)
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenOr {
+		t.Fatalf("top op should be token.TokenOr, got %T (%v)", expr, bin)
 	}
 
 	// (a + b) * c => ((a + b) * c)
@@ -133,12 +136,12 @@ func TestParseExprPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok = expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenStar {
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenStar {
 		t.Fatalf("top op should be *, got %T (%v)", expr, bin)
 	}
-	if _, ok := bin.Left.(*BinaryExpr); !ok {
-		t.Fatalf("left should be BinaryExpr, got %T", bin.Left)
+	if _, ok := bin.Left.(*ast.BinaryExpr); !ok {
+		t.Fatalf("left should be ast.BinaryExpr, got %T", bin.Left)
 	}
 }
 
@@ -148,14 +151,14 @@ func TestParseExprDotNotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	fa, ok := expr.(*FieldAccessExpr)
+	fa, ok := expr.(*ast.FieldAccessExpr)
 	if !ok {
-		t.Fatalf("expected *FieldAccessExpr, got %T", expr)
+		t.Fatalf("expected *ast.FieldAccessExpr, got %T", expr)
 	}
 	if fa.Field != "zip" {
 		t.Errorf("got field %q, want 'zip'", fa.Field)
 	}
-	parentIdent, ok := fa.Parent.(*IdentExpr)
+	parentIdent, ok := fa.Parent.(*ast.IdentExpr)
 	if !ok || parentIdent.Name != "location" {
 		t.Errorf("parent mismatch: %v", fa.Parent)
 	}
@@ -165,15 +168,15 @@ func TestParseExprDotNotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	bin, ok := expr.(*BinaryExpr)
-	if !ok || bin.Op != TokenEq {
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenEq {
 		t.Fatalf("expected == binary expr, got %v", expr)
 	}
-	fa2, ok := bin.Left.(*FieldAccessExpr)
+	fa2, ok := bin.Left.(*ast.FieldAccessExpr)
 	if !ok || fa2.Field != "city" {
 		t.Fatalf("expected field city, got %v", bin.Left)
 	}
-	fa1, ok := fa2.Parent.(*FieldAccessExpr)
+	fa1, ok := fa2.Parent.(*ast.FieldAccessExpr)
 	if !ok || fa1.Field != "location" {
 		t.Fatalf("expected field location, got %v", fa2.Parent)
 	}
@@ -185,7 +188,7 @@ func TestParseExprCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	call, ok := expr.(*CallExpr)
+	call, ok := expr.(*ast.CallExpr)
 	if !ok || call.Func != "count" || len(call.Args) != 0 {
 		t.Fatalf("expected count(), got %v", expr)
 	}
@@ -195,7 +198,7 @@ func TestParseExprCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	call, ok = expr.(*CallExpr)
+	call, ok = expr.(*ast.CallExpr)
 	if !ok || call.Func != "sum" || len(call.Args) != 2 {
 		t.Fatalf("expected sum(2 args), got %v", expr)
 	}
