@@ -185,14 +185,14 @@ ZenithDB uses **PRQL** for queries, paired with a declarative bracket syntax for
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
 * **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
 * **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
-* **Strict Enums & 3VL Logic:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). Composite comparisons obey 3-valued logic (3VL) leaf-by-leaf, with `is null` / `is not null` operators testing parent and field nullness.
+* **Strict Enums & 3VL Logic:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). Composite comparisons obey 3-valued logic (3VL) leaf-by-leaf, with `== null` / `!= null` tests for parent and field nullness.
 
 ### PRQL Query Examples
 
 ```prql
 # 1. Pipelined filtering, projection, and pagination
 from users
-filter status == "active" and age >= 18
+filter status == "active" && age >= 18
 select { id, name, email, location.city }
 sort { id, -created_at }
 take 20
@@ -202,7 +202,7 @@ from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 
 # 3. Joins
 from users
-join profiles [on: id == profiles.user_id, side: left]
+join side:left profiles (id == profiles.user_id)
 select { id, name, profiles.bio }
 ```
 
@@ -307,7 +307,7 @@ ZenithDB includes zero-dependency, local-only telemetry. No external requests or
 
 ```prql
 from information_schema.telemetry
-filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
+filter metric_name == "pages_read_total" || metric_name == "goroutines_active"
 select { metric_name, value, metric_type }
 ```
 
