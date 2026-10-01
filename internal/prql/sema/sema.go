@@ -1,0 +1,439 @@
+// Package sema performs semantic analysis on the PRQL AST: it resolves names
+// against a schema and lowers the syntax tree into the resolved, typed IR.
+//
+// It is the single home for the conformance work that is semantic rather than
+// syntactic — name resolution, null normalization, and (later) scoping, the
+// stdlib, and type checking. It depends only on the front-end packages (ast,
+// ir, token) and never on storage.
+package sema
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+)
+
+// SchemaProvider supplies the resolved schema of a named relation. The engine
+// adapts its catalog to this interface; the front-end never imports the catalog.
+type SchemaProvider interface {
+	// Schema returns the columns of the named relation, or an error if the
+	// relation is unknown.
+	Schema(name string) ([]ir.Column, error)
+}
+
+// Resolve lowers a parsed pipeline into a resolved IR pipeline.
+func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
+	if stmt == nil {
+		return nil, errors.New("sema: cannot resolve a nil pipeline")
+	}
+	if provider == nil {
+		return nil, errors.New("sema: cannot resolve without a schema provider")
+	}
+
+	cols, err := provider.Schema(stmt.Source)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &ir.Pipeline{Source: stmt.Source}
+	scope := &scope{provider: provider, columns: cols}
+
+	for _, t := range stmt.Transforms {
+		rt, next, err := scope.resolveTransform(t)
+		if err != nil {
+			return nil, err
+		}
+		p.Transforms = append(p.Transforms, rt)
+		scope = next
+	}
+
+	p.Columns = scope.columns
+	return p, nil
+}
+
+// scope is the resolution environment: the schema provider plus the columns
+// visible at the current point in the pipeline. thisCols/thatCols carry the
+// current and other relations for PRQL's `this` / `that` qualifiers.
+type scope struct {
+	provider   SchemaProvider
+	columns    []ir.Column // visible schema for unqualified references
+	thisCols   []ir.Column // columns for `this.`; nil means use columns
+	thatCols   []ir.Column // columns for `that.`; nil means `that` is invalid
+	thatOffset int         // index offset for `that.` into columns
+}
+
+func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) {
+	switch tr := t.(type) {
+	case *ast.FilterTransform:
+		pred, err := s.resolveExpr(tr.Predicate)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &ir.Filter{Predicate: pred}, s, nil
+
+	case *ast.SelectTransform:
+		fields := make([]ir.Expr, len(tr.Fields))
+		names := make([]string, len(tr.Fields))
+		cols := make([]ir.Column, len(tr.Fields))
+		for i, f := range tr.Fields {
+			e, err := s.resolveExpr(f)
+			if err != nil {
+				return nil, nil, err
+			}
+			name, err := exprName(f)
+			if err != nil {
+				return nil, nil, err
+			}
+			fields[i] = e
+			names[i] = name
+			cols[i] = columnFor(e, name)
+		}
+		return &ir.Select{Fields: fields, Names: names}, &scope{provider: s.provider, columns: cols}, nil
+
+	case *ast.DeriveTransform:
+		assigns := make([]ir.Assignment, len(tr.Assignments))
+		cols := append([]ir.Column(nil), s.columns...)
+		for i, a := range tr.Assignments {
+			e, err := s.resolveExpr(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+			assigns[i] = ir.Assignment{Name: a.Name, Value: e}
+			cols = append(cols, columnFor(e, a.Name))
+		}
+		return &ir.Derive{Assignments: assigns}, &scope{provider: s.provider, columns: cols}, nil
+
+	case *ast.SortTransform:
+		fields := make([]ir.SortField, len(tr.Fields))
+		for i, f := range tr.Fields {
+			e, err := s.resolveExpr(f.Expr)
+			if err != nil {
+				return nil, nil, err
+			}
+			fields[i] = ir.SortField{Expr: e, Desc: f.Desc}
+		}
+		return &ir.Sort{Fields: fields}, s, nil
+
+	case *ast.TakeTransform:
+		return &ir.Take{Limit: tr.Limit, Offset: tr.Offset}, s, nil
+
+	case *ast.JoinTransform:
+		return s.resolveJoin(tr)
+
+	default:
+		return nil, nil, fmt.Errorf("sema: unsupported transform %T", t)
+	}
+}
+
+// resolveJoin resolves a join against the combined schema. The joined
+// relation's columns are prefixed with the table name, matching the executor's
+// combined schema, so `on` and later transforms can address them unambiguously.
+func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error) {
+	if tr.On == nil {
+		return nil, nil, errors.New("sema: join requires an 'on' condition")
+	}
+
+	inner, err := s.provider.Schema(tr.Table)
+	if err != nil {
+		return nil, nil, err
+	}
+	prefixed := make([]ir.Column, len(inner))
+	for i, c := range inner {
+		prefixed[i] = c
+		if !strings.Contains(c.Name, ".") {
+			prefixed[i].Name = tr.Table + "." + c.Name
+		}
+	}
+
+	combined := make([]ir.Column, 0, len(s.columns)+len(prefixed))
+	combined = append(combined, s.columns...)
+	combined = append(combined, prefixed...)
+
+	onScope := &scope{
+		provider:   s.provider,
+		columns:    combined,
+		thisCols:   s.columns,
+		thatCols:   inner,
+		thatOffset: len(s.columns),
+	}
+	on, err := onScope.resolveExpr(tr.On)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	joined := &scope{provider: s.provider, columns: combined}
+	return &ir.Join{Table: tr.Table, On: on, Side: tr.Side, Columns: prefixed}, joined, nil
+}
+
+func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
+	switch ex := e.(type) {
+	case *ast.LiteralExpr:
+		return literal(ex), nil
+
+	case *ast.ParamExpr:
+		return &ir.Param{Index: ex.Index}, nil
+
+	case *ast.IdentExpr:
+		return s.resolveColumn(ex.Name)
+
+	case *ast.FieldAccessExpr:
+		return s.resolveColumn(dottedPath(ex))
+
+	case *ast.UnaryExpr:
+		sub, err := s.resolveExpr(ex.Expr)
+		if err != nil {
+			return nil, err
+		}
+		return &ir.Unary{Op: ex.Op, Expr: sub, Type: unaryType(ex.Op, sub)}, nil
+
+	case *ast.BinaryExpr:
+		return s.resolveBinary(ex)
+
+	case *ast.IsNullExpr:
+		sub, err := s.resolveExpr(ex.Expr)
+		if err != nil {
+			return nil, err
+		}
+		return &ir.IsNull{Expr: sub, Not: ex.Not}, nil
+
+	case *ast.CallExpr:
+		args := make([]ir.Expr, len(ex.Args))
+		for i, a := range ex.Args {
+			r, err := s.resolveExpr(a)
+			if err != nil {
+				return nil, err
+			}
+			args[i] = r
+		}
+		return &ir.Call{Func: ex.Func, Args: args}, nil
+
+	default:
+		return nil, fmt.Errorf("sema: unsupported expression %T", e)
+	}
+}
+
+// resolveBinary resolves a binary expression, applying PRQL's null-as-value
+// normalization: `x == null` / `x != null` become nullness tests, and
+// `null == null` / `null != null` fold to constants. Column-to-column
+// comparisons keep SQL semantics.
+func (s *scope) resolveBinary(ex *ast.BinaryExpr) (ir.Expr, error) {
+	if ex.Op == token.TokenEq || ex.Op == token.TokenNeq {
+		lNull := isNullLiteral(ex.Left)
+		rNull := isNullLiteral(ex.Right)
+		if lNull && rNull {
+			return &ir.Literal{Value: ex.Op == token.TokenEq, Type: ir.TypeBool}, nil
+		}
+		if lNull || rNull {
+			operand := ex.Left
+			if lNull {
+				operand = ex.Right
+			}
+			sub, err := s.resolveExpr(operand)
+			if err != nil {
+				return nil, err
+			}
+			return &ir.IsNull{Expr: sub, Not: ex.Op == token.TokenNeq}, nil
+		}
+	}
+
+	left, err := s.resolveExpr(ex.Left)
+	if err != nil {
+		return nil, err
+	}
+	right, err := s.resolveExpr(ex.Right)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.Binary{Op: ex.Op, Left: left, Right: right, Type: binaryType(ex.Op, left, right)}, nil
+}
+
+// resolveColumn resolves a (possibly dotted) column path against the scope.
+// It honors PRQL's `this` / `that` qualifiers: `this.X` resolves against the
+// current relation and `that.X` against the other relation of a join.
+func (s *scope) resolveColumn(path string) (ir.Expr, error) {
+	if rest, ok := strings.CutPrefix(path, "this."); ok {
+		cols := s.thisCols
+		if cols == nil {
+			cols = s.columns
+		}
+		return resolveInColumns(cols, rest, path, 0)
+	}
+	if rest, ok := strings.CutPrefix(path, "that."); ok {
+		if s.thatCols == nil {
+			return nil, errors.New("sema: 'that' is only valid inside a join condition")
+		}
+		return resolveInColumns(s.thatCols, rest, path, s.thatOffset)
+	}
+	return resolveInColumns(s.columns, path, path, 0)
+}
+
+// resolveInColumns resolves a dotted path against cols, returning a ColumnRef
+// whose Index is offset by base (so `that.` references land in the combined
+// join schema). It tries the longest matching column-name prefix first, then
+// walks the remainder as composite fields — so both join-prefixed names
+// ("profiles.bio") and composite paths ("location.zip") resolve.
+func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr, error) {
+	parts := strings.Split(path, ".")
+	for k := len(parts); k >= 1; k-- {
+		prefix := strings.Join(parts[:k], ".")
+		idx, col, err := lookupColumn(cols, prefix)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			continue
+		}
+
+		fieldPath := make([]int, 0, len(parts)-k)
+		for _, part := range parts[k:] {
+			fi := -1
+			for i, f := range col.Fields {
+				if strings.EqualFold(f.Name, part) {
+					fi = i
+					break
+				}
+			}
+			if fi == -1 {
+				return nil, fmt.Errorf("sema: field %q not found in column %q", part, col.Name)
+			}
+			fieldPath = append(fieldPath, fi)
+			col = col.Fields[fi]
+		}
+		return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: col.Type}, nil
+	}
+	return nil, fmt.Errorf("sema: column %q not found", display)
+}
+
+// lookupColumn finds the column whose name matches (case-insensitively). It
+// returns idx < 0 when no column matches, and an error when the name is
+// ambiguous.
+func lookupColumn(cols []ir.Column, name string) (int, ir.Column, error) {
+	idx := -1
+	var col ir.Column
+	for i, c := range cols {
+		if strings.EqualFold(c.Name, name) {
+			if idx != -1 {
+				return -1, ir.Column{}, fmt.Errorf("sema: ambiguous column %q", name)
+			}
+			idx = i
+			col = c
+		}
+	}
+	return idx, col, nil
+}
+
+func isNullLiteral(e ast.Expr) bool {
+	lit, ok := e.(*ast.LiteralExpr)
+	return ok && lit.Type == token.TokenKeyword && lit.Value == "null"
+}
+
+func dottedPath(fa *ast.FieldAccessExpr) string {
+	var parts []string
+	var cur ast.Expr = fa
+	for cur != nil {
+		switch e := cur.(type) {
+		case *ast.FieldAccessExpr:
+			parts = append([]string{e.Field}, parts...)
+			cur = e.Parent
+		case *ast.IdentExpr:
+			parts = append([]string{e.Name}, parts...)
+			cur = nil
+		default:
+			cur = nil
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+func exprName(e ast.Expr) (string, error) {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return ex.Name, nil
+	case *ast.FieldAccessExpr:
+		return dottedPath(ex), nil
+	default:
+		return "", fmt.Errorf("sema: cannot determine a name for %T", e)
+	}
+}
+
+func literal(lit *ast.LiteralExpr) ir.Expr {
+	switch lit.Type {
+	case token.TokenNumber:
+		if strings.Contains(lit.Value, ".") {
+			return &ir.Literal{Value: lit.Value, Type: ir.TypeFloat}
+		}
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeInt}
+	case token.TokenString:
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}
+	case token.TokenDate:
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeTimestamp}
+	case token.TokenBlob:
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeBlob}
+	case token.TokenKeyword:
+		switch lit.Value {
+		case "true":
+			return &ir.Literal{Value: true, Type: ir.TypeBool}
+		case "false":
+			return &ir.Literal{Value: false, Type: ir.TypeBool}
+		case "null":
+			return &ir.Literal{Value: nil, Type: ir.TypeNull}
+		}
+	}
+	return &ir.Literal{Value: lit.Value, Type: ir.TypeUnknown}
+}
+
+func exprType(e ir.Expr) ir.Type {
+	switch ex := e.(type) {
+	case *ir.ColumnRef:
+		return ex.Type
+	case *ir.Literal:
+		return ex.Type
+	case *ir.Param:
+		return ex.Type
+	case *ir.Unary:
+		return ex.Type
+	case *ir.Binary:
+		return ex.Type
+	case *ir.IsNull:
+		return ir.TypeBool
+	case *ir.Call:
+		return ex.Type
+	default:
+		return ir.TypeUnknown
+	}
+}
+
+func unaryType(op token.Type, operand ir.Expr) ir.Type {
+	switch op {
+	case token.TokenNot:
+		return ir.TypeBool
+	case token.TokenMinus:
+		return exprType(operand)
+	default:
+		return ir.TypeUnknown
+	}
+}
+
+func binaryType(op token.Type, left, right ir.Expr) ir.Type {
+	switch op {
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
+		token.TokenAnd, token.TokenOr:
+		return ir.TypeBool
+	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent:
+		lt, rt := exprType(left), exprType(right)
+		if lt == rt {
+			return lt
+		}
+		return ir.TypeUnknown
+	default:
+		return ir.TypeUnknown
+	}
+}
+
+func columnFor(e ir.Expr, name string) ir.Column {
+	return ir.Column{Name: name, Type: exprType(e)}
+}

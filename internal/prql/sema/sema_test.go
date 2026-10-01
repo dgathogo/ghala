@@ -1,0 +1,233 @@
+package sema
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+)
+
+type fakeProvider map[string][]ir.Column
+
+func (f fakeProvider) Schema(name string) ([]ir.Column, error) {
+	cols, ok := f[name]
+	if !ok {
+		return nil, fmt.Errorf("table not found: %s", name)
+	}
+	return cols, nil
+}
+
+func usersProvider() fakeProvider {
+	return fakeProvider{
+		"users": {
+			{Name: "id", Type: ir.TypeInt},
+			{Name: "name", Type: ir.TypeText},
+			{Name: "location", Type: ir.TypeComposite, Fields: []ir.Column{
+				{Name: "city", Type: ir.TypeText},
+				{Name: "zip", Type: ir.TypeInt},
+			}},
+		},
+		"profiles": {
+			{Name: "user_id", Type: ir.TypeInt},
+			{Name: "bio", Type: ir.TypeText},
+		},
+	}
+}
+
+func resolve(t *testing.T, query string) *ir.Pipeline {
+	t.Helper()
+	stmt, err := parser.ParsePipeline(query)
+	if err != nil {
+		t.Fatalf("parse %q: %v", query, err)
+	}
+	p, err := Resolve(stmt, usersProvider())
+	if err != nil {
+		t.Fatalf("resolve %q: %v", query, err)
+	}
+	return p
+}
+
+func TestResolveSelectAndTake(t *testing.T) {
+	p := resolve(t, `from users | filter id == 1 | select { id, name } | take 5`)
+
+	if p.Source != "users" {
+		t.Errorf("source = %q, want users", p.Source)
+	}
+	if len(p.Transforms) != 3 {
+		t.Fatalf("transforms = %d, want 3", len(p.Transforms))
+	}
+
+	filter, ok := p.Transforms[0].(*ir.Filter)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Filter", p.Transforms[0])
+	}
+	bin, ok := filter.Predicate.(*ir.Binary)
+	if !ok || bin.Op != token.TokenEq {
+		t.Fatalf("predicate = %#v, want == binary", filter.Predicate)
+	}
+	left, ok := bin.Left.(*ir.ColumnRef)
+	if !ok || left.Name != "id" || left.Index != 0 || left.Type != ir.TypeInt {
+		t.Errorf("left = %#v, want ColumnRef{id, 0, int}", bin.Left)
+	}
+
+	sel, ok := p.Transforms[1].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 1 = %T, want *ir.Select", p.Transforms[1])
+	}
+	if len(sel.Names) != 2 || sel.Names[0] != "id" || sel.Names[1] != "name" {
+		t.Errorf("select names = %v, want [id name]", sel.Names)
+	}
+
+	take, ok := p.Transforms[2].(*ir.Take)
+	if !ok || take.Limit != 5 {
+		t.Errorf("transform 2 = %#v, want Take{5}", p.Transforms[2])
+	}
+
+	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[1].Name != "name" {
+		t.Errorf("output columns = %v, want [id name]", p.Columns)
+	}
+}
+
+func TestResolveCompositePath(t *testing.T) {
+	p := resolve(t, `from users | select { id, location.zip }`)
+	sel, ok := p.Transforms[0].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Select", p.Transforms[0])
+	}
+	ref, ok := sel.Fields[1].(*ir.ColumnRef)
+	if !ok {
+		t.Fatalf("field 1 = %T, want *ir.ColumnRef", sel.Fields[1])
+	}
+	if ref.Index != 2 || len(ref.Path) != 1 || ref.Path[0] != 1 || ref.Type != ir.TypeInt {
+		t.Errorf("ref = %#v, want ColumnRef{Index:2, Path:[1], Type:int}", ref)
+	}
+}
+
+func TestResolveColumnNotFound(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | select { nope }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); err == nil {
+		t.Fatal("expected an error for an unknown column")
+	}
+}
+
+func TestResolveAmbiguousColumn(t *testing.T) {
+	prov := fakeProvider{"t": {
+		{Name: "x", Type: ir.TypeInt},
+		{Name: "x", Type: ir.TypeInt},
+	}}
+	stmt, err := parser.ParsePipeline(`from t | select { x }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, prov); err == nil {
+		t.Fatal("expected an ambiguity error")
+	}
+}
+
+func TestNullNormalization(t *testing.T) {
+	tests := []struct {
+		name    string
+		query   string
+		wantNot bool
+	}{
+		{"eq null", `from users | filter name == null`, false},
+		{"neq null", `from users | filter name != null`, true},
+		{"null eq column", `from users | filter null == name`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := resolve(t, tt.query)
+			filter := p.Transforms[0].(*ir.Filter)
+			isNull, ok := filter.Predicate.(*ir.IsNull)
+			if !ok {
+				t.Fatalf("predicate = %T, want *ir.IsNull", filter.Predicate)
+			}
+			if isNull.Not != tt.wantNot {
+				t.Errorf("IsNull.Not = %v, want %v", isNull.Not, tt.wantNot)
+			}
+		})
+	}
+
+	// null == null folds to a constant.
+	p := resolve(t, `from users | filter null == null`)
+	filter := p.Transforms[0].(*ir.Filter)
+	lit, ok := filter.Predicate.(*ir.Literal)
+	if !ok || lit.Value != true || lit.Type != ir.TypeBool {
+		t.Errorf("predicate = %#v, want Literal{true, bool}", filter.Predicate)
+	}
+}
+
+func TestResolveJoin(t *testing.T) {
+	p := resolve(t,
+		`from users | join profiles [on: id == profiles.user_id, side: left] | select { id, name, profiles.bio }`)
+
+	if len(p.Transforms) != 2 {
+		t.Fatalf("transforms = %d, want 2", len(p.Transforms))
+	}
+
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	if join.Table != "profiles" || join.Side != "left" {
+		t.Errorf("join = %#v, want profiles/left", join)
+	}
+	bin, ok := join.On.(*ir.Binary)
+	if !ok {
+		t.Fatalf("on = %T, want *ir.Binary", join.On)
+	}
+	right, ok := bin.Right.(*ir.ColumnRef)
+	if !ok || right.Name != "profiles.user_id" {
+		t.Errorf("on right = %#v, want ColumnRef{profiles.user_id}", bin.Right)
+	}
+
+	sel, ok := p.Transforms[1].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 1 = %T, want *ir.Select", p.Transforms[1])
+	}
+	ref, ok := sel.Fields[2].(*ir.ColumnRef)
+	if !ok || ref.Name != "profiles.bio" {
+		t.Errorf("select field 2 = %#v, want ColumnRef{profiles.bio}", sel.Fields[2])
+	}
+}
+
+func TestResolveJoinThisThat(t *testing.T) {
+	p := resolve(t, `from users | join profiles [on: this.id == that.user_id, side: left]`)
+
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	bin, ok := join.On.(*ir.Binary)
+	if !ok {
+		t.Fatalf("on = %T, want *ir.Binary", join.On)
+	}
+
+	// `this.id` resolves to the outer relation (index 0).
+	left, ok := bin.Left.(*ir.ColumnRef)
+	if !ok || left.Name != "this.id" || left.Index != 0 {
+		t.Errorf("on left = %#v, want ColumnRef{this.id, 0}", bin.Left)
+	}
+
+	// `that.user_id` resolves to the joined relation, offset past the outer
+	// columns (users has 3 columns, so profiles.user_id lands at index 3).
+	right, ok := bin.Right.(*ir.ColumnRef)
+	if !ok || right.Name != "that.user_id" || right.Index != 3 {
+		t.Errorf("on right = %#v, want ColumnRef{that.user_id, 3}", bin.Right)
+	}
+}
+
+func TestResolveThatOutsideJoin(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | filter that.id == 1`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); err == nil {
+		t.Fatal("expected an error for 'that' outside a join")
+	}
+}
