@@ -21,6 +21,21 @@ func BenchmarkLexerPipeline(b *testing.B) {
 	}
 }
 
+func BenchmarkLexerRangesAndPipes(b *testing.B) {
+	input := `from users | filter (age | in 25..40) | filter (name | in ["IT", "HR"]) | take 101..110`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		l := NewLexer(input)
+		for {
+			tok, err := l.NextToken()
+			if err != nil || tok.Type == token.TokenEOF {
+				break
+			}
+		}
+	}
+}
+
 func BenchmarkLexerDDL(b *testing.B) {
 	input := `
 create table Users [

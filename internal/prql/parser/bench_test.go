@@ -57,8 +57,8 @@ func BenchmarkParseDropType(b *testing.B) {
 	}
 }
 
-func BenchmarkParseIsNull(b *testing.B) {
-	input := `location.zip is not null`
+func BenchmarkParseNullCheck(b *testing.B) {
+	input := `location.zip == null`
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -118,7 +118,31 @@ func BenchmarkParseExprSimple(b *testing.B) {
 }
 
 func BenchmarkParseExprComplex(b *testing.B) {
-	input := `user.location.city == "New York" and age >= 21 or not is_blocked`
+	input := `user.location.city == "New York" && age >= 21 || !is_blocked`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParseExpr(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseExprRange(b *testing.B) {
+	input := `age | in 25..40`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParseExpr(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseExprPipe(b *testing.B) {
+	input := `name | in ["IT", "HR", "Sales"]`
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -149,6 +173,54 @@ derive { discounted = total * 0.9, tax = total * 0.08 }
 sort { id, -created_at }
 take 20
 `
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParsePipeline(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParsePipelineJoin(b *testing.B) {
+	input := `from users | join side:left profiles (this.id == that.user_id) | select { id, name, profiles.bio }`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParsePipeline(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParsePipelineSubquery(b *testing.B) {
+	input := `from (from users | filter id == 1) | select { id, name }`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParsePipeline(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParsePipelineRelationLiteral(b *testing.B) {
+	input := `from [{a = 1, b = 2}, {a = 3, b = 4}] | select { a }`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		_, err := ParsePipeline(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParsePipelineRangeFilter(b *testing.B) {
+	input := `from users | filter (age | in 25..40) | select { id, name }`
 	b.ReportAllocs()
 
 	for b.Loop() {
