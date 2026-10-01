@@ -53,6 +53,24 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 	return stmts, nil
 }
 
+// unimplementedKeyword returns a targeted error message for a PRQL keyword that
+// ZenithDB recognizes but does not implement, or "" if the keyword is not one of
+// them. Recognizing the keyword yields a precise "not implemented" error instead
+// of a generic syntax error (see PRQL_AUDIT.md §10.2).
+func unimplementedKeyword(kw string) string {
+	switch kw {
+	case "let", "func", "module", "import", "internal":
+		return fmt.Sprintf("%q declarations are not implemented", kw)
+	case "into":
+		return "`into` is not implemented"
+	case "case":
+		return "`case` expressions are not implemented"
+	case "loop":
+		return "`loop` is not implemented"
+	}
+	return ""
+}
+
 // ParseStatement parses any top-level statement based on the leading keyword.
 func (p *Parser) ParseStatement() (ast.Statement, error) {
 	p.resetParams()
@@ -89,6 +107,9 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 	case "rollback":
 		return p.parseRollback(), nil
 	default:
+		if msg := unimplementedKeyword(tok.Literal); msg != "" {
+			return nil, &ParseError{Pos: tok.Pos, Msg: msg}
+		}
 		return nil, &ParseError{
 			Pos: tok.Pos,
 			Msg: fmt.Sprintf("unrecognized statement keyword %q", tok.Literal),

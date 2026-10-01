@@ -185,6 +185,18 @@ var keywords = map[string]bool{
 	"take":   true,
 	"join":   true,
 	"on":     true,
+	"loop":   true, // recognized, not implemented (PRQL_AUDIT.md §10.2)
+
+	// PRQL declarations & control flow — recognized, not implemented
+	// (PRQL_AUDIT.md §10.2). The parser rejects them with a targeted error
+	// rather than a generic syntax error.
+	"let":      true,
+	"into":     true,
+	"case":     true,
+	"func":     true,
+	"module":   true,
+	"import":   true,
+	"internal": true,
 
 	// DDL statements & attributes
 	"create":      true,

@@ -306,6 +306,9 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 			p.advance()
 			return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
 		}
+		if msg := unimplementedKeyword(tok.Literal); msg != "" {
+			return nil, &ParseError{Pos: tok.Pos, Msg: msg}
+		}
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal)}
 
 	case token.TokenMinus, token.TokenNot:

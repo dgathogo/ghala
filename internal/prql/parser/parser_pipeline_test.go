@@ -2,6 +2,7 @@ package parser
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
@@ -490,5 +491,50 @@ func TestParsePipelineErrors(t *testing.T) {
 				t.Logf("returned error: %v", err)
 			}
 		})
+	}
+}
+
+// TestUnimplementedKeywords checks that PRQL keywords ZenithDB recognizes but
+// does not implement produce a targeted "not implemented" error rather than a
+// generic syntax error (PRQL_AUDIT.md §10.2), and that the same words remain
+// usable as backtick-quoted identifiers.
+func TestUnimplementedKeywords(t *testing.T) {
+	rejected := []struct {
+		input string
+		want  string
+	}{
+		{"let x = 5", "let"},
+		{"func f x -> x", "func"},
+		{"module m", "module"},
+		{"import x", "import"},
+		{"internal", "internal"},
+		{"from t | into y", "into"},
+		{"from t | loop (filter x)", "loop"},
+		{"from t | derive { x = case [a => 1] }", "case"},
+		{"from t | filter case", "case"},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.input, func(t *testing.T) {
+			_, err := ParseStatement(tc.input)
+			if err == nil {
+				t.Fatalf("expected error for %q", tc.input)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not mention %q", err, tc.want)
+			}
+			if !strings.Contains(err.Error(), "not implemented") {
+				t.Errorf("error %q is not a targeted 'not implemented' error", err)
+			}
+		})
+	}
+
+	// The same words are ordinary identifiers when backtick-quoted.
+	for _, input := range []string{
+		"from t | select { `case`, `let`, `into` }",
+		"from t | derive { `loop` = 1 }",
+	} {
+		if _, err := ParsePipeline(input); err != nil {
+			t.Errorf("backtick-quoted keyword %q: unexpected error %v", input, err)
+		}
 	}
 }

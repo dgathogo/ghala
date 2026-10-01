@@ -37,6 +37,9 @@ func (p *Parser) parsePipeline(stop token.Type) (*ast.PipelineStmt, error) {
 	}
 
 	startTok := p.cur()
+	if msg := unimplementedKeyword(startTok.Literal); msg != "" {
+		return nil, &ParseError{Pos: startTok.Pos, Msg: msg}
+	}
 	if startTok.Type != token.TokenKeyword || startTok.Literal != "from" {
 		return nil, &ParseError{
 			Pos: startTok.Pos,
@@ -194,6 +197,9 @@ func (p *Parser) parseTransform() (ast.Transform, error) {
 	case "join":
 		return p.parseJoinTransform()
 	default:
+		if msg := unimplementedKeyword(tok.Literal); msg != "" {
+			return nil, &ParseError{Pos: tok.Pos, Msg: msg}
+		}
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unknown transform %q", tok.Literal)}
 	}
 }
