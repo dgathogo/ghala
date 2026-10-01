@@ -5,9 +5,66 @@ import (
 	"errors"
 	"io"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution
+
+// A join condition is a column-vs-column comparison, so it uses SQL semantics:
+// a NULL key is unknown and does not match another NULL key.
+func TestJoinNullKeysDoNotMatch(t *testing.T) {
+	users := &TableData{
+		Schema: []string{"id", "name"},
+		Rows: [][]any{
+			{int64(1), "Alice"},
+			{nil, "Ghost"},
+		},
+	}
+	orders := &TableData{
+		Schema: []string{"user_id", "item"},
+		Rows: [][]any{
+			{int64(1), "book"},
+			{nil, "orphan"},
+		},
+	}
+	// Combined tuple: [id, name, orders.user_id, orders.item]
+	on := &ir.Binary{
+		Op:    token.TokenEq,
+		Left:  &ir.ColumnRef{Index: 0, Name: "id"},
+		Right: &ir.ColumnRef{Index: 2, Name: "orders.user_id"},
+	}
+	joinOp, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("new join: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := joinOp.Init(ctx); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	defer func() { _ = joinOp.Close() }()
+
+	var joined [][]any
+	for {
+		tup, err := joinOp.Next(ctx)
+		if errors.Is(err, io.EOF) || tup == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next: %v", err)
+		}
+		joined = append(joined, append([]any(nil), tup.Values...))
+	}
+	if len(joined) != 1 || joined[0][0] != int64(1) || joined[0][3] != "book" {
+		t.Fatalf("expected only the 1/book pair, got %v", joined)
+	}
+}
 
 func TestInnerJoin(t *testing.T) {
 	cat := newMockCatalog()
