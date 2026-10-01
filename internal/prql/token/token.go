@@ -18,6 +18,8 @@ const (
 	TokenDate
 	TokenBlob
 	TokenParam
+	TokenFString // f"…" interpolated string
+	TokenSString // s"…" SQL escape hatch (unsupported)
 
 	// Punctuation & Delimiters
 	TokenPipe   // |
@@ -99,6 +101,10 @@ func (t Type) String() string {
 		return "BLOB"
 	case TokenParam:
 		return "PARAM"
+	case TokenFString:
+		return "FSTRING"
+	case TokenSString:
+		return "SSTRING"
 	case TokenPipe:
 		return "PIPE"
 	case TokenLBrack:

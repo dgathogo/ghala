@@ -9,6 +9,56 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
+func TestParseFString(t *testing.T) {
+	expr, err := ParseExpr(`f"{first} {last}"`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fs, ok := expr.(*ast.FStringExpr)
+	if !ok {
+		t.Fatalf("got %T, want *ast.FStringExpr", expr)
+	}
+	if len(fs.Parts) != 3 {
+		t.Fatalf("got %d parts, want 3: %+v", len(fs.Parts), fs.Parts)
+	}
+	first, ok := fs.Parts[0].Expr.(*ast.IdentExpr)
+	if !ok || first.Name != "first" {
+		t.Errorf("part 0: got %+v, want ident first", fs.Parts[0])
+	}
+	if fs.Parts[1].Expr != nil || fs.Parts[1].Text != " " {
+		t.Errorf("part 1: got %+v, want text %q", fs.Parts[1], " ")
+	}
+	last, ok := fs.Parts[2].Expr.(*ast.IdentExpr)
+	if !ok || last.Name != "last" {
+		t.Errorf("part 2: got %+v, want ident last", fs.Parts[2])
+	}
+}
+
+func TestParseFStringBraces(t *testing.T) {
+	expr, err := ParseExpr(`f"{{literal}}"`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	fs := expr.(*ast.FStringExpr)
+	if len(fs.Parts) != 1 || fs.Parts[0].Expr != nil || fs.Parts[0].Text != "{literal}" {
+		t.Errorf("got %+v, want a single literal part {literal}", fs.Parts)
+	}
+}
+
+func TestParseFStringErrors(t *testing.T) {
+	for _, input := range []string{`f"{a + b}"`, `f"{unclosed"`, `f"stray }"`} {
+		if _, err := ParseExpr(input); err == nil {
+			t.Errorf("expected error for %q", input)
+		}
+	}
+}
+
+func TestParseSStringUnsupported(t *testing.T) {
+	if _, err := ParseExpr(`s"version()"`); err == nil {
+		t.Error("expected an error for an s-string")
+	}
+}
+
 func TestParseExprLiteralsAndIdents(t *testing.T) {
 	tests := []struct {
 		input    string

@@ -3,6 +3,8 @@ package parser
 import (
 	"fmt"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
 	"github.com/dgathogo/zenithdb/internal/prql/lexer"
@@ -112,7 +114,8 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 func startsExpr(tok token.Token) bool {
 	switch tok.Type {
 	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
-		token.TokenBlob, token.TokenParam, token.TokenLParen, token.TokenNot:
+		token.TokenBlob, token.TokenParam, token.TokenFString, token.TokenSString,
+		token.TokenLParen, token.TokenNot:
 		return true
 	case token.TokenKeyword:
 		switch tok.Literal {
@@ -178,6 +181,17 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 	case token.TokenNumber, token.TokenString, token.TokenDate, token.TokenBlob:
 		p.advance()
 		return &ast.LiteralExpr{Type: tok.Type, Value: tok.Literal, Position: tok.Pos}, nil
+
+	case token.TokenFString:
+		p.advance()
+		parts, err := parseFStringParts(tok.Literal, tok.Pos)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.FStringExpr{Parts: parts, Position: tok.Pos}, nil
+
+	case token.TokenSString:
+		return nil, &ParseError{Pos: tok.Pos, Msg: "s-strings are not supported: ZenithDB does not compile to SQL"}
 
 	case token.TokenParam:
 		p.advance()
@@ -288,6 +302,73 @@ func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
 		args = append(args, ast.CallArg{Value: val})
 	}
 	return &ast.CallExpr{Func: name, Args: args, Position: pos}, nil
+}
+
+// parseFStringParts splits an f-string body into literal text and interpolated
+// identifiers. `{{` and `}}` are literal braces; `{name}` interpolates the
+// plain identifier name, matching PRQL's restriction to variable names.
+func parseFStringParts(body string, pos token.Pos) ([]ast.FStringPart, error) {
+	var parts []ast.FStringPart
+	var text strings.Builder
+	flush := func() {
+		if text.Len() > 0 {
+			parts = append(parts, ast.FStringPart{Text: text.String()})
+			text.Reset()
+		}
+	}
+	for i := 0; i < len(body); {
+		switch body[i] {
+		case '{':
+			if i+1 < len(body) && body[i+1] == '{' {
+				text.WriteByte('{')
+				i += 2
+				continue
+			}
+			end := strings.IndexByte(body[i:], '}')
+			if end < 0 {
+				return nil, &ParseError{Pos: pos, Msg: "unterminated interpolation in f-string"}
+			}
+			name := body[i+1 : i+end]
+			if !isPlainIdent(name) {
+				return nil, &ParseError{
+					Pos: pos,
+					Msg: fmt.Sprintf("invalid f-string interpolation %q: expected a variable name", name),
+				}
+			}
+			flush()
+			parts = append(parts, ast.FStringPart{Expr: &ast.IdentExpr{Name: name, Position: pos}})
+			i += end + 1
+		case '}':
+			if i+1 < len(body) && body[i+1] == '}' {
+				text.WriteByte('}')
+				i += 2
+				continue
+			}
+			return nil, &ParseError{Pos: pos, Msg: "unmatched '}' in f-string"}
+		default:
+			text.WriteByte(body[i])
+			i++
+		}
+	}
+	flush()
+	return parts, nil
+}
+
+// isPlainIdent reports whether s is a plain identifier. PRQL f-string
+// interpolations may only contain variable names, not whole expressions.
+func isPlainIdent(s string) bool {
+	for i, r := range s {
+		if i == 0 {
+			if r != '_' && !unicode.IsLetter(r) {
+				return false
+			}
+			continue
+		}
+		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // callName returns the dotted name of a function-call head, which may be a bare

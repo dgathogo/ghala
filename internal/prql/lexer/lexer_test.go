@@ -374,6 +374,53 @@ func TestLexerStringEscapes(t *testing.T) {
 	}
 }
 
+func TestLexerStringForms(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		typ   token.Type
+		want  string
+	}{
+		{"single", `'hello'`, token.TokenString, "hello"},
+		{"empty", `""`, token.TokenString, ""},
+		{"triple double", `"""hello world"""`, token.TokenString, "hello world"},
+		{"triple single", `'''hi'''`, token.TokenString, "hi"},
+		{"triple with quotes", `"""I said "hi"!"""`, token.TokenString, `I said "hi"!`},
+		{"quintuple", `"""""x"""""`, token.TokenString, "x"},
+		{"multiline", "\"\"\"a\nb\"\"\"", token.TokenString, "a\nb"},
+		{"hex escape", `"\x48\x65\x6C\x6C\x6F"`, token.TokenString, "Hello"},
+		{"unicode escape", `"\u{0048}\u{0065}\u{006C}\u{006C}\u{006F}"`, token.TokenString, "Hello"},
+		{"unicode astral", `"\u{01F422}"`, token.TokenString, "\U0001F422"},
+		{"backspace formfeed", `"\b\f"`, token.TokenString, "\b\f"},
+		{"raw", `r"\\\t"`, token.TokenString, `\\\t`},
+		{"raw quote", `r"it's"`, token.TokenString, "it's"},
+		{"fstring", `f"{a} {b}"`, token.TokenFString, "{a} {b}"},
+		{"sstring", `s"version()"`, token.TokenSString, "version()"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			toks, err := TokenizeAll(tt.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(toks) != 1 || toks[0].Type != tt.typ {
+				t.Fatalf("got %v, want one %v", toks, tt.typ)
+			}
+			if toks[0].Literal != tt.want {
+				t.Errorf("literal: got %q, want %q", toks[0].Literal, tt.want)
+			}
+		})
+	}
+}
+
+func TestLexerStringErrors(t *testing.T) {
+	for _, input := range []string{`"abc`, `"""abc`, `"\xZZ"`, `"\u{110000}"`} {
+		if _, err := TokenizeAll(input); err == nil {
+			t.Errorf("expected error for %q", input)
+		}
+	}
+}
+
 func TestLexerEdgeCases(t *testing.T) {
 	// Single '&' is illegal
 	toks, err := TokenizeAll("&")

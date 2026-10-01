@@ -49,6 +49,23 @@ type LiteralExpr struct {
 func (e *LiteralExpr) Pos() token.Pos { return e.Position }
 func (e *LiteralExpr) exprNode()      {}
 
+// FStringPart is one segment of an f-string: either literal text (Expr == nil)
+// or an interpolated expression.
+type FStringPart struct {
+	Text string
+	Expr Expr
+}
+
+// FStringExpr represents an f-string literal (`f"{first} {last}"`).
+// Interpolations are plain identifiers, matching PRQL.
+type FStringExpr struct {
+	Parts    []FStringPart
+	Position token.Pos
+}
+
+func (e *FStringExpr) Pos() token.Pos { return e.Position }
+func (e *FStringExpr) exprNode()      {}
+
 // ParamExpr represents a positional parameter ($1, $2).
 type ParamExpr struct {
 	Index    int

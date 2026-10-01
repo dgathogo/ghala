@@ -69,9 +69,41 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 	case *ir.Call:
 		return nil, fmt.Errorf("function calls are not yet executable: %s", e.Func)
 
+	case *ir.FString:
+		return evalFString(e, ctx)
+
 	default:
 		return nil, fmt.Errorf("unsupported expression type %T", expr)
 	}
+}
+
+// evalFString concatenates an f-string's literal and interpolated parts. A NULL
+// interpolation propagates, yielding NULL, matching SQL string concatenation.
+func evalFString(f *ir.FString, ctx *EvalContext) (any, error) {
+	var b strings.Builder
+	for _, p := range f.Parts {
+		if p.Expr == nil {
+			b.WriteString(p.Text)
+			continue
+		}
+		v, err := Eval(p.Expr, ctx)
+		if err != nil {
+			return nil, err
+		}
+		if isNullValue(v) {
+			return nil, nil
+		}
+		b.WriteString(stringify(v))
+	}
+	return b.String(), nil
+}
+
+// stringify renders a non-null scalar as text for f-string interpolation.
+func stringify(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
 }
 
 // resolveColumnRef reads a resolved column reference from a tuple: the value at

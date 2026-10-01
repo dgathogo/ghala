@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,6 +17,8 @@ var (
 	ErrUnterminatedBlob = errors.New("unterminated blob literal")
 	// ErrInvalidDate is returned when an @ date literal is empty or invalid.
 	ErrInvalidDate = errors.New("invalid date literal")
+	// ErrInvalidEscape is returned when a string escape sequence is malformed.
+	ErrInvalidEscape = errors.New("invalid escape sequence")
 )
 
 // Lexer converts PRQL source text into a stream of tokens.
@@ -341,11 +344,31 @@ func (l *Lexer) NextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenBlob, Literal: blobLit, Pos: startPos}, nil
 
 	case '\'', '"':
-		strLit, err := l.readString(l.ch)
+		strLit, err := l.readString(l.ch, false)
 		if err != nil {
 			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
 		}
 		return token.Token{Type: token.TokenString, Literal: strLit, Pos: startPos}, nil
+	}
+
+	// Prefixed strings: r"…" (raw), f"…" (interpolated), s"…" (SQL). The
+	// prefix must be immediately followed by a quote, so `f "x"` is still a
+	// call to `f` with a string argument.
+	if (l.ch == 'r' || l.ch == 'f' || l.ch == 's') && (l.peekRune() == '\'' || l.peekRune() == '"') {
+		prefix := l.ch
+		l.readRune() // consume the prefix
+		body, err := l.readString(l.ch, prefix == 'r')
+		if err != nil {
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
+		}
+		switch prefix {
+		case 'f':
+			return token.Token{Type: token.TokenFString, Literal: body, Pos: startPos}, nil
+		case 's':
+			return token.Token{Type: token.TokenSString, Literal: body, Pos: startPos}, nil
+		default:
+			return token.Token{Type: token.TokenString, Literal: body, Pos: startPos}, nil
+		}
 	}
 
 	if isDigit(l.ch) {
@@ -413,60 +436,139 @@ func (l *Lexer) lineContinues() bool {
 	return false
 }
 
-func (l *Lexer) readString(quote rune) (string, error) {
-	l.readRune() // consume opening quote
+// readString scans a string literal delimited by an odd run of quote
+// characters (PRQL allows `'…'`, `"…"`, `”'…”'`, `"""…"""`, and longer odd
+// runs). When raw is true, escape sequences are left untouched (r-strings).
+//
+// An even run of quotes is treated as a sequence of single-quote strings, so
+// `""` is the empty string rather than an invalid delimiter.
+func (l *Lexer) readString(quote rune, raw bool) (string, error) {
+	delim := l.countQuoteRun(quote)
+	if delim%2 == 0 {
+		delim = 1
+	}
+	for range delim {
+		l.readRune() // consume the opening delimiter
+	}
 	start := l.pos
 
-	// Scan for the closing quote, tracking whether escapes appear.
-	for l.ch != quote {
+	hasEscape := false
+	for {
 		if l.ch == 0 {
 			return "", ErrUnterminatedString
 		}
-		if l.ch == '\\' {
-			// Slow path: escapes require rewriting, so decode the remainder
-			// through a builder, prefixed with the raw run scanned so far.
-			var b strings.Builder
-			b.WriteString(l.input[start:l.pos])
-			for l.ch != quote {
-				if l.ch == 0 {
-					return "", ErrUnterminatedString
-				}
-				if l.ch == '\\' {
-					l.readRune()
-					switch l.ch {
-					case 'n':
-						b.WriteByte('\n')
-					case 'r':
-						b.WriteByte('\r')
-					case 't':
-						b.WriteByte('\t')
-					case '\\':
-						b.WriteByte('\\')
-					case '\'':
-						b.WriteByte('\'')
-					case '"':
-						b.WriteByte('"')
-					case 0:
-						return "", ErrUnterminatedString
-					default:
-						b.WriteRune(l.ch)
-					}
-					l.readRune()
-					continue
-				}
-				b.WriteRune(l.ch)
-				l.readRune()
+		if l.ch == quote && l.countQuoteRun(quote) >= delim {
+			body := l.input[start:l.pos]
+			for range delim {
+				l.readRune() // consume the closing delimiter
 			}
-			l.readRune() // consume closing quote
-			return b.String(), nil
+			if raw || !hasEscape {
+				return body, nil
+			}
+			return decodeEscapes(body)
+		}
+		if l.ch == '\\' && !raw {
+			hasEscape = true
+			l.readRune() // consume the backslash
+			if l.ch == 0 {
+				return "", ErrUnterminatedString
+			}
+			l.readRune() // consume the escaped character
+			continue
 		}
 		l.readRune()
 	}
+}
 
-	// Fast path: no escapes — return a zero-copy slice of the input.
-	lit := l.input[start:l.pos]
-	l.readRune() // consume closing quote
-	return lit, nil
+// countQuoteRun returns the number of consecutive quote runes starting at the
+// current position, without advancing the lexer.
+func (l *Lexer) countQuoteRun(quote rune) int {
+	i := l.pos
+	n := 0
+	for i < len(l.input) {
+		r, w := utf8.DecodeRuneInString(l.input[i:])
+		if r != quote {
+			break
+		}
+		n++
+		i += w
+	}
+	return n
+}
+
+// decodeEscapes interprets the C-style escape sequences PRQL recognizes in a
+// string body: \\ \' \" \b \f \n \r \t \xhh and \u{xxxx}.
+func decodeEscapes(s string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return "", ErrUnterminatedString
+		}
+		switch s[i] {
+		case 'n':
+			b.WriteByte('\n')
+			i++
+		case 'r':
+			b.WriteByte('\r')
+			i++
+		case 't':
+			b.WriteByte('\t')
+			i++
+		case 'b':
+			b.WriteByte('\b')
+			i++
+		case 'f':
+			b.WriteByte('\f')
+			i++
+		case '\\':
+			b.WriteByte('\\')
+			i++
+		case '\'':
+			b.WriteByte('\'')
+			i++
+		case '"':
+			b.WriteByte('"')
+			i++
+		case 'x':
+			i++
+			if i+2 > len(s) {
+				return "", ErrInvalidEscape
+			}
+			v, err := strconv.ParseUint(s[i:i+2], 16, 8)
+			if err != nil {
+				return "", ErrInvalidEscape
+			}
+			b.WriteByte(byte(v))
+			i += 2
+		case 'u':
+			i++
+			if i >= len(s) || s[i] != '{' {
+				return "", ErrInvalidEscape
+			}
+			i++
+			end := strings.IndexByte(s[i:], '}')
+			if end < 0 {
+				return "", ErrInvalidEscape
+			}
+			v, err := strconv.ParseUint(s[i:i+end], 16, 32)
+			if err != nil || v > utf8.MaxRune {
+				return "", ErrInvalidEscape
+			}
+			b.WriteRune(rune(v))
+			i += end + 1
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String(), nil
 }
 
 // readNumber scans a numeric literal: decimal digits with optional `.` fraction

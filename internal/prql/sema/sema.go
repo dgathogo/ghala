@@ -293,6 +293,21 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 		return &ir.Call{Func: ex.Func, Args: args}, nil
 
+	case *ast.FStringExpr:
+		parts := make([]ir.FStringPart, len(ex.Parts))
+		for i, p := range ex.Parts {
+			if p.Expr == nil {
+				parts[i] = ir.FStringPart{Text: p.Text}
+				continue
+			}
+			r, err := s.resolveExpr(p.Expr)
+			if err != nil {
+				return nil, err
+			}
+			parts[i] = ir.FStringPart{Expr: r}
+		}
+		return &ir.FString{Parts: parts, Type: ir.TypeText}, nil
+
 	default:
 		return nil, fmt.Errorf("sema: unsupported expression %T", e)
 	}

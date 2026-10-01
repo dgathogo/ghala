@@ -25,6 +25,8 @@ const (
 	TokenDate       = token.TokenDate
 	TokenBlob       = token.TokenBlob
 	TokenParam      = token.TokenParam
+	TokenFString    = token.TokenFString
+	TokenSString    = token.TokenSString
 	TokenPipe       = token.TokenPipe
 	TokenLBrack     = token.TokenLBrack
 	TokenRBrack     = token.TokenRBrack
@@ -75,6 +77,8 @@ type (
 	FieldAccessExpr = ast.FieldAccessExpr
 	CallExpr        = ast.CallExpr
 	CallArg         = ast.CallArg
+	FStringExpr     = ast.FStringExpr
+	FStringPart     = ast.FStringPart
 )
 
 // AST pipeline nodes.

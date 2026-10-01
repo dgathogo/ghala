@@ -193,6 +193,19 @@ type Call struct {
 	Type Type
 }
 
+// FStringPart is one segment of a resolved f-string: literal text (Expr == nil)
+// or an interpolated value.
+type FStringPart struct {
+	Text string
+	Expr Expr
+}
+
+// FString builds a string from literal text and interpolated values.
+type FString struct {
+	Parts []FStringPart
+	Type  Type
+}
+
 func (*ColumnRef) exprNode() {}
 func (*Literal) exprNode()   {}
 func (*Param) exprNode()     {}
@@ -200,3 +213,4 @@ func (*Unary) exprNode()     {}
 func (*Binary) exprNode()    {}
 func (*IsNull) exprNode()    {}
 func (*Call) exprNode()      {}
+func (*FString) exprNode()   {}

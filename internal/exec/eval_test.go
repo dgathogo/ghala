@@ -166,6 +166,30 @@ func TestEvalExpressions(t *testing.T) {
 	}
 }
 
+func TestEvalFString(t *testing.T) {
+	tuple := &Tuple{Values: []any{"Ada", int64(36), nil}}
+	ctx := &EvalContext{Tuple: tuple}
+	col := func(i int) ir.Expr { return &ir.ColumnRef{Index: i, Name: "c", Type: ir.TypeText} }
+
+	got, err := Eval(&ir.FString{Parts: []ir.FStringPart{
+		{Expr: col(0)},
+		{Text: " is "},
+		{Expr: col(1)},
+	}}, ctx)
+	if err != nil || got != "Ada is 36" {
+		t.Errorf("got %v err %v, want %q", got, err, "Ada is 36")
+	}
+
+	// A NULL interpolation propagates, yielding NULL.
+	got, err = Eval(&ir.FString{Parts: []ir.FStringPart{
+		{Text: "x"},
+		{Expr: col(2)},
+	}}, ctx)
+	if err != nil || got != nil {
+		t.Errorf("null interpolation: got %v err %v, want nil", got, err)
+	}
+}
+
 func TestEvalErrors(t *testing.T) {
 	ctx := &EvalContext{Tuple: &Tuple{Values: []any{int64(1)}}}
 
