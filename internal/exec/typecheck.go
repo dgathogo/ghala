@@ -235,6 +235,25 @@ func (tc *TypeChecker) checkEnumEquality(e *prql.BinaryExpr) (encoding.TypeID, e
 	return encoding.TypeBoolean, nil
 }
 
+// extractDottedPath flattens a nested field-access expression into a dotted
+// path (e.g. "location.zip").
+func extractDottedPath(fa *prql.FieldAccessExpr) string {
+	var parts []string
+	var curr prql.Expr = fa
+	for curr != nil {
+		if f, ok := curr.(*prql.FieldAccessExpr); ok {
+			parts = append([]string{f.Field}, parts...)
+			curr = f.Parent
+		} else if id, ok := curr.(*prql.IdentExpr); ok {
+			parts = append([]string{id.Name}, parts...)
+			break
+		} else {
+			break
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
 // InferParamTypes walks an expression and infers the expected TypeID for each parameter.
 func (tc *TypeChecker) InferParamTypes(expr prql.Expr, maxParam int) ([]encoding.TypeID, error) {
 	inferred := make([]encoding.TypeID, maxParam)

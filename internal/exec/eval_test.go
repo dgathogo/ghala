@@ -3,209 +3,171 @@ package exec
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 func TestEvalExpressions(t *testing.T) {
-	schema := []string{"id", "price", "active", "discount", "location.city"}
 	tuple := &Tuple{
 		Values: []any{int64(10), 20.5, true, int64(2), "Paris"},
 	}
 	ctx := &EvalContext{
-		Schema: schema,
 		Tuple:  tuple,
 		Params: []any{int64(99), "param_val"},
 	}
 
+	id := &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}
+	price := &ir.ColumnRef{Index: 1, Name: "price", Type: ir.TypeFloat}
+	active := &ir.ColumnRef{Index: 2, Name: "active", Type: ir.TypeBool}
+	discount := &ir.ColumnRef{Index: 3, Name: "discount", Type: ir.TypeInt}
+	city := &ir.ColumnRef{Index: 4, Name: "location.city", Type: ir.TypeText}
+
 	// 1. Params
-	val, err := Eval(&prql.ParamExpr{Index: 1}, ctx)
+	val, err := Eval(&ir.Param{Index: 1}, ctx)
 	if err != nil || val != int64(99) {
 		t.Errorf("param 1 failed: %v, err: %v", val, err)
 	}
-	_, err = Eval(&prql.ParamExpr{Index: 5}, ctx)
+	_, err = Eval(&ir.Param{Index: 5}, ctx)
 	if err == nil {
 		t.Error("expected error for param out of range")
 	}
 
-	// 2. Dotted field access
-	val, err = Eval(&prql.FieldAccessExpr{
-		Parent: &prql.IdentExpr{Name: "location"},
-		Field:  "city",
-	}, ctx)
+	// 2. Dotted field access (a flattened column)
+	val, err = Eval(city, ctx)
 	if err != nil || val != "Paris" {
 		t.Errorf("dotted field access failed: %v, err: %v", val, err)
 	}
 
 	// 3. Unary minus and not
-	val, err = Eval(&prql.UnaryExpr{
-		Op:   prql.TokenMinus,
-		Expr: &prql.IdentExpr{Name: "id"},
-	}, ctx)
+	val, err = Eval(&ir.Unary{Op: token.TokenMinus, Expr: id}, ctx)
 	if err != nil || val != int64(-10) {
 		t.Errorf("unary minus int failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.UnaryExpr{
-		Op:   prql.TokenMinus,
-		Expr: &prql.IdentExpr{Name: "price"},
-	}, ctx)
+	val, err = Eval(&ir.Unary{Op: token.TokenMinus, Expr: price}, ctx)
 	if err != nil || val != -20.5 {
 		t.Errorf("unary minus float failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.UnaryExpr{
-		Op:   prql.TokenNot,
-		Expr: &prql.IdentExpr{Name: "active"},
-	}, ctx)
+	val, err = Eval(&ir.Unary{Op: token.TokenNot, Expr: active}, ctx)
 	if err != nil || val != false {
 		t.Errorf("unary not failed: %v, err: %v", val, err)
 	}
 
 	// 4. Binary math: +, -, *, /
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenPlus,
-		Right: &prql.IdentExpr{Name: "discount"},
-	}, ctx)
+	val, err = Eval(&ir.Binary{Left: id, Op: token.TokenPlus, Right: discount}, ctx)
 	if err != nil || val != int64(12) {
 		t.Errorf("add int failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenMinus,
-		Right: &prql.IdentExpr{Name: "discount"},
-	}, ctx)
+	val, err = Eval(&ir.Binary{Left: id, Op: token.TokenMinus, Right: discount}, ctx)
 	if err != nil || val != int64(8) {
 		t.Errorf("sub int failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenSlash,
-		Right: &prql.IdentExpr{Name: "discount"},
-	}, ctx)
+	val, err = Eval(&ir.Binary{Left: id, Op: token.TokenSlash, Right: discount}, ctx)
 	if err != nil || val != int64(5) {
 		t.Errorf("div int failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "price"},
-		Op:    prql.TokenSlash,
-		Right: &prql.IdentExpr{Name: "discount"},
-	}, ctx)
+	val, err = Eval(&ir.Binary{Left: price, Op: token.TokenSlash, Right: discount}, ctx)
 	if err != nil || val != 10.25 {
 		t.Errorf("div float failed: %v, err: %v", val, err)
 	}
 
 	// 5. Binary comparisons: <, <=, >, >=, !=, or
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenLt,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "20"},
+	val, err = Eval(&ir.Binary{
+		Left:  id,
+		Op:    token.TokenLt,
+		Right: &ir.Literal{Value: int64(20), Type: ir.TypeInt},
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("lt failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenLte,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "10"},
+	val, err = Eval(&ir.Binary{
+		Left:  id,
+		Op:    token.TokenLte,
+		Right: &ir.Literal{Value: int64(10), Type: ir.TypeInt},
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("lte failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenGt,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "5"},
+	val, err = Eval(&ir.Binary{
+		Left:  id,
+		Op:    token.TokenGt,
+		Right: &ir.Literal{Value: int64(5), Type: ir.TypeInt},
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("gt failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenGte,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "10"},
+	val, err = Eval(&ir.Binary{
+		Left:  id,
+		Op:    token.TokenGte,
+		Right: &ir.Literal{Value: int64(10), Type: ir.TypeInt},
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("gte failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.IdentExpr{Name: "id"},
-		Op:    prql.TokenNeq,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "99"},
+	val, err = Eval(&ir.Binary{
+		Left:  id,
+		Op:    token.TokenNeq,
+		Right: &ir.Literal{Value: int64(99), Type: ir.TypeInt},
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("neq failed: %v, err: %v", val, err)
 	}
 
-	val, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "false"},
-		Op:    prql.TokenOr,
-		Right: &prql.IdentExpr{Name: "active"},
+	val, err = Eval(&ir.Binary{
+		Left:  &ir.Literal{Value: false, Type: ir.TypeBool},
+		Op:    token.TokenOr,
+		Right: active,
 	}, ctx)
 	if err != nil || val != true {
 		t.Errorf("or failed: %v, err: %v", val, err)
 	}
 
 	// 6. Literals: null, date, blob
-	val, err = Eval(&prql.LiteralExpr{Type: prql.TokenKeyword, Value: "null"}, ctx)
+	val, err = Eval(&ir.Literal{Value: nil, Type: ir.TypeNull}, ctx)
 	if err != nil || val != nil {
 		t.Errorf("null failed: %v, err: %v", val, err)
 	}
-	val, err = Eval(&prql.LiteralExpr{Type: prql.TokenDate, Value: "2026-09-15"}, ctx)
+	val, err = Eval(&ir.Literal{Value: "2026-09-15", Type: ir.TypeTimestamp}, ctx)
 	if err != nil || val != "2026-09-15" {
 		t.Errorf("date failed: %v, err: %v", val, err)
 	}
-	val, err = Eval(&prql.LiteralExpr{Type: prql.TokenBlob, Value: "deadbeef"}, ctx)
+	val, err = Eval(&ir.Literal{Value: "deadbeef", Type: ir.TypeBlob}, ctx)
 	if err != nil || val != "deadbeef" {
 		t.Errorf("blob failed: %v, err: %v", val, err)
 	}
 
-	// 7. IsNullExpr: is null, is not null
-	val, err = Eval(&prql.IsNullExpr{
-		Expr: &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "null"},
-		Not:  false,
-	}, ctx)
+	// 7. IsNull: is null, is not null
+	val, err = Eval(&ir.IsNull{Expr: &ir.Literal{Value: nil, Type: ir.TypeNull}, Not: false}, ctx)
 	if err != nil || val != true {
 		t.Errorf("null is null: got %v (err %v), want true", val, err)
 	}
 
-	val, err = Eval(&prql.IsNullExpr{
-		Expr: &prql.LiteralExpr{Type: prql.TokenKeyword, Value: "null"},
-		Not:  true,
-	}, ctx)
+	val, err = Eval(&ir.IsNull{Expr: &ir.Literal{Value: nil, Type: ir.TypeNull}, Not: true}, ctx)
 	if err != nil || val != false {
 		t.Errorf("null is not null: got %v (err %v), want false", val, err)
 	}
 
-	val, err = Eval(&prql.IsNullExpr{
-		Expr: &prql.IdentExpr{Name: "id"},
-		Not:  false,
-	}, ctx)
+	val, err = Eval(&ir.IsNull{Expr: id, Not: false}, ctx)
 	if err != nil || val != false {
 		t.Errorf("id is null: got %v (err %v), want false", val, err)
 	}
 
-	val, err = Eval(&prql.IsNullExpr{
-		Expr: &prql.IdentExpr{Name: "id"},
-		Not:  true,
-	}, ctx)
+	val, err = Eval(&ir.IsNull{Expr: id, Not: true}, ctx)
 	if err != nil || val != true {
 		t.Errorf("id is not null: got %v (err %v), want true", val, err)
 	}
 }
 
 func TestEvalErrors(t *testing.T) {
-	ctx := &EvalContext{
-		Schema: []string{"id"},
-		Tuple:  &Tuple{Values: []any{int64(1)}},
-	}
+	ctx := &EvalContext{Tuple: &Tuple{Values: []any{int64(1)}}}
 
 	// Nil expr
 	_, err := Eval(nil, ctx)
@@ -213,45 +175,33 @@ func TestEvalErrors(t *testing.T) {
 		t.Error("expected error on nil expr")
 	}
 
-	// Column not found
-	_, err = Eval(&prql.IdentExpr{Name: "non_existent"}, ctx)
-	if err == nil {
-		t.Error("expected error on unknown column")
-	}
-
 	// Unary minus on string
-	_, err = Eval(&prql.UnaryExpr{
-		Op:   prql.TokenMinus,
-		Expr: &prql.LiteralExpr{Type: prql.TokenString, Value: "abc"},
-	}, ctx)
+	_, err = Eval(&ir.Unary{Op: token.TokenMinus, Expr: &ir.Literal{Value: "abc", Type: ir.TypeText}}, ctx)
 	if err == nil {
 		t.Error("expected error applying minus to string")
 	}
 
 	// Unary not on int
-	_, err = Eval(&prql.UnaryExpr{
-		Op:   prql.TokenNot,
-		Expr: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "123"},
-	}, ctx)
+	_, err = Eval(&ir.Unary{Op: token.TokenNot, Expr: &ir.Literal{Value: int64(123), Type: ir.TypeInt}}, ctx)
 	if err == nil {
 		t.Error("expected error applying not to number")
 	}
 
 	// And on non-booleans
-	_, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.LiteralExpr{Type: prql.TokenNumber, Value: "1"},
-		Op:    prql.TokenAnd,
-		Right: &prql.LiteralExpr{Type: prql.TokenNumber, Value: "2"},
+	_, err = Eval(&ir.Binary{
+		Left:  &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+		Op:    token.TokenAnd,
+		Right: &ir.Literal{Value: int64(2), Type: ir.TypeInt},
 	}, ctx)
 	if err == nil {
 		t.Error("expected error applying and to numbers")
 	}
 
 	// Math on strings
-	_, err = Eval(&prql.BinaryExpr{
-		Left:  &prql.LiteralExpr{Type: prql.TokenString, Value: "a"},
-		Op:    prql.TokenPlus,
-		Right: &prql.LiteralExpr{Type: prql.TokenString, Value: "b"},
+	_, err = Eval(&ir.Binary{
+		Left:  &ir.Literal{Value: "a", Type: ir.TypeText},
+		Op:    token.TokenPlus,
+		Right: &ir.Literal{Value: "b", Type: ir.TypeText},
 	}, ctx)
 	if err == nil {
 		t.Error("expected error adding strings")

@@ -12,6 +12,8 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Contract tests for tree-backed index scans:
@@ -75,7 +77,11 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 
 func indexScanRows(t *testing.T, table *TableData, query string, target any) [][]any {
 	t.Helper()
-	op := NewIndexScanOperator("users", "idx_email", "email", prql.TokenEq, target, table)
+	op := NewIndexScanOperator(
+		"users", "idx_email",
+		&ir.ColumnRef{Index: 1, Name: "email", Type: ir.TypeText},
+		token.TokenEq, target, table,
+	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -213,7 +219,11 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false})
 	table.IndexTrees["idx_zip"] = tree
 
-	op := NewIndexScanOperator("users", "idx_zip", "location.zip", prql.TokenEq, int64(95110), table)
+	op := NewIndexScanOperator(
+		"users", "idx_zip",
+		&ir.ColumnRef{Index: 1, Name: "location.zip", Path: []int{int(addrType.Fields[0].ID)}, Type: ir.TypeInt},
+		token.TokenEq, int64(95110), table,
+	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -274,7 +284,11 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	}
 
 	// And the tree-backed equality scan must return the inserted row.
-	op := NewIndexScanOperator("t", "idx_tag", "tag", prql.TokenEq, "v2", table)
+	op := NewIndexScanOperator(
+		"t", "idx_tag",
+		&ir.ColumnRef{Index: 0, Name: "tag", Type: ir.TypeText},
+		token.TokenEq, "v2", table,
+	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -318,18 +332,22 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 
 	cases := []struct {
 		name string
-		op   prql.TokenType
+		op   token.Type
 		want []int64 // expected ages in row order
 	}{
-		{"strictly above", prql.TokenGt, []int64{40, 50}},
-		{"at or above", prql.TokenGte, []int64{30, 30, 40, 50}},
-		{"strictly below", prql.TokenLt, []int64{10, 20}},
-		{"at or below", prql.TokenLte, []int64{10, 20, 30, 30}},
+		{"strictly above", token.TokenGt, []int64{40, 50}},
+		{"at or above", token.TokenGte, []int64{30, 30, 40, 50}},
+		{"strictly below", token.TokenLt, []int64{10, 20}},
+		{"at or below", token.TokenLte, []int64{10, 20, 30, 30}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			op := NewIndexScanOperator("t", "idx_age", "age", tc.op, int64(30), table)
-			op.resolveColumn()
+			op := NewIndexScanOperator(
+				"t", "idx_age",
+				&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
+				tc.op, int64(30), table,
+			)
+			op.resolveMeta()
 			handled, err := op.tryTreeLookup(context.Background())
 			if err != nil {
 				t.Fatalf("tryTreeLookup failed: %v", err)
@@ -353,9 +371,13 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	}
 
 	// Operators the tree cannot serve still fall back.
-	for _, tok := range []prql.TokenType{prql.TokenNeq} {
-		op := NewIndexScanOperator("t", "idx_age", "age", tok, int64(30), table)
-		op.resolveColumn()
+	for _, tok := range []token.Type{token.TokenNeq} {
+		op := NewIndexScanOperator(
+			"t", "idx_age",
+			&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
+			tok, int64(30), table,
+		)
+		op.resolveMeta()
 		handled, err := op.tryTreeLookup(context.Background())
 		if err != nil {
 			t.Fatalf("tryTreeLookup failed: %v", err)

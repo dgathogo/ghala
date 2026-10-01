@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
 
 // NestedLoopJoinOperator performs a nested-loop join (INNER or LEFT).
@@ -16,7 +16,7 @@ type NestedLoopJoinOperator struct {
 	Outer               Operator
 	Inner               Operator
 	InnerTable          string
-	On                  prql.Expr
+	On                  ir.Expr
 	Side                string
 	Params              []any
 	schema              []string
@@ -35,7 +35,7 @@ func NewNestedLoopJoinOperator(
 	outer Operator,
 	inner Operator,
 	innerTable string,
-	on prql.Expr,
+	on ir.Expr,
 	side string,
 	params []any,
 ) (*NestedLoopJoinOperator, error) {
@@ -79,7 +79,7 @@ func NewNestedLoopJoinOperator(
 		schema:       combinedSchema,
 		currentOuter: nil,
 		innerCursor:  0,
-		evalCtx:      &EvalContext{Schema: combinedSchema, Params: params},
+		evalCtx:      &EvalContext{Params: params},
 		reuseVals:    make([]any, totalLen),
 	}, nil
 }

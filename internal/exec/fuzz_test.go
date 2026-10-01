@@ -3,8 +3,6 @@ package exec
 import (
 	"context"
 	"testing"
-
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // FuzzExecPipeline drives the full parse -> plan -> execute path over hostile
@@ -42,11 +40,7 @@ func FuzzExecPipeline(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, query string) {
-		stmt, err := prql.ParsePipeline(query)
-		if err != nil {
-			return
-		}
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := resolveAndBuild(query, provider, nil, nil)
 		if err != nil {
 			return
 		}

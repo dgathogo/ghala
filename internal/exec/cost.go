@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
 
 const (
@@ -34,17 +34,17 @@ func EstimateScanCost(totalRows int, isIndexScan bool) float64 {
 }
 
 // ExplainPlan returns a human-readable textual representation of the execution plan and cost.
-func ExplainPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (string, error) {
-	if stmt == nil {
-		return "", errors.New("nil pipeline statement")
+func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, error) {
+	if p == nil {
+		return "", errors.New("nil pipeline")
 	}
 
-	table, err := provider.GetTable(stmt.Source)
+	table, err := provider.GetTable(p.Source)
 	if err != nil {
 		return "", err
 	}
 
-	plan, err := BuildPlan(stmt, provider, params)
+	plan, err := BuildPlan(p, provider, params)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +75,7 @@ func ExplainPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) 
 			fmt.Fprintf(&sb, "  -> NestedLoopJoin (%s) on %s\n", op.Side, op.InnerTable)
 			curr = op.Outer
 		case *IndexScanOperator:
-			scanType = fmt.Sprintf("IndexScan(%s.%s on %s)", op.TableName, op.IndexName, op.Column)
+			scanType = fmt.Sprintf("IndexScan(%s.%s on %s)", op.TableName, op.IndexName, op.Ref.Name)
 			cost = EstimateScanCost(len(table.Rows), true)
 			curr = nil
 		case *TableScanOperator:

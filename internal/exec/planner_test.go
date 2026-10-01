@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests pipeline to Volcano execution operators:
@@ -52,15 +51,7 @@ func (m *MockTableProvider) GetTable(name string) (*TableData, error) {
 
 func TestBuildPlanTableScan(t *testing.T) {
 	cat := newMockCatalog()
-	stmt, err := prql.ParsePipeline("from users")
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, "from users", cat, nil, nil)
 
 	scan, ok := plan.(*TableScanOperator)
 	if !ok {
@@ -73,15 +64,7 @@ func TestBuildPlanTableScan(t *testing.T) {
 
 func TestBuildPlanFilterAndProject(t *testing.T) {
 	cat := newMockCatalog()
-	stmt, err := prql.ParsePipeline(`from users | filter status == "active" | select { id, name }`)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, `from users | filter status == "active" | select { id, name }`, cat, nil, nil)
 
 	// Root should be ProjectOperator
 	proj, ok := plan.(*ProjectOperator)
@@ -113,15 +96,7 @@ select { id, name, age }
 sort { -age }
 take 2
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -163,15 +138,7 @@ take 2
 func TestExecuteDerive(t *testing.T) {
 	cat := newMockCatalog()
 	input := `from orders | derive { total = price * quantity } | filter total > 50.0 | select { id, total }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -219,13 +186,7 @@ func TestBuildPlanErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := prql.ParsePipeline(tt.query)
-			if err != nil {
-				// parse error is also acceptable for bad queries
-				return
-			}
-			_, err = BuildPlan(stmt, cat, nil)
-			if err == nil {
+			if _, err := resolveAndBuild(tt.query, cat, nil, nil); err == nil {
 				t.Fatalf("expected error for %q, got nil", tt.query)
 			}
 		})

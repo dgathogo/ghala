@@ -6,8 +6,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.
@@ -35,15 +33,7 @@ func newMockCatalogWithIndexes() *MockTableProvider {
 func TestPlannerChoosesIndexScan(t *testing.T) {
 	cat := newMockCatalogWithIndexes()
 	input := `from users | filter id == 2 | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	// Root should be ProjectOperator
 	proj, ok := plan.(*ProjectOperator)
@@ -101,15 +91,7 @@ func TestPlannerChoosesSeqScanWhenNoIndex(t *testing.T) {
 	cat := newMockCatalogWithIndexes()
 	// 'name' has no index -> must choose TableScanOperator
 	input := `from users | filter name == "Bob" | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	proj, ok := plan.(*ProjectOperator)
 	if !ok {
@@ -133,17 +115,9 @@ func TestPlannerChoosesSeqScanWhenNoIndex(t *testing.T) {
 func TestPlannerChoosesDottedIndex(t *testing.T) {
 	cat := newMockCatalogWithIndexes()
 	input := `from users | filter location.zip == 94105 | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
-
-	explain, err := ExplainPlan(stmt, cat, nil)
+	explain, err := ExplainPlan(mustResolve(t, input, cat, nil), cat, nil)
 	if err != nil {
 		t.Fatalf("explain plan error: %v", err)
 	}

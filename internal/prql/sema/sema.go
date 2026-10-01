@@ -10,6 +10,7 @@ package sema
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
@@ -53,6 +54,13 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 
 	p.Columns = scope.columns
 	return p, nil
+}
+
+// ResolveExpr resolves a standalone expression against a column set. It is used
+// for expressions outside a pipeline (e.g. DML assignment values).
+func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
+	s := &scope{columns: cols}
+	return s.resolveExpr(e)
 }
 
 // scope is the resolution environment: the schema provider plus the columns
@@ -172,7 +180,7 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
 	case *ast.LiteralExpr:
-		return literal(ex), nil
+		return literal(ex)
 
 	case *ast.ParamExpr:
 		return &ir.Param{Index: ex.Index}, nil
@@ -300,7 +308,7 @@ func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr
 			if fi == -1 {
 				return nil, fmt.Errorf("sema: field %q not found in column %q", part, col.Name)
 			}
-			fieldPath = append(fieldPath, fi)
+			fieldPath = append(fieldPath, col.Fields[fi].FieldID)
 			col = col.Fields[fi]
 		}
 		return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: col.Type}, nil
@@ -360,30 +368,38 @@ func exprName(e ast.Expr) (string, error) {
 	}
 }
 
-func literal(lit *ast.LiteralExpr) ir.Expr {
+func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 	switch lit.Type {
 	case token.TokenNumber:
 		if strings.Contains(lit.Value, ".") {
-			return &ir.Literal{Value: lit.Value, Type: ir.TypeFloat}
+			f, err := strconv.ParseFloat(lit.Value, 64)
+			if err != nil {
+				return nil, fmt.Errorf("sema: invalid number %q: %w", lit.Value, err)
+			}
+			return &ir.Literal{Value: f, Type: ir.TypeFloat}, nil
 		}
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeInt}
+		i, err := strconv.ParseInt(lit.Value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("sema: invalid integer %q: %w", lit.Value, err)
+		}
+		return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
 	case token.TokenString:
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	case token.TokenDate:
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeTimestamp}
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeTimestamp}, nil
 	case token.TokenBlob:
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeBlob}
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeBlob}, nil
 	case token.TokenKeyword:
 		switch lit.Value {
 		case "true":
-			return &ir.Literal{Value: true, Type: ir.TypeBool}
+			return &ir.Literal{Value: true, Type: ir.TypeBool}, nil
 		case "false":
-			return &ir.Literal{Value: false, Type: ir.TypeBool}
+			return &ir.Literal{Value: false, Type: ir.TypeBool}, nil
 		case "null":
-			return &ir.Literal{Value: nil, Type: ir.TypeNull}
+			return &ir.Literal{Value: nil, Type: ir.TypeNull}, nil
 		}
 	}
-	return &ir.Literal{Value: lit.Value, Type: ir.TypeUnknown}
+	return &ir.Literal{Value: lit.Value, Type: ir.TypeUnknown}, nil
 }
 
 func exprType(e ir.Expr) ir.Type {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests ANSI information_schema Virtual Tables:
@@ -62,15 +61,7 @@ func TestInformationSchemaSchemata(t *testing.T) {
 	provider := NewCatalogTableProvider(cat)
 
 	input := `from information_schema.schemata | select { schema_name } | sort { schema_name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -108,15 +99,7 @@ filter table_type == "BASE TABLE"
 select { table_name }
 sort { table_name }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -155,15 +138,7 @@ filter table_name == "users"
 select { column_name, ordinal_position, data_type, type_category, is_nullable }
 sort { ordinal_position }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -226,15 +201,7 @@ from information_schema.attributes
 select { attribute_name, data_type, ordinal_position, is_nullable }
 sort { ordinal_position }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -281,15 +248,7 @@ from information_schema.enums
 select { value_index, value_string }
 sort { value_index }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -335,15 +294,7 @@ filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
 select { metric_name, metric_type }
 sort { metric_name }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, provider, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, provider, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {

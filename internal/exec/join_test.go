@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"testing"
-
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution
@@ -19,15 +17,7 @@ join orders [on: id == orders.user_id]
 select { id, name, orders.price }
 sort { id }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -71,15 +61,7 @@ join orders [on: id == orders.user_id, side: left]
 select { id, name, orders.price }
 sort { id }
 `
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("parse error: %v", err)
-	}
-
-	plan, err := BuildPlan(stmt, cat, nil)
-	if err != nil {
-		t.Fatalf("build plan error: %v", err)
-	}
+	plan := mustPlan(t, input, cat, nil, nil)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -113,16 +95,12 @@ func TestJoinErrors(t *testing.T) {
 	cat := newMockCatalog()
 
 	// Missing ON condition
-	stmt, _ := prql.ParsePipeline("from users | join orders [side: inner]")
-	_, err := BuildPlan(stmt, cat, nil)
-	if err == nil {
+	if _, err := resolveAndBuild("from users | join orders [side: inner]", cat, nil, nil); err == nil {
 		t.Error("expected error for join without on condition")
 	}
 
 	// Unknown join table
-	stmt, _ = prql.ParsePipeline("from users | join non_existent [on: id == 1]")
-	_, err = BuildPlan(stmt, cat, nil)
-	if err == nil {
+	if _, err := resolveAndBuild("from users | join non_existent [on: id == 1]", cat, nil, nil); err == nil {
 		t.Error("expected error for join with non-existent table")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/sema"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
@@ -139,11 +140,16 @@ func (db *Database) Query(ctx context.Context, query string, params ...any) (exe
 		return nil, err
 	}
 
-	plan, err := exec.BuildPlan(stmt, db.provider, params)
+	p, err := sema.Resolve(stmt, exec.NewSchemaProvider(db.provider, db.cat))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "table not found") {
 			return nil, ErrTableNotFound
 		}
+		return nil, err
+	}
+
+	plan, err := exec.BuildPlan(p, db.provider, params)
+	if err != nil {
 		return nil, err
 	}
 
@@ -453,6 +459,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
 		dml.DeferCommit = currentTx != nil
+		dml.Catalog = db.cat
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
@@ -483,6 +490,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
 		dml.DeferCommit = currentTx != nil
+		dml.Catalog = db.cat
 		res, err := dml.Execute(s, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {

@@ -7,7 +7,8 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Tests for Three-Valued Logic (3VL) in filter evaluation:
@@ -39,10 +40,10 @@ func Test3VL_FilterEvaluation(t *testing.T) {
 	// 1. Filter: loc == compPresent -> only row 1 matches (row 2 has leaf null -> unknown -> filtered)
 	filterOp := NewFilterOperator(
 		NewTableScanOperator("users", table),
-		&prql.BinaryExpr{
-			Op:    prql.TokenEq,
-			Left:  &prql.IdentExpr{Name: "loc"},
-			Right: &prql.ParamExpr{Index: 1},
+		&ir.Binary{
+			Op:    token.TokenEq,
+			Left:  &ir.ColumnRef{Index: 1, Name: "loc"},
+			Right: &ir.Param{Index: 1},
 		},
 		[]any{compPresent},
 	)
@@ -67,10 +68,7 @@ func Test3VL_FilterEvaluation(t *testing.T) {
 	// 2. Filter: loc is null -> matches only row 3
 	filterNull := NewFilterOperator(
 		NewTableScanOperator("users", table),
-		&prql.IsNullExpr{
-			Expr: &prql.IdentExpr{Name: "loc"},
-			Not:  false,
-		},
+		&ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "loc"}, Not: false},
 		nil,
 	)
 	if err := filterNull.Init(ctx); err != nil {
@@ -91,14 +89,14 @@ func Test3VL_FilterEvaluation(t *testing.T) {
 func Test3VL_ScalarComparisonTruthTable(t *testing.T) {
 	comparisonOps := []struct {
 		name string
-		op   prql.TokenType
+		op   token.Type
 	}{
-		{"eq", prql.TokenEq},
-		{"neq", prql.TokenNeq},
-		{"lt", prql.TokenLt},
-		{"lte", prql.TokenLte},
-		{"gt", prql.TokenGt},
-		{"gte", prql.TokenGte},
+		{"eq", token.TokenEq},
+		{"neq", token.TokenNeq},
+		{"lt", token.TokenLt},
+		{"lte", token.TokenLte},
+		{"gt", token.TokenGt},
+		{"gte", token.TokenGte},
 	}
 
 	for _, tc := range comparisonOps {
@@ -124,21 +122,21 @@ func Test3VL_ScalarComparisonTruthTable(t *testing.T) {
 	}
 
 	t.Run("eq on values stays boolean", func(t *testing.T) {
-		res, err := evalBinary(prql.TokenEq, int64(5), int64(5))
+		res, err := evalBinary(token.TokenEq, int64(5), int64(5))
 		if err != nil || res != true {
 			t.Fatalf("5 == 5 must be true, got %v err %v", res, err)
 		}
-		res, err = evalBinary(prql.TokenEq, int64(5), int64(6))
+		res, err = evalBinary(token.TokenEq, int64(5), int64(6))
 		if err != nil || res != false {
 			t.Fatalf("5 == 6 must be false, got %v err %v", res, err)
 		}
 	})
 
 	t.Run("non-comparison operators unchanged", func(t *testing.T) {
-		if _, err := evalBinary(prql.TokenAnd, nil, true); err == nil {
+		if _, err := evalBinary(token.TokenAnd, nil, true); err == nil {
 			t.Fatal("and with NULL operand must still error")
 		}
-		if _, err := evalBinary(prql.TokenPlus, nil, int64(1)); err == nil {
+		if _, err := evalBinary(token.TokenPlus, nil, int64(1)); err == nil {
 			t.Fatal("math with NULL operand must still error")
 		}
 	})
@@ -170,10 +168,10 @@ func Test3VL_ScalarNullFilter(t *testing.T) {
 	t.Run("eq with nil param matches nothing", func(t *testing.T) {
 		filterOp := NewFilterOperator(
 			NewTableScanOperator("users", table),
-			&prql.BinaryExpr{
-				Op:    prql.TokenEq,
-				Left:  &prql.IdentExpr{Name: "email"},
-				Right: &prql.ParamExpr{Index: 1},
+			&ir.Binary{
+				Op:    token.TokenEq,
+				Left:  &ir.ColumnRef{Index: 1, Name: "email"},
+				Right: &ir.Param{Index: 1},
 			},
 			[]any{nil},
 		)
@@ -192,10 +190,10 @@ func Test3VL_ScalarNullFilter(t *testing.T) {
 	t.Run("neq with nil param matches nothing", func(t *testing.T) {
 		filterOp := NewFilterOperator(
 			NewTableScanOperator("users", table),
-			&prql.BinaryExpr{
-				Op:    prql.TokenNeq,
-				Left:  &prql.IdentExpr{Name: "email"},
-				Right: &prql.ParamExpr{Index: 1},
+			&ir.Binary{
+				Op:    token.TokenNeq,
+				Left:  &ir.ColumnRef{Index: 1, Name: "email"},
+				Right: &ir.Param{Index: 1},
 			},
 			[]any{nil},
 		)
@@ -214,7 +212,7 @@ func Test3VL_ScalarNullFilter(t *testing.T) {
 	t.Run("is null and is not null still work", func(t *testing.T) {
 		filterOp := NewFilterOperator(
 			NewTableScanOperator("users", table),
-			&prql.IsNullExpr{Expr: &prql.IdentExpr{Name: "email"}, Not: false},
+			&ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "email"}, Not: false},
 			nil,
 		)
 		if err := filterOp.Init(ctx); err != nil {

@@ -9,7 +9,8 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // ResolveIndexedValue resolves the value and column metadata an index on
@@ -78,40 +79,31 @@ func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catal
 type IndexScanOperator struct {
 	TableName string
 	IndexName string
-	Column    string
-	Op        prql.TokenType
+	Ref       *ir.ColumnRef
+	Op        token.Type
 	TargetVal any
 	table     *TableData
+	colMeta   ColumnMeta
 	matching  []*Tuple
 	cursor    int
-
-	// Column accessor resolved once per Init. colOrdinal is the schema index
-	// holding the value — the column itself, or the parent composite for a
-	// dotted leaf path ("location.zip"). isDotted/leafFieldID distinguish the
-	// two shapes; colMeta types key encoding. colOrdinal stays -1 when the
-	// column cannot be resolved against the schema, and every path then falls
-	// back to per-row resolution.
-	colOrdinal  int
-	isDotted    bool
-	leafFieldID catalog.FieldID
-	colMeta     ColumnMeta
 }
 
-// NewIndexScanOperator creates an IndexScanOperator.
+// NewIndexScanOperator creates an IndexScanOperator for a resolved column
+// reference.
 func NewIndexScanOperator(
-	tableName, indexName, column string,
-	op prql.TokenType,
+	tableName, indexName string,
+	ref *ir.ColumnRef,
+	op token.Type,
 	targetVal any,
 	table *TableData,
 ) *IndexScanOperator {
 	return &IndexScanOperator{
 		TableName: tableName,
 		IndexName: indexName,
-		Column:    column,
+		Ref:       ref,
 		Op:        op,
 		TargetVal: targetVal,
 		table:     table,
-		cursor:    0,
 	}
 }
 
@@ -124,7 +116,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
-	op.resolveColumn()
+	op.resolveMeta()
 
 	// Fast path: equality and range predicates are resolved through the live
 	// index tree. Anything the tree cannot serve (other operators, missing
@@ -137,10 +129,6 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		return nil
 	}
 
-	evalCtx := &EvalContext{
-		Schema: op.table.Schema,
-	}
-
 	for i, row := range op.table.Rows {
 		if err := checkContext(ctx); err != nil {
 			return err
@@ -149,17 +137,9 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 			RowID:  page.RowID(uint64(i + 1)),
 			Values: row,
 		}
-		evalCtx.Tuple = tup
-
-		var val any
-		if op.colOrdinal >= 0 {
-			val = op.cachedValue(row)
-		} else {
-			v, rerr := ResolveField(tup, op.table.Schema, op.Column)
-			if rerr != nil {
-				continue
-			}
-			val = v
+		val, rerr := resolveColumnRef(op.Ref, tup)
+		if rerr != nil {
+			continue
 		}
 
 		matched, err := evalBinary(op.Op, val, op.TargetVal)
@@ -175,70 +155,28 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	return nil
 }
 
-// resolveColumn resolves the indexed column once per Init: the schema ordinal
-// holding the value, the leaf's field ID for dotted paths, and the metadata
-// that types key encoding. Unresolvable columns leave colOrdinal at -1.
-func (op *IndexScanOperator) resolveColumn() {
-	op.colOrdinal = -1
-	op.isDotted = false
-	op.leafFieldID = 0
-	op.colMeta = ColumnMeta{}
-	if !strings.Contains(op.Column, ".") {
-		for i, col := range op.table.Schema {
-			if strings.EqualFold(col, op.Column) {
-				op.colOrdinal = i
-				if i < len(op.table.ColumnMeta) {
-					op.colMeta = op.table.ColumnMeta[i]
-				} else {
-					op.colMeta = ColumnMeta{Name: col, IsNullable: true}
-				}
-				return
-			}
-		}
+// resolveMeta computes the column metadata that types key encoding, walking the
+// resolved path into composite fields for dotted references.
+func (op *IndexScanOperator) resolveMeta() {
+	op.colMeta = ColumnMeta{Name: op.Ref.Name, IsNullable: true}
+	if op.Ref.Index < 0 || op.Ref.Index >= len(op.table.ColumnMeta) {
 		return
 	}
-
-	parts := strings.SplitN(op.Column, ".", 2)
-	for i, col := range op.table.Schema {
-		if !strings.EqualFold(col, parts[0]) {
-			continue
+	meta := op.table.ColumnMeta[op.Ref.Index]
+	for _, fid := range op.Ref.Path {
+		found := false
+		for _, f := range meta.CompositeFields {
+			if int(f.ID) == fid {
+				meta = ColumnMeta{Name: op.Ref.Name, TypeID: f.TypeID, IsNullable: !f.NotNull}
+				found = true
+				break
+			}
 		}
-		if i >= len(op.table.ColumnMeta) {
+		if !found {
 			return
 		}
-		meta := op.table.ColumnMeta[i]
-		for _, f := range meta.CompositeFields {
-			if strings.EqualFold(f.Name, parts[1]) {
-				op.colOrdinal = i
-				op.isDotted = true
-				op.leafFieldID = f.ID
-				op.colMeta = ColumnMeta{Name: op.Column, TypeID: f.TypeID, IsNullable: !f.NotNull}
-				return
-			}
-		}
-		return
 	}
-}
-
-// cachedValue extracts the indexed value from a row through the accessor
-// resolved at Init. A parent-NULL composite or a missing leaf yields nil so
-// the predicate's three-valued logic excludes the row, matching
-// ResolveIndexedValue's contract. The leaf is addressed by its declared field
-// ID: composite values materialize their FieldNames map from the same
-// declaration, so the ID is the stable address and no per-row name lookup is
-// needed.
-func (op *IndexScanOperator) cachedValue(row []any) any {
-	if op.colOrdinal >= len(row) {
-		return nil
-	}
-	if !op.isDotted {
-		return row[op.colOrdinal]
-	}
-	cv, _ := row[op.colOrdinal].(*CompositeValue)
-	if cv == nil || cv.Null {
-		return nil
-	}
-	return cv.Fields[op.leafFieldID]
+	op.colMeta = meta
 }
 
 // tryTreeLookup resolves a predicate through the live index tree: equality
@@ -251,11 +189,8 @@ func (op *IndexScanOperator) cachedValue(row []any) any {
 // differing only in scale, timestamps differing only in offset).
 func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	switch op.Op {
-	case prql.TokenEq, prql.TokenGt, prql.TokenGte, prql.TokenLt, prql.TokenLte:
+	case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
 	default:
-		return false, nil
-	}
-	if op.colOrdinal < 0 {
 		return false, nil
 	}
 	tree := op.table.IndexTrees[op.IndexName]
@@ -270,15 +205,15 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	var rowIDs []page.RowID
 	var err error
 	switch op.Op {
-	case prql.TokenEq:
+	case token.TokenEq:
 		rowIDs, err = tree.LookupAll(key)
-	case prql.TokenGt:
+	case token.TokenGt:
 		rowIDs, err = tree.LookupRange(key, nil, false, false)
-	case prql.TokenGte:
+	case token.TokenGte:
 		rowIDs, err = tree.LookupRange(key, nil, true, false)
-	case prql.TokenLt:
+	case token.TokenLt:
 		rowIDs, err = tree.LookupRange(nil, key, false, false)
-	case prql.TokenLte:
+	case token.TokenLte:
 		rowIDs, err = tree.LookupRange(nil, key, false, true)
 	}
 	if err != nil {
@@ -291,9 +226,12 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		if rowID == 0 || rowID > page.RowID(len(op.table.Rows)) {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
-		rowIdx := int(rowID) - 1
-		row := op.table.Rows[rowIdx]
-		val := op.cachedValue(row)
+		row := op.table.Rows[int(rowID)-1]
+		tup := &Tuple{RowID: rowID, Values: row}
+		val, verr := resolveColumnRef(op.Ref, tup)
+		if verr != nil {
+			continue
+		}
 		matched, merr := evalBinary(op.Op, val, op.TargetVal)
 		if merr != nil {
 			continue
@@ -301,7 +239,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		if b, ok := matched.(bool); ok && b {
 			// The tuple is materialized only for candidates that pass
 			// verification; rejected candidates allocate nothing.
-			op.matching = append(op.matching, &Tuple{RowID: rowID, Values: row})
+			op.matching = append(op.matching, tup)
 		}
 	}
 	return true, nil

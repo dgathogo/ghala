@@ -3,55 +3,46 @@ package exec
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// EvalContext provides execution context for evaluating PRQL expressions on a tuple.
+// EvalContext provides execution context for evaluating resolved IR expressions.
 type EvalContext struct {
-	Schema []string
 	Tuple  *Tuple
 	Params []any
 }
 
-// Eval evaluates a PRQL expression in the given context.
-func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
+// Eval evaluates a resolved IR expression in the given context.
+func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 	if expr == nil {
 		return nil, errors.New("cannot evaluate nil expression")
 	}
 
 	switch e := expr.(type) {
-	case *prql.LiteralExpr:
-		return evalLiteral(e)
+	case *ir.ColumnRef:
+		return resolveColumnRef(e, ctx.Tuple)
 
-	case *prql.ParamExpr:
+	case *ir.Literal:
+		return e.Value, nil
+
+	case *ir.Param:
 		if e.Index <= 0 || e.Index > len(ctx.Params) {
 			return nil, fmt.Errorf("parameter index $%d out of bounds (have %d params)", e.Index, len(ctx.Params))
 		}
 		return ctx.Params[e.Index-1], nil
 
-	case *prql.IdentExpr:
-		return evalIdent(e.Name, ctx)
-
-	case *prql.FieldAccessExpr:
-		// Full dotted identifier: e.g. location.city
-		if e.CachedPath == "" {
-			e.CachedPath = extractDottedPath(e)
-		}
-		return evalIdent(e.CachedPath, ctx)
-
-	case *prql.IsNullExpr:
+	case *ir.IsNull:
 		val, err := Eval(e.Expr, ctx)
 		if err != nil {
 			return nil, err
 		}
-		var isNull bool
-		if val == nil {
-			isNull = true
-		} else if cv, ok := val.(*CompositeValue); ok && (cv == nil || cv.Null) {
+		isNull := val == nil
+		if cv, ok := val.(*CompositeValue); ok && (cv == nil || cv.Null) {
 			isNull = true
 		}
 		if e.Not {
@@ -59,14 +50,14 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		}
 		return isNull, nil
 
-	case *prql.UnaryExpr:
+	case *ir.Unary:
 		val, err := Eval(e.Expr, ctx)
 		if err != nil {
 			return nil, err
 		}
 		return evalUnary(e.Op, val)
 
-	case *prql.BinaryExpr:
+	case *ir.Binary:
 		left, err := Eval(e.Left, ctx)
 		if err != nil {
 			return nil, err
@@ -77,78 +68,38 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		}
 		return evalBinary(e.Op, left, right)
 
+	case *ir.Call:
+		return nil, fmt.Errorf("function calls are not yet executable: %s", e.Func)
+
 	default:
 		return nil, fmt.Errorf("unsupported expression type %T", expr)
 	}
 }
 
-func evalLiteral(lit *prql.LiteralExpr) (any, error) {
-	if lit.ParsedValue != nil {
-		return lit.ParsedValue, nil
+// resolveColumnRef reads a resolved column reference from a tuple: the value at
+// Index, then a path of durable field IDs into nested composite values. A NULL
+// parent or a missing leaf yields nil, matching three-valued logic.
+func resolveColumnRef(ref *ir.ColumnRef, tup *Tuple) (any, error) {
+	if tup == nil {
+		return nil, errors.New("cannot evaluate a column reference without an active tuple")
 	}
-	var (
-		val any
-		err error
-	)
-	switch lit.Type {
-	case prql.TokenString:
-		val = lit.Value
-	case prql.TokenNumber:
-		if strings.Contains(lit.Value, ".") {
-			val, err = strconv.ParseFloat(lit.Value, 64)
-		} else {
-			val, err = strconv.ParseInt(lit.Value, 10, 64)
-		}
-		if err != nil {
-			return nil, err
-		}
-	case prql.TokenKeyword:
-		switch lit.Value {
-		case "true":
-			val = true
-		case "false":
-			val = false
-		case "null":
-			val = nil
-		default:
-			val = lit.Value
-		}
-	case prql.TokenDate, prql.TokenBlob:
-		val = lit.Value
-	default:
-		val = lit.Value
+	if ref.Index < 0 || ref.Index >= len(tup.Values) {
+		return nil, nil
 	}
-	lit.ParsedValue = val
+	val := tup.Values[ref.Index]
+	for _, fid := range ref.Path {
+		cv, ok := val.(*CompositeValue)
+		if !ok || cv == nil || cv.Null {
+			return nil, nil
+		}
+		val = cv.Fields[catalog.FieldID(fid)]
+	}
 	return val, nil
 }
 
-func evalIdent(name string, ctx *EvalContext) (any, error) {
-	if ctx.Tuple == nil {
-		return nil, errors.New("cannot evaluate identifier without active tuple")
-	}
-	return ResolveField(ctx.Tuple, ctx.Schema, name)
-}
-
-func extractDottedPath(fa *prql.FieldAccessExpr) string {
-	var parts []string
-	var curr prql.Expr = fa
-	for curr != nil {
-		if f, ok := curr.(*prql.FieldAccessExpr); ok {
-			parts = append([]string{f.Field}, parts...)
-			curr = f.Parent
-		} else if id, ok := curr.(*prql.IdentExpr); ok {
-			parts = append([]string{id.Name}, parts...)
-			break
-		} else {
-			break
-		}
-	}
-	return strings.Join(parts, ".")
-}
-
-func evalUnary(op prql.TokenType, val any) (any, error) {
+func evalUnary(op token.Type, val any) (any, error) {
 	switch op {
-	case prql.TokenMinus:
+	case token.TokenMinus:
 		switch v := val.(type) {
 		case int64:
 			return -v, nil
@@ -157,7 +108,7 @@ func evalUnary(op prql.TokenType, val any) (any, error) {
 		default:
 			return nil, fmt.Errorf("cannot apply '-' to %T", val)
 		}
-	case prql.TokenNot:
+	case token.TokenNot:
 		b, ok := val.(bool)
 		if !ok {
 			return nil, fmt.Errorf("cannot apply 'not' to %T", val)
@@ -168,19 +119,19 @@ func evalUnary(op prql.TokenType, val any) (any, error) {
 	}
 }
 
-func evalBinary(op prql.TokenType, left, right any) (any, error) {
+func evalBinary(op token.Type, left, right any) (any, error) {
 	// Handle CompositeValue 3VL comparison
 	lc, lIsComp := left.(*CompositeValue)
 	rc, rIsComp := right.(*CompositeValue)
 	if lIsComp || rIsComp {
 		switch op {
-		case prql.TokenEq:
+		case token.TokenEq:
 			cmp, unknown := CompareComposites(lc, rc)
 			if unknown {
 				return nil, nil // 3VL unknown
 			}
 			return cmp == 0, nil
-		case prql.TokenNeq:
+		case token.TokenNeq:
 			cmp, unknown := CompareComposites(lc, rc)
 			if unknown {
 				return nil, nil // 3VL unknown
@@ -195,61 +146,61 @@ func evalBinary(op prql.TokenType, left, right any) (any, error) {
 	// never true, never false. IS NULL / IS NOT NULL are the only nullness
 	// tests. Unknown results are filtered out by consuming operators.
 	switch op {
-	case prql.TokenEq, prql.TokenNeq, prql.TokenLt, prql.TokenLte, prql.TokenGt, prql.TokenGte:
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
 		if left == nil || right == nil {
 			return nil, nil
 		}
 	}
 
 	switch op {
-	case prql.TokenEq:
+	case token.TokenEq:
 		return compareValues(left, right) == 0, nil
-	case prql.TokenNeq:
+	case token.TokenNeq:
 		return compareValues(left, right) != 0, nil
-	case prql.TokenLt:
+	case token.TokenLt:
 		return compareValues(left, right) < 0, nil
-	case prql.TokenLte:
+	case token.TokenLte:
 		return compareValues(left, right) <= 0, nil
-	case prql.TokenGt:
+	case token.TokenGt:
 		return compareValues(left, right) > 0, nil
-	case prql.TokenGte:
+	case token.TokenGte:
 		return compareValues(left, right) >= 0, nil
-	case prql.TokenAnd:
+	case token.TokenAnd:
 		lb, lok := left.(bool)
 		rb, rok := right.(bool)
 		if !lok || !rok {
 			return nil, fmt.Errorf("cannot evaluate 'and' on %T and %T", left, right)
 		}
 		return lb && rb, nil
-	case prql.TokenOr:
+	case token.TokenOr:
 		lb, lok := left.(bool)
 		rb, rok := right.(bool)
 		if !lok || !rok {
 			return nil, fmt.Errorf("cannot evaluate 'or' on %T and %T", left, right)
 		}
 		return lb || rb, nil
-	case prql.TokenPlus:
+	case token.TokenPlus:
 		return evalMath(
 			left,
 			right,
 			func(a, b float64) float64 { return a + b },
 			func(a, b int64) int64 { return a + b },
 		)
-	case prql.TokenMinus:
+	case token.TokenMinus:
 		return evalMath(
 			left,
 			right,
 			func(a, b float64) float64 { return a - b },
 			func(a, b int64) int64 { return a - b },
 		)
-	case prql.TokenStar:
+	case token.TokenStar:
 		return evalMath(
 			left,
 			right,
 			func(a, b float64) float64 { return a * b },
 			func(a, b int64) int64 { return a * b },
 		)
-	case prql.TokenSlash:
+	case token.TokenSlash:
 		return evalMath(left, right, func(a, b float64) float64 { return a / b }, func(a, b int64) int64 {
 			if b == 0 {
 				return 0

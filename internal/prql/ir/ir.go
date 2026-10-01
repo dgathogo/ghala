@@ -66,11 +66,15 @@ func (t Type) String() string {
 }
 
 // Column is a resolved column: a name, a type, and — for composite columns —
-// the ordered fields reachable by dotted access.
+// the ordered fields reachable by dotted access. FieldID is the durable
+// identifier of this field within its parent composite (opaque to the
+// front-end; supplied by the schema provider) and is what a ColumnRef path
+// stores so the executor can address the field in a materialized value.
 type Column struct {
-	Name   string
-	Type   Type
-	Fields []Column
+	Name    string
+	Type    Type
+	FieldID int
+	Fields  []Column
 }
 
 // Pipeline is a resolved query pipeline.

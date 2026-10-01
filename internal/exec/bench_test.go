@@ -12,9 +12,8 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
-
-var benchSink any
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {
 	// Pre-parse a batch of uniquely-named statements so the catalog can be reset
@@ -142,16 +141,13 @@ func BenchmarkInfoSchemaTables(b *testing.B) {
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.tables | filter table_type == "BASE TABLE" | select { table_name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := BuildPlan(p, provider, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -176,16 +172,13 @@ func BenchmarkInfoSchemaColumns(b *testing.B) {
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.columns | filter table_name == "users" | select { column_name, data_type }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := BuildPlan(p, provider, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -207,16 +200,13 @@ func BenchmarkInfoSchemaEnums(b *testing.B) {
 	_, _ = cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.enums | filter enum_name == "UserRole" | select { value_string }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := BuildPlan(p, provider, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -241,16 +231,13 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 	})
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.attributes | filter udt_name == "Address" | select { attribute_name, data_type }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := BuildPlan(p, provider, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -271,16 +258,13 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 	cat := catalog.NewCatalog()
 	provider := NewCatalogTableProvider(cat)
 	input := `from information_schema.telemetry | filter metric_name == "pages_read_total" | select { value }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, provider, nil)
+		plan, err := BuildPlan(p, provider, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -300,16 +284,13 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	cat := newMockCatalog()
 	input := `from users | join orders [on: id == orders.user_id] | select { id, name, orders.price }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, cat, nil)
+		plan, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -329,16 +310,13 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	cat := newMockCatalog()
 	input := `from users | join orders [on: id == orders.user_id, side: left] | select { id, name, orders.price }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, cat, nil)
+		plan, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -358,15 +336,12 @@ func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 func BenchmarkBuildPlan(b *testing.B) {
 	cat := newMockCatalog()
 	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, err := BuildPlan(stmt, cat, nil)
+		_, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -376,16 +351,13 @@ func BenchmarkBuildPlan(b *testing.B) {
 func BenchmarkExecutePlan(b *testing.B) {
 	cat := newMockCatalog()
 	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, cat, nil)
+		plan, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -405,54 +377,15 @@ func BenchmarkExecutePlan(b *testing.B) {
 	}
 }
 
-func BenchmarkResolveFieldFlat(b *testing.B) {
-	schema := []string{"id", "address.city", "address.zip"}
-	tuple := &Tuple{
-		Values: []any{int64(1), "San Francisco", int64(94105)},
-	}
-
-	b.ReportAllocs()
-
-	for b.Loop() {
-		benchSink, _ = ResolveField(tuple, schema, "address.city")
-	}
-}
-
-func BenchmarkResolveFieldNested(b *testing.B) {
-	schema := []string{"id", "profile"}
-	tuple := &Tuple{
-		Values: []any{
-			int64(1),
-			UserProfile{
-				Address: Address{
-					Street: "Market St",
-					City:   "Austin",
-					Zip:    78701,
-				},
-				Score: 99.0,
-			},
-		},
-	}
-
-	b.ReportAllocs()
-
-	for b.Loop() {
-		benchSink, _ = ResolveField(tuple, schema, "profile.address.city")
-	}
-}
-
 func BenchmarkPlannerIndexScan(b *testing.B) {
 	cat := newMockCatalogWithIndexes()
 	input := `from users | filter id == 2 | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, err := BuildPlan(stmt, cat, nil)
+		_, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -462,15 +395,12 @@ func BenchmarkPlannerIndexScan(b *testing.B) {
 func BenchmarkExplainPlan(b *testing.B) {
 	cat := newMockCatalogWithIndexes()
 	input := `from users | filter id == 2 | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, err := ExplainPlan(stmt, cat, nil)
+		_, err := ExplainPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -480,16 +410,13 @@ func BenchmarkExplainPlan(b *testing.B) {
 func BenchmarkIndexScanExecution(b *testing.B) {
 	cat := newMockCatalogWithIndexes()
 	input := `from users | filter id == 2 | select { id, name }`
-	stmt, err := prql.ParsePipeline(input)
-	if err != nil {
-		b.Fatal(err)
-	}
+	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(stmt, cat, nil)
+		plan, err := BuildPlan(p, cat, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -569,7 +496,11 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 				delete(table.IndexTrees, "idx_age")
 			}
 			threshold := int64(rows) * int64(100-tc.selectivity) / 100
-			op := NewIndexScanOperator("t", "idx_age", "age", prql.TokenGt, threshold, table)
+			op := NewIndexScanOperator(
+				"t", "idx_age",
+				&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
+				prql.TokenGt, threshold, table,
+			)
 
 			b.ReportAllocs()
 			b.ResetTimer()

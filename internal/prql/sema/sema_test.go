@@ -25,8 +25,8 @@ func usersProvider() fakeProvider {
 			{Name: "id", Type: ir.TypeInt},
 			{Name: "name", Type: ir.TypeText},
 			{Name: "location", Type: ir.TypeComposite, Fields: []ir.Column{
-				{Name: "city", Type: ir.TypeText},
-				{Name: "zip", Type: ir.TypeInt},
+				{Name: "city", Type: ir.TypeText, FieldID: 1},
+				{Name: "zip", Type: ir.TypeInt, FieldID: 2},
 			}},
 		},
 		"profiles": {
@@ -100,8 +100,8 @@ func TestResolveCompositePath(t *testing.T) {
 	if !ok {
 		t.Fatalf("field 1 = %T, want *ir.ColumnRef", sel.Fields[1])
 	}
-	if ref.Index != 2 || len(ref.Path) != 1 || ref.Path[0] != 1 || ref.Type != ir.TypeInt {
-		t.Errorf("ref = %#v, want ColumnRef{Index:2, Path:[1], Type:int}", ref)
+	if ref.Index != 2 || len(ref.Path) != 1 || ref.Path[0] != 2 || ref.Type != ir.TypeInt {
+		t.Errorf("ref = %#v, want ColumnRef{Index:2, Path:[2], Type:int}", ref)
 	}
 }
 

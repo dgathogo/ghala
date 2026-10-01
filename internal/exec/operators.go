@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
 
 // TableScanOperator sequentially scans rows from a table.
@@ -69,16 +69,16 @@ func (op *TableScanOperator) Schema() []string {
 	return op.table.Schema
 }
 
-// FilterOperator filters child tuples using a boolean PRQL expression.
+// FilterOperator filters child tuples using a resolved boolean expression.
 type FilterOperator struct {
 	Child     Operator
-	Predicate prql.Expr
+	Predicate ir.Expr
 	Params    []any
 	evalCtx   EvalContext
 }
 
 // NewFilterOperator creates a FilterOperator wrapping child.
-func NewFilterOperator(child Operator, pred prql.Expr, params []any) *FilterOperator {
+func NewFilterOperator(child Operator, pred ir.Expr, params []any) *FilterOperator {
 	return &FilterOperator{
 		Child:     child,
 		Predicate: pred,
@@ -90,10 +90,7 @@ func (op *FilterOperator) Init(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	op.evalCtx = EvalContext{
-		Schema: op.Child.Schema(),
-		Params: op.Params,
-	}
+	op.evalCtx = EvalContext{Params: op.Params}
 	return op.Child.Init(ctx)
 }
 
@@ -131,14 +128,14 @@ func (op *FilterOperator) Schema() []string {
 // ProjectOperator projects child tuples into a new schema via expressions.
 type ProjectOperator struct {
 	Child       Operator
-	Projections []prql.Expr
+	Projections []ir.Expr
 	schema      []string
 	Params      []any
 	evalCtx     EvalContext
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
-func NewProjectOperator(child Operator, exprs []prql.Expr, schema []string, params []any) *ProjectOperator {
+func NewProjectOperator(child Operator, exprs []ir.Expr, schema []string, params []any) *ProjectOperator {
 	return &ProjectOperator{
 		Child:       child,
 		Projections: exprs,
@@ -151,10 +148,7 @@ func (op *ProjectOperator) Init(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	op.evalCtx = EvalContext{
-		Schema: op.Child.Schema(),
-		Params: op.Params,
-	}
+	op.evalCtx = EvalContext{Params: op.Params}
 	return op.Child.Init(ctx)
 }
 
@@ -195,13 +189,13 @@ func (op *ProjectOperator) Schema() []string {
 // SortOperator sorts child tuples based on one or more ordering criteria.
 type SortOperator struct {
 	Child  Operator
-	Fields []prql.SortField
+	Fields []ir.SortField
 	tuples []*Tuple
 	cursor int
 }
 
 // NewSortOperator creates a SortOperator wrapping child.
-func NewSortOperator(child Operator, fields []prql.SortField) *SortOperator {
+func NewSortOperator(child Operator, fields []ir.SortField) *SortOperator {
 	return &SortOperator{
 		Child:  child,
 		Fields: fields,
@@ -232,8 +226,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		op.tuples = append(op.tuples, tuple)
 	}
 
-	schema := op.Child.Schema()
-	evalCtx := &EvalContext{Schema: schema}
+	evalCtx := &EvalContext{}
 
 	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals instead of O(N log N))
 	type sortedItem struct {

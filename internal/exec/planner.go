@@ -3,45 +3,51 @@ package exec
 import (
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
 
-// BuildPlan constructs a Volcano physical operator tree from a PRQL PipelineStmt.
-func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (Operator, error) {
-	if stmt == nil {
-		return nil, errors.New("cannot build plan from nil statement")
+// BuildPlan constructs a Volcano physical operator tree from a resolved IR
+// pipeline. Name resolution has already happened in sema, so the planner only
+// maps resolved transforms onto operators.
+func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, error) {
+	if p == nil {
+		return nil, errors.New("cannot build plan from nil pipeline")
 	}
 	if provider == nil {
 		return nil, errors.New("cannot build plan without table provider")
 	}
 
-	table, err := provider.GetTable(stmt.Source)
+	table, err := provider.GetTable(p.Source)
 	if err != nil {
 		return nil, err
 	}
 
-	var currentOp Operator = NewTableScanOperator(stmt.Source, table)
+	var currentOp Operator = NewTableScanOperator(p.Source, table)
 
-	// Rules-based optimization: check for index scan candidates in filter
+	// Rules-based optimization: check for index scan candidates in filter.
 	var indexOp Operator
 	matchedFilterIdx := -1
 
-	for idx, transform := range stmt.Transforms {
-		if ft, ok := transform.(*prql.FilterTransform); ok {
-			if bin, isBin := ft.Predicate.(*prql.BinaryExpr); isBin {
-				col, err := extractFieldName(bin.Left)
-				if err == nil {
-					if idxMeta, found := FindMatchingIndex(table, col); found {
-						targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
-						if err == nil {
-							indexOp = NewIndexScanOperator(stmt.Source, idxMeta.Name, col, bin.Op, targetVal, table)
-							matchedFilterIdx = idx
-							break
-						}
-					}
-				}
+	for idx, transform := range p.Transforms {
+		ft, ok := transform.(*ir.Filter)
+		if !ok {
+			continue
+		}
+		bin, ok := ft.Predicate.(*ir.Binary)
+		if !ok {
+			continue
+		}
+		ref, ok := bin.Left.(*ir.ColumnRef)
+		if !ok {
+			continue
+		}
+		if idxMeta, found := FindMatchingIndex(table, ref.Name); found {
+			targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
+			if err == nil {
+				indexOp = NewIndexScanOperator(p.Source, idxMeta.Name, ref, bin.Op, targetVal, table)
+				matchedFilterIdx = idx
+				break
 			}
 		}
 	}
@@ -50,9 +56,9 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 		currentOp = indexOp
 	}
 
-	for idx, transform := range stmt.Transforms {
+	for idx, transform := range p.Transforms {
 		switch t := transform.(type) {
-		case *prql.FilterTransform:
+		case *ir.Filter:
 			if t.Predicate == nil {
 				return nil, errors.New("filter transform missing predicate")
 			}
@@ -62,34 +68,23 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 			}
 			currentOp = NewFilterOperator(currentOp, t.Predicate, params)
 
-		case *prql.SelectTransform:
+		case *ir.Select:
 			if len(t.Fields) == 0 {
 				return nil, errors.New("select transform requires at least one field")
 			}
-			schema := make([]string, len(t.Fields))
-			for i, f := range t.Fields {
-				name, err := extractFieldName(f)
-				if err != nil {
-					return nil, err
-				}
-				if !columnExists(currentOp.Schema(), name) {
-					return nil, fmt.Errorf("column %q not found in schema %v", name, currentOp.Schema())
-				}
-				schema[i] = name
-			}
-			currentOp = NewProjectOperator(currentOp, t.Fields, schema, params)
+			currentOp = NewProjectOperator(currentOp, t.Fields, t.Names, params)
 
-		case *prql.DeriveTransform:
+		case *ir.Derive:
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("derive transform requires at least one assignment")
 			}
-			// Derive keeps all existing columns, and appends new computed columns
+			// Derive keeps all existing columns, and appends new computed columns.
 			existingSchema := currentOp.Schema()
-			projections := make([]prql.Expr, 0, len(existingSchema)+len(t.Assignments))
+			projections := make([]ir.Expr, 0, len(existingSchema)+len(t.Assignments))
 			newSchema := make([]string, 0, len(existingSchema)+len(t.Assignments))
 
-			for _, col := range existingSchema {
-				projections = append(projections, &prql.IdentExpr{Name: col})
+			for i, col := range existingSchema {
+				projections = append(projections, &ir.ColumnRef{Index: i, Name: col, Type: ir.TypeUnknown})
 				newSchema = append(newSchema, col)
 			}
 			for _, assign := range t.Assignments {
@@ -98,19 +93,19 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 			}
 			currentOp = NewProjectOperator(currentOp, projections, newSchema, params)
 
-		case *prql.SortTransform:
+		case *ir.Sort:
 			if len(t.Fields) == 0 {
 				return nil, errors.New("sort transform requires at least one field")
 			}
 			currentOp = NewSortOperator(currentOp, t.Fields)
 
-		case *prql.TakeTransform:
+		case *ir.Take:
 			if t.Limit < 0 {
 				return nil, fmt.Errorf("limit cannot be negative: %d", t.Limit)
 			}
 			currentOp = NewLimitOperator(currentOp, t.Limit, t.Offset)
 
-		case *prql.JoinTransform:
+		case *ir.Join:
 			if t.On == nil {
 				return nil, errors.New("join transform missing 'on' condition")
 			}
@@ -131,41 +126,4 @@ func BuildPlan(stmt *prql.PipelineStmt, provider TableProvider, params []any) (O
 	}
 
 	return currentOp, nil
-}
-
-func extractFieldName(expr prql.Expr) (string, error) {
-	switch e := expr.(type) {
-	case *prql.IdentExpr:
-		return e.Name, nil
-	case *prql.FieldAccessExpr:
-		return extractDottedPath(e), nil
-	default:
-		return "", fmt.Errorf("cannot extract field name from %T", expr)
-	}
-}
-
-func columnExists(schema []string, col string) bool {
-	for _, c := range schema {
-		if strings.EqualFold(c, col) {
-			return true
-		}
-	}
-	if !strings.Contains(col, ".") {
-		suffix := "." + strings.ToLower(col)
-		for _, c := range schema {
-			if strings.HasSuffix(strings.ToLower(c), suffix) {
-				return true
-			}
-		}
-	}
-	parts := strings.Split(col, ".")
-	for k := len(parts) - 1; k >= 1; k-- {
-		prefix := strings.Join(parts[:k], ".")
-		for _, c := range schema {
-			if strings.EqualFold(c, prefix) {
-				return true
-			}
-		}
-	}
-	return false
 }

@@ -13,6 +13,8 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/sema"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -42,6 +44,22 @@ func NewDMLExecutor(provider TableProvider, w *wal.Writer, txID uint32) *DMLExec
 		WALWriter: w,
 		TxID:      txID,
 	}
+}
+
+// schemaProvider adapts the executor's table provider to sema.SchemaProvider.
+func (e *DMLExecutor) schemaProvider() sema.SchemaProvider {
+	return NewSchemaProvider(e.Provider, e.Catalog)
+}
+
+// columnExists reports whether a column name matches a schema column exactly
+// (case-insensitively).
+func columnExists(schema []string, col string) bool {
+	for _, c := range schema {
+		if strings.EqualFold(c, col) {
+			return true
+		}
+	}
+	return false
 }
 
 // Execute applies a DML statement (insert, update, delete) and returns the number of affected rows.
@@ -112,6 +130,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		return 0, err
 	}
 
+	cols, err := e.schemaProvider().Schema(stmt.Table)
+	if err != nil {
+		return 0, err
+	}
+
 	evalCtx := &EvalContext{Params: params}
 	var newRows [][]any
 
@@ -119,7 +142,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		rowSlice := make([]any, len(table.Schema))
 		// First pass: collect direct and dotted field assignments
 		for colName, expr := range row.Fields {
-			val, err := Eval(expr, evalCtx)
+			resolved, err := sema.ResolveExpr(expr, cols)
+			if err != nil {
+				return 0, err
+			}
+			val, err := Eval(resolved, evalCtx)
 			if err != nil {
 				return 0, err
 			}
@@ -362,7 +389,24 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		}
 	}
 
-	plan, err := BuildPlan(&stmt.Source, e.Provider, params)
+	cols, err := e.schemaProvider().Schema(stmt.Source.Source)
+	if err != nil {
+		return 0, err
+	}
+	resolvedAssigns := make([]ir.Assignment, len(stmt.Assignments))
+	for i, assign := range stmt.Assignments {
+		v, err := sema.ResolveExpr(assign.Value, cols)
+		if err != nil {
+			return 0, err
+		}
+		resolvedAssigns[i] = ir.Assignment{Name: assign.Name, Value: v}
+	}
+
+	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
+	if err != nil {
+		return 0, err
+	}
+	plan, err := BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err
 	}
@@ -373,10 +417,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 	defer func() { _ = plan.Close() }()
 
-	evalCtx := &EvalContext{
-		Schema: table.Schema,
-		Params: params,
-	}
+	evalCtx := &EvalContext{Params: params}
 
 	type cellUpdate struct {
 		rowIdx int
@@ -402,7 +443,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		rowIdx := int(rowIDVal) - 1
 
 		evalCtx.Tuple = tup
-		for _, assign := range stmt.Assignments {
+		for _, assign := range resolvedAssigns {
 			colIdx := -1
 			for i, col := range table.Schema {
 				if strings.EqualFold(col, assign.Name) {
@@ -639,7 +680,11 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	// Filtered delete
-	plan, err := BuildPlan(&stmt.Source, e.Provider, params)
+	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
+	if err != nil {
+		return 0, err
+	}
+	plan, err := BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err
 	}
