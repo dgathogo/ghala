@@ -88,6 +88,36 @@ func TestLexerRange(t *testing.T) {
 	}
 }
 
+func TestLexerSpaceBefore(t *testing.T) {
+	// `in ..10`: the `..` is separated from `in` by whitespace, but adjacent to
+	// `10`. This is what makes range binding whitespace-sensitive.
+	tokens, err := TokenizeAll("in ..10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(tokens) != 3 {
+		t.Fatalf("token count = %d, want 3", len(tokens))
+	}
+	if tokens[0].SpaceBefore {
+		t.Error("`in` should not be preceded by whitespace")
+	}
+	if !tokens[1].SpaceBefore {
+		t.Error("`..` should be preceded by whitespace")
+	}
+	if tokens[2].SpaceBefore {
+		t.Error("`10` should be adjacent to `..`")
+	}
+
+	// `lo..hi`: the `..` is adjacent on both sides.
+	tokens, err = TokenizeAll("lo..hi")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(tokens) != 3 || tokens[1].SpaceBefore {
+		t.Errorf("`..` in lo..hi should be adjacent, got %v", tokens)
+	}
+}
+
 func TestLexerNumbers(t *testing.T) {
 	tests := []struct {
 		input string

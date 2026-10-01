@@ -31,6 +31,7 @@ type Lexer struct {
 	line         int  // current 1-based line
 	col          int  // current 1-based column
 	nestingDepth int  // nesting depth of [], {}, ()
+	spaceBefore  bool // inline whitespace was skipped before the current token
 }
 
 // NewLexer initializes a Lexer for the given input string.
@@ -94,8 +95,16 @@ func (l *Lexer) currentPos() token.Pos {
 	}
 }
 
-// NextToken scans and returns the next token.Token from the input stream.
+// NextToken scans and returns the next token.Token from the input stream,
+// recording whether inline whitespace preceded it.
 func (l *Lexer) NextToken() (token.Token, error) {
+	tok, err := l.nextToken()
+	tok.SpaceBefore = l.spaceBefore
+	l.spaceBefore = false
+	return tok, err
+}
+
+func (l *Lexer) nextToken() (token.Token, error) {
 	for {
 		l.skipWhitespace()
 
@@ -399,6 +408,7 @@ func (l *Lexer) NextToken() (token.Token, error) {
 
 func (l *Lexer) skipWhitespace() {
 	for l.ch == ' ' || l.ch == '\t' || l.ch == '\r' {
+		l.spaceBefore = true
 		l.readRune()
 	}
 }

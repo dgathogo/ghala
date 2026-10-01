@@ -558,6 +558,34 @@ func TestParseRangeDisambiguation(t *testing.T) {
 	if !ok || call.Func != "f" || len(call.Args) != 1 {
 		t.Fatalf("expected f(..10), got %v", expr)
 	}
+
+	// String bounds are adjacent, so they form a range (whitespace detection
+	// must not depend on the literal's source length).
+	expr, err = ParseExpr(`"a".."m"`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok = expr.(*ast.RangeExpr)
+	if !ok || r.Start == nil || r.End == nil {
+		t.Fatalf("expected a string-bounded range, got %v", expr)
+	}
+
+	// Whitespace on both sides makes `..` a prefix-range argument: `lo .. hi`
+	// is `lo(.., hi)`, matching PRQL's bind_left/bind_right model.
+	expr, err = ParseExpr(`lo .. hi`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "lo" || len(call.Args) != 2 {
+		t.Fatalf("expected lo(.., hi), got %v", expr)
+	}
+	if r, ok := call.Args[0].Value.(*ast.RangeExpr); !ok || r.Start != nil || r.End != nil {
+		t.Fatalf("expected an unbounded range first argument, got %v", call.Args[0].Value)
+	}
+	if id, ok := call.Args[1].Value.(*ast.IdentExpr); !ok || id.Name != "hi" {
+		t.Fatalf("expected `hi` as the second argument, got %v", call.Args[1].Value)
+	}
 }
 
 func TestParseExprErrors(t *testing.T) {

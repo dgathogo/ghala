@@ -235,6 +235,28 @@ func TestFilterInOpenStartRange(t *testing.T) {
 	}
 }
 
+func TestFilterInStringRange(t *testing.T) {
+	cat := newMockCatalog()
+	// String bounds are adjacent (`"A".."C"`), so they form a range.
+	plan := mustPlan(
+		t,
+		`from users | filter (name | in "A".."C") | select { name } | sort { name }`,
+		cat,
+		nil,
+		nil,
+	)
+	got := collectFirstColumn(t, plan)
+	want := []any{"Alice", "Bob"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
 func TestBareThisDerive(t *testing.T) {
 	cat := newMockCatalog()
 	plan := mustPlan(t, `from users | derive me = this | select { name }`, cat, nil, nil)

@@ -72,6 +72,10 @@ type Token struct {
 	Type    Type
 	Literal string
 	Pos     Pos
+	// SpaceBefore reports whether inline whitespace (spaces, tabs, carriage
+	// returns) preceded this token. It is what makes range binding
+	// whitespace-sensitive, mirroring PRQL's `bind_left` / `bind_right`.
+	SpaceBefore bool
 }
 
 func (t Token) String() string {
