@@ -1,7 +1,9 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -46,8 +48,10 @@ type Parser struct {
 	pos           int
 	depth         int
 	pipelineDepth int            // subquery nesting depth
-	params        map[string]int // parameter name -> positional index
+	params        map[string]int // named parameter -> positional index
 	nextParam     int
+	numericParam  bool // a numeric id ($1) has been seen
+	namedParam    bool // a named id ($id) has been seen
 }
 
 // NewParser creates a Parser over the provided token slice.
@@ -128,25 +132,57 @@ func startsExpr(tok token.Token) bool {
 	return false
 }
 
-// paramIndex returns the positional index bound to a parameter name, assigning
-// indices by first appearance. PRQL parameters are named (`$id`); the executor
-// binds values positionally, so first-appearance order defines the binding.
-func (p *Parser) paramIndex(name string) int {
+// paramIndex returns the positional index bound to a parameter name. Numeric
+// ids (`$3`) are positional — the index is the number, matching PRQL's note that
+// most engines only support numeric positional ids. Named ids (`$id`) are
+// assigned indices by first appearance. Mixing the two kinds is rejected.
+func (p *Parser) paramIndex(name string) (int, error) {
+	if isAllDigits(name) {
+		if p.namedParam {
+			return 0, errors.New("cannot mix numeric and named parameters")
+		}
+		p.numericParam = true
+		n, err := strconv.Atoi(name)
+		if err != nil || n < 1 {
+			return 0, fmt.Errorf("invalid parameter id %q", name)
+		}
+		return n, nil
+	}
+
+	if p.numericParam {
+		return 0, errors.New("cannot mix numeric and named parameters")
+	}
+	p.namedParam = true
 	if p.params == nil {
 		p.params = make(map[string]int)
 	}
 	if idx, ok := p.params[name]; ok {
-		return idx
+		return idx, nil
 	}
 	p.nextParam++
 	p.params[name] = p.nextParam
-	return p.nextParam
+	return p.nextParam, nil
+}
+
+// isAllDigits reports whether s is a non-empty string of ASCII digits.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // resetParams clears the parameter binding table at the start of a statement.
 func (p *Parser) resetParams() {
 	p.params = nil
 	p.nextParam = 0
+	p.numericParam = false
+	p.namedParam = false
 }
 
 // ParseExpr parses a PRQL expression string into an ast.Expr AST node.
@@ -229,7 +265,11 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 
 	case token.TokenParam:
 		p.advance()
-		return &ast.ParamExpr{Name: tok.Literal, Index: p.paramIndex(tok.Literal), Position: tok.Pos}, nil
+		idx, err := p.paramIndex(tok.Literal)
+		if err != nil {
+			return nil, &ParseError{Pos: tok.Pos, Msg: err.Error()}
+		}
+		return &ast.ParamExpr{Name: tok.Literal, Index: idx, Position: tok.Pos}, nil
 
 	case token.TokenIdentifier:
 		p.advance()

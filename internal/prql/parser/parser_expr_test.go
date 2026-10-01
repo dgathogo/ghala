@@ -19,7 +19,7 @@ func TestParseNamedParameters(t *testing.T) {
 		t.Fatalf("got %#v, want name=id index=1", expr)
 	}
 
-	// Indices are assigned by first appearance.
+	// Named ids are assigned indices by first appearance.
 	expr, err = ParseExpr(`$b == $a`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -32,6 +32,21 @@ func TestParseNamedParameters(t *testing.T) {
 	right, rok := bin.Right.(*ast.ParamExpr)
 	if !lok || !rok || left.Name != "b" || left.Index != 1 || right.Name != "a" || right.Index != 2 {
 		t.Errorf("got %#v, want b=1 and a=2", expr)
+	}
+
+	// Numeric ids are positional, not first-appearance.
+	expr, err = ParseExpr(`$3`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	p, ok = expr.(*ast.ParamExpr)
+	if !ok || p.Name != "3" || p.Index != 3 {
+		t.Fatalf("got %#v, want name=3 index=3", expr)
+	}
+
+	// Mixing numeric and named ids is rejected.
+	if _, err := ParseExpr(`$1 == $id`); err == nil {
+		t.Error("expected an error mixing numeric and named parameters")
 	}
 }
 
