@@ -156,6 +156,7 @@ func (e *CallExpr) exprNode()      {}
 // PipelineStmt represents a full PRQL pipelined query.
 type PipelineStmt struct {
 	Source     string      // Starting table name (from <source>)
+	Alias      string      // Optional source alias (`from e = employees`); "" if none
 	Transforms []Transform // Sequence of pipeline transforms
 	Position   token.Pos
 }

@@ -220,13 +220,14 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 	startTok := p.cur()
 	p.advance() // consume 'from'
 
-	source, err := p.parseDottedIdentifier()
+	source, alias, err := p.parseFromSource()
 	if err != nil {
 		return nil, err
 	}
 
 	pipe := ast.PipelineStmt{
 		Source:   source,
+		Alias:    alias,
 		Position: startTok.Pos,
 	}
 

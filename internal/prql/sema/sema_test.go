@@ -49,6 +49,26 @@ func resolve(t *testing.T, query string) *ir.Pipeline {
 	return p
 }
 
+func TestResolveFromAlias(t *testing.T) {
+	p := resolve(t, `from u = users | select { u.id, u.name }`)
+	if p.Source != "users" {
+		t.Errorf("pipeline source = %q, want users", p.Source)
+	}
+	sel, ok := p.Transforms[0].(*ir.Select)
+	if !ok || len(sel.Names) != 2 || sel.Names[0] != "id" || sel.Names[1] != "name" {
+		t.Fatalf("select = %#v, want [id name]", p.Transforms[0])
+	}
+
+	// Once aliased, the original table name is not addressable.
+	stmt, err := parser.ParsePipeline(`from u = users | select { users.id }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); err == nil {
+		t.Error("expected an error resolving users.id after aliasing to u")
+	}
+}
+
 func TestResolveSelectAlias(t *testing.T) {
 	p := resolve(t, `from users | select { full_name = name, id }`)
 	sel, ok := p.Transforms[0].(*ir.Select)

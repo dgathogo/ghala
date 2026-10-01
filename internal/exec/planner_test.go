@@ -116,6 +116,27 @@ func TestSelectAliasAndExclude(t *testing.T) {
 	}
 }
 
+func TestFromAlias(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(t, `from u = users | select { u.id, u.name } | sort { id }`, cat, nil, nil)
+	if got := plan.Schema(); len(got) != 2 || got[0] != "id" || got[1] != "name" {
+		t.Errorf("alias schema = %v, want [id name]", got)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+	first, err := plan.Next(ctx)
+	if err != nil {
+		t.Fatalf("next error: %v", err)
+	}
+	if first.Values[0] != int64(1) || first.Values[1] != "Alice" {
+		t.Errorf("aliased row = %v, want [1 Alice]", first.Values)
+	}
+}
+
 func TestTakeRange(t *testing.T) {
 	cat := newMockCatalog()
 	ctx := context.Background()

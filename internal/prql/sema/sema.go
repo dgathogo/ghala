@@ -41,7 +41,14 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 	}
 
 	p := &ir.Pipeline{Source: stmt.Source}
-	scope := &scope{provider: provider, columns: cols, source: stmt.Source, sourceCols: columnNameSet(cols)}
+
+	// An alias (`from e = employees`) replaces the table name for qualified
+	// references; the planner still scans the real table.
+	sourceName := stmt.Source
+	if stmt.Alias != "" {
+		sourceName = stmt.Alias
+	}
+	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: columnNameSet(cols)}
 
 	for _, t := range stmt.Transforms {
 		rt, next, err := scope.resolveTransform(t)
@@ -103,7 +110,7 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 			}
 			name := f.Name
 			if name == "" {
-				name, err = exprName(f.Value)
+				name, err = s.inferName(f.Value)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -484,6 +491,21 @@ func exprName(e ast.Expr) (string, error) {
 	default:
 		return "", fmt.Errorf("sema: cannot determine a name for %T", e)
 	}
+}
+
+// inferName derives an output column name for a select field, stripping a
+// leading source qualifier so `e.first_name` names the column `first_name`.
+func (s *scope) inferName(e ast.Expr) (string, error) {
+	name, err := exprName(e)
+	if err != nil {
+		return "", err
+	}
+	if s.source != "" {
+		if rest, ok := strings.CutPrefix(name, s.source+"."); ok {
+			return rest, nil
+		}
+	}
+	return name, nil
 }
 
 func literal(lit *ast.LiteralExpr) (ir.Expr, error) {

@@ -38,13 +38,14 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	}
 	p.advance() // consume 'from'
 
-	source, err := p.parseDottedIdentifier()
+	source, alias, err := p.parseFromSource()
 	if err != nil {
 		return nil, err
 	}
 
 	stmt := &ast.PipelineStmt{
 		Source:   source,
+		Alias:    alias,
 		Position: startTok.Pos,
 	}
 
@@ -96,6 +97,18 @@ func (p *Parser) skipPrqlHeader() {
 func isIdentLike(tok token.Token) bool {
 	return tok.Type == token.TokenIdentifier || tok.Type == token.TokenKeyword ||
 		tok.Type == token.TokenQuotedIdent
+}
+
+// parseFromSource parses the source of a `from`: an optional alias followed by
+// a (possibly dotted) table name, e.g. `from e = employees`.
+func (p *Parser) parseFromSource() (source, alias string, err error) {
+	if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
+		p.peek().Type == token.TokenAssign {
+		alias = p.advance().Literal
+		p.advance() // consume '='
+	}
+	source, err = p.parseDottedIdentifier()
+	return source, alias, err
 }
 
 func (p *Parser) parseDottedIdentifier() (string, error) {

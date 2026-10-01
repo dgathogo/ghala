@@ -10,6 +10,25 @@ import (
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join
 
+func TestParseFromAlias(t *testing.T) {
+	stmt, err := ParsePipeline("from e = employees | select { e.first_name }")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Source != "employees" || stmt.Alias != "e" {
+		t.Errorf("got source=%q alias=%q, want employees/e", stmt.Source, stmt.Alias)
+	}
+
+	// No alias leaves Alias empty.
+	stmt, err = ParsePipeline("from employees")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Source != "employees" || stmt.Alias != "" {
+		t.Errorf("got source=%q alias=%q, want employees/\"\"", stmt.Source, stmt.Alias)
+	}
+}
+
 func TestParseQuotedIdentifiers(t *testing.T) {
 	stmt, err := ParsePipeline("from `my table` | select { `first name`, `Case` }")
 	if err != nil {
