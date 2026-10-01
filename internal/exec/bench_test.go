@@ -283,7 +283,7 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 
 func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	cat := newMockCatalog()
-	input := `from users | join orders [on: id == orders.user_id] | select { id, name, orders.price }`
+	input := `from users | join orders (id == orders.user_id) | select { id, name, orders.price }`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
@@ -309,7 +309,7 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	cat := newMockCatalog()
-	input := `from users | join orders [on: id == orders.user_id, side: left] | select { id, name, orders.price }`
+	input := `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 

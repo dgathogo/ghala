@@ -159,7 +159,6 @@ var keywords = map[string]bool{
 	"sort":   true,
 	"take":   true,
 	"join":   true,
-	"side":   true,
 	"on":     true,
 
 	// DDL statements & attributes

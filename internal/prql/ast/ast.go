@@ -190,11 +190,12 @@ type TakeTransform struct {
 func (t *TakeTransform) Pos() token.Pos { return t.Position }
 func (t *TakeTransform) transformNode() {}
 
-// JoinTransform represents a `join <table> [on: ..., side: left|inner]` step.
+// JoinTransform represents `join side:left rel (condition)`.
 type JoinTransform struct {
-	Table    string
-	On       Expr
-	Side     string // "inner", "left", etc.
+	Table    string // relation name
+	Alias    string // optional alias (`p=positions`); "" if none
+	On       Expr   // condition; a literal `true` for a cross join
+	Side     string // "inner", "left", "right", "full"
 	Position token.Pos
 }
 

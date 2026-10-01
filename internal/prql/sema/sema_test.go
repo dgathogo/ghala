@@ -164,7 +164,7 @@ func TestNullNormalization(t *testing.T) {
 
 func TestResolveJoin(t *testing.T) {
 	p := resolve(t,
-		`from users | join profiles [on: id == profiles.user_id, side: left] | select { id, name, profiles.bio }`)
+		`from users | join side:left profiles (id == profiles.user_id) | select { id, name, profiles.bio }`)
 
 	if len(p.Transforms) != 2 {
 		t.Fatalf("transforms = %d, want 2", len(p.Transforms))
@@ -196,8 +196,70 @@ func TestResolveJoin(t *testing.T) {
 	}
 }
 
+func TestResolveJoinAlias(t *testing.T) {
+	p := resolve(t, `from users | join side:left p=profiles (users.id == p.user_id)`)
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	if join.Table != "profiles" || join.Alias != "p" {
+		t.Errorf("join = %#v, want profiles/p", join)
+	}
+	bin, ok := join.On.(*ir.Binary)
+	if !ok {
+		t.Fatalf("on = %T, want *ir.Binary", join.On)
+	}
+	right, ok := bin.Right.(*ir.ColumnRef)
+	if !ok || right.Name != "p.user_id" {
+		t.Errorf("on right = %#v, want ColumnRef{p.user_id}", bin.Right)
+	}
+}
+
+func TestResolveJoinSelfEquality(t *testing.T) {
+	prov := fakeProvider{
+		"a": {{Name: "id", Type: ir.TypeInt}, {Name: "x", Type: ir.TypeText}},
+		"b": {{Name: "id", Type: ir.TypeInt}, {Name: "y", Type: ir.TypeText}},
+	}
+	stmt, err := parser.ParsePipeline(`from a | join b (==id)`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	p, err := Resolve(stmt, prov)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	bin, ok := join.On.(*ir.Binary)
+	if !ok {
+		t.Fatalf("on = %T, want *ir.Binary", join.On)
+	}
+	left, ok := bin.Left.(*ir.ColumnRef)
+	if !ok || left.Name != "this.id" || left.Index != 0 {
+		t.Errorf("on left = %#v, want ColumnRef{this.id, 0}", bin.Left)
+	}
+	right, ok := bin.Right.(*ir.ColumnRef)
+	if !ok || right.Name != "that.id" || right.Index != 2 {
+		t.Errorf("on right = %#v, want ColumnRef{that.id, 2}", bin.Right)
+	}
+}
+
+func TestResolveJoinCross(t *testing.T) {
+	p := resolve(t, `from users | join profiles true`)
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	lit, ok := join.On.(*ir.Literal)
+	if !ok || lit.Value != true {
+		t.Fatalf("on = %#v, want literal true", join.On)
+	}
+}
+
 func TestResolveJoinThisThat(t *testing.T) {
-	p := resolve(t, `from users | join profiles [on: this.id == that.user_id, side: left]`)
+	p := resolve(t, `from users | join side:left profiles (this.id == that.user_id)`)
 
 	join, ok := p.Transforms[0].(*ir.Join)
 	if !ok {

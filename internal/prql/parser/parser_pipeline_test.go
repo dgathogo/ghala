@@ -148,7 +148,7 @@ func TestParsePipelineSingleItems(t *testing.T) {
 func TestParsePipelineJoin(t *testing.T) {
 	input := `
 from users
-join profiles [on: id == profiles.user_id, side: left]
+join side:left profiles (id == profiles.user_id)
 select { id, name, profiles.bio }
 `
 	stmt, err := ParsePipeline(input)
@@ -175,8 +175,66 @@ select { id, name, profiles.bio }
 	}
 }
 
+func TestParsePipelineJoinAlias(t *testing.T) {
+	stmt, err := ParsePipeline(`from users | join side:left p=profiles (users.id == p.user_id)`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
+	if !ok {
+		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	}
+	if join.Table != "profiles" || join.Alias != "p" || join.Side != "left" {
+		t.Errorf("join = %#v, want profiles/p/left", join)
+	}
+}
+
+func TestParsePipelineJoinSelfEquality(t *testing.T) {
+	stmt, err := ParsePipeline(`from users | join profiles (==user_id)`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
+	if !ok {
+		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	}
+	bin, ok := join.On.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenEq {
+		t.Fatalf("expected `==` BinaryExpr, got %T", join.On)
+	}
+	left, ok := bin.Left.(*ast.FieldAccessExpr)
+	if !ok || left.Field != "user_id" {
+		t.Fatalf("left = %#v, want this.user_id", bin.Left)
+	}
+	if parent, ok := left.Parent.(*ast.IdentExpr); !ok || parent.Name != "this" {
+		t.Errorf("left parent = %#v, want this", left.Parent)
+	}
+	right, ok := bin.Right.(*ast.FieldAccessExpr)
+	if !ok || right.Field != "user_id" {
+		t.Fatalf("right = %#v, want that.user_id", bin.Right)
+	}
+	if parent, ok := right.Parent.(*ast.IdentExpr); !ok || parent.Name != "that" {
+		t.Errorf("right parent = %#v, want that", right.Parent)
+	}
+}
+
+func TestParsePipelineJoinCross(t *testing.T) {
+	stmt, err := ParsePipeline(`from shirts | join hats true`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
+	if !ok {
+		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	}
+	lit, ok := join.On.(*ast.LiteralExpr)
+	if !ok || lit.Value != "true" {
+		t.Fatalf("expected literal true condition, got %#v", join.On)
+	}
+}
+
 func TestParsePipelineJoinThisThat(t *testing.T) {
-	input := `from users | join profiles [on: this.id == that.user_id, side: left]`
+	input := `from users | join side:left profiles (this.id == that.user_id)`
 	stmt, err := ParsePipeline(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -212,7 +270,8 @@ func TestParsePipelineErrors(t *testing.T) {
 		{"unclosed select braces", "from users | select { id, name"},
 		{"missing take number", "from users | take"},
 		{"invalid take number", "from users | take abc"},
-		{"unclosed join bracket", "from users | join profiles [on: id == 1"},
+		{"unclosed join condition", "from users | join profiles (id == 1"},
+		{"join without condition", "from users | join profiles"},
 		{"unknown transform", "from users | foobar something"},
 	}
 

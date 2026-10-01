@@ -288,71 +288,102 @@ func (p *Parser) parseTakeTransform() (*ast.TakeTransform, error) {
 	return &ast.TakeTransform{Limit: limit, Offset: 0, Position: pos}, nil
 }
 
+// parseJoinTransform parses PRQL's join syntax:
+//
+//	join side:{inner|left|right|full} rel (condition)
+//
+// `side` is optional (default inner), `rel` may carry an alias (`p=positions`),
+// and the condition is a parenthesized expression, the self-equality shorthand
+// `(==col)`, or the literal `true` for a cross join.
 func (p *Parser) parseJoinTransform() (*ast.JoinTransform, error) {
 	pos := p.advance().Pos // consume 'join'
+
+	side := "inner"
+	for p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenColon {
+		key := p.advance().Literal
+		p.advance() // consume ':'
+		if key != "side" {
+			return nil, &ParseError{Pos: pos, Msg: fmt.Sprintf("unknown join parameter %q", key)}
+		}
+		sideTok := p.cur()
+		if sideTok.Type != token.TokenIdentifier && sideTok.Type != token.TokenKeyword {
+			return nil, &ParseError{Pos: sideTok.Pos, Msg: "expected join side (e.g. left, inner)"}
+		}
+		side = p.advance().Literal
+	}
+
+	alias := ""
+	if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenAssign {
+		alias = p.advance().Literal
+		p.advance() // consume '='
+	}
 
 	table, err := p.parseDottedIdentifier()
 	if err != nil {
 		return nil, err
 	}
 
-	if p.cur().Type != token.TokenLBrack {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after join table name"}
-	}
-	p.advance() // consume '['
-
-	var onExpr ast.Expr
-	side := "inner"
-
-	for {
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
-		}
-		if p.cur().Type == token.TokenEOF {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in join transform"}
-		}
-
-		keyTok := p.cur()
-		p.advance()
-
-		if p.cur().Type != token.TokenColon {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' after join attribute"}
-		}
-		p.advance() // consume ':'
-
-		switch keyTok.Literal {
-		case "on":
-			on, err := p.ParseExpression(precLowest)
-			if err != nil {
-				return nil, err
-			}
-			onExpr = on
-		case "side":
-			sideTok := p.cur()
-			if sideTok.Type != token.TokenIdentifier && sideTok.Type != token.TokenKeyword {
-				return nil, &ParseError{Pos: sideTok.Pos, Msg: "expected join side (e.g. left, inner)"}
-			}
-			side = p.advance().Literal
-		default:
-			return nil, &ParseError{Pos: keyTok.Pos, Msg: fmt.Sprintf("unknown join attribute %q", keyTok.Literal)}
-		}
-
-		if p.cur().Type == token.TokenComma {
-			p.advance()
-			continue
-		}
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
-		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in join options"}
+	on, err := p.parseJoinCondition()
+	if err != nil {
+		return nil, err
 	}
 
 	return &ast.JoinTransform{
 		Table:    table,
-		On:       onExpr,
+		Alias:    alias,
+		On:       on,
 		Side:     side,
 		Position: pos,
 	}, nil
+}
+
+// parseJoinCondition parses a join condition: a parenthesized expression, the
+// self-equality shorthand `(==col)` (meaning `this.col == that.col`), or the
+// literal `true` for a cross join.
+func (p *Parser) parseJoinCondition() (ast.Expr, error) {
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "true" {
+		tok := p.advance()
+		return &ast.LiteralExpr{Type: token.TokenKeyword, Value: "true", Position: tok.Pos}, nil
+	}
+	if p.cur().Type != token.TokenLParen {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected join condition: '(expr)', '(==col)', or 'true'"}
+	}
+	p.advance() // consume '('
+
+	var cond ast.Expr
+	if p.cur().Type == token.TokenEq {
+		eqPos := p.advance().Pos // consume '=='
+		col, err := p.parseDottedIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		cond = &ast.BinaryExpr{
+			Left:     dottedExpr("this."+col, eqPos),
+			Op:       token.TokenEq,
+			Right:    dottedExpr("that."+col, eqPos),
+			Position: eqPos,
+		}
+	} else {
+		c, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return nil, err
+		}
+		cond = c
+	}
+
+	if p.cur().Type != token.TokenRParen {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ')' after join condition"}
+	}
+	p.advance()
+	return cond, nil
+}
+
+// dottedExpr builds a (possibly dotted) field-access expression from a name.
+func dottedExpr(name string, pos token.Pos) ast.Expr {
+	parts := strings.Split(name, ".")
+	var e ast.Expr = &ast.IdentExpr{Name: parts[0], Position: pos}
+	for _, part := range parts[1:] {
+		e = &ast.FieldAccessExpr{Parent: e, Field: part, Position: pos}
+	}
+	return e
 }

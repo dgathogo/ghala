@@ -108,6 +108,7 @@ type Take struct{ Limit, Offset int64 }
 // Join adds columns from another relation.
 type Join struct {
 	Table   string
+	Alias   string
 	On      Expr
 	Side    string
 	Columns []Column

@@ -13,7 +13,7 @@ func TestInnerJoin(t *testing.T) {
 	cat := newMockCatalog()
 	input := `
 from users
-join orders [on: id == orders.user_id]
+join orders (id == orders.user_id)
 select { id, name, orders.price }
 sort { id }
 `
@@ -57,7 +57,7 @@ func TestLeftJoin(t *testing.T) {
 	cat := newMockCatalog()
 	input := `
 from users
-join orders [on: id == orders.user_id, side: left]
+join side:left orders (id == orders.user_id)
 select { id, name, orders.price }
 sort { id }
 `
@@ -94,13 +94,73 @@ sort { id }
 func TestJoinErrors(t *testing.T) {
 	cat := newMockCatalog()
 
-	// Missing ON condition
-	if _, err := resolveAndBuild("from users | join orders [side: inner]", cat, nil, nil); err == nil {
-		t.Error("expected error for join without on condition")
+	// Missing condition: PRQL requires `(cond)` or `true`.
+	if _, err := resolveAndBuild("from users | join orders", cat, nil, nil); err == nil {
+		t.Error("expected error for join without a condition")
 	}
 
 	// Unknown join table
-	if _, err := resolveAndBuild("from users | join non_existent [on: id == 1]", cat, nil, nil); err == nil {
+	if _, err := resolveAndBuild("from users | join non_existent (id == 1)", cat, nil, nil); err == nil {
 		t.Error("expected error for join with non-existent table")
+	}
+}
+
+func TestCrossJoin(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(t, `from users | join orders true | select { id, orders.id }`, cat, nil, nil)
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	count := 0
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		count++
+	}
+
+	// 4 users x 3 orders = 12 rows.
+	if count != 12 {
+		t.Fatalf("expected 12 rows for cross join, got %d", count)
+	}
+}
+
+func TestJoinAlias(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(t,
+		`from users | join side:left o=orders (users.id == o.user_id) | select { id, o.price } | sort { id }`,
+		cat, nil, nil)
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+
+	var results []*Tuple
+	for {
+		tuple, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tuple == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		results = append(results, tuple)
+	}
+
+	if len(results) != 4 {
+		t.Fatalf("expected 4 results for aliased left join, got %d", len(results))
+	}
+	if results[3].Values[0] != int64(4) || results[3].Values[1] != nil {
+		t.Errorf("result 3 (Diana) mismatch: %v", results[3].Values)
 	}
 }

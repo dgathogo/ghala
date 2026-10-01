@@ -41,7 +41,7 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 	}
 
 	p := &ir.Pipeline{Source: stmt.Source}
-	scope := &scope{provider: provider, columns: cols}
+	scope := &scope{provider: provider, columns: cols, source: stmt.Source}
 
 	for _, t := range stmt.Transforms {
 		rt, next, err := scope.resolveTransform(t)
@@ -65,10 +65,13 @@ func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
 
 // scope is the resolution environment: the schema provider plus the columns
 // visible at the current point in the pipeline. thisCols/thatCols carry the
-// current and other relations for PRQL's `this` / `that` qualifiers.
+// current and other relations for PRQL's `this` / `that` qualifiers, and source
+// is the name of the starting relation, so its columns can be referenced
+// qualified (`users.id`) as well as bare.
 type scope struct {
 	provider   SchemaProvider
 	columns    []ir.Column // visible schema for unqualified references
+	source     string      // name of the starting relation, for `users.id`
 	thisCols   []ir.Column // columns for `this.`; nil means use columns
 	thatCols   []ir.Column // columns for `that.`; nil means `that` is invalid
 	thatOffset int         // index offset for `that.` into columns
@@ -100,7 +103,8 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 			names[i] = name
 			cols[i] = columnFor(e, name)
 		}
-		return &ir.Select{Fields: fields, Names: names}, &scope{provider: s.provider, columns: cols}, nil
+		next := &scope{provider: s.provider, columns: cols, source: s.source}
+		return &ir.Select{Fields: fields, Names: names}, next, nil
 
 	case *ast.DeriveTransform:
 		assigns := make([]ir.Assignment, len(tr.Assignments))
@@ -113,7 +117,7 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 			assigns[i] = ir.Assignment{Name: a.Name, Value: e}
 			cols = append(cols, columnFor(e, a.Name))
 		}
-		return &ir.Derive{Assignments: assigns}, &scope{provider: s.provider, columns: cols}, nil
+		return &ir.Derive{Assignments: assigns}, &scope{provider: s.provider, columns: cols, source: s.source}, nil
 
 	case *ast.SortTransform:
 		fields := make([]ir.SortField, len(tr.Fields))
@@ -138,22 +142,27 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 }
 
 // resolveJoin resolves a join against the combined schema. The joined
-// relation's columns are prefixed with the table name, matching the executor's
-// combined schema, so `on` and later transforms can address them unambiguously.
+// relation's columns are prefixed with the relation's alias (or its table name
+// when unaliased), matching the executor's combined schema, so `on` and later
+// transforms can address them unambiguously.
 func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error) {
 	if tr.On == nil {
-		return nil, nil, errors.New("sema: join requires an 'on' condition")
+		return nil, nil, errors.New("sema: join requires a condition")
 	}
 
 	inner, err := s.provider.Schema(tr.Table)
 	if err != nil {
 		return nil, nil, err
 	}
+	prefix := tr.Table
+	if tr.Alias != "" {
+		prefix = tr.Alias
+	}
 	prefixed := make([]ir.Column, len(inner))
 	for i, c := range inner {
 		prefixed[i] = c
 		if !strings.Contains(c.Name, ".") {
-			prefixed[i].Name = tr.Table + "." + c.Name
+			prefixed[i].Name = prefix + "." + c.Name
 		}
 	}
 
@@ -164,6 +173,7 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 	onScope := &scope{
 		provider:   s.provider,
 		columns:    combined,
+		source:     s.source,
 		thisCols:   s.columns,
 		thatCols:   inner,
 		thatOffset: len(s.columns),
@@ -173,8 +183,8 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 		return nil, nil, err
 	}
 
-	joined := &scope{provider: s.provider, columns: combined}
-	return &ir.Join{Table: tr.Table, On: on, Side: tr.Side, Columns: prefixed}, joined, nil
+	joined := &scope{provider: s.provider, columns: combined, source: s.source}
+	return &ir.Join{Table: tr.Table, Alias: tr.Alias, On: on, Side: tr.Side, Columns: prefixed}, joined, nil
 }
 
 func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
@@ -261,7 +271,9 @@ func (s *scope) resolveBinary(ex *ast.BinaryExpr) (ir.Expr, error) {
 
 // resolveColumn resolves a (possibly dotted) column path against the scope.
 // It honors PRQL's `this` / `that` qualifiers: `this.X` resolves against the
-// current relation and `that.X` against the other relation of a join.
+// current relation and `that.X` against the other relation of a join. A path
+// qualified with the starting relation's name (`users.id`) resolves against the
+// visible columns with the qualifier stripped.
 func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	if rest, ok := strings.CutPrefix(path, "this."); ok {
 		cols := s.thisCols
@@ -275,6 +287,11 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 			return nil, errors.New("sema: 'that' is only valid inside a join condition")
 		}
 		return resolveInColumns(s.thatCols, rest, path, s.thatOffset)
+	}
+	if s.source != "" {
+		if rest, ok := strings.CutPrefix(path, s.source+"."); ok {
+			return resolveInColumns(s.columns, rest, path, 0)
+		}
 	}
 	return resolveInColumns(s.columns, path, path, 0)
 }

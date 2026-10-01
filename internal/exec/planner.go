@@ -107,14 +107,18 @@ func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, 
 
 		case *ir.Join:
 			if t.On == nil {
-				return nil, errors.New("join transform missing 'on' condition")
+				return nil, errors.New("join transform missing a condition")
 			}
 			innerTable, err := provider.GetTable(t.Table)
 			if err != nil {
 				return nil, err
 			}
 			innerScan := NewTableScanOperator(t.Table, innerTable)
-			joinOp, err := NewNestedLoopJoinOperator(currentOp, innerScan, t.Table, t.On, t.Side, params)
+			prefix := t.Table
+			if t.Alias != "" {
+				prefix = t.Alias
+			}
+			joinOp, err := NewNestedLoopJoinOperator(currentOp, innerScan, prefix, t.On, t.Side, params)
 			if err != nil {
 				return nil, err
 			}
