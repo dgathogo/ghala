@@ -72,6 +72,28 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 	case *ir.FString:
 		return evalFString(e, ctx)
 
+	case *ir.Array:
+		items := make([]any, len(e.Items))
+		for i, it := range e.Items {
+			v, err := Eval(it, ctx)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = v
+		}
+		return items, nil
+
+	case *ir.Tuple:
+		fields := make([]TupleFieldValue, len(e.Fields))
+		for i, f := range e.Fields {
+			v, err := Eval(f.Value, ctx)
+			if err != nil {
+				return nil, err
+			}
+			fields[i] = TupleFieldValue{Name: f.Name, Value: v}
+		}
+		return &TupleValue{Fields: fields}, nil
+
 	default:
 		return nil, fmt.Errorf("unsupported expression type %T", expr)
 	}
@@ -104,6 +126,48 @@ func stringify(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+// isContainer reports whether v is an array or tuple value, which support
+// equality but not ordering.
+func isContainer(v any) bool {
+	switch v.(type) {
+	case []any, *TupleValue:
+		return true
+	default:
+		return false
+	}
+}
+
+// valuesEqual compares two values for equality, recursing into arrays and
+// tuples. Scalars fall back to compareValues.
+func valuesEqual(a, b any) bool {
+	switch av := a.(type) {
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for i := range av {
+			if !valuesEqual(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
+	case *TupleValue:
+		bv, ok := b.(*TupleValue)
+		if !ok || len(av.Fields) != len(bv.Fields) {
+			return false
+		}
+		for i := range av.Fields {
+			if av.Fields[i].Name != bv.Fields[i].Name || !valuesEqual(av.Fields[i].Value, bv.Fields[i].Value) {
+				return false
+			}
+		}
+		return true
+	default:
+		return compareValues(a, b) == 0
+	}
 }
 
 // resolveColumnRef reads a resolved column reference from a tuple: the value at
@@ -157,6 +221,18 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 			return right, nil
 		}
 		return left, nil
+	}
+
+	// Arrays and tuples support equality only.
+	if isContainer(left) || isContainer(right) {
+		switch op {
+		case token.TokenEq:
+			return valuesEqual(left, right), nil
+		case token.TokenNeq:
+			return !valuesEqual(left, right), nil
+		default:
+			return nil, fmt.Errorf("%w: arrays and tuples do not support ordering operators", ErrTypeMismatch)
+		}
 	}
 
 	// Handle CompositeValue 3VL comparison

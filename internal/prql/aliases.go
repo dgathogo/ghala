@@ -79,6 +79,9 @@ type (
 	CallArg         = ast.CallArg
 	FStringExpr     = ast.FStringExpr
 	FStringPart     = ast.FStringPart
+	ArrayExpr       = ast.ArrayExpr
+	TupleExpr       = ast.TupleExpr
+	TupleField      = ast.TupleField
 )
 
 // AST pipeline nodes.

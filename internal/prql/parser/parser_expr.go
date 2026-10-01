@@ -115,7 +115,7 @@ func startsExpr(tok token.Token) bool {
 	switch tok.Type {
 	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
 		token.TokenQuotedIdent, token.TokenParam, token.TokenFString, token.TokenSString,
-		token.TokenLParen, token.TokenNot:
+		token.TokenLBrack, token.TokenLBrace, token.TokenLParen, token.TokenNot:
 		return true
 	case token.TokenKeyword:
 		switch tok.Literal {
@@ -185,6 +185,12 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 	case token.TokenQuotedIdent:
 		p.advance()
 		return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
+
+	case token.TokenLBrack:
+		return p.parseArrayLiteral()
+
+	case token.TokenLBrace:
+		return p.parseTupleLiteral()
 
 	case token.TokenFString:
 		p.advance()
@@ -306,6 +312,76 @@ func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
 		args = append(args, ast.CallArg{Value: val})
 	}
 	return &ast.CallExpr{Func: name, Args: args, Position: pos}, nil
+}
+
+// parseArrayLiteral parses an array literal `[a, b, c]`.
+func (p *Parser) parseArrayLiteral() (ast.Expr, error) {
+	pos := p.advance().Pos // consume '['
+	var items []ast.Expr
+	for p.cur().Type != token.TokenRBrack {
+		if p.cur().Type == token.TokenEOF {
+			return nil, &ParseError{Pos: pos, Msg: "unclosed '[' in array literal"}
+		}
+		item, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+		if p.cur().Type == token.TokenComma {
+			p.advance()
+			continue
+		}
+		if p.cur().Type != token.TokenRBrack {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in array literal"}
+		}
+	}
+	p.advance() // consume ']'
+	return &ast.ArrayExpr{Items: items, Position: pos}, nil
+}
+
+// parseTupleLiteral parses a tuple literal `{a = 1, b}`.
+func (p *Parser) parseTupleLiteral() (ast.Expr, error) {
+	pos := p.advance().Pos // consume '{'
+	var fields []ast.TupleField
+	for p.cur().Type != token.TokenRBrace {
+		if p.cur().Type == token.TokenEOF {
+			return nil, &ParseError{Pos: pos, Msg: "unclosed '{' in tuple literal"}
+		}
+		field, err := p.parseTupleField()
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+		if p.cur().Type == token.TokenComma {
+			p.advance()
+			continue
+		}
+		if p.cur().Type != token.TokenRBrace {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in tuple literal"}
+		}
+	}
+	p.advance() // consume '}'
+	return &ast.TupleExpr{Fields: fields, Position: pos}, nil
+}
+
+// parseTupleField parses one tuple item: `name = expr` (named) or a bare
+// expression (positional).
+func (p *Parser) parseTupleField() (ast.TupleField, error) {
+	if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
+		p.peek().Type == token.TokenAssign {
+		name := p.advance().Literal
+		p.advance() // consume '='
+		val, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return ast.TupleField{}, err
+		}
+		return ast.TupleField{Name: name, Value: val}, nil
+	}
+	val, err := p.ParseExpression(precLowest)
+	if err != nil {
+		return ast.TupleField{}, err
+	}
+	return ast.TupleField{Value: val}, nil
 }
 
 // parseFStringParts splits an f-string body into literal text and interpolated

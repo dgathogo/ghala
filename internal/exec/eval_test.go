@@ -166,6 +166,43 @@ func TestEvalExpressions(t *testing.T) {
 	}
 }
 
+func TestEvalArrayAndTuple(t *testing.T) {
+	ctx := &EvalContext{}
+	lit := func(v any) ir.Expr { return &ir.Literal{Value: v, Type: ir.TypeInt} }
+
+	arr, err := Eval(&ir.Array{Items: []ir.Expr{lit(int64(1)), lit(int64(2))}}, ctx)
+	if err != nil {
+		t.Fatalf("eval array: %v", err)
+	}
+	items, ok := arr.([]any)
+	if !ok || len(items) != 2 || items[0] != int64(1) || items[1] != int64(2) {
+		t.Fatalf("got %#v, want [1 2]", arr)
+	}
+
+	tup, err := Eval(&ir.Tuple{Fields: []ir.TupleField{{Name: "a", Value: lit(int64(1))}}}, ctx)
+	if err != nil {
+		t.Fatalf("eval tuple: %v", err)
+	}
+	tv, ok := tup.(*TupleValue)
+	if !ok || len(tv.Fields) != 1 || tv.Fields[0].Name != "a" || tv.Fields[0].Value != int64(1) {
+		t.Fatalf("got %#v, want {a = 1}", tup)
+	}
+
+	// Equality is structural; ordering is rejected.
+	eq := &ir.Binary{
+		Left:  &ir.Array{Items: []ir.Expr{lit(int64(1))}},
+		Op:    token.TokenEq,
+		Right: &ir.Array{Items: []ir.Expr{lit(int64(1))}},
+	}
+	got, err := Eval(eq, ctx)
+	if err != nil || got != true {
+		t.Errorf("array equality: got %v err %v, want true", got, err)
+	}
+	if _, err := Eval(&ir.Binary{Left: eq.Left, Op: token.TokenLt, Right: eq.Right}, ctx); err == nil {
+		t.Error("expected an error ordering arrays")
+	}
+}
+
 func TestEvalFString(t *testing.T) {
 	tuple := &Tuple{Values: []any{"Ada", int64(36), nil}}
 	ctx := &EvalContext{Tuple: tuple}

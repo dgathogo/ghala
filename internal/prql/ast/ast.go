@@ -66,6 +66,30 @@ type FStringExpr struct {
 func (e *FStringExpr) Pos() token.Pos { return e.Position }
 func (e *FStringExpr) exprNode()      {}
 
+// ArrayExpr represents an array literal `[a, b, c]`.
+type ArrayExpr struct {
+	Items    []Expr
+	Position token.Pos
+}
+
+func (e *ArrayExpr) Pos() token.Pos { return e.Position }
+func (e *ArrayExpr) exprNode()      {}
+
+// TupleField is a named or positional field of a tuple literal.
+type TupleField struct {
+	Name  string // "" for a positional field
+	Value Expr
+}
+
+// TupleExpr represents a tuple literal `{a = 1, b}`.
+type TupleExpr struct {
+	Fields   []TupleField
+	Position token.Pos
+}
+
+func (e *TupleExpr) Pos() token.Pos { return e.Position }
+func (e *TupleExpr) exprNode()      {}
+
 // ParamExpr represents a positional parameter ($1, $2).
 type ParamExpr struct {
 	Index    int

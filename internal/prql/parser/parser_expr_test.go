@@ -9,6 +9,43 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
+func TestParseArrayAndTupleLiterals(t *testing.T) {
+	expr, err := ParseExpr(`[1, 2, 3]`)
+	if err != nil {
+		t.Fatalf("parse array: %v", err)
+	}
+	arr, ok := expr.(*ast.ArrayExpr)
+	if !ok || len(arr.Items) != 3 {
+		t.Fatalf("got %#v, want an array of 3 items", expr)
+	}
+
+	expr, err = ParseExpr(`{a = 1, b}`)
+	if err != nil {
+		t.Fatalf("parse tuple: %v", err)
+	}
+	tup, ok := expr.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 2 {
+		t.Fatalf("got %#v, want a tuple of 2 fields", expr)
+	}
+	if tup.Fields[0].Name != "a" {
+		t.Errorf("field 0 name: got %q, want %q", tup.Fields[0].Name, "a")
+	}
+	if tup.Fields[1].Name != "" {
+		t.Errorf("field 1 name: got %q, want positional", tup.Fields[1].Name)
+	}
+	if id, ok := tup.Fields[1].Value.(*ast.IdentExpr); !ok || id.Name != "b" {
+		t.Errorf("field 1 value: got %#v, want ident b", tup.Fields[1].Value)
+	}
+}
+
+func TestParseArrayTupleErrors(t *testing.T) {
+	for _, input := range []string{`[1, 2`, `{a = 1`, `[1 2]`, `{a = 1 b}`} {
+		if _, err := ParseExpr(input); err == nil {
+			t.Errorf("expected error for %q", input)
+		}
+	}
+}
+
 func TestParseFString(t *testing.T) {
 	expr, err := ParseExpr(`f"{first} {last}"`)
 	if err != nil {

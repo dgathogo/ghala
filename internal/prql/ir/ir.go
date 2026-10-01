@@ -35,6 +35,10 @@ const (
 	TypeEnum
 	// TypeComposite is a declared composite (struct) type.
 	TypeComposite
+	// TypeArray is an array of values.
+	TypeArray
+	// TypeTuple is an anonymous tuple of named or positional fields.
+	TypeTuple
 )
 
 // String returns a human-readable name for the type.
@@ -60,6 +64,10 @@ func (t Type) String() string {
 		return "enum"
 	case TypeComposite:
 		return "composite"
+	case TypeArray:
+		return "array"
+	case TypeTuple:
+		return "tuple"
 	default:
 		return "unknown"
 	}
@@ -206,6 +214,24 @@ type FString struct {
 	Type  Type
 }
 
+// Array is an array literal.
+type Array struct {
+	Items []Expr
+	Type  Type
+}
+
+// TupleField is a resolved tuple field. Name is empty for a positional field.
+type TupleField struct {
+	Name  string
+	Value Expr
+}
+
+// Tuple is an anonymous tuple literal.
+type Tuple struct {
+	Fields []TupleField
+	Type   Type
+}
+
 func (*ColumnRef) exprNode() {}
 func (*Literal) exprNode()   {}
 func (*Param) exprNode()     {}
@@ -214,3 +240,5 @@ func (*Binary) exprNode()    {}
 func (*IsNull) exprNode()    {}
 func (*Call) exprNode()      {}
 func (*FString) exprNode()   {}
+func (*Array) exprNode()     {}
+func (*Tuple) exprNode()     {}

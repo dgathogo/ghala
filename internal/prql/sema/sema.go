@@ -308,6 +308,28 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 		return &ir.FString{Parts: parts, Type: ir.TypeText}, nil
 
+	case *ast.ArrayExpr:
+		items := make([]ir.Expr, len(ex.Items))
+		for i, it := range ex.Items {
+			r, err := s.resolveExpr(it)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = r
+		}
+		return &ir.Array{Items: items, Type: ir.TypeArray}, nil
+
+	case *ast.TupleExpr:
+		fields := make([]ir.TupleField, len(ex.Fields))
+		for i, f := range ex.Fields {
+			r, err := s.resolveExpr(f.Value)
+			if err != nil {
+				return nil, err
+			}
+			fields[i] = ir.TupleField{Name: f.Name, Value: r}
+		}
+		return &ir.Tuple{Fields: fields, Type: ir.TypeTuple}, nil
+
 	default:
 		return nil, fmt.Errorf("sema: unsupported expression %T", e)
 	}

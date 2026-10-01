@@ -28,6 +28,18 @@ type Tuple struct {
 	Values []any
 }
 
+// TupleValue is a first-class tuple value produced by a tuple literal. Fields
+// are ordered; Name is empty for a positional field.
+type TupleValue struct {
+	Fields []TupleFieldValue
+}
+
+// TupleFieldValue is one field of a TupleValue.
+type TupleFieldValue struct {
+	Name  string
+	Value any
+}
+
 // Operator is the Volcano-style iterator interface (Open/Init, Next, Close).
 type Operator interface {
 	// Init initializes or resets the operator.
