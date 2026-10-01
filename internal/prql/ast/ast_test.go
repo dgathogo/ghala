@@ -59,7 +59,7 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("filter pos mismatch: %v", filter.Pos())
 	}
 
-	sel := &SelectTransform{Fields: []Expr{ident}, Position: pos}
+	sel := &SelectTransform{Fields: []Assignment{{Value: ident}}, Position: pos}
 	sel.transformNode()
 	if sel.Pos() != pos {
 		t.Errorf("select pos mismatch: %v", sel.Pos())

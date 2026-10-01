@@ -49,6 +49,53 @@ func resolve(t *testing.T, query string) *ir.Pipeline {
 	return p
 }
 
+func TestResolveSelectAlias(t *testing.T) {
+	p := resolve(t, `from users | select { full_name = name, id }`)
+	sel, ok := p.Transforms[0].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Select", p.Transforms[0])
+	}
+	if len(sel.Names) != 2 || sel.Names[0] != "full_name" || sel.Names[1] != "id" {
+		t.Errorf("select names = %v, want [full_name id]", sel.Names)
+	}
+	if len(p.Columns) != 2 || p.Columns[0].Name != "full_name" {
+		t.Errorf("output columns = %v, want [full_name id]", p.Columns)
+	}
+}
+
+func TestResolveSelectExclude(t *testing.T) {
+	p := resolve(t, `from users | select !{name, location}`)
+	sel, ok := p.Transforms[0].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Select", p.Transforms[0])
+	}
+	if len(sel.Names) != 1 || sel.Names[0] != "id" {
+		t.Errorf("select names = %v, want [id]", sel.Names)
+	}
+}
+
+func TestResolveSelectExcludeSourceWildcard(t *testing.T) {
+	p := resolve(t, `from users | derive nick = name | select !{users.*}`)
+	sel, ok := p.Transforms[1].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 1 = %T, want *ir.Select", p.Transforms[1])
+	}
+	if len(sel.Names) != 1 || sel.Names[0] != "nick" {
+		t.Errorf("select names = %v, want [nick]", sel.Names)
+	}
+}
+
+func TestResolveSelectExcludeRelationWildcard(t *testing.T) {
+	p := resolve(t, `from users | join profiles (id == profiles.user_id) | select !{profiles.*}`)
+	sel, ok := p.Transforms[1].(*ir.Select)
+	if !ok {
+		t.Fatalf("transform 1 = %T, want *ir.Select", p.Transforms[1])
+	}
+	if len(sel.Names) != 3 || sel.Names[0] != "id" || sel.Names[2] != "location" {
+		t.Errorf("select names = %v, want the three users columns", sel.Names)
+	}
+}
+
 func TestResolveSelectAndTake(t *testing.T) {
 	p := resolve(t, `from users | filter id == 1 | select { id, name } | take 5`)
 

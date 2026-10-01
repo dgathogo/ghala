@@ -41,7 +41,7 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 	}
 
 	p := &ir.Pipeline{Source: stmt.Source}
-	scope := &scope{provider: provider, columns: cols, source: stmt.Source}
+	scope := &scope{provider: provider, columns: cols, source: stmt.Source, sourceCols: columnNameSet(cols)}
 
 	for _, t := range stmt.Transforms {
 		rt, next, err := scope.resolveTransform(t)
@@ -67,14 +67,17 @@ func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
 // visible at the current point in the pipeline. thisCols/thatCols carry the
 // current and other relations for PRQL's `this` / `that` qualifiers, and source
 // is the name of the starting relation, so its columns can be referenced
-// qualified (`users.id`) as well as bare.
+// qualified (`users.id`) as well as bare. sourceCols records which visible
+// columns came from the starting relation, so `select !{users.*}` can exclude
+// them.
 type scope struct {
 	provider   SchemaProvider
-	columns    []ir.Column // visible schema for unqualified references
-	source     string      // name of the starting relation, for `users.id`
-	thisCols   []ir.Column // columns for `this.`; nil means use columns
-	thatCols   []ir.Column // columns for `that.`; nil means `that` is invalid
-	thatOffset int         // index offset for `that.` into columns
+	columns    []ir.Column     // visible schema for unqualified references
+	source     string          // name of the starting relation, for `users.id`
+	sourceCols map[string]bool // lowercased names of columns from the source relation
+	thisCols   []ir.Column     // columns for `this.`; nil means use columns
+	thatCols   []ir.Column     // columns for `that.`; nil means `that` is invalid
+	thatOffset int             // index offset for `that.` into columns
 }
 
 func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) {
@@ -87,23 +90,29 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 		return &ir.Filter{Predicate: pred}, s, nil
 
 	case *ast.SelectTransform:
+		if tr.Exclude {
+			return s.resolveSelectExclude(tr)
+		}
 		fields := make([]ir.Expr, len(tr.Fields))
 		names := make([]string, len(tr.Fields))
 		cols := make([]ir.Column, len(tr.Fields))
 		for i, f := range tr.Fields {
-			e, err := s.resolveExpr(f)
+			e, err := s.resolveExpr(f.Value)
 			if err != nil {
 				return nil, nil, err
 			}
-			name, err := exprName(f)
-			if err != nil {
-				return nil, nil, err
+			name := f.Name
+			if name == "" {
+				name, err = exprName(f.Value)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 			fields[i] = e
 			names[i] = name
 			cols[i] = columnFor(e, name)
 		}
-		next := &scope{provider: s.provider, columns: cols, source: s.source}
+		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: columnNameSet(cols)}
 		return &ir.Select{Fields: fields, Names: names}, next, nil
 
 	case *ast.DeriveTransform:
@@ -117,7 +126,8 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 			assigns[i] = ir.Assignment{Name: a.Name, Value: e}
 			cols = append(cols, columnFor(e, a.Name))
 		}
-		return &ir.Derive{Assignments: assigns}, &scope{provider: s.provider, columns: cols, source: s.source}, nil
+		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: s.sourceCols}
+		return &ir.Derive{Assignments: assigns}, next, nil
 
 	case *ast.SortTransform:
 		fields := make([]ir.SortField, len(tr.Fields))
@@ -174,6 +184,7 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 		provider:   s.provider,
 		columns:    combined,
 		source:     s.source,
+		sourceCols: s.sourceCols,
 		thisCols:   s.columns,
 		thatCols:   inner,
 		thatOffset: len(s.columns),
@@ -183,8 +194,68 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 		return nil, nil, err
 	}
 
-	joined := &scope{provider: s.provider, columns: combined, source: s.source}
+	joined := &scope{provider: s.provider, columns: combined, source: s.source, sourceCols: s.sourceCols}
 	return &ir.Join{Table: tr.Table, Alias: tr.Alias, On: on, Side: tr.Side, Columns: prefixed}, joined, nil
+}
+
+// resolveSelectExclude resolves `select !{ … }`: it keeps every visible column
+// except those named in the exclusion list, projecting them in order.
+func (s *scope) resolveSelectExclude(tr *ast.SelectTransform) (ir.Transform, *scope, error) {
+	fields := make([]ir.Expr, 0, len(s.columns))
+	names := make([]string, 0, len(s.columns))
+	cols := make([]ir.Column, 0, len(s.columns))
+	for i, c := range s.columns {
+		if s.isExcluded(c.Name, tr.Excluded) {
+			continue
+		}
+		fields = append(fields, &ir.ColumnRef{Index: i, Name: c.Name, Type: c.Type})
+		names = append(names, c.Name)
+		cols = append(cols, c)
+	}
+	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: columnSetOf(cols, s.sourceCols)}
+	return &ir.Select{Fields: fields, Names: names}, next, nil
+}
+
+// isExcluded reports whether the column name matches any exclusion path. A path
+// ending in `.*` excludes a whole relation: columns prefixed with `rel.`, and —
+// when `rel` is the starting relation — its (unprefixed) source columns.
+func (s *scope) isExcluded(name string, paths []string) bool {
+	for _, p := range paths {
+		if prefix, ok := strings.CutSuffix(p, ".*"); ok {
+			if strings.EqualFold(name, prefix) || strings.HasPrefix(name, prefix+".") {
+				return true
+			}
+			if strings.EqualFold(prefix, s.source) && s.sourceCols[strings.ToLower(name)] {
+				return true
+			}
+			continue
+		}
+		if strings.EqualFold(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// columnNameSet returns the lowercased names of cols as a set.
+func columnNameSet(cols []ir.Column) map[string]bool {
+	m := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		m[strings.ToLower(c.Name)] = true
+	}
+	return m
+}
+
+// columnSetOf returns the names of cols that were also in prev, preserving the
+// source-relation membership across a projection.
+func columnSetOf(cols []ir.Column, prev map[string]bool) map[string]bool {
+	m := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		if prev[strings.ToLower(c.Name)] {
+			m[strings.ToLower(c.Name)] = true
+		}
+	}
+	return m
 }
 
 func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {

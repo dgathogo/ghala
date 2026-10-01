@@ -130,8 +130,37 @@ func (p *Parser) parseFilterTransform() (*ast.FilterTransform, error) {
 
 func (p *Parser) parseSelectTransform() (*ast.SelectTransform, error) {
 	pos := p.advance().Pos // consume 'select'
-	var fields []ast.Expr
 
+	// Exclusion form: `select !{ … }`.
+	if p.cur().Type == token.TokenNot && p.peek().Type == token.TokenLBrace {
+		p.advance() // consume '!'
+		p.advance() // consume '{'
+		var excluded []string
+		for {
+			if p.cur().Type == token.TokenRBrace {
+				p.advance()
+				break
+			}
+			path, err := p.parseExclusionPath()
+			if err != nil {
+				return nil, err
+			}
+			excluded = append(excluded, path)
+
+			if p.cur().Type == token.TokenComma {
+				p.advance()
+				continue
+			}
+			if p.cur().Type == token.TokenRBrace {
+				p.advance()
+				break
+			}
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in select exclusion list"}
+		}
+		return &ast.SelectTransform{Exclude: true, Excluded: excluded, Position: pos}, nil
+	}
+
+	var fields []ast.Assignment
 	if p.cur().Type == token.TokenLBrace {
 		p.advance() // consume '{'
 		for {
@@ -139,11 +168,11 @@ func (p *Parser) parseSelectTransform() (*ast.SelectTransform, error) {
 				p.advance()
 				break
 			}
-			expr, err := p.ParseExpression(precLowest)
+			field, err := p.parseSelectField()
 			if err != nil {
 				return nil, err
 			}
-			fields = append(fields, expr)
+			fields = append(fields, field)
 
 			if p.cur().Type == token.TokenComma {
 				p.advance()
@@ -156,14 +185,59 @@ func (p *Parser) parseSelectTransform() (*ast.SelectTransform, error) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in select list"}
 		}
 	} else {
-		expr, err := p.ParseExpression(precLowest)
+		field, err := p.parseSelectField()
 		if err != nil {
 			return nil, err
 		}
-		fields = append(fields, expr)
+		fields = append(fields, field)
 	}
 
 	return &ast.SelectTransform{Fields: fields, Position: pos}, nil
+}
+
+// parseSelectField parses one select item: `name = expr` (an alias) or a bare
+// expression whose name is inferred.
+func (p *Parser) parseSelectField() (ast.Assignment, error) {
+	if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenAssign {
+		name := p.advance().Literal
+		p.advance() // consume '='
+		val, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return ast.Assignment{}, err
+		}
+		return ast.Assignment{Name: name, Value: val}, nil
+	}
+
+	val, err := p.ParseExpression(precLowest)
+	if err != nil {
+		return ast.Assignment{}, err
+	}
+	return ast.Assignment{Value: val}, nil
+}
+
+// parseExclusionPath parses a column path in a `select !{ … }` list: a dotted
+// name, optionally ending in a `.*` wildcard (e.g. `artists.*`).
+func (p *Parser) parseExclusionPath() (string, error) {
+	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+		return "", &ParseError{Pos: p.cur().Pos, Msg: "expected a column name in the select exclusion list"}
+	}
+	var b strings.Builder
+	b.WriteString(p.advance().Literal)
+
+	for p.cur().Type == token.TokenDot {
+		p.advance() // consume '.'
+		if p.cur().Type == token.TokenStar {
+			p.advance()
+			b.WriteString(".*")
+			break
+		}
+		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+			return "", &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
+		}
+		b.WriteByte('.')
+		b.WriteString(p.advance().Literal)
+	}
+	return b.String(), nil
 }
 
 func (p *Parser) parseDeriveTransform() (*ast.DeriveTransform, error) {

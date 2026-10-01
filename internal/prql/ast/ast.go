@@ -141,9 +141,12 @@ type FilterTransform struct {
 func (t *FilterTransform) Pos() token.Pos { return t.Position }
 func (t *FilterTransform) transformNode() {}
 
-// SelectTransform represents a `select { col1, col2 }` step.
+// SelectTransform represents `select { … }` / `select name = expr` (inclusion)
+// or `select !{ … }` (exclusion).
 type SelectTransform struct {
-	Fields   []Expr
+	Fields   []Assignment // inclusion fields; Name is the alias ("" to infer)
+	Exclude  bool         // true for `select !{ … }`
+	Excluded []string     // excluded column paths (dotted, may end in ".*")
 	Position token.Pos
 }
 

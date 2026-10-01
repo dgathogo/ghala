@@ -145,6 +145,59 @@ func TestParsePipelineSingleItems(t *testing.T) {
 	}
 }
 
+func TestParsePipelineSelectAlias(t *testing.T) {
+	stmt, err := ParsePipeline(`from users | select { full_name = name, id }`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
+	if !ok || sel.Exclude || len(sel.Fields) != 2 {
+		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	}
+	if sel.Fields[0].Name != "full_name" {
+		t.Errorf("field 0 alias = %q, want full_name", sel.Fields[0].Name)
+	}
+	if sel.Fields[1].Name != "" {
+		t.Errorf("field 1 alias = %q, want empty", sel.Fields[1].Name)
+	}
+}
+
+func TestParsePipelineSelectExclude(t *testing.T) {
+	stmt, err := ParsePipeline(`from users | select !{name, location.zip, orders.*}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
+	if !ok || !sel.Exclude {
+		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	}
+	want := []string{"name", "location.zip", "orders.*"}
+	if len(sel.Excluded) != len(want) {
+		t.Fatalf("excluded = %v, want %v", sel.Excluded, want)
+	}
+	for i, w := range want {
+		if sel.Excluded[i] != w {
+			t.Errorf("excluded[%d] = %q, want %q", i, sel.Excluded[i], w)
+		}
+	}
+}
+
+func TestParsePipelineSelectNotExpr(t *testing.T) {
+	// `!` without a tuple is the NOT operator, not exclusion.
+	stmt, err := ParsePipeline(`from users | select !is_active`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
+	if !ok || sel.Exclude || len(sel.Fields) != 1 {
+		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	}
+	un, ok := sel.Fields[0].Value.(*ast.UnaryExpr)
+	if !ok || un.Op != token.TokenNot {
+		t.Fatalf("field value = %#v, want a NOT unary expression", sel.Fields[0].Value)
+	}
+}
+
 func TestParsePipelineJoin(t *testing.T) {
 	input := `
 from users
@@ -268,6 +321,7 @@ func TestParsePipelineErrors(t *testing.T) {
 		{"missing table name", "from"},
 		{"missing filter predicate", "from users | filter"},
 		{"unclosed select braces", "from users | select { id, name"},
+		{"unclosed select exclusion", "from users | select !{name"},
 		{"missing take number", "from users | take"},
 		{"invalid take number", "from users | take abc"},
 		{"unclosed join condition", "from users | join profiles (id == 1"},

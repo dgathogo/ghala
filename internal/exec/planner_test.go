@@ -87,6 +87,35 @@ func TestBuildPlanFilterAndProject(t *testing.T) {
 	}
 }
 
+func TestSelectAliasAndExclude(t *testing.T) {
+	cat := newMockCatalog()
+
+	// Aliasing: `who = name`.
+	aliasPlan := mustPlan(t, `from users | select { who = name, id } | sort { id }`, cat, nil, nil)
+	if got := aliasPlan.Schema(); len(got) != 2 || got[0] != "who" || got[1] != "id" {
+		t.Errorf("alias schema = %v, want [who id]", got)
+	}
+
+	ctx := context.Background()
+	if err := aliasPlan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = aliasPlan.Close() }()
+	first, err := aliasPlan.Next(ctx)
+	if err != nil {
+		t.Fatalf("next error: %v", err)
+	}
+	if first.Values[0] != "Alice" || first.Values[1] != int64(1) {
+		t.Errorf("aliased row = %v, want [Alice 1]", first.Values)
+	}
+
+	// Exclusion: drop age, status, and the composite location.city.
+	exclPlan := mustPlan(t, `from users | select !{age, status, location.city}`, cat, nil, nil)
+	if got := exclPlan.Schema(); len(got) != 2 || got[0] != "id" || got[1] != "name" {
+		t.Errorf("exclude schema = %v, want [id name]", got)
+	}
+}
+
 func TestExecutePipelineFull(t *testing.T) {
 	cat := newMockCatalog()
 	input := `
