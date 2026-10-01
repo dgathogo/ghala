@@ -90,8 +90,10 @@ type TupleExpr struct {
 func (e *TupleExpr) Pos() token.Pos { return e.Position }
 func (e *TupleExpr) exprNode()      {}
 
-// ParamExpr represents a positional parameter ($1, $2).
+// ParamExpr represents a parameter (`$1`, `$id`). Name is the parameter id and
+// Index is its positional binding, assigned by first appearance.
 type ParamExpr struct {
+	Name     string
 	Index    int
 	Position token.Pos
 }

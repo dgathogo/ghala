@@ -22,6 +22,7 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 
 // ParsePipeline parses a pipeline statement starting with `from`.
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
+	p.resetParams()
 	return p.parsePipeline(token.TokenEOF)
 }
 

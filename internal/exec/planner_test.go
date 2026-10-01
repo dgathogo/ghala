@@ -122,6 +122,24 @@ func TestSelectAliasAndExclude(t *testing.T) {
 	}
 }
 
+func TestNamedParameter(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(t, `from users | filter id == $id | select { name }`, cat, nil, []any{int64(2)})
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+	tup, err := plan.Next(ctx)
+	if err != nil {
+		t.Fatalf("next error: %v", err)
+	}
+	if tup.Values[0] != "Bob" {
+		t.Errorf("name = %v, want Bob", tup.Values[0])
+	}
+}
+
 func TestSubquery(t *testing.T) {
 	cat := newMockCatalog()
 	plan := mustPlan(

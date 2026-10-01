@@ -2,7 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -46,7 +45,9 @@ type Parser struct {
 	tokens        []token.Token
 	pos           int
 	depth         int
-	pipelineDepth int // subquery nesting depth
+	pipelineDepth int            // subquery nesting depth
+	params        map[string]int // parameter name -> positional index
+	nextParam     int
 }
 
 // NewParser creates a Parser over the provided token slice.
@@ -127,6 +128,27 @@ func startsExpr(tok token.Token) bool {
 	return false
 }
 
+// paramIndex returns the positional index bound to a parameter name, assigning
+// indices by first appearance. PRQL parameters are named (`$id`); the executor
+// binds values positionally, so first-appearance order defines the binding.
+func (p *Parser) paramIndex(name string) int {
+	if p.params == nil {
+		p.params = make(map[string]int)
+	}
+	if idx, ok := p.params[name]; ok {
+		return idx
+	}
+	p.nextParam++
+	p.params[name] = p.nextParam
+	return p.nextParam
+}
+
+// resetParams clears the parameter binding table at the start of a statement.
+func (p *Parser) resetParams() {
+	p.params = nil
+	p.nextParam = 0
+}
+
 // ParseExpr parses a PRQL expression string into an ast.Expr AST node.
 func ParseExpr(input string) (ast.Expr, error) {
 	tokens, err := lexer.TokenizeAll(input)
@@ -137,6 +159,7 @@ func ParseExpr(input string) (ast.Expr, error) {
 		return nil, &ParseError{Pos: token.Pos{Line: 1, Column: 1}, Msg: "empty expression"}
 	}
 	p := NewParser(tokens)
+	p.resetParams()
 	expr, err := p.ParseExpression(precLowest)
 	if err != nil {
 		return nil, err
@@ -206,13 +229,7 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 
 	case token.TokenParam:
 		p.advance()
-		index := 1
-		if len(tok.Literal) > 1 {
-			if idx, err := strconv.Atoi(tok.Literal[1:]); err == nil {
-				index = idx
-			}
-		}
-		return &ast.ParamExpr{Index: index, Position: tok.Pos}, nil
+		return &ast.ParamExpr{Name: tok.Literal, Index: p.paramIndex(tok.Literal), Position: tok.Pos}, nil
 
 	case token.TokenIdentifier:
 		p.advance()

@@ -348,7 +348,7 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return literal(ex)
 
 	case *ast.ParamExpr:
-		return &ir.Param{Index: ex.Index}, nil
+		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
 
 	case *ast.IdentExpr:
 		return s.resolveColumn(ex.Name)

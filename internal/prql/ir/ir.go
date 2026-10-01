@@ -171,8 +171,10 @@ type Literal struct {
 	Type  Type
 }
 
-// Param is a positional parameter.
+// Param is a parameter, bound positionally by Index (assigned by first
+// appearance). Name is retained for diagnostics.
 type Param struct {
+	Name  string
 	Index int
 	Type  Type
 }

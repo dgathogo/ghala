@@ -256,7 +256,7 @@ from users | filter id == $1 | delete
 	hasInsert := false
 
 	for _, tok := range tokens {
-		if tok.Type == token.TokenParam && tok.Literal == "$1" {
+		if tok.Type == token.TokenParam && tok.Literal == "1" {
 			hasParam = true
 		}
 		if tok.Type == token.TokenKeyword && tok.Literal == "update" {

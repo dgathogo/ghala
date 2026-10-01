@@ -305,17 +305,16 @@ func (l *Lexer) NextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenPercent, Literal: "%", Pos: startPos}, nil
 
 	case '$':
-		// Positional parameter: $1, $2, etc.
+		// Parameter: $1, $id, etc. The id is an alphanumeric string.
 		l.readRune()
-		numStart := l.pos
-		for unicode.IsDigit(l.ch) {
+		idStart := l.pos
+		for isIdentPart(l.ch) {
 			l.readRune()
 		}
-		if l.pos == numStart {
+		if l.pos == idStart {
 			return token.Token{Type: token.TokenIllegal, Literal: "$", Pos: startPos}, nil
 		}
-		paramLit := l.input[startPos.Offset:l.pos]
-		return token.Token{Type: token.TokenParam, Literal: paramLit, Pos: startPos}, nil
+		return token.Token{Type: token.TokenParam, Literal: l.input[idStart:l.pos], Pos: startPos}, nil
 
 	case '@':
 		// Date / timestamp literal: @2026-09-15 or @2026-09-15T12:00:00Z

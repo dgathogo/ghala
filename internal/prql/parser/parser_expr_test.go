@@ -9,6 +9,32 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
+func TestParseNamedParameters(t *testing.T) {
+	expr, err := ParseExpr(`$id`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	p, ok := expr.(*ast.ParamExpr)
+	if !ok || p.Name != "id" || p.Index != 1 {
+		t.Fatalf("got %#v, want name=id index=1", expr)
+	}
+
+	// Indices are assigned by first appearance.
+	expr, err = ParseExpr(`$b == $a`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok {
+		t.Fatalf("got %T, want *ast.BinaryExpr", expr)
+	}
+	left, lok := bin.Left.(*ast.ParamExpr)
+	right, rok := bin.Right.(*ast.ParamExpr)
+	if !lok || !rok || left.Name != "b" || left.Index != 1 || right.Name != "a" || right.Index != 2 {
+		t.Errorf("got %#v, want b=1 and a=2", expr)
+	}
+}
+
 func TestParseArrayAndTupleLiterals(t *testing.T) {
 	expr, err := ParseExpr(`[1, 2, 3]`)
 	if err != nil {
