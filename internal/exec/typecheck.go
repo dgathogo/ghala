@@ -88,13 +88,6 @@ func (tc *TypeChecker) CheckExpr(expr prql.Expr) (encoding.TypeID, error) {
 		}
 		return 0, nil // untyped param
 
-	case *prql.IsNullExpr:
-		_, err := tc.CheckExpr(e.Expr)
-		if err != nil {
-			return 0, err
-		}
-		return encoding.TypeBoolean, nil
-
 	case *prql.UnaryExpr:
 		t, err := tc.CheckExpr(e.Expr)
 		if err != nil {

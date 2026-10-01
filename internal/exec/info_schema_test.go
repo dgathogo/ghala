@@ -290,7 +290,7 @@ func TestInformationSchemaTelemetry(t *testing.T) {
 
 	input := `
 from information_schema.telemetry
-filter metric_name == "pages_read_total" or metric_name == "goroutines_active"
+filter metric_name == "pages_read_total" || metric_name == "goroutines_active"
 select { metric_name, metric_type }
 sort { metric_name }
 `

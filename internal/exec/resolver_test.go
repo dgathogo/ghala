@@ -64,7 +64,7 @@ func TestPipelineDotNotationEndToEnd(t *testing.T) {
 
 	input := `
 from users
-filter profile.address.city == "Austin" and profile.score >= 80.0
+filter profile.address.city == "Austin" && profile.score >= 80.0
 select { id, profile.address.zip }
 `
 	plan := mustPlan(t, input, provider, cat, nil)

@@ -88,6 +88,51 @@ func TestLexerRange(t *testing.T) {
 	}
 }
 
+func TestLexerNumbers(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"1_000_000", "1_000_000"},
+		{"5e9", "5e9"},
+		{"5e-9", "5e-9"},
+		{"5e+9", "5e+9"},
+		{"0x80", "0x80"},
+		{"0o777", "0o777"},
+		{"0b0011", "0b0011"},
+		{"1.000_000_1", "1.000_000_1"},
+	}
+	for _, tt := range tests {
+		toks, err := TokenizeAll(tt.input)
+		if err != nil {
+			t.Fatalf("tokenize %q: %v", tt.input, err)
+		}
+		if len(toks) != 1 || toks[0].Type != token.TokenNumber || toks[0].Literal != tt.want {
+			t.Errorf("%q lexed as %v, want one number %q", tt.input, toks, tt.want)
+		}
+	}
+}
+
+func TestLexerLineWrap(t *testing.T) {
+	input := "from artists\nselect x =\n\\ a == 1\n\\ || b == 2"
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	newlines := 0
+	for _, tok := range tokens {
+		if tok.Type == token.TokenIllegal {
+			t.Fatalf("illegal token %q", tok.Literal)
+		}
+		if tok.Type == token.TokenNewline {
+			newlines++
+		}
+	}
+	if newlines != 1 {
+		t.Errorf("newline tokens = %d, want 1 (wrapped lines join)", newlines)
+	}
+}
+
 func TestLexerPipelineMultiline(t *testing.T) {
 	input := "from users\nfilter status == 'active'\nselect { id, name }\ntake 10"
 	tokens, err := TokenizeAll(input)

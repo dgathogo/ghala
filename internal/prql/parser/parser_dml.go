@@ -56,6 +56,8 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 // ParseStatement parses any top-level statement based on the leading keyword.
 func (p *Parser) ParseStatement() (ast.Statement, error) {
 	p.skipSeparators()
+	p.skipPrqlHeader()
+	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty statement"}
 	}

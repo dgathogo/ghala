@@ -23,6 +23,8 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 // ParsePipeline parses a pipeline statement starting with `from`.
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.skipSeparators()
+	p.skipPrqlHeader()
+	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty pipeline query"}
 	}
@@ -75,6 +77,18 @@ func (p *Parser) skipSeparators() bool {
 		skipped = true
 	}
 	return skipped
+}
+
+// skipPrqlHeader consumes a leading `prql target:…` header, which PRQL uses to
+// select a SQL dialect. ZenithDB has no dialect, so the header is accepted and
+// ignored. It must appear at the start of a statement and ends at the line break.
+func (p *Parser) skipPrqlHeader() {
+	if p.cur().Type != token.TokenIdentifier || p.cur().Literal != "prql" {
+		return
+	}
+	for p.cur().Type != token.TokenNewline && p.cur().Type != token.TokenEOF {
+		p.advance()
+	}
 }
 
 func (p *Parser) parseDottedIdentifier() (string, error) {

@@ -335,7 +335,7 @@ func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 
 func BenchmarkBuildPlan(b *testing.B) {
 	cat := newMockCatalog()
-	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
+	input := `from users | filter status == "active" && age >= 18 | select { id, name } | sort { -age } | take 10`
 	p := mustResolve(b, input, cat, nil)
 
 	b.ReportAllocs()
@@ -350,7 +350,7 @@ func BenchmarkBuildPlan(b *testing.B) {
 
 func BenchmarkExecutePlan(b *testing.B) {
 	cat := newMockCatalog()
-	input := `from users | filter status == "active" and age >= 18 | select { id, name } | sort { -age } | take 10`
+	input := `from users | filter status == "active" && age >= 18 | select { id, name } | sort { -age } | take 10`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 

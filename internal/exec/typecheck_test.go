@@ -147,13 +147,6 @@ func TestTypeCheck_BinaryOperators(t *testing.T) {
 			wantErr: ErrTypeMismatch,
 		},
 		{
-			name: "is null expr",
-			expr: &prql.IsNullExpr{
-				Expr: &prql.IdentExpr{Name: "id"},
-			},
-			wantType: encoding.TypeBoolean,
-		},
-		{
 			name: "arithmetic int + int",
 			expr: &prql.BinaryExpr{
 				Op:    prql.TokenPlus,

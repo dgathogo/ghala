@@ -144,7 +144,7 @@ func BenchmarkParsePipelineSimple(b *testing.B) {
 func BenchmarkParsePipelineComplex(b *testing.B) {
 	input := `
 from orders
-filter total > 100.0 and status != "canceled"
+filter total > 100.0 && status != "canceled"
 derive { discounted = total * 0.9, tax = total * 0.08 }
 sort { id, -created_at }
 take 20

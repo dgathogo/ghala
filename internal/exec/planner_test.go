@@ -160,7 +160,7 @@ func TestExecutePipelineFull(t *testing.T) {
 	cat := newMockCatalog()
 	input := `
 from users
-filter status == "active" and age >= 25
+filter status == "active" && age >= 25
 select { id, name, age }
 sort { -age }
 take 2

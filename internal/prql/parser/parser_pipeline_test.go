@@ -226,6 +226,41 @@ func TestParsePipelineTakeRanges(t *testing.T) {
 	}
 }
 
+func TestParsePipelinePrqlHeader(t *testing.T) {
+	input := "prql target:sql.sqlite\n\nfrom users | take 5"
+	stmt, err := ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Source != "users" || len(stmt.Transforms) != 1 {
+		t.Fatalf("stmt = %#v, want `from users | take 5`", stmt)
+	}
+
+	stmts, err := ParseStatements(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stmts) != 1 {
+		t.Fatalf("statements = %d, want 1", len(stmts))
+	}
+}
+
+func TestParsePipelineLineWrap(t *testing.T) {
+	input := "from artists\nselect x =\n\\ a == 1\n\\ || b == 2"
+	stmt, err := ParsePipeline(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
+	if !ok || len(sel.Fields) != 1 || sel.Fields[0].Name != "x" {
+		t.Fatalf("select mismatch: %#v", stmt.Transforms[0])
+	}
+	bin, ok := sel.Fields[0].Value.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenOr {
+		t.Fatalf("value = %#v, want a `||` binary", sel.Fields[0].Value)
+	}
+}
+
 func TestParsePipelineJoin(t *testing.T) {
 	input := `
 from users

@@ -70,7 +70,6 @@ func TestParseExprPrefix(t *testing.T) {
 	}{
 		{"-x", token.TokenMinus},
 		{"!active", token.TokenNot},
-		{"not active", token.TokenNot},
 	}
 
 	for _, tt := range tests {
@@ -105,8 +104,8 @@ func TestParseExprPrecedence(t *testing.T) {
 		t.Fatalf("right op should be *, got %T (%v)", bin.Right, rightBin)
 	}
 
-	// a == b and c != d => ((a == b) and (c != d))
-	expr, err = ParseExpr("a == b and c != d")
+	// a == b && c != d => ((a == b) && (c != d))
+	expr, err = ParseExpr("a == b && c != d")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -121,8 +120,8 @@ func TestParseExprPrecedence(t *testing.T) {
 		t.Fatalf("right should be ast.BinaryExpr, got %T", bin.Right)
 	}
 
-	// a and b or c and d => ((a and b) or (c and d))
-	expr, err = ParseExpr("a and b or c and d")
+	// a && b || c && d => ((a && b) || (c && d))
+	expr, err = ParseExpr("a && b || c && d")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

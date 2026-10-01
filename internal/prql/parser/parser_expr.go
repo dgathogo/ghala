@@ -81,16 +81,11 @@ func (p *Parser) curPrecedence() int {
 }
 
 func (p *Parser) precedenceOf(tok token.Token) int {
-	if tok.Type == token.TokenOr || (tok.Type == token.TokenKeyword && tok.Literal == "or") {
-		return precOr
-	}
-	if tok.Type == token.TokenAnd || (tok.Type == token.TokenKeyword && tok.Literal == "and") {
-		return precAnd
-	}
-	if tok.Type == token.TokenKeyword && tok.Literal == "is" {
-		return precRelational
-	}
 	switch tok.Type {
+	case token.TokenOr:
+		return precOr
+	case token.TokenAnd:
+		return precAnd
 	case token.TokenEq, token.TokenNeq:
 		return precEquality
 	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
@@ -117,7 +112,7 @@ func startsExpr(tok token.Token) bool {
 		return true
 	case token.TokenKeyword:
 		switch tok.Literal {
-		case "true", "false", "null", "not", "this", "that":
+		case "true", "false", "null", "this", "that":
 			return true
 		}
 	}
@@ -199,14 +194,6 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 			p.advance()
 			return &ast.LiteralExpr{Type: token.TokenKeyword, Value: tok.Literal, Position: tok.Pos}, nil
 		}
-		if tok.Literal == "not" {
-			p.advance()
-			sub, err := p.ParseExpression(precUnary)
-			if err != nil {
-				return nil, err
-			}
-			return &ast.UnaryExpr{Op: token.TokenNot, Expr: sub, Position: tok.Pos}, nil
-		}
 		if tok.Literal == "this" || tok.Literal == "that" {
 			p.advance()
 			return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
@@ -241,29 +228,13 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	tok := p.cur()
 
-	switch tok.Type {
-	case token.TokenDot:
+	if tok.Type == token.TokenDot {
 		p.advance()
 		if p.cur().Type != token.TokenIdentifier {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		identTok := p.advance()
 		return &ast.FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
-
-	case token.TokenKeyword:
-		if tok.Literal == "is" {
-			isPos := p.advance().Pos // consume 'is'
-			not := false
-			if p.cur().Type == token.TokenKeyword && p.cur().Literal == "not" {
-				p.advance() // consume 'not'
-				not = true
-			}
-			if p.cur().Type != token.TokenKeyword || p.cur().Literal != "null" {
-				return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'null' after 'is'"}
-			}
-			p.advance() // consume 'null'
-			return &ast.IsNullExpr{Expr: left, Not: not, Position: isPos}, nil
-		}
 	}
 
 	// Whitespace function application: a (possibly module-qualified) name
@@ -278,19 +249,12 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 
 	// Binary operators
 	opTok := p.advance()
-	opType := opTok.Type
-	switch opTok.Literal {
-	case "or":
-		opType = token.TokenOr
-	case "and":
-		opType = token.TokenAnd
-	}
 	prec := p.precedenceOf(opTok)
 	right, err := p.ParseExpression(prec)
 	if err != nil {
 		return nil, err
 	}
-	return &ast.BinaryExpr{Left: left, Op: opType, Right: right, Position: opTok.Pos}, nil
+	return &ast.BinaryExpr{Left: left, Op: opTok.Type, Right: right, Position: opTok.Pos}, nil
 }
 
 // parseCall parses the whitespace-separated argument list of a function call.

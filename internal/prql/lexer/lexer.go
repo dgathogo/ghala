@@ -68,6 +68,19 @@ func (l *Lexer) peekRune() rune {
 	return r
 }
 
+// peekRune2 inspects the rune after the next one without advancing the lexer.
+func (l *Lexer) peekRune2() rune {
+	if l.readPos >= len(l.input) {
+		return 0
+	}
+	_, w := utf8.DecodeRuneInString(l.input[l.readPos:])
+	if l.readPos+w >= len(l.input) {
+		return 0
+	}
+	r, _ := utf8.DecodeRuneInString(l.input[l.readPos+w:])
+	return r
+}
+
 // currentPos returns the Pos of the current rune.
 func (l *Lexer) currentPos() token.Pos {
 	return token.Pos{
@@ -87,9 +100,22 @@ func (l *Lexer) NextToken() (token.Token, error) {
 			continue
 		}
 
+		// Line-wrap marker: a `\` at the start of a line joins it to the
+		// previous logical line. It produces no token.
+		if l.ch == '\\' {
+			l.readRune()
+			continue
+		}
+
 		// If newline occurs outside bracket/brace nesting, emit token.TokenNewline
 		if l.ch == '\n' {
 			if l.nestingDepth > 0 {
+				l.readRune()
+				continue
+			}
+			// A newline followed (after whitespace/comments) by a line-wrap
+			// marker is not a logical separator.
+			if l.lineContinues() {
 				l.readRune()
 				continue
 			}
@@ -330,6 +356,33 @@ func (l *Lexer) skipComment() {
 	}
 }
 
+// lineContinues reports whether the next physical line begins with a `\` line
+// wrap, meaning the current newline is not a logical separator. It skips
+// whitespace, blank lines, and comments while looking ahead.
+func (l *Lexer) lineContinues() bool {
+	i := l.readPos // position just after the current '\n'
+	for i < len(l.input) {
+		r, w := utf8.DecodeRuneInString(l.input[i:])
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			i += w
+		case '#':
+			for i < len(l.input) {
+				c, cw := utf8.DecodeRuneInString(l.input[i:])
+				if c == '\n' {
+					break
+				}
+				i += cw
+			}
+		case '\\':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (l *Lexer) readString(quote rune) (string, error) {
 	l.readRune() // consume opening quote
 	start := l.pos
@@ -386,16 +439,56 @@ func (l *Lexer) readString(quote rune) (string, error) {
 	return lit, nil
 }
 
+// readNumber scans a numeric literal: decimal digits with optional `.` fraction
+// and `e` exponent, `_` separators, or a `0x`/`0o`/`0b` radix prefix.
 func (l *Lexer) readNumber() string {
 	start := l.pos
-	hasDot := false
-	for isDigit(l.ch) || (!hasDot && l.ch == '.' && isDigit(l.peekRune())) {
-		if l.ch == '.' {
-			hasDot = true
+
+	// Radix prefixes: 0x, 0o, 0b.
+	if l.ch == '0' {
+		switch l.peekRune() {
+		case 'x', 'X', 'o', 'O', 'b', 'B':
+			l.readRune() // consume '0'
+			l.readRune() // consume the radix marker
+			for isHexDigit(l.ch) || l.ch == '_' {
+				l.readRune()
+			}
+			return l.input[start:l.pos]
 		}
-		l.readRune()
 	}
-	return l.input[start:l.pos]
+
+	hasDot := false
+	hasExp := false
+	for {
+		switch {
+		case isDigit(l.ch) || l.ch == '_':
+			l.readRune()
+		case !hasDot && l.ch == '.' && isDigit(l.peekRune()):
+			hasDot = true
+			l.readRune()
+		case !hasExp && (l.ch == 'e' || l.ch == 'E') && l.exponentFollows():
+			hasExp = true
+			l.readRune() // consume 'e'
+			if l.ch == '+' || l.ch == '-' {
+				l.readRune()
+			}
+		default:
+			return l.input[start:l.pos]
+		}
+	}
+}
+
+// exponentFollows reports whether the rune after an 'e' begins a valid exponent:
+// an optional sign followed by a digit.
+func (l *Lexer) exponentFollows() bool {
+	next := l.peekRune()
+	if isDigit(next) {
+		return true
+	}
+	if next == '+' || next == '-' {
+		return isDigit(l.peekRune2())
+	}
+	return false
 }
 
 func (l *Lexer) readIdentifier() string {
@@ -408,6 +501,10 @@ func (l *Lexer) readIdentifier() string {
 
 func isDigit(ch rune) bool {
 	return ch >= '0' && ch <= '9'
+}
+
+func isHexDigit(ch rune) bool {
+	return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
 }
 
 func isIdentStart(ch rune) bool {

@@ -90,16 +90,6 @@ type FieldAccessExpr struct {
 func (e *FieldAccessExpr) Pos() token.Pos { return e.Position }
 func (e *FieldAccessExpr) exprNode()      {}
 
-// IsNullExpr represents `expr is null` or `expr is not null`.
-type IsNullExpr struct {
-	Expr     Expr
-	Not      bool
-	Position token.Pos
-}
-
-func (e *IsNullExpr) Pos() token.Pos { return e.Position }
-func (e *IsNullExpr) exprNode()      {}
-
 // CallArg is a single argument in a function call. Name is empty for a
 // positional argument, or the parameter name for a named argument (`f k:v`).
 type CallArg struct {

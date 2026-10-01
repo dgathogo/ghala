@@ -391,6 +391,45 @@ func TestResolveSelectUnnamedExpr(t *testing.T) {
 	}
 }
 
+func TestResolveNumberLiterals(t *testing.T) {
+	cols := usersProvider()["users"]
+	tests := []struct {
+		expr string
+		val  any
+		typ  ir.Type
+	}{
+		{"1_000_000", int64(1000000), ir.TypeInt},
+		{"5e9", 5e9, ir.TypeFloat},
+		{"0x80", int64(128), ir.TypeInt},
+		{"0o777", int64(511), ir.TypeInt},
+		{"0b0011", int64(3), ir.TypeInt},
+		{"1.000_000_1", 1.0000001, ir.TypeFloat},
+	}
+	for _, tt := range tests {
+		e, err := parser.ParseExpr(tt.expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tt.expr, err)
+		}
+		r, err := ResolveExpr(e, cols)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", tt.expr, err)
+		}
+		lit, ok := r.(*ir.Literal)
+		if !ok || lit.Type != tt.typ || lit.Value != tt.val {
+			t.Errorf("%q = %#v, want %v/%v", tt.expr, r, tt.val, tt.typ)
+		}
+	}
+
+	// A radix prefix with an out-of-range digit is rejected.
+	e, err := parser.ParseExpr("0b12")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := ResolveExpr(e, cols); err == nil {
+		t.Error("expected an error for 0b12")
+	}
+}
+
 func TestResolveExprLiteralsAndTypes(t *testing.T) {
 	cols := usersProvider()["users"]
 	tests := []struct {

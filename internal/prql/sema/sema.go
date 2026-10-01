@@ -282,13 +282,6 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	case *ast.BinaryExpr:
 		return s.resolveBinary(ex)
 
-	case *ast.IsNullExpr:
-		sub, err := s.resolveExpr(ex.Expr)
-		if err != nil {
-			return nil, err
-		}
-		return &ir.IsNull{Expr: sub, Not: ex.Not}, nil
-
 	case *ast.CallExpr:
 		args := make([]ir.CallArg, len(ex.Args))
 		for i, a := range ex.Args {
@@ -459,18 +452,7 @@ func exprName(e ast.Expr) (string, error) {
 func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 	switch lit.Type {
 	case token.TokenNumber:
-		if strings.Contains(lit.Value, ".") {
-			f, err := strconv.ParseFloat(lit.Value, 64)
-			if err != nil {
-				return nil, fmt.Errorf("sema: invalid number %q: %w", lit.Value, err)
-			}
-			return &ir.Literal{Value: f, Type: ir.TypeFloat}, nil
-		}
-		i, err := strconv.ParseInt(lit.Value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("sema: invalid integer %q: %w", lit.Value, err)
-		}
-		return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
+		return numberLiteral(lit.Value)
 	case token.TokenString:
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	case token.TokenDate:
@@ -488,6 +470,43 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 		}
 	}
 	return &ir.Literal{Value: lit.Value, Type: ir.TypeUnknown}, nil
+}
+
+// numberLiteral parses a numeric literal token into a typed IR literal. It
+// honors PRQL's `_` separators, `e` scientific notation, and `0x`/`0o`/`0b`
+// radix prefixes.
+func numberLiteral(s string) (ir.Expr, error) {
+	clean := strings.ReplaceAll(s, "_", "")
+	if len(clean) > 1 && clean[0] == '0' {
+		switch clean[1] {
+		case 'x', 'X':
+			return parseIntLiteral(clean[2:], 16, s)
+		case 'o', 'O':
+			return parseIntLiteral(clean[2:], 8, s)
+		case 'b', 'B':
+			return parseIntLiteral(clean[2:], 2, s)
+		}
+	}
+	if strings.ContainsAny(clean, ".eE") {
+		f, err := strconv.ParseFloat(clean, 64)
+		if err != nil {
+			return nil, fmt.Errorf("sema: invalid number %q: %w", s, err)
+		}
+		return &ir.Literal{Value: f, Type: ir.TypeFloat}, nil
+	}
+	i, err := strconv.ParseInt(clean, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("sema: invalid integer %q: %w", s, err)
+	}
+	return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
+}
+
+func parseIntLiteral(digits string, base int, orig string) (ir.Expr, error) {
+	i, err := strconv.ParseInt(digits, base, 64)
+	if err != nil {
+		return nil, fmt.Errorf("sema: invalid integer %q: %w", orig, err)
+	}
+	return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
 }
 
 func exprType(e ir.Expr) ir.Type {

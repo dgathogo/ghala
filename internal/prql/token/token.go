@@ -188,14 +188,9 @@ var keywords = map[string]bool{
 	"checkpoint": true,
 
 	// Logical & Literal constants
-	"and":   true,
-	"or":    true,
-	"not":   true,
 	"true":  true,
 	"false": true,
 	"null":  true,
-	"as":    true,
-	"is":    true,
 
 	// Relation qualifiers
 	"this": true,
