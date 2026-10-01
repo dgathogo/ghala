@@ -11,12 +11,63 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// Tests for PRQL's null-as-value semantics:
-// - null is a value: null == null is true, null != null is false
-// - a NULL sorts before any non-NULL
-// - x == null / x != null are nullness tests (normalized to ir.IsNull in sema)
+// Null semantics. PRQL treats a literal `null` as a value (`null == null` is
+// true) but leaves column comparisons to the database. ZenithDB implements the
+// literal half in sema, which rewrites `x == null` to a nullness test and folds
+// `null == null`. Every comparison that reaches evalBinary is therefore a
+// column/parameter comparison and uses SQL semantics: a NULL operand is unknown.
 
-func TestNullAsValue_CompositeFilter(t *testing.T) {
+func TestNullComparison_SQLSemantics(t *testing.T) {
+	// Any comparison with a NULL operand is unknown — never true, never false.
+	ops := []token.Type{
+		token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
+	}
+	for _, op := range ops {
+		for _, operands := range []struct {
+			name  string
+			left  any
+			right any
+		}{
+			{"null vs null", nil, nil},
+			{"null vs value", nil, int64(5)},
+			{"value vs null", int64(5), nil},
+		} {
+			got, err := evalBinary(op, operands.left, operands.right)
+			if err != nil {
+				t.Fatalf("%v with %s must not error, got %v", op, operands.name, err)
+			}
+			if got != nil {
+				t.Errorf("%v with %s must be unknown (nil), got %v", op, operands.name, got)
+			}
+		}
+	}
+
+	// Non-null comparisons stay boolean.
+	if got, err := evalBinary(token.TokenEq, int64(5), int64(5)); err != nil || got != true {
+		t.Errorf("5 == 5 must be true, got %v err %v", got, err)
+	}
+	if got, err := evalBinary(token.TokenEq, int64(5), int64(6)); err != nil || got != false {
+		t.Errorf("5 == 6 must be false, got %v err %v", got, err)
+	}
+
+	// Logical and arithmetic operators still reject a NULL operand.
+	if _, err := evalBinary(token.TokenAnd, nil, true); err == nil {
+		t.Error("and with a NULL operand must error")
+	}
+	if _, err := evalBinary(token.TokenPlus, nil, int64(1)); err == nil {
+		t.Error("math with a NULL operand must error")
+	}
+
+	// Sort ordering keeps NULLs first.
+	if compareValues(nil, int64(5)) != -1 {
+		t.Error("sort ordering: NULL must sort before values")
+	}
+	if compareValues(nil, nil) != 0 {
+		t.Error("sort ordering: NULL must equal NULL")
+	}
+}
+
+func TestNullComparison_CompositeUnknown(t *testing.T) {
 	compPresent := &CompositeValue{
 		TypeID: 100,
 		Fields: map[catalog.FieldID]any{1: "Main", 2: int64(123)},
@@ -35,7 +86,6 @@ func TestNullAsValue_CompositeFilter(t *testing.T) {
 			{int64(3), compNull},
 		},
 	}
-
 	ctx := context.Background()
 
 	// loc == compPresent -> only row 1 (row 2 has a NULL leaf, row 3 is NULL).
@@ -52,11 +102,8 @@ func TestNullAsValue_CompositeFilter(t *testing.T) {
 		t.Fatalf("Init failed: %v", err)
 	}
 	tup1, err := filterOp.Next(ctx)
-	if err != nil || tup1 == nil {
-		t.Fatalf("expected row 1, got tup=%v, err=%v", tup1, err)
-	}
-	if tup1.Values[0] != int64(1) {
-		t.Errorf("expected id 1, got %v", tup1.Values[0])
+	if err != nil || tup1 == nil || tup1.Values[0] != int64(1) {
+		t.Fatalf("expected row 1, got tup=%v err=%v", tup1, err)
 	}
 	if tup2, _ := filterOp.Next(ctx); tup2 != nil {
 		t.Errorf("expected no more rows, got %v", tup2)
@@ -72,74 +119,13 @@ func TestNullAsValue_CompositeFilter(t *testing.T) {
 		t.Fatalf("Init failed: %v", err)
 	}
 	nullTup, err := filterNull.Next(ctx)
-	if err != nil || nullTup == nil {
-		t.Fatalf("expected row 3 for is null, got tup=%v, err=%v", nullTup, err)
-	}
-	if nullTup.Values[0] != int64(3) {
-		t.Errorf("expected id 3 for is null, got %v", nullTup.Values[0])
+	if err != nil || nullTup == nil || nullTup.Values[0] != int64(3) {
+		t.Fatalf("expected row 3 for is null, got tup=%v err=%v", nullTup, err)
 	}
 }
 
-// Truth table for scalar comparisons under null-as-value: null equals null and
-// sorts before any non-null.
-func TestNullAsValue_ScalarComparison(t *testing.T) {
-	cases := []struct {
-		op    token.Type
-		left  any
-		right any
-		want  bool
-	}{
-		{token.TokenEq, nil, nil, true},
-		{token.TokenEq, nil, int64(5), false},
-		{token.TokenEq, int64(5), nil, false},
-		{token.TokenNeq, nil, nil, false},
-		{token.TokenNeq, nil, int64(5), true},
-		{token.TokenNeq, int64(5), nil, true},
-		{token.TokenLt, nil, nil, false},
-		{token.TokenLt, nil, int64(5), true},
-		{token.TokenLt, int64(5), nil, false},
-		{token.TokenLte, nil, nil, true},
-		{token.TokenLte, nil, int64(5), true},
-		{token.TokenLte, int64(5), nil, false},
-		{token.TokenGt, nil, nil, false},
-		{token.TokenGt, nil, int64(5), false},
-		{token.TokenGt, int64(5), nil, true},
-		{token.TokenGte, nil, nil, true},
-		{token.TokenGte, nil, int64(5), false},
-		{token.TokenGte, int64(5), nil, true},
-	}
-	for _, c := range cases {
-		got, err := evalBinary(c.op, c.left, c.right)
-		if err != nil {
-			t.Fatalf("%v(%v, %v) errored: %v", c.op, c.left, c.right, err)
-		}
-		if got != c.want {
-			t.Errorf("%v(%v, %v) = %v, want %v", c.op, c.left, c.right, got, c.want)
-		}
-	}
-
-	t.Run("non-comparison operators unchanged", func(t *testing.T) {
-		if _, err := evalBinary(token.TokenAnd, nil, true); err == nil {
-			t.Error("and with a NULL operand must still error")
-		}
-		if _, err := evalBinary(token.TokenPlus, nil, int64(1)); err == nil {
-			t.Error("math with a NULL operand must still error")
-		}
-	})
-
-	t.Run("sort ordering of NULLs is preserved", func(t *testing.T) {
-		if compareValues(nil, int64(5)) != -1 {
-			t.Error("sort ordering: NULL must sort before values")
-		}
-		if compareValues(nil, nil) != 0 {
-			t.Error("sort ordering: NULL must equal NULL")
-		}
-	})
-}
-
-// End-to-end: a NULL parameter compares as a value, so `email == NULL` matches
-// the NULL row and `email != NULL` matches the non-NULL row.
-func TestNullAsValue_ScalarNullFilter(t *testing.T) {
+// A NULL parameter is a column comparison, so it matches nothing.
+func TestNullComparison_NullParamFilter(t *testing.T) {
 	table := &TableData{
 		Schema: []string{"id", "email"},
 		Rows: [][]any{
@@ -166,13 +152,13 @@ func TestNullAsValue_ScalarNullFilter(t *testing.T) {
 	}
 
 	eq := &ir.Binary{Op: token.TokenEq, Left: &ir.ColumnRef{Index: 1, Name: "email"}, Right: &ir.Param{Index: 1}}
-	if got := firstID(t, eq, []any{nil}); got != int64(2) {
-		t.Errorf("email == NULL must match row 2, got %v", got)
+	if got := firstID(t, eq, []any{nil}); got != nil {
+		t.Errorf("email == NULL must match nothing, got %v", got)
 	}
 
 	neq := &ir.Binary{Op: token.TokenNeq, Left: &ir.ColumnRef{Index: 1, Name: "email"}, Right: &ir.Param{Index: 1}}
-	if got := firstID(t, neq, []any{nil}); got != int64(1) {
-		t.Errorf("email != NULL must match row 1, got %v", got)
+	if got := firstID(t, neq, []any{nil}); got != nil {
+		t.Errorf("email != NULL must match nothing, got %v", got)
 	}
 
 	isNull := &ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "email"}, Not: false}

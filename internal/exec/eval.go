@@ -235,18 +235,38 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		}
 	}
 
-	// Composite values support equality only. NULL is a value: two NULL
-	// composites are equal and a NULL sorts before a non-NULL.
+	// Composite values support equality only. A NULL operand yields unknown
+	// (SQL semantics), matching how PRQL compiles column comparisons.
 	lc, lIsComp := left.(*CompositeValue)
 	rc, rIsComp := right.(*CompositeValue)
 	if lIsComp || rIsComp {
 		switch op {
 		case token.TokenEq:
-			return CompareComposites(lc, rc) == 0, nil
+			cmp, unknown := CompareComposites(lc, rc)
+			if unknown {
+				return nil, nil
+			}
+			return cmp == 0, nil
 		case token.TokenNeq:
-			return CompareComposites(lc, rc) != 0, nil
+			cmp, unknown := CompareComposites(lc, rc)
+			if unknown {
+				return nil, nil
+			}
+			return cmp != 0, nil
 		default:
 			return nil, fmt.Errorf("%w: composite types do not support ordering operators", ErrTypeMismatch)
+		}
+	}
+
+	// A comparison with a NULL operand is unknown (SQL semantics). PRQL's
+	// value semantics for `null` are applied earlier, in sema, which rewrites
+	// literal-null equality to a constant or a nullness test. Every comparison
+	// that reaches here is therefore a column/parameter comparison, which PRQL
+	// leaves to the database.
+	switch op {
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		if left == nil || right == nil {
+			return nil, nil
 		}
 	}
 

@@ -12,7 +12,7 @@ import (
 // - Assembling physical leaves back into a typed CompositeValue
 // - Resolving fields from a CompositeValue by FieldID and case-folded field name
 // - Parent nullness vs leaf nullness
-// - Null-as-value equality for CompositeValue: leaf-by-leaf typed comparison
+// - SQL null semantics for CompositeValue equality: a NULL parent or leaf is unknown
 
 func TestCompositeValue_FlattenAndAssemble(t *testing.T) {
 	cat := catalog.NewCatalog()
@@ -113,28 +113,27 @@ func TestCompositeValue_Equality(t *testing.T) {
 	}
 
 	// Equal values -> equal
-	if res := CompareComposites(compA, compB); res != 0 {
-		t.Errorf("compA == compB: got res=%d, want 0", res)
+	res, unknown := CompareComposites(compA, compB)
+	if unknown || res != 0 {
+		t.Errorf("compA == compB: got res=%d, unknown=%v; want res=0, unknown=false", res, unknown)
 	}
 
 	// Different values -> not equal
-	if res := CompareComposites(compA, compDiff); res == 0 {
-		t.Error("compA == compDiff: want non-zero")
+	res, unknown = CompareComposites(compA, compDiff)
+	if unknown || res == 0 {
+		t.Errorf("compA == compDiff: got res=%d, unknown=%v; want non-zero", res, unknown)
 	}
 
-	// A NULL leaf is a value: compA (zip=94105) sorts after compWithNull (zip=NULL).
-	if res := CompareComposites(compA, compWithNull); res <= 0 {
-		t.Errorf("compA vs compWithNull: got res=%d, want > 0", res)
-	}
-	if res := CompareComposites(compWithNull, compA); res >= 0 {
-		t.Errorf("compWithNull vs compA: got res=%d, want < 0", res)
+	// A NULL leaf -> unknown (SQL semantics)
+	if _, unknown = CompareComposites(compA, compWithNull); !unknown {
+		t.Error("compA vs compWithNull: expected unknown=true")
 	}
 
-	// NULL parents compare as values: equal to each other, less than non-NULL.
-	if res := CompareComposites(nil, compA); res >= 0 {
-		t.Errorf("nil vs compA: got res=%d, want < 0", res)
+	// A NULL parent -> unknown
+	if _, unknown = CompareComposites(nil, compA); !unknown {
+		t.Error("nil vs compA: expected unknown=true")
 	}
-	if res := CompareComposites(nil, nil); res != 0 {
-		t.Errorf("nil vs nil: got res=%d, want 0", res)
+	if _, unknown = CompareComposites(nil, nil); !unknown {
+		t.Error("nil vs nil: expected unknown=true")
 	}
 }

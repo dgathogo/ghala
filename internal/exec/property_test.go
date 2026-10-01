@@ -114,7 +114,8 @@ func TestProperty_CompositeSelfEquality(t *testing.T) {
 			Fields: map[catalog.FieldID]any{1: x, 2: s},
 		}
 
-		return CompareComposites(comp1, comp2) == 0
+		res, unknown := CompareComposites(comp1, comp2)
+		return !unknown && res == 0
 	}
 
 	if err := quick.Check(f, &quick.Config{MaxCount: 500}); err != nil {
