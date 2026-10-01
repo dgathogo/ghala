@@ -122,6 +122,40 @@ func TestSelectAliasAndExclude(t *testing.T) {
 	}
 }
 
+func TestSubquery(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(
+		t,
+		`from (from users | filter status == "active") | select { id, name } | sort { id }`,
+		cat,
+		nil,
+		nil,
+	)
+	if got := plan.Schema(); len(got) != 2 || got[0] != "id" || got[1] != "name" {
+		t.Errorf("schema = %v, want [id name]", got)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+	var ids []any
+	for {
+		tup, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tup == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		ids = append(ids, tup.Values[0])
+	}
+	if len(ids) != 3 || ids[0] != int64(1) || ids[1] != int64(3) || ids[2] != int64(4) {
+		t.Errorf("ids = %v, want [1 3 4]", ids)
+	}
+}
+
 func TestRelationLiteral(t *testing.T) {
 	cat := newMockCatalog()
 	plan := mustPlan(

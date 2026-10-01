@@ -40,9 +40,12 @@ func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, 
 	}
 
 	var rows int
-	if p.Relation != nil {
+	switch {
+	case p.Relation != nil:
 		rows = len(p.Relation.Rows)
-	} else {
+	case p.Subquery != nil:
+		rows = 0
+	default:
 		table, err := provider.GetTable(p.Source)
 		if err != nil {
 			return "", err
@@ -90,6 +93,9 @@ func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, 
 		case *ValuesOperator:
 			scanType = "Values"
 			curr = nil
+		case *MaterializeOperator:
+			scanType = "Subquery"
+			curr = op.child
 		default:
 			curr = nil
 		}

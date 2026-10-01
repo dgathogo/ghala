@@ -22,6 +22,12 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 
 // ParsePipeline parses a pipeline statement starting with `from`.
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
+	return p.parsePipeline(token.TokenEOF)
+}
+
+// parsePipeline parses a pipeline that ends at stop (TokenEOF at the top level,
+// TokenRParen inside a subquery).
+func (p *Parser) parsePipeline(stop token.Type) (*ast.PipelineStmt, error) {
 	p.skipSeparators()
 	p.skipPrqlHeader()
 	p.skipSeparators()
@@ -39,25 +45,13 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.advance() // consume 'from'
 
 	stmt := &ast.PipelineStmt{Position: startTok.Pos}
-	if p.cur().Type == token.TokenLBrack {
-		// Relation literal: `from [{a=1}, {a=2}]`.
-		arr, err := p.parseArrayLiteral()
-		if err != nil {
-			return nil, err
-		}
-		stmt.Relation = arr.(*ast.ArrayExpr).Items
-	} else {
-		source, alias, err := p.parseFromSource()
-		if err != nil {
-			return nil, err
-		}
-		stmt.Source = source
-		stmt.Alias = alias
+	if err := p.parsePipelineSource(stmt); err != nil {
+		return nil, err
 	}
 
 	for {
 		hasSep := p.skipSeparators()
-		if p.cur().Type == token.TokenEOF {
+		if p.cur().Type == token.TokenEOF || p.cur().Type == stop {
 			break
 		}
 		if !hasSep {
@@ -75,6 +69,45 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	}
 
 	return stmt, nil
+}
+
+// parsePipelineSource parses the source of a `from` into stmt: a relation
+// literal (`[…]`), a subquery (`(…)`), or an optionally-aliased table name.
+func (p *Parser) parsePipelineSource(stmt *ast.PipelineStmt) error {
+	switch {
+	case p.cur().Type == token.TokenLBrack:
+		arr, err := p.parseArrayLiteral()
+		if err != nil {
+			return err
+		}
+		stmt.Relation = arr.(*ast.ArrayExpr).Items
+
+	case p.cur().Type == token.TokenLParen:
+		p.pipelineDepth++
+		defer func() { p.pipelineDepth-- }()
+		if p.pipelineDepth > maxExprDepth {
+			return &ParseError{Pos: p.cur().Pos, Msg: "maximum subquery nesting depth exceeded"}
+		}
+		p.advance() // consume '('
+		inner, err := p.parsePipeline(token.TokenRParen)
+		if err != nil {
+			return err
+		}
+		if p.cur().Type != token.TokenRParen {
+			return &ParseError{Pos: p.cur().Pos, Msg: "expected ')' after subquery"}
+		}
+		p.advance() // consume ')'
+		stmt.Subquery = inner
+
+	default:
+		source, alias, err := p.parseFromSource()
+		if err != nil {
+			return err
+		}
+		stmt.Source = source
+		stmt.Alias = alias
+	}
+	return nil
 }
 
 func (p *Parser) skipSeparators() bool {

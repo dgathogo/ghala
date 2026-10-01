@@ -43,9 +43,10 @@ const maxExprDepth = 500
 
 // Parser parses PRQL tokens into AST nodes.
 type Parser struct {
-	tokens []token.Token
-	pos    int
-	depth  int
+	tokens        []token.Token
+	pos           int
+	depth         int
+	pipelineDepth int // subquery nesting depth
 }
 
 // NewParser creates a Parser over the provided token slice.

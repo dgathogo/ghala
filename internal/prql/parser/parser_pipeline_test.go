@@ -10,6 +10,31 @@ import (
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join
 
+func TestParseSubquery(t *testing.T) {
+	stmt, err := ParsePipeline("from (from employees | filter active == true) | select { id }")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Subquery == nil {
+		t.Fatal("expected a subquery source")
+	}
+	if stmt.Subquery.Source != "employees" || len(stmt.Subquery.Transforms) != 1 {
+		t.Errorf("inner = %#v, want employees with 1 transform", stmt.Subquery)
+	}
+	if len(stmt.Transforms) != 1 {
+		t.Errorf("outer transforms = %d, want 1", len(stmt.Transforms))
+	}
+
+	// Deep nesting is bounded rather than overflowing the stack.
+	deep := "from x"
+	for range 600 {
+		deep = "from (" + deep + ")"
+	}
+	if _, err := ParsePipeline(deep); err == nil {
+		t.Error("expected an error for excessively nested subqueries")
+	}
+}
+
 func TestParseRelationLiteral(t *testing.T) {
 	stmt, err := ParsePipeline("from [{a = 1, b = false}, {a = 2, b = true}] | filter b == true")
 	if err != nil {

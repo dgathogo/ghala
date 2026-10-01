@@ -153,14 +153,16 @@ func (e *CallExpr) exprNode()      {}
 // Pipeline Transform Nodes
 // -------------------------------------------------------------------------
 
-// PipelineStmt represents a full PRQL pipelined query. Exactly one of Source or
-// Relation is set: Source names a table (optionally aliased), Relation holds the
-// rows of an inline relation literal (`from [{a=1}, {a=2}]`).
+// PipelineStmt represents a full PRQL pipelined query. Exactly one of Source,
+// Relation, or Subquery is set: Source names a table (optionally aliased),
+// Relation holds the rows of an inline relation literal (`from [{a=1}, {a=2}]`),
+// and Subquery is a nested pipeline (`from (…)`).
 type PipelineStmt struct {
-	Source     string      // Starting table name (from <source>)
-	Alias      string      // Optional source alias (`from e = employees`); "" if none
-	Relation   []Expr      // Relation-literal rows (tuple literals); nil for a table source
-	Transforms []Transform // Sequence of pipeline transforms
+	Source     string        // Starting table name (from <source>)
+	Alias      string        // Optional source alias (`from e = employees`); "" if none
+	Relation   []Expr        // Relation-literal rows (tuple literals); nil for a table source
+	Subquery   *PipelineStmt // Nested pipeline source; nil unless `from (…)`
+	Transforms []Transform   // Sequence of pipeline transforms
 	Position   token.Pos
 }
 

@@ -85,11 +85,13 @@ type Column struct {
 	Fields  []Column
 }
 
-// Pipeline is a resolved query pipeline. Exactly one of Source or Relation is
-// set: Source names a table to scan, Relation is an inline relation literal.
+// Pipeline is a resolved query pipeline. Exactly one of Source, Relation, or
+// Subquery is set: Source names a table to scan, Relation is an inline relation
+// literal, and Subquery is a nested pipeline.
 type Pipeline struct {
 	Source     string
 	Relation   *Relation
+	Subquery   *Pipeline
 	Columns    []Column
 	Transforms []Transform
 }

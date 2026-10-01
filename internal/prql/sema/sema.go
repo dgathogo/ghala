@@ -37,8 +37,10 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 
 	var cols []ir.Column
 	var rel *ir.Relation
+	var sub *ir.Pipeline
 	sourceName := stmt.Source
-	if stmt.Relation != nil {
+	switch {
+	case stmt.Relation != nil:
 		r, err := resolveRelation(stmt.Relation)
 		if err != nil {
 			return nil, err
@@ -46,7 +48,15 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 		rel = r
 		cols = r.Columns
 		sourceName = ""
-	} else {
+	case stmt.Subquery != nil:
+		inner, err := Resolve(stmt.Subquery, provider)
+		if err != nil {
+			return nil, err
+		}
+		sub = inner
+		cols = inner.Columns
+		sourceName = ""
+	default:
 		c, err := provider.Schema(stmt.Source)
 		if err != nil {
 			return nil, err
@@ -59,7 +69,7 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 		}
 	}
 
-	p := &ir.Pipeline{Source: stmt.Source, Relation: rel}
+	p := &ir.Pipeline{Source: stmt.Source, Relation: rel, Subquery: sub}
 	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: columnNameSet(cols)}
 
 	for _, t := range stmt.Transforms {

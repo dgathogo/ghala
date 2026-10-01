@@ -20,9 +20,16 @@ func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, 
 
 	var currentOp Operator
 	var table *TableData
-	if p.Relation != nil {
+	switch {
+	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
-	} else {
+	case p.Subquery != nil:
+		inner, err := BuildPlan(p.Subquery, provider, params)
+		if err != nil {
+			return nil, err
+		}
+		currentOp = NewMaterializeOperator(inner)
+	default:
 		t, err := provider.GetTable(p.Source)
 		if err != nil {
 			return nil, err

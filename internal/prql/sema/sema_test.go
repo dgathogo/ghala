@@ -49,6 +49,16 @@ func resolve(t *testing.T, query string) *ir.Pipeline {
 	return p
 }
 
+func TestResolveSubquery(t *testing.T) {
+	p := resolve(t, `from (from users | filter id == 1) | select { id, name }`)
+	if p.Subquery == nil {
+		t.Fatal("expected a resolved subquery")
+	}
+	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[1].Name != "name" {
+		t.Errorf("columns = %v, want [id name]", p.Columns)
+	}
+}
+
 func TestResolveRelationLiteral(t *testing.T) {
 	stmt, err := parser.ParsePipeline(`from [{a = 1, b = "x"}, {a = 2, b = "y"}] | select { a }`)
 	if err != nil {
