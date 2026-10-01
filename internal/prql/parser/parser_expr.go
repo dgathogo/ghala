@@ -24,10 +24,14 @@ func (e *ParseError) Error() string {
 
 // Precedence levels, loosest first, matching PRQL's operator table. Function
 // application binds loosest of all, so `sum a + b` is `sum (a + b)` and a nested
-// call must be parenthesized: `f (g x)`, not `f g x`. All comparisons share one
-// level, and `**` is right-associative.
+// call must be parenthesized: `f (g x)`, not `f g x`. An expression-level pipe
+// (`x | in coll`) binds looser still, so it is only reachable where a full
+// expression is expected (inside parentheses or a transform argument). All
+// comparisons share one level, `**` is right-associative, and `..` binds tighter
+// than `**` but looser than unary.
 const (
 	precLowest         int = iota // entry sentinel: parse a full expression
+	precPipe                      // | (expression-level pipe)
 	precFuncApply                 // whitespace function application
 	precOr                        // ||
 	precAnd                       // &&
@@ -36,6 +40,7 @@ const (
 	precAdditive                  // + -
 	precMultiplicative            // * / // %
 	precPow                       // ** (right-associative)
+	precRange                     // ..
 	precUnary                     // - + ! ==
 	precMember                    // .
 )
@@ -92,6 +97,8 @@ func (p *Parser) curPrecedence() int {
 
 func (p *Parser) precedenceOf(tok token.Token) int {
 	switch tok.Type {
+	case token.TokenPipe:
+		return precPipe
 	case token.TokenOr:
 		return precOr
 	case token.TokenAnd:
@@ -106,6 +113,8 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precMultiplicative
 	case token.TokenPow:
 		return precPow
+	case token.TokenRange:
+		return precRange
 	case token.TokenDot:
 		return precMember
 	}
@@ -252,6 +261,9 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 	case token.TokenLBrace:
 		return p.parseTupleLiteral()
 
+	case token.TokenRange:
+		return p.parseRangePrefix()
+
 	case token.TokenFString:
 		p.advance()
 		parts, err := parseFStringParts(tok.Literal, tok.Pos)
@@ -323,6 +335,30 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 		return &ast.FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
 	}
 
+	// Expression-level pipe: `x | f a` applies `f a` to `x` as its last
+	// argument, matching PRQL's pipeline semantics.
+	if tok.Type == token.TokenPipe {
+		p.advance() // consume '|'
+		rhs, err := p.ParseExpression(precPipe)
+		if err != nil {
+			return nil, err
+		}
+		return applyPipe(left, rhs, tok.Pos)
+	}
+
+	// Range: `start..end`, with either bound optional (`start..`, `..end`).
+	if tok.Type == token.TokenRange {
+		p.advance() // consume '..'
+		if !startsExpr(p.cur()) {
+			return &ast.RangeExpr{Start: left, Position: tok.Pos}, nil
+		}
+		end, err := p.ParseExpression(precRange)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.RangeExpr{Start: left, End: end, Position: tok.Pos}, nil
+	}
+
 	// Whitespace function application: a (possibly module-qualified) name
 	// followed by an expression.
 	if startsExpr(tok) {
@@ -345,6 +381,34 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 		return nil, err
 	}
 	return &ast.BinaryExpr{Left: left, Op: opTok.Type, Right: right, Position: opTok.Pos}, nil
+}
+
+// parseRangePrefix parses an open-start range `..end`.
+func (p *Parser) parseRangePrefix() (ast.Expr, error) {
+	pos := p.advance().Pos // consume '..'
+	if !startsExpr(p.cur()) {
+		return nil, &ParseError{Pos: pos, Msg: "expected an expression after '..'"}
+	}
+	end, err := p.ParseExpression(precRange)
+	if err != nil {
+		return nil, err
+	}
+	return &ast.RangeExpr{End: end, Position: pos}, nil
+}
+
+// applyPipe rewrites `left | right` into a function call, appending left as the
+// last argument of right (PRQL's pipeline semantics). right must be a function
+// call or a bare function name.
+func applyPipe(left, right ast.Expr, pos token.Pos) (ast.Expr, error) {
+	if call, ok := right.(*ast.CallExpr); ok {
+		call.Args = append(call.Args, ast.CallArg{Value: left})
+		return call, nil
+	}
+	name, ok := callName(right)
+	if !ok {
+		return nil, &ParseError{Pos: pos, Msg: "the right side of a pipe must be a function call"}
+	}
+	return &ast.CallExpr{Func: name, Args: []ast.CallArg{{Value: left}}, Position: pos}, nil
 }
 
 // parseCall parses the whitespace-separated argument list of a function call.
@@ -380,7 +444,7 @@ func (p *Parser) parseArrayLiteral() (ast.Expr, error) {
 		if p.cur().Type == token.TokenEOF {
 			return nil, &ParseError{Pos: pos, Msg: "unclosed '[' in array literal"}
 		}
-		item, err := p.ParseExpression(precLowest)
+		item, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return nil, err
 		}
@@ -429,13 +493,13 @@ func (p *Parser) parseTupleField() (ast.TupleField, error) {
 		p.peek().Type == token.TokenAssign {
 		name := p.advance().Literal
 		p.advance() // consume '='
-		val, err := p.ParseExpression(precLowest)
+		val, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return ast.TupleField{}, err
 		}
 		return ast.TupleField{Name: name, Value: val}, nil
 	}
-	val, err := p.ParseExpression(precLowest)
+	val, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return ast.TupleField{}, err
 	}

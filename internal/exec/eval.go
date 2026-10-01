@@ -67,7 +67,13 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 		return evalBinary(e.Op, left, right)
 
 	case *ir.Call:
-		return nil, fmt.Errorf("function calls are not yet executable: %s", e.Func)
+		return evalCall(e, ctx)
+
+	case *ir.Range:
+		return evalRange(e, ctx)
+
+	case *ir.RowRef:
+		return evalRowRef(e, ctx)
 
 	case *ir.FString:
 		return evalFString(e, ctx)
@@ -96,6 +102,89 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 
 	default:
 		return nil, fmt.Errorf("unsupported expression type %T", expr)
+	}
+}
+
+// evalRange evaluates a range literal into a RangeValue, resolving whichever
+// bounds are present.
+func evalRange(r *ir.Range, ctx *EvalContext) (any, error) {
+	rv := &RangeValue{}
+	if r.Start != nil {
+		v, err := Eval(r.Start, ctx)
+		if err != nil {
+			return nil, err
+		}
+		rv.Start, rv.HasStart = v, true
+	}
+	if r.End != nil {
+		v, err := Eval(r.End, ctx)
+		if err != nil {
+			return nil, err
+		}
+		rv.End, rv.HasEnd = v, true
+	}
+	return rv, nil
+}
+
+// evalRowRef materializes a whole-row reference (bare `this` / `that`) as a
+// tuple value over the referenced columns of the active tuple.
+func evalRowRef(r *ir.RowRef, ctx *EvalContext) (any, error) {
+	if ctx.Tuple == nil {
+		return nil, errors.New("cannot evaluate a row reference without an active tuple")
+	}
+	fields := make([]TupleFieldValue, len(r.Names))
+	for i, name := range r.Names {
+		idx := r.Offset + i
+		var v any
+		if idx >= 0 && idx < len(ctx.Tuple.Values) {
+			v = ctx.Tuple.Values[idx]
+		}
+		fields[i] = TupleFieldValue{Name: name, Value: v}
+	}
+	return &TupleValue{Fields: fields}, nil
+}
+
+// evalCall evaluates a built-in function call. Only the stdlib functions the
+// engine implements are recognized; anything else is an error.
+func evalCall(c *ir.Call, ctx *EvalContext) (any, error) {
+	switch c.Func {
+	case "in", "std.in":
+		return evalIn(c, ctx)
+	default:
+		return nil, fmt.Errorf("unknown function %q", c.Func)
+	}
+}
+
+// evalIn implements PRQL's `in`: `in collection value` (the piped form
+// `value | in collection` appends the value last). The collection is an array or
+// a range; a NULL value is never a member.
+func evalIn(c *ir.Call, ctx *EvalContext) (any, error) {
+	if len(c.Args) != 2 {
+		return nil, fmt.Errorf("'in' expects 2 arguments, got %d", len(c.Args))
+	}
+	coll, err := Eval(c.Args[0].Value, ctx)
+	if err != nil {
+		return nil, err
+	}
+	val, err := Eval(c.Args[1].Value, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullValue(val) || isNullValue(coll) {
+		return false, nil
+	}
+	switch col := coll.(type) {
+	case []any:
+		for _, item := range col {
+			if valuesEqual(item, val) {
+				return true, nil
+			}
+		}
+		return false, nil
+	case *RangeValue:
+		return col.Contains(val), nil
+	default:
+		return nil, fmt.Errorf("'in' expects an array or range, got %T", coll)
 	}
 }
 

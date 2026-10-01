@@ -39,6 +39,8 @@ const (
 	TypeArray
 	// TypeTuple is an anonymous tuple of named or positional fields.
 	TypeTuple
+	// TypeRange is a range value (`start..end`).
+	TypeRange
 )
 
 // String returns a human-readable name for the type.
@@ -68,6 +70,8 @@ func (t Type) String() string {
 		return "array"
 	case TypeTuple:
 		return "tuple"
+	case TypeRange:
+		return "range"
 	default:
 		return "unknown"
 	}
@@ -245,6 +249,24 @@ type Tuple struct {
 	Type   Type
 }
 
+// Range is a range value: Start..End, inclusive, with either bound optional
+// (a nil bound is open).
+type Range struct {
+	Start Expr
+	End   Expr
+	Type  Type
+}
+
+// RowRef is a whole-row reference: PRQL's bare `this` / `that`. Offset is the
+// index of the first column in the active tuple and Names are the field names,
+// so the executor can materialize the row as a tuple value.
+type RowRef struct {
+	Which  string
+	Offset int
+	Names  []string
+	Type   Type
+}
+
 func (*ColumnRef) exprNode() {}
 func (*Literal) exprNode()   {}
 func (*Param) exprNode()     {}
@@ -255,3 +277,5 @@ func (*Call) exprNode()      {}
 func (*FString) exprNode()   {}
 func (*Array) exprNode()     {}
 func (*Tuple) exprNode()     {}
+func (*Range) exprNode()     {}
+func (*RowRef) exprNode()    {}

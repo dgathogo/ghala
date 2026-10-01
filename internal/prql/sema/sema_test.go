@@ -397,6 +397,70 @@ func TestResolveThatOutsideJoin(t *testing.T) {
 	}
 }
 
+func TestResolveBareThis(t *testing.T) {
+	p := resolve(t, `from users | derive me = this`)
+	derive, ok := p.Transforms[0].(*ir.Derive)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Derive", p.Transforms[0])
+	}
+	rr, ok := derive.Assignments[0].Value.(*ir.RowRef)
+	if !ok || rr.Which != "this" || rr.Offset != 0 {
+		t.Fatalf("value = %#v, want RowRef{this, 0}", derive.Assignments[0].Value)
+	}
+	if len(rr.Names) != 3 || rr.Names[0] != "id" || rr.Names[2] != "location" {
+		t.Errorf("names = %v, want the users columns", rr.Names)
+	}
+}
+
+func TestResolveBareThatInJoin(t *testing.T) {
+	p := resolve(t, `from users | join profiles (this == that)`)
+	join, ok := p.Transforms[0].(*ir.Join)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Join", p.Transforms[0])
+	}
+	bin, ok := join.On.(*ir.Binary)
+	if !ok {
+		t.Fatalf("on = %T, want *ir.Binary", join.On)
+	}
+	left, ok := bin.Left.(*ir.RowRef)
+	if !ok || left.Which != "this" || left.Offset != 0 || len(left.Names) != 3 {
+		t.Errorf("on left = %#v, want RowRef{this, 0, 3 names}", bin.Left)
+	}
+	right, ok := bin.Right.(*ir.RowRef)
+	if !ok || right.Which != "that" || right.Offset != 3 || len(right.Names) != 2 {
+		t.Errorf("on right = %#v, want RowRef{that, 3, 2 names}", bin.Right)
+	}
+}
+
+func TestResolveBareThatOutsideJoin(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | filter this == that`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); err == nil {
+		t.Fatal("expected an error for bare 'that' outside a join")
+	}
+}
+
+func TestResolveRange(t *testing.T) {
+	p := resolve(t, `from users | filter (id | in 1..10)`)
+	filter, ok := p.Transforms[0].(*ir.Filter)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Filter", p.Transforms[0])
+	}
+	call, ok := filter.Predicate.(*ir.Call)
+	if !ok || call.Func != "in" || len(call.Args) != 2 {
+		t.Fatalf("predicate = %#v, want in(2 args)", filter.Predicate)
+	}
+	rng, ok := call.Args[0].Value.(*ir.Range)
+	if !ok || rng.Start == nil || rng.End == nil {
+		t.Fatalf("first arg = %#v, want a closed range", call.Args[0].Value)
+	}
+	if id, ok := call.Args[1].Value.(*ir.ColumnRef); !ok || id.Name != "id" {
+		t.Errorf("last arg = %#v, want the id column", call.Args[1].Value)
+	}
+}
+
 func TestResolveWhitespaceCall(t *testing.T) {
 	p := resolve(t, `from users | derive { total = sum id }`)
 	if len(p.Transforms) != 1 {

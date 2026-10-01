@@ -414,9 +414,33 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 		return &ir.Tuple{Fields: fields, Type: ir.TypeTuple}, nil
 
+	case *ast.RangeExpr:
+		return s.resolveRange(ex)
+
 	default:
 		return nil, fmt.Errorf("sema: unsupported expression %T", e)
 	}
+}
+
+// resolveRange lowers a range literal `start..end`, resolving whichever bounds
+// are present. An absent bound stays nil (an open range).
+func (s *scope) resolveRange(ex *ast.RangeExpr) (ir.Expr, error) {
+	r := &ir.Range{Type: ir.TypeRange}
+	if ex.Start != nil {
+		start, err := s.resolveExpr(ex.Start)
+		if err != nil {
+			return nil, err
+		}
+		r.Start = start
+	}
+	if ex.End != nil {
+		end, err := s.resolveExpr(ex.End)
+		if err != nil {
+			return nil, err
+		}
+		r.End = end
+	}
+	return r, nil
 }
 
 // resolveBinary resolves a binary expression, applying PRQL's null-as-value
@@ -460,6 +484,19 @@ func (s *scope) resolveBinary(ex *ast.BinaryExpr) (ir.Expr, error) {
 // qualified with the starting relation's name (`users.id`) resolves against the
 // visible columns with the qualifier stripped.
 func (s *scope) resolveColumn(path string) (ir.Expr, error) {
+	if path == "this" {
+		cols := s.thisCols
+		if cols == nil {
+			cols = s.columns
+		}
+		return rowRef("this", cols, 0), nil
+	}
+	if path == "that" {
+		if s.thatCols == nil {
+			return nil, errors.New("sema: 'that' is only valid inside a join condition")
+		}
+		return rowRef("that", s.thatCols, s.thatOffset), nil
+	}
 	if rest, ok := strings.CutPrefix(path, "this."); ok {
 		cols := s.thisCols
 		if cols == nil {
@@ -479,6 +516,16 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 		}
 	}
 	return resolveInColumns(s.columns, path, path, 0)
+}
+
+// rowRef builds a whole-row reference to cols, which begin at offset in the
+// active tuple.
+func rowRef(which string, cols []ir.Column, offset int) ir.Expr {
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.Name
+	}
+	return &ir.RowRef{Which: which, Offset: offset, Names: names, Type: ir.TypeTuple}
 }
 
 // resolveInColumns resolves a dotted path against cols, returning a ColumnRef
@@ -659,6 +706,10 @@ func exprType(e ir.Expr) ir.Type {
 		return ir.TypeBool
 	case *ir.Call:
 		return ex.Type
+	case *ir.Range:
+		return ir.TypeRange
+	case *ir.RowRef:
+		return ir.TypeTuple
 	default:
 		return ir.TypeUnknown
 	}

@@ -40,6 +40,30 @@ type TupleFieldValue struct {
 	Value any
 }
 
+// RangeValue is a first-class range value (PRQL's `start..end`), inclusive on
+// both ends. Either bound may be absent, giving an open range.
+type RangeValue struct {
+	Start    any
+	End      any
+	HasStart bool
+	HasEnd   bool
+}
+
+// Contains reports whether v falls within the range (inclusive). A NULL value
+// is never contained.
+func (r *RangeValue) Contains(v any) bool {
+	if r == nil || isNullValue(v) {
+		return false
+	}
+	if r.HasStart && compareValues(v, r.Start) < 0 {
+		return false
+	}
+	if r.HasEnd && compareValues(v, r.End) > 0 {
+		return false
+	}
+	return true
+}
+
 // Operator is the Volcano-style iterator interface (Open/Init, Next, Close).
 type Operator interface {
 	// Init initializes or resets the operator.

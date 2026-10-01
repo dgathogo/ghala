@@ -421,6 +421,98 @@ func TestParseExprCall(t *testing.T) {
 	}
 }
 
+func TestParseRange(t *testing.T) {
+	// Closed range `start..end`.
+	expr, err := ParseExpr(`25..40`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok := expr.(*ast.RangeExpr)
+	if !ok || r.Start == nil || r.End == nil {
+		t.Fatalf("expected a closed range, got %v", expr)
+	}
+
+	// Open end `start..`.
+	expr, err = ParseExpr(`0..`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok = expr.(*ast.RangeExpr)
+	if !ok || r.Start == nil || r.End != nil {
+		t.Fatalf("expected an open-ended range, got %v", expr)
+	}
+
+	// Open start `..end`.
+	expr, err = ParseExpr(`..10`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok = expr.(*ast.RangeExpr)
+	if !ok || r.Start != nil || r.End == nil {
+		t.Fatalf("expected an open-start range, got %v", expr)
+	}
+
+	// `..` binds tighter than comparison: `a > 5..10` is `a > (5..10)`.
+	expr, err = ParseExpr(`a > 5..10`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenGt {
+		t.Fatalf("expected a comparison, got %v", expr)
+	}
+	if _, ok := bin.Right.(*ast.RangeExpr); !ok {
+		t.Fatalf("expected a range on the right, got %v", bin.Right)
+	}
+}
+
+func TestParsePipe(t *testing.T) {
+	// `age | in 25..40` is `in (25..40) age`: the piped value is the last arg.
+	expr, err := ParseExpr(`age | in 25..40`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || call.Func != "in" || len(call.Args) != 2 {
+		t.Fatalf("expected in(2 args), got %v", expr)
+	}
+	if _, ok := call.Args[0].Value.(*ast.RangeExpr); !ok {
+		t.Fatalf("expected a range first argument, got %v", call.Args[0].Value)
+	}
+	if id, ok := call.Args[1].Value.(*ast.IdentExpr); !ok || id.Name != "age" {
+		t.Fatalf("expected `age` as the last argument, got %v", call.Args[1].Value)
+	}
+
+	// A bare function name on the right: `x | foo` is `foo x`.
+	expr, err = ParseExpr(`x | foo`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "foo" || len(call.Args) != 1 {
+		t.Fatalf("expected foo(x), got %v", expr)
+	}
+
+	// Pipes are left-associative: `a | foo 3 | bar` is `bar (foo 3 a)`.
+	expr, err = ParseExpr(`a | foo 3 | bar`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	outer, ok := expr.(*ast.CallExpr)
+	if !ok || outer.Func != "bar" || len(outer.Args) != 1 {
+		t.Fatalf("expected bar(...), got %v", expr)
+	}
+	inner, ok := outer.Args[0].Value.(*ast.CallExpr)
+	if !ok || inner.Func != "foo" || len(inner.Args) != 2 {
+		t.Fatalf("expected foo(3, a), got %v", outer.Args[0].Value)
+	}
+
+	// The right side of a pipe must be a function call.
+	if _, err := ParseExpr(`a | 3`); err == nil {
+		t.Error("expected an error for a non-call pipe right side")
+	}
+}
+
 func TestParseExprErrors(t *testing.T) {
 	tests := []struct {
 		name  string

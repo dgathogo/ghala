@@ -195,7 +195,7 @@ func (p *Parser) parseTransform() (ast.Transform, error) {
 
 func (p *Parser) parseFilterTransform() (*ast.FilterTransform, error) {
 	pos := p.advance().Pos // consume 'filter'
-	pred, err := p.ParseExpression(precLowest)
+	pred, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return nil, err
 	}
@@ -276,14 +276,14 @@ func (p *Parser) parseSelectField() (ast.Assignment, error) {
 		p.peek().Type == token.TokenAssign {
 		name := p.advance().Literal
 		p.advance() // consume '='
-		val, err := p.ParseExpression(precLowest)
+		val, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return ast.Assignment{}, err
 		}
 		return ast.Assignment{Name: name, Value: val}, nil
 	}
 
-	val, err := p.ParseExpression(precLowest)
+	val, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return ast.Assignment{}, err
 	}
@@ -364,7 +364,7 @@ func (p *Parser) parseAssignment() (ast.Assignment, error) {
 	}
 	p.advance() // consume '='
 
-	val, err := p.ParseExpression(precLowest)
+	val, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return ast.Assignment{}, err
 	}
@@ -415,7 +415,7 @@ func (p *Parser) parseSortField() (ast.SortField, error) {
 		desc = true
 		p.advance() // consume '-'
 	}
-	expr, err := p.ParseExpression(precLowest)
+	expr, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return ast.SortField{}, err
 	}

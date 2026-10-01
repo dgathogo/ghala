@@ -90,6 +90,17 @@ type TupleExpr struct {
 func (e *TupleExpr) Pos() token.Pos { return e.Position }
 func (e *TupleExpr) exprNode()      {}
 
+// RangeExpr represents a range literal `start..end`, `start..`, or `..end`.
+// Start or End is nil for an open bound.
+type RangeExpr struct {
+	Start    Expr
+	End      Expr
+	Position token.Pos
+}
+
+func (e *RangeExpr) Pos() token.Pos { return e.Position }
+func (e *RangeExpr) exprNode()      {}
+
 // ParamExpr represents a parameter (`$1`, `$id`). Name is the parameter id and
 // Index is its positional binding, assigned by first appearance.
 type ParamExpr struct {
