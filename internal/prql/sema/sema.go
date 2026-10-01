@@ -46,7 +46,7 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 	}
 
 	fromCall, ok := calls[0].(*ast.CallExpr)
-	if !ok || normalizeFuncName(fromCall.Func) != "from" {
+	if !ok || !isFromCall(fromCall) {
 		return nil, fmt.Errorf("sema: a pipeline must start with `from`, got %s", describeExpr(calls[0]))
 	}
 	p, scope, err := resolveFrom(fromCall, provider)
@@ -146,7 +146,7 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 	if !ok {
 		return nil, fmt.Errorf("sema: expected a pipeline, got %s", describeExpr(e))
 	}
-	if normalizeFuncName(call.Func) == "from" {
+	if isFromCall(call) {
 		return []ast.Expr{call}, nil
 	}
 	if len(call.Args) == 0 {
@@ -165,10 +165,10 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 	return append(inner, &trimmed), nil
 }
 
-// normalizeFuncName strips a leading `std.` namespace, so `std.from` and `from`
-// resolve to the same transform.
-func normalizeFuncName(name string) string {
-	return strings.TrimPrefix(name, "std.")
+// isFromCall reports whether call is the `from` transform.
+func isFromCall(call *ast.CallExpr) bool {
+	fn, ok := lookupFunc(call.Func)
+	return ok && fn.Name == "std.from"
 }
 
 // describeExpr returns a short human-readable description of an expression for
@@ -266,23 +266,32 @@ type scope struct {
 // resolveCall resolves a transform call against the current scope, returning the
 // resolved transform and the scope for the next pipeline step.
 func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
-	switch normalizeFuncName(call.Func) {
-	case "filter":
-		return s.resolveFilter(call)
-	case "select":
-		return s.resolveSelect(call)
-	case "derive":
-		return s.resolveDerive(call)
-	case "sort":
-		return s.resolveSort(call)
-	case "take":
-		return s.resolveTake(call)
-	case "join":
-		return s.resolveJoin(call)
-	case "group", "aggregate", "window", "append", "remove", "intersect", "loop":
+	fn, ok := lookupFunc(call.Func)
+	if !ok {
+		return nil, nil, fmt.Errorf("sema: unknown function %q", call.Func)
+	}
+	if fn.Kind != FuncTransform {
+		return nil, nil, fmt.Errorf("sema: %q is not a transform", call.Func)
+	}
+	if !fn.Implemented {
 		return nil, nil, fmt.Errorf("sema: the %q transform is not implemented", call.Func)
+	}
+
+	switch fn.Name {
+	case "std.filter":
+		return s.resolveFilter(call)
+	case "std.select":
+		return s.resolveSelect(call)
+	case "std.derive":
+		return s.resolveDerive(call)
+	case "std.sort":
+		return s.resolveSort(call)
+	case "std.take":
+		return s.resolveTake(call)
+	case "std.join":
+		return s.resolveJoin(call)
 	default:
-		return nil, nil, fmt.Errorf("sema: unknown transform %q", call.Func)
+		return nil, nil, fmt.Errorf("sema: the %q transform is not implemented", call.Func)
 	}
 }
 
@@ -694,6 +703,16 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveBinary(ex)
 
 	case *ast.CallExpr:
+		fn, ok := lookupFunc(ex.Func)
+		if !ok {
+			return nil, fmt.Errorf("sema: unknown function %q", ex.Func)
+		}
+		if fn.Kind == FuncTransform {
+			return nil, fmt.Errorf("sema: the %q transform cannot be used as a value", ex.Func)
+		}
+		if !fn.Implemented {
+			return nil, fmt.Errorf("sema: the %q function is not implemented", ex.Func)
+		}
 		args := make([]ir.CallArg, len(ex.Args))
 		for i, a := range ex.Args {
 			r, err := s.resolveExpr(a.Value)
@@ -702,7 +721,7 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 			}
 			args[i] = ir.CallArg{Name: a.Name, Value: r}
 		}
-		return &ir.Call{Func: ex.Func, Args: args}, nil
+		return &ir.Call{Func: fn.Name, Args: args}, nil
 
 	case *ast.FStringExpr:
 		parts := make([]ir.FStringPart, len(ex.Parts))

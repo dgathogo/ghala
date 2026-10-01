@@ -450,7 +450,7 @@ func TestResolveRange(t *testing.T) {
 		t.Fatalf("transform 0 = %T, want *ir.Filter", p.Transforms[0])
 	}
 	call, ok := filter.Predicate.(*ir.Call)
-	if !ok || call.Func != "in" || len(call.Args) != 2 {
+	if !ok || call.Func != "std.in" || len(call.Args) != 2 {
 		t.Fatalf("predicate = %#v, want in(2 args)", filter.Predicate)
 	}
 	rng, ok := call.Args[0].Value.(*ir.Range)
@@ -463,7 +463,7 @@ func TestResolveRange(t *testing.T) {
 }
 
 func TestResolveWhitespaceCall(t *testing.T) {
-	p := resolve(t, `from users | derive { total = sum id }`)
+	p := resolve(t, `from users | derive { total = in [1, 2] id }`)
 	if len(p.Transforms) != 1 {
 		t.Fatalf("expected 1 transform, got %d", len(p.Transforms))
 	}
@@ -472,16 +472,18 @@ func TestResolveWhitespaceCall(t *testing.T) {
 		t.Fatalf("expected a derive with one assignment, got %v", p.Transforms[0])
 	}
 	call, ok := d.Assignments[0].Value.(*ir.Call)
-	if !ok || call.Func != "sum" || len(call.Args) != 1 {
-		t.Fatalf("expected sum(id) call, got %v", d.Assignments[0].Value)
+	if !ok || call.Func != "std.in" || len(call.Args) != 2 {
+		t.Fatalf("expected in([1,2], id), got %v", d.Assignments[0].Value)
 	}
-	if _, ok := call.Args[0].Value.(*ir.ColumnRef); !ok {
-		t.Fatalf("expected a column argument, got %v", call.Args[0].Value)
+	if _, ok := call.Args[1].Value.(*ir.ColumnRef); !ok {
+		t.Fatalf("expected a column argument, got %v", call.Args[1].Value)
 	}
 }
 
 func TestResolveNamedCallArg(t *testing.T) {
-	p := resolve(t, `from users | derive { x = f k:id }`)
+	// `in` is the only implemented scalar function, so it stands in for the
+	// mechanism here: a named argument is preserved on the resolved call.
+	p := resolve(t, `from users | derive { x = in k:id }`)
 	d := p.Transforms[0].(*ir.Derive)
 	call, ok := d.Assignments[0].Value.(*ir.Call)
 	if !ok || len(call.Args) != 1 || call.Args[0].Name != "k" {
@@ -579,7 +581,7 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 		t.Error("range did not resolve to *ir.Range")
 	}
 	call, ok := resolve(`in [1, 2] id`).(*ir.Call)
-	if !ok || call.Func != "in" || len(call.Args) != 2 {
+	if !ok || call.Func != "std.in" || len(call.Args) != 2 {
 		t.Errorf("call did not resolve to in(2 args): %#v", call)
 	}
 
@@ -720,14 +722,14 @@ func TestResolveTakeErrors(t *testing.T) {
 	}
 }
 
-func TestResolveUnknownTransform(t *testing.T) {
+func TestResolveUnknownFunction(t *testing.T) {
 	stmt, err := parser.ParsePipeline(`from users | foobar something`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	_, err = Resolve(stmt, usersProvider())
-	if err == nil || !strings.Contains(err.Error(), "unknown transform") {
-		t.Fatalf("err = %v, want an unknown-transform error", err)
+	if err == nil || !strings.Contains(err.Error(), "unknown function") {
+		t.Fatalf("err = %v, want an unknown-function error", err)
 	}
 }
 
@@ -831,5 +833,96 @@ func TestResolveSelectExcludeErrors(t *testing.T) {
 		if _, err := Resolve(stmt, usersProvider()); err == nil {
 			t.Errorf("expected an error for %q", query)
 		}
+	}
+}
+
+func TestLookupFunc(t *testing.T) {
+	tests := []struct {
+		name string
+		want string // canonical name, or "" for unknown
+	}{
+		{"from", "std.from"},
+		{"std.from", "std.from"},
+		{"filter", "std.filter"},
+		{"sum", "std.sum"},
+		{"average", "std.average"},
+		{"in", "std.in"},
+		{"math.round", "std.math.round"},
+		{"std.math.round", "std.math.round"},
+		{"text.lower", "std.text.lower"},
+		{"date.now", "std.date.now"},
+		{"prql.version", "std.prql.version"},
+		{"nope", ""},
+		{"std.nope", ""},
+		{"math.nope", ""},
+	}
+	for _, tt := range tests {
+		fn, ok := lookupFunc(tt.name)
+		if tt.want == "" {
+			if ok {
+				t.Errorf("lookupFunc(%q) = %q, want unknown", tt.name, fn.Name)
+			}
+			continue
+		}
+		if !ok || fn.Name != tt.want {
+			t.Errorf("lookupFunc(%q) = %q (ok=%v), want %q", tt.name, fn.Name, ok, tt.want)
+		}
+	}
+}
+
+// TestStdlibImplementedTransformsAreHandled guards against a registry entry that
+// claims support the resolver lacks: every transform marked implemented must be
+// dispatched by resolveCall.
+func TestStdlibImplementedTransformsAreHandled(t *testing.T) {
+	handled := map[string]bool{
+		"std.from": true, "std.filter": true, "std.select": true,
+		"std.derive": true, "std.sort": true, "std.take": true, "std.join": true,
+	}
+	for name, fn := range stdlib {
+		if fn.Kind != FuncTransform || !fn.Implemented {
+			continue
+		}
+		if !handled[fn.Name] {
+			t.Errorf("transform %q is marked implemented but not handled by resolveCall", name)
+		}
+	}
+}
+
+func TestResolveUnimplementedFunction(t *testing.T) {
+	for _, query := range []string{
+		`from users | derive { total = sum id }`,
+		`from users | derive { r = math.round 2 id }`,
+		`from users | derive { x = as int }`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		_, err = Resolve(stmt, usersProvider())
+		if err == nil || !strings.Contains(err.Error(), "not implemented") {
+			t.Errorf("%q: err = %v, want a 'not implemented' error", query, err)
+		}
+	}
+}
+
+func TestResolveTransformAsValue(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | derive { x = filter id }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = Resolve(stmt, usersProvider())
+	if err == nil || !strings.Contains(err.Error(), "cannot be used as a value") {
+		t.Fatalf("err = %v, want a 'cannot be used as a value' error", err)
+	}
+}
+
+func TestResolveScalarAsTransform(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | sum id`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = Resolve(stmt, usersProvider())
+	if err == nil || !strings.Contains(err.Error(), "is not a transform") {
+		t.Fatalf("err = %v, want a 'not a transform' error", err)
 	}
 }
