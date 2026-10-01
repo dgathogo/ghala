@@ -210,29 +210,6 @@ type PipelineStmt struct {
 func (s *PipelineStmt) Pos() token.Pos { return s.Position }
 func (s *PipelineStmt) statementNode() {}
 
-// SourceName returns the name of the table a pipeline reads from, or "" when the
-// source is a relation literal or a subquery. It is a structural convenience for
-// consumers that need the source table without full semantic analysis.
-func (s *PipelineStmt) SourceName() string {
-	if len(s.Calls) == 0 {
-		return ""
-	}
-	call, ok := s.Calls[0].(*CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return ""
-	}
-	if strings.TrimPrefix(call.Func, "std.") != "from" {
-		return ""
-	}
-	switch v := call.Args[0].Value.(type) {
-	case *IdentExpr:
-		return v.Name
-	case *FieldAccessExpr:
-		return v.DottedName()
-	}
-	return ""
-}
-
 // HasTransforms reports whether a pipeline has any steps after the leading
 // `from`.
 func (s *PipelineStmt) HasTransforms() bool {

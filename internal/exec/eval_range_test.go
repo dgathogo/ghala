@@ -34,7 +34,7 @@ func collectFirstColumn(t *testing.T, plan Operator) []any {
 
 func TestEvalInArray(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "in", Args: []ir.CallArg{
+	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
 		{Value: &ir.Array{Items: []ir.Expr{
 			&ir.Literal{Value: "IT", Type: ir.TypeText},
 			&ir.Literal{Value: "HR", Type: ir.TypeText},
@@ -73,7 +73,7 @@ func TestEvalInRange(t *testing.T) {
 	}
 	in := func(r *ir.Range, v int64) any {
 		t.Helper()
-		call := &ir.Call{Func: "in", Args: []ir.CallArg{
+		call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
 			{Value: r},
 			{Value: &ir.Literal{Value: v, Type: ir.TypeInt}},
 		}}
@@ -105,7 +105,7 @@ func TestEvalInRange(t *testing.T) {
 
 func TestEvalInNullCollection(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "in", Args: []ir.CallArg{
+	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
 		{Value: &ir.Literal{Value: nil, Type: ir.TypeNull}},
 		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
 	}}
@@ -117,7 +117,7 @@ func TestEvalInNullCollection(t *testing.T) {
 
 func TestEvalInRejectsNonCollection(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "in", Args: []ir.CallArg{
+	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
 		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
 		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
 	}}

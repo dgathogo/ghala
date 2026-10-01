@@ -88,9 +88,6 @@ func TestASTNodes(t *testing.T) {
 	if pipe.Pos() != pos {
 		t.Errorf("pipe pos mismatch: %v", pipe.Pos())
 	}
-	if pipe.SourceName() != "user" {
-		t.Errorf("SourceName: got %q, want %q", pipe.SourceName(), "user")
-	}
 	if !pipe.HasTransforms() {
 		t.Error("HasTransforms: got false, want true")
 	}

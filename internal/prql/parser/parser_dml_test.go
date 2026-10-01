@@ -81,8 +81,8 @@ func TestParseUpdatePipeline(t *testing.T) {
 		t.Fatalf("expected *ast.UpdateStmt, got %T", stmt)
 	}
 
-	if upd.Source.SourceName() != "users" {
-		t.Errorf("got source table %q, want 'users'", upd.Source.SourceName())
+	if sourceName(t, &upd.Source) != "users" {
+		t.Errorf("got source table %q, want 'users'", sourceName(t, &upd.Source))
 	}
 	if !upd.Source.HasTransforms() {
 		t.Fatal("expected a filter transform in source")
@@ -108,8 +108,8 @@ func TestParseDeletePipeline(t *testing.T) {
 		t.Fatalf("expected *ast.DeleteStmt, got %T", stmt)
 	}
 
-	if del.Source.SourceName() != "users" {
-		t.Errorf("got source table %q, want 'users'", del.Source.SourceName())
+	if sourceName(t, &del.Source) != "users" {
+		t.Errorf("got source table %q, want 'users'", sourceName(t, &del.Source))
 	}
 	if !del.Source.HasTransforms() {
 		t.Fatal("expected a filter transform in source")

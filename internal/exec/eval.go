@@ -148,7 +148,7 @@ func evalRowRef(r *ir.RowRef, ctx *EvalContext) (any, error) {
 // engine implements are recognized; anything else is an error.
 func evalCall(c *ir.Call, ctx *EvalContext) (any, error) {
 	switch c.Func {
-	case "in", "std.in":
+	case "std.in":
 		return evalIn(c, ctx)
 	default:
 		return nil, fmt.Errorf("unknown function %q", c.Func)

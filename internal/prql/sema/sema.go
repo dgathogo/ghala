@@ -171,6 +171,26 @@ func isFromCall(call *ast.CallExpr) bool {
 	return ok && fn.Name == "std.from"
 }
 
+// SourceName returns the name of the table a pipeline reads from, or "" when the
+// source is a relation literal or a subquery. It resolves the leading `from`
+// through the registry, so it accepts both `from` and `std.from`.
+func SourceName(stmt *ast.PipelineStmt) string {
+	if stmt == nil || len(stmt.Calls) == 0 {
+		return ""
+	}
+	call, ok := stmt.Calls[0].(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || !isFromCall(call) {
+		return ""
+	}
+	switch v := call.Args[0].Value.(type) {
+	case *ast.IdentExpr:
+		return v.Name
+	case *ast.FieldAccessExpr:
+		return v.DottedName()
+	}
+	return ""
+}
+
 // describeExpr returns a short human-readable description of an expression for
 // error messages.
 func describeExpr(e ast.Expr) string {

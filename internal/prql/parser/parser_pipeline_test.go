@@ -33,13 +33,26 @@ func calls(t *testing.T, stmt *ast.PipelineStmt) []*ast.CallExpr {
 func fromArg(t *testing.T, stmt *ast.PipelineStmt) ast.CallArg {
 	t.Helper()
 	cs := calls(t, stmt)
-	if len(cs) == 0 || cs[0].Func != "from" {
+	if len(cs) == 0 || (cs[0].Func != "from" && cs[0].Func != "std.from") {
 		t.Fatalf("first call = %#v, want from", stmt.Calls)
 	}
 	if len(cs[0].Args) != 1 {
 		t.Fatalf("from args = %d, want 1", len(cs[0].Args))
 	}
 	return cs[0].Args[0]
+}
+
+// sourceName returns the table name of a pipeline's leading `from`, or "" when
+// the source is a relation literal or subquery.
+func sourceName(t *testing.T, stmt *ast.PipelineStmt) string {
+	t.Helper()
+	switch v := fromArg(t, stmt).Value.(type) {
+	case *ast.IdentExpr:
+		return v.Name
+	case *ast.FieldAccessExpr:
+		return v.DottedName()
+	}
+	return ""
 }
 
 func TestParseSubquery(t *testing.T) {
@@ -90,8 +103,8 @@ func TestParseRelationLiteral(t *testing.T) {
 	if _, ok := arr.Items[0].(*ast.TupleExpr); !ok {
 		t.Errorf("row 0 = %T, want *ast.TupleExpr", arr.Items[0])
 	}
-	if stmt.SourceName() != "" {
-		t.Errorf("SourceName = %q, want empty", stmt.SourceName())
+	if sourceName(t, stmt) != "" {
+		t.Errorf("SourceName = %q, want empty", sourceName(t, stmt))
 	}
 	if len(stmt.Calls) != 2 {
 		t.Errorf("calls = %d, want 2", len(stmt.Calls))
@@ -107,8 +120,8 @@ func TestParseFromAlias(t *testing.T) {
 	if arg.Alias != "e" {
 		t.Errorf("alias = %q, want e", arg.Alias)
 	}
-	if stmt.SourceName() != "employees" {
-		t.Errorf("SourceName = %q, want employees", stmt.SourceName())
+	if sourceName(t, stmt) != "employees" {
+		t.Errorf("SourceName = %q, want employees", sourceName(t, stmt))
 	}
 
 	// No alias leaves Alias empty.
@@ -131,8 +144,8 @@ func TestParseStdFrom(t *testing.T) {
 	if cs[0].Func != "std.from" || cs[1].Func != "std.take" {
 		t.Fatalf("calls = %q, %q; want std.from, std.take", cs[0].Func, cs[1].Func)
 	}
-	if stmt.SourceName() != "users" {
-		t.Errorf("SourceName = %q, want users", stmt.SourceName())
+	if sourceName(t, stmt) != "users" {
+		t.Errorf("SourceName = %q, want users", sourceName(t, stmt))
 	}
 }
 
@@ -141,8 +154,8 @@ func TestParseQuotedIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.SourceName() != "my table" {
-		t.Errorf("source: got %q, want %q", stmt.SourceName(), "my table")
+	if sourceName(t, stmt) != "my table" {
+		t.Errorf("source: got %q, want %q", sourceName(t, stmt), "my table")
 	}
 	cs := calls(t, stmt)
 	if len(cs) != 2 {
@@ -169,8 +182,8 @@ func TestParsePipelineBasic(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if stmt.SourceName() != "users" {
-		t.Errorf("got source %q, want 'users'", stmt.SourceName())
+	if sourceName(t, stmt) != "users" {
+		t.Errorf("got source %q, want 'users'", sourceName(t, stmt))
 	}
 	cs := calls(t, stmt)
 	if len(cs) != 4 {
@@ -217,8 +230,8 @@ take 20
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if stmt.SourceName() != "information_schema.tables" {
-		t.Errorf("got source %q, want 'information_schema.tables'", stmt.SourceName())
+	if sourceName(t, stmt) != "information_schema.tables" {
+		t.Errorf("got source %q, want 'information_schema.tables'", sourceName(t, stmt))
 	}
 	if got := len(stmt.Calls); got != 4 {
 		t.Fatalf("expected 4 calls, got %d", got)
@@ -416,7 +429,7 @@ func TestParsePipelinePrqlHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.SourceName() != "users" || len(stmt.Calls) != 2 {
+	if sourceName(t, stmt) != "users" || len(stmt.Calls) != 2 {
 		t.Fatalf("stmt = %#v, want `from users | take 5`", stmt)
 	}
 
