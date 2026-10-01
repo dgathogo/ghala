@@ -50,7 +50,7 @@ func (p *Parser) ParseDDL() (ast.Statement, error) {
 func (p *Parser) parseCreate() (ast.Statement, error) {
 	startPos := p.advance().Pos // consume 'create'
 
-	if p.cur().Type != token.TokenKeyword {
+	if !isIdentLike(p.cur()) {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
 			Msg: "expected entity type after 'create' (enum, type, table, index)",
@@ -68,7 +68,7 @@ func (p *Parser) parseCreate() (ast.Statement, error) {
 	case "index":
 		return p.parseCreateIndex(startPos)
 	case "unique":
-		if p.cur().Type != token.TokenKeyword || p.cur().Literal != "index" {
+		if !isIdentLike(p.cur()) || p.cur().Literal != "index" {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
 				Msg: "expected 'index' after 'unique'",
@@ -168,17 +168,21 @@ func (p *Parser) parseCreateType(pos token.Pos) (*ast.CreateTypeStmt, error) {
 		fieldType := p.advance().Literal
 
 		var notNull bool
-		for p.cur().Type == token.TokenKeyword {
-			switch p.cur().Literal {
-			case "not_null":
+		for isIdentLike(p.cur()) {
+			if p.cur().Literal == "not_null" {
 				notNull = true
 				p.advance()
-			default:
+				continue
+			}
+			if p.cur().Literal == "primary_key" || p.cur().Literal == "unique" {
 				return nil, &ParseError{
 					Pos: p.cur().Pos,
 					Msg: fmt.Sprintf("composite type field does not support %q attribute", p.cur().Literal),
 				}
 			}
+			// Any other identifier is the next field name; the separator check
+			// below reports the missing comma.
+			break
 		}
 
 		fields = append(fields, ast.TypeField{Name: fieldName, Type: fieldType, NotNull: notNull})
@@ -266,7 +270,7 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 	}
 
 	// Parse optional column attributes: primary_key, not_null, unique
-	for p.cur().Type == token.TokenKeyword {
+	for isIdentLike(p.cur()) {
 		switch p.cur().Literal {
 		case "primary_key":
 			col.PrimaryKey = true
@@ -291,7 +295,7 @@ func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
 	}
 	indexName := p.advance().Literal
 
-	if p.cur().Type != token.TokenKeyword || p.cur().Literal != "on" {
+	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'on' after index name"}
 	}
 	p.advance() // consume 'on'
@@ -344,8 +348,11 @@ func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
 func (p *Parser) parseDrop() (ast.Statement, error) {
 	startPos := p.advance().Pos // consume 'drop'
 
-	if p.cur().Type != token.TokenKeyword {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'table' or 'index' after 'drop'"}
+	if !isIdentLike(p.cur()) {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected an entity type (table, index, type, enum) after 'drop'",
+		}
 	}
 
 	entityTok := p.advance()

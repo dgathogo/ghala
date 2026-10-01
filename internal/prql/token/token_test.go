@@ -90,12 +90,6 @@ func TestLookupKeyword(t *testing.T) {
 		"drop",
 		"enum",
 		"type",
-		"table",
-		"index",
-		"on",
-		"primary_key",
-		"not_null",
-		"unique",
 		"insert",
 		"update",
 		"delete",
@@ -122,6 +116,7 @@ func TestLookupKeyword(t *testing.T) {
 		"users", "id", "in", "and", "or", "not", "is", "as", "side",
 		"from", "filter", "select", "derive", "sort", "take", "join",
 		"group", "aggregate", "window", "append", "remove", "intersect", "loop",
+		"table", "index", "on", "primary_key", "not_null", "unique",
 	}
 	for _, id := range identifiers {
 		if got := LookupKeyword(id); got != TokenIdentifier {

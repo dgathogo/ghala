@@ -170,6 +170,34 @@ func TestParseDrop(t *testing.T) {
 	}
 }
 
+func TestParseDDLArgumentWordsAreIdentifiers(t *testing.T) {
+	// DDL argument words (table, index, on, primary_key, not_null, unique) are not
+	// reserved, so they can name tables, columns, and indexes.
+	stmt, err := ParseDDL(`create table table [ index: int64, unique: string, on: int64 ]`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	tbl, ok := stmt.(*ast.CreateTableStmt)
+	if !ok || tbl.Name != "table" || len(tbl.Columns) != 3 {
+		t.Fatalf("got %#v, want a table named table with 3 columns", stmt)
+	}
+	want := []string{"index", "unique", "on"}
+	for i, w := range want {
+		if tbl.Columns[i].Name != w {
+			t.Errorf("column %d name = %q, want %q", i, tbl.Columns[i].Name, w)
+		}
+	}
+
+	stmt, err = ParseDDL(`create index index on table [ index ]`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	idx, ok := stmt.(*ast.CreateIndexStmt)
+	if !ok || idx.Name != "index" || idx.Table != "table" || len(idx.Columns) != 1 {
+		t.Fatalf("got %#v, want an index named index on table", stmt)
+	}
+}
+
 func TestParseDDLErrors(t *testing.T) {
 	tests := []struct {
 		name  string

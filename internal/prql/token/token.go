@@ -187,17 +187,11 @@ var keywords = map[string]bool{
 	"import":   true,
 	"internal": true,
 
-	// DDL statements & attributes
-	"create":      true,
-	"enum":        true,
-	"type":        true,
-	"table":       true,
-	"index":       true,
-	"drop":        true,
-	"on":          true,
-	"primary_key": true,
-	"not_null":    true,
-	"unique":      true,
+	// DDL statements
+	"create": true,
+	"enum":   true,
+	"type":   true,
+	"drop":   true,
 
 	// DML statements
 	"insert": true,
