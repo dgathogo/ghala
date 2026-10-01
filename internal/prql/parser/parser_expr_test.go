@@ -513,6 +513,53 @@ func TestParsePipe(t *testing.T) {
 	}
 }
 
+func TestParseRangeDisambiguation(t *testing.T) {
+	// An adjacent `..` is the infix range operator: `lo..hi` is a range.
+	expr, err := ParseExpr(`lo..hi`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok := expr.(*ast.RangeExpr)
+	if !ok || r.Start == nil || r.End == nil {
+		t.Fatalf("expected lo..hi to be a range, got %v", expr)
+	}
+
+	// A `..` separated from a callable name by whitespace begins a prefix-range
+	// argument: `in ..10` is `in (..10)`.
+	expr, err = ParseExpr(`in ..10`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || call.Func != "in" || len(call.Args) != 1 {
+		t.Fatalf("expected in(..10), got %v", expr)
+	}
+	r, ok = call.Args[0].Value.(*ast.RangeExpr)
+	if !ok || r.Start != nil || r.End == nil {
+		t.Fatalf("expected a prefix-range argument, got %v", call.Args[0].Value)
+	}
+
+	// A fully open range `..`.
+	expr, err = ParseExpr(`..`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	r, ok = expr.(*ast.RangeExpr)
+	if !ok || r.Start != nil || r.End != nil {
+		t.Fatalf("expected a fully open range, got %v", expr)
+	}
+
+	// `f ..10` is `f (..10)`.
+	expr, err = ParseExpr(`f ..10`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "f" || len(call.Args) != 1 {
+		t.Fatalf("expected f(..10), got %v", expr)
+	}
+}
+
 func TestParseExprErrors(t *testing.T) {
 	tests := []struct {
 		name  string

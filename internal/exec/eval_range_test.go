@@ -219,6 +219,22 @@ func TestFilterInOpenRange(t *testing.T) {
 	}
 }
 
+func TestFilterInOpenStartRange(t *testing.T) {
+	cat := newMockCatalog()
+	// `in ..18` is `in (..18)`: an open-start range, so age <= 18.
+	plan := mustPlan(
+		t,
+		`from users | filter (age | in ..18) | select { name } | sort { name }`,
+		cat,
+		nil,
+		nil,
+	)
+	got := collectFirstColumn(t, plan)
+	if len(got) != 1 || got[0] != "Bob" {
+		t.Fatalf("got %v, want [Bob]", got)
+	}
+}
+
 func TestBareThisDerive(t *testing.T) {
 	cat := newMockCatalog()
 	plan := mustPlan(t, `from users | derive me = this | select { name }`, cat, nil, nil)

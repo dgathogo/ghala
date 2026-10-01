@@ -130,7 +130,7 @@ func startsExpr(tok token.Token) bool {
 	switch tok.Type {
 	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
 		token.TokenQuotedIdent, token.TokenParam, token.TokenFString, token.TokenSString,
-		token.TokenLBrack, token.TokenLBrace, token.TokenLParen, token.TokenNot:
+		token.TokenLBrack, token.TokenLBrace, token.TokenLParen, token.TokenNot, token.TokenRange:
 		return true
 	case token.TokenKeyword:
 		switch tok.Literal {
@@ -139,6 +139,18 @@ func startsExpr(tok token.Token) bool {
 		}
 	}
 	return false
+}
+
+// spaceBefore reports whether whitespace separates the token preceding the
+// current one from the current token. It compares source offsets, so it is exact
+// for identifiers, numbers, and punctuation (the tokens that can end a range's
+// left operand).
+func (p *Parser) spaceBefore(tok token.Token) bool {
+	if p.pos == 0 || p.pos > len(p.tokens) {
+		return false
+	}
+	prev := p.tokens[p.pos-1]
+	return prev.Pos.Offset+len(prev.Literal) != tok.Pos.Offset
 }
 
 // paramIndex returns the positional index bound to a parameter name. Numeric
@@ -347,7 +359,15 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	}
 
 	// Range: `start..end`, with either bound optional (`start..`, `..end`).
+	// A `..` adjacent to its left operand is the infix range operator, so
+	// `lo..hi` stays a range. A `..` separated from a callable name by
+	// whitespace begins a prefix-range argument to a function application, so
+	// `in ..10` is `in (..10)`.
 	if tok.Type == token.TokenRange {
+		if _, ok := callName(left); ok && p.spaceBefore(tok) {
+			name, _ := callName(left)
+			return p.parseCall(name, left.Pos())
+		}
 		p.advance() // consume '..'
 		if !startsExpr(p.cur()) {
 			return &ast.RangeExpr{Start: left, Position: tok.Pos}, nil
@@ -383,11 +403,12 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	return &ast.BinaryExpr{Left: left, Op: opTok.Type, Right: right, Position: opTok.Pos}, nil
 }
 
-// parseRangePrefix parses an open-start range `..end`.
+// parseRangePrefix parses an open-start range `..end`, or a fully open range
+// `..` when no bound follows.
 func (p *Parser) parseRangePrefix() (ast.Expr, error) {
 	pos := p.advance().Pos // consume '..'
 	if !startsExpr(p.cur()) {
-		return nil, &ParseError{Pos: pos, Msg: "expected an expression after '..'"}
+		return &ast.RangeExpr{Position: pos}, nil
 	}
 	end, err := p.ParseExpression(precRange)
 	if err != nil {
