@@ -114,7 +114,7 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 func startsExpr(tok token.Token) bool {
 	switch tok.Type {
 	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
-		token.TokenBlob, token.TokenParam, token.TokenFString, token.TokenSString,
+		token.TokenQuotedIdent, token.TokenParam, token.TokenFString, token.TokenSString,
 		token.TokenLParen, token.TokenNot:
 		return true
 	case token.TokenKeyword:
@@ -178,9 +178,13 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 	tok := p.cur()
 
 	switch tok.Type {
-	case token.TokenNumber, token.TokenString, token.TokenDate, token.TokenBlob:
+	case token.TokenNumber, token.TokenString, token.TokenDate:
 		p.advance()
 		return &ast.LiteralExpr{Type: tok.Type, Value: tok.Literal, Position: tok.Pos}, nil
+
+	case token.TokenQuotedIdent:
+		p.advance()
+		return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
 
 	case token.TokenFString:
 		p.advance()

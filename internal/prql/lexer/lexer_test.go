@@ -289,7 +289,7 @@ func TestLexerOperatorsAndLiterals(t *testing.T) {
 		token.TokenAnd, token.TokenOr, token.TokenNot,
 		token.TokenDate, token.TokenDate,
 		token.TokenNumber, token.TokenNumber,
-		token.TokenBlob,
+		token.TokenQuotedIdent,
 	}
 
 	if len(tokens) != len(expectedTypes) {
@@ -311,7 +311,7 @@ func TestLexerErrors(t *testing.T) {
 	}{
 		{"unterminated double string", `"hello world`, ErrUnterminatedString},
 		{"unterminated single string", `'hello world`, ErrUnterminatedString},
-		{"unterminated blob", "`blob", ErrUnterminatedBlob},
+		{"unterminated quoted identifier", "`name", ErrUnterminatedQuotedIdent},
 		{"invalid date", "@", ErrInvalidDate},
 	}
 
@@ -371,6 +371,25 @@ func TestLexerStringEscapes(t *testing.T) {
 	expected := "hello\nworld\t\r\\'\""
 	if tokens[0].Literal != expected {
 		t.Errorf("literal mismatch: got %q, want %q", tokens[0].Literal, expected)
+	}
+}
+
+func TestLexerQuotedIdentifier(t *testing.T) {
+	toks, err := TokenizeAll("`first name`")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(toks) != 1 || toks[0].Type != token.TokenQuotedIdent || toks[0].Literal != "first name" {
+		t.Fatalf("got %v, want one quoted identifier %q", toks, "first name")
+	}
+
+	// A quoted keyword is an identifier, not a keyword, and case is preserved.
+	toks, err = TokenizeAll("`Case`")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(toks) != 1 || toks[0].Type != token.TokenQuotedIdent || toks[0].Literal != "Case" {
+		t.Fatalf("got %v, want one quoted identifier %q", toks, "Case")
 	}
 }
 

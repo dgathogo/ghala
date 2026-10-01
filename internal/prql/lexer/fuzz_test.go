@@ -25,8 +25,9 @@ func drainLexer(tb testing.TB, input string) {
 		if err != nil {
 			// Lexical errors are valid outcomes; they must be sentinel errors.
 			validErr := errors.Is(err, ErrUnterminatedString) ||
-				errors.Is(err, ErrUnterminatedBlob) ||
-				errors.Is(err, ErrInvalidDate)
+				errors.Is(err, ErrUnterminatedQuotedIdent) ||
+				errors.Is(err, ErrInvalidDate) ||
+				errors.Is(err, ErrInvalidEscape)
 			if !validErr {
 				tb.Fatalf("unexpected error type %T: %v", err, err)
 			}
@@ -59,8 +60,8 @@ func FuzzNextToken(f *testing.F) {
 		`"unterminated`,
 		`'unterminated`,
 		`"escapes \n \t \\ \" \' end"`,
-		"`blob-payload`",
-		"`unterminated-blob",
+		"`quoted ident`",
+		"`unterminated-ident",
 		"@2026-09-22",
 		"@",
 		"$1 $2 $abc",
@@ -92,7 +93,7 @@ func FuzzTokenizeAssertUTF8(f *testing.F) {
 		"from üsers | filter náme == 'Ünïcødé ✓'",
 		`"日本語テキスト"`,
 		"'emoji 🎉🚀 literal'",
-		"`raw bytes ñ`",
+		"`quoted ñ`",
 		"café == 'naïve'",
 	}
 	for _, s := range seeds {

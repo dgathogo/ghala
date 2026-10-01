@@ -472,8 +472,6 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	case token.TokenDate:
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeTimestamp}, nil
-	case token.TokenBlob:
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeBlob}, nil
 	case token.TokenKeyword:
 		switch lit.Value {
 		case "true":

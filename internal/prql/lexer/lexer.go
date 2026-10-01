@@ -13,8 +13,9 @@ import (
 var (
 	// ErrUnterminatedString is returned when a string literal is not closed.
 	ErrUnterminatedString = errors.New("unterminated string literal")
-	// ErrUnterminatedBlob is returned when a backtick blob literal is not closed.
-	ErrUnterminatedBlob = errors.New("unterminated blob literal")
+	// ErrUnterminatedQuotedIdent is returned when a backtick-quoted identifier
+	// is not closed.
+	ErrUnterminatedQuotedIdent = errors.New("unterminated quoted identifier")
 	// ErrInvalidDate is returned when an @ date literal is empty or invalid.
 	ErrInvalidDate = errors.New("invalid date literal")
 	// ErrInvalidEscape is returned when a string escape sequence is malformed.
@@ -330,18 +331,19 @@ func (l *Lexer) NextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenDate, Literal: dateLit, Pos: startPos}, nil
 
 	case '`':
-		// BLOB literal in backticks
-		l.readRune()
-		blobStart := l.pos
+		// Quoted identifier: `first name`. The body is taken verbatim (no
+		// lowercasing, no escapes), matching PRQL.
+		l.readRune() // consume opening backtick
+		identStart := l.pos
 		for l.ch != '`' && l.ch != 0 {
 			l.readRune()
 		}
 		if l.ch == 0 {
-			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrUnterminatedBlob
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrUnterminatedQuotedIdent
 		}
-		blobLit := l.input[blobStart:l.pos]
-		l.readRune() // consume closing `
-		return token.Token{Type: token.TokenBlob, Literal: blobLit, Pos: startPos}, nil
+		ident := l.input[identStart:l.pos]
+		l.readRune() // consume closing backtick
+		return token.Token{Type: token.TokenQuotedIdent, Literal: ident, Pos: startPos}, nil
 
 	case '\'', '"':
 		strLit, err := l.readString(l.ch, false)

@@ -91,8 +91,15 @@ func (p *Parser) skipPrqlHeader() {
 	}
 }
 
+// isIdentLike reports whether tok can serve as an identifier: a plain
+// identifier, a keyword used as a name, or a backtick-quoted identifier.
+func isIdentLike(tok token.Token) bool {
+	return tok.Type == token.TokenIdentifier || tok.Type == token.TokenKeyword ||
+		tok.Type == token.TokenQuotedIdent
+}
+
 func (p *Parser) parseDottedIdentifier() (string, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+	if !isIdentLike(p.cur()) {
 		return "", &ParseError{Pos: p.cur().Pos, Msg: "expected table name"}
 	}
 	var b strings.Builder
@@ -100,7 +107,7 @@ func (p *Parser) parseDottedIdentifier() (string, error) {
 
 	for p.cur().Type == token.TokenDot {
 		p.advance() // consume '.'
-		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+		if !isIdentLike(p.cur()) {
 			return "", &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		b.WriteByte('.')
@@ -212,7 +219,8 @@ func (p *Parser) parseSelectTransform() (*ast.SelectTransform, error) {
 // parseSelectField parses one select item: `name = expr` (an alias) or a bare
 // expression whose name is inferred.
 func (p *Parser) parseSelectField() (ast.Assignment, error) {
-	if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenAssign {
+	if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
+		p.peek().Type == token.TokenAssign {
 		name := p.advance().Literal
 		p.advance() // consume '='
 		val, err := p.ParseExpression(precLowest)
@@ -232,7 +240,7 @@ func (p *Parser) parseSelectField() (ast.Assignment, error) {
 // parseExclusionPath parses a column path in a `select !{ … }` list: a dotted
 // name, optionally ending in a `.*` wildcard (e.g. `artists.*`).
 func (p *Parser) parseExclusionPath() (string, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+	if !isIdentLike(p.cur()) {
 		return "", &ParseError{Pos: p.cur().Pos, Msg: "expected a column name in the select exclusion list"}
 	}
 	var b strings.Builder
@@ -245,7 +253,7 @@ func (p *Parser) parseExclusionPath() (string, error) {
 			b.WriteString(".*")
 			break
 		}
-		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
+		if !isIdentLike(p.cur()) {
 			return "", &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		b.WriteByte('.')
@@ -447,7 +455,8 @@ func (p *Parser) parseJoinTransform() (*ast.JoinTransform, error) {
 	}
 
 	alias := ""
-	if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenAssign {
+	if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
+		p.peek().Type == token.TokenAssign {
 		alias = p.advance().Literal
 		p.advance() // consume '='
 	}

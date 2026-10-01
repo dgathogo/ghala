@@ -10,6 +10,27 @@ import (
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join
 
+func TestParseQuotedIdentifiers(t *testing.T) {
+	stmt, err := ParsePipeline("from `my table` | select { `first name`, `Case` }")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Source != "my table" {
+		t.Errorf("source: got %q, want %q", stmt.Source, "my table")
+	}
+	if len(stmt.Transforms) != 1 {
+		t.Fatalf("got %d transforms, want 1", len(stmt.Transforms))
+	}
+	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
+	if !ok || len(sel.Fields) != 2 {
+		t.Fatalf("got %#v, want a select with 2 fields", stmt.Transforms[0])
+	}
+	first, ok := sel.Fields[0].Value.(*ast.IdentExpr)
+	if !ok || first.Name != "first name" {
+		t.Errorf("field 0: got %#v, want ident %q", sel.Fields[0].Value, "first name")
+	}
+}
+
 func TestParsePipelineBasic(t *testing.T) {
 	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`
 	stmt, err := ParsePipeline(input)

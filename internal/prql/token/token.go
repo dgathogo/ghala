@@ -16,7 +16,7 @@ const (
 	TokenString
 	TokenNumber
 	TokenDate
-	TokenBlob
+	TokenQuotedIdent // `quoted identifier`
 	TokenParam
 	TokenFString // f"…" interpolated string
 	TokenSString // s"…" SQL escape hatch (unsupported)
@@ -97,8 +97,8 @@ func (t Type) String() string {
 		return "NUMBER"
 	case TokenDate:
 		return "DATE"
-	case TokenBlob:
-		return "BLOB"
+	case TokenQuotedIdent:
+		return "QUOTED_IDENT"
 	case TokenParam:
 		return "PARAM"
 	case TokenFString:
