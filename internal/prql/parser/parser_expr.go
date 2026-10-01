@@ -49,14 +49,13 @@ const maxExprDepth = 500
 
 // Parser parses PRQL tokens into AST nodes.
 type Parser struct {
-	tokens        []token.Token
-	pos           int
-	depth         int
-	pipelineDepth int            // subquery nesting depth
-	params        map[string]int // named parameter -> positional index
-	nextParam     int
-	numericParam  bool // a numeric id ($1) has been seen
-	namedParam    bool // a named id ($id) has been seen
+	tokens       []token.Token
+	pos          int
+	depth        int
+	params       map[string]int // named parameter -> positional index
+	nextParam    int
+	numericParam bool // a numeric id ($1) has been seen
+	namedParam   bool // a named id ($id) has been seen
 }
 
 // NewParser creates a Parser over the provided token slice.
@@ -311,7 +310,7 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 		}
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal)}
 
-	case token.TokenMinus, token.TokenNot:
+	case token.TokenMinus, token.TokenNot, token.TokenEq:
 		p.advance()
 		sub, err := p.ParseExpression(precUnary)
 		if err != nil {
@@ -341,6 +340,11 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 
 	if tok.Type == token.TokenDot {
 		p.advance()
+		// `rel.*` is a wildcard field path, used by `select !{rel.*}`.
+		if p.cur().Type == token.TokenStar {
+			starTok := p.advance()
+			return &ast.FieldAccessExpr{Parent: left, Field: "*", Position: starTok.Pos}, nil
+		}
 		if p.cur().Type != token.TokenIdentifier {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
@@ -435,7 +439,8 @@ func applyPipe(left, right ast.Expr, pos token.Pos) (ast.Expr, error) {
 
 // parseCall parses the whitespace-separated argument list of a function call.
 // Arguments are parsed at precFuncApply, so a nested call must be parenthesized
-// (`f (g x)`, not `f g x`). A named argument is `name:value`.
+// (`f (g x)`, not `f g x`). A named argument is `name:value`; a positional
+// argument may carry an alias (`name = value`), as in `from e = employees`.
 func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
 	var args []ast.CallArg
 	for startsExpr(p.cur()) {
@@ -447,6 +452,14 @@ func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
 				return nil, err
 			}
 			args = append(args, ast.CallArg{Name: argName, Value: val})
+			continue
+		}
+		if name, ok := p.tryDottedAssign(); ok {
+			val, err := p.ParseExpression(precFuncApply)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, ast.CallArg{Alias: name, Value: val})
 			continue
 		}
 		val, err := p.ParseExpression(precFuncApply)
@@ -508,13 +521,10 @@ func (p *Parser) parseTupleLiteral() (ast.Expr, error) {
 	return &ast.TupleExpr{Fields: fields, Position: pos}, nil
 }
 
-// parseTupleField parses one tuple item: `name = expr` (named) or a bare
-// expression (positional).
+// parseTupleField parses one tuple item: `name = expr` (named, possibly dotted)
+// or a bare expression (positional).
 func (p *Parser) parseTupleField() (ast.TupleField, error) {
-	if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
-		p.peek().Type == token.TokenAssign {
-		name := p.advance().Literal
-		p.advance() // consume '='
+	if name, ok := p.tryDottedAssign(); ok {
 		val, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return ast.TupleField{}, err
@@ -526,6 +536,47 @@ func (p *Parser) parseTupleField() (ast.TupleField, error) {
 		return ast.TupleField{}, err
 	}
 	return ast.TupleField{Value: val}, nil
+}
+
+// tryDottedAssign parses a (possibly dotted) name followed by `=`, consuming
+// both, and returns the name. It restores the position and reports false when
+// the tokens do not form `name =`, so callers can fall back to parsing an
+// expression. The name is only built once the `=` is seen, so the common
+// non-assignment path allocates nothing.
+// tryDottedAssign parses a (possibly dotted) name followed by `=`, consuming
+// both, and returns the name. It restores the position and reports false when
+// the tokens do not form `name =`, so callers can fall back to parsing an
+// expression. The name is only built once the `=` is seen, so the common
+// non-assignment path allocates nothing.
+func (p *Parser) tryDottedAssign() (string, bool) {
+	if !isIdentLike(p.cur()) {
+		return "", false
+	}
+	save := p.pos
+	p.advance()
+	for p.cur().Type == token.TokenDot {
+		p.advance()
+		if !isIdentLike(p.cur()) {
+			p.pos = save
+			return "", false
+		}
+		p.advance()
+	}
+	if p.cur().Type != token.TokenAssign {
+		p.pos = save
+		return "", false
+	}
+	p.advance() // consume '='
+
+	var b strings.Builder
+	for i := save; i < p.pos-1; i++ {
+		if p.tokens[i].Type == token.TokenDot {
+			b.WriteByte('.')
+			continue
+		}
+		b.WriteString(p.tokens[i].Literal)
+	}
+	return b.String(), true
 }
 
 // parseFStringParts splits an f-string body into literal text and interpolated

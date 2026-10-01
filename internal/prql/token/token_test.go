@@ -77,18 +77,7 @@ func TestTokenString(t *testing.T) {
 
 func TestLookupKeyword(t *testing.T) {
 	keywords := []string{
-		"from",
-		"filter",
-		"select",
-		"derive",
-		"sort",
-		"take",
-		"join",
-		"create",
-		"insert",
-		"this",
-		"true",
-		// Recognized but not implemented.
+		// Declarations (recognized, not implemented).
 		"let",
 		"into",
 		"case",
@@ -96,13 +85,31 @@ func TestLookupKeyword(t *testing.T) {
 		"module",
 		"import",
 		"internal",
-		"loop",
-		"group",
-		"aggregate",
-		"window",
-		"append",
-		"remove",
-		"intersect",
+		// DDL/DML/admin extensions.
+		"create",
+		"drop",
+		"enum",
+		"type",
+		"table",
+		"index",
+		"on",
+		"primary_key",
+		"not_null",
+		"unique",
+		"insert",
+		"update",
+		"delete",
+		"begin",
+		"commit",
+		"rollback",
+		"flush",
+		"checkpoint",
+		// Literals and qualifiers.
+		"true",
+		"false",
+		"null",
+		"this",
+		"that",
 	}
 	for _, kw := range keywords {
 		if got := LookupKeyword(kw); got != TokenKeyword {
@@ -110,8 +117,13 @@ func TestLookupKeyword(t *testing.T) {
 		}
 	}
 
-	// Non-keywords are ordinary identifiers.
-	for _, id := range []string{"users", "id", "in", "and", "or", "not", "is", "as", "side"} {
+	// Transforms and the other non-keywords are ordinary identifiers.
+	identifiers := []string{
+		"users", "id", "in", "and", "or", "not", "is", "as", "side",
+		"from", "filter", "select", "derive", "sort", "take", "join",
+		"group", "aggregate", "window", "append", "remove", "intersect", "loop",
+	}
+	for _, id := range identifiers {
 		if got := LookupKeyword(id); got != TokenIdentifier {
 			t.Errorf("LookupKeyword(%q) = %v, want IDENT", id, got)
 		}

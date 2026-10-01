@@ -444,7 +444,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(s.Source.Source); err == nil {
+			if tbl, err := db.provider.GetTable(s.Source.SourceName()); err == nil {
 				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
 				tbl.ReadUnlock()
@@ -475,7 +475,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(s.Source.Source); err == nil {
+			if tbl, err := db.provider.GetTable(s.Source.SourceName()); err == nil {
 				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
 				tbl.ReadUnlock()

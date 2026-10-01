@@ -377,7 +377,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 }
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
-	table, err := e.Provider.GetTable(stmt.Source.Source)
+	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
+	if err != nil {
+		return 0, err
+	}
+	table, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
@@ -385,11 +389,11 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	// Validate target column names
 	for _, assign := range stmt.Assignments {
 		if !columnExists(table.Schema, assign.Name) {
-			return 0, fmt.Errorf("column %q not found in table %q", assign.Name, stmt.Source.Source)
+			return 0, fmt.Errorf("column %q not found in table %q", assign.Name, p.Source)
 		}
 	}
 
-	cols, err := e.schemaProvider().Schema(stmt.Source.Source)
+	cols, err := e.schemaProvider().Schema(p.Source)
 	if err != nil {
 		return 0, err
 	}
@@ -402,10 +406,6 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		resolvedAssigns[i] = ir.Assignment{Name: assign.Name, Value: v}
 	}
 
-	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
-	if err != nil {
-		return 0, err
-	}
 	plan, err := BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err
@@ -634,13 +634,17 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 }
 
 func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64, error) {
-	table, err := e.Provider.GetTable(stmt.Source.Source)
+	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
+	if err != nil {
+		return 0, err
+	}
+	table, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
 
 	// Unconditional delete
-	if len(stmt.Source.Transforms) == 0 {
+	if len(p.Transforms) == 0 {
 		table.WriteLock()
 		deleted := int64(len(table.Rows))
 		table.Rows = nil
@@ -680,10 +684,6 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	// Filtered delete
-	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
-	if err != nil {
-		return 0, err
-	}
 	plan, err := BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err

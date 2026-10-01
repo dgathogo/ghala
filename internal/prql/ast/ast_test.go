@@ -81,48 +81,24 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("call pos mismatch: %v", call.Pos())
 	}
 
-	// Transforms
-	filter := &FilterTransform{Predicate: bin, Position: pos}
-	filter.transformNode()
-	if filter.Pos() != pos {
-		t.Errorf("filter pos mismatch: %v", filter.Pos())
-	}
-
-	sel := &SelectTransform{Fields: []Assignment{{Value: ident}}, Position: pos}
-	sel.transformNode()
-	if sel.Pos() != pos {
-		t.Errorf("select pos mismatch: %v", sel.Pos())
-	}
-
-	derive := &DeriveTransform{Assignments: []Assignment{{Name: "x", Value: lit}}, Position: pos}
-	derive.transformNode()
-	if derive.Pos() != pos {
-		t.Errorf("derive pos mismatch: %v", derive.Pos())
-	}
-
-	sort := &SortTransform{Fields: []SortField{{Expr: ident, Desc: true}}, Position: pos}
-	sort.transformNode()
-	if sort.Pos() != pos {
-		t.Errorf("sort pos mismatch: %v", sort.Pos())
-	}
-
-	take := &TakeTransform{Limit: 10, Offset: 5, Position: pos}
-	take.transformNode()
-	if take.Pos() != pos {
-		t.Errorf("take pos mismatch: %v", take.Pos())
-	}
-
-	join := &JoinTransform{Table: "profiles", On: bin, Side: "left", Position: pos}
-	join.transformNode()
-	if join.Pos() != pos {
-		t.Errorf("join pos mismatch: %v", join.Pos())
-	}
-
-	// Statements
-	pipe := &PipelineStmt{Source: "users", Transforms: []Transform{filter, sel}, Position: pos}
+	// Pipeline: a sequence of call expressions.
+	fromCall := &CallExpr{Func: "from", Args: []CallArg{{Value: ident}}, Position: pos}
+	pipe := &PipelineStmt{Calls: []Expr{fromCall, call}, Position: pos}
 	pipe.statementNode()
 	if pipe.Pos() != pos {
 		t.Errorf("pipe pos mismatch: %v", pipe.Pos())
+	}
+	if pipe.SourceName() != "user" {
+		t.Errorf("SourceName: got %q, want %q", pipe.SourceName(), "user")
+	}
+	if !pipe.HasTransforms() {
+		t.Error("HasTransforms: got false, want true")
+	}
+
+	// A dotted source name is preserved.
+	dotted := &FieldAccessExpr{Parent: &IdentExpr{Name: "db", Position: pos}, Field: "users", Position: pos}
+	if got := dotted.DottedName(); got != "db.users" {
+		t.Errorf("DottedName: got %q, want %q", got, "db.users")
 	}
 
 	cEnum := &CreateEnumStmt{Name: "UserRole", Values: []string{"admin"}, Position: pos}

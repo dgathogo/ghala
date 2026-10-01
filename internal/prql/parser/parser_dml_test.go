@@ -81,11 +81,11 @@ func TestParseUpdatePipeline(t *testing.T) {
 		t.Fatalf("expected *ast.UpdateStmt, got %T", stmt)
 	}
 
-	if upd.Source.Source != "users" {
-		t.Errorf("got source table %q, want 'users'", upd.Source.Source)
+	if upd.Source.SourceName() != "users" {
+		t.Errorf("got source table %q, want 'users'", upd.Source.SourceName())
 	}
-	if len(upd.Source.Transforms) != 1 {
-		t.Fatalf("expected 1 filter transform in source, got %d", len(upd.Source.Transforms))
+	if !upd.Source.HasTransforms() {
+		t.Fatal("expected a filter transform in source")
 	}
 	if len(upd.Assignments) != 2 {
 		t.Fatalf("expected 2 assignments, got %d", len(upd.Assignments))
@@ -108,11 +108,11 @@ func TestParseDeletePipeline(t *testing.T) {
 		t.Fatalf("expected *ast.DeleteStmt, got %T", stmt)
 	}
 
-	if del.Source.Source != "users" {
-		t.Errorf("got source table %q, want 'users'", del.Source.Source)
+	if del.Source.SourceName() != "users" {
+		t.Errorf("got source table %q, want 'users'", del.Source.SourceName())
 	}
-	if len(del.Source.Transforms) != 1 {
-		t.Fatalf("expected 1 filter transform in source, got %d", len(del.Source.Transforms))
+	if !del.Source.HasTransforms() {
+		t.Fatal("expected a filter transform in source")
 	}
 
 	// Without filter (delete whole table)
@@ -122,7 +122,7 @@ func TestParseDeletePipeline(t *testing.T) {
 		t.Fatalf("unexpected error on unconditional delete: %v", err)
 	}
 	del2, ok := stmt2.(*ast.DeleteStmt)
-	if !ok || len(del2.Source.Transforms) != 0 {
+	if !ok || del2.Source.HasTransforms() {
 		t.Fatalf("expected delete without transforms, got %v", stmt2)
 	}
 }
@@ -188,7 +188,6 @@ func TestParseDMLErrors(t *testing.T) {
 		{"update missing assignments", "from users | update"},
 		{"update unclosed braces", "from users | update { status: 1"},
 		{"delete with unexpected trailing token", "from users | delete extra"},
-		{"unknown statement", "foo bar baz"},
 	}
 
 	for _, tt := range tests {
@@ -307,8 +306,10 @@ func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
 		}
 	}
 
-	// Non-separator tokens must be rejected, not silently dropped.
-	for _, input := range []string{"||", "| garbage"} {
+	// Non-separator tokens must be rejected, not silently dropped. (`garbage` on
+	// its own is a bare identifier — a valid pipeline element — and is rejected
+	// by sema, not the parser.)
+	for _, input := range []string{"||", "| )"} {
 		if _, err := ParseStatements(input); err == nil {
 			t.Errorf("ParseStatements(%q) expected error for non-separator token, got nil", input)
 		}

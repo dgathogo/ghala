@@ -174,34 +174,18 @@ func (t Type) String() string {
 	}
 }
 
-// keywords maps lowercased keywords to true.
+// keywords maps lowercased keywords to true. Transform names are not keywords;
+// they are resolved by name in sema.
 var keywords = map[string]bool{
-	// Pipeline transforms
-	"from":   true,
-	"filter": true,
-	"select": true,
-	"derive": true,
-	"sort":   true,
-	"take":   true,
-	"join":   true,
-	"on":     true,
-
-	// PRQL transforms & declarations — recognized, not implemented. The parser
-	// rejects them with a targeted error rather than a generic syntax error.
-	"group":     true,
-	"aggregate": true,
-	"window":    true,
-	"append":    true,
-	"remove":    true,
-	"intersect": true,
-	"loop":      true,
-	"let":       true,
-	"into":      true,
-	"case":      true,
-	"func":      true,
-	"module":    true,
-	"import":    true,
-	"internal":  true,
+	// PRQL declarations — recognized, not implemented. The parser rejects them
+	// with a targeted error rather than a generic syntax error.
+	"let":      true,
+	"into":     true,
+	"case":     true,
+	"func":     true,
+	"module":   true,
+	"import":   true,
+	"internal": true,
 
 	// DDL statements & attributes
 	"create":      true,
@@ -210,6 +194,7 @@ var keywords = map[string]bool{
 	"table":       true,
 	"index":       true,
 	"drop":        true,
+	"on":          true,
 	"primary_key": true,
 	"not_null":    true,
 	"unique":      true,

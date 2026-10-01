@@ -1,6 +1,10 @@
 package ast
 
-import "github.com/dgathogo/zenithdb/internal/prql/token"
+import (
+	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+)
 
 // Node is the root interface for all AST nodes.
 type Node interface {
@@ -17,12 +21,6 @@ type Expr interface {
 type Statement interface {
 	Node
 	statementNode()
-}
-
-// Transform represents an individual pipeline transform step.
-type Transform interface {
-	Node
-	transformNode()
 }
 
 // -------------------------------------------------------------------------
@@ -148,10 +146,40 @@ type FieldAccessExpr struct {
 func (e *FieldAccessExpr) Pos() token.Pos { return e.Position }
 func (e *FieldAccessExpr) exprNode()      {}
 
+// DottedName returns the dotted path of a field-access expression, e.g.
+// "db.schema.table".
+func (e *FieldAccessExpr) DottedName() string {
+	var parts []string
+	var cur Expr = e
+	for cur != nil {
+		switch x := cur.(type) {
+		case *FieldAccessExpr:
+			parts = append(parts, x.Field)
+			cur = x.Parent
+		case *IdentExpr:
+			parts = append(parts, x.Name)
+			cur = nil
+		default:
+			cur = nil
+		}
+	}
+	var b strings.Builder
+	for i := len(parts) - 1; i >= 0; i-- {
+		if i != len(parts)-1 {
+			b.WriteByte('.')
+		}
+		b.WriteString(parts[i])
+	}
+	return b.String()
+}
+
 // CallArg is a single argument in a function call. Name is empty for a
 // positional argument, or the parameter name for a named argument (`f k:v`).
+// Alias is the name bound to a positional argument (`f x = expr`), as in
+// `from e = employees` or `derive x = 5`; it is empty when there is none.
 type CallArg struct {
 	Name  string
+	Alias string
 	Value Expr
 }
 
@@ -167,97 +195,55 @@ func (e *CallExpr) Pos() token.Pos { return e.Position }
 func (e *CallExpr) exprNode()      {}
 
 // -------------------------------------------------------------------------
-// Pipeline Transform Nodes
+// Pipeline
 // -------------------------------------------------------------------------
 
-// PipelineStmt represents a full PRQL pipelined query. Exactly one of Source,
-// Relation, or Subquery is set: Source names a table (optionally aliased),
-// Relation holds the rows of an inline relation literal (`from [{a=1}, {a=2}]`),
-// and Subquery is a nested pipeline (`from (…)`).
+// PipelineStmt represents a full PRQL pipeline: a sequence of expressions
+// separated by pipes or newlines. Each element is normally a *CallExpr — the
+// first is `from`, which establishes the source relation, and the rest are
+// transforms.
 type PipelineStmt struct {
-	Source     string        // Starting table name (from <source>)
-	Alias      string        // Optional source alias (`from e = employees`); "" if none
-	Relation   []Expr        // Relation-literal rows (tuple literals); nil for a table source
-	Subquery   *PipelineStmt // Nested pipeline source; nil unless `from (…)`
-	Transforms []Transform   // Sequence of pipeline transforms
-	Position   token.Pos
+	Calls    []Expr
+	Position token.Pos
 }
 
 func (s *PipelineStmt) Pos() token.Pos { return s.Position }
 func (s *PipelineStmt) statementNode() {}
 
-// FilterTransform represents a `filter <predicate>` step.
-type FilterTransform struct {
-	Predicate Expr
-	Position  token.Pos
+// SourceName returns the name of the table a pipeline reads from, or "" when the
+// source is a relation literal or a subquery. It is a structural convenience for
+// consumers that need the source table without full semantic analysis.
+func (s *PipelineStmt) SourceName() string {
+	if len(s.Calls) == 0 {
+		return ""
+	}
+	call, ok := s.Calls[0].(*CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return ""
+	}
+	if strings.TrimPrefix(call.Func, "std.") != "from" {
+		return ""
+	}
+	switch v := call.Args[0].Value.(type) {
+	case *IdentExpr:
+		return v.Name
+	case *FieldAccessExpr:
+		return v.DottedName()
+	}
+	return ""
 }
 
-func (t *FilterTransform) Pos() token.Pos { return t.Position }
-func (t *FilterTransform) transformNode() {}
-
-// SelectTransform represents `select { … }` / `select name = expr` (inclusion)
-// or `select !{ … }` (exclusion).
-type SelectTransform struct {
-	Fields   []Assignment // inclusion fields; Name is the alias ("" to infer)
-	Exclude  bool         // true for `select !{ … }`
-	Excluded []string     // excluded column paths (dotted, may end in ".*")
-	Position token.Pos
+// HasTransforms reports whether a pipeline has any steps after the leading
+// `from`.
+func (s *PipelineStmt) HasTransforms() bool {
+	return len(s.Calls) > 1
 }
 
-func (t *SelectTransform) Pos() token.Pos { return t.Position }
-func (t *SelectTransform) transformNode() {}
-
-// Assignment represents a named expression in `derive { x = expr }`.
+// Assignment represents a named expression in a `derive`/`select`/`update`.
 type Assignment struct {
 	Name  string
 	Value Expr
 }
-
-// DeriveTransform represents a `derive { name = expr }` step.
-type DeriveTransform struct {
-	Assignments []Assignment
-	Position    token.Pos
-}
-
-func (t *DeriveTransform) Pos() token.Pos { return t.Position }
-func (t *DeriveTransform) transformNode() {}
-
-// SortField represents an ordering key and direction.
-type SortField struct {
-	Expr Expr
-	Desc bool
-}
-
-// SortTransform represents a `sort { field, -field }` step.
-type SortTransform struct {
-	Fields   []SortField
-	Position token.Pos
-}
-
-func (t *SortTransform) Pos() token.Pos { return t.Position }
-func (t *SortTransform) transformNode() {}
-
-// TakeTransform represents a `take <n>` step (limit/offset).
-type TakeTransform struct {
-	Limit    int64
-	Offset   int64
-	Position token.Pos
-}
-
-func (t *TakeTransform) Pos() token.Pos { return t.Position }
-func (t *TakeTransform) transformNode() {}
-
-// JoinTransform represents `join side:left rel (condition)`.
-type JoinTransform struct {
-	Table    string // relation name
-	Alias    string // optional alias (`p=positions`); "" if none
-	On       Expr   // condition; a literal `true` for a cross join
-	Side     string // "inner", "left", "right", "full"
-	Position token.Pos
-}
-
-func (t *JoinTransform) Pos() token.Pos { return t.Position }
-func (t *JoinTransform) transformNode() {}
 
 // -------------------------------------------------------------------------
 // Extended DDL Nodes

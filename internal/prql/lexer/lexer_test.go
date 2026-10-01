@@ -18,15 +18,15 @@ func TestLexerPipelineInline(t *testing.T) {
 		typ token.Type
 		lit string
 	}{
-		{token.TokenKeyword, "from"},
+		{token.TokenIdentifier, "from"},
 		{token.TokenIdentifier, "users"},
 		{token.TokenPipe, "|"},
-		{token.TokenKeyword, "filter"},
+		{token.TokenIdentifier, "filter"},
 		{token.TokenIdentifier, "status"},
 		{token.TokenEq, "=="},
 		{token.TokenString, "active"},
 		{token.TokenPipe, "|"},
-		{token.TokenKeyword, "select"},
+		{token.TokenIdentifier, "select"},
 		{token.TokenLBrace, "{"},
 		{token.TokenIdentifier, "id"},
 		{token.TokenComma, ","},
@@ -37,7 +37,7 @@ func TestLexerPipelineInline(t *testing.T) {
 		{token.TokenIdentifier, "city"},
 		{token.TokenRBrace, "}"},
 		{token.TokenPipe, "|"},
-		{token.TokenKeyword, "take"},
+		{token.TokenIdentifier, "take"},
 		{token.TokenNumber, "10"},
 	}
 
@@ -64,7 +64,7 @@ func TestLexerRange(t *testing.T) {
 		typ token.Type
 		lit string
 	}{
-		{token.TokenKeyword, "take"},
+		{token.TokenIdentifier, "take"},
 		{token.TokenNumber, "101"},
 		{token.TokenRange, ".."},
 		{token.TokenNumber, "110"},
@@ -213,11 +213,11 @@ func TestLexerPipelineMultiline(t *testing.T) {
 
 	// In multiline pipeline outside brackets, newlines separate transforms
 	expectedTypes := []token.Type{
-		token.TokenKeyword, token.TokenIdentifier, token.TokenNewline,
-		token.TokenKeyword, token.TokenIdentifier, token.TokenEq, token.TokenString, token.TokenNewline,
-		token.TokenKeyword, token.TokenLBrace, token.TokenIdentifier, token.TokenComma,
+		token.TokenIdentifier, token.TokenIdentifier, token.TokenNewline,
+		token.TokenIdentifier, token.TokenIdentifier, token.TokenEq, token.TokenString, token.TokenNewline,
+		token.TokenIdentifier, token.TokenLBrace, token.TokenIdentifier, token.TokenComma,
 		token.TokenIdentifier, token.TokenRBrace, token.TokenNewline,
-		token.TokenKeyword, token.TokenNumber,
+		token.TokenIdentifier, token.TokenNumber,
 	}
 
 	if len(tokens) != len(expectedTypes) {

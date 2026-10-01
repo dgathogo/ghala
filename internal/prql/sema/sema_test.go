@@ -676,3 +676,160 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveTakeRanges(t *testing.T) {
+	tests := []struct {
+		query  string
+		limit  int64
+		offset int64
+	}{
+		{"from users | take 10", 10, 0},
+		{"from users | take 101..110", 10, 100},
+		{"from users | take 5..", -1, 4},
+		{"from users | take ..10", 10, 0},
+		{"from users | take 1..1", 1, 0},
+	}
+	for _, tt := range tests {
+		p := resolve(t, tt.query)
+		take, ok := p.Transforms[0].(*ir.Take)
+		if !ok {
+			t.Fatalf("%q: transform 0 = %T, want *ir.Take", tt.query, p.Transforms[0])
+		}
+		if take.Limit != tt.limit || take.Offset != tt.offset {
+			t.Errorf("%q: take = {limit %d, offset %d}, want {limit %d, offset %d}",
+				tt.query, take.Limit, take.Offset, tt.limit, tt.offset)
+		}
+	}
+}
+
+func TestResolveTakeErrors(t *testing.T) {
+	for _, query := range []string{
+		"from users | take",
+		"from users | take abc",
+		"from users | take ..",
+		"from users | take 5..3",
+		"from users | take 0..5",
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		if _, err := Resolve(stmt, usersProvider()); err == nil {
+			t.Errorf("expected an error for %q", query)
+		}
+	}
+}
+
+func TestResolveUnknownTransform(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | foobar something`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = Resolve(stmt, usersProvider())
+	if err == nil || !strings.Contains(err.Error(), "unknown transform") {
+		t.Fatalf("err = %v, want an unknown-transform error", err)
+	}
+}
+
+func TestResolveUnimplementedTransforms(t *testing.T) {
+	for _, query := range []string{
+		`from users | group {id} (take 1)`,
+		`from users | aggregate {n = count this}`,
+		`from users | window (take 1)`,
+		`from users | append (from profiles)`,
+		`from users | remove (from profiles)`,
+		`from users | intersect (from profiles)`,
+		`from users | loop (take 1)`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		_, err = Resolve(stmt, usersProvider())
+		if err == nil || !strings.Contains(err.Error(), "not implemented") {
+			t.Errorf("%q: err = %v, want a 'not implemented' error", query, err)
+		}
+	}
+}
+
+func TestResolvePipelineMustStartWithFrom(t *testing.T) {
+	for _, query := range []string{`filter id == 1`, `users`} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		_, err = Resolve(stmt, usersProvider())
+		if err == nil || !strings.Contains(err.Error(), "must start with") {
+			t.Errorf("%q: err = %v, want a 'must start with' error", query, err)
+		}
+	}
+}
+
+func TestResolveStdFrom(t *testing.T) {
+	// `std.from` and `std.take` resolve to the same transforms as `from`/`take`.
+	p := resolve(t, `std.from users | std.take 5`)
+	if p.Source != "users" {
+		t.Errorf("source = %q, want users", p.Source)
+	}
+	if _, ok := p.Transforms[0].(*ir.Take); !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Take", p.Transforms[0])
+	}
+}
+
+func TestResolveFromArgErrors(t *testing.T) {
+	for _, query := range []string{
+		`from users extra`,
+		`from k:users`,
+		`from (1 + 2)`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		if _, err := Resolve(stmt, usersProvider()); err == nil {
+			t.Errorf("expected an error for %q", query)
+		}
+	}
+}
+
+func TestResolveDeriveAliasedArg(t *testing.T) {
+	// `derive total = id + 1` is an aliased positional argument, equivalent to
+	// `derive {total = id + 1}`.
+	p := resolve(t, `from users | derive total = id + 1`)
+	d, ok := p.Transforms[0].(*ir.Derive)
+	if !ok || len(d.Assignments) != 1 || d.Assignments[0].Name != "total" {
+		t.Fatalf("derive = %#v, want one assignment named total", p.Transforms[0])
+	}
+	if len(p.Columns) != 4 || p.Columns[3].Name != "total" {
+		t.Errorf("columns = %v, want total appended", p.Columns)
+	}
+}
+
+func TestResolveSortDescending(t *testing.T) {
+	p := resolve(t, `from users | sort {id, -name}`)
+	s, ok := p.Transforms[0].(*ir.Sort)
+	if !ok || len(s.Fields) != 2 {
+		t.Fatalf("sort = %#v, want 2 fields", p.Transforms[0])
+	}
+	if s.Fields[0].Desc {
+		t.Error("field 0: got DESC, want ASC")
+	}
+	if !s.Fields[1].Desc {
+		t.Error("field 1: got ASC, want DESC")
+	}
+}
+
+func TestResolveSelectExcludeErrors(t *testing.T) {
+	for _, query := range []string{
+		`from users | select !id`,
+		`from users | select !{x = id}`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		if _, err := Resolve(stmt, usersProvider()); err == nil {
+			t.Errorf("expected an error for %q", query)
+		}
+	}
+}

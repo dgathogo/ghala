@@ -64,7 +64,6 @@ type (
 	Node      = ast.Node
 	Expr      = ast.Expr
 	Statement = ast.Statement
-	Transform = ast.Transform
 )
 
 // AST expression nodes.
@@ -87,15 +86,8 @@ type (
 
 // AST pipeline nodes.
 type (
-	PipelineStmt    = ast.PipelineStmt
-	FilterTransform = ast.FilterTransform
-	SelectTransform = ast.SelectTransform
-	DeriveTransform = ast.DeriveTransform
-	Assignment      = ast.Assignment
-	SortTransform   = ast.SortTransform
-	SortField       = ast.SortField
-	TakeTransform   = ast.TakeTransform
-	JoinTransform   = ast.JoinTransform
+	PipelineStmt = ast.PipelineStmt
+	Assignment   = ast.Assignment
 )
 
 // AST DDL nodes.

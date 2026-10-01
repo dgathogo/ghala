@@ -53,10 +53,9 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 	return stmts, nil
 }
 
-// unimplementedKeyword returns a targeted error message for a PRQL keyword that
-// ZenithDB recognizes but does not implement, or "" if the keyword is not one of
-// them. Recognizing the keyword yields a precise "not implemented" error instead
-// of a generic syntax error.
+// unimplementedKeyword returns a targeted error message for a PRQL declaration
+// keyword that ZenithDB recognizes but does not implement, or "" if the keyword
+// is not one of them.
 func unimplementedKeyword(kw string) string {
 	switch kw {
 	case "let", "func", "module", "import", "internal":
@@ -65,8 +64,6 @@ func unimplementedKeyword(kw string) string {
 		return "`into` is not implemented"
 	case "case":
 		return "`case` expressions are not implemented"
-	case "group", "aggregate", "window", "append", "remove", "intersect", "loop":
-		return fmt.Sprintf("the %q transform is not implemented", kw)
 	}
 	return ""
 }
@@ -82,39 +79,35 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 	}
 
 	tok := p.cur()
-	if tok.Type != token.TokenKeyword {
-		return nil, &ParseError{
-			Pos: tok.Pos,
-			Msg: fmt.Sprintf("expected statement keyword, got %q", tok.Literal),
+	if tok.Type == token.TokenKeyword {
+		switch tok.Literal {
+		case "create", "drop":
+			return p.ParseDDL()
+		case "insert":
+			return p.parseInsert()
+		case "checkpoint":
+			return p.parseCheckpoint(), nil
+		case "flush":
+			return p.parseFlush(), nil
+		case "begin":
+			return p.parseBegin(), nil
+		case "commit":
+			return p.parseCommit(), nil
+		case "rollback":
+			return p.parseRollback(), nil
+		default:
+			if msg := unimplementedKeyword(tok.Literal); msg != "" {
+				return nil, &ParseError{Pos: tok.Pos, Msg: msg}
+			}
+			return nil, &ParseError{
+				Pos: tok.Pos,
+				Msg: fmt.Sprintf("unrecognized statement keyword %q", tok.Literal),
+			}
 		}
 	}
 
-	switch tok.Literal {
-	case "create", "drop":
-		return p.ParseDDL()
-	case "insert":
-		return p.parseInsert()
-	case "from":
-		return p.parseFromStatement()
-	case "checkpoint":
-		return p.parseCheckpoint(), nil
-	case "flush":
-		return p.parseFlush(), nil
-	case "begin":
-		return p.parseBegin(), nil
-	case "commit":
-		return p.parseCommit(), nil
-	case "rollback":
-		return p.parseRollback(), nil
-	default:
-		if msg := unimplementedKeyword(tok.Literal); msg != "" {
-			return nil, &ParseError{Pos: tok.Pos, Msg: msg}
-		}
-		return nil, &ParseError{
-			Pos: tok.Pos,
-			Msg: fmt.Sprintf("unrecognized statement keyword %q", tok.Literal),
-		}
-	}
+	// Anything else is a pipeline: a query, or a pipeline-driven DML statement.
+	return p.parseFromStatement()
 }
 
 // ParseDML parses an insert, update, or delete statement.
@@ -126,23 +119,15 @@ func (p *Parser) ParseDML() (ast.Statement, error) {
 	}
 
 	tok := p.cur()
-	if tok.Type != token.TokenKeyword {
-		return nil, &ParseError{
-			Pos: tok.Pos,
-			Msg: fmt.Sprintf("expected 'insert' or 'from', got %q", tok.Literal),
-		}
-	}
-
-	switch tok.Literal {
-	case "insert":
+	if tok.Type == token.TokenKeyword && tok.Literal == "insert" {
 		return p.parseInsert()
-	case "from":
+	}
+	if isIdentLike(tok) && tok.Literal == "from" {
 		return p.parseFromStatement()
-	default:
-		return nil, &ParseError{
-			Pos: tok.Pos,
-			Msg: fmt.Sprintf("expected 'insert' or 'from' for DML, got %q", tok.Literal),
-		}
+	}
+	return nil, &ParseError{
+		Pos: tok.Pos,
+		Msg: fmt.Sprintf("expected 'insert' or 'from' for DML, got %q", tok.Literal),
 	}
 }
 
@@ -239,70 +224,51 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 	return ast.RowValue{Fields: fields}, nil
 }
 
+// parseFromStatement parses a pipeline that may end in a DML transform
+// (`update`/`delete`). It returns an UpdateStmt/DeleteStmt in that case, and the
+// plain pipeline otherwise.
 func (p *Parser) parseFromStatement() (ast.Statement, error) {
-	startTok := p.cur()
-	p.advance() // consume 'from'
-
-	pipe := ast.PipelineStmt{Position: startTok.Pos}
-	if err := p.parsePipelineSource(&pipe); err != nil {
+	pipe, err := p.parsePipeline(token.TokenEOF, true)
+	if err != nil {
 		return nil, err
 	}
 
-	for {
-		hasSep := p.skipSeparators()
-		if p.cur().Type == token.TokenEOF {
-			break
-		}
-		if !hasSep {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: fmt.Sprintf("expected '|' or newline before %q", p.cur().Literal),
-			}
-		}
-
-		if p.cur().Type == token.TokenKeyword && p.cur().Literal == "update" {
-			updatePos := p.advance().Pos // consume 'update'
-			assignments, err := p.parseUpdateAssignments()
-			if err != nil {
-				return nil, err
-			}
-			p.skipSeparators()
-			if p.cur().Type != token.TokenEOF {
-				return nil, &ParseError{
-					Pos: p.cur().Pos,
-					Msg: fmt.Sprintf("unexpected token %q after update", p.cur().Literal),
-				}
-			}
-			return &ast.UpdateStmt{
-				Source:      pipe,
-				Assignments: assignments,
-				Position:    updatePos,
-			}, nil
-		}
-
-		if p.cur().Type == token.TokenKeyword && p.cur().Literal == "delete" {
-			deletePos := p.advance().Pos // consume 'delete'
-			p.skipSeparators()
-			if p.cur().Type != token.TokenEOF {
-				return nil, &ParseError{
-					Pos: p.cur().Pos,
-					Msg: fmt.Sprintf("unexpected token %q after delete", p.cur().Literal),
-				}
-			}
-			return &ast.DeleteStmt{
-				Source:   pipe,
-				Position: deletePos,
-			}, nil
-		}
-
-		transform, err := p.parseTransform()
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "update" {
+		updatePos := p.advance().Pos // consume 'update'
+		assignments, err := p.parseUpdateAssignments()
 		if err != nil {
 			return nil, err
 		}
-		pipe.Transforms = append(pipe.Transforms, transform)
+		p.skipSeparators()
+		if p.cur().Type != token.TokenEOF {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: fmt.Sprintf("unexpected token %q after update", p.cur().Literal),
+			}
+		}
+		return &ast.UpdateStmt{
+			Source:      *pipe,
+			Assignments: assignments,
+			Position:    updatePos,
+		}, nil
 	}
 
-	return &pipe, nil
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "delete" {
+		deletePos := p.advance().Pos // consume 'delete'
+		p.skipSeparators()
+		if p.cur().Type != token.TokenEOF {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: fmt.Sprintf("unexpected token %q after delete", p.cur().Literal),
+			}
+		}
+		return &ast.DeleteStmt{
+			Source:   *pipe,
+			Position: deletePos,
+		}, nil
+	}
+
+	return pipe, nil
 }
 
 func (p *Parser) parseUpdateAssignments() ([]ast.Assignment, error) {

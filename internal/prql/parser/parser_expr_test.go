@@ -612,7 +612,7 @@ func TestParseExprErrors(t *testing.T) {
 	}{
 		{"empty input", ""},
 		{"trailing binary op", "a +"},
-		{"consecutive binary ops", "a == == b"},
+		{"unary eq without operand", "=="},
 		{"unclosed parenthesis", "(a + b"},
 		{"trailing dot", "location."},
 		{"invalid dot target", "location.123"},

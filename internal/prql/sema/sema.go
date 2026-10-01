@@ -34,51 +34,32 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 	if provider == nil {
 		return nil, errors.New("sema: cannot resolve without a schema provider")
 	}
+	return resolvePipelineCalls(stmt.Calls, provider)
+}
 
-	var cols []ir.Column
-	var rel *ir.Relation
-	var sub *ir.Pipeline
-	sourceName := stmt.Source
-	switch {
-	case stmt.Relation != nil:
-		r, err := resolveRelation(stmt.Relation)
-		if err != nil {
-			return nil, err
-		}
-		rel = r
-		cols = r.Columns
-		sourceName = ""
-	case stmt.Subquery != nil:
-		inner, err := Resolve(stmt.Subquery, provider)
-		if err != nil {
-			return nil, err
-		}
-		sub = inner
-		cols = inner.Columns
-		sourceName = ""
-	default:
-		c, err := provider.Schema(stmt.Source)
-		if err != nil {
-			return nil, err
-		}
-		cols = c
-		// An alias (`from e = employees`) replaces the table name for qualified
-		// references; the planner still scans the real table.
-		if stmt.Alias != "" {
-			sourceName = stmt.Alias
-		}
+// resolvePipelineCalls lowers a flat list of pipeline calls into an IR pipeline.
+// The first call must be `from`, which establishes the source relation; the rest
+// are transforms resolved by name.
+func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeline, error) {
+	if len(calls) == 0 {
+		return nil, errors.New("sema: empty pipeline")
 	}
 
-	p := &ir.Pipeline{
-		Source:     stmt.Source,
-		Relation:   rel,
-		Subquery:   sub,
-		Transforms: make([]ir.Transform, 0, len(stmt.Transforms)),
+	fromCall, ok := calls[0].(*ast.CallExpr)
+	if !ok || normalizeFuncName(fromCall.Func) != "from" {
+		return nil, fmt.Errorf("sema: a pipeline must start with `from`, got %s", describeExpr(calls[0]))
 	}
-	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: cols}
+	p, scope, err := resolveFrom(fromCall, provider)
+	if err != nil {
+		return nil, err
+	}
 
-	for _, t := range stmt.Transforms {
-		rt, next, err := scope.resolveTransform(t)
+	for _, c := range calls[1:] {
+		call, ok := c.(*ast.CallExpr)
+		if !ok {
+			return nil, fmt.Errorf("sema: expected a transform call, got %s", describeExpr(c))
+		}
+		rt, next, err := scope.resolveCall(call)
 		if err != nil {
 			return nil, err
 		}
@@ -88,6 +69,119 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 
 	p.Columns = scope.columns
 	return p, nil
+}
+
+// resolveFrom lowers a `from` call into the source of an IR pipeline: a table
+// (optionally aliased), an inline relation literal, or a subquery.
+func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *scope, error) {
+	if len(call.Args) != 1 {
+		return nil, nil, fmt.Errorf("sema: `from` takes one argument, got %d", len(call.Args))
+	}
+	arg := call.Args[0]
+	if arg.Name != "" {
+		return nil, nil, fmt.Errorf("sema: `from` does not take a named argument %q", arg.Name)
+	}
+
+	p := &ir.Pipeline{}
+	var cols []ir.Column
+	sourceName := ""
+
+	switch v := arg.Value.(type) {
+	case *ast.ArrayExpr:
+		rel, err := resolveRelation(v.Items)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.Relation = rel
+		cols = rel.Columns
+
+	case *ast.CallExpr:
+		inner, err := flattenPipelineExpr(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		sub, err := resolvePipelineCalls(inner, provider)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.Subquery = sub
+		cols = sub.Columns
+
+	case *ast.IdentExpr:
+		p.Source = v.Name
+		sourceName = v.Name
+
+	case *ast.FieldAccessExpr:
+		p.Source = dottedPath(v)
+		sourceName = p.Source
+
+	default:
+		return nil, nil, fmt.Errorf(
+			"sema: `from` expects a table, relation literal, or subquery, got %s", describeExpr(arg.Value),
+		)
+	}
+
+	if p.Source != "" {
+		c, err := provider.Schema(p.Source)
+		if err != nil {
+			return nil, nil, err
+		}
+		cols = c
+		// An alias (`from e = employees`) replaces the table name for qualified
+		// references; the planner still scans the real table.
+		if arg.Alias != "" {
+			sourceName = arg.Alias
+		}
+	}
+
+	return p, &scope{provider: provider, columns: cols, source: sourceName, sourceCols: cols}, nil
+}
+
+// flattenPipelineExpr lowers a nested call chain — the result of parsing a
+// parenthesized pipeline such as `from (from x | take 1)` — into a flat list of
+// pipeline calls. The outermost call is the last transform, and its final
+// positional argument is the input pipeline.
+func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return nil, fmt.Errorf("sema: expected a pipeline, got %s", describeExpr(e))
+	}
+	if normalizeFuncName(call.Func) == "from" {
+		return []ast.Expr{call}, nil
+	}
+	if len(call.Args) == 0 {
+		return nil, fmt.Errorf("sema: transform %q requires an input relation", call.Func)
+	}
+	last := call.Args[len(call.Args)-1]
+	if last.Name != "" {
+		return nil, fmt.Errorf("sema: transform %q requires a positional input relation", call.Func)
+	}
+	inner, err := flattenPipelineExpr(last.Value)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := *call
+	trimmed.Args = call.Args[:len(call.Args)-1]
+	return append(inner, &trimmed), nil
+}
+
+// normalizeFuncName strips a leading `std.` namespace, so `std.from` and `from`
+// resolve to the same transform.
+func normalizeFuncName(name string) string {
+	return strings.TrimPrefix(name, "std.")
+}
+
+// describeExpr returns a short human-readable description of an expression for
+// error messages.
+func describeExpr(e ast.Expr) string {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return fmt.Sprintf("%q", ex.Name)
+	case *ast.CallExpr:
+		return fmt.Sprintf("call to %q", ex.Func)
+	default:
+		return fmt.Sprintf("%T", e)
+	}
 }
 
 // resolveRelation lowers an inline relation literal (`from [{a=1}, {a=2}]`) into
@@ -169,93 +263,316 @@ type scope struct {
 	thatOffset int         // index offset for `that.` into columns
 }
 
-func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) {
-	switch tr := t.(type) {
-	case *ast.FilterTransform:
-		pred, err := s.resolveExpr(tr.Predicate)
+// resolveCall resolves a transform call against the current scope, returning the
+// resolved transform and the scope for the next pipeline step.
+func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	switch normalizeFuncName(call.Func) {
+	case "filter":
+		return s.resolveFilter(call)
+	case "select":
+		return s.resolveSelect(call)
+	case "derive":
+		return s.resolveDerive(call)
+	case "sort":
+		return s.resolveSort(call)
+	case "take":
+		return s.resolveTake(call)
+	case "join":
+		return s.resolveJoin(call)
+	case "group", "aggregate", "window", "append", "remove", "intersect", "loop":
+		return nil, nil, fmt.Errorf("sema: the %q transform is not implemented", call.Func)
+	default:
+		return nil, nil, fmt.Errorf("sema: unknown transform %q", call.Func)
+	}
+}
+
+func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	if len(call.Args) != 1 {
+		return nil, nil, fmt.Errorf("sema: `filter` takes one argument, got %d", len(call.Args))
+	}
+	pred, err := s.resolveExpr(call.Args[0].Value)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &ir.Filter{Predicate: pred}, s, nil
+}
+
+func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	if len(call.Args) != 1 {
+		return nil, nil, fmt.Errorf("sema: `select` takes one argument, got %d", len(call.Args))
+	}
+	arg := call.Args[0]
+
+	// Exclusion form: `select !{ … }` is `!` applied to a tuple of column paths.
+	if un, ok := arg.Value.(*ast.UnaryExpr); ok && un.Op == token.TokenNot {
+		tup, ok := un.Expr.(*ast.TupleExpr)
+		if !ok {
+			return nil, nil, errors.New("sema: `select !` requires a tuple of column names")
+		}
+		excluded, err := exclusionPaths(tup)
 		if err != nil {
 			return nil, nil, err
 		}
-		return &ir.Filter{Predicate: pred}, s, nil
-
-	case *ast.SelectTransform:
-		if tr.Exclude {
-			return s.resolveSelectExclude(tr)
-		}
-		fields := make([]ir.Expr, len(tr.Fields))
-		names := make([]string, len(tr.Fields))
-		cols := make([]ir.Column, len(tr.Fields))
-		for i, f := range tr.Fields {
-			e, err := s.resolveExpr(f.Value)
-			if err != nil {
-				return nil, nil, err
-			}
-			name := f.Name
-			if name == "" {
-				name, err = s.inferName(f.Value)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			fields[i] = e
-			names[i] = name
-			cols[i] = columnFor(e, name)
-		}
-		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: cols}
-		return &ir.Select{Fields: fields, Names: names}, next, nil
-
-	case *ast.DeriveTransform:
-		assigns := make([]ir.Assignment, len(tr.Assignments))
-		cols := append([]ir.Column(nil), s.columns...)
-		for i, a := range tr.Assignments {
-			e, err := s.resolveExpr(a.Value)
-			if err != nil {
-				return nil, nil, err
-			}
-			assigns[i] = ir.Assignment{Name: a.Name, Value: e}
-			cols = append(cols, columnFor(e, a.Name))
-		}
-		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: s.sourceCols}
-		return &ir.Derive{Assignments: assigns}, next, nil
-
-	case *ast.SortTransform:
-		fields := make([]ir.SortField, len(tr.Fields))
-		for i, f := range tr.Fields {
-			e, err := s.resolveExpr(f.Expr)
-			if err != nil {
-				return nil, nil, err
-			}
-			fields[i] = ir.SortField{Expr: e, Desc: f.Desc}
-		}
-		return &ir.Sort{Fields: fields}, s, nil
-
-	case *ast.TakeTransform:
-		return &ir.Take{Limit: tr.Limit, Offset: tr.Offset}, s, nil
-
-	case *ast.JoinTransform:
-		return s.resolveJoin(tr)
-
-	default:
-		return nil, nil, fmt.Errorf("sema: unsupported transform %T", t)
+		return s.resolveSelectExclude(excluded)
 	}
+
+	assigns, err := assignmentsFromArgs(call.Args)
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := make([]ir.Expr, len(assigns))
+	names := make([]string, len(assigns))
+	cols := make([]ir.Column, len(assigns))
+	for i, a := range assigns {
+		e, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		name := a.Name
+		if name == "" {
+			name, err = s.inferName(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		fields[i] = e
+		names[i] = name
+		cols[i] = columnFor(e, name)
+	}
+	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: cols}
+	return &ir.Select{Fields: fields, Names: names}, next, nil
+}
+
+func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	assigns, err := assignmentsFromArgs(call.Args)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]ir.Assignment, len(assigns))
+	cols := append([]ir.Column(nil), s.columns...)
+	for i, a := range assigns {
+		e, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		out[i] = ir.Assignment{Name: a.Name, Value: e}
+		cols = append(cols, columnFor(e, a.Name))
+	}
+	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: s.sourceCols}
+	return &ir.Derive{Assignments: out}, next, nil
+}
+
+func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	exprs, err := fieldExprs(call.Args)
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := make([]ir.SortField, len(exprs))
+	for i, e := range exprs {
+		desc := false
+		if un, ok := e.(*ast.UnaryExpr); ok && un.Op == token.TokenMinus {
+			desc = true
+			e = un.Expr
+		}
+		r, err := s.resolveExpr(e)
+		if err != nil {
+			return nil, nil, err
+		}
+		fields[i] = ir.SortField{Expr: r, Desc: desc}
+	}
+	return &ir.Sort{Fields: fields}, s, nil
+}
+
+func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	if len(call.Args) != 1 {
+		return nil, nil, fmt.Errorf("sema: `take` takes one argument, got %d", len(call.Args))
+	}
+	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
+		t, err := takeRange(rng)
+		if err != nil {
+			return nil, nil, err
+		}
+		return t, s, nil
+	}
+	n, err := intLiteral(call.Args[0].Value)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n < 0 {
+		return nil, nil, fmt.Errorf("sema: take count must be non-negative, got %d", n)
+	}
+	return &ir.Take{Limit: n}, s, nil
+}
+
+// takeRange lowers a `take` range (`take start..end`) into an offset and a
+// limit. An open end yields Limit < 0 (unlimited).
+func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
+	start, hasStart, err := rangeBound(rng.Start)
+	if err != nil {
+		return nil, err
+	}
+	end, hasEnd, err := rangeBound(rng.End)
+	if err != nil {
+		return nil, err
+	}
+	if !hasStart && !hasEnd {
+		return nil, errors.New("sema: take range must have a start or an end")
+	}
+
+	offset := int64(0)
+	if hasStart {
+		if start < 1 {
+			return nil, fmt.Errorf("sema: take range start must be >= 1, got %d", start)
+		}
+		offset = start - 1
+	}
+	limit := int64(-1) // unlimited
+	if hasEnd {
+		if hasStart {
+			if end < start {
+				return nil, fmt.Errorf("sema: take range end %d is before start %d", end, start)
+			}
+			limit = end - start + 1
+		} else {
+			limit = end
+		}
+	}
+	return &ir.Take{Limit: limit, Offset: offset}, nil
+}
+
+// rangeBound reads an optional integer bound of a range.
+func rangeBound(e ast.Expr) (int64, bool, error) {
+	if e == nil {
+		return 0, false, nil
+	}
+	n, err := intLiteral(e)
+	if err != nil {
+		return 0, false, err
+	}
+	return n, true, nil
+}
+
+// intLiteral evaluates an expression that must be an integer literal.
+func intLiteral(e ast.Expr) (int64, error) {
+	lit, ok := e.(*ast.LiteralExpr)
+	if !ok || lit.Type != token.TokenNumber {
+		return 0, errors.New("sema: expected an integer literal")
+	}
+	clean := strings.ReplaceAll(lit.Value, "_", "")
+	n, err := strconv.ParseInt(clean, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("sema: expected an integer literal, got %q", lit.Value)
+	}
+	return n, nil
+}
+
+// assignmentsFromArgs extracts the assignments of a `select`/`derive` argument
+// list: a single tuple argument expands to its fields; otherwise each positional
+// argument is one assignment, named by its alias (empty to infer).
+func assignmentsFromArgs(args []ast.CallArg) ([]ast.Assignment, error) {
+	if len(args) == 1 {
+		if tup, ok := args[0].Value.(*ast.TupleExpr); ok {
+			out := make([]ast.Assignment, len(tup.Fields))
+			for i, f := range tup.Fields {
+				out[i] = ast.Assignment(f)
+			}
+			return out, nil
+		}
+	}
+	out := make([]ast.Assignment, len(args))
+	for i, a := range args {
+		if a.Name != "" {
+			return nil, fmt.Errorf("sema: unexpected named argument %q", a.Name)
+		}
+		out[i] = ast.Assignment{Name: a.Alias, Value: a.Value}
+	}
+	return out, nil
+}
+
+// fieldExprs flattens a transform's arguments into a list of field expressions:
+// a single tuple argument expands to its fields; otherwise each positional
+// argument is one field.
+func fieldExprs(args []ast.CallArg) ([]ast.Expr, error) {
+	if len(args) == 1 {
+		if tup, ok := args[0].Value.(*ast.TupleExpr); ok {
+			out := make([]ast.Expr, len(tup.Fields))
+			for i, f := range tup.Fields {
+				out[i] = f.Value
+			}
+			return out, nil
+		}
+	}
+	out := make([]ast.Expr, len(args))
+	for i, a := range args {
+		if a.Name != "" {
+			return nil, fmt.Errorf("sema: unexpected named argument %q", a.Name)
+		}
+		out[i] = a.Value
+	}
+	return out, nil
+}
+
+// exclusionPaths extracts the column paths of a `select !{ … }` tuple.
+func exclusionPaths(tup *ast.TupleExpr) ([]string, error) {
+	out := make([]string, len(tup.Fields))
+	for i, f := range tup.Fields {
+		if f.Name != "" {
+			return nil, errors.New("sema: `select !` fields must not be named")
+		}
+		p, err := exprName(f.Value)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = p
+	}
+	return out, nil
 }
 
 // resolveJoin resolves a join against the combined schema. The joined
 // relation's columns are prefixed with the relation's alias (or its table name
 // when unaliased), matching the executor's combined schema, so `on` and later
 // transforms can address them unambiguously.
-func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error) {
-	if tr.On == nil {
-		return nil, nil, errors.New("sema: join requires a condition")
+// resolveJoin resolves a `join` call against the combined schema. The joined
+// relation's columns are prefixed with the relation's alias (or its table name
+// when unaliased), matching the executor's combined schema, so the condition and
+// later transforms can address them unambiguously.
+func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	side := "inner"
+	var relArg, condArg *ast.CallArg
+	for i := range call.Args {
+		a := &call.Args[i]
+		switch {
+		case a.Name == "side":
+			id, ok := a.Value.(*ast.IdentExpr)
+			if !ok {
+				return nil, nil, errors.New("sema: join `side` must be an identifier")
+			}
+			side = id.Name
+		case a.Name != "":
+			return nil, nil, fmt.Errorf("sema: unknown join parameter %q", a.Name)
+		case relArg == nil:
+			relArg = a
+		case condArg == nil:
+			condArg = a
+		default:
+			return nil, nil, errors.New("sema: join takes a relation and a condition")
+		}
+	}
+	if relArg == nil || condArg == nil {
+		return nil, nil, errors.New("sema: join requires a relation and a condition")
 	}
 
-	inner, err := s.provider.Schema(tr.Table)
+	table, err := exprName(relArg.Value)
 	if err != nil {
 		return nil, nil, err
 	}
-	prefix := tr.Table
-	if tr.Alias != "" {
-		prefix = tr.Alias
+	inner, err := s.provider.Schema(table)
+	if err != nil {
+		return nil, nil, err
+	}
+	prefix := table
+	if relArg.Alias != "" {
+		prefix = relArg.Alias
 	}
 	prefixed := make([]ir.Column, len(inner))
 	for i, c := range inner {
@@ -278,23 +595,23 @@ func (s *scope) resolveJoin(tr *ast.JoinTransform) (ir.Transform, *scope, error)
 		thatCols:   inner,
 		thatOffset: len(s.columns),
 	}
-	on, err := onScope.resolveExpr(tr.On)
+	on, err := onScope.resolveExpr(condArg.Value)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	joined := &scope{provider: s.provider, columns: combined, source: s.source, sourceCols: s.sourceCols}
-	return &ir.Join{Table: tr.Table, Alias: tr.Alias, On: on, Side: tr.Side, Columns: prefixed}, joined, nil
+	return &ir.Join{Table: table, Alias: relArg.Alias, On: on, Side: side, Columns: prefixed}, joined, nil
 }
 
 // resolveSelectExclude resolves `select !{ … }`: it keeps every visible column
 // except those named in the exclusion list, projecting them in order.
-func (s *scope) resolveSelectExclude(tr *ast.SelectTransform) (ir.Transform, *scope, error) {
+func (s *scope) resolveSelectExclude(excluded []string) (ir.Transform, *scope, error) {
 	fields := make([]ir.Expr, 0, len(s.columns))
 	names := make([]string, 0, len(s.columns))
 	cols := make([]ir.Column, 0, len(s.columns))
 	for i, c := range s.columns {
-		if s.isExcluded(c.Name, tr.Excluded) {
+		if s.isExcluded(c.Name, excluded) {
 			continue
 		}
 		fields = append(fields, &ir.ColumnRef{Index: i, Name: c.Name, Type: c.Type})
@@ -364,6 +681,9 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveColumn(dottedPath(ex))
 
 	case *ast.UnaryExpr:
+		if ex.Op == token.TokenEq {
+			return s.resolveSelfEquality(ex)
+		}
 		sub, err := s.resolveExpr(ex.Expr)
 		if err != nil {
 			return nil, err
@@ -427,6 +747,24 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	default:
 		return nil, fmt.Errorf("sema: unsupported expression %T", e)
 	}
+}
+
+// resolveSelfEquality lowers PRQL's self-equality operator `==col` (used in join
+// conditions) into `this.col == that.col`.
+func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
+	path, err := exprName(ex.Expr)
+	if err != nil {
+		return nil, fmt.Errorf("sema: `==` expects a column name: %w", err)
+	}
+	left, err := s.resolveColumn("this." + path)
+	if err != nil {
+		return nil, err
+	}
+	right, err := s.resolveColumn("that." + path)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.Binary{Op: token.TokenEq, Left: left, Right: right, Type: ir.TypeBool}, nil
 }
 
 // resolveRange lowers a range literal `start..end`, resolving whichever bounds

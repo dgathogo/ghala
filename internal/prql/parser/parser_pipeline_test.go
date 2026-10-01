@@ -9,21 +9,59 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// Tests pipelined queries: from, filter, select, derive, sort, take, join
+// Tests pipelined queries: from, filter, select, derive, sort, take, join.
+//
+// A pipeline is a sequence of call expressions, so these tests assert on the
+// call shape rather than on dedicated transform nodes.
+
+// calls returns the pipeline's calls as *ast.CallExpr, failing if any element is
+// not a call.
+func calls(t *testing.T, stmt *ast.PipelineStmt) []*ast.CallExpr {
+	t.Helper()
+	out := make([]*ast.CallExpr, 0, len(stmt.Calls))
+	for i, c := range stmt.Calls {
+		call, ok := c.(*ast.CallExpr)
+		if !ok {
+			t.Fatalf("call %d = %T, want *ast.CallExpr", i, c)
+		}
+		out = append(out, call)
+	}
+	return out
+}
+
+// fromArg returns the single argument of the leading `from` call.
+func fromArg(t *testing.T, stmt *ast.PipelineStmt) ast.CallArg {
+	t.Helper()
+	cs := calls(t, stmt)
+	if len(cs) == 0 || cs[0].Func != "from" {
+		t.Fatalf("first call = %#v, want from", stmt.Calls)
+	}
+	if len(cs[0].Args) != 1 {
+		t.Fatalf("from args = %d, want 1", len(cs[0].Args))
+	}
+	return cs[0].Args[0]
+}
 
 func TestParseSubquery(t *testing.T) {
 	stmt, err := ParsePipeline("from (from employees | filter active == true) | select { id }")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Subquery == nil {
-		t.Fatal("expected a subquery source")
+	arg := fromArg(t, stmt)
+	sub, ok := arg.Value.(*ast.CallExpr)
+	if !ok {
+		t.Fatalf("from arg = %T, want a subquery call", arg.Value)
 	}
-	if stmt.Subquery.Source != "employees" || len(stmt.Subquery.Transforms) != 1 {
-		t.Errorf("inner = %#v, want employees with 1 transform", stmt.Subquery)
+	// The subquery is the nested call chain `filter(active == true, from(employees))`.
+	if sub.Func != "filter" {
+		t.Fatalf("subquery head = %q, want filter", sub.Func)
 	}
-	if len(stmt.Transforms) != 1 {
-		t.Errorf("outer transforms = %d, want 1", len(stmt.Transforms))
+	inner, ok := sub.Args[len(sub.Args)-1].Value.(*ast.CallExpr)
+	if !ok || inner.Func != "from" {
+		t.Fatalf("subquery input = %#v, want from(employees)", sub.Args)
+	}
+	if len(stmt.Calls) != 2 {
+		t.Errorf("outer calls = %d, want 2", len(stmt.Calls))
 	}
 
 	// Deep nesting is bounded rather than overflowing the stack.
@@ -41,14 +79,22 @@ func TestParseRelationLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Source != "" || len(stmt.Relation) != 2 {
-		t.Fatalf("got source=%q relation=%d, want an empty source and 2 rows", stmt.Source, len(stmt.Relation))
+	arg := fromArg(t, stmt)
+	arr, ok := arg.Value.(*ast.ArrayExpr)
+	if !ok {
+		t.Fatalf("from arg = %T, want *ast.ArrayExpr", arg.Value)
 	}
-	if _, ok := stmt.Relation[0].(*ast.TupleExpr); !ok {
-		t.Errorf("row 0 = %T, want *ast.TupleExpr", stmt.Relation[0])
+	if len(arr.Items) != 2 {
+		t.Fatalf("relation rows = %d, want 2", len(arr.Items))
 	}
-	if len(stmt.Transforms) != 1 {
-		t.Errorf("got %d transforms, want 1", len(stmt.Transforms))
+	if _, ok := arr.Items[0].(*ast.TupleExpr); !ok {
+		t.Errorf("row 0 = %T, want *ast.TupleExpr", arr.Items[0])
+	}
+	if stmt.SourceName() != "" {
+		t.Errorf("SourceName = %q, want empty", stmt.SourceName())
+	}
+	if len(stmt.Calls) != 2 {
+		t.Errorf("calls = %d, want 2", len(stmt.Calls))
 	}
 }
 
@@ -57,8 +103,12 @@ func TestParseFromAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Source != "employees" || stmt.Alias != "e" {
-		t.Errorf("got source=%q alias=%q, want employees/e", stmt.Source, stmt.Alias)
+	arg := fromArg(t, stmt)
+	if arg.Alias != "e" {
+		t.Errorf("alias = %q, want e", arg.Alias)
+	}
+	if stmt.SourceName() != "employees" {
+		t.Errorf("SourceName = %q, want employees", stmt.SourceName())
 	}
 
 	// No alias leaves Alias empty.
@@ -66,8 +116,23 @@ func TestParseFromAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Source != "employees" || stmt.Alias != "" {
-		t.Errorf("got source=%q alias=%q, want employees/\"\"", stmt.Source, stmt.Alias)
+	if arg := fromArg(t, stmt); arg.Alias != "" {
+		t.Errorf("alias = %q, want empty", arg.Alias)
+	}
+}
+
+func TestParseStdFrom(t *testing.T) {
+	// `std.from` is the same function as `from`, resolved by name in sema.
+	stmt, err := ParsePipeline("std.from users | std.take 5")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	cs := calls(t, stmt)
+	if cs[0].Func != "std.from" || cs[1].Func != "std.take" {
+		t.Fatalf("calls = %q, %q; want std.from, std.take", cs[0].Func, cs[1].Func)
+	}
+	if stmt.SourceName() != "users" {
+		t.Errorf("SourceName = %q, want users", stmt.SourceName())
 	}
 }
 
@@ -76,19 +141,24 @@ func TestParseQuotedIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Source != "my table" {
-		t.Errorf("source: got %q, want %q", stmt.Source, "my table")
+	if stmt.SourceName() != "my table" {
+		t.Errorf("source: got %q, want %q", stmt.SourceName(), "my table")
 	}
-	if len(stmt.Transforms) != 1 {
-		t.Fatalf("got %d transforms, want 1", len(stmt.Transforms))
+	cs := calls(t, stmt)
+	if len(cs) != 2 {
+		t.Fatalf("calls = %d, want 2", len(cs))
 	}
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || len(sel.Fields) != 2 {
-		t.Fatalf("got %#v, want a select with 2 fields", stmt.Transforms[0])
+	sel := cs[1]
+	if sel.Func != "select" || len(sel.Args) != 1 {
+		t.Fatalf("select = %#v", sel)
 	}
-	first, ok := sel.Fields[0].Value.(*ast.IdentExpr)
+	tup, ok := sel.Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 2 {
+		t.Fatalf("select arg = %#v, want a 2-field tuple", sel.Args[0].Value)
+	}
+	first, ok := tup.Fields[0].Value.(*ast.IdentExpr)
 	if !ok || first.Name != "first name" {
-		t.Errorf("field 0: got %#v, want ident %q", sel.Fields[0].Value, "first name")
+		t.Errorf("field 0: got %#v, want ident %q", tup.Fields[0].Value, "first name")
 	}
 }
 
@@ -99,39 +169,39 @@ func TestParsePipelineBasic(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if stmt.Source != "users" {
-		t.Errorf("got source %q, want 'users'", stmt.Source)
+	if stmt.SourceName() != "users" {
+		t.Errorf("got source %q, want 'users'", stmt.SourceName())
 	}
-	if len(stmt.Transforms) != 3 {
-		t.Fatalf("expected 3 transforms, got %d", len(stmt.Transforms))
+	cs := calls(t, stmt)
+	if len(cs) != 4 {
+		t.Fatalf("expected 4 calls, got %d", len(cs))
 	}
 
-	// ast.Transform 0: Filter
-	filter, ok := stmt.Transforms[0].(*ast.FilterTransform)
-	if !ok {
-		t.Fatalf("expected ast.FilterTransform, got %T", stmt.Transforms[0])
+	// Call 1: filter
+	if cs[1].Func != "filter" || len(cs[1].Args) != 1 {
+		t.Fatalf("filter call = %#v", cs[1])
 	}
-	bin, ok := filter.Predicate.(*ast.BinaryExpr)
+	bin, ok := cs[1].Args[0].Value.(*ast.BinaryExpr)
 	if !ok || bin.Op != token.TokenEq {
-		t.Errorf("expected == predicate, got %v", filter.Predicate)
+		t.Errorf("expected == predicate, got %#v", cs[1].Args[0].Value)
 	}
 
-	// ast.Transform 1: Select
-	sel, ok := stmt.Transforms[1].(*ast.SelectTransform)
-	if !ok {
-		t.Fatalf("expected ast.SelectTransform, got %T", stmt.Transforms[1])
+	// Call 2: select
+	if cs[2].Func != "select" {
+		t.Fatalf("select call = %#v", cs[2])
 	}
-	if len(sel.Fields) != 3 {
-		t.Errorf("expected 3 select fields, got %d", len(sel.Fields))
+	tup, ok := cs[2].Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 3 {
+		t.Errorf("expected 3 select fields, got %#v", cs[2].Args[0].Value)
 	}
 
-	// ast.Transform 2: Take
-	take, ok := stmt.Transforms[2].(*ast.TakeTransform)
-	if !ok {
-		t.Fatalf("expected ast.TakeTransform, got %T", stmt.Transforms[2])
+	// Call 3: take
+	if cs[3].Func != "take" || len(cs[3].Args) != 1 {
+		t.Fatalf("take call = %#v", cs[3])
 	}
-	if take.Limit != 10 {
-		t.Errorf("expected limit 10, got %d", take.Limit)
+	lit, ok := cs[3].Args[0].Value.(*ast.LiteralExpr)
+	if !ok || lit.Value != "10" {
+		t.Errorf("take arg = %#v, want literal 10", cs[3].Args[0].Value)
 	}
 }
 
@@ -147,11 +217,11 @@ take 20
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if stmt.Source != "information_schema.tables" {
-		t.Errorf("got source %q, want 'information_schema.tables'", stmt.Source)
+	if stmt.SourceName() != "information_schema.tables" {
+		t.Errorf("got source %q, want 'information_schema.tables'", stmt.SourceName())
 	}
-	if len(stmt.Transforms) != 3 {
-		t.Fatalf("expected 3 transforms, got %d", len(stmt.Transforms))
+	if got := len(stmt.Calls); got != 4 {
+		t.Fatalf("expected 4 calls, got %d", got)
 	}
 }
 
@@ -167,63 +237,76 @@ take 5
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(stmt.Transforms) != 3 {
-		t.Fatalf("expected 3 transforms, got %d", len(stmt.Transforms))
+	cs := calls(t, stmt)
+	if len(cs) != 4 {
+		t.Fatalf("expected 4 calls, got %d", len(cs))
 	}
 
 	// Derive
-	derive, ok := stmt.Transforms[0].(*ast.DeriveTransform)
-	if !ok {
-		t.Fatalf("expected ast.DeriveTransform, got %T", stmt.Transforms[0])
+	derive := cs[1]
+	if derive.Func != "derive" {
+		t.Fatalf("derive call = %#v", derive)
 	}
-	if len(derive.Assignments) != 2 {
-		t.Fatalf("expected 2 assignments, got %d", len(derive.Assignments))
+	tup, ok := derive.Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 2 {
+		t.Fatalf("derive arg = %#v, want a 2-field tuple", derive.Args[0].Value)
 	}
-	if derive.Assignments[0].Name != "total" || derive.Assignments[1].Name != "discounted" {
-		t.Errorf("assignments mismatch: %v", derive.Assignments)
+	if tup.Fields[0].Name != "total" || tup.Fields[1].Name != "discounted" {
+		t.Errorf("assignments mismatch: %v", tup.Fields)
 	}
 
-	// Sort
-	sort, ok := stmt.Transforms[1].(*ast.SortTransform)
-	if !ok {
-		t.Fatalf("expected ast.SortTransform, got %T", stmt.Transforms[1])
+	// Sort: a leading `-` is a unary negation, interpreted as descending by sema.
+	sort := cs[2]
+	if sort.Func != "sort" {
+		t.Fatalf("sort call = %#v", sort)
 	}
-	if len(sort.Fields) != 2 {
-		t.Fatalf("expected 2 sort fields, got %d", len(sort.Fields))
+	st, ok := sort.Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(st.Fields) != 2 {
+		t.Fatalf("sort arg = %#v, want a 2-field tuple", sort.Args[0].Value)
 	}
-	if sort.Fields[0].Desc {
-		t.Errorf("expected sort.Fields[0] ASC, got DESC")
+	if _, ok := st.Fields[0].Value.(*ast.UnaryExpr); ok {
+		t.Errorf("expected sort field 0 ASC, got a unary negation")
 	}
-	if !sort.Fields[1].Desc {
-		t.Errorf("expected sort.Fields[1] DESC, got ASC")
+	un, ok := st.Fields[1].Value.(*ast.UnaryExpr)
+	if !ok || un.Op != token.TokenMinus {
+		t.Errorf("expected sort field 1 DESC (unary -), got %#v", st.Fields[1].Value)
 	}
 }
 
 func TestParsePipelineSingleItems(t *testing.T) {
-	// Single field select and single derive without braces
-	input := `from users | select id | derive total = price * 2 | sort -age | take 1`
+	// Single field select and single derive without braces.
+	input := `from users | select id | derive total = price * 2 | sort {-age} | take 1`
 	stmt, err := ParsePipeline(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(stmt.Transforms) != 4 {
-		t.Fatalf("expected 4 transforms, got %d", len(stmt.Transforms))
+	cs := calls(t, stmt)
+	if len(cs) != 5 {
+		t.Fatalf("expected 5 calls, got %d", len(cs))
 	}
 
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || len(sel.Fields) != 1 {
-		t.Fatalf("select transform mismatch: %v", stmt.Transforms[0])
+	if cs[1].Func != "select" || len(cs[1].Args) != 1 {
+		t.Fatalf("select call = %#v", cs[1])
+	}
+	if _, ok := cs[1].Args[0].Value.(*ast.IdentExpr); !ok {
+		t.Errorf("select arg = %#v, want an identifier", cs[1].Args[0].Value)
 	}
 
-	derive, ok := stmt.Transforms[1].(*ast.DeriveTransform)
-	if !ok || len(derive.Assignments) != 1 || derive.Assignments[0].Name != "total" {
-		t.Fatalf("derive transform mismatch: %v", stmt.Transforms[1])
+	if cs[2].Func != "derive" || cs[2].Args[0].Alias != "total" {
+		t.Fatalf("derive call = %#v, want alias total", cs[2])
 	}
 
-	sort, ok := stmt.Transforms[2].(*ast.SortTransform)
-	if !ok || len(sort.Fields) != 1 || !sort.Fields[0].Desc {
-		t.Fatalf("sort transform mismatch: %v", stmt.Transforms[2])
+	if cs[3].Func != "sort" {
+		t.Fatalf("sort call = %#v", cs[3])
+	}
+	tup, ok := cs[3].Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 1 {
+		t.Fatalf("sort arg = %#v, want a 1-field tuple", cs[3].Args[0].Value)
+	}
+	un, ok := tup.Fields[0].Value.(*ast.UnaryExpr)
+	if !ok || un.Op != token.TokenMinus {
+		t.Fatalf("sort field = %#v, want a unary negation", tup.Fields[0].Value)
 	}
 }
 
@@ -232,15 +315,20 @@ func TestParsePipelineSelectAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || sel.Exclude || len(sel.Fields) != 2 {
-		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	sel := cs[1]
+	if sel.Func != "select" {
+		t.Fatalf("select call = %#v", sel)
 	}
-	if sel.Fields[0].Name != "full_name" {
-		t.Errorf("field 0 alias = %q, want full_name", sel.Fields[0].Name)
+	tup, ok := sel.Args[0].Value.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 2 {
+		t.Fatalf("select arg = %#v, want a 2-field tuple", sel.Args[0].Value)
 	}
-	if sel.Fields[1].Name != "" {
-		t.Errorf("field 1 alias = %q, want empty", sel.Fields[1].Name)
+	if tup.Fields[0].Name != "full_name" {
+		t.Errorf("field 0 alias = %q, want full_name", tup.Fields[0].Name)
+	}
+	if tup.Fields[1].Name != "" {
+		t.Errorf("field 1 alias = %q, want empty", tup.Fields[1].Name)
 	}
 }
 
@@ -249,18 +337,27 @@ func TestParsePipelineSelectExclude(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || !sel.Exclude {
-		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	sel := cs[1]
+	if sel.Func != "select" || len(sel.Args) != 1 {
+		t.Fatalf("select call = %#v", sel)
 	}
-	want := []string{"name", "location.zip", "orders.*"}
-	if len(sel.Excluded) != len(want) {
-		t.Fatalf("excluded = %v, want %v", sel.Excluded, want)
+	un, ok := sel.Args[0].Value.(*ast.UnaryExpr)
+	if !ok || un.Op != token.TokenNot {
+		t.Fatalf("select arg = %#v, want a NOT unary", sel.Args[0].Value)
 	}
-	for i, w := range want {
-		if sel.Excluded[i] != w {
-			t.Errorf("excluded[%d] = %q, want %q", i, sel.Excluded[i], w)
-		}
+	tup, ok := un.Expr.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) != 3 {
+		t.Fatalf("exclusion tuple = %#v, want 3 fields", un.Expr)
+	}
+	if id, ok := tup.Fields[0].Value.(*ast.IdentExpr); !ok || id.Name != "name" {
+		t.Errorf("excluded[0] = %#v, want name", tup.Fields[0].Value)
+	}
+	if fa, ok := tup.Fields[1].Value.(*ast.FieldAccessExpr); !ok || fa.DottedName() != "location.zip" {
+		t.Errorf("excluded[1] = %#v, want location.zip", tup.Fields[1].Value)
+	}
+	if fa, ok := tup.Fields[2].Value.(*ast.FieldAccessExpr); !ok || fa.DottedName() != "orders.*" {
+		t.Errorf("excluded[2] = %#v, want orders.*", tup.Fields[2].Value)
 	}
 }
 
@@ -270,40 +367,45 @@ func TestParsePipelineSelectNotExpr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || sel.Exclude || len(sel.Fields) != 1 {
-		t.Fatalf("select transform mismatch: %#v", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	sel := cs[1]
+	if sel.Func != "select" || len(sel.Args) != 1 {
+		t.Fatalf("select call = %#v", sel)
 	}
-	un, ok := sel.Fields[0].Value.(*ast.UnaryExpr)
+	un, ok := sel.Args[0].Value.(*ast.UnaryExpr)
 	if !ok || un.Op != token.TokenNot {
-		t.Fatalf("field value = %#v, want a NOT unary expression", sel.Fields[0].Value)
+		t.Fatalf("select arg = %#v, want a NOT unary", sel.Args[0].Value)
+	}
+	if _, ok := un.Expr.(*ast.IdentExpr); !ok {
+		t.Errorf("NOT operand = %#v, want an identifier", un.Expr)
 	}
 }
 
 func TestParsePipelineTakeRanges(t *testing.T) {
+	// The parser only recognizes the shape; the offset/limit arithmetic lives in
+	// sema.
 	tests := []struct {
-		input  string
-		limit  int64
-		offset int64
+		input   string
+		isRange bool
 	}{
-		{"from t | take 10", 10, 0},
-		{"from t | take 101..110", 10, 100},
-		{"from t | take 5..", -1, 4},
-		{"from t | take ..10", 10, 0},
-		{"from t | take 1..1", 1, 0},
+		{"from t | take 10", false},
+		{"from t | take 101..110", true},
+		{"from t | take 5..", true},
+		{"from t | take ..10", true},
+		{"from t | take 1..1", true},
 	}
 	for _, tt := range tests {
 		stmt, err := ParsePipeline(tt.input)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tt.input, err)
 		}
-		take, ok := stmt.Transforms[0].(*ast.TakeTransform)
-		if !ok {
-			t.Fatalf("%q: transform 0 = %T, want *ast.TakeTransform", tt.input, stmt.Transforms[0])
+		cs := calls(t, stmt)
+		if cs[1].Func != "take" || len(cs[1].Args) != 1 {
+			t.Fatalf("%q: take call = %#v", tt.input, cs[1])
 		}
-		if take.Limit != tt.limit || take.Offset != tt.offset {
-			t.Errorf("%q: take = {limit %d, offset %d}, want {limit %d, offset %d}",
-				tt.input, take.Limit, take.Offset, tt.limit, tt.offset)
+		_, isRange := cs[1].Args[0].Value.(*ast.RangeExpr)
+		if isRange != tt.isRange {
+			t.Errorf("%q: take arg = %T, isRange = %v, want %v", tt.input, cs[1].Args[0].Value, isRange, tt.isRange)
 		}
 	}
 }
@@ -314,7 +416,7 @@ func TestParsePipelinePrqlHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if stmt.Source != "users" || len(stmt.Transforms) != 1 {
+	if stmt.SourceName() != "users" || len(stmt.Calls) != 2 {
 		t.Fatalf("stmt = %#v, want `from users | take 5`", stmt)
 	}
 
@@ -333,13 +435,14 @@ func TestParsePipelineLineWrap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	sel, ok := stmt.Transforms[0].(*ast.SelectTransform)
-	if !ok || len(sel.Fields) != 1 || sel.Fields[0].Name != "x" {
-		t.Fatalf("select mismatch: %#v", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	sel := cs[1]
+	if sel.Func != "select" || len(sel.Args) != 1 || sel.Args[0].Alias != "x" {
+		t.Fatalf("select call = %#v", sel)
 	}
-	bin, ok := sel.Fields[0].Value.(*ast.BinaryExpr)
+	bin, ok := sel.Args[0].Value.(*ast.BinaryExpr)
 	if !ok || bin.Op != token.TokenOr {
-		t.Fatalf("value = %#v, want a `||` binary", sel.Fields[0].Value)
+		t.Fatalf("value = %#v, want a `||` binary", sel.Args[0].Value)
 	}
 }
 
@@ -354,22 +457,29 @@ select { id, name, profiles.bio }
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(stmt.Transforms) != 2 {
-		t.Fatalf("expected 2 transforms, got %d", len(stmt.Transforms))
+	cs := calls(t, stmt)
+	if len(cs) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(cs))
 	}
 
-	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
-	if !ok {
-		t.Fatalf("expected ast.JoinTransform, got %T", stmt.Transforms[0])
+	join := cs[1]
+	if join.Func != "join" {
+		t.Fatalf("join call = %#v", join)
 	}
-	if join.Table != "profiles" {
-		t.Errorf("got join table %q, want 'profiles'", join.Table)
+	if len(join.Args) != 3 {
+		t.Fatalf("join args = %d, want 3", len(join.Args))
 	}
-	if join.Side != "left" {
-		t.Errorf("got join side %q, want 'left'", join.Side)
+	if join.Args[0].Name != "side" {
+		t.Errorf("join arg 0 = %#v, want side", join.Args[0])
 	}
-	if join.On == nil {
-		t.Errorf("expected join on predicate, got nil")
+	if id, ok := join.Args[0].Value.(*ast.IdentExpr); !ok || id.Name != "left" {
+		t.Errorf("join side = %#v, want left", join.Args[0].Value)
+	}
+	if id, ok := join.Args[1].Value.(*ast.IdentExpr); !ok || id.Name != "profiles" {
+		t.Errorf("join relation = %#v, want profiles", join.Args[1].Value)
+	}
+	if _, ok := join.Args[2].Value.(*ast.BinaryExpr); !ok {
+		t.Errorf("join condition = %#v, want a binary expression", join.Args[2].Value)
 	}
 }
 
@@ -378,12 +488,16 @@ func TestParsePipelineJoinAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
-	if !ok {
-		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	join := cs[1]
+	if join.Func != "join" || len(join.Args) != 3 {
+		t.Fatalf("join call = %#v", join)
 	}
-	if join.Table != "profiles" || join.Alias != "p" || join.Side != "left" {
-		t.Errorf("join = %#v, want profiles/p/left", join)
+	if join.Args[1].Alias != "p" {
+		t.Errorf("join relation alias = %q, want p", join.Args[1].Alias)
+	}
+	if id, ok := join.Args[1].Value.(*ast.IdentExpr); !ok || id.Name != "profiles" {
+		t.Errorf("join relation = %#v, want profiles", join.Args[1].Value)
 	}
 }
 
@@ -392,27 +506,17 @@ func TestParsePipelineJoinSelfEquality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
-	if !ok {
-		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	join := cs[1]
+	if join.Func != "join" || len(join.Args) != 2 {
+		t.Fatalf("join call = %#v", join)
 	}
-	bin, ok := join.On.(*ast.BinaryExpr)
-	if !ok || bin.Op != token.TokenEq {
-		t.Fatalf("expected `==` BinaryExpr, got %T", join.On)
+	un, ok := join.Args[1].Value.(*ast.UnaryExpr)
+	if !ok || un.Op != token.TokenEq {
+		t.Fatalf("join condition = %#v, want a self-equality unary", join.Args[1].Value)
 	}
-	left, ok := bin.Left.(*ast.FieldAccessExpr)
-	if !ok || left.Field != "user_id" {
-		t.Fatalf("left = %#v, want this.user_id", bin.Left)
-	}
-	if parent, ok := left.Parent.(*ast.IdentExpr); !ok || parent.Name != "this" {
-		t.Errorf("left parent = %#v, want this", left.Parent)
-	}
-	right, ok := bin.Right.(*ast.FieldAccessExpr)
-	if !ok || right.Field != "user_id" {
-		t.Fatalf("right = %#v, want that.user_id", bin.Right)
-	}
-	if parent, ok := right.Parent.(*ast.IdentExpr); !ok || parent.Name != "that" {
-		t.Errorf("right parent = %#v, want that", right.Parent)
+	if id, ok := un.Expr.(*ast.IdentExpr); !ok || id.Name != "user_id" {
+		t.Errorf("self-equality operand = %#v, want user_id", un.Expr)
 	}
 }
 
@@ -421,13 +525,14 @@ func TestParsePipelineJoinCross(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
-	if !ok {
-		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	join := cs[1]
+	if join.Func != "join" || len(join.Args) != 2 {
+		t.Fatalf("join call = %#v", join)
 	}
-	lit, ok := join.On.(*ast.LiteralExpr)
+	lit, ok := join.Args[1].Value.(*ast.LiteralExpr)
 	if !ok || lit.Value != "true" {
-		t.Fatalf("expected literal true condition, got %#v", join.On)
+		t.Fatalf("expected literal true condition, got %#v", join.Args[1].Value)
 	}
 }
 
@@ -437,14 +542,14 @@ func TestParsePipelineJoinThisThat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	join, ok := stmt.Transforms[0].(*ast.JoinTransform)
-	if !ok {
-		t.Fatalf("expected JoinTransform, got %T", stmt.Transforms[0])
+	cs := calls(t, stmt)
+	join := cs[1]
+	if join.Func != "join" || len(join.Args) != 3 {
+		t.Fatalf("join call = %#v", join)
 	}
-	bin, ok := join.On.(*ast.BinaryExpr)
+	bin, ok := join.Args[2].Value.(*ast.BinaryExpr)
 	if !ok {
-		t.Fatalf("expected BinaryExpr, got %T", join.On)
+		t.Fatalf("expected BinaryExpr, got %T", join.Args[2].Value)
 	}
 	left, ok := bin.Left.(*ast.FieldAccessExpr)
 	if !ok {
@@ -456,29 +561,19 @@ func TestParsePipelineJoinThisThat(t *testing.T) {
 	}
 }
 
+// TestParsePipelineErrors covers syntax errors the parser still detects. Errors
+// that depend on knowing a transform's name (a missing predicate, an unknown
+// transform, a bad take range) are semantic and are covered in the sema tests.
 func TestParsePipelineErrors(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
 	}{
 		{"empty input", ""},
-		{"not starting with from", "filter a == 1"},
-		{"missing table name", "from"},
-		{"missing filter predicate", "from users | filter"},
 		{"unclosed select braces", "from users | select { id, name"},
 		{"unclosed select exclusion", "from users | select !{name"},
-		{"select exclusion missing comma", "from users | select !{name id}"},
-		{"derive missing equals", "from users | derive x"},
-		{"missing take number", "from users | take"},
-		{"invalid take number", "from users | take abc"},
-		{"empty take range", "from users | take .."},
-		{"reversed take range", "from users | take 5..3"},
-		{"zero take range start", "from users | take 0..5"},
 		{"unclosed join condition", "from users | join profiles (id == 1"},
-		{"join without condition", "from users | join profiles"},
-		{"join unknown parameter", "from users | join foo:bar profiles (true)"},
-		{"join missing relation", "from users | join side:left"},
-		{"unknown transform", "from users | foobar something"},
+		{"unclosed filter paren", "from users | filter (a == 1"},
 	}
 
 	for _, tt := range tests {
@@ -494,10 +589,11 @@ func TestParsePipelineErrors(t *testing.T) {
 	}
 }
 
-// TestUnimplementedKeywords checks that PRQL keywords ZenithDB recognizes but
-// does not implement produce a targeted "not implemented" error rather than a
-// generic syntax error, and that the same words remain usable as backtick-quoted
-// identifiers.
+// TestUnimplementedKeywords checks that PRQL declaration keywords ZenithDB
+// recognizes but does not implement produce a targeted "not implemented" error
+// rather than a generic syntax error, and that the same words remain usable as
+// backtick-quoted identifiers. Transform names are not keywords, so they parse
+// as calls and are rejected by sema instead.
 func TestUnimplementedKeywords(t *testing.T) {
 	rejected := []struct {
 		input string
@@ -509,15 +605,8 @@ func TestUnimplementedKeywords(t *testing.T) {
 		{"import x", "import"},
 		{"internal", "internal"},
 		{"from t | into y", "into"},
-		{"from t | loop (filter x)", "loop"},
-		{"from t | group {a} (take 1)", "group"},
-		{"from t | aggregate {x = sum a}", "aggregate"},
-		{"from t | window (take 1)", "window"},
-		{"from t | append (from u)", "append"},
-		{"from t | remove (from u)", "remove"},
-		{"from t | intersect (from u)", "intersect"},
 		{"from t | derive { x = case [a => 1] }", "case"},
-		{"from t | filter case", "case"},
+		{"from t | filter (case [a => 1])", "case"},
 	}
 	for _, tc := range rejected {
 		t.Run(tc.input, func(t *testing.T) {
