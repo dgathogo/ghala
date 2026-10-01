@@ -88,7 +88,7 @@ func TestLookupKeyword(t *testing.T) {
 		"insert",
 		"this",
 		"true",
-		// Recognized but not implemented (PRQL_AUDIT.md §10.2).
+		// Recognized but not implemented.
 		"let",
 		"into",
 		"case",
@@ -97,6 +97,12 @@ func TestLookupKeyword(t *testing.T) {
 		"import",
 		"internal",
 		"loop",
+		"group",
+		"aggregate",
+		"window",
+		"append",
+		"remove",
+		"intersect",
 	}
 	for _, kw := range keywords {
 		if got := LookupKeyword(kw); got != TokenKeyword {

@@ -496,8 +496,8 @@ func TestParsePipelineErrors(t *testing.T) {
 
 // TestUnimplementedKeywords checks that PRQL keywords ZenithDB recognizes but
 // does not implement produce a targeted "not implemented" error rather than a
-// generic syntax error (PRQL_AUDIT.md §10.2), and that the same words remain
-// usable as backtick-quoted identifiers.
+// generic syntax error, and that the same words remain usable as backtick-quoted
+// identifiers.
 func TestUnimplementedKeywords(t *testing.T) {
 	rejected := []struct {
 		input string
@@ -510,6 +510,12 @@ func TestUnimplementedKeywords(t *testing.T) {
 		{"internal", "internal"},
 		{"from t | into y", "into"},
 		{"from t | loop (filter x)", "loop"},
+		{"from t | group {a} (take 1)", "group"},
+		{"from t | aggregate {x = sum a}", "aggregate"},
+		{"from t | window (take 1)", "window"},
+		{"from t | append (from u)", "append"},
+		{"from t | remove (from u)", "remove"},
+		{"from t | intersect (from u)", "intersect"},
 		{"from t | derive { x = case [a => 1] }", "case"},
 		{"from t | filter case", "case"},
 	}
