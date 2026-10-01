@@ -69,8 +69,13 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 		}
 	}
 
-	p := &ir.Pipeline{Source: stmt.Source, Relation: rel, Subquery: sub}
-	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: columnNameSet(cols)}
+	p := &ir.Pipeline{
+		Source:     stmt.Source,
+		Relation:   rel,
+		Subquery:   sub,
+		Transforms: make([]ir.Transform, 0, len(stmt.Transforms)),
+	}
+	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: cols}
 
 	for _, t := range stmt.Transforms {
 		rt, next, err := scope.resolveTransform(t)
@@ -156,12 +161,12 @@ func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
 // them.
 type scope struct {
 	provider   SchemaProvider
-	columns    []ir.Column     // visible schema for unqualified references
-	source     string          // name of the starting relation, for `users.id`
-	sourceCols map[string]bool // lowercased names of columns from the source relation
-	thisCols   []ir.Column     // columns for `this.`; nil means use columns
-	thatCols   []ir.Column     // columns for `that.`; nil means `that` is invalid
-	thatOffset int             // index offset for `that.` into columns
+	columns    []ir.Column // visible schema for unqualified references
+	source     string      // name of the starting relation, for `users.id`
+	sourceCols []ir.Column // columns from the source relation
+	thisCols   []ir.Column // columns for `this.`; nil means use columns
+	thatCols   []ir.Column // columns for `that.`; nil means `that` is invalid
+	thatOffset int         // index offset for `that.` into columns
 }
 
 func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) {
@@ -196,7 +201,7 @@ func (s *scope) resolveTransform(t ast.Transform) (ir.Transform, *scope, error) 
 			names[i] = name
 			cols[i] = columnFor(e, name)
 		}
-		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: columnNameSet(cols)}
+		next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: cols}
 		return &ir.Select{Fields: fields, Names: names}, next, nil
 
 	case *ast.DeriveTransform:
@@ -309,7 +314,7 @@ func (s *scope) isExcluded(name string, paths []string) bool {
 			if strings.EqualFold(name, prefix) || strings.HasPrefix(name, prefix+".") {
 				return true
 			}
-			if strings.EqualFold(prefix, s.source) && s.sourceCols[strings.ToLower(name)] {
+			if strings.EqualFold(prefix, s.source) && columnContainsFold(s.sourceCols, name) {
 				return true
 			}
 			continue
@@ -321,25 +326,27 @@ func (s *scope) isExcluded(name string, paths []string) bool {
 	return false
 }
 
-// columnNameSet returns the lowercased names of cols as a set.
-func columnNameSet(cols []ir.Column) map[string]bool {
-	m := make(map[string]bool, len(cols))
+// columnContainsFold reports whether cols contains a column named name
+// (case-insensitively).
+func columnContainsFold(cols []ir.Column, name string) bool {
 	for _, c := range cols {
-		m[strings.ToLower(c.Name)] = true
-	}
-	return m
-}
-
-// columnSetOf returns the names of cols that were also in prev, preserving the
-// source-relation membership across a projection.
-func columnSetOf(cols []ir.Column, prev map[string]bool) map[string]bool {
-	m := make(map[string]bool, len(cols))
-	for _, c := range cols {
-		if prev[strings.ToLower(c.Name)] {
-			m[strings.ToLower(c.Name)] = true
+		if strings.EqualFold(c.Name, name) {
+			return true
 		}
 	}
-	return m
+	return false
+}
+
+// columnSetOf returns the columns of cols that were also in prev, preserving the
+// source-relation membership across a projection.
+func columnSetOf(cols, prev []ir.Column) []ir.Column {
+	var out []ir.Column
+	for _, c := range cols {
+		if columnContainsFold(prev, c.Name) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
@@ -534,6 +541,19 @@ func rowRef(which string, cols []ir.Column, offset int) ir.Expr {
 // walks the remainder as composite fields — so both join-prefixed names
 // ("profiles.bio") and composite paths ("location.zip") resolve.
 func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr, error) {
+	// Fast path: a bare column name (no dots) is the common case and needs no
+	// splitting or joining.
+	if !strings.Contains(path, ".") {
+		idx, col, err := lookupColumn(cols, path)
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			return nil, fmt.Errorf("sema: column %q not found", display)
+		}
+		return &ir.ColumnRef{Index: base + idx, Name: display, Type: col.Type}, nil
+	}
+
 	parts := strings.Split(path, ".")
 	for k := len(parts); k >= 1; k-- {
 		prefix := strings.Join(parts[:k], ".")
@@ -589,21 +609,66 @@ func isNullLiteral(e ast.Expr) bool {
 }
 
 func dottedPath(fa *ast.FieldAccessExpr) string {
-	var parts []string
+	// Dotted paths are shallow, so collect the segments into a stack buffer and
+	// join them root-to-leaf. Only the result string is heap-allocated; a
+	// pathologically deep path falls back to a growing slice.
+	var buf [8]string
+	n := 0
 	var cur ast.Expr = fa
 	for cur != nil {
+		if n == len(buf) {
+			return dottedPathDeep(fa)
+		}
 		switch e := cur.(type) {
 		case *ast.FieldAccessExpr:
-			parts = append([]string{e.Field}, parts...)
+			buf[n] = e.Field
+			n++
 			cur = e.Parent
 		case *ast.IdentExpr:
-			parts = append([]string{e.Name}, parts...)
+			buf[n] = e.Name
+			n++
 			cur = nil
 		default:
 			cur = nil
 		}
 	}
-	return strings.Join(parts, ".")
+	if n == 1 {
+		return buf[0]
+	}
+	var b strings.Builder
+	for i := n - 1; i >= 0; i-- {
+		if i != n-1 {
+			b.WriteByte('.')
+		}
+		b.WriteString(buf[i])
+	}
+	return b.String()
+}
+
+// dottedPathDeep handles paths deeper than dottedPath's stack buffer.
+func dottedPathDeep(fa *ast.FieldAccessExpr) string {
+	var parts []string
+	var cur ast.Expr = fa
+	for cur != nil {
+		switch e := cur.(type) {
+		case *ast.FieldAccessExpr:
+			parts = append(parts, e.Field)
+			cur = e.Parent
+		case *ast.IdentExpr:
+			parts = append(parts, e.Name)
+			cur = nil
+		default:
+			cur = nil
+		}
+	}
+	var b strings.Builder
+	for i := len(parts) - 1; i >= 0; i-- {
+		if i != len(parts)-1 {
+			b.WriteByte('.')
+		}
+		b.WriteString(parts[i])
+	}
+	return b.String()
 }
 
 func exprName(e ast.Expr) (string, error) {

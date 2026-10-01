@@ -2,6 +2,7 @@ package sema
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -591,6 +592,24 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 		if _, err := ResolveExpr(e, cols); err == nil {
 			t.Errorf("expected an error resolving %q", expr)
 		}
+	}
+}
+
+func TestResolveDeepDottedPath(t *testing.T) {
+	// A path deeper than dottedPath's stack buffer exercises the fallback, and
+	// the reported name must still be the full dotted path.
+	cols := usersProvider()["users"]
+	const path = "a.b.c.d.e.f.g.h.i.j"
+	e, err := parser.ParseExpr(path)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = ResolveExpr(e, cols)
+	if err == nil {
+		t.Fatal("expected an error for an unknown deep path")
+	}
+	if want := fmt.Sprintf("column %q not found", path); !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err, want)
 	}
 }
 

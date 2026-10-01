@@ -38,7 +38,9 @@ type IdentExpr struct {
 func (e *IdentExpr) Pos() token.Pos { return e.Position }
 func (e *IdentExpr) exprNode()      {}
 
-// LiteralExpr represents a literal constant (string, number, date, bool, null, blob).
+// LiteralExpr represents a literal constant (string, number, date, bool, null).
+// ParsedValue is reserved for the parser to cache the decoded value (e.g. the
+// int64 behind a numeric literal) so later stages need not re-parse the text.
 type LiteralExpr struct {
 	Type        token.Type
 	Value       string
@@ -134,6 +136,8 @@ func (e *BinaryExpr) Pos() token.Pos { return e.Position }
 func (e *BinaryExpr) exprNode()      {}
 
 // FieldAccessExpr represents a nested struct field access (e.g. location.zip).
+// CachedPath is reserved for the parser to cache the dotted path string so later
+// stages need not walk the parent chain again.
 type FieldAccessExpr struct {
 	Parent     Expr
 	Field      string

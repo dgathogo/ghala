@@ -155,9 +155,14 @@ func (p *Parser) parseDottedIdentifier() (string, error) {
 	if !isIdentLike(p.cur()) {
 		return "", &ParseError{Pos: p.cur().Pos, Msg: "expected table name"}
 	}
-	var b strings.Builder
-	b.WriteString(p.advance().Literal)
+	first := p.advance().Literal
+	// Fast path: a single identifier (no dots) needs no builder.
+	if p.cur().Type != token.TokenDot {
+		return first, nil
+	}
 
+	var b strings.Builder
+	b.WriteString(first)
 	for p.cur().Type == token.TokenDot {
 		p.advance() // consume '.'
 		if !isIdentLike(p.cur()) {
