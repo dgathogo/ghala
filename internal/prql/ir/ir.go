@@ -102,7 +102,8 @@ type Derive struct{ Assignments []Assignment }
 // Sort orders rows by Fields.
 type Sort struct{ Fields []SortField }
 
-// Take limits the number of rows, skipping Offset.
+// Take limits the number of rows, skipping Offset. A negative Limit means no
+// limit (an open-ended take range).
 type Take struct{ Limit, Offset int64 }
 
 // Join adds columns from another relation.

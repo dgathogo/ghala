@@ -55,6 +55,39 @@ func TestLexerPipelineInline(t *testing.T) {
 	}
 }
 
+func TestLexerRange(t *testing.T) {
+	tokens, err := TokenizeAll("take 101..110")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []struct {
+		typ token.Type
+		lit string
+	}{
+		{token.TokenKeyword, "take"},
+		{token.TokenNumber, "101"},
+		{token.TokenRange, ".."},
+		{token.TokenNumber, "110"},
+	}
+	if len(tokens) != len(want) {
+		t.Fatalf("token count = %d, want %d", len(tokens), len(want))
+	}
+	for i, w := range want {
+		if tokens[i].Type != w.typ || tokens[i].Literal != w.lit {
+			t.Errorf("[%d] = (%v, %q), want (%v, %q)", i, tokens[i].Type, tokens[i].Literal, w.typ, w.lit)
+		}
+	}
+
+	// A decimal point is not a range.
+	dec, err := TokenizeAll("1.5")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(dec) != 1 || dec[0].Type != token.TokenNumber || dec[0].Literal != "1.5" {
+		t.Errorf("1.5 lexed as %v, want a single number token", dec)
+	}
+}
+
 func TestLexerPipelineMultiline(t *testing.T) {
 	input := "from users\nfilter status == 'active'\nselect { id, name }\ntake 10"
 	tokens, err := TokenizeAll(input)

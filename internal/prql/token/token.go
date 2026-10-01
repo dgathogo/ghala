@@ -30,6 +30,7 @@ const (
 	TokenColon  // :
 	TokenComma  // ,
 	TokenDot    // .
+	TokenRange  // ..
 
 	// Operators
 	TokenEq      // ==
@@ -114,6 +115,8 @@ func (t Type) String() string {
 		return "COMMA"
 	case TokenDot:
 		return "DOT"
+	case TokenRange:
+		return "RANGE"
 	case TokenEq:
 		return "EQ"
 	case TokenNeq:

@@ -35,6 +35,7 @@ const (
 	TokenColon      = token.TokenColon
 	TokenComma      = token.TokenComma
 	TokenDot        = token.TokenDot
+	TokenRange      = token.TokenRange
 	TokenEq         = token.TokenEq
 	TokenNeq        = token.TokenNeq
 	TokenLt         = token.TokenLt

@@ -100,8 +100,8 @@ func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, 
 			currentOp = NewSortOperator(currentOp, t.Fields)
 
 		case *ir.Take:
-			if t.Limit < 0 {
-				return nil, fmt.Errorf("limit cannot be negative: %d", t.Limit)
+			if t.Offset < 0 {
+				return nil, fmt.Errorf("take offset cannot be negative: %d", t.Offset)
 			}
 			currentOp = NewLimitOperator(currentOp, t.Limit, t.Offset)
 

@@ -116,6 +116,46 @@ func TestSelectAliasAndExclude(t *testing.T) {
 	}
 }
 
+func TestTakeRange(t *testing.T) {
+	cat := newMockCatalog()
+	ctx := context.Background()
+
+	tests := []struct {
+		query string
+		names []string
+	}{
+		{"from users | take 2..3", []string{"Bob", "Charlie"}},
+		{"from users | take 3..", []string{"Charlie", "Diana"}},
+		{"from users | take ..2", []string{"Alice", "Bob"}},
+	}
+	for _, tt := range tests {
+		plan := mustPlan(t, tt.query, cat, nil, nil)
+		if err := plan.Init(ctx); err != nil {
+			t.Fatalf("%q: init error: %v", tt.query, err)
+		}
+		var names []string
+		for {
+			tuple, err := plan.Next(ctx)
+			if errors.Is(err, io.EOF) || tuple == nil {
+				break
+			}
+			if err != nil {
+				t.Fatalf("%q: next error: %v", tt.query, err)
+			}
+			names = append(names, tuple.Values[1].(string))
+		}
+		_ = plan.Close()
+		if len(names) != len(tt.names) {
+			t.Fatalf("%q: got %v, want %v", tt.query, names, tt.names)
+		}
+		for i := range names {
+			if names[i] != tt.names[i] {
+				t.Errorf("%q: row %d = %q, want %q", tt.query, i, names[i], tt.names[i])
+			}
+		}
+	}
+}
+
 func TestExecutePipelineFull(t *testing.T) {
 	cat := newMockCatalog()
 	input := `

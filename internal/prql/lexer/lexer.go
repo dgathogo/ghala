@@ -170,6 +170,11 @@ func (l *Lexer) NextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenComma, Literal: ",", Pos: startPos}, nil
 
 	case '.':
+		if l.peekRune() == '.' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenRange, Literal: "..", Pos: startPos}, nil
+		}
 		l.readRune()
 		return token.Token{Type: token.TokenDot, Literal: ".", Pos: startPos}, nil
 

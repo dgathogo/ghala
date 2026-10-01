@@ -198,6 +198,34 @@ func TestParsePipelineSelectNotExpr(t *testing.T) {
 	}
 }
 
+func TestParsePipelineTakeRanges(t *testing.T) {
+	tests := []struct {
+		input  string
+		limit  int64
+		offset int64
+	}{
+		{"from t | take 10", 10, 0},
+		{"from t | take 101..110", 10, 100},
+		{"from t | take 5..", -1, 4},
+		{"from t | take ..10", 10, 0},
+		{"from t | take 1..1", 1, 0},
+	}
+	for _, tt := range tests {
+		stmt, err := ParsePipeline(tt.input)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tt.input, err)
+		}
+		take, ok := stmt.Transforms[0].(*ast.TakeTransform)
+		if !ok {
+			t.Fatalf("%q: transform 0 = %T, want *ast.TakeTransform", tt.input, stmt.Transforms[0])
+		}
+		if take.Limit != tt.limit || take.Offset != tt.offset {
+			t.Errorf("%q: take = {limit %d, offset %d}, want {limit %d, offset %d}",
+				tt.input, take.Limit, take.Offset, tt.limit, tt.offset)
+		}
+	}
+}
+
 func TestParsePipelineJoin(t *testing.T) {
 	input := `
 from users
@@ -324,6 +352,9 @@ func TestParsePipelineErrors(t *testing.T) {
 		{"unclosed select exclusion", "from users | select !{name"},
 		{"missing take number", "from users | take"},
 		{"invalid take number", "from users | take abc"},
+		{"empty take range", "from users | take .."},
+		{"reversed take range", "from users | take 5..3"},
+		{"zero take range start", "from users | take 0..5"},
 		{"unclosed join condition", "from users | join profiles (id == 1"},
 		{"join without condition", "from users | join profiles"},
 		{"unknown transform", "from users | foobar something"},

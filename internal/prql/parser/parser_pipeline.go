@@ -347,19 +347,65 @@ func (p *Parser) parseSortField() (ast.SortField, error) {
 	return ast.SortField{Expr: expr, Desc: desc}, nil
 }
 
+// parseTakeTransform parses `take n` or a 1-based inclusive range:
+// `take start..end`, `take start..`, or `take ..end`. A range becomes an
+// offset plus a limit; an open end yields Limit < 0 (unlimited).
 func (p *Parser) parseTakeTransform() (*ast.TakeTransform, error) {
 	pos := p.advance().Pos // consume 'take'
 
-	if p.cur().Type != token.TokenNumber {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected integer limit after 'take'"}
-	}
-	numStr := p.advance().Literal
-	limit, err := strconv.ParseInt(numStr, 10, 64)
+	start, hasStart, err := p.parseTakeBound()
 	if err != nil {
-		return nil, &ParseError{Pos: pos, Msg: fmt.Sprintf("invalid limit %q: %v", numStr, err)}
+		return nil, err
 	}
 
-	return &ast.TakeTransform{Limit: limit, Offset: 0, Position: pos}, nil
+	if p.cur().Type != token.TokenRange {
+		if !hasStart {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected an integer or range after 'take'"}
+		}
+		return &ast.TakeTransform{Limit: start, Offset: 0, Position: pos}, nil
+	}
+	p.advance() // consume '..'
+
+	end, hasEnd, err := p.parseTakeBound()
+	if err != nil {
+		return nil, err
+	}
+	if !hasStart && !hasEnd {
+		return nil, &ParseError{Pos: pos, Msg: "take range must have a start or an end"}
+	}
+
+	offset := int64(0)
+	if hasStart {
+		if start < 1 {
+			return nil, &ParseError{Pos: pos, Msg: fmt.Sprintf("take range start must be >= 1, got %d", start)}
+		}
+		offset = start - 1
+	}
+	limit := int64(-1) // unlimited
+	if hasEnd {
+		if hasStart {
+			if end < start {
+				return nil, &ParseError{Pos: pos, Msg: fmt.Sprintf("take range end %d is before start %d", end, start)}
+			}
+			limit = end - start + 1
+		} else {
+			limit = end
+		}
+	}
+	return &ast.TakeTransform{Limit: limit, Offset: offset, Position: pos}, nil
+}
+
+// parseTakeBound reads an optional integer bound of a take range.
+func (p *Parser) parseTakeBound() (int64, bool, error) {
+	if p.cur().Type != token.TokenNumber {
+		return 0, false, nil
+	}
+	numStr := p.advance().Literal
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return 0, false, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("invalid take bound %q: %v", numStr, err)}
+	}
+	return n, true, nil
 }
 
 // parseJoinTransform parses PRQL's join syntax:
