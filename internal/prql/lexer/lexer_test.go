@@ -457,6 +457,7 @@ func TestLexerStringForms(t *testing.T) {
 		{"quintuple", `"""""x"""""`, token.TokenString, "x"},
 		{"multiline", "\"\"\"a\nb\"\"\"", token.TokenString, "a\nb"},
 		{"hex escape", `"\x48\x65\x6C\x6C\x6F"`, token.TokenString, "Hello"},
+		{"hex escape nul", `"\x00"`, token.TokenString, "\x00"},
 		{"unicode escape", `"\u{0048}\u{0065}\u{006C}\u{006C}\u{006F}"`, token.TokenString, "Hello"},
 		{"unicode astral", `"\u{01F422}"`, token.TokenString, "\U0001F422"},
 		{"backspace formfeed", `"\b\f"`, token.TokenString, "\b\f"},
@@ -484,12 +485,17 @@ func TestLexerStringForms(t *testing.T) {
 func TestLexerStringErrors(t *testing.T) {
 	for _, input := range []string{
 		`"abc`, `"""abc`, `"\xZZ"`, `"\u{110000}"`,
-		`"\x1"`,   // short hex escape
-		`"\u"`,    // \u not followed by '{'
-		`"\u{12"`, // unterminated \u{...}
-		`"abc\`,   // backslash at end of input
-		`r"abc`,   // unterminated raw string
-		`f"abc`,   // unterminated f-string
+		`"\x1"`,      // short hex escape
+		`"\x80"`,     // \xhh is a byte escape limited to ASCII (Rust semantics)
+		`"\xFF"`,     // non-ASCII byte escape
+		`"\u{D800}"`, // surrogate code point is not valid UTF-8
+		`"\u"`,       // \u not followed by '{'
+		`"\u{12"`,    // unterminated \u{...}
+		`"abc\`,      // backslash at end of input
+		`r"abc`,      // unterminated raw string
+		"r\"a\nb\"",  // raw strings are single-line (PRQL)
+		"r'a\rb'",    // ...and reject carriage returns too
+		`f"abc`,      // unterminated f-string
 	} {
 		if _, err := TokenizeAll(input); err == nil {
 			t.Errorf("expected error for %q", input)

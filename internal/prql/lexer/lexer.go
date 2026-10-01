@@ -468,6 +468,11 @@ func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 		if l.ch == 0 {
 			return "", ErrUnterminatedString
 		}
+		// PRQL raw strings are single-line: a newline before the closing quote
+		// leaves the literal unterminated. Regular strings may span lines.
+		if raw && (l.ch == '\n' || l.ch == '\r') {
+			return "", ErrUnterminatedString
+		}
 		if l.ch == quote && l.countQuoteRun(quote) >= delim {
 			body := l.input[start:l.pos]
 			for range delim {
@@ -508,7 +513,8 @@ func (l *Lexer) countQuoteRun(quote rune) int {
 }
 
 // decodeEscapes interprets the C-style escape sequences PRQL recognizes in a
-// string body: \\ \' \" \b \f \n \r \t \xhh and \u{xxxx}.
+// string body: \\ \' \" \b \f \n \r \t \xhh and \u{xxxx}. \xhh is a byte
+// escape limited to ASCII (Rust semantics); \u{xxxx} is a Unicode code point.
 func decodeEscapes(s string) (string, error) {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -552,8 +558,12 @@ func decodeEscapes(s string) (string, error) {
 			if i+2 > len(s) {
 				return "", ErrInvalidEscape
 			}
+			// PRQL decodes \xhh as a code point (char::from_u32), but a byte
+			// escape that yields a non-ASCII byte has no representation in a
+			// UTF-8 string. Follow Rust instead: \xhh is a byte, and only ASCII
+			// (0x00-0x7F) is valid. Use \u{...} for higher code points.
 			v, err := strconv.ParseUint(s[i:i+2], 16, 8)
-			if err != nil {
+			if err != nil || v > 0x7F {
 				return "", ErrInvalidEscape
 			}
 			b.WriteByte(byte(v))
@@ -569,7 +579,9 @@ func decodeEscapes(s string) (string, error) {
 				return "", ErrInvalidEscape
 			}
 			v, err := strconv.ParseUint(s[i:i+end], 16, 32)
-			if err != nil || v > utf8.MaxRune {
+			// Reject anything that is not a valid UTF-8 code point: values above
+			// U+10FFFF and the surrogate range U+D800-U+DFFF.
+			if err != nil || !utf8.ValidRune(rune(v)) {
 				return "", ErrInvalidEscape
 			}
 			b.WriteRune(rune(v))
