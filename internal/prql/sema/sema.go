@@ -35,19 +35,31 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 		return nil, errors.New("sema: cannot resolve without a schema provider")
 	}
 
-	cols, err := provider.Schema(stmt.Source)
-	if err != nil {
-		return nil, err
-	}
-
-	p := &ir.Pipeline{Source: stmt.Source}
-
-	// An alias (`from e = employees`) replaces the table name for qualified
-	// references; the planner still scans the real table.
+	var cols []ir.Column
+	var rel *ir.Relation
 	sourceName := stmt.Source
-	if stmt.Alias != "" {
-		sourceName = stmt.Alias
+	if stmt.Relation != nil {
+		r, err := resolveRelation(stmt.Relation)
+		if err != nil {
+			return nil, err
+		}
+		rel = r
+		cols = r.Columns
+		sourceName = ""
+	} else {
+		c, err := provider.Schema(stmt.Source)
+		if err != nil {
+			return nil, err
+		}
+		cols = c
+		// An alias (`from e = employees`) replaces the table name for qualified
+		// references; the planner still scans the real table.
+		if stmt.Alias != "" {
+			sourceName = stmt.Alias
+		}
 	}
+
+	p := &ir.Pipeline{Source: stmt.Source, Relation: rel}
 	scope := &scope{provider: provider, columns: cols, source: sourceName, sourceCols: columnNameSet(cols)}
 
 	for _, t := range stmt.Transforms {
@@ -61,6 +73,61 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 
 	p.Columns = scope.columns
 	return p, nil
+}
+
+// resolveRelation lowers an inline relation literal (`from [{a=1}, {a=2}]`) into
+// an ir.Relation. Rows must be tuples with the same named fields in the same
+// order; field values are resolved against an empty scope, so they may be
+// literals or parameters but not column references.
+func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
+	if len(rows) == 0 {
+		return nil, errors.New("sema: relation literal must have at least one row")
+	}
+	first, ok := rows[0].(*ast.TupleExpr)
+	if !ok {
+		return nil, fmt.Errorf("sema: relation literal rows must be tuples, got %T", rows[0])
+	}
+	names := make([]string, len(first.Fields))
+	for i, f := range first.Fields {
+		if f.Name == "" {
+			return nil, errors.New("sema: relation literal fields must be named")
+		}
+		names[i] = f.Name
+	}
+
+	empty := &scope{}
+	out := &ir.Relation{Rows: make([][]ir.Expr, len(rows))}
+	for ri, rowExpr := range rows {
+		tup, ok := rowExpr.(*ast.TupleExpr)
+		if !ok {
+			return nil, fmt.Errorf("sema: relation literal rows must be tuples, got %T", rowExpr)
+		}
+		if len(tup.Fields) != len(names) {
+			return nil, fmt.Errorf(
+				"sema: relation literal row %d has %d fields, want %d", ri, len(tup.Fields), len(names),
+			)
+		}
+		row := make([]ir.Expr, len(names))
+		for ci, f := range tup.Fields {
+			if f.Name != names[ci] {
+				return nil, fmt.Errorf(
+					"sema: relation literal row %d field %d is %q, want %q", ri, ci, f.Name, names[ci],
+				)
+			}
+			e, err := empty.resolveExpr(f.Value)
+			if err != nil {
+				return nil, err
+			}
+			row[ci] = e
+		}
+		out.Rows[ri] = row
+	}
+
+	out.Columns = make([]ir.Column, len(names))
+	for i, name := range names {
+		out.Columns[i] = columnFor(out.Rows[0][i], name)
+	}
+	return out, nil
 }
 
 // ResolveExpr resolves a standalone expression against a column set. It is used

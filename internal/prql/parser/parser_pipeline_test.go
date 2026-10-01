@@ -10,6 +10,22 @@ import (
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join
 
+func TestParseRelationLiteral(t *testing.T) {
+	stmt, err := ParsePipeline("from [{a = 1, b = false}, {a = 2, b = true}] | filter b == true")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stmt.Source != "" || len(stmt.Relation) != 2 {
+		t.Fatalf("got source=%q relation=%d, want an empty source and 2 rows", stmt.Source, len(stmt.Relation))
+	}
+	if _, ok := stmt.Relation[0].(*ast.TupleExpr); !ok {
+		t.Errorf("row 0 = %T, want *ast.TupleExpr", stmt.Relation[0])
+	}
+	if len(stmt.Transforms) != 1 {
+		t.Errorf("got %d transforms, want 1", len(stmt.Transforms))
+	}
+}
+
 func TestParseFromAlias(t *testing.T) {
 	stmt, err := ParsePipeline("from e = employees | select { e.first_name }")
 	if err != nil {

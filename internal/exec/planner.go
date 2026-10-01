@@ -18,18 +18,27 @@ func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, 
 		return nil, errors.New("cannot build plan without table provider")
 	}
 
-	table, err := provider.GetTable(p.Source)
-	if err != nil {
-		return nil, err
+	var currentOp Operator
+	var table *TableData
+	if p.Relation != nil {
+		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
+	} else {
+		t, err := provider.GetTable(p.Source)
+		if err != nil {
+			return nil, err
+		}
+		table = t
+		currentOp = NewTableScanOperator(p.Source, table)
 	}
-
-	var currentOp Operator = NewTableScanOperator(p.Source, table)
 
 	// Rules-based optimization: check for index scan candidates in filter.
 	var indexOp Operator
 	matchedFilterIdx := -1
 
 	for idx, transform := range p.Transforms {
+		if table == nil {
+			break // relation literals have no indexes
+		}
 		ft, ok := transform.(*ir.Filter)
 		if !ok {
 			continue

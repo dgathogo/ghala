@@ -49,6 +49,32 @@ func resolve(t *testing.T, query string) *ir.Pipeline {
 	return p
 }
 
+func TestResolveRelationLiteral(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from [{a = 1, b = "x"}, {a = 2, b = "y"}] | select { a }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	p, err := Resolve(stmt, usersProvider())
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if p.Relation == nil || len(p.Relation.Rows) != 2 || len(p.Relation.Columns) != 2 {
+		t.Fatalf("relation = %#v, want 2 rows x 2 cols", p.Relation)
+	}
+	if p.Relation.Columns[0].Name != "a" || p.Relation.Columns[1].Name != "b" {
+		t.Errorf("columns = %v, want [a b]", p.Relation.Columns)
+	}
+
+	// Rows must share the schema.
+	bad, err := parser.ParsePipeline(`from [{a = 1}, {b = 2}]`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(bad, usersProvider()); err == nil {
+		t.Error("expected an error for mismatched relation-literal rows")
+	}
+}
+
 func TestResolveFromAlias(t *testing.T) {
 	p := resolve(t, `from u = users | select { u.id, u.name }`)
 	if p.Source != "users" {

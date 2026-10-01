@@ -39,9 +39,15 @@ func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, 
 		return "", errors.New("nil pipeline")
 	}
 
-	table, err := provider.GetTable(p.Source)
-	if err != nil {
-		return "", err
+	var rows int
+	if p.Relation != nil {
+		rows = len(p.Relation.Rows)
+	} else {
+		table, err := provider.GetTable(p.Source)
+		if err != nil {
+			return "", err
+		}
+		rows = len(table.Rows)
 	}
 
 	plan, err := BuildPlan(p, provider, params)
@@ -53,7 +59,7 @@ func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, 
 	sb.WriteString("Physical Execution Plan:\n")
 
 	scanType := "SeqScan"
-	cost := EstimateScanCost(len(table.Rows), false)
+	cost := EstimateScanCost(rows, false)
 
 	// Check if leaf is IndexScanOperator
 	curr := plan
@@ -76,10 +82,13 @@ func ExplainPlan(p *ir.Pipeline, provider TableProvider, params []any) (string, 
 			curr = op.Outer
 		case *IndexScanOperator:
 			scanType = fmt.Sprintf("IndexScan(%s.%s on %s)", op.TableName, op.IndexName, op.Ref.Name)
-			cost = EstimateScanCost(len(table.Rows), true)
+			cost = EstimateScanCost(rows, true)
 			curr = nil
 		case *TableScanOperator:
 			scanType = fmt.Sprintf("SeqScan(%s)", op.TableName)
+			curr = nil
+		case *ValuesOperator:
+			scanType = "Values"
 			curr = nil
 		default:
 			curr = nil

@@ -64,7 +64,13 @@ func TestBuildPlanTableScan(t *testing.T) {
 
 func TestBuildPlanFilterAndProject(t *testing.T) {
 	cat := newMockCatalog()
-	plan := mustPlan(t, `from users | filter status == "active" | select { id, name }`, cat, nil, nil)
+	plan := mustPlan(
+		t,
+		`from users | filter status == "active" | select { id, name }`,
+		cat,
+		nil,
+		nil,
+	)
 
 	// Root should be ProjectOperator
 	proj, ok := plan.(*ProjectOperator)
@@ -113,6 +119,40 @@ func TestSelectAliasAndExclude(t *testing.T) {
 	exclPlan := mustPlan(t, `from users | select !{age, status, location.city}`, cat, nil, nil)
 	if got := exclPlan.Schema(); len(got) != 2 || got[0] != "id" || got[1] != "name" {
 		t.Errorf("exclude schema = %v, want [id name]", got)
+	}
+}
+
+func TestRelationLiteral(t *testing.T) {
+	cat := newMockCatalog()
+	plan := mustPlan(
+		t,
+		`from [{a = 1, b = false}, {a = 2, b = true}, {a = 3, b = true}] | filter b == true | select { a } | sort { a }`,
+		cat,
+		nil,
+		nil,
+	)
+	if got := plan.Schema(); len(got) != 1 || got[0] != "a" {
+		t.Errorf("schema = %v, want [a]", got)
+	}
+
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		t.Fatalf("init error: %v", err)
+	}
+	defer func() { _ = plan.Close() }()
+	var got []any
+	for {
+		tup, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tup == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next error: %v", err)
+		}
+		got = append(got, tup.Values[0])
+	}
+	if len(got) != 2 || got[0] != int64(2) || got[1] != int64(3) {
+		t.Errorf("rows = %v, want [2 3]", got)
 	}
 }
 

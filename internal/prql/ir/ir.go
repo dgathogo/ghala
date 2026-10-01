@@ -85,11 +85,20 @@ type Column struct {
 	Fields  []Column
 }
 
-// Pipeline is a resolved query pipeline.
+// Pipeline is a resolved query pipeline. Exactly one of Source or Relation is
+// set: Source names a table to scan, Relation is an inline relation literal.
 type Pipeline struct {
 	Source     string
+	Relation   *Relation
 	Columns    []Column
 	Transforms []Transform
+}
+
+// Relation is an inline relation literal: a fixed schema and a fixed set of
+// rows. Rows[i][j] is the expression for row i, column j.
+type Relation struct {
+	Columns []Column
+	Rows    [][]Expr
 }
 
 // Transform is a resolved pipeline step.

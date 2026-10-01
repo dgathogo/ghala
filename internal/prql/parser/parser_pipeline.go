@@ -38,15 +38,21 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	}
 	p.advance() // consume 'from'
 
-	source, alias, err := p.parseFromSource()
-	if err != nil {
-		return nil, err
-	}
-
-	stmt := &ast.PipelineStmt{
-		Source:   source,
-		Alias:    alias,
-		Position: startTok.Pos,
+	stmt := &ast.PipelineStmt{Position: startTok.Pos}
+	if p.cur().Type == token.TokenLBrack {
+		// Relation literal: `from [{a=1}, {a=2}]`.
+		arr, err := p.parseArrayLiteral()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Relation = arr.(*ast.ArrayExpr).Items
+	} else {
+		source, alias, err := p.parseFromSource()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Source = source
+		stmt.Alias = alias
 	}
 
 	for {
