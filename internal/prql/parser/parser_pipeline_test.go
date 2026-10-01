@@ -466,6 +466,8 @@ func TestParsePipelineErrors(t *testing.T) {
 		{"missing filter predicate", "from users | filter"},
 		{"unclosed select braces", "from users | select { id, name"},
 		{"unclosed select exclusion", "from users | select !{name"},
+		{"select exclusion missing comma", "from users | select !{name id}"},
+		{"derive missing equals", "from users | derive x"},
 		{"missing take number", "from users | take"},
 		{"invalid take number", "from users | take abc"},
 		{"empty take range", "from users | take .."},
@@ -473,6 +475,8 @@ func TestParsePipelineErrors(t *testing.T) {
 		{"zero take range start", "from users | take 0..5"},
 		{"unclosed join condition", "from users | join profiles (id == 1"},
 		{"join without condition", "from users | join profiles"},
+		{"join unknown parameter", "from users | join foo:bar profiles (true)"},
+		{"join missing relation", "from users | join side:left"},
 		{"unknown transform", "from users | foobar something"},
 	}
 

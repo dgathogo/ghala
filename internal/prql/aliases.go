@@ -82,6 +82,7 @@ type (
 	ArrayExpr       = ast.ArrayExpr
 	TupleExpr       = ast.TupleExpr
 	TupleField      = ast.TupleField
+	RangeExpr       = ast.RangeExpr
 )
 
 // AST pipeline nodes.

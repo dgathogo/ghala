@@ -163,6 +163,25 @@ func TestLexerLineWrap(t *testing.T) {
 	}
 }
 
+func TestLexerLineWrapWithComment(t *testing.T) {
+	// A comment between the newline and the `\` line-wrap is skipped, so the
+	// wrapped line still joins.
+	input := "from artists\nselect x =\n# a comment\n\\ a == 1"
+	tokens, err := TokenizeAll(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	newlines := 0
+	for _, tok := range tokens {
+		if tok.Type == token.TokenNewline {
+			newlines++
+		}
+	}
+	if newlines != 1 {
+		t.Errorf("newline tokens = %d, want 1 (comment before a line-wrap is skipped)", newlines)
+	}
+}
+
 func TestLexerOperators(t *testing.T) {
 	tests := []struct {
 		input string
@@ -463,9 +482,39 @@ func TestLexerStringForms(t *testing.T) {
 }
 
 func TestLexerStringErrors(t *testing.T) {
-	for _, input := range []string{`"abc`, `"""abc`, `"\xZZ"`, `"\u{110000}"`} {
+	for _, input := range []string{
+		`"abc`, `"""abc`, `"\xZZ"`, `"\u{110000}"`,
+		`"\x1"`,   // short hex escape
+		`"\u"`,    // \u not followed by '{'
+		`"\u{12"`, // unterminated \u{...}
+		`"abc\`,   // backslash at end of input
+		`r"abc`,   // unterminated raw string
+		`f"abc`,   // unterminated f-string
+	} {
 		if _, err := TokenizeAll(input); err == nil {
 			t.Errorf("expected error for %q", input)
+		}
+	}
+}
+
+func TestLexerExponentEdgeCases(t *testing.T) {
+	// An 'e' not followed by a digit (or a sign and a digit) is not part of the
+	// number, so it lexes as a separate identifier.
+	tests := []struct {
+		input string
+		want  int
+	}{
+		{"1e", 2},
+		{"1e+", 3},
+		{"1e-", 3},
+	}
+	for _, tt := range tests {
+		toks, err := TokenizeAll(tt.input)
+		if err != nil {
+			t.Fatalf("tokenize %q: %v", tt.input, err)
+		}
+		if len(toks) != tt.want || toks[0].Type != token.TokenNumber || toks[0].Literal != "1" {
+			t.Errorf("%q lexed as %v, want number 1 then %d more tokens", tt.input, toks, tt.want-1)
 		}
 	}
 }
@@ -487,6 +536,12 @@ func TestLexerEdgeCases(t *testing.T) {
 	toks, err = TokenizeAll("~")
 	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
 		t.Errorf("expected token.TokenIllegal for '~', got %v, err: %v", toks, err)
+	}
+
+	// A lone '?' is illegal (only '??' is an operator).
+	toks, err = TokenizeAll("?")
+	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
+		t.Errorf("expected token.TokenIllegal for '?', got %v, err: %v", toks, err)
 	}
 
 	// Closing brackets without opening

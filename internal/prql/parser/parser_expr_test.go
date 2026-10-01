@@ -588,6 +588,23 @@ func TestParseRangeDisambiguation(t *testing.T) {
 	}
 }
 
+func TestParseErrorFormat(t *testing.T) {
+	_, err := ParseExpr("1 +")
+	if err == nil {
+		t.Fatal("expected an error for a dangling operator")
+	}
+	var pe *ParseError
+	if !errors.As(err, &pe) {
+		t.Fatalf("error type = %T, want *ParseError", err)
+	}
+	if pe.Pos.Line == 0 {
+		t.Errorf("ParseError.Pos not set: %v", pe)
+	}
+	if got := pe.Error(); !strings.HasPrefix(got, "syntax error at line ") {
+		t.Errorf("ParseError.Error() = %q", got)
+	}
+}
+
 func TestParseExprErrors(t *testing.T) {
 	tests := []struct {
 		name  string

@@ -6,6 +6,35 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
+func TestASTCompositeExprNodes(t *testing.T) {
+	pos := token.Pos{Offset: 3, Line: 1, Column: 4}
+	lit := &LiteralExpr{Type: token.TokenNumber, Value: "1", Position: pos}
+
+	fstr := &FStringExpr{Parts: []FStringPart{{Text: "a"}, {Expr: lit}}, Position: pos}
+	fstr.exprNode()
+	if fstr.Pos() != pos {
+		t.Errorf("f-string pos mismatch: %v", fstr.Pos())
+	}
+
+	arr := &ArrayExpr{Items: []Expr{lit}, Position: pos}
+	arr.exprNode()
+	if arr.Pos() != pos {
+		t.Errorf("array pos mismatch: %v", arr.Pos())
+	}
+
+	tup := &TupleExpr{Fields: []TupleField{{Name: "a", Value: lit}}, Position: pos}
+	tup.exprNode()
+	if tup.Pos() != pos {
+		t.Errorf("tuple pos mismatch: %v", tup.Pos())
+	}
+
+	rng := &RangeExpr{Start: lit, End: lit, Position: pos}
+	rng.exprNode()
+	if rng.Pos() != pos {
+		t.Errorf("range pos mismatch: %v", rng.Pos())
+	}
+}
+
 func TestASTNodes(t *testing.T) {
 	pos := token.Pos{Offset: 10, Line: 2, Column: 5}
 

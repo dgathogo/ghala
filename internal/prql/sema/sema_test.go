@@ -550,6 +550,50 @@ func TestResolveNumberLiterals(t *testing.T) {
 	}
 }
 
+func TestResolveExprCompositeAndRange(t *testing.T) {
+	cols := usersProvider()["users"]
+	resolve := func(expr string) ir.Expr {
+		t.Helper()
+		e, err := parser.ParseExpr(expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", expr, err)
+		}
+		r, err := ResolveExpr(e, cols)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", expr, err)
+		}
+		return r
+	}
+
+	if _, ok := resolve(`f"id={id}"`).(*ir.FString); !ok {
+		t.Error("f-string did not resolve to *ir.FString")
+	}
+	if _, ok := resolve(`[1, 2, 3]`).(*ir.Array); !ok {
+		t.Error("array did not resolve to *ir.Array")
+	}
+	if _, ok := resolve(`{a = 1, name}`).(*ir.Tuple); !ok {
+		t.Error("tuple did not resolve to *ir.Tuple")
+	}
+	if _, ok := resolve(`1..10`).(*ir.Range); !ok {
+		t.Error("range did not resolve to *ir.Range")
+	}
+	call, ok := resolve(`in [1, 2] id`).(*ir.Call)
+	if !ok || call.Func != "in" || len(call.Args) != 2 {
+		t.Errorf("call did not resolve to in(2 args): %#v", call)
+	}
+
+	// Errors propagate out of nested expressions.
+	for _, expr := range []string{`f"{nope}"`, `[nope]`, `{a = nope}`, `nope..1`, `1..nope`, `in [1] nope`} {
+		e, err := parser.ParseExpr(expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", expr, err)
+		}
+		if _, err := ResolveExpr(e, cols); err == nil {
+			t.Errorf("expected an error resolving %q", expr)
+		}
+	}
+}
+
 func TestResolveBinaryTypes(t *testing.T) {
 	cols := usersProvider()["users"]
 	tests := []struct {

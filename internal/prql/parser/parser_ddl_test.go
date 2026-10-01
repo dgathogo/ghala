@@ -137,6 +137,17 @@ func TestParseCreateIndex(t *testing.T) {
 	}
 }
 
+func TestParseCreateUniqueIndex(t *testing.T) {
+	stmt, err := ParseDDL(`create unique index idx_email on users [ email ]`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	idx, ok := stmt.(*ast.CreateIndexStmt)
+	if !ok || !idx.Unique || idx.Name != "idx_email" || idx.Table != "users" {
+		t.Fatalf("expected a unique index on users, got %#v", stmt)
+	}
+}
+
 func TestParseDrop(t *testing.T) {
 	// Drop table
 	stmt, err := ParseDDL("drop table users")
@@ -176,6 +187,7 @@ func TestParseDDLErrors(t *testing.T) {
 		{"create table unclosed bracket", "create table users [ id: int64"},
 		{"create table missing colon", "create table users [ id int64 ]"},
 		{"create index missing on", "create index idx_name users [ col ]"},
+		{"create unique without index", "create unique foo"},
 		{"drop missing entity", "drop"},
 		{"drop unknown entity", "drop schema s"},
 		{"drop table missing name", "drop table"},
