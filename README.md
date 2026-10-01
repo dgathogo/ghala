@@ -185,7 +185,7 @@ ZenithDB uses **PRQL** for queries, paired with a declarative bracket syntax for
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
 * **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
 * **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
-* **Strict Enums & 3VL Logic:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). Composite comparisons obey 3-valued logic (3VL) leaf-by-leaf, with `== null` / `!= null` tests for parent and field nullness.
+* **Strict Enums & Null-as-Value:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). `null` is a value — `null == null` is true and a NULL sorts before any non-NULL — and `== null` / `!= null` test parent and field nullness.
 
 ### PRQL Query Examples
 

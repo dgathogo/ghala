@@ -172,7 +172,7 @@ func valuesEqual(a, b any) bool {
 
 // resolveColumnRef reads a resolved column reference from a tuple: the value at
 // Index, then a path of durable field IDs into nested composite values. A NULL
-// parent or a missing leaf yields nil, matching three-valued logic.
+// parent or a missing leaf yields nil.
 func resolveColumnRef(ref *ir.ColumnRef, tup *Tuple) (any, error) {
 	if tup == nil {
 		return nil, errors.New("cannot evaluate a column reference without an active tuple")
@@ -215,7 +215,7 @@ func evalUnary(op token.Type, val any) (any, error) {
 
 func evalBinary(op token.Type, left, right any) (any, error) {
 	// Coalesce is type-agnostic and short-circuits on null, so it is handled
-	// before the composite 3VL comparison below.
+	// before the composite comparison below.
 	if op == token.TokenCoalesce {
 		if isNullValue(left) {
 			return right, nil
@@ -235,35 +235,18 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		}
 	}
 
-	// Handle CompositeValue 3VL comparison
+	// Composite values support equality only. NULL is a value: two NULL
+	// composites are equal and a NULL sorts before a non-NULL.
 	lc, lIsComp := left.(*CompositeValue)
 	rc, rIsComp := right.(*CompositeValue)
 	if lIsComp || rIsComp {
 		switch op {
 		case token.TokenEq:
-			cmp, unknown := CompareComposites(lc, rc)
-			if unknown {
-				return nil, nil // 3VL unknown
-			}
-			return cmp == 0, nil
+			return CompareComposites(lc, rc) == 0, nil
 		case token.TokenNeq:
-			cmp, unknown := CompareComposites(lc, rc)
-			if unknown {
-				return nil, nil // 3VL unknown
-			}
-			return cmp != 0, nil
+			return CompareComposites(lc, rc) != 0, nil
 		default:
 			return nil, fmt.Errorf("%w: composite types do not support ordering operators", ErrTypeMismatch)
-		}
-	}
-
-	// Three-valued logic: any comparison with a NULL operand is unknown —
-	// never true, never false. IS NULL / IS NOT NULL are the only nullness
-	// tests. Unknown results are filtered out by consuming operators.
-	switch op {
-	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
-		if left == nil || right == nil {
-			return nil, nil
 		}
 	}
 

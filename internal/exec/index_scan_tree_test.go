@@ -131,14 +131,12 @@ func TestIndexScan_TreeEqualityLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("NULL target returns nothing", func(t *testing.T) {
-		// Superseded contract: this test previously asserted the fallback
-		// returned the NULL row because evalBinary treated nil == nil as true.
-		// Under three-valued logic, equality with NULL is unknown and filtered;
-		// IS NULL is the nullness test.
+	t.Run("NULL target matches the NULL row", func(t *testing.T) {
+		// null is a value: `email == NULL` matches the row whose email is NULL.
+		// IS NULL is the equivalent nullness test.
 		rows := indexScanRows(t, table, "email", nil)
-		if len(rows) != 0 {
-			t.Fatalf("NULL equality must match nothing under 3VL, got %v", rows)
+		if len(rows) != 1 || rows[0][0] != int64(4) {
+			t.Fatalf("NULL equality must match the NULL row, got %v", rows)
 		}
 	})
 }

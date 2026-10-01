@@ -92,15 +92,24 @@ func AssembleComposite(
 	return root, nil
 }
 
-// CompareComposites performs leaf-by-leaf three-valued logic (3VL) equality comparison.
-// Returns (comparisonResult, isUnknown).
-// If any leaf is NULL on either side or if parent is NULL, isUnknown = true.
-func CompareComposites(left, right *CompositeValue) (int, bool) {
-	if left == nil || left.Null || right == nil || right.Null {
-		return 0, true
+// CompareComposites compares two composite values field by field across sorted
+// FieldIDs. NULL is treated as a value: two NULLs are equal and a NULL sorts
+// before a non-NULL, matching PRQL's null-as-value semantics.
+func CompareComposites(left, right *CompositeValue) int {
+	lNull := left == nil || left.Null
+	rNull := right == nil || right.Null
+	if lNull || rNull {
+		switch {
+		case lNull && rNull:
+			return 0
+		case lNull:
+			return -1
+		default:
+			return 1
+		}
 	}
 	if left.TypeID != right.TypeID {
-		return -1, false
+		return -1
 	}
 
 	// Compare field by field across sorted FieldIDs
@@ -119,8 +128,16 @@ func CompareComposites(left, right *CompositeValue) (int, bool) {
 		lv := left.Fields[k]
 		rv := right.Fields[k]
 
+		// A NULL leaf is a value: equal to another NULL, less than anything else.
 		if lv == nil || rv == nil {
-			return 0, true
+			switch {
+			case lv == nil && rv == nil:
+				continue
+			case lv == nil:
+				return -1
+			default:
+				return 1
+			}
 		}
 
 		// If field is nested composite
@@ -128,25 +145,20 @@ func CompareComposites(left, right *CompositeValue) (int, bool) {
 		rc, isRComp := rv.(*CompositeValue)
 		if isLComp || isRComp {
 			if !isLComp || !isRComp {
-				return -1, false
+				return -1
 			}
-			res, unknown := CompareComposites(lc, rc)
-			if unknown {
-				return 0, true
-			}
-			if res != 0 {
-				return res, false
+			if res := CompareComposites(lc, rc); res != 0 {
+				return res
 			}
 			continue
 		}
 
-		res := compareValues(lv, rv)
-		if res != 0 {
-			return res, false
+		if res := compareValues(lv, rv); res != 0 {
+			return res
 		}
 	}
 
-	return 0, false
+	return 0
 }
 
 // ToMap converts a CompositeValue into a map[string]any for driver row projection and display.

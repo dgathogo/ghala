@@ -13,7 +13,7 @@ import (
 // - Primitive arithmetic and comparisons
 // - Enum strictness: equality with self, comparison order, cross-enum rejection,
 //   string literal validation, rejection of typed varchar expressions
-// - Composite equality: 3VL leaf-by-leaf, ordering operations rejected
+// - Composite equality: null-as-value leaf-by-leaf, ordering operations rejected
 // - Parameter typing: resolvable context types, rejection of uninferrable params
 
 func TestTypeCheck_BinaryOperators(t *testing.T) {
