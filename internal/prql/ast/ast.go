@@ -100,10 +100,18 @@ type IsNullExpr struct {
 func (e *IsNullExpr) Pos() token.Pos { return e.Position }
 func (e *IsNullExpr) exprNode()      {}
 
-// CallExpr represents a function invocation (e.g. count(), sum(price)).
+// CallArg is a single argument in a function call. Name is empty for a
+// positional argument, or the parameter name for a named argument (`f k:v`).
+type CallArg struct {
+	Name  string
+	Value Expr
+}
+
+// CallExpr represents a function invocation using PRQL's whitespace
+// application syntax (e.g. `sum salary`, `count this`, `math.round 2 x`).
 type CallExpr struct {
 	Func     string
-	Args     []Expr
+	Args     []CallArg
 	Position token.Pos
 }
 

@@ -46,7 +46,7 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("field access pos mismatch: %v", fa.Pos())
 	}
 
-	call := &CallExpr{Func: "count", Args: []Expr{ident}, Position: pos}
+	call := &CallExpr{Func: "count", Args: []CallArg{{Value: ident}}, Position: pos}
 	call.exprNode()
 	if call.Pos() != pos {
 		t.Errorf("call pos mismatch: %v", call.Pos())

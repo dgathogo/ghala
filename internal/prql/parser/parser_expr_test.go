@@ -183,24 +183,63 @@ func TestParseExprDotNotation(t *testing.T) {
 }
 
 func TestParseExprCall(t *testing.T) {
-	// count()
-	expr, err := ParseExpr("count()")
+	// Whitespace application: `count this`.
+	expr, err := ParseExpr("count this")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	call, ok := expr.(*ast.CallExpr)
-	if !ok || call.Func != "count" || len(call.Args) != 0 {
-		t.Fatalf("expected count(), got %v", expr)
+	if !ok || call.Func != "count" || len(call.Args) != 1 {
+		t.Fatalf("expected count this, got %v", expr)
+	}
+	if id, ok := call.Args[0].Value.(*ast.IdentExpr); !ok || id.Name != "this" {
+		t.Fatalf("expected `this` argument, got %v", call.Args[0].Value)
 	}
 
-	// sum(price, 0.1)
-	expr, err = ParseExpr("sum(price, 0.1)")
+	// Multiple positional args: `math.round 2 x`.
+	expr, err = ParseExpr("math.round 2 x")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	call, ok = expr.(*ast.CallExpr)
-	if !ok || call.Func != "sum" || len(call.Args) != 2 {
-		t.Fatalf("expected sum(2 args), got %v", expr)
+	if !ok || call.Func != "math.round" || len(call.Args) != 2 {
+		t.Fatalf("expected math.round(2 args), got %v", expr)
+	}
+
+	// Named argument: `f k:v`.
+	expr, err = ParseExpr("f k:v")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "f" || len(call.Args) != 1 || call.Args[0].Name != "k" {
+		t.Fatalf("expected f k:v, got %v", expr)
+	}
+
+	// Function application binds loosest: `sum a + b` is `sum (a + b)`.
+	expr, err = ParseExpr("sum a + b")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "sum" || len(call.Args) != 1 {
+		t.Fatalf("expected sum(a + b), got %v", expr)
+	}
+	if _, ok := call.Args[0].Value.(*ast.BinaryExpr); !ok {
+		t.Fatalf("expected binary argument, got %v", call.Args[0].Value)
+	}
+
+	// Nested calls require parentheses: `math.round 0 (sum distance)`.
+	expr, err = ParseExpr("math.round 0 (sum distance)")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	call, ok = expr.(*ast.CallExpr)
+	if !ok || call.Func != "math.round" || len(call.Args) != 2 {
+		t.Fatalf("expected math.round(0, sum distance), got %v", expr)
+	}
+	if inner, ok := call.Args[1].Value.(*ast.CallExpr); !ok || inner.Func != "sum" {
+		t.Fatalf("expected nested sum call, got %v", call.Args[1].Value)
 	}
 }
 
@@ -215,7 +254,9 @@ func TestParseExprErrors(t *testing.T) {
 		{"unclosed parenthesis", "(a + b"},
 		{"trailing dot", "location."},
 		{"invalid dot target", "location.123"},
-		{"unclosed call", "sum(price"},
+		{"comma in parens", "sum(price, 0.1)"},
+		{"empty arg list", "count()"},
+		{"non-function application", "1 2"},
 	}
 
 	for _, tt := range tests {

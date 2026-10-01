@@ -70,6 +70,7 @@ type (
 	FieldAccessExpr = ast.FieldAccessExpr
 	IsNullExpr      = ast.IsNullExpr
 	CallExpr        = ast.CallExpr
+	CallArg         = ast.CallArg
 )
 
 // AST pipeline nodes.

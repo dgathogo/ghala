@@ -209,13 +209,13 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return &ir.IsNull{Expr: sub, Not: ex.Not}, nil
 
 	case *ast.CallExpr:
-		args := make([]ir.Expr, len(ex.Args))
+		args := make([]ir.CallArg, len(ex.Args))
 		for i, a := range ex.Args {
-			r, err := s.resolveExpr(a)
+			r, err := s.resolveExpr(a.Value)
 			if err != nil {
 				return nil, err
 			}
-			args[i] = r
+			args[i] = ir.CallArg{Name: a.Name, Value: r}
 		}
 		return &ir.Call{Func: ex.Func, Args: args}, nil
 

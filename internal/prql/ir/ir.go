@@ -177,10 +177,17 @@ type IsNull struct {
 	Not  bool
 }
 
+// CallArg is a resolved function-call argument. Name is empty for a positional
+// argument, or the parameter name for a named argument.
+type CallArg struct {
+	Name  string
+	Value Expr
+}
+
 // Call is a function invocation.
 type Call struct {
 	Func string
-	Args []Expr
+	Args []CallArg
 	Type Type
 }
 

@@ -19,8 +19,12 @@ func (e *ParseError) Error() string {
 	return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Pos.Line, e.Pos.Column, e.Msg)
 }
 
+// Precedence levels, loosest first. Function application binds loosest of all
+// (PRQL's operator table puts it below `||`), so `sum a + b` is `sum (a + b)`
+// and a nested call must be parenthesized: `f (g x)`, not `f g x`.
 const (
-	precLowest int = iota
+	precLowest    int = iota // entry sentinel: parse a full expression
+	precFuncApply            // whitespace function application
 	precOr
 	precAnd
 	precEquality
@@ -28,7 +32,6 @@ const (
 	precAdditive
 	precMultiplicative
 	precUnary
-	precCall
 	precMember
 )
 
@@ -65,6 +68,14 @@ func (p *Parser) advance() token.Token {
 	return tok
 }
 
+// peek returns the token after the current one, or EOF at the end of input.
+func (p *Parser) peek() token.Token {
+	if p.pos+1 >= len(p.tokens) {
+		return token.Token{Type: token.TokenEOF}
+	}
+	return p.tokens[p.pos+1]
+}
+
 func (p *Parser) curPrecedence() int {
 	return p.precedenceOf(p.cur())
 }
@@ -88,13 +99,29 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precAdditive
 	case token.TokenStar, token.TokenSlash, token.TokenPercent:
 		return precMultiplicative
-	case token.TokenLParen:
-		return precCall
 	case token.TokenDot:
 		return precMember
-	default:
-		return precLowest
 	}
+	if startsExpr(tok) {
+		return precFuncApply
+	}
+	return precLowest
+}
+
+// startsExpr reports whether tok can begin an expression, and therefore whether
+// it can begin a function-call argument in whitespace application.
+func startsExpr(tok token.Token) bool {
+	switch tok.Type {
+	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
+		token.TokenBlob, token.TokenParam, token.TokenLParen, token.TokenNot:
+		return true
+	case token.TokenKeyword:
+		switch tok.Literal {
+		case "true", "false", "null", "not", "this", "that":
+			return true
+		}
+	}
+	return false
 }
 
 // ParseExpr parses a PRQL expression string into an ast.Expr AST node.
@@ -223,18 +250,6 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 		identTok := p.advance()
 		return &ast.FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
 
-	case token.TokenLParen:
-		ident, ok := left.(*ast.IdentExpr)
-		if !ok {
-			return nil, &ParseError{Pos: tok.Pos, Msg: "expected function identifier before '('"}
-		}
-		p.advance()
-		args, err := p.parseCallArgs()
-		if err != nil {
-			return nil, err
-		}
-		return &ast.CallExpr{Func: ident.Name, Args: args, Position: ident.Pos()}, nil
-
 	case token.TokenKeyword:
 		if tok.Literal == "is" {
 			isPos := p.advance().Pos // consume 'is'
@@ -249,50 +264,73 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 			p.advance() // consume 'null'
 			return &ast.IsNullExpr{Expr: left, Not: not, Position: isPos}, nil
 		}
-		fallthrough
-
-	default:
-		// Binary operators
-		opTok := p.advance()
-		opType := opTok.Type
-		switch opTok.Literal {
-		case "or":
-			opType = token.TokenOr
-		case "and":
-			opType = token.TokenAnd
-		}
-		prec := p.precedenceOf(opTok)
-		right, err := p.ParseExpression(prec)
-		if err != nil {
-			return nil, err
-		}
-		return &ast.BinaryExpr{Left: left, Op: opType, Right: right, Position: opTok.Pos}, nil
 	}
+
+	// Whitespace function application: a (possibly module-qualified) name
+	// followed by an expression.
+	if startsExpr(tok) {
+		name, ok := callName(left)
+		if !ok {
+			return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected token %q", tok.Literal)}
+		}
+		return p.parseCall(name, left.Pos())
+	}
+
+	// Binary operators
+	opTok := p.advance()
+	opType := opTok.Type
+	switch opTok.Literal {
+	case "or":
+		opType = token.TokenOr
+	case "and":
+		opType = token.TokenAnd
+	}
+	prec := p.precedenceOf(opTok)
+	right, err := p.ParseExpression(prec)
+	if err != nil {
+		return nil, err
+	}
+	return &ast.BinaryExpr{Left: left, Op: opType, Right: right, Position: opTok.Pos}, nil
 }
 
-func (p *Parser) parseCallArgs() ([]ast.Expr, error) {
-	var args []ast.Expr
-	if p.cur().Type == token.TokenRParen {
-		p.advance()
-		return args, nil
-	}
-
-	for {
-		arg, err := p.ParseExpression(precLowest)
+// parseCall parses the whitespace-separated argument list of a function call.
+// Arguments are parsed at precFuncApply, so a nested call must be parenthesized
+// (`f (g x)`, not `f g x`). A named argument is `name:value`.
+func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
+	var args []ast.CallArg
+	for startsExpr(p.cur()) {
+		if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenColon {
+			argName := p.advance().Literal
+			p.advance() // consume ':'
+			val, err := p.ParseExpression(precFuncApply)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, ast.CallArg{Name: argName, Value: val})
+			continue
+		}
+		val, err := p.ParseExpression(precFuncApply)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, arg)
-
-		if p.cur().Type == token.TokenComma {
-			p.advance()
-			continue
-		}
-		if p.cur().Type == token.TokenRParen {
-			p.advance()
-			break
-		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ')' in function argument list"}
+		args = append(args, ast.CallArg{Value: val})
 	}
-	return args, nil
+	return &ast.CallExpr{Func: name, Args: args, Position: pos}, nil
+}
+
+// callName returns the dotted name of a function-call head, which may be a bare
+// identifier or a module-qualified name such as `math.round`.
+func callName(e ast.Expr) (string, bool) {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return ex.Name, true
+	case *ast.FieldAccessExpr:
+		parent, ok := callName(ex.Parent)
+		if !ok {
+			return "", false
+		}
+		return parent + "." + ex.Field, true
+	default:
+		return "", false
+	}
 }

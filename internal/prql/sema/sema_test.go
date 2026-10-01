@@ -231,3 +231,90 @@ func TestResolveThatOutsideJoin(t *testing.T) {
 		t.Fatal("expected an error for 'that' outside a join")
 	}
 }
+
+func TestResolveWhitespaceCall(t *testing.T) {
+	p := resolve(t, `from users | derive { total = sum id }`)
+	if len(p.Transforms) != 1 {
+		t.Fatalf("expected 1 transform, got %d", len(p.Transforms))
+	}
+	d, ok := p.Transforms[0].(*ir.Derive)
+	if !ok || len(d.Assignments) != 1 {
+		t.Fatalf("expected a derive with one assignment, got %v", p.Transforms[0])
+	}
+	call, ok := d.Assignments[0].Value.(*ir.Call)
+	if !ok || call.Func != "sum" || len(call.Args) != 1 {
+		t.Fatalf("expected sum(id) call, got %v", d.Assignments[0].Value)
+	}
+	if _, ok := call.Args[0].Value.(*ir.ColumnRef); !ok {
+		t.Fatalf("expected a column argument, got %v", call.Args[0].Value)
+	}
+}
+
+func TestResolveNamedCallArg(t *testing.T) {
+	p := resolve(t, `from users | derive { x = f k:id }`)
+	d := p.Transforms[0].(*ir.Derive)
+	call, ok := d.Assignments[0].Value.(*ir.Call)
+	if !ok || len(call.Args) != 1 || call.Args[0].Name != "k" {
+		t.Fatalf("expected a named argument k, got %v", d.Assignments[0].Value)
+	}
+}
+
+func TestResolveNilInputs(t *testing.T) {
+	if _, err := Resolve(nil, usersProvider()); err == nil {
+		t.Fatal("expected an error for a nil pipeline")
+	}
+	stmt, err := parser.ParsePipeline(`from users`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, nil); err == nil {
+		t.Fatal("expected an error for a nil schema provider")
+	}
+}
+
+func TestResolveSelectUnnamedExpr(t *testing.T) {
+	stmt, err := parser.ParsePipeline(`from users | select { 1 }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); err == nil {
+		t.Fatal("expected an error for a select field with no name")
+	}
+}
+
+func TestResolveExprLiteralsAndTypes(t *testing.T) {
+	cols := usersProvider()["users"]
+	tests := []struct {
+		expr string
+		typ  ir.Type
+	}{
+		{"1", ir.TypeInt},
+		{"1.5", ir.TypeFloat},
+		{"'x'", ir.TypeText},
+		{"@2026-09-15", ir.TypeTimestamp},
+		{"`blob`", ir.TypeBlob},
+		{"true", ir.TypeBool},
+		{"false", ir.TypeBool},
+		{"null", ir.TypeNull},
+		{"-1", ir.TypeInt},
+		{"!true", ir.TypeBool},
+		{"1 + 2", ir.TypeInt},
+		{"1 + 2.0", ir.TypeUnknown},
+		{"id == 1", ir.TypeBool},
+		{"id", ir.TypeInt},
+		{"$1", ir.TypeUnknown},
+	}
+	for _, tt := range tests {
+		e, err := parser.ParseExpr(tt.expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tt.expr, err)
+		}
+		r, err := ResolveExpr(e, cols)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", tt.expr, err)
+		}
+		if got := exprType(r); got != tt.typ {
+			t.Errorf("expr %q: type = %v, want %v", tt.expr, got, tt.typ)
+		}
+	}
+}
