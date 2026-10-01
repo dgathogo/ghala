@@ -259,12 +259,42 @@ func (l *Lexer) NextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenMinus, Literal: "-", Pos: startPos}, nil
 
 	case '*':
+		if l.peekRune() == '*' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenPow, Literal: "**", Pos: startPos}, nil
+		}
 		l.readRune()
 		return token.Token{Type: token.TokenStar, Literal: "*", Pos: startPos}, nil
 
 	case '/':
+		if l.peekRune() == '/' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenIntDiv, Literal: "//", Pos: startPos}, nil
+		}
 		l.readRune()
 		return token.Token{Type: token.TokenSlash, Literal: "/", Pos: startPos}, nil
+
+	case '?':
+		if l.peekRune() == '?' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenCoalesce, Literal: "??", Pos: startPos}, nil
+		}
+		ch := l.ch
+		l.readRune()
+		return token.Token{Type: token.TokenIllegal, Literal: string(ch), Pos: startPos}, nil
+
+	case '~':
+		if l.peekRune() == '=' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenRegex, Literal: "~=", Pos: startPos}, nil
+		}
+		ch := l.ch
+		l.readRune()
+		return token.Token{Type: token.TokenIllegal, Literal: string(ch), Pos: startPos}, nil
 
 	case '%':
 		l.readRune()

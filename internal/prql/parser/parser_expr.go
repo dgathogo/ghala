@@ -19,20 +19,22 @@ func (e *ParseError) Error() string {
 	return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Pos.Line, e.Pos.Column, e.Msg)
 }
 
-// Precedence levels, loosest first. Function application binds loosest of all
-// (PRQL's operator table puts it below `||`), so `sum a + b` is `sum (a + b)`
-// and a nested call must be parenthesized: `f (g x)`, not `f g x`.
+// Precedence levels, loosest first, matching PRQL's operator table. Function
+// application binds loosest of all, so `sum a + b` is `sum (a + b)` and a nested
+// call must be parenthesized: `f (g x)`, not `f g x`. All comparisons share one
+// level, and `**` is right-associative.
 const (
-	precLowest    int = iota // entry sentinel: parse a full expression
-	precFuncApply            // whitespace function application
-	precOr
-	precAnd
-	precEquality
-	precRelational
-	precAdditive
-	precMultiplicative
-	precUnary
-	precMember
+	precLowest         int = iota // entry sentinel: parse a full expression
+	precFuncApply                 // whitespace function application
+	precOr                        // ||
+	precAnd                       // &&
+	precCoalesce                  // ??
+	precCompare                   // == != < <= > >= ~=
+	precAdditive                  // + -
+	precMultiplicative            // * / // %
+	precPow                       // ** (right-associative)
+	precUnary                     // - + ! ==
+	precMember                    // .
 )
 
 const maxExprDepth = 500
@@ -86,14 +88,16 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precOr
 	case token.TokenAnd:
 		return precAnd
-	case token.TokenEq, token.TokenNeq:
-		return precEquality
-	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
-		return precRelational
+	case token.TokenCoalesce:
+		return precCoalesce
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte, token.TokenRegex:
+		return precCompare
 	case token.TokenPlus, token.TokenMinus:
 		return precAdditive
-	case token.TokenStar, token.TokenSlash, token.TokenPercent:
+	case token.TokenStar, token.TokenSlash, token.TokenIntDiv, token.TokenPercent:
 		return precMultiplicative
+	case token.TokenPow:
+		return precPow
 	case token.TokenDot:
 		return precMember
 	}
@@ -250,7 +254,11 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	// Binary operators
 	opTok := p.advance()
 	prec := p.precedenceOf(opTok)
-	right, err := p.ParseExpression(prec)
+	rhsPrec := prec
+	if opTok.Type == token.TokenPow {
+		rhsPrec = prec - 1 // `**` is right-associative
+	}
+	right, err := p.ParseExpression(rhsPrec)
 	if err != nil {
 		return nil, err
 	}

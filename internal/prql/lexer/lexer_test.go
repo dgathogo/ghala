@@ -133,6 +133,28 @@ func TestLexerLineWrap(t *testing.T) {
 	}
 }
 
+func TestLexerOperators(t *testing.T) {
+	tests := []struct {
+		input string
+		typ   token.Type
+	}{
+		{"//", token.TokenIntDiv},
+		{"**", token.TokenPow},
+		{"??", token.TokenCoalesce},
+		{"~=", token.TokenRegex},
+		{"%", token.TokenPercent},
+	}
+	for _, tt := range tests {
+		toks, err := TokenizeAll(tt.input)
+		if err != nil {
+			t.Fatalf("tokenize %q: %v", tt.input, err)
+		}
+		if len(toks) != 1 || toks[0].Type != tt.typ {
+			t.Errorf("%q lexed as %v, want %v", tt.input, toks, tt.typ)
+		}
+	}
+}
+
 func TestLexerPipelineMultiline(t *testing.T) {
 	input := "from users\nfilter status == 'active'\nselect { id, name }\ntake 10"
 	tokens, err := TokenizeAll(input)

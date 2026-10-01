@@ -544,9 +544,10 @@ func unaryType(op token.Type, operand ir.Expr) ir.Type {
 func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 	switch op {
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
-		token.TokenAnd, token.TokenOr:
+		token.TokenAnd, token.TokenOr, token.TokenRegex:
 		return ir.TypeBool
-	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent:
+	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
+		token.TokenIntDiv, token.TokenPow, token.TokenCoalesce:
 		lt, rt := exprType(left), exprType(right)
 		if lt == rt {
 			return lt

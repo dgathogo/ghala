@@ -48,9 +48,13 @@ const (
 	TokenStar       = token.TokenStar
 	TokenSlash      = token.TokenSlash
 	TokenPercent    = token.TokenPercent
+	TokenIntDiv     = token.TokenIntDiv
+	TokenPow        = token.TokenPow
 	TokenAnd        = token.TokenAnd
 	TokenOr         = token.TokenOr
 	TokenNot        = token.TokenNot
+	TokenCoalesce   = token.TokenCoalesce
+	TokenRegex      = token.TokenRegex
 )
 
 // AST core interfaces.

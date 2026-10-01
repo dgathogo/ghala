@@ -163,11 +163,24 @@ func (tc *TypeChecker) checkBinary(e *prql.BinaryExpr) (encoding.TypeID, error) 
 		}
 		return encoding.TypeBoolean, nil
 
-	case prql.TokenPlus, prql.TokenMinus, prql.TokenStar, prql.TokenSlash:
+	case prql.TokenPlus, prql.TokenMinus, prql.TokenStar, prql.TokenSlash,
+		prql.TokenPercent, prql.TokenIntDiv, prql.TokenPow:
 		if leftType != rightType || (leftType != encoding.TypeInt && leftType != encoding.TypeDouble) {
 			return 0, fmt.Errorf("%w: arithmetic requires matching numeric operands", ErrTypeMismatch)
 		}
 		return leftType, nil
+
+	case prql.TokenCoalesce:
+		if leftType != rightType {
+			return 0, fmt.Errorf("%w: cannot coalesce %v with %v", ErrTypeMismatch, leftType, rightType)
+		}
+		return leftType, nil
+
+	case prql.TokenRegex:
+		if leftType != encoding.TypeVarchar || rightType != encoding.TypeVarchar {
+			return 0, fmt.Errorf("%w: '~=' requires string operands", ErrTypeMismatch)
+		}
+		return encoding.TypeBoolean, nil
 
 	default:
 		return 0, fmt.Errorf("unsupported binary operator %v", e.Op)

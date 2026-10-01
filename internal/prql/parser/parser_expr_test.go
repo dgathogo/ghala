@@ -144,6 +144,57 @@ func TestParseExprPrecedence(t *testing.T) {
 	}
 }
 
+func TestParseExprOperatorPrecedence(t *testing.T) {
+	// `**` is right-associative: a ** b ** c => a ** (b ** c).
+	expr, err := ParseExpr("a ** b ** c")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bin, ok := expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenPow {
+		t.Fatalf("top op should be **, got %T", expr)
+	}
+	if _, ok := bin.Left.(*ast.IdentExpr); !ok {
+		t.Errorf("left should be a bare identifier, got %T", bin.Left)
+	}
+	if inner, ok := bin.Right.(*ast.BinaryExpr); !ok || inner.Op != token.TokenPow {
+		t.Errorf("right should be a nested **, got %T", bin.Right)
+	}
+
+	// `??` binds looser than comparison: a == b ?? c => (a == b) ?? c.
+	expr, err = ParseExpr("a == b ?? c")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenCoalesce {
+		t.Fatalf("top op should be ??, got %T", expr)
+	}
+	if left, ok := bin.Left.(*ast.BinaryExpr); !ok || left.Op != token.TokenEq {
+		t.Errorf("left should be a == binary, got %T", bin.Left)
+	}
+
+	// `&&` binds looser than `??`: a ?? b && c => (a ?? b) && c.
+	expr, err = ParseExpr("a ?? b && c")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenAnd {
+		t.Fatalf("top op should be &&, got %T", expr)
+	}
+
+	// `*` binds tighter than `+`.
+	expr, err = ParseExpr("a + b * c")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bin, ok = expr.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenPlus {
+		t.Fatalf("top op should be +, got %T", expr)
+	}
+}
+
 func TestParseExprDotNotation(t *testing.T) {
 	// location.zip
 	expr, err := ParseExpr("location.zip")

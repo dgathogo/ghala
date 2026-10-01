@@ -33,21 +33,25 @@ const (
 	TokenRange  // ..
 
 	// Operators
-	TokenEq      // ==
-	TokenNeq     // !=
-	TokenLt      // <
-	TokenLte     // <=
-	TokenGt      // >
-	TokenGte     // >=
-	TokenAssign  // =
-	TokenPlus    // +
-	TokenMinus   // -
-	TokenStar    // *
-	TokenSlash   // /
-	TokenPercent // %
-	TokenAnd     // &&
-	TokenOr      // ||
-	TokenNot     // !
+	TokenEq       // ==
+	TokenNeq      // !=
+	TokenLt       // <
+	TokenLte      // <=
+	TokenGt       // >
+	TokenGte      // >=
+	TokenAssign   // =
+	TokenPlus     // +
+	TokenMinus    // -
+	TokenStar     // *
+	TokenSlash    // /
+	TokenPercent  // %
+	TokenIntDiv   // //
+	TokenPow      // **
+	TokenAnd      // &&
+	TokenOr       // ||
+	TokenNot      // !
+	TokenCoalesce // ??
+	TokenRegex    // ~=
 )
 
 // Pos describes a source position (1-based line and column, 0-based byte offset).
@@ -141,6 +145,14 @@ func (t Type) String() string {
 		return "SLASH"
 	case TokenPercent:
 		return "PERCENT"
+	case TokenIntDiv:
+		return "INTDIV"
+	case TokenPow:
+		return "POW"
+	case TokenCoalesce:
+		return "COALESCE"
+	case TokenRegex:
+		return "REGEX"
 	case TokenAnd:
 		return "AND"
 	case TokenOr:

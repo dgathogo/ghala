@@ -3,6 +3,8 @@ package exec
 import (
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -41,14 +43,10 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		isNull := val == nil
-		if cv, ok := val.(*CompositeValue); ok && (cv == nil || cv.Null) {
-			isNull = true
-		}
 		if e.Not {
-			return !isNull, nil
+			return !isNullValue(val), nil
 		}
-		return isNull, nil
+		return isNullValue(val), nil
 
 	case *ir.Unary:
 		val, err := Eval(e.Expr, ctx)
@@ -120,6 +118,15 @@ func evalUnary(op token.Type, val any) (any, error) {
 }
 
 func evalBinary(op token.Type, left, right any) (any, error) {
+	// Coalesce is type-agnostic and short-circuits on null, so it is handled
+	// before the composite 3VL comparison below.
+	if op == token.TokenCoalesce {
+		if isNullValue(left) {
+			return right, nil
+		}
+		return left, nil
+	}
+
 	// Handle CompositeValue 3VL comparison
 	lc, lIsComp := left.(*CompositeValue)
 	rc, rIsComp := right.(*CompositeValue)
@@ -207,9 +214,68 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 			}
 			return a / b
 		})
+	case token.TokenPercent:
+		return evalMath(left, right, math.Mod, func(a, b int64) int64 {
+			if b == 0 {
+				return 0
+			}
+			return a % b
+		})
+	case token.TokenIntDiv:
+		return evalMath(left, right, func(a, b float64) float64 {
+			if b == 0 {
+				return 0
+			}
+			return math.Trunc(a / b)
+		}, func(a, b int64) int64 {
+			if b == 0 {
+				return 0
+			}
+			return a / b
+		})
+	case token.TokenPow:
+		return evalMath(left, right, math.Pow, intPow)
+	case token.TokenRegex:
+		ls, lok := left.(string)
+		rs, rok := right.(string)
+		if !lok || !rok {
+			return nil, fmt.Errorf("cannot apply '~=' to %T and %T", left, right)
+		}
+		re, err := regexp.Compile(rs)
+		if err != nil {
+			return nil, fmt.Errorf("invalid regex %q: %w", rs, err)
+		}
+		return re.MatchString(ls), nil
 	default:
 		return nil, fmt.Errorf("unsupported binary operator %v", op)
 	}
+}
+
+// isNullValue reports whether v is SQL NULL: a nil value or a null composite.
+func isNullValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if cv, ok := v.(*CompositeValue); ok {
+		return cv == nil || cv.Null
+	}
+	return false
+}
+
+// intPow raises base to a non-negative integer exponent, wrapping on overflow.
+func intPow(base, exp int64) int64 {
+	if exp < 0 {
+		return 0
+	}
+	result := int64(1)
+	for exp > 0 {
+		if exp&1 == 1 {
+			result *= base
+		}
+		base *= base
+		exp >>= 1
+	}
+	return result
 }
 
 func evalMath(left, right any, fOp func(float64, float64) float64, iOp func(int64, int64) int64) (any, error) {

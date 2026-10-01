@@ -207,3 +207,88 @@ func TestEvalErrors(t *testing.T) {
 		t.Error("expected error adding strings")
 	}
 }
+
+func TestEvalNewOperators(t *testing.T) {
+	ctx := &EvalContext{}
+	lit := func(v any) ir.Expr { return &ir.Literal{Value: v, Type: ir.TypeInt} }
+	bin := func(op token.Type, l, r any) ir.Expr {
+		return &ir.Binary{Left: lit(l), Op: op, Right: lit(r)}
+	}
+	str := func(v string) ir.Expr { return &ir.Literal{Value: v, Type: ir.TypeText} }
+
+	tests := []struct {
+		name string
+		expr ir.Expr
+		want any
+	}{
+		{"mod", bin(token.TokenPercent, int64(7), int64(3)), int64(1)},
+		{"intdiv", bin(token.TokenIntDiv, int64(7), int64(2)), int64(3)},
+		{"pow", bin(token.TokenPow, int64(2), int64(10)), int64(1024)},
+		{"coalesce null", &ir.Binary{
+			Left:  &ir.Literal{Value: nil, Type: ir.TypeNull},
+			Op:    token.TokenCoalesce,
+			Right: lit(int64(5)),
+		}, int64(5)},
+		{"coalesce value", bin(token.TokenCoalesce, int64(3), int64(5)), int64(3)},
+		{"regex match", &ir.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("b")}, true},
+		{"regex no match", &ir.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("^b")}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Eval(tt.expr, ctx)
+			if err != nil {
+				t.Fatalf("eval: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %v (%T), want %v (%T)", got, got, tt.want, tt.want)
+			}
+		})
+	}
+
+	if _, err := Eval(bin(token.TokenRegex, int64(1), int64(2)), ctx); err == nil {
+		t.Error("expected error for '~=' on non-strings")
+	}
+	if _, err := Eval(&ir.Binary{Left: str("a"), Op: token.TokenRegex, Right: str("(")}, ctx); err == nil {
+		t.Error("expected error for an invalid regex")
+	}
+
+	// Zero divisors and non-numeric operands.
+	zeroCases := []struct {
+		name string
+		expr ir.Expr
+		want any
+	}{
+		{"mod by zero", bin(token.TokenPercent, int64(7), int64(0)), int64(0)},
+		{"intdiv by zero", bin(token.TokenIntDiv, int64(7), int64(0)), int64(0)},
+		{"pow negative exponent", bin(token.TokenPow, int64(2), int64(-1)), int64(0)},
+	}
+	for _, tt := range zeroCases {
+		got, err := Eval(tt.expr, ctx)
+		if err != nil || got != tt.want {
+			t.Errorf("%s: got %v err %v, want %v", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := Eval(bin(token.TokenPow, "a", "b"), ctx); err == nil {
+		t.Error("expected error for '**' on non-numbers")
+	}
+
+	// Coalesce treats a null composite as null.
+	nullComp := &CompositeValue{Null: true}
+	got, err := Eval(&ir.Binary{
+		Left:  &ir.Literal{Value: nullComp, Type: ir.TypeComposite},
+		Op:    token.TokenCoalesce,
+		Right: lit(int64(9)),
+	}, ctx)
+	if err != nil || got != int64(9) {
+		t.Errorf("coalesce null composite: got %v err %v, want 9", got, err)
+	}
+	nonNullComp := &CompositeValue{}
+	got, err = Eval(&ir.Binary{
+		Left:  &ir.Literal{Value: nonNullComp, Type: ir.TypeComposite},
+		Op:    token.TokenCoalesce,
+		Right: lit(int64(9)),
+	}, ctx)
+	if err != nil || got != nonNullComp {
+		t.Errorf("coalesce non-null composite: got %v err %v, want the composite", got, err)
+	}
+}

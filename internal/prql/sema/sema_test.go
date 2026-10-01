@@ -430,6 +430,34 @@ func TestResolveNumberLiterals(t *testing.T) {
 	}
 }
 
+func TestResolveBinaryTypes(t *testing.T) {
+	cols := usersProvider()["users"]
+	tests := []struct {
+		expr string
+		typ  ir.Type
+	}{
+		{"1 % 2", ir.TypeInt},
+		{"1 // 2", ir.TypeInt},
+		{"2 ** 3", ir.TypeInt},
+		{"1 ?? 2", ir.TypeInt},
+		{"1.0 ** 2.0", ir.TypeFloat},
+		{"'a' ~= 'b'", ir.TypeBool},
+	}
+	for _, tt := range tests {
+		e, err := parser.ParseExpr(tt.expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tt.expr, err)
+		}
+		r, err := ResolveExpr(e, cols)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", tt.expr, err)
+		}
+		if got := exprType(r); got != tt.typ {
+			t.Errorf("expr %q: type = %v, want %v", tt.expr, got, tt.typ)
+		}
+	}
+}
+
 func TestResolveExprLiteralsAndTypes(t *testing.T) {
 	cols := usersProvider()["users"]
 	tests := []struct {
