@@ -1,0 +1,9 @@
+KEYWORD "insert"
+IDENT "users" space
+LBRACK "[" space
+LBRACE "{" space
+IDENT "id" space
+ASSIGN "=" space
+NUMBER "1" space
+RBRACE "}" space
+RBRACK "]" space

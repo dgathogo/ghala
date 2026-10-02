@@ -1,0 +1,10 @@
+IDENT "lo"
+RANGE ".."
+IDENT "hi"
+IDENT "a" space
+RANGE ".." space
+IDENT "b" space
+RANGE ".." space
+NUMBER "10"
+NUMBER "5" space
+RANGE ".."

@@ -1,0 +1,4 @@
+from artists
+select x =
+\ a == 1
+\ || b == 2

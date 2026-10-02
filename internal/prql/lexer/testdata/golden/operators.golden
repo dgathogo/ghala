@@ -1,0 +1,37 @@
+IDENT "a"
+EQ "==" space
+IDENT "b" space
+NEQ "!=" space
+IDENT "c" space
+LT "<" space
+IDENT "d" space
+LTE "<=" space
+IDENT "e" space
+GT ">" space
+IDENT "f" space
+GTE ">=" space
+IDENT "g" space
+REGEX "~=" space
+IDENT "h" space
+PLUS "+" space
+IDENT "i" space
+MINUS "-" space
+IDENT "j" space
+STAR "*" space
+IDENT "k" space
+SLASH "/" space
+IDENT "l" space
+INTDIV "//" space
+IDENT "m" space
+PERCENT "%" space
+IDENT "n" space
+POW "**" space
+IDENT "o" space
+AND "&&" space
+IDENT "p" space
+OR "||" space
+IDENT "q" space
+COALESCE "??" space
+IDENT "r" space
+NOT "!" space
+IDENT "s"

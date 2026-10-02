@@ -1,0 +1,21 @@
+IDENT "from"
+IDENT "users" space
+PIPE "|" space
+IDENT "filter" space
+IDENT "status" space
+EQ "==" space
+STRING "active" space
+PIPE "|" space
+IDENT "select" space
+LBRACE "{" space
+IDENT "id" space
+COMMA ","
+IDENT "name" space
+COMMA ","
+IDENT "location" space
+DOT "."
+IDENT "city"
+RBRACE "}" space
+PIPE "|" space
+IDENT "take" space
+NUMBER "10" space

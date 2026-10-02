@@ -1,0 +1,9 @@
+NUMBER "0"
+NUMBER "42" space
+NUMBER "3.14" space
+NUMBER "1e10" space
+NUMBER "1.5e-3" space
+NUMBER "0xFF" space
+NUMBER "0b1010" space
+NUMBER "0o17" space
+NUMBER "1_000_000" space

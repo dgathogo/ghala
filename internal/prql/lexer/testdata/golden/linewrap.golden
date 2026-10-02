@@ -1,0 +1,13 @@
+IDENT "from"
+IDENT "artists" space
+NEWLINE "\n"
+IDENT "select"
+IDENT "x" space
+ASSIGN "=" space
+IDENT "a" space
+EQ "==" space
+NUMBER "1" space
+OR "||" space
+IDENT "b" space
+EQ "==" space
+NUMBER "2" space

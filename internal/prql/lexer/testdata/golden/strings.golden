@@ -1,0 +1,3 @@
+STRING "double"
+STRING "single" space
+STRING "escapes \n \t \\ \" end" space

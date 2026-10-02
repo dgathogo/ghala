@@ -19,7 +19,7 @@ const (
 	TokenQuotedIdent // `quoted identifier`
 	TokenParam
 	TokenFString // f"…" interpolated string
-	TokenSString // s"…" SQL escape hatch (unsupported)
+	TokenSString // s"…" SQL escape hatch (parsed; rejected by the backend)
 
 	// Punctuation & Delimiters
 	TokenPipe   // |
@@ -183,8 +183,8 @@ func (t Type) String() string {
 // keywords maps lowercased keywords to true. Transform names are not keywords;
 // they are resolved by name in sema.
 var keywords = map[string]bool{
-	// PRQL declarations — recognized, not implemented. The parser rejects them
-	// with a targeted error rather than a generic syntax error.
+	// PRQL declarations. The parser encodes them faithfully; whether the engine
+	// can execute them is decided later, in sema.
 	"let":      true,
 	"into":     true,
 	"case":     true,

@@ -1,0 +1,14 @@
+KEYWORD "create"
+IDENT "table" space
+IDENT "users" space
+LBRACE "{" space
+IDENT "id" space
+ASSIGN "=" space
+IDENT "uuid" space
+IDENT "primary_key" space
+COMMA ","
+IDENT "name" space
+ASSIGN "=" space
+IDENT "text" space
+IDENT "not_null" space
+RBRACE "}" space
