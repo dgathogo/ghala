@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,7 +21,15 @@ var (
 	ErrInvalidDate = errors.New("invalid date literal")
 	// ErrInvalidEscape is returned when a string escape sequence is malformed.
 	ErrInvalidEscape = errors.New("invalid escape sequence")
+	// ErrInputTooLarge is returned when the source exceeds the largest byte
+	// offset a token.Pos can address. Positions store offsets in an int32, so a
+	// source at or above 2 GiB would overflow them.
+	ErrInputTooLarge = errors.New("input exceeds maximum source size")
 )
+
+// maxSourceSize is the largest source the lexer accepts. It is a variable so
+// tests can lower it without allocating a multi-gigabyte string.
+var maxSourceSize = math.MaxInt32
 
 // Lexer converts PRQL source text into a stream of tokens.
 type Lexer struct {
@@ -32,14 +41,17 @@ type Lexer struct {
 	col          int  // current 1-based column
 	nestingDepth int  // nesting depth of [], {}, ()
 	spaceBefore  bool // inline whitespace was skipped before the current token
+	tooLarge     bool // input exceeds maxSourceSize; every NextToken errors
 }
 
-// NewLexer initializes a Lexer for the given input string.
+// NewLexer initializes a Lexer for the given input string. An input larger than
+// maxSourceSize yields a Lexer whose NextToken returns ErrInputTooLarge.
 func NewLexer(input string) *Lexer {
 	l := &Lexer{
-		input: input,
-		line:  1,
-		col:   0,
+		input:    input,
+		line:     1,
+		col:      0,
+		tooLarge: len(input) > maxSourceSize,
 	}
 	l.readRune()
 	return l
@@ -89,15 +101,18 @@ func (l *Lexer) peekRune2() rune {
 // currentPos returns the Pos of the current rune.
 func (l *Lexer) currentPos() token.Pos {
 	return token.Pos{
-		Offset: l.pos,
-		Line:   l.line,
-		Column: l.col,
+		Offset: int32(l.pos),
+		Line:   int32(l.line),
+		Column: int32(l.col),
 	}
 }
 
 // NextToken scans and returns the next token.Token from the input stream,
 // recording whether inline whitespace preceded it.
 func (l *Lexer) NextToken() (token.Token, error) {
+	if l.tooLarge {
+		return token.Token{}, ErrInputTooLarge
+	}
 	tok, err := l.nextToken()
 	tok.SpaceBefore = l.spaceBefore
 	l.spaceBefore = false
@@ -687,6 +702,9 @@ func isDateChar(ch rune) bool {
 // TokenizeAll is a helper that returns all non-EOF tokens or the first encountered error.
 func TokenizeAll(input string) ([]token.Token, error) {
 	l := NewLexer(input)
+	if l.tooLarge {
+		return nil, ErrInputTooLarge
+	}
 	// Capacity hint: real-world queries average one token per ~3 input bytes.
 	// Preallocating avoids repeated slice-growth copies during scanning.
 	tokens := make([]token.Token, 0, 16+len(input)/3)

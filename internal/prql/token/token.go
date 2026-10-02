@@ -59,10 +59,13 @@ const (
 )
 
 // Pos describes a source position (1-based line and column, 0-based byte offset).
+// The fields are int32 so a Pos fits in 12 bytes. This assumes the source is
+// under 2 GiB (int32's range); the lexer does not currently enforce that bound,
+// so a larger input would overflow the offset.
 type Pos struct {
-	Offset int
-	Line   int
-	Column int
+	Offset int32
+	Line   int32
+	Column int32
 }
 
 func (p Pos) String() string {
@@ -70,14 +73,16 @@ func (p Pos) String() string {
 }
 
 // Token represents a lexical token with its type, string literal, and position.
+// Fields are ordered widest-alignment-last so the struct packs into 32 bytes
+// (Type and SpaceBefore share the first word, then Pos, then the string).
 type Token struct {
-	Type    Type
-	Literal string
-	Pos     Pos
+	Type Type
 	// SpaceBefore reports whether inline whitespace (spaces, tabs, carriage
 	// returns) preceded this token. It is what makes range binding
 	// whitespace-sensitive, mirroring PRQL's `bind_left` / `bind_right`.
 	SpaceBefore bool
+	Pos         Pos
+	Literal     string
 }
 
 func (t Token) String() string {

@@ -193,16 +193,16 @@ type Param struct {
 
 // Unary is a unary operation.
 type Unary struct {
-	Op   token.Type
 	Expr Expr
+	Op   token.Type
 	Type Type
 }
 
 // Binary is a binary operation.
 type Binary struct {
-	Op    token.Type
 	Left  Expr
 	Right Expr
+	Op    token.Type
 	Type  Type
 }
 

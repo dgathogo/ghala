@@ -40,8 +40,8 @@ func (e *IdentExpr) exprNode()      {}
 // Value holds the literal's source text; later stages decode it.
 type LiteralExpr struct {
 	Type     token.Type
-	Value    string
 	Position token.Pos
+	Value    string
 }
 
 func (e *LiteralExpr) Pos() token.Pos { return e.Position }
@@ -112,8 +112,8 @@ func (e *ParamExpr) exprNode()      {}
 
 // UnaryExpr represents a unary operation (e.g. -x, not active, !active).
 type UnaryExpr struct {
-	Op       token.Type
 	Expr     Expr
+	Op       token.Type
 	Position token.Pos
 }
 
@@ -123,8 +123,8 @@ func (e *UnaryExpr) exprNode()      {}
 // BinaryExpr represents a binary operation (e.g. a == b, x + y, p and q).
 type BinaryExpr struct {
 	Left     Expr
-	Op       token.Type
 	Right    Expr
+	Op       token.Type
 	Position token.Pos
 }
 
