@@ -279,3 +279,107 @@ func (*Array) exprNode()     {}
 func (*Tuple) exprNode()     {}
 func (*Range) exprNode()     {}
 func (*RowRef) exprNode()    {}
+
+// -------------------------------------------------------------------------
+// Statements
+// -------------------------------------------------------------------------
+
+// Statement is a resolved top-level statement. It is the sema ↔ exec seam: the
+// front-end lowers every statement the engine can execute into one of these.
+type Statement interface{ statementNode() }
+
+// PipelineStmt is a resolved query pipeline.
+type PipelineStmt struct{ Pipeline *Pipeline }
+
+func (*PipelineStmt) statementNode() {}
+
+// TypeField is a resolved field of a composite type declaration.
+type TypeField struct {
+	Name string
+	Type Type
+}
+
+// CreateTypeStmt is a resolved composite type declaration.
+type CreateTypeStmt struct {
+	Name   string
+	Fields []TypeField
+}
+
+func (*CreateTypeStmt) statementNode() {}
+
+// EnumMember is a resolved enum member: a name and its explicit value.
+type EnumMember struct {
+	Name  string
+	Value int64
+}
+
+// CreateEnumStmt is a resolved enum declaration.
+type CreateEnumStmt struct {
+	Name    string
+	Members []EnumMember
+}
+
+func (*CreateEnumStmt) statementNode() {}
+
+// ColumnDef is a resolved column definition.
+type ColumnDef struct {
+	Name       string
+	Type       Type
+	PrimaryKey bool
+	NotNull    bool
+	Unique     bool
+}
+
+// CreateTableStmt is a resolved table declaration.
+type CreateTableStmt struct {
+	Name    string
+	Columns []ColumnDef
+}
+
+func (*CreateTableStmt) statementNode() {}
+
+// CreateIndexStmt is a resolved index declaration.
+type CreateIndexStmt struct {
+	Name    string
+	Table   string
+	Columns []string
+	Unique  bool
+}
+
+func (*CreateIndexStmt) statementNode() {}
+
+// DropStmt is a resolved drop of a named object. Kind is one of "table",
+// "index", "type", or "enum".
+type DropStmt struct {
+	Kind string
+	Name string
+}
+
+func (*DropStmt) statementNode() {}
+
+// InsertStmt is a resolved insert: a table and the rows to add.
+type InsertStmt struct {
+	Table string
+	Rows  []map[string]Expr
+}
+
+func (*InsertStmt) statementNode() {}
+
+// UpdateStmt is a resolved pipeline-driven update.
+type UpdateStmt struct {
+	Pipeline    *Pipeline
+	Assignments []Assignment
+}
+
+func (*UpdateStmt) statementNode() {}
+
+// DeleteStmt is a resolved pipeline-driven delete.
+type DeleteStmt struct{ Pipeline *Pipeline }
+
+func (*DeleteStmt) statementNode() {}
+
+// AdminStmt is a resolved administrative or transaction statement. Kind is one
+// of "checkpoint", "flush", "begin", "commit", or "rollback".
+type AdminStmt struct{ Kind string }
+
+func (*AdminStmt) statementNode() {}

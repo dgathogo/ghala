@@ -1,0 +1,222 @@
+package sema
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+)
+
+// Contract tests for the backend gate. The parser accepts the full PRQL
+// grammar; sema is where capability is decided. Every statement and expression
+// the engine cannot execute must be reported as unimplemented, and the
+// implemented subset must lower to resolved IR.
+
+func lower(t *testing.T, input string) ir.Statement {
+	t.Helper()
+	stmt, err := parser.ParseStatement(input)
+	if err != nil {
+		t.Fatalf("parse %q: %v", input, err)
+	}
+	out, err := LowerStatement(stmt, usersProvider())
+	if err != nil {
+		t.Fatalf("lower %q: %v", input, err)
+	}
+	return out
+}
+
+func TestLowerStatementPipeline(t *testing.T) {
+	out, ok := lower(t, `from users | take 5`).(*ir.PipelineStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.PipelineStmt", out)
+	}
+	if out.Pipeline.Source != "users" || len(out.Pipeline.Transforms) != 1 {
+		t.Fatalf("pipeline = %#v, want `from users | take 5`", out.Pipeline)
+	}
+}
+
+func TestLowerStatementCreateType(t *testing.T) {
+	out, ok := lower(t, `create type Address { street = text, zip = int }`).(*ir.CreateTypeStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateTypeStmt", out)
+	}
+	if out.Name != "address" {
+		t.Errorf("name = %q, want address", out.Name)
+	}
+	if len(out.Fields) != 2 || out.Fields[0].Name != "street" || out.Fields[0].Type != ir.TypeText {
+		t.Fatalf("fields = %#v, want street: text", out.Fields)
+	}
+	if out.Fields[1].Name != "zip" || out.Fields[1].Type != ir.TypeInt {
+		t.Fatalf("field 1 = %#v, want zip: int", out.Fields[1])
+	}
+}
+
+func TestLowerStatementCreateEnum(t *testing.T) {
+	out, ok := lower(t, `create enum UserRole { admin = 0, member = 1 }`).(*ir.CreateEnumStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateEnumStmt", out)
+	}
+	if out.Name != "userrole" || len(out.Members) != 2 {
+		t.Fatalf("enum = %#v, want userrole with 2 members", out)
+	}
+	if out.Members[1].Name != "member" || out.Members[1].Value != 1 {
+		t.Errorf("member 1 = %#v, want member = 1", out.Members[1])
+	}
+}
+
+func TestLowerStatementCreateTable(t *testing.T) {
+	out, ok := lower(t, `create table users { id = int primary_key, name = text not_null }`).(*ir.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateTableStmt", out)
+	}
+	if out.Name != "users" || len(out.Columns) != 2 {
+		t.Fatalf("table = %#v, want users with 2 columns", out)
+	}
+	if !out.Columns[0].PrimaryKey || out.Columns[0].Type != ir.TypeInt {
+		t.Errorf("column 0 = %#v, want id int primary_key", out.Columns[0])
+	}
+	if !out.Columns[1].NotNull || out.Columns[1].Type != ir.TypeText {
+		t.Errorf("column 1 = %#v, want name text not_null", out.Columns[1])
+	}
+}
+
+func TestLowerStatementCreateIndex(t *testing.T) {
+	out, ok := lower(t, `create unique index idx on users { email }`).(*ir.CreateIndexStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateIndexStmt", out)
+	}
+	if out.Name != "idx" || out.Table != "users" || !out.Unique || len(out.Columns) != 1 {
+		t.Fatalf("index = %#v, want unique idx on users(email)", out)
+	}
+}
+
+func TestLowerStatementDrop(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		kind  string
+		name  string
+	}{
+		{`drop table users`, "table", "users"},
+		{`drop index idx`, "index", "idx"},
+		{`drop type address`, "type", "address"},
+		{`drop enum userrole`, "enum", "userrole"},
+	} {
+		out, ok := lower(t, tc.input).(*ir.DropStmt)
+		if !ok {
+			t.Fatalf("%q: got %T, want *ir.DropStmt", tc.input, out)
+		}
+		if out.Kind != tc.kind || out.Name != tc.name {
+			t.Errorf("%q: got %#v, want %s %s", tc.input, out, tc.kind, tc.name)
+		}
+	}
+}
+
+func TestLowerStatementInsert(t *testing.T) {
+	out, ok := lower(t, `insert users [ { id = 1, name = "Jack" } ]`).(*ir.InsertStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.InsertStmt", out)
+	}
+	if out.Table != "users" || len(out.Rows) != 1 || len(out.Rows[0]) != 2 {
+		t.Fatalf("insert = %#v, want one row with two fields", out)
+	}
+}
+
+func TestLowerStatementUpdateDelete(t *testing.T) {
+	upd, ok := lower(t, `from users | filter id == 1 | update { status = "x" }`).(*ir.UpdateStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.UpdateStmt", upd)
+	}
+	if upd.Pipeline.Source != "users" || len(upd.Assignments) != 1 || upd.Assignments[0].Name != "status" {
+		t.Fatalf("update = %#v, want one assignment to status", upd)
+	}
+
+	del, ok := lower(t, `from users | filter id == 1 | delete`).(*ir.DeleteStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.DeleteStmt", del)
+	}
+	if del.Pipeline.Source != "users" {
+		t.Fatalf("delete = %#v, want a delete from users", del)
+	}
+}
+
+func TestLowerStatementAdmin(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		kind  string
+	}{
+		{"checkpoint", "checkpoint"},
+		{"flush indexes", "flush"},
+		{"begin", "begin"},
+		{"commit", "commit"},
+		{"rollback", "rollback"},
+	} {
+		out, ok := lower(t, tc.input).(*ir.AdminStmt)
+		if !ok {
+			t.Fatalf("%q: got %T, want *ir.AdminStmt", tc.input, out)
+		}
+		if out.Kind != tc.kind {
+			t.Errorf("%q: kind = %q, want %q", tc.input, out.Kind, tc.kind)
+		}
+	}
+}
+
+func TestLowerStatementUnimplemented(t *testing.T) {
+	// Valid PRQL that ZenithDB cannot execute is reported as unimplemented, not
+	// as a syntax error.
+	for _, input := range []string{
+		"let x = 1",
+		"let f = x -> x",
+		"module m",
+		"import foo.bar",
+		"internal x = 1",
+		"from users | take 1 into y",
+		`from users | select { x = s"version()" }`,
+	} {
+		stmt, err := parser.ParseStatement(input)
+		if err != nil {
+			t.Fatalf("parse %q: %v", input, err)
+		}
+		_, err = LowerStatement(stmt, usersProvider())
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("%q: err = %v, want ErrUnimplemented", input, err)
+		}
+	}
+}
+
+func TestResolveUnimplementedIsSentinel(t *testing.T) {
+	// Unimplemented transforms and functions wrap ErrUnimplemented.
+	for _, query := range []string{
+		`from users | group {id} (take 1)`,
+		`from users | aggregate {n = count this}`,
+		`from users | derive { total = sum id }`,
+		`from users | derive { r = math.round 2 id }`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		_, err = Resolve(stmt, usersProvider())
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("%q: err = %v, want ErrUnimplemented", query, err)
+		}
+	}
+}
+
+func TestResolveExprUnimplementedNodes(t *testing.T) {
+	pos := token.Pos{Line: 1, Column: 1}
+	exprs := []ast.Expr{
+		&ast.CaseExpr{Position: pos},
+		&ast.SStringExpr{Position: pos},
+		&ast.FuncExpr{Position: pos},
+		&ast.IntoExpr{Position: pos},
+	}
+	for _, e := range exprs {
+		_, err := ResolveExpr(e, nil)
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("ResolveExpr(%T) err = %v, want ErrUnimplemented", e, err)
+		}
+	}
+}

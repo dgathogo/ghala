@@ -284,17 +284,16 @@ type scope struct {
 }
 
 // resolveCall resolves a transform call against the current scope, returning the
-// resolved transform and the scope for the next pipeline step.
+// resolved transform and the scope for the next pipeline step. The switch on the
+// canonical stdlib name is the backend gate: its default reports the transform
+// unimplemented.
 func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
-		return nil, nil, fmt.Errorf("sema: unknown function %q", call.Func)
+		return nil, nil, unknownFunc(call.Func)
 	}
 	if fn.Kind != FuncTransform {
 		return nil, nil, fmt.Errorf("sema: %q is not a transform", call.Func)
-	}
-	if !fn.Implemented {
-		return nil, nil, fmt.Errorf("sema: the %q transform is not implemented", call.Func)
 	}
 
 	switch fn.Name {
@@ -311,7 +310,7 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	case "std.join":
 		return s.resolveJoin(call)
 	default:
-		return nil, nil, fmt.Errorf("sema: the %q transform is not implemented", call.Func)
+		return nil, nil, unimplemented(fn.Name)
 	}
 }
 
@@ -725,23 +724,27 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	case *ast.CallExpr:
 		fn, ok := lookupFunc(ex.Func)
 		if !ok {
-			return nil, fmt.Errorf("sema: unknown function %q", ex.Func)
+			return nil, unknownFunc(ex.Func)
 		}
 		if fn.Kind == FuncTransform {
 			return nil, fmt.Errorf("sema: the %q transform cannot be used as a value", ex.Func)
 		}
-		if !fn.Implemented {
-			return nil, fmt.Errorf("sema: the %q function is not implemented", ex.Func)
-		}
-		args := make([]ir.CallArg, len(ex.Args))
-		for i, a := range ex.Args {
-			r, err := s.resolveExpr(a.Value)
-			if err != nil {
-				return nil, err
+		// The switch on the canonical stdlib name is the backend gate for scalar
+		// functions: its default reports the function unimplemented.
+		switch fn.Name {
+		case "std.in":
+			args := make([]ir.CallArg, len(ex.Args))
+			for i, a := range ex.Args {
+				r, err := s.resolveExpr(a.Value)
+				if err != nil {
+					return nil, err
+				}
+				args[i] = ir.CallArg{Name: a.Name, Value: r}
 			}
-			args[i] = ir.CallArg{Name: a.Name, Value: r}
+			return &ir.Call{Func: fn.Name, Args: args}, nil
+		default:
+			return nil, unimplemented(fn.Name)
 		}
-		return &ir.Call{Func: fn.Name, Args: args}, nil
 
 	case *ast.FStringExpr:
 		parts := make([]ir.FStringPart, len(ex.Parts))
@@ -784,7 +787,23 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveRange(ex)
 
 	default:
-		return nil, fmt.Errorf("sema: unsupported expression %T", e)
+		return nil, unimplemented(describeExprNode(e))
+	}
+}
+
+// describeExprNode names an expression node for an unimplemented error.
+func describeExprNode(e ast.Expr) string {
+	switch e.(type) {
+	case *ast.CaseExpr:
+		return "case expressions"
+	case *ast.SStringExpr:
+		return "s-strings"
+	case *ast.FuncExpr:
+		return "function definitions"
+	case *ast.IntoExpr:
+		return "into bindings"
+	default:
+		return fmt.Sprintf("expression %T", e)
 	}
 }
 

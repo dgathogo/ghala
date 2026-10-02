@@ -870,20 +870,25 @@ func TestLookupFunc(t *testing.T) {
 	}
 }
 
-// TestStdlibImplementedTransformsAreHandled guards against a registry entry that
-// claims support the resolver lacks: every transform marked implemented must be
-// dispatched by resolveCall.
-func TestStdlibImplementedTransformsAreHandled(t *testing.T) {
-	handled := map[string]bool{
-		"std.from": true, "std.filter": true, "std.select": true,
-		"std.derive": true, "std.sort": true, "std.take": true, "std.join": true,
-	}
-	for name, fn := range stdlib {
-		if fn.Kind != FuncTransform || !fn.Implemented {
-			continue
+// TestImplementedTransformsResolve checks that the transforms the engine
+// executes resolve, while the rest are reported unimplemented (see
+// TestResolveUnimplementedTransforms). The lowering switch is the source of
+// truth for which is which.
+func TestImplementedTransformsResolve(t *testing.T) {
+	for _, query := range []string{
+		`from users | filter id == 1`,
+		`from users | select { id }`,
+		`from users | derive { x = id }`,
+		`from users | sort { id }`,
+		`from users | take 1`,
+		`from users | join profiles (id == profiles.user_id)`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
 		}
-		if !handled[fn.Name] {
-			t.Errorf("transform %q is marked implemented but not handled by resolveCall", name)
+		if _, err := Resolve(stmt, usersProvider()); err != nil {
+			t.Errorf("%q: unexpected error %v", query, err)
 		}
 	}
 }

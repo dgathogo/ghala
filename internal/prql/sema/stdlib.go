@@ -14,16 +14,17 @@ const (
 	FuncScalar
 )
 
-// Func is a stdlib function known to the front-end. Functions ZenithDB does not
-// implement are registered too, so they are rejected with a targeted "not
-// implemented" error rather than "unknown function".
+// Func is a stdlib function known to the front-end. The registry records which
+// names are stdlib functions and what kind they are; whether the engine can
+// execute one is decided by the lowering switches, whose defaults report
+// unimplemented. Functions ZenithDB does not implement are registered too, so
+// they are rejected with a targeted "not implemented" error rather than
+// "unknown function".
 type Func struct {
 	// Name is the canonical, fully-qualified name (`std.from`, `std.math.round`).
 	Name string
 	// Kind is where the function may appear.
 	Kind FuncKind
-	// Implemented reports whether the engine can execute the function.
-	Implemented bool
 }
 
 // stdlib is the registry of every PRQL stdlib function. Each function is keyed
@@ -33,30 +34,29 @@ var stdlib = buildStdlib()
 
 func buildStdlib() map[string]Func {
 	m := make(map[string]Func, 128)
-	add := func(kind FuncKind, implemented bool, names ...string) {
+	add := func(kind FuncKind, names ...string) {
 		for _, n := range names {
-			f := Func{Name: "std." + n, Kind: kind, Implemented: implemented}
+			f := Func{Name: "std." + n, Kind: kind}
 			m[n] = f
 			m[f.Name] = f
 		}
 	}
 
 	// Relational transforms.
-	add(FuncTransform, true,
-		"from", "select", "filter", "derive", "sort", "take", "join")
-	add(FuncTransform, false,
+	add(FuncTransform,
+		"from", "select", "filter", "derive", "sort", "take", "join",
 		"aggregate", "group", "window", "append", "remove", "intersect", "loop",
 		"from_text", "read_parquet", "read_csv", "read_json")
 
 	// Aggregate and window functions.
-	add(FuncAggregate, false,
+	add(FuncAggregate,
 		"min", "max", "sum", "average", "stddev", "all", "any", "concat_array",
 		"count", "count_distinct",
 		"lag", "lead", "first", "last", "rank", "rank_dense", "row_number")
 
 	// Scalar functions.
-	add(FuncScalar, true, "in")
-	add(FuncScalar, false,
+	add(FuncScalar, "in")
+	add(FuncScalar,
 		"as",
 		// Operator implementations, callable as functions (`std.and`).
 		"mul", "div_i", "div_f", "mod", "add", "sub",
@@ -66,23 +66,23 @@ func buildStdlib() map[string]Func {
 		"tuple_reduce", "tuple_map", "tuple_zip", "tuple_uniq", "tuple_reverse")
 
 	// math module.
-	add(FuncScalar, false,
+	add(FuncScalar,
 		"math.abs", "math.floor", "math.ceil", "math.pi", "math.exp", "math.ln",
 		"math.log10", "math.log", "math.sqrt", "math.degrees", "math.radians",
 		"math.cos", "math.acos", "math.sin", "math.asin", "math.tan", "math.atan",
 		"math.pow", "math.round")
 
 	// text module.
-	add(FuncScalar, false,
+	add(FuncScalar,
 		"text.lower", "text.upper", "text.ltrim", "text.rtrim", "text.trim",
 		"text.length", "text.extract", "text.replace", "text.starts_with",
 		"text.contains", "text.ends_with")
 
 	// date module.
-	add(FuncScalar, false, "date.now", "date.to_text", "date.diff", "date.trunc")
+	add(FuncScalar, "date.now", "date.to_text", "date.diff", "date.trunc")
 
 	// PRQL compiler.
-	add(FuncScalar, false, "prql.version")
+	add(FuncScalar, "prql.version")
 
 	return m
 }
