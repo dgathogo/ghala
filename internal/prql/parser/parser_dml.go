@@ -130,6 +130,9 @@ func (p *Parser) ParseDML() (ast.Statement, error) {
 	}
 }
 
+// parseInsert parses `insert Table [ { col = val, … }, … ]`. The bracketed list
+// is a PRQL relation literal — an array of row tuples, the same shape `from`
+// accepts — so the rows are written exactly as they would be in `from [ … ]`.
 func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 	startPos := p.advance().Pos // consume 'insert'
 

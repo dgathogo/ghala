@@ -69,6 +69,38 @@ insert users [
 	}
 }
 
+// TestParseInsertTakesRelationLiteral locks in the decision that `insert`'s row
+// list is a PRQL relation literal: an array of row tuples, written exactly as
+// the rows of `from [ … ]`. A field is separated from its value by `=` (or `:`).
+func TestParseInsertTakesRelationLiteral(t *testing.T) {
+	const rows = `{ id = 1, name = "Alice" }, { id = 2, name = "Bob" }`
+
+	stmt, err := ParseDML("insert users [ " + rows + " ]")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	ins, ok := stmt.(*ast.InsertStmt)
+	if !ok {
+		t.Fatalf("expected *ast.InsertStmt, got %T", stmt)
+	}
+	if ins.Table != "users" || len(ins.Rows) != 2 {
+		t.Fatalf("got %#v, want two rows into users", ins)
+	}
+	if got := ins.Rows[1].Fields["name"].(*ast.LiteralExpr).Value; got != "Bob" {
+		t.Errorf("row 1 name = %q, want Bob", got)
+	}
+
+	// The same row syntax is a relation literal in `from`.
+	pipe, err := ParsePipeline("from [ " + rows + " ]")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	arr, ok := fromArg(t, pipe).Value.(*ast.ArrayExpr)
+	if !ok || len(arr.Items) != len(ins.Rows) {
+		t.Fatalf("from arg = %#v, want a relation literal with %d rows", fromArg(t, pipe).Value, len(ins.Rows))
+	}
+}
+
 func TestParseUpdatePipeline(t *testing.T) {
 	input := `from users | filter id == $1 | update { status: "inactive", updated_at: @2026-09-15 }`
 	stmt, err := ParseDML(input)

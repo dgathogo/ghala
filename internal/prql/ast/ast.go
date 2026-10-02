@@ -546,7 +546,10 @@ type RowValue struct {
 	Fields map[string]Expr
 }
 
-// InsertStmt represents `insert Table [ { col: val, ... } ]`.
+// InsertStmt represents `insert Table [ { col = val, … }, … ]`. The bracketed
+// list is a PRQL relation literal — an array of row tuples, the same shape
+// `from` accepts — so the rows are written exactly as they would be in
+// `from [ … ]`, and `insert` reads as "insert these rows".
 type InsertStmt struct {
 	Table    string
 	Rows     []RowValue
