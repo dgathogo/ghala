@@ -13,7 +13,10 @@ func TestTypeString(t *testing.T) {
 		{TypeFloat, "float"},
 		{TypeText, "text"},
 		{TypeDate, "date"},
+		{TypeTime, "time"},
 		{TypeTimestamp, "timestamp"},
+		{TypeUUID, "uuid"},
+		{TypeJSON, "json"},
 		{TypeBlob, "blob"},
 		{TypeEnum, "enum"},
 		{TypeComposite, "composite"},
@@ -69,6 +72,24 @@ func TestNodeInterfaces(t *testing.T) {
 	for _, tr := range transforms {
 		if tr == nil {
 			t.Errorf("nil transform node")
+		}
+	}
+
+	stmts := []Statement{
+		&PipelineStmt{},
+		&CreateTypeStmt{},
+		&CreateEnumStmt{},
+		&CreateTableStmt{},
+		&CreateIndexStmt{},
+		&DropStmt{},
+		&InsertStmt{},
+		&UpdateStmt{},
+		&DeleteStmt{},
+		&AdminStmt{},
+	}
+	for _, s := range stmts {
+		if s == nil {
+			t.Errorf("nil statement node")
 		}
 	}
 }

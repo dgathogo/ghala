@@ -3,7 +3,6 @@ package sema
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -185,30 +184,4 @@ func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider) (ir.Statement, err
 		return nil, err
 	}
 	return &ir.DeleteStmt{Pipeline: p}, nil
-}
-
-// resolveTypeName maps a type expression to the front-end type. The full type
-// registry (including the ZenithDB extensions and declared types) is added with
-// the type registry.
-func resolveTypeName(typ ast.TypeExpr) ir.Type {
-	named, ok := typ.(*ast.NamedType)
-	if !ok {
-		return ir.TypeUnknown
-	}
-	switch strings.ToLower(named.Name) {
-	case "int":
-		return ir.TypeInt
-	case "float":
-		return ir.TypeFloat
-	case "bool":
-		return ir.TypeBool
-	case "text":
-		return ir.TypeText
-	case "date":
-		return ir.TypeDate
-	case "timestamp":
-		return ir.TypeTimestamp
-	default:
-		return ir.TypeUnknown
-	}
 }

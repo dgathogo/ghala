@@ -27,8 +27,14 @@ const (
 	TypeText
 	// TypeDate is a date.
 	TypeDate
+	// TypeTime is a time of day.
+	TypeTime
 	// TypeTimestamp is a date and time.
 	TypeTimestamp
+	// TypeUUID is a universally unique identifier.
+	TypeUUID
+	// TypeJSON is a JSON document.
+	TypeJSON
 	// TypeBlob is a binary value.
 	TypeBlob
 	// TypeEnum is a declared enumeration.
@@ -58,8 +64,14 @@ func (t Type) String() string {
 		return "text"
 	case TypeDate:
 		return "date"
+	case TypeTime:
+		return "time"
 	case TypeTimestamp:
 		return "timestamp"
+	case TypeUUID:
+		return "uuid"
+	case TypeJSON:
+		return "json"
 	case TypeBlob:
 		return "blob"
 	case TypeEnum:
