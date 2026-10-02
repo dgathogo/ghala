@@ -1,17 +1,11 @@
 package sema
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
-
-// ErrUnimplemented is returned for valid PRQL that ZenithDB cannot execute. The
-// parser accepts the full grammar; sema is the backend gate that decides what
-// the engine runs.
-var ErrUnimplemented = errors.New("prql: not implemented")
 
 // unimplemented wraps ErrUnimplemented with a description of what is not
 // supported.
@@ -21,7 +15,7 @@ func unimplemented(what string) error {
 
 // unknownFunc reports a name that is not a stdlib function.
 func unknownFunc(name string) error {
-	return fmt.Errorf("sema: unknown function %q", name)
+	return fmt.Errorf("%w: %q", ErrUnknownFunction, name)
 }
 
 // LowerStatement lowers a parsed statement into resolved IR. It is the backend

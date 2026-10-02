@@ -8,7 +8,6 @@
 package sema
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,10 +28,10 @@ type SchemaProvider interface {
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
 func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
 	if stmt == nil {
-		return nil, errors.New("sema: cannot resolve a nil pipeline")
+		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPipeline)
 	}
 	if provider == nil {
-		return nil, errors.New("sema: cannot resolve without a schema provider")
+		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
 	}
 	return resolvePipelineCalls(stmt.Calls, provider)
 }
@@ -42,12 +41,12 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 // are transforms resolved by name.
 func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeline, error) {
 	if len(calls) == 0 {
-		return nil, errors.New("sema: empty pipeline")
+		return nil, fmt.Errorf("%w: empty pipeline", ErrInvalidPipeline)
 	}
 
 	fromCall, ok := calls[0].(*ast.CallExpr)
 	if !ok || !isFromCall(fromCall) {
-		return nil, fmt.Errorf("sema: a pipeline must start with `from`, got %s", describeExpr(calls[0]))
+		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
 	p, scope, err := resolveFrom(fromCall, provider)
 	if err != nil {
@@ -57,7 +56,7 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 	for _, c := range calls[1:] {
 		call, ok := c.(*ast.CallExpr)
 		if !ok {
-			return nil, fmt.Errorf("sema: expected a transform call, got %s", describeExpr(c))
+			return nil, fmt.Errorf("%w: expected a transform call, got %s", ErrInvalidPipeline, describeExpr(c))
 		}
 		rt, next, err := scope.resolveCall(call)
 		if err != nil {
@@ -75,11 +74,11 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 // (optionally aliased), an inline relation literal, or a subquery.
 func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("sema: `from` takes one argument, got %d", len(call.Args))
+		return nil, nil, fmt.Errorf("%w: `from` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
 	}
 	arg := call.Args[0]
 	if arg.Name != "" {
-		return nil, nil, fmt.Errorf("sema: `from` does not take a named argument %q", arg.Name)
+		return nil, nil, fmt.Errorf("%w: `from` does not take a named argument %q", ErrInvalidArgument, arg.Name)
 	}
 
 	p := &ir.Pipeline{}
@@ -117,7 +116,8 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 
 	default:
 		return nil, nil, fmt.Errorf(
-			"sema: `from` expects a table, relation literal, or subquery, got %s", describeExpr(arg.Value),
+			"%w: `from` expects a table, relation literal, or subquery, got %s",
+			ErrPipelineSource, describeExpr(arg.Value),
 		)
 	}
 
@@ -144,17 +144,17 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
-		return nil, fmt.Errorf("sema: expected a pipeline, got %s", describeExpr(e))
+		return nil, fmt.Errorf("%w: expected a pipeline, got %s", ErrInvalidPipeline, describeExpr(e))
 	}
 	if isFromCall(call) {
 		return []ast.Expr{call}, nil
 	}
 	if len(call.Args) == 0 {
-		return nil, fmt.Errorf("sema: transform %q requires an input relation", call.Func)
+		return nil, fmt.Errorf("%w: transform %q requires an input relation", ErrInvalidPipeline, call.Func)
 	}
 	last := call.Args[len(call.Args)-1]
 	if last.Name != "" {
-		return nil, fmt.Errorf("sema: transform %q requires a positional input relation", call.Func)
+		return nil, fmt.Errorf("%w: transform %q requires a positional input relation", ErrInvalidPipeline, call.Func)
 	}
 	inner, err := flattenPipelineExpr(last.Value)
 	if err != nil {
@@ -210,16 +210,16 @@ func describeExpr(e ast.Expr) string {
 // literals or parameters but not column references.
 func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
 	if len(rows) == 0 {
-		return nil, errors.New("sema: relation literal must have at least one row")
+		return nil, fmt.Errorf("%w: must have at least one row", ErrInvalidRelation)
 	}
 	first, ok := rows[0].(*ast.TupleExpr)
 	if !ok {
-		return nil, fmt.Errorf("sema: relation literal rows must be tuples, got %T", rows[0])
+		return nil, fmt.Errorf("%w: rows must be tuples, got %T", ErrInvalidRelation, rows[0])
 	}
 	names := make([]string, len(first.Fields))
 	for i, f := range first.Fields {
 		if f.Name == "" {
-			return nil, errors.New("sema: relation literal fields must be named")
+			return nil, fmt.Errorf("%w: fields must be named", ErrInvalidRelation)
 		}
 		names[i] = f.Name
 	}
@@ -229,18 +229,18 @@ func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
 	for ri, rowExpr := range rows {
 		tup, ok := rowExpr.(*ast.TupleExpr)
 		if !ok {
-			return nil, fmt.Errorf("sema: relation literal rows must be tuples, got %T", rowExpr)
+			return nil, fmt.Errorf("%w: rows must be tuples, got %T", ErrInvalidRelation, rowExpr)
 		}
 		if len(tup.Fields) != len(names) {
 			return nil, fmt.Errorf(
-				"sema: relation literal row %d has %d fields, want %d", ri, len(tup.Fields), len(names),
+				"%w: row %d has %d fields, want %d", ErrInvalidRelation, ri, len(tup.Fields), len(names),
 			)
 		}
 		row := make([]ir.Expr, len(names))
 		for ci, f := range tup.Fields {
 			if f.Name != names[ci] {
 				return nil, fmt.Errorf(
-					"sema: relation literal row %d field %d is %q, want %q", ri, ci, f.Name, names[ci],
+					"%w: row %d field %d is %q, want %q", ErrInvalidRelation, ri, ci, f.Name, names[ci],
 				)
 			}
 			e, err := empty.resolveExpr(f.Value)
@@ -293,7 +293,7 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return nil, nil, unknownFunc(call.Func)
 	}
 	if fn.Kind != FuncTransform {
-		return nil, nil, fmt.Errorf("sema: %q is not a transform", call.Func)
+		return nil, nil, fmt.Errorf("%w: %q", ErrNotTransform, call.Func)
 	}
 
 	switch fn.Name {
@@ -316,7 +316,7 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("sema: `filter` takes one argument, got %d", len(call.Args))
+		return nil, nil, fmt.Errorf("%w: `filter` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
 	}
 	pred, err := s.resolveExpr(call.Args[0].Value)
 	if err != nil {
@@ -327,7 +327,7 @@ func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) 
 
 func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("sema: `select` takes one argument, got %d", len(call.Args))
+		return nil, nil, fmt.Errorf("%w: `select` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
 	}
 	arg := call.Args[0]
 
@@ -335,7 +335,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if un, ok := arg.Value.(*ast.UnaryExpr); ok && un.Op == token.TokenNot {
 		tup, ok := un.Expr.(*ast.TupleExpr)
 		if !ok {
-			return nil, nil, errors.New("sema: `select !` requires a tuple of column names")
+			return nil, nil, fmt.Errorf("%w: `select !` requires a tuple of column names", ErrInvalidArgument)
 		}
 		excluded, err := exclusionPaths(tup)
 		if err != nil {
@@ -413,7 +413,7 @@ func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("sema: `take` takes one argument, got %d", len(call.Args))
+		return nil, nil, fmt.Errorf("%w: `take` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
 	}
 	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
 		t, err := takeRange(rng)
@@ -427,7 +427,7 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return nil, nil, err
 	}
 	if n < 0 {
-		return nil, nil, fmt.Errorf("sema: take count must be non-negative, got %d", n)
+		return nil, nil, fmt.Errorf("%w: take count must be non-negative, got %d", ErrInvalidArgument, n)
 	}
 	return &ir.Take{Limit: n}, s, nil
 }
@@ -444,13 +444,13 @@ func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
 		return nil, err
 	}
 	if !hasStart && !hasEnd {
-		return nil, errors.New("sema: take range must have a start or an end")
+		return nil, fmt.Errorf("%w: take range must have a start or an end", ErrInvalidArgument)
 	}
 
 	offset := int64(0)
 	if hasStart {
 		if start < 1 {
-			return nil, fmt.Errorf("sema: take range start must be >= 1, got %d", start)
+			return nil, fmt.Errorf("%w: take range start must be >= 1, got %d", ErrInvalidArgument, start)
 		}
 		offset = start - 1
 	}
@@ -458,7 +458,7 @@ func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
 	if hasEnd {
 		if hasStart {
 			if end < start {
-				return nil, fmt.Errorf("sema: take range end %d is before start %d", end, start)
+				return nil, fmt.Errorf("%w: take range end %d is before start %d", ErrInvalidArgument, end, start)
 			}
 			limit = end - start + 1
 		} else {
@@ -484,12 +484,12 @@ func rangeBound(e ast.Expr) (int64, bool, error) {
 func intLiteral(e ast.Expr) (int64, error) {
 	lit, ok := e.(*ast.LiteralExpr)
 	if !ok || lit.Type != token.TokenNumber {
-		return 0, errors.New("sema: expected an integer literal")
+		return 0, fmt.Errorf("%w: expected an integer literal", ErrInvalidLiteral)
 	}
 	clean := strings.ReplaceAll(lit.Value, "_", "")
 	n, err := strconv.ParseInt(clean, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("sema: expected an integer literal, got %q", lit.Value)
+		return 0, fmt.Errorf("%w: expected an integer literal, got %q", ErrInvalidLiteral, lit.Value)
 	}
 	return n, nil
 }
@@ -510,7 +510,7 @@ func assignmentsFromArgs(args []ast.CallArg) ([]ast.Assignment, error) {
 	out := make([]ast.Assignment, len(args))
 	for i, a := range args {
 		if a.Name != "" {
-			return nil, fmt.Errorf("sema: unexpected named argument %q", a.Name)
+			return nil, fmt.Errorf("%w: unexpected named argument %q", ErrInvalidArgument, a.Name)
 		}
 		out[i] = ast.Assignment{Name: a.Alias, Value: a.Value}
 	}
@@ -533,7 +533,7 @@ func fieldExprs(args []ast.CallArg) ([]ast.Expr, error) {
 	out := make([]ast.Expr, len(args))
 	for i, a := range args {
 		if a.Name != "" {
-			return nil, fmt.Errorf("sema: unexpected named argument %q", a.Name)
+			return nil, fmt.Errorf("%w: unexpected named argument %q", ErrInvalidArgument, a.Name)
 		}
 		out[i] = a.Value
 	}
@@ -545,7 +545,7 @@ func exclusionPaths(tup *ast.TupleExpr) ([]string, error) {
 	out := make([]string, len(tup.Fields))
 	for i, f := range tup.Fields {
 		if f.Name != "" {
-			return nil, errors.New("sema: `select !` fields must not be named")
+			return nil, fmt.Errorf("%w: `select !` fields must not be named", ErrInvalidArgument)
 		}
 		p, err := exprName(f.Value)
 		if err != nil {
@@ -573,21 +573,21 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		case a.Name == "side":
 			id, ok := a.Value.(*ast.IdentExpr)
 			if !ok {
-				return nil, nil, errors.New("sema: join `side` must be an identifier")
+				return nil, nil, fmt.Errorf("%w: join `side` must be an identifier", ErrInvalidArgument)
 			}
 			side = id.Name
 		case a.Name != "":
-			return nil, nil, fmt.Errorf("sema: unknown join parameter %q", a.Name)
+			return nil, nil, fmt.Errorf("%w: unknown join parameter %q", ErrInvalidArgument, a.Name)
 		case relArg == nil:
 			relArg = a
 		case condArg == nil:
 			condArg = a
 		default:
-			return nil, nil, errors.New("sema: join takes a relation and a condition")
+			return nil, nil, fmt.Errorf("%w: join takes a relation and a condition", ErrInvalidArgument)
 		}
 	}
 	if relArg == nil || condArg == nil {
-		return nil, nil, errors.New("sema: join requires a relation and a condition")
+		return nil, nil, fmt.Errorf("%w: join requires a relation and a condition", ErrInvalidArgument)
 	}
 
 	table, err := exprName(relArg.Value)
@@ -727,7 +727,7 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 			return nil, unknownFunc(ex.Func)
 		}
 		if fn.Kind == FuncTransform {
-			return nil, fmt.Errorf("sema: the %q transform cannot be used as a value", ex.Func)
+			return nil, fmt.Errorf("%w: %q", ErrTransformAsValue, ex.Func)
 		}
 		// The switch on the canonical stdlib name is the backend gate for scalar
 		// functions: its default reports the function unimplemented.
@@ -812,7 +812,7 @@ func describeExprNode(e ast.Expr) string {
 func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
 	path, err := exprName(ex.Expr)
 	if err != nil {
-		return nil, fmt.Errorf("sema: `==` expects a column name: %w", err)
+		return nil, fmt.Errorf("%w: `==` expects a column name: %w", ErrInvalidArgument, err)
 	}
 	left, err := s.resolveColumn("this." + path)
 	if err != nil {
@@ -896,7 +896,7 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	}
 	if path == "that" {
 		if s.thatCols == nil {
-			return nil, errors.New("sema: 'that' is only valid inside a join condition")
+			return nil, fmt.Errorf("%w: 'that' is only valid inside a join condition", ErrInvalidQualifier)
 		}
 		return rowRef("that", s.thatCols, s.thatOffset), nil
 	}
@@ -909,7 +909,7 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	}
 	if rest, ok := strings.CutPrefix(path, "that."); ok {
 		if s.thatCols == nil {
-			return nil, errors.New("sema: 'that' is only valid inside a join condition")
+			return nil, fmt.Errorf("%w: 'that' is only valid inside a join condition", ErrInvalidQualifier)
 		}
 		return resolveInColumns(s.thatCols, rest, path, s.thatOffset)
 	}
@@ -945,7 +945,7 @@ func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr
 			return nil, err
 		}
 		if idx < 0 {
-			return nil, fmt.Errorf("sema: column %q not found", display)
+			return nil, fmt.Errorf("%w: %q", ErrColumnNotFound, display)
 		}
 		return &ir.ColumnRef{Index: base + idx, Name: display, Type: col.Type}, nil
 	}
@@ -971,14 +971,14 @@ func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr
 				}
 			}
 			if fi == -1 {
-				return nil, fmt.Errorf("sema: field %q not found in column %q", part, col.Name)
+				return nil, fmt.Errorf("%w: %q in column %q", ErrFieldNotFound, part, col.Name)
 			}
 			fieldPath = append(fieldPath, col.Fields[fi].FieldID)
 			col = col.Fields[fi]
 		}
 		return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: col.Type}, nil
 	}
-	return nil, fmt.Errorf("sema: column %q not found", display)
+	return nil, fmt.Errorf("%w: %q", ErrColumnNotFound, display)
 }
 
 // lookupColumn finds the column whose name matches (case-insensitively). It
@@ -990,7 +990,7 @@ func lookupColumn(cols []ir.Column, name string) (int, ir.Column, error) {
 	for i, c := range cols {
 		if strings.EqualFold(c.Name, name) {
 			if idx != -1 {
-				return -1, ir.Column{}, fmt.Errorf("sema: ambiguous column %q", name)
+				return -1, ir.Column{}, fmt.Errorf("%w: %q", ErrAmbiguousColumn, name)
 			}
 			idx = i
 			col = c
@@ -1074,7 +1074,7 @@ func exprName(e ast.Expr) (string, error) {
 	case *ast.FieldAccessExpr:
 		return dottedPath(ex), nil
 	default:
-		return "", fmt.Errorf("sema: cannot determine a name for %T", e)
+		return "", fmt.Errorf("%w: cannot determine a name for %T", ErrInvalidArgument, e)
 	}
 }
 
@@ -1132,13 +1132,13 @@ func numberLiteral(s string) (ir.Expr, error) {
 	if strings.ContainsAny(clean, ".eE") {
 		f, err := strconv.ParseFloat(clean, 64)
 		if err != nil {
-			return nil, fmt.Errorf("sema: invalid number %q: %w", s, err)
+			return nil, fmt.Errorf("%w: invalid number %q: %w", ErrInvalidLiteral, s, err)
 		}
 		return &ir.Literal{Value: f, Type: ir.TypeFloat}, nil
 	}
 	i, err := strconv.ParseInt(clean, 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("sema: invalid integer %q: %w", s, err)
+		return nil, fmt.Errorf("%w: invalid integer %q: %w", ErrInvalidLiteral, s, err)
 	}
 	return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
 }
@@ -1146,7 +1146,7 @@ func numberLiteral(s string) (ir.Expr, error) {
 func parseIntLiteral(digits string, base int, orig string) (ir.Expr, error) {
 	i, err := strconv.ParseInt(digits, base, 64)
 	if err != nil {
-		return nil, fmt.Errorf("sema: invalid integer %q: %w", orig, err)
+		return nil, fmt.Errorf("%w: invalid integer %q: %w", ErrInvalidLiteral, orig, err)
 	}
 	return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
 }

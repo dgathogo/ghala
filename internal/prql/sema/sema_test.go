@@ -3,7 +3,6 @@ package sema
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -608,11 +607,8 @@ func TestResolveDeepDottedPath(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	_, err = ResolveExpr(e, cols)
-	if err == nil {
-		t.Fatal("expected an error for an unknown deep path")
-	}
-	if want := fmt.Sprintf("column %q not found", path); !strings.Contains(err.Error(), want) {
-		t.Errorf("error %q does not contain %q", err, want)
+	if !errors.Is(err, ErrColumnNotFound) {
+		t.Fatalf("err = %v, want ErrColumnNotFound", err)
 	}
 }
 
@@ -729,8 +725,8 @@ func TestResolveUnknownFunction(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	_, err = Resolve(stmt, usersProvider())
-	if err == nil || !strings.Contains(err.Error(), "unknown function") {
-		t.Fatalf("err = %v, want an unknown-function error", err)
+	if !errors.Is(err, ErrUnknownFunction) {
+		t.Fatalf("err = %v, want ErrUnknownFunction", err)
 	}
 }
 
@@ -762,8 +758,8 @@ func TestResolvePipelineMustStartWithFrom(t *testing.T) {
 			t.Fatalf("parse %q: %v", query, err)
 		}
 		_, err = Resolve(stmt, usersProvider())
-		if err == nil || !strings.Contains(err.Error(), "must start with") {
-			t.Errorf("%q: err = %v, want a 'must start with' error", query, err)
+		if !errors.Is(err, ErrPipelineSource) {
+			t.Errorf("%q: err = %v, want ErrPipelineSource", query, err)
 		}
 	}
 }
@@ -917,8 +913,8 @@ func TestResolveTransformAsValue(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	_, err = Resolve(stmt, usersProvider())
-	if err == nil || !strings.Contains(err.Error(), "cannot be used as a value") {
-		t.Fatalf("err = %v, want a 'cannot be used as a value' error", err)
+	if !errors.Is(err, ErrTransformAsValue) {
+		t.Fatalf("err = %v, want ErrTransformAsValue", err)
 	}
 }
 
@@ -928,7 +924,7 @@ func TestResolveScalarAsTransform(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	_, err = Resolve(stmt, usersProvider())
-	if err == nil || !strings.Contains(err.Error(), "is not a transform") {
-		t.Fatalf("err = %v, want a 'not a transform' error", err)
+	if !errors.Is(err, ErrNotTransform) {
+		t.Fatalf("err = %v, want ErrNotTransform", err)
 	}
 }

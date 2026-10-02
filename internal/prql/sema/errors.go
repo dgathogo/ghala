@@ -1,0 +1,49 @@
+package sema
+
+import "errors"
+
+// Sentinel errors for semantic analysis. Each is wrapped with `%w` at the site
+// that raises it, so callers and tests can classify a failure with errors.Is
+// instead of matching message text.
+var (
+	// ErrUnimplemented indicates valid PRQL that ZenithDB cannot execute. The
+	// parser accepts the full grammar; sema is the backend gate that decides what
+	// the engine runs.
+	ErrUnimplemented = errors.New("prql: not implemented")
+
+	// ErrUnknownFunction indicates a call to a name that is not a stdlib function.
+	ErrUnknownFunction = errors.New("sema: unknown function")
+
+	// ErrNotTransform indicates a scalar function used where a transform is required.
+	ErrNotTransform = errors.New("sema: not a transform")
+
+	// ErrTransformAsValue indicates a transform used where a scalar value is required.
+	ErrTransformAsValue = errors.New("sema: transform used as a value")
+
+	// ErrPipelineSource indicates a pipeline whose leading `from` is missing or invalid.
+	ErrPipelineSource = errors.New("sema: a pipeline must start with `from`")
+
+	// ErrInvalidPipeline indicates a malformed pipeline structure.
+	ErrInvalidPipeline = errors.New("sema: invalid pipeline")
+
+	// ErrInvalidArgument indicates a transform or function called with the wrong arguments.
+	ErrInvalidArgument = errors.New("sema: invalid argument")
+
+	// ErrInvalidRelation indicates a malformed inline relation literal.
+	ErrInvalidRelation = errors.New("sema: invalid relation literal")
+
+	// ErrInvalidLiteral indicates a literal that could not be decoded.
+	ErrInvalidLiteral = errors.New("sema: invalid literal")
+
+	// ErrColumnNotFound indicates a reference to a column that does not exist.
+	ErrColumnNotFound = errors.New("sema: column not found")
+
+	// ErrFieldNotFound indicates a reference to a composite field that does not exist.
+	ErrFieldNotFound = errors.New("sema: field not found")
+
+	// ErrAmbiguousColumn indicates a column name that matches more than one column.
+	ErrAmbiguousColumn = errors.New("sema: ambiguous column")
+
+	// ErrInvalidQualifier indicates a `this`/`that` qualifier used outside its scope.
+	ErrInvalidQualifier = errors.New("sema: invalid qualifier")
+)
