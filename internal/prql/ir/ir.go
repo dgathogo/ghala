@@ -35,8 +35,6 @@ const (
 	TypeUUID
 	// TypeJSON is a JSON document.
 	TypeJSON
-	// TypeBlob is a binary value.
-	TypeBlob
 	// TypeEnum is a declared enumeration.
 	TypeEnum
 	// TypeComposite is a declared composite (struct) type.
@@ -72,8 +70,6 @@ func (t Type) String() string {
 		return "uuid"
 	case TypeJSON:
 		return "json"
-	case TypeBlob:
-		return "blob"
 	case TypeEnum:
 		return "enum"
 	case TypeComposite:

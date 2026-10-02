@@ -17,7 +17,6 @@ func TestTypeString(t *testing.T) {
 		{TypeTimestamp, "timestamp"},
 		{TypeUUID, "uuid"},
 		{TypeJSON, "json"},
-		{TypeBlob, "blob"},
 		{TypeEnum, "enum"},
 		{TypeComposite, "composite"},
 		{TypeArray, "array"},
