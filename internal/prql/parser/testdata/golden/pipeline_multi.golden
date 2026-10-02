@@ -1,0 +1,15 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="5"
+
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=profiles
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="5"

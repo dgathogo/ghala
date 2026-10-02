@@ -1,0 +1,2 @@
+from users | take 5
+from profiles | take 5

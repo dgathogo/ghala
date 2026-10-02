@@ -422,6 +422,37 @@ func TestParsePipelineTakeRanges(t *testing.T) {
 	}
 }
 
+// TestParseStatementsMultiplePipelines locks in PRQL's rule that a line break
+// does not act as a pipe before a new statement, which starts with `let` or
+// `from`: two pipelines on separate lines are two statements, not one.
+func TestParseStatementsMultiplePipelines(t *testing.T) {
+	input := "from users | take 5\nfrom orders | take 5"
+	stmts, err := ParseStatements(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stmts) != 2 {
+		t.Fatalf("got %d statements, want 2", len(stmts))
+	}
+	for i, want := range []string{"users", "orders"} {
+		pipe, ok := stmts[i].(*ast.PipelineStmt)
+		if !ok {
+			t.Fatalf("statement %d = %T, want *ast.PipelineStmt", i, stmts[i])
+		}
+		if got := sourceName(t, pipe); got != want {
+			t.Errorf("statement %d source = %q, want %q", i, got, want)
+		}
+	}
+}
+
+// TestParsePipelineRejectsSecondStatement locks in that the single-pipeline
+// entry point rejects a second statement rather than silently dropping it.
+func TestParsePipelineRejectsSecondStatement(t *testing.T) {
+	if _, err := ParsePipeline("from users\nfrom orders"); err == nil {
+		t.Fatal("expected an error for a second statement")
+	}
+}
+
 func TestParsePipelinePrqlHeader(t *testing.T) {
 	input := "prql target:sql.sqlite\n\nfrom users | take 5"
 	stmt, err := ParsePipeline(input)

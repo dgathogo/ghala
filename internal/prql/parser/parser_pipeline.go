@@ -34,6 +34,15 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 			Msg: "`into` binds a declaration, not a query pipeline",
 		}
 	}
+	// A pipeline ends at a new statement; a single-pipeline entry point must not
+	// silently drop it.
+	p.skipSeparators()
+	if p.cur().Type != token.TokenEOF {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after pipeline", p.cur().Literal),
+		}
+	}
 	return stmt, nil
 }
 
@@ -61,6 +70,12 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 		if p.cur().Type == token.TokenEOF || p.cur().Type == stop || p.atInto() {
 			break
 		}
+		// A line break before a new statement ends this pipeline rather than
+		// piping into it: PRQL's rule is that a line break does not act as a pipe
+		// before a new statement, which starts with `let` or `from`.
+		if hasSep && startsStatement(p.cur()) {
+			break
+		}
 		if !hasSep {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
@@ -70,6 +85,25 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 	}
 
 	return stmt, nil
+}
+
+// startsStatement reports whether tok begins a new top-level statement, so a
+// line break before it ends the current pipeline rather than piping into it.
+// PRQL's rule is that a line break does not act as a pipe before a new
+// statement, which starts with `let` or `from`; the DDL/DML/admin keywords are
+// ZenithDB statement heads too.
+func startsStatement(tok token.Token) bool {
+	if tok.Type == token.TokenKeyword {
+		switch tok.Literal {
+		case "let", "module", "import", "internal", "type", "enum",
+			"create", "drop", "insert", "checkpoint", "flush",
+			"begin", "commit", "rollback":
+			return true
+		}
+		return false
+	}
+	// `from` is not a keyword; it is resolved by sema.
+	return tok.Type == token.TokenIdentifier && tok.Literal == "from"
 }
 
 // atInto reports whether the parser is positioned at the `into` keyword, which
