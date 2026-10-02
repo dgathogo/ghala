@@ -38,12 +38,12 @@ func BenchmarkLexerRangesAndPipes(b *testing.B) {
 
 func BenchmarkLexerDDL(b *testing.B) {
 	input := `
-create table Users [
-  id: uuid primary_key,
-  name: string not_null,
-  role: UserRole,
-  location: Address
-]
+create table Users {
+  id = uuid primary_key,
+  name = text not_null,
+  role = UserRole,
+  location = Address
+}
 `
 	b.ReportAllocs()
 

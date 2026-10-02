@@ -4,12 +4,12 @@ import "testing"
 
 func BenchmarkParseCreateTable(b *testing.B) {
 	input := `
-create table users [
-  id: int64 primary_key,
-  name: string not_null,
-  role: UserRole,
-  location: Address
-]
+create table users {
+  id = int primary_key,
+  name = text not_null,
+  role = UserRole,
+  location = Address
+}
 `
 	b.ReportAllocs()
 
@@ -22,7 +22,7 @@ create table users [
 }
 
 func BenchmarkParseCreateEnum(b *testing.B) {
-	input := `create enum UserRole [ 'admin', 'member', 'guest' ]`
+	input := `create enum UserRole { admin = 0, member = 1, guest = 2 }`
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -34,7 +34,7 @@ func BenchmarkParseCreateEnum(b *testing.B) {
 }
 
 func BenchmarkParseCreateType(b *testing.B) {
-	input := `create type Address [ street: string, zip: int64 not_null ]`
+	input := `create type Address { street = text, zip = int }`
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -70,7 +70,7 @@ func BenchmarkParseNullCheck(b *testing.B) {
 }
 
 func BenchmarkParseInsert(b *testing.B) {
-	input := `insert users [ { id: $1, name: "Alice", role: "admin" } ]`
+	input := `insert users [ { id = $1, name = "Alice", role = "admin" } ]`
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -82,7 +82,7 @@ func BenchmarkParseInsert(b *testing.B) {
 }
 
 func BenchmarkParseUpdate(b *testing.B) {
-	input := `from users | filter id == $1 | update { status: "inactive", updated_at: @2026-09-15 }`
+	input := `from users | filter id == $1 | update { status = "inactive", updated_at = @2026-09-15 }`
 	b.ReportAllocs()
 
 	for b.Loop() {
