@@ -1,0 +1,11 @@
+InsertStmt table=users
+  RowValue
+    Field name=id
+      LiteralExpr type=NUMBER value="1"
+    Field name=name
+      LiteralExpr type=STRING value="Jack"
+  RowValue
+    Field name=id
+      LiteralExpr type=NUMBER value="2"
+    Field name=name
+      LiteralExpr type=STRING value="Jill"

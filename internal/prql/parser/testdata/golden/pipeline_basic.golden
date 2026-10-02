@@ -1,0 +1,19 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=filter
+    CallArg
+      BinaryExpr op=EQ
+        IdentExpr name=id
+        LiteralExpr type=NUMBER value="1"
+  CallExpr func=select
+    CallArg
+      TupleExpr
+        TupleField
+          IdentExpr name=id
+        TupleField
+          IdentExpr name=name
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="5"

@@ -1,0 +1,7 @@
+DropTableStmt name=users
+
+DropIndexStmt name=idx
+
+DropTypeStmt name=address
+
+DropEnumStmt name=userrole

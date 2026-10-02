@@ -1,0 +1,18 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=filter
+    CallArg
+      CallExpr func=in
+        CallArg
+          RangeExpr
+            LiteralExpr type=NUMBER value="25"
+            LiteralExpr type=NUMBER value="40"
+        CallArg
+          IdentExpr name=age
+  CallExpr func=take
+    CallArg
+      RangeExpr
+        LiteralExpr type=NUMBER value="101"
+        LiteralExpr type=NUMBER value="110"

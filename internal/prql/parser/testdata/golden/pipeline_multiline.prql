@@ -1,0 +1,8 @@
+from employees
+filter start_date > @2021-01-01
+derive {
+  gross_salary = salary + payroll_tax,
+  gross_cost = gross_salary + benefits_cost,
+}
+sort {-gross_cost, -gross_salary}
+take 10

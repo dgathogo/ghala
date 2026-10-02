@@ -574,11 +574,6 @@ func (p *Parser) parseTupleField() (ast.TupleField, error) {
 // the tokens do not form `name =`, so callers can fall back to parsing an
 // expression. The name is only built once the `=` is seen, so the common
 // non-assignment path allocates nothing.
-// tryDottedAssign parses a (possibly dotted) name followed by `=`, consuming
-// both, and returns the name. It restores the position and reports false when
-// the tokens do not form `name =`, so callers can fall back to parsing an
-// expression. The name is only built once the `=` is seen, so the common
-// non-assignment path allocates nothing.
 func (p *Parser) tryDottedAssign() (string, bool) {
 	if !isIdentLike(p.cur()) {
 		return "", false

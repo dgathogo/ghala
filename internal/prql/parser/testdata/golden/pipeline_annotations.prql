@@ -1,0 +1,1 @@
+let top_50 <relation> = from employees | take 50

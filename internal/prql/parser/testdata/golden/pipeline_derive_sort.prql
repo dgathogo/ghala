@@ -1,0 +1,1 @@
+from invoices | derive { total = subtotal + tax } | sort {-total} | take 20

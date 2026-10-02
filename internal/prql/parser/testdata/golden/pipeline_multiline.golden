@@ -1,0 +1,32 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=employees
+  CallExpr func=filter
+    CallArg
+      BinaryExpr op=GT
+        IdentExpr name=start_date
+        LiteralExpr type=DATE value="2021-01-01"
+  CallExpr func=derive
+    CallArg
+      TupleExpr
+        TupleField name=gross_salary
+          BinaryExpr op=PLUS
+            IdentExpr name=salary
+            IdentExpr name=payroll_tax
+        TupleField name=gross_cost
+          BinaryExpr op=PLUS
+            IdentExpr name=gross_salary
+            IdentExpr name=benefits_cost
+  CallExpr func=sort
+    CallArg
+      TupleExpr
+        TupleField
+          UnaryExpr op=MINUS
+            IdentExpr name=gross_cost
+        TupleField
+          UnaryExpr op=MINUS
+            IdentExpr name=gross_salary
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="10"

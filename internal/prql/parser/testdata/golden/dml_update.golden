@@ -1,0 +1,12 @@
+UpdateStmt
+  PipelineStmt
+    CallExpr func=from
+      CallArg
+        IdentExpr name=users
+    CallExpr func=filter
+      CallArg
+        BinaryExpr op=EQ
+          IdentExpr name=id
+          LiteralExpr type=NUMBER value="1"
+  Assignment name=status
+    LiteralExpr type=STRING value="active"

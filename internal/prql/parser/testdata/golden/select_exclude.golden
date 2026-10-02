@@ -1,0 +1,12 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=select
+    CallArg
+      UnaryExpr op=NOT
+        TupleExpr
+          TupleField
+            IdentExpr name=password
+          TupleField
+            IdentExpr name=secret

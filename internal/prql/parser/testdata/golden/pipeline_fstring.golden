@@ -1,0 +1,15 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=select
+    CallArg
+      TupleExpr
+        TupleField name=greeting
+          FStringExpr
+            Text "Hello "
+            Interpolation
+              IdentExpr name=name
+            Text ", you are "
+            Interpolation
+              IdentExpr name=age

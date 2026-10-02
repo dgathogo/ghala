@@ -1,0 +1,10 @@
+LetStmt name=top_50
+  TypeAnnotation
+    NamedType name=relation
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="50"
+    CallArg
+      CallExpr func=from
+        CallArg
+          IdentExpr name=employees

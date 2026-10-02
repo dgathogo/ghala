@@ -1,0 +1,7 @@
+create table users {
+  id = uuid primary_key,
+  name = text not_null,
+  email = text unique,
+  role = UserRole,
+  location = Address
+}

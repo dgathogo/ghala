@@ -1,0 +1,8 @@
+IntoExpr name=first_50
+  PipelineStmt
+    CallExpr func=from
+      CallArg
+        IdentExpr name=employees
+    CallExpr func=take
+      CallArg
+        LiteralExpr type=NUMBER value="5"

@@ -1,0 +1,4 @@
+drop table users
+drop index idx
+drop type address
+drop enum userrole

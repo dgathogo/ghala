@@ -1,0 +1,39 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=t
+  CallExpr func=derive
+    CallArg
+      TupleExpr
+        TupleField name=a
+          BinaryExpr op=PLUS
+            IdentExpr name=x
+            BinaryExpr op=STAR
+              IdentExpr name=y
+              LiteralExpr type=NUMBER value="2"
+        TupleField name=b
+          BinaryExpr op=POW
+            IdentExpr name=x
+            BinaryExpr op=POW
+              LiteralExpr type=NUMBER value="2"
+              LiteralExpr type=NUMBER value="3"
+        TupleField name=c
+          BinaryExpr op=OR
+            BinaryExpr op=AND
+              IdentExpr name=p
+              IdentExpr name=q
+            IdentExpr name=r
+        TupleField name=d
+          BinaryExpr op=COALESCE
+            IdentExpr name=s
+            IdentExpr name=t
+        TupleField name=e
+          BinaryExpr op=REGEX
+            IdentExpr name=m
+            LiteralExpr type=STRING value="x"
+        TupleField name=f
+          UnaryExpr op=NOT
+            IdentExpr name=flag
+        TupleField name=g
+          UnaryExpr op=MINUS
+            IdentExpr name=v

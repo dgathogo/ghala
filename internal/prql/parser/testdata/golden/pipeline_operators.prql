@@ -1,0 +1,1 @@
+from t | derive { a = x + y * 2, b = x ** 2 ** 3, c = p && q || r, d = s ?? t, e = m ~= "x", f = !flag, g = -v }

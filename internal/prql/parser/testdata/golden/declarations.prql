@@ -1,0 +1,5 @@
+let x = 1
+module my_playlists { let y = 2 }
+module sales
+import foo.bar as baz
+internal z = 3

@@ -1,0 +1,15 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      CallExpr func=take
+        CallArg
+          LiteralExpr type=NUMBER value="1"
+        CallArg
+          CallExpr func=from
+            CallArg
+              IdentExpr name=users
+  CallExpr func=select
+    CallArg
+      TupleExpr
+        TupleField
+          IdentExpr name=id

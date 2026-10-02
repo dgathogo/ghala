@@ -1,0 +1,24 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=join
+    CallArg name=side
+      IdentExpr name=left
+    CallArg
+      IdentExpr name=profiles
+    CallArg
+      BinaryExpr op=EQ
+        IdentExpr name=id
+        FieldAccessExpr field=user_id
+          IdentExpr name=profiles
+  CallExpr func=select
+    CallArg
+      TupleExpr
+        TupleField
+          IdentExpr name=id
+        TupleField
+          IdentExpr name=name
+        TupleField
+          FieldAccessExpr field=bio
+            IdentExpr name=profiles

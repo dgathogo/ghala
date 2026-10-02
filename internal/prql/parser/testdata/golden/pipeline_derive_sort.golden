@@ -1,0 +1,20 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=invoices
+  CallExpr func=derive
+    CallArg
+      TupleExpr
+        TupleField name=total
+          BinaryExpr op=PLUS
+            IdentExpr name=subtotal
+            IdentExpr name=tax
+  CallExpr func=sort
+    CallArg
+      TupleExpr
+        TupleField
+          UnaryExpr op=MINUS
+            IdentExpr name=total
+  CallExpr func=take
+    CallArg
+      LiteralExpr type=NUMBER value="20"

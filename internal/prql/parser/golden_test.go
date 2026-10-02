@@ -1,0 +1,325 @@
+package parser
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+)
+
+// updateGolden rewrites the committed snapshots instead of comparing against
+// them. Run `go test ./internal/prql/parser/ -run TestGoldenAST -update` after an
+// intentional AST change, then review the diff.
+var updateGolden = flag.Bool("update", false, "rewrite the golden AST snapshots")
+
+// TestGoldenAST parses every input under testdata/golden and compares the
+// resulting AST against its committed snapshot. The corpus covers the full
+// grammar — pipelines, expressions, declarations, DDL, DML, and admin
+// statements — not just the subset the engine executes, so a regression in any
+// production of the grammar shows up as a snapshot diff.
+func TestGoldenAST(t *testing.T) {
+	inputs, err := filepath.Glob(filepath.Join("testdata", "golden", "*.prql"))
+	if err != nil {
+		t.Fatalf("glob golden inputs: %v", err)
+	}
+	if len(inputs) == 0 {
+		t.Fatal("no golden inputs found under testdata/golden")
+	}
+
+	for _, input := range inputs {
+		name := strings.TrimSuffix(filepath.Base(input), ".prql")
+		t.Run(name, func(t *testing.T) {
+			src, err := os.ReadFile(input)
+			if err != nil {
+				t.Fatalf("read %s: %v", input, err)
+			}
+			stmts, err := ParseStatements(string(src))
+			if err != nil {
+				t.Fatalf("parse %s: %v", input, err)
+			}
+
+			got := dumpStatements(stmts)
+			golden := strings.TrimSuffix(input, ".prql") + ".golden"
+
+			if *updateGolden {
+				if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+					t.Fatalf("write %s: %v", golden, err)
+				}
+				return
+			}
+
+			want, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatalf("read %s (run with -update to create it): %v", golden, err)
+			}
+			if got != string(want) {
+				t.Errorf("AST snapshot mismatch for %s\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+			}
+		})
+	}
+}
+
+// dumpStatements renders statements as a deterministic, indented snapshot.
+// Source positions are omitted: the snapshot captures structure, and positions
+// are covered by the lexer and error tests.
+func dumpStatements(stmts []ast.Statement) string {
+	var b strings.Builder
+	for i, s := range stmts {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		dumpNode(&b, 0, s)
+	}
+	return b.String()
+}
+
+// dumpNode writes one node and its children. It is a type switch rather than a
+// reflection walk so the snapshot format is explicit and stable, and the default
+// branch makes an unhandled node visible as a diff.
+func dumpNode(b *strings.Builder, depth int, node any) {
+	pad := strings.Repeat("  ", depth)
+	line := func(format string, args ...any) {
+		b.WriteString(pad)
+		fmt.Fprintf(b, format, args...)
+		b.WriteByte('\n')
+	}
+	child := func(n any) { dumpNode(b, depth+1, n) }
+
+	switch n := node.(type) {
+	// Expressions.
+	case *ast.IdentExpr:
+		line("IdentExpr name=%s", n.Name)
+	case *ast.LiteralExpr:
+		line("LiteralExpr type=%s value=%q", n.Type, n.Value)
+	case *ast.FStringExpr:
+		line("FStringExpr")
+		for _, p := range n.Parts {
+			child(p)
+		}
+	case *ast.SStringExpr:
+		line("SStringExpr")
+		for _, p := range n.Parts {
+			child(p)
+		}
+	case ast.FStringPart:
+		if n.Expr == nil {
+			line("Text %q", n.Text)
+		} else {
+			line("Interpolation")
+			child(n.Expr)
+		}
+	case *ast.ArrayExpr:
+		line("ArrayExpr")
+		for _, it := range n.Items {
+			child(it)
+		}
+	case *ast.TupleExpr:
+		line("TupleExpr")
+		for _, f := range n.Fields {
+			child(f)
+		}
+	case ast.TupleField:
+		if n.Name == "" {
+			line("TupleField")
+		} else {
+			line("TupleField name=%s", n.Name)
+		}
+		child(n.Value)
+	case *ast.RangeExpr:
+		line("RangeExpr")
+		if n.Start != nil {
+			child(n.Start)
+		}
+		if n.End != nil {
+			child(n.End)
+		}
+	case *ast.ParamExpr:
+		line("ParamExpr name=%s index=%d", n.Name, n.Index)
+	case *ast.UnaryExpr:
+		line("UnaryExpr op=%s", n.Op)
+		child(n.Expr)
+	case *ast.BinaryExpr:
+		line("BinaryExpr op=%s", n.Op)
+		child(n.Left)
+		child(n.Right)
+	case *ast.FieldAccessExpr:
+		line("FieldAccessExpr field=%s", n.Field)
+		child(n.Parent)
+	case *ast.CallExpr:
+		line("CallExpr func=%s", n.Func)
+		for _, a := range n.Args {
+			child(a)
+		}
+	case ast.CallArg:
+		switch {
+		case n.Name != "":
+			line("CallArg name=%s", n.Name)
+		case n.Alias != "":
+			line("CallArg alias=%s", n.Alias)
+		default:
+			line("CallArg")
+		}
+		child(n.Value)
+	case *ast.CaseExpr:
+		line("CaseExpr")
+		for _, br := range n.Branches {
+			child(br)
+		}
+	case ast.CaseBranch:
+		line("CaseBranch")
+		child(n.Condition)
+		child(n.Value)
+	case *ast.IntoExpr:
+		line("IntoExpr name=%s", n.Name)
+		child(n.Value)
+	case *ast.FuncExpr:
+		line("FuncExpr")
+		for _, p := range n.Params {
+			child(p)
+		}
+		child(n.Body)
+	case ast.FuncParam:
+		line("FuncParam name=%s", n.Name)
+		if n.Annotation != nil {
+			child(n.Annotation)
+		}
+		if n.Default != nil {
+			child(n.Default)
+		}
+
+	// Type expressions.
+	case *ast.NamedType:
+		line("NamedType name=%s", n.Name)
+	case *ast.ArrayType:
+		line("ArrayType")
+		child(n.Elem)
+	case *ast.TupleType:
+		line("TupleType")
+		for _, f := range n.Fields {
+			child(f)
+		}
+	case ast.TypeField:
+		if n.Name == "" {
+			line("TypeField")
+		} else {
+			line("TypeField name=%s", n.Name)
+		}
+		child(n.Type)
+	case *ast.FuncType:
+		line("FuncType")
+		child(n.Param)
+		child(n.Ret)
+	case *ast.TypeAnnotation:
+		line("TypeAnnotation")
+		child(n.Type)
+
+	// Statements.
+	case *ast.PipelineStmt:
+		line("PipelineStmt")
+		for _, c := range n.Calls {
+			child(c)
+		}
+	case *ast.LetStmt:
+		line("LetStmt name=%s", n.Name)
+		if n.Annotation != nil {
+			child(n.Annotation)
+		}
+		child(n.Value)
+	case *ast.FuncStmt:
+		line("FuncStmt name=%s", n.Name)
+		for _, p := range n.Params {
+			child(p)
+		}
+		child(n.Body)
+	case *ast.ModuleStmt:
+		line("ModuleStmt name=%s", n.Name)
+		for _, d := range n.Decls {
+			child(d)
+		}
+	case *ast.ImportStmt:
+		if n.Alias == "" {
+			line("ImportStmt path=%s", n.Path)
+		} else {
+			line("ImportStmt path=%s alias=%s", n.Path, n.Alias)
+		}
+	case *ast.InternalStmt:
+		line("InternalStmt name=%s", n.Name)
+		child(n.Value)
+	case *ast.CreateTypeStmt:
+		line("CreateTypeStmt name=%s create=%t", n.Name, n.Create)
+		child(n.Type)
+	case *ast.CreateEnumStmt:
+		line("CreateEnumStmt name=%s create=%t", n.Name, n.Create)
+		for _, m := range n.Members {
+			child(m)
+		}
+	case ast.EnumMember:
+		line("EnumMember name=%s value=%d", n.Name, n.Value)
+	case *ast.CreateTableStmt:
+		line("CreateTableStmt name=%s", n.Name)
+		for _, c := range n.Columns {
+			child(c)
+		}
+	case ast.ColumnDef:
+		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t",
+			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique)
+	case *ast.CreateIndexStmt:
+		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
+			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))
+	case *ast.DropTableStmt:
+		line("DropTableStmt name=%s", n.Name)
+	case *ast.DropIndexStmt:
+		line("DropIndexStmt name=%s", n.Name)
+	case *ast.DropTypeStmt:
+		line("DropTypeStmt name=%s", n.Name)
+	case *ast.DropEnumStmt:
+		line("DropEnumStmt name=%s", n.Name)
+	case *ast.InsertStmt:
+		line("InsertStmt table=%s", n.Table)
+		for _, r := range n.Rows {
+			child(r)
+		}
+	case ast.RowValue:
+		line("RowValue")
+		keys := make([]string, 0, len(n.Fields))
+		for k := range n.Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteString(pad + "  ")
+			fmt.Fprintf(b, "Field name=%s\n", k)
+			dumpNode(b, depth+2, n.Fields[k])
+		}
+	case *ast.UpdateStmt:
+		line("UpdateStmt")
+		child(&n.Source)
+		for _, a := range n.Assignments {
+			child(a)
+		}
+	case ast.Assignment:
+		line("Assignment name=%s", n.Name)
+		child(n.Value)
+	case *ast.DeleteStmt:
+		line("DeleteStmt")
+		child(&n.Source)
+	case *ast.CheckpointStmt:
+		line("CheckpointStmt")
+	case *ast.FlushStmt:
+		line("FlushStmt target=%s", n.Target)
+	case *ast.BeginStmt:
+		line("BeginStmt")
+	case *ast.CommitStmt:
+		line("CommitStmt")
+	case *ast.RollbackStmt:
+		line("RollbackStmt")
+
+	default:
+		line("UNHANDLED %T", node)
+	}
+}

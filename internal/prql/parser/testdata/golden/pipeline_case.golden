@@ -1,0 +1,17 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      IdentExpr name=users
+  CallExpr func=derive
+    CallArg
+      TupleExpr
+        TupleField name=bucket
+          CaseExpr
+            CaseBranch
+              BinaryExpr op=EQ
+                IdentExpr name=city
+                LiteralExpr type=STRING value="Calgary"
+              LiteralExpr type=NUMBER value="0"
+            CaseBranch
+              LiteralExpr type=KEYWORD value="true"
+              LiteralExpr type=NUMBER value="500"

@@ -1,0 +1,13 @@
+LetStmt name=interp
+  FuncExpr
+    FuncParam name=low
+      LiteralExpr type=NUMBER value="0"
+    FuncParam name=high
+    FuncParam name=x
+    BinaryExpr op=SLASH
+      BinaryExpr op=MINUS
+        IdentExpr name=x
+        IdentExpr name=low
+      BinaryExpr op=MINUS
+        IdentExpr name=high
+        IdentExpr name=low

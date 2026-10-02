@@ -1,0 +1,14 @@
+PipelineStmt
+  CallExpr func=from
+    CallArg
+      ArrayExpr
+        TupleExpr
+          TupleField name=a
+            LiteralExpr type=NUMBER value="1"
+          TupleField name=b
+            LiteralExpr type=STRING value="x"
+        TupleExpr
+          TupleField name=a
+            LiteralExpr type=NUMBER value="2"
+          TupleField name=b
+            LiteralExpr type=STRING value="y"

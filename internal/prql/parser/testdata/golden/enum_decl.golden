@@ -1,0 +1,8 @@
+CreateEnumStmt name=userrole create=false
+  EnumMember name=admin value=0
+  EnumMember name=member value=1
+  EnumMember name=guest value=2
+
+CreateEnumStmt name=status create=true
+  EnumMember name=active value=1
+  EnumMember name=inactive value=0

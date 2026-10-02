@@ -1,0 +1,1 @@
+from users | derive { bucket = case [city == "Calgary" => 0, true => 500] }

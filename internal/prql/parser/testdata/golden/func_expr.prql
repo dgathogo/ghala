@@ -1,0 +1,1 @@
+let interp = low:0 high x -> (x - low) / (high - low)

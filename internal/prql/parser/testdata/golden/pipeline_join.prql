@@ -1,0 +1,3 @@
+from users
+join side:left profiles (id == profiles.user_id)
+select { id, name, profiles.bio }
