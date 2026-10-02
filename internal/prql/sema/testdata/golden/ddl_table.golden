@@ -1,0 +1,3 @@
+CreateTableStmt name=users
+  ColumnDef name=id type=int primary_key=true not_null=false unique=false
+  ColumnDef name=name type=text primary_key=false not_null=true unique=false

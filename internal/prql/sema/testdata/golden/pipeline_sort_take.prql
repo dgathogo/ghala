@@ -1,0 +1,1 @@
+from users | sort {-id} | take 10

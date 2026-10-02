@@ -1,0 +1,11 @@
+PipelineStmt
+  Pipeline source=""
+    Relation
+      Column name=a type=int field_id=0
+    Row
+      Literal type=int value=1
+    Row
+      Literal type=int value=2
+  Columns
+    Column name=a type=int field_id=0
+  Transforms

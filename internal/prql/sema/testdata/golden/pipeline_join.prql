@@ -1,0 +1,1 @@
+from users | join profiles (id == profiles.user_id)

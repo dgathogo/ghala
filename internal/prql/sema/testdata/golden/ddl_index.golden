@@ -1,0 +1,1 @@
+CreateIndexStmt name=idx table=users unique=true columns=email

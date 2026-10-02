@@ -1,0 +1,8 @@
+PipelineStmt
+  Pipeline source="users"
+  Columns
+    Column name=location.city type=text field_id=0
+  Transforms
+    Select
+    Projection name=location.city
+      ColumnRef index=3 name=location.city type=text path=[1]

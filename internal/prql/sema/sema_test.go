@@ -1,6 +1,7 @@
 package sema
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -748,8 +749,8 @@ func TestResolveUnimplementedTransforms(t *testing.T) {
 			t.Fatalf("parse %q: %v", query, err)
 		}
 		_, err = Resolve(stmt, usersProvider())
-		if err == nil || !strings.Contains(err.Error(), "not implemented") {
-			t.Errorf("%q: err = %v, want a 'not implemented' error", query, err)
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("%q: err = %v, want ErrUnimplemented", query, err)
 		}
 	}
 }
@@ -904,8 +905,8 @@ func TestResolveUnimplementedFunction(t *testing.T) {
 			t.Fatalf("parse %q: %v", query, err)
 		}
 		_, err = Resolve(stmt, usersProvider())
-		if err == nil || !strings.Contains(err.Error(), "not implemented") {
-			t.Errorf("%q: err = %v, want a 'not implemented' error", query, err)
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("%q: err = %v, want ErrUnimplemented", query, err)
 		}
 	}
 }

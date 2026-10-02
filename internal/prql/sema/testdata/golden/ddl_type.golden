@@ -1,0 +1,3 @@
+CreateTypeStmt name=address
+  TypeField name=street type=text
+  TypeField name=zip type=int

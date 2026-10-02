@@ -1,0 +1,9 @@
+AdminStmt kind=checkpoint
+
+AdminStmt kind=flush
+
+AdminStmt kind=begin
+
+AdminStmt kind=commit
+
+AdminStmt kind=rollback

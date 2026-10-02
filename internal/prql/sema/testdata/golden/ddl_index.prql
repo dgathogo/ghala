@@ -1,0 +1,1 @@
+create unique index idx on users { email }

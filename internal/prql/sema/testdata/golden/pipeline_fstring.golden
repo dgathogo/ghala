@@ -1,0 +1,11 @@
+PipelineStmt
+  Pipeline source="users"
+  Columns
+    Column name=g type=unknown field_id=0
+  Transforms
+    Select
+    Projection name=g
+      FString type=text
+        Text "hi "
+        Interpolation
+          ColumnRef index=1 name=name type=text path=[]

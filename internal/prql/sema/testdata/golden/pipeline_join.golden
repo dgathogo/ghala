@@ -1,0 +1,18 @@
+PipelineStmt
+  Pipeline source="users"
+  Columns
+    Column name=id type=int field_id=0
+    Column name=name type=text field_id=0
+    Column name=email type=text field_id=0
+    Column name=location type=composite field_id=0
+      Column name=city type=text field_id=1
+      Column name=zip type=int field_id=2
+    Column name=profiles.user_id type=int field_id=0
+    Column name=profiles.bio type=text field_id=0
+  Transforms
+    Join table=profiles alias= side=inner
+      Binary op=EQ type=bool
+        ColumnRef index=0 name=id type=int path=[]
+        ColumnRef index=4 name=profiles.user_id type=int path=[]
+      Column name=profiles.user_id type=int field_id=0
+      Column name=profiles.bio type=text field_id=0

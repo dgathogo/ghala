@@ -1,0 +1,6 @@
+InsertStmt table=users
+  Row
+    Field name=id
+      Literal type=int value=1
+    Field name=name
+      Literal type=text value="Jack"

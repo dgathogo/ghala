@@ -1,0 +1,3 @@
+CreateEnumStmt name=userrole
+  EnumMember name=admin value=0
+  EnumMember name=member value=1

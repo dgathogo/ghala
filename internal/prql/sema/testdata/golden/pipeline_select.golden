@@ -1,0 +1,11 @@
+PipelineStmt
+  Pipeline source="users"
+  Columns
+    Column name=id type=int field_id=0
+    Column name=name type=text field_id=0
+  Transforms
+    Select
+    Projection name=id
+      ColumnRef index=0 name=id type=int path=[]
+    Projection name=name
+      ColumnRef index=1 name=name type=text path=[]

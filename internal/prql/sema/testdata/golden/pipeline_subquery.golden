@@ -1,0 +1,18 @@
+PipelineStmt
+  Pipeline source=""
+    Pipeline source="users"
+    Columns
+      Column name=id type=int field_id=0
+      Column name=name type=text field_id=0
+      Column name=email type=text field_id=0
+      Column name=location type=composite field_id=0
+        Column name=city type=text field_id=1
+        Column name=zip type=int field_id=2
+    Transforms
+      Take limit=1 offset=0
+  Columns
+    Column name=id type=int field_id=0
+  Transforms
+    Select
+    Projection name=id
+      ColumnRef index=0 name=id type=int path=[]
