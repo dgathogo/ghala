@@ -118,7 +118,7 @@ func TestASTTypeExpressions(t *testing.T) {
 	}
 
 	tup := &TupleType{
-		Fields:   []TypeTupleField{{Name: "street", Type: &NamedType{Name: "text", Position: pos}}},
+		Fields:   []TypeField{{Name: "street", Type: &NamedType{Name: "text", Position: pos}}},
 		Position: pos,
 	}
 	tup.typeExprNode()
@@ -160,7 +160,7 @@ func TestTypeExprString(t *testing.T) {
 	}
 
 	tup := &TupleType{
-		Fields: []TypeTupleField{
+		Fields: []TypeField{
 			{Name: "a", Type: intT},
 			{Type: &NamedType{Name: "text", Position: pos}},
 		},

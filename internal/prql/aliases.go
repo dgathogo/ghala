@@ -98,7 +98,7 @@ type (
 	NamedType      = ast.NamedType
 	ArrayType      = ast.ArrayType
 	TupleType      = ast.TupleType
-	TypeTupleField = ast.TypeTupleField
+	TypeField      = ast.TypeField
 	FuncType       = ast.FuncType
 	TypeAnnotation = ast.TypeAnnotation
 )
@@ -122,7 +122,6 @@ type (
 type (
 	CreateEnumStmt  = ast.CreateEnumStmt
 	EnumMember      = ast.EnumMember
-	TypeField       = ast.TypeField
 	CreateTypeStmt  = ast.CreateTypeStmt
 	ColumnDef       = ast.ColumnDef
 	CreateTableStmt = ast.CreateTableStmt

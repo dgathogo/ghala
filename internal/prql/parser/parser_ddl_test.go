@@ -62,30 +62,34 @@ create type Address {
 	if !typeStmt.Create {
 		t.Error("a create type declaration must be marked create")
 	}
-	if len(typeStmt.Fields) != 3 {
-		t.Fatalf("expected 3 fields, got %d", len(typeStmt.Fields))
+	tup, ok := typeStmt.Type.(*ast.TupleType)
+	if !ok {
+		t.Fatalf("type = %T, want *ast.TupleType", typeStmt.Type)
+	}
+	if len(tup.Fields) != 3 {
+		t.Fatalf("expected 3 fields, got %d", len(tup.Fields))
 	}
 	expectedFields := []ast.TypeField{
-		{Name: "street", Type: "string"},
-		{Name: "city", Type: "string"},
-		{Name: "zip", Type: "int64"},
+		{Name: "street", Type: &ast.NamedType{Name: "string"}},
+		{Name: "city", Type: &ast.NamedType{Name: "string"}},
+		{Name: "zip", Type: &ast.NamedType{Name: "int64"}},
 	}
 	for i, f := range expectedFields {
-		if typeStmt.Fields[i].Name != f.Name || typeStmt.Fields[i].Type != f.Type {
-			t.Errorf("[%d] got field %+v, want %+v", i, typeStmt.Fields[i], f)
+		if tup.Fields[i].Name != f.Name || tup.Fields[i].Type.String() != f.Type.String() {
+			t.Errorf("[%d] got field %+v, want %+v", i, tup.Fields[i], f)
 		}
 	}
 }
 
 func TestParseCreateTable(t *testing.T) {
 	input := `
-create table users [
-  id: int64 primary_key,
-  name: string not_null,
-  email: string unique,
-  role: UserRole,
-  location: Address
-]
+create table users {
+  id = int64 primary_key,
+  name = string not_null,
+  email = string unique,
+  role = UserRole,
+  location = Address
+}
 `
 	stmt, err := ParseDDL(input)
 	if err != nil {
@@ -105,23 +109,23 @@ create table users [
 	}
 
 	col0 := tableStmt.Columns[0]
-	if col0.Name != "id" || col0.Type != "int64" || !col0.PrimaryKey {
+	if col0.Name != "id" || col0.Type.String() != "int64" || !col0.PrimaryKey {
 		t.Errorf("col0 mismatch: %+v", col0)
 	}
 
 	col1 := tableStmt.Columns[1]
-	if col1.Name != "name" || col1.Type != "string" || !col1.NotNull {
+	if col1.Name != "name" || col1.Type.String() != "string" || !col1.NotNull {
 		t.Errorf("col1 mismatch: %+v", col1)
 	}
 
 	col2 := tableStmt.Columns[2]
-	if col2.Name != "email" || col2.Type != "string" || !col2.Unique {
+	if col2.Name != "email" || col2.Type.String() != "string" || !col2.Unique {
 		t.Errorf("col2 mismatch: %+v", col2)
 	}
 }
 
 func TestParseCreateIndex(t *testing.T) {
-	input := `create index idx_user_zip on users [ location.zip, created_at ]`
+	input := `create index idx_user_zip on users { location.zip, created_at }`
 	stmt, err := ParseDDL(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -144,7 +148,7 @@ func TestParseCreateIndex(t *testing.T) {
 }
 
 func TestParseCreateUniqueIndex(t *testing.T) {
-	stmt, err := ParseDDL(`create unique index idx_email on users [ email ]`)
+	stmt, err := ParseDDL(`create unique index idx_email on users { email }`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -179,7 +183,7 @@ func TestParseDrop(t *testing.T) {
 func TestParseDDLArgumentWordsAreIdentifiers(t *testing.T) {
 	// DDL argument words (table, index, on, primary_key, not_null, unique) are not
 	// reserved, so they can name tables, columns, and indexes.
-	stmt, err := ParseDDL(`create table table [ index: int64, unique: string, on: int64 ]`)
+	stmt, err := ParseDDL(`create table table { index = int64, unique = string, on = int64 }`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -194,7 +198,7 @@ func TestParseDDLArgumentWordsAreIdentifiers(t *testing.T) {
 		}
 	}
 
-	stmt, err = ParseDDL(`create index index on table [ index ]`)
+	stmt, err = ParseDDL(`create index index on table { index }`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -218,9 +222,9 @@ func TestParseDDLErrors(t *testing.T) {
 		{"create enum unclosed bracket", "create enum UserRole [ 'admin'"},
 		{"create enum invalid value", "create enum UserRole [ 123 ]"},
 		{"create type missing colon", "create type Address [ street string ]"},
-		{"create table unclosed bracket", "create table users [ id: int64"},
-		{"create table missing colon", "create table users [ id int64 ]"},
-		{"create index missing on", "create index idx_name users [ col ]"},
+		{"create table unclosed brace", "create table users { id = int64"},
+		{"create table missing equals", "create table users { id int64 }"},
+		{"create index missing on", "create index idx_name users { col }"},
 		{"create unique without index", "create unique foo"},
 		{"drop missing entity", "drop"},
 		{"drop unknown entity", "drop schema s"},

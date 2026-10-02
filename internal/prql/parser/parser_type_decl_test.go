@@ -26,14 +26,15 @@ func TestParseBareTypeDeclaration(t *testing.T) {
 	if typ.Create {
 		t.Error("a bare type declaration must not be marked create")
 	}
-	if len(typ.Fields) != 2 || typ.Fields[0].Name != "street" || typ.Fields[0].Type != "text" {
-		t.Fatalf("fields = %#v, want street = text and zip = int", typ.Fields)
+	tup, ok := typ.Type.(*ast.TupleType)
+	if !ok {
+		t.Fatalf("type = %T, want *ast.TupleType", typ.Type)
 	}
-	if typ.Fields[1].Name != "zip" || typ.Fields[1].Type != "int" {
-		t.Fatalf("field 1 = %#v, want zip = int", typ.Fields[1])
+	if len(tup.Fields) != 2 || tup.Fields[0].Name != "street" || tup.Fields[0].Type.String() != "text" {
+		t.Fatalf("fields = %#v, want street = text and zip = int", tup.Fields)
 	}
-	if _, ok := typ.Type.(*ast.TupleType); !ok {
-		t.Errorf("type = %T, want *ast.TupleType", typ.Type)
+	if tup.Fields[1].Name != "zip" || tup.Fields[1].Type.String() != "int" {
+		t.Fatalf("field 1 = %#v, want zip = int", tup.Fields[1])
 	}
 }
 
@@ -49,8 +50,12 @@ func TestParseCreateTypeDeclaration(t *testing.T) {
 	if typ.Name != "address" || !typ.Create {
 		t.Fatalf("got %#v, want a create type declaration named address", typ)
 	}
-	if len(typ.Fields) != 2 || typ.Fields[0].Type != "text" || typ.Fields[1].Type != "int" {
-		t.Fatalf("fields = %#v, want street = text and zip = int", typ.Fields)
+	tup, ok := typ.Type.(*ast.TupleType)
+	if !ok {
+		t.Fatalf("type = %T, want *ast.TupleType", typ.Type)
+	}
+	if len(tup.Fields) != 2 || tup.Fields[0].Type.String() != "text" || tup.Fields[1].Type.String() != "int" {
+		t.Fatalf("fields = %#v, want street = text and zip = int", tup.Fields)
 	}
 }
 
@@ -67,9 +72,6 @@ func TestParseTypeAlias(t *testing.T) {
 	}
 	if elem, ok := arr.Elem.(*ast.NamedType); !ok || elem.Name != "int" {
 		t.Fatalf("elem = %#v, want named int", arr.Elem)
-	}
-	if typ.Fields != nil {
-		t.Errorf("fields = %#v, want none for a non-tuple alias", typ.Fields)
 	}
 }
 
@@ -96,9 +98,6 @@ func TestParseBareEnumDeclaration(t *testing.T) {
 		if enum.Members[i] != w {
 			t.Errorf("member %d = %#v, want %#v", i, enum.Members[i], w)
 		}
-	}
-	if len(enum.Values) != 3 || enum.Values[0] != "admin" || enum.Values[2] != "guest" {
-		t.Errorf("values = %#v, want the member names in order", enum.Values)
 	}
 }
 

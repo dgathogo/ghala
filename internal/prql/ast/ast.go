@@ -290,15 +290,16 @@ func (e *ArrayType) Pos() token.Pos { return e.Position }
 func (e *ArrayType) typeExprNode()  {}
 func (e *ArrayType) String() string { return "[" + e.Elem.String() + "]" }
 
-// TypeTupleField is a named or positional field of a tuple type.
-type TypeTupleField struct {
+// TypeField is a named or positional field of a tuple type or a composite type
+// declaration.
+type TypeField struct {
 	Name string // "" for a positional field
 	Type TypeExpr
 }
 
 // TupleType is a tuple type `{a = int, b = text}`.
 type TupleType struct {
-	Fields   []TypeTupleField
+	Fields   []TypeField
 	Position token.Pos
 }
 
@@ -448,12 +449,11 @@ type EnumMember struct {
 
 // CreateEnumStmt represents an enum declaration. A bare `enum Name { … }` is a
 // pure PRQL declaration (Create is false); `create enum Name { … }` persists it
-// to the catalog (Create is true). Members is the PRQL model; Values lists the
-// member names in declaration order, which is what the catalog stores.
+// to the catalog (Create is true). Members are named with explicit integer
+// values, following PRQL.
 type CreateEnumStmt struct {
 	Name     string
 	Members  []EnumMember
-	Values   []string
 	Create   bool
 	Position token.Pos
 }
@@ -461,22 +461,13 @@ type CreateEnumStmt struct {
 func (s *CreateEnumStmt) Pos() token.Pos { return s.Position }
 func (s *CreateEnumStmt) statementNode() {}
 
-// TypeField represents a typed attribute in a custom type.
-type TypeField struct {
-	Name    string
-	Type    string
-	NotNull bool
-}
-
 // CreateTypeStmt represents a composite type declaration. A bare
-// `type Name = { … }` is a pure PRQL declaration (Create is false);
+// `type Name = <type>` is a pure PRQL declaration (Create is false);
 // `create type Name { … }` persists it to the catalog (Create is true). Type is
-// the declared type expression; Fields is the catalog-facing field list, derived
-// when Type is a tuple type.
+// the declared type expression, following PRQL's body syntax.
 type CreateTypeStmt struct {
 	Name     string
 	Type     TypeExpr
-	Fields   []TypeField
 	Create   bool
 	Position token.Pos
 }
@@ -487,13 +478,13 @@ func (s *CreateTypeStmt) statementNode() {}
 // ColumnDef represents a column definition in a table.
 type ColumnDef struct {
 	Name       string
-	Type       string
+	Type       TypeExpr
 	PrimaryKey bool
 	NotNull    bool
 	Unique     bool
 }
 
-// CreateTableStmt represents `create table Name [ col: type ..., ... ]`.
+// CreateTableStmt represents `create table Name { col = type …, … }`.
 type CreateTableStmt struct {
 	Name     string
 	Columns  []ColumnDef

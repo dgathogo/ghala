@@ -63,7 +63,7 @@ func (p *Parser) parseArrayType() (ast.TypeExpr, error) {
 // (`a = T`) or positional (`T`).
 func (p *Parser) parseTupleType() (ast.TypeExpr, error) {
 	pos := p.advance().Pos // consume '{'
-	var fields []ast.TypeTupleField
+	var fields []ast.TypeField
 	for p.cur().Type != token.TokenRBrace {
 		if p.cur().Type == token.TokenEOF {
 			return nil, &ParseError{Pos: pos, Msg: "unclosed '{' in tuple type"}
@@ -78,7 +78,7 @@ func (p *Parser) parseTupleType() (ast.TypeExpr, error) {
 		if err != nil {
 			return nil, err
 		}
-		fields = append(fields, ast.TypeTupleField{Name: name, Type: typ})
+		fields = append(fields, ast.TypeField{Name: name, Type: typ})
 
 		if p.cur().Type == token.TokenComma {
 			p.advance()

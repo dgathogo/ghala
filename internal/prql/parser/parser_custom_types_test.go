@@ -34,19 +34,23 @@ create type Address {
 		t.Errorf("expected type name 'address', got %q", createType.Name)
 	}
 
-	if len(createType.Fields) != 3 {
-		t.Fatalf("expected 3 fields, got %d", len(createType.Fields))
+	tup, ok := createType.Type.(*ast.TupleType)
+	if !ok {
+		t.Fatalf("type = %T, want *ast.TupleType", createType.Type)
+	}
+	if len(tup.Fields) != 3 {
+		t.Fatalf("expected 3 fields, got %d", len(tup.Fields))
 	}
 
 	expected := []ast.TypeField{
-		{Name: "street", Type: "string"},
-		{Name: "city", Type: "string"},
-		{Name: "zip", Type: "int64"},
+		{Name: "street", Type: &ast.NamedType{Name: "string"}},
+		{Name: "city", Type: &ast.NamedType{Name: "string"}},
+		{Name: "zip", Type: &ast.NamedType{Name: "int64"}},
 	}
 
 	for i, want := range expected {
-		got := createType.Fields[i]
-		if got.Name != want.Name || got.Type != want.Type {
+		got := tup.Fields[i]
+		if got.Name != want.Name || got.Type.String() != want.Type.String() {
 			t.Errorf("field %d: got %+v, want %+v", i, got, want)
 		}
 	}
@@ -84,10 +88,10 @@ func TestParseCreateTableRejectsDottedColumnNames(t *testing.T) {
 	// Dotted column names in table definitions must be rejected because flattening
 	// is internal; logical columns cannot use dotted names.
 	_, err := ParseDDL(`
-create table users [
-  id: int64 primary_key,
-  location.zip: int64
-]
+create table users {
+  id = int64 primary_key,
+  location.zip = int64
+}
 `)
 	if err == nil {
 		t.Fatal("expected error when column name contains a dot")

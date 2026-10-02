@@ -175,14 +175,9 @@ func (p *Parser) parseEnumValue() (int64, error) {
 	return n, nil
 }
 
-// newEnumStmt builds an enum declaration, deriving the catalog-facing member
-// name list from the PRQL member model.
+// newEnumStmt builds an enum declaration from its parsed members.
 func newEnumStmt(name string, members []ast.EnumMember, create bool, pos token.Pos) *ast.CreateEnumStmt {
-	values := make([]string, len(members))
-	for i, m := range members {
-		values[i] = m.Name
-	}
-	return &ast.CreateEnumStmt{Name: name, Members: members, Values: values, Create: create, Position: pos}
+	return &ast.CreateEnumStmt{Name: name, Members: members, Create: create, Position: pos}
 }
 
 func (p *Parser) parseCreateType(pos token.Pos) (*ast.CreateTypeStmt, error) {
@@ -215,38 +210,30 @@ func (p *Parser) parseTypeDecl() (*ast.CreateTypeStmt, error) {
 	return newTypeStmt(name, typ, false, pos), nil
 }
 
-// newTypeStmt builds a type declaration, deriving the catalog-facing field list
-// when the declared type is a tuple.
+// newTypeStmt builds a type declaration from its parsed body.
 func newTypeStmt(name string, typ ast.TypeExpr, create bool, pos token.Pos) *ast.CreateTypeStmt {
-	stmt := &ast.CreateTypeStmt{Name: name, Type: typ, Create: create, Position: pos}
-	if tup, ok := typ.(*ast.TupleType); ok {
-		stmt.Fields = make([]ast.TypeField, len(tup.Fields))
-		for i, f := range tup.Fields {
-			stmt.Fields[i] = ast.TypeField{Name: f.Name, Type: f.Type.String()}
-		}
-	}
-	return stmt
+	return &ast.CreateTypeStmt{Name: name, Type: typ, Create: create, Position: pos}
 }
 
 func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected table name"}
+	name, err := p.parseIdentName("expected table name")
+	if err != nil {
+		return nil, err
 	}
-	name := p.advance().Literal
 
-	if p.cur().Type != token.TokenLBrack {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after table name"}
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' after table name"}
 	}
-	p.advance() // consume '['
+	p.advance() // consume '{'
 
 	var columns []ast.ColumnDef
 	for {
-		if p.cur().Type == token.TokenRBrack {
+		if p.cur().Type == token.TokenRBrace {
 			p.advance()
 			break
 		}
 		if p.cur().Type == token.TokenEOF {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in table definition"}
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in table definition"}
 		}
 
 		col, err := p.parseColumnDef()
@@ -259,11 +246,11 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 			p.advance()
 			continue
 		}
-		if p.cur().Type == token.TokenRBrack {
+		if p.cur().Type == token.TokenRBrace {
 			p.advance()
 			break
 		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in column definition list"}
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in column definition list"}
 	}
 
 	return &ast.CreateTableStmt{Name: name, Columns: columns, Position: pos}, nil
@@ -281,20 +268,16 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 		}
 	}
 
-	if p.cur().Type != token.TokenColon {
-		return ast.ColumnDef{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' after column name"}
+	if p.cur().Type != token.TokenAssign {
+		return ast.ColumnDef{}, &ParseError{Pos: p.cur().Pos, Msg: "expected '=' after column name"}
 	}
-	p.advance() // consume ':'
+	p.advance() // consume '='
 
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-		return ast.ColumnDef{}, &ParseError{Pos: p.cur().Pos, Msg: "expected column type"}
+	typ, err := p.parseTypeExpr()
+	if err != nil {
+		return ast.ColumnDef{}, err
 	}
-	colType := p.advance().Literal
-
-	col := ast.ColumnDef{
-		Name: colName,
-		Type: colType,
-	}
+	col := ast.ColumnDef{Name: colName, Type: typ}
 
 	// Parse optional column attributes: primary_key, not_null, unique
 	for isIdentLike(p.cur()) {
@@ -317,10 +300,10 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 }
 
 func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected index name"}
+	indexName, err := p.parseIdentName("expected index name")
+	if err != nil {
+		return nil, err
 	}
-	indexName := p.advance().Literal
 
 	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'on' after index name"}
@@ -332,19 +315,19 @@ func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
 		return nil, err
 	}
 
-	if p.cur().Type != token.TokenLBrack {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after table name"}
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' after table name"}
 	}
-	p.advance() // consume '['
+	p.advance() // consume '{'
 
 	var cols []string
 	for {
-		if p.cur().Type == token.TokenRBrack {
+		if p.cur().Type == token.TokenRBrace {
 			p.advance()
 			break
 		}
 		if p.cur().Type == token.TokenEOF {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in index column list"}
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in index column list"}
 		}
 
 		colName, err := p.parseDottedIdentifier()
@@ -357,11 +340,11 @@ func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
 			p.advance()
 			continue
 		}
-		if p.cur().Type == token.TokenRBrack {
+		if p.cur().Type == token.TokenRBrace {
 			p.advance()
 			break
 		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in index column list"}
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in index column list"}
 	}
 
 	return &ast.CreateIndexStmt{

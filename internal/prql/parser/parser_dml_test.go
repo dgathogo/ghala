@@ -129,7 +129,7 @@ func TestParseDeletePipeline(t *testing.T) {
 
 func TestParseStatementUnified(t *testing.T) {
 	// DDL
-	stmt, err := ParseStatement("create table users [ id: int64 ]")
+	stmt, err := ParseStatement("create table users { id = int64 }")
 	if err != nil || stmt == nil {
 		t.Fatalf("expected DDL stmt, got %v, err: %v", stmt, err)
 	}

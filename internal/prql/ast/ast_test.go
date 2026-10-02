@@ -98,19 +98,23 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("DottedName: got %q, want %q", got, "db.users")
 	}
 
-	cEnum := &CreateEnumStmt{Name: "UserRole", Values: []string{"admin"}, Position: pos}
+	cEnum := &CreateEnumStmt{Name: "UserRole", Members: []EnumMember{{Name: "admin", Value: 0}}, Position: pos}
 	cEnum.statementNode()
 	if cEnum.Pos() != pos {
 		t.Errorf("create enum pos mismatch: %v", cEnum.Pos())
 	}
 
-	cType := &CreateTypeStmt{Name: "Address", Fields: []TypeField{{Name: "city", Type: "string"}}, Position: pos}
+	cType := &CreateTypeStmt{Name: "Address", Type: &NamedType{Name: "string"}, Position: pos}
 	cType.statementNode()
 	if cType.Pos() != pos {
 		t.Errorf("create type pos mismatch: %v", cType.Pos())
 	}
 
-	cTable := &CreateTableStmt{Name: "users", Columns: []ColumnDef{{Name: "id", Type: "uuid"}}, Position: pos}
+	cTable := &CreateTableStmt{
+		Name:     "users",
+		Columns:  []ColumnDef{{Name: "id", Type: &NamedType{Name: "uuid"}}},
+		Position: pos,
+	}
 	cTable.statementNode()
 	if cTable.Pos() != pos {
 		t.Errorf("create table pos mismatch: %v", cTable.Pos())
