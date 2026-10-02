@@ -950,35 +950,60 @@ func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr
 		return &ir.ColumnRef{Index: base + idx, Name: display, Type: col.Type}, nil
 	}
 
-	parts := strings.Split(path, ".")
-	for k := len(parts); k >= 1; k-- {
-		prefix := strings.Join(parts[:k], ".")
-		idx, col, err := lookupColumn(cols, prefix)
+	// Dotted path: try the longest prefix that names a column, then walk the
+	// remaining segments as composite fields. Prefixes are substrings of path,
+	// so no splitting or joining is needed.
+	for end := len(path); end > 0; {
+		idx, col, err := lookupColumn(cols, path[:end])
 		if err != nil {
 			return nil, err
 		}
-		if idx < 0 {
-			continue
-		}
-
-		fieldPath := make([]int, 0, len(parts)-k)
-		for _, part := range parts[k:] {
-			fi := -1
-			for i, f := range col.Fields {
-				if strings.EqualFold(f.Name, part) {
-					fi = i
-					break
-				}
+		if idx >= 0 {
+			fieldPath, leaf, err := walkFieldPath(col, path[end:])
+			if err != nil {
+				return nil, err
 			}
-			if fi == -1 {
-				return nil, fmt.Errorf("%w: %q in column %q", ErrFieldNotFound, part, col.Name)
-			}
-			fieldPath = append(fieldPath, col.Fields[fi].FieldID)
-			col = col.Fields[fi]
+			return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: leaf.Type}, nil
 		}
-		return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: col.Type}, nil
+		dot := strings.LastIndexByte(path[:end], '.')
+		if dot < 0 {
+			break
+		}
+		end = dot
 	}
 	return nil, fmt.Errorf("%w: %q", ErrColumnNotFound, display)
+}
+
+// walkFieldPath resolves the dotted segments in rest (either empty or a
+// ".seg.seg" suffix) against col's composite fields, returning their field IDs
+// and the leaf column reached.
+func walkFieldPath(col ir.Column, rest string) ([]int, ir.Column, error) {
+	if rest == "" {
+		return nil, col, nil
+	}
+	fieldPath := make([]int, 0, strings.Count(rest, "."))
+	for rest != "" {
+		rest = rest[1:] // skip the leading '.'
+		seg := rest
+		if d := strings.IndexByte(rest, '.'); d >= 0 {
+			seg, rest = rest[:d], rest[d:]
+		} else {
+			rest = ""
+		}
+		fi := -1
+		for i, f := range col.Fields {
+			if strings.EqualFold(f.Name, seg) {
+				fi = i
+				break
+			}
+		}
+		if fi == -1 {
+			return nil, ir.Column{}, fmt.Errorf("%w: %q in column %q", ErrFieldNotFound, seg, col.Name)
+		}
+		fieldPath = append(fieldPath, col.Fields[fi].FieldID)
+		col = col.Fields[fi]
+	}
+	return fieldPath, col, nil
 }
 
 // lookupColumn finds the column whose name matches (case-insensitively). It
@@ -1118,7 +1143,12 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 // honors PRQL's `_` separators, `e` scientific notation, and `0x`/`0o`/`0b`
 // radix prefixes.
 func numberLiteral(s string) (ir.Expr, error) {
-	clean := strings.ReplaceAll(s, "_", "")
+	// Fast path: most literals have no digit separators, so skip the scan that
+	// strings.ReplaceAll would perform.
+	clean := s
+	if strings.IndexByte(s, '_') >= 0 {
+		clean = strings.ReplaceAll(s, "_", "")
+	}
 	if len(clean) > 1 && clean[0] == '0' {
 		switch clean[1] {
 		case 'x', 'X':
