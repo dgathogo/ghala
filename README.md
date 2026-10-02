@@ -3,7 +3,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/dgathogo/zenithdb.svg)](https://pkg.go.dev/github.com/dgathogo/zenithdb)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended bracket DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
+ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
 
 > **Status: alpha.** Not yet recommended for production use — APIs and the on-disk format may change.
 
@@ -50,7 +50,7 @@ pinned by tests.
 * **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums and two-pass crash recovery (Analysis + Redo).
 * **Concurrent Readers:** Lock-free Page Directory reads (`atomic.Pointer`) paired with CoW updates and Epoch-based memory reclamation.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
-* **Extended Declarative DDL & DML:** Native bracket syntax for custom enums (`create enum [...]`), composite types (`create type [...]`), tables (`create table [...]`), and pipelined mutations (`insert`, `update`, `delete`).
+* **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
 * **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
@@ -121,19 +121,19 @@ func main() {
 
 	// 1. Create enum, composite type, and table using PRQL extended DDL
 	_, err = db.Exec(`
-		create enum UserRole [ 'admin', 'member', 'guest' ]
+		create enum UserRole { admin = 0, member = 1, guest = 2 }
 
-		create type Address [
-			street: string,
-			zip: int64
-		]
+		create type Address {
+			street = text,
+			zip = int
+		}
 
-		create table users [
-			id: int64 primary_key,
-			name: string not_null,
-			role: UserRole,
-			location: Address
-		]
+		create table users {
+			id = int primary_key,
+			name = text not_null,
+			role = UserRole,
+			location = Address
+		}
 	`)
 	if err != nil {
 		log.Fatalf("DDL execution failed: %v", err)
@@ -142,7 +142,7 @@ func main() {
 	// 2. Insert records using positional parameters
 	_, err = db.Exec(`
 		insert users [
-			{ id: $1, name: "Jane Doe", role: "admin", location.street: "123 Main St", location.zip: 95110 }
+			{ id = $1, name = "Jane Doe", role = UserRole.admin, location.street = "123 Main St", location.zip = 95110 }
 		]
 	`, 1)
 	if err != nil {
@@ -179,13 +179,13 @@ func main() {
 
 ## PRQL & Extended Language Surface
 
-ZenithDB uses **PRQL** for queries, paired with a declarative bracket syntax for schema definitions (DDL) and mutations (DML).
+ZenithDB uses **PRQL** for queries, paired with a declarative syntax for schema definitions (DDL) and mutations (DML).
 
 ### Language Design Principles
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
 * **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
 * **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
-* **Strict Enums & Null Semantics:** Enums strictly validate variant labels on write and comparison (`ErrInvalidEnumLabel`). A literal `null` is a value (`null == null` is true), while column comparisons follow SQL semantics (a NULL operand is unknown); `== null` / `!= null` test parent and field nullness.
+* **Strict Enums & Null Semantics:** Enum members are referenced as `UserRole.admin` and validated on write and comparison (`ErrInvalidEnumLabel`). A literal `null` is a value (`null == null` is true), while column comparisons follow SQL semantics (a NULL operand is unknown); `== null` / `!= null` test parent and field nullness.
 
 ### PRQL Query Examples
 
@@ -243,31 +243,31 @@ select { metric_name, value }
 ### Extended DDL (Schema Definition)
 
 ```prql
-# Enum definition
-create enum UserRole [
-  'admin',
-  'member',
-  'guest'
-]
+# Enum definition — members carry explicit integer values
+create enum UserRole {
+  admin = 0,
+  member = 1,
+  guest = 2
+}
 
 # Composite / Struct type definition
-create type Address [
-  street: string,
-  city: string,
-  zip: int64
-]
+create type Address {
+  street = text,
+  city = text,
+  zip = int
+}
 
 # Table with primary key, not-null constraints, and custom types
-create table users [
-  id: int64 primary_key,
-  name: string not_null,
-  role: UserRole,
-  location: Address,
-  created_at: timestamp
-]
+create table users {
+  id = int primary_key,
+  name = text not_null,
+  role = UserRole,
+  location = Address,
+  created_at = timestamp
+}
 
 # Secondary Index
-create index idx_user_zip on users [ location.zip ]
+create index idx_user_zip on users { location.zip }
 
 # Drops
 drop index idx_user_zip
@@ -277,13 +277,13 @@ drop table users
 ### Extended DML (Mutations)
 
 ```prql
-# Insert rows
+# Insert rows — the bracketed list is a PRQL relation literal
 insert users [
-  { id: $1, name: "Alice", role: "admin", location: $2 }
+  { id = $1, name = "Alice", role = UserRole.admin, location = $2 }
 ]
 
 # Pipeline-driven Update
-from users | filter id == $1 | update { status: "inactive" }
+from users | filter id == $1 | update { status = "inactive" }
 
 # Pipeline-driven Delete
 from users | filter id == $1 | delete
@@ -322,11 +322,18 @@ do is as important as knowing what it does.
 
 ### Query Language
 
-The pipeline surface is intentionally small. The following are **not** supported:
+The parser accepts the full PRQL grammar; the engine executes a subset. The
+following parse but are **not** executed, and are reported as unimplemented:
 
-* **Aggregations** — no `group_by`, `aggregate`, `having`, or `count`/`sum`/`avg`.
-* **`distinct`**, **`union`**, and **subqueries**.
-* **Window functions**.
+* **Aggregations and grouping** — `group`, `aggregate`, and the aggregate
+  functions (`count`, `sum`, `average`, `min`, `max`, …).
+* **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
+* **Set operations** — `append`, `remove`, `intersect`, `loop`.
+* **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
+* **The `math`, `text`, and `date` stdlib modules.**
+* **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
+  `into`, and `case` parse but are not executed.
+* **s-strings** — `s"…"` parse but are not executed.
 * **`alter table`** — schema changes are limited to `create`/`drop` of tables,
   indexes, enums, and composite types.
 * **Foreign keys / referential integrity** — constraints are limited to
