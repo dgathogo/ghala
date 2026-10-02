@@ -194,6 +194,128 @@ type CallExpr struct {
 func (e *CallExpr) Pos() token.Pos { return e.Position }
 func (e *CallExpr) exprNode()      {}
 
+// SStringExpr represents an s-string literal (`s"AVG({col})"`). Its parts use
+// the same model as an f-string: literal text (Expr == nil) or an interpolated
+// identifier. An s-string inserts raw SQL, so it is parsed faithfully but the
+// backend reports it unimplemented.
+type SStringExpr struct {
+	Parts    []FStringPart
+	Position token.Pos
+}
+
+func (e *SStringExpr) Pos() token.Pos { return e.Position }
+func (e *SStringExpr) exprNode()      {}
+
+// CaseBranch is one arm of a `case` expression: a condition and the value
+// returned when it is the first to hold.
+type CaseBranch struct {
+	Condition Expr
+	Value     Expr
+}
+
+// CaseExpr represents a `case [ cond => value, ... ]` expression. The first
+// branch whose condition is true wins; with no match the result is null.
+type CaseExpr struct {
+	Branches []CaseBranch
+	Position token.Pos
+}
+
+func (e *CaseExpr) Pos() token.Pos { return e.Position }
+func (e *CaseExpr) exprNode()      {}
+
+// IntoExpr represents `expr into name`, which binds the preceding pipeline
+// expression to a name (PRQL's postfix variable declaration).
+type IntoExpr struct {
+	Value    Expr
+	Name     string
+	Position token.Pos
+}
+
+func (e *IntoExpr) Pos() token.Pos { return e.Position }
+func (e *IntoExpr) exprNode()      {}
+
+// FuncParam is one parameter of a function definition. Default is nil when the
+// parameter has no default value.
+type FuncParam struct {
+	Name       string
+	Annotation *TypeAnnotation
+	Default    Expr
+}
+
+// FuncExpr represents a function literal, either the arrow form (`x y -> body`)
+// or the explicit `func x y -> body` form.
+type FuncExpr struct {
+	Params   []FuncParam
+	Body     Expr
+	Position token.Pos
+}
+
+func (e *FuncExpr) Pos() token.Pos { return e.Position }
+func (e *FuncExpr) exprNode()      {}
+
+// -------------------------------------------------------------------------
+// Type expressions
+// -------------------------------------------------------------------------
+
+// TypeExpr is a type expression: a name, an array, a tuple, or a function type.
+// It is the syntax of a type, distinct from ir.Type, which is its resolved form.
+type TypeExpr interface {
+	Node
+	typeExprNode()
+}
+
+// NamedType is a type named by an identifier (`int`, `text`, `Address`).
+type NamedType struct {
+	Name     string
+	Position token.Pos
+}
+
+func (e *NamedType) Pos() token.Pos { return e.Position }
+func (e *NamedType) typeExprNode()  {}
+
+// ArrayType is an array type `[T]`.
+type ArrayType struct {
+	Elem     TypeExpr
+	Position token.Pos
+}
+
+func (e *ArrayType) Pos() token.Pos { return e.Position }
+func (e *ArrayType) typeExprNode()  {}
+
+// TypeTupleField is a named or positional field of a tuple type.
+type TypeTupleField struct {
+	Name string // "" for a positional field
+	Type TypeExpr
+}
+
+// TupleType is a tuple type `{a = int, b = text}`.
+type TupleType struct {
+	Fields   []TypeTupleField
+	Position token.Pos
+}
+
+func (e *TupleType) Pos() token.Pos { return e.Position }
+func (e *TupleType) typeExprNode()  {}
+
+// FuncType is a function type `func T -> U`.
+type FuncType struct {
+	Param    TypeExpr
+	Ret      TypeExpr
+	Position token.Pos
+}
+
+func (e *FuncType) Pos() token.Pos { return e.Position }
+func (e *FuncType) typeExprNode()  {}
+
+// TypeAnnotation is a `<type>` annotation attached to a binding or a function
+// parameter.
+type TypeAnnotation struct {
+	Type     TypeExpr
+	Position token.Pos
+}
+
+func (a *TypeAnnotation) Pos() token.Pos { return a.Position }
+
 // -------------------------------------------------------------------------
 // Pipeline
 // -------------------------------------------------------------------------
@@ -223,13 +345,77 @@ type Assignment struct {
 }
 
 // -------------------------------------------------------------------------
+// Declarations
+// -------------------------------------------------------------------------
+
+// LetStmt represents a `let` variable declaration: `let name = expr`, optionally
+// annotated (`let name <t> = expr`). The value may itself be a FuncExpr.
+type LetStmt struct {
+	Name       string
+	Annotation *TypeAnnotation
+	Value      Expr
+	Position   token.Pos
+}
+
+func (s *LetStmt) Pos() token.Pos { return s.Position }
+func (s *LetStmt) statementNode() {}
+
+// FuncStmt represents a named function declaration `func name params -> body`.
+type FuncStmt struct {
+	Name     string
+	Params   []FuncParam
+	Body     Expr
+	Position token.Pos
+}
+
+func (s *FuncStmt) Pos() token.Pos { return s.Position }
+func (s *FuncStmt) statementNode() {}
+
+// ModuleStmt represents a `module` declaration. A module with Decls is an inline
+// namespace (`module name { … }`); a module without them references a module
+// loaded from a file (`module name`).
+type ModuleStmt struct {
+	Name     string
+	Decls    []Statement
+	Position token.Pos
+}
+
+func (s *ModuleStmt) Pos() token.Pos { return s.Position }
+func (s *ModuleStmt) statementNode() {}
+
+// ImportStmt represents an `import` declaration. Path is the dotted module path
+// and Alias is the local name it is bound to (empty when there is none).
+type ImportStmt struct {
+	Path     string
+	Alias    string
+	Position token.Pos
+}
+
+func (s *ImportStmt) Pos() token.Pos { return s.Position }
+func (s *ImportStmt) statementNode() {}
+
+// InternalStmt represents an `internal` declaration, which binds a name that is
+// visible to the compiler but not to user code.
+type InternalStmt struct {
+	Name     string
+	Value    Expr
+	Position token.Pos
+}
+
+func (s *InternalStmt) Pos() token.Pos { return s.Position }
+func (s *InternalStmt) statementNode() {}
+
+// -------------------------------------------------------------------------
 // Extended DDL Nodes
 // -------------------------------------------------------------------------
 
-// CreateEnumStmt represents `create enum Name [ 'val1', 'val2' ]`.
+// CreateEnumStmt represents an enum declaration. A bare `enum Name { … }` is a
+// pure PRQL declaration (Create is false); `create enum Name { … }` persists it
+// to the catalog (Create is true).
 type CreateEnumStmt struct {
 	Name     string
 	Values   []string
+	Create   bool
 	Position token.Pos
 }
 
@@ -243,10 +429,13 @@ type TypeField struct {
 	NotNull bool
 }
 
-// CreateTypeStmt represents `create type Name [ field: type, ... ]`.
+// CreateTypeStmt represents a composite type declaration. A bare
+// `type Name = { … }` is a pure PRQL declaration (Create is false);
+// `create type Name { … }` persists it to the catalog (Create is true).
 type CreateTypeStmt struct {
 	Name     string
 	Fields   []TypeField
+	Create   bool
 	Position token.Pos
 }
 

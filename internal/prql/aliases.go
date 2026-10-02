@@ -78,10 +78,36 @@ type (
 	CallArg         = ast.CallArg
 	FStringExpr     = ast.FStringExpr
 	FStringPart     = ast.FStringPart
+	SStringExpr     = ast.SStringExpr
 	ArrayExpr       = ast.ArrayExpr
 	TupleExpr       = ast.TupleExpr
 	TupleField      = ast.TupleField
 	RangeExpr       = ast.RangeExpr
+	CaseExpr        = ast.CaseExpr
+	CaseBranch      = ast.CaseBranch
+	IntoExpr        = ast.IntoExpr
+	FuncExpr        = ast.FuncExpr
+	FuncParam       = ast.FuncParam
+)
+
+// AST type expressions.
+type (
+	TypeExpr       = ast.TypeExpr
+	NamedType      = ast.NamedType
+	ArrayType      = ast.ArrayType
+	TupleType      = ast.TupleType
+	TypeTupleField = ast.TypeTupleField
+	FuncType       = ast.FuncType
+	TypeAnnotation = ast.TypeAnnotation
+)
+
+// AST declaration nodes.
+type (
+	LetStmt      = ast.LetStmt
+	FuncStmt     = ast.FuncStmt
+	ModuleStmt   = ast.ModuleStmt
+	ImportStmt   = ast.ImportStmt
+	InternalStmt = ast.InternalStmt
 )
 
 // AST pipeline nodes.
