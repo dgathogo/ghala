@@ -22,6 +22,8 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 // ParsePipeline parses a pipeline statement.
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.resetParams()
+	p.skipSeparators()
+	p.skipPrqlHeader()
 	stmt, err := p.parsePipeline(token.TokenEOF, false)
 	if err != nil {
 		return nil, err
@@ -42,8 +44,6 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 // DML statement keywords rather than pipeline transforms; the caller consumes
 // them. It is set only when parsing a statement that may be DML.
 func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt, error) {
-	p.skipSeparators()
-	p.skipPrqlHeader()
 	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty pipeline query"}

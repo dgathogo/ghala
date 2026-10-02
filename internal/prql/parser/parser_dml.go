@@ -107,6 +107,8 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 func (p *Parser) ParseDML() (ast.Statement, error) {
 	p.resetParams()
 	p.skipSeparators()
+	p.skipPrqlHeader()
+	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty DML statement"}
 	}

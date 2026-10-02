@@ -288,14 +288,19 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 
 	case token.TokenFString:
 		p.advance()
-		parts, err := parseFStringParts(tok.Literal, tok.Pos)
+		parts, err := parseFStringParts(tok.Literal, tok.Pos, "f-string")
 		if err != nil {
 			return nil, err
 		}
 		return &ast.FStringExpr{Parts: parts, Position: tok.Pos}, nil
 
 	case token.TokenSString:
-		return nil, &ParseError{Pos: tok.Pos, Msg: "s-strings are not supported: ZenithDB does not compile to SQL"}
+		p.advance()
+		parts, err := parseFStringParts(tok.Literal, tok.Pos, "s-string")
+		if err != nil {
+			return nil, err
+		}
+		return &ast.SStringExpr{Parts: parts, Position: tok.Pos}, nil
 
 	case token.TokenParam:
 		p.advance()
@@ -761,10 +766,11 @@ func (p *Parser) parseCaseExpr() (ast.Expr, error) {
 	return &ast.CaseExpr{Branches: branches, Position: pos}, nil
 }
 
-// parseFStringParts splits an f-string body into literal text and interpolated
-// identifiers. `{{` and `}}` are literal braces; `{name}` interpolates the
-// plain identifier name, matching PRQL's restriction to variable names.
-func parseFStringParts(body string, pos token.Pos) ([]ast.FStringPart, error) {
+// parseFStringParts splits an f-string or s-string body into literal text and
+// interpolated identifiers. `{{` and `}}` are literal braces; `{name}`
+// interpolates the plain identifier name, matching PRQL's restriction to
+// variable names. kind names the string form in error messages.
+func parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPart, error) {
 	var parts []ast.FStringPart
 	var text strings.Builder
 	flush := func() {
@@ -783,13 +789,13 @@ func parseFStringParts(body string, pos token.Pos) ([]ast.FStringPart, error) {
 			}
 			end := strings.IndexByte(body[i:], '}')
 			if end < 0 {
-				return nil, &ParseError{Pos: pos, Msg: "unterminated interpolation in f-string"}
+				return nil, &ParseError{Pos: pos, Msg: "unterminated interpolation in " + kind}
 			}
 			name := body[i+1 : i+end]
 			if !isPlainIdent(name) {
 				return nil, &ParseError{
 					Pos: pos,
-					Msg: fmt.Sprintf("invalid f-string interpolation %q: expected a variable name", name),
+					Msg: fmt.Sprintf("invalid %s interpolation %q: expected a variable name", kind, name),
 				}
 			}
 			flush()
@@ -801,7 +807,7 @@ func parseFStringParts(body string, pos token.Pos) ([]ast.FStringPart, error) {
 				i += 2
 				continue
 			}
-			return nil, &ParseError{Pos: pos, Msg: "unmatched '}' in f-string"}
+			return nil, &ParseError{Pos: pos, Msg: "unmatched '}' in " + kind}
 		default:
 			text.WriteByte(body[i])
 			i++

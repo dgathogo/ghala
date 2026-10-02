@@ -131,12 +131,6 @@ func TestParseFStringErrors(t *testing.T) {
 	}
 }
 
-func TestParseSStringUnsupported(t *testing.T) {
-	if _, err := ParseExpr(`s"version()"`); err == nil {
-		t.Error("expected an error for an s-string")
-	}
-}
-
 func TestParseExprLiteralsAndIdents(t *testing.T) {
 	tests := []struct {
 		input    string

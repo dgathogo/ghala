@@ -441,6 +441,24 @@ func TestParsePipelinePrqlHeader(t *testing.T) {
 	}
 }
 
+// TestParsePrqlHeaderOnlySkippedOnce guards against a double header skip: after a
+// leading `prql` header is consumed, a later `prql` is an ordinary identifier, so
+// ParsePipeline and ParseStatement must agree on the input.
+func TestParsePrqlHeaderOnlySkippedOnce(t *testing.T) {
+	input := "prql\nprql"
+	if _, err := ParsePipeline(input); err != nil {
+		t.Fatalf("ParsePipeline(%q) = %v, want nil", input, err)
+	}
+	stmt, err := ParseStatement(input)
+	if err != nil {
+		t.Fatalf("ParseStatement(%q) = %v, want nil", input, err)
+	}
+	pipe, ok := stmt.(*ast.PipelineStmt)
+	if !ok || len(pipe.Calls) != 1 {
+		t.Fatalf("stmt = %#v, want a one-call pipeline", stmt)
+	}
+}
+
 func TestParsePipelineLineWrap(t *testing.T) {
 	input := "from artists\nselect x =\n\\ a == 1\n\\ || b == 2"
 	stmt, err := ParsePipeline(input)
