@@ -54,6 +54,8 @@ const (
 	TokenNot      // !
 	TokenCoalesce // ??
 	TokenRegex    // ~=
+	TokenArrow    // ->
+	TokenFatArrow // =>
 )
 
 // Pos describes a source position (1-based line and column, 0-based byte offset).
@@ -163,6 +165,10 @@ func (t Type) String() string {
 		return "COALESCE"
 	case TokenRegex:
 		return "REGEX"
+	case TokenArrow:
+		return "ARROW"
+	case TokenFatArrow:
+		return "FATARROW"
 	case TokenAnd:
 		return "AND"
 	case TokenOr:

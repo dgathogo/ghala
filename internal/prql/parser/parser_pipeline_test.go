@@ -2,7 +2,6 @@ package parser
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
@@ -602,36 +601,25 @@ func TestParsePipelineErrors(t *testing.T) {
 	}
 }
 
-// TestUnimplementedKeywords checks that PRQL declaration keywords ZenithDB
-// recognizes but does not implement produce a targeted "not implemented" error
-// rather than a generic syntax error, and that the same words remain usable as
-// backtick-quoted identifiers. Transform names are not keywords, so they parse
-// as calls and are rejected by sema instead.
-func TestUnimplementedKeywords(t *testing.T) {
-	rejected := []struct {
-		input string
-		want  string
-	}{
-		{"let x = 5", "let"},
-		{"func f x -> x", "func"},
-		{"module m", "module"},
-		{"import x", "import"},
-		{"internal", "internal"},
-		{"from t | into y", "into"},
-		{"from t | derive { x = case [a => 1] }", "case"},
-		{"from t | filter (case [a => 1])", "case"},
+// TestDeclarationKeywordsParse checks that PRQL declaration keywords are parsed
+// into the full-language AST rather than rejected at parse time. Capability is a
+// backend decision, so the parser accepts them. The same words remain usable as
+// backtick-quoted identifiers.
+func TestDeclarationKeywordsParse(t *testing.T) {
+	accepted := []string{
+		"let x = 5",
+		"func f x -> x",
+		"module m",
+		"import x",
+		"internal x = 1",
+		"from t | into y",
+		"from t | derive { x = case [a => 1] }",
+		"from t | filter (case [a => 1])",
 	}
-	for _, tc := range rejected {
-		t.Run(tc.input, func(t *testing.T) {
-			_, err := ParseStatement(tc.input)
-			if err == nil {
-				t.Fatalf("expected error for %q", tc.input)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error %q does not mention %q", err, tc.want)
-			}
-			if !strings.Contains(err.Error(), "not implemented") {
-				t.Errorf("error %q is not a targeted 'not implemented' error", err)
+	for _, input := range accepted {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseStatement(input); err != nil {
+				t.Errorf("ParseStatement(%q) = %v, want nil", input, err)
 			}
 		})
 	}

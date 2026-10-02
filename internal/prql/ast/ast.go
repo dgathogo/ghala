@@ -234,6 +234,10 @@ type IntoExpr struct {
 func (e *IntoExpr) Pos() token.Pos { return e.Position }
 func (e *IntoExpr) exprNode()      {}
 
+// statementNode lets an `into` binding stand as a statement: at the top level it
+// names the whole preceding pipeline, which is a declaration rather than a query.
+func (e *IntoExpr) statementNode() {}
+
 // FuncParam is one parameter of a function definition. Default is nil when the
 // parameter has no default value.
 type FuncParam struct {
@@ -331,6 +335,10 @@ type PipelineStmt struct {
 
 func (s *PipelineStmt) Pos() token.Pos { return s.Position }
 func (s *PipelineStmt) statementNode() {}
+
+// exprNode lets a pipeline stand as an expression, so an `into` binding can name
+// the whole pipeline it follows.
+func (s *PipelineStmt) exprNode() {}
 
 // HasTransforms reports whether a pipeline has any steps after the leading
 // `from`.

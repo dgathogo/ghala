@@ -223,6 +223,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			l.readRune()
 			return token.Token{Type: token.TokenEq, Literal: "==", Pos: startPos}, nil
 		}
+		if l.peekRune() == '>' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenFatArrow, Literal: "=>", Pos: startPos}, nil
+		}
 		l.readRune()
 		return token.Token{Type: token.TokenAssign, Literal: "=", Pos: startPos}, nil
 
@@ -268,6 +273,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenPlus, Literal: "+", Pos: startPos}, nil
 
 	case '-':
+		if l.peekRune() == '>' {
+			l.readRune()
+			l.readRune()
+			return token.Token{Type: token.TokenArrow, Literal: "->", Pos: startPos}, nil
+		}
 		l.readRune()
 		return token.Token{Type: token.TokenMinus, Literal: "-", Pos: startPos}, nil
 

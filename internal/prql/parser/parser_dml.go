@@ -53,21 +53,6 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 	return stmts, nil
 }
 
-// unimplementedKeyword returns a targeted error message for a PRQL declaration
-// keyword that ZenithDB recognizes but does not implement, or "" if the keyword
-// is not one of them.
-func unimplementedKeyword(kw string) string {
-	switch kw {
-	case "let", "func", "module", "import", "internal":
-		return fmt.Sprintf("%q declarations are not implemented", kw)
-	case "into":
-		return "`into` is not implemented"
-	case "case":
-		return "`case` expressions are not implemented"
-	}
-	return ""
-}
-
 // ParseStatement parses any top-level statement based on the leading keyword.
 func (p *Parser) ParseStatement() (ast.Statement, error) {
 	p.resetParams()
@@ -85,6 +70,17 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 			return p.ParseDDL()
 		case "insert":
 			return p.parseInsert()
+		case "let":
+			return p.parseLet()
+		case "module":
+			return p.parseModule()
+		case "import":
+			return p.parseImport()
+		case "internal":
+			return p.parseInternal()
+		case "case", "func":
+			// Expression keywords: a bare `case`/`func` is a pipeline expression.
+			return p.parseFromStatement()
 		case "checkpoint":
 			return p.parseCheckpoint(), nil
 		case "flush":
@@ -96,9 +92,6 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 		case "rollback":
 			return p.parseRollback(), nil
 		default:
-			if msg := unimplementedKeyword(tok.Literal); msg != "" {
-				return nil, &ParseError{Pos: tok.Pos, Msg: msg}
-			}
 			return nil, &ParseError{
 				Pos: tok.Pos,
 				Msg: fmt.Sprintf("unrecognized statement keyword %q", tok.Literal),
@@ -231,6 +224,23 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 	pipe, err := p.parsePipeline(token.TokenEOF, true)
 	if err != nil {
 		return nil, err
+	}
+
+	// `into` names the whole preceding pipeline, turning it into a declaration.
+	if p.atInto() {
+		intoPos := p.advance().Pos // consume 'into'
+		name, err := p.parseIdentName("expected a name after 'into'")
+		if err != nil {
+			return nil, err
+		}
+		p.skipSeparators()
+		if p.cur().Type != token.TokenEOF {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: fmt.Sprintf("unexpected token %q after into", p.cur().Literal),
+			}
+		}
+		return &ast.IntoExpr{Value: pipe, Name: name, Position: intoPos}, nil
 	}
 
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "update" {

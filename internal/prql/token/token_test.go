@@ -46,6 +46,8 @@ func TestTypeString(t *testing.T) {
 		{TokenPow, "POW"},
 		{TokenCoalesce, "COALESCE"},
 		{TokenRegex, "REGEX"},
+		{TokenArrow, "ARROW"},
+		{TokenFatArrow, "FATARROW"},
 		{TokenAnd, "AND"},
 		{TokenOr, "OR"},
 		{TokenNot, "NOT"},

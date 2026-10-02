@@ -22,7 +22,17 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 // ParsePipeline parses a pipeline statement.
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.resetParams()
-	return p.parsePipeline(token.TokenEOF, false)
+	stmt, err := p.parsePipeline(token.TokenEOF, false)
+	if err != nil {
+		return nil, err
+	}
+	if p.atInto() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "`into` binds a declaration, not a query pipeline",
+		}
+	}
+	return stmt, nil
 }
 
 // parsePipeline parses a pipeline: a sequence of expressions separated by pipes
@@ -40,7 +50,7 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 	}
 
 	stmt := &ast.PipelineStmt{Position: p.cur().Pos}
-	for !p.atDMLTerminator(stopDML) {
+	for !p.atDMLTerminator(stopDML) && !p.atInto() {
 		elem, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return nil, err
@@ -48,7 +58,7 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 		stmt.Calls = append(stmt.Calls, elem)
 
 		hasSep := p.skipSeparators()
-		if p.cur().Type == token.TokenEOF || p.cur().Type == stop {
+		if p.cur().Type == token.TokenEOF || p.cur().Type == stop || p.atInto() {
 			break
 		}
 		if !hasSep {
@@ -60,6 +70,12 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 	}
 
 	return stmt, nil
+}
+
+// atInto reports whether the parser is positioned at the `into` keyword, which
+// binds the preceding pipeline to a name.
+func (p *Parser) atInto() bool {
+	return p.cur().Type == token.TokenKeyword && p.cur().Literal == "into"
 }
 
 // isDMLKeyword reports whether tok is a DML statement keyword (`update` or

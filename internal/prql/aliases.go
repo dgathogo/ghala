@@ -57,6 +57,8 @@ const (
 	TokenNot         = token.TokenNot
 	TokenCoalesce    = token.TokenCoalesce
 	TokenRegex       = token.TokenRegex
+	TokenArrow       = token.TokenArrow
+	TokenFatArrow    = token.TokenFatArrow
 )
 
 // AST core interfaces.

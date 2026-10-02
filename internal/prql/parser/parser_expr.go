@@ -31,6 +31,8 @@ func (e *ParseError) Error() string {
 // than `**` but looser than unary.
 const (
 	precLowest         int = iota // entry sentinel: parse a full expression
+	precArrow                     // -> (function definition)
+	precInto                      // into (postfix variable binding)
 	precPipe                      // | (expression-level pipe)
 	precFuncApply                 // whitespace function application
 	precOr                        // ||
@@ -116,6 +118,10 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precRange
 	case token.TokenDot:
 		return precMember
+	case token.TokenKeyword:
+		if tok.Literal == "into" {
+			return precInto
+		}
 	}
 	if startsExpr(tok) {
 		return precFuncApply
@@ -237,6 +243,13 @@ func (p *Parser) ParseExpression(precedence int) (ast.Expr, error) {
 		return nil, &ParseError{Pos: tok.Pos, Msg: "unexpected end of expression"}
 	}
 
+	// Function definition: `x y -> body` (and `low:0 high x -> body`). The
+	// parameter list is not a normal expression, so it is parsed directly when a
+	// top-level `->` lies ahead.
+	if precedence <= precArrow && p.lambdaAhead() {
+		return p.parseLambda()
+	}
+
 	left, err := p.parsePrefix()
 	if err != nil {
 		return nil, err
@@ -305,8 +318,11 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 			p.advance()
 			return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
 		}
-		if msg := unimplementedKeyword(tok.Literal); msg != "" {
-			return nil, &ParseError{Pos: tok.Pos, Msg: msg}
+		if tok.Literal == "case" {
+			return p.parseCaseExpr()
+		}
+		if tok.Literal == "func" {
+			return p.parseFuncExpr()
 		}
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal)}
 
@@ -361,6 +377,16 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 			return nil, err
 		}
 		return applyPipe(left, rhs, tok.Pos)
+	}
+
+	// Postfix variable binding: `expr into name` names the preceding expression.
+	if tok.Type == token.TokenKeyword && tok.Literal == "into" {
+		p.advance() // consume 'into'
+		name, err := p.parseIdentName("expected a name after 'into'")
+		if err != nil {
+			return nil, err
+		}
+		return &ast.IntoExpr{Value: left, Name: name, Position: tok.Pos}, nil
 	}
 
 	// Range: `start..end`, with either bound optional. PRQL's lexer marks a
@@ -577,6 +603,162 @@ func (p *Parser) tryDottedAssign() (string, bool) {
 		b.WriteString(p.tokens[i].Literal)
 	}
 	return b.String(), true
+}
+
+// parseIdentName consumes an identifier-like token (a plain identifier, a
+// keyword used as a name, or a backtick-quoted identifier), reporting msg when
+// the current token is not one.
+func (p *Parser) parseIdentName(msg string) (string, error) {
+	if !isIdentLike(p.cur()) {
+		return "", &ParseError{Pos: p.cur().Pos, Msg: msg}
+	}
+	return p.advance().Literal, nil
+}
+
+// lambdaAhead reports whether a top-level `->` lies ahead before the current
+// expression ends (a newline, a pipe, or EOF at bracket depth zero). It is what
+// distinguishes a function definition (`x y -> body`) from an ordinary
+// expression, whose parameter list is not itself a valid expression.
+func (p *Parser) lambdaAhead() bool {
+	// `func` introduces an explicit function definition; its parameter list is
+	// parsed by parseFuncExpr, not here.
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "func" {
+		return false
+	}
+	depth := 0
+	for i := p.pos; i < len(p.tokens); i++ {
+		switch p.tokens[i].Type {
+		case token.TokenLParen, token.TokenLBrack, token.TokenLBrace:
+			depth++
+		case token.TokenRParen, token.TokenRBrack, token.TokenRBrace:
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case token.TokenArrow:
+			if depth == 0 {
+				return true
+			}
+		case token.TokenNewline, token.TokenPipe, token.TokenEOF:
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// parseLambda parses the arrow form of a function definition: a parameter list
+// followed by `->` and a body.
+func (p *Parser) parseLambda() (ast.Expr, error) {
+	pos := p.cur().Pos
+	params, err := p.parseFuncParams()
+	if err != nil {
+		return nil, err
+	}
+	if p.cur().Type != token.TokenArrow {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
+	}
+	p.advance() // consume '->'
+	body, err := p.ParseExpression(precLowest)
+	if err != nil {
+		return nil, err
+	}
+	return &ast.FuncExpr{Params: params, Body: body, Position: pos}, nil
+}
+
+// parseFuncExpr parses the explicit `func params -> body` form.
+func (p *Parser) parseFuncExpr() (ast.Expr, error) {
+	pos := p.advance().Pos // consume 'func'
+	params, err := p.parseFuncParams()
+	if err != nil {
+		return nil, err
+	}
+	if p.cur().Type != token.TokenArrow {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
+	}
+	p.advance() // consume '->'
+	body, err := p.ParseExpression(precLowest)
+	if err != nil {
+		return nil, err
+	}
+	return &ast.FuncExpr{Params: params, Body: body, Position: pos}, nil
+}
+
+// parseFuncParams parses a function's parameter list up to the `->`. Each
+// parameter is a name, an optional `<type>` annotation, and an optional
+// `:default` value.
+func (p *Parser) parseFuncParams() ([]ast.FuncParam, error) {
+	var params []ast.FuncParam
+	for p.cur().Type != token.TokenArrow {
+		if p.cur().Type == token.TokenEOF || p.cur().Type == token.TokenNewline {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
+		}
+		if !isIdentLike(p.cur()) {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected a parameter name in function definition"}
+		}
+		name := p.advance().Literal
+
+		var ann *ast.TypeAnnotation
+		if p.cur().Type == token.TokenLt {
+			var err error
+			ann, err = p.parseTypeAnnotation()
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		var def ast.Expr
+		if p.cur().Type == token.TokenColon {
+			p.advance() // consume ':'
+			var err error
+			def, err = p.ParseExpression(precFuncApply)
+			if err != nil {
+				return nil, err
+			}
+		}
+		params = append(params, ast.FuncParam{Name: name, Annotation: ann, Default: def})
+	}
+	return params, nil
+}
+
+// parseCaseExpr parses `case [ cond => value, ... ]`.
+func (p *Parser) parseCaseExpr() (ast.Expr, error) {
+	pos := p.advance().Pos // consume 'case'
+	if p.cur().Type != token.TokenLBrack {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after 'case'"}
+	}
+	p.advance() // consume '['
+
+	var branches []ast.CaseBranch
+	for p.cur().Type != token.TokenRBrack {
+		if p.cur().Type == token.TokenEOF {
+			return nil, &ParseError{Pos: pos, Msg: "unclosed '[' in case expression"}
+		}
+		cond, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return nil, err
+		}
+		if p.cur().Type != token.TokenFatArrow {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '=>' in case branch"}
+		}
+		p.advance() // consume '=>'
+		val, err := p.ParseExpression(precLowest)
+		if err != nil {
+			return nil, err
+		}
+		branches = append(branches, ast.CaseBranch{Condition: cond, Value: val})
+
+		if p.cur().Type == token.TokenComma {
+			p.advance()
+			continue
+		}
+		if p.cur().Type != token.TokenRBrack {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in case expression"}
+		}
+	}
+	p.advance() // consume ']'
+	return &ast.CaseExpr{Branches: branches, Position: pos}, nil
 }
 
 // parseFStringParts splits an f-string body into literal text and interpolated

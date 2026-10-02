@@ -55,6 +55,31 @@ func TestLexerPipelineInline(t *testing.T) {
 	}
 }
 
+func TestLexerArrows(t *testing.T) {
+	tokens, err := TokenizeAll("x -> y => z")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []struct {
+		typ token.Type
+		lit string
+	}{
+		{token.TokenIdentifier, "x"},
+		{token.TokenArrow, "->"},
+		{token.TokenIdentifier, "y"},
+		{token.TokenFatArrow, "=>"},
+		{token.TokenIdentifier, "z"},
+	}
+	if len(tokens) != len(want) {
+		t.Fatalf("token count = %d, want %d", len(tokens), len(want))
+	}
+	for i, w := range want {
+		if tokens[i].Type != w.typ || tokens[i].Literal != w.lit {
+			t.Errorf("[%d] = (%v, %q), want (%v, %q)", i, tokens[i].Type, tokens[i].Literal, w.typ, w.lit)
+		}
+	}
+}
+
 func TestLexerRange(t *testing.T) {
 	tokens, err := TokenizeAll("take 101..110")
 	if err != nil {
