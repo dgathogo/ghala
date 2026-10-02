@@ -266,6 +266,8 @@ func (e *FuncExpr) exprNode()      {}
 type TypeExpr interface {
 	Node
 	typeExprNode()
+	// String renders the type expression back to PRQL syntax.
+	String() string
 }
 
 // NamedType is a type named by an identifier (`int`, `text`, `Address`).
@@ -276,6 +278,7 @@ type NamedType struct {
 
 func (e *NamedType) Pos() token.Pos { return e.Position }
 func (e *NamedType) typeExprNode()  {}
+func (e *NamedType) String() string { return e.Name }
 
 // ArrayType is an array type `[T]`.
 type ArrayType struct {
@@ -285,6 +288,7 @@ type ArrayType struct {
 
 func (e *ArrayType) Pos() token.Pos { return e.Position }
 func (e *ArrayType) typeExprNode()  {}
+func (e *ArrayType) String() string { return "[" + e.Elem.String() + "]" }
 
 // TypeTupleField is a named or positional field of a tuple type.
 type TypeTupleField struct {
@@ -301,6 +305,23 @@ type TupleType struct {
 func (e *TupleType) Pos() token.Pos { return e.Position }
 func (e *TupleType) typeExprNode()  {}
 
+func (e *TupleType) String() string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, f := range e.Fields {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		if f.Name != "" {
+			b.WriteString(f.Name)
+			b.WriteString(" = ")
+		}
+		b.WriteString(f.Type.String())
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
 // FuncType is a function type `func T -> U`.
 type FuncType struct {
 	Param    TypeExpr
@@ -310,6 +331,7 @@ type FuncType struct {
 
 func (e *FuncType) Pos() token.Pos { return e.Position }
 func (e *FuncType) typeExprNode()  {}
+func (e *FuncType) String() string { return "func " + e.Param.String() + " -> " + e.Ret.String() }
 
 // TypeAnnotation is a `<type>` annotation attached to a binding or a function
 // parameter.
@@ -417,11 +439,20 @@ func (s *InternalStmt) statementNode() {}
 // Extended DDL Nodes
 // -------------------------------------------------------------------------
 
+// EnumMember is one named member of an enum declaration, with its explicit
+// integer value.
+type EnumMember struct {
+	Name  string
+	Value int64
+}
+
 // CreateEnumStmt represents an enum declaration. A bare `enum Name { … }` is a
 // pure PRQL declaration (Create is false); `create enum Name { … }` persists it
-// to the catalog (Create is true).
+// to the catalog (Create is true). Members is the PRQL model; Values lists the
+// member names in declaration order, which is what the catalog stores.
 type CreateEnumStmt struct {
 	Name     string
+	Members  []EnumMember
 	Values   []string
 	Create   bool
 	Position token.Pos
@@ -439,9 +470,12 @@ type TypeField struct {
 
 // CreateTypeStmt represents a composite type declaration. A bare
 // `type Name = { … }` is a pure PRQL declaration (Create is false);
-// `create type Name { … }` persists it to the catalog (Create is true).
+// `create type Name { … }` persists it to the catalog (Create is true). Type is
+// the declared type expression; Fields is the catalog-facing field list, derived
+// when Type is a tuple type.
 type CreateTypeStmt struct {
 	Name     string
+	Type     TypeExpr
 	Fields   []TypeField
 	Create   bool
 	Position token.Pos

@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
@@ -90,115 +91,141 @@ func (p *Parser) parseCreate() (ast.Statement, error) {
 }
 
 func (p *Parser) parseCreateEnum(pos token.Pos) (*ast.CreateEnumStmt, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected enum name"}
+	name, err := p.parseIdentName("expected enum name")
+	if err != nil {
+		return nil, err
 	}
-	name := p.advance().Literal
-
-	if p.cur().Type != token.TokenLBrack {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after enum name"}
+	members, err := p.parseEnumBody()
+	if err != nil {
+		return nil, err
 	}
-	p.advance() // consume '['
+	return newEnumStmt(name, members, true, pos), nil
+}
 
-	var values []string
-	for {
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
-		}
+// parseEnumDecl parses a bare `enum Name { member = value, … }` declaration.
+func (p *Parser) parseEnumDecl() (*ast.CreateEnumStmt, error) {
+	pos := p.advance().Pos // consume 'enum'
+	name, err := p.parseIdentName("expected enum name")
+	if err != nil {
+		return nil, err
+	}
+	members, err := p.parseEnumBody()
+	if err != nil {
+		return nil, err
+	}
+	return newEnumStmt(name, members, false, pos), nil
+}
+
+// parseEnumBody parses `{ member = value, … }`, the PRQL enum body.
+func (p *Parser) parseEnumBody() ([]ast.EnumMember, error) {
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' to start an enum body"}
+	}
+	pos := p.advance().Pos // consume '{'
+
+	var members []ast.EnumMember
+	for p.cur().Type != token.TokenRBrace {
 		if p.cur().Type == token.TokenEOF {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in enum definition"}
+			return nil, &ParseError{Pos: pos, Msg: "unclosed '{' in enum definition"}
 		}
-		if p.cur().Type != token.TokenString {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: "expected string literal enum value, got " + p.cur().Literal,
-			}
+		name, err := p.parseIdentName("expected an enum member name")
+		if err != nil {
+			return nil, err
 		}
-		values = append(values, p.advance().Literal)
+		if p.cur().Type != token.TokenAssign {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '=' after enum member name"}
+		}
+		p.advance() // consume '='
+		value, err := p.parseEnumValue()
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, ast.EnumMember{Name: name, Value: value})
 
 		if p.cur().Type == token.TokenComma {
 			p.advance()
 			continue
 		}
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
+		if p.cur().Type != token.TokenRBrace {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in enum member list"}
 		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in enum value list"}
 	}
+	p.advance() // consume '}'
+	return members, nil
+}
 
-	return &ast.CreateEnumStmt{Name: name, Values: values, Position: pos}, nil
+// parseEnumValue parses an explicit integer enum value.
+func (p *Parser) parseEnumValue() (int64, error) {
+	neg := false
+	if p.cur().Type == token.TokenMinus {
+		neg = true
+		p.advance()
+	}
+	if p.cur().Type != token.TokenNumber {
+		return 0, &ParseError{Pos: p.cur().Pos, Msg: "expected an integer enum value"}
+	}
+	tok := p.advance()
+	n, err := strconv.ParseInt(strings.ReplaceAll(tok.Literal, "_", ""), 10, 64)
+	if err != nil {
+		return 0, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("invalid enum value %q", tok.Literal)}
+	}
+	if neg {
+		n = -n
+	}
+	return n, nil
+}
+
+// newEnumStmt builds an enum declaration, deriving the catalog-facing member
+// name list from the PRQL member model.
+func newEnumStmt(name string, members []ast.EnumMember, create bool, pos token.Pos) *ast.CreateEnumStmt {
+	values := make([]string, len(members))
+	for i, m := range members {
+		values[i] = m.Name
+	}
+	return &ast.CreateEnumStmt{Name: name, Members: members, Values: values, Create: create, Position: pos}
 }
 
 func (p *Parser) parseCreateType(pos token.Pos) (*ast.CreateTypeStmt, error) {
-	if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected type name"}
+	name, err := p.parseIdentName("expected type name")
+	if err != nil {
+		return nil, err
 	}
-	name := p.advance().Literal
-
-	if p.cur().Type != token.TokenLBrack {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '[' after type name"}
+	typ, err := p.parseTypeExpr()
+	if err != nil {
+		return nil, err
 	}
-	p.advance() // consume '['
+	return newTypeStmt(name, typ, true, pos), nil
+}
 
-	var fields []ast.TypeField
-	for {
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
-		}
-		if p.cur().Type == token.TokenEOF {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '[' in type definition"}
-		}
-
-		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected field name in type definition"}
-		}
-		fieldName := p.advance().Literal
-
-		if p.cur().Type != token.TokenColon {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' after field name"}
-		}
-		p.advance() // consume ':'
-
-		if p.cur().Type != token.TokenIdentifier && p.cur().Type != token.TokenKeyword {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected field type"}
-		}
-		fieldType := p.advance().Literal
-
-		var notNull bool
-		for isIdentLike(p.cur()) {
-			if p.cur().Literal == "not_null" {
-				notNull = true
-				p.advance()
-				continue
-			}
-			if p.cur().Literal == "primary_key" || p.cur().Literal == "unique" {
-				return nil, &ParseError{
-					Pos: p.cur().Pos,
-					Msg: fmt.Sprintf("composite type field does not support %q attribute", p.cur().Literal),
-				}
-			}
-			// Any other identifier is the next field name; the separator check
-			// below reports the missing comma.
-			break
-		}
-
-		fields = append(fields, ast.TypeField{Name: fieldName, Type: fieldType, NotNull: notNull})
-
-		if p.cur().Type == token.TokenComma {
-			p.advance()
-			continue
-		}
-		if p.cur().Type == token.TokenRBrack {
-			p.advance()
-			break
-		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in type field list"}
+// parseTypeDecl parses a bare `type Name = <type>` declaration.
+func (p *Parser) parseTypeDecl() (*ast.CreateTypeStmt, error) {
+	pos := p.advance().Pos // consume 'type'
+	name, err := p.parseIdentName("expected type name")
+	if err != nil {
+		return nil, err
 	}
+	if p.cur().Type != token.TokenAssign {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '=' in type declaration"}
+	}
+	p.advance() // consume '='
+	typ, err := p.parseTypeExpr()
+	if err != nil {
+		return nil, err
+	}
+	return newTypeStmt(name, typ, false, pos), nil
+}
 
-	return &ast.CreateTypeStmt{Name: name, Fields: fields, Position: pos}, nil
+// newTypeStmt builds a type declaration, deriving the catalog-facing field list
+// when the declared type is a tuple.
+func newTypeStmt(name string, typ ast.TypeExpr, create bool, pos token.Pos) *ast.CreateTypeStmt {
+	stmt := &ast.CreateTypeStmt{Name: name, Type: typ, Create: create, Position: pos}
+	if tup, ok := typ.(*ast.TupleType); ok {
+		stmt.Fields = make([]ast.TypeField, len(tup.Fields))
+		for i, f := range tup.Fields {
+			stmt.Fields[i] = ast.TypeField{Name: f.Name, Type: f.Type.String()}
+		}
+	}
+	return stmt
 }
 
 func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {

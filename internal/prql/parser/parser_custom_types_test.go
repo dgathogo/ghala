@@ -8,18 +8,18 @@ import (
 )
 
 // Contract tests for custom type DDL parsing and null-check expressions:
-//   - create type field attributes (not_null) and case-folding
+//   - create type bodies follow PRQL (`{ … }`, `=` separators) and case-fold names
 //   - drop type and drop enum statements with case-folding
 //   - create table rejection of dotted column names
 //   - is null and is not null expressions with proper precedence
 
-func TestParseCreateTypeFieldAttributes(t *testing.T) {
+func TestParseCreateTypeBody(t *testing.T) {
 	stmt, err := ParseDDL(`
-create type Address [
-  Street: string,
-  City: string not_null,
-  Zip: int64
-]
+create type Address {
+  Street = string,
+  City = string,
+  Zip = int64
+}
 `)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -39,29 +39,16 @@ create type Address [
 	}
 
 	expected := []ast.TypeField{
-		{Name: "street", Type: "string", NotNull: false},
-		{Name: "city", Type: "string", NotNull: true},
-		{Name: "zip", Type: "int64", NotNull: false},
+		{Name: "street", Type: "string"},
+		{Name: "city", Type: "string"},
+		{Name: "zip", Type: "int64"},
 	}
 
 	for i, want := range expected {
 		got := createType.Fields[i]
-		if got.Name != want.Name || got.Type != want.Type || got.NotNull != want.NotNull {
+		if got.Name != want.Name || got.Type != want.Type {
 			t.Errorf("field %d: got %+v, want %+v", i, got, want)
 		}
-	}
-}
-
-func TestParseCreateTypeRejectsUnsupportedAttributes(t *testing.T) {
-	// Composite fields only support not_null, not primary_key or unique
-	_, err := ParseDDL(`create type Point [ x: int64 primary_key, y: int64 ]`)
-	if err == nil {
-		t.Fatal("expected error parsing primary_key on composite type field")
-	}
-
-	_, err = ParseDDL(`create type Point [ x: int64 unique, y: int64 ]`)
-	if err == nil {
-		t.Fatal("expected error parsing unique on composite type field")
 	}
 }
 

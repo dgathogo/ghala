@@ -147,6 +147,35 @@ func TestASTTypeExpressions(t *testing.T) {
 	}
 }
 
+func TestTypeExprString(t *testing.T) {
+	pos := token.Pos{Offset: 1, Line: 1, Column: 2}
+	intT := &NamedType{Name: "int", Position: pos}
+	if got := intT.String(); got != "int" {
+		t.Errorf("NamedType.String() = %q, want %q", got, "int")
+	}
+
+	arr := &ArrayType{Elem: intT, Position: pos}
+	if got := arr.String(); got != "[int]" {
+		t.Errorf("ArrayType.String() = %q, want %q", got, "[int]")
+	}
+
+	tup := &TupleType{
+		Fields: []TypeTupleField{
+			{Name: "a", Type: intT},
+			{Type: &NamedType{Name: "text", Position: pos}},
+		},
+		Position: pos,
+	}
+	if got := tup.String(); got != "{a = int, text}" {
+		t.Errorf("TupleType.String() = %q, want %q", got, "{a = int, text}")
+	}
+
+	fn := &FuncType{Param: intT, Ret: &NamedType{Name: "float", Position: pos}, Position: pos}
+	if got := fn.String(); got != "func int -> float" {
+		t.Errorf("FuncType.String() = %q, want %q", got, "func int -> float")
+	}
+}
+
 func TestASTDeclarationVerb(t *testing.T) {
 	pos := token.Pos{Offset: 1, Line: 1, Column: 2}
 

@@ -10,7 +10,7 @@ import (
 // Tests Extended DDL: create enum, create type, create table, create index, drop table, drop index
 
 func TestParseCreateEnum(t *testing.T) {
-	input := `create enum UserRole [ 'admin', 'member', 'guest' ]`
+	input := `create enum UserRole { admin = 0, member = 1, guest = 2 }`
 	stmt, err := ParseDDL(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -24,24 +24,27 @@ func TestParseCreateEnum(t *testing.T) {
 	if enumStmt.Name != "userrole" {
 		t.Errorf("got name %q, want 'userrole'", enumStmt.Name)
 	}
-	if len(enumStmt.Values) != 3 {
-		t.Fatalf("expected 3 values, got %d", len(enumStmt.Values))
+	if !enumStmt.Create {
+		t.Error("a create enum declaration must be marked create")
 	}
-	expectedVals := []string{"admin", "member", "guest"}
-	for i, v := range expectedVals {
-		if enumStmt.Values[i] != v {
-			t.Errorf("[%d] got value %q, want %q", i, enumStmt.Values[i], v)
+	if len(enumStmt.Members) != 3 {
+		t.Fatalf("expected 3 members, got %d", len(enumStmt.Members))
+	}
+	expected := []ast.EnumMember{{Name: "admin", Value: 0}, {Name: "member", Value: 1}, {Name: "guest", Value: 2}}
+	for i, want := range expected {
+		if enumStmt.Members[i] != want {
+			t.Errorf("[%d] got member %+v, want %+v", i, enumStmt.Members[i], want)
 		}
 	}
 }
 
 func TestParseCreateType(t *testing.T) {
 	input := `
-create type Address [
-  street: string,
-  city: string,
-  zip: int64
-]
+create type Address {
+  street = string,
+  city = string,
+  zip = int64
+}
 `
 	stmt, err := ParseDDL(input)
 	if err != nil {
@@ -55,6 +58,9 @@ create type Address [
 
 	if typeStmt.Name != "address" {
 		t.Errorf("got name %q, want 'address'", typeStmt.Name)
+	}
+	if !typeStmt.Create {
+		t.Error("a create type declaration must be marked create")
 	}
 	if len(typeStmt.Fields) != 3 {
 		t.Fatalf("expected 3 fields, got %d", len(typeStmt.Fields))

@@ -121,6 +121,7 @@ type (
 // AST DDL nodes.
 type (
 	CreateEnumStmt  = ast.CreateEnumStmt
+	EnumMember      = ast.EnumMember
 	TypeField       = ast.TypeField
 	CreateTypeStmt  = ast.CreateTypeStmt
 	ColumnDef       = ast.ColumnDef

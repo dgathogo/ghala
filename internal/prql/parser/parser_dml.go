@@ -78,6 +78,10 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 			return p.parseImport()
 		case "internal":
 			return p.parseInternal()
+		case "type":
+			return p.parseTypeDecl()
+		case "enum":
+			return p.parseEnumDecl()
 		case "case", "func":
 			// Expression keywords: a bare `case`/`func` is a pipeline expression.
 			return p.parseFromStatement()
