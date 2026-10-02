@@ -239,8 +239,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		p.skipSeparators()
-		if p.cur().Type != token.TokenEOF {
+		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
 				Msg: fmt.Sprintf("unexpected token %q after into", p.cur().Literal),
@@ -255,8 +254,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		p.skipSeparators()
-		if p.cur().Type != token.TokenEOF {
+		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
 				Msg: fmt.Sprintf("unexpected token %q after update", p.cur().Literal),
@@ -271,8 +269,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "delete" {
 		deletePos := p.advance().Pos // consume 'delete'
-		p.skipSeparators()
-		if p.cur().Type != token.TokenEOF {
+		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
 				Msg: fmt.Sprintf("unexpected token %q after delete", p.cur().Literal),

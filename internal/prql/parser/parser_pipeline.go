@@ -78,6 +78,14 @@ func (p *Parser) atInto() bool {
 	return p.cur().Type == token.TokenKeyword && p.cur().Literal == "into"
 }
 
+// atStatementEnd reports whether the parser is positioned at the end of a
+// statement: end of input or a line break. A statement whose last token is not
+// the last token of input (a pipeline `update`/`delete`, or an `into` binding)
+// ends here, so ParseStatements can continue with the next statement.
+func (p *Parser) atStatementEnd() bool {
+	return p.cur().Type == token.TokenEOF || p.cur().Type == token.TokenNewline
+}
+
 // isDMLKeyword reports whether tok is a DML statement keyword (`update` or
 // `delete`) that terminates a pipeline.
 func isDMLKeyword(tok token.Token) bool {

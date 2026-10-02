@@ -1,0 +1,36 @@
+UpdateStmt
+  Pipeline source="users"
+  Columns
+    Column name=id type=int field_id=0
+    Column name=name type=text field_id=0
+    Column name=email type=text field_id=0
+    Column name=location type=composite field_id=0
+      Column name=city type=text field_id=1
+      Column name=zip type=int field_id=2
+  Transforms
+    Filter
+      Binary op=EQ type=bool
+        ColumnRef index=0 name=id type=int path=[]
+        Literal type=int value=1
+  Assignment name=status
+    Literal type=text value="active"
+
+DeleteStmt
+  Pipeline source="users"
+  Columns
+    Column name=id type=int field_id=0
+    Column name=name type=text field_id=0
+    Column name=email type=text field_id=0
+    Column name=location type=composite field_id=0
+      Column name=city type=text field_id=1
+      Column name=zip type=int field_id=2
+  Transforms
+    Filter
+      Binary op=EQ type=bool
+        ColumnRef index=0 name=id type=int path=[]
+        Literal type=int value=2
+
+InsertStmt table=users
+  Row
+    Field name=id
+      Literal type=int value=3

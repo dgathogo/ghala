@@ -203,6 +203,31 @@ func TestParseDMLErrors(t *testing.T) {
 	}
 }
 
+// TestParseStatementsMultipleDML locks in that ParseStatements parses a sequence
+// of DML statements: a pipeline `update`/`delete` ends at the line break, so the
+// next statement is parsed rather than reported as trailing input.
+func TestParseStatementsMultipleDML(t *testing.T) {
+	input := `from users | filter id == 1 | update { status = "active" }
+from users | filter id == 2 | delete
+insert users [ { id = 3 } ]`
+	stmts, err := ParseStatements(input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stmts) != 3 {
+		t.Fatalf("got %d statements, want 3", len(stmts))
+	}
+	if _, ok := stmts[0].(*ast.UpdateStmt); !ok {
+		t.Errorf("statement 0 = %T, want *ast.UpdateStmt", stmts[0])
+	}
+	if _, ok := stmts[1].(*ast.DeleteStmt); !ok {
+		t.Errorf("statement 1 = %T, want *ast.DeleteStmt", stmts[1])
+	}
+	if _, ok := stmts[2].(*ast.InsertStmt); !ok {
+		t.Errorf("statement 2 = %T, want *ast.InsertStmt", stmts[2])
+	}
+}
+
 func TestParseAdminStatements(t *testing.T) {
 	tests := []struct {
 		name     string
