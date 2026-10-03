@@ -13,8 +13,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -44,11 +42,6 @@ func NewDMLExecutor(provider TableProvider, w *wal.Writer, txID uint32) *DMLExec
 		WALWriter: w,
 		TxID:      txID,
 	}
-}
-
-// schemaProvider adapts the executor's table provider to sema.SchemaProvider.
-func (e *DMLExecutor) schemaProvider() sema.SchemaProvider {
-	return NewSchemaProvider(e.Provider, e.Catalog)
 }
 
 // columnExists reports whether a column name matches a schema column exactly
@@ -124,15 +117,87 @@ func rebuildIndexTree(
 	return nil
 }
 
+type insertTarget struct {
+	colIdx    int
+	parentIdx int
+	fieldID   catalog.FieldID
+	meta      ColumnMeta
+}
+
 func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64, error) {
 	table, err := e.Provider.GetTable(stmt.Table)
 	if err != nil {
 		return 0, err
 	}
 
-	cols, err := e.schemaProvider().Schema(stmt.Table)
-	if err != nil {
-		return 0, err
+	targets := make([]insertTarget, len(stmt.Columns))
+	for j, colName := range stmt.Columns {
+		// Direct column match first (handles bare columns as well as flattened names).
+		colIdx := -1
+		for i, col := range table.Schema {
+			if strings.EqualFold(col, colName) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx >= 0 {
+			var meta ColumnMeta
+			if colIdx < len(table.ColumnMeta) {
+				meta = table.ColumnMeta[colIdx]
+			}
+			targets[j] = insertTarget{
+				colIdx:    colIdx,
+				parentIdx: -1,
+				meta:      meta,
+			}
+			continue
+		}
+
+		if strings.Contains(colName, ".") {
+			parts := strings.SplitN(colName, ".", 2)
+			parentName := parts[0]
+			leafName := parts[1]
+
+			parentIdx := -1
+			for i, col := range table.Schema {
+				if strings.EqualFold(col, parentName) {
+					parentIdx = i
+					break
+				}
+			}
+			if parentIdx == -1 {
+				return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
+			}
+
+			var meta ColumnMeta
+			if parentIdx < len(table.ColumnMeta) {
+				meta = table.ColumnMeta[parentIdx]
+			}
+			var fid catalog.FieldID
+			for _, f := range meta.CompositeFields {
+				if strings.EqualFold(f.Name, leafName) {
+					fid = f.ID
+					break
+				}
+			}
+			if fid == 0 {
+				return 0, fmt.Errorf(
+					"%w: field %q not found in composite %q",
+					prql.ErrUnknownField,
+					leafName,
+					parentName,
+				)
+			}
+			targets[j] = insertTarget{
+				colIdx:    -1,
+				parentIdx: parentIdx,
+				fieldID:   fid,
+				meta:      meta,
+			}
+			continue
+		}
+
+		return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
 	}
 
 	evalCtx := &EvalContext{Params: params}
@@ -140,79 +205,33 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(table.Schema))
-		// First pass: collect direct and dotted field assignments
-		for colName, expr := range row.Fields {
-			resolved, err := sema.ResolveExpr(expr, cols)
-			if err != nil {
-				return 0, err
-			}
-			val, err := Eval(resolved, evalCtx)
-			if err != nil {
-				return 0, err
-			}
-
-			// Direct column match first
-			colIdx := -1
-			for i, col := range table.Schema {
-				if strings.EqualFold(col, colName) {
-					colIdx = i
-					break
-				}
-			}
-			if colIdx >= 0 {
-				rowSlice[colIdx] = val
+		for j, expr := range row {
+			if expr == nil {
 				continue
 			}
-
-			if strings.Contains(colName, ".") {
-				parts := strings.SplitN(colName, ".", 2)
-				parentName := parts[0]
-				leafName := parts[1]
-
-				parentIdx := -1
-				for i, col := range table.Schema {
-					if strings.EqualFold(col, parentName) {
-						parentIdx = i
-						break
-					}
-				}
-				if parentIdx == -1 {
-					return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
-				}
-
-				var meta ColumnMeta
-				if parentIdx < len(table.ColumnMeta) {
-					meta = table.ColumnMeta[parentIdx]
-				}
-				// Find field ID in composite metadata
-				var fid catalog.FieldID
-				for _, f := range meta.CompositeFields {
-					if strings.EqualFold(f.Name, leafName) {
-						fid = f.ID
-						break
-					}
-				}
-
-				cv, ok := rowSlice[parentIdx].(*CompositeValue)
+			val, err := Eval(expr, evalCtx)
+			if err != nil {
+				return 0, err
+			}
+			target := targets[j]
+			if target.parentIdx == -1 {
+				rowSlice[target.colIdx] = val
+			} else {
+				cv, ok := rowSlice[target.parentIdx].(*CompositeValue)
 				if !ok || cv == nil {
-					fnMap := make(map[string]catalog.FieldID, len(meta.CompositeFields))
-					for _, f := range meta.CompositeFields {
+					fnMap := make(map[string]catalog.FieldID, len(target.meta.CompositeFields))
+					for _, f := range target.meta.CompositeFields {
 						fnMap[strings.ToLower(f.Name)] = f.ID
 					}
 					cv = &CompositeValue{
-						TypeID:     meta.TypeID,
-						Fields:     make(map[catalog.FieldID]any),
+						TypeID:     target.meta.TypeID,
+						Fields:     make(map[catalog.FieldID]any, len(target.meta.CompositeFields)),
 						FieldNames: fnMap,
 					}
-					rowSlice[parentIdx] = cv
+					rowSlice[target.parentIdx] = cv
 				}
-				if fid != 0 {
-					cv.Fields[fid] = val
-				}
-				continue
+				cv.Fields[target.fieldID] = val
 			}
-
-			return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
 		}
 
 		// Enforce schema constraints and type validation if column metadata is configured
@@ -377,10 +396,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 }
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
-	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
-	if err != nil {
-		return 0, err
-	}
+	p := stmt.Pipeline
 	table, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
@@ -393,18 +409,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		}
 	}
 
-	cols, err := e.schemaProvider().Schema(p.Source)
-	if err != nil {
-		return 0, err
-	}
-	resolvedAssigns := make([]ir.Assignment, len(stmt.Assignments))
-	for i, assign := range stmt.Assignments {
-		v, err := sema.ResolveExpr(assign.Value, cols)
-		if err != nil {
-			return 0, err
-		}
-		resolvedAssigns[i] = ir.Assignment{Name: assign.Name, Value: v}
-	}
+	resolvedAssigns := stmt.Assignments
 
 	plan, err := BuildPlan(p, e.Provider, params)
 	if err != nil {
@@ -634,10 +639,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 }
 
 func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64, error) {
-	p, err := sema.Resolve(&stmt.Source, e.schemaProvider())
-	if err != nil {
-		return 0, err
-	}
+	p := stmt.Pipeline
 	table, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err

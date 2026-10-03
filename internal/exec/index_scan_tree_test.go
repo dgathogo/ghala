@@ -3,8 +3,8 @@ package exec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"strconv"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -12,7 +12,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
@@ -79,7 +78,7 @@ func indexScanRows(t *testing.T, table *TableData, query string, target any) [][
 	t.Helper()
 	op := NewIndexScanOperator(
 		"users", "idx_email",
-		&ir.ColumnRef{Index: 1, Name: "email", Type: ir.TypeText},
+		&prql.ColumnRef{Index: 1, Name: "email", Type: prql.TypeText},
 		token.TokenEq, target, table,
 	)
 	if err := op.Init(context.Background()); err != nil {
@@ -219,7 +218,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 
 	op := NewIndexScanOperator(
 		"users", "idx_zip",
-		&ir.ColumnRef{Index: 1, Name: "location.zip", Path: []int{int(addrType.Fields[0].ID)}, Type: ir.TypeInt},
+		&prql.ColumnRef{Index: 1, Name: "location.zip", Path: []int{int(addrType.Fields[0].ID)}, Type: prql.TypeInt},
 		token.TokenEq, int64(95110), table,
 	)
 	if err := op.Init(context.Background()); err != nil {
@@ -256,10 +255,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
 	for i := 1; i <= 3; i++ {
-		stmt, err := prql.ParseDML(`insert t [ { tag: "v` + string(rune('0'+i)) + `" } ]`)
-		if err != nil {
-			t.Fatalf("parse insert %d failed: %v", i, err)
-		}
+		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { tag = "v%d" } ]`, i))
 		if _, err := dml.Execute(stmt); err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}
@@ -284,7 +280,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	// And the tree-backed equality scan must return the inserted row.
 	op := NewIndexScanOperator(
 		"t", "idx_tag",
-		&ir.ColumnRef{Index: 0, Name: "tag", Type: ir.TypeText},
+		&prql.ColumnRef{Index: 0, Name: "tag", Type: prql.TypeText},
 		token.TokenEq, "v2", table,
 	)
 	if err := op.Init(context.Background()); err != nil {
@@ -319,10 +315,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	ages := []int64{10, 20, 30, 30, 40, 50}
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
 	for i, age := range ages {
-		stmt, err := prql.ParseDML(`insert t [ { age: ` + strconv.FormatInt(age, 10) + ` } ]`)
-		if err != nil {
-			t.Fatalf("parse insert %d failed: %v", i, err)
-		}
+		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { age = %d } ]`, age))
 		if _, err := dml.Execute(stmt); err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}
@@ -342,7 +335,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			op := NewIndexScanOperator(
 				"t", "idx_age",
-				&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
+				&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
 				tc.op, int64(30), table,
 			)
 			op.resolveMeta()
@@ -372,7 +365,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	for _, tok := range []token.Type{token.TokenNeq} {
 		op := NewIndexScanOperator(
 			"t", "idx_age",
-			&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
+			&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
 			tok, int64(30), table,
 		)
 		op.resolveMeta()

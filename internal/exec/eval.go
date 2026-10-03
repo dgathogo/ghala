@@ -9,7 +9,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
@@ -20,25 +20,28 @@ type EvalContext struct {
 }
 
 // Eval evaluates a resolved IR expression in the given context.
-func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
+func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 	if expr == nil {
 		return nil, errors.New("cannot evaluate nil expression")
 	}
 
 	switch e := expr.(type) {
-	case *ir.ColumnRef:
+	case *prql.ColumnRef:
 		return resolveColumnRef(e, ctx.Tuple)
 
-	case *ir.Literal:
+	case *prql.Literal:
 		return e.Value, nil
 
-	case *ir.Param:
+	case *prql.EnumRef:
+		return encoding.EnumValue{TypeID: encoding.TypeID(e.EnumID), Index: uint16(e.Index)}, nil
+
+	case *prql.Param:
 		if e.Index <= 0 || e.Index > len(ctx.Params) {
 			return nil, fmt.Errorf("parameter index $%d out of bounds (have %d params)", e.Index, len(ctx.Params))
 		}
 		return ctx.Params[e.Index-1], nil
 
-	case *ir.IsNull:
+	case *prql.IsNull:
 		val, err := Eval(e.Expr, ctx)
 		if err != nil {
 			return nil, err
@@ -48,14 +51,14 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 		}
 		return isNullValue(val), nil
 
-	case *ir.Unary:
+	case *prql.Unary:
 		val, err := Eval(e.Expr, ctx)
 		if err != nil {
 			return nil, err
 		}
 		return evalUnary(e.Op, val)
 
-	case *ir.Binary:
+	case *prql.Binary:
 		left, err := Eval(e.Left, ctx)
 		if err != nil {
 			return nil, err
@@ -66,37 +69,37 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 		}
 		return evalBinary(e.Op, left, right)
 
-	case *ir.Call:
+	case *prql.Call:
 		return evalCall(e, ctx)
 
-	case *ir.Range:
+	case *prql.Range:
 		return evalRange(e, ctx)
 
-	case *ir.RowRef:
+	case *prql.RowRef:
 		return evalRowRef(e, ctx)
 
-	case *ir.FString:
+	case *prql.FString:
 		return evalFString(e, ctx)
 
-	case *ir.Array:
+	case *prql.Array:
 		items := make([]any, len(e.Items))
 		for i, it := range e.Items {
-			v, err := Eval(it, ctx)
+			val, err := Eval(it, ctx)
 			if err != nil {
 				return nil, err
 			}
-			items[i] = v
+			items[i] = val
 		}
 		return items, nil
 
-	case *ir.Tuple:
+	case *prql.Tuple:
 		fields := make([]TupleFieldValue, len(e.Fields))
 		for i, f := range e.Fields {
-			v, err := Eval(f.Value, ctx)
+			val, err := Eval(f.Value, ctx)
 			if err != nil {
 				return nil, err
 			}
-			fields[i] = TupleFieldValue{Name: f.Name, Value: v}
+			fields[i] = TupleFieldValue{Name: f.Name, Value: val}
 		}
 		return &TupleValue{Fields: fields}, nil
 
@@ -105,9 +108,7 @@ func Eval(expr ir.Expr, ctx *EvalContext) (any, error) {
 	}
 }
 
-// evalRange evaluates a range literal into a RangeValue, resolving whichever
-// bounds are present.
-func evalRange(r *ir.Range, ctx *EvalContext) (any, error) {
+func evalRange(r *prql.Range, ctx *EvalContext) (any, error) {
 	rv := &RangeValue{}
 	if r.Start != nil {
 		v, err := Eval(r.Start, ctx)
@@ -128,7 +129,7 @@ func evalRange(r *ir.Range, ctx *EvalContext) (any, error) {
 
 // evalRowRef materializes a whole-row reference (bare `this` / `that`) as a
 // tuple value over the referenced columns of the active tuple.
-func evalRowRef(r *ir.RowRef, ctx *EvalContext) (any, error) {
+func evalRowRef(r *prql.RowRef, ctx *EvalContext) (any, error) {
 	if ctx.Tuple == nil {
 		return nil, errors.New("cannot evaluate a row reference without an active tuple")
 	}
@@ -146,7 +147,7 @@ func evalRowRef(r *ir.RowRef, ctx *EvalContext) (any, error) {
 
 // evalCall evaluates a built-in function call. Only the stdlib functions the
 // engine implements are recognized; anything else is an error.
-func evalCall(c *ir.Call, ctx *EvalContext) (any, error) {
+func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 	switch c.Func {
 	case "std.in":
 		return evalIn(c, ctx)
@@ -158,7 +159,7 @@ func evalCall(c *ir.Call, ctx *EvalContext) (any, error) {
 // evalIn implements PRQL's `in`: `in collection value` (the piped form
 // `value | in collection` appends the value last). The collection is an array or
 // a range; a NULL value is never a member.
-func evalIn(c *ir.Call, ctx *EvalContext) (any, error) {
+func evalIn(c *prql.Call, ctx *EvalContext) (any, error) {
 	if len(c.Args) != 2 {
 		return nil, fmt.Errorf("'in' expects 2 arguments, got %d", len(c.Args))
 	}
@@ -190,7 +191,7 @@ func evalIn(c *ir.Call, ctx *EvalContext) (any, error) {
 
 // evalFString concatenates an f-string's literal and interpolated parts. A NULL
 // interpolation propagates, yielding NULL, matching SQL string concatenation.
-func evalFString(f *ir.FString, ctx *EvalContext) (any, error) {
+func evalFString(f *prql.FString, ctx *EvalContext) (any, error) {
 	var b strings.Builder
 	for _, p := range f.Parts {
 		if p.Expr == nil {
@@ -262,7 +263,7 @@ func valuesEqual(a, b any) bool {
 // resolveColumnRef reads a resolved column reference from a tuple: the value at
 // Index, then a path of durable field IDs into nested composite values. A NULL
 // parent or a missing leaf yields nil.
-func resolveColumnRef(ref *ir.ColumnRef, tup *Tuple) (any, error) {
+func resolveColumnRef(ref *prql.ColumnRef, tup *Tuple) (any, error) {
 	if tup == nil {
 		return nil, errors.New("cannot evaluate a column reference without an active tuple")
 	}

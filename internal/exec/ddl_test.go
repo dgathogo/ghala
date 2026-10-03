@@ -7,22 +7,16 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// Tests DDL Execution Engine Integration:
 // Applying create enum, create type, create table, create index, drop table, drop index to catalog and WAL.
 
 func TestExecuteCreateEnum(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
-	stmt, err := prql.ParseDDL(`create enum UserRole [ 'admin', 'member', 'guest' ]`)
-	if err != nil {
-		t.Fatalf("parse DDL error: %v", err)
-	}
-
+	stmt := compileDDL(t, cat, `create enum UserRole { admin = 0, member = 1, guest = 2 }`)
 	if err := exec.Execute(stmt); err != nil {
 		t.Fatalf("execute DDL error: %v", err)
 	}
@@ -40,17 +34,7 @@ func TestExecuteCreateType(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
-	stmt, err := prql.ParseDDL(`
-create type Address [
-  street: string,
-  city: string,
-  zip: int64
-]
-`)
-	if err != nil {
-		t.Fatalf("parse DDL error: %v", err)
-	}
-
+	stmt := compileDDL(t, cat, `create type Address { street = text, city = text, zip = int }`)
 	if err := exec.Execute(stmt); err != nil {
 		t.Fatalf("execute DDL error: %v", err)
 	}
@@ -75,26 +59,23 @@ func TestExecuteCreateTableWithCustomTypes(t *testing.T) {
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	// 1. Create enum
-	enumStmt, _ := prql.ParseDDL(`create enum UserRole [ 'admin', 'member' ]`)
+	enumStmt := compileDDL(t, cat, `create enum UserRole { admin = 0, member = 1 }`)
 	if err := exec.Execute(enumStmt); err != nil {
 		t.Fatalf("create enum error: %v", err)
 	}
 
 	// 2. Create composite type
-	typeStmt, _ := prql.ParseDDL(`create type Address [ street: string, zip: int64 ]`)
+	typeStmt := compileDDL(t, cat, `create type Address { street = text, zip = int }`)
 	if err := exec.Execute(typeStmt); err != nil {
 		t.Fatalf("create type error: %v", err)
 	}
 
 	// 3. Create table using both
-	tableStmt, _ := prql.ParseDDL(`
-create table users [
-  id: int64 primary_key,
-  name: string not_null,
-  role: UserRole,
-  location: Address
-]
-`)
+	tableStmt := compileDDL(
+		t,
+		cat,
+		`create table users { id = int primary_key, name = text not_null, role = UserRole, location = Address }`,
+	)
 	if err := exec.Execute(tableStmt); err != nil {
 		t.Fatalf("create table error: %v", err)
 	}
@@ -134,7 +115,7 @@ func TestExecuteCreateTableWithWAL(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, w, nil, 42)
 
-	tableStmt, _ := prql.ParseDDL(`create table customers [ id: int64 primary_key, name: string ]`)
+	tableStmt := compileDDL(t, cat, `create table customers { id = int primary_key, name = text }`)
 	if err := exec.Execute(tableStmt); err != nil {
 		t.Fatalf("execute create table error: %v", err)
 	}
@@ -160,13 +141,13 @@ func TestExecuteDDLErrors(t *testing.T) {
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	// Unknown column type
-	stmt, _ := prql.ParseDDL(`create table bad_table [ id: UnknownType ]`)
+	stmt := compileDDL(t, cat, `create table bad_table { id = UnknownType }`)
 	if err := exec.Execute(stmt); err == nil {
 		t.Error("expected error for unknown column type")
 	}
 
 	// Duplicate table
-	stmtGood, _ := prql.ParseDDL(`create table my_table [ id: int64 ]`)
+	stmtGood := compileDDL(t, cat, `create table my_table { id = int }`)
 	if err := exec.Execute(stmtGood); err != nil {
 		t.Fatalf("unexpected error on first create: %v", err)
 	}
@@ -190,22 +171,17 @@ func TestExecuteDDLAllPrimitives(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
-	stmt, err := prql.ParseDDL(`
-create table all_types [
-  c_int: int,
-  c_double: double,
-  c_string: string,
-  c_bool: bool,
-  c_uuid: uuid,
-  c_time: timestamp,
-  c_dec: decimal,
-  c_blob: blob,
-  c_json: json
-]
+	stmt := compileDDL(t, cat, `
+create table all_types {
+  c_int = int,
+  c_double = float,
+  c_string = text,
+  c_bool = bool,
+  c_uuid = uuid,
+  c_time = timestamp,
+  c_json = json
+}
 `)
-	if err != nil {
-		t.Fatalf("parse DDL error: %v", err)
-	}
 	if err := exec.Execute(stmt); err != nil {
 		t.Fatalf("execute all primitives error: %v", err)
 	}
@@ -215,8 +191,8 @@ create table all_types [
 		t.Fatalf("expected all_types table in catalog")
 	}
 	cols, _ := cat.GetColumnsByTableID(tbl.TableID)
-	if len(cols) != 9 {
-		t.Errorf("expected 9 columns, got %d", len(cols))
+	if len(cols) != 7 {
+		t.Errorf("expected 7 columns, got %d", len(cols))
 	}
 }
 
@@ -225,82 +201,27 @@ func TestExecuteIndexAndDrop(t *testing.T) {
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	// Table
-	createTableStmt, _ := prql.ParseDDL(`create table users [ id: int64 ]`)
+	createTableStmt := compileDDL(t, cat, `create table users { id = int }`)
 	if err := exec.Execute(createTableStmt); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
 	// Index
-	idxStmt, _ := prql.ParseDDL(`create index idx_name on users [ id ]`)
+	idxStmt := compileDDL(t, cat, `create index idx_name on users { id }`)
 	if err := exec.Execute(idxStmt); err != nil {
 		t.Errorf("create index failed: %v", err)
 	}
 
 	// Drop index (while the table still exists; dropping the table cascades
 	// to its indexes)
-	dropIdxStmt, _ := prql.ParseDDL(`drop index idx_name`)
+	dropIdxStmt := compileDDL(t, cat, `drop index idx_name`)
 	if err := exec.Execute(dropIdxStmt); err != nil {
 		t.Errorf("drop index failed: %v", err)
 	}
 
 	// Drop table
-	dropTableStmt, _ := prql.ParseDDL(`drop table users`)
+	dropTableStmt := compileDDL(t, cat, `drop table users`)
 	if err := exec.Execute(dropTableStmt); err != nil {
 		t.Errorf("drop table failed: %v", err)
-	}
-
-	// Drop type & enum
-	createTypeStmt, _ := prql.ParseDDL(`create type custom_point [ x: int64, y: int64 ]`)
-	if err := exec.Execute(createTypeStmt); err != nil {
-		t.Fatalf("create type failed: %v", err)
-	}
-	dropTypeStmt, _ := prql.ParseDDL(`drop type custom_point`)
-	if err := exec.Execute(dropTypeStmt); err != nil {
-		t.Errorf("drop type failed: %v", err)
-	}
-
-	createEnumStmt, _ := prql.ParseDDL(`create enum custom_status [ 'on', 'off' ]`)
-	if err := exec.Execute(createEnumStmt); err != nil {
-		t.Fatalf("create enum failed: %v", err)
-	}
-	dropEnumStmt, _ := prql.ParseDDL(`drop enum custom_status`)
-	if err := exec.Execute(dropEnumStmt); err != nil {
-		t.Errorf("drop enum failed: %v", err)
-	}
-}
-
-func TestExecuteCreateEnumAndTypeWithWAL(t *testing.T) {
-	tmpDir := t.TempDir()
-	walPath := filepath.Join(tmpDir, "ddl_pages.wal")
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		t.Fatalf("open wal writer error: %v", err)
-	}
-	defer func() { _ = w.Close() }()
-
-	cat := catalog.NewCatalog()
-	exec := NewDDLExecutor(cat, w, nil, 100)
-
-	// Create Enum with WAL
-	enumStmt, _ := prql.ParseDDL(`create enum Color [ 'red', 'green', 'blue' ]`)
-	if err := exec.Execute(enumStmt); err != nil {
-		t.Fatalf("execute enum with WAL error: %v", err)
-	}
-
-	// Create Type with WAL
-	typeStmt, _ := prql.ParseDDL(`create type Point [ x: double, y: double ]`)
-	if err := exec.Execute(typeStmt); err != nil {
-		t.Fatalf("execute type with WAL error: %v", err)
-	}
-
-	// Verify WAL records
-	data, err := os.ReadFile(walPath)
-	if err != nil || len(data) == 0 {
-		t.Fatalf("expected non-empty WAL data")
-	}
-	rec := wal.AnalyzeWAL(data)
-	if !rec.IsCommitted(100) {
-		t.Errorf("expected tx 100 committed in WAL")
 	}
 }

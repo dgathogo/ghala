@@ -22,6 +22,16 @@ var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
 // table has no page allocator configured.
 var ErrNoPageAllocator = errors.New("zenithdb: no page allocator configured for heap overflow")
 
+// ErrTypeMismatch indicates incompatible types in expressions or DML.
+var ErrTypeMismatch = errors.New("zenithdb: type mismatch")
+
+// ErrInvalidEnumLabel indicates a label that does not belong to the declared enum.
+var ErrInvalidEnumLabel = errors.New("zenithdb: invalid enum label")
+
+// ErrUnimplemented indicates a construct the backend cannot execute yet. It is
+// the boundary gate for abstract types that have no concrete storage encoding.
+var ErrUnimplemented = errors.New("zenithdb: not implemented")
+
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {
 	RowID  page.RowID

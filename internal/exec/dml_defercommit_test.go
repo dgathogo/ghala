@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -47,10 +46,7 @@ func TestDMLExecutor_DeferCommit(t *testing.T) {
 			dml := NewDMLExecutor(provider, w, txID)
 			dml.DeferCommit = tc.deferCommit
 
-			stmt, err := prql.ParseDML("insert t [ { id: 1 } ]")
-			if err != nil {
-				t.Fatalf("parse failed: %v", err)
-			}
+			stmt := compileDML(t, provider, nil, "insert t [ { id = 1 } ]")
 			if _, err := dml.Execute(stmt); err != nil {
 				t.Fatalf("Execute failed: %v", err)
 			}
@@ -115,7 +111,7 @@ func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
 		name  string
 		query string
 	}{
-		{"update", "from t | filter id == 1 | update { id: 9 }"},
+		{"update", "from t | filter id == 1 | update { id = 9 }"},
 		{"delete", "from t | filter id == 1 | delete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,10 +130,7 @@ func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
 			dml := NewDMLExecutor(provider, w, txID)
 			dml.DeferCommit = true
 
-			stmt, err := prql.ParseDML(tc.query)
-			if err != nil {
-				t.Fatalf("parse failed: %v", err)
-			}
+			stmt := compileDML(t, provider, nil, tc.query)
 			if _, err := dml.Execute(stmt); err != nil {
 				t.Fatalf("Execute failed: %v", err)
 			}

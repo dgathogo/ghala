@@ -6,7 +6,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Contract tests for Phase F index semantics:
@@ -56,20 +55,14 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	ddl.Provider = provider
 
 	// 1. Whole-composite index must be rejected with ErrInvalidOperation
-	wholeIdxStmt, err := prql.ParseDDL("create index idx_loc on users [ location ]")
-	if err != nil {
-		t.Fatalf("ParseDDL whole composite index failed: %v", err)
-	}
+	wholeIdxStmt := compileDDL(t, cat, "create index idx_loc on users { location }")
 	err = ddl.Execute(wholeIdxStmt)
 	if !errors.Is(err, ErrInvalidOperation) {
 		t.Fatalf("expected ErrInvalidOperation for whole composite index, got: %v", err)
 	}
 
 	// 2. Leaf path index on location.zip must succeed
-	leafIdxStmt, err := prql.ParseDDL("create index idx_zip on users [ location.zip ]")
-	if err != nil {
-		t.Fatalf("ParseDDL leaf path index failed: %v", err)
-	}
+	leafIdxStmt := compileDDL(t, cat, "create index idx_zip on users { location.zip }")
 	if err := ddl.Execute(leafIdxStmt); err != nil {
 		t.Fatalf("create index on leaf path failed: %v", err)
 	}
@@ -84,12 +77,9 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	}
 
 	// 3. Enum index on role column must succeed
-	enumIdxStmt, err := prql.ParseDDL("create index idx_role on users [ role ]")
-	if err != nil {
-		t.Fatalf("ParseDDL enum index failed: %v", err)
-	}
+	enumIdxStmt := compileDDL(t, cat, "create index idx_role on users { role }")
 	if err := ddl.Execute(enumIdxStmt); err != nil {
-		t.Fatalf("create index on enum failed: %v", err)
+		t.Fatalf("create index on enum column failed: %v", err)
 	}
 	_, foundEnum := FindMatchingIndex(tableData, "role")
 	if !foundEnum {

@@ -5,18 +5,12 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
 )
 
 // resolveAndBuild parses, resolves, and builds a plan for a query against a
 // provider, returning the first error encountered.
 func resolveAndBuild(query string, provider TableProvider, cat *catalog.Catalog, params []any) (Operator, error) {
-	stmt, err := prql.ParsePipeline(query)
-	if err != nil {
-		return nil, err
-	}
-	p, err := sema.Resolve(stmt, NewSchemaProvider(provider, cat))
+	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
 	if err != nil {
 		return nil, err
 	}
@@ -24,15 +18,11 @@ func resolveAndBuild(query string, provider TableProvider, cat *catalog.Catalog,
 }
 
 // mustResolve parses and resolves a query against a provider.
-func mustResolve(tb testing.TB, query string, provider TableProvider, cat *catalog.Catalog) *ir.Pipeline {
+func mustResolve(tb testing.TB, query string, provider TableProvider, cat *catalog.Catalog) *prql.Pipeline {
 	tb.Helper()
-	stmt, err := prql.ParsePipeline(query)
+	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
 	if err != nil {
-		tb.Fatalf("parse %q: %v", query, err)
-	}
-	p, err := sema.Resolve(stmt, NewSchemaProvider(provider, cat))
-	if err != nil {
-		tb.Fatalf("resolve %q: %v", query, err)
+		tb.Fatalf("compile pipeline %q: %v", query, err)
 	}
 	return p
 }
@@ -45,4 +35,30 @@ func mustPlan(tb testing.TB, query string, provider TableProvider, cat *catalog.
 		tb.Fatalf("build plan for %q: %v", query, err)
 	}
 	return plan
+}
+
+// compileDDL compiles a single DDL statement into executable IR.
+func compileDDL(tb testing.TB, cat *catalog.Catalog, query string) prql.Statement {
+	tb.Helper()
+	stmts, err := prql.Compile(query, NewSchemaProvider(nil, cat))
+	if err != nil {
+		tb.Fatalf("compile DDL %q: %v", query, err)
+	}
+	if len(stmts) != 1 {
+		tb.Fatalf("compile DDL %q got %d statements, want 1", query, len(stmts))
+	}
+	return stmts[0]
+}
+
+// compileDML compiles a single DML statement into executable IR.
+func compileDML(tb testing.TB, provider TableProvider, cat *catalog.Catalog, query string) prql.Statement {
+	tb.Helper()
+	stmts, err := prql.Compile(query, NewSchemaProvider(provider, cat))
+	if err != nil {
+		tb.Fatalf("compile DML %q: %v", query, err)
+	}
+	if len(stmts) != 1 {
+		tb.Fatalf("compile DML %q got %d statements, want 1", query, len(stmts))
+	}
+	return stmts[0]
 }

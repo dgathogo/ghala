@@ -6,7 +6,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Contract tests for transactional index builds at the executor level:
@@ -89,10 +88,7 @@ func TestDDLExecutor_CreateIndexBuildsOverRows(t *testing.T) {
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider
 
-	stmt, err := prql.ParseDDL(`create unique index idx_email on users [ email ]`)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
+	stmt := compileDDL(t, cat, `create unique index idx_email on users { email }`)
 	if err := ddl.Execute(stmt); err != nil {
 		t.Fatalf("create index failed: %v", err)
 	}
@@ -139,10 +135,7 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider
 
-	stmt, err := prql.ParseDDL(`create unique index idx_email on users [ email ]`)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
+	stmt := compileDDL(t, cat, `create unique index idx_email on users { email }`)
 	if err := ddl.Execute(stmt); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected constraint violation, got %v", err)
 	}
@@ -176,22 +169,17 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	ddl.Provider = provider
 
 	// Seed two rows via DML so the index build and maintenance share one path.
-	insertStmt, err := prql.ParseDML(
-		`insert users [ { id: 1, email: "a@x" }, { id: 2, email: "b@x" } ]`,
+	insertStmt := compileDML(
+		t, provider, cat,
+		`insert users [ { id = 1, email = "a@x" }, { id = 2, email = "b@x" } ]`,
 	)
-	if err != nil {
-		t.Fatalf("parse insert failed: %v", err)
-	}
 	dml := NewDMLExecutor(provider, nil, 1)
 	dml.Catalog = cat
 	if _, err := dml.Execute(insertStmt); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
 
-	idxStmt, err := prql.ParseDDL(`create unique index idx_email on users [ email ]`)
-	if err != nil {
-		t.Fatalf("parse index failed: %v", err)
-	}
+	idxStmt := compileDDL(t, cat, `create unique index idx_email on users { email }`)
 	if err := ddl.Execute(idxStmt); err != nil {
 		t.Fatalf("create index failed: %v", err)
 	}
@@ -201,11 +189,11 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	}
 
 	// Insert adds a key; duplicate insert violates.
-	dup, _ := prql.ParseDML(`insert users [ { id: 3, email: "a@x" } ]`)
+	dup := compileDML(t, provider, cat, `insert users [ { id = 3, email = "a@x" } ]`)
 	if _, err := dml.Execute(dup); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected duplicate insert violation, got %v", err)
 	}
-	fresh, _ := prql.ParseDML(`insert users [ { id: 3, email: "c@x" } ]`)
+	fresh := compileDML(t, provider, cat, `insert users [ { id = 3, email = "c@x" } ]`)
 	if _, err := dml.Execute(fresh); err != nil {
 		t.Fatalf("insert of new key failed: %v", err)
 	}
@@ -214,14 +202,11 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	}
 
 	// Update replaces the key: conflicting target violates, freed target works.
-	conflict, err := prql.ParseDML(`from users | filter id == 3 | update { email: "b@x" }`)
-	if err != nil {
-		t.Fatalf("parse update failed: %v", err)
-	}
+	conflict := compileDML(t, provider, cat, `from users | filter id == 3 | update { email = "b@x" }`)
 	if _, err := dml.Execute(conflict); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected conflicting update violation, got %v", err)
 	}
-	del, _ := prql.ParseDML(`from users | filter id == 2 | delete`)
+	del := compileDML(t, provider, cat, `from users | filter id == 2 | delete`)
 	if _, err := dml.Execute(del); err != nil {
 		t.Fatalf("delete failed: %v", err)
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {
@@ -21,15 +21,12 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 	// iteration would dominate the measurement, and per-iteration
 	// StopTimer/StartTimer is far more expensive still.
 	const batch = 64
+	cat := catalog.NewCatalog()
 	stmts := make([]prql.Statement, batch)
 	for i := range batch {
-		s, err := prql.ParseDDL(fmt.Sprintf(`create enum UserRole_%d [ 'admin', 'member', 'guest' ]`, i))
-		if err != nil {
-			b.Fatal(err)
-		}
+		s := compileDDL(b, cat, fmt.Sprintf(`create enum UserRole_%d { admin = 0, member = 1, guest = 2 }`, i))
 		stmts[i] = s
 	}
-	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
@@ -50,17 +47,14 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 func BenchmarkExecuteCreateTable(b *testing.B) {
 	// See BenchmarkExecuteCreateEnum for why statements are pre-parsed in a batch.
 	const batch = 64
+	cat := catalog.NewCatalog()
 	stmts := make([]prql.Statement, batch)
 	for i := range batch {
-		s, err := prql.ParseDDL(fmt.Sprintf(
-			`create table users_%d [ id: int64 primary_key, name: string not_null ]`, i,
+		s := compileDDL(b, cat, fmt.Sprintf(
+			`create table users_%d { id = int primary_key, name = text not_null }`, i,
 		))
-		if err != nil {
-			b.Fatal(err)
-		}
 		stmts[i] = s
 	}
-	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
@@ -81,11 +75,8 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 func BenchmarkDMLInsert(b *testing.B) {
 	cat := setupDMLCatalog()
 	exec := NewDMLExecutor(cat, nil, 1)
-	query := `insert users [ { id: 10, name: "Jack", age: 30, status: "active", location.zip: 94105 } ]`
-	stmt, err := prql.ParseDML(query)
-	if err != nil {
-		b.Fatal(err)
-	}
+	query := `insert users [ { id = 10, name = "Jack", age = 30, status = "active", location.zip = 94105 } ]`
+	stmt := compileDML(b, cat, nil, query)
 
 	tbl, err := cat.GetTable("users")
 	if err != nil {
@@ -119,10 +110,7 @@ func BenchmarkDMLInsert(b *testing.B) {
 func BenchmarkDMLUpdate(b *testing.B) {
 	cat := setupDMLCatalog()
 	exec := NewDMLExecutor(cat, nil, 1)
-	stmt, err := prql.ParseDML(`from users | filter id == 1 | update { status: "inactive" }`)
-	if err != nil {
-		b.Fatal(err)
-	}
+	stmt := compileDML(b, cat, nil, `from users | filter id == 1 | update { status = "inactive" }`)
 
 	b.ReportAllocs()
 
@@ -498,8 +486,8 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			threshold := int64(rows) * int64(100-tc.selectivity) / 100
 			op := NewIndexScanOperator(
 				"t", "idx_age",
-				&ir.ColumnRef{Index: 0, Name: "age", Type: ir.TypeInt},
-				prql.TokenGt, threshold, table,
+				&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
+				token.TokenGt, threshold, table,
 			)
 
 			b.ReportAllocs()

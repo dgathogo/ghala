@@ -211,6 +211,37 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 // validateInsertField checks that an insert field name matches the table schema,
 // verifying composite column leaves and rejecting undeclared fields.
 func validateInsertField(name string, expr ast.Expr, tableCols []ir.Column, tableName string) error {
+	// Direct column match first (handles bare columns as well as flattened dotted column names).
+	var directCol *ir.Column
+	for idx := range tableCols {
+		if strings.EqualFold(tableCols[idx].Name, name) {
+			directCol = &tableCols[idx]
+			break
+		}
+	}
+	if directCol != nil {
+		if tup, ok := expr.(*ast.TupleExpr); ok && len(directCol.Fields) > 0 {
+			for _, tf := range tup.Fields {
+				leafFound := false
+				for idx := range directCol.Fields {
+					if strings.EqualFold(directCol.Fields[idx].Name, tf.Name) {
+						leafFound = true
+						break
+					}
+				}
+				if !leafFound {
+					return fmt.Errorf(
+						"%w: field %q not found in composite column %q",
+						ErrUnknownField,
+						tf.Name,
+						directCol.Name,
+					)
+				}
+			}
+		}
+		return nil
+	}
+
 	if strings.Contains(name, ".") {
 		parts := strings.Split(name, ".")
 		parentName := parts[0]
@@ -245,38 +276,7 @@ func validateInsertField(name string, expr ast.Expr, tableCols []ir.Column, tabl
 		return nil
 	}
 
-	var foundCol *ir.Column
-	for idx := range tableCols {
-		if strings.EqualFold(tableCols[idx].Name, name) {
-			foundCol = &tableCols[idx]
-			break
-		}
-	}
-	if foundCol == nil {
-		return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, name, tableName)
-	}
-
-	if tup, ok := expr.(*ast.TupleExpr); ok && len(foundCol.Fields) > 0 {
-		for _, tf := range tup.Fields {
-			leafFound := false
-			for idx := range foundCol.Fields {
-				if strings.EqualFold(foundCol.Fields[idx].Name, tf.Name) {
-					leafFound = true
-					break
-				}
-			}
-			if !leafFound {
-				return fmt.Errorf(
-					"%w: field %q not found in composite column %q",
-					ErrUnknownField,
-					tf.Name,
-					foundCol.Name,
-				)
-			}
-		}
-	}
-
-	return nil
+	return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, name, tableName)
 }
 
 func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider) (ir.Statement, error) {

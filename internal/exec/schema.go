@@ -3,14 +3,13 @@ package exec
 import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // NewSchemaProvider adapts a TableProvider (plus an optional catalog for
-// composite and enum types) to sema.SchemaProvider. It is the single place
+// composite and enum types) to prql.SchemaProvider. It is the single place
 // where storage column metadata crosses into the language front-end.
-func NewSchemaProvider(provider TableProvider, cat *catalog.Catalog) sema.SchemaProvider {
+func NewSchemaProvider(provider TableProvider, cat *catalog.Catalog) prql.SchemaProvider {
 	return &schemaProvider{provider: provider, cat: cat}
 }
 
@@ -19,12 +18,12 @@ type schemaProvider struct {
 	cat      *catalog.Catalog
 }
 
-func (p *schemaProvider) Schema(name string) ([]ir.Column, error) {
+func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
 	tbl, err := p.provider.GetTable(name)
 	if err != nil {
 		return nil, err
 	}
-	cols := make([]ir.Column, len(tbl.Schema))
+	cols := make([]prql.Column, len(tbl.Schema))
 	for i, colName := range tbl.Schema {
 		var typeID encoding.TypeID
 		if i < len(tbl.ColumnMeta) {
@@ -35,10 +34,28 @@ func (p *schemaProvider) Schema(name string) ([]ir.Column, error) {
 	return cols, nil
 }
 
+// Enum returns a declared enum type by name, adapting the catalog's positional
+// value list into ordered members. The enum's TypeID crosses as an opaque
+// identity; the front-end never learns the storage encoding.
+func (p *schemaProvider) Enum(name string) (prql.EnumType, bool) {
+	if p.cat == nil {
+		return prql.EnumType{}, false
+	}
+	et, ok := p.cat.GetEnumTypeByName(name)
+	if !ok {
+		return prql.EnumType{}, false
+	}
+	members := make([]prql.EnumMember, len(et.Values))
+	for i, v := range et.Values {
+		members[i] = prql.EnumMember{Name: v, Value: int64(i)}
+	}
+	return prql.EnumType{ID: int(et.TypeID), Members: members}, true
+}
+
 // irColumn builds a resolved IR column, expanding composite fields recursively
 // via the catalog so dotted paths resolve to the correct durable field IDs.
-func irColumn(name string, typeID encoding.TypeID, fieldID int, cat *catalog.Catalog) ir.Column {
-	col := ir.Column{Name: name, Type: irTypeOf(typeID, cat), FieldID: fieldID}
+func irColumn(name string, typeID encoding.TypeID, fieldID int, cat *catalog.Catalog) prql.Column {
+	col := prql.Column{Name: name, Type: irTypeOf(typeID, cat), FieldID: fieldID}
 	if cat != nil {
 		if ct, ok := cat.GetCompositeTypeByID(typeID); ok {
 			for _, f := range ct.Fields {
@@ -50,28 +67,30 @@ func irColumn(name string, typeID encoding.TypeID, fieldID int, cat *catalog.Cat
 }
 
 // irTypeOf maps a storage TypeID to the front-end IR type.
-func irTypeOf(id encoding.TypeID, cat *catalog.Catalog) ir.Type {
+func irTypeOf(id encoding.TypeID, cat *catalog.Catalog) prql.Type {
 	switch id {
 	case encoding.TypeInt:
-		return ir.TypeInt
+		return prql.TypeInt
 	case encoding.TypeDouble:
-		return ir.TypeFloat
+		return prql.TypeFloat
 	case encoding.TypeVarchar:
-		return ir.TypeText
+		return prql.TypeText
 	case encoding.TypeBoolean:
-		return ir.TypeBool
-	case encoding.TypeBlob:
-		return ir.TypeBlob
+		return prql.TypeBool
+	case encoding.TypeUUID:
+		return prql.TypeUUID
+	case encoding.TypeJSONB:
+		return prql.TypeJSON
 	case encoding.TypeTimestampTZ:
-		return ir.TypeTimestamp
+		return prql.TypeTimestamp
 	}
 	if cat != nil {
 		if _, ok := cat.GetEnumTypeByID(id); ok {
-			return ir.TypeEnum
+			return prql.TypeEnum
 		}
 		if _, ok := cat.GetCompositeTypeByID(id); ok {
-			return ir.TypeComposite
+			return prql.TypeComposite
 		}
 	}
-	return ir.TypeUnknown
+	return prql.TypeUnknown
 }

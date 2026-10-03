@@ -6,7 +6,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // Contract tests for composite assignment and update semantics:
@@ -49,7 +48,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			2: int64(94105),
 		},
 	}
-	stmtFull, _ := prql.ParseDML("insert users [ { id: 1, location: $1 } ]")
+	stmtFull := compileDML(t, provider, cat, "insert users [ { id = 1, location = $1 } ]")
 	n, err := dml.Execute(stmtFull, compVal)
 	if err != nil || n != 1 {
 		t.Fatalf("insert full composite failed: %v", err)
@@ -62,7 +61,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			2: int64(90210), // only zip provided
 		},
 	}
-	stmtMissing, _ := prql.ParseDML("insert users [ { id: 2, location: $1 } ]")
+	stmtMissing := compileDML(t, provider, cat, "insert users [ { id = 2, location = $1 } ]")
 	_, err = dml.Execute(stmtMissing, compMissingNotNull)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation when not_null composite leaf is omitted, got: %v", err)
@@ -75,7 +74,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			1: "Oak Ave", // street provided, zip omitted
 		},
 	}
-	stmtPartial, _ := prql.ParseDML("insert users [ { id: 3, location: $1 } ]")
+	stmtPartial := compileDML(t, provider, cat, "insert users [ { id = 3, location = $1 } ]")
 	n, err = dml.Execute(stmtPartial, compValidPartial)
 	if err != nil || n != 1 {
 		t.Fatalf("insert partial composite failed: %v", err)
@@ -89,10 +88,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			2: int64(99999),
 		},
 	}
-	stmtUpdate, err := prql.ParseDML("from users | filter id == 1 | update { location: $1 }")
-	if err != nil {
-		t.Fatalf("parse update error: %v", err)
-	}
+	stmtUpdate := compileDML(t, provider, cat, "from users | filter id == 1 | update { location = $1 }")
 	n, err = dml.Execute(stmtUpdate, updateZipVal)
 	if err != nil || n != 1 {
 		t.Fatalf("update composite failed: %v", err)

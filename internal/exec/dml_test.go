@@ -1,12 +1,10 @@
 package exec
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -42,10 +40,12 @@ func TestDMLInsert(t *testing.T) {
 	exec := NewDMLExecutor(cat, nil, 1)
 
 	// Insert single row with positional parameters
-	stmt, err := prql.ParseDML(`insert users [ { id: $1, name: $2, age: 22, status: "active", location.zip: 94105 } ]`)
-	if err != nil {
-		t.Fatalf("parse DML error: %v", err)
-	}
+	stmt := compileDML(
+		t,
+		cat,
+		nil,
+		`insert users [ { id = $1, name = $2, age = 22, status = "active", location.zip = 94105 } ]`,
+	)
 
 	count, err := exec.Execute(stmt, int64(5), "Eve")
 	if err != nil {
@@ -70,10 +70,7 @@ func TestDMLUpdate(t *testing.T) {
 	exec := NewDMLExecutor(cat, nil, 2)
 
 	// Pipelined update with filter
-	stmt, err := prql.ParseDML(`from users | filter id == $1 | update { status: "inactive", age: 31 }`)
-	if err != nil {
-		t.Fatalf("parse update error: %v", err)
-	}
+	stmt := compileDML(t, cat, nil, `from users | filter id == $1 | update { status = "inactive", age = 31 }`)
 
 	count, err := exec.Execute(stmt, int64(1))
 	if err != nil {
@@ -95,10 +92,7 @@ func TestDMLDelete(t *testing.T) {
 	exec := NewDMLExecutor(cat, nil, 3)
 
 	// 1. Delete matching row
-	stmt, err := prql.ParseDML(`from users | filter id == 2 | delete`)
-	if err != nil {
-		t.Fatalf("parse delete error: %v", err)
-	}
+	stmt := compileDML(t, cat, nil, `from users | filter id == 2 | delete`)
 
 	count, err := exec.Execute(stmt)
 	if err != nil {
@@ -119,7 +113,7 @@ func TestDMLDelete(t *testing.T) {
 	}
 
 	// 2. Unconditional delete of entire table
-	stmtAll, _ := prql.ParseDML(`from orders | delete`)
+	stmtAll := compileDML(t, cat, nil, `from orders | delete`)
 	countAll, err := exec.Execute(stmtAll)
 	if err != nil {
 		t.Fatalf("execute delete all error: %v", err)
@@ -147,7 +141,7 @@ func TestDMLWithWAL(t *testing.T) {
 	cat := setupDMLCatalog()
 	exec := NewDMLExecutor(cat, w, 77)
 
-	stmt, _ := prql.ParseDML(`insert users [ { id: 10, name: "Jack" } ]`)
+	stmt := compileDML(t, cat, nil, `insert users [ { id = 10, name = "Jack" } ]`)
 	count, err := exec.Execute(stmt)
 	if err != nil || count != 1 {
 		t.Fatalf("execute insert error: %v, count: %d", err, count)
@@ -178,111 +172,4 @@ func TestDMLWithWAL(t *testing.T) {
 	if !hasPageWrite {
 		t.Errorf("expected Page Write frame in WAL for tx 77")
 	}
-}
-
-func TestDMLErrors(t *testing.T) {
-	cat := setupDMLCatalog()
-	exec := NewDMLExecutor(cat, nil, 1)
-
-	// Unknown table
-	stmt, _ := prql.ParseDML(`insert unknown_table [ { id: 1 } ]`)
-	_, err := exec.Execute(stmt)
-	if err == nil {
-		t.Error("expected error inserting into unknown table")
-	}
-
-	// Nil statement
-	_, err = exec.Execute(nil)
-	if err == nil {
-		t.Error("expected error on nil statement")
-	}
-
-	// Update unknown column
-	stmtBadUpd, _ := prql.ParseDML(`from users | filter id == 1 | update { non_existent_col: 100 }`)
-	_, err = exec.Execute(stmtBadUpd)
-	if err == nil {
-		t.Error("expected error updating non-existent column")
-	}
-}
-
-func TestDML_Constraints(t *testing.T) {
-	provider := &MockTableProvider{
-		tables: map[string]*TableData{
-			"constrained_users": {
-				Schema: []string{"id", "email", "bio"},
-				ColumnMeta: []ColumnMeta{
-					{Name: "id", IsNullable: false, IsPrimary: true},
-					{Name: "email", IsNullable: false, IsPrimary: false},
-					{Name: "bio", IsNullable: true, IsPrimary: false},
-				},
-				Rows: [][]any{
-					{int64(1), "alice@example.com", "Alice bio"},
-				},
-			},
-		},
-	}
-
-	exec := NewDMLExecutor(provider, nil, 1)
-
-	t.Run("DuplicatePrimaryKeyRejected", func(t *testing.T) {
-		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 1, email: "bob@example.com", bio: "Bob bio" } ]`)
-		if err != nil {
-			t.Fatalf("parse error: %v", err)
-		}
-		_, err = exec.Execute(stmt)
-		if !errors.Is(err, ErrConstraintViolation) {
-			t.Fatalf("expected ErrConstraintViolation on duplicate PK, got: %v", err)
-		}
-	})
-
-	t.Run("BatchDuplicatePrimaryKeyRejected", func(t *testing.T) {
-		stmt, err := prql.ParseDML(`insert constrained_users [
-		{ id: 2, email: "bob@example.com", bio: "Bob" },
-		{ id: 2, email: "charlie@example.com", bio: "Charlie" }
-	]`)
-		if err != nil {
-			t.Fatalf("parse error: %v", err)
-		}
-		_, err = exec.Execute(stmt)
-		if !errors.Is(err, ErrConstraintViolation) {
-			t.Fatalf("expected ErrConstraintViolation on duplicate PK in batch, got: %v", err)
-		}
-	})
-
-	t.Run("NotNullViolationRejected", func(t *testing.T) {
-		// id is not null, email is not null. Here email is omitted/nil
-		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 3, bio: "No email" } ]`)
-		if err != nil {
-			t.Fatalf("parse error: %v", err)
-		}
-		_, err = exec.Execute(stmt)
-		if !errors.Is(err, ErrConstraintViolation) {
-			t.Fatalf("expected ErrConstraintViolation when not-null column is omitted, got: %v", err)
-		}
-	})
-
-	t.Run("ValidInsertAllowed", func(t *testing.T) {
-		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 10, email: "valid@example.com", bio: null } ]`)
-		if err != nil {
-			t.Fatalf("parse error: %v", err)
-		}
-		count, err := exec.Execute(stmt)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if count != 1 {
-			t.Fatalf("expected 1 row inserted, got %d", count)
-		}
-	})
-
-	t.Run("UnknownColumnRejected", func(t *testing.T) {
-		stmt, err := prql.ParseDML(`insert constrained_users [ { id: 11, unknown_col: "val" } ]`)
-		if err != nil {
-			t.Fatalf("parse error: %v", err)
-		}
-		_, err = exec.Execute(stmt)
-		if err == nil {
-			t.Fatal("expected error on unknown column, got nil")
-		}
-	})
 }

@@ -71,25 +71,33 @@ func (e *DDLExecutor) Execute(stmt prql.Statement) error {
 		return e.executeCreateTable(s)
 	case *prql.CreateIndexStmt:
 		return e.executeCreateIndex(s)
-	case *prql.DropTableStmt:
-		return e.executeDropTable(s)
-	case *prql.DropIndexStmt:
-		return e.executeDropIndex(s)
-	case *prql.DropTypeStmt:
-		return e.executeDropType(s)
-	case *prql.DropEnumStmt:
-		return e.executeDropEnum(s)
+	case *prql.DropStmt:
+		switch s.Kind {
+		case "table":
+			return e.executeDropTable(s.Name)
+		case "index":
+			return e.executeDropIndex(s.Name)
+		case "type":
+			return e.executeDropType(s.Name)
+		case "enum":
+			return e.executeDropEnum(s.Name)
+		default:
+			return fmt.Errorf("unsupported drop kind %q", s.Kind)
+		}
 	default:
 		return fmt.Errorf("unsupported DDL statement type %T", stmt)
 	}
 }
 
 func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
-	_, err := e.Catalog.AddEnumType(stmt.Name, stmt.Values)
+	values := make([]string, len(stmt.Members))
+	for i, m := range stmt.Members {
+		values[i] = m.Name
+	}
+	_, err := e.Catalog.AddEnumType(stmt.Name, values)
 	if err != nil {
 		return err
 	}
-
 	if e.WALWriter != nil {
 		return e.logCatalogPage(catalog.SysEnumsPageID)
 	}
@@ -99,14 +107,14 @@ func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
 func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Fields))
 	for i, f := range stmt.Fields {
-		typeID, err := ResolveTypeID(e.Catalog, f.Type)
+		typeID, err := ResolveTypeID(e.Catalog, f.Type, f.TypeName)
 		if err != nil {
 			return err
 		}
 		cols[i] = catalog.ColumnDef{
 			Name:       f.Name,
 			TypeID:     typeID,
-			IsNullable: !f.NotNull,
+			IsNullable: true,
 		}
 	}
 
@@ -114,7 +122,6 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 	if err != nil {
 		return err
 	}
-
 	if e.WALWriter != nil {
 		return e.logCatalogPage(catalog.SysTypesPageID)
 	}
@@ -124,7 +131,7 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Columns))
 	for i, col := range stmt.Columns {
-		typeID, err := ResolveTypeID(e.Catalog, col.Type)
+		typeID, err := ResolveTypeID(e.Catalog, col.Type, col.TypeName)
 		if err != nil {
 			return err
 		}
@@ -133,7 +140,6 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			TypeID:     typeID,
 			IsNullable: !col.NotNull,
 			IsPrimary:  col.PrimaryKey,
-			IsUnique:   col.Unique,
 		}
 	}
 
@@ -321,8 +327,8 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropTable(stmt *prql.DropTableStmt) error {
-	tbl, ok := e.Catalog.GetTableByName(stmt.Name)
+func (e *DDLExecutor) executeDropTable(name string) error {
+	tbl, ok := e.Catalog.GetTableByName(name)
 	if !ok {
 		return catalog.ErrTableNotFound
 	}
@@ -335,8 +341,8 @@ func (e *DDLExecutor) executeDropTable(stmt *prql.DropTableStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
-	idx, ok := e.Catalog.GetIndexByName(stmt.Name)
+func (e *DDLExecutor) executeDropIndex(name string) error {
+	idx, ok := e.Catalog.GetIndexByName(name)
 	if !ok {
 		return catalog.ErrIndexNotFound
 	}
@@ -351,13 +357,13 @@ func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
 	var droppedPages []uint32
 	if e.Provider != nil && tableName != "" {
 		if tData, terr := e.Provider.GetTable(tableName); terr == nil && tData != nil {
-			if tree := tData.IndexTrees[stmt.Name]; tree != nil {
+			if tree := tData.IndexTrees[name]; tree != nil {
 				droppedPages = tree.PageIDs()
 			}
 		}
 	}
 
-	if _, err := e.Catalog.DropIndexByName(stmt.Name); err != nil {
+	if _, err := e.Catalog.DropIndexByName(name); err != nil {
 		return err
 	}
 	if len(droppedPages) > 0 {
@@ -372,12 +378,12 @@ func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
 			tData.WriteLock()
 			kept := tData.Indexes[:0]
 			for _, im := range tData.Indexes {
-				if !strings.EqualFold(im.Name, stmt.Name) {
+				if !strings.EqualFold(im.Name, name) {
 					kept = append(kept, im)
 				}
 			}
 			tData.Indexes = kept
-			delete(tData.IndexTrees, stmt.Name)
+			delete(tData.IndexTrees, name)
 			tData.WriteUnlock()
 		}
 	}
@@ -388,8 +394,8 @@ func (e *DDLExecutor) executeDropIndex(stmt *prql.DropIndexStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropType(stmt *prql.DropTypeStmt) error {
-	if err := e.Catalog.DropType(stmt.Name); err != nil {
+func (e *DDLExecutor) executeDropType(name string) error {
+	if err := e.Catalog.DropType(name); err != nil {
 		return err
 	}
 	if e.WALWriter != nil {
@@ -398,8 +404,8 @@ func (e *DDLExecutor) executeDropType(stmt *prql.DropTypeStmt) error {
 	return nil
 }
 
-func (e *DDLExecutor) executeDropEnum(stmt *prql.DropEnumStmt) error {
-	if err := e.Catalog.DropType(stmt.Name); err != nil {
+func (e *DDLExecutor) executeDropEnum(name string) error {
+	if err := e.Catalog.DropType(name); err != nil {
 		return err
 	}
 	if e.WALWriter != nil {
@@ -440,39 +446,41 @@ func (e *DDLExecutor) logCatalogPage(pageID uint32) error {
 	return nil
 }
 
-// ResolveTypeID resolves a type name string into a catalog TypeID.
-func ResolveTypeID(cat *catalog.Catalog, typeName string) (encoding.TypeID, error) {
-	norm := strings.ToLower(typeName)
-	switch norm {
-	case "int", "int64", "int32", "bigint":
+// ResolveTypeID maps an abstract IR type to a concrete storage TypeID. For a
+// user-defined type (prql.TypeUnknown with a declared name) it resolves the name
+// against the catalog. The mapping is total or explicit: every abstract type
+// either maps to a storage type or is rejected with a structured error.
+func ResolveTypeID(cat *catalog.Catalog, t prql.Type, typeName string) (encoding.TypeID, error) {
+	switch t {
+	case prql.TypeInt:
 		return encoding.TypeInt, nil
-	case "float", "double", "float64":
+	case prql.TypeFloat:
 		return encoding.TypeDouble, nil
-	case "string", "varchar", "text":
+	case prql.TypeText:
 		return encoding.TypeVarchar, nil
-	case "bool", "boolean":
+	case prql.TypeBool:
 		return encoding.TypeBoolean, nil
-	case "uuid":
+	case prql.TypeUUID:
 		return encoding.TypeUUID, nil
-	case "timestamp", "timestamptz", "timestamp with timezone":
+	case prql.TypeTimestamp:
 		return encoding.TypeTimestampTZ, nil
-	case "decimal":
-		return encoding.TypeDecimal, nil
-	case "blob":
-		return encoding.TypeBlob, nil
-	case "json", "jsonb":
+	case prql.TypeJSON:
 		return encoding.TypeJSONB, nil
-	default:
-		if cat != nil {
+	case prql.TypeUnknown:
+		// A user-defined type: resolve the declared name by identity.
+		if cat != nil && typeName != "" {
+			norm := strings.ToLower(typeName)
 			if ct, ok := cat.GetCompositeTypeByName(norm); ok {
 				return ct.TypeID, nil
 			}
 			if et, ok := cat.GetEnumTypeByName(norm); ok {
-				// Columns reference the enum's own unified registry TypeID;
-				// returning the TypeEnum tag here was the legacy identity-loss bug.
 				return et.TypeID, nil
 			}
 		}
-		return 0, fmt.Errorf("unknown type %q", typeName)
+		return 0, fmt.Errorf("%w: unknown type %q", catalog.ErrUnknownType, typeName)
+	default:
+		// date, time, array, tuple, range, and null have no concrete storage
+		// encoding yet; reject them explicitly rather than coercing silently.
+		return 0, fmt.Errorf("%w: type %s", ErrUnimplemented, t)
 	}
 }
