@@ -1,0 +1,122 @@
+package sema
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/parser"
+)
+
+// TestLowerInsert_Normalization confirms that insert statements are normalized
+// to a deterministic column order with missing fields populated as nil.
+func TestLowerInsert_Normalization(t *testing.T) {
+	stmt, err := parser.ParseStatement(`insert users [ { name = "Alice", id = 1 }, { id = 2 } ]`)
+	if err != nil {
+		t.Fatalf("parse insert: %v", err)
+	}
+
+	out, err := LowerStatement(stmt, usersProvider())
+	if err != nil {
+		t.Fatalf("lower insert: %v", err)
+	}
+
+	ins, ok := out.(*ir.InsertStmt)
+	if !ok {
+		t.Fatalf("statement = %T, want *ir.InsertStmt", out)
+	}
+
+	wantCols := []string{"id", "name"}
+	if len(ins.Columns) != len(wantCols) {
+		t.Fatalf("columns = %v, want %v", ins.Columns, wantCols)
+	}
+	for i, col := range wantCols {
+		if ins.Columns[i] != col {
+			t.Errorf("column[%d] = %q, want %q", i, ins.Columns[i], col)
+		}
+	}
+
+	if len(ins.Rows) != 2 {
+		t.Fatalf("got %d rows, want 2", len(ins.Rows))
+	}
+
+	// Row 0 has both fields set
+	if ins.Rows[0][0] == nil || ins.Rows[0][1] == nil {
+		t.Errorf("row 0 should have both id and name set")
+	}
+
+	// Row 1 has id set and name nil (omitted)
+	if ins.Rows[1][0] == nil {
+		t.Errorf("row 1 id should be set")
+	}
+	if ins.Rows[1][1] != nil {
+		t.Errorf("row 1 name should be nil for omitted field")
+	}
+}
+
+// TestLowerInsert_CompositeValidation confirms strict schema validation for composite fields:
+// declared composite leaves lower successfully, while undeclared composite leaves produce ErrUnknownField.
+func TestLowerInsert_CompositeValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		query   string
+		wantErr error
+	}{
+		{
+			name:    "valid dotted composite fields",
+			query:   `insert users [ { id = 1, location.city = "New York", location.zip = 10001 } ]`,
+			wantErr: nil,
+		},
+		{
+			name:    "undeclared dotted composite leaf",
+			query:   `insert users [ { id = 1, location.bogus = "nowhere" } ]`,
+			wantErr: ErrUnknownField,
+		},
+		{
+			name:    "undeclared tuple composite leaf",
+			query:   `insert users [ { id = 1, location = { bogus = "nowhere" } } ]`,
+			wantErr: ErrUnknownField,
+		},
+		{
+			name:    "valid tuple composite fields",
+			query:   `insert users [ { id = 1, location = { city = "Boston", zip = 2101 } } ]`,
+			wantErr: nil,
+		},
+		{
+			name:    "unknown top-level column",
+			query:   `insert users [ { id = 1, nonexistent = 42 } ]`,
+			wantErr: ErrColumnNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := parser.ParseStatement(tt.query)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			_, err = LowerStatement(stmt, usersProvider())
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LowerStatement err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LowerStatement unexpected err: %v", err)
+			}
+		})
+	}
+}
+
+// TestLowerInsert_UnknownTable confirms that inserting into an unknown table returns an error.
+func TestLowerInsert_UnknownTable(t *testing.T) {
+	stmt, err := parser.ParseStatement(`insert non_existent_table [ { id = 1 } ]`)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	_, err = LowerStatement(stmt, usersProvider())
+	if err == nil {
+		t.Fatal("expected error inserting into non-existent table, got nil")
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,18 +151,16 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 	case *ir.DropStmt:
 		line("DropStmt kind=%s name=%s", n.Kind, n.Name)
 	case *ir.InsertStmt:
-		line("InsertStmt table=%s", n.Table)
+		line("InsertStmt table=%s columns=%s", n.Table, strings.Join(n.Columns, ","))
 		for _, row := range n.Rows {
 			b.WriteString(pad + "  Row\n")
-			keys := make([]string, 0, len(row))
-			for k := range row {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
+			for j, e := range row {
+				if e == nil {
+					continue
+				}
 				b.WriteString(pad + "    ")
-				fmt.Fprintf(b, "Field name=%s\n", k)
-				dumpIRNode(b, depth+3, row[k])
+				fmt.Fprintf(b, "Field name=%s\n", n.Columns[j])
+				dumpIRNode(b, depth+3, e)
 			}
 		}
 	case *ir.UpdateStmt:

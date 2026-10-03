@@ -365,10 +365,15 @@ type DropStmt struct {
 
 func (*DropStmt) statementNode() {}
 
-// InsertStmt is a resolved insert: a table and the rows to add.
+// InsertStmt is a resolved insert: a table, the canonical column order, and the
+// rows to add. Columns are the field names as written (a top-level column or a
+// dotted composite path), ordered deterministically at compile time. Rows[i][j]
+// is the expression for Columns[j]; a nil entry means the field was omitted for
+// that row.
 type InsertStmt struct {
-	Table string
-	Rows  []map[string]Expr
+	Table   string
+	Columns []string
+	Rows    [][]Expr
 }
 
 func (*InsertStmt) statementNode() {}

@@ -45,6 +45,9 @@ var (
 	// ErrFieldNotFound indicates a reference to a composite field that does not exist.
 	ErrFieldNotFound = errors.New("sema: field not found")
 
+	// ErrUnknownField indicates an assignment or insert into an undeclared composite field.
+	ErrUnknownField = errors.New("sema: unknown field")
+
 	// ErrAmbiguousColumn indicates a column name that matches more than one column.
 	ErrAmbiguousColumn = errors.New("sema: ambiguous column")
 

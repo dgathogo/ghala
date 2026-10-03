@@ -30,7 +30,7 @@ DeleteStmt
         ColumnRef index=0 name=id type=int path=[]
         Literal type=int value=2
 
-InsertStmt table=users
+InsertStmt table=users columns=id
   Row
     Field name=id
       Literal type=int value=3

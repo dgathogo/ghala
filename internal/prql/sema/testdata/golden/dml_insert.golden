@@ -1,4 +1,4 @@
-InsertStmt table=users
+InsertStmt table=users columns=id,name
   Row
     Field name=id
       Literal type=int value=1

@@ -2,6 +2,8 @@ package sema
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -49,7 +51,7 @@ func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, 
 		return &ir.DropStmt{Kind: "enum", Name: st.Name}, nil
 
 	case *ast.InsertStmt:
-		return lowerInsert(st)
+		return lowerInsert(st, provider)
 	case *ast.UpdateStmt:
 		return lowerUpdate(st, provider)
 	case *ast.DeleteStmt:
@@ -150,20 +152,123 @@ func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
 	}, nil
 }
 
-func lowerInsert(st *ast.InsertStmt) (ir.Statement, error) {
-	rows := make([]map[string]ir.Expr, len(st.Rows))
+func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, error) {
+	var tableCols []ir.Column
+	if provider != nil {
+		var err error
+		tableCols, err = provider.Schema(st.Table)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	s := &scope{provider: provider}
+	resolved := make([]map[string]ir.Expr, len(st.Rows))
+	seen := make(map[string]bool, 8)
+	columns := make([]string, 0, 8)
+
 	for i, row := range st.Rows {
 		fields := make(map[string]ir.Expr, len(row.Fields))
 		for name, e := range row.Fields {
-			r, err := ResolveExpr(e, nil)
+			if tableCols != nil {
+				if err := validateInsertField(name, e, tableCols, st.Table); err != nil {
+					return nil, err
+				}
+			}
+			r, err := s.resolveExpr(e)
 			if err != nil {
 				return nil, err
 			}
 			fields[name] = r
+			if !seen[name] {
+				seen[name] = true
+				columns = append(columns, name)
+			}
 		}
-		rows[i] = fields
+		resolved[i] = fields
 	}
-	return &ir.InsertStmt{Table: st.Table, Rows: rows}, nil
+	sort.Strings(columns)
+
+	rows := make([][]ir.Expr, len(resolved))
+	for i, fields := range resolved {
+		row := make([]ir.Expr, len(columns))
+		for j, name := range columns {
+			row[j] = fields[name]
+		}
+		rows[i] = row
+	}
+	return &ir.InsertStmt{Table: st.Table, Columns: columns, Rows: rows}, nil
+}
+
+// validateInsertField checks that an insert field name matches the table schema,
+// verifying composite column leaves and rejecting undeclared fields.
+func validateInsertField(name string, expr ast.Expr, tableCols []ir.Column, tableName string) error {
+	if strings.Contains(name, ".") {
+		parts := strings.Split(name, ".")
+		parentName := parts[0]
+		var parentCol *ir.Column
+		for idx := range tableCols {
+			if strings.EqualFold(tableCols[idx].Name, parentName) {
+				parentCol = &tableCols[idx]
+				break
+			}
+		}
+		if parentCol == nil {
+			return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, parentName, tableName)
+		}
+
+		curr := parentCol
+		for _, part := range parts[1:] {
+			if len(curr.Fields) == 0 {
+				return fmt.Errorf("%w: column %q is not composite", ErrUnknownField, curr.Name)
+			}
+			var found *ir.Column
+			for idx := range curr.Fields {
+				if strings.EqualFold(curr.Fields[idx].Name, part) {
+					found = &curr.Fields[idx]
+					break
+				}
+			}
+			if found == nil {
+				return fmt.Errorf("%w: field %q not found in composite %q", ErrUnknownField, part, curr.Name)
+			}
+			curr = found
+		}
+		return nil
+	}
+
+	var foundCol *ir.Column
+	for idx := range tableCols {
+		if strings.EqualFold(tableCols[idx].Name, name) {
+			foundCol = &tableCols[idx]
+			break
+		}
+	}
+	if foundCol == nil {
+		return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, name, tableName)
+	}
+
+	if tup, ok := expr.(*ast.TupleExpr); ok && len(foundCol.Fields) > 0 {
+		for _, tf := range tup.Fields {
+			leafFound := false
+			for idx := range foundCol.Fields {
+				if strings.EqualFold(foundCol.Fields[idx].Name, tf.Name) {
+					leafFound = true
+					break
+				}
+			}
+			if !leafFound {
+				return fmt.Errorf(
+					"%w: field %q not found in composite column %q",
+					ErrUnknownField,
+					tf.Name,
+					foundCol.Name,
+				)
+			}
+		}
+	}
+
+	return nil
 }
 
 func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider) (ir.Statement, error) {
