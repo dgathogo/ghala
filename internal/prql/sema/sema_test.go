@@ -20,6 +20,9 @@ func (f fakeProvider) Schema(name string) ([]ir.Column, error) {
 	return cols, nil
 }
 
+// Enum reports no declared enums by default.
+func (f fakeProvider) Enum(string) (ir.EnumType, bool) { return ir.EnumType{}, false }
+
 func usersProvider() fakeProvider {
 	return fakeProvider{
 		"users": {

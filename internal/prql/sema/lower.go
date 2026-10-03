@@ -94,6 +94,9 @@ func describeStmt(stmt ast.Statement) string {
 }
 
 func lowerCreateType(st *ast.CreateTypeStmt) (ir.Statement, error) {
+	if !st.Create {
+		return nil, unimplemented("bare type declarations")
+	}
 	return &ir.CreateTypeStmt{Name: st.Name, Fields: lowerTypeFields(st.Type)}, nil
 }
 
@@ -106,7 +109,11 @@ func lowerTypeFields(typ ast.TypeExpr) []ir.TypeField {
 	}
 	fields := make([]ir.TypeField, len(tup.Fields))
 	for i, f := range tup.Fields {
-		fields[i] = ir.TypeField{Name: f.Name, Type: resolveTypeName(f.Type)}
+		fields[i] = ir.TypeField{
+			Name:     f.Name,
+			Type:     resolveTypeName(f.Type),
+			TypeName: typeNameOf(f.Type),
+		}
 	}
 	return fields
 }
@@ -135,6 +142,7 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 		cols[i] = ir.ColumnDef{
 			Name:       c.Name,
 			Type:       resolveTypeName(c.Type),
+			TypeName:   typeNameOf(c.Type),
 			PrimaryKey: c.PrimaryKey,
 			NotNull:    c.NotNull,
 			Unique:     c.Unique,

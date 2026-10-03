@@ -129,7 +129,7 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 			child(f)
 		}
 	case ir.TypeField:
-		line("TypeField name=%s type=%s", n.Name, n.Type)
+		line("TypeField name=%s type=%s type_name=%s", n.Name, n.Type, n.TypeName)
 	case *ir.CreateEnumStmt:
 		line("CreateEnumStmt name=%s", n.Name)
 		for _, m := range n.Members {
@@ -143,8 +143,8 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 			child(c)
 		}
 	case ir.ColumnDef:
-		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t",
-			n.Name, n.Type, n.PrimaryKey, n.NotNull, n.Unique)
+		line("ColumnDef name=%s type=%s type_name=%s primary_key=%t not_null=%t unique=%t",
+			n.Name, n.Type, n.TypeName, n.PrimaryKey, n.NotNull, n.Unique)
 	case *ir.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))
@@ -312,6 +312,8 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		}
 	case *ir.RowRef:
 		line("RowRef which=%s offset=%d names=%v type=%s", n.Which, n.Offset, n.Names, n.Type)
+	case *ir.EnumRef:
+		line("EnumRef enum_id=%d member=%s index=%d type=%s", n.EnumID, n.Member, n.Index, n.Type)
 
 	default:
 		line("UNHANDLED %T", node)

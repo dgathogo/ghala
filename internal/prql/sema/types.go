@@ -65,3 +65,13 @@ func resolveTypeName(typ ast.TypeExpr) ir.Type {
 	}
 	return ir.TypeUnknown
 }
+
+// typeNameOf returns the declared name of a named type expression, or the empty
+// string for any other type expression. It is carried across the seam so the
+// backend can resolve user-defined types by identity without re-parsing.
+func typeNameOf(typ ast.TypeExpr) string {
+	if named, ok := typ.(*ast.NamedType); ok {
+		return named.Name
+	}
+	return ""
+}

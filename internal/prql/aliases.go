@@ -1,153 +1,100 @@
 package prql
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/sema"
 )
 
-// Lexical tokens and positions.
+// Core execution interfaces re-exported from ir.
 type (
-	Token     = token.Token
-	TokenType = token.Type
-	Pos       = token.Pos
+	Statement = ir.Statement
+	Expr      = ir.Expr
 )
 
-// TokenType constants.
+// IR statement types re-exported from ir.
+type (
+	PipelineStmt    = ir.PipelineStmt
+	CreateTypeStmt  = ir.CreateTypeStmt
+	CreateEnumStmt  = ir.CreateEnumStmt
+	CreateTableStmt = ir.CreateTableStmt
+	CreateIndexStmt = ir.CreateIndexStmt
+	DropStmt        = ir.DropStmt
+	InsertStmt      = ir.InsertStmt
+	UpdateStmt      = ir.UpdateStmt
+	DeleteStmt      = ir.DeleteStmt
+	AdminStmt       = ir.AdminStmt
+)
+
+// IR structural and schema types re-exported from ir.
+type (
+	Pipeline   = ir.Pipeline
+	ColumnDef  = ir.ColumnDef
+	TypeField  = ir.TypeField
+	EnumMember = ir.EnumMember
+	EnumType   = ir.EnumType
+	Column     = ir.Column
+	Assignment = ir.Assignment
+	SortField  = ir.SortField
+	Relation   = ir.Relation
+)
+
+// IR expression types re-exported from ir.
+type (
+	Literal    = ir.Literal
+	ColumnRef  = ir.ColumnRef
+	Param      = ir.Param
+	Unary      = ir.Unary
+	Binary     = ir.Binary
+	IsNull     = ir.IsNull
+	Call       = ir.Call
+	CallArg    = ir.CallArg
+	FString    = ir.FString
+	Array      = ir.Array
+	Tuple      = ir.Tuple
+	TupleField = ir.TupleField
+	Range      = ir.Range
+	RowRef     = ir.RowRef
+	EnumRef    = ir.EnumRef
+)
+
+// IR transform types re-exported from ir.
+type (
+	Transform = ir.Transform
+	Select    = ir.Select
+	Filter    = ir.Filter
+	Derive    = ir.Derive
+	Take      = ir.Take
+	Sort      = ir.Sort
+	Join      = ir.Join
+)
+
+// IR abstract types and constants re-exported from ir.
+type Type = ir.Type
+
 const (
-	TokenEOF         = token.TokenEOF
-	TokenIllegal     = token.TokenIllegal
-	TokenNewline     = token.TokenNewline
-	TokenIdentifier  = token.TokenIdentifier
-	TokenKeyword     = token.TokenKeyword
-	TokenString      = token.TokenString
-	TokenNumber      = token.TokenNumber
-	TokenDate        = token.TokenDate
-	TokenQuotedIdent = token.TokenQuotedIdent
-	TokenParam       = token.TokenParam
-	TokenFString     = token.TokenFString
-	TokenSString     = token.TokenSString
-	TokenPipe        = token.TokenPipe
-	TokenLBrack      = token.TokenLBrack
-	TokenRBrack      = token.TokenRBrack
-	TokenLBrace      = token.TokenLBrace
-	TokenRBrace      = token.TokenRBrace
-	TokenLParen      = token.TokenLParen
-	TokenRParen      = token.TokenRParen
-	TokenColon       = token.TokenColon
-	TokenComma       = token.TokenComma
-	TokenDot         = token.TokenDot
-	TokenRange       = token.TokenRange
-	TokenEq          = token.TokenEq
-	TokenNeq         = token.TokenNeq
-	TokenLt          = token.TokenLt
-	TokenLte         = token.TokenLte
-	TokenGt          = token.TokenGt
-	TokenGte         = token.TokenGte
-	TokenAssign      = token.TokenAssign
-	TokenPlus        = token.TokenPlus
-	TokenMinus       = token.TokenMinus
-	TokenStar        = token.TokenStar
-	TokenSlash       = token.TokenSlash
-	TokenPercent     = token.TokenPercent
-	TokenIntDiv      = token.TokenIntDiv
-	TokenPow         = token.TokenPow
-	TokenAnd         = token.TokenAnd
-	TokenOr          = token.TokenOr
-	TokenNot         = token.TokenNot
-	TokenCoalesce    = token.TokenCoalesce
-	TokenRegex       = token.TokenRegex
-	TokenArrow       = token.TokenArrow
-	TokenFatArrow    = token.TokenFatArrow
+	TypeUnknown   = ir.TypeUnknown
+	TypeInt       = ir.TypeInt
+	TypeFloat     = ir.TypeFloat
+	TypeText      = ir.TypeText
+	TypeBool      = ir.TypeBool
+	TypeDate      = ir.TypeDate
+	TypeTime      = ir.TypeTime
+	TypeTimestamp = ir.TypeTimestamp
+	TypeArray     = ir.TypeArray
+	TypeTuple     = ir.TypeTuple
+	TypeRange     = ir.TypeRange
+	TypeNull      = ir.TypeNull
+	TypeUUID      = ir.TypeUUID
+	TypeJSON      = ir.TypeJSON
+	TypeEnum      = ir.TypeEnum
+	TypeComposite = ir.TypeComposite
 )
 
-// AST core interfaces.
-type (
-	Node      = ast.Node
-	Expr      = ast.Expr
-	Statement = ast.Statement
+// Sentinel errors re-exported from sema for backend callers.
+var (
+	ErrUnimplemented   = sema.ErrUnimplemented
+	ErrEnumMemberLimit = sema.ErrEnumMemberLimit
+	ErrUnknownField    = sema.ErrUnknownField
+	ErrFieldNotFound   = sema.ErrFieldNotFound
+	ErrColumnNotFound  = sema.ErrColumnNotFound
 )
-
-// AST expression nodes.
-type (
-	IdentExpr       = ast.IdentExpr
-	LiteralExpr     = ast.LiteralExpr
-	ParamExpr       = ast.ParamExpr
-	UnaryExpr       = ast.UnaryExpr
-	BinaryExpr      = ast.BinaryExpr
-	FieldAccessExpr = ast.FieldAccessExpr
-	CallExpr        = ast.CallExpr
-	CallArg         = ast.CallArg
-	FStringExpr     = ast.FStringExpr
-	FStringPart     = ast.FStringPart
-	SStringExpr     = ast.SStringExpr
-	ArrayExpr       = ast.ArrayExpr
-	TupleExpr       = ast.TupleExpr
-	TupleField      = ast.TupleField
-	RangeExpr       = ast.RangeExpr
-	CaseExpr        = ast.CaseExpr
-	CaseBranch      = ast.CaseBranch
-	IntoExpr        = ast.IntoExpr
-	FuncExpr        = ast.FuncExpr
-	FuncParam       = ast.FuncParam
-)
-
-// AST type expressions.
-type (
-	TypeExpr       = ast.TypeExpr
-	NamedType      = ast.NamedType
-	ArrayType      = ast.ArrayType
-	TupleType      = ast.TupleType
-	TypeField      = ast.TypeField
-	FuncType       = ast.FuncType
-	TypeAnnotation = ast.TypeAnnotation
-)
-
-// AST declaration nodes.
-type (
-	LetStmt      = ast.LetStmt
-	FuncStmt     = ast.FuncStmt
-	ModuleStmt   = ast.ModuleStmt
-	ImportStmt   = ast.ImportStmt
-	InternalStmt = ast.InternalStmt
-)
-
-// AST pipeline nodes.
-type (
-	PipelineStmt = ast.PipelineStmt
-	Assignment   = ast.Assignment
-)
-
-// AST DDL nodes.
-type (
-	CreateEnumStmt  = ast.CreateEnumStmt
-	EnumMember      = ast.EnumMember
-	CreateTypeStmt  = ast.CreateTypeStmt
-	ColumnDef       = ast.ColumnDef
-	CreateTableStmt = ast.CreateTableStmt
-	CreateIndexStmt = ast.CreateIndexStmt
-	DropTableStmt   = ast.DropTableStmt
-	DropIndexStmt   = ast.DropIndexStmt
-	DropTypeStmt    = ast.DropTypeStmt
-	DropEnumStmt    = ast.DropEnumStmt
-)
-
-// AST DML nodes.
-type (
-	RowValue   = ast.RowValue
-	InsertStmt = ast.InsertStmt
-	UpdateStmt = ast.UpdateStmt
-	DeleteStmt = ast.DeleteStmt
-)
-
-// AST administrative nodes.
-type (
-	CheckpointStmt = ast.CheckpointStmt
-	FlushStmt      = ast.FlushStmt
-	BeginStmt      = ast.BeginStmt
-	CommitStmt     = ast.CommitStmt
-	RollbackStmt   = ast.RollbackStmt
-)
-
-// ParseError records the position and description of a syntax error.
-type ParseError = parser.ParseError

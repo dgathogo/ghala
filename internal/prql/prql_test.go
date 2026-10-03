@@ -2,44 +2,39 @@ package prql
 
 import "testing"
 
-// TestFacadeEntryPoints exercises each public entry point through the facade,
-// confirming it delegates to the parser subpackage.
+// TestFacadeEntryPoints exercises each public entry point through the facade.
 func TestFacadeEntryPoints(t *testing.T) {
-	if _, err := ParseStatement("checkpoint"); err != nil {
-		t.Errorf("ParseStatement: %v", err)
+	stmts, err := ParseStatements("begin\ncommit")
+	if err != nil || len(stmts) != 2 {
+		t.Fatalf("ParseStatements: got %d statements, err %v", len(stmts), err)
 	}
-	if stmts, err := ParseStatements("begin\ncommit"); err != nil || len(stmts) != 2 {
-		t.Errorf("ParseStatements: got %d statements, err %v", len(stmts), err)
-	}
-	if _, err := ParsePipeline("from t | take 1"); err != nil {
-		t.Errorf("ParsePipeline: %v", err)
-	}
-	if _, err := ParseDDL("drop table t"); err != nil {
-		t.Errorf("ParseDDL: %v", err)
-	}
-	if _, err := ParseDML("insert t [ { id: 1 } ]"); err != nil {
-		t.Errorf("ParseDML: %v", err)
-	}
-	if _, err := ParseExpr("a == 1"); err != nil {
-		t.Errorf("ParseExpr: %v", err)
+
+	for _, s := range stmts {
+		lowered, err := Lower(s, nil)
+		if err != nil {
+			t.Fatalf("Lower: %v", err)
+		}
+		if _, ok := lowered.(*AdminStmt); !ok {
+			t.Errorf("Lower: got %T, want *AdminStmt", lowered)
+		}
 	}
 }
 
 // TestFacadeAliases confirms the re-exported type aliases resolve to the
-// underlying AST/token types.
+// underlying IR types.
 func TestFacadeAliases(t *testing.T) {
-	var e Expr = &IdentExpr{Name: "x"}
-	if e.Pos().Line != 0 {
-		t.Errorf("unexpected pos: %v", e.Pos())
+	e := Expr(&Literal{Value: 42, Type: TypeInt})
+	if lit, ok := e.(*Literal); !ok || lit.Value != 42 {
+		t.Errorf("Expr alias mismatch: %#v", e)
 	}
 
-	types := []TokenType{TokenNumber, TokenString}
-	if types[0].String() != "NUMBER" {
-		t.Errorf("TokenType alias: got %q", types[0].String())
+	s := Statement(&AdminStmt{Kind: "checkpoint"})
+	if admin, ok := s.(*AdminStmt); !ok || admin.Kind != "checkpoint" {
+		t.Errorf("Statement alias mismatch: %#v", s)
 	}
 
-	var s Statement = &CheckpointStmt{}
-	if s.Pos().Line != 0 {
-		t.Errorf("unexpected pos: %v", s.Pos())
+	tdef := ColumnDef{Name: "id", Type: TypeInt, PrimaryKey: true}
+	if tdef.Name != "id" || !tdef.PrimaryKey {
+		t.Errorf("unexpected ColumnDef: %#v", tdef)
 	}
 }

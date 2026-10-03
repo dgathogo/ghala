@@ -35,23 +35,13 @@ func FuzzFacade(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		input := string(data)
-		if stmt, err := ParseStatement(input); err == nil && stmt == nil {
-			t.Fatal("ParseStatement returned nil statement and nil error")
-		}
-		// ParseStatements may legitimately return a nil slice with a nil error
-		// when the input is only separators, so it is not nil-checked here.
-		_, _ = ParseStatements(input)
-		if stmt, err := ParsePipeline(input); err == nil && stmt == nil {
-			t.Fatal("ParsePipeline returned nil statement and nil error")
-		}
-		if stmt, err := ParseDDL(input); err == nil && stmt == nil {
-			t.Fatal("ParseDDL returned nil statement and nil error")
-		}
-		if stmt, err := ParseDML(input); err == nil && stmt == nil {
-			t.Fatal("ParseDML returned nil statement and nil error")
-		}
-		if expr, err := ParseExpr(input); err == nil && expr == nil {
-			t.Fatal("ParseExpr returned nil expression and nil error")
+		_, _ = Compile(input, nil)
+		_, _ = CompilePipeline(input, nil)
+		stmts, err := ParseStatements(input)
+		if err == nil {
+			for _, stmt := range stmts {
+				_, _ = Lower(stmt, nil)
+			}
 		}
 	})
 }

@@ -17,12 +17,17 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// SchemaProvider supplies the resolved schema of a named relation. The engine
-// adapts its catalog to this interface; the front-end never imports the catalog.
+// SchemaProvider supplies the resolved schema of a named relation and the
+// declared enum types. The engine adapts its catalog to this interface; the
+// front-end never imports the catalog.
 type SchemaProvider interface {
 	// Schema returns the columns of the named relation, or an error if the
 	// relation is unknown.
 	Schema(name string) ([]ir.Column, error)
+
+	// Enum returns a declared enum type by name. ok is false if the name is not
+	// a declared enum.
+	Enum(name string) (ir.EnumType, bool)
 }
 
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
@@ -706,6 +711,11 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveColumn(ex.Name)
 
 	case *ast.FieldAccessExpr:
+		if ref, ok, err := s.resolveEnumRef(ex); err != nil {
+			return nil, err
+		} else if ok {
+			return ref, nil
+		}
 		return s.resolveColumn(dottedPath(ex))
 
 	case *ast.UnaryExpr:
@@ -919,6 +929,27 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 		}
 	}
 	return resolveInColumns(s.columns, path, path, 0)
+}
+
+// resolveEnumRef resolves a dotted reference of the form `EnumType.member` to
+// an enum member value. It reports ok=false when the parent is not a declared
+// enum type, so the caller falls through to ordinary column resolution. A
+// declared enum whose member is unknown is a hard error.
+func (s *scope) resolveEnumRef(ex *ast.FieldAccessExpr) (ir.Expr, bool, error) {
+	parent, ok := ex.Parent.(*ast.IdentExpr)
+	if !ok || s.provider == nil {
+		return nil, false, nil
+	}
+	et, ok := s.provider.Enum(parent.Name)
+	if !ok {
+		return nil, false, nil
+	}
+	for i, m := range et.Members {
+		if strings.EqualFold(m.Name, ex.Field) {
+			return &ir.EnumRef{EnumID: et.ID, Member: m.Name, Index: i, Type: ir.TypeEnum}, true, nil
+		}
+	}
+	return nil, false, fmt.Errorf("%w: %q is not a member of enum %q", ErrFieldNotFound, ex.Field, parent.Name)
 }
 
 // rowRef builds a whole-row reference to cols, which begin at offset in the

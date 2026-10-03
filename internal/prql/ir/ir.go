@@ -267,11 +267,23 @@ type Range struct {
 
 // RowRef is a whole-row reference: PRQL's bare `this` / `that`. Offset is the
 // index of the first column in the active tuple and Names are the field names,
+// RowRef evaluates to the entire active tuple (this or that) as a tuple,
 // so the executor can materialize the row as a tuple value.
 type RowRef struct {
 	Which  string
 	Offset int
 	Names  []string
+	Type   Type
+}
+
+// EnumRef is a reference to a declared enum member, e.g. `UserRole.admin`.
+// EnumID is the enum type's opaque identity (assigned by the schema provider)
+// and Index is the member's position in declaration order; the backend maps
+// these to its concrete enum encoding. Member is retained for diagnostics.
+type EnumRef struct {
+	EnumID int
+	Member string
+	Index  int
 	Type   Type
 }
 
@@ -287,6 +299,7 @@ func (*Array) exprNode()     {}
 func (*Tuple) exprNode()     {}
 func (*Range) exprNode()     {}
 func (*RowRef) exprNode()    {}
+func (*EnumRef) exprNode()   {}
 
 // -------------------------------------------------------------------------
 // Statements
@@ -301,10 +314,13 @@ type PipelineStmt struct{ Pipeline *Pipeline }
 
 func (*PipelineStmt) statementNode() {}
 
-// TypeField is a resolved field of a composite type declaration.
+// TypeField is a resolved field of a composite type declaration. TypeName is
+// the declared type name as written (e.g. "text", "Address"); the backend maps
+// it to a concrete storage type.
 type TypeField struct {
-	Name string
-	Type Type
+	Name     string
+	Type     Type
+	TypeName string
 }
 
 // CreateTypeStmt is a resolved composite type declaration.
@@ -321,6 +337,14 @@ type EnumMember struct {
 	Value int64
 }
 
+// EnumType is a declared enum type as seen by the front-end: an opaque identity
+// and its ordered members. The schema provider supplies it; the front-end never
+// learns the storage encoding behind ID.
+type EnumType struct {
+	ID      int
+	Members []EnumMember
+}
+
 // CreateEnumStmt is a resolved enum declaration.
 type CreateEnumStmt struct {
 	Name    string
@@ -329,10 +353,13 @@ type CreateEnumStmt struct {
 
 func (*CreateEnumStmt) statementNode() {}
 
-// ColumnDef is a resolved column definition.
+// ColumnDef is a resolved column definition. TypeName is the declared type name
+// as written (e.g. "int", "UserRole"); the backend maps it to a concrete
+// storage type.
 type ColumnDef struct {
 	Name       string
 	Type       Type
+	TypeName   string
 	PrimaryKey bool
 	NotNull    bool
 	Unique     bool
