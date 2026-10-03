@@ -27,9 +27,9 @@ func TestEngine_CrashRecoveryMatrix(t *testing.T) {
 
 		ctx := context.Background()
 		_, err = db.Exec(ctx, `
-create enum Priority [ 'low', 'high' ]
-create type Coord [ lat: double, lon: double ]
-create table markers [ id: int64 primary_key, level: Priority, pos: Coord ]
+create enum Priority { low = 0, high = 1 }
+create type Coord { lat = float, lon = float }
+create table markers { id = int primary_key, level = Priority, pos = Coord }
 `)
 		if err != nil {
 			t.Fatalf("DDL failed: %v", err)
@@ -37,7 +37,7 @@ create table markers [ id: int64 primary_key, level: Priority, pos: Coord ]
 
 		_, err = db.Exec(ctx, `
 insert markers [
-  { id: 1, level: "high", pos.lat: 37.7749, pos.lon: -122.4194 }
+  { id = 1, level = "high", pos.lat = 37.7749, pos.lon = -122.4194 }
 ]
 `)
 		if err != nil {

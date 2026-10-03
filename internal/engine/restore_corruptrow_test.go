@@ -24,7 +24,7 @@ func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 		t.Fatalf("open failed: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, `create table plain [ id: int64 primary_key ]`); err != nil {
+	if _, err := db.Exec(ctx, `create table plain { id = int primary_key }`); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	tbl, ok := db.cat.GetTableByName("plain")

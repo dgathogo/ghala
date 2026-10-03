@@ -27,12 +27,12 @@ func TestScanStruct_WholeCompositeScan(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, err = db.Exec(`
-create type Address [ street: string, zip: int64 ]
-create table people [
-  id: int64,
-  name: string,
-  location: Address
-]
+create type Address { street = text, zip = int }
+create table people {
+  id = int,
+  name = text,
+  location = Address
+}
 `)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
@@ -40,7 +40,7 @@ create table people [
 
 	_, err = db.Exec(`
 insert people [
-  { id: 10, name: "Bob", location.street: "100 Broadway", location.zip: 10001 }
+  { id = 10, name = "Bob", location.street = "100 Broadway", location.zip = 10001 }
 ]
 `)
 	if err != nil {

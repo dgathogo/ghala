@@ -8,7 +8,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
@@ -39,7 +38,7 @@ func checkContext(ctx context.Context) error {
 // parsePipelineCached returns a parsed pipeline AST for the query text, reusing
 // a previously parsed AST when available. This skips tokenization and parsing
 // entirely for repeated queries (the dominant OLTP pattern).
-func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error) {
+func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) {
 	currentEpoch := uint64(0)
 	if db.cat != nil {
 		currentEpoch = db.cat.Epoch()
@@ -47,13 +46,13 @@ func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error
 
 	db.stmtCacheMu.RLock()
 	epochChanged := db.cachedCatalogEpoch != currentEpoch
-	stmt, ok := db.stmtCache[query]
+	p, ok := db.stmtCache[query]
 	db.stmtCacheMu.RUnlock()
 	if ok && !epochChanged {
-		return stmt, nil
+		return p, nil
 	}
 
-	stmt, err := prql.ParsePipeline(query)
+	p, err := prql.CompilePipeline(query, exec.NewSchemaProvider(db.provider, db.cat))
 	if err != nil {
 		return nil, err
 	}
@@ -61,24 +60,24 @@ func (db *Database) parsePipelineCached(query string) (*prql.PipelineStmt, error
 	db.stmtCacheMu.Lock()
 	if db.cachedCatalogEpoch != currentEpoch {
 		// Invalidate cache on catalog epoch change
-		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
-		db.stmtListCache = make(map[string][]prql.Statement, 64)
+		db.stmtCache = make(map[string]*prql.Pipeline, 64)
+		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
 		db.cachedCatalogEpoch = currentEpoch
 	}
 	if db.stmtCache == nil {
-		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
+		db.stmtCache = make(map[string]*prql.Pipeline, 64)
 	}
 	evictStmtCacheLocked(&db.stmtCache)
-	db.stmtCache[query] = stmt
+	db.stmtCache[query] = p
 	db.stmtCacheMu.Unlock()
 
-	return stmt, nil
+	return p, nil
 }
 
-// parseStatementsCached mirrors parsePipelineCached for ExecStatements inputs
+// parseStatementsCached mirrors compilePipelineCached for ExecStatements inputs
 // (DML, DDL, and admin statement lists). Parsed statements are read-only during
-// execution: expression evaluation only writes idempotent caches on AST nodes.
-func (db *Database) parseStatementsCached(query string) ([]prql.Statement, error) {
+// execution: lowering resolves them against the live catalog one at a time.
+func (db *Database) parseStatementsCached(query string) ([]prql.ParsedStatement, error) {
 	currentEpoch := uint64(0)
 	if db.cat != nil {
 		currentEpoch = db.cat.Epoch()
@@ -100,12 +99,12 @@ func (db *Database) parseStatementsCached(query string) ([]prql.Statement, error
 	db.stmtCacheMu.Lock()
 	if db.cachedCatalogEpoch != currentEpoch {
 		// Invalidate cache on catalog epoch change
-		db.stmtCache = make(map[string]*prql.PipelineStmt, 64)
-		db.stmtListCache = make(map[string][]prql.Statement, 64)
+		db.stmtCache = make(map[string]*prql.Pipeline, 64)
+		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
 		db.cachedCatalogEpoch = currentEpoch
 	}
 	if db.stmtListCache == nil {
-		db.stmtListCache = make(map[string][]prql.Statement, 64)
+		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
 	}
 	evictStmtCacheLocked(&db.stmtListCache)
 	db.stmtListCache[query] = stmts
@@ -135,12 +134,7 @@ func (db *Database) Query(ctx context.Context, query string, params ...any) (exe
 		return nil, err
 	}
 
-	stmt, err := db.parsePipelineCached(query)
-	if err != nil {
-		return nil, err
-	}
-
-	p, err := sema.Resolve(stmt, exec.NewSchemaProvider(db.provider, db.cat))
+	p, err := db.compilePipelineCached(query)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "table not found") {
 			return nil, ErrTableNotFound
@@ -182,12 +176,20 @@ func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query str
 		return 0, err
 	}
 
+	// Lower each statement against the live catalog immediately before
+	// executing it, so DDL from an earlier statement is visible to the schema
+	// resolution of a later one.
+	schema := exec.NewSchemaProvider(db.provider, db.cat)
 	var totalAffected int64
 	for _, stmt := range stmts {
 		if err := checkContext(ctx); err != nil {
 			return 0, err
 		}
-		affected, err := db.executeSingleStmt(activeTx, stmt, params)
+		lowered, err := prql.Lower(stmt, schema)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := db.executeSingleStmt(activeTx, lowered, params)
 		if err != nil {
 			return 0, err
 		}
@@ -246,7 +248,10 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		cols := make([]string, len(s.Columns))
 		colMetas := make([]exec.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
-			typeID, _ := exec.ResolveTypeID(db.cat, col.Type)
+			typeID, err := exec.ResolveTypeID(db.cat, col.Type, col.TypeName)
+			if err != nil {
+				return 0, err
+			}
 			var enumValues []string
 			if et, ok := db.cat.GetEnumTypeByID(typeID); ok {
 				enumValues = et.Values
@@ -275,8 +280,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.provider.addTable(s.Name, newTable)
 		return 0, nil
 
-	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt,
-		*prql.DropTableStmt, *prql.DropIndexStmt, *prql.DropTypeStmt, *prql.DropEnumStmt:
+	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt, *prql.DropStmt:
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
@@ -284,7 +288,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			catSnap := db.cat.Snapshot()
 			var droppedRoot uint32
 			var droppedIndexPages []uint32
-			if drop, ok := s.(*prql.DropTableStmt); ok {
+			if drop, ok := s.(*prql.DropStmt); ok && drop.Kind == "table" {
 				if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
 					droppedRoot = tbl.RootPageID
 				}
@@ -295,16 +299,17 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				currentTx.onRollback = append(currentTx.onRollback, func() {
 					db.mu.Lock()
 					defer db.mu.Unlock()
+					db.cat.Restore(catSnap)
 					if tbl, err := db.provider.GetTable(tblName); err == nil && tbl != nil {
 						tbl.WriteLock()
+						delete(tbl.IndexTrees, idxName)
 						kept := tbl.Indexes[:0]
 						for _, im := range tbl.Indexes {
-							if !strings.EqualFold(im.Name, idxName) {
+							if im.Name != idxName {
 								kept = append(kept, im)
 							}
 						}
 						tbl.Indexes = kept
-						delete(tbl.IndexTrees, idxName)
 						tbl.WriteUnlock()
 					}
 				})
@@ -324,7 +329,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 
 		droppedPage := uint32(0)
 		var droppedName string
-		if drop, ok := s.(*prql.DropTableStmt); ok {
+		if drop, ok := s.(*prql.DropStmt); ok && drop.Kind == "table" {
 			if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
 				droppedPage = tbl.RootPageID
 				droppedName = drop.Name
@@ -444,7 +449,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(sema.SourceName(&s.Source)); err == nil {
+			if tbl, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
 				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
 				tbl.ReadUnlock()
@@ -475,7 +480,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(sema.SourceName(&s.Source)); err == nil {
+			if tbl, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
 				tbl.ReadLock()
 				orig := copyRows(tbl.Rows)
 				tbl.ReadUnlock()
@@ -501,62 +506,68 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.maybeCheckpointSweep(false)
 		return res, nil
 
-	case *prql.CheckpointStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-		if db.checkpointer != nil {
-			if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
-				return 0, err
+	case *prql.AdminStmt:
+		switch s.Kind {
+		case "checkpoint":
+			db.mu.Lock()
+			defer db.mu.Unlock()
+			if db.checkpointer != nil {
+				if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
+					return 0, err
+				}
+				db.sweepOrphans()
+				return 0, nil
 			}
-			db.sweepOrphans()
+			if db.walWriter != nil {
+				if err := db.walWriter.Sync(); err != nil {
+					return 0, err
+				}
+			}
 			return 0, nil
-		}
-		if db.walWriter != nil {
-			if err := db.walWriter.Sync(); err != nil {
+
+		case "flush":
+			db.mu.Lock()
+			defer db.mu.Unlock()
+			return 0, nil
+
+		case "begin":
+			db.mu.Lock()
+			defer db.mu.Unlock()
+			if currentTx != nil {
+				return 0, errors.New("transaction already active")
+			}
+			newTx, err := db.beginTxWithID(db.nextTxID.Add(1))
+			if err != nil {
 				return 0, err
 			}
-		}
-		return 0, nil
+			if activeTx != nil {
+				*activeTx = newTx
+			}
+			return 0, nil
 
-	case *prql.FlushStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-		return 0, nil
-
-	case *prql.BeginStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-		if currentTx != nil {
-			return 0, errors.New("transaction already active")
-		}
-		newTx, err := db.beginTxWithID(db.nextTxID.Add(1))
-		if err != nil {
+		case "commit":
+			if currentTx == nil {
+				return 0, errors.New("no active transaction to commit")
+			}
+			err := currentTx.Commit()
+			if activeTx != nil {
+				*activeTx = nil
+			}
 			return 0, err
-		}
-		if activeTx != nil {
-			*activeTx = newTx
-		}
-		return 0, nil
 
-	case *prql.CommitStmt:
-		if currentTx == nil {
-			return 0, errors.New("no active transaction to commit")
-		}
-		err := currentTx.Commit()
-		if activeTx != nil {
-			*activeTx = nil
-		}
-		return 0, err
+		case "rollback":
+			if currentTx == nil {
+				return 0, errors.New("no active transaction to rollback")
+			}
+			err := currentTx.Rollback()
+			if activeTx != nil {
+				*activeTx = nil
+			}
+			return 0, err
 
-	case *prql.RollbackStmt:
-		if currentTx == nil {
-			return 0, errors.New("no active transaction to rollback")
+		default:
+			return 0, errors.New("unsupported admin statement")
 		}
-		err := currentTx.Rollback()
-		if activeTx != nil {
-			*activeTx = nil
-		}
-		return 0, err
 
 	default:
 		return 0, errors.New("cannot execute query with Exec, use Query instead")

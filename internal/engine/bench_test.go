@@ -23,7 +23,7 @@ func BenchmarkEngine_ExecInsert(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, err = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	_, err = db.Exec(ctx, "create table users { id = int, name = text }")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func BenchmarkEngine_QueryPipeline(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, _ = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	_, _ = db.Exec(ctx, "create table users { id = int, name = text }")
 	_, _ = db.Exec(ctx, `insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
 
 	b.ResetTimer()
@@ -91,7 +91,7 @@ func BenchmarkEngine_TxCommit(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, _ = db.Exec(ctx, "create table ledger [ id: int64, val: string ]")
+	_, _ = db.Exec(ctx, "create table ledger { id = int, val = text }")
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -125,7 +125,7 @@ func BenchmarkEngine_TxRollback(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, _ = db.Exec(ctx, "create table ledger [ id: int64, val: string ]")
+	_, _ = db.Exec(ctx, "create table ledger { id = int, val = text }")
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -159,7 +159,7 @@ func BenchmarkEngine_SessionLifecycle(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, _ = db.Exec(ctx, "create table items [ id: int64 ]")
+	_, _ = db.Exec(ctx, "create table items { id = int }")
 	_, _ = db.Exec(ctx, "insert items [ { id: 1 } ]")
 
 	b.ResetTimer()
@@ -189,7 +189,7 @@ func BenchmarkEngine_MemoryMode(b *testing.B) {
 	}()
 
 	ctx := context.Background()
-	_, _ = db.Exec(ctx, "create table fast [ id: int64, name: string ]")
+	_, _ = db.Exec(ctx, "create table fast { id = int, name = text }")
 
 	b.ResetTimer()
 	b.ReportAllocs()

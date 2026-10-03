@@ -27,13 +27,13 @@ func TestCompatibility_Blobs(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table blob_test [ id: int64 primary_key, bar: blob ]`)
+	_, err = db.Exec(`create table blob_test { id = int primary_key, bar = text }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
-	blob := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-	_, err = db.Exec(`insert blob_test [ { id: $1, bar: $2 } ]`, int64(0), blob)
+	blob := []byte("0123456789abcdef")
+	_, err = db.Exec(`insert blob_test [ { id = $1, bar = $2 } ]`, int64(0), string(blob))
 	if err != nil {
 		t.Fatalf("insert blob failed: %v", err)
 	}
@@ -71,12 +71,12 @@ func TestCompatibility_ManyQueryRow(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table users [ id: int64 primary_key, name: string ]`)
+	_, err = db.Exec(`create table users { id = int primary_key, name = text }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
-	_, err = db.Exec(`insert users [ { id: $1, name: $2 } ]`, int64(1), "bob")
+	_, err = db.Exec(`insert users [ { id = $1, name = $2 } ]`, int64(1), "bob")
 	if err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestCompatibility_TxQuery(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table items [ id: int64 primary_key, name: string ]`)
+	_, err = db.Exec(`create table items { id = int primary_key, name = text }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestCompatibility_TxQuery(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.Exec(`insert items [ { id: $1, name: $2 } ]`, int64(1), "bob")
+	_, err = tx.Exec(`insert items [ { id = $1, name = $2 } ]`, int64(1), "bob")
 	if err != nil {
 		t.Fatalf("tx.Exec insert failed: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestCompatibility_ConcurrentPreparedStmt(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table counter [ count: int64 ]`)
+	_, err = db.Exec(`create table counter { count = int }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestCompatibility_ConcurrentPreparedStmt(t *testing.T) {
 	}
 	defer func() { _ = sel.Close() }()
 
-	ins, err := db.Prepare(`insert counter [ { count: $1 } ]`)
+	ins, err := db.Prepare(`insert counter [ { count = $1 } ]`)
 	if err != nil {
 		t.Fatalf("prepare insert failed: %v", err)
 	}
@@ -245,14 +245,14 @@ func TestCompatibility_NullTypesAndValuer(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table null_test [ id: int64 primary_key, title: string, count: int64, flag: bool ]`)
+	_, err = db.Exec(`create table null_test { id = int primary_key, title = text, count = int, flag = bool }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
 	// 1. Insert non-null record
 	_, err = db.Exec(
-		`insert null_test [ { id: $1, title: $2, count: $3, flag: $4 } ]`,
+		`insert null_test [ { id = $1, title = $2, count = $3, flag = $4 } ]`,
 		int64(1),
 		sql.NullString{String: "valid title", Valid: true},
 		sql.NullInt64{Int64: 42, Valid: true},
@@ -264,7 +264,7 @@ func TestCompatibility_NullTypesAndValuer(t *testing.T) {
 
 	// 2. Insert null record using driver.Valuer (Valid: false)
 	_, err = db.Exec(
-		`insert null_test [ { id: $1, title: $2, count: $3, flag: $4 } ]`,
+		`insert null_test [ { id = $1, title = $2, count = $3, flag = $4 } ]`,
 		int64(2),
 		sql.NullString{Valid: false},
 		sql.NullInt64{Valid: false},
@@ -336,7 +336,7 @@ func TestCompatibility_ContextCancellation(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table logs [ id: int64 primary_key, message: string ]`)
+	_, err = db.Exec(`create table logs { id = int primary_key, message = text }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -345,7 +345,7 @@ func TestCompatibility_ContextCancellation(t *testing.T) {
 	ctxCanceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err = db.ExecContext(ctxCanceled, `insert logs [ { id: 1, message: "canceled" } ]`)
+	_, err = db.ExecContext(ctxCanceled, `insert logs [ { id = 1, message = "canceled" } ]`)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled for ExecContext, got: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestCompatibility_EmptyResultSetAndErrNoRows(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table items [ id: int64 primary_key, val: string ]`)
+	_, err = db.Exec(`create table items { id = int primary_key, val = text }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -427,13 +427,13 @@ func TestCompatibility_EarlyRowsClose(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table numbers [ n: int64 ]`)
+	_, err = db.Exec(`create table numbers { n = int }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
 	for i := range 20 {
-		_, err = db.Exec(`insert numbers [ { n: $1 } ]`, int64(i))
+		_, err = db.Exec(`insert numbers [ { n = $1 } ]`, int64(i))
 		if err != nil {
 			t.Fatalf("insert failed: %v", err)
 		}
@@ -483,7 +483,7 @@ func TestCompatibility_SingleConnectionPool(t *testing.T) {
 
 	db.SetMaxOpenConns(1)
 
-	_, err = db.Exec(`create table ledger [ id: int64 primary_key, amount: int64 ]`)
+	_, err = db.Exec(`create table ledger { id = int primary_key, amount = int }`)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -493,7 +493,7 @@ func TestCompatibility_SingleConnectionPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tx1 begin failed: %v", err)
 	}
-	_, err = tx1.Exec(`insert ledger [ { id: 1, amount: 100 } ]`)
+	_, err = tx1.Exec(`insert ledger [ { id = 1, amount = 100 } ]`)
 	if err != nil {
 		t.Fatalf("tx1 insert failed: %v", err)
 	}
@@ -506,7 +506,7 @@ func TestCompatibility_SingleConnectionPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tx2 begin failed: %v", err)
 	}
-	_, err = tx2.Exec(`insert ledger [ { id: 2, amount: 200 } ]`)
+	_, err = tx2.Exec(`insert ledger [ { id = 2, amount = 200 } ]`)
 	if err != nil {
 		t.Fatalf("tx2 insert failed: %v", err)
 	}

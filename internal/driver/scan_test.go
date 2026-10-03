@@ -28,12 +28,12 @@ func TestScanStructNested(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, err = db.Exec(`
-create table users [
-  id: int64,
-  name: string,
-  street: string,
-  zip: int64
-]
+create table users {
+  id = int,
+  name = text,
+  street = text,
+  zip = int
+}
 `)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
@@ -41,7 +41,7 @@ create table users [
 
 	_, err = db.Exec(`
 insert users [
-  { id: 1, name: "Alice", street: "742 Evergreen Terr", zip: 97477 }
+  { id = 1, name = "Alice", street = "742 Evergreen Terr", zip = 97477 }
 ]
 `)
 	if err != nil {
@@ -83,8 +83,8 @@ func TestScanStructErrors(t *testing.T) {
 	db, _ := sql.Open("zenith", filepath.Join(tmpDir, "dummy.zdb"))
 	defer func() { _ = db.Close() }()
 
-	_, _ = db.Exec(`create table t [ a: int ]`)
-	_, _ = db.Exec(`insert t [ { a: 1 } ]`)
+	_, _ = db.Exec(`create table t { a = int }`)
+	_, _ = db.Exec(`insert t [ { a = 1 } ]`)
 	rows, _ := db.Query(`from t | select { a }`)
 	defer func() { _ = rows.Close() }()
 

@@ -37,19 +37,19 @@ func TestGoldenE2E_ReadmeWorkflow(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, err = db.Exec(`
-create enum UserRole [ 'admin', 'member', 'guest' ]
+create enum UserRole { admin = 0, member = 1, guest = 2 }
 
-create type Address [
-  street: string,
-  zip: int64
-]
+create type Address {
+  street = text,
+  zip = int
+}
 
-create table users [
-  id: int64 primary_key,
-  name: string not_null,
-  role: UserRole,
-  location: Address
-]
+create table users {
+  id = int primary_key,
+  name = text not_null,
+  role = UserRole,
+  location = Address
+}
 `)
 	if err != nil {
 		t.Fatalf("DDL execution failed: %v", err)
@@ -60,7 +60,7 @@ create table users [
 	// 2. Insert record using positional parameters and dotted syntax
 	_, err = db.ExecContext(ctx, `
 insert users [
-  { id: $1, name: "Jane Doe", role: "admin", location.street: "123 Main St", location.zip: 95110 }
+  { id = $1, name = "Jane Doe", role = "admin", location.street = "123 Main St", location.zip = 95110 }
 ]
 `, 1)
 	if err != nil {
@@ -70,7 +70,7 @@ insert users [
 	// 3. Strict enum validation: inserting non-declared variant must fail
 	_, err = db.ExecContext(ctx, `
 insert users [
-  { id: 2, name: "Bad Variant", role: "superadmin", location.street: "456 Side St", location.zip: 95110 }
+  { id = 2, name = "Bad Variant", role = "superadmin", location.street = "456 Side St", location.zip = 95110 }
 ]
 `)
 	if !errors.Is(err, ErrInvalidEnumLabel) {

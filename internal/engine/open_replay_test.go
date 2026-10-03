@@ -26,7 +26,7 @@ func TestOpen_FailsLoudWhenWALReplayFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(context.Background(), `create table t1 [ id: int64 primary_key ]`); err != nil {
+	if _, err := db.Exec(context.Background(), `create table t1 { id = int primary_key }`); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if err := db.Close(); err != nil {
@@ -64,7 +64,7 @@ func TestOpen_TableCreatedEmptyReopens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table t1 [ id: int64 primary_key ]`); err != nil {
+	if _, err := db.Exec(ctx, `create table t1 { id = int primary_key }`); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	tbl, err := db.provider.GetTable("t1")

@@ -27,7 +27,7 @@ func TestEngineLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Create table
-	_, err = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	_, err = db.Exec(ctx, "create table users { id = int, name = text }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestEngineTransactionRollback(t *testing.T) {
 
 	ctx := context.Background()
 
-	_, err = db.Exec(ctx, "create table accounts [ id: int64, balance: int64 ]")
+	_, err = db.Exec(ctx, "create table accounts { id = int, balance = int }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -186,22 +186,22 @@ func TestEngineDDLAndDML(t *testing.T) {
 	ctx := context.Background()
 
 	// DDL statements: enum, type, table, index
-	_, err = db.Exec(ctx, "create enum Role [ 'admin', 'user' ]")
+	_, err = db.Exec(ctx, "create enum Role { admin = 0, user = 1 }")
 	if err != nil {
 		t.Fatalf("create enum failed: %v", err)
 	}
-	_, err = db.Exec(ctx, "create type Address [ street: string, zip: int64 ]")
+	_, err = db.Exec(ctx, "create type Address { street = text, zip = int }")
 	if err != nil {
 		t.Fatalf("create type failed: %v", err)
 	}
 	_, err = db.Exec(
 		ctx,
-		"create table members [ id: int64 primary_key, name: string, status: string ]",
+		"create table members { id = int primary_key, name = text, status = text }",
 	)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	_, err = db.Exec(ctx, "create index idx_members_name on members [ name ]")
+	_, err = db.Exec(ctx, "create index idx_members_name on members { name }")
 	if err != nil {
 		t.Fatalf("create index failed: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestEngineAdminAndStatements(t *testing.T) {
 
 	// PRQL begin / commit statements
 	var txPtr *Tx
-	_, err = db.ExecStatements(ctx, &txPtr, "create table test_tx [ id: int64 ]", nil)
+	_, err = db.ExecStatements(ctx, &txPtr, "create table test_tx { id = int }", nil)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestEngineSessionAndRows(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err = sess.Exec(ctx, "create table test_session [ id: int64, val: string ]", nil)
+	_, err = sess.Exec(ctx, "create table test_session { id = int, val = text }", nil)
 	if err != nil {
 		t.Fatalf("Exec failed: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestEngine_RowsSurviveRestart(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	_, err = db.Exec(ctx, "create table users { id = int, name = text }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}

@@ -31,7 +31,7 @@ func TestTxWAL_DropRollbackSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open 1 failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table items_a [ id: int64 primary_key, name: varchar ]`); err != nil {
+	if _, err := db.Exec(ctx, `create table items_a { id = int primary_key, name = text }`); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert items_a [ { id: 1, name: "kept" } ]`); err != nil {
@@ -88,7 +88,7 @@ func TestTxWAL_CreateRollbackStaysAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `create table ghost_tbl [ id: int64 primary_key ]`); err != nil {
+	if _, err := tx.Exec(ctx, `create table ghost_tbl { id = int primary_key }`); err != nil {
 		t.Fatalf("create in tx failed: %v", err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -118,7 +118,7 @@ func TestTxWAL_InsertRollbackLeavesNoGhosts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open 1 failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table items [ id: int64 primary_key ]`); err != nil {
+	if _, err := db.Exec(ctx, `create table items { id = int primary_key }`); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert items [ { id: 1 } ]`); err != nil {
@@ -175,7 +175,7 @@ func TestTxWAL_MixedRollbackCommitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `create table ghost [ id: int64 primary_key ]`); err != nil {
+	if _, err := tx.Exec(ctx, `create table ghost { id = int primary_key }`); err != nil {
 		t.Fatalf("create in tx failed: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `insert ghost [ { id: 1 } ]`); err != nil {
@@ -211,7 +211,7 @@ func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `create table kept [ id: int64 primary_key, name: varchar ]`); err != nil {
+	if _, err := tx.Exec(ctx, `create table kept { id = int primary_key, name = text }`); err != nil {
 		t.Fatalf("create in tx failed: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `insert kept [ { id: 1, name: "committed" } ]`); err != nil {

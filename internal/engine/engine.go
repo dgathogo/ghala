@@ -357,8 +357,8 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		header:         headerRef,
 		nextUserPageID: watermark,
 		orphans:        newOrphanRegistry(),
-		stmtCache:      make(map[string]*prql.PipelineStmt, 64),
-		stmtListCache:  make(map[string][]prql.Statement, 64),
+		stmtCache:      make(map[string]*prql.Pipeline, 64),
+		stmtListCache:  make(map[string][]prql.ParsedStatement, 64),
 	}
 	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
 		db.orphans.Orphan(pg)
@@ -411,16 +411,15 @@ type Database struct {
 	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
 	orphans *orphanRegistry
 
-	// stmtCache caches parsed PRQL pipeline ASTs keyed by query text,
-	// avoiding repeated lexing/parsing for hot queries. AST nodes are
-	// immutable during plan construction (caches on nodes are idempotent),
-	// so sharing a parsed statement across executions is safe.
+	// stmtCache caches resolved IR pipelines keyed by query text, avoiding
+	// repeated lexing, parsing, and semantic resolution for hot queries. The
+	// cache is invalidated whenever the catalog epoch advances.
 	stmtCacheMu sync.RWMutex
-	stmtCache   map[string]*prql.PipelineStmt
+	stmtCache   map[string]*prql.Pipeline
 
 	// stmtListCache mirrors stmtCache for ExecStatements inputs (DML, DDL,
-	// and admin statement lists).
-	stmtListCache map[string][]prql.Statement
+	// and admin statement lists), caching parsed statements.
+	stmtListCache map[string][]prql.ParsedStatement
 
 	cachedCatalogEpoch uint64
 }

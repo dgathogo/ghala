@@ -35,8 +35,8 @@ func TestNamedValueChecker_IntegrationProbes(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, err = db.Exec(`
-create type Address [ street: string, zip: int64 ]
-create table accounts [ id: int64 primary_key, location: Address ]
+create type Address { street = text, zip = int }
+create table accounts { id = int primary_key, location = Address }
 `)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
@@ -46,13 +46,13 @@ create table accounts [ id: int64 primary_key, location: Address ]
 
 	// 1. Plain struct param
 	pAddr := plainAddress{Street: "Market St", Zip: 94103}
-	_, err = db.ExecContext(ctx, "insert accounts [ { id: 1, location: $1 } ]", pAddr)
+	_, err = db.ExecContext(ctx, "insert accounts [ { id = 1, location = $1 } ]", pAddr)
 	if err != nil {
 		t.Fatalf("insert struct failed: %v", err)
 	}
 
 	// 2. Pointer to struct param
-	_, err = db.ExecContext(ctx, "insert accounts [ { id: 2, location: $1 } ]", &pAddr)
+	_, err = db.ExecContext(ctx, "insert accounts [ { id = 2, location = $1 } ]", &pAddr)
 	if err != nil {
 		t.Fatalf("insert pointer to struct failed: %v", err)
 	}

@@ -41,7 +41,7 @@ func TestMemoryMode_Lifecycle(t *testing.T) {
 func runMemoryModeLifecycle(db *Database) error {
 	ctx := context.Background()
 
-	if _, err := db.Exec(ctx, "create table users [ id: int64, name: string ]"); err != nil {
+	if _, err := db.Exec(ctx, "create table users { id = int, name = text }"); err != nil {
 		return fmt.Errorf("create table: %w", err)
 	}
 	if _, err := db.Exec(

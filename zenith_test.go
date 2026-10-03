@@ -21,18 +21,18 @@ func TestZenith_RootOpenAndScan(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec("create table accounts [ id: int64 primary_key, email: string ]")
+	_, err = db.Exec("create table accounts { id = int primary_key, email = text }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
-	_, err = db.Exec(`insert accounts [ { id: 1, email: "user@example.com" } ]`)
+	_, err = db.Exec(`insert accounts [ { id = 1, email = "user@example.com" } ]`)
 	if err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
 
 	// Constraint violation test
-	_, err = db.Exec(`insert accounts [ { id: 1, email: "dup@example.com" } ]`)
+	_, err = db.Exec(`insert accounts [ { id = 1, email = "dup@example.com" } ]`)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation, got: %v", err)
 	}

@@ -58,9 +58,9 @@ func TestDriverExecutePRQL(t *testing.T) {
 
 	// 1. DDL: Create enum, type, table
 	_, err = db.Exec(`
-create enum UserRole [ 'admin', 'member' ]
-create type Address [ street: string, zip: int64 ]
-create table users [ id: int64 primary_key, name: string not_null, role: UserRole, location: Address ]
+create enum UserRole { admin = 0, member = 1 }
+create type Address { street = text, zip = int }
+create table users { id = int primary_key, name = text not_null, role = UserRole, location = Address }
 `)
 	if err != nil {
 		t.Fatalf("exec DDL error: %v", err)
@@ -139,7 +139,7 @@ func TestDriverTransactions(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table items [ id: int64, val: string ]`)
+	_, err = db.Exec(`create table items { id = int, val = text }`)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
 	}
@@ -201,10 +201,10 @@ func TestDriverPreparedStatements(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, _ = db.Exec(`create table users [ id: int64, name: string ]`)
+	_, _ = db.Exec(`create table users { id = int, name = text }`)
 
 	// 1. Prepared Exec
-	stmt, err := db.Prepare(`insert users [ { id: $1, name: $2 } ]`)
+	stmt, err := db.Prepare(`insert users [ { id = $1, name = $2 } ]`)
 	if err != nil {
 		t.Fatalf("prepare exec error: %v", err)
 	}
@@ -248,8 +248,8 @@ func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, _ = db.Exec(`create table users [ id: int64, name: string ]`)
-	_, _ = db.Exec(`insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
+	_, _ = db.Exec(`create table users { id = int, name = text }`)
+	_, _ = db.Exec(`insert users [ { id = 1, name = "Alice" }, { id = 2, name = "Bob" } ]`)
 
 	// Transaction updating Alice and deleting Bob, then rolling back
 	tx, err := db.Begin()
@@ -257,7 +257,7 @@ func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 		t.Fatalf("begin error: %v", err)
 	}
 
-	_, err = tx.Exec(`from users | filter id == 1 | update { name: "Alice Modified" }`)
+	_, err = tx.Exec(`from users | filter id == 1 | update { name = "Alice Modified" }`)
 	if err != nil {
 		t.Fatalf("tx update error: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestDriverErrors(t *testing.T) {
 
 	// 2. Operation on closed database
 	_ = db.Close()
-	_, err = db.Exec(`create table t [ id: int ]`)
+	_, err = db.Exec(`create table t { id = int }`)
 	if err == nil {
 		t.Error("expected error operating on closed database")
 	}
@@ -415,7 +415,7 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table logs [ id: int64, msg: string ]`)
+	_, err = db.Exec(`create table logs { id = int, msg = text }`)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
 	}
@@ -462,7 +462,7 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table accounts [ id: int64 primary_key, email: string not_null ]`)
+	_, err = db.Exec(`create table accounts { id = int primary_key, email = text not_null }`)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
 	}
@@ -511,7 +511,7 @@ func TestDriverAdminStatements(t *testing.T) {
 	}
 
 	// Create table
-	if _, err := db.Exec("create table t [ id: int64 ]"); err != nil {
+	if _, err := db.Exec("create table t { id = int }"); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
@@ -543,7 +543,7 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open 1 failed: %v", err)
 		}
-		_, err = db.Exec(`create table products [ id: int64 primary_key, title: string not_null ]`)
+		_, err = db.Exec(`create table products { id = int primary_key, title = text not_null }`)
 		if err != nil {
 			_ = db.Close()
 			t.Fatalf("create table failed: %v", err)
@@ -589,7 +589,7 @@ func TestDriver_CheckpointerIntegration(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec("create table items [ id: int64 ]")
+	_, err = db.Exec("create table items { id = int }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec("create table entries [ id: int64, label: string ]")
+	_, err = db.Exec("create table entries { id = int, label = text }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}

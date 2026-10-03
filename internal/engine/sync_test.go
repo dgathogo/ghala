@@ -46,7 +46,7 @@ func TestCommitFsyncsWAL(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "create table t [ id: int64 ]"); err != nil {
+	if _, err := db.Exec(ctx, "create table t { id = int }"); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 

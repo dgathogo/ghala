@@ -27,12 +27,12 @@ func TestEngine_TransactionalDDL(t *testing.T) {
 	}
 
 	// 2. Execute DDL in transaction: create type, create table
-	_, err = tx.Exec(ctx, "create type Coordinates [ lat: double, lon: double ]")
+	_, err = tx.Exec(ctx, "create type Coordinates { lat = float, lon = float }")
 	if err != nil {
 		t.Fatalf("create type in tx failed: %v", err)
 	}
 
-	_, err = tx.Exec(ctx, "create table places [ id: int64, pos: Coordinates ]")
+	_, err = tx.Exec(ctx, "create table places { id = int, pos = Coordinates }")
 	if err != nil {
 		t.Fatalf("create table in tx failed: %v", err)
 	}

@@ -24,7 +24,7 @@ func TestEngine_CatalogEpochCacheInvalidation(t *testing.T) {
 	initialEpoch := db.cat.Epoch()
 
 	// 1. DDL: Create table
-	_, err = db.Exec(ctx, "create table users [ id: int64, name: string ]")
+	_, err = db.Exec(ctx, "create table users { id = int, name = text }")
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestEngine_CatalogEpochCacheInvalidation(t *testing.T) {
 	}
 
 	// 3. DDL: Create enum -> epoch increases, cache is cleared on next parse
-	_, err = db.Exec(ctx, "create enum UserRole [ 'admin', 'user' ]")
+	_, err = db.Exec(ctx, "create enum UserRole { admin = 0, user = 1 }")
 	if err != nil {
 		t.Fatalf("create enum failed: %v", err)
 	}

@@ -33,11 +33,11 @@ func TestScanStruct_NullsPointersAndUnexported(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	_, err = db.Exec(`
-create type Address [ street: string, zip: int64 ]
-create table entries [
-  id: int64 primary_key,
-  location: Address
-]
+create type Address { street = text, zip = int }
+create table entries {
+  id = int primary_key,
+  location = Address
+}
 `)
 	if err != nil {
 		t.Fatalf("create table error: %v", err)
@@ -46,8 +46,8 @@ create table entries [
 	// 1. Insert row with present composite and row with null composite
 	_, err = db.Exec(`
 insert entries [
-  { id: 1, location.street: "Main St", location.zip: 94105 },
-  { id: 2 }
+  { id = 1, location.street = "Main St", location.zip = 94105 },
+  { id = 2 }
 ]
 `)
 	if err != nil {

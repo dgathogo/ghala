@@ -39,7 +39,7 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 	}
 	if _, err := db.Exec(
 		ctx,
-		`create table users [ id: int64 primary_key, email: varchar ]`,
+		`create table users { id = int primary_key, email = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 	]`); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
+	if _, err := db.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create unique index failed: %v", err)
 	}
 
@@ -116,7 +116,7 @@ func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	if _, err := db.Exec(
 		ctx,
-		`create table users [ id: int64 primary_key, email: varchar ]`,
+		`create table users { id = int primary_key, email = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 		t.Fatalf("insert failed: %v", err)
 	}
 
-	buildErr := `create unique index idx_email on users [ email ]`
+	buildErr := `create unique index idx_email on users { email }`
 	if _, err := db.Exec(ctx, buildErr); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected duplicate build to fail with constraint violation, got %v", err)
 	}
@@ -157,7 +157,7 @@ func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	if _, err := db.Exec(
 		ctx,
-		`create table users [ id: int64 primary_key, email: varchar ]`,
+		`create table users { id = int primary_key, email = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
+	if _, err := db.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create unique index failed: %v", err)
 	}
 
@@ -210,7 +210,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	}
 	if _, err := db.Exec(
 		ctx,
-		`create table users [ id: int64 primary_key, email: varchar ]`,
+		`create table users { id = int primary_key, email = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
+	if _, err := tx.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create index in tx failed: %v", err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -246,7 +246,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin 2 failed: %v", err)
 	}
-	if _, err := tx2.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
+	if _, err := tx2.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create index in tx 2 failed: %v", err)
 	}
 	if err := tx2.Commit(); err != nil {
@@ -289,7 +289,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 	}
 	if _, err := db.Exec(
 		ctx,
-		`create table big [ id: int64 primary_key, tag: varchar ]`,
+		`create table big { id = int primary_key, tag = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 	}
 
 	// Unique index over the varchar tags: 500 keys overflow a single leaf page.
-	if _, err := db.Exec(ctx, `create unique index idx_tag on big [ tag ]`); err != nil {
+	if _, err := db.Exec(ctx, `create unique index idx_tag on big { tag }`); err != nil {
 		t.Fatalf("create index failed: %v", err)
 	}
 	big.ReadLock()
@@ -459,7 +459,7 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table big [ id: int64 primary_key, tag: varchar ]`); err != nil {
+	if _, err := db.Exec(ctx, `create table big { id = int primary_key, tag = text }`); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 
@@ -540,14 +540,14 @@ func TestDropIndex_RemovesEnforcement(t *testing.T) {
 	}
 	if _, err := db.Exec(
 		ctx,
-		`create table users [ id: int64 primary_key, email: varchar ]`,
+		`create table users { id = int primary_key, email = text }`,
 	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `insert users [ { id: 1, email: "a@x" } ]`); err != nil {
+	if _, err := db.Exec(ctx, `insert users [ { id = 1, email = "a@x" } ]`); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create unique index idx_email on users [ email ]`); err != nil {
+	if _, err := db.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create unique index failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `drop index idx_email`); err != nil {

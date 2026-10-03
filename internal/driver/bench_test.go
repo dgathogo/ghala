@@ -16,7 +16,7 @@ func BenchmarkDriverExec(b *testing.B) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create table users [ id: int64, name: string ]`)
+	_, err = db.Exec(`create table users { id = int, name = text }`)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func BenchmarkDriverQuery(b *testing.B) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, _ = db.Exec(`create table users [ id: int64, name: string ]`)
-	_, _ = db.Exec(`insert users [ { id: 1, name: "Alice" } ]`)
+	_, _ = db.Exec(`create table users { id = int, name = text }`)
+	_, _ = db.Exec(`insert users [ { id = 1, name = "Alice" } ]`)
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -73,15 +73,15 @@ func BenchmarkDriverScanStruct(b *testing.B) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(`create type Address [ street: string, zip: int64 ]`)
+	_, err = db.Exec(`create type Address { street = text, zip = int }`)
 	if err != nil {
 		b.Fatal(err)
 	}
-	_, err = db.Exec(`create table users [ id: int64, name: string, location: Address ]`)
+	_, err = db.Exec(`create table users { id = int, name = text, location = Address }`)
 	if err != nil {
 		b.Fatal(err)
 	}
-	_, err = db.Exec(`insert users [ { id: 1, name: "Alice", location.street: "Main St", location.zip: 94105 } ]`)
+	_, err = db.Exec(`insert users [ { id = 1, name = "Alice", location.street = "Main St", location.zip = 94105 } ]`)
 	if err != nil {
 		b.Fatal(err)
 	}
