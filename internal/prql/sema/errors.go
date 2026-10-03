@@ -11,6 +11,10 @@ var (
 	// the engine runs.
 	ErrUnimplemented = errors.New("prql: not implemented")
 
+	// ErrEnumMemberLimit indicates an enum declaration with more members than the
+	// storage encoding can address.
+	ErrEnumMemberLimit = errors.New("sema: enum member limit exceeded")
+
 	// ErrUnknownFunction indicates a call to a name that is not a stdlib function.
 	ErrUnknownFunction = errors.New("sema: unknown function")
 

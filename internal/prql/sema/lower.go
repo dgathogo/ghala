@@ -109,7 +109,17 @@ func lowerTypeFields(typ ast.TypeExpr) []ir.TypeField {
 	return fields
 }
 
+// maxEnumMembers is the hard bound on enum size. Enum values are stored as
+// 16-bit indices, so a declaration cannot exceed the addressable range.
+const maxEnumMembers = 1000
+
 func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
+	if !st.Create {
+		return nil, unimplemented("bare enum declarations")
+	}
+	if len(st.Members) > maxEnumMembers {
+		return nil, fmt.Errorf("%w: %d members, maximum is %d", ErrEnumMemberLimit, len(st.Members), maxEnumMembers)
+	}
 	members := make([]ir.EnumMember, len(st.Members))
 	for i, m := range st.Members {
 		members[i] = ir.EnumMember{Name: m.Name, Value: m.Value}
