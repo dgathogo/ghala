@@ -13,6 +13,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -20,7 +21,7 @@ import (
 // DMLExecutor executes insert, pipelined update, and pipelined delete against table storage.
 // DMLExecutor executes insert, update, and delete statements.
 type DMLExecutor struct {
-	Provider  TableProvider
+	Provider  table.Provider
 	WALWriter *wal.Writer
 	TxID      uint32
 
@@ -36,7 +37,7 @@ type DMLExecutor struct {
 }
 
 // NewDMLExecutor creates a DMLExecutor.
-func NewDMLExecutor(provider TableProvider, w *wal.Writer, txID uint32) *DMLExecutor {
+func NewDMLExecutor(provider table.Provider, w *wal.Writer, txID uint32) *DMLExecutor {
 	return &DMLExecutor{
 		Provider:  provider,
 		WALWriter: w,
@@ -79,12 +80,12 @@ func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error)
 // indexKeyForValues encodes the index key an index sees for the given row.
 // ok is false for NULL values, which indexes exclude by contract.
 func indexKeyForValues(
-	table *TableData,
+	tbl *table.Table,
 	cat *catalog.Catalog,
-	idx IndexMeta,
+	idx table.IndexMeta,
 	row []any,
 ) ([]byte, bool, error) {
-	val, meta, err := ResolveIndexedValue(table, row, idx.Column, cat)
+	val, meta, err := ResolveIndexedValue(tbl, row, idx.Column, cat)
 	if err != nil {
 		return nil, false, err
 	}
@@ -97,16 +98,16 @@ func indexKeyForValues(
 // tree keeps its page chain and allocator, so a rebuild that outgrows the
 // chain still splits cleanly.
 func rebuildIndexTree(
-	table *TableData,
+	tbl *table.Table,
 	cat *catalog.Catalog,
-	idx IndexMeta,
+	idx table.IndexMeta,
 	tree *index.Tree,
 ) error {
 	if err := tree.Clear(); err != nil {
 		return err
 	}
-	for i, row := range table.Rows {
-		key, ok, err := indexKeyForValues(table, cat, idx, row)
+	for i, row := range tbl.Rows {
+		key, ok, err := indexKeyForValues(tbl, cat, idx, row)
 		if err != nil || !ok {
 			continue
 		}
@@ -121,11 +122,11 @@ type insertTarget struct {
 	colIdx    int
 	parentIdx int
 	fieldID   catalog.FieldID
-	meta      ColumnMeta
+	meta      table.ColumnMeta
 }
 
 func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64, error) {
-	table, err := e.Provider.GetTable(stmt.Table)
+	tbl, err := e.Provider.GetTable(stmt.Table)
 	if err != nil {
 		return 0, err
 	}
@@ -134,16 +135,16 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	for j, colName := range stmt.Columns {
 		// Direct column match first (handles bare columns as well as flattened names).
 		colIdx := -1
-		for i, col := range table.Schema {
+		for i, col := range tbl.Schema {
 			if strings.EqualFold(col, colName) {
 				colIdx = i
 				break
 			}
 		}
 		if colIdx >= 0 {
-			var meta ColumnMeta
-			if colIdx < len(table.ColumnMeta) {
-				meta = table.ColumnMeta[colIdx]
+			var meta table.ColumnMeta
+			if colIdx < len(tbl.ColumnMeta) {
+				meta = tbl.ColumnMeta[colIdx]
 			}
 			targets[j] = insertTarget{
 				colIdx:    colIdx,
@@ -159,7 +160,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			leafName := parts[1]
 
 			parentIdx := -1
-			for i, col := range table.Schema {
+			for i, col := range tbl.Schema {
 				if strings.EqualFold(col, parentName) {
 					parentIdx = i
 					break
@@ -169,9 +170,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
 			}
 
-			var meta ColumnMeta
-			if parentIdx < len(table.ColumnMeta) {
-				meta = table.ColumnMeta[parentIdx]
+			var meta table.ColumnMeta
+			if parentIdx < len(tbl.ColumnMeta) {
+				meta = tbl.ColumnMeta[parentIdx]
 			}
 			var fid catalog.FieldID
 			for _, f := range meta.CompositeFields {
@@ -204,7 +205,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	var newRows [][]any
 
 	for _, row := range stmt.Rows {
-		rowSlice := make([]any, len(table.Schema))
+		rowSlice := make([]any, len(tbl.Schema))
 		for j, expr := range row {
 			if expr == nil {
 				continue
@@ -235,13 +236,13 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 
 		// Enforce schema constraints and type validation if column metadata is configured
-		for i, colName := range table.Schema {
+		for i, colName := range tbl.Schema {
 			val := rowSlice[i]
-			var meta ColumnMeta
-			if i < len(table.ColumnMeta) {
-				meta = table.ColumnMeta[i]
+			var meta table.ColumnMeta
+			if i < len(tbl.ColumnMeta) {
+				meta = tbl.ColumnMeta[i]
 			} else {
-				meta = ColumnMeta{Name: colName, IsNullable: true}
+				meta = table.ColumnMeta{Name: colName, IsNullable: true}
 			}
 
 			convertedVal, err := ValidateAndConvertValue(meta, val)
@@ -254,10 +255,10 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			isPrimary := meta.IsPrimary
 			if isPrimary {
 				// Check against existing rows
-				table.ReadLock()
-				for _, existingRow := range table.Rows {
+				tbl.ReadLock()
+				for _, existingRow := range tbl.Rows {
 					if i < len(existingRow) && compareValues(existingRow[i], val) == 0 {
-						table.ReadUnlock()
+						tbl.ReadUnlock()
 						return 0, fmt.Errorf(
 							"%w: duplicate primary key value %v for column %q",
 							ErrConstraintViolation,
@@ -266,7 +267,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 						)
 					}
 				}
-				table.ReadUnlock()
+				tbl.ReadUnlock()
 
 				// Check against prior rows in this batch
 				for _, priorRow := range newRows {
@@ -285,20 +286,20 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		newRows = append(newRows, rowSlice)
 	}
 
-	table.WriteLock()
+	tbl.WriteLock()
 	// Unique validation against live indexes before any mutation.
 	for _, r := range newRows {
-		for _, idx := range table.Indexes {
+		for _, idx := range tbl.Indexes {
 			if !idx.IsUnique {
 				continue
 			}
-			tree := table.IndexTrees[idx.Name]
+			tree := tbl.IndexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
-			key, ok, kerr := indexKeyForValues(table, e.Catalog, idx, r)
+			key, ok, kerr := indexKeyForValues(tbl, e.Catalog, idx, r)
 			if kerr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, kerr
 			}
 			if !ok {
@@ -306,11 +307,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 			ids, lerr := tree.LookupAll(key)
 			if lerr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, lerr
 			}
 			if len(ids) > 0 {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, fmt.Errorf(
 					"%w: duplicate value for unique index %q",
 					ErrConstraintViolation,
@@ -324,56 +325,56 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	// overflow. Each touched page is framed so WAL replay restores it.
 	payloads := make([][]byte, 0, len(newRows))
 	for _, r := range newRows {
-		payload, err := serializeRow(table, r)
+		payload, err := serializeRow(tbl, r)
 		if err != nil {
-			table.WriteUnlock()
+			tbl.WriteUnlock()
 			return 0, err
 		}
 		payloads = append(payloads, payload)
 	}
-	touched, err := table.heapAppendPayloads(payloads)
+	touched, err := tbl.AppendPayloads(payloads)
 	if err != nil {
-		table.WriteUnlock()
+		tbl.WriteUnlock()
 		return 0, err
 	}
 	// The appended rows land at indices len(Rows)..len(Rows)+n-1; capture the
 	// base BEFORE the append (evaluate-before-append) so key maintenance
 	// assigns each row its 1-based position.
-	firstNew := len(table.Rows)
-	table.Rows = append(table.Rows, newRows...)
+	firstNew := len(tbl.Rows)
+	tbl.Rows = append(tbl.Rows, newRows...)
 
 	// Key maintenance for the appended rows.
 	for i := range newRows {
 		rowID := page.RowID(uint64(firstNew + i + 1))
-		for _, idx := range table.Indexes {
-			tree := table.IndexTrees[idx.Name]
+		for _, idx := range tbl.Indexes {
+			tree := tbl.IndexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
-			key, ok, kerr := indexKeyForValues(table, e.Catalog, idx, newRows[i])
+			key, ok, kerr := indexKeyForValues(tbl, e.Catalog, idx, newRows[i])
 			if kerr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, kerr
 			}
 			if !ok {
 				continue
 			}
 			if ierr := tree.Insert(key, rowID); ierr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, ierr
 			}
 		}
 	}
 	inserted := int64(len(newRows))
-	table.WriteUnlock()
+	tbl.WriteUnlock()
 
 	if e.WALWriter != nil {
 		for _, pos := range touched {
-			sp := table.Heaps[pos]
+			sp := tbl.Heaps[pos]
 			frame := wal.NewFrame(
 				0,
 				e.TxID,
-				page.ID(table.HeapIDs[pos]),
+				page.ID(tbl.HeapIDs[pos]),
 				wal.FrameTypePageWrite,
 				page.PageSize,
 			)
@@ -397,14 +398,14 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
-	table, err := e.Provider.GetTable(p.Source)
+	tbl, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
 
 	// Validate target column names
 	for _, assign := range stmt.Assignments {
-		if !columnExists(table.Schema, assign.Name) {
+		if !columnExists(tbl.Schema, assign.Name) {
 			return 0, fmt.Errorf("column %q not found in table %q", assign.Name, p.Source)
 		}
 	}
@@ -442,7 +443,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		}
 
 		rowIDVal := uint64(tup.RowID)
-		if rowIDVal == 0 || rowIDVal > uint64(len(table.Rows)) || rowIDVal > math.MaxInt {
+		if rowIDVal == 0 || rowIDVal > uint64(len(tbl.Rows)) || rowIDVal > math.MaxInt {
 			continue
 		}
 		rowIdx := int(rowIDVal) - 1
@@ -450,7 +451,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		evalCtx.Tuple = tup
 		for _, assign := range resolvedAssigns {
 			colIdx := -1
-			for i, col := range table.Schema {
+			for i, col := range tbl.Schema {
 				if strings.EqualFold(col, assign.Name) {
 					colIdx = i
 					break
@@ -461,11 +462,11 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				if err != nil {
 					return 0, err
 				}
-				var meta ColumnMeta
-				if colIdx < len(table.ColumnMeta) {
-					meta = table.ColumnMeta[colIdx]
+				var meta table.ColumnMeta
+				if colIdx < len(tbl.ColumnMeta) {
+					meta = tbl.ColumnMeta[colIdx]
 				} else {
-					meta = ColumnMeta{Name: assign.Name, IsNullable: true}
+					meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
 				}
 				convertedVal, err := ValidateAndConvertUpdateValue(meta, newVal)
 				if err != nil {
@@ -480,7 +481,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		updated++
 	}
 
-	table.WriteLock()
+	tbl.WriteLock()
 	// Surgical index key maintenance: capture old values before mutation,
 	// validate unique conflicts before any change, then apply key changes
 	// after the row mutation. Row positions are stable under update.
@@ -494,27 +495,27 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 	var keyChanges []keyChange
 	for _, cu := range cellUpdates {
-		if cu.rowIdx >= len(table.Rows) || cu.colIdx >= len(table.Schema) {
+		if cu.rowIdx >= len(tbl.Rows) || cu.colIdx >= len(tbl.Schema) {
 			continue
 		}
-		for _, idx := range table.Indexes {
-			if !strings.EqualFold(idx.Column, table.Schema[cu.colIdx]) {
+		for _, idx := range tbl.Indexes {
+			if !strings.EqualFold(idx.Column, tbl.Schema[cu.colIdx]) {
 				continue
 			}
-			tree := table.IndexTrees[idx.Name]
+			tree := tbl.IndexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
-			oldKey, oldOK, oerr := indexKeyForValues(table, e.Catalog, idx, table.Rows[cu.rowIdx])
+			oldKey, oldOK, oerr := indexKeyForValues(tbl, e.Catalog, idx, tbl.Rows[cu.rowIdx])
 			if oerr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, oerr
 			}
-			newRow := append([]any(nil), table.Rows[cu.rowIdx]...)
+			newRow := append([]any(nil), tbl.Rows[cu.rowIdx]...)
 			newRow[cu.colIdx] = cu.newVal
-			newKey, newOK, nerr := indexKeyForValues(table, e.Catalog, idx, newRow)
+			newKey, newOK, nerr := indexKeyForValues(tbl, e.Catalog, idx, newRow)
 			if nerr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, nerr
 			}
 			rowID := page.RowID(uint64(cu.rowIdx + 1))
@@ -528,7 +529,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 						}
 					}
 					if conflict {
-						table.WriteUnlock()
+						tbl.WriteUnlock()
 						return 0, fmt.Errorf(
 							"%w: duplicate value for unique index %q",
 							ErrConstraintViolation,
@@ -549,14 +550,14 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 
 	for _, cu := range cellUpdates {
-		if cu.rowIdx < len(table.Rows) {
+		if cu.rowIdx < len(tbl.Rows) {
 			// If target column is composite and partial composite update is provided, preserve other leaves
-			targetMeta := ColumnMeta{}
-			if cu.colIdx < len(table.ColumnMeta) {
-				targetMeta = table.ColumnMeta[cu.colIdx]
+			targetMeta := table.ColumnMeta{}
+			if cu.colIdx < len(tbl.ColumnMeta) {
+				targetMeta = tbl.ColumnMeta[cu.colIdx]
 			}
 			if len(targetMeta.CompositeFields) > 0 {
-				oldComp, okOld := table.Rows[cu.rowIdx][cu.colIdx].(*CompositeValue)
+				oldComp, okOld := tbl.Rows[cu.rowIdx][cu.colIdx].(*CompositeValue)
 				newComp, okNew := cu.newVal.(*CompositeValue)
 				if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
 					merged := &CompositeValue{
@@ -569,54 +570,54 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 					for fid, v := range newComp.Fields {
 						merged.Fields[fid] = v
 					}
-					table.Rows[cu.rowIdx][cu.colIdx] = merged
+					tbl.Rows[cu.rowIdx][cu.colIdx] = merged
 					continue
 				}
 			}
-			table.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
+			tbl.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
 		}
 	}
-	payloads := make([][]byte, 0, len(table.Rows))
-	for _, r := range table.Rows {
-		payload, err := serializeRow(table, r)
+	payloads := make([][]byte, 0, len(tbl.Rows))
+	for _, r := range tbl.Rows {
+		payload, err := serializeRow(tbl, r)
 		if err != nil {
-			table.WriteUnlock()
+			tbl.WriteUnlock()
 			return 0, err
 		}
 		payloads = append(payloads, payload)
 	}
-	if err := table.heapReplaceAll(payloads); err != nil {
-		table.WriteUnlock()
+	if err := tbl.ReplaceAll(payloads); err != nil {
+		tbl.WriteUnlock()
 		return 0, err
 	}
 
 	// Apply surgical key changes captured before the mutation.
 	for _, kc := range keyChanges {
-		tree := table.IndexTrees[kc.idxName]
+		tree := tbl.IndexTrees[kc.idxName]
 		if tree == nil {
 			continue
 		}
 		if kc.oldOK {
 			if err := tree.Delete(kc.oldKey); err != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, err
 			}
 		}
 		if kc.newOK {
 			if ierr := tree.Insert(kc.newKey, kc.rowID); ierr != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, ierr
 			}
 		}
 	}
-	table.WriteUnlock()
+	tbl.WriteUnlock()
 
 	if e.WALWriter != nil {
-		for i, sp := range table.Heaps {
+		for i, sp := range tbl.Heaps {
 			frame := wal.NewFrame(
 				0,
 				e.TxID,
-				page.ID(table.HeapIDs[i]),
+				page.ID(tbl.HeapIDs[i]),
 				wal.FrameTypePageWrite,
 				page.PageSize,
 			)
@@ -640,31 +641,31 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 
 func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
-	table, err := e.Provider.GetTable(p.Source)
+	tbl, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
 
 	// Unconditional delete
 	if len(p.Transforms) == 0 {
-		table.WriteLock()
-		deleted := int64(len(table.Rows))
-		table.Rows = nil
-		if err := table.heapReplaceAll(nil); err != nil {
-			table.WriteUnlock()
+		tbl.WriteLock()
+		deleted := int64(len(tbl.Rows))
+		tbl.Rows = nil
+		if err := tbl.ReplaceAll(nil); err != nil {
+			tbl.WriteUnlock()
 			return 0, err
 		}
-		for name := range table.IndexTrees {
-			old := table.IndexTrees[name]
-			table.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
+		for name := range tbl.IndexTrees {
+			old := tbl.IndexTrees[name]
+			tbl.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
 		}
-		table.WriteUnlock()
+		tbl.WriteUnlock()
 		if e.WALWriter != nil {
-			for i, sp := range table.Heaps {
+			for i, sp := range tbl.Heaps {
 				frame := wal.NewFrame(
 					0,
 					e.TxID,
-					page.ID(table.HeapIDs[i]),
+					page.ID(tbl.HeapIDs[i]),
 					wal.FrameTypePageWrite,
 					page.PageSize,
 				)
@@ -707,60 +708,60 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 			return 0, err
 		}
 		rowIDVal := uint64(tup.RowID)
-		if rowIDVal > 0 && rowIDVal <= uint64(len(table.Rows)) && rowIDVal <= math.MaxInt {
+		if rowIDVal > 0 && rowIDVal <= uint64(len(tbl.Rows)) && rowIDVal <= math.MaxInt {
 			rowIdx := int(rowIDVal) - 1
 			toDelete[rowIdx] = true
 		}
 	}
 
-	table.WriteLock()
+	tbl.WriteLock()
 	var newRows [][]any
-	for i, r := range table.Rows {
+	for i, r := range tbl.Rows {
 		if !toDelete[i] {
 			newRows = append(newRows, r)
 		}
 	}
 	deleted := int64(len(toDelete))
-	table.Rows = newRows
+	tbl.Rows = newRows
 	payloads := make([][]byte, 0, len(newRows))
 	for _, r := range newRows {
-		payload, err := serializeRow(table, r)
+		payload, err := serializeRow(tbl, r)
 		if err != nil {
-			table.WriteUnlock()
+			tbl.WriteUnlock()
 			return 0, err
 		}
 		payloads = append(payloads, payload)
 	}
-	if err := table.heapReplaceAll(payloads); err != nil {
-		table.WriteUnlock()
+	if err := tbl.ReplaceAll(payloads); err != nil {
+		tbl.WriteUnlock()
 		return 0, err
 	}
 	// Delete compaction shifts row positions, so index trees are rebuilt
 	// rather than surgically maintained.
-	for _, idx := range table.Indexes {
-		if table.IndexTrees == nil {
+	for _, idx := range tbl.Indexes {
+		if tbl.IndexTrees == nil {
 			break
 		}
-		if _, live := table.IndexTrees[idx.Name]; live {
+		if _, live := tbl.IndexTrees[idx.Name]; live {
 			if err := rebuildIndexTree(
-				table,
+				tbl,
 				e.Catalog,
 				idx,
-				table.IndexTrees[idx.Name],
+				tbl.IndexTrees[idx.Name],
 			); err != nil {
-				table.WriteUnlock()
+				tbl.WriteUnlock()
 				return 0, err
 			}
 		}
 	}
-	table.WriteUnlock()
+	tbl.WriteUnlock()
 
 	if e.WALWriter != nil {
-		for i, sp := range table.Heaps {
+		for i, sp := range tbl.Heaps {
 			frame := wal.NewFrame(
 				0,
 				e.TxID,
-				page.ID(table.HeapIDs[i]),
+				page.ID(tbl.HeapIDs[i]),
 				wal.FrameTypePageWrite,
 				page.PageSize,
 			)
@@ -787,7 +788,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 // the page images that reach disk must not retain uncommitted slots. A row
 // that fails re-serialization was serialized successfully at write time, so
 // failure here is a corruption signal, not a normal path.
-func (t *TableData) RebuildPage() {
+func RebuildPage(t *table.Table) {
 	payloads := make([][]byte, 0, len(t.Rows))
 	for _, r := range t.Rows {
 		payload, err := serializeRow(t, r)
@@ -797,20 +798,20 @@ func (t *TableData) RebuildPage() {
 		}
 		payloads = append(payloads, payload)
 	}
-	if err := t.heapReplaceAll(payloads); err != nil {
+	if err := t.ReplaceAll(payloads); err != nil {
 		telemetry.Default.RecordError()
 	}
 }
 
-func serializeRow(table *TableData, values []any) ([]byte, error) {
+func serializeRow(tbl *table.Table, values []any) ([]byte, error) {
 	// Preallocate exact physical capacity: composites expand to one leaf per
 	// declared field, scalars contribute one leaf each. serializeRow runs per
 	// row on insert/update/delete, so per-row growth reallocations add up.
 	leafCap := len(values)
 	parentCap := 0
-	if len(table.ColumnMeta) == len(values) {
+	if len(tbl.ColumnMeta) == len(values) {
 		leafCap = 0
-		for _, cm := range table.ColumnMeta {
+		for _, cm := range tbl.ColumnMeta {
 			if len(cm.CompositeFields) > 0 {
 				leafCap += len(cm.CompositeFields)
 				parentCap++
@@ -826,12 +827,12 @@ func serializeRow(table *TableData, values []any) ([]byte, error) {
 		parentNulls = make([]bool, 0, parentCap)
 	}
 
-	if len(table.ColumnMeta) == len(values) {
+	if len(tbl.ColumnMeta) == len(values) {
 		for i, val := range values {
-			if i >= len(table.ColumnMeta) {
+			if i >= len(tbl.ColumnMeta) {
 				break
 			}
-			cm := table.ColumnMeta[i]
+			cm := tbl.ColumnMeta[i]
 
 			// Composite columns flatten into one physical leaf per declared field,
 			// in declaration order. A NULL parent contributes NULL leaves plus a

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -13,7 +14,7 @@ import (
 
 func setupDMLCatalog() *MockTableProvider {
 	return &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": {
 				Schema: []string{"id", "name", "age", "status", "location.zip"},
 				Rows: [][]any{

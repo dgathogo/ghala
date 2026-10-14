@@ -11,6 +11,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // ResolveIndexedValue resolves the value and column metadata an index on
@@ -18,15 +19,20 @@ import (
 // dotted leaf path into a composite column ("location.zip"). The returned
 // metadata describes the leaf so key encoding is typed correctly; cat (may be
 // nil) supplies declared enum values for composite enum leaves.
-func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catalog.Catalog) (any, ColumnMeta, error) {
+func ResolveIndexedValue(
+	tbl *table.Table,
+	row []any,
+	colPath string,
+	cat *catalog.Catalog,
+) (any, table.ColumnMeta, error) {
 	if !strings.Contains(colPath, ".") {
-		for i, col := range table.Schema {
+		for i, col := range tbl.Schema {
 			if strings.EqualFold(col, colPath) {
-				var meta ColumnMeta
-				if i < len(table.ColumnMeta) {
-					meta = table.ColumnMeta[i]
+				var meta table.ColumnMeta
+				if i < len(tbl.ColumnMeta) {
+					meta = tbl.ColumnMeta[i]
 				} else {
-					meta = ColumnMeta{Name: col, IsNullable: true}
+					meta = table.ColumnMeta{Name: col, IsNullable: true}
 				}
 				var val any
 				if i < len(row) {
@@ -35,21 +41,21 @@ func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catal
 				return val, meta, nil
 			}
 		}
-		return nil, ColumnMeta{}, fmt.Errorf("column %q not found in table %q", colPath, table.Schema)
+		return nil, table.ColumnMeta{}, fmt.Errorf("column %q not found in table %q", colPath, tbl.Schema)
 	}
 
 	parts := strings.SplitN(colPath, ".", 2)
 	parentName, leafName := parts[0], parts[1]
-	for i, col := range table.Schema {
+	for i, col := range tbl.Schema {
 		if !strings.EqualFold(col, parentName) {
 			continue
 		}
-		var meta ColumnMeta
-		if i < len(table.ColumnMeta) {
-			meta = table.ColumnMeta[i]
+		var meta table.ColumnMeta
+		if i < len(tbl.ColumnMeta) {
+			meta = tbl.ColumnMeta[i]
 		}
 		if len(meta.CompositeFields) == 0 {
-			return nil, ColumnMeta{}, fmt.Errorf("column %q is not composite", parentName)
+			return nil, table.ColumnMeta{}, fmt.Errorf("column %q is not composite", parentName)
 		}
 		cv, _ := row[i].(*CompositeValue)
 		if cv == nil || cv.Null {
@@ -57,7 +63,7 @@ func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catal
 		}
 		for _, f := range meta.CompositeFields {
 			if strings.EqualFold(f.Name, leafName) {
-				leafMeta := ColumnMeta{
+				leafMeta := table.ColumnMeta{
 					Name:       colPath,
 					TypeID:     f.TypeID,
 					IsNullable: !f.NotNull,
@@ -70,9 +76,9 @@ func ResolveIndexedValue(table *TableData, row []any, colPath string, cat *catal
 				return cv.Fields[f.ID], leafMeta, nil
 			}
 		}
-		return nil, ColumnMeta{}, fmt.Errorf("field %q not found in composite %q", leafName, parentName)
+		return nil, table.ColumnMeta{}, fmt.Errorf("field %q not found in composite %q", leafName, parentName)
 	}
-	return nil, ColumnMeta{}, fmt.Errorf("column %q not found in table %q", parentName, table.Schema)
+	return nil, table.ColumnMeta{}, fmt.Errorf("column %q not found in table %q", parentName, tbl.Schema)
 }
 
 // IndexScanOperator retrieves tuples by index lookup on an indexed column.
@@ -82,8 +88,8 @@ type IndexScanOperator struct {
 	Ref       *ir.ColumnRef
 	Op        token.Type
 	TargetVal any
-	table     *TableData
-	colMeta   ColumnMeta
+	table     *table.Table
+	colMeta   table.ColumnMeta
 	matching  []*Tuple
 	cursor    int
 }
@@ -95,7 +101,7 @@ func NewIndexScanOperator(
 	ref *ir.ColumnRef,
 	op token.Type,
 	targetVal any,
-	table *TableData,
+	tbl *table.Table,
 ) *IndexScanOperator {
 	return &IndexScanOperator{
 		TableName: tableName,
@@ -103,7 +109,7 @@ func NewIndexScanOperator(
 		Ref:       ref,
 		Op:        op,
 		TargetVal: targetVal,
-		table:     table,
+		table:     tbl,
 	}
 }
 
@@ -158,7 +164,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 // resolveMeta computes the column metadata that types key encoding, walking the
 // resolved path into composite fields for dotted references.
 func (op *IndexScanOperator) resolveMeta() {
-	op.colMeta = ColumnMeta{Name: op.Ref.Name, IsNullable: true}
+	op.colMeta = table.ColumnMeta{Name: op.Ref.Name, IsNullable: true}
 	if op.Ref.Index < 0 || op.Ref.Index >= len(op.table.ColumnMeta) {
 		return
 	}
@@ -167,7 +173,7 @@ func (op *IndexScanOperator) resolveMeta() {
 		found := false
 		for _, f := range meta.CompositeFields {
 			if int(f.ID) == fid {
-				meta = ColumnMeta{Name: op.Ref.Name, TypeID: f.TypeID, IsNullable: !f.NotNull}
+				meta = table.ColumnMeta{Name: op.Ref.Name, TypeID: f.TypeID, IsNullable: !f.NotNull}
 				found = true
 				break
 			}
@@ -249,7 +255,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 // second return means the tree cannot serve this target (NULL, or a value
 // whose type has no encoding for this column) and the caller must fall back
 // to the full scan.
-func indexKeyForTarget(meta ColumnMeta, val any) ([]byte, bool) {
+func indexKeyForTarget(meta table.ColumnMeta, val any) ([]byte, bool) {
 	key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), val)
 	if err != nil || !ok {
 		return nil, false
@@ -281,15 +287,15 @@ func (op *IndexScanOperator) Schema() []string {
 	return op.table.Schema
 }
 
-// FindMatchingIndex returns an IndexMeta if the column is indexed.
-func FindMatchingIndex(table *TableData, column string) (IndexMeta, bool) {
-	if table == nil {
-		return IndexMeta{}, false
+// FindMatchingIndex returns the index metadata if the column is indexed.
+func FindMatchingIndex(tbl *table.Table, column string) (table.IndexMeta, bool) {
+	if tbl == nil {
+		return table.IndexMeta{}, false
 	}
-	for _, idx := range table.Indexes {
+	for _, idx := range tbl.Indexes {
 		if strings.EqualFold(idx.Column, column) {
 			return idx, true
 		}
 	}
-	return IndexMeta{}, false
+	return table.IndexMeta{}, false
 }

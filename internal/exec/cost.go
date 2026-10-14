@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 const (
@@ -34,7 +35,7 @@ func EstimateScanCost(totalRows int, isIndexScan bool) float64 {
 }
 
 // ExplainPlan returns a human-readable textual representation of the execution plan and cost.
-func ExplainPlan(p *prql.Pipeline, provider TableProvider, params []any) (string, error) {
+func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (string, error) {
 	if p == nil {
 		return "", errors.New("nil pipeline")
 	}

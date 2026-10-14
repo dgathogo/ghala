@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution
@@ -15,14 +16,14 @@ import (
 // A join condition is a column-vs-column comparison, so it uses SQL semantics:
 // a NULL key is unknown and does not match another NULL key.
 func TestJoinNullKeysDoNotMatch(t *testing.T) {
-	users := &TableData{
+	users := &table.Table{
 		Schema: []string{"id", "name"},
 		Rows: [][]any{
 			{int64(1), "Alice"},
 			{nil, "Ghost"},
 		},
 	}
-	orders := &TableData{
+	orders := &table.Table{
 		Schema: []string{"user_id", "item"},
 		Rows: [][]any{
 			{int64(1), "book"},

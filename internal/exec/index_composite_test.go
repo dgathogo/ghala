@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for Phase F index semantics:
@@ -37,9 +38,9 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "role", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "role", TypeID: roleEnum.TypeID, EnumValues: roleEnum.Values},
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
@@ -47,7 +48,7 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	)
 
 	provider := &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": tableData,
 		},
 	}

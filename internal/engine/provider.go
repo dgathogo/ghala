@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // sharedTableProvider integrates catalog.Catalog and mutable TableData in-memory.
@@ -13,18 +14,18 @@ type sharedTableProvider struct {
 	mu     sync.RWMutex
 	cat    *catalog.Catalog
 	info   *exec.CatalogTableProvider
-	tables map[string]*exec.TableData
+	tables map[string]*table.Table
 }
 
 func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
 	return &sharedTableProvider{
 		cat:    cat,
 		info:   exec.NewCatalogTableProvider(cat),
-		tables: make(map[string]*exec.TableData),
+		tables: make(map[string]*table.Table),
 	}
 }
 
-func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
+func (p *sharedTableProvider) GetTable(name string) (*table.Table, error) {
 	// Fast path: user tables registered in mutable memory (the dominant OLTP
 	// pattern). Checking the cache first avoids the catalog lookup entirely,
 	// which allocates a schema string per column on every call.
@@ -44,7 +45,7 @@ func (p *sharedTableProvider) GetTable(name string) (*exec.TableData, error) {
 	return nil, fmt.Errorf("table not found: %s", name)
 }
 
-func (p *sharedTableProvider) addTable(name string, tbl *exec.TableData) {
+func (p *sharedTableProvider) addTable(name string, tbl *table.Table) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.tables[name] = tbl

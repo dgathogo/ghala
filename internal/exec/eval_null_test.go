@@ -9,6 +9,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Null semantics. PRQL treats a literal `null` as a value (`null == null` is
@@ -78,7 +79,7 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 	}
 	compNull := (*CompositeValue)(nil)
 
-	table := &TableData{
+	tbl := &table.Table{
 		Schema: []string{"id", "loc"},
 		Rows: [][]any{
 			{int64(1), compPresent},
@@ -90,7 +91,7 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 
 	// loc == compPresent -> only row 1 (row 2 has a NULL leaf, row 3 is NULL).
 	filterOp := NewFilterOperator(
-		NewTableScanOperator("users", table),
+		NewTableScanOperator("users", tbl),
 		&ir.Binary{
 			Op:    token.TokenEq,
 			Left:  &ir.ColumnRef{Index: 1, Name: "loc"},
@@ -111,7 +112,7 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 
 	// loc is null -> matches only row 3.
 	filterNull := NewFilterOperator(
-		NewTableScanOperator("users", table),
+		NewTableScanOperator("users", tbl),
 		&ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "loc"}, Not: false},
 		nil,
 	)
@@ -126,7 +127,7 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 
 // A NULL parameter is a column comparison, so it matches nothing.
 func TestNullComparison_NullParamFilter(t *testing.T) {
-	table := &TableData{
+	tbl := &table.Table{
 		Schema: []string{"id", "email"},
 		Rows: [][]any{
 			{int64(1), "a@x"},
@@ -137,7 +138,7 @@ func TestNullComparison_NullParamFilter(t *testing.T) {
 
 	firstID := func(t *testing.T, pred ir.Expr, params []any) any {
 		t.Helper()
-		op := NewFilterOperator(NewTableScanOperator("users", table), pred, params)
+		op := NewFilterOperator(NewTableScanOperator("users", tbl), pred, params)
 		if err := op.Init(ctx); err != nil {
 			t.Fatalf("Init failed: %v", err)
 		}

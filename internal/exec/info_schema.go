@@ -7,32 +7,33 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
-// CatalogTableProvider adapts catalog.Catalog into an exec.TableProvider,
+// CatalogTableProvider adapts catalog.Catalog into a table.Provider,
 // implementing ANSI information_schema virtual views.
 type CatalogTableProvider struct {
 	cat *catalog.Catalog
 
 	// Cache for information schema views to reduce allocations
 	mu              sync.RWMutex
-	tablesCache     *TableData
-	columnsCache    *TableData
-	attributesCache *TableData
-	enumsCache      *TableData
-	telemetryCache  *TableData
+	tablesCache     *table.Table
+	columnsCache    *table.Table
+	attributesCache *table.Table
+	enumsCache      *table.Table
+	telemetryCache  *table.Table
 }
 
-// NewCatalogTableProvider creates a TableProvider backed by a catalog.Catalog.
+// NewCatalogTableProvider creates a table.Provider backed by a catalog.Catalog.
 func NewCatalogTableProvider(cat *catalog.Catalog) *CatalogTableProvider {
 	return &CatalogTableProvider{
 		cat: cat,
 	}
 }
 
-// GetTable returns TableData for user tables or virtual information_schema tables.
-func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
+// GetTable returns a table for user tables or virtual information_schema tables.
+func (p *CatalogTableProvider) GetTable(name string) (*table.Table, error) {
 	lowerName := strings.ToLower(name)
 
 	switch lowerName {
@@ -69,14 +70,14 @@ func (p *CatalogTableProvider) GetTable(name string) (*TableData, error) {
 		schema[i] = p.cat.ColumnName(&cols[i])
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   nil,
 	}, nil
 }
 
-func (p *CatalogTableProvider) buildSchemataTable() *TableData {
-	return &TableData{
+func (p *CatalogTableProvider) buildSchemataTable() *table.Table {
+	return &table.Table{
 		Schema: []string{"schema_name"},
 		Rows: [][]any{
 			{"information_schema"},
@@ -85,10 +86,10 @@ func (p *CatalogTableProvider) buildSchemataTable() *TableData {
 	}
 }
 
-func (p *CatalogTableProvider) buildTablesTable() *TableData {
+func (p *CatalogTableProvider) buildTablesTable() *table.Table {
 	schema := []string{"table_schema", "table_name", "table_type"}
 	if p.cat == nil {
-		return &TableData{Schema: schema}
+		return &table.Table{Schema: schema}
 	}
 
 	allTables := p.cat.Tables()
@@ -108,13 +109,13 @@ func (p *CatalogTableProvider) buildTablesTable() *TableData {
 		rows = append(rows, []any{tblSchema, tblName, tblType})
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildColumnsTable() *TableData {
+func (p *CatalogTableProvider) buildColumnsTable() *table.Table {
 	schema := []string{
 		"table_schema",
 		"table_name",
@@ -125,7 +126,7 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &TableData{Schema: schema}
+		return &table.Table{Schema: schema}
 	}
 
 	allTables := p.cat.Tables()
@@ -182,13 +183,13 @@ func (p *CatalogTableProvider) buildColumnsTable() *TableData {
 		}
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildAttributesTable() *TableData {
+func (p *CatalogTableProvider) buildAttributesTable() *table.Table {
 	schema := []string{
 		"udt_name",
 		"attribute_name",
@@ -197,7 +198,7 @@ func (p *CatalogTableProvider) buildAttributesTable() *TableData {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &TableData{Schema: schema}
+		return &table.Table{Schema: schema}
 	}
 
 	compTypes := p.cat.CompositeTypes()
@@ -225,16 +226,16 @@ func (p *CatalogTableProvider) buildAttributesTable() *TableData {
 		}
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildEnumsTable() *TableData {
+func (p *CatalogTableProvider) buildEnumsTable() *table.Table {
 	schema := []string{"enum_name", "value_index", "value_string"}
 	if p.cat == nil {
-		return &TableData{Schema: schema}
+		return &table.Table{Schema: schema}
 	}
 
 	enums := p.cat.EnumTypes()
@@ -246,13 +247,13 @@ func (p *CatalogTableProvider) buildEnumsTable() *TableData {
 		}
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildTelemetryTable() *TableData {
+func (p *CatalogTableProvider) buildTelemetryTable() *table.Table {
 	schema := []string{"metric_name", "value", "metric_type"}
 	snap := telemetry.Default.Snapshot()
 
@@ -272,13 +273,13 @@ func (p *CatalogTableProvider) buildTelemetryTable() *TableData {
 		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},
 	}
 
-	return &TableData{
+	return &table.Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) getTablesView() *TableData {
+func (p *CatalogTableProvider) getTablesView() *table.Table {
 	p.mu.RLock()
 	cached := p.tablesCache
 	p.mu.RUnlock()
@@ -297,7 +298,7 @@ func (p *CatalogTableProvider) getTablesView() *TableData {
 	return p.tablesCache
 }
 
-func (p *CatalogTableProvider) getColumnsView() *TableData {
+func (p *CatalogTableProvider) getColumnsView() *table.Table {
 	p.mu.RLock()
 	cached := p.columnsCache
 	p.mu.RUnlock()
@@ -316,7 +317,7 @@ func (p *CatalogTableProvider) getColumnsView() *TableData {
 	return p.columnsCache
 }
 
-func (p *CatalogTableProvider) getAttributesView() *TableData {
+func (p *CatalogTableProvider) getAttributesView() *table.Table {
 	p.mu.RLock()
 	cached := p.attributesCache
 	p.mu.RUnlock()
@@ -335,7 +336,7 @@ func (p *CatalogTableProvider) getAttributesView() *TableData {
 	return p.attributesCache
 }
 
-func (p *CatalogTableProvider) getEnumsView() *TableData {
+func (p *CatalogTableProvider) getEnumsView() *table.Table {
 	p.mu.RLock()
 	cached := p.enumsCache
 	p.mu.RUnlock()
@@ -354,7 +355,7 @@ func (p *CatalogTableProvider) getEnumsView() *TableData {
 	return p.enumsCache
 }
 
-func (p *CatalogTableProvider) getTelemetryView() *TableData {
+func (p *CatalogTableProvider) getTelemetryView() *table.Table {
 	p.mu.RLock()
 	cached := p.telemetryCache
 	p.mu.RUnlock()

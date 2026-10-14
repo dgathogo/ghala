@@ -11,6 +11,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -20,7 +21,7 @@ type DDLExecutor struct {
 	WALWriter *wal.Writer
 	PageIO    storage.IO
 	TxID      uint32
-	Provider  TableProvider
+	Provider  table.Provider
 
 	// NextPageID, when set, allocates root page IDs for new tables from the
 	// engine's durable monotonic watermark. When nil, the ID is derived as one
@@ -308,7 +309,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	if e.Provider != nil {
 		if tData, err := e.Provider.GetTable(stmt.Table); err == nil && tData != nil {
 			tData.WriteLock()
-			tData.Indexes = append(tData.Indexes, IndexMeta{
+			tData.Indexes = append(tData.Indexes, table.IndexMeta{
 				Name:     stmt.Name,
 				Column:   colPath,
 				IsUnique: stmt.Unique,

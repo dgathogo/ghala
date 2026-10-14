@@ -6,13 +6,15 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.
 
 func newMockCatalogWithIndexes() *MockTableProvider {
 	return &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": {
 				Schema: []string{"id", "name", "age", "status", "location.zip"},
 				Rows: [][]any{
@@ -21,7 +23,7 @@ func newMockCatalogWithIndexes() *MockTableProvider {
 					{int64(3), "Charlie", int64(25), "active", int64(94105)},
 					{int64(4), "Diana", int64(40), "active", int64(75001)},
 				},
-				Indexes: []IndexMeta{
+				Indexes: []table.IndexMeta{
 					{Name: "idx_users_id", Column: "id", IsUnique: true},
 					{Name: "idx_users_zip", Column: "location.zip", IsUnique: false},
 				},

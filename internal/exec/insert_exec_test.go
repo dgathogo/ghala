@@ -7,6 +7,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // TestDMLExecute_PositionalInsert confirms that DMLExecutor consumes normalized
@@ -21,9 +22,9 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Fatalf("AddCompositeType: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "name", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
@@ -31,7 +32,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 	)
 
 	provider := &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": tableData,
 		},
 	}
@@ -101,16 +102,16 @@ func TestDMLExecute_UndeclaredCompositeLeafRejected(t *testing.T) {
 		t.Fatalf("AddCompositeType: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
 	)
 
 	provider := &MockTableProvider{
-		tables: map[string]*TableData{"users": tableData},
+		tables: map[string]*table.Table{"users": tableData},
 	}
 	dml := NewDMLExecutor(provider, nil, 1)
 

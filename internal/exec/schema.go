@@ -4,17 +4,18 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// NewSchemaProvider adapts a TableProvider (plus an optional catalog for
+// NewSchemaProvider adapts a table.Provider (plus an optional catalog for
 // composite and enum types) to prql.SchemaProvider. It is the single place
 // where storage column metadata crosses into the language front-end.
-func NewSchemaProvider(provider TableProvider, cat *catalog.Catalog) prql.SchemaProvider {
+func NewSchemaProvider(provider table.Provider, cat *catalog.Catalog) prql.SchemaProvider {
 	return &schemaProvider{provider: provider, cat: cat}
 }
 
 type schemaProvider struct {
-	provider TableProvider
+	provider table.Provider
 	cat      *catalog.Catalog
 }
 

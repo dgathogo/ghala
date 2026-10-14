@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for row serialization of composite columns:
@@ -18,16 +19,16 @@ import (
 // - Rows whose value count does not match the column metadata fall back to
 //   inferred types rather than failing.
 
-func serializeThenDecode(t *testing.T, table *TableData, values []any) ([]any, []bool, error) {
+func serializeThenDecode(t *testing.T, tbl *table.Table, values []any) ([]any, []bool, error) {
 	t.Helper()
-	payload, err := serializeRow(table, values)
+	payload, err := serializeRow(tbl, values)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var leafTypes []encoding.TypeID
 	parentCount := 0
-	for _, cm := range table.ColumnMeta {
+	for _, cm := range tbl.ColumnMeta {
 		if len(cm.CompositeFields) > 0 {
 			for _, f := range cm.CompositeFields {
 				leafTypes = append(leafTypes, f.TypeID)
@@ -50,9 +51,9 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
@@ -69,7 +70,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
 			FieldNames: fnMap,
 		}
-		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		leaves, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
 		if err != nil {
 			t.Fatalf("round trip failed: %v", err)
 		}
@@ -83,7 +84,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 	})
 
 	t.Run("null composite sets parent flag and null leaves", func(t *testing.T) {
-		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), nil})
+		leaves, parents, err := serializeThenDecode(t, tbl, []any{int64(1), nil})
 		if err != nil {
 			t.Fatalf("round trip failed: %v", err)
 		}
@@ -97,7 +98,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 
 	t.Run("explicit null composite value sets parent flag", func(t *testing.T) {
 		cv := &CompositeValue{TypeID: addrType.TypeID, Null: true}
-		_, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		_, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
 		if err != nil {
 			t.Fatalf("round trip failed: %v", err)
 		}
@@ -112,7 +113,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: nil},
 			FieldNames: fnMap,
 		}
-		leaves, parents, err := serializeThenDecode(t, table, []any{int64(1), cv})
+		leaves, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
 		if err != nil {
 			t.Fatalf("round trip failed: %v", err)
 		}
@@ -131,16 +132,16 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "level"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values},
 		},
 	)
 
 	t.Run("enum string converts to declaration-order EnumValue", func(t *testing.T) {
-		payload, err := serializeRow(table, []any{int64(1), "high"})
+		payload, err := serializeRow(tbl, []any{int64(1), "high"})
 		if err != nil {
 			t.Fatalf("serializeRow failed: %v", err)
 		}
@@ -160,7 +161,7 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 
 	t.Run("column meta count mismatch falls back to inferred types", func(t *testing.T) {
 		// Three values against two columns takes the inferred-type fallback path.
-		payload, err := serializeRow(table, []any{int64(7), "extra", true})
+		payload, err := serializeRow(tbl, []any{int64(7), "extra", true})
 		if err != nil {
 			t.Fatalf("serializeRow failed: %v", err)
 		}
@@ -170,9 +171,9 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 	})
 
 	t.Run("oversized row fails with ErrRowTooLarge", func(t *testing.T) {
-		bigTable := NewTableDataWithMeta(
+		bigTable := table.NewTableWithMeta(
 			[]string{"body"},
-			[]ColumnMeta{{Name: "body", TypeID: encoding.TypeVarchar}},
+			[]table.ColumnMeta{{Name: "body", TypeID: encoding.TypeVarchar}},
 		)
 		huge := make([]byte, encoding.MaxRowSize)
 		_, err := serializeRow(bigTable, []any{string(huge)})

@@ -1,12 +1,10 @@
-package exec
+package table
 
 import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // Contract tests for the heap page chain:
@@ -27,9 +25,9 @@ import (
 // table until the page is full, returning how many fit.
 func heapChainCapacity(t *testing.T, payload []byte) int {
 	t.Helper()
-	td := NewTableData([]string{"id"})
+	td := NewTable([]string{"id"})
 	for i := 0; ; i++ {
-		if _, err := td.heapAppendPayloads([][]byte{payload}); err != nil {
+		if _, err := td.AppendPayloads([][]byte{payload}); err != nil {
 			if errors.Is(err, ErrNoPageAllocator) {
 				return i
 			}
@@ -45,7 +43,7 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 		t.Fatal("page holds no payloads of 64 bytes")
 	}
 
-	td := NewTableData([]string{"id"})
+	td := NewTable([]string{"id"})
 	td.RootPageID = 7
 	nextID := uint32(100)
 	td.SetHeapAllocator(func() (uint32, error) {
@@ -59,7 +57,7 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 	for i := range payloads {
 		payloads[i] = payload
 	}
-	if _, err := td.heapAppendPayloads(payloads); err != nil {
+	if _, err := td.AppendPayloads(payloads); err != nil {
 		t.Fatalf("append failed: %v", err)
 	}
 
@@ -89,12 +87,12 @@ func TestHeapChain_NoAllocatorFailsLoud(t *testing.T) {
 	payload := make([]byte, 64)
 	capacity := heapChainCapacity(t, payload)
 
-	td := NewTableData([]string{"id"})
+	td := NewTable([]string{"id"})
 	payloads := make([][]byte, capacity+1)
 	for i := range payloads {
 		payloads[i] = payload
 	}
-	_, err := td.heapAppendPayloads(payloads)
+	_, err := td.AppendPayloads(payloads)
 	if !errors.Is(err, ErrNoPageAllocator) {
 		t.Fatalf("expected ErrNoPageAllocator past capacity, got %v", err)
 	}
@@ -104,7 +102,7 @@ func TestHeapChain_AppendReportsTouchedPositions(t *testing.T) {
 	payload := make([]byte, 64)
 	capacity := heapChainCapacity(t, payload)
 
-	td := NewTableData([]string{"id"})
+	td := NewTable([]string{"id"})
 	td.RootPageID = 3
 	nextID := uint32(50)
 	td.SetHeapAllocator(func() (uint32, error) {
@@ -118,7 +116,7 @@ func TestHeapChain_AppendReportsTouchedPositions(t *testing.T) {
 	for i := range fill {
 		fill[i] = payload
 	}
-	touched, err := td.heapAppendPayloads(fill)
+	touched, err := td.AppendPayloads(fill)
 	if err != nil {
 		t.Fatalf("fill append failed: %v", err)
 	}
@@ -131,7 +129,7 @@ func TestHeapChain_AppendReportsTouchedPositions(t *testing.T) {
 	// The first payload past a full page rewires the full page's next pointer
 	// and lands on a fresh overflow page: both images changed, so both are
 	// reported. The second payload lands on the same overflow page.
-	touched, err = td.heapAppendPayloads([][]byte{payload, payload})
+	touched, err = td.AppendPayloads([][]byte{payload, payload})
 	if err != nil {
 		t.Fatalf("overflow append failed: %v", err)
 	}
@@ -144,7 +142,7 @@ func TestHeapChain_ReplaceAllReusesPages(t *testing.T) {
 	payload := make([]byte, 64)
 	capacity := heapChainCapacity(t, payload)
 
-	td := NewTableData([]string{"id"})
+	td := NewTable([]string{"id"})
 	td.RootPageID = 9
 	nextID := uint32(60)
 	td.SetHeapAllocator(func() (uint32, error) {
@@ -156,7 +154,7 @@ func TestHeapChain_ReplaceAllReusesPages(t *testing.T) {
 	for i := range full {
 		full[i] = payload
 	}
-	if _, err := td.heapAppendPayloads(full); err != nil {
+	if _, err := td.AppendPayloads(full); err != nil {
 		t.Fatalf("initial append failed: %v", err)
 	}
 	pagesBefore := len(td.Heaps)
@@ -170,7 +168,7 @@ func TestHeapChain_ReplaceAllReusesPages(t *testing.T) {
 	for i := range small {
 		small[i] = payload
 	}
-	if err := td.heapReplaceAll(small); err != nil {
+	if err := td.ReplaceAll(small); err != nil {
 		t.Fatalf("replace failed: %v", err)
 	}
 	if len(td.Heaps) != pagesBefore {
@@ -182,26 +180,5 @@ func TestHeapChain_ReplaceAllReusesPages(t *testing.T) {
 	}
 	if slots != 2 {
 		t.Fatalf("chain holds %d slots after replace, want 2", slots)
-	}
-}
-
-func TestRebuildPage_CountsSerializationFailure(t *testing.T) {
-	td := NewTableDataWithMeta(
-		[]string{"id"},
-		[]ColumnMeta{{Name: "id", TypeID: encoding.TypeInt}},
-	)
-	td.Rows = [][]any{{int64(1)}, {"not-an-int"}}
-
-	before := telemetry.Default.Snapshot().ErrorsTotal
-	td.RebuildPage()
-	if snap := telemetry.Default.Snapshot(); snap.ErrorsTotal <= before {
-		t.Fatal("expected serialization failure to be counted")
-	}
-	slots := 0
-	for _, hp := range td.Heaps {
-		slots += int(hp.SlotCount())
-	}
-	if slots != 1 {
-		t.Fatalf("chain holds %d slots, want 1 (the serializable row)", slots)
 	}
 }

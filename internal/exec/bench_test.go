@@ -13,6 +13,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {
@@ -86,7 +87,7 @@ func BenchmarkDMLInsert(b *testing.B) {
 
 	// Establish the root heap page once so each iteration measures a steady-state
 	// insert rather than allocating a fresh 8KB page.
-	root := tbl.heapLast()
+	root := tbl.HeapLast()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -424,24 +425,24 @@ func BenchmarkIndexScanExecution(b *testing.B) {
 // benchRangeTable builds a single-column table whose rows and index tree are
 // populated directly, mirroring the state DML key maintenance produces: one
 // entry per row, keys in row order.
-func benchRangeTable(b *testing.B, rows int) *TableData {
+func benchRangeTable(b *testing.B, rows int) *table.Table {
 	b.Helper()
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"age"},
-		[]ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
+		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
-	meta := table.ColumnMeta[0]
+	meta := tbl.ColumnMeta[0]
 	var nextID uint32 = 2
 	tree := index.NewTree(1, func() (uint32, error) {
 		nextID++
 		return nextID - 1, nil
 	})
-	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_age", Column: "age"})
-	table.IndexTrees["idx_age"] = tree
-	table.Rows = make([][]any, rows)
+	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_age", Column: "age"})
+	tbl.IndexTrees["idx_age"] = tree
+	tbl.Rows = make([][]any, rows)
 	for i := range rows {
 		age := int64(i)
-		table.Rows[i] = []any{age}
+		tbl.Rows[i] = []any{age}
 		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), age)
 		if err != nil || !ok {
 			b.Fatalf("encode key %d: ok=%v err=%v", i, ok, err)
@@ -450,7 +451,7 @@ func benchRangeTable(b *testing.B, rows int) *TableData {
 			b.Fatalf("tree insert %d failed: %v", i, err)
 		}
 	}
-	return table
+	return tbl
 }
 
 // BenchmarkIndexRangeScan quantifies resolving a range predicate through the
@@ -478,16 +479,16 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 		}
 		name = fmt.Sprintf("%s_%d%%", name, tc.selectivity)
 		b.Run(name, func(b *testing.B) {
-			table := benchRangeTable(b, rows)
+			tbl := benchRangeTable(b, rows)
 			if !tc.viaTree {
 				// No registered tree: the operator falls back to the scan.
-				delete(table.IndexTrees, "idx_age")
+				delete(tbl.IndexTrees, "idx_age")
 			}
 			threshold := int64(rows) * int64(100-tc.selectivity) / 100
 			op := NewIndexScanOperator(
 				"t", "idx_age",
 				&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
-				token.TokenGt, threshold, table,
+				token.TokenGt, threshold, tbl,
 			)
 
 			b.ReportAllocs()

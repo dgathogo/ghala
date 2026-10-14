@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests dot-notation resolution end to end: nested composite field access in a
@@ -48,19 +49,19 @@ func TestPipelineDotNotationEndToEnd(t *testing.T) {
 		}
 	}
 
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "profile"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "profile", TypeID: profileType.TypeID, CompositeFields: profileType.Fields},
 		},
 	)
-	table.Rows = [][]any{
+	tbl.Rows = [][]any{
 		{int64(1), mkProfile("Austin", 78701, 95.0)},
 		{int64(2), mkProfile("Denver", 80202, 80.0)},
 		{int64(3), mkProfile("Austin", 78702, 70.0)},
 	}
-	provider := &MockTableProvider{tables: map[string]*TableData{"users": table}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tbl}}
 
 	input := `
 from users

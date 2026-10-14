@@ -17,6 +17,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -160,7 +161,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					tblName := cat.TableName(&tblCopy)
 					cols, _ := cat.GetColumnsByTableID(tbl.TableID)
 					colNames := make([]string, len(cols))
-					colMetas := make([]exec.ColumnMeta, len(cols))
+					colMetas := make([]table.ColumnMeta, len(cols))
 					compFieldsList := make([][]catalog.CompositeField, len(cols))
 					for i, col := range cols {
 						colCopy := col
@@ -174,7 +175,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							compFields = ct.Fields
 						}
 						compFieldsList[i] = compFields
-						colMetas[i] = exec.ColumnMeta{
+						colMetas[i] = table.ColumnMeta{
 							Name:            colNames[i],
 							TypeID:          col.TypeID,
 							IsNullable:      col.IsNullable,
@@ -183,7 +184,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							CompositeFields: compFields,
 						}
 					}
-					userTbl := exec.NewTableDataWithMeta(colNames, colMetas)
+					userTbl := table.NewTableWithMeta(colNames, colMetas)
 					userTbl.RootPageID = tbl.RootPageID
 
 					// Restore rows by walking the heap page chain from the root.
@@ -307,7 +308,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							continue
 						}
 						idxName := cat.IndexName(&catIdx)
-						userTbl.Indexes = append(userTbl.Indexes, exec.IndexMeta{
+						userTbl.Indexes = append(userTbl.Indexes, table.IndexMeta{
 							Name:     idxName,
 							Column:   cat.IndexColumn(&catIdx),
 							IsUnique: catIdx.IsUnique,

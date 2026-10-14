@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -17,11 +18,11 @@ import (
 // written immediately (implicit-statement semantics).
 
 func TestDMLExecutor_DeferCommit(t *testing.T) {
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id"},
-		[]ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
+		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
 	)
-	provider := &MockTableProvider{tables: map[string]*TableData{"t": tableData}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
 
 	for _, tc := range []struct {
 		name        string
@@ -67,16 +68,16 @@ func TestDMLExecutor_DeferCommit(t *testing.T) {
 }
 
 func TestTableData_RebuildPage(t *testing.T) {
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "name"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "name", TypeID: encoding.TypeVarchar},
 		},
 	)
 	tableData.Rows = [][]any{{int64(1), "one"}, {int64(2), "two"}}
 
-	tableData.RebuildPage()
+	RebuildPage(tableData)
 	if len(tableData.Heaps) == 0 {
 		t.Fatal("RebuildPage left no heap page")
 	}
@@ -90,7 +91,7 @@ func TestTableData_RebuildPage(t *testing.T) {
 
 	// Rebuilding from an empty table yields an empty chain.
 	tableData.Rows = nil
-	tableData.RebuildPage()
+	RebuildPage(tableData)
 	slots = 0
 	for _, hp := range tableData.Heaps {
 		slots += int(hp.SlotCount())
@@ -101,11 +102,11 @@ func TestTableData_RebuildPage(t *testing.T) {
 }
 
 func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id"},
-		[]ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
+		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
 	)
-	provider := &MockTableProvider{tables: map[string]*TableData{"t": tableData}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
 
 	for _, tc := range []struct {
 		name  string

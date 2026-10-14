@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for transactional index builds at the executor level:
@@ -26,9 +27,9 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
 		},
@@ -39,7 +40,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	}
 
 	t.Run("leaf path resolves value and typed meta", func(t *testing.T) {
-		val, meta, err := ResolveIndexedValue(table, []any{int64(1), cv}, "location.zip", cat)
+		val, meta, err := ResolveIndexedValue(tbl, []any{int64(1), cv}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -52,7 +53,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	})
 
 	t.Run("null parent excludes the leaf", func(t *testing.T) {
-		val, _, err := ResolveIndexedValue(table, []any{int64(1), nil}, "location.zip", cat)
+		val, _, err := ResolveIndexedValue(tbl, []any{int64(1), nil}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -71,9 +72,9 @@ func TestDDLExecutor_CreateIndexBuildsOverRows(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "email"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 		},
@@ -83,7 +84,7 @@ func TestDDLExecutor_CreateIndexBuildsOverRows(t *testing.T) {
 		{int64(2), "b@x"},
 		{int64(3), nil},
 	}
-	provider := &MockTableProvider{tables: map[string]*TableData{"users": tableData}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
 
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider
@@ -119,9 +120,9 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "email"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 		},
@@ -130,7 +131,7 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 		{int64(1), "dup@x"},
 		{int64(2), "dup@x"},
 	}
-	provider := &MockTableProvider{tables: map[string]*TableData{"users": tableData}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
 
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider
@@ -156,14 +157,14 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "email"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 		},
 	)
-	provider := &MockTableProvider{tables: map[string]*TableData{"users": tableData}}
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
 
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider

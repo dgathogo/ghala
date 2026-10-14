@@ -9,6 +9,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
@@ -246,7 +247,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 
 		cols := make([]string, len(s.Columns))
-		colMetas := make([]exec.ColumnMeta, len(s.Columns))
+		colMetas := make([]table.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
 			typeID, err := exec.ResolveTypeID(db.cat, col.Type, col.TypeName)
 			if err != nil {
@@ -261,7 +262,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				compFields = ct.Fields
 			}
 			cols[i] = col.Name
-			colMetas[i] = exec.ColumnMeta{
+			colMetas[i] = table.ColumnMeta{
 				Name:            col.Name,
 				TypeID:          typeID,
 				IsNullable:      !col.NotNull && !col.PrimaryKey,
@@ -270,7 +271,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				CompositeFields: compFields,
 			}
 		}
-		newTable := exec.NewTableDataWithMeta(cols, colMetas)
+		newTable := table.NewTableWithMeta(cols, colMetas)
 		if tbl, ok := db.cat.GetTableByName(s.Name); ok {
 			newTable.RootPageID = tbl.RootPageID
 		}
@@ -381,7 +382,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		defer db.mu.Unlock()
 
 		var startLen int
-		var tbl *exec.TableData
+		var tbl *table.Table
 		if currentTx != nil {
 			if t, err := db.provider.GetTable(s.Table); err == nil {
 				tbl = t
@@ -436,7 +437,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					// Rebuild the heap page from the surviving rows: the aborted
 					// WAL frame is discarded at recovery, so the page image that
 					// reaches disk must not retain the uncommitted slots.
-					tbl.RebuildPage()
+					exec.RebuildPage(tbl)
 				})
 			}
 		}
@@ -457,7 +458,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					tbl.WriteLock()
 					defer tbl.WriteUnlock()
 					tbl.Rows = orig
-					tbl.RebuildPage()
+					exec.RebuildPage(tbl)
 				})
 			}
 		}
@@ -488,7 +489,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					tbl.WriteLock()
 					defer tbl.WriteUnlock()
 					tbl.Rows = orig
-					tbl.RebuildPage()
+					exec.RebuildPage(tbl)
 				})
 			}
 		}

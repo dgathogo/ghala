@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests pipeline to Volcano execution operators:
@@ -14,12 +15,12 @@ import (
 
 // MockTableProvider provides sample in-memory data for planner and operator tests.
 type MockTableProvider struct {
-	tables map[string]*TableData
+	tables map[string]*table.Table
 }
 
 func newMockCatalog() *MockTableProvider {
 	return &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": {
 				Schema: []string{"id", "name", "age", "status", "location.city"},
 				Rows: [][]any{
@@ -41,7 +42,7 @@ func newMockCatalog() *MockTableProvider {
 	}
 }
 
-func (m *MockTableProvider) GetTable(name string) (*TableData, error) {
+func (m *MockTableProvider) GetTable(name string) (*table.Table, error) {
 	t, ok := m.tables[name]
 	if !ok {
 		return nil, errors.New("table not found: " + name)

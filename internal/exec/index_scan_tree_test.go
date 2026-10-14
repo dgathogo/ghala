@@ -13,6 +13,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for tree-backed index scans:
@@ -26,7 +27,7 @@ import (
 // - Non-equality operators, missing trees, and unencodable targets fall back
 //   to the full scan with identical results.
 
-func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
+func buildIndexedTable(t *testing.T) (*table.Table, *catalog.Catalog) {
 	t.Helper()
 	cat := catalog.NewCatalog()
 	if _, err := cat.AddTable("users", 10, []catalog.ColumnDef{
@@ -36,15 +37,15 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 	}); err != nil {
 		t.Fatalf("AddTable failed: %v", err)
 	}
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "email", "age"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 			{Name: "age", TypeID: encoding.TypeInt, IsNullable: true},
 		},
 	)
-	table.Rows = [][]any{
+	tbl.Rows = [][]any{
 		{int64(1), "a@x", int64(30)},
 		{int64(2), "b@x", int64(17)},
 		{int64(3), "a@x", int64(25)}, // duplicate email: non-unique index
@@ -56,8 +57,8 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 		nextID++
 		return nextID, nil
 	})
-	for i, row := range table.Rows {
-		meta := table.ColumnMeta[1]
+	for i, row := range tbl.Rows {
+		meta := tbl.ColumnMeta[1]
 		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row[1])
 		if err != nil {
 			t.Fatalf("encode failed: %v", err)
@@ -69,17 +70,17 @@ func buildIndexedTable(t *testing.T) (*TableData, *catalog.Catalog) {
 			t.Fatalf("Insert failed: %v", err)
 		}
 	}
-	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_email", Column: "email", IsUnique: false})
-	table.IndexTrees["idx_email"] = tree
-	return table, cat
+	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false})
+	tbl.IndexTrees["idx_email"] = tree
+	return tbl, cat
 }
 
-func indexScanRows(t *testing.T, table *TableData, query string, target any) [][]any {
+func indexScanRows(t *testing.T, tbl *table.Table, query string, target any) [][]any {
 	t.Helper()
 	op := NewIndexScanOperator(
 		"users", "idx_email",
 		&prql.ColumnRef{Index: 1, Name: "email", Type: prql.TypeText},
-		token.TokenEq, target, table,
+		token.TokenEq, target, tbl,
 	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
@@ -102,10 +103,10 @@ func indexScanRows(t *testing.T, table *TableData, query string, target any) [][
 }
 
 func TestIndexScan_TreeEqualityLookup(t *testing.T) {
-	table, _ := buildIndexedTable(t)
+	tbl, _ := buildIndexedTable(t)
 
 	t.Run("duplicate keys return all matching rows", func(t *testing.T) {
-		rows := indexScanRows(t, table, "email", "a@x")
+		rows := indexScanRows(t, tbl, "email", "a@x")
 		if len(rows) != 2 {
 			t.Fatalf("expected 2 rows for duplicated key, got %d: %v", len(rows), rows)
 		}
@@ -117,14 +118,14 @@ func TestIndexScan_TreeEqualityLookup(t *testing.T) {
 	})
 
 	t.Run("single key returns one row", func(t *testing.T) {
-		rows := indexScanRows(t, table, "email", "b@x")
+		rows := indexScanRows(t, tbl, "email", "b@x")
 		if len(rows) != 1 || rows[0][0] != int64(2) {
 			t.Fatalf("expected row id 2, got %v", rows)
 		}
 	})
 
 	t.Run("absent key returns nothing", func(t *testing.T) {
-		rows := indexScanRows(t, table, "email", "missing@x")
+		rows := indexScanRows(t, tbl, "email", "missing@x")
 		if len(rows) != 0 {
 			t.Fatalf("expected no rows, got %v", rows)
 		}
@@ -133,7 +134,7 @@ func TestIndexScan_TreeEqualityLookup(t *testing.T) {
 	t.Run("NULL target returns nothing", func(t *testing.T) {
 		// SQL semantics: equality with NULL is unknown and filtered. IS NULL is
 		// the nullness test.
-		rows := indexScanRows(t, table, "email", nil)
+		rows := indexScanRows(t, tbl, "email", nil)
 		if len(rows) != 0 {
 			t.Fatalf("NULL equality must match nothing, got %v", rows)
 		}
@@ -141,14 +142,14 @@ func TestIndexScan_TreeEqualityLookup(t *testing.T) {
 }
 
 func TestIndexScan_FallbacksMatchScanSemantics(t *testing.T) {
-	table, _ := buildIndexedTable(t)
+	tbl, _ := buildIndexedTable(t)
 
 	t.Run("missing tree falls back to full scan", func(t *testing.T) {
-		saved := table.IndexTrees["idx_email"]
-		delete(table.IndexTrees, "idx_email")
-		defer func() { table.IndexTrees["idx_email"] = saved }()
+		saved := tbl.IndexTrees["idx_email"]
+		delete(tbl.IndexTrees, "idx_email")
+		defer func() { tbl.IndexTrees["idx_email"] = saved }()
 
-		rows := indexScanRows(t, table, "email", "a@x")
+		rows := indexScanRows(t, tbl, "email", "a@x")
 		if len(rows) != 2 {
 			t.Fatalf("fallback scan mismatch: %v", rows)
 		}
@@ -157,7 +158,7 @@ func TestIndexScan_FallbacksMatchScanSemantics(t *testing.T) {
 	t.Run("unencodable target falls back", func(t *testing.T) {
 		// An int target against a varchar index cannot encode; the fallback
 		// must produce the same (empty) result the scan would.
-		rows := indexScanRows(t, table, "email", int64(5))
+		rows := indexScanRows(t, tbl, "email", int64(5))
 		if len(rows) != 0 {
 			t.Fatalf("expected no rows, got %v", rows)
 		}
@@ -173,9 +174,9 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"id", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
 		},
@@ -186,7 +187,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 			Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: zip},
 		}
 	}
-	table.Rows = [][]any{
+	tbl.Rows = [][]any{
 		{int64(1), mkCV(95110)},
 		{int64(2), mkCV(75001)},
 		{int64(3), nil},
@@ -197,8 +198,8 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		nextID++
 		return nextID, nil
 	})
-	for i, row := range table.Rows {
-		val, meta, rerr := ResolveIndexedValue(table, row, "location.zip", cat)
+	for i, row := range tbl.Rows {
+		val, meta, rerr := ResolveIndexedValue(tbl, row, "location.zip", cat)
 		if rerr != nil {
 			t.Fatalf("resolve failed: %v", rerr)
 		}
@@ -213,13 +214,13 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 			t.Fatalf("Insert failed: %v", ierr)
 		}
 	}
-	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false})
-	table.IndexTrees["idx_zip"] = tree
+	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false})
+	tbl.IndexTrees["idx_zip"] = tree
 
 	op := NewIndexScanOperator(
 		"users", "idx_zip",
 		&prql.ColumnRef{Index: 1, Name: "location.zip", Path: []int{int(addrType.Fields[0].ID)}, Type: prql.TypeInt},
-		token.TokenEq, int64(95110), table,
+		token.TokenEq, int64(95110), tbl,
 	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
@@ -246,14 +247,14 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 // tree under the row's 1-based position, so an equality filter resolves the
 // inserted row through the tree — not just rows present at index build time.
 func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"tag"},
-		[]ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
+		[]table.ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
-	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false})
-	table.IndexTrees["idx_tag"] = index.NewTree(0, nil)
+	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false})
+	tbl.IndexTrees["idx_tag"] = index.NewTree(0, nil)
 
-	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
+	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)
 	for i := 1; i <= 3; i++ {
 		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { tag = "v%d" } ]`, i))
 		if _, err := dml.Execute(stmt); err != nil {
@@ -262,9 +263,9 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	}
 
 	// The tree must hold every inserted key under the row's 1-based position.
-	tree := table.IndexTrees["idx_tag"]
+	tree := tbl.IndexTrees["idx_tag"]
 	for i := 1; i <= 3; i++ {
-		key, _, err := index.EncodeIndexKey(table.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i)))
+		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i)))
 		if err != nil {
 			t.Fatalf("encode key %d failed: %v", i, err)
 		}
@@ -281,7 +282,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	op := NewIndexScanOperator(
 		"t", "idx_tag",
 		&prql.ColumnRef{Index: 0, Name: "tag", Type: prql.TypeText},
-		token.TokenEq, "v2", table,
+		token.TokenEq, "v2", tbl,
 	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
@@ -305,15 +306,15 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 // the original predicate. Non-range, non-equality operators still fall back
 // to the full scan.
 func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
-	table := NewTableDataWithMeta(
+	tbl := table.NewTableWithMeta(
 		[]string{"age"},
-		[]ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
+		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
-	table.Indexes = append(table.Indexes, IndexMeta{Name: "idx_age", Column: "age", IsUnique: false})
-	table.IndexTrees["idx_age"] = index.NewTree(0, nil)
+	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false})
+	tbl.IndexTrees["idx_age"] = index.NewTree(0, nil)
 
 	ages := []int64{10, 20, 30, 30, 40, 50}
-	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*TableData{"t": table}}, nil, 1)
+	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)
 	for i, age := range ages {
 		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { age = %d } ]`, age))
 		if _, err := dml.Execute(stmt); err != nil {
@@ -336,7 +337,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 			op := NewIndexScanOperator(
 				"t", "idx_age",
 				&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
-				tc.op, int64(30), table,
+				tc.op, int64(30), tbl,
 			)
 			op.resolveMeta()
 			handled, err := op.tryTreeLookup(context.Background())
@@ -366,7 +367,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		op := NewIndexScanOperator(
 			"t", "idx_age",
 			&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
-			tok, int64(30), table,
+			tok, int64(30), tbl,
 		)
 		op.resolveMeta()
 		handled, err := op.tryTreeLookup(context.Background())

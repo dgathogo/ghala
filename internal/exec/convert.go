@@ -6,21 +6,22 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// ValidateAndConvertValue strictly converts and validates an incoming value against expected ColumnMeta.
+// ValidateAndConvertValue strictly converts and validates an incoming value against the expected column metadata.
 // Invalid enum labels return ErrInvalidEnumLabel; type mismatches return ErrTypeMismatch.
 // isUpdate indicates whether this is an UPDATE (which permits partial composite fields to be merged).
-func ValidateAndConvertValue(meta ColumnMeta, val any) (any, error) {
+func ValidateAndConvertValue(meta table.ColumnMeta, val any) (any, error) {
 	return validateAndConvertValueInternal(meta, val, false)
 }
 
 // ValidateAndConvertUpdateValue validates an incoming value for UPDATE operations.
-func ValidateAndConvertUpdateValue(meta ColumnMeta, val any) (any, error) {
+func ValidateAndConvertUpdateValue(meta table.ColumnMeta, val any) (any, error) {
 	return validateAndConvertValueInternal(meta, val, true)
 }
 
-func validateAndConvertValueInternal(meta ColumnMeta, val any, isUpdate bool) (any, error) {
+func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bool) (any, error) {
 	if val == nil {
 		if !meta.IsNullable || meta.IsPrimary {
 			return nil, fmt.Errorf("%w: column %q cannot be null", ErrConstraintViolation, meta.Name)

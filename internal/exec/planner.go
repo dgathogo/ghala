@@ -5,12 +5,13 @@ import (
 	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // BuildPlan constructs a Volcano physical operator tree from a resolved IR
 // pipeline. Name resolution has already happened in sema, so the planner only
 // maps resolved transforms onto operators.
-func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, error) {
+func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator, error) {
 	if p == nil {
 		return nil, errors.New("cannot build plan from nil pipeline")
 	}
@@ -19,7 +20,7 @@ func BuildPlan(p *ir.Pipeline, provider TableProvider, params []any) (Operator, 
 	}
 
 	var currentOp Operator
-	var table *TableData
+	var table *table.Table
 	switch {
 	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for composite assignment and update semantics:
@@ -25,16 +26,16 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	tableData := NewTableDataWithMeta(
+	tableData := table.NewTableWithMeta(
 		[]string{"id", "location"},
-		[]ColumnMeta{
+		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
 	)
 
 	provider := &MockTableProvider{
-		tables: map[string]*TableData{
+		tables: map[string]*table.Table{
 			"users": tableData,
 		},
 	}
