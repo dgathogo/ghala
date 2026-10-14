@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -303,7 +304,7 @@ func TestAllocator_EpochDeferredRecycling(t *testing.T) {
 		t.Fatalf("NewAllocator failed: %v", err)
 	}
 
-	reclaimer := page.NewEpochReclaimer(16)
+	reclaimer := epoch.NewReclaimer(16)
 	defer reclaimer.Close()
 	alloc.SetReclaimer(reclaimer)
 

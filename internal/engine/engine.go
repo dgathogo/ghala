@@ -11,6 +11,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -319,7 +320,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			}
 
 			// Instantiate runtime checkpointer after user tables are loaded
-			reclaimer := page.NewEpochReclaimer(64)
+			reclaimer := epoch.NewReclaimer(64)
 			dirtySrc := &engineDirtySource{cat: cat, reclaimer: reclaimer, provider: provider}
 			cp, err := wal.NewCheckpointer(walWriter, fm, dirtySrc, &h0)
 			if err == nil {

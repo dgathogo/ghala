@@ -7,6 +7,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -141,7 +142,7 @@ type Allocator struct {
 	h                Header0
 	fp               FreelistPage
 	buf              page.Buffer
-	reclaimer        *page.EpochReclaimer
+	reclaimer        *epoch.Reclaimer
 	deferredFreelist []deferredFreePage
 }
 
@@ -174,8 +175,8 @@ func NewAllocator(fm *FileManager) (*Allocator, error) {
 	return alloc, nil
 }
 
-// SetReclaimer associates an EpochReclaimer with this allocator for epoch-deferred recycling.
-func (a *Allocator) SetReclaimer(er *page.EpochReclaimer) {
+// SetReclaimer associates an Reclaimer with this allocator for epoch-deferred recycling.
+func (a *Allocator) SetReclaimer(er *epoch.Reclaimer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reclaimer = er

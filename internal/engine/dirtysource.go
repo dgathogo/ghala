@@ -2,13 +2,14 @@ package engine
 
 import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // engineDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.
 type engineDirtySource struct {
 	cat       *catalog.Catalog
-	reclaimer *page.EpochReclaimer
+	reclaimer *epoch.Reclaimer
 	provider  *sharedTableProvider
 }
 

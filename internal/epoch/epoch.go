@@ -1,30 +1,35 @@
-package page
+// Package epoch provides epoch-based memory reclamation for copy-on-write page
+// buffers, together with the lock-free page directory and copy-on-write manager
+// built on top of it.
+package epoch
 
 import (
 	"sync"
 	"sync/atomic"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 type retiredBuffer struct {
-	buf   *Buffer
+	buf   *page.Buffer
 	epoch uint64
 }
 
-// EpochReclaimer provides lock-free epoch-based memory reclamation for CoW page buffers.
+// Reclaimer provides lock-free epoch-based memory reclamation for CoW page buffers.
 //
 // Invariant: A page buffer retired at epoch R cannot be overwritten or recycled until
 // all active readers have advanced to an epoch strictly greater than R (min(Active Readers) > R).
-type EpochReclaimer struct {
+type Reclaimer struct {
 	mu          sync.Mutex
 	globalEpoch atomic.Uint64
 	readers     []*atomic.Uint64
 	retired     []retiredBuffer
-	pool        []*Buffer
+	pool        []*page.Buffer
 	closed      bool
 }
 
-// NewEpochReclaimer creates an EpochReclaimer with support for up to maxReaders concurrent readers.
-func NewEpochReclaimer(maxReaders int) *EpochReclaimer {
+// NewReclaimer creates an Reclaimer with support for up to maxReaders concurrent readers.
+func NewReclaimer(maxReaders int) *Reclaimer {
 	if maxReaders < 16 {
 		maxReaders = 16
 	}
@@ -33,10 +38,10 @@ func NewEpochReclaimer(maxReaders int) *EpochReclaimer {
 		readers[i] = new(atomic.Uint64)
 	}
 
-	er := &EpochReclaimer{
+	er := &Reclaimer{
 		readers: readers,
 		retired: make([]retiredBuffer, 0, 64),
-		pool:    make([]*Buffer, 0, 64),
+		pool:    make([]*page.Buffer, 0, 64),
 	}
 	er.globalEpoch.Store(1)
 	return er
@@ -44,7 +49,7 @@ func NewEpochReclaimer(maxReaders int) *EpochReclaimer {
 
 // Allocate retrieves a page-sized Buffer from the internal pool or allocates a new one.
 // The returned buffer is guaranteed to be zeroed.
-func (er *EpochReclaimer) Allocate() *Buffer {
+func (er *Reclaimer) Allocate() *page.Buffer {
 	er.mu.Lock()
 	if n := len(er.pool); n > 0 {
 		buf := er.pool[n-1]
@@ -54,11 +59,11 @@ func (er *EpochReclaimer) Allocate() *Buffer {
 		return buf
 	}
 	er.mu.Unlock()
-	return new(Buffer)
+	return new(page.Buffer)
 }
 
 // Enter registers an active reader at the current global epoch.
-func (er *EpochReclaimer) Enter() (readerID int, epoch uint64) {
+func (er *Reclaimer) Enter() (readerID int, epoch uint64) {
 	epoch = er.globalEpoch.Load()
 	for i, r := range er.readers {
 		if r.CompareAndSwap(0, epoch) {
@@ -77,25 +82,25 @@ func (er *EpochReclaimer) Enter() (readerID int, epoch uint64) {
 }
 
 // Exit unregisters an active reader.
-func (er *EpochReclaimer) Exit(readerID int) {
+func (er *Reclaimer) Exit(readerID int) {
 	if readerID >= 0 && readerID < len(er.readers) {
 		er.readers[readerID].Store(0)
 	}
 }
 
 // Advance increments and returns the global epoch.
-func (er *EpochReclaimer) Advance() uint64 {
+func (er *Reclaimer) Advance() uint64 {
 	return er.globalEpoch.Add(1)
 }
 
 // CurrentEpoch returns the current global epoch.
-func (er *EpochReclaimer) CurrentEpoch() uint64 {
+func (er *Reclaimer) CurrentEpoch() uint64 {
 	return er.globalEpoch.Load()
 }
 
 // MinActiveEpoch returns the minimum epoch among all active readers,
 // or the current global epoch if there are no active readers.
-func (er *EpochReclaimer) MinActiveEpoch() uint64 {
+func (er *Reclaimer) MinActiveEpoch() uint64 {
 	er.mu.Lock()
 	defer er.mu.Unlock()
 	minActive := er.globalEpoch.Load()
@@ -109,7 +114,7 @@ func (er *EpochReclaimer) MinActiveEpoch() uint64 {
 }
 
 // Retire places an old Buffer into the retirement queue at the current global epoch.
-func (er *EpochReclaimer) Retire(buf *Buffer) {
+func (er *Reclaimer) Retire(buf *page.Buffer) {
 	if buf == nil {
 		return
 	}
@@ -123,7 +128,7 @@ func (er *EpochReclaimer) Retire(buf *Buffer) {
 // is strictly less than the minimum epoch of all currently active readers.
 // Reclaimed buffers are cleared (memclr) and returned to the pool.
 // Returns the count of reclaimed buffers.
-func (er *EpochReclaimer) Reclaim() int {
+func (er *Reclaimer) Reclaim() int {
 	er.mu.Lock()
 	defer er.mu.Unlock()
 
@@ -159,7 +164,7 @@ func (er *EpochReclaimer) Reclaim() int {
 }
 
 // Close closes the epoch reclaimer.
-func (er *EpochReclaimer) Close() {
+func (er *Reclaimer) Close() {
 	er.mu.Lock()
 	defer er.mu.Unlock()
 	er.closed = true

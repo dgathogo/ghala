@@ -1,4 +1,4 @@
-package page
+package epoch
 
 import (
 	"bytes"
@@ -7,33 +7,35 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // Tests Lock-Free Page Directory, Dual-Buffer Atomic Pointer Swap, and
 // Epoch-Based Memory Reclamation for Copy-on-Write (CoW) page updates.
 
 func TestPageDirectory_AtomicPointerSwap(t *testing.T) {
-	reclaimer := NewEpochReclaimer(16)
+	reclaimer := NewReclaimer(16)
 	defer reclaimer.Close()
 
 	pd := NewDirectory(100, reclaimer)
 
 	bufA := reclaimer.Allocate()
 	bufA[0] = 0xAA
-	bufA[PageSize-1] = 0xAA
+	bufA[page.PageSize-1] = 0xAA
 
 	// Set initial page 1 to Version A
 	pd.Store(1, bufA)
 
 	loaded := pd.Load(1)
-	if loaded == nil || loaded[0] != 0xAA || loaded[PageSize-1] != 0xAA {
+	if loaded == nil || loaded[0] != 0xAA || loaded[page.PageSize-1] != 0xAA {
 		t.Fatalf("failed to load initial page buffer")
 	}
 
 	// Prepare Version B
 	bufB := reclaimer.Allocate()
 	bufB[0] = 0xBB
-	bufB[PageSize-1] = 0xBB
+	bufB[page.PageSize-1] = 0xBB
 
 	// Atomically swap 1 from Version A to Version B
 	swapped := pd.CompareAndSwap(1, bufA, bufB)
@@ -42,13 +44,13 @@ func TestPageDirectory_AtomicPointerSwap(t *testing.T) {
 	}
 
 	loadedB := pd.Load(1)
-	if loadedB == nil || loadedB[0] != 0xBB || loadedB[PageSize-1] != 0xBB {
+	if loadedB == nil || loadedB[0] != 0xBB || loadedB[page.PageSize-1] != 0xBB {
 		t.Fatalf("failed to load swapped page buffer B")
 	}
 }
 
-func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
-	reclaimer := NewEpochReclaimer(8)
+func TestReclaimer_MemorySafetyAndCanary(t *testing.T) {
+	reclaimer := NewReclaimer(8)
 	defer reclaimer.Close()
 
 	pd := NewDirectory(10, reclaimer)
@@ -95,7 +97,7 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 	}
 
 	// The retired buffer must have been zeroed (memclr)
-	zeroBuf := [PageSize]byte{}
+	zeroBuf := [page.PageSize]byte{}
 	if !bytes.Equal(oldBuf[:], zeroBuf[:]) {
 		t.Fatalf("reclaimed buffer was not cleared before returning to pool")
 	}
@@ -105,17 +107,17 @@ func TestEpochReclaimer_MemorySafetyAndCanary(t *testing.T) {
 func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 	// Stress test: 32 concurrent readers continuously reading via atomic.Pointer.Load()
 	// and a concurrent writer updating pages via CoW pointer swaps.
-	reclaimer := NewEpochReclaimer(64)
+	reclaimer := NewReclaimer(64)
 	defer reclaimer.Close()
 
 	pd := NewDirectory(16, reclaimer)
 	cow := NewCoWManager(pd, reclaimer)
 
 	const numPages = 8
-	for i := range ID(numPages) {
+	for i := range page.ID(numPages) {
 		buf := reclaimer.Allocate()
 		buf[0] = byte(i)
-		buf[PageSize-1] = byte(i)
+		buf[page.PageSize-1] = byte(i)
 		pd.Store(i, buf)
 	}
 
@@ -136,12 +138,12 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 				}
 
 				readerID, _ := reclaimer.Enter()
-				for i := range ID(numPages) {
+				for i := range page.ID(numPages) {
 					pBuf := pd.Load(i)
 					if pBuf != nil {
 						// Invariant: first byte must equal last byte (atomicity check)
 						first := pBuf[0]
-						last := pBuf[PageSize-1]
+						last := pBuf[page.PageSize-1]
 						if first != last {
 							t.Errorf("atomic torn page observed: first=%d last=%d", first, last)
 						}
@@ -164,11 +166,11 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 			default:
 			}
 
-			for i := range ID(numPages) {
+			for i := range page.ID(numPages) {
 				oldBuf, newBuf, err := cow.BeginCoW(i)
 				if err == nil && newBuf != nil {
 					newBuf[0] = val
-					newBuf[PageSize-1] = val
+					newBuf[page.PageSize-1] = val
 					if cow.CommitCoW(i, oldBuf, newBuf) {
 						writeOps.Add(1)
 					}
@@ -190,7 +192,7 @@ func TestCoW_ConcurrentReadersAndWriters(t *testing.T) {
 
 func TestCoW_MultipleWritersCAS(t *testing.T) {
 	// Tests that when multiple writers race on a page, exactly one succeeds via CAS
-	reclaimer := NewEpochReclaimer(16)
+	reclaimer := NewReclaimer(16)
 	defer reclaimer.Close()
 
 	pd := NewDirectory(10, reclaimer)
