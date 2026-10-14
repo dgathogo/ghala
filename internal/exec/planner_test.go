@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -18,26 +19,40 @@ type MockTableProvider struct {
 	tables map[string]*table.Table
 }
 
-func newMockCatalog() *MockTableProvider {
+func newMockCatalog(tb testing.TB) *MockTableProvider {
+	tb.Helper()
 	return &MockTableProvider{
 		tables: map[string]*table.Table{
-			"users": {
-				Schema: []string{"id", "name", "age", "status", "location.city"},
-				Rows: [][]any{
+			"users": newSeededTable(tb,
+				[]string{"id", "name", "age", "status", "location.city"},
+				[]table.ColumnMeta{
+					{Name: "id", TypeID: encoding.TypeInt},
+					{Name: "name", TypeID: encoding.TypeVarchar},
+					{Name: "age", TypeID: encoding.TypeInt},
+					{Name: "status", TypeID: encoding.TypeVarchar},
+					{Name: "location.city", TypeID: encoding.TypeVarchar},
+				},
+				[][]any{
 					{int64(1), "Alice", int64(30), "active", "New York"},
 					{int64(2), "Bob", int64(17), "inactive", "San Francisco"},
 					{int64(3), "Charlie", int64(25), "active", "London"},
 					{int64(4), "Diana", int64(40), "active", "New York"},
 				},
-			},
-			"orders": {
-				Schema: []string{"id", "user_id", "price", "quantity"},
-				Rows: [][]any{
+			),
+			"orders": newSeededTable(tb,
+				[]string{"id", "user_id", "price", "quantity"},
+				[]table.ColumnMeta{
+					{Name: "id", TypeID: encoding.TypeInt},
+					{Name: "user_id", TypeID: encoding.TypeInt},
+					{Name: "price", TypeID: encoding.TypeDouble},
+					{Name: "quantity", TypeID: encoding.TypeInt},
+				},
+				[][]any{
 					{int64(101), int64(1), 25.5, int64(2)},
 					{int64(102), int64(2), 10.0, int64(5)},
 					{int64(103), int64(3), 50.0, int64(1)},
 				},
-			},
+			),
 		},
 	}
 }
@@ -51,7 +66,7 @@ func (m *MockTableProvider) GetTable(name string) (*table.Table, error) {
 }
 
 func TestBuildPlanTableScan(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t, "from users", cat, nil, nil)
 
 	scan, ok := plan.(*TableScanOperator)
@@ -64,7 +79,7 @@ func TestBuildPlanTableScan(t *testing.T) {
 }
 
 func TestBuildPlanFilterAndProject(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from users | filter status == "active" | select { id, name }`,
@@ -95,7 +110,7 @@ func TestBuildPlanFilterAndProject(t *testing.T) {
 }
 
 func TestSelectAliasAndExclude(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 
 	// Aliasing: `who = name`.
 	aliasPlan := mustPlan(t, `from users | select { who = name, id } | sort { id }`, cat, nil, nil)
@@ -124,7 +139,7 @@ func TestSelectAliasAndExclude(t *testing.T) {
 }
 
 func TestNamedParameter(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from users | filter id == $id | select { name }`, cat, nil, []any{int64(2)})
 
 	ctx := context.Background()
@@ -142,7 +157,7 @@ func TestNamedParameter(t *testing.T) {
 }
 
 func TestNumericParameterIsPositional(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	// $2 is the second argument, not the first.
 	plan := mustPlan(t, `from users | filter id == $2 | select { name }`, cat, nil, []any{int64(0), int64(2)})
 
@@ -161,7 +176,7 @@ func TestNumericParameterIsPositional(t *testing.T) {
 }
 
 func TestSubquery(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from (from users | filter status == "active") | select { id, name } | sort { id }`,
@@ -195,7 +210,7 @@ func TestSubquery(t *testing.T) {
 }
 
 func TestRelationLiteral(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from [{a = 1, b = false}, {a = 2, b = true}, {a = 3, b = true}] | filter b == true | select { a } | sort { a }`,
@@ -229,7 +244,7 @@ func TestRelationLiteral(t *testing.T) {
 }
 
 func TestFromAlias(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from u = users | select { u.id, u.name } | sort { id }`, cat, nil, nil)
 	if got := plan.Schema(); len(got) != 2 || got[0] != "id" || got[1] != "name" {
 		t.Errorf("alias schema = %v, want [id name]", got)
@@ -250,7 +265,7 @@ func TestFromAlias(t *testing.T) {
 }
 
 func TestTakeRange(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -290,7 +305,7 @@ func TestTakeRange(t *testing.T) {
 }
 
 func TestExecutePipelineFull(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	input := `
 from users
 filter status == "active" && age >= 25
@@ -338,7 +353,7 @@ take 2
 }
 
 func TestExecuteDerive(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	input := `from orders | derive { total = price * quantity } | filter total > 50.0 | select { id, total }`
 	plan := mustPlan(t, input, cat, nil, nil)
 
@@ -375,7 +390,7 @@ func TestExecuteDerive(t *testing.T) {
 }
 
 func TestBuildPlanErrors(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 
 	tests := []struct {
 		name  string

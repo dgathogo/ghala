@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -13,11 +12,9 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// DMLExecutor executes insert, pipelined update, and pipelined delete against table storage.
 // DMLExecutor executes insert, update, and delete statements.
 type DMLExecutor struct {
 	Provider  table.Provider
@@ -33,6 +30,11 @@ type DMLExecutor struct {
 	// commit mark: the enclosing transaction's own Commit/Rollback terminates
 	// the transaction's frames, so a rollback discards them at recovery.
 	DeferCommit bool
+
+	// Undo collects the row-level changes the statement made, so the enclosing
+	// transaction can reverse them on rollback without disturbing rows written
+	// by other transactions.
+	Undo []table.RowUndo
 }
 
 // NewDMLExecutor creates a DMLExecutor.
@@ -213,10 +215,21 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			isPrimary := meta.IsPrimary
 			if isPrimary {
 				// Check against existing rows
-				tbl.ReadLock()
-				for _, existingRow := range tbl.Rows {
-					if i < len(existingRow) && compareValues(existingRow[i], val) == 0 {
-						tbl.ReadUnlock()
+				existing, serr := tbl.Scan()
+				if serr != nil {
+					return 0, serr
+				}
+				for {
+					er, rerr := existing.Next()
+					if errors.Is(rerr, io.EOF) {
+						break
+					}
+					if rerr != nil {
+						_ = existing.Close()
+						return 0, rerr
+					}
+					if i < len(er.Values) && compareValues(er.Values[i], val) == 0 {
+						_ = existing.Close()
 						return 0, fmt.Errorf(
 							"%w: duplicate primary key value %v for column %q",
 							ErrConstraintViolation,
@@ -225,7 +238,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 						)
 					}
 				}
-				tbl.ReadUnlock()
+				_ = existing.Close()
 
 				// Check against prior rows in this batch
 				for _, priorRow := range newRows {
@@ -245,7 +258,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	tbl.WriteLock()
-	touched, err := table.InsertRows(tbl, newRows, e.Catalog)
+	rowIDs, touched, err := table.InsertRows(tbl, newRows, e.Catalog)
 	if err != nil {
 		tbl.WriteUnlock()
 		return 0, err
@@ -253,23 +266,14 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	inserted := int64(len(newRows))
 	tbl.WriteUnlock()
 
-	if e.WALWriter != nil {
-		for _, pos := range touched {
-			sp := tbl.Heaps[pos]
-			frame := wal.NewFrame(
-				0,
-				e.TxID,
-				page.ID(tbl.HeapIDs[pos]),
-				wal.FrameTypePageWrite,
-				page.PageSize,
-			)
-			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-			if err != nil {
-				return 0, err
-			}
-			sp.SetPageLSN(lsn)
-		}
+	for _, id := range rowIDs {
+		e.Undo = append(e.Undo, table.RowUndo{RowID: id, Inserted: true})
+	}
 
+	if e.WALWriter != nil {
+		if err := e.framePages(tbl, touched); err != nil {
+			return 0, err
+		}
 		if e.DeferCommit {
 			return inserted, nil
 		}
@@ -310,12 +314,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 
 	evalCtx := &EvalContext{Params: params}
 
-	type cellUpdate struct {
-		rowIdx int
-		colIdx int
-		newVal any
-	}
-	var cellUpdates []cellUpdate
+	var cellUpdates []table.CellUpdate
 	var updated int64
 
 	for {
@@ -327,11 +326,9 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			return 0, err
 		}
 
-		rowIDVal := uint64(tup.RowID)
-		if rowIDVal == 0 || rowIDVal > uint64(len(tbl.Rows)) || rowIDVal > math.MaxInt {
+		if tup.RowID.IsZero() {
 			continue
 		}
-		rowIdx := int(rowIDVal) - 1
 
 		evalCtx.Tuple = tup
 		for _, assign := range resolvedAssigns {
@@ -359,7 +356,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				}
 				cellUpdates = append(
 					cellUpdates,
-					cellUpdate{rowIdx: rowIdx, colIdx: colIdx, newVal: convertedVal},
+					table.CellUpdate{RowID: tup.RowID, ColIdx: colIdx, NewVal: convertedVal},
 				)
 			}
 		}
@@ -367,32 +364,18 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 
 	tbl.WriteLock()
-	cells := make([]table.CellUpdate, len(cellUpdates))
-	for i, cu := range cellUpdates {
-		cells[i] = table.CellUpdate{RowIdx: cu.rowIdx, ColIdx: cu.colIdx, NewVal: cu.newVal}
-	}
-	if err := table.UpdateRows(tbl, cells, e.Catalog); err != nil {
+	touched, undo, err := table.UpdateRows(tbl, cellUpdates, e.Catalog)
+	if err != nil {
 		tbl.WriteUnlock()
 		return 0, err
 	}
 	tbl.WriteUnlock()
+	e.Undo = append(e.Undo, undo...)
 
 	if e.WALWriter != nil {
-		for i, sp := range tbl.Heaps {
-			frame := wal.NewFrame(
-				0,
-				e.TxID,
-				page.ID(tbl.HeapIDs[i]),
-				wal.FrameTypePageWrite,
-				page.PageSize,
-			)
-			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-			if err != nil {
-				return 0, err
-			}
-			sp.SetPageLSN(lsn)
+		if err := e.framePages(tbl, touched); err != nil {
+			return 0, err
 		}
-
 		if e.DeferCommit {
 			return updated, nil
 		}
@@ -413,29 +396,20 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 
 	// Unconditional delete
 	if len(p.Transforms) == 0 {
+		deleted := int64(table.RowCount(tbl))
 		tbl.WriteLock()
-		deleted := int64(len(tbl.Rows))
-		if err := table.DeleteAll(tbl); err != nil {
+		undo, err := table.DeleteAll(tbl)
+		if err != nil {
 			tbl.WriteUnlock()
 			return 0, err
 		}
+		touched := append([]page.ID(nil), tbl.HeapPageIDs...)
 		tbl.WriteUnlock()
+		e.Undo = append(e.Undo, undo...)
 		if e.WALWriter != nil {
-			for i, sp := range tbl.Heaps {
-				frame := wal.NewFrame(
-					0,
-					e.TxID,
-					page.ID(tbl.HeapIDs[i]),
-					wal.FrameTypePageWrite,
-					page.PageSize,
-				)
-				lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-				if err != nil {
-					return 0, err
-				}
-				sp.SetPageLSN(lsn)
+			if err := e.framePages(tbl, touched); err != nil {
+				return 0, err
 			}
-
 			if e.DeferCommit {
 				return deleted, nil
 			}
@@ -458,7 +432,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 	defer func() { _ = plan.Close() }()
 
-	toDelete := make(map[int]bool)
+	var rowIDs []page.RowID
 	for {
 		tup, err := plan.Next(ctx)
 		if errors.Is(err, io.EOF) || tup == nil {
@@ -467,37 +441,25 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		if err != nil {
 			return 0, err
 		}
-		rowIDVal := uint64(tup.RowID)
-		if rowIDVal > 0 && rowIDVal <= uint64(len(tbl.Rows)) && rowIDVal <= math.MaxInt {
-			rowIdx := int(rowIDVal) - 1
-			toDelete[rowIdx] = true
+		if !tup.RowID.IsZero() {
+			rowIDs = append(rowIDs, tup.RowID)
 		}
 	}
 
 	tbl.WriteLock()
-	deleted := int64(len(toDelete))
-	if err := table.DeleteRows(tbl, toDelete, e.Catalog); err != nil {
+	deleted := int64(len(rowIDs))
+	touched, undo, err := table.DeleteRows(tbl, rowIDs, e.Catalog)
+	if err != nil {
 		tbl.WriteUnlock()
 		return 0, err
 	}
 	tbl.WriteUnlock()
+	e.Undo = append(e.Undo, undo...)
 
 	if e.WALWriter != nil {
-		for i, sp := range tbl.Heaps {
-			frame := wal.NewFrame(
-				0,
-				e.TxID,
-				page.ID(tbl.HeapIDs[i]),
-				wal.FrameTypePageWrite,
-				page.PageSize,
-			)
-			lsn, err := e.WALWriter.AppendFrame(frame, sp.Data())
-			if err != nil {
-				return 0, err
-			}
-			sp.SetPageLSN(lsn)
+		if err := e.framePages(tbl, touched); err != nil {
+			return 0, err
 		}
-
 		if e.DeferCommit {
 			return deleted, nil
 		}
@@ -509,22 +471,24 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	return deleted, nil
 }
 
-// RebuildPage re-serializes the table's rows into the heap chain. Used by
-// transaction rollback: the aborted WAL frames are discarded at recovery, so
-// the page images that reach disk must not retain uncommitted slots. A row
-// that fails re-serialization was serialized successfully at write time, so
-// failure here is a corruption signal, not a normal path.
-func RebuildPage(t *table.Table) {
-	payloads := make([][]byte, 0, len(t.Rows))
-	for _, r := range t.Rows {
-		payload, err := table.SerializeRow(t, r)
+// framePages writes a WAL page-write frame for each touched heap page and
+// stamps the returned LSN into the page header. The checkpointer uses the
+// stamped LSN as a replay barrier, so every framed page must carry the LSN of
+// its frame.
+func (e *DMLExecutor) framePages(tbl *table.Table, touched []page.ID) error {
+	for _, id := range touched {
+		img, err := tbl.PageImage(id)
 		if err != nil {
-			telemetry.Default.RecordError()
-			continue
+			return err
 		}
-		payloads = append(payloads, payload)
+		frame := wal.NewFrame(0, e.TxID, id, wal.FrameTypePageWrite, page.PageSize)
+		lsn, err := e.WALWriter.AppendFrame(frame, img)
+		if err != nil {
+			return err
+		}
+		if err := tbl.SetPageLSN(id, lsn); err != nil {
+			return err
+		}
 	}
-	if err := t.ReplaceAll(payloads); err != nil {
-		telemetry.Default.RecordError()
-	}
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/storage/iotest"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -85,16 +86,24 @@ func TestOpen_TableCreatedEmptyReopens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("t1 not restored: %v", err)
 	}
-	if len(tbl2.Rows) != 0 {
-		t.Fatalf("empty table gained rows: %v", tbl2.Rows)
+	if table.RowCount(tbl2) != 0 {
+		t.Fatalf("empty table gained rows: %v", table.RowCount(tbl2))
 	}
 	if tbl2.RootPageID != rootID {
 		t.Fatalf("root page changed across reopen: %d -> %d", rootID, tbl2.RootPageID)
 	}
-	if len(tbl2.Heaps) != 1 {
-		t.Fatalf("restored chain has %d pages, want 1", len(tbl2.Heaps))
+	if tbl2.HeapPageCount() != 1 {
+		t.Fatalf("restored chain has %d pages, want 1", tbl2.HeapPageCount())
 	}
-	if got := tbl2.Heaps[0].SlotCount(); got != 0 {
+	rootImg, err := tbl2.PageImage(page.ID(rootID))
+	if err != nil {
+		t.Fatalf("page image: %v", err)
+	}
+	rootSp, err := page.WrapSlottedPage(rootImg)
+	if err != nil {
+		t.Fatalf("wrap root page: %v", err)
+	}
+	if got := rootSp.SlotCount(); got != 0 {
 		t.Fatalf("restored root holds %d slots, want 0", got)
 	}
 

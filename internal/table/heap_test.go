@@ -16,8 +16,8 @@ import (
 //   last page's next pointer is zero.
 // - Overflow requires a page allocator; without one the insert fails with
 //   ErrNoPageAllocator rather than silently dropping the row.
-// - Appends report which chain positions they touched, so each modified page
-//   can be framed under its own page ID.
+// - Appends report which pages they touched, so each modified page can be
+//   framed under its own page ID.
 // - Rebuilding the chain clears every page and refills it, reusing the
 //   existing pages in place: page identity is stable across updates.
 
@@ -26,8 +26,10 @@ import (
 func heapChainCapacity(t *testing.T, payload []byte) int {
 	t.Helper()
 	td := NewTable([]string{"id"})
+	td.RootPageID = 1
+	td.SetPool(newTestPool(t))
 	for i := 0; ; i++ {
-		if _, err := td.AppendPayloads([][]byte{payload}); err != nil {
+		if _, _, err := td.AppendPayloads([][]byte{payload}); err != nil {
 			if errors.Is(err, ErrNoPageAllocator) {
 				return i
 			}
@@ -43,13 +45,7 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 		t.Fatal("page holds no payloads of 64 bytes")
 	}
 
-	td := NewTable([]string{"id"})
-	td.RootPageID = 7
-	nextID := uint32(100)
-	td.SetHeapAllocator(func() (uint32, error) {
-		nextID++
-		return nextID - 1, nil
-	})
+	td := newHeapTable(t, 7)
 
 	const extra = 3
 	total := capacity + extra
@@ -57,28 +53,36 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 	for i := range payloads {
 		payloads[i] = payload
 	}
-	if _, err := td.AppendPayloads(payloads); err != nil {
+	if _, _, err := td.AppendPayloads(payloads); err != nil {
 		t.Fatalf("append failed: %v", err)
 	}
 
-	if len(td.Heaps) < 2 {
-		t.Fatalf("chain has %d pages after %d payloads, want >= 2", len(td.Heaps), total)
+	if td.HeapPageCount() < 2 {
+		t.Fatalf("chain has %d pages after %d payloads, want >= 2", td.HeapPageCount(), total)
 	}
 	slots := 0
-	for i, hp := range td.Heaps {
-		slots += int(hp.SlotCount())
-		if i < len(td.HeapIDs)-1 {
-			if got, want := hp.NextPageID(), page.ID(td.HeapIDs[i+1]); got != want {
+	for i, id := range td.HeapPageIDs {
+		img, err := td.PageImage(id)
+		if err != nil {
+			t.Fatalf("page image %d: %v", id, err)
+		}
+		sp, err := page.WrapSlottedPage(img)
+		if err != nil {
+			t.Fatalf("wrap page %d: %v", id, err)
+		}
+		slots += int(sp.SlotCount())
+		if i < len(td.HeapPageIDs)-1 {
+			if got, want := sp.NextPageID(), td.HeapPageIDs[i+1]; got != want {
 				t.Fatalf("page %d links to %d, want %d", i, got, want)
 			}
-		} else if got := hp.NextPageID(); got != 0 {
+		} else if got := sp.NextPageID(); got != 0 {
 			t.Fatalf("last page links to %d, want 0", got)
 		}
 	}
 	if slots != total {
 		t.Fatalf("chain holds %d slots, want %d", slots, total)
 	}
-	if got := td.HeapIDs[0]; got != td.RootPageID {
+	if got := td.HeapPageIDs[0]; got != page.ID(td.RootPageID) {
 		t.Fatalf("chain head ID %d, want root %d", got, td.RootPageID)
 	}
 }
@@ -88,27 +92,25 @@ func TestHeapChain_NoAllocatorFailsLoud(t *testing.T) {
 	capacity := heapChainCapacity(t, payload)
 
 	td := NewTable([]string{"id"})
+	td.RootPageID = 1
+	td.SetPool(newTestPool(t))
 	payloads := make([][]byte, capacity+1)
 	for i := range payloads {
 		payloads[i] = payload
 	}
-	_, err := td.AppendPayloads(payloads)
+	_, _, err := td.AppendPayloads(payloads)
 	if !errors.Is(err, ErrNoPageAllocator) {
 		t.Fatalf("expected ErrNoPageAllocator past capacity, got %v", err)
 	}
 }
 
-func TestHeapChain_AppendReportsTouchedPositions(t *testing.T) {
+func TestHeapChain_AppendReportsTouchedPages(t *testing.T) {
 	payload := make([]byte, 64)
 	capacity := heapChainCapacity(t, payload)
 
-	td := NewTable([]string{"id"})
-	td.RootPageID = 3
-	nextID := uint32(50)
-	td.SetHeapAllocator(func() (uint32, error) {
-		nextID++
-		return nextID - 1, nil
-	})
+	td := newHeapTable(t, 3)
+	root := page.ID(td.RootPageID)
+	overflow := page.ID(td.RootPageID + 1)
 
 	// Fill the first page exactly, then append two more: the first spills to
 	// a fresh overflow page, the second lands on that same overflow page.
@@ -116,69 +118,24 @@ func TestHeapChain_AppendReportsTouchedPositions(t *testing.T) {
 	for i := range fill {
 		fill[i] = payload
 	}
-	touched, err := td.AppendPayloads(fill)
+	_, touched, err := td.AppendPayloads(fill)
 	if err != nil {
 		t.Fatalf("fill append failed: %v", err)
 	}
-	for _, pos := range touched {
-		if pos != 0 {
-			t.Fatalf("fill touched position %d, want only 0", pos)
+	for _, id := range touched {
+		if id != root {
+			t.Fatalf("fill touched page %d, want only root %d", id, root)
 		}
 	}
 
 	// The first payload past a full page rewires the full page's next pointer
 	// and lands on a fresh overflow page: both images changed, so both are
 	// reported. The second payload lands on the same overflow page.
-	touched, err = td.AppendPayloads([][]byte{payload, payload})
+	_, touched, err = td.AppendPayloads([][]byte{payload, payload})
 	if err != nil {
 		t.Fatalf("overflow append failed: %v", err)
 	}
-	if len(touched) != 2 || touched[0] != 0 || touched[1] != 1 {
-		t.Fatalf("overflow touched %v, want [0 1]", touched)
-	}
-}
-
-func TestHeapChain_ReplaceAllReusesPages(t *testing.T) {
-	payload := make([]byte, 64)
-	capacity := heapChainCapacity(t, payload)
-
-	td := NewTable([]string{"id"})
-	td.RootPageID = 9
-	nextID := uint32(60)
-	td.SetHeapAllocator(func() (uint32, error) {
-		nextID++
-		return nextID - 1, nil
-	})
-
-	full := make([][]byte, capacity+2)
-	for i := range full {
-		full[i] = payload
-	}
-	if _, err := td.AppendPayloads(full); err != nil {
-		t.Fatalf("initial append failed: %v", err)
-	}
-	pagesBefore := len(td.Heaps)
-	if pagesBefore < 2 {
-		t.Fatalf("chain has %d pages, want >= 2", pagesBefore)
-	}
-
-	// A rebuild that needs far less space clears and refills the existing
-	// pages; the chain keeps its length and page IDs.
-	small := make([][]byte, 2)
-	for i := range small {
-		small[i] = payload
-	}
-	if err := td.ReplaceAll(small); err != nil {
-		t.Fatalf("replace failed: %v", err)
-	}
-	if len(td.Heaps) != pagesBefore {
-		t.Fatalf("chain length changed from %d to %d, want stable", pagesBefore, len(td.Heaps))
-	}
-	slots := 0
-	for _, hp := range td.Heaps {
-		slots += int(hp.SlotCount())
-	}
-	if slots != 2 {
-		t.Fatalf("chain holds %d slots after replace, want 2", slots)
+	if len(touched) != 2 || touched[0] != root || touched[1] != overflow {
+		t.Fatalf("overflow touched %v, want [%d %d]", touched, root, overflow)
 	}
 }

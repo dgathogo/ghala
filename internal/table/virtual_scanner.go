@@ -69,26 +69,20 @@ func (p *VirtualScanner) GetTable(name string) (*Table, error) {
 		schema[i] = p.cat.ColumnName(&cols[i])
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   nil,
-	}, nil
+	return NewVirtualTable(schema, nil), nil
 }
 
 func (p *VirtualScanner) buildSchemataTable() *Table {
-	return &Table{
-		Schema: []string{"schema_name"},
-		Rows: [][]any{
-			{"information_schema"},
-			{"public"},
-		},
-	}
+	return NewVirtualTable([]string{"schema_name"}, [][]any{
+		{"information_schema"},
+		{"public"},
+	})
 }
 
 func (p *VirtualScanner) buildTablesTable() *Table {
 	schema := []string{"table_schema", "table_name", "table_type"}
 	if p.cat == nil {
-		return &Table{Schema: schema}
+		return NewVirtualTable(schema, nil)
 	}
 
 	allTables := p.cat.Tables()
@@ -108,10 +102,7 @@ func (p *VirtualScanner) buildTablesTable() *Table {
 		rows = append(rows, []any{tblSchema, tblName, tblType})
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   rows,
-	}
+	return NewVirtualTable(schema, rows)
 }
 
 func (p *VirtualScanner) buildColumnsTable() *Table {
@@ -125,7 +116,7 @@ func (p *VirtualScanner) buildColumnsTable() *Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &Table{Schema: schema}
+		return NewVirtualTable(schema, nil)
 	}
 
 	allTables := p.cat.Tables()
@@ -182,10 +173,7 @@ func (p *VirtualScanner) buildColumnsTable() *Table {
 		}
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   rows,
-	}
+	return NewVirtualTable(schema, rows)
 }
 
 func (p *VirtualScanner) buildAttributesTable() *Table {
@@ -197,7 +185,7 @@ func (p *VirtualScanner) buildAttributesTable() *Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &Table{Schema: schema}
+		return NewVirtualTable(schema, nil)
 	}
 
 	compTypes := p.cat.CompositeTypes()
@@ -225,16 +213,13 @@ func (p *VirtualScanner) buildAttributesTable() *Table {
 		}
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   rows,
-	}
+	return NewVirtualTable(schema, rows)
 }
 
 func (p *VirtualScanner) buildEnumsTable() *Table {
 	schema := []string{"enum_name", "value_index", "value_string"}
 	if p.cat == nil {
-		return &Table{Schema: schema}
+		return NewVirtualTable(schema, nil)
 	}
 
 	enums := p.cat.EnumTypes()
@@ -246,10 +231,7 @@ func (p *VirtualScanner) buildEnumsTable() *Table {
 		}
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   rows,
-	}
+	return NewVirtualTable(schema, rows)
 }
 
 func (p *VirtualScanner) buildTelemetryTable() *Table {
@@ -272,10 +254,7 @@ func (p *VirtualScanner) buildTelemetryTable() *Table {
 		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},
 	}
 
-	return &Table{
-		Schema: schema,
-		Rows:   rows,
-	}
+	return NewVirtualTable(schema, rows)
 }
 
 func (p *VirtualScanner) getTablesView() *Table {

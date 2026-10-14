@@ -163,7 +163,7 @@ func TestEvalRowRef(t *testing.T) {
 }
 
 func TestFilterInArray(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from users | filter (status | in ["active"]) | select { name } | sort { name }`,
@@ -184,7 +184,7 @@ func TestFilterInArray(t *testing.T) {
 }
 
 func TestFilterInRange(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from users | filter (age | in 25..40) | select { name } | sort { name }`,
@@ -205,7 +205,7 @@ func TestFilterInRange(t *testing.T) {
 }
 
 func TestFilterInOpenRange(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(
 		t,
 		`from users | filter (age | in 18..) | select { name } | sort { name }`,
@@ -220,7 +220,7 @@ func TestFilterInOpenRange(t *testing.T) {
 }
 
 func TestFilterInOpenStartRange(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	// `in ..18` is `in (..18)`: an open-start range, so age <= 18.
 	plan := mustPlan(
 		t,
@@ -236,7 +236,7 @@ func TestFilterInOpenStartRange(t *testing.T) {
 }
 
 func TestFilterInStringRange(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	// String bounds are adjacent (`"A".."C"`), so they form a range.
 	plan := mustPlan(
 		t,
@@ -258,7 +258,7 @@ func TestFilterInStringRange(t *testing.T) {
 }
 
 func TestBareThisDerive(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from users | derive me = this | select { name }`, cat, nil, nil)
 
 	ctx := context.Background()

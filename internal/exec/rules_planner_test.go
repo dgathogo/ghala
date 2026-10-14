@@ -7,33 +7,41 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests Rules-Based Planner: Index scan vs sequential scan selection and simple cost model.
 
-func newMockCatalogWithIndexes() *MockTableProvider {
-	return &MockTableProvider{
-		tables: map[string]*table.Table{
-			"users": {
-				Schema: []string{"id", "name", "age", "status", "location.zip"},
-				Rows: [][]any{
-					{int64(1), "Alice", int64(30), "active", int64(94105)},
-					{int64(2), "Bob", int64(17), "inactive", int64(94106)},
-					{int64(3), "Charlie", int64(25), "active", int64(94105)},
-					{int64(4), "Diana", int64(40), "active", int64(75001)},
-				},
-				Indexes: []table.IndexMeta{
-					{Name: "idx_users_id", Column: "id", IsUnique: true},
-					{Name: "idx_users_zip", Column: "location.zip", IsUnique: false},
-				},
-			},
+func newMockCatalogWithIndexes(tb testing.TB) *MockTableProvider {
+	tb.Helper()
+	users := newSeededTable(tb,
+		[]string{"id", "name", "age", "status", "location.zip"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "name", TypeID: encoding.TypeVarchar},
+			{Name: "age", TypeID: encoding.TypeInt},
+			{Name: "status", TypeID: encoding.TypeVarchar},
+			{Name: "location.zip", TypeID: encoding.TypeInt},
 		},
+		[][]any{
+			{int64(1), "Alice", int64(30), "active", int64(94105)},
+			{int64(2), "Bob", int64(17), "inactive", int64(94106)},
+			{int64(3), "Charlie", int64(25), "active", int64(94105)},
+			{int64(4), "Diana", int64(40), "active", int64(75001)},
+		},
+	)
+	users.Indexes = []table.IndexMeta{
+		{Name: "idx_users_id", Column: "id", IsUnique: true},
+		{Name: "idx_users_zip", Column: "location.zip", IsUnique: false},
+	}
+	return &MockTableProvider{
+		tables: map[string]*table.Table{"users": users},
 	}
 }
 
 func TestPlannerChoosesIndexScan(t *testing.T) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(t)
 	input := `from users | filter id == 2 | select { id, name }`
 	plan := mustPlan(t, input, cat, nil, nil)
 
@@ -90,7 +98,7 @@ func TestPlannerChoosesIndexScan(t *testing.T) {
 }
 
 func TestPlannerChoosesSeqScanWhenNoIndex(t *testing.T) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(t)
 	// 'name' has no index -> must choose TableScanOperator
 	input := `from users | filter name == "Bob" | select { id, name }`
 	plan := mustPlan(t, input, cat, nil, nil)
@@ -115,7 +123,7 @@ func TestPlannerChoosesSeqScanWhenNoIndex(t *testing.T) {
 }
 
 func TestPlannerChoosesDottedIndex(t *testing.T) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(t)
 	input := `from users | filter location.zip == 94105 | select { id, name }`
 	plan := mustPlan(t, input, cat, nil, nil)
 

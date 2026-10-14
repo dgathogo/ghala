@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 
@@ -66,14 +67,23 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		return nil
 	}
 
-	for i, row := range op.table.Rows {
+	iter, err := op.table.Scan()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
 		if err := checkContext(ctx); err != nil {
 			return err
 		}
-		tup := &Tuple{
-			RowID:  page.RowID(uint64(i + 1)),
-			Values: row,
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
 		}
+		if rerr != nil {
+			return rerr
+		}
+		tup := &Tuple{RowID: row.RowID, Values: row.Values}
 		val, rerr := resolveColumnRef(op.Ref, tup)
 		if rerr != nil {
 			continue
@@ -160,10 +170,10 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		if err := checkContext(ctx); err != nil {
 			return true, err
 		}
-		if rowID == 0 || rowID > page.RowID(len(op.table.Rows)) {
+		row, rerr := table.RowAt(op.table, rowID)
+		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
-		row := op.table.Rows[int(rowID)-1]
 		tup := &Tuple{RowID: rowID, Values: row}
 		val, verr := resolveColumnRef(op.Ref, tup)
 		if verr != nil {

@@ -11,7 +11,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -38,36 +37,40 @@ func buildIndexedTable(t *testing.T) (*table.Table, *catalog.Catalog) {
 	}); err != nil {
 		t.Fatalf("AddTable failed: %v", err)
 	}
-	tbl := table.NewTableWithMeta(
+	tbl := newSeededTable(t,
 		[]string{"id", "email", "age"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 			{Name: "age", TypeID: encoding.TypeInt, IsNullable: true},
 		},
+		[][]any{
+			{int64(1), "a@x", int64(30)},
+			{int64(2), "b@x", int64(17)},
+			{int64(3), "a@x", int64(25)}, // duplicate email: non-unique index
+			{int64(4), nil, int64(40)},   // NULL email: excluded from the index
+		},
 	)
-	tbl.Rows = [][]any{
-		{int64(1), "a@x", int64(30)},
-		{int64(2), "b@x", int64(17)},
-		{int64(3), "a@x", int64(25)}, // duplicate email: non-unique index
-		{int64(4), nil, int64(40)},   // NULL email: excluded from the index
-	}
 
 	var nextID uint32 = 900
 	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
 		return nextID, nil
 	})
-	for i, row := range tbl.Rows {
+	rows, err := table.Scan(tbl)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	for _, row := range rows {
 		meta := tbl.ColumnMeta[1]
-		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row[1])
+		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row.Values[1])
 		if err != nil {
 			t.Fatalf("encode failed: %v", err)
 		}
 		if !ok {
 			continue
 		}
-		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
+		if err := tree.Insert(key, row.RowID); err != nil {
 			t.Fatalf("Insert failed: %v", err)
 		}
 	}
@@ -175,32 +178,36 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	tbl := table.NewTableWithMeta(
-		[]string{"id", "location"},
-		[]table.ColumnMeta{
-			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
-		},
-	)
 	mkCV := func(zip int64) *composite.Record {
 		return &composite.Record{
 			TypeID: addrType.TypeID,
 			Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: zip},
 		}
 	}
-	tbl.Rows = [][]any{
-		{int64(1), mkCV(95110)},
-		{int64(2), mkCV(75001)},
-		{int64(3), nil},
-	}
+	tbl := newSeededTable(t,
+		[]string{"id", "location"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
+		},
+		[][]any{
+			{int64(1), mkCV(95110)},
+			{int64(2), mkCV(75001)},
+			{int64(3), nil},
+		},
+	)
 
 	var nextID uint32 = 950
 	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
 		return nextID, nil
 	})
-	for i, row := range tbl.Rows {
-		val, meta, rerr := table.ResolveIndexedValue(tbl, row, "location.zip", cat)
+	rows, err := table.Scan(tbl)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	for _, row := range rows {
+		val, meta, rerr := table.ResolveIndexedValue(tbl, row.Values, "location.zip", cat)
 		if rerr != nil {
 			t.Fatalf("resolve failed: %v", rerr)
 		}
@@ -211,7 +218,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if ierr := tree.Insert(key, page.RowID(uint64(i+1))); ierr != nil {
+		if ierr := tree.Insert(key, row.RowID); ierr != nil {
 			t.Fatalf("Insert failed: %v", ierr)
 		}
 	}
@@ -245,10 +252,10 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 }
 
 // Contract: rows inserted while an index already exists are maintained in the
-// tree under the row's 1-based position, so an equality filter resolves the
+// tree under the row's stable physical RowID, so an equality filter resolves the
 // inserted row through the tree — not just rows present at index build time.
 func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
-	tbl := table.NewTableWithMeta(
+	tbl := newTestTable(t,
 		[]string{"tag"},
 		[]table.ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
@@ -263,10 +270,14 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		}
 	}
 
-	// The tree must hold every inserted key under the row's 1-based position.
+	// The tree must hold every inserted key under the row's physical RowID.
 	tree := tbl.IndexTrees["idx_tag"]
-	for i := 1; i <= 3; i++ {
-		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i)))
+	rows, err := table.Scan(tbl)
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	for i, row := range rows {
+		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i+1)))
 		if err != nil {
 			t.Fatalf("encode key %d failed: %v", i, err)
 		}
@@ -274,8 +285,8 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lookup key %d failed: %v", i, err)
 		}
-		if len(ids) != 1 || ids[0].Uint64() != uint64(i) {
-			t.Fatalf("key v%d maps to %v (raw %d), want row position %d", i, ids, ids[0].Uint64(), i)
+		if len(ids) != 1 || ids[0] != row.RowID {
+			t.Fatalf("key v%d maps to %v, want %v", i+1, ids, row.RowID)
 		}
 	}
 
@@ -307,7 +318,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 // the original predicate. Non-range, non-equality operators still fall back
 // to the full scan.
 func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
-	tbl := table.NewTableWithMeta(
+	tbl := newTestTable(t,
 		[]string{"age"},
 		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)

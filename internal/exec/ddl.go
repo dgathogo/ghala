@@ -3,6 +3,7 @@ package exec
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -255,17 +256,28 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		if err != nil || tData == nil {
 			return fmt.Errorf("table %q not available for index build", stmt.Table)
 		}
-		tData.ReadLock()
-		for i, row := range tData.Rows {
-			val, leafMeta, rerr := table.ResolveIndexedValue(tData, row, colPath, e.Catalog)
+		iter, ierr := tData.Scan()
+		if ierr != nil {
+			return ierr
+		}
+		for {
+			row, rerr := iter.Next()
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
 			if rerr != nil {
-				tData.ReadUnlock()
+				_ = iter.Close()
+				return rerr
+			}
+			val, leafMeta, rerr := table.ResolveIndexedValue(tData, row.Values, colPath, e.Catalog)
+			if rerr != nil {
+				_ = iter.Close()
 				return rerr
 			}
 			key, ok, kerr := index.EncodeIndexKey(leafMeta.KeyMeta(), val)
 			if kerr != nil {
-				tData.ReadUnlock()
-				return fmt.Errorf("row %d: %w", i, kerr)
+				_ = iter.Close()
+				return fmt.Errorf("row %s: %w", row.RowID, kerr)
 			}
 			if !ok {
 				continue // NULL keys are excluded by index semantics
@@ -273,11 +285,11 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 			if stmt.Unique {
 				ids, lerr := tree.LookupAll(key)
 				if lerr != nil {
-					tData.ReadUnlock()
+					_ = iter.Close()
 					return lerr
 				}
 				if len(ids) > 0 {
-					tData.ReadUnlock()
+					_ = iter.Close()
 					return fmt.Errorf(
 						"%w: duplicate value for unique index %q on %q",
 						ErrConstraintViolation,
@@ -286,12 +298,12 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 					)
 				}
 			}
-			if ierr := tree.Insert(key, page.RowID(uint64(i+1))); ierr != nil {
-				tData.ReadUnlock()
-				return fmt.Errorf("index build row %d: %w", i, ierr)
+			if ierr := tree.Insert(key, row.RowID); ierr != nil {
+				_ = iter.Close()
+				return fmt.Errorf("index build row %s: %w", row.RowID, ierr)
 			}
 		}
-		tData.ReadUnlock()
+		_ = iter.Close()
 	}
 	e.AllocatedPages = append(e.AllocatedPages, tree.PageIDs()...)
 

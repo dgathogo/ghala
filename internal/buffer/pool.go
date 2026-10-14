@@ -20,6 +20,9 @@ var (
 
 	// ErrNilIO indicates a pool was constructed without a storage backend.
 	ErrNilIO = errors.New("buffer: storage backend must not be nil")
+
+	// ErrPageResident indicates a page ID is already cached in the pool.
+	ErrPageResident = errors.New("buffer: page is already resident in the pool")
 )
 
 // Pool is a fixed-capacity buffer pool caching page-sized frames over a
@@ -203,6 +206,34 @@ func (p *Pool) NewPage() (page.ID, *Frame, error) {
 	f.Pin()
 	p.pageTable[id] = fid
 	return id, f, nil
+}
+
+// NewPageWithID creates a pinned, dirty, zeroed frame for a specific page ID.
+// It is used when the caller owns page allocation (for example a durable
+// watermark) and needs the pool to cache the page under that ID. It returns
+// ErrPageResident if the ID is already cached.
+func (p *Pool) NewPageWithID(id page.ID) (*Frame, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if _, ok := p.pageTable[id]; ok {
+		return nil, ErrPageResident
+	}
+	fid, err := p.acquireFrame()
+	if err != nil {
+		return nil, err
+	}
+	f := p.frames[fid]
+	f.SetPageID(id)
+	f.SetDirty(true)
+	if err := p.replacer.Register(fid); err != nil {
+		p.freeFrames = append(p.freeFrames, fid)
+		return nil, err
+	}
+	p.replacer.Pin(fid)
+	f.Pin()
+	p.pageTable[id] = fid
+	return f, nil
 }
 
 // DeletePage drops the resident frame caching id so its slot can be reused.

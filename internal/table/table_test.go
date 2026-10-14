@@ -70,6 +70,8 @@ func TestHeapChain_AllocatorErrorPropagates(t *testing.T) {
 	capacity := heapChainCapacity(t, payload)
 
 	td := NewTable([]string{"id"})
+	td.RootPageID = 1
+	td.SetPool(newTestPool(t))
 	td.SetHeapAllocator(func() (uint32, error) {
 		return 0, errors.New("allocator exhausted")
 	})
@@ -78,7 +80,7 @@ func TestHeapChain_AllocatorErrorPropagates(t *testing.T) {
 	for i := range payloads {
 		payloads[i] = payload
 	}
-	if _, err := td.AppendPayloads(payloads); err == nil {
+	if _, _, err := td.AppendPayloads(payloads); err == nil {
 		t.Fatal("expected allocator error to propagate")
 	}
 }

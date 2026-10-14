@@ -47,11 +47,11 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 	case p.Subquery != nil:
 		rows = 0
 	default:
-		table, err := provider.GetTable(p.Source)
+		tbl, err := provider.GetTable(p.Source)
 		if err != nil {
 			return "", err
 		}
-		rows = len(table.Rows)
+		rows = table.RowCount(tbl)
 	}
 
 	plan, err := BuildPlan(p, provider, params)

@@ -28,7 +28,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	tbl := table.NewTableWithMeta(
+	tbl := newTestTable(t,
 		[]string{"id", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
@@ -73,18 +73,18 @@ func TestDDLExecutor_CreateIndexBuildsOverRows(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newSeededTable(t,
 		[]string{"id", "email"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 		},
+		[][]any{
+			{int64(1), "a@x"},
+			{int64(2), "b@x"},
+			{int64(3), nil},
+		},
 	)
-	tableData.Rows = [][]any{
-		{int64(1), "a@x"},
-		{int64(2), "b@x"},
-		{int64(3), nil},
-	}
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
 
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
@@ -121,17 +121,17 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newSeededTable(t,
 		[]string{"id", "email"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
 		},
+		[][]any{
+			{int64(1), "dup@x"},
+			{int64(2), "dup@x"},
+		},
 	)
-	tableData.Rows = [][]any{
-		{int64(1), "dup@x"},
-		{int64(2), "dup@x"},
-	}
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
 
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
@@ -158,7 +158,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newTestTable(t,
 		[]string{"id", "email"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},

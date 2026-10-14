@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -11,79 +12,308 @@ import (
 // table has no page allocator configured.
 var ErrNoPageAllocator = errors.New("zenithdb: no page allocator configured for heap overflow")
 
-// HeapLast returns the last page of the heap chain, creating the root page
-// when the chain is empty. It is exposed so benchmarks and tests can reset the
-// chain to a steady state; production code appends through AppendPayloads.
-func (t *Table) HeapLast() *page.SlottedPage {
-	if len(t.Heaps) == 0 {
-		heap := page.NewSlottedPage(page.PageTypeHeap)
-		t.Heaps = []*page.SlottedPage{heap}
-		t.HeapIDs = []uint32{t.RootPageID}
-	}
-	return t.Heaps[len(t.Heaps)-1]
+// ErrNoPool indicates a heap operation was attempted on a table with no buffer
+// pool configured.
+var ErrNoPool = errors.New("zenithdb: no buffer pool configured for table heap")
+
+// SetPool installs the buffer pool that backs this table's heap pages. Every
+// table must have a pool before its heap is used.
+func (t *Table) SetPool(pool *buffer.Pool) {
+	t.pool = pool
 }
 
-// AppendPayloads appends serialized payloads to the heap chain, overflow-
-// allocating a new page through the chain's allocator when the last page is
-// full. Returns the positions of touched pages (indices into Heaps) so the
-// caller can frame each with its own page ID. A page whose next-page pointer
-// was rewired to reach a fresh overflow page counts as touched: its image
-// changed even though no payload landed on it, and a missing frame would
-// make replay restore a chain truncated before the overflow.
-func (t *Table) AppendPayloads(payloads [][]byte) ([]uint16, error) {
-	touched := make([]uint16, 0, len(payloads))
-	framed := make(map[uint16]bool, len(payloads))
-	mark := func(pos uint16) {
-		if !framed[pos] {
-			framed[pos] = true
-			touched = append(touched, pos)
-		}
-	}
-	for _, payload := range payloads {
-		sp := t.HeapLast()
-		pos := uint16(len(t.Heaps) - 1)
-		if _, err := sp.Insert(payload); err != nil {
-			if !errors.Is(err, page.ErrPageFull) {
-				return touched, err
-			}
-			if t.heapAlloc == nil {
-				return touched, ErrNoPageAllocator
-			}
-			newID, aerr := t.heapAlloc()
-			if aerr != nil {
-				return touched, fmt.Errorf("allocate heap page: %w", aerr)
-			}
-			overflow := page.NewSlottedPage(page.PageTypeHeap)
-			overflow.SetNextPageID(0)
-			sp.SetNextPageID(page.ID(newID))
-			mark(pos)
-			t.Heaps = append(t.Heaps, overflow)
-			t.HeapIDs = append(t.HeapIDs, newID)
-			pos = uint16(len(t.Heaps) - 1)
-			if _, err := t.Heaps[pos].Insert(payload); err != nil {
-				return touched, err
-			}
-		}
-		mark(pos)
-	}
-	return touched, nil
+// Pool returns the buffer pool backing this table's heap pages.
+func (t *Table) Pool() *buffer.Pool {
+	return t.pool
 }
 
-// ReplaceAll clears the heap chain and refills it from the given payloads.
-// Used by update and delete rebuilds, which rewrite row positions wholesale;
-// callers frame every page of the chain afterwards, so no touched positions
-// are returned.
-func (t *Table) ReplaceAll(payloads [][]byte) error {
-	for i := range t.Heaps {
-		if err := t.Heaps[i].Clear(); err != nil {
-			return err
-		}
-	}
-	_, err := t.AppendPayloads(payloads)
-	return err
+// SetHeapPageIDs records the table's heap page chain, used when restoring a
+// table from disk. The pages are loaded lazily from the pool.
+func (t *Table) SetHeapPageIDs(ids []page.ID) {
+	t.HeapPageIDs = ids
+}
+
+// HeapPageCount returns the number of pages in the heap chain.
+func (t *Table) HeapPageCount() int {
+	return len(t.HeapPageIDs)
 }
 
 // SetHeapAllocator injects the overflow-page allocator for file-backed tables.
 func (t *Table) SetHeapAllocator(alloc func() (uint32, error)) {
 	t.heapAlloc = alloc
+}
+
+// ensureRoot makes the root heap page available in the pool and records it as
+// the first page of the chain. An existing root page (written by DDL or a prior
+// session) is loaded; a missing one is created and initialized.
+func (t *Table) ensureRoot() error {
+	if len(t.HeapPageIDs) > 0 {
+		return nil
+	}
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	id := page.ID(t.RootPageID)
+	if _, err := t.pool.FetchPage(id); err != nil {
+		f, nerr := t.pool.NewPageWithID(id)
+		if nerr != nil {
+			return nerr
+		}
+		if _, ierr := page.InitSlottedPage(f.Data(), page.PageTypeHeap); ierr != nil {
+			_ = t.pool.UnpinPage(id, false)
+			return ierr
+		}
+	}
+	t.HeapPageIDs = []page.ID{id}
+	return t.pool.UnpinPage(id, true)
+}
+
+// AppendPayloads appends serialized payloads to the heap chain, overflow-
+// allocating a new page through the chain's allocator when the last page is
+// full. It returns the physical RowID of each appended payload (for index
+// maintenance) and the IDs of touched pages (for WAL framing). A page whose
+// next-page pointer was rewired to reach a fresh overflow page counts as
+// touched: its image changed even though no payload landed on it, and a missing
+// frame would make replay restore a chain truncated before the overflow.
+func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, error) {
+	if t.pool == nil {
+		return nil, nil, ErrNoPool
+	}
+	if err := t.ensureRoot(); err != nil {
+		return nil, nil, err
+	}
+
+	rowIDs := make([]page.RowID, 0, len(payloads))
+	touched := make([]page.ID, 0, len(payloads))
+	seen := make(map[page.ID]bool, len(payloads))
+	mark := func(id page.ID) {
+		if !seen[id] {
+			seen[id] = true
+			touched = append(touched, id)
+		}
+	}
+
+	lastID := t.HeapPageIDs[len(t.HeapPageIDs)-1]
+	f, err := t.pool.FetchPage(lastID)
+	if err != nil {
+		return nil, touched, err
+	}
+	for _, payload := range payloads {
+		sp, err := page.WrapSlottedPage(f.Data())
+		if err != nil {
+			_ = t.pool.UnpinPage(lastID, false)
+			return nil, touched, err
+		}
+		slot, err := sp.Insert(payload)
+		if err != nil {
+			if !errors.Is(err, page.ErrPageFull) {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, err
+			}
+			if t.heapAlloc == nil {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, ErrNoPageAllocator
+			}
+			newID, aerr := t.heapAlloc()
+			if aerr != nil {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, fmt.Errorf("allocate heap page: %w", aerr)
+			}
+			nf, nerr := t.pool.NewPageWithID(page.ID(newID))
+			if nerr != nil {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, nerr
+			}
+			if _, ierr := page.InitSlottedPage(nf.Data(), page.PageTypeHeap); ierr != nil {
+				_ = t.pool.UnpinPage(page.ID(newID), false)
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, ierr
+			}
+			sp.SetNextPageID(page.ID(newID))
+			mark(lastID)
+			_ = t.pool.UnpinPage(lastID, true)
+			t.HeapPageIDs = append(t.HeapPageIDs, page.ID(newID))
+			lastID = page.ID(newID)
+			f = nf
+			sp, err = page.WrapSlottedPage(f.Data())
+			if err != nil {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, err
+			}
+			slot, err = sp.Insert(payload)
+			if err != nil {
+				_ = t.pool.UnpinPage(lastID, false)
+				return nil, touched, err
+			}
+		}
+		rowIDs = append(rowIDs, page.NewRowID(lastID, slot))
+		mark(lastID)
+	}
+	if err := t.pool.UnpinPage(lastID, true); err != nil {
+		return nil, touched, err
+	}
+	return rowIDs, touched, nil
+}
+
+// ReadSlot returns a copy of the payload stored at the given RowID.
+func (t *Table) ReadSlot(id page.RowID) ([]byte, error) {
+	if t.pool == nil {
+		return nil, ErrNoPool
+	}
+	f, err := t.pool.FetchPage(id.PageID())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = t.pool.UnpinPage(id.PageID(), false) }()
+
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		return nil, err
+	}
+	payload, err := sp.Get(id.SlotIndex())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(payload))
+	copy(out, payload)
+	return out, nil
+}
+
+// UpdateSlot replaces the payload stored at the given RowID. The slot index is
+// preserved, so the RowID remains valid.
+func (t *Table) UpdateSlot(id page.RowID, payload []byte) error {
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	f, err := t.pool.FetchPage(id.PageID())
+	if err != nil {
+		return err
+	}
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	if err := sp.Update(id.SlotIndex(), payload); err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	return t.pool.UnpinPage(id.PageID(), true)
+}
+
+// RestoreSlot writes a prior payload back into the slot at the given RowID,
+// reviving a slot marked dead by a delete. It is used by transaction undo.
+func (t *Table) RestoreSlot(id page.RowID, payload []byte) error {
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	f, err := t.pool.FetchPage(id.PageID())
+	if err != nil {
+		return err
+	}
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	if err := sp.SetSlotPayload(id.SlotIndex(), payload); err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	return t.pool.UnpinPage(id.PageID(), true)
+}
+
+// DeleteSlot marks the slot at the given RowID dead. The slot index is
+// preserved, so the RowID is not reused.
+func (t *Table) DeleteSlot(id page.RowID) error {
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	f, err := t.pool.FetchPage(id.PageID())
+	if err != nil {
+		return err
+	}
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	if err := sp.Delete(id.SlotIndex()); err != nil {
+		_ = t.pool.UnpinPage(id.PageID(), false)
+		return err
+	}
+	return t.pool.UnpinPage(id.PageID(), true)
+}
+
+// ResetHeap clears the root page and truncates the chain to a single page. It
+// is exposed so benchmarks and tests can return the chain to a steady state;
+// production code appends through AppendPayloads.
+func (t *Table) ResetHeap() error {
+	if len(t.HeapPageIDs) == 0 {
+		return nil
+	}
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	rootID := t.HeapPageIDs[0]
+	f, err := t.pool.FetchPage(rootID)
+	if err != nil {
+		return err
+	}
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		_ = t.pool.UnpinPage(rootID, false)
+		return err
+	}
+	if err := sp.Clear(); err != nil {
+		_ = t.pool.UnpinPage(rootID, false)
+		return err
+	}
+	sp.SetNextPageID(0)
+	if err := t.pool.UnpinPage(rootID, true); err != nil {
+		return err
+	}
+	t.HeapPageIDs = t.HeapPageIDs[:1]
+	return nil
+}
+
+// SetPageLSN stamps the log sequence number of the last change to a heap page
+// into the page header. The checkpointer uses the stamped LSN as a replay
+// barrier, so every WAL-framed page must carry the LSN of its frame.
+func (t *Table) SetPageLSN(id page.ID, lsn uint32) error {
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	t.WriteLock()
+	defer t.WriteUnlock()
+	f, err := t.pool.FetchPage(id)
+	if err != nil {
+		return err
+	}
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		_ = t.pool.UnpinPage(id, false)
+		return err
+	}
+	sp.SetPageLSN(lsn)
+	return t.pool.UnpinPage(id, true)
+}
+
+// PageImage returns a copy of the page's bytes, fetching it from the pool. It
+// is used by the checkpointer and by tests to inspect a page without holding a
+// pin.
+func (t *Table) PageImage(id page.ID) ([]byte, error) {
+	if t.pool == nil {
+		return nil, ErrNoPool
+	}
+	f, err := t.pool.FetchPage(id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, page.PageSize)
+	copy(out, f.Data())
+	if err := t.pool.UnpinPage(id, false); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

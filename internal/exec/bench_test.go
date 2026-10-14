@@ -10,7 +10,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -74,7 +73,7 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 }
 
 func BenchmarkDMLInsert(b *testing.B) {
-	cat := setupDMLCatalog()
+	cat := setupDMLCatalog(b)
 	exec := NewDMLExecutor(cat, nil, 1)
 	query := `insert users [ { id = 10, name = "Jack", age = 30, status = "active", location.zip = 94105 } ]`
 	stmt := compileDML(b, cat, nil, query)
@@ -83,25 +82,16 @@ func BenchmarkDMLInsert(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	startLen := len(tbl.Rows)
-
-	// Establish the root heap page once so each iteration measures a steady-state
-	// insert rather than allocating a fresh 8KB page.
-	root := tbl.HeapLast()
 
 	b.ReportAllocs()
 	b.ResetTimer()
 
 	for b.Loop() {
-		// Reset the row slice and heap chain to their starting state. Without
-		// this the heap grows without bound and eventually demands an overflow
-		// allocator the mock provider does not have.
-		tbl.Rows = tbl.Rows[:startLen]
-		if err := root.Clear(); err != nil {
+		// Reset the heap chain to its starting state so each iteration measures
+		// a steady-state insert rather than an ever-growing heap.
+		if err := tbl.ResetHeap(); err != nil {
 			b.Fatal(err)
 		}
-		tbl.Heaps = tbl.Heaps[:1]
-		tbl.HeapIDs = tbl.HeapIDs[:1]
 		if _, err := exec.Execute(stmt); err != nil {
 			b.Fatal(err)
 		}
@@ -109,7 +99,7 @@ func BenchmarkDMLInsert(b *testing.B) {
 }
 
 func BenchmarkDMLUpdate(b *testing.B) {
-	cat := setupDMLCatalog()
+	cat := setupDMLCatalog(b)
 	exec := NewDMLExecutor(cat, nil, 1)
 	stmt := compileDML(b, cat, nil, `from users | filter id == 1 | update { status = "inactive" }`)
 
@@ -271,7 +261,7 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 }
 
 func BenchmarkNestedLoopJoinInner(b *testing.B) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(b)
 	input := `from users | join orders (id == orders.user_id) | select { id, name, orders.price }`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
@@ -297,7 +287,7 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 }
 
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(b)
 	input := `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
@@ -323,7 +313,7 @@ func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 }
 
 func BenchmarkBuildPlan(b *testing.B) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(b)
 	input := `from users | filter status == "active" && age >= 18 | select { id, name } | sort { -age } | take 10`
 	p := mustResolve(b, input, cat, nil)
 
@@ -338,7 +328,7 @@ func BenchmarkBuildPlan(b *testing.B) {
 }
 
 func BenchmarkExecutePlan(b *testing.B) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(b)
 	input := `from users | filter status == "active" && age >= 18 | select { id, name } | sort { -age } | take 10`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
@@ -367,7 +357,7 @@ func BenchmarkExecutePlan(b *testing.B) {
 }
 
 func BenchmarkPlannerIndexScan(b *testing.B) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(b)
 	input := `from users | filter id == 2 | select { id, name }`
 	p := mustResolve(b, input, cat, nil)
 
@@ -382,7 +372,7 @@ func BenchmarkPlannerIndexScan(b *testing.B) {
 }
 
 func BenchmarkExplainPlan(b *testing.B) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(b)
 	input := `from users | filter id == 2 | select { id, name }`
 	p := mustResolve(b, input, cat, nil)
 
@@ -397,7 +387,7 @@ func BenchmarkExplainPlan(b *testing.B) {
 }
 
 func BenchmarkIndexScanExecution(b *testing.B) {
-	cat := newMockCatalogWithIndexes()
+	cat := newMockCatalogWithIndexes(b)
 	input := `from users | filter id == 2 | select { id, name }`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
@@ -423,33 +413,29 @@ func BenchmarkIndexScanExecution(b *testing.B) {
 }
 
 // benchRangeTable builds a single-column table whose rows and index tree are
-// populated directly, mirroring the state DML key maintenance produces: one
-// entry per row, keys in row order.
+// populated through the same DML path production uses: one entry per row, keys
+// in row order.
 func benchRangeTable(b *testing.B, rows int) *table.Table {
 	b.Helper()
-	tbl := table.NewTableWithMeta(
+	tbl := newTestTable(b,
 		[]string{"age"},
 		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
-	meta := tbl.ColumnMeta[0]
 	var nextID uint32 = 2
 	tree := index.NewTree(1, func() (uint32, error) {
+		id := nextID
 		nextID++
-		return nextID - 1, nil
+		return id, nil
 	})
 	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_age", Column: "age"})
 	tbl.IndexTrees["idx_age"] = tree
-	tbl.Rows = make([][]any, rows)
+
+	vals := make([][]any, rows)
 	for i := range rows {
-		age := int64(i)
-		tbl.Rows[i] = []any{age}
-		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), age)
-		if err != nil || !ok {
-			b.Fatalf("encode key %d: ok=%v err=%v", i, ok, err)
-		}
-		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
-			b.Fatalf("tree insert %d failed: %v", i, err)
-		}
+		vals[i] = []any{int64(i)}
+	}
+	if _, _, err := table.InsertRows(tbl, vals, nil); err != nil {
+		b.Fatalf("seed rows: %v", err)
 	}
 	return tbl
 }

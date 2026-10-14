@@ -40,8 +40,8 @@ func TestVirtualScanner_Schemata(t *testing.T) {
 	if len(tbl.Schema) != 1 || tbl.Schema[0] != "schema_name" {
 		t.Fatalf("schema = %v, want [schema_name]", tbl.Schema)
 	}
-	if len(tbl.Rows) != 2 {
-		t.Fatalf("rows = %d, want 2", len(tbl.Rows))
+	if RowCount(tbl) != 2 {
+		t.Fatalf("rows = %d, want 2", RowCount(tbl))
 	}
 }
 
@@ -56,13 +56,17 @@ func TestVirtualScanner_Tables(t *testing.T) {
 	}
 	// The users table must appear as a base table.
 	found := false
-	for _, row := range tbl.Rows {
-		if row[1] == "users" && row[2] == "BASE TABLE" {
+	rows, err := Scan(tbl)
+	if err != nil {
+		t.Fatalf("scan tables: %v", err)
+	}
+	for _, row := range rows {
+		if row.Values[1] == "users" && row.Values[2] == "BASE TABLE" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("users base table not found in %v", tbl.Rows)
+		t.Fatalf("users base table not found in %v", rows)
 	}
 }
 
@@ -74,10 +78,14 @@ func TestVirtualScanner_Columns(t *testing.T) {
 	}
 	// The composite column is reported as one logical column with category COMPOSITE.
 	var sawComposite bool
-	for _, row := range tbl.Rows {
-		if row[1] == "users" && row[2] == "location" {
-			if row[5] != "COMPOSITE" {
-				t.Fatalf("location category = %v, want COMPOSITE", row[5])
+	rows, err := Scan(tbl)
+	if err != nil {
+		t.Fatalf("scan columns: %v", err)
+	}
+	for _, row := range rows {
+		if row.Values[1] == "users" && row.Values[2] == "location" {
+			if row.Values[5] != "COMPOSITE" {
+				t.Fatalf("location category = %v, want COMPOSITE", row.Values[5])
 			}
 			sawComposite = true
 		}
@@ -93,8 +101,8 @@ func TestVirtualScanner_Attributes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get attributes: %v", err)
 	}
-	if len(tbl.Rows) != 2 {
-		t.Fatalf("attributes rows = %d, want 2 (street, zip)", len(tbl.Rows))
+	if RowCount(tbl) != 2 {
+		t.Fatalf("attributes rows = %d, want 2 (street, zip)", RowCount(tbl))
 	}
 }
 
@@ -104,8 +112,8 @@ func TestVirtualScanner_Enums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get enums: %v", err)
 	}
-	if len(tbl.Rows) != 2 {
-		t.Fatalf("enum rows = %d, want 2", len(tbl.Rows))
+	if RowCount(tbl) != 2 {
+		t.Fatalf("enum rows = %d, want 2", RowCount(tbl))
 	}
 }
 
@@ -118,7 +126,7 @@ func TestVirtualScanner_Telemetry(t *testing.T) {
 	if len(tbl.Schema) != 3 || tbl.Schema[0] != "metric_name" {
 		t.Fatalf("telemetry schema = %v", tbl.Schema)
 	}
-	if len(tbl.Rows) == 0 {
+	if RowCount(tbl) == 0 {
 		t.Fatal("telemetry view has no rows")
 	}
 }
@@ -151,7 +159,7 @@ func TestVirtualScanner_NilCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get tables with nil catalog: %v", err)
 	}
-	if len(tbl.Rows) != 0 {
-		t.Fatalf("nil-catalog tables view rows = %d, want 0", len(tbl.Rows))
+	if RowCount(tbl) != 0 {
+		t.Fatalf("nil-catalog tables view rows = %d, want 0", RowCount(tbl))
 	}
 }

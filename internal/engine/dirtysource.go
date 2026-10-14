@@ -35,14 +35,11 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 		s.provider.mu.RLock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
-			heapIDs := make([]uint32, len(tbl.HeapIDs))
-			copy(heapIDs, tbl.HeapIDs)
+			ids := append([]page.ID(nil), tbl.HeapPageIDs...)
 			root := tbl.RootPageID
 			tbl.ReadUnlock()
 			if root > 0 {
-				for _, id := range heapIDs {
-					pages = append(pages, page.ID(id))
-				}
+				pages = append(pages, ids...)
 			}
 		}
 		s.provider.mu.RUnlock()
@@ -67,25 +64,26 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 		copy(dst, sp.Data())
 		return true
 	}
-	// User table heap pages: copy the live slotted page image under the
-	// table's read lock so concurrent inserts cannot mutate it mid-copy.
+	// User table heap pages: copy the live page image from the buffer pool.
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		defer s.provider.mu.RUnlock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
-			var data []byte
 			match := false
-			for i, hid := range tbl.HeapIDs {
-				if hid == uint32(id) && i < len(tbl.Heaps) && tbl.Heaps[i] != nil {
+			for _, hid := range tbl.HeapPageIDs {
+				if hid == id {
 					match = true
-					data = tbl.Heaps[i].Data()
 					break
 				}
 			}
 			tbl.ReadUnlock()
 			if match {
-				copy(dst, data)
+				img, err := tbl.PageImage(id)
+				if err != nil {
+					return false
+				}
+				copy(dst, img)
 				return true
 			}
 		}

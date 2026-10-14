@@ -3,6 +3,7 @@ package table
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -115,11 +116,40 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 	return out, nil
 }
 
-// CellUpdate is a single column assignment applied to a row by position.
+// CellUpdate is a single column assignment applied to the row identified by its
+// physical RowID.
 type CellUpdate struct {
-	RowIdx int
+	RowID  page.RowID
 	ColIdx int
 	NewVal any
+}
+
+// RowUndo captures the prior state of a row changed by a mutation so an aborted
+// transaction can reverse it without disturbing rows written by other
+// transactions.
+type RowUndo struct {
+	RowID    page.RowID
+	Payload  []byte // prior payload; nil when the row was newly inserted
+	Inserted bool
+}
+
+// UndoRows reverses a batch of row-level changes in reverse order: an inserted
+// row's slot is marked dead, and an updated or deleted row's prior payload is
+// restored in place. The caller must hold the table write lock.
+func (t *Table) UndoRows(entries []RowUndo) error {
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.Inserted {
+			if err := t.DeleteSlot(e.RowID); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := t.RestoreSlot(e.RowID, e.Payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // indexKeyForValues encodes the index key an index sees for the given row.
@@ -133,20 +163,30 @@ func indexKeyForValues(tbl *Table, cat *catalog.Catalog, idx IndexMeta, row []an
 }
 
 // rebuildIndexTree refills an existing index tree from the table's current
-// rows. Delete compaction shifts row positions, so surgical maintenance by
-// row index is incorrect after a delete; clearing and re-inserting is. The
-// tree keeps its page chain and allocator, so a rebuild that outgrows the
-// chain still splits cleanly.
+// rows. The tree keeps its page chain and allocator, so a rebuild that outgrows
+// the chain still splits cleanly.
 func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *index.Tree) error {
 	if err := tree.Clear(); err != nil {
 		return err
 	}
-	for i, row := range tbl.Rows {
-		key, ok, err := indexKeyForValues(tbl, cat, idx, row)
-		if err != nil || !ok {
+	iter, err := tbl.scanLocked()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+		key, ok, kerr := indexKeyForValues(tbl, cat, idx, row.Values)
+		if kerr != nil || !ok {
 			continue
 		}
-		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
+		if err := tree.Insert(key, row.RowID); err != nil {
 			return err
 		}
 	}
@@ -156,9 +196,10 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 // InsertRows appends already-evaluated rows to the table's heap chain and
 // inserts their secondary index keys. It first rejects any row that would
 // collide with an existing entry in a unique index. The caller must hold the
-// table write lock. It returns the touched heap page positions so the caller
-// can frame each with its own page ID for WAL replay.
-func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]uint16, error) {
+// table write lock. It returns the physical RowID of each inserted row and the
+// IDs of the heap pages touched, so the caller can frame each page for WAL
+// replay.
+func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, error) {
 	for _, r := range rows {
 		for _, idx := range tbl.Indexes {
 			if !idx.IsUnique {
@@ -170,17 +211,17 @@ func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]uint16, error
 			}
 			key, ok, err := indexKeyForValues(tbl, cat, idx, r)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !ok {
 				continue
 			}
 			ids, err := tree.LookupAll(key)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if len(ids) > 0 {
-				return nil, fmt.Errorf("%w: duplicate value for unique index %q", ErrConstraintViolation, idx.Name)
+				return nil, nil, fmt.Errorf("%w: duplicate value for unique index %q", ErrConstraintViolation, idx.Name)
 			}
 		}
 	}
@@ -189,22 +230,16 @@ func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]uint16, error
 	for _, r := range rows {
 		payload, err := SerializeRow(tbl, r)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		payloads = append(payloads, payload)
 	}
-	touched, err := tbl.AppendPayloads(payloads)
+	rowIDs, touched, err := tbl.AppendPayloads(payloads)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	// The appended rows land at indices len(Rows)..len(Rows)+n-1; capture the
-	// base BEFORE the append (evaluate-before-append) so key maintenance
-	// assigns each row its 1-based position.
-	firstNew := len(tbl.Rows)
-	tbl.Rows = append(tbl.Rows, rows...)
 	for i, row := range rows {
-		rowID := page.RowID(uint64(firstNew + i + 1))
 		for _, idx := range tbl.Indexes {
 			tree := tbl.IndexTrees[idx.Name]
 			if tree == nil {
@@ -212,61 +247,104 @@ func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]uint16, error
 			}
 			key, ok, err := indexKeyForValues(tbl, cat, idx, row)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !ok {
 				continue
 			}
-			if err := tree.Insert(key, rowID); err != nil {
-				return nil, err
+			if err := tree.Insert(key, rowIDs[i]); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
-	return touched, nil
+	return rowIDs, touched, nil
 }
 
-// UpdateRows applies cell updates to the table's rows, rewrites the heap chain,
-// and surgically maintains secondary index keys. Row positions are stable under
-// update, so keys are updated in place rather than rebuilt. The caller must
-// hold the table write lock.
-func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) error {
-	type keyChange struct {
-		idxName string
-		rowID   page.RowID
-		oldKey  []byte
-		oldOK   bool
-		newKey  []byte
-		newOK   bool
-	}
-	var keyChanges []keyChange
+// UpdateRows applies cell updates to the rows identified by their physical
+// RowIDs, rewriting the affected slots in place and surgically maintaining
+// secondary index keys. Row identity is stable under update, so keys are
+// updated in place rather than rebuilt. The caller must hold the table write
+// lock. It returns the IDs of the heap pages touched for WAL framing and the
+// prior row images for transaction undo.
+func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+	// Group cells by row so each row is decoded, mutated, and re-encoded once.
+	order := make([]page.RowID, 0, len(cells))
+	grouped := make(map[page.RowID][]CellUpdate, len(cells))
 	for _, cu := range cells {
-		if cu.RowIdx >= len(tbl.Rows) || cu.ColIdx >= len(tbl.Schema) {
+		if cu.ColIdx >= len(tbl.Schema) {
 			continue
 		}
+		if _, ok := grouped[cu.RowID]; !ok {
+			order = append(order, cu.RowID)
+		}
+		grouped[cu.RowID] = append(grouped[cu.RowID], cu)
+	}
+
+	touched := make([]page.ID, 0, len(order))
+	undo := make([]RowUndo, 0, len(order))
+	seen := make(map[page.ID]bool, len(order))
+	for _, rowID := range order {
+		oldPayload, err := tbl.ReadSlot(rowID)
+		if err != nil {
+			return nil, nil, err
+		}
+		oldRow, err := tbl.rowAtLocked(rowID)
+		if err != nil {
+			return nil, nil, err
+		}
+		undo = append(undo, RowUndo{RowID: rowID, Payload: oldPayload})
+		newRow := append([]any(nil), oldRow...)
+		for _, cu := range grouped[rowID] {
+			// A partial composite update preserves the leaves not named in the
+			// assignment by merging them over the prior record.
+			var targetMeta ColumnMeta
+			if cu.ColIdx < len(tbl.ColumnMeta) {
+				targetMeta = tbl.ColumnMeta[cu.ColIdx]
+			}
+			if len(targetMeta.CompositeFields) > 0 {
+				oldComp, okOld := newRow[cu.ColIdx].(*composite.Record)
+				newComp, okNew := cu.NewVal.(*composite.Record)
+				if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
+					merged := &composite.Record{
+						TypeID:     targetMeta.TypeID,
+						Fields:     make(map[catalog.FieldID]any, len(targetMeta.CompositeFields)),
+						FieldNames: oldComp.FieldNames,
+					}
+					for _, f := range targetMeta.CompositeFields {
+						merged.Fields[f.ID] = oldComp.Fields[f.ID]
+					}
+					for fid, v := range newComp.Fields {
+						merged.Fields[fid] = v
+					}
+					newRow[cu.ColIdx] = merged
+					continue
+				}
+			}
+			newRow[cu.ColIdx] = cu.NewVal
+		}
+
 		for _, idx := range tbl.Indexes {
-			if !strings.EqualFold(idx.Column, tbl.Schema[cu.ColIdx]) {
+			if !updateTouchesIndex(tbl, idx, grouped[rowID]) {
 				continue
 			}
 			tree := tbl.IndexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
-			oldKey, oldOK, err := indexKeyForValues(tbl, cat, idx, tbl.Rows[cu.RowIdx])
+			oldKey, oldOK, err := indexKeyForValues(tbl, cat, idx, oldRow)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
-			newRow := append([]any(nil), tbl.Rows[cu.RowIdx]...)
-			newRow[cu.ColIdx] = cu.NewVal
 			newKey, newOK, err := indexKeyForValues(tbl, cat, idx, newRow)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
-			rowID := page.RowID(uint64(cu.RowIdx + 1))
 			if newOK && idx.IsUnique {
-				if existingIDs, lerr := tree.LookupAll(newKey); lerr == nil {
+				existingIDs, lerr := tree.LookupAll(newKey)
+				if lerr == nil {
 					for _, ex := range existingIDs {
 						if ex != rowID {
-							return fmt.Errorf(
+							return nil, nil, fmt.Errorf(
 								"%w: duplicate value for unique index %q",
 								ErrConstraintViolation,
 								idx.Name,
@@ -275,128 +353,115 @@ func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) error {
 					}
 				}
 			}
-			keyChanges = append(keyChanges, keyChange{
-				idxName: idx.Name,
-				rowID:   rowID,
-				oldKey:  oldKey,
-				oldOK:   oldOK,
-				newKey:  newKey,
-				newOK:   newOK,
-			})
-		}
-	}
-
-	for _, cu := range cells {
-		if cu.RowIdx >= len(tbl.Rows) {
-			continue
-		}
-		// A partial composite update preserves the leaves not named in the
-		// assignment by merging them over the prior record.
-		targetMeta := ColumnMeta{}
-		if cu.ColIdx < len(tbl.ColumnMeta) {
-			targetMeta = tbl.ColumnMeta[cu.ColIdx]
-		}
-		if len(targetMeta.CompositeFields) > 0 {
-			oldComp, okOld := tbl.Rows[cu.RowIdx][cu.ColIdx].(*composite.Record)
-			newComp, okNew := cu.NewVal.(*composite.Record)
-			if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
-				merged := &composite.Record{
-					TypeID: targetMeta.TypeID,
-					Fields: make(map[catalog.FieldID]any, len(targetMeta.CompositeFields)),
+			if oldOK {
+				if err := tree.Delete(oldKey); err != nil {
+					return nil, nil, err
 				}
-				for _, f := range targetMeta.CompositeFields {
-					merged.Fields[f.ID] = oldComp.Fields[f.ID]
+			}
+			if newOK {
+				if err := tree.Insert(newKey, rowID); err != nil {
+					return nil, nil, err
 				}
-				for fid, v := range newComp.Fields {
-					merged.Fields[fid] = v
-				}
-				tbl.Rows[cu.RowIdx][cu.ColIdx] = merged
-				continue
 			}
 		}
-		tbl.Rows[cu.RowIdx][cu.ColIdx] = cu.NewVal
-	}
 
-	payloads := make([][]byte, 0, len(tbl.Rows))
-	for _, r := range tbl.Rows {
-		payload, err := SerializeRow(tbl, r)
+		payload, err := SerializeRow(tbl, newRow)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		payloads = append(payloads, payload)
-	}
-	if err := tbl.ReplaceAll(payloads); err != nil {
-		return err
-	}
-
-	for _, kc := range keyChanges {
-		tree := tbl.IndexTrees[kc.idxName]
-		if tree == nil {
-			continue
+		if err := tbl.UpdateSlot(rowID, payload); err != nil {
+			return nil, nil, err
 		}
-		if kc.oldOK {
-			if err := tree.Delete(kc.oldKey); err != nil {
-				return err
-			}
-		}
-		if kc.newOK {
-			if err := tree.Insert(kc.newKey, kc.rowID); err != nil {
-				return err
-			}
+		if !seen[rowID.PageID()] {
+			seen[rowID.PageID()] = true
+			touched = append(touched, rowID.PageID())
 		}
 	}
-	return nil
+	return touched, undo, nil
 }
 
-// DeleteRows removes the rows at the given indices, rewrites the heap chain,
-// and rebuilds secondary index trees. Delete compaction shifts row positions,
-// so index trees are rebuilt rather than surgically maintained. The caller
-// must hold the table write lock.
-func DeleteRows(tbl *Table, rowIdxs map[int]bool, cat *catalog.Catalog) error {
-	var newRows [][]any
-	for i, r := range tbl.Rows {
-		if !rowIdxs[i] {
-			newRows = append(newRows, r)
+// updateTouchesIndex reports whether any of the cell updates assigns a column
+// that the index is built on.
+func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
+	for _, cu := range cells {
+		if cu.ColIdx < len(tbl.Schema) && strings.EqualFold(idx.Column, tbl.Schema[cu.ColIdx]) {
+			return true
 		}
 	}
-	tbl.Rows = newRows
-	payloads := make([][]byte, 0, len(newRows))
-	for _, r := range newRows {
-		payload, err := SerializeRow(tbl, r)
+	return false
+}
+
+// DeleteRows removes the rows at the given physical RowIDs, marks their slots
+// dead, and rebuilds secondary index trees. The caller must hold the table
+// write lock. It returns the IDs of the heap pages touched for WAL framing and
+// the prior row images for transaction undo.
+func DeleteRows(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+	touched := make([]page.ID, 0, len(rowIDs))
+	undo := make([]RowUndo, 0, len(rowIDs))
+	seen := make(map[page.ID]bool, len(rowIDs))
+	for _, rowID := range rowIDs {
+		payload, err := tbl.ReadSlot(rowID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		payloads = append(payloads, payload)
-	}
-	if err := tbl.ReplaceAll(payloads); err != nil {
-		return err
+		undo = append(undo, RowUndo{RowID: rowID, Payload: payload})
+		if err := tbl.DeleteSlot(rowID); err != nil {
+			return nil, nil, err
+		}
+		if !seen[rowID.PageID()] {
+			seen[rowID.PageID()] = true
+			touched = append(touched, rowID.PageID())
+		}
 	}
 	for _, idx := range tbl.Indexes {
 		if tbl.IndexTrees == nil {
 			break
 		}
-		if _, live := tbl.IndexTrees[idx.Name]; live {
-			if err := rebuildIndexTree(tbl, cat, idx, tbl.IndexTrees[idx.Name]); err != nil {
-				return err
+		if tree, live := tbl.IndexTrees[idx.Name]; live {
+			if err := rebuildIndexTree(tbl, cat, idx, tree); err != nil {
+				return nil, nil, err
 			}
 		}
 	}
-	return nil
+	return touched, undo, nil
 }
 
 // DeleteAll removes every row from the table and resets its index trees to
 // empty chains that keep their head page and allocator. The caller must hold
-// the table write lock.
-func DeleteAll(tbl *Table) error {
-	tbl.Rows = nil
-	if err := tbl.ReplaceAll(nil); err != nil {
-		return err
+// the table write lock. It returns the prior row images for transaction undo.
+func DeleteAll(tbl *Table) ([]RowUndo, error) {
+	iter, err := tbl.scanLocked()
+	if err != nil {
+		return nil, err
 	}
+	var undo []RowUndo
+	for {
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = iter.Close()
+			return nil, rerr
+		}
+		payload, perr := tbl.ReadSlot(row.RowID)
+		if perr != nil {
+			_ = iter.Close()
+			return nil, perr
+		}
+		undo = append(undo, RowUndo{RowID: row.RowID, Payload: payload})
+		if derr := tbl.DeleteSlot(row.RowID); derr != nil {
+			_ = iter.Close()
+			return nil, derr
+		}
+	}
+	_ = iter.Close()
+
 	for name := range tbl.IndexTrees {
 		old := tbl.IndexTrees[name]
 		tbl.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
 	}
-	return nil
+	return undo, nil
 }
 
 // inferTypeID guesses the physical type of a value that has no declared column

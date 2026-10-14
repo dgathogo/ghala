@@ -18,12 +18,6 @@ import (
 // written immediately (implicit-statement semantics).
 
 func TestDMLExecutor_DeferCommit(t *testing.T) {
-	tableData := table.NewTableWithMeta(
-		[]string{"id"},
-		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
-	)
-	provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
-
 	for _, tc := range []struct {
 		name        string
 		deferCommit bool
@@ -39,9 +33,12 @@ func TestDMLExecutor_DeferCommit(t *testing.T) {
 			}
 			defer w.Close()
 
-			tableData.Rows = nil
-			tableData.Heaps = nil
-			tableData.HeapIDs = nil
+			tableData := newTestTable(
+				t,
+				[]string{"id"},
+				[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
+			)
+			provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
 
 			const txID = uint32(7)
 			dml := NewDMLExecutor(provider, w, txID)
@@ -67,47 +64,7 @@ func TestDMLExecutor_DeferCommit(t *testing.T) {
 	}
 }
 
-func TestTableData_RebuildPage(t *testing.T) {
-	tableData := table.NewTableWithMeta(
-		[]string{"id", "name"},
-		[]table.ColumnMeta{
-			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "name", TypeID: encoding.TypeVarchar},
-		},
-	)
-	tableData.Rows = [][]any{{int64(1), "one"}, {int64(2), "two"}}
-
-	RebuildPage(tableData)
-	if len(tableData.Heaps) == 0 {
-		t.Fatal("RebuildPage left no heap page")
-	}
-	slots := 0
-	for _, hp := range tableData.Heaps {
-		slots += int(hp.SlotCount())
-	}
-	if slots != 2 {
-		t.Fatalf("rebuilt heap chain holds %d slots, want 2", slots)
-	}
-
-	// Rebuilding from an empty table yields an empty chain.
-	tableData.Rows = nil
-	RebuildPage(tableData)
-	slots = 0
-	for _, hp := range tableData.Heaps {
-		slots += int(hp.SlotCount())
-	}
-	if slots != 0 {
-		t.Fatalf("rebuilt empty heap chain holds %d slots, want 0", slots)
-	}
-}
-
 func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
-	tableData := table.NewTableWithMeta(
-		[]string{"id"},
-		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
-	)
-	provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
-
 	for _, tc := range []struct {
 		name  string
 		query string
@@ -123,9 +80,13 @@ func TestDMLExecutor_DeferCommitUpdateAndDelete(t *testing.T) {
 			}
 			defer w.Close()
 
-			tableData.Rows = [][]any{{int64(1)}}
-			tableData.Heaps = nil
-			tableData.HeapIDs = nil
+			tableData := newSeededTable(
+				t,
+				[]string{"id"},
+				[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}},
+				[][]any{{int64(1)}},
+			)
+			provider := &MockTableProvider{tables: map[string]*table.Table{"t": tableData}}
 
 			const txID = uint32(9)
 			dml := NewDMLExecutor(provider, w, txID)

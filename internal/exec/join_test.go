@@ -16,20 +16,20 @@ import (
 // A join condition is a column-vs-column comparison, so it uses SQL semantics:
 // a NULL key is unknown and does not match another NULL key.
 func TestJoinNullKeysDoNotMatch(t *testing.T) {
-	users := &table.Table{
-		Schema: []string{"id", "name"},
-		Rows: [][]any{
+	users := table.NewVirtualTable(
+		[]string{"id", "name"},
+		[][]any{
 			{int64(1), "Alice"},
 			{nil, "Ghost"},
 		},
-	}
-	orders := &table.Table{
-		Schema: []string{"user_id", "item"},
-		Rows: [][]any{
+	)
+	orders := table.NewVirtualTable(
+		[]string{"user_id", "item"},
+		[][]any{
 			{int64(1), "book"},
 			{nil, "orphan"},
 		},
-	}
+	)
 	// Combined tuple: [id, name, orders.user_id, orders.item]
 	on := &ir.Binary{
 		Op:    token.TokenEq,
@@ -68,7 +68,7 @@ func TestJoinNullKeysDoNotMatch(t *testing.T) {
 }
 
 func TestInnerJoin(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	input := `
 from users
 join orders (id == orders.user_id)
@@ -112,7 +112,7 @@ sort { id }
 }
 
 func TestLeftJoin(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	input := `
 from users
 join side:left orders (id == orders.user_id)
@@ -150,7 +150,7 @@ sort { id }
 }
 
 func TestJoinErrors(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 
 	// Missing condition: PRQL requires `(cond)` or `true`.
 	if _, err := resolveAndBuild("from users | join orders", cat, nil, nil); err == nil {
@@ -164,7 +164,7 @@ func TestJoinErrors(t *testing.T) {
 }
 
 func TestCrossJoin(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from users | join orders true | select { id, orders.id }`, cat, nil, nil)
 
 	ctx := context.Background()
@@ -192,7 +192,7 @@ func TestCrossJoin(t *testing.T) {
 }
 
 func TestJoinAlias(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	plan := mustPlan(t,
 		`from users | join side:left o=orders (users.id == o.user_id) | select { id, o.price } | sort { id }`,
 		cat, nil, nil)

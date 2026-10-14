@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for the deferred-reclamation registry:
@@ -66,8 +67,8 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("items_b not restored: %v", err)
 	}
-	if len(bTbl.Rows) != 0 {
-		t.Fatalf("resurrected rows under new table: %v", bTbl.Rows)
+	if table.RowCount(bTbl) != 0 {
+		t.Fatalf("resurrected rows under new table: %d", table.RowCount(bTbl))
 	}
 }
 

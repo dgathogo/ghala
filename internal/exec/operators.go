@@ -6,16 +6,17 @@ import (
 	"io"
 	"sort"
 
-	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// TableScanOperator sequentially scans rows from a table.
+// TableScanOperator sequentially scans rows from a table. Physical tables are
+// scanned through their heap chain in the buffer pool; virtual tables iterate
+// their in-memory rows.
 type TableScanOperator struct {
 	TableName string
 	table     *table.Table
-	cursor    int
+	iter      table.RowIterator
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
@@ -23,7 +24,6 @@ func NewTableScanOperator(name string, table *table.Table) *TableScanOperator {
 	return &TableScanOperator{
 		TableName: name,
 		table:     table,
-		cursor:    0,
 	}
 }
 
@@ -31,7 +31,18 @@ func (op *TableScanOperator) Init(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	op.cursor = 0
+	if op.iter != nil {
+		_ = op.iter.Close()
+		op.iter = nil
+	}
+	if op.table == nil {
+		return nil
+	}
+	iter, err := op.table.Scan()
+	if err != nil {
+		return err
+	}
+	op.iter = iter
 	return nil
 }
 
@@ -39,27 +50,22 @@ func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
-	if op.table == nil {
+	if op.iter == nil {
 		return nil, io.EOF
 	}
-
-	op.table.ReadLock()
-	if op.cursor >= len(op.table.Rows) {
-		op.table.ReadUnlock()
-		return nil, io.EOF
+	row, err := op.iter.Next()
+	if err != nil {
+		return nil, err
 	}
-	rawRow := op.table.Rows[op.cursor]
-	op.table.ReadUnlock()
-
-	op.cursor++
-	cursorVal := uint64(op.cursor)
-	return &Tuple{
-		RowID:  page.RowID(cursorVal),
-		Values: rawRow,
-	}, nil
+	return &Tuple{RowID: row.RowID, Values: row.Values}, nil
 }
 
 func (op *TableScanOperator) Close() error {
+	if op.iter != nil {
+		err := op.iter.Close()
+		op.iter = nil
+		return err
+	}
 	return nil
 }
 

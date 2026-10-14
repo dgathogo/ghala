@@ -8,21 +8,21 @@ import (
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // Contract tests for physical row mutation and secondary index maintenance:
 //
 // - ResolveIndexedValue resolves a direct column or a dotted composite leaf to
 //   its value and typed leaf metadata; a NULL parent excludes the leaf.
-// - InsertRows appends rows to the heap, assigns each row its 1-based position,
-//   and inserts one index entry per non-NULL indexed value. A value that would
-//   collide with an existing entry in a unique index is rejected with
+// - InsertRows appends rows to the heap, returns each row's stable physical
+//   RowID, and inserts one index entry per non-NULL indexed value. A value that
+//   would collide with an existing entry in a unique index is rejected with
 //   ErrConstraintViolation before any mutation.
-// - UpdateRows applies cell updates in place, rewrites the heap, and moves
-//   index entries surgically (old key out, new key in). A partial composite
-//   assignment preserves the leaves it does not name.
-// - DeleteRows compacts the surviving rows and rebuilds index trees so their
-//   row positions match the compacted layout.
+// - UpdateRows applies cell updates in place and moves index entries surgically
+//   (old key out, new key in). A partial composite assignment preserves the
+//   leaves it does not name.
+// - DeleteRows marks the given rows' slots dead and rebuilds index trees.
 // - DeleteAll clears every row and resets each index tree to an empty chain
 //   that keeps its head page and allocator.
 
@@ -37,6 +37,14 @@ func newIndexedTable(t *testing.T) (*Table, *index.Tree) {
 			{Name: "email", TypeID: encoding.TypeVarchar},
 		},
 	)
+	tbl.RootPageID = 10
+	tbl.SetPool(newTestPool(t))
+	next := uint32(11)
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := next
+		next++
+		return id, nil
+	})
 	tbl.Indexes = []IndexMeta{{Name: "idx_email", Column: "email", IsUnique: true}}
 	tree := index.NewTree(1, func() (uint32, error) { return 2, nil })
 	tbl.IndexTrees = map[string]*index.Tree{"idx_email": tree}
@@ -125,54 +133,58 @@ func TestResolveIndexedValue(t *testing.T) {
 func TestInsertRows_AppendsAndIndexes(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
 
-	touched, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
+	rowIDs, touched, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows failed: %v", err)
 	}
-	if len(tbl.Rows) != 2 {
-		t.Fatalf("rows = %d, want 2", len(tbl.Rows))
+	if RowCount(tbl) != 2 {
+		t.Fatalf("rows = %d, want 2", RowCount(tbl))
 	}
 	if len(touched) == 0 {
-		t.Fatal("expected at least one touched heap position")
+		t.Fatal("expected at least one touched heap page")
 	}
 	for i, email := range []string{"a@x.com", "b@x.com"} {
 		ids, err := tree.LookupAll(emailKey(t, email))
 		if err != nil {
 			t.Fatalf("lookup %q: %v", email, err)
 		}
-		if len(ids) != 1 || ids[0].Uint64() != uint64(i+1) {
-			t.Fatalf("email %q maps to %v, want row position %d", email, ids, i+1)
+		if len(ids) != 1 || ids[0] != rowIDs[i] {
+			t.Fatalf("email %q maps to %v, want %v", email, ids, rowIDs[i])
 		}
 	}
 }
 
 func TestInsertRows_UniqueConflict(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	if _, err := InsertRows(tbl, [][]any{{int64(1), "dup@x.com"}}, nil); err != nil {
+	if _, _, err := InsertRows(tbl, [][]any{{int64(1), "dup@x.com"}}, nil); err != nil {
 		t.Fatalf("first insert failed: %v", err)
 	}
 
-	_, err := InsertRows(tbl, [][]any{{int64(2), "dup@x.com"}}, nil)
+	_, _, err := InsertRows(tbl, [][]any{{int64(2), "dup@x.com"}}, nil)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation, got %v", err)
 	}
-	if len(tbl.Rows) != 1 {
-		t.Fatalf("rows = %d after rejected insert, want 1 (no partial mutation)", len(tbl.Rows))
+	if RowCount(tbl) != 1 {
+		t.Fatalf("rows = %d after rejected insert, want 1 (no partial mutation)", RowCount(tbl))
 	}
 }
 
 func TestUpdateRows_MovesIndexKeys(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
-	if _, err := InsertRows(tbl, [][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}}, nil); err != nil {
+	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}}, nil)
+	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	err := UpdateRows(tbl, []CellUpdate{{RowIdx: 0, ColIdx: 1, NewVal: "new@x.com"}}, nil)
-	if err != nil {
+	if _, _, err := UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "new@x.com"}}, nil); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
-	if got := tbl.Rows[0][1]; got != "new@x.com" {
-		t.Fatalf("row 0 email = %v, want new@x.com", got)
+	row, err := RowAt(tbl, rowIDs[0])
+	if err != nil {
+		t.Fatalf("RowAt failed: %v", err)
+	}
+	if row[1] != "new@x.com" {
+		t.Fatalf("row 0 email = %v, want new@x.com", row[1])
 	}
 	if ids, _ := tree.LookupAll(emailKey(t, "old@x.com")); len(ids) != 0 {
 		t.Fatalf("stale key old@x.com still present: %v", ids)
@@ -181,23 +193,28 @@ func TestUpdateRows_MovesIndexKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookup new key: %v", err)
 	}
-	if len(ids) != 1 || ids[0].Uint64() != 1 {
-		t.Fatalf("new@x.com maps to %v, want row position 1", ids)
+	if len(ids) != 1 || ids[0] != rowIDs[0] {
+		t.Fatalf("new@x.com maps to %v, want %v", ids, rowIDs[0])
 	}
 }
 
 func TestUpdateRows_UniqueConflict(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	if _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil); err != nil {
+	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
+	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	err := UpdateRows(tbl, []CellUpdate{{RowIdx: 0, ColIdx: 1, NewVal: "b@x.com"}}, nil)
+	_, _, err = UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "b@x.com"}}, nil)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation, got %v", err)
 	}
-	if got := tbl.Rows[0][1]; got != "a@x.com" {
-		t.Fatalf("row 0 email = %v after rejected update, want a@x.com (no partial mutation)", got)
+	row, err := RowAt(tbl, rowIDs[0])
+	if err != nil {
+		t.Fatalf("RowAt failed: %v", err)
+	}
+	if row[1] != "a@x.com" {
+		t.Fatalf("row 0 email = %v after rejected update, want a@x.com (no partial mutation)", row[1])
 	}
 }
 
@@ -217,23 +234,32 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
 	)
+	tbl.RootPageID = 1
+	tbl.SetPool(newTestPool(t))
 	original := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
 	}
-	tbl.Rows = [][]any{{int64(1), original}}
+	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), original}}, nil)
+	if err != nil {
+		t.Fatalf("seed insert failed: %v", err)
+	}
 
 	// Update only the street leaf; the zip leaf must survive the merge.
 	partial := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Second St"},
 	}
-	if err := UpdateRows(tbl, []CellUpdate{{RowIdx: 0, ColIdx: 1, NewVal: partial}}, nil); err != nil {
+	if _, _, err := UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: partial}}, nil); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
-	merged, ok := tbl.Rows[0][1].(*composite.Record)
+	row, err := RowAt(tbl, rowIDs[0])
+	if err != nil {
+		t.Fatalf("RowAt failed: %v", err)
+	}
+	merged, ok := row[1].(*composite.Record)
 	if !ok {
-		t.Fatalf("row 0 location = %T, want *composite.Record", tbl.Rows[0][1])
+		t.Fatalf("row 0 location = %T, want *composite.Record", row[1])
 	}
 	if merged.Fields[addrType.Fields[0].ID] != "Second St" {
 		t.Fatalf("street = %v, want Second St", merged.Fields[addrType.Fields[0].ID])
@@ -243,46 +269,47 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 	}
 }
 
-func TestDeleteRows_CompactsAndRebuildsIndexes(t *testing.T) {
+func TestDeleteRows_MarksSlotsDeadAndRebuildsIndexes(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
-	if _, err := InsertRows(tbl, [][]any{
+	rowIDs, _, err := InsertRows(tbl, [][]any{
 		{int64(1), "a@x.com"},
 		{int64(2), "b@x.com"},
 		{int64(3), "c@x.com"},
-	}, nil); err != nil {
+	}, nil)
+	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if err := DeleteRows(tbl, map[int]bool{1: true}, nil); err != nil {
+	if _, _, err := DeleteRows(tbl, []page.RowID{rowIDs[1]}, nil); err != nil {
 		t.Fatalf("DeleteRows failed: %v", err)
 	}
-	if len(tbl.Rows) != 2 {
-		t.Fatalf("rows = %d, want 2", len(tbl.Rows))
+	if RowCount(tbl) != 2 {
+		t.Fatalf("rows = %d, want 2", RowCount(tbl))
 	}
 	if ids, _ := tree.LookupAll(emailKey(t, "b@x.com")); len(ids) != 0 {
 		t.Fatalf("deleted key b@x.com still present: %v", ids)
 	}
-	// Compaction shifts c@x.com from position 3 to position 2.
+	// Slots are stable under delete, so c@x.com keeps its original RowID.
 	ids, err := tree.LookupAll(emailKey(t, "c@x.com"))
 	if err != nil {
 		t.Fatalf("lookup c@x.com: %v", err)
 	}
-	if len(ids) != 1 || ids[0].Uint64() != 2 {
-		t.Fatalf("c@x.com maps to %v, want compacted row position 2", ids)
+	if len(ids) != 1 || ids[0] != rowIDs[2] {
+		t.Fatalf("c@x.com maps to %v, want %v", ids, rowIDs[2])
 	}
 }
 
 func TestDeleteAll_ClearsRowsAndResetsIndexes(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	if _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}}, nil); err != nil {
+	if _, _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}}, nil); err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if err := DeleteAll(tbl); err != nil {
+	if _, err := DeleteAll(tbl); err != nil {
 		t.Fatalf("DeleteAll failed: %v", err)
 	}
-	if len(tbl.Rows) != 0 {
-		t.Fatalf("rows = %d after DeleteAll, want 0", len(tbl.Rows))
+	if RowCount(tbl) != 0 {
+		t.Fatalf("rows = %d after DeleteAll, want 0", RowCount(tbl))
 	}
 	// DeleteAll swaps in a fresh tree, so the reset must be observed through
 	// the table's current tree rather than the pre-reset reference.

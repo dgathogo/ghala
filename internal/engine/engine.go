@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -30,6 +28,10 @@ var (
 // replayWAL is the WAL replay entry point used at open. A package-level
 // variable so tests can inject replay failures through fault-injecting storage.
 var replayWAL = wal.Replay
+
+// defaultBufferPoolFrames is the number of page frames in each database's
+// buffer pool (8 MiB at 8 KiB per page).
+const defaultBufferPoolFrames = 1024
 
 // Open opens or creates a database at cleanPath.
 func Open(cleanPath string) (*Database, error) {
@@ -64,6 +66,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	var durableWatermark uint32
 	var filePageCount uint32
 	var startTxID uint32 = 1
+	var pool *buffer.Pool
 
 	if targetPath != ":memory:" {
 		m, err := storage.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
@@ -71,6 +74,11 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 			return nil, err
 		}
 		fm = m
+		pool, err = buffer.NewPool(fm, defaultBufferPoolFrames)
+		if err != nil {
+			_ = fm.Close()
+			return nil, err
+		}
 
 		pageCount, err := fm.PageCount()
 		if err != nil {
@@ -187,111 +195,22 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					userTbl := table.NewTableWithMeta(colNames, colMetas)
 					userTbl.RootPageID = tbl.RootPageID
 
-					// Restore rows by walking the heap page chain from the root.
-					// Heaps written before overflow pages existed terminate at
-					// NextPageID == 0 after the first page. A chain read or parse
-					// failure refuses the open: continuing would present a truncated
-					// table whose next insert would orphan the unread pages. Per-slot
-					// decode failures stay skip-and-count so one corrupt row cannot
-					// keep the database closed.
-					if fm != nil && tbl.RootPageID > 0 {
-						// Build the flattened physical decode schema: composite
-						// columns expand into one leaf per declared field, mirroring
-						// the encoder. Decoded leaves are reassembled into
-						// composite.Record so runtime rows keep the canonical form.
-						var leafTypes []encoding.TypeID
-						parentCount := 0
-						for i := range cols {
-							if fields := compFieldsList[i]; len(fields) > 0 {
-								for fi := range fields {
-									leafTypes = append(leafTypes, fields[fi].TypeID)
-								}
-								parentCount++
-								continue
-							}
-							leafTypes = append(leafTypes, cols[i].TypeID)
+					// Restore the heap page chain from the root. The pages are loaded
+					// lazily from the buffer pool; restore walks the chain once to
+					// register its page IDs and to validate each slot. A chain read or
+					// parse failure refuses the open: continuing would present a
+					// truncated table whose next insert would orphan the unread pages.
+					// Per-slot decode failures mark the slot dead and stay
+					// skip-and-count so one corrupt row cannot keep the database
+					// closed.
+					if tbl.RootPageID > 0 {
+						ids, rerr := restoreHeapChain(pool, tbl.RootPageID, userTbl)
+						if rerr != nil {
+							_ = w.Close()
+							_ = fm.Close()
+							return nil, rerr
 						}
-						rowSchema := encoding.RowSchema{
-							Columns:     leafTypes,
-							ParentCount: parentCount,
-						}
-
-						pageID := tbl.RootPageID
-						visited := make(map[uint32]bool)
-						for pageID != 0 && !visited[pageID] {
-							visited[pageID] = true
-							// Each chain page needs its own buffer: WrapSlottedPage
-							// adopts the buffer in place and the page stays live in
-							// the restored table.
-							pageBuf := make([]byte, page.PageSize)
-							if err := fm.ReadPage(page.ID(pageID), pageBuf); err != nil {
-								_ = w.Close()
-								_ = fm.Close()
-								return nil, fmt.Errorf("read heap page %d: %w", pageID, err)
-							}
-							sp, err := page.WrapSlottedPage(pageBuf)
-							if err != nil {
-								_ = w.Close()
-								_ = fm.Close()
-								return nil, fmt.Errorf("parse heap page %d: %w", pageID, err)
-							}
-							userTbl.Heaps = append(userTbl.Heaps, sp)
-							userTbl.HeapIDs = append(userTbl.HeapIDs, pageID)
-
-							for s := range sp.SlotCount() {
-								rowBytes, err := sp.Get(s)
-								if err != nil {
-									continue
-								}
-								leafValues, parentNulls, err := encoding.DecodeRow(
-									rowBytes,
-									rowSchema,
-								)
-								if err != nil {
-									// One corrupt slot must not prevent the database from
-									// opening, but the skip is counted so corruption is
-									// observable rather than silent.
-									telemetry.Default.RecordError()
-									continue
-								}
-								row := make([]any, len(cols))
-								leafIdx := 0
-								parentIdx := 0
-								for i := range cols {
-									if fields := compFieldsList[i]; len(fields) > 0 {
-										parentNull := parentNulls != nil &&
-											parentIdx < len(parentNulls) && parentNulls[parentIdx]
-										if parentNull {
-											row[i] = nil
-										} else {
-											fnMap := make(map[string]catalog.FieldID, len(fields))
-											for _, f := range fields {
-												fnMap[strings.ToLower(f.Name)] = f.ID
-											}
-											cv := &composite.Record{
-												TypeID: cols[i].TypeID,
-												Fields: make(
-													map[catalog.FieldID]any,
-													len(fields),
-												),
-												FieldNames: fnMap,
-											}
-											for _, f := range fields {
-												cv.Fields[f.ID] = leafValues[leafIdx]
-												leafIdx++
-											}
-											row[i] = cv
-										}
-										parentIdx++
-										continue
-									}
-									row[i] = leafValues[leafIdx]
-									leafIdx++
-								}
-								userTbl.Rows = append(userTbl.Rows, row)
-							}
-							pageID = uint32(sp.NextPageID())
-						}
+						userTbl.SetHeapPageIDs(ids)
 					}
 
 					// Restore index trees by walking each chain from its head.
@@ -334,6 +253,16 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		}
 	}
 
+	// In-memory databases use a RAM-backed page store so the buffer pool and
+	// table code paths are identical to file-backed databases.
+	if pool == nil {
+		memPool, perr := buffer.NewPool(storage.NewMemIO(), defaultBufferPoolFrames)
+		if perr != nil {
+			return nil, perr
+		}
+		pool = memPool
+	}
+
 	// Derive the durable page watermark and re-derive orphans left unswept by
 	// a crash. Pages below the watermark that the catalog no longer references
 	// are registered so the next checkpoint sweep reclaims them; the sweep is
@@ -355,6 +284,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		provider:       provider,
 		walWriter:      walWriter,
 		fm:             fm,
+		pool:           pool,
 		checkpointer:   checkpointer,
 		header:         headerRef,
 		nextUserPageID: watermark,
@@ -366,13 +296,15 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		db.orphans.Orphan(pg)
 	}
 	// Wire loaded tables and index trees to the engine's page allocator for
-	// heap overflow and index splits.
+	// heap overflow and index splits, and to the buffer pool that backs their
+	// heap pages.
 	if db.provider != nil {
 		alloc := func() (uint32, error) {
 			return db.allocateUserPage(), nil
 		}
 		db.provider.mu.RLock()
 		for _, tbl := range db.provider.tables {
+			tbl.SetPool(pool)
 			tbl.SetHeapAllocator(alloc)
 			for _, tree := range tbl.IndexTrees {
 				tree.SetAllocator(alloc)
@@ -387,6 +319,52 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	return db, nil
 }
 
+// restoreHeapChain walks a table's heap page chain from its root, registering
+// each page ID and validating each slot. A corrupt slot is marked dead and
+// counted so one bad row cannot keep the database closed; a chain read or parse
+// failure is fatal because continuing would present a truncated table.
+func restoreHeapChain(pool *buffer.Pool, rootID uint32, tbl *table.Table) ([]page.ID, error) {
+	var ids []page.ID
+	visited := make(map[page.ID]bool)
+	id := page.ID(rootID)
+	for id != 0 && !visited[id] {
+		visited[id] = true
+		f, err := pool.FetchPage(id)
+		if err != nil {
+			return nil, fmt.Errorf("read heap page %d: %w", id, err)
+		}
+		sp, err := page.WrapSlottedPage(f.Data())
+		if err != nil {
+			_ = pool.UnpinPage(id, false)
+			return nil, fmt.Errorf("parse heap page %d: %w", id, err)
+		}
+		ids = append(ids, id)
+
+		dirty := false
+		for s := range sp.SlotCount() {
+			payload, gerr := sp.Get(s)
+			if gerr != nil {
+				continue
+			}
+			if _, derr := tbl.DecodePayload(payload); derr != nil {
+				// One corrupt slot must not prevent the database from opening,
+				// but the skip is counted so corruption is observable rather
+				// than silent.
+				telemetry.Default.RecordError()
+				if delErr := sp.Delete(s); delErr == nil {
+					dirty = true
+				}
+			}
+		}
+		next := sp.NextPageID()
+		if err := pool.UnpinPage(id, dirty); err != nil {
+			return nil, err
+		}
+		id = next
+	}
+	return ids, nil
+}
+
 // Database represents shared database state across connections.
 type Database struct {
 	mu           sync.RWMutex
@@ -395,6 +373,7 @@ type Database struct {
 	provider     *sharedTableProvider
 	walWriter    *wal.Writer
 	fm           *storage.FileManager
+	pool         *buffer.Pool
 	checkpointer *wal.Checkpointer
 	closed       bool
 	connCount    atomic.Int64
@@ -469,51 +448,44 @@ func (db *Database) Close() error {
 	// Flush heap pages and index trees of tables that still exist in the
 	// catalog. A dropped table must not have its stale image written back over
 	// the sweep.
-	if db.fm != nil && db.provider != nil {
+	if db.provider != nil {
 		db.provider.mu.RLock()
 		for name, tbl := range db.provider.tables {
 			if _, live := db.cat.GetTableByName(name); !live {
 				continue
 			}
 			tbl.ReadLock()
-			root := tbl.RootPageID
-			heapIDs := make([]uint32, len(tbl.HeapIDs))
-			copy(heapIDs, tbl.HeapIDs)
-			images := make([][]byte, len(tbl.Heaps))
-			for i, hp := range tbl.Heaps {
-				if hp != nil {
-					images[i] = hp.Data()
-				}
-			}
+			heapIDs := append([]page.ID(nil), tbl.HeapPageIDs...)
 			trees := make(map[string]*index.Tree, len(tbl.IndexTrees))
 			for n, tr := range tbl.IndexTrees {
 				trees[n] = tr
 			}
 			tbl.ReadUnlock()
-			if root > 0 {
-				for i, id := range heapIDs {
-					if id == 0 || images[i] == nil {
-						continue
-					}
-					_ = db.fm.WritePage(page.ID(id), images[i])
+			if db.pool != nil {
+				for _, id := range heapIDs {
+					_ = db.pool.FlushPage(id)
 				}
 			}
-			for _, idx := range tbl.Indexes {
-				tree := trees[idx.Name]
-				if tree == nil {
-					continue
-				}
-				if catIdx, ok := db.cat.GetIndexByName(idx.Name); ok && catIdx.RootPageID > 0 {
-					if err := tree.Flush(func(pageID uint32, buf []byte) error {
-						return db.fm.WritePage(page.ID(pageID), buf)
-					}); err != nil {
-						telemetry.Default.RecordError()
+			if db.fm != nil {
+				for _, idx := range tbl.Indexes {
+					tree := trees[idx.Name]
+					if tree == nil {
+						continue
+					}
+					if catIdx, ok := db.cat.GetIndexByName(idx.Name); ok && catIdx.RootPageID > 0 {
+						if err := tree.Flush(func(pageID uint32, buf []byte) error {
+							return db.fm.WritePage(page.ID(pageID), buf)
+						}); err != nil {
+							telemetry.Default.RecordError()
+						}
 					}
 				}
 			}
 		}
 		db.provider.mu.RUnlock()
-		_ = db.fm.Sync()
+		if db.fm != nil {
+			_ = db.fm.Sync()
+		}
 	}
 
 	if db.fm != nil {

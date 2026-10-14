@@ -23,7 +23,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Fatalf("AddCompositeType: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newTestTable(t,
 		[]string{"id", "name", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
@@ -68,11 +68,15 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Fatalf("dml.Execute affected = %d, want 2", n)
 	}
 
-	if len(tableData.Rows) != 2 {
-		t.Fatalf("tableData.Rows = %d, want 2", len(tableData.Rows))
+	if table.RowCount(tableData) != 2 {
+		t.Fatalf("tableData rows = %d, want 2", table.RowCount(tableData))
+	}
+	rows, err := table.Scan(tableData)
+	if err != nil {
+		t.Fatalf("scan tableData: %v", err)
 	}
 
-	row1 := tableData.Rows[0]
+	row1 := rows[0].Values
 	if row1[0] != int64(1) || row1[1] != "Alice" {
 		t.Errorf("row1 base columns = %v", row1)
 	}
@@ -81,7 +85,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Errorf("row1 composite = %#v", row1[2])
 	}
 
-	row2 := tableData.Rows[1]
+	row2 := rows[1].Values
 	if row2[0] != int64(2) || row2[1] != nil {
 		t.Errorf("row2 base columns = %v", row2)
 	}
@@ -103,7 +107,7 @@ func TestDMLExecute_UndeclaredCompositeLeafRejected(t *testing.T) {
 		t.Fatalf("AddCompositeType: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newTestTable(t,
 		[]string{"id", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},

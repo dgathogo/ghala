@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
@@ -275,6 +276,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if tbl, ok := db.cat.GetTableByName(s.Name); ok {
 			newTable.RootPageID = tbl.RootPageID
 		}
+		newTable.SetPool(db.pool)
 		newTable.SetHeapAllocator(func() (uint32, error) {
 			return db.allocateUserPage(), nil
 		})
@@ -381,14 +383,10 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		var startLen int
 		var tbl *table.Table
 		if currentTx != nil {
 			if t, err := db.provider.GetTable(s.Table); err == nil {
 				tbl = t
-				tbl.ReadLock()
-				startLen = len(tbl.Rows)
-				tbl.ReadUnlock()
 			}
 		}
 
@@ -403,43 +401,15 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			return 0, err
 		}
 
-		if currentTx != nil && tbl != nil {
-			tbl.ReadLock()
-			var insertedRows [][]any
-			if len(tbl.Rows) > startLen {
-				insertedRows = make([][]any, len(tbl.Rows)-startLen)
-				for i, r := range tbl.Rows[startLen:] {
-					copied := make([]any, len(r))
-					copy(copied, r)
-					insertedRows[i] = copied
+		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
+			undo := append([]table.RowUndo(nil), dml.Undo...)
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				tbl.WriteLock()
+				defer tbl.WriteUnlock()
+				if err := tbl.UndoRows(undo); err != nil {
+					telemetry.Default.RecordError()
 				}
-			}
-			tbl.ReadUnlock()
-
-			if len(insertedRows) > 0 {
-				currentTx.onRollback = append(currentTx.onRollback, func() {
-					tbl.WriteLock()
-					defer tbl.WriteUnlock()
-					filtered := make([][]any, 0, len(tbl.Rows))
-					for _, r := range tbl.Rows {
-						isIns := false
-						for _, ins := range insertedRows {
-							if sameRow(r, ins) {
-								isIns = true
-								break
-							}
-						}
-						if !isIns {
-							filtered = append(filtered, r)
-						}
-					}
-					tbl.Rows = filtered
-					// Rebuild the heap page from the surviving rows: the aborted
-					// WAL frame is discarded at recovery, so the page image that
-					// reaches disk must not retain the uncommitted slots.
-					exec.RebuildPage(tbl)
-				})
-			}
+			})
 		}
 
 		db.maybeCheckpointSweep(false)
@@ -449,17 +419,10 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
+		var tbl *table.Table
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
-				tbl.ReadLock()
-				orig := copyRows(tbl.Rows)
-				tbl.ReadUnlock()
-				currentTx.onRollback = append(currentTx.onRollback, func() {
-					tbl.WriteLock()
-					defer tbl.WriteUnlock()
-					tbl.Rows = orig
-					exec.RebuildPage(tbl)
-				})
+			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
+				tbl = t
 			}
 		}
 
@@ -472,6 +435,16 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				return 0, ErrConstraintViolation
 			}
 			return 0, err
+		}
+		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
+			undo := append([]table.RowUndo(nil), dml.Undo...)
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				tbl.WriteLock()
+				defer tbl.WriteUnlock()
+				if err := tbl.UndoRows(undo); err != nil {
+					telemetry.Default.RecordError()
+				}
+			})
 		}
 		db.maybeCheckpointSweep(false)
 		return res, nil
@@ -480,17 +453,10 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
+		var tbl *table.Table
 		if currentTx != nil {
-			if tbl, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
-				tbl.ReadLock()
-				orig := copyRows(tbl.Rows)
-				tbl.ReadUnlock()
-				currentTx.onRollback = append(currentTx.onRollback, func() {
-					tbl.WriteLock()
-					defer tbl.WriteUnlock()
-					tbl.Rows = orig
-					exec.RebuildPage(tbl)
-				})
+			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
+				tbl = t
 			}
 		}
 
@@ -503,6 +469,16 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				return 0, ErrConstraintViolation
 			}
 			return 0, err
+		}
+		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
+			undo := append([]table.RowUndo(nil), dml.Undo...)
+			currentTx.onRollback = append(currentTx.onRollback, func() {
+				tbl.WriteLock()
+				defer tbl.WriteUnlock()
+				if err := tbl.UndoRows(undo); err != nil {
+					telemetry.Default.RecordError()
+				}
+			})
 		}
 		db.maybeCheckpointSweep(false)
 		return res, nil
@@ -593,27 +569,4 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 		txID: txID,
 		txn:  txnCtx,
 	}, nil
-}
-
-func copyRows(rows [][]any) [][]any {
-	out := make([][]any, len(rows))
-	for i, r := range rows {
-		out[i] = append([]any(nil), r...)
-	}
-	return out
-}
-
-func sameRow(r1, r2 []any) bool {
-	if len(r1) != len(r2) {
-		return false
-	}
-	if len(r1) > 0 && &r1[0] == &r2[0] {
-		return true
-	}
-	for i := range r1 {
-		if r1[i] != r2[i] {
-			return false
-		}
-	}
-	return true
 }

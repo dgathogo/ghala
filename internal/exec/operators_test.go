@@ -11,7 +11,7 @@ import (
 )
 
 func TestOperatorsLifecycle(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	tbl, err := cat.GetTable("users")
 	if err != nil {
 		t.Fatalf("get table error: %v", err)
@@ -82,7 +82,7 @@ func TestOperatorsLifecycle(t *testing.T) {
 }
 
 func TestOperators_ContextCancellation(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	tbl, err := cat.GetTable("users")
 	if err != nil {
 		t.Fatalf("get table error: %v", err)
@@ -192,7 +192,7 @@ func TestOperators_ContextCancellation(t *testing.T) {
 }
 
 func TestSortOperator_SchwartzianTransform(t *testing.T) {
-	cat := newMockCatalog()
+	cat := newMockCatalog(t)
 	tbl, err := cat.GetTable("users")
 	if err != nil {
 		t.Fatalf("get table error: %v", err)

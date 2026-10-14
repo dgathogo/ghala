@@ -80,14 +80,14 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 	}
 	compNull := (*composite.Record)(nil)
 
-	tbl := &table.Table{
-		Schema: []string{"id", "loc"},
-		Rows: [][]any{
+	tbl := table.NewVirtualTable(
+		[]string{"id", "loc"},
+		[][]any{
 			{int64(1), compPresent},
 			{int64(2), compWithNull},
 			{int64(3), compNull},
 		},
-	}
+	)
 	ctx := context.Background()
 
 	// loc == compPresent -> only row 1 (row 2 has a NULL leaf, row 3 is NULL).
@@ -128,13 +128,13 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 
 // A NULL parameter is a column comparison, so it matches nothing.
 func TestNullComparison_NullParamFilter(t *testing.T) {
-	tbl := &table.Table{
-		Schema: []string{"id", "email"},
-		Rows: [][]any{
+	tbl := table.NewVirtualTable(
+		[]string{"id", "email"},
+		[][]any{
 			{int64(1), "a@x"},
 			{int64(2), nil},
 		},
-	}
+	)
 	ctx := context.Background()
 
 	firstID := func(t *testing.T, pred ir.Expr, params []any) any {

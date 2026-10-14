@@ -38,7 +38,7 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 		t.Fatalf("AddTable failed: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newTestTable(t,
 		[]string{"id", "role", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},

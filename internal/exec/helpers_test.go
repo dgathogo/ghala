@@ -3,10 +3,49 @@ package exec
 import (
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
+
+// newTestTable returns a pool-backed physical table rooted at page 1 with an
+// overflow allocator that hands out increasing page IDs.
+func newTestTable(tb testing.TB, schema []string, meta []table.ColumnMeta) *table.Table {
+	tb.Helper()
+	tbl := table.NewTableWithMeta(schema, meta)
+	tbl.RootPageID = 1
+	pool, err := buffer.NewPool(storage.NewMemIO(), 64)
+	if err != nil {
+		tb.Fatalf("NewPool: %v", err)
+	}
+	tbl.SetPool(pool)
+	next := uint32(2)
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := next
+		next++
+		return id, nil
+	})
+	return tbl
+}
+
+// newSeededTable builds a pool-backed physical table and inserts the given rows.
+func newSeededTable(
+	tb testing.TB,
+	schema []string,
+	meta []table.ColumnMeta,
+	rows [][]any,
+) *table.Table {
+	tb.Helper()
+	tbl := newTestTable(tb, schema, meta)
+	if len(rows) > 0 {
+		if _, _, err := table.InsertRows(tbl, rows, nil); err != nil {
+			tb.Fatalf("seed rows: %v", err)
+		}
+	}
+	return tbl
+}
 
 // resolveAndBuild parses, resolves, and builds a plan for a query against a
 // provider, returning the first error encountered.

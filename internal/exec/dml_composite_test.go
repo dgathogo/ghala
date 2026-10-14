@@ -27,7 +27,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	tableData := table.NewTableWithMeta(
+	tableData := newTestTable(t,
 		[]string{"id", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
@@ -96,7 +96,11 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("update composite failed: %v", err)
 	}
 
-	updatedRow := tableData.Rows[0]
+	rows, err := table.Scan(tableData)
+	if err != nil {
+		t.Fatalf("scan tableData: %v", err)
+	}
+	updatedRow := rows[0].Values
 	updatedComp, ok := updatedRow[1].(*composite.Record)
 	if !ok || updatedComp == nil {
 		t.Fatalf("expected *composite.Record at col 1, got %T (%v)", updatedRow[1], updatedRow[1])

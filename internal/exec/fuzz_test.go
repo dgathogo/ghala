@@ -13,7 +13,7 @@ import (
 func FuzzExecPipeline(f *testing.F) {
 	// One provider for the whole run: the scan operators keep their cursor on
 	// the operator, not the table, so the catalog stays read-only.
-	provider := newMockCatalog()
+	provider := newMockCatalog(f)
 
 	seeds := []string{
 		"",

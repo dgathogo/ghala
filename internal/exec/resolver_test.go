@@ -50,17 +50,20 @@ func TestPipelineDotNotationEndToEnd(t *testing.T) {
 		}
 	}
 
-	tbl := table.NewTableWithMeta(
+	// Nested composites are held in memory rather than serialized: the physical
+	// encoder flattens a single composite level, so a composite-of-composite is
+	// exercised through a virtual table.
+	tbl := table.NewVirtualTable(
 		[]string{"id", "profile"},
-		[]table.ColumnMeta{
-			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "profile", TypeID: profileType.TypeID, CompositeFields: profileType.Fields},
+		[][]any{
+			{int64(1), mkProfile("Austin", 78701, 95.0)},
+			{int64(2), mkProfile("Denver", 80202, 80.0)},
+			{int64(3), mkProfile("Austin", 78702, 70.0)},
 		},
 	)
-	tbl.Rows = [][]any{
-		{int64(1), mkProfile("Austin", 78701, 95.0)},
-		{int64(2), mkProfile("Denver", 80202, 80.0)},
-		{int64(3), mkProfile("Austin", 78702, 70.0)},
+	tbl.ColumnMeta = []table.ColumnMeta{
+		{Name: "id", TypeID: encoding.TypeInt},
+		{Name: "profile", TypeID: profileType.TypeID, CompositeFields: profileType.Fields},
 	}
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tbl}}
 

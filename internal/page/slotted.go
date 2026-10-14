@@ -405,6 +405,41 @@ func (sp *SlottedPage) Update(index uint16, payload []byte) error {
 	return nil
 }
 
+// SetSlotPayload writes payload into the slot at index, reviving a slot marked
+// dead by Delete if necessary. It is used by transaction undo to restore a
+// deleted or updated row without disturbing other slots.
+func (sp *SlottedPage) SetSlotPayload(index uint16, payload []byte) error {
+	if index >= sp.SlotCount() {
+		return ErrInvalidSlotIndex
+	}
+	slot := sp.getSlot(index)
+	if slot.Offset != 0 || slot.Length != 0 {
+		return sp.Update(index, payload)
+	}
+
+	payloadLen := len(payload)
+	if payloadLen > MaxRowSize {
+		return ErrRowTooLarge
+	}
+	requiredSpace := uint16(payloadLen)
+	if sp.FreeSpace() < requiredSpace {
+		if sp.TotalFreeSpace() >= requiredSpace {
+			if err := sp.Compact(); err != nil {
+				return err
+			}
+		}
+		if sp.FreeSpace() < requiredSpace {
+			return ErrPageFull
+		}
+	}
+
+	newFreePtr := sp.FreeSpacePointer() - uint16(payloadLen)
+	copy(sp.data[newFreePtr:newFreePtr+uint16(payloadLen)], payload)
+	sp.putSlot(index, Slot{Offset: newFreePtr, Length: uint16(payloadLen)})
+	sp.SetFreeSpacePointer(newFreePtr)
+	return nil
+}
+
 // Compact defragments the page by packing live payloads toward the end of the page and reclaiming dead space.
 // Slot indices remain invariant to preserve RowID stability.
 func (sp *SlottedPage) Compact() error {

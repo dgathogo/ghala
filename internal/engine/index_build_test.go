@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -307,7 +309,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 		t.Fatalf("big missing: %v", err)
 	}
 	big.ReadLock()
-	heapPages := len(big.Heaps)
+	heapPages := big.HeapPageCount()
 	big.ReadUnlock()
 	if heapPages < 2 {
 		t.Fatalf("heap chain has %d pages after %d rows, want >= 2", heapPages, n)
@@ -346,12 +348,12 @@ func TestMultiPageChains_E2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("big missing after reopen: %v", err)
 	}
-	if len(big2.Rows) != n {
-		t.Fatalf("durable rows %d != inserted %d", len(big2.Rows), n)
+	if table.RowCount(big2) != n {
+		t.Fatalf("durable rows %d != inserted %d", table.RowCount(big2), n)
 	}
 	big2.ReadLock()
-	if len(big2.Heaps) != heapPages {
-		t.Fatalf("restored heap chain has %d pages, want %d", len(big2.Heaps), heapPages)
+	if big2.HeapPageCount() != heapPages {
+		t.Fatalf("restored heap chain has %d pages, want %d", big2.HeapPageCount(), heapPages)
 	}
 	tree2 := big2.IndexTrees["idx_tag"]
 	big2.ReadUnlock()
@@ -476,18 +478,19 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 		t.Fatalf("big missing: %v", err)
 	}
 	big.ReadLock()
-	chainIDs := append([]uint32(nil), big.HeapIDs...)
-	liveImages := make(map[uint32][]byte, len(big.HeapIDs))
-	for i, id := range big.HeapIDs {
-		if i < len(big.Heaps) && big.Heaps[i] != nil {
-			img := append([]byte(nil), big.Heaps[i].Data()...)
-			clear(img[16:20]) // PageLSN is stamped after the frame is written
-			liveImages[id] = img
-		}
-	}
+	chainIDs := append([]page.ID(nil), big.HeapPageIDs...)
 	big.ReadUnlock()
 	if len(chainIDs) < 2 {
 		t.Fatalf("heap chain has %d pages after %d rows, want >= 2", len(chainIDs), n)
+	}
+	liveImages := make(map[page.ID][]byte, len(chainIDs))
+	for _, id := range chainIDs {
+		img, ierr := big.PageImage(id)
+		if ierr != nil {
+			t.Fatalf("page image %d: %v", id, ierr)
+		}
+		clear(img[16:20]) // PageLSN is stamped after the frame is written
+		liveImages[id] = img
 	}
 
 	// The latest page-write frame for each chain page must carry the page's
@@ -496,7 +499,7 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read wal failed: %v", err)
 	}
-	lastFrameImage := make(map[uint32][]byte)
+	lastFrameImage := make(map[page.ID][]byte)
 	offset := 0
 	for offset+wal.WALFrameHeaderSize <= len(data) {
 		var frame wal.Frame
@@ -506,7 +509,7 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 		if frame.IsPageWrite() {
 			payloadStart := offset + wal.WALFrameHeaderSize
 			payloadEnd := payloadStart + int(frame.PayloadLength())
-			lastFrameImage[uint32(frame.PageID())] = append(
+			lastFrameImage[frame.PageID()] = append(
 				[]byte(nil), data[payloadStart:payloadEnd]...)
 		}
 		offset += frame.TotalSize()
