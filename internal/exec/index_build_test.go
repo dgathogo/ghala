@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -34,7 +35,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
 		},
 	)
-	cv := &CompositeValue{
+	cv := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: int64(95110)},
 	}

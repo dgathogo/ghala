@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -75,7 +76,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 	if row1[0] != int64(1) || row1[1] != "Alice" {
 		t.Errorf("row1 base columns = %v", row1)
 	}
-	comp1, ok := row1[2].(*CompositeValue)
+	comp1, ok := row1[2].(*composite.Record)
 	if !ok || comp1.Fields[1] != "Main St" || comp1.Fields[2] != int64(94105) {
 		t.Errorf("row1 composite = %#v", row1[2])
 	}
@@ -84,7 +85,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 	if row2[0] != int64(2) || row2[1] != nil {
 		t.Errorf("row2 base columns = %v", row2)
 	}
-	comp2, ok := row2[2].(*CompositeValue)
+	comp2, ok := row2[2].(*composite.Record)
 	if !ok || comp2.Fields[1] != "Oak Ave" || comp2.Fields[2] != nil {
 		t.Errorf("row2 composite = %#v", row2[2])
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/exec"
 )
 
@@ -76,7 +77,7 @@ func (r *Rows) Next(dest []driver.Value) error {
 
 	for i := 0; i < len(dest) && i < len(tuple.Values); i++ {
 		val := tuple.Values[i]
-		if cv, ok := val.(*exec.CompositeValue); ok {
+		if cv, ok := val.(*composite.Record); ok {
 			if cv == nil || cv.Null {
 				dest[i] = nil
 			} else {

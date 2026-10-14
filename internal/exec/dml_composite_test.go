@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -14,7 +15,7 @@ import (
 //   unspecified not_null leaves fail with ErrConstraintViolation
 // - Update: updating a single leaf preserves previous values of other leaves
 // - Update: setting parent to NULL marks composite NULL
-// - Insert whole composite via CompositeValue or map
+// - Insert whole composite via composite.Record or map
 
 func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	cat := catalog.NewCatalog()
@@ -41,8 +42,8 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	}
 	dml := NewDMLExecutor(provider, nil, 1)
 
-	// 1. Insert full composite via CompositeValue
-	compVal := &CompositeValue{
+	// 1. Insert full composite via composite.Record
+	compVal := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{
 			1: "Main St",
@@ -56,7 +57,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	}
 
 	// 2. Insert composite missing not_null field (street missing) -> ErrConstraintViolation
-	compMissingNotNull := &CompositeValue{
+	compMissingNotNull := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{
 			2: int64(90210), // only zip provided
@@ -69,7 +70,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	}
 
 	// 3. Insert composite providing not_null field and omitting nullable leaf -> zip is null
-	compValidPartial := &CompositeValue{
+	compValidPartial := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{
 			1: "Oak Ave", // street provided, zip omitted
@@ -83,7 +84,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 
 	// 4. Update row 1: partial update preserves other leaves
 	// Update row 1 zip to 99999; street ("Main St") should be preserved
-	updateZipVal := &CompositeValue{
+	updateZipVal := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{
 			2: int64(99999),
@@ -96,9 +97,9 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	}
 
 	updatedRow := tableData.Rows[0]
-	updatedComp, ok := updatedRow[1].(*CompositeValue)
+	updatedComp, ok := updatedRow[1].(*composite.Record)
 	if !ok || updatedComp == nil {
-		t.Fatalf("expected *CompositeValue at col 1, got %T (%v)", updatedRow[1], updatedRow[1])
+		t.Fatalf("expected *composite.Record at col 1, got %T (%v)", updatedRow[1], updatedRow[1])
 	}
 	if updatedComp.Fields[1] != "Main St" {
 		t.Errorf("expected preserved street 'Main St', got %v", updatedComp.Fields[1])

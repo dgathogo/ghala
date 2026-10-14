@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -33,11 +34,11 @@ func TestPipelineDotNotationEndToEnd(t *testing.T) {
 		t.Fatalf("AddCompositeType profile: %v", err)
 	}
 
-	mkProfile := func(city string, zip int64, score float64) *CompositeValue {
-		return &CompositeValue{
+	mkProfile := func(city string, zip int64, score float64) *composite.Record {
+		return &composite.Record{
 			TypeID: profileType.TypeID,
 			Fields: map[catalog.FieldID]any{
-				profileType.Fields[0].ID: &CompositeValue{
+				profileType.Fields[0].ID: &composite.Record{
 					TypeID: addrType.TypeID,
 					Fields: map[catalog.FieldID]any{
 						addrType.Fields[1].ID: city,

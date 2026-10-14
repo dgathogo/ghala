@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -218,13 +219,13 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			if target.parentIdx == -1 {
 				rowSlice[target.colIdx] = val
 			} else {
-				cv, ok := rowSlice[target.parentIdx].(*CompositeValue)
+				cv, ok := rowSlice[target.parentIdx].(*composite.Record)
 				if !ok || cv == nil {
 					fnMap := make(map[string]catalog.FieldID, len(target.meta.CompositeFields))
 					for _, f := range target.meta.CompositeFields {
 						fnMap[strings.ToLower(f.Name)] = f.ID
 					}
-					cv = &CompositeValue{
+					cv = &composite.Record{
 						TypeID:     target.meta.TypeID,
 						Fields:     make(map[catalog.FieldID]any, len(target.meta.CompositeFields)),
 						FieldNames: fnMap,
@@ -557,10 +558,10 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				targetMeta = tbl.ColumnMeta[cu.colIdx]
 			}
 			if len(targetMeta.CompositeFields) > 0 {
-				oldComp, okOld := tbl.Rows[cu.rowIdx][cu.colIdx].(*CompositeValue)
-				newComp, okNew := cu.newVal.(*CompositeValue)
+				oldComp, okOld := tbl.Rows[cu.rowIdx][cu.colIdx].(*composite.Record)
+				newComp, okNew := cu.newVal.(*composite.Record)
 				if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
-					merged := &CompositeValue{
+					merged := &composite.Record{
 						TypeID: targetMeta.TypeID,
 						Fields: make(map[catalog.FieldID]any, len(targetMeta.CompositeFields)),
 					}
@@ -803,13 +804,13 @@ func RebuildPage(t *table.Table) {
 	}
 }
 
-func serializeRow(tbl *table.Table, values []any) ([]byte, error) {
+func serializeRow(tbl *table.Table, vals []any) ([]byte, error) {
 	// Preallocate exact physical capacity: composites expand to one leaf per
 	// declared field, scalars contribute one leaf each. serializeRow runs per
 	// row on insert/update/delete, so per-row growth reallocations add up.
-	leafCap := len(values)
+	leafCap := len(vals)
 	parentCap := 0
-	if len(tbl.ColumnMeta) == len(values) {
+	if len(tbl.ColumnMeta) == len(vals) {
 		leafCap = 0
 		for _, cm := range tbl.ColumnMeta {
 			if len(cm.CompositeFields) > 0 {
@@ -827,8 +828,8 @@ func serializeRow(tbl *table.Table, values []any) ([]byte, error) {
 		parentNulls = make([]bool, 0, parentCap)
 	}
 
-	if len(tbl.ColumnMeta) == len(values) {
-		for i, val := range values {
+	if len(tbl.ColumnMeta) == len(vals) {
+		for i, val := range vals {
 			if i >= len(tbl.ColumnMeta) {
 				break
 			}
@@ -838,7 +839,7 @@ func serializeRow(tbl *table.Table, values []any) ([]byte, error) {
 			// in declaration order. A NULL parent contributes NULL leaves plus a
 			// parent-null flag so parent-NULL vs leaf-NULL survives the round trip.
 			if len(cm.CompositeFields) > 0 {
-				cv, _ := val.(*CompositeValue)
+				cv, _ := val.(*composite.Record)
 				parentNull := cv == nil || cv.Null
 				parentNulls = append(parentNulls, parentNull)
 				for _, f := range cm.CompositeFields {
@@ -880,7 +881,7 @@ func serializeRow(tbl *table.Table, values []any) ([]byte, error) {
 			encodedValues = append(encodedValues, encoded)
 		}
 	} else {
-		for _, v := range values {
+		for _, v := range vals {
 			colTypes = append(colTypes, inferTypeID(v))
 			encodedValues = append(encodedValues, v)
 		}

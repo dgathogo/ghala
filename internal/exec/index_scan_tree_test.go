@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -181,8 +182,8 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
 		},
 	)
-	mkCV := func(zip int64) *CompositeValue {
-		return &CompositeValue{
+	mkCV := func(zip int64) *composite.Record {
+		return &composite.Record{
 			TypeID: addrType.TypeID,
 			Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: zip},
 		}

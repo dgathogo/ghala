@@ -5,13 +5,14 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for row serialization of composite columns:
 // - A populated composite flattens into one physical leaf per declared field,
-//   in declaration order, and decodes back into an equivalent CompositeValue.
+//   in declaration order, and decodes back into an equivalent composite.Record.
 // - A NULL composite serializes with a parent-null flag and NULL leaves, and
 //   decodes back to a nil column value (parent-NULL, not leaf-NULL).
 // - Individual NULL leaves round-trip as nil field values inside a non-null parent.
@@ -65,7 +66,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 	}
 
 	t.Run("populated composite flattens and reassembles", func(t *testing.T) {
-		cv := &CompositeValue{
+		cv := &composite.Record{
 			TypeID:     addrType.TypeID,
 			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
 			FieldNames: fnMap,
@@ -97,7 +98,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 	})
 
 	t.Run("explicit null composite value sets parent flag", func(t *testing.T) {
-		cv := &CompositeValue{TypeID: addrType.TypeID, Null: true}
+		cv := &composite.Record{TypeID: addrType.TypeID, Null: true}
 		_, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
 		if err != nil {
 			t.Fatalf("round trip failed: %v", err)
@@ -108,7 +109,7 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 	})
 
 	t.Run("null leaf inside non-null parent", func(t *testing.T) {
-		cv := &CompositeValue{
+		cv := &composite.Record{
 			TypeID:     addrType.TypeID,
 			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: nil},
 			FieldNames: fnMap,

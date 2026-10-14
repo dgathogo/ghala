@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/epoch"
-	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -198,7 +198,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 						// Build the flattened physical decode schema: composite
 						// columns expand into one leaf per declared field, mirroring
 						// the encoder. Decoded leaves are reassembled into
-						// CompositeValue so runtime rows keep the canonical form.
+						// composite.Record so runtime rows keep the canonical form.
 						var leafTypes []encoding.TypeID
 						parentCount := 0
 						for i := range cols {
@@ -268,7 +268,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 											for _, f := range fields {
 												fnMap[strings.ToLower(f.Name)] = f.ID
 											}
-											cv := &exec.CompositeValue{
+											cv := &composite.Record{
 												TypeID: cols[i].TypeID,
 												Fields: make(
 													map[catalog.FieldID]any,

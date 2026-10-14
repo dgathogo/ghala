@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
@@ -272,7 +273,7 @@ func resolveColumnRef(ref *prql.ColumnRef, tup *Tuple) (any, error) {
 	}
 	val := tup.Values[ref.Index]
 	for _, fid := range ref.Path {
-		cv, ok := val.(*CompositeValue)
+		cv, ok := val.(*composite.Record)
 		if !ok || cv == nil || cv.Null {
 			return nil, nil
 		}
@@ -327,8 +328,8 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 
 	// Composite values support equality only. A NULL operand yields unknown
 	// (SQL semantics), matching how PRQL compiles column comparisons.
-	lc, lIsComp := left.(*CompositeValue)
-	rc, rIsComp := right.(*CompositeValue)
+	lc, lIsComp := left.(*composite.Record)
+	rc, rIsComp := right.(*composite.Record)
 	if lIsComp || rIsComp {
 		switch op {
 		case token.TokenEq:
@@ -457,7 +458,7 @@ func isNullValue(v any) bool {
 	if v == nil {
 		return true
 	}
-	if cv, ok := v.(*CompositeValue); ok {
+	if cv, ok := v.(*composite.Record); ok {
 		return cv == nil || cv.Null
 	}
 	return false

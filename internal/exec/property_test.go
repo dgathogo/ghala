@@ -6,6 +6,7 @@ import (
 	"testing/quick"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
@@ -39,7 +40,7 @@ func TestProperty_FlattenAssembleRoundTrip(t *testing.T) {
 	}
 
 	f := func(x, y int64) bool {
-		comp := &CompositeValue{
+		comp := &composite.Record{
 			TypeID: pointType.TypeID,
 			Fields: map[catalog.FieldID]any{
 				1: x,
@@ -47,7 +48,7 @@ func TestProperty_FlattenAssembleRoundTrip(t *testing.T) {
 			},
 		}
 
-		leafVals, parentNull, err := FlattenComposite(comp, pointType, leaves)
+		leafVals, parentNull, err := composite.Flatten(comp, pointType, leaves)
 		if err != nil || parentNull {
 			return false
 		}
@@ -55,7 +56,7 @@ func TestProperty_FlattenAssembleRoundTrip(t *testing.T) {
 			return false
 		}
 
-		assembled, err := AssembleComposite(leafVals, pointType, leaves, false)
+		assembled, err := composite.Assemble(leafVals, pointType, leaves, false)
 		if err != nil || assembled == nil {
 			return false
 		}
@@ -80,7 +81,7 @@ func TestProperty_ParentNullTransitions(t *testing.T) {
 	leaves, _ := cat.GetLeavesByTableID(tbl.TableID)
 
 	// Nil composite flattens to parentNull=true and all-nil leaves
-	leafVals, parentNull, err := FlattenComposite(nil, pointType, leaves)
+	leafVals, parentNull, err := composite.Flatten(nil, pointType, leaves)
 	if err != nil {
 		t.Fatalf("flatten nil error: %v", err)
 	}
@@ -94,7 +95,7 @@ func TestProperty_ParentNullTransitions(t *testing.T) {
 	}
 
 	// Assembling with parentNull=true returns nil
-	assembled, err := AssembleComposite(leafVals, pointType, leaves, true)
+	assembled, err := composite.Assemble(leafVals, pointType, leaves, true)
 	if err != nil {
 		t.Fatalf("assemble error: %v", err)
 	}
@@ -105,11 +106,11 @@ func TestProperty_ParentNullTransitions(t *testing.T) {
 
 func TestProperty_CompositeSelfEquality(t *testing.T) {
 	f := func(x int64, s string) bool {
-		comp1 := &CompositeValue{
+		comp1 := &composite.Record{
 			TypeID: 100,
 			Fields: map[catalog.FieldID]any{1: x, 2: s},
 		}
-		comp2 := &CompositeValue{
+		comp2 := &composite.Record{
 			TypeID: 100,
 			Fields: map[catalog.FieldID]any{1: x, 2: s},
 		}

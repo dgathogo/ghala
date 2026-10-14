@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -37,7 +38,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 	// 3. Composite types
 	if len(meta.CompositeFields) > 0 {
 		switch v := val.(type) {
-		case *CompositeValue:
+		case *composite.Record:
 			if v == nil || v.Null {
 				return nil, nil
 			}
@@ -55,7 +56,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			if v == nil {
 				return nil, nil
 			}
-			compVal := &CompositeValue{
+			compVal := &composite.Record{
 				TypeID: targetType,
 				Fields: make(map[catalog.FieldID]any, len(meta.CompositeFields)),
 			}

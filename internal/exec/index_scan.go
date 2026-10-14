@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -57,7 +58,7 @@ func ResolveIndexedValue(
 		if len(meta.CompositeFields) == 0 {
 			return nil, table.ColumnMeta{}, fmt.Errorf("column %q is not composite", parentName)
 		}
-		cv, _ := row[i].(*CompositeValue)
+		cv, _ := row[i].(*composite.Record)
 		if cv == nil || cv.Null {
 			return nil, meta, nil // parent NULL: leaf is unreachable, excluded
 		}

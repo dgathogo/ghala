@@ -3,6 +3,7 @@ package exec
 import (
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
@@ -331,7 +332,7 @@ func TestEvalNewOperators(t *testing.T) {
 	}
 
 	// Coalesce treats a null composite as null.
-	nullComp := &CompositeValue{Null: true}
+	nullComp := &composite.Record{Null: true}
 	got, err := Eval(&ir.Binary{
 		Left:  &ir.Literal{Value: nullComp, Type: ir.TypeComposite},
 		Op:    token.TokenCoalesce,
@@ -340,7 +341,7 @@ func TestEvalNewOperators(t *testing.T) {
 	if err != nil || got != int64(9) {
 		t.Errorf("coalesce null composite: got %v err %v, want 9", got, err)
 	}
-	nonNullComp := &CompositeValue{}
+	nonNullComp := &composite.Record{}
 	got, err = Eval(&ir.Binary{
 		Left:  &ir.Literal{Value: nonNullComp, Type: ir.TypeComposite},
 		Op:    token.TokenCoalesce,

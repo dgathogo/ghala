@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -69,15 +70,15 @@ func TestNullComparison_SQLSemantics(t *testing.T) {
 }
 
 func TestNullComparison_CompositeUnknown(t *testing.T) {
-	compPresent := &CompositeValue{
+	compPresent := &composite.Record{
 		TypeID: 100,
 		Fields: map[catalog.FieldID]any{1: "Main", 2: int64(123)},
 	}
-	compWithNull := &CompositeValue{
+	compWithNull := &composite.Record{
 		TypeID: 100,
 		Fields: map[catalog.FieldID]any{1: "Main", 2: nil},
 	}
-	compNull := (*CompositeValue)(nil)
+	compNull := (*composite.Record)(nil)
 
 	tbl := &table.Table{
 		Schema: []string{"id", "loc"},
