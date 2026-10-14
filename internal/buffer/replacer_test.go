@@ -46,6 +46,27 @@ func TestReplacer_RegisterRejectsOutOfRangeFrameID(t *testing.T) {
 	}
 }
 
+func TestReplacer_RemoveDropsFrameRegardlessOfPin(t *testing.T) {
+	r := NewReplacer(2)
+	if err := r.Register(0); err != nil {
+		t.Fatalf("register 0: %v", err)
+	}
+	r.Pin(0)
+
+	if err := r.Remove(0); err != nil {
+		t.Fatalf("remove pinned frame: %v", err)
+	}
+	if got := r.Size(); got != 0 {
+		t.Fatalf("size after remove = %d, want 0", got)
+	}
+	if err := r.Remove(0); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("remove untracked frame: got %v, want ErrInvalidFrame", err)
+	}
+	if err := r.Remove(5); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("remove out-of-range frame: got %v, want ErrInvalidFrame", err)
+	}
+}
+
 func TestReplacer_NonPositiveCapacityClampsToOne(t *testing.T) {
 	r := NewReplacer(0)
 	if err := r.Register(0); err != nil {

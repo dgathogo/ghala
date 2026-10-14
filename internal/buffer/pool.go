@@ -1,0 +1,279 @@
+package buffer
+
+import (
+	"errors"
+	"sync"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+)
+
+var (
+	// ErrPageNotInPool indicates an operation referenced a page that is not
+	// currently resident in the pool.
+	ErrPageNotInPool = errors.New("buffer: page is not resident in the pool")
+
+	// ErrWALNotDurable indicates a dirty frame's log sequence number exceeds
+	// the durable WAL LSN, so writing it to storage would violate the
+	// write-ahead logging invariant.
+	ErrWALNotDurable = errors.New("buffer: page lsn exceeds durable wal lsn")
+
+	// ErrNilIO indicates a pool was constructed without a storage backend.
+	ErrNilIO = errors.New("buffer: storage backend must not be nil")
+)
+
+// Pool is a fixed-capacity buffer pool caching page-sized frames over a
+// storage.IO backend. It is the single owner of frame pin counts and dirty
+// state; all operations are serialized by an internal mutex.
+//
+// Eviction follows the clock-sweep policy implemented by Replacer: only
+// unpinned frames are candidates, and a dirty victim is written back to storage
+// before its frame is reused. A dirty frame is never written while its LSN
+// exceeds the durable WAL LSN (see SetDurableLSNProvider).
+type Pool struct {
+	mu         sync.Mutex
+	frames     []*Frame
+	pageTable  map[page.ID]FrameID
+	replacer   *Replacer
+	io         storage.IO
+	freeFrames []FrameID
+	nextPage   page.ID
+	durableLSN func() uint32
+}
+
+// NewPool creates a buffer pool with the given number of frames over io. The
+// page allocator is seeded from the backend's current page count so newly
+// allocated pages never collide with existing ones. A non-positive capacity is
+// clamped to one frame.
+func NewPool(io storage.IO, capacity int) (*Pool, error) {
+	if io == nil {
+		return nil, ErrNilIO
+	}
+	if capacity < 1 {
+		capacity = 1
+	}
+	count, err := io.PageCount()
+	if err != nil {
+		return nil, err
+	}
+
+	p := &Pool{
+		frames:     make([]*Frame, capacity),
+		pageTable:  make(map[page.ID]FrameID, capacity),
+		replacer:   NewReplacer(capacity),
+		io:         io,
+		freeFrames: make([]FrameID, 0, capacity),
+		nextPage:   count,
+	}
+	for i := range p.frames {
+		p.frames[i] = NewFrame()
+		p.freeFrames = append(p.freeFrames, FrameID(i))
+	}
+	return p, nil
+}
+
+// SetDurableLSNProvider installs a callback returning the highest log sequence
+// number known to be durable in the WAL. While it is set, a dirty frame whose
+// LSN exceeds the reported value is not written to storage. Passing nil
+// disables the check.
+func (p *Pool) SetDurableLSNProvider(fn func() uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.durableLSN = fn
+}
+
+// Capacity returns the fixed number of frames in the pool.
+func (p *Pool) Capacity() int {
+	return len(p.frames)
+}
+
+// ResidentCount returns the number of pages currently cached in the pool.
+func (p *Pool) ResidentCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.pageTable)
+}
+
+// FetchPage returns the frame caching id, reading it from storage if it is not
+// already resident. The returned frame is pinned; the caller must release it
+// with UnpinPage. If every frame is pinned and id is not resident, ErrNoVictim
+// is returned.
+func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if fid, ok := p.pageTable[id]; ok {
+		f := p.frames[fid]
+		f.Pin()
+		p.replacer.Pin(fid)
+		return f, nil
+	}
+
+	fid, err := p.acquireFrame()
+	if err != nil {
+		return nil, err
+	}
+	f := p.frames[fid]
+	if err := p.io.ReadPage(id, f.Data()); err != nil {
+		p.freeFrames = append(p.freeFrames, fid)
+		return nil, err
+	}
+	f.SetPageID(id)
+	if err := p.replacer.Register(fid); err != nil {
+		p.freeFrames = append(p.freeFrames, fid)
+		return nil, err
+	}
+	p.replacer.Pin(fid)
+	f.Pin()
+	p.pageTable[id] = fid
+	return f, nil
+}
+
+// UnpinPage releases one pin on the frame caching id, marking it dirty if
+// dirty is true. It returns ErrPageNotInPool if id is not resident.
+func (p *Pool) UnpinPage(id page.ID, dirty bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	fid, ok := p.pageTable[id]
+	if !ok {
+		return ErrPageNotInPool
+	}
+	f := p.frames[fid]
+	if err := f.Unpin(); err != nil {
+		return err
+	}
+	if dirty {
+		f.SetDirty(true)
+	}
+	return p.replacer.Unpin(fid)
+}
+
+// FlushPage writes the frame caching id to storage if it is dirty and clears
+// its dirty flag. It returns ErrPageNotInPool if id is not resident, or
+// ErrWALNotDurable if the frame's LSN exceeds the durable WAL LSN.
+func (p *Pool) FlushPage(id page.ID) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	fid, ok := p.pageTable[id]
+	if !ok {
+		return ErrPageNotInPool
+	}
+	return p.flushFrame(p.frames[fid])
+}
+
+// FlushAll writes every resident dirty frame to storage, stopping at the first
+// error.
+func (p *Pool) FlushAll() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, fid := range p.pageTable {
+		if err := p.flushFrame(p.frames[fid]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NewPage reserves a fresh page ID and returns a pinned, dirty, zeroed frame
+// for it. The page is not written to storage until the frame is flushed or
+// evicted.
+func (p *Pool) NewPage() (page.ID, *Frame, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	fid, err := p.acquireFrame()
+	if err != nil {
+		return 0, nil, err
+	}
+
+	id := p.nextPage
+	p.nextPage++
+
+	f := p.frames[fid]
+	f.SetPageID(id)
+	f.SetDirty(true)
+	if err := p.replacer.Register(fid); err != nil {
+		p.freeFrames = append(p.freeFrames, fid)
+		return 0, nil, err
+	}
+	p.replacer.Pin(fid)
+	f.Pin()
+	p.pageTable[id] = fid
+	return id, f, nil
+}
+
+// DeletePage drops the resident frame caching id so its slot can be reused.
+// The caller must not hold pins on the page. It returns ErrPageNotInPool if id
+// is not resident.
+func (p *Pool) DeletePage(id page.ID) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	fid, ok := p.pageTable[id]
+	if !ok {
+		return ErrPageNotInPool
+	}
+	if err := p.replacer.Remove(fid); err != nil {
+		return err
+	}
+	delete(p.pageTable, id)
+
+	f := p.frames[fid]
+	f.Reset()
+	p.freeFrames = append(p.freeFrames, fid)
+	return nil
+}
+
+// acquireFrame returns a frame that is untracked by the replacer and ready to
+// be filled. It prefers never-used frames, then evicts an unpinned frame,
+// writing a dirty victim back to storage first. The caller holds p.mu.
+func (p *Pool) acquireFrame() (FrameID, error) {
+	if n := len(p.freeFrames); n > 0 {
+		fid := p.freeFrames[n-1]
+		p.freeFrames = p.freeFrames[:n-1]
+		// A frame returned to the free list may hold stale bytes from a
+		// failed fetch; reset it so callers always see a clean frame.
+		p.frames[fid].Reset()
+		return fid, nil
+	}
+
+	victim, err := p.replacer.Evict()
+	if err != nil {
+		return 0, err
+	}
+	f := p.frames[victim]
+	if f.IsDirty() {
+		if err := p.flushFrame(f); err != nil {
+			// The victim could not be written back; restore its eviction
+			// eligibility and leave it resident. Registering a frame the
+			// replacer just released cannot fail for a valid frame, but if
+			// it does the original flush error is still reported.
+			if regErr := p.replacer.Register(victim); regErr != nil {
+				return 0, errors.Join(err, regErr)
+			}
+			return 0, err
+		}
+	}
+	delete(p.pageTable, f.PageID())
+	f.Reset()
+	return victim, nil
+}
+
+// flushFrame writes a dirty frame to storage and clears its dirty flag. The
+// caller holds p.mu.
+func (p *Pool) flushFrame(f *Frame) error {
+	if !f.IsDirty() {
+		return nil
+	}
+	if p.durableLSN != nil && f.LSN() > p.durableLSN() {
+		return ErrWALNotDurable
+	}
+	if err := p.io.WritePage(f.PageID(), f.Data()); err != nil {
+		return err
+	}
+	f.SetDirty(false)
+	return nil
+}

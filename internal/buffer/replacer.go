@@ -152,6 +152,25 @@ func (r *Replacer) Evict() (FrameID, error) {
 	return 0, ErrNoVictim
 }
 
+// Remove drops a frame from the eviction pool regardless of its pin count.
+// It is used when a frame is retired (for example when its page is deleted)
+// and must no longer be considered for eviction. Removing a frame the replacer
+// does not track returns ErrInvalidFrame.
+func (r *Replacer) Remove(id FrameID) error {
+	if id < 0 || int(id) >= len(r.states) {
+		return ErrInvalidFrame
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.tracked[id] {
+		return ErrInvalidFrame
+	}
+	r.tracked[id] = false
+	r.states[id] = replacerState{}
+	r.size--
+	return nil
+}
+
 // Size returns the number of frames currently tracked as eviction candidates.
 func (r *Replacer) Size() int {
 	r.mu.Lock()
