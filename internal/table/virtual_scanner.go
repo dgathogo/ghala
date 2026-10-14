@@ -1,4 +1,4 @@
-package exec
+package table
 
 import (
 	"fmt"
@@ -7,33 +7,32 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
-// CatalogTableProvider adapts catalog.Catalog into a table.Provider,
+// VirtualScanner adapts catalog.Catalog into a table.Provider,
 // implementing ANSI information_schema virtual views.
-type CatalogTableProvider struct {
+type VirtualScanner struct {
 	cat *catalog.Catalog
 
 	// Cache for information schema views to reduce allocations
 	mu              sync.RWMutex
-	tablesCache     *table.Table
-	columnsCache    *table.Table
-	attributesCache *table.Table
-	enumsCache      *table.Table
-	telemetryCache  *table.Table
+	tablesCache     *Table
+	columnsCache    *Table
+	attributesCache *Table
+	enumsCache      *Table
+	telemetryCache  *Table
 }
 
-// NewCatalogTableProvider creates a table.Provider backed by a catalog.Catalog.
-func NewCatalogTableProvider(cat *catalog.Catalog) *CatalogTableProvider {
-	return &CatalogTableProvider{
+// NewVirtualScanner creates a table.Provider backed by a catalog.Catalog.
+func NewVirtualScanner(cat *catalog.Catalog) *VirtualScanner {
+	return &VirtualScanner{
 		cat: cat,
 	}
 }
 
 // GetTable returns a table for user tables or virtual information_schema tables.
-func (p *CatalogTableProvider) GetTable(name string) (*table.Table, error) {
+func (p *VirtualScanner) GetTable(name string) (*Table, error) {
 	lowerName := strings.ToLower(name)
 
 	switch lowerName {
@@ -70,14 +69,14 @@ func (p *CatalogTableProvider) GetTable(name string) (*table.Table, error) {
 		schema[i] = p.cat.ColumnName(&cols[i])
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   nil,
 	}, nil
 }
 
-func (p *CatalogTableProvider) buildSchemataTable() *table.Table {
-	return &table.Table{
+func (p *VirtualScanner) buildSchemataTable() *Table {
+	return &Table{
 		Schema: []string{"schema_name"},
 		Rows: [][]any{
 			{"information_schema"},
@@ -86,10 +85,10 @@ func (p *CatalogTableProvider) buildSchemataTable() *table.Table {
 	}
 }
 
-func (p *CatalogTableProvider) buildTablesTable() *table.Table {
+func (p *VirtualScanner) buildTablesTable() *Table {
 	schema := []string{"table_schema", "table_name", "table_type"}
 	if p.cat == nil {
-		return &table.Table{Schema: schema}
+		return &Table{Schema: schema}
 	}
 
 	allTables := p.cat.Tables()
@@ -109,13 +108,13 @@ func (p *CatalogTableProvider) buildTablesTable() *table.Table {
 		rows = append(rows, []any{tblSchema, tblName, tblType})
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildColumnsTable() *table.Table {
+func (p *VirtualScanner) buildColumnsTable() *Table {
 	schema := []string{
 		"table_schema",
 		"table_name",
@@ -126,7 +125,7 @@ func (p *CatalogTableProvider) buildColumnsTable() *table.Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &table.Table{Schema: schema}
+		return &Table{Schema: schema}
 	}
 
 	allTables := p.cat.Tables()
@@ -183,13 +182,13 @@ func (p *CatalogTableProvider) buildColumnsTable() *table.Table {
 		}
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildAttributesTable() *table.Table {
+func (p *VirtualScanner) buildAttributesTable() *Table {
 	schema := []string{
 		"udt_name",
 		"attribute_name",
@@ -198,7 +197,7 @@ func (p *CatalogTableProvider) buildAttributesTable() *table.Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return &table.Table{Schema: schema}
+		return &Table{Schema: schema}
 	}
 
 	compTypes := p.cat.CompositeTypes()
@@ -226,16 +225,16 @@ func (p *CatalogTableProvider) buildAttributesTable() *table.Table {
 		}
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildEnumsTable() *table.Table {
+func (p *VirtualScanner) buildEnumsTable() *Table {
 	schema := []string{"enum_name", "value_index", "value_string"}
 	if p.cat == nil {
-		return &table.Table{Schema: schema}
+		return &Table{Schema: schema}
 	}
 
 	enums := p.cat.EnumTypes()
@@ -247,13 +246,13 @@ func (p *CatalogTableProvider) buildEnumsTable() *table.Table {
 		}
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) buildTelemetryTable() *table.Table {
+func (p *VirtualScanner) buildTelemetryTable() *Table {
 	schema := []string{"metric_name", "value", "metric_type"}
 	snap := telemetry.Default.Snapshot()
 
@@ -273,13 +272,13 @@ func (p *CatalogTableProvider) buildTelemetryTable() *table.Table {
 		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},
 	}
 
-	return &table.Table{
+	return &Table{
 		Schema: schema,
 		Rows:   rows,
 	}
 }
 
-func (p *CatalogTableProvider) getTablesView() *table.Table {
+func (p *VirtualScanner) getTablesView() *Table {
 	p.mu.RLock()
 	cached := p.tablesCache
 	p.mu.RUnlock()
@@ -298,7 +297,7 @@ func (p *CatalogTableProvider) getTablesView() *table.Table {
 	return p.tablesCache
 }
 
-func (p *CatalogTableProvider) getColumnsView() *table.Table {
+func (p *VirtualScanner) getColumnsView() *Table {
 	p.mu.RLock()
 	cached := p.columnsCache
 	p.mu.RUnlock()
@@ -317,7 +316,7 @@ func (p *CatalogTableProvider) getColumnsView() *table.Table {
 	return p.columnsCache
 }
 
-func (p *CatalogTableProvider) getAttributesView() *table.Table {
+func (p *VirtualScanner) getAttributesView() *Table {
 	p.mu.RLock()
 	cached := p.attributesCache
 	p.mu.RUnlock()
@@ -336,7 +335,7 @@ func (p *CatalogTableProvider) getAttributesView() *table.Table {
 	return p.attributesCache
 }
 
-func (p *CatalogTableProvider) getEnumsView() *table.Table {
+func (p *VirtualScanner) getEnumsView() *Table {
 	p.mu.RLock()
 	cached := p.enumsCache
 	p.mu.RUnlock()
@@ -355,7 +354,7 @@ func (p *CatalogTableProvider) getEnumsView() *table.Table {
 	return p.enumsCache
 }
 
-func (p *CatalogTableProvider) getTelemetryView() *table.Table {
+func (p *VirtualScanner) getTelemetryView() *Table {
 	p.mu.RLock()
 	cached := p.telemetryCache
 	p.mu.RUnlock()

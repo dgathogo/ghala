@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Tests ANSI information_schema Virtual Tables:
@@ -58,7 +59,7 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 
 func TestInformationSchemaSchemata(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `from information_schema.schemata | select { schema_name } | sort { schema_name }`
 	plan := mustPlan(t, input, provider, nil, nil)
@@ -91,7 +92,7 @@ func TestInformationSchemaSchemata(t *testing.T) {
 
 func TestInformationSchemaTables(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `
 from information_schema.tables
@@ -130,7 +131,7 @@ sort { table_name }
 
 func TestInformationSchemaColumns(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `
 from information_schema.columns
@@ -193,7 +194,7 @@ sort { ordinal_position }
 
 func TestInformationSchemaAttributes(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `
 from information_schema.attributes
@@ -240,7 +241,7 @@ sort { ordinal_position }
 
 func TestInformationSchemaEnums(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `
 from information_schema.enums
@@ -286,7 +287,7 @@ sort { value_index }
 
 func TestInformationSchemaTelemetry(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	input := `
 from information_schema.telemetry
@@ -329,7 +330,7 @@ sort { metric_name }
 
 func TestInformationSchemaUnknownTable(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
-	provider := NewCatalogTableProvider(cat)
+	provider := table.NewVirtualScanner(cat)
 
 	_, err := provider.GetTable("information_schema.unknown_table")
 	if err == nil {

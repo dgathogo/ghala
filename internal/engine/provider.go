@@ -5,22 +5,21 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// sharedTableProvider integrates catalog.Catalog and mutable TableData in-memory.
+// sharedTableProvider integrates catalog.Catalog and mutable tables in memory.
 type sharedTableProvider struct {
 	mu     sync.RWMutex
 	cat    *catalog.Catalog
-	info   *exec.CatalogTableProvider
+	info   *table.VirtualScanner
 	tables map[string]*table.Table
 }
 
 func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
 	return &sharedTableProvider{
 		cat:    cat,
-		info:   exec.NewCatalogTableProvider(cat),
+		info:   table.NewVirtualScanner(cat),
 		tables: make(map[string]*table.Table),
 	}
 }
