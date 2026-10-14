@@ -41,6 +41,30 @@ func TestReplacer_RegisterRejectsOutOfRangeFrameID(t *testing.T) {
 	if err := r.Register(2); !errors.Is(err, ErrInvalidFrame) {
 		t.Fatalf("register frame 2 in capacity-2 replacer: got %v, want ErrInvalidFrame", err)
 	}
+	if err := r.Register(-1); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("register frame -1: got %v, want ErrInvalidFrame", err)
+	}
+}
+
+func TestReplacer_NonPositiveCapacityClampsToOne(t *testing.T) {
+	r := NewReplacer(0)
+	if err := r.Register(0); err != nil {
+		t.Fatalf("register frame 0: %v", err)
+	}
+	if err := r.Register(1); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("register frame 1 in clamped capacity-1 replacer: got %v, want ErrInvalidFrame", err)
+	}
+}
+
+func TestReplacer_PinOutOfRangeIsNoOp(t *testing.T) {
+	r := NewReplacer(2)
+	if err := r.Register(0); err != nil {
+		t.Fatalf("register 0: %v", err)
+	}
+	r.Pin(5) // out of range: must not panic or affect frame 0
+	if err := r.Unpin(0); !errors.Is(err, ErrNotPinned) {
+		t.Fatalf("frame 0 pin count changed by out-of-range Pin: got %v, want ErrNotPinned", err)
+	}
 }
 
 func TestReplacer_ClockEvictionOrder(t *testing.T) {
