@@ -1,4 +1,4 @@
-package exec
+package table
 
 import (
 	"errors"
@@ -7,7 +7,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for row serialization of composite columns:
@@ -20,9 +19,9 @@ import (
 // - Rows whose value count does not match the column metadata fall back to
 //   inferred types rather than failing.
 
-func serializeThenDecode(t *testing.T, tbl *table.Table, values []any) ([]any, []bool, error) {
+func serializeThenDecode(t *testing.T, tbl *Table, values []any) ([]any, []bool, error) {
 	t.Helper()
-	payload, err := serializeRow(tbl, values)
+	payload, err := SerializeRow(tbl, values)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -52,9 +51,9 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 		t.Fatalf("AddCompositeType failed: %v", err)
 	}
 
-	tbl := table.NewTableWithMeta(
+	tbl := NewTableWithMeta(
 		[]string{"id", "location"},
-		[]table.ColumnMeta{
+		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
@@ -133,18 +132,18 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 
-	tbl := table.NewTableWithMeta(
+	tbl := NewTableWithMeta(
 		[]string{"id", "level"},
-		[]table.ColumnMeta{
+		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
 			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values},
 		},
 	)
 
 	t.Run("enum string converts to declaration-order EnumValue", func(t *testing.T) {
-		payload, err := serializeRow(tbl, []any{int64(1), "high"})
+		payload, err := SerializeRow(tbl, []any{int64(1), "high"})
 		if err != nil {
-			t.Fatalf("serializeRow failed: %v", err)
+			t.Fatalf("SerializeRow failed: %v", err)
 		}
 		schema := encoding.RowSchema{Columns: []encoding.TypeID{encoding.TypeInt, priority.TypeID}}
 		leaves, _, err := encoding.DecodeRow(payload, schema)
@@ -162,9 +161,9 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 
 	t.Run("column meta count mismatch falls back to inferred types", func(t *testing.T) {
 		// Three values against two columns takes the inferred-type fallback path.
-		payload, err := serializeRow(tbl, []any{int64(7), "extra", true})
+		payload, err := SerializeRow(tbl, []any{int64(7), "extra", true})
 		if err != nil {
-			t.Fatalf("serializeRow failed: %v", err)
+			t.Fatalf("SerializeRow failed: %v", err)
 		}
 		if len(payload) == 0 {
 			t.Fatal("expected non-empty payload")
@@ -172,12 +171,12 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 	})
 
 	t.Run("oversized row fails with ErrRowTooLarge", func(t *testing.T) {
-		bigTable := table.NewTableWithMeta(
+		bigTable := NewTableWithMeta(
 			[]string{"body"},
-			[]table.ColumnMeta{{Name: "body", TypeID: encoding.TypeVarchar}},
+			[]ColumnMeta{{Name: "body", TypeID: encoding.TypeVarchar}},
 		)
 		huge := make([]byte, encoding.MaxRowSize)
-		_, err := serializeRow(bigTable, []any{string(huge)})
+		_, err := SerializeRow(bigTable, []any{string(huge)})
 		if !errors.Is(err, encoding.ErrRowTooLarge) {
 			t.Fatalf("expected ErrRowTooLarge, got: %v", err)
 		}
