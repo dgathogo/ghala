@@ -11,7 +11,7 @@ import (
 //   - Wrap/Decode entry points return a value or a sentinel error — never panic.
 //   - Hostile slot directories (offset/length pointing anywhere) must be caught
 //     by Get's bounds validation, not read out of bounds.
-//   - Decoded B-Tree pages tolerate lookups with arbitrary keys without panic.
+//   - Decoded pages tolerate arbitrary slot directories without panic.
 
 // sentinelPageErr reports whether err is an acceptable outcome for hostile bytes.
 func sentinelPageErr(err error) bool {
@@ -22,23 +22,22 @@ func sentinelPageErr(err error) bool {
 		errors.Is(err, ErrSlotDeleted) ||
 		errors.Is(err, ErrRowTooLarge) ||
 		errors.Is(err, ErrCorruptedPage) ||
-		errors.Is(err, ErrWrongNodeType) ||
 		errors.Is(err, ErrInvalidNullBitmapSize) ||
 		errors.Is(err, ErrInvalidRowIDSize)
 }
 
-// seedLeafPage builds a valid leaf page with n entries for truncation seeds.
-func seedLeafPage(t testing.TB, n int) []byte {
-	bp := NewBTreePage(PageTypeBTreeLeaf)
+// seedHeapPage builds a valid heap page with n entries for truncation seeds.
+func seedHeapPage(t testing.TB, n int) []byte {
+	buf := make([]byte, PageSize)
+	sp, err := InitSlottedPage(buf, PageTypeHeap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range n {
-		key := []byte{byte(i >> 8), byte(i)}
-		if _, err := bp.InsertLeaf(key, NewRowID(ID(i), uint16(i))); err != nil {
+		payload := []byte{byte(i >> 8), byte(i), 0xAA, 0xBB}
+		if _, err := sp.Insert(payload); err != nil {
 			t.Fatal(err)
 		}
-	}
-	buf := make([]byte, PageSize)
-	if err := bp.Encode(buf); err != nil {
-		t.Fatal(err)
 	}
 	return buf
 }
@@ -47,7 +46,7 @@ func seedLeafPage(t testing.TB, n int) []byte {
 // directory claims. Contract: each slot yields payload or a sentinel error —
 // hostile offsets must be caught by bounds validation, never over-read.
 func FuzzSlottedPage(f *testing.F) {
-	valid := seedLeafPage(f, 8)
+	valid := seedHeapPage(f, 8)
 	f.Add(valid)
 	// Truncations won't wrap (size < PageSize); seed suffix offsets instead so
 	// hostile directory bytes land inside a valid-size buffer.
@@ -97,47 +96,6 @@ func FuzzSlottedPage(f *testing.F) {
 		// Compact must also be safe on any wrapped page.
 		if err := sp.Compact(); !sentinelPageErr(err) {
 			t.Fatalf("Compact unexpected error: %v", err)
-		}
-	})
-}
-
-// FuzzBTreeDecode decodes arbitrary buffers as B-Tree pages and probes lookups.
-// Contract: decode + binary-search + GetEntry on hostile slot data must return
-// entries or sentinel errors — never panic on short payloads.
-func FuzzBTreeDecode(f *testing.F) {
-	valid := seedLeafPage(f, 8)
-	f.Add(valid)
-
-	shifted := make([]byte, PageSize)
-	copy(shifted[SlottedHeaderSize:], valid[SlottedHeaderSize:SlottedHeaderSize+64])
-	f.Add(shifted)
-
-	f.Add(make([]byte, PageSize))
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) != PageSize {
-			t.Skip()
-		}
-		sp, err := WrapSlottedPage(data)
-		if err != nil {
-			return
-		}
-		bp, err := WrapBTreePage(sp)
-		if !sentinelPageErr(err) {
-			t.Fatalf("WrapBTreePage unexpected error: %v", err)
-		}
-		if err != nil {
-			return
-		}
-
-		probe := []byte{0x00, 0x04}
-		if _, _, err := bp.LookupLeaf(probe); !sentinelPageErr(err) {
-			t.Fatalf("LookupLeaf unexpected error: %v", err)
-		}
-		for i := uint16(0); i < bp.Count() && i < 64; i++ {
-			if _, _, err := bp.GetEntry(i); !sentinelPageErr(err) {
-				t.Fatalf("GetEntry(%d) unexpected error: %v", i, err)
-			}
 		}
 	})
 }

@@ -22,7 +22,7 @@ import (
 // leafCapacity measures how many int-key entries fit in one raw leaf page.
 func leafCapacity(t *testing.T) int {
 	t.Helper()
-	bp := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	bp := NewBTreePage(page.PageTypeBTreeLeaf)
 	key := EncodeInt64KeyBytes(make([]byte, 8), 0)
 	for i := 0; ; i++ {
 		EncodeInt64KeyBytes(key, int64(i))

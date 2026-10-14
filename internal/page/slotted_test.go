@@ -157,6 +157,33 @@ func TestSlottedPage_InsertAndGet(t *testing.T) {
 	}
 }
 
+func TestSlottedPage_SlotAtSetSlotAt(t *testing.T) {
+	sp := NewSlottedPage(PageTypeHeap)
+	payload := []byte("slot accessor payload")
+	idx, err := sp.Insert(payload)
+	if err != nil {
+		t.Fatalf("insert failed: %v", err)
+	}
+
+	// SlotAt must expose the live slot written by Insert.
+	slot := sp.SlotAt(idx)
+	if int(slot.Length) != len(payload) {
+		t.Fatalf("slot length = %d, want %d", slot.Length, len(payload))
+	}
+	if slot.Offset == 0 {
+		t.Fatal("slot offset must be non-zero for a live slot")
+	}
+
+	// SetSlotAt must overwrite the entry in place (here: mark it deleted).
+	sp.SetSlotAt(idx, Slot{Offset: 0, Length: 0})
+	if got := sp.SlotAt(idx); got != (Slot{}) {
+		t.Fatalf("slot after SetSlotAt = %+v, want zero slot", got)
+	}
+	if _, err := sp.Get(idx); !errors.Is(err, ErrSlotDeleted) {
+		t.Fatalf("get after clearing slot: got %v, want ErrSlotDeleted", err)
+	}
+}
+
 func TestSlottedPage_MaxRowBoundary(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
 

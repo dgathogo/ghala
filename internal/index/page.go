@@ -1,9 +1,11 @@
-package page
+package index
 
 import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // ErrWrongNodeType indicates an operation was attempted on the wrong B+Tree node type
@@ -12,8 +14,8 @@ var ErrWrongNodeType = errors.New("operation not valid for this B+Tree node type
 
 // BTreePage wraps a slotted page as a B+Tree index page.
 //
-// Interior Nodes (PageTypeBTreeInterior): array of (Key, Child Page ID) pairs.
-// Leaf Nodes (PageTypeBTreeLeaf): array of (Key, RowID) pairs, with Next/Prev Leaf Page ID pointers
+// Interior Nodes (page.PageTypeBTreeInterior): array of (Key, Child Page ID) pairs.
+// Leaf Nodes (page.PageTypeBTreeLeaf): array of (Key, RowID) pairs, with Next/Prev Leaf Page ID pointers
 // for O(1) directional range scans.
 //
 // Entry payload layout (fixed suffix, no length prefix):
@@ -22,22 +24,22 @@ var ErrWrongNodeType = errors.New("operation not valid for this B+Tree node type
 //
 // Keys are stored as memcomparable byte slices and kept sorted for binary search.
 type BTreePage struct {
-	sp *SlottedPage
+	sp *page.SlottedPage
 }
 
 // NewBTreePage creates a new B+Tree page of the given type (Leaf or Interior).
 // Returns nil for an invalid page type.
 func NewBTreePage(pageType uint16) *BTreePage {
-	if pageType != PageTypeBTreeLeaf && pageType != PageTypeBTreeInterior {
+	if pageType != page.PageTypeBTreeLeaf && pageType != page.PageTypeBTreeInterior {
 		return nil
 	}
-	sp := NewSlottedPage(pageType)
+	sp := page.NewSlottedPage(pageType)
 	return &BTreePage{sp: sp}
 }
 
 // WrapBTreePage wraps an existing slotted page as a B+Tree page.
-func WrapBTreePage(sp *SlottedPage) (*BTreePage, error) {
-	if sp.PageType() != PageTypeBTreeLeaf && sp.PageType() != PageTypeBTreeInterior {
+func WrapBTreePage(sp *page.SlottedPage) (*BTreePage, error) {
+	if sp.PageType() != page.PageTypeBTreeLeaf && sp.PageType() != page.PageTypeBTreeInterior {
 		return nil, ErrWrongNodeType
 	}
 	return &BTreePage{sp: sp}, nil
@@ -50,26 +52,26 @@ func (bp *BTreePage) Count() uint16 {
 
 // IsLeaf reports whether this is a leaf node.
 func (bp *BTreePage) IsLeaf() bool {
-	return bp.sp.PageType() == PageTypeBTreeLeaf
+	return bp.sp.PageType() == page.PageTypeBTreeLeaf
 }
 
 // NextLeaf returns the Next Leaf Page ID (leaf nodes only).
-func (bp *BTreePage) NextLeaf() ID {
+func (bp *BTreePage) NextLeaf() page.ID {
 	return bp.sp.NextPageID()
 }
 
 // SetNextLeaf updates the Next Leaf Page ID.
-func (bp *BTreePage) SetNextLeaf(id ID) {
+func (bp *BTreePage) SetNextLeaf(id page.ID) {
 	bp.sp.SetNextPageID(id)
 }
 
 // PrevLeaf returns the Prev Leaf Page ID (leaf nodes only).
-func (bp *BTreePage) PrevLeaf() ID {
+func (bp *BTreePage) PrevLeaf() page.ID {
 	return bp.sp.PrevPageID()
 }
 
 // SetPrevLeaf updates the Prev Leaf Page ID.
-func (bp *BTreePage) SetPrevLeaf(id ID) {
+func (bp *BTreePage) SetPrevLeaf(id page.ID) {
 	bp.sp.SetPrevPageID(id)
 }
 
@@ -116,21 +118,21 @@ func (bp *BTreePage) GetEntry(i uint16) ([]byte, []byte, error) {
 		return nil, nil, err
 	}
 	if bp.IsLeaf() {
-		if len(payload) < RowIDSize {
-			return nil, nil, ErrCorruptedPage
+		if len(payload) < page.RowIDSize {
+			return nil, nil, page.ErrCorruptedPage
 		}
-		keyLen := len(payload) - RowIDSize
+		keyLen := len(payload) - page.RowIDSize
 		return payload[:keyLen], payload[keyLen:], nil
 	}
 	if len(payload) < 4 {
-		return nil, nil, ErrCorruptedPage
+		return nil, nil, page.ErrCorruptedPage
 	}
 	keyLen := len(payload) - 4
 	return payload[:keyLen], payload[keyLen:], nil
 }
 
 // GetLeaf returns the key and RowID at the given index (leaf nodes only).
-func (bp *BTreePage) GetLeaf(i uint16) ([]byte, RowID, error) {
+func (bp *BTreePage) GetLeaf(i uint16) ([]byte, page.RowID, error) {
 	if !bp.IsLeaf() {
 		return nil, 0, ErrWrongNodeType
 	}
@@ -138,12 +140,12 @@ func (bp *BTreePage) GetLeaf(i uint16) ([]byte, RowID, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	rowID, _ := DecodeRowID(value)
+	rowID, _ := page.DecodeRowID(value)
 	return key, rowID, nil
 }
 
 // GetInterior returns the key and Child Page ID at the given index (interior nodes only).
-func (bp *BTreePage) GetInterior(i uint16) ([]byte, ID, error) {
+func (bp *BTreePage) GetInterior(i uint16) ([]byte, page.ID, error) {
 	if bp.IsLeaf() {
 		return nil, 0, ErrWrongNodeType
 	}
@@ -151,18 +153,18 @@ func (bp *BTreePage) GetInterior(i uint16) ([]byte, ID, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	childID := ID(binary.LittleEndian.Uint32(value[:4]))
+	childID := page.ID(binary.LittleEndian.Uint32(value[:4]))
 	return key, childID, nil
 }
 
 // InsertLeaf inserts a (key, RowID) pair into a leaf node, keeping entries sorted by key.
-func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
+func (bp *BTreePage) InsertLeaf(key []byte, rowID page.RowID) (uint16, error) {
 	if !bp.IsLeaf() {
 		return 0, ErrWrongNodeType
 	}
-	totalLen := len(key) + RowIDSize
-	if totalLen > MaxRowSize {
-		return 0, ErrRowTooLarge
+	totalLen := len(key) + page.RowIDSize
+	if totalLen > page.MaxRowSize {
+		return 0, page.ErrRowTooLarge
 	}
 
 	var stackBuf [128]byte
@@ -170,8 +172,8 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
 	if totalLen <= len(stackBuf) {
 		payload = stackBuf[:totalLen]
 	} else {
-		buf := GetBuffer()
-		defer PutBuffer(buf)
+		buf := page.GetBuffer()
+		defer page.PutBuffer(buf)
 		payload = buf[:totalLen]
 	}
 
@@ -186,7 +188,7 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID RowID) (uint16, error) {
 }
 
 // InsertInterior inserts a (key, Child Page ID) pair into an interior node, keeping entries sorted.
-func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) {
+func (bp *BTreePage) InsertInterior(key []byte, childPageID page.ID) (uint16, error) {
 	pos, err := bp.findSlot(key)
 	if err != nil {
 		return 0, err
@@ -199,16 +201,16 @@ func (bp *BTreePage) InsertInterior(key []byte, childPageID ID) (uint16, error) 
 // from structural alignment (interior entry j ↔ child j) must use this rather
 // than key-positioned insertion, which is ambiguous when duplicate
 // separators exist.
-func (bp *BTreePage) InsertInteriorAt(pos uint16, key []byte, childPageID ID) (uint16, error) {
+func (bp *BTreePage) InsertInteriorAt(pos uint16, key []byte, childPageID page.ID) (uint16, error) {
 	if bp.IsLeaf() {
 		return 0, ErrWrongNodeType
 	}
 	totalLen := len(key) + 4
-	if totalLen > MaxRowSize {
-		return 0, ErrRowTooLarge
+	if totalLen > page.MaxRowSize {
+		return 0, page.ErrRowTooLarge
 	}
 	if pos > bp.Count() {
-		return 0, ErrInvalidSlotIndex
+		return 0, page.ErrInvalidSlotIndex
 	}
 
 	var stackBuf [128]byte
@@ -216,8 +218,8 @@ func (bp *BTreePage) InsertInteriorAt(pos uint16, key []byte, childPageID ID) (u
 	if totalLen <= len(stackBuf) {
 		payload = stackBuf[:totalLen]
 	} else {
-		buf := GetBuffer()
-		defer PutBuffer(buf)
+		buf := page.GetBuffer()
+		defer page.PutBuffer(buf)
 		payload = buf[:totalLen]
 	}
 
@@ -234,14 +236,14 @@ func (bp *BTreePage) DeleteInteriorAt(pos uint16) error {
 		return ErrWrongNodeType
 	}
 	if pos >= bp.Count() {
-		return ErrInvalidSlotIndex
+		return page.ErrInvalidSlotIndex
 	}
 
 	count := bp.Count()
 	for i := pos; i+1 < count; i++ {
-		bp.sp.putSlot(i, bp.sp.getSlot(i+1))
+		bp.sp.SetSlotAt(i, bp.sp.SlotAt(i+1))
 	}
-	bp.sp.putSlot(count-1, Slot{Offset: 0, Length: 0})
+	bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
 	bp.sp.SetSlotCount(count - 1)
 
 	return bp.sp.Compact()
@@ -272,16 +274,16 @@ func (bp *BTreePage) DeleteLeaf(key []byte) error {
 	// Shift slot directory entries [pos+1, count-1] left by one.
 	count := bp.Count()
 	for i := pos; i+1 < count; i++ {
-		bp.sp.putSlot(i, bp.sp.getSlot(i+1))
+		bp.sp.SetSlotAt(i, bp.sp.SlotAt(i+1))
 	}
-	bp.sp.putSlot(count-1, Slot{Offset: 0, Length: 0})
+	bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
 	bp.sp.SetSlotCount(count - 1)
 
 	return bp.sp.Compact()
 }
 
 // LookupLeaf finds the RowID for a key in a leaf node via binary search.
-func (bp *BTreePage) LookupLeaf(key []byte) (RowID, bool, error) {
+func (bp *BTreePage) LookupLeaf(key []byte) (page.RowID, bool, error) {
 	if !bp.IsLeaf() {
 		return 0, false, ErrWrongNodeType
 	}
@@ -303,7 +305,7 @@ func (bp *BTreePage) LookupLeaf(key []byte) (RowID, bool, error) {
 }
 
 // LookupInterior finds the Child Page ID for a key in an interior node via binary search.
-func (bp *BTreePage) LookupInterior(key []byte) (ID, bool, error) {
+func (bp *BTreePage) LookupInterior(key []byte) (page.ID, bool, error) {
 	if bp.IsLeaf() {
 		return 0, false, ErrWrongNodeType
 	}
@@ -334,6 +336,17 @@ func (bp *BTreePage) Decode(src []byte) error {
 	return bp.sp.Decode(src)
 }
 
+// Clear removes all entries from the node, keeping its page identity.
+// Rebuild paths use it to refill an existing chain without leaking pages.
+func (bp *BTreePage) Clear() error {
+	count := int(bp.Count())
+	for i := range count {
+		bp.sp.SetSlotAt(uint16(i), page.Slot{Offset: 0, Length: 0})
+	}
+	bp.sp.SetSlotCount(0)
+	return bp.sp.Compact()
+}
+
 // Split splits the current node into two halves, moving approximately half of its entries
 // into rightSibling (which must be an empty BTreePage of the same node type).
 //
@@ -347,17 +360,6 @@ func (bp *BTreePage) Decode(src []byte) error {
 // - The middle entry's key at mid is promoted and returned as splitKey.
 // - Entries from mid+1 to count-1 are copied to rightSibling.
 // - The current node is truncated to retain entries [0, mid-1] and compacted.
-// Clear removes all entries from the node, keeping its page identity.
-// Rebuild paths use it to refill an existing chain without leaking pages.
-func (bp *BTreePage) Clear() error {
-	count := int(bp.Count())
-	for i := range count {
-		bp.sp.putSlot(uint16(i), Slot{Offset: 0, Length: 0})
-	}
-	bp.sp.SetSlotCount(0)
-	return bp.sp.Compact()
-}
-
 func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
 	if rightSibling == nil {
 		return nil, errors.New("right sibling must not be nil")
@@ -399,7 +401,7 @@ func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
 
 		// Truncate left node to mid entries
 		for i := mid; i < count; i++ {
-			bp.sp.putSlot(i, Slot{Offset: 0, Length: 0})
+			bp.sp.SetSlotAt(i, page.Slot{Offset: 0, Length: 0})
 		}
 		bp.sp.SetSlotCount(mid)
 		if err := bp.sp.Compact(); err != nil {
@@ -430,7 +432,7 @@ func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
 
 	// Truncate left node to mid entries
 	for i := mid; i < count; i++ {
-		bp.sp.putSlot(i, Slot{Offset: 0, Length: 0})
+		bp.sp.SetSlotAt(i, page.Slot{Offset: 0, Length: 0})
 	}
 	bp.sp.SetSlotCount(mid)
 	if err := bp.sp.Compact(); err != nil {

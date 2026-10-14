@@ -251,6 +251,20 @@ func (sp *SlottedPage) putSlot(index uint16, slot Slot) {
 	binary.LittleEndian.PutUint16(sp.data[offset+2:offset+4], slot.Length)
 }
 
+// SlotAt returns the slot directory entry at index. It does not bounds-check
+// index; callers must ensure index < SlotCount(). It exists so page layouts
+// built on top of SlottedPage (such as B+Tree index pages) can manipulate the
+// slot directory directly.
+func (sp *SlottedPage) SlotAt(index uint16) Slot {
+	return sp.getSlot(index)
+}
+
+// SetSlotAt overwrites the slot directory entry at index. It does not
+// bounds-check index; callers must ensure index < SlotCount().
+func (sp *SlottedPage) SetSlotAt(index uint16, slot Slot) {
+	sp.putSlot(index, slot)
+}
+
 // Get returns a subslice to the payload data for the specified slot with zero allocations.
 func (sp *SlottedPage) Get(index uint16) ([]byte, error) {
 	if index >= sp.SlotCount() {

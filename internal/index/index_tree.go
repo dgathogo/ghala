@@ -48,7 +48,7 @@ type Tree struct {
 
 type indexPage struct {
 	id        uint32
-	bp        *page.BTreePage
+	bp        *BTreePage
 	firstLeaf int // leaf-parent pages: slice index of the first leaf in range
 }
 
@@ -57,7 +57,7 @@ type indexPage struct {
 func NewTree(headID uint32, alloc func() (uint32, error)) *Tree {
 	return &Tree{
 		headID: headID,
-		pages:  []indexPage{{id: headID, bp: page.NewBTreePage(page.PageTypeBTreeLeaf)}},
+		pages:  []indexPage{{id: headID, bp: NewBTreePage(page.PageTypeBTreeLeaf)}},
 		alloc:  alloc,
 	}
 }
@@ -88,7 +88,7 @@ func LoadTree(
 		if err != nil {
 			return nil, fmt.Errorf("wrap index page %d: %w", pid, err)
 		}
-		bp, err := page.WrapBTreePage(sp)
+		bp, err := WrapBTreePage(sp)
 		if err != nil {
 			return nil, fmt.Errorf("wrap btree page %d: %w", pid, err)
 		}
@@ -148,7 +148,7 @@ func (t *Tree) PageIDs() []uint32 {
 }
 
 // Page returns the B+Tree page with the given ID, for inspection.
-func (t *Tree) Page(id uint32) *page.BTreePage {
+func (t *Tree) Page(id uint32) *BTreePage {
 	for _, ip := range t.pages {
 		if ip.id == id {
 			return ip.bp
@@ -233,7 +233,7 @@ func (t *Tree) findTargetPageLinear(key []byte) (int, error) {
 // lastSepAtOrBefore returns the index of the last interior entry whose
 // separator is <= key. found is false when every separator exceeds key, meaning
 // the implicit first child owns the key.
-func lastSepAtOrBefore(bp *page.BTreePage, key []byte) (int, bool, error) {
+func lastSepAtOrBefore(bp *BTreePage, key []byte) (int, bool, error) {
 	lo, hi := 0, int(bp.Count())
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
@@ -300,7 +300,7 @@ func (t *Tree) splitPage(idx int) error {
 	// Reuse an empty successor page: no allocation, no chain mutation, and
 	// the covering parent's entry for it (if any) keeps its position.
 	reuse := idx+1 < len(t.pages) && t.pages[idx+1].bp.Count() == 0
-	var right *page.BTreePage
+	var right *BTreePage
 	var newID uint32
 	if reuse {
 		right = t.pages[idx+1].bp
@@ -314,7 +314,7 @@ func (t *Tree) splitPage(idx int) error {
 			return fmt.Errorf("allocate index page: %w", err)
 		}
 		newID = id
-		right = page.NewBTreePage(page.PageTypeBTreeLeaf)
+		right = NewBTreePage(page.PageTypeBTreeLeaf)
 	}
 
 	sep, err := left.Split(right)
@@ -418,7 +418,7 @@ func (t *Tree) graftRetired(what string) (indexPage, error) {
 	if err != nil {
 		return indexPage{}, fmt.Errorf("allocate index %s page: %w", what, err)
 	}
-	return indexPage{id: id, bp: page.NewBTreePage(page.PageTypeBTreeInterior)}, nil
+	return indexPage{id: id, bp: NewBTreePage(page.PageTypeBTreeInterior)}, nil
 }
 
 // splitParent splits the leaf-parent at pi into two halves, growing the root
@@ -938,7 +938,7 @@ func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 
 // readInteriorPage reads and validates one interior page through the load
 // callback.
-func readInteriorPage(pageID uint32, read func(pageID uint32, buf []byte) error) (*page.BTreePage, error) {
+func readInteriorPage(pageID uint32, read func(pageID uint32, buf []byte) error) (*BTreePage, error) {
 	buf := make([]byte, page.PageSize)
 	if err := read(pageID, buf); err != nil {
 		return nil, fmt.Errorf("read index interior page %d: %w", pageID, err)
@@ -947,7 +947,7 @@ func readInteriorPage(pageID uint32, read func(pageID uint32, buf []byte) error)
 	if err != nil {
 		return nil, fmt.Errorf("wrap index interior page %d: %w", pageID, err)
 	}
-	bp, err := page.WrapBTreePage(sp)
+	bp, err := WrapBTreePage(sp)
 	if err != nil {
 		return nil, fmt.Errorf("wrap index interior page %d: %w", pageID, err)
 	}
@@ -959,7 +959,7 @@ func readInteriorPage(pageID uint32, read func(pageID uint32, buf []byte) error)
 
 // verifyRootEntryZero checks that the root's entry 0 binds the leftmost parent
 // with the empty-key separator the flush path wrote.
-func verifyRootEntryZero(root *page.BTreePage, entryID uint32) error {
+func verifyRootEntryZero(root *BTreePage, entryID uint32) error {
 	if root.Count() == 0 {
 		return fmt.Errorf("index root page %d is empty", entryID)
 	}

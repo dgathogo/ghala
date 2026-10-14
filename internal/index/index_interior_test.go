@@ -211,7 +211,7 @@ func assertLookupParity(t *testing.T, tree *Tree, probes [][]byte) {
 // wideLeafCapacity measures how many 100-byte entries fit in one leaf page.
 func wideLeafCapacity(t *testing.T) int {
 	t.Helper()
-	bp := page.NewBTreePage(page.PageTypeBTreeLeaf)
+	bp := NewBTreePage(page.PageTypeBTreeLeaf)
 	for i := 0; ; i++ {
 		if _, err := bp.InsertLeaf(wideKey(int64(i)), page.RowID(i+1)); err != nil {
 			if errors.Is(err, page.ErrPageFull) {
@@ -511,7 +511,7 @@ func loadWith(
 	t *testing.T,
 	images map[uint32][]byte,
 	headID uint32,
-	mutate func(pageID uint32, bp *page.BTreePage),
+	mutate func(pageID uint32, bp *BTreePage),
 ) (*Tree, error) {
 	t.Helper()
 	read := func(pageID uint32, buf []byte) error {
@@ -532,7 +532,7 @@ func loadWith(
 		if err != nil {
 			t.Fatalf("fixture image %d does not decode: %v", id, err)
 		}
-		bp, err := page.WrapBTreePage(sp)
+		bp, err := WrapBTreePage(sp)
 		if err != nil {
 			mutated[id] = img
 			continue
@@ -570,11 +570,11 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(pageID uint32, bp *page.BTreePage)
+		mutate func(pageID uint32, bp *BTreePage)
 	}{
 		{
 			name: "root child references unknown page",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != rootID {
 					return
 				}
@@ -585,7 +585,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "parent separator exceeds leaf first key",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != parent1ID {
 					return
 				}
@@ -595,7 +595,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "parent child reference points at the wrong leaf",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != parent0ID {
 					return
 				}
@@ -609,7 +609,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "interior entry point is a leaf page",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != headID {
 					return
 				}
@@ -619,7 +619,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "interior entry point missing from storage",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != headID {
 					return
 				}
@@ -628,7 +628,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "root leftmost separator is not the empty key",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != rootID {
 					return
 				}
@@ -638,7 +638,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 		},
 		{
 			name: "parent entry points past the leaf chain",
-			mutate: func(pageID uint32, bp *page.BTreePage) {
+			mutate: func(pageID uint32, bp *BTreePage) {
 				if pageID != parent0ID {
 					return
 				}
@@ -671,7 +671,7 @@ func TestIndexTree_LoadRejectsCorruptInterior(t *testing.T) {
 func TestIndexTree_LoadAcceptsHealthyInterior(t *testing.T) {
 	images, tree, probe := corruptTreeFixture(t)
 
-	loaded, err := loadWith(t, images, tree.headID, func(uint32, *page.BTreePage) {})
+	loaded, err := loadWith(t, images, tree.headID, func(uint32, *BTreePage) {})
 	if err != nil {
 		t.Fatalf("healthy load failed: %v", err)
 	}
