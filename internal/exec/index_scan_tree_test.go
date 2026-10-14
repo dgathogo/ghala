@@ -200,7 +200,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		return nextID, nil
 	})
 	for i, row := range tbl.Rows {
-		val, meta, rerr := ResolveIndexedValue(tbl, row, "location.zip", cat)
+		val, meta, rerr := table.ResolveIndexedValue(tbl, row, "location.zip", cat)
 		if rerr != nil {
 			t.Fatalf("resolve failed: %v", rerr)
 		}

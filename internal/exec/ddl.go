@@ -257,7 +257,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		}
 		tData.ReadLock()
 		for i, row := range tData.Rows {
-			val, leafMeta, rerr := ResolveIndexedValue(tData, row, colPath, e.Catalog)
+			val, leafMeta, rerr := table.ResolveIndexedValue(tData, row, colPath, e.Catalog)
 			if rerr != nil {
 				tData.ReadUnlock()
 				return rerr

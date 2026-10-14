@@ -5,10 +5,13 @@ import (
 	"errors"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // ErrConstraintViolation indicates a primary key or not-null constraint violation.
-var ErrConstraintViolation = errors.New("zenithdb: constraint violation")
+// It is owned by the storage layer, which enforces index uniqueness, and
+// re-exported here so callers keep a single sentinel identity.
+var ErrConstraintViolation = table.ErrConstraintViolation
 
 // ErrInvalidOperation indicates an unsupported operation (e.g. whole-composite index).
 var ErrInvalidOperation = errors.New("zenithdb: invalid operation")

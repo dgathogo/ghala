@@ -10,7 +10,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -75,47 +74,6 @@ func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error)
 	default:
 		return 0, fmt.Errorf("unsupported DML statement type %T", stmt)
 	}
-}
-
-// indexKeyForValues encodes the index key an index sees for the given row.
-// ok is false for NULL values, which indexes exclude by contract.
-func indexKeyForValues(
-	tbl *table.Table,
-	cat *catalog.Catalog,
-	idx table.IndexMeta,
-	row []any,
-) ([]byte, bool, error) {
-	val, meta, err := ResolveIndexedValue(tbl, row, idx.Column, cat)
-	if err != nil {
-		return nil, false, err
-	}
-	return index.EncodeIndexKey(meta.KeyMeta(), val)
-}
-
-// rebuildIndexTree refills an existing index tree from the table's current
-// rows. Delete compaction shifts row positions, so surgical maintenance by
-// row index is incorrect after a delete; clearing and re-inserting is. The
-// tree keeps its page chain and allocator, so a rebuild that outgrows the
-// chain still splits cleanly.
-func rebuildIndexTree(
-	tbl *table.Table,
-	cat *catalog.Catalog,
-	idx table.IndexMeta,
-	tree *index.Tree,
-) error {
-	if err := tree.Clear(); err != nil {
-		return err
-	}
-	for i, row := range tbl.Rows {
-		key, ok, err := indexKeyForValues(tbl, cat, idx, row)
-		if err != nil || !ok {
-			continue
-		}
-		if err := tree.Insert(key, page.RowID(uint64(i+1))); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type insertTarget struct {
@@ -287,83 +245,10 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	tbl.WriteLock()
-	// Unique validation against live indexes before any mutation.
-	for _, r := range newRows {
-		for _, idx := range tbl.Indexes {
-			if !idx.IsUnique {
-				continue
-			}
-			tree := tbl.IndexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			key, ok, kerr := indexKeyForValues(tbl, e.Catalog, idx, r)
-			if kerr != nil {
-				tbl.WriteUnlock()
-				return 0, kerr
-			}
-			if !ok {
-				continue
-			}
-			ids, lerr := tree.LookupAll(key)
-			if lerr != nil {
-				tbl.WriteUnlock()
-				return 0, lerr
-			}
-			if len(ids) > 0 {
-				tbl.WriteUnlock()
-				return 0, fmt.Errorf(
-					"%w: duplicate value for unique index %q",
-					ErrConstraintViolation,
-					idx.Name,
-				)
-			}
-		}
-	}
-
-	// Serialize all payloads first, then append to the heap chain with
-	// overflow. Each touched page is framed so WAL replay restores it.
-	payloads := make([][]byte, 0, len(newRows))
-	for _, r := range newRows {
-		payload, err := table.SerializeRow(tbl, r)
-		if err != nil {
-			tbl.WriteUnlock()
-			return 0, err
-		}
-		payloads = append(payloads, payload)
-	}
-	touched, err := tbl.AppendPayloads(payloads)
+	touched, err := table.InsertRows(tbl, newRows, e.Catalog)
 	if err != nil {
 		tbl.WriteUnlock()
 		return 0, err
-	}
-	// The appended rows land at indices len(Rows)..len(Rows)+n-1; capture the
-	// base BEFORE the append (evaluate-before-append) so key maintenance
-	// assigns each row its 1-based position.
-	firstNew := len(tbl.Rows)
-	tbl.Rows = append(tbl.Rows, newRows...)
-
-	// Key maintenance for the appended rows.
-	for i := range newRows {
-		rowID := page.RowID(uint64(firstNew + i + 1))
-		for _, idx := range tbl.Indexes {
-			tree := tbl.IndexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			key, ok, kerr := indexKeyForValues(tbl, e.Catalog, idx, newRows[i])
-			if kerr != nil {
-				tbl.WriteUnlock()
-				return 0, kerr
-			}
-			if !ok {
-				continue
-			}
-			if ierr := tree.Insert(key, rowID); ierr != nil {
-				tbl.WriteUnlock()
-				return 0, ierr
-			}
-		}
 	}
 	inserted := int64(len(newRows))
 	tbl.WriteUnlock()
@@ -482,133 +367,13 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 
 	tbl.WriteLock()
-	// Surgical index key maintenance: capture old values before mutation,
-	// validate unique conflicts before any change, then apply key changes
-	// after the row mutation. Row positions are stable under update.
-	type keyChange struct {
-		idxName string
-		rowID   page.RowID
-		oldKey  []byte
-		oldOK   bool
-		newKey  []byte
-		newOK   bool
+	cells := make([]table.CellUpdate, len(cellUpdates))
+	for i, cu := range cellUpdates {
+		cells[i] = table.CellUpdate{RowIdx: cu.rowIdx, ColIdx: cu.colIdx, NewVal: cu.newVal}
 	}
-	var keyChanges []keyChange
-	for _, cu := range cellUpdates {
-		if cu.rowIdx >= len(tbl.Rows) || cu.colIdx >= len(tbl.Schema) {
-			continue
-		}
-		for _, idx := range tbl.Indexes {
-			if !strings.EqualFold(idx.Column, tbl.Schema[cu.colIdx]) {
-				continue
-			}
-			tree := tbl.IndexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			oldKey, oldOK, oerr := indexKeyForValues(tbl, e.Catalog, idx, tbl.Rows[cu.rowIdx])
-			if oerr != nil {
-				tbl.WriteUnlock()
-				return 0, oerr
-			}
-			newRow := append([]any(nil), tbl.Rows[cu.rowIdx]...)
-			newRow[cu.colIdx] = cu.newVal
-			newKey, newOK, nerr := indexKeyForValues(tbl, e.Catalog, idx, newRow)
-			if nerr != nil {
-				tbl.WriteUnlock()
-				return 0, nerr
-			}
-			rowID := page.RowID(uint64(cu.rowIdx + 1))
-			if newOK && idx.IsUnique {
-				if existingIDs, lerr := tree.LookupAll(newKey); lerr == nil {
-					conflict := false
-					for _, ex := range existingIDs {
-						if ex != rowID {
-							conflict = true
-							break
-						}
-					}
-					if conflict {
-						tbl.WriteUnlock()
-						return 0, fmt.Errorf(
-							"%w: duplicate value for unique index %q",
-							ErrConstraintViolation,
-							idx.Name,
-						)
-					}
-				}
-			}
-			keyChanges = append(keyChanges, keyChange{
-				idxName: idx.Name,
-				rowID:   rowID,
-				oldKey:  oldKey,
-				oldOK:   oldOK,
-				newKey:  newKey,
-				newOK:   newOK,
-			})
-		}
-	}
-
-	for _, cu := range cellUpdates {
-		if cu.rowIdx < len(tbl.Rows) {
-			// If target column is composite and partial composite update is provided, preserve other leaves
-			targetMeta := table.ColumnMeta{}
-			if cu.colIdx < len(tbl.ColumnMeta) {
-				targetMeta = tbl.ColumnMeta[cu.colIdx]
-			}
-			if len(targetMeta.CompositeFields) > 0 {
-				oldComp, okOld := tbl.Rows[cu.rowIdx][cu.colIdx].(*composite.Record)
-				newComp, okNew := cu.newVal.(*composite.Record)
-				if okOld && oldComp != nil && okNew && newComp != nil && !newComp.Null {
-					merged := &composite.Record{
-						TypeID: targetMeta.TypeID,
-						Fields: make(map[catalog.FieldID]any, len(targetMeta.CompositeFields)),
-					}
-					for _, f := range targetMeta.CompositeFields {
-						merged.Fields[f.ID] = oldComp.Fields[f.ID]
-					}
-					for fid, v := range newComp.Fields {
-						merged.Fields[fid] = v
-					}
-					tbl.Rows[cu.rowIdx][cu.colIdx] = merged
-					continue
-				}
-			}
-			tbl.Rows[cu.rowIdx][cu.colIdx] = cu.newVal
-		}
-	}
-	payloads := make([][]byte, 0, len(tbl.Rows))
-	for _, r := range tbl.Rows {
-		payload, err := table.SerializeRow(tbl, r)
-		if err != nil {
-			tbl.WriteUnlock()
-			return 0, err
-		}
-		payloads = append(payloads, payload)
-	}
-	if err := tbl.ReplaceAll(payloads); err != nil {
+	if err := table.UpdateRows(tbl, cells, e.Catalog); err != nil {
 		tbl.WriteUnlock()
 		return 0, err
-	}
-
-	// Apply surgical key changes captured before the mutation.
-	for _, kc := range keyChanges {
-		tree := tbl.IndexTrees[kc.idxName]
-		if tree == nil {
-			continue
-		}
-		if kc.oldOK {
-			if err := tree.Delete(kc.oldKey); err != nil {
-				tbl.WriteUnlock()
-				return 0, err
-			}
-		}
-		if kc.newOK {
-			if ierr := tree.Insert(kc.newKey, kc.rowID); ierr != nil {
-				tbl.WriteUnlock()
-				return 0, ierr
-			}
-		}
 	}
 	tbl.WriteUnlock()
 
@@ -650,14 +415,9 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	if len(p.Transforms) == 0 {
 		tbl.WriteLock()
 		deleted := int64(len(tbl.Rows))
-		tbl.Rows = nil
-		if err := tbl.ReplaceAll(nil); err != nil {
+		if err := table.DeleteAll(tbl); err != nil {
 			tbl.WriteUnlock()
 			return 0, err
-		}
-		for name := range tbl.IndexTrees {
-			old := tbl.IndexTrees[name]
-			tbl.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
 		}
 		tbl.WriteUnlock()
 		if e.WALWriter != nil {
@@ -715,44 +475,10 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	tbl.WriteLock()
-	var newRows [][]any
-	for i, r := range tbl.Rows {
-		if !toDelete[i] {
-			newRows = append(newRows, r)
-		}
-	}
 	deleted := int64(len(toDelete))
-	tbl.Rows = newRows
-	payloads := make([][]byte, 0, len(newRows))
-	for _, r := range newRows {
-		payload, err := table.SerializeRow(tbl, r)
-		if err != nil {
-			tbl.WriteUnlock()
-			return 0, err
-		}
-		payloads = append(payloads, payload)
-	}
-	if err := tbl.ReplaceAll(payloads); err != nil {
+	if err := table.DeleteRows(tbl, toDelete, e.Catalog); err != nil {
 		tbl.WriteUnlock()
 		return 0, err
-	}
-	// Delete compaction shifts row positions, so index trees are rebuilt
-	// rather than surgically maintained.
-	for _, idx := range tbl.Indexes {
-		if tbl.IndexTrees == nil {
-			break
-		}
-		if _, live := tbl.IndexTrees[idx.Name]; live {
-			if err := rebuildIndexTree(
-				tbl,
-				e.Catalog,
-				idx,
-				tbl.IndexTrees[idx.Name],
-			); err != nil {
-				tbl.WriteUnlock()
-				return 0, err
-			}
-		}
 	}
 	tbl.WriteUnlock()
 

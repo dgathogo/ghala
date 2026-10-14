@@ -41,7 +41,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	}
 
 	t.Run("leaf path resolves value and typed meta", func(t *testing.T) {
-		val, meta, err := ResolveIndexedValue(tbl, []any{int64(1), cv}, "location.zip", cat)
+		val, meta, err := table.ResolveIndexedValue(tbl, []any{int64(1), cv}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -54,7 +54,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	})
 
 	t.Run("null parent excludes the leaf", func(t *testing.T) {
-		val, _, err := ResolveIndexedValue(tbl, []any{int64(1), nil}, "location.zip", cat)
+		val, _, err := table.ResolveIndexedValue(tbl, []any{int64(1), nil}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
