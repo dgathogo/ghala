@@ -274,7 +274,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 		newTable := table.NewTableWithMeta(cols, colMetas)
 		if tbl, ok := db.cat.GetTableByName(s.Name); ok {
-			newTable.RootPageID = tbl.RootPageID
+			newTable.SetRootPageID(tbl.RootPageID)
 		}
 		newTable.SetPool(db.pool)
 		newTable.SetHeapAllocator(func() (uint32, error) {
@@ -303,17 +303,8 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 					db.mu.Lock()
 					defer db.mu.Unlock()
 					db.cat.Restore(catSnap)
-					if tbl, err := db.provider.GetTable(tblName); err == nil && tbl != nil {
-						tbl.WriteLock()
-						delete(tbl.IndexTrees, idxName)
-						kept := tbl.Indexes[:0]
-						for _, im := range tbl.Indexes {
-							if im.Name != idxName {
-								kept = append(kept, im)
-							}
-						}
-						tbl.Indexes = kept
-						tbl.WriteUnlock()
+					if tdata, err := db.provider.GetPhysical(tblName); err == nil && tdata != nil {
+						_, _ = tdata.DropIndex(idxName)
 					}
 				})
 			}
@@ -383,7 +374,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		var tbl *table.Table
+		var tbl table.View
 		if currentTx != nil {
 			if t, err := db.provider.GetTable(s.Table); err == nil {
 				tbl = t
@@ -404,8 +395,6 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
 			undo := append([]table.RowUndo(nil), dml.Undo...)
 			currentTx.onRollback = append(currentTx.onRollback, func() {
-				tbl.WriteLock()
-				defer tbl.WriteUnlock()
 				if err := tbl.UndoRows(undo); err != nil {
 					telemetry.Default.RecordError()
 				}
@@ -419,7 +408,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		var tbl *table.Table
+		var tbl table.View
 		if currentTx != nil {
 			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
 				tbl = t
@@ -439,8 +428,6 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
 			undo := append([]table.RowUndo(nil), dml.Undo...)
 			currentTx.onRollback = append(currentTx.onRollback, func() {
-				tbl.WriteLock()
-				defer tbl.WriteUnlock()
 				if err := tbl.UndoRows(undo); err != nil {
 					telemetry.Default.RecordError()
 				}
@@ -453,7 +440,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		var tbl *table.Table
+		var tbl table.View
 		if currentTx != nil {
 			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
 				tbl = t
@@ -473,8 +460,6 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
 			undo := append([]table.RowUndo(nil), dml.Undo...)
 			currentTx.onRollback = append(currentTx.onRollback, func() {
-				tbl.WriteLock()
-				defer tbl.WriteUnlock()
 				if err := tbl.UndoRows(undo); err != nil {
 					telemetry.Default.RecordError()
 				}

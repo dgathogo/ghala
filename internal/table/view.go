@@ -1,0 +1,71 @@
+package table
+
+import (
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/page"
+)
+
+// View is the single data path: the interface through which every logical read
+// and every logical write of row data flows. Query engines and statement
+// executors hold a View, never a concrete *Table, so the compiler enforces the
+// path — there is no second way for a query to touch rows.
+//
+// Locking is internal to the View: mutation methods take the table write lock
+// and read methods take the read lock, so callers never acquire table locks
+// themselves and cannot interleave steps of a mutation with foreign reads.
+//
+// Sanctioned exceptions (page-level access outside this seam; each is
+// durability or recovery machinery, not data access):
+//   - the table, buffer, index, and page packages themselves;
+//   - startup recovery, which builds the state this seam reads, via
+//     Table.RestoreChain and index.LoadTree;
+//   - the checkpointer, which asks tables for page images via Table.PageImage;
+//   - the orphan sweep.
+//
+// Anything else fetching pages or manipulating slots is a defect.
+type View interface {
+	// Schema returns the table's column names in declaration order.
+	Schema() []string
+	// ColumnMeta returns per-column type and constraint metadata.
+	ColumnMeta() []ColumnMeta
+	// Indexes returns the metadata of every index registered on the table.
+	Indexes() []IndexMeta
+	// IndexTree returns the live tree for the named index, or nil.
+	IndexTree(name string) *index.Tree
+
+	// Scan returns an iterator over the table's rows in physical order.
+	Scan() (RowIterator, error)
+	// RowAt decodes the row at the given physical RowID.
+	RowAt(id page.RowID) ([]any, error)
+	// RowCount returns the number of live rows.
+	RowCount() int
+	// ResolveIndexedValue resolves the value and leaf metadata an index on
+	// colPath sees for the given row values.
+	ResolveIndexedValue(values []any, colPath string, cat *catalog.Catalog) (any, ColumnMeta, error)
+
+	// InsertRows appends evaluated rows, enforcing unique-index constraints,
+	// and returns each row's physical RowID, the touched heap pages for WAL
+	// framing, and the undo entries that reverse the insert.
+	InsertRows(rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, []RowUndo, error)
+	// UpdateRows applies cell updates in place while maintaining index keys,
+	// and returns the touched heap pages and the undo entries that restore the
+	// prior payloads.
+	UpdateRows(cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error)
+	// DeleteRows removes the rows at the given RowIDs and returns the touched
+	// heap pages and the undo entries that restore the prior payloads.
+	DeleteRows(rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error)
+	// DeleteAll removes every row and returns the touched heap pages and the
+	// undo entries that restore every prior payload.
+	DeleteAll() ([]page.ID, []RowUndo, error)
+	// UndoRows reverses a batch of row-level changes in reverse order: an
+	// inserted row's slot is marked dead, and an updated or deleted row's
+	// prior payload is restored in place.
+	UndoRows(entries []RowUndo) error
+
+	// PageImage returns a copy of a page's bytes. Durability surface: used for
+	// WAL framing and checkpoint images, never for row access.
+	PageImage(id page.ID) ([]byte, error)
+	// SetPageLSN stamps the replay-barrier LSN into a page header.
+	SetPageLSN(id page.ID, lsn uint32) error
+}

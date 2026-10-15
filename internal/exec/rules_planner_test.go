@@ -31,10 +31,8 @@ func newMockCatalogWithIndexes(tb testing.TB) *MockTableProvider {
 			{int64(4), "Diana", int64(40), "active", int64(75001)},
 		},
 	)
-	users.Indexes = []table.IndexMeta{
-		{Name: "idx_users_id", Column: "id", IsUnique: true},
-		{Name: "idx_users_zip", Column: "location.zip", IsUnique: false},
-	}
+	users.RegisterIndex(table.IndexMeta{Name: "idx_users_id", Column: "id", IsUnique: true}, nil)
+	users.RegisterIndex(table.IndexMeta{Name: "idx_users_zip", Column: "location.zip", IsUnique: false}, nil)
 	return &MockTableProvider{
 		tables: map[string]*table.Table{"users": users},
 	}

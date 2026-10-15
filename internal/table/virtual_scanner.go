@@ -32,7 +32,21 @@ func NewVirtualScanner(cat *catalog.Catalog) *VirtualScanner {
 }
 
 // GetTable returns a table for user tables or virtual information_schema tables.
-func (p *VirtualScanner) GetTable(name string) (*Table, error) {
+func (p *VirtualScanner) GetTable(name string) (View, error) {
+	tbl, err := p.getVirtual(name)
+	if err != nil {
+		return nil, err
+	}
+	return tbl, nil
+}
+
+// GetPhysical returns the concrete virtual table for the sanctioned DDL escape
+// hatch and physical machinery — never for row access.
+func (p *VirtualScanner) GetPhysical(name string) (*Table, error) {
+	return p.getVirtual(name)
+}
+
+func (p *VirtualScanner) getVirtual(name string) (*Table, error) {
 	lowerName := strings.ToLower(name)
 
 	switch lowerName {

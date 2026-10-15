@@ -252,11 +252,11 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return e.NextPageID(), nil
 	})
 	if e.Provider != nil {
-		tData, err := e.Provider.GetTable(stmt.Table)
-		if err != nil || tData == nil {
+		view, err := e.Provider.GetTable(stmt.Table)
+		if err != nil || view == nil {
 			return fmt.Errorf("table %q not available for index build", stmt.Table)
 		}
-		iter, ierr := tData.Scan()
+		iter, ierr := view.Scan()
 		if ierr != nil {
 			return ierr
 		}
@@ -269,7 +269,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				_ = iter.Close()
 				return rerr
 			}
-			val, leafMeta, rerr := table.ResolveIndexedValue(tData, row.Values, colPath, e.Catalog)
+			val, leafMeta, rerr := view.ResolveIndexedValue(row.Values, colPath, e.Catalog)
 			if rerr != nil {
 				_ = iter.Close()
 				return rerr
@@ -317,20 +317,16 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return err
 	}
 
-	// Register the built tree on the runtime table.
+	// Register the built tree on the runtime table. Structure mutation is the
+	// sanctioned DDL escape hatch: it operates on committed state via the
+	// concrete table, never on row data.
 	if e.Provider != nil {
-		if tData, err := e.Provider.GetTable(stmt.Table); err == nil && tData != nil {
-			tData.WriteLock()
-			tData.Indexes = append(tData.Indexes, table.IndexMeta{
+		if tData, err := e.Provider.GetPhysical(stmt.Table); err == nil && tData != nil {
+			tData.RegisterIndex(table.IndexMeta{
 				Name:     stmt.Name,
 				Column:   colPath,
 				IsUnique: stmt.Unique,
-			})
-			if tData.IndexTrees == nil {
-				tData.IndexTrees = make(map[string]*index.Tree)
-			}
-			tData.IndexTrees[stmt.Name] = tree
-			tData.WriteUnlock()
+			}, tree)
 		}
 	}
 
@@ -365,40 +361,24 @@ func (e *DDLExecutor) executeDropIndex(name string) error {
 	}
 	root := idx.RootPageID
 
-	// Collect the whole page chain for deferred reclamation before the
-	// runtime tree is removed.
 	var droppedPages []uint32
-	if e.Provider != nil && tableName != "" {
-		if tData, terr := e.Provider.GetTable(tableName); terr == nil && tData != nil {
-			if tree := tData.IndexTrees[name]; tree != nil {
-				droppedPages = tree.PageIDs()
-			}
-		}
-	}
 
 	if _, err := e.Catalog.DropIndexByName(name); err != nil {
 		return err
 	}
+
+	// Deregister the runtime tree and collect its page chain atomically under
+	// the table write lock (DropIndex owns both steps).
+	if e.Provider != nil && tableName != "" {
+		if tData, terr := e.Provider.GetPhysical(tableName); terr == nil && tData != nil {
+			droppedPages, _ = tData.DropIndex(name)
+		}
+	}
+
 	if len(droppedPages) > 0 {
 		e.DroppedIndexPages = append(e.DroppedIndexPages, droppedPages...)
 	} else {
 		e.DroppedIndexPages = append(e.DroppedIndexPages, root)
-	}
-
-	// Remove runtime registration from the owning table.
-	if e.Provider != nil && tableName != "" {
-		if tData, terr := e.Provider.GetTable(tableName); terr == nil && tData != nil {
-			tData.WriteLock()
-			kept := tData.Indexes[:0]
-			for _, im := range tData.Indexes {
-				if !strings.EqualFold(im.Name, name) {
-					kept = append(kept, im)
-				}
-			}
-			tData.Indexes = kept
-			delete(tData.IndexTrees, name)
-			tData.WriteUnlock()
-		}
 	}
 
 	if e.WALWriter != nil {

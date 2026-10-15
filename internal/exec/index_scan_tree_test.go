@@ -57,12 +57,12 @@ func buildIndexedTable(t *testing.T) (*table.Table, *catalog.Catalog) {
 		nextID++
 		return nextID, nil
 	})
-	rows, err := table.Scan(tbl)
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan failed: %v", err)
 	}
 	for _, row := range rows {
-		meta := tbl.ColumnMeta[1]
+		meta := tbl.ColumnMeta()[1]
 		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row.Values[1])
 		if err != nil {
 			t.Fatalf("encode failed: %v", err)
@@ -74,8 +74,7 @@ func buildIndexedTable(t *testing.T) (*table.Table, *catalog.Catalog) {
 			t.Fatalf("Insert failed: %v", err)
 		}
 	}
-	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false})
-	tbl.IndexTrees["idx_email"] = tree
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, tree)
 	return tbl, cat
 }
 
@@ -149,9 +148,10 @@ func TestIndexScan_FallbacksMatchScanSemantics(t *testing.T) {
 	tbl, _ := buildIndexedTable(t)
 
 	t.Run("missing tree falls back to full scan", func(t *testing.T) {
-		saved := tbl.IndexTrees["idx_email"]
-		delete(tbl.IndexTrees, "idx_email")
-		defer func() { tbl.IndexTrees["idx_email"] = saved }()
+		saved := tbl.IndexTree("idx_email")
+		// Declared but not loaded: lookups miss the tree and fall back.
+		tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, nil)
+		defer func() { tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, saved) }()
 
 		rows := indexScanRows(t, tbl, "email", "a@x")
 		if len(rows) != 2 {
@@ -202,12 +202,12 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		nextID++
 		return nextID, nil
 	})
-	rows, err := table.Scan(tbl)
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan failed: %v", err)
 	}
 	for _, row := range rows {
-		val, meta, rerr := table.ResolveIndexedValue(tbl, row.Values, "location.zip", cat)
+		val, meta, rerr := tbl.ResolveIndexedValue(row.Values, "location.zip", cat)
 		if rerr != nil {
 			t.Fatalf("resolve failed: %v", rerr)
 		}
@@ -222,8 +222,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 			t.Fatalf("Insert failed: %v", ierr)
 		}
 	}
-	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false})
-	tbl.IndexTrees["idx_zip"] = tree
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false}, tree)
 
 	op := NewIndexScanOperator(
 		"users", "idx_zip",
@@ -259,8 +258,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		[]string{"tag"},
 		[]table.ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
-	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false})
-	tbl.IndexTrees["idx_tag"] = index.NewTree(0, nil)
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false}, index.NewTree(0, nil))
 
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)
 	for i := 1; i <= 3; i++ {
@@ -271,13 +269,13 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	}
 
 	// The tree must hold every inserted key under the row's physical RowID.
-	tree := tbl.IndexTrees["idx_tag"]
-	rows, err := table.Scan(tbl)
+	tree := tbl.IndexTree("idx_tag")
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan failed: %v", err)
 	}
 	for i, row := range rows {
-		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta[0].KeyMeta(), "v"+string(rune('0'+i+1)))
+		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta()[0].KeyMeta(), "v"+string(rune('0'+i+1)))
 		if err != nil {
 			t.Fatalf("encode key %d failed: %v", i, err)
 		}
@@ -322,8 +320,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		[]string{"age"},
 		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
-	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false})
-	tbl.IndexTrees["idx_age"] = index.NewTree(0, nil)
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false}, index.NewTree(0, nil))
 
 	ages := []int64{10, 20, 30, 30, 40, 50}
 	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)

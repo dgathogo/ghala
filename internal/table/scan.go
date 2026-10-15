@@ -97,7 +97,7 @@ func (t *Table) newCursorLocked() (*Cursor, error) {
 	if t.pool == nil {
 		return nil, ErrNoPool
 	}
-	ids := append([]page.ID(nil), t.HeapPageIDs...)
+	ids := append([]page.ID(nil), t.heapPageIDs...)
 	schema := t.rowSchema()
 	return &Cursor{tbl: t, ids: ids, schema: schema, buf: make([]byte, page.PageSize)}, nil
 }
@@ -187,9 +187,9 @@ func (c *Cursor) Close() error {
 	return nil
 }
 
-// Scan decodes every live row of a table in physical order, for both physical
+// ScanAll decodes every live row of a table in physical order, for both physical
 // and virtual tables.
-func Scan(t *Table) ([]Row, error) {
+func ScanAll(t *Table) ([]Row, error) {
 	iter, err := t.Scan()
 	if err != nil {
 		return nil, err
@@ -209,8 +209,9 @@ func Scan(t *Table) ([]Row, error) {
 	}
 }
 
-// RowCount returns the number of live rows in the table.
-func RowCount(t *Table) int {
+// RowCount returns the number of live rows in the table. The read lock is
+// taken internally; callers never lock.
+func (t *Table) RowCount() int {
 	t.ReadLock()
 	defer t.ReadUnlock()
 	return t.rowCountLocked()
@@ -225,7 +226,7 @@ func (t *Table) rowCountLocked() int {
 	if t.pool == nil {
 		return 0
 	}
-	ids := append([]page.ID(nil), t.HeapPageIDs...)
+	ids := append([]page.ID(nil), t.heapPageIDs...)
 
 	total := 0
 	for _, id := range ids {
@@ -249,8 +250,9 @@ func (t *Table) rowCountLocked() int {
 	return total
 }
 
-// RowAt decodes the row at the given physical RowID.
-func RowAt(t *Table, id page.RowID) ([]any, error) {
+// RowAt decodes the row at the given physical RowID. The read lock is taken
+// internally; callers never lock.
+func (t *Table) RowAt(id page.RowID) ([]any, error) {
 	t.ReadLock()
 	defer t.ReadUnlock()
 	return t.rowAtLocked(id)
@@ -300,7 +302,7 @@ func (t *Table) DecodePayload(payload []byte) ([]any, error) {
 func (t *Table) rowSchema() encoding.RowSchema {
 	var leafTypes []encoding.TypeID
 	parentCount := 0
-	for _, cm := range t.ColumnMeta {
+	for _, cm := range t.columnMeta {
 		if len(cm.CompositeFields) > 0 {
 			for _, f := range cm.CompositeFields {
 				leafTypes = append(leafTypes, f.TypeID)
@@ -322,10 +324,10 @@ func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any,
 	if err != nil {
 		return nil, err
 	}
-	row := make([]any, len(t.ColumnMeta))
+	row := make([]any, len(t.columnMeta))
 	leafIdx := 0
 	parentIdx := 0
-	for i, cm := range t.ColumnMeta {
+	for i, cm := range t.columnMeta {
 		if len(cm.CompositeFields) > 0 {
 			parentNull := parentNulls != nil && parentIdx < len(parentNulls) && parentNulls[parentIdx]
 			if parentNull {

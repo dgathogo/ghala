@@ -11,20 +11,20 @@ func TestNewTableWithMeta(t *testing.T) {
 	meta := []ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}}
 	tbl := NewTableWithMeta([]string{"id"}, meta)
 
-	if len(tbl.Schema) != 1 || tbl.Schema[0] != "id" {
-		t.Fatalf("schema = %v, want [id]", tbl.Schema)
+	if len(tbl.Schema()) != 1 || tbl.Schema()[0] != "id" {
+		t.Fatalf("schema = %v, want [id]", tbl.Schema())
 	}
-	if len(tbl.ColumnMeta) != 1 || tbl.ColumnMeta[0].Name != "id" {
-		t.Fatalf("column meta = %+v, want one id column", tbl.ColumnMeta)
+	if len(tbl.ColumnMeta()) != 1 || tbl.ColumnMeta()[0].Name != "id" {
+		t.Fatalf("column meta = %+v, want one id column", tbl.ColumnMeta())
 	}
-	if tbl.IndexTrees == nil {
+	if tbl.indexTrees == nil {
 		t.Fatal("IndexTrees must be initialized")
 	}
 }
 
 func TestNewTableInitializesIndexTrees(t *testing.T) {
 	tbl := NewTable([]string{"id"})
-	if tbl.IndexTrees == nil {
+	if tbl.indexTrees == nil {
 		t.Fatal("IndexTrees must be initialized")
 	}
 }
@@ -70,7 +70,7 @@ func TestHeapChain_AllocatorErrorPropagates(t *testing.T) {
 	capacity := heapChainCapacity(t, payload)
 
 	td := NewTable([]string{"id"})
-	td.RootPageID = 1
+	td.SetRootPageID(1)
 	td.SetPool(newTestPool(t))
 	td.SetHeapAllocator(func() (uint32, error) {
 		return 0, errors.New("allocator exhausted")

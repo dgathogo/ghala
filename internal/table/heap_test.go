@@ -26,7 +26,7 @@ import (
 func heapChainCapacity(t *testing.T, payload []byte) int {
 	t.Helper()
 	td := NewTable([]string{"id"})
-	td.RootPageID = 1
+	td.SetRootPageID(1)
 	td.SetPool(newTestPool(t))
 	for i := 0; ; i++ {
 		if _, _, err := td.AppendPayloads([][]byte{payload}); err != nil {
@@ -61,7 +61,8 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 		t.Fatalf("chain has %d pages after %d payloads, want >= 2", td.HeapPageCount(), total)
 	}
 	slots := 0
-	for i, id := range td.HeapPageIDs {
+	chain := td.HeapPageIDs()
+	for i, id := range chain {
 		img, err := td.PageImage(id)
 		if err != nil {
 			t.Fatalf("page image %d: %v", id, err)
@@ -71,8 +72,8 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 			t.Fatalf("wrap page %d: %v", id, err)
 		}
 		slots += int(sp.SlotCount())
-		if i < len(td.HeapPageIDs)-1 {
-			if got, want := sp.NextPageID(), td.HeapPageIDs[i+1]; got != want {
+		if i < len(chain)-1 {
+			if got, want := sp.NextPageID(), chain[i+1]; got != want {
 				t.Fatalf("page %d links to %d, want %d", i, got, want)
 			}
 		} else if got := sp.NextPageID(); got != 0 {
@@ -82,8 +83,8 @@ func TestHeapChain_OverflowLinksPages(t *testing.T) {
 	if slots != total {
 		t.Fatalf("chain holds %d slots, want %d", slots, total)
 	}
-	if got := td.HeapPageIDs[0]; got != page.ID(td.RootPageID) {
-		t.Fatalf("chain head ID %d, want root %d", got, td.RootPageID)
+	if got := chain[0]; got != page.ID(td.RootPageID()) {
+		t.Fatalf("chain head ID %d, want root %d", got, td.RootPageID())
 	}
 }
 
@@ -92,7 +93,7 @@ func TestHeapChain_NoAllocatorFailsLoud(t *testing.T) {
 	capacity := heapChainCapacity(t, payload)
 
 	td := NewTable([]string{"id"})
-	td.RootPageID = 1
+	td.SetRootPageID(1)
 	td.SetPool(newTestPool(t))
 	payloads := make([][]byte, capacity+1)
 	for i := range payloads {
@@ -109,8 +110,8 @@ func TestHeapChain_AppendReportsTouchedPages(t *testing.T) {
 	capacity := heapChainCapacity(t, payload)
 
 	td := newHeapTable(t, 3)
-	root := page.ID(td.RootPageID)
-	overflow := page.ID(td.RootPageID + 1)
+	root := page.ID(td.RootPageID())
+	overflow := page.ID(td.RootPageID() + 1)
 
 	// Fill the first page exactly, then append two more: the first spills to
 	// a fresh overflow page, the second lands on that same overflow page.

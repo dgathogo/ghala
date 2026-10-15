@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
@@ -68,12 +67,12 @@ func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 	}
 	defer func() { _ = db2.Close() }()
 
-	plain, err := db2.provider.GetTable("plain")
+	plain, err := db2.provider.GetPhysical("plain")
 	if err != nil {
 		t.Fatalf("table not restored: %v", err)
 	}
-	if table.RowCount(plain) != 0 {
-		t.Fatalf("expected corrupt row to be skipped, got %d rows", table.RowCount(plain))
+	if plain.RowCount() != 0 {
+		t.Fatalf("expected corrupt row to be skipped, got %d rows", plain.RowCount())
 	}
 	if snap := telemetry.Default.Snapshot(); snap.ErrorsTotal < 1 {
 		t.Fatalf("expected corrupt-row skip to be counted, ErrorsTotal=%d", snap.ErrorsTotal)

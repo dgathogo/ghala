@@ -24,7 +24,7 @@ func newIntTable(t *testing.T) *Table {
 		[]string{"id"},
 		[]ColumnMeta{{Name: "id", TypeID: encoding.TypeInt}},
 	)
-	tbl.RootPageID = 1
+	tbl.SetRootPageID(1)
 	tbl.SetPool(newTestPool(t))
 	next := uint32(2)
 	tbl.SetHeapAllocator(func() (uint32, error) {
@@ -38,21 +38,21 @@ func newIntTable(t *testing.T) *Table {
 func TestUndoRows_ReversesInsert(t *testing.T) {
 	tbl := newIntTable(t)
 
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1)}, {int64(2)}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1)}, {int64(2)}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	if RowCount(tbl) != 2 {
-		t.Fatalf("rows = %d, want 2", RowCount(tbl))
+	if tbl.RowCount() != 2 {
+		t.Fatalf("rows = %d, want 2", tbl.RowCount())
 	}
 
 	if err := tbl.UndoRows([]RowUndo{{RowID: rowIDs[0], Inserted: true}}); err != nil {
 		t.Fatalf("UndoRows: %v", err)
 	}
-	if RowCount(tbl) != 1 {
-		t.Fatalf("rows = %d after undo, want 1", RowCount(tbl))
+	if tbl.RowCount() != 1 {
+		t.Fatalf("rows = %d after undo, want 1", tbl.RowCount())
 	}
-	if _, err := RowAt(tbl, rowIDs[0]); !errors.Is(err, page.ErrSlotDeleted) {
+	if _, err := tbl.RowAt(rowIDs[0]); !errors.Is(err, page.ErrSlotDeleted) {
 		t.Fatalf("undone row still readable: %v", err)
 	}
 }
@@ -60,25 +60,25 @@ func TestUndoRows_ReversesInsert(t *testing.T) {
 func TestUndoRows_ReversesDelete(t *testing.T) {
 	tbl := newIntTable(t)
 
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(7)}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(7)}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	_, undo, err := DeleteRows(tbl, rowIDs, nil)
+	_, undo, err := tbl.DeleteRows(rowIDs, nil)
 	if err != nil {
 		t.Fatalf("DeleteRows: %v", err)
 	}
-	if RowCount(tbl) != 0 {
-		t.Fatalf("rows = %d after delete, want 0", RowCount(tbl))
+	if tbl.RowCount() != 0 {
+		t.Fatalf("rows = %d after delete, want 0", tbl.RowCount())
 	}
 
 	if err := tbl.UndoRows(undo); err != nil {
 		t.Fatalf("UndoRows: %v", err)
 	}
-	if RowCount(tbl) != 1 {
-		t.Fatalf("rows = %d after undo, want 1", RowCount(tbl))
+	if tbl.RowCount() != 1 {
+		t.Fatalf("rows = %d after undo, want 1", tbl.RowCount())
 	}
-	row, err := RowAt(tbl, rowIDs[0])
+	row, err := tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt after undo: %v", err)
 	}
@@ -90,15 +90,15 @@ func TestUndoRows_ReversesDelete(t *testing.T) {
 func TestUndoRows_ReversesUpdate(t *testing.T) {
 	tbl := newIntTable(t)
 
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1)}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1)}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	_, undo, err := UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}}, nil)
+	_, undo, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}}, nil)
 	if err != nil {
 		t.Fatalf("UpdateRows: %v", err)
 	}
-	row, err := RowAt(tbl, rowIDs[0])
+	row, err := tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestUndoRows_ReversesUpdate(t *testing.T) {
 	if err := tbl.UndoRows(undo); err != nil {
 		t.Fatalf("UndoRows: %v", err)
 	}
-	row, err = RowAt(tbl, rowIDs[0])
+	row, err = tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt after undo: %v", err)
 	}
@@ -120,10 +120,10 @@ func TestUndoRows_ReversesUpdate(t *testing.T) {
 
 func TestSetPageLSN_AndPageImage(t *testing.T) {
 	tbl := newIntTable(t)
-	if _, _, err := InsertRows(tbl, [][]any{{int64(1)}}, nil); err != nil {
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(1)}}, nil); err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	id := tbl.HeapPageIDs[0]
+	id := tbl.HeapPageIDs()[0]
 
 	if err := tbl.SetPageLSN(id, 4242); err != nil {
 		t.Fatalf("SetPageLSN: %v", err)
@@ -163,7 +163,7 @@ func TestResetHeap_TruncatesChain(t *testing.T) {
 	if tbl.HeapPageCount() != 1 {
 		t.Fatalf("chain has %d pages after reset, want 1", tbl.HeapPageCount())
 	}
-	if got := pageSlotCount(t, tbl, tbl.HeapPageIDs[0]); got != 0 {
+	if got := pageSlotCount(t, tbl, tbl.HeapPageIDs()[0]); got != 0 {
 		t.Fatalf("root holds %d slots after reset, want 0", got)
 	}
 }
@@ -173,15 +173,21 @@ func TestPoolAndHeapPageIDs(t *testing.T) {
 	if tbl.Pool() == nil {
 		t.Fatal("Pool() returned nil")
 	}
-	tbl.SetHeapPageIDs([]page.ID{5, 6})
-	if tbl.HeapPageCount() != 2 {
-		t.Fatalf("HeapPageCount = %d, want 2", tbl.HeapPageCount())
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1)}, {int64(2)}}, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+	if tbl.HeapPageCount() != len(tbl.HeapPageIDs()) {
+		t.Fatalf("HeapPageCount = %d, HeapPageIDs length = %d, want equal", tbl.HeapPageCount(), len(tbl.HeapPageIDs()))
+	}
+	if len(rowIDs) != 2 {
+		t.Fatalf("rowIDs = %d, want 2", len(rowIDs))
 	}
 }
 
 func TestNewCursorAndDecodePayload(t *testing.T) {
 	tbl := newIntTable(t)
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(42)}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(42)}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}

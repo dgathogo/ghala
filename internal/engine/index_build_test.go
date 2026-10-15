@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -58,8 +57,8 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("users missing: %v", err)
 	}
-	tree, ok := users.IndexTrees["idx_email"]
-	if !ok || tree == nil {
+	tree := users.IndexTree("idx_email")
+	if tree == nil {
 		t.Fatal("index tree not registered at runtime")
 	}
 	// Two non-NULL emails; the NULL row is excluded by index semantics.
@@ -139,7 +138,7 @@ func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("users missing: %v", err)
 	}
-	if _, ok := users.IndexTrees["idx_email"]; ok {
+	if users.IndexTree("idx_email") != nil {
 		t.Fatal("failed build left a runtime index behind")
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 3, email: "dup@x" } ]`); err != nil {
@@ -232,7 +231,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 		t.Fatalf("rollback failed: %v", err)
 	}
 	users, _ := db.provider.GetTable("users")
-	if _, ok := users.IndexTrees["idx_email"]; ok {
+	if users.IndexTree("idx_email") != nil {
 		t.Fatal("rolled-back index still registered at runtime")
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 2, email: "a@x" } ]`); err != nil {
@@ -304,7 +303,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 		}
 	}
 
-	big, err := db.provider.GetTable("big")
+	big, err := db.provider.GetPhysical("big")
 	if err != nil {
 		t.Fatalf("big missing: %v", err)
 	}
@@ -320,7 +319,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 		t.Fatalf("create index failed: %v", err)
 	}
 	big.ReadLock()
-	tree := big.IndexTrees["idx_tag"]
+	tree := big.IndexTree("idx_tag")
 	var indexPages int
 	if tree != nil {
 		indexPages = len(tree.PageIDs())
@@ -344,18 +343,18 @@ func TestMultiPageChains_E2E(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	defer func() { _ = db2.Close() }()
-	big2, err := db2.provider.GetTable("big")
+	big2, err := db2.provider.GetPhysical("big")
 	if err != nil {
 		t.Fatalf("big missing after reopen: %v", err)
 	}
-	if table.RowCount(big2) != n {
-		t.Fatalf("durable rows %d != inserted %d", table.RowCount(big2), n)
+	if big2.RowCount() != n {
+		t.Fatalf("durable rows %d != inserted %d", big2.RowCount(), n)
 	}
 	big2.ReadLock()
 	if big2.HeapPageCount() != heapPages {
 		t.Fatalf("restored heap chain has %d pages, want %d", big2.HeapPageCount(), heapPages)
 	}
-	tree2 := big2.IndexTrees["idx_tag"]
+	tree2 := big2.IndexTree("idx_tag")
 	big2.ReadUnlock()
 	if tree2 == nil {
 		t.Fatal("idx_tag tree not restored")
@@ -473,12 +472,12 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 		}
 	}
 
-	big, err := db.provider.GetTable("big")
+	big, err := db.provider.GetPhysical("big")
 	if err != nil {
 		t.Fatalf("big missing: %v", err)
 	}
 	big.ReadLock()
-	chainIDs := append([]page.ID(nil), big.HeapPageIDs...)
+	chainIDs := append([]page.ID(nil), big.HeapPageIDs()...)
 	big.ReadUnlock()
 	if len(chainIDs) < 2 {
 		t.Fatalf("heap chain has %d pages after %d rows, want >= 2", len(chainIDs), n)

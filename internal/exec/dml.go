@@ -86,7 +86,7 @@ type insertTarget struct {
 }
 
 func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64, error) {
-	tbl, err := e.Provider.GetTable(stmt.Table)
+	view, err := e.Provider.GetTable(stmt.Table)
 	if err != nil {
 		return 0, err
 	}
@@ -95,7 +95,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	for j, colName := range stmt.Columns {
 		// Direct column match first (handles bare columns as well as flattened names).
 		colIdx := -1
-		for i, col := range tbl.Schema {
+		for i, col := range view.Schema() {
 			if strings.EqualFold(col, colName) {
 				colIdx = i
 				break
@@ -103,8 +103,8 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 		if colIdx >= 0 {
 			var meta table.ColumnMeta
-			if colIdx < len(tbl.ColumnMeta) {
-				meta = tbl.ColumnMeta[colIdx]
+			if colIdx < len(view.ColumnMeta()) {
+				meta = view.ColumnMeta()[colIdx]
 			}
 			targets[j] = insertTarget{
 				colIdx:    colIdx,
@@ -120,7 +120,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			leafName := parts[1]
 
 			parentIdx := -1
-			for i, col := range tbl.Schema {
+			for i, col := range view.Schema() {
 				if strings.EqualFold(col, parentName) {
 					parentIdx = i
 					break
@@ -131,8 +131,8 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 
 			var meta table.ColumnMeta
-			if parentIdx < len(tbl.ColumnMeta) {
-				meta = tbl.ColumnMeta[parentIdx]
+			if parentIdx < len(view.ColumnMeta()) {
+				meta = view.ColumnMeta()[parentIdx]
 			}
 			var fid catalog.FieldID
 			for _, f := range meta.CompositeFields {
@@ -165,7 +165,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	var newRows [][]any
 
 	for _, row := range stmt.Rows {
-		rowSlice := make([]any, len(tbl.Schema))
+		rowSlice := make([]any, len(view.Schema()))
 		for j, expr := range row {
 			if expr == nil {
 				continue
@@ -196,11 +196,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 
 		// Enforce schema constraints and type validation if column metadata is configured
-		for i, colName := range tbl.Schema {
+		for i, colName := range view.Schema() {
 			val := rowSlice[i]
 			var meta table.ColumnMeta
-			if i < len(tbl.ColumnMeta) {
-				meta = tbl.ColumnMeta[i]
+			if i < len(view.ColumnMeta()) {
+				meta = view.ColumnMeta()[i]
 			} else {
 				meta = table.ColumnMeta{Name: colName, IsNullable: true}
 			}
@@ -215,7 +215,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			isPrimary := meta.IsPrimary
 			if isPrimary {
 				// Check against existing rows
-				existing, serr := tbl.Scan()
+				existing, serr := view.Scan()
 				if serr != nil {
 					return 0, serr
 				}
@@ -257,21 +257,15 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		newRows = append(newRows, rowSlice)
 	}
 
-	tbl.WriteLock()
-	rowIDs, touched, err := table.InsertRows(tbl, newRows, e.Catalog)
+	_, touched, undo, err := view.InsertRows(newRows, e.Catalog)
 	if err != nil {
-		tbl.WriteUnlock()
 		return 0, err
 	}
 	inserted := int64(len(newRows))
-	tbl.WriteUnlock()
-
-	for _, id := range rowIDs {
-		e.Undo = append(e.Undo, table.RowUndo{RowID: id, Inserted: true})
-	}
+	e.Undo = append(e.Undo, undo...)
 
 	if e.WALWriter != nil {
-		if err := e.framePages(tbl, touched); err != nil {
+		if err := e.framePages(view, touched); err != nil {
 			return 0, err
 		}
 		if e.DeferCommit {
@@ -287,14 +281,14 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
-	tbl, err := e.Provider.GetTable(p.Source)
+	view, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
 
 	// Validate target column names
 	for _, assign := range stmt.Assignments {
-		if !columnExists(tbl.Schema, assign.Name) {
+		if !columnExists(view.Schema(), assign.Name) {
 			return 0, fmt.Errorf("column %q not found in table %q", assign.Name, p.Source)
 		}
 	}
@@ -333,7 +327,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		evalCtx.Tuple = tup
 		for _, assign := range resolvedAssigns {
 			colIdx := -1
-			for i, col := range tbl.Schema {
+			for i, col := range view.Schema() {
 				if strings.EqualFold(col, assign.Name) {
 					colIdx = i
 					break
@@ -345,8 +339,8 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 					return 0, err
 				}
 				var meta table.ColumnMeta
-				if colIdx < len(tbl.ColumnMeta) {
-					meta = tbl.ColumnMeta[colIdx]
+				if colIdx < len(view.ColumnMeta()) {
+					meta = view.ColumnMeta()[colIdx]
 				} else {
 					meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
 				}
@@ -363,17 +357,14 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		updated++
 	}
 
-	tbl.WriteLock()
-	touched, undo, err := table.UpdateRows(tbl, cellUpdates, e.Catalog)
+	touched, undo, err := view.UpdateRows(cellUpdates, e.Catalog)
 	if err != nil {
-		tbl.WriteUnlock()
 		return 0, err
 	}
-	tbl.WriteUnlock()
 	e.Undo = append(e.Undo, undo...)
 
 	if e.WALWriter != nil {
-		if err := e.framePages(tbl, touched); err != nil {
+		if err := e.framePages(view, touched); err != nil {
 			return 0, err
 		}
 		if e.DeferCommit {
@@ -389,25 +380,21 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 
 func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
-	tbl, err := e.Provider.GetTable(p.Source)
+	view, err := e.Provider.GetTable(p.Source)
 	if err != nil {
 		return 0, err
 	}
 
 	// Unconditional delete
 	if len(p.Transforms) == 0 {
-		deleted := int64(table.RowCount(tbl))
-		tbl.WriteLock()
-		undo, err := table.DeleteAll(tbl)
+		deleted := int64(view.RowCount())
+		touched, undo, err := view.DeleteAll()
 		if err != nil {
-			tbl.WriteUnlock()
 			return 0, err
 		}
-		touched := append([]page.ID(nil), tbl.HeapPageIDs...)
-		tbl.WriteUnlock()
 		e.Undo = append(e.Undo, undo...)
 		if e.WALWriter != nil {
-			if err := e.framePages(tbl, touched); err != nil {
+			if err := e.framePages(view, touched); err != nil {
 				return 0, err
 			}
 			if e.DeferCommit {
@@ -446,18 +433,15 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		}
 	}
 
-	tbl.WriteLock()
 	deleted := int64(len(rowIDs))
-	touched, undo, err := table.DeleteRows(tbl, rowIDs, e.Catalog)
+	touched, undo, err := view.DeleteRows(rowIDs, e.Catalog)
 	if err != nil {
-		tbl.WriteUnlock()
 		return 0, err
 	}
-	tbl.WriteUnlock()
 	e.Undo = append(e.Undo, undo...)
 
 	if e.WALWriter != nil {
-		if err := e.framePages(tbl, touched); err != nil {
+		if err := e.framePages(view, touched); err != nil {
 			return 0, err
 		}
 		if e.DeferCommit {
@@ -475,9 +459,9 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 // stamps the returned LSN into the page header. The checkpointer uses the
 // stamped LSN as a replay barrier, so every framed page must carry the LSN of
 // its frame.
-func (e *DMLExecutor) framePages(tbl *table.Table, touched []page.ID) error {
+func (e *DMLExecutor) framePages(view table.View, touched []page.ID) error {
 	for _, id := range touched {
-		img, err := tbl.PageImage(id)
+		img, err := view.PageImage(id)
 		if err != nil {
 			return err
 		}
@@ -486,7 +470,7 @@ func (e *DMLExecutor) framePages(tbl *table.Table, touched []page.ID) error {
 		if err != nil {
 			return err
 		}
-		if err := tbl.SetPageLSN(id, lsn); err != nil {
+		if err := view.SetPageLSN(id, lsn); err != nil {
 			return err
 		}
 	}

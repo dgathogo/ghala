@@ -20,7 +20,7 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 	}
 
 	var currentOp Operator
-	var table *table.Table
+	var view table.View
 	switch {
 	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
@@ -31,12 +31,12 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 		}
 		currentOp = NewMaterializeOperator(inner)
 	default:
-		t, err := provider.GetTable(p.Source)
+		v, err := provider.GetTable(p.Source)
 		if err != nil {
 			return nil, err
 		}
-		table = t
-		currentOp = NewTableScanOperator(p.Source, table)
+		view = v
+		currentOp = NewTableScanOperator(p.Source, view)
 	}
 
 	// Rules-based optimization: check for index scan candidates in filter.
@@ -44,7 +44,7 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 	matchedFilterIdx := -1
 
 	for idx, transform := range p.Transforms {
-		if table == nil {
+		if view == nil {
 			break // relation literals have no indexes
 		}
 		ft, ok := transform.(*ir.Filter)
@@ -59,10 +59,10 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 		if !ok {
 			continue
 		}
-		if idxMeta, found := FindMatchingIndex(table, ref.Name); found {
+		if idxMeta, found := FindMatchingIndex(view, ref.Name); found {
 			targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
 			if err == nil {
-				indexOp = NewIndexScanOperator(p.Source, idxMeta.Name, ref, bin.Op, targetVal, table)
+				indexOp = NewIndexScanOperator(p.Source, idxMeta.Name, ref, bin.Op, targetVal, view)
 				matchedFilterIdx = idx
 				break
 			}
@@ -126,11 +126,11 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 			if t.On == nil {
 				return nil, errors.New("join transform missing a condition")
 			}
-			innerTable, err := provider.GetTable(t.Table)
+			innerView, err := provider.GetTable(t.Table)
 			if err != nil {
 				return nil, err
 			}
-			innerScan := NewTableScanOperator(t.Table, innerTable)
+			innerScan := NewTableScanOperator(t.Table, innerView)
 			prefix := t.Table
 			if t.Alias != "" {
 				prefix = t.Alias

@@ -10,7 +10,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/storage/iotest"
-	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -68,11 +67,11 @@ func TestOpen_TableCreatedEmptyReopens(t *testing.T) {
 	if _, err := db.Exec(ctx, `create table t1 { id = int primary_key }`); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	tbl, err := db.provider.GetTable("t1")
+	tbl, err := db.provider.GetPhysical("t1")
 	if err != nil {
 		t.Fatalf("t1 missing: %v", err)
 	}
-	rootID := tbl.RootPageID
+	rootID := tbl.RootPageID()
 	if err := db.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
@@ -82,15 +81,15 @@ func TestOpen_TableCreatedEmptyReopens(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	defer func() { _ = db2.Close() }()
-	tbl2, err := db2.provider.GetTable("t1")
+	tbl2, err := db2.provider.GetPhysical("t1")
 	if err != nil {
 		t.Fatalf("t1 not restored: %v", err)
 	}
-	if table.RowCount(tbl2) != 0 {
-		t.Fatalf("empty table gained rows: %v", table.RowCount(tbl2))
+	if tbl2.RowCount() != 0 {
+		t.Fatalf("empty table gained rows: %v", tbl2.RowCount())
 	}
-	if tbl2.RootPageID != rootID {
-		t.Fatalf("root page changed across reopen: %d -> %d", rootID, tbl2.RootPageID)
+	if tbl2.RootPageID() != rootID {
+		t.Fatalf("root page changed across reopen: %d -> %d", rootID, tbl2.RootPageID())
 	}
 	if tbl2.HeapPageCount() != 1 {
 		t.Fatalf("restored chain has %d pages, want 1", tbl2.HeapPageCount())

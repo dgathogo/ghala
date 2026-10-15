@@ -1,10 +1,11 @@
 // Package table owns physical table storage: a table's schema and column
 // metadata, its slotted-page heap chain, and its secondary index trees. Query
-// execution (internal/exec) consumes tables through the Provider interface
-// and never manipulates storage directly.
+// execution (internal/exec) consumes tables through the View interface (the
+// single data path) and never manipulates storage directly.
 package table
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
@@ -41,24 +42,19 @@ func (c ColumnMeta) KeyMeta() index.KeyMeta {
 // Table holds schema, column metadata, the heap page chain, and index trees for
 // a table. Row data lives only in the heap pages resident in the buffer pool;
 // the table holds no in-memory row array.
+//
+// Table state is encapsulated: schema, column metadata, index registration,
+// the root page, and the heap chain are readable and mutable only through
+// methods, so no code outside this package can poke table state around the
+// single data path (View) or the sanctioned physical machinery.
 type Table struct {
-	mu         *sync.RWMutex
-	Schema     []string
-	ColumnMeta []ColumnMeta
-	Indexes    []IndexMeta
-	RootPageID uint32
-
-	// HeapPageIDs is the table's heap page chain in order; HeapPageIDs[0] is the
-	// root page whose ID mirrors RootPageID. Pages beyond the first are overflow
-	// pages allocated when a full page cannot hold a new row. The page bytes
-	// live in the buffer pool (see SetPool).
-	HeapPageIDs []page.ID
-
-	// IndexTrees holds the live multi-page index tree for each index on this
-	// table, keyed by index name. Trees are created by a transactional index
-	// build and maintained by DML; the durable identity of an index is its
-	// catalog IndexID, persisted in sys_indexes with the tree's head page.
-	IndexTrees map[string]*index.Tree
+	mu          *sync.RWMutex
+	schema      []string
+	columnMeta  []ColumnMeta
+	indexes     []IndexMeta
+	rootPageID  uint32
+	heapPageIDs []page.ID
+	indexTrees  map[string]*index.Tree
 
 	// virtual marks a synthetic, non-durable table (information_schema views and
 	// test fixtures) whose rows are held in virtualRows rather than the heap
@@ -74,8 +70,8 @@ type Table struct {
 func NewTable(schema []string) *Table {
 	return &Table{
 		mu:         new(sync.RWMutex),
-		Schema:     schema,
-		IndexTrees: make(map[string]*index.Tree),
+		schema:     schema,
+		indexTrees: make(map[string]*index.Tree),
 	}
 }
 
@@ -83,9 +79,9 @@ func NewTable(schema []string) *Table {
 func NewTableWithMeta(schema []string, meta []ColumnMeta) *Table {
 	return &Table{
 		mu:         new(sync.RWMutex),
-		Schema:     schema,
-		ColumnMeta: meta,
-		IndexTrees: make(map[string]*index.Tree),
+		schema:     schema,
+		columnMeta: meta,
+		indexTrees: make(map[string]*index.Tree),
 	}
 }
 
@@ -95,10 +91,10 @@ func NewTableWithMeta(schema []string, meta []ColumnMeta) *Table {
 func NewVirtualTable(schema []string, rows [][]any) *Table {
 	return &Table{
 		mu:          new(sync.RWMutex),
-		Schema:      schema,
+		schema:      schema,
 		virtual:     true,
 		virtualRows: rows,
-		IndexTrees:  make(map[string]*index.Tree),
+		indexTrees:  make(map[string]*index.Tree),
 	}
 }
 
@@ -130,7 +126,93 @@ func (t *Table) WriteUnlock() {
 	}
 }
 
-// Provider provides schema and row access for table scans.
+// Schema returns the table's column names in declaration order. The returned
+// slice is shared with the table; callers must not modify it.
+func (t *Table) Schema() []string { return t.schema }
+
+// ColumnMeta returns the per-column type and constraint metadata. The returned
+// slice is shared with the table; callers must not modify it.
+func (t *Table) ColumnMeta() []ColumnMeta { return t.columnMeta }
+
+// Indexes returns the metadata of every index registered on the table. The
+// returned slice is shared with the table; callers must not modify it.
+func (t *Table) Indexes() []IndexMeta { return t.indexes }
+
+// IndexTree returns the live tree for the named index, or nil.
+func (t *Table) IndexTree(name string) *index.Tree { return t.indexTrees[name] }
+
+// RegisterIndex installs an index's metadata and live tree on the table,
+// replacing any prior registration under the same name. A nil tree registers
+// the index as declared-but-not-loaded (tree lookups then fall back to scans).
+// DDL index builds and startup recovery call this; the write lock is held for
+// the update.
+func (t *Table) RegisterIndex(meta IndexMeta, tree *index.Tree) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	replaced := false
+	for i := range t.indexes {
+		if strings.EqualFold(t.indexes[i].Name, meta.Name) {
+			t.indexes[i] = meta
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		t.indexes = append(t.indexes, meta)
+	}
+	if t.indexTrees == nil {
+		t.indexTrees = make(map[string]*index.Tree)
+	}
+	t.indexTrees[meta.Name] = tree
+}
+
+// DropIndex removes the named index's metadata and tree, returning the tree's
+// page IDs so the caller can reclaim them. It reports false if no index with
+// that name is registered. The write lock is held for the removal, so the page
+// collection and the deregistration are atomic.
+func (t *Table) DropIndex(name string) ([]uint32, bool) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	tree, live := t.indexTrees[name]
+	if !live {
+		return nil, false
+	}
+	var pages []uint32
+	if tree != nil {
+		pages = tree.PageIDs()
+	}
+	kept := t.indexes[:0]
+	for _, im := range t.indexes {
+		if !strings.EqualFold(im.Name, name) {
+			kept = append(kept, im)
+		}
+	}
+	t.indexes = kept
+	delete(t.indexTrees, name)
+	return pages, true
+}
+
+// RootPageID returns the table's root heap page ID.
+func (t *Table) RootPageID() uint32 { return t.rootPageID }
+
+// SetRootPageID records the table's root heap page ID, used when constructing
+// or restoring a table.
+func (t *Table) SetRootPageID(id uint32) { t.rootPageID = id }
+
+// SetColumnMeta replaces the table's column metadata, used when constructing
+// virtual tables whose metadata is derived after the rows are known.
+func (t *Table) SetColumnMeta(meta []ColumnMeta) { t.columnMeta = meta }
+
+// HeapPageIDs returns a copy of the table's heap page chain in order.
+func (t *Table) HeapPageIDs() []page.ID {
+	return append([]page.ID(nil), t.heapPageIDs...)
+}
+
+// Provider provides table access for query execution. GetTable returns the
+// single-data-path View; GetPhysical returns the concrete table for the
+// sanctioned DDL escape hatch (structure mutation on committed state) and for
+// physical machinery — never for row access.
 type Provider interface {
-	GetTable(name string) (*Table, error)
+	GetTable(name string) (View, error)
+	GetPhysical(name string) (*Table, error)
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-
-	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for transactional DDL/DML WAL atomicity:
@@ -72,8 +70,8 @@ func TestTxWAL_DropRollbackSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("items_a missing after drop rollback: %v", err)
 	}
-	if table.RowCount(aTbl) != 1 {
-		t.Fatalf("expected A's row to survive, got %d rows", table.RowCount(aTbl))
+	if aTbl.RowCount() != 1 {
+		t.Fatalf("expected A's row to survive, got %d rows", aTbl.RowCount())
 	}
 }
 
@@ -159,8 +157,8 @@ func TestTxWAL_InsertRollbackLeavesNoGhosts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("items missing: %v", err)
 	}
-	if table.RowCount(tbl) != 1 {
-		t.Fatalf("expected 1 row after insert rollback, got %d", table.RowCount(tbl))
+	if tbl.RowCount() != 1 {
+		t.Fatalf("expected 1 row after insert rollback, got %d", tbl.RowCount())
 	}
 }
 
@@ -235,7 +233,7 @@ func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("committed table missing at reopen: %v", err)
 	}
-	if table.RowCount(tbl) != 1 {
-		t.Fatalf("expected committed row at reopen, got %d rows", table.RowCount(tbl))
+	if tbl.RowCount() != 1 {
+		t.Fatalf("expected committed row at reopen, got %d rows", tbl.RowCount())
 	}
 }

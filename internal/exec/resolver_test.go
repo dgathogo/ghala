@@ -61,10 +61,10 @@ func TestPipelineDotNotationEndToEnd(t *testing.T) {
 			{int64(3), mkProfile("Austin", 78702, 70.0)},
 		},
 	)
-	tbl.ColumnMeta = []table.ColumnMeta{
+	tbl.SetColumnMeta([]table.ColumnMeta{
 		{Name: "id", TypeID: encoding.TypeInt},
 		{Name: "profile", TypeID: profileType.TypeID, CompositeFields: profileType.Fields},
-	}
+	})
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tbl}}
 
 	input := `

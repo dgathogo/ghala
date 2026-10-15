@@ -15,15 +15,15 @@ import (
 // their in-memory rows.
 type TableScanOperator struct {
 	TableName string
-	table     *table.Table
+	table     table.View
 	iter      table.RowIterator
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
-func NewTableScanOperator(name string, table *table.Table) *TableScanOperator {
+func NewTableScanOperator(name string, tbl table.View) *TableScanOperator {
 	return &TableScanOperator{
 		TableName: name,
-		table:     table,
+		table:     tbl,
 	}
 }
 
@@ -73,7 +73,7 @@ func (op *TableScanOperator) Schema() []string {
 	if op.table == nil {
 		return nil
 	}
-	return op.table.Schema
+	return op.table.Schema()
 }
 
 // FilterOperator filters child tuples using a resolved boolean expression.

@@ -23,7 +23,7 @@ func newTestPool(t *testing.T) *buffer.Pool {
 func newHeapTable(t *testing.T, rootID uint32) *Table {
 	t.Helper()
 	tbl := NewTable([]string{"id"})
-	tbl.RootPageID = rootID
+	tbl.SetRootPageID(rootID)
 	tbl.SetPool(newTestPool(t))
 	next := rootID + 1
 	tbl.SetHeapAllocator(func() (uint32, error) {

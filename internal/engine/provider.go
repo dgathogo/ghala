@@ -24,7 +24,7 @@ func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
 	}
 }
 
-func (p *sharedTableProvider) GetTable(name string) (*table.Table, error) {
+func (p *sharedTableProvider) GetTable(name string) (table.View, error) {
 	// Fast path: user tables registered in mutable memory (the dominant OLTP
 	// pattern). Checking the cache first avoids the catalog lookup entirely,
 	// which allocates a schema string per column on every call.
@@ -41,6 +41,19 @@ func (p *sharedTableProvider) GetTable(name string) (*table.Table, error) {
 		return tbl, nil
 	}
 
+	return nil, fmt.Errorf("table not found: %s", name)
+}
+
+// GetPhysical returns the concrete table for the sanctioned DDL escape hatch
+// (structure mutation on committed state) and physical machinery — never for
+// row access.
+func (p *sharedTableProvider) GetPhysical(name string) (*table.Table, error) {
+	p.mu.RLock()
+	userTbl, ok := p.tables[name]
+	p.mu.RUnlock()
+	if ok {
+		return userTbl, nil
+	}
 	return nil, fmt.Errorf("table not found: %s", name)
 }
 

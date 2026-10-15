@@ -68,10 +68,10 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Fatalf("dml.Execute affected = %d, want 2", n)
 	}
 
-	if table.RowCount(tableData) != 2 {
-		t.Fatalf("tableData rows = %d, want 2", table.RowCount(tableData))
+	if tableData.RowCount() != 2 {
+		t.Fatalf("tableData rows = %d, want 2", tableData.RowCount())
 	}
-	rows, err := table.Scan(tableData)
+	rows, err := table.ScanAll(tableData)
 	if err != nil {
 		t.Fatalf("scan tableData: %v", err)
 	}

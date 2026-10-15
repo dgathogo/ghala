@@ -57,7 +57,16 @@ func newMockCatalog(tb testing.TB) *MockTableProvider {
 	}
 }
 
-func (m *MockTableProvider) GetTable(name string) (*table.Table, error) {
+func (m *MockTableProvider) GetTable(name string) (table.View, error) {
+	t, ok := m.tables[name]
+	if !ok {
+		return nil, errors.New("table not found: " + name)
+	}
+	return t, nil
+}
+
+// GetPhysical exposes the concrete table for the sanctioned DDL escape hatch.
+func (m *MockTableProvider) GetPhysical(name string) (*table.Table, error) {
 	t, ok := m.tables[name]
 	if !ok {
 		return nil, errors.New("table not found: " + name)

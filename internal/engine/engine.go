@@ -193,7 +193,8 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 						}
 					}
 					userTbl := table.NewTableWithMeta(colNames, colMetas)
-					userTbl.RootPageID = tbl.RootPageID
+					userTbl.SetRootPageID(tbl.RootPageID)
+					userTbl.SetPool(pool)
 
 					// Restore the heap page chain from the root. The pages are loaded
 					// lazily from the buffer pool; restore walks the chain once to
@@ -204,13 +205,15 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 					// skip-and-count so one corrupt row cannot keep the database
 					// closed.
 					if tbl.RootPageID > 0 {
-						ids, rerr := restoreHeapChain(pool, tbl.RootPageID, userTbl)
+						_, corrupt, rerr := userTbl.RestoreChain(tbl.RootPageID)
 						if rerr != nil {
 							_ = w.Close()
 							_ = fm.Close()
 							return nil, rerr
 						}
-						userTbl.SetHeapPageIDs(ids)
+						for range corrupt {
+							telemetry.Default.RecordError()
+						}
 					}
 
 					// Restore index trees by walking each chain from its head.
@@ -227,12 +230,11 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 							continue
 						}
 						idxName := cat.IndexName(&catIdx)
-						userTbl.Indexes = append(userTbl.Indexes, table.IndexMeta{
+						userTbl.RegisterIndex(table.IndexMeta{
 							Name:     idxName,
 							Column:   cat.IndexColumn(&catIdx),
 							IsUnique: catIdx.IsUnique,
-						})
-						userTbl.IndexTrees[idxName] = tree
+						}, tree)
 					}
 
 					provider.addTable(tblName, userTbl)
@@ -306,8 +308,10 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		for _, tbl := range db.provider.tables {
 			tbl.SetPool(pool)
 			tbl.SetHeapAllocator(alloc)
-			for _, tree := range tbl.IndexTrees {
-				tree.SetAllocator(alloc)
+			for _, idx := range tbl.Indexes() {
+				if tree := tbl.IndexTree(idx.Name); tree != nil {
+					tree.SetAllocator(alloc)
+				}
 			}
 		}
 		db.provider.mu.RUnlock()
@@ -319,51 +323,9 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 	return db, nil
 }
 
-// restoreHeapChain walks a table's heap page chain from its root, registering
-// each page ID and validating each slot. A corrupt slot is marked dead and
-// counted so one bad row cannot keep the database closed; a chain read or parse
-// failure is fatal because continuing would present a truncated table.
-func restoreHeapChain(pool *buffer.Pool, rootID uint32, tbl *table.Table) ([]page.ID, error) {
-	var ids []page.ID
-	visited := make(map[page.ID]bool)
-	id := page.ID(rootID)
-	for id != 0 && !visited[id] {
-		visited[id] = true
-		f, err := pool.FetchPage(id)
-		if err != nil {
-			return nil, fmt.Errorf("read heap page %d: %w", id, err)
-		}
-		sp, err := page.WrapSlottedPage(f.Data())
-		if err != nil {
-			_ = pool.UnpinPage(id, false)
-			return nil, fmt.Errorf("parse heap page %d: %w", id, err)
-		}
-		ids = append(ids, id)
-
-		dirty := false
-		for s := range sp.SlotCount() {
-			payload, gerr := sp.Get(s)
-			if gerr != nil {
-				continue
-			}
-			if _, derr := tbl.DecodePayload(payload); derr != nil {
-				// One corrupt slot must not prevent the database from opening,
-				// but the skip is counted so corruption is observable rather
-				// than silent.
-				telemetry.Default.RecordError()
-				if delErr := sp.Delete(s); delErr == nil {
-					dirty = true
-				}
-			}
-		}
-		next := sp.NextPageID()
-		if err := pool.UnpinPage(id, dirty); err != nil {
-			return nil, err
-		}
-		id = next
-	}
-	return ids, nil
-}
+// restoreHeapChain was relocated into the table package as Table.RestoreChain:
+// startup recovery orchestrates (construct, set root, restore, register
+// indexes) and the storage package owns all page surgery.
 
 // Database represents shared database state across connections.
 type Database struct {
@@ -455,10 +417,12 @@ func (db *Database) Close() error {
 				continue
 			}
 			tbl.ReadLock()
-			heapIDs := append([]page.ID(nil), tbl.HeapPageIDs...)
-			trees := make(map[string]*index.Tree, len(tbl.IndexTrees))
-			for n, tr := range tbl.IndexTrees {
-				trees[n] = tr
+			heapIDs := tbl.HeapPageIDs()
+			trees := make(map[string]*index.Tree, len(tbl.Indexes()))
+			for _, idx := range tbl.Indexes() {
+				if tr := tbl.IndexTree(idx.Name); tr != nil {
+					trees[idx.Name] = tr
+				}
 			}
 			tbl.ReadUnlock()
 			if db.pool != nil {
@@ -467,7 +431,7 @@ func (db *Database) Close() error {
 				}
 			}
 			if db.fm != nil {
-				for _, idx := range tbl.Indexes {
+				for _, idx := range tbl.Indexes() {
 					tree := trees[idx.Name]
 					if tree == nil {
 						continue

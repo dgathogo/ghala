@@ -37,7 +37,7 @@ func newIndexedTable(t *testing.T) (*Table, *index.Tree) {
 			{Name: "email", TypeID: encoding.TypeVarchar},
 		},
 	)
-	tbl.RootPageID = 10
+	tbl.SetRootPageID(10)
 	tbl.SetPool(newTestPool(t))
 	next := uint32(11)
 	tbl.SetHeapAllocator(func() (uint32, error) {
@@ -45,9 +45,9 @@ func newIndexedTable(t *testing.T) (*Table, *index.Tree) {
 		next++
 		return id, nil
 	})
-	tbl.Indexes = []IndexMeta{{Name: "idx_email", Column: "email", IsUnique: true}}
-	tree := index.NewTree(1, func() (uint32, error) { return 2, nil })
-	tbl.IndexTrees = map[string]*index.Tree{"idx_email": tree}
+	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Column: "email", IsUnique: true},
+		index.NewTree(1, func() (uint32, error) { return 2, nil }))
+	tree := tbl.IndexTree("idx_email")
 	return tbl, tree
 }
 
@@ -82,7 +82,7 @@ func TestResolveIndexedValue(t *testing.T) {
 	}
 
 	t.Run("direct column resolves value and meta", func(t *testing.T) {
-		val, meta, err := ResolveIndexedValue(tbl, []any{int64(7), nil}, "id", cat)
+		val, meta, err := tbl.ResolveIndexedValue([]any{int64(7), nil}, "id", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -92,7 +92,7 @@ func TestResolveIndexedValue(t *testing.T) {
 	})
 
 	t.Run("dotted leaf resolves value and typed leaf meta", func(t *testing.T) {
-		val, meta, err := ResolveIndexedValue(tbl, []any{int64(1), populated}, "location.zip", cat)
+		val, meta, err := tbl.ResolveIndexedValue([]any{int64(1), populated}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestResolveIndexedValue(t *testing.T) {
 	})
 
 	t.Run("null parent excludes the leaf", func(t *testing.T) {
-		val, _, err := ResolveIndexedValue(tbl, []any{int64(1), nil}, "location.zip", cat)
+		val, _, err := tbl.ResolveIndexedValue([]any{int64(1), nil}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -112,19 +112,19 @@ func TestResolveIndexedValue(t *testing.T) {
 	})
 
 	t.Run("unknown column fails", func(t *testing.T) {
-		if _, _, err := ResolveIndexedValue(tbl, []any{int64(1), nil}, "missing", cat); err == nil {
+		if _, _, err := tbl.ResolveIndexedValue([]any{int64(1), nil}, "missing", cat); err == nil {
 			t.Fatal("expected error for unknown column")
 		}
 	})
 
 	t.Run("dotted path into non-composite fails", func(t *testing.T) {
-		if _, _, err := ResolveIndexedValue(tbl, []any{int64(1), nil}, "id.zip", cat); err == nil {
+		if _, _, err := tbl.ResolveIndexedValue([]any{int64(1), nil}, "id.zip", cat); err == nil {
 			t.Fatal("expected error for dotted path into non-composite column")
 		}
 	})
 
 	t.Run("unknown leaf fails", func(t *testing.T) {
-		if _, _, err := ResolveIndexedValue(tbl, []any{int64(1), populated}, "location.missing", cat); err == nil {
+		if _, _, err := tbl.ResolveIndexedValue([]any{int64(1), populated}, "location.missing", cat); err == nil {
 			t.Fatal("expected error for unknown composite leaf")
 		}
 	})
@@ -133,12 +133,12 @@ func TestResolveIndexedValue(t *testing.T) {
 func TestInsertRows_AppendsAndIndexes(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
 
-	rowIDs, touched, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
+	rowIDs, touched, _, err := tbl.InsertRows([][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
 	if err != nil {
 		t.Fatalf("InsertRows failed: %v", err)
 	}
-	if RowCount(tbl) != 2 {
-		t.Fatalf("rows = %d, want 2", RowCount(tbl))
+	if tbl.RowCount() != 2 {
+		t.Fatalf("rows = %d, want 2", tbl.RowCount())
 	}
 	if len(touched) == 0 {
 		t.Fatal("expected at least one touched heap page")
@@ -156,30 +156,30 @@ func TestInsertRows_AppendsAndIndexes(t *testing.T) {
 
 func TestInsertRows_UniqueConflict(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	if _, _, err := InsertRows(tbl, [][]any{{int64(1), "dup@x.com"}}, nil); err != nil {
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(1), "dup@x.com"}}, nil); err != nil {
 		t.Fatalf("first insert failed: %v", err)
 	}
 
-	_, _, err := InsertRows(tbl, [][]any{{int64(2), "dup@x.com"}}, nil)
+	_, _, _, err := tbl.InsertRows([][]any{{int64(2), "dup@x.com"}}, nil)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation, got %v", err)
 	}
-	if RowCount(tbl) != 1 {
-		t.Fatalf("rows = %d after rejected insert, want 1 (no partial mutation)", RowCount(tbl))
+	if tbl.RowCount() != 1 {
+		t.Fatalf("rows = %d after rejected insert, want 1 (no partial mutation)", tbl.RowCount())
 	}
 }
 
 func TestUpdateRows_MovesIndexKeys(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}}, nil)
 	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if _, _, err := UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "new@x.com"}}, nil); err != nil {
+	if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "new@x.com"}}, nil); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
-	row, err := RowAt(tbl, rowIDs[0])
+	row, err := tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt failed: %v", err)
 	}
@@ -200,16 +200,16 @@ func TestUpdateRows_MovesIndexKeys(t *testing.T) {
 
 func TestUpdateRows_UniqueConflict(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
 	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	_, _, err = UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "b@x.com"}}, nil)
+	_, _, err = tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "b@x.com"}}, nil)
 	if !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected ErrConstraintViolation, got %v", err)
 	}
-	row, err := RowAt(tbl, rowIDs[0])
+	row, err := tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt failed: %v", err)
 	}
@@ -234,13 +234,13 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
 		},
 	)
-	tbl.RootPageID = 1
+	tbl.SetRootPageID(1)
 	tbl.SetPool(newTestPool(t))
 	original := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
 	}
-	rowIDs, _, err := InsertRows(tbl, [][]any{{int64(1), original}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), original}}, nil)
 	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
@@ -250,10 +250,10 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Second St"},
 	}
-	if _, _, err := UpdateRows(tbl, []CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: partial}}, nil); err != nil {
+	if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: partial}}, nil); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
-	row, err := RowAt(tbl, rowIDs[0])
+	row, err := tbl.RowAt(rowIDs[0])
 	if err != nil {
 		t.Fatalf("RowAt failed: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 
 func TestDeleteRows_MarksSlotsDeadAndRebuildsIndexes(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
-	rowIDs, _, err := InsertRows(tbl, [][]any{
+	rowIDs, _, _, err := tbl.InsertRows([][]any{
 		{int64(1), "a@x.com"},
 		{int64(2), "b@x.com"},
 		{int64(3), "c@x.com"},
@@ -280,11 +280,11 @@ func TestDeleteRows_MarksSlotsDeadAndRebuildsIndexes(t *testing.T) {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if _, _, err := DeleteRows(tbl, []page.RowID{rowIDs[1]}, nil); err != nil {
+	if _, _, err := tbl.DeleteRows([]page.RowID{rowIDs[1]}, nil); err != nil {
 		t.Fatalf("DeleteRows failed: %v", err)
 	}
-	if RowCount(tbl) != 2 {
-		t.Fatalf("rows = %d, want 2", RowCount(tbl))
+	if tbl.RowCount() != 2 {
+		t.Fatalf("rows = %d, want 2", tbl.RowCount())
 	}
 	if ids, _ := tree.LookupAll(emailKey(t, "b@x.com")); len(ids) != 0 {
 		t.Fatalf("deleted key b@x.com still present: %v", ids)
@@ -301,19 +301,19 @@ func TestDeleteRows_MarksSlotsDeadAndRebuildsIndexes(t *testing.T) {
 
 func TestDeleteAll_ClearsRowsAndResetsIndexes(t *testing.T) {
 	tbl, _ := newIndexedTable(t)
-	if _, _, err := InsertRows(tbl, [][]any{{int64(1), "a@x.com"}}, nil); err != nil {
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(1), "a@x.com"}}, nil); err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if _, err := DeleteAll(tbl); err != nil {
+	if _, _, err := tbl.DeleteAll(); err != nil {
 		t.Fatalf("DeleteAll failed: %v", err)
 	}
-	if RowCount(tbl) != 0 {
-		t.Fatalf("rows = %d after DeleteAll, want 0", RowCount(tbl))
+	if tbl.RowCount() != 0 {
+		t.Fatalf("rows = %d after DeleteAll, want 0", tbl.RowCount())
 	}
 	// DeleteAll swaps in a fresh tree, so the reset must be observed through
 	// the table's current tree rather than the pre-reset reference.
-	tree := tbl.IndexTrees["idx_email"]
+	tree := tbl.IndexTree("idx_email")
 	if tree == nil {
 		t.Fatal("index tree must remain live after DeleteAll")
 	}

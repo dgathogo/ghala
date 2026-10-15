@@ -96,7 +96,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("update composite failed: %v", err)
 	}
 
-	rows, err := table.Scan(tableData)
+	rows, err := table.ScanAll(tableData)
 	if err != nil {
 		t.Fatalf("scan tableData: %v", err)
 	}

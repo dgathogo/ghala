@@ -20,7 +20,7 @@ type IndexScanOperator struct {
 	Ref       *ir.ColumnRef
 	Op        token.Type
 	TargetVal any
-	table     *table.Table
+	table     table.View
 	colMeta   table.ColumnMeta
 	matching  []*Tuple
 	cursor    int
@@ -33,7 +33,7 @@ func NewIndexScanOperator(
 	ref *ir.ColumnRef,
 	op token.Type,
 	targetVal any,
-	tbl *table.Table,
+	tbl table.View,
 ) *IndexScanOperator {
 	return &IndexScanOperator{
 		TableName: tableName,
@@ -106,10 +106,10 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 // resolved path into composite fields for dotted references.
 func (op *IndexScanOperator) resolveMeta() {
 	op.colMeta = table.ColumnMeta{Name: op.Ref.Name, IsNullable: true}
-	if op.Ref.Index < 0 || op.Ref.Index >= len(op.table.ColumnMeta) {
+	if op.Ref.Index < 0 || op.Ref.Index >= len(op.table.ColumnMeta()) {
 		return
 	}
-	meta := op.table.ColumnMeta[op.Ref.Index]
+	meta := op.table.ColumnMeta()[op.Ref.Index]
 	for _, fid := range op.Ref.Path {
 		found := false
 		for _, f := range meta.CompositeFields {
@@ -140,7 +140,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	default:
 		return false, nil
 	}
-	tree := op.table.IndexTrees[op.IndexName]
+	tree := op.table.IndexTree(op.IndexName)
 	if tree == nil {
 		return false, nil
 	}
@@ -170,7 +170,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		if err := checkContext(ctx); err != nil {
 			return true, err
 		}
-		row, rerr := table.RowAt(op.table, rowID)
+		row, rerr := op.table.RowAt(rowID)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
@@ -225,15 +225,15 @@ func (op *IndexScanOperator) Schema() []string {
 	if op.table == nil {
 		return nil
 	}
-	return op.table.Schema
+	return op.table.Schema()
 }
 
 // FindMatchingIndex returns the index metadata if the column is indexed.
-func FindMatchingIndex(tbl *table.Table, column string) (table.IndexMeta, bool) {
-	if tbl == nil {
+func FindMatchingIndex(view table.View, column string) (table.IndexMeta, bool) {
+	if view == nil {
 		return table.IndexMeta{}, false
 	}
-	for _, idx := range tbl.Indexes {
+	for _, idx := range view.Indexes() {
 		if strings.EqualFold(idx.Column, column) {
 			return idx, true
 		}

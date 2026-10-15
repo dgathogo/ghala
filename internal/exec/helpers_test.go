@@ -15,7 +15,7 @@ import (
 func newTestTable(tb testing.TB, schema []string, meta []table.ColumnMeta) *table.Table {
 	tb.Helper()
 	tbl := table.NewTableWithMeta(schema, meta)
-	tbl.RootPageID = 1
+	tbl.SetRootPageID(1)
 	pool, err := buffer.NewPool(storage.NewMemIO(), 64)
 	if err != nil {
 		tb.Fatalf("NewPool: %v", err)
@@ -40,7 +40,7 @@ func newSeededTable(
 	tb.Helper()
 	tbl := newTestTable(tb, schema, meta)
 	if len(rows) > 0 {
-		if _, _, err := table.InsertRows(tbl, rows, nil); err != nil {
+		if _, _, _, err := tbl.InsertRows(rows, nil); err != nil {
 			tb.Fatalf("seed rows: %v", err)
 		}
 	}

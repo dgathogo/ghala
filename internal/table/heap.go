@@ -27,15 +27,9 @@ func (t *Table) Pool() *buffer.Pool {
 	return t.pool
 }
 
-// SetHeapPageIDs records the table's heap page chain, used when restoring a
-// table from disk. The pages are loaded lazily from the pool.
-func (t *Table) SetHeapPageIDs(ids []page.ID) {
-	t.HeapPageIDs = ids
-}
-
 // HeapPageCount returns the number of pages in the heap chain.
 func (t *Table) HeapPageCount() int {
-	return len(t.HeapPageIDs)
+	return len(t.heapPageIDs)
 }
 
 // SetHeapAllocator injects the overflow-page allocator for file-backed tables.
@@ -47,13 +41,13 @@ func (t *Table) SetHeapAllocator(alloc func() (uint32, error)) {
 // the first page of the chain. An existing root page (written by DDL or a prior
 // session) is loaded; a missing one is created and initialized.
 func (t *Table) ensureRoot() error {
-	if len(t.HeapPageIDs) > 0 {
+	if len(t.heapPageIDs) > 0 {
 		return nil
 	}
 	if t.pool == nil {
 		return ErrNoPool
 	}
-	id := page.ID(t.RootPageID)
+	id := page.ID(t.rootPageID)
 	if _, err := t.pool.FetchPage(id); err != nil {
 		f, nerr := t.pool.NewPageWithID(id)
 		if nerr != nil {
@@ -64,7 +58,7 @@ func (t *Table) ensureRoot() error {
 			return ierr
 		}
 	}
-	t.HeapPageIDs = []page.ID{id}
+	t.heapPageIDs = []page.ID{id}
 	return t.pool.UnpinPage(id, true)
 }
 
@@ -93,7 +87,7 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 		}
 	}
 
-	lastID := t.HeapPageIDs[len(t.HeapPageIDs)-1]
+	lastID := t.heapPageIDs[len(t.heapPageIDs)-1]
 	f, err := t.pool.FetchPage(lastID)
 	if err != nil {
 		return nil, touched, err
@@ -132,7 +126,7 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 			sp.SetNextPageID(page.ID(newID))
 			mark(lastID)
 			_ = t.pool.UnpinPage(lastID, true)
-			t.HeapPageIDs = append(t.HeapPageIDs, page.ID(newID))
+			t.heapPageIDs = append(t.heapPageIDs, page.ID(newID))
 			lastID = page.ID(newID)
 			f = nf
 			sp, err = page.WrapSlottedPage(f.Data())
@@ -249,13 +243,13 @@ func (t *Table) DeleteSlot(id page.RowID) error {
 // is exposed so benchmarks and tests can return the chain to a steady state;
 // production code appends through AppendPayloads.
 func (t *Table) ResetHeap() error {
-	if len(t.HeapPageIDs) == 0 {
+	if len(t.heapPageIDs) == 0 {
 		return nil
 	}
 	if t.pool == nil {
 		return ErrNoPool
 	}
-	rootID := t.HeapPageIDs[0]
+	rootID := t.heapPageIDs[0]
 	f, err := t.pool.FetchPage(rootID)
 	if err != nil {
 		return err
@@ -273,7 +267,7 @@ func (t *Table) ResetHeap() error {
 	if err := t.pool.UnpinPage(rootID, true); err != nil {
 		return err
 	}
-	t.HeapPageIDs = t.HeapPageIDs[:1]
+	t.heapPageIDs = t.heapPageIDs[:1]
 	return nil
 }
 
@@ -299,13 +293,16 @@ func (t *Table) SetPageLSN(id page.ID, lsn uint32) error {
 	return t.pool.UnpinPage(id, true)
 }
 
-// PageImage returns a copy of the page's bytes, fetching it from the pool. It
-// is used by the checkpointer and by tests to inspect a page without holding a
-// pin.
+// PageImage returns a copy of the page's bytes, fetching it from the pool. The
+// table read lock is held for the copy so a concurrent writer cannot mutate the
+// page mid-image. It is used by the checkpointer and by tests to inspect a page
+// without holding a pin.
 func (t *Table) PageImage(id page.ID) ([]byte, error) {
 	if t.pool == nil {
 		return nil, ErrNoPool
 	}
+	t.ReadLock()
+	defer t.ReadUnlock()
 	f, err := t.pool.FetchPage(id)
 	if err != nil {
 		return nil, err
@@ -316,4 +313,57 @@ func (t *Table) PageImage(id page.ID) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// RestoreChain walks a heap page chain from the given root, installing the
+// discovered page IDs as this table's chain and validating every slot. A
+// corrupt slot is marked dead and counted in the returned corrupt count so one
+// bad row cannot keep the database from opening; a chain read or parse failure
+// is fatal because continuing would present a truncated table. Startup
+// recovery calls this instead of wrapping slotted pages itself.
+func (t *Table) RestoreChain(rootID uint32) ([]page.ID, int, error) {
+	if t.pool == nil {
+		return nil, 0, ErrNoPool
+	}
+	var ids []page.ID
+	corrupt := 0
+	visited := make(map[page.ID]bool)
+	id := page.ID(rootID)
+	for id != 0 && !visited[id] {
+		visited[id] = true
+		f, err := t.pool.FetchPage(id)
+		if err != nil {
+			return nil, corrupt, fmt.Errorf("read heap page %d: %w", id, err)
+		}
+		sp, err := page.WrapSlottedPage(f.Data())
+		if err != nil {
+			_ = t.pool.UnpinPage(id, false)
+			return nil, corrupt, fmt.Errorf("parse heap page %d: %w", id, err)
+		}
+		ids = append(ids, id)
+
+		dirty := false
+		for s := range sp.SlotCount() {
+			payload, gerr := sp.Get(s)
+			if gerr != nil {
+				continue
+			}
+			if _, derr := t.DecodePayload(payload); derr != nil {
+				// One corrupt slot must not prevent the database from opening,
+				// but the skip is counted so corruption is observable rather
+				// than silent.
+				corrupt++
+				if delErr := sp.Delete(s); delErr == nil {
+					dirty = true
+				}
+			}
+		}
+		next := sp.NextPageID()
+		if err := t.pool.UnpinPage(id, dirty); err != nil {
+			return nil, corrupt, err
+		}
+		id = next
+	}
+	t.heapPageIDs = ids
+	return ids, corrupt, nil
 }

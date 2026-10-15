@@ -28,9 +28,9 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 	// row on insert/update/delete, so per-row growth reallocations add up.
 	leafCap := len(vals)
 	parentCap := 0
-	if len(tbl.ColumnMeta) == len(vals) {
+	if len(tbl.columnMeta) == len(vals) {
 		leafCap = 0
-		for _, cm := range tbl.ColumnMeta {
+		for _, cm := range tbl.columnMeta {
 			if len(cm.CompositeFields) > 0 {
 				leafCap += len(cm.CompositeFields)
 				parentCap++
@@ -46,12 +46,12 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 		parentNulls = make([]bool, 0, parentCap)
 	}
 
-	if len(tbl.ColumnMeta) == len(vals) {
+	if len(tbl.columnMeta) == len(vals) {
 		for i, val := range vals {
-			if i >= len(tbl.ColumnMeta) {
+			if i >= len(tbl.columnMeta) {
 				break
 			}
-			cm := tbl.ColumnMeta[i]
+			cm := tbl.columnMeta[i]
 
 			// Composite columns flatten into one physical leaf per declared field,
 			// in declaration order. A NULL parent contributes NULL leaves plus a
@@ -135,8 +135,16 @@ type RowUndo struct {
 
 // UndoRows reverses a batch of row-level changes in reverse order: an inserted
 // row's slot is marked dead, and an updated or deleted row's prior payload is
-// restored in place. The caller must hold the table write lock.
+// restored in place. The write lock is taken internally; callers never lock.
 func (t *Table) UndoRows(entries []RowUndo) error {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	return t.undoRowsLocked(entries)
+}
+
+// undoRowsLocked is UndoRows without acquiring the table lock; the caller must
+// hold the table write lock.
+func (t *Table) undoRowsLocked(entries []RowUndo) error {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		if e.Inserted {
@@ -155,7 +163,7 @@ func (t *Table) UndoRows(entries []RowUndo) error {
 // indexKeyForValues encodes the index key an index sees for the given row.
 // ok is false for NULL values, which indexes exclude by contract.
 func indexKeyForValues(tbl *Table, cat *catalog.Catalog, idx IndexMeta, row []any) ([]byte, bool, error) {
-	val, meta, err := ResolveIndexedValue(tbl, row, idx.Column, cat)
+	val, meta, err := resolveIndexedValue(tbl, row, idx.Column, cat)
 	if err != nil {
 		return nil, false, err
 	}
@@ -195,17 +203,33 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 
 // InsertRows appends already-evaluated rows to the table's heap chain and
 // inserts their secondary index keys. It first rejects any row that would
-// collide with an existing entry in a unique index. The caller must hold the
-// table write lock. It returns the physical RowID of each inserted row and the
-// IDs of the heap pages touched, so the caller can frame each page for WAL
-// replay.
-func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, error) {
+// collide with an existing entry in a unique index. The write lock is taken
+// internally; callers never lock. It returns the physical RowID of each
+// inserted row, the IDs of the heap pages touched (so the caller can frame
+// each page for WAL replay), and the undo entries that reverse the insert.
+func (t *Table) InsertRows(rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, []RowUndo, error) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	rowIDs, touched, err := insertRowsLocked(t, rows, cat)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	undo := make([]RowUndo, len(rowIDs))
+	for i, id := range rowIDs {
+		undo[i] = RowUndo{RowID: id, Inserted: true}
+	}
+	return rowIDs, touched, undo, nil
+}
+
+// insertRowsLocked is InsertRows without acquiring the table lock; the caller
+// must hold the table write lock.
+func insertRowsLocked(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, error) {
 	for _, r := range rows {
-		for _, idx := range tbl.Indexes {
+		for _, idx := range tbl.indexes {
 			if !idx.IsUnique {
 				continue
 			}
-			tree := tbl.IndexTrees[idx.Name]
+			tree := tbl.indexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
@@ -240,8 +264,8 @@ func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, [
 	}
 
 	for i, row := range rows {
-		for _, idx := range tbl.Indexes {
-			tree := tbl.IndexTrees[idx.Name]
+		for _, idx := range tbl.indexes {
+			tree := tbl.indexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
@@ -263,15 +287,23 @@ func InsertRows(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, [
 // UpdateRows applies cell updates to the rows identified by their physical
 // RowIDs, rewriting the affected slots in place and surgically maintaining
 // secondary index keys. Row identity is stable under update, so keys are
-// updated in place rather than rebuilt. The caller must hold the table write
-// lock. It returns the IDs of the heap pages touched for WAL framing and the
-// prior row images for transaction undo.
-func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+// updated in place rather than rebuilt. The write lock is taken internally;
+// callers never lock. It returns the IDs of the heap pages touched for WAL
+// framing and the prior row images for transaction undo.
+func (t *Table) UpdateRows(cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	return updateRowsLocked(t, cells, cat)
+}
+
+// updateRowsLocked is UpdateRows without acquiring the table lock; the caller
+// must hold the table write lock.
+func updateRowsLocked(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
 	// Group cells by row so each row is decoded, mutated, and re-encoded once.
 	order := make([]page.RowID, 0, len(cells))
 	grouped := make(map[page.RowID][]CellUpdate, len(cells))
 	for _, cu := range cells {
-		if cu.ColIdx >= len(tbl.Schema) {
+		if cu.ColIdx >= len(tbl.schema) {
 			continue
 		}
 		if _, ok := grouped[cu.RowID]; !ok {
@@ -298,8 +330,8 @@ func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID
 			// A partial composite update preserves the leaves not named in the
 			// assignment by merging them over the prior record.
 			var targetMeta ColumnMeta
-			if cu.ColIdx < len(tbl.ColumnMeta) {
-				targetMeta = tbl.ColumnMeta[cu.ColIdx]
+			if cu.ColIdx < len(tbl.columnMeta) {
+				targetMeta = tbl.columnMeta[cu.ColIdx]
 			}
 			if len(targetMeta.CompositeFields) > 0 {
 				oldComp, okOld := newRow[cu.ColIdx].(*composite.Record)
@@ -323,11 +355,11 @@ func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID
 			newRow[cu.ColIdx] = cu.NewVal
 		}
 
-		for _, idx := range tbl.Indexes {
+		for _, idx := range tbl.indexes {
 			if !updateTouchesIndex(tbl, idx, grouped[rowID]) {
 				continue
 			}
-			tree := tbl.IndexTrees[idx.Name]
+			tree := tbl.indexTrees[idx.Name]
 			if tree == nil {
 				continue
 			}
@@ -384,7 +416,7 @@ func UpdateRows(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID
 // that the index is built on.
 func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 	for _, cu := range cells {
-		if cu.ColIdx < len(tbl.Schema) && strings.EqualFold(idx.Column, tbl.Schema[cu.ColIdx]) {
+		if cu.ColIdx < len(tbl.schema) && strings.EqualFold(idx.Column, tbl.schema[cu.ColIdx]) {
 			return true
 		}
 	}
@@ -392,10 +424,18 @@ func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 }
 
 // DeleteRows removes the rows at the given physical RowIDs, marks their slots
-// dead, and rebuilds secondary index trees. The caller must hold the table
-// write lock. It returns the IDs of the heap pages touched for WAL framing and
-// the prior row images for transaction undo.
-func DeleteRows(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+// dead, and rebuilds secondary index trees. The write lock is taken internally;
+// callers never lock. It returns the IDs of the heap pages touched for WAL
+// framing and the prior row images for transaction undo.
+func (t *Table) DeleteRows(rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	return deleteRowsLocked(t, rowIDs, cat)
+}
+
+// deleteRowsLocked is DeleteRows without acquiring the table lock; the caller
+// must hold the table write lock.
+func deleteRowsLocked(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
 	touched := make([]page.ID, 0, len(rowIDs))
 	undo := make([]RowUndo, 0, len(rowIDs))
 	seen := make(map[page.ID]bool, len(rowIDs))
@@ -413,11 +453,11 @@ func DeleteRows(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.I
 			touched = append(touched, rowID.PageID())
 		}
 	}
-	for _, idx := range tbl.Indexes {
-		if tbl.IndexTrees == nil {
+	for _, idx := range tbl.indexes {
+		if tbl.indexTrees == nil {
 			break
 		}
-		if tree, live := tbl.IndexTrees[idx.Name]; live {
+		if tree, live := tbl.indexTrees[idx.Name]; live {
 			if err := rebuildIndexTree(tbl, cat, idx, tree); err != nil {
 				return nil, nil, err
 			}
@@ -427,9 +467,25 @@ func DeleteRows(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.I
 }
 
 // DeleteAll removes every row from the table and resets its index trees to
-// empty chains that keep their head page and allocator. The caller must hold
-// the table write lock. It returns the prior row images for transaction undo.
-func DeleteAll(tbl *Table) ([]RowUndo, error) {
+// empty chains that keep their head page and allocator. The write lock is
+// taken internally; callers never lock. It returns the IDs of the heap pages
+// touched (the whole chain, for WAL framing) and the prior row images for
+// transaction undo.
+func (t *Table) DeleteAll() ([]page.ID, []RowUndo, error) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	undo, err := deleteAllLocked(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	touched := append([]page.ID(nil), t.heapPageIDs...)
+	return touched, undo, nil
+}
+
+// deleteAllLocked is DeleteAll without acquiring the table lock; the caller
+// must hold the table write lock. It returns the prior row images for
+// transaction undo.
+func deleteAllLocked(tbl *Table) ([]RowUndo, error) {
 	iter, err := tbl.scanLocked()
 	if err != nil {
 		return nil, err
@@ -457,9 +513,9 @@ func DeleteAll(tbl *Table) ([]RowUndo, error) {
 	}
 	_ = iter.Close()
 
-	for name := range tbl.IndexTrees {
-		old := tbl.IndexTrees[name]
-		tbl.IndexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
+	for name := range tbl.indexTrees {
+		old := tbl.indexTrees[name]
+		tbl.indexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
 	}
 	return undo, nil
 }

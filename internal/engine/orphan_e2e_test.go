@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for the deferred-reclamation registry:
@@ -63,12 +62,12 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 		t.Fatalf("open 3 failed: %v", err)
 	}
 	defer func() { _ = db3.Close() }()
-	bTbl, err := db3.provider.GetTable("items_b")
+	bTbl, err := db3.provider.GetPhysical("items_b")
 	if err != nil {
 		t.Fatalf("items_b not restored: %v", err)
 	}
-	if table.RowCount(bTbl) != 0 {
-		t.Fatalf("resurrected rows under new table: %d", table.RowCount(bTbl))
+	if bTbl.RowCount() != 0 {
+		t.Fatalf("resurrected rows under new table: %d", bTbl.RowCount())
 	}
 }
 
@@ -90,11 +89,11 @@ func TestOrphans_RollbackDoesNotReusePage(t *testing.T) {
 	if _, err := tx.Exec(ctx, `create table t1 { id = int primary_key }`); err != nil {
 		t.Fatalf("create t1 failed: %v", err)
 	}
-	t1, err := db.provider.GetTable("t1")
+	t1, err := db.provider.GetPhysical("t1")
 	if err != nil {
 		t.Fatalf("t1 missing before rollback: %v", err)
 	}
-	t1Page := t1.RootPageID
+	t1Page := t1.RootPageID()
 
 	if err := tx.Rollback(); err != nil {
 		t.Fatalf("rollback failed: %v", err)
@@ -102,13 +101,13 @@ func TestOrphans_RollbackDoesNotReusePage(t *testing.T) {
 	if _, err := db.Exec(ctx, `create table t2 { id = int primary_key }`); err != nil {
 		t.Fatalf("create t2 failed: %v", err)
 	}
-	t2, err := db.provider.GetTable("t2")
+	t2, err := db.provider.GetPhysical("t2")
 	if err != nil {
 		t.Fatalf("t2 missing: %v", err)
 	}
 
-	if t2.RootPageID <= t1Page {
-		t.Fatalf("page reused after rollback: t1 page %d, t2 page %d", t1Page, t2.RootPageID)
+	if t2.RootPageID() <= t1Page {
+		t.Fatalf("page reused after rollback: t1 page %d, t2 page %d", t1Page, t2.RootPageID())
 	}
 }
 
@@ -128,11 +127,11 @@ func TestOrphans_SweepZeroesDroppedPage(t *testing.T) {
 	if _, err := db.Exec(ctx, `insert items_a [ { id: 1, name: "ghost" } ]`); err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
-	aTbl, err := db.provider.GetTable("items_a")
+	aTbl, err := db.provider.GetPhysical("items_a")
 	if err != nil {
 		t.Fatalf("items_a missing: %v", err)
 	}
-	aPage := aTbl.RootPageID
+	aPage := aTbl.RootPageID()
 	if err := db.Close(); err != nil {
 		t.Fatalf("close 1 failed: %v", err)
 	}

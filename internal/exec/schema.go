@@ -20,15 +20,15 @@ type schemaProvider struct {
 }
 
 func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
-	tbl, err := p.provider.GetTable(name)
+	view, err := p.provider.GetTable(name)
 	if err != nil {
 		return nil, err
 	}
-	cols := make([]prql.Column, len(tbl.Schema))
-	for i, colName := range tbl.Schema {
+	cols := make([]prql.Column, len(view.Schema()))
+	for i, colName := range view.Schema() {
 		var typeID encoding.TypeID
-		if i < len(tbl.ColumnMeta) {
-			typeID = tbl.ColumnMeta[i].TypeID
+		if i < len(view.ColumnMeta()) {
+			typeID = view.ColumnMeta()[i].TypeID
 		}
 		cols[i] = irColumn(colName, typeID, 0, p.cat)
 	}

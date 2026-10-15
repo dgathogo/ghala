@@ -28,7 +28,7 @@ func serializeThenDecode(t *testing.T, tbl *Table, values []any) ([]any, []bool,
 
 	var leafTypes []encoding.TypeID
 	parentCount := 0
-	for _, cm := range tbl.ColumnMeta {
+	for _, cm := range tbl.ColumnMeta() {
 		if len(cm.CompositeFields) > 0 {
 			for _, f := range cm.CompositeFields {
 				leafTypes = append(leafTypes, f.TypeID)

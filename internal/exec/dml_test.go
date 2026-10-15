@@ -74,11 +74,11 @@ func TestDMLInsert(t *testing.T) {
 		t.Errorf("expected 1 inserted row, got %d", count)
 	}
 
-	tbl, _ := cat.GetTable("users")
-	if table.RowCount(tbl) != 5 {
-		t.Fatalf("expected 5 rows in users, got %d", table.RowCount(tbl))
+	tbl, _ := cat.GetPhysical("users")
+	if tbl.RowCount() != 5 {
+		t.Fatalf("expected 5 rows in users, got %d", tbl.RowCount())
 	}
-	rows, err := table.Scan(tbl)
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan users: %v", err)
 	}
@@ -103,8 +103,8 @@ func TestDMLUpdate(t *testing.T) {
 		t.Errorf("expected 1 updated row, got %d", count)
 	}
 
-	tbl, _ := cat.GetTable("users")
-	rows, err := table.Scan(tbl)
+	tbl, _ := cat.GetPhysical("users")
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan users: %v", err)
 	}
@@ -129,11 +129,11 @@ func TestDMLDelete(t *testing.T) {
 		t.Errorf("expected 1 deleted row, got %d", count)
 	}
 
-	tbl, _ := cat.GetTable("users")
-	if table.RowCount(tbl) != 3 {
-		t.Fatalf("expected 3 rows after delete, got %d", table.RowCount(tbl))
+	tbl, _ := cat.GetPhysical("users")
+	if tbl.RowCount() != 3 {
+		t.Fatalf("expected 3 rows after delete, got %d", tbl.RowCount())
 	}
-	rows, err := table.Scan(tbl)
+	rows, err := table.ScanAll(tbl)
 	if err != nil {
 		t.Fatalf("scan users: %v", err)
 	}
@@ -153,9 +153,9 @@ func TestDMLDelete(t *testing.T) {
 		t.Errorf("expected 3 deleted rows, got %d", countAll)
 	}
 
-	tblOrders, _ := cat.GetTable("orders")
-	if table.RowCount(tblOrders) != 0 {
-		t.Errorf("expected 0 rows in orders after delete all, got %d", table.RowCount(tblOrders))
+	tblOrders, _ := cat.GetPhysical("orders")
+	if tblOrders.RowCount() != 0 {
+		t.Errorf("expected 0 rows in orders after delete all, got %d", tblOrders.RowCount())
 	}
 }
 

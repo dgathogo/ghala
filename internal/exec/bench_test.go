@@ -78,7 +78,7 @@ func BenchmarkDMLInsert(b *testing.B) {
 	query := `insert users [ { id = 10, name = "Jack", age = 30, status = "active", location.zip = 94105 } ]`
 	stmt := compileDML(b, cat, nil, query)
 
-	tbl, err := cat.GetTable("users")
+	tbl, err := cat.GetPhysical("users")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -427,14 +427,13 @@ func benchRangeTable(b *testing.B, rows int) *table.Table {
 		nextID++
 		return id, nil
 	})
-	tbl.Indexes = append(tbl.Indexes, table.IndexMeta{Name: "idx_age", Column: "age"})
-	tbl.IndexTrees["idx_age"] = tree
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age"}, tree)
 
 	vals := make([][]any, rows)
 	for i := range rows {
 		vals[i] = []any{int64(i)}
 	}
-	if _, _, err := table.InsertRows(tbl, vals, nil); err != nil {
+	if _, _, _, err := tbl.InsertRows(vals, nil); err != nil {
 		b.Fatalf("seed rows: %v", err)
 	}
 	return tbl
@@ -468,7 +467,7 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			tbl := benchRangeTable(b, rows)
 			if !tc.viaTree {
 				// No registered tree: the operator falls back to the scan.
-				delete(tbl.IndexTrees, "idx_age")
+				tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age"}, nil)
 			}
 			threshold := int64(rows) * int64(100-tc.selectivity) / 100
 			op := NewIndexScanOperator(

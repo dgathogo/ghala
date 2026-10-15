@@ -41,7 +41,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	}
 
 	t.Run("leaf path resolves value and typed meta", func(t *testing.T) {
-		val, meta, err := table.ResolveIndexedValue(tbl, []any{int64(1), cv}, "location.zip", cat)
+		val, meta, err := tbl.ResolveIndexedValue([]any{int64(1), cv}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -54,7 +54,7 @@ func TestResolveIndexedValue_LeafPath(t *testing.T) {
 	})
 
 	t.Run("null parent excludes the leaf", func(t *testing.T) {
-		val, _, err := table.ResolveIndexedValue(tbl, []any{int64(1), nil}, "location.zip", cat)
+		val, _, err := tbl.ResolveIndexedValue([]any{int64(1), nil}, "location.zip", cat)
 		if err != nil {
 			t.Fatalf("resolve failed: %v", err)
 		}
@@ -95,7 +95,7 @@ func TestDDLExecutor_CreateIndexBuildsOverRows(t *testing.T) {
 		t.Fatalf("create index failed: %v", err)
 	}
 
-	tree := tableData.IndexTrees["idx_email"]
+	tree := tableData.IndexTree("idx_email")
 	if tree == nil {
 		t.Fatal("index tree not registered")
 	}
@@ -141,7 +141,7 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 	if err := ddl.Execute(stmt); !errors.Is(err, ErrConstraintViolation) {
 		t.Fatalf("expected constraint violation, got %v", err)
 	}
-	if _, ok := tableData.IndexTrees["idx_email"]; ok {
+	if tableData.IndexTree("idx_email") != nil {
 		t.Fatal("failed build left a runtime tree behind")
 	}
 	if _, ok := cat.GetIndexByName("idx_email"); ok {
@@ -185,7 +185,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	if err := ddl.Execute(idxStmt); err != nil {
 		t.Fatalf("create index failed: %v", err)
 	}
-	tree := tableData.IndexTrees["idx_email"]
+	tree := tableData.IndexTree("idx_email")
 	if tree == nil {
 		t.Fatal("index tree missing")
 	}
@@ -199,7 +199,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	if _, err := dml.Execute(fresh); err != nil {
 		t.Fatalf("insert of new key failed: %v", err)
 	}
-	if got := tableData.IndexTrees["idx_email"].Count(); got != 3 {
+	if got := tableData.IndexTree("idx_email").Count(); got != 3 {
 		t.Fatalf("tree holds %d entries after insert, want 3", got)
 	}
 
@@ -215,7 +215,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	if _, err := dml.Execute(conflict); err != nil {
 		t.Fatalf("update onto freed key failed: %v", err)
 	}
-	if got := tableData.IndexTrees["idx_email"].Count(); got != 2 {
+	if got := tableData.IndexTree("idx_email").Count(); got != 2 {
 		t.Fatalf("tree holds %d entries after delete+update, want 2", got)
 	}
 }
