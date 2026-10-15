@@ -316,6 +316,13 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		}
 		db.provider.mu.RUnlock()
 	}
+	// Durability tripwire: the pool must never write a page image whose WAL
+	// frame is not yet fsynced. With the gate active, a flush or eviction of an
+	// undurable page fails loudly instead of silently persisting uncommitted
+	// rows.
+	if pool != nil && walWriter != nil {
+		pool.SetDurableLSNProvider(walWriter.DurableLSN)
+	}
 	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
 
@@ -340,6 +347,11 @@ type Database struct {
 	closed       bool
 	connCount    atomic.Int64
 	nextTxID     atomic.Uint32
+
+	// activeTxs counts open write transactions. While it is non-zero, the
+	// checkpointer must not run: a checkpoint copies live pool images, and a
+	// page mutated by the open transaction holds uncommitted rows.
+	activeTxs atomic.Int64
 
 	// header points at the Page 0 header whose NextUserPageID watermark the
 	// checkpointer persists at every checkpoint. nil for :memory: databases.
@@ -398,10 +410,17 @@ func (db *Database) Close() error {
 	db.closed = true
 
 	if db.checkpointer != nil {
-		if ran, _ := db.checkpointer.MaybeCheckpoint(true); ran {
-			db.sweepOrphans()
+		if db.activeTxs.Load() > 0 {
+			// Shutdown with an open transaction: skip the checkpoint so
+			// uncommitted pages never reach the base file. Committed data
+			// remains in the WAL for replay at the next open.
+			db.checkpointer.Close()
+		} else {
+			if ran, _ := db.checkpointer.MaybeCheckpoint(true); ran {
+				db.sweepOrphans()
+			}
+			db.checkpointer.Close()
 		}
-		db.checkpointer.Close()
 	}
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
@@ -512,6 +531,12 @@ func (db *Database) allocateUserPage() uint32 {
 // persisted CheckpointLSN.
 func (db *Database) maybeCheckpointSweep(force bool) {
 	if db.checkpointer == nil {
+		return
+	}
+	if db.activeTxs.Load() > 0 {
+		// An open transaction's pages hold uncommitted rows; a checkpoint
+		// copies live pool images and would persist them. Skip; the next
+		// sweep after the transaction closes runs instead.
 		return
 	}
 	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {

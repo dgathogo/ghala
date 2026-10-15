@@ -35,6 +35,12 @@ type DMLExecutor struct {
 	// transaction can reverse them on rollback without disturbing rows written
 	// by other transactions.
 	Undo []table.RowUndo
+
+	// Touched collects the heap pages the statement modified, so the enclosing
+	// transaction can pin them in the buffer pool until commit or rollback:
+	// pinned frames cannot be evicted, so uncommitted rows cannot reach the
+	// base file ahead of the commit mark.
+	Touched []page.ID
 }
 
 // NewDMLExecutor creates a DMLExecutor.
@@ -263,6 +269,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 	inserted := int64(len(newRows))
 	e.Undo = append(e.Undo, undo...)
+	e.Touched = append(e.Touched, touched...)
 
 	if e.WALWriter != nil {
 		if err := e.framePages(view, touched); err != nil {
@@ -362,6 +369,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		return 0, err
 	}
 	e.Undo = append(e.Undo, undo...)
+	e.Touched = append(e.Touched, touched...)
 
 	if e.WALWriter != nil {
 		if err := e.framePages(view, touched); err != nil {
@@ -393,6 +401,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 			return 0, err
 		}
 		e.Undo = append(e.Undo, undo...)
+		e.Touched = append(e.Touched, touched...)
 		if e.WALWriter != nil {
 			if err := e.framePages(view, touched); err != nil {
 				return 0, err
@@ -439,6 +448,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 		return 0, err
 	}
 	e.Undo = append(e.Undo, undo...)
+	e.Touched = append(e.Touched, touched...)
 
 	if e.WALWriter != nil {
 		if err := e.framePages(view, touched); err != nil {

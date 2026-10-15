@@ -97,6 +97,19 @@ func (p *Pool) ResidentCount() int {
 	return len(p.pageTable)
 }
 
+// PinCount returns the number of outstanding pins on the frame caching id.
+// It returns ErrPageNotInPool if id is not resident.
+func (p *Pool) PinCount(id page.ID) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	fid, ok := p.pageTable[id]
+	if !ok {
+		return 0, ErrPageNotInPool
+	}
+	return p.frames[fid].PinCount(), nil
+}
+
 // FetchPage returns the frame caching id, reading it from storage if it is not
 // already resident. The returned frame is pinned; the caller must release it
 // with UnpinPage. If every frame is pinned and id is not resident, ErrNoVictim
@@ -299,8 +312,16 @@ func (p *Pool) flushFrame(f *Frame) error {
 	if !f.IsDirty() {
 		return nil
 	}
-	if p.durableLSN != nil && f.LSN() > p.durableLSN() {
-		return ErrWALNotDurable
+	if p.durableLSN != nil {
+		// Two refusals guard the write-ahead invariant. First, a dirty frame
+		// whose LSN was never stamped (LSN 0) is a mutation whose WAL frame
+		// does not exist yet: persisting it would put uncommitted rows on the
+		// base file. Second, a stamped LSN beyond the durable WAL LSN means
+		// the frame's WAL record is not fsynced. Both must stay in the pool
+		// until the WAL covers them.
+		if lsn := f.LSN(); lsn == 0 || lsn > p.durableLSN() {
+			return ErrWALNotDurable
+		}
 	}
 	if err := p.io.WritePage(f.PageID(), f.Data()); err != nil {
 		return err

@@ -400,6 +400,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				}
 			})
 		}
+		if currentTx != nil && len(dml.Touched) > 0 {
+			currentTx.pinPages(dml.Touched)
+		}
 
 		db.maybeCheckpointSweep(false)
 		return res, nil
@@ -433,6 +436,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				}
 			})
 		}
+		if currentTx != nil && len(dml.Touched) > 0 {
+			currentTx.pinPages(dml.Touched)
+		}
 		db.maybeCheckpointSweep(false)
 		return res, nil
 
@@ -465,6 +471,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 				}
 			})
 		}
+		if currentTx != nil && len(dml.Touched) > 0 {
+			currentTx.pinPages(dml.Touched)
+		}
 		db.maybeCheckpointSweep(false)
 		return res, nil
 
@@ -474,6 +483,12 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			db.mu.Lock()
 			defer db.mu.Unlock()
 			if db.checkpointer != nil {
+				if db.activeTxs.Load() > 0 {
+					// An open transaction's pages hold uncommitted rows; a
+					// checkpoint would persist them. Skip; a later checkpoint
+					// after the transaction closes covers the durable state.
+					return 0, nil
+				}
 				if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
 					return 0, err
 				}
@@ -549,9 +564,11 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 		txnCtx = t
 		txID = t.TxID()
 	}
-	return &Tx{
+	tx := &Tx{
 		db:   db,
 		txID: txID,
 		txn:  txnCtx,
-	}, nil
+	}
+	db.activeTxs.Add(1)
+	return tx, nil
 }

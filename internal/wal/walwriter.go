@@ -30,11 +30,12 @@ var ErrWALClosed = errors.New("WAL writer is closed")
 // durability guarantee: a transaction is committed if and only if a Commit Mark (FrameTypeCommitMark)
 // frame is written and flushed with fsync.
 type Writer struct {
-	mu     sync.Mutex
-	file   *os.File
-	lsn    uint32
-	offset int64
-	closed bool
+	mu      sync.Mutex
+	file    *os.File
+	lsn     uint32
+	durable uint32 // highest LSN known to be fsynced
+	offset  int64
+	closed  bool
 }
 
 // OpenWriter opens or creates a WAL file for append-only frame writes.
@@ -81,6 +82,9 @@ func OpenWriter(path string) (*Writer, error) {
 		w.offset = fi.Size()
 	}
 	w.lsn = rec.MaxLSN()
+	// Every frame surviving the open was fsynced by the previous session (torn
+	// tails are truncated above), so the recovered maximum is durable.
+	w.durable = w.lsn
 
 	return w, nil
 }
@@ -90,6 +94,16 @@ func (w *Writer) LSN() uint32 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.lsn
+}
+
+// DurableLSN returns the highest LSN known to be fsynced. Appending frames
+// does not advance it; Sync and Commit do, because both fsync the file. The
+// buffer pool's flush gate compares page LSNs against this value so no page
+// image reaches storage ahead of its WAL frame.
+func (w *Writer) DurableLSN() uint32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.durable
 }
 
 // Offset returns the current write offset in bytes.
@@ -185,6 +199,7 @@ func (w *Writer) Commit(txID uint32) error {
 	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("fsync WAL on commit: %w", err)
 	}
+	w.durable = w.lsn
 
 	return nil
 }
@@ -241,6 +256,7 @@ func (w *Writer) Truncate(offset int64) error {
 	w.offset = offset
 	if offset == 0 {
 		w.lsn = 0
+		w.durable = 0
 		return nil
 	}
 
@@ -249,6 +265,7 @@ func (w *Writer) Truncate(offset int64) error {
 		rec := AnalyzeWAL(buf)
 		w.lsn = rec.MaxLSN()
 	}
+	w.durable = w.lsn
 
 	return nil
 }
@@ -265,6 +282,7 @@ func (w *Writer) Sync() error {
 	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("fsync WAL: %w", err)
 	}
+	w.durable = w.lsn
 	return nil
 }
 

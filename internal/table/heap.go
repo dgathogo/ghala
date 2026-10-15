@@ -272,8 +272,10 @@ func (t *Table) ResetHeap() error {
 }
 
 // SetPageLSN stamps the log sequence number of the last change to a heap page
-// into the page header. The checkpointer uses the stamped LSN as a replay
-// barrier, so every WAL-framed page must carry the LSN of its frame.
+// into the page header and onto the cached frame. The checkpointer uses the
+// header LSN as a replay barrier, and the pool's flush gate compares the frame
+// LSN against the durable WAL LSN, so every WAL-framed page must carry the LSN
+// of its frame in both places.
 func (t *Table) SetPageLSN(id page.ID, lsn uint32) error {
 	if t.pool == nil {
 		return ErrNoPool
@@ -290,6 +292,7 @@ func (t *Table) SetPageLSN(id page.ID, lsn uint32) error {
 		return err
 	}
 	sp.SetPageLSN(lsn)
+	f.SetLSN(lsn)
 	return t.pool.UnpinPage(id, true)
 }
 

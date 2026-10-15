@@ -5,15 +5,24 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
 // Tx represents an active engine transaction.
 type Tx struct {
-	mu         sync.Mutex
-	db         *Database
-	txID       uint32
-	txn        *txn.Transaction
+	mu   sync.Mutex
+	db   *Database
+	txID uint32
+	txn  *txn.Transaction
+
+	// pinned counts the pins this transaction holds on buffer-pool frames for
+	// pages its statements touched. Pinned frames cannot be evicted, so
+	// uncommitted rows cannot reach the base file before the commit mark is
+	// durable. Guarded by mu: every accessor runs inside Exec, Commit, or
+	// Rollback, which hold it.
+	pinned map[page.ID]int
+
 	onRollback []func()
 	onCommit   []func()
 	closed     bool
@@ -22,6 +31,42 @@ type Tx struct {
 // TxID returns the transaction ID.
 func (tx *Tx) TxID() uint32 {
 	return tx.txID
+}
+
+// pinPages pins every named page in the buffer pool for the remainder of the
+// transaction. A failed pin means the page is not resident; a non-resident
+// page cannot be evicted or written back, so skipping it keeps the invariant
+// (uncommitted data never reaches storage) while avoiding a spurious error.
+// The caller must hold tx.mu.
+func (tx *Tx) pinPages(ids []page.ID) {
+	if tx.db.pool == nil {
+		return
+	}
+	if tx.pinned == nil {
+		tx.pinned = make(map[page.ID]int)
+	}
+	for _, id := range ids {
+		if tx.pinned[id] > 0 {
+			continue // one pin per page keeps it resident for the transaction
+		}
+		if _, err := tx.db.pool.FetchPage(id); err != nil {
+			continue
+		}
+		tx.pinned[id] = 1
+	}
+}
+
+// unpinPages releases every pin the transaction holds. The caller must hold
+// tx.mu.
+func (tx *Tx) unpinPages() {
+	if tx.db.pool == nil || len(tx.pinned) == 0 {
+		tx.pinned = nil
+		return
+	}
+	for id := range tx.pinned {
+		_ = tx.db.pool.UnpinPage(id, false)
+	}
+	tx.pinned = nil
 }
 
 // Commit commits the transaction and persists changes to WAL.
@@ -48,6 +93,11 @@ func (tx *Tx) Commit() error {
 	}
 	tx.onCommit = nil
 	tx.onRollback = nil
+
+	// The commit mark is durable, so the touched pages' WAL frames are covered
+	// and the pool may flush or evict them again.
+	tx.unpinPages()
+	tx.db.activeTxs.Add(-1)
 	return nil
 }
 
@@ -69,6 +119,9 @@ func (tx *Tx) Rollback() error {
 		v()
 	}
 	tx.onRollback = nil
+
+	tx.unpinPages()
+	tx.db.activeTxs.Add(-1)
 
 	return nil
 }
