@@ -58,6 +58,17 @@ var (
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.
 	ErrDatabaseLocked = engine.ErrDatabaseLocked
+
+	// ErrTransactionActive indicates an admin `begin` while a transaction is
+	// already open on the session.
+	ErrTransactionActive = engine.ErrTransactionActive
+
+	// ErrNoTransaction indicates an admin `commit` or `rollback` without an
+	// open transaction on the session.
+	ErrNoTransaction = engine.ErrNoTransaction
+
+	// ErrUnsupportedAdminStmt indicates an unrecognized admin statement kind.
+	ErrUnsupportedAdminStmt = engine.ErrUnsupportedAdminStmt
 )
 
 // Open opens a Zenith database handle via database/sql.

@@ -21,7 +21,7 @@ var (
 	ErrTableNotFound = errors.New("zenithdb: table not found")
 
 	// ErrColumnNotFound indicates a reference to an undefined column or struct field.
-	ErrColumnNotFound = errors.New("zenithdb: column not found")
+	ErrColumnNotFound = exec.ErrColumnNotFound
 
 	// ErrTypeMismatch indicates an expression or value type mismatch.
 	ErrTypeMismatch = exec.ErrTypeMismatch
@@ -60,6 +60,19 @@ var (
 	// transaction ended or a new statement ran in the same transaction. The
 	// stream must not be read further; Close is still safe.
 	ErrRowsInvalidated = errors.New("zenithdb: rows invalidated")
+
+	// ErrTransactionActive indicates an admin `begin` while a transaction is
+	// already open on the session.
+	ErrTransactionActive = errors.New("zenithdb: transaction already active")
+
+	// ErrNoTransaction indicates an admin `commit` or `rollback` without an
+	// open transaction on the session.
+	ErrNoTransaction = errors.New("zenithdb: no active transaction")
+
+	// ErrUnsupportedAdminStmt indicates an unrecognized admin statement kind.
+	// The parser only emits the known kinds, so this guards the dispatch's
+	// default case.
+	ErrUnsupportedAdminStmt = errors.New("zenithdb: unsupported admin statement")
 
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.

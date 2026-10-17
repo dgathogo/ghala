@@ -26,6 +26,11 @@ var ErrInvalidEnumLabel = errors.New("zenithdb: invalid enum label")
 // the boundary gate for abstract types that have no concrete storage encoding.
 var ErrUnimplemented = errors.New("zenithdb: not implemented")
 
+// ErrColumnNotFound indicates a DML reference to a column the target table
+// does not declare. Owned here so the statement executors and the engine
+// re-export keep a single sentinel identity.
+var ErrColumnNotFound = errors.New("zenithdb: column not found")
+
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {
 	RowID  page.RowID

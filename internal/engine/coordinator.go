@@ -447,7 +447,7 @@ func (db *Database) executeSingleStmt(
 
 		case "begin":
 			if currentTx != nil {
-				return 0, errors.New("transaction already active")
+				return 0, ErrTransactionActive
 			}
 			// Gate ownership transfers to the transaction on success: the tx
 			// releases it at Commit/Rollback. db.mu is unlocked explicitly so
@@ -467,7 +467,7 @@ func (db *Database) executeSingleStmt(
 
 		case "commit":
 			if currentTx == nil {
-				return 0, errors.New("no active transaction to commit")
+				return 0, ErrNoTransaction
 			}
 			err := currentTx.Commit()
 			if activeTx != nil {
@@ -477,7 +477,7 @@ func (db *Database) executeSingleStmt(
 
 		case "rollback":
 			if currentTx == nil {
-				return 0, errors.New("no active transaction to rollback")
+				return 0, ErrNoTransaction
 			}
 			err := currentTx.Rollback()
 			if activeTx != nil {
@@ -486,7 +486,7 @@ func (db *Database) executeSingleStmt(
 			return 0, err
 
 		default:
-			return 0, errors.New("unsupported admin statement")
+			return 0, ErrUnsupportedAdminStmt
 		}
 
 	default:

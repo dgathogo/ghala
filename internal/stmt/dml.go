@@ -134,7 +134,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				}
 			}
 			if parentIdx == -1 {
-				return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
+				return 0, fmt.Errorf("%w: column %q not found in table %q", exec.ErrColumnNotFound, colName, stmt.Table)
 			}
 
 			var meta table.ColumnMeta
@@ -165,7 +165,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			continue
 		}
 
-		return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
+		return 0, fmt.Errorf("%w: column %q not found in table %q", exec.ErrColumnNotFound, colName, stmt.Table)
 	}
 
 	evalCtx := &exec.EvalContext{Params: params}
@@ -297,7 +297,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	// Validate target column names
 	for _, assign := range stmt.Assignments {
 		if !columnExists(view.Schema(), assign.Name) {
-			return 0, fmt.Errorf("column %q not found in table %q", assign.Name, p.Source)
+			return 0, fmt.Errorf("%w: column %q not found in table %q", exec.ErrColumnNotFound, assign.Name, p.Source)
 		}
 	}
 
