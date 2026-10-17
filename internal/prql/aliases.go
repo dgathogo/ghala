@@ -93,9 +93,11 @@ const (
 
 // Sentinel errors re-exported from sema for backend callers.
 var (
-	ErrUnimplemented   = sema.ErrUnimplemented
-	ErrEnumMemberLimit = sema.ErrEnumMemberLimit
-	ErrUnknownField    = sema.ErrUnknownField
-	ErrFieldNotFound   = sema.ErrFieldNotFound
-	ErrColumnNotFound  = sema.ErrColumnNotFound
+	ErrUnimplemented         = sema.ErrUnimplemented
+	ErrEnumMemberLimit       = sema.ErrEnumMemberLimit
+	ErrEnumValueOutOfRange   = sema.ErrEnumValueOutOfRange
+	ErrUnknownField          = sema.ErrUnknownField
+	ErrFieldNotFound         = sema.ErrFieldNotFound
+	ErrColumnNotFound        = sema.ErrColumnNotFound
+	ErrUnsupportedColumnType = sema.ErrUnsupportedColumnType
 )

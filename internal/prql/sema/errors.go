@@ -57,4 +57,10 @@ var (
 
 	// ErrInvalidQualifier indicates a `this`/`that` qualifier used outside its scope.
 	ErrInvalidQualifier = errors.New("sema: invalid qualifier")
+
+	// ErrUnsupportedColumnType indicates a type expression that cannot be a
+	// column type: arrays, tuples, and function types have no column
+	// encoding. The message names the supported alternative (a json column
+	// for arrays; a declared composite type for tuples).
+	ErrUnsupportedColumnType = errors.New("sema: unsupported column type")
 )

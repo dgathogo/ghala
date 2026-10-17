@@ -86,6 +86,8 @@ func irTypeOf(id encoding.TypeID, cat *catalog.Catalog) prql.Type {
 		return prql.TypeTimestamp
 	case encoding.TypeDate:
 		return prql.TypeDate
+	case encoding.TypeTime:
+		return prql.TypeTime
 	}
 	if cat != nil {
 		if _, ok := cat.GetEnumTypeByID(id); ok {

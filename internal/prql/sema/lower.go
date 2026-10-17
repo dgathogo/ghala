@@ -98,25 +98,64 @@ func lowerCreateType(st *ast.CreateTypeStmt) (ir.Statement, error) {
 	if !st.Create {
 		return nil, unimplemented("bare type declarations")
 	}
-	return &ir.CreateTypeStmt{Name: st.Name, Fields: lowerTypeFields(st.Type)}, nil
+	fields, err := lowerTypeFields(st.Type)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.CreateTypeStmt{Name: st.Name, Fields: fields}, nil
 }
 
 // lowerTypeFields resolves the fields of a composite type body. A body that is
-// not a tuple type has no fields.
-func lowerTypeFields(typ ast.TypeExpr) []ir.TypeField {
+// not a tuple type has no fields. Each field's type is gated: arrays, tuples,
+// and function types are not column types.
+func lowerTypeFields(typ ast.TypeExpr) ([]ir.TypeField, error) {
 	tup, ok := typ.(*ast.TupleType)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	fields := make([]ir.TypeField, len(tup.Fields))
 	for i, f := range tup.Fields {
+		t, typeName, err := columnTypeName(f.Name, f.Type)
+		if err != nil {
+			return nil, err
+		}
 		fields[i] = ir.TypeField{
 			Name:     f.Name,
-			Type:     resolveTypeName(f.Type),
-			TypeName: typeNameOf(f.Type),
+			Type:     t,
+			TypeName: typeName,
 		}
 	}
-	return fields
+	return fields, nil
+}
+
+// columnTypeName resolves a column or composite-field type expression. Array,
+// tuple, and function types are rejected with ErrUnsupportedColumnType and a
+// message naming the supported alternative; a named type resolves through the
+// registry (declared user types cross as TypeUnknown + name for the backend
+// to resolve by identity).
+func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
+	switch typ.(type) {
+	case *ast.ArrayType:
+		return ir.TypeUnknown, "", fmt.Errorf(
+			"%w: column %q is an array; arrays are not supported as column types, use a json column",
+			ErrUnsupportedColumnType,
+			column,
+		)
+	case *ast.TupleType:
+		return ir.TypeUnknown, "", fmt.Errorf(
+			"%w: column %q is a tuple; declare a composite type with `create type` and use it by name",
+			ErrUnsupportedColumnType,
+			column,
+		)
+	case *ast.FuncType:
+		return ir.TypeUnknown, "", fmt.Errorf(
+			"%w: column %q is a function type; functions are not column types",
+			ErrUnsupportedColumnType,
+			column,
+		)
+	default:
+		return resolveTypeName(typ), typeNameOf(typ), nil
+	}
 }
 
 // maxEnumMembers is the hard bound on enum size. Enum values are stored as
@@ -153,10 +192,14 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 	cols := make([]ir.ColumnDef, len(st.Columns))
 	for i, c := range st.Columns {
+		typ, typeName, err := columnTypeName(c.Name, c.Type)
+		if err != nil {
+			return nil, err
+		}
 		cols[i] = ir.ColumnDef{
 			Name:       c.Name,
-			Type:       resolveTypeName(c.Type),
-			TypeName:   typeNameOf(c.Type),
+			Type:       typ,
+			TypeName:   typeName,
 			PrimaryKey: c.PrimaryKey,
 			NotNull:    c.NotNull,
 			Unique:     c.Unique,
