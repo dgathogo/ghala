@@ -22,6 +22,7 @@ linters:
     - usestdlibvars
 
     # Quality & Reliability
+    - depguard
     - errorlint
     - misspell
     - nilerr
@@ -41,6 +42,67 @@ linters:
         - G104 # Duplicate of errcheck
         - G115 # Integer overflow conversion (false positives on binary serialization)
         - G304 # File path provided as variable
+    depguard:
+      rules:
+        frontend-storage-free:
+          files:
+            - "**/internal/prql/**"
+          deny:
+            - pkg: github.com/dgathogo/zenithdb/internal/catalog
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/encoding
+              desc: "use ir.Type; map to encoding.TypeID at the exec boundary"
+            - pkg: github.com/dgathogo/zenithdb/internal/page
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/storage
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/wal
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/index
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/buffer
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/table
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/composite
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/telemetry
+              desc: "the language front-end must not depend on storage"
+            - pkg: github.com/dgathogo/zenithdb/internal/exec
+              desc: "the language front-end must not depend on the backend"
+            - pkg: github.com/dgathogo/zenithdb/internal/stmt
+              desc: "the language front-end must not depend on the backend"
+            - pkg: github.com/dgathogo/zenithdb/internal/engine
+              desc: "the language front-end must not depend on the backend"
+            - pkg: github.com/dgathogo/zenithdb/internal/driver
+              desc: "the language front-end must not depend on the backend"
+        backend-seam:
+          files:
+            - "**/internal/exec/**"
+            - "**/internal/stmt/**"
+            - "**/internal/engine/**"
+            - "**/internal/driver/**"
+            - "**/internal/table/**"
+            - "**/internal/catalog/**"
+            - "**/internal/index/**"
+            - "**/internal/buffer/**"
+            - "**/internal/storage/**"
+            - "**/internal/wal/**"
+            - "**/internal/page/**"
+            - "**/internal/encoding/**"
+            - "**/internal/telemetry/**"
+            - "**/internal/composite/**"
+          deny:
+            - pkg: github.com/dgathogo/zenithdb/internal/prql/ast
+              desc: "the backend consumes the prql facade, not the AST"
+            - pkg: github.com/dgathogo/zenithdb/internal/prql/lexer
+              desc: "the backend consumes the prql facade, not the lexer"
+            - pkg: github.com/dgathogo/zenithdb/internal/prql/parser
+              desc: "the backend consumes the prql facade, not the parser"
+            - pkg: github.com/dgathogo/zenithdb/internal/prql/sema
+              desc: "the backend consumes the prql facade, not sema"
+            - pkg: github.com/dgathogo/zenithdb/internal/prql/ir
+              desc: "the backend consumes the prql facade; ir types are re-exported there"
     misspell:
       locale: US
     sloglint:
