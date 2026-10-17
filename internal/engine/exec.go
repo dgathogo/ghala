@@ -129,6 +129,16 @@ func evictStmtCacheLocked[T any](cache *map[string]T) {
 
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
 func (db *Database) Query(ctx context.Context, query string, params ...any) (exec.Operator, error) {
+	return db.query(ctx, query, params, true)
+}
+
+// query builds and initializes a query plan. When holdGate is true the plan
+// runs under the shared read gate — released when the plan is closed or
+// exhausted — so a reader never observes a concurrent writer's uncommitted
+// rows. Callers executing inside a transaction that already holds the gate
+// exclusively pass holdGate=false; taking the shared lock again would
+// deadlock.
+func (db *Database) query(ctx context.Context, query string, params []any, holdGate bool) (exec.Operator, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
@@ -147,6 +157,15 @@ func (db *Database) Query(ctx context.Context, query string, params ...any) (exe
 	plan, err := exec.BuildPlan(p, db.provider, params)
 	if err != nil {
 		return nil, err
+	}
+
+	if holdGate {
+		release := db.gate.acquireRead()
+		if err := plan.Init(ctx); err != nil {
+			release()
+			return nil, err
+		}
+		return &gatedPlan{Operator: plan, release: release}, nil
 	}
 
 	if err := plan.Init(ctx); err != nil {
@@ -207,6 +226,29 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 	if activeTx != nil && *activeTx != nil {
 		currentTx = *activeTx
 		txID = currentTx.txID
+	}
+
+	// Writers take the exclusive gate for the statement's duration. An open
+	// transaction already holds it from BeginTx — re-acquiring would deadlock —
+	// so only autocommit mutations acquire here. The admin begin statement
+	// acquires inside its own case because gate ownership transfers to the new
+	// transaction instead of being released at statement end. The gate is
+	// taken before db.mu everywhere, keeping the lock order gate → db.mu →
+	// table → pool.
+	if currentTx == nil {
+		needsGate := false
+		switch stmt.(type) {
+		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
+			*prql.CreateIndexStmt, *prql.DropStmt, *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+			needsGate = true
+		}
+		if needsGate {
+			release, gerr := db.gate.acquireWrite(db.busyTimeout)
+			if gerr != nil {
+				return 0, gerr
+			}
+			defer release()
+		}
 	}
 
 	switch s := stmt.(type) {
@@ -508,18 +550,28 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			return 0, nil
 
 		case "begin":
-			db.mu.Lock()
-			defer db.mu.Unlock()
 			if currentTx != nil {
 				return 0, errors.New("transaction already active")
 			}
+			// Gate ownership transfers to the transaction on success: the tx
+			// releases it at Commit/Rollback. On any failure the gate is
+			// released here. db.mu is unlocked explicitly so the deferred
+			// release of the enclosing statement cannot double-release.
+			release, gerr := db.gate.acquireWrite(db.busyTimeout)
+			if gerr != nil {
+				return 0, gerr
+			}
+			db.mu.Lock()
 			newTx, err := db.beginTxWithID(db.nextTxID.Add(1))
 			if err != nil {
+				db.mu.Unlock()
+				release()
 				return 0, err
 			}
 			if activeTx != nil {
 				*activeTx = newTx
 			}
+			db.mu.Unlock()
 			return 0, nil
 
 		case "commit":
@@ -551,6 +603,9 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 	}
 }
 
+// beginTxWithID constructs a transaction. The caller must already hold the
+// exclusive write gate (BeginTx and the admin begin statement acquire it);
+// the transaction records gate ownership and releases it at Commit/Rollback.
 func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 	var txnCtx *txn.Transaction
 	if db.walWriter != nil {
@@ -565,9 +620,10 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 		txID = t.TxID()
 	}
 	tx := &Tx{
-		db:   db,
-		txID: txID,
-		txn:  txnCtx,
+		db:        db,
+		txID:      txID,
+		txn:       txnCtx,
+		holdsGate: true,
 	}
 	db.activeTxs.Add(1)
 	return tx, nil

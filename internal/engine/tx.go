@@ -16,6 +16,10 @@ type Tx struct {
 	txID uint32
 	txn  *txn.Transaction
 
+	// holdsGate records that this transaction owns the database's exclusive
+	// write gate, acquired at BeginTx and released at Commit/Rollback.
+	holdsGate bool
+
 	// pinned counts the pins this transaction holds on buffer-pool frames for
 	// pages its statements touched. Pinned frames cannot be evicted, so
 	// uncommitted rows cannot reach the base file before the commit mark is
@@ -98,6 +102,10 @@ func (tx *Tx) Commit() error {
 	// and the pool may flush or evict them again.
 	tx.unpinPages()
 	tx.db.activeTxs.Add(-1)
+	if tx.holdsGate {
+		tx.db.gate.mu.Unlock()
+		tx.holdsGate = false
+	}
 	return nil
 }
 
@@ -122,6 +130,10 @@ func (tx *Tx) Rollback() error {
 
 	tx.unpinPages()
 	tx.db.activeTxs.Add(-1)
+	if tx.holdsGate {
+		tx.db.gate.mu.Unlock()
+		tx.holdsGate = false
+	}
 
 	return nil
 }

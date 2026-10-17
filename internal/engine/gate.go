@@ -1,0 +1,86 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/dgathogo/zenithdb/internal/exec"
+)
+
+// defaultBusyTimeout bounds how long a writer waits for the exclusive write
+// gate before failing with ErrDatabaseBusy.
+const defaultBusyTimeout = 5 * time.Second
+
+// gatePollInterval is how often a waiting writer re-attempts TryLock. A sleep
+// bounds the spin; the granularity only affects acquisition latency, not
+// correctness.
+const gatePollInterval = 500 * time.Microsecond
+
+// Options carries open-time configuration for a database.
+type Options struct {
+	// BusyTimeout bounds how long a writer waits for the exclusive write gate
+	// before failing with ErrDatabaseBusy. Zero selects the default (5s).
+	BusyTimeout time.Duration
+}
+
+// writeGate implements the single-writer multi-reader concurrency model: at
+// most one mutating transaction (or autocommit mutation) holds the exclusive
+// lock, and reader queries hold the shared lock for the lifetime of their row
+// stream. Readers therefore never observe uncommitted rows, and writers never
+// interleave with each other.
+type writeGate struct {
+	mu sync.RWMutex
+}
+
+// acquireWrite takes the exclusive gate, bounding the wait by the busy
+// timeout. The returned release function must be called exactly once.
+func (g *writeGate) acquireWrite(timeout time.Duration) (func(), error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if g.mu.TryLock() {
+			return g.mu.Unlock, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, ErrDatabaseBusy
+		}
+		time.Sleep(gatePollInterval)
+	}
+}
+
+// acquireRead takes the shared gate. Readers block until no writer holds the
+// gate; the returned release function must be called exactly once.
+func (g *writeGate) acquireRead() (release func()) {
+	g.mu.RLock()
+	return g.mu.RUnlock
+}
+
+// gatedPlan holds the read gate for the lifetime of a query plan and releases
+// it when the plan is closed or exhausted, so both a caller that streams to
+// EOF and one that closes early release correctly. A caller that abandons a
+// plan mid-stream without closing it keeps the gate held; Close is the
+// contract.
+type gatedPlan struct {
+	exec.Operator
+	once    sync.Once
+	release func()
+}
+
+// Next delegates to the wrapped plan, releasing the read gate once the stream
+// is exhausted.
+func (g *gatedPlan) Next(ctx context.Context) (*exec.Tuple, error) {
+	tup, err := g.Operator.Next(ctx)
+	if errors.Is(err, io.EOF) {
+		g.once.Do(g.release)
+	}
+	return tup, err
+}
+
+// Close delegates to the wrapped plan and releases the read gate exactly once.
+func (g *gatedPlan) Close() error {
+	err := g.Operator.Close()
+	g.once.Do(g.release)
+	return err
+}

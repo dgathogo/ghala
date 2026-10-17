@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -29,6 +30,15 @@ var (
 // variable so tests can inject replay failures through fault-injecting storage.
 var replayWAL = wal.Replay
 
+// busyTimeoutOrDefault resolves the configured busy timeout, falling back to
+// the default when unset or non-positive.
+func busyTimeoutOrDefault(opts Options) time.Duration {
+	if opts.BusyTimeout <= 0 {
+		return defaultBusyTimeout
+	}
+	return opts.BusyTimeout
+}
+
 // defaultBufferPoolFrames is the number of page frames in each database's
 // buffer pool (8 MiB at 8 KiB per page).
 const defaultBufferPoolFrames = 1024
@@ -40,6 +50,14 @@ func Open(cleanPath string) (*Database, error) {
 
 // GetOrCreate returns an existing open Database for cleanPath, or opens a new one.
 func GetOrCreate(cleanPath string) (*Database, error) {
+	return GetOrCreateWithOptions(cleanPath, Options{})
+}
+
+// GetOrCreateWithOptions returns an existing open Database for cleanPath, or
+// opens a new one configured by opts. When the database is already open the
+// existing instance is returned and opts are ignored: the first opener's
+// configuration wins for the lifetime of the instance.
+func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 
@@ -293,6 +311,7 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 		orphans:        newOrphanRegistry(),
 		stmtCache:      make(map[string]*prql.Pipeline, 64),
 		stmtListCache:  make(map[string][]prql.ParsedStatement, 64),
+		busyTimeout:    busyTimeoutOrDefault(opts),
 	}
 	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
 		db.orphans.Orphan(pg)
@@ -352,6 +371,14 @@ type Database struct {
 	// checkpointer must not run: a checkpoint copies live pool images, and a
 	// page mutated by the open transaction holds uncommitted rows.
 	activeTxs atomic.Int64
+
+	// gate implements single-writer multi-reader concurrency: write
+	// transactions and autocommit mutations hold it exclusively for their
+	// duration; reader queries hold it shared while their rows stream.
+	gate writeGate
+
+	// busyTimeout bounds a writer's wait for the gate.
+	busyTimeout time.Duration
 
 	// header points at the Page 0 header whose NextUserPageID watermark the
 	// checkpointer persists at every checkpoint. nil for :memory: databases.
@@ -492,7 +519,10 @@ func (db *Database) ResetTelemetry() {
 	telemetry.Default.Reset()
 }
 
-// BeginTx creates a new transaction session in the engine.
+// BeginTx creates a new transaction session in the engine. The transaction
+// holds the database's exclusive write gate until Commit or Rollback, so at
+// most one write transaction is active at a time; a caller whose wait exceeds
+// the busy timeout receives ErrDatabaseBusy.
 func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
@@ -501,8 +531,18 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 
+	release, err := db.gate.acquireWrite(db.busyTimeout)
+	if err != nil {
+		return nil, err
+	}
+
 	txID := db.nextTxID.Add(1)
-	return db.beginTxWithID(txID)
+	tx, err := db.beginTxWithID(txID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return tx, nil
 }
 
 // allocateUserPage returns the next user root page ID from the durable

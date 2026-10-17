@@ -50,6 +50,12 @@ var (
 	// ErrDatabaseClosed indicates an operation was attempted on a closed database.
 	ErrDatabaseClosed = errors.New("zenithdb: database closed")
 
+	// ErrDatabaseBusy indicates a writer could not take the database's exclusive
+	// write gate within the configured busy timeout because another transaction
+	// holds it. The wait is bounded by the DSN's busy_timeout option (default
+	// 5s); retrying is safe.
+	ErrDatabaseBusy = errors.New("zenithdb: database busy")
+
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.
 	ErrDatabaseLocked = storage.ErrDatabaseLocked

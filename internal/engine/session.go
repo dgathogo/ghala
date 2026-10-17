@@ -96,13 +96,16 @@ func (s *Session) Exec(ctx context.Context, query string, args []driver.NamedVal
 }
 
 // Query executes a PRQL query pipeline within this session and returns driver.Rows.
+// A query inside the session's own write transaction streams under the
+// transaction's exclusive gate; any other query takes the shared read gate for
+// the lifetime of the row stream.
 func (s *Session) Query(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if s.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
 
 	params := namedValuesToAny(args)
-	plan, err := s.db.Query(ctx, query, params...)
+	plan, err := s.db.query(ctx, query, params, s.activeTx == nil)
 	if err != nil {
 		return nil, err
 	}

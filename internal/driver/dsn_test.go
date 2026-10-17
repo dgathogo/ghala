@@ -3,11 +3,12 @@ package driver
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 // Contract tests for the DSN parser. A ZenithDB DSN is a filesystem path or
-// ":memory:". The engine supports no query options, so a DSN carrying a query
-// component is rejected rather than silently ignored — a caller must never be
+// ":memory:", optionally carrying the busy_timeout query option. Unknown query
+// options are rejected rather than silently ignored — a caller must never be
 // left believing an unsupported option took effect.
 
 func TestParseDSN_PathAndMemory(t *testing.T) {
@@ -52,13 +53,15 @@ func TestParseDSN_Empty(t *testing.T) {
 }
 
 func TestParseDSN_RejectsQueryOptions(t *testing.T) {
-	// Every DSN with a query component is rejected: the engine supports no
-	// query options, and silently ignoring one would mislead the caller.
+	// Every DSN with an unknown query option is rejected: silently ignoring
+	// one would mislead the caller.
 	dsns := []string{
 		"data.zdb?foo=bar",
 		"data.zdb?x=1&y=2",
 		"data.zdb?",
 		":memory:?foo=1",
+		"data.zdb?busy_timeout=abc",
+		"data.zdb?busy_timeout=-1s",
 	}
 
 	for _, dsn := range dsns {
@@ -71,6 +74,42 @@ func TestParseDSN_RejectsQueryOptions(t *testing.T) {
 				t.Errorf("ParseDSN(%q) returned a config alongside error", dsn)
 			}
 		})
+	}
+}
+
+func TestParseDSN_BusyTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+		want time.Duration
+	}{
+		{name: "duration with unit", dsn: "data.zdb?busy_timeout=100ms", want: 100 * time.Millisecond},
+		{name: "bare integer means milliseconds", dsn: "data.zdb?busy_timeout=250", want: 250 * time.Millisecond},
+		{name: "seconds", dsn: "data.zdb?busy_timeout=2s", want: 2 * time.Second},
+		{name: "memory dsn with option", dsn: ":memory:?busy_timeout=1s", want: 1 * time.Second},
+		{name: "path with spaces and option", dsn: "/tmp/my data.zdb?busy_timeout=1s", want: 1 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseDSN(tt.dsn)
+			if err != nil {
+				t.Fatalf("ParseDSN(%q) returned error: %v", tt.dsn, err)
+			}
+			if cfg.BusyTimeout != tt.want {
+				t.Errorf("BusyTimeout = %v, want %v", cfg.BusyTimeout, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseDSN_NoOptionMeansZero(t *testing.T) {
+	cfg, err := ParseDSN("data.zdb")
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	if cfg.BusyTimeout != 0 {
+		t.Errorf("BusyTimeout = %v, want 0 (engine default applies)", cfg.BusyTimeout)
 	}
 }
 

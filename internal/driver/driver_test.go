@@ -629,10 +629,15 @@ func TestDriver_CheckpointerIntegration(t *testing.T) {
 }
 
 func TestDriver_TransactionRollbackIsolation(t *testing.T) {
-	// Tests that rolling back Transaction A does not erase or corrupt concurrent rows from Transaction B.
+	// Tests that rolling back a transaction leaves no residue and does not
+	// disturb rows written by other transactions. Under the single-writer
+	// model, write transactions are serialized: a second Begin while one is
+	// open fails with database-busy, so the rows-from-another-transaction
+	// guarantee is exercised sequentially - tx A rolls back, then tx B's
+	// committed rows survive intact.
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "tx_isolation.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("zenith", dbPath+"?busy_timeout=50ms")
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
@@ -655,16 +660,9 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 		t.Fatalf("txA insert failed: %v", err)
 	}
 
-	// Tx B starts
-	txB, err := db.Begin()
-	if err != nil {
-		t.Fatalf("begin txB failed: %v", err)
-	}
-
-	// Tx B inserts row 2
-	_, err = txB.Exec(`insert entries [ { id: 2, label: "from-B" } ]`)
-	if err != nil {
-		t.Fatalf("txB insert failed: %v", err)
+	// A second concurrent writer is rejected under the single-writer model.
+	if _, err := db.Begin(); !errors.Is(err, engine.ErrDatabaseBusy) {
+		t.Fatalf("begin during open tx = %v, want database busy", err)
 	}
 
 	// Tx A rolls back
@@ -672,7 +670,15 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 		t.Fatalf("txA rollback failed: %v", err)
 	}
 
-	// Tx B commits
+	// Tx B starts after A closed and inserts row 2
+	txB, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin txB failed: %v", err)
+	}
+	_, err = txB.Exec(`insert entries [ { id: 2, label: "from-B" } ]`)
+	if err != nil {
+		t.Fatalf("txB insert failed: %v", err)
+	}
 	if err := txB.Commit(); err != nil {
 		t.Fatalf("txB commit failed: %v", err)
 	}
