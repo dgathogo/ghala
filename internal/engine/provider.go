@@ -36,12 +36,11 @@ func (p *sharedTableProvider) GetTable(name string) (table.View, error) {
 	}
 
 	// Slow path: information_schema views and catalog-only tables.
-	tbl, err := p.info.GetTable(name)
-	if err == nil {
+	if tbl, err := p.info.GetTable(name); err == nil {
 		return tbl, nil
 	}
 
-	return nil, fmt.Errorf("table not found: %s", name)
+	return nil, fmt.Errorf("%w: %s", ErrTableNotFound, name)
 }
 
 // GetPhysical returns the concrete table for the sanctioned DDL escape hatch
@@ -54,7 +53,7 @@ func (p *sharedTableProvider) GetPhysical(name string) (*table.Table, error) {
 	if ok {
 		return userTbl, nil
 	}
-	return nil, fmt.Errorf("table not found: %s", name)
+	return nil, fmt.Errorf("%w: %s", ErrTableNotFound, name)
 }
 
 func (p *sharedTableProvider) addTable(name string, tbl *table.Table) {

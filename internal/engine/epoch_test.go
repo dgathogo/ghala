@@ -29,7 +29,11 @@ func TestEngine_CatalogEpochCacheInvalidation(t *testing.T) {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if db.cat.Epoch() <= initialEpoch {
-		t.Errorf("expected epoch to increase after create table, got %d (was %d)", db.cat.Epoch(), initialEpoch)
+		t.Errorf(
+			"expected epoch to increase after create table, got %d (was %d)",
+			db.cat.Epoch(),
+			initialEpoch,
+		)
 	}
 	epoch1 := db.cat.Epoch()
 
@@ -59,10 +63,15 @@ func TestEngine_CatalogEpochCacheInvalidation(t *testing.T) {
 		t.Fatalf("create enum failed: %v", err)
 	}
 	if db.cat.Epoch() <= epoch1 {
-		t.Errorf("expected epoch to increase after create enum, got %d (was %d)", db.cat.Epoch(), epoch1)
+		t.Errorf(
+			"expected epoch to increase after create enum, got %d (was %d)",
+			db.cat.Epoch(),
+			epoch1,
+		)
 	}
 
-	// Query again: should trigger cache flush due to epoch change
+	// Query again: the entry is recompiled against the current epoch and
+	// re-cached under it (per-epoch keying; no whole-cache flush).
 	plan2, err := db.Query(ctx, "from users | select { id, name }")
 	if err != nil {
 		t.Fatalf("query 2 failed: %v", err)
@@ -70,9 +79,14 @@ func TestEngine_CatalogEpochCacheInvalidation(t *testing.T) {
 	_ = plan2.Close()
 
 	db.stmtCacheMu.RLock()
-	cachedEpoch := db.cachedCatalogEpoch
+	c, ok := db.stmtCache["from users | select { id, name }"]
 	db.stmtCacheMu.RUnlock()
-	if cachedEpoch != db.cat.Epoch() {
-		t.Errorf("expected cachedCatalogEpoch %d, got %d", db.cat.Epoch(), cachedEpoch)
+	if !ok || c.epoch != db.cat.Epoch() {
+		t.Errorf(
+			"expected re-cached entry at the current epoch, got ok=%v epoch=%d (current %d)",
+			ok,
+			c.epoch,
+			db.cat.Epoch(),
+		)
 	}
 }

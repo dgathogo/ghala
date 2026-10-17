@@ -15,6 +15,10 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
+// replayWAL is the WAL replay entry point used at open. A package-level
+// variable so tests can inject replay failures through fault-injecting storage.
+var replayWAL = wal.Replay
+
 // recoveredStartup carries the state a file-backed open derives from disk.
 type recoveredStartup struct {
 	cat              *catalog.Catalog

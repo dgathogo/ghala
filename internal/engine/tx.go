@@ -12,10 +12,10 @@ import (
 
 // Tx represents an active engine transaction.
 type Tx struct {
-	mu   sync.Mutex
-	db   *Database
-	txID uint32
-	txn  *txn.Transaction
+	mu     sync.Mutex
+	db     *Database
+	txID   uint32
+	walLog *txn.TransactionLog
 
 	// done is closed exactly once when the transaction ends (commit or
 	// rollback). Read streams bound to the transaction watch it to fail fast
@@ -108,8 +108,8 @@ func (tx *Tx) Commit() error {
 	}
 	tx.closed = true
 
-	if tx.txn != nil {
-		if err := tx.txn.Commit(); err != nil {
+	if tx.walLog != nil {
+		if err := tx.walLog.Commit(tx.txID); err != nil {
 			return err
 		}
 	}
@@ -149,8 +149,8 @@ func (tx *Tx) Rollback() error {
 	}
 	tx.closed = true
 
-	if tx.txn != nil {
-		_ = tx.txn.Rollback()
+	if tx.walLog != nil {
+		_ = tx.walLog.Rollback(tx.txID)
 	}
 
 	// The undo hooks take table write locks; the open read streams' locks must
@@ -189,14 +189,32 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = release // gate ownership transfers to the new transaction
 
 	txID := db.nextTxID.Add(1)
-	tx, err := db.beginTxWithID(txID)
-	if err != nil {
-		release()
-		return nil, err
+	return db.beginTxWithID(txID), nil
+}
+
+// beginTxWithID constructs a transaction. The caller must already hold the
+// exclusive write gate (BeginTx and the admin begin statement acquire it);
+// the transaction records gate ownership and releases it at Commit/Rollback.
+func (db *Database) beginTxWithID(txID uint32) *Tx {
+	var walLog *txn.TransactionLog
+	if db.walWriter != nil {
+		// The engine-assigned ID seeds the transaction so concurrent
+		// transactions never share a WAL TxID. The log's commit/rollback marks
+		// drive WAL recovery; transaction state lives in Tx itself.
+		walLog = txn.NewTransactionLog(db.walWriter)
 	}
-	return tx, nil
+	tx := &Tx{
+		db:        db,
+		txID:      txID,
+		walLog:    walLog,
+		holdsGate: true,
+		done:      make(chan struct{}),
+	}
+	db.activeTxs.Add(1)
+	return tx
 }
 
 // Exec executes a mutation query inside this transaction. tx.mu is not held

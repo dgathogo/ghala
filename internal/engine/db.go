@@ -11,7 +11,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -21,10 +20,6 @@ var (
 	registryMu sync.Mutex
 	registry   = make(map[string]*Database)
 )
-
-// replayWAL is the WAL replay entry point used at open. A package-level
-// variable so tests can inject replay failures through fault-injecting storage.
-var replayWAL = wal.Replay
 
 // busyTimeoutOrDefault resolves the configured busy timeout, falling back to
 // the default when unset or non-positive.
@@ -135,8 +130,8 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		header:         headerRef,
 		nextUserPageID: watermark,
 		orphans:        newOrphanRegistry(),
-		stmtCache:      make(map[string]*prql.Pipeline, 64),
-		stmtListCache:  make(map[string][]prql.ParsedStatement, 64),
+		stmtCache:      make(map[string]cachedPipeline, 64),
+		stmtListCache:  make(map[string]cachedStatements, 64),
 		busyTimeout:    busyTimeoutOrDefault(opts),
 	}
 	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
@@ -219,17 +214,27 @@ type Database struct {
 	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
 	orphans *orphanRegistry
 
-	// stmtCache caches resolved IR pipelines keyed by query text, avoiding
-	// repeated lexing, parsing, and semantic resolution for hot queries. The
-	// cache is invalidated whenever the catalog epoch advances.
+	// stmtCache caches resolved IR pipelines keyed by query text; each entry
+	// records the catalog epoch it was compiled against and is served only
+	// while that epoch matches the current one, so DDL retires entries without
+	// discarding the whole cache.
 	stmtCacheMu sync.RWMutex
-	stmtCache   map[string]*prql.Pipeline
+	stmtCache   map[string]cachedPipeline
 
 	// stmtListCache mirrors stmtCache for ExecStatements inputs (DML, DDL,
-	// and admin statement lists), caching parsed statements.
-	stmtListCache map[string][]prql.ParsedStatement
+	// and admin statement lists), caching parsed statements per epoch.
+	stmtListCache map[string]cachedStatements
+}
 
-	cachedCatalogEpoch uint64
+// pageIO exposes the database's page I/O as a storage.IO interface, preserving a
+// true nil for in-memory databases. Passing a nil *storage.FileManager directly
+// into a storage.IO parameter would yield a non-nil interface holding a nil
+// pointer, defeating the exec layer's nil checks and dereferencing nil on write.
+func (db *Database) pageIO() storage.IO {
+	if db.fm == nil {
+		return nil
+	}
+	return db.fm
 }
 
 // IsClosed reports whether the database instance is closed.

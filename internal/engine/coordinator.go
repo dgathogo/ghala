@@ -3,30 +3,34 @@ package engine
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
-	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
-// pageIO exposes the database's page I/O as a storage.IO interface, preserving a
-// true nil for in-memory databases. Passing a nil *storage.FileManager directly
-// into a storage.IO parameter would yield a non-nil interface holding a nil
-// pointer, defeating the exec layer's nil checks and dereferencing nil on write.
-func (db *Database) pageIO() storage.IO {
-	if db.fm == nil {
-		return nil
-	}
-	return db.fm
+// cachedPipeline couples a compiled pipeline with the catalog epoch it was
+// compiled against. The entry is served only while that epoch matches the
+// current one; entries from older epochs stay cached and simply miss, so DDL
+// invalidates without discarding the whole cache.
+type cachedPipeline struct {
+	epoch    uint64
+	pipeline *prql.Pipeline
 }
 
-// parsePipelineCached returns a parsed pipeline AST for the query text, reusing
-// a previously parsed AST when available. This skips tokenization and parsing
-// entirely for repeated queries (the dominant OLTP pattern).
+// cachedStatements mirrors cachedPipeline for ExecStatements inputs (DML, DDL,
+// and admin statement lists), caching parsed statements per epoch.
+type cachedStatements struct {
+	epoch uint64
+	stmts []prql.ParsedStatement
+}
+
+// compilePipelineCached returns a compiled pipeline for the query text,
+// reusing the cached compile when the current catalog epoch matches the
+// epoch the cache entry was built against. This skips tokenization, parsing,
+// and semantic resolution entirely for repeated queries (the dominant OLTP
+// pattern), while DDL retires only the entries it can affect.
 func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) {
 	currentEpoch := uint64(0)
 	if db.cat != nil {
@@ -34,11 +38,10 @@ func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) 
 	}
 
 	db.stmtCacheMu.RLock()
-	epochChanged := db.cachedCatalogEpoch != currentEpoch
-	p, ok := db.stmtCache[query]
+	c, ok := db.stmtCache[query]
 	db.stmtCacheMu.RUnlock()
-	if ok && !epochChanged {
-		return p, nil
+	if ok && c.epoch == currentEpoch {
+		return c.pipeline, nil
 	}
 
 	p, err := prql.CompilePipeline(query, exec.NewSchemaProvider(db.provider, db.cat))
@@ -47,25 +50,17 @@ func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) 
 	}
 
 	db.stmtCacheMu.Lock()
-	if db.cachedCatalogEpoch != currentEpoch {
-		// Invalidate cache on catalog epoch change
-		db.stmtCache = make(map[string]*prql.Pipeline, 64)
-		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
-		db.cachedCatalogEpoch = currentEpoch
-	}
-	if db.stmtCache == nil {
-		db.stmtCache = make(map[string]*prql.Pipeline, 64)
-	}
 	evictStmtCacheLocked(&db.stmtCache)
-	db.stmtCache[query] = p
+	db.stmtCache[query] = cachedPipeline{epoch: currentEpoch, pipeline: p}
 	db.stmtCacheMu.Unlock()
 
 	return p, nil
 }
 
-// parseStatementsCached mirrors compilePipelineCached for ExecStatements inputs
-// (DML, DDL, and admin statement lists). Parsed statements are read-only during
-// execution: lowering resolves them against the live catalog one at a time.
+// parseStatementsCached mirrors compilePipelineCached for ExecStatements
+// inputs (DML, DDL, and admin statement lists). Parsed statements are
+// read-only during execution: lowering resolves them against the live catalog
+// one at a time.
 func (db *Database) parseStatementsCached(query string) ([]prql.ParsedStatement, error) {
 	currentEpoch := uint64(0)
 	if db.cat != nil {
@@ -73,11 +68,10 @@ func (db *Database) parseStatementsCached(query string) ([]prql.ParsedStatement,
 	}
 
 	db.stmtCacheMu.RLock()
-	epochChanged := db.cachedCatalogEpoch != currentEpoch
-	stmts, ok := db.stmtListCache[query]
+	c, ok := db.stmtListCache[query]
 	db.stmtCacheMu.RUnlock()
-	if ok && !epochChanged {
-		return stmts, nil
+	if ok && c.epoch == currentEpoch {
+		return c.stmts, nil
 	}
 
 	stmts, err := prql.ParseStatements(query)
@@ -86,17 +80,8 @@ func (db *Database) parseStatementsCached(query string) ([]prql.ParsedStatement,
 	}
 
 	db.stmtCacheMu.Lock()
-	if db.cachedCatalogEpoch != currentEpoch {
-		// Invalidate cache on catalog epoch change
-		db.stmtCache = make(map[string]*prql.Pipeline, 64)
-		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
-		db.cachedCatalogEpoch = currentEpoch
-	}
-	if db.stmtListCache == nil {
-		db.stmtListCache = make(map[string][]prql.ParsedStatement, 64)
-	}
 	evictStmtCacheLocked(&db.stmtListCache)
-	db.stmtListCache[query] = stmts
+	db.stmtListCache[query] = cachedStatements{epoch: currentEpoch, stmts: stmts}
 	db.stmtCacheMu.Unlock()
 
 	return stmts, nil
@@ -140,7 +125,7 @@ func (db *Database) query(
 
 	p, err := db.compilePipelineCached(query)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "table not found") {
+		if errors.Is(err, ErrTableNotFound) {
 			return nil, ErrTableNotFound
 		}
 		return nil, err
@@ -218,7 +203,7 @@ func (db *Database) ExecStatements(
 }
 
 // isDDLStatement reports whether the statement is data definition. DDL
-// auto-commits (Plan §3.3): it never runs inside a transaction.
+// auto-commits: it never runs inside a transaction.
 func isDDLStatement(stmt prql.Statement) bool {
 	switch stmt.(type) {
 	case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
@@ -226,6 +211,31 @@ func isDDLStatement(stmt prql.Statement) bool {
 		return true
 	}
 	return false
+}
+
+// newDMLExecutor builds the mutation executor for one statement — the single
+// construction path for DML. DeferCommit is a coordinator-controlled mode:
+// inside a transaction the executor leaves the WAL commit mark to the
+// transaction's own Commit/Rollback; an autocommit statement commits per
+// statement.
+func (db *Database) newDMLExecutor(txID uint32, inTx bool) *exec.DMLExecutor {
+	dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+	dml.DeferCommit = inTx
+	dml.Catalog = db.cat
+	return dml
+}
+
+// dmlSource returns the mutation's target table name.
+func dmlSource(stmt prql.Statement) string {
+	switch s := stmt.(type) {
+	case *prql.InsertStmt:
+		return s.Table
+	case *prql.UpdateStmt:
+		return s.Pipeline.Source
+	case *prql.DeleteStmt:
+		return s.Pipeline.Source
+	}
+	return ""
 }
 
 func (db *Database) executeSingleStmt(
@@ -376,21 +386,19 @@ func (db *Database) executeSingleStmt(
 		}
 		return 0, nil
 
-	case *prql.InsertStmt:
+	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
 		var tbl table.View
 		if currentTx != nil {
-			if t, err := db.provider.GetTable(s.Table); err == nil {
+			if t, err := db.provider.GetTable(dmlSource(stmt)); err == nil {
 				tbl = t
 			}
 		}
 
-		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
-		dml.DeferCommit = currentTx != nil
-		dml.Catalog = db.cat
-		res, err := dml.Execute(s, params...)
+		dml := db.newDMLExecutor(txID, currentTx != nil)
+		res, err := dml.Execute(stmt, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
 				return 0, ErrConstraintViolation
@@ -410,76 +418,6 @@ func (db *Database) executeSingleStmt(
 			currentTx.pinPages(dml.Touched)
 		}
 
-		db.maybeCheckpointSweep(false)
-		return res, nil
-
-	case *prql.UpdateStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-
-		var tbl table.View
-		if currentTx != nil {
-			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
-				tbl = t
-			}
-		}
-
-		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
-		dml.DeferCommit = currentTx != nil
-		dml.Catalog = db.cat
-		res, err := dml.Execute(s, params...)
-		if err != nil {
-			if errors.Is(err, exec.ErrConstraintViolation) {
-				return 0, ErrConstraintViolation
-			}
-			return 0, err
-		}
-		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
-			undo := append([]table.RowUndo(nil), dml.Undo...)
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				if err := tbl.UndoRows(undo); err != nil {
-					telemetry.Default.RecordError()
-				}
-			})
-		}
-		if currentTx != nil && len(dml.Touched) > 0 {
-			currentTx.pinPages(dml.Touched)
-		}
-		db.maybeCheckpointSweep(false)
-		return res, nil
-
-	case *prql.DeleteStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-
-		var tbl table.View
-		if currentTx != nil {
-			if t, err := db.provider.GetTable(s.Pipeline.Source); err == nil {
-				tbl = t
-			}
-		}
-
-		dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
-		dml.DeferCommit = currentTx != nil
-		dml.Catalog = db.cat
-		res, err := dml.Execute(s, params...)
-		if err != nil {
-			if errors.Is(err, exec.ErrConstraintViolation) {
-				return 0, ErrConstraintViolation
-			}
-			return 0, err
-		}
-		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
-			undo := append([]table.RowUndo(nil), dml.Undo...)
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				if err := tbl.UndoRows(undo); err != nil {
-					telemetry.Default.RecordError()
-				}
-			})
-		}
-		if currentTx != nil && len(dml.Touched) > 0 {
-			currentTx.pinPages(dml.Touched)
-		}
 		db.maybeCheckpointSweep(false)
 		return res, nil
 
@@ -500,20 +438,15 @@ func (db *Database) executeSingleStmt(
 				return 0, errors.New("transaction already active")
 			}
 			// Gate ownership transfers to the transaction on success: the tx
-			// releases it at Commit/Rollback. On any failure the gate is
-			// released here. db.mu is unlocked explicitly so the deferred
-			// release of the enclosing statement cannot double-release.
-			release, gerr := db.gate.acquireWrite(db.busyTimeout)
+			// releases it at Commit/Rollback. db.mu is unlocked explicitly so
+			// the deferred release of the enclosing statement cannot
+			// double-release.
+			_, gerr := db.gate.acquireWrite(db.busyTimeout)
 			if gerr != nil {
 				return 0, gerr
 			}
 			db.mu.Lock()
-			newTx, err := db.beginTxWithID(db.nextTxID.Add(1))
-			if err != nil {
-				db.mu.Unlock()
-				release()
-				return 0, err
-			}
+			newTx := db.beginTxWithID(db.nextTxID.Add(1))
 			if activeTx != nil {
 				*activeTx = newTx
 			}
@@ -547,31 +480,4 @@ func (db *Database) executeSingleStmt(
 	default:
 		return 0, errors.New("cannot execute query with Exec, use Query instead")
 	}
-}
-
-// beginTxWithID constructs a transaction. The caller must already hold the
-// exclusive write gate (BeginTx and the admin begin statement acquire it);
-// the transaction records gate ownership and releases it at Commit/Rollback.
-func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
-	var txnCtx *txn.Transaction
-	if db.walWriter != nil {
-		tl := txn.NewTransactionLog(db.walWriter)
-		// The engine-assigned ID seeds the transaction so concurrent
-		// transactions never share a WAL TxID.
-		t := txn.NewTransactionWithID(tl, txID)
-		if err := t.Begin(); err != nil {
-			return nil, err
-		}
-		txnCtx = t
-		txID = t.TxID()
-	}
-	tx := &Tx{
-		db:        db,
-		txID:      txID,
-		txn:       txnCtx,
-		holdsGate: true,
-		done:      make(chan struct{}),
-	}
-	db.activeTxs.Add(1)
-	return tx, nil
 }

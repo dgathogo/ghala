@@ -8,33 +8,9 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-func TestTransactionLog_BeginRecordsStartOffset(t *testing.T) {
-	dir := t.TempDir()
-	walPath := filepath.Join(dir, "test.wal")
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		t.Fatalf("OpenWriter failed: %v", err)
-	}
-	defer w.Close()
-
-	tl := NewTransactionLog(w)
-
-	// Append a frame first so the start offset is non-zero
-	_, err = w.AppendFrame(wal.NewFrame(0, 1, 1, wal.FrameTypePageWrite, 0), nil)
-	if err != nil {
-		t.Fatalf("AppendFrame failed: %v", err)
-	}
-	offsetBeforeBegin := w.Offset()
-
-	if err := tl.Begin(42); err != nil {
-		t.Fatalf("Begin failed: %v", err)
-	}
-
-	if tl.StartOffset(42) != offsetBeforeBegin {
-		t.Errorf("start offset = %d, expected %d", tl.StartOffset(42), offsetBeforeBegin)
-	}
-}
+// Contract tests for the WAL transaction log: rollback appends an abort mark
+// without truncating the log, commit appends a durable commit mark, and
+// recovery drops an aborted transaction's frames while keeping committed ones.
 
 func TestTransactionLog_RollbackAppendOnly(t *testing.T) {
 	dir := t.TempDir()
@@ -48,26 +24,24 @@ func TestTransactionLog_RollbackAppendOnly(t *testing.T) {
 
 	tl := NewTransactionLog(w)
 
-	_ = tl.Begin(7)
-	startOffset := tl.StartOffset(7)
-
-	// Append a page write frame for the transaction
+	// Append a page write frame for the transaction, then roll it back. The
+	// abort mark is appended (the WAL offset advances); the log is not
+	// truncated.
 	_, err = w.AppendFrame(wal.NewFrame(0, 7, 3, wal.FrameTypePageWrite, 4), []byte("data"))
 	if err != nil {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
+	offsetBefore := w.Offset()
 
-	// Rollback appends an Abort Mark (FrameTypeAbortMark)
 	if err := tl.Rollback(7); err != nil {
 		t.Fatalf("Rollback failed: %v", err)
 	}
 
-	// Append-only: the WAL offset must have ADVANCED past the start offset, not truncated back
-	if w.Offset() <= startOffset {
-		t.Errorf("WAL offset %d must advance past start offset %d (no truncation)", w.Offset(), startOffset)
+	if w.Offset() <= offsetBefore {
+		t.Errorf("WAL offset %d must advance past the pre-rollback offset %d (no truncation)", w.Offset(), offsetBefore)
 	}
 
-	// LSN advanced by 2 (page write + abort mark)
+	// LSN advanced by 2 for this transaction's writer (page write + abort mark)
 	if w.LSN() != 2 {
 		t.Errorf("LSN = %d, expected 2", w.LSN())
 	}
@@ -85,7 +59,6 @@ func TestTransactionLog_Commit(t *testing.T) {
 
 	tl := NewTransactionLog(w)
 
-	_ = tl.Begin(5)
 	_, err = w.AppendFrame(wal.NewFrame(0, 5, 2, wal.FrameTypePageWrite, 0), nil)
 	if err != nil {
 		t.Fatalf("AppendFrame failed: %v", err)
@@ -101,23 +74,6 @@ func TestTransactionLog_Commit(t *testing.T) {
 	}
 }
 
-func TestTransactionLog_StartOffsetNotFound(t *testing.T) {
-	dir := t.TempDir()
-	walPath := filepath.Join(dir, "test.wal")
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		t.Fatalf("OpenWriter failed: %v", err)
-	}
-	defer w.Close()
-
-	tl := NewTransactionLog(w)
-
-	if tl.StartOffset(999) != -1 {
-		t.Errorf("StartOffset for unknown txID = %d, expected -1", tl.StartOffset(999))
-	}
-}
-
 func TestTransactionLog_RollbackDiscardedInRecovery(t *testing.T) {
 	dir := t.TempDir()
 	walPath := filepath.Join(dir, "test.wal")
@@ -129,22 +85,24 @@ func TestTransactionLog_RollbackDiscardedInRecovery(t *testing.T) {
 
 	tl := NewTransactionLog(w)
 
-	// Tx 1: begin, write page 1, commit
-	_ = tl.Begin(1)
+	// Tx 1: write page 1, commit
 	_, err = w.AppendFrame(wal.NewFrame(0, 1, 1, wal.FrameTypePageWrite, 4), []byte("data"))
 	if err != nil {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
-	_ = tl.Commit(1)
+	if err := tl.Commit(1); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
 
-	// Tx 2: begin, write page 2, rollback
-	_ = tl.Begin(2)
+	// Tx 2: write page 2, rollback
 	frame2 := wal.NewFrame(0, 2, 2, wal.FrameTypePageWrite, 4)
 	_, err = w.AppendFrame(frame2, []byte("data"))
 	if err != nil {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
-	_ = tl.Rollback(2)
+	if err := tl.Rollback(2); err != nil {
+		t.Fatalf("Rollback failed: %v", err)
+	}
 
 	walSize := w.Offset()
 	_ = w.Close()
