@@ -205,7 +205,12 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	}
 
 	// Update replaces the key: conflicting target violates, freed target works.
-	conflict := compileDML(t, provider, cat, `from users | filter id == 3 | update { email = "b@x" }`)
+	conflict := compileDML(
+		t,
+		provider,
+		cat,
+		`from users | filter id == 3 | update { email = "b@x" }`,
+	)
 	if _, err := dml.Execute(conflict); !errors.Is(err, exec.ErrConstraintViolation) {
 		t.Fatalf("expected conflicting update violation, got %v", err)
 	}

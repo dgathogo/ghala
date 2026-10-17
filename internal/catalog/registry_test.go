@@ -72,13 +72,17 @@ func TestRegistry_EnumRegistrationAndCaseFolding(t *testing.T) {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
 	if e.TypeID < encoding.FirstUserTypeID {
-		t.Fatalf("enum encoding.TypeID %d below user watermark %d", e.TypeID, encoding.FirstUserTypeID)
+		t.Fatalf(
+			"enum encoding.TypeID %d below user watermark %d",
+			e.TypeID,
+			encoding.FirstUserTypeID,
+		)
 	}
 	if e.Name != "userrole" {
 		t.Errorf("stored name must be case-folded, got %q", e.Name)
 	}
-	if len(e.Values) != 2 || e.Values[0] != "admin" {
-		t.Errorf("values not preserved: %v", e.Values)
+	if len(e.Values()) != 2 || e.Values()[0] != "admin" {
+		t.Errorf("values not preserved: %v", e.Values())
 	}
 
 	// Folded lookups by name and by ID.
@@ -178,7 +182,10 @@ func TestRegistry_CompositeFieldValidation(t *testing.T) {
 	}
 	// Note: duplicated folded names would trip first; use distinct names.
 	for i := range tooMany {
-		tooMany[i] = ColumnDef{Name: "f" + string(rune('a'+i%26)) + string(rune('a'+i/26)), TypeID: encoding.TypeInt}
+		tooMany[i] = ColumnDef{
+			Name:   "f" + string(rune('a'+i%26)) + string(rune('a'+i/26)),
+			TypeID: encoding.TypeInt,
+		}
 	}
 	if _, err := c.AddCompositeType("wide", tooMany); !errors.Is(err, ErrTooManyTypeFields) {
 		t.Errorf(">256 fields: expected ErrTooManyTypeFields, got %v", err)
@@ -313,7 +320,10 @@ func TestRegistry_WatermarkMonotonic(t *testing.T) {
 			}
 			id = e.TypeID
 		} else {
-			comp, err := c.AddCompositeType("c"+string(rune('a'+i)), []ColumnDef{{Name: "x", TypeID: encoding.TypeInt}})
+			comp, err := c.AddCompositeType(
+				"c"+string(rune('a'+i)),
+				[]ColumnDef{{Name: "x", TypeID: encoding.TypeInt}},
+			)
 			if err != nil {
 				t.Fatalf("composite %d failed: %v", i, err)
 			}

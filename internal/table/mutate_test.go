@@ -136,7 +136,7 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 		[]string{"id", "level"},
 		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values},
+			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values()},
 		},
 	)
 

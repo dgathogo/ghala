@@ -202,7 +202,10 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 		}
 
 		if p.cur().Type != token.TokenColon && p.cur().Type != token.TokenAssign {
-			return ast.RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' or '=' after field name"}
+			return ast.RowValue{}, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected ':' or '=' after field name",
+			}
 		}
 		p.advance() // consume ':' or '='
 
@@ -220,7 +223,10 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 			p.advance()
 			break
 		}
-		return ast.RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in row value"}
+		return ast.RowValue{}, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected ',' or '}' in row value",
+		}
 	}
 
 	return ast.RowValue{Fields: fields}, nil
@@ -315,7 +321,10 @@ func (p *Parser) parseUpdateAssignments() ([]ast.Assignment, error) {
 				p.advance()
 				break
 			}
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in update assignments"}
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected ',' or '}' in update assignments",
+			}
 		}
 	} else {
 		assign, err := p.parseUpdateAssignment()
@@ -339,7 +348,10 @@ func (p *Parser) parseUpdateAssignment() (ast.Assignment, error) {
 	}
 
 	if p.cur().Type != token.TokenColon && p.cur().Type != token.TokenAssign {
-		return ast.Assignment{}, &ParseError{Pos: p.cur().Pos, Msg: "expected ':' or '=' after field name in update"}
+		return ast.Assignment{}, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected ':' or '=' after field name in update",
+		}
 	}
 	p.advance() // consume ':' or '='
 

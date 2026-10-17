@@ -187,7 +187,13 @@ func TestCatalogWAL_CrashRecoveryDiscardsUncommittedDDL(t *testing.T) {
 	}
 
 	sp := pages[SysTablesPageID]
-	frame := wal.NewFrame(0, uncommittedTxID, page.ID(SysTablesPageID), wal.FrameTypePageWrite, page.PageSize)
+	frame := wal.NewFrame(
+		0,
+		uncommittedTxID,
+		page.ID(SysTablesPageID),
+		wal.FrameTypePageWrite,
+		page.PageSize,
+	)
 	if _, err := w.AppendFrame(frame, sp.Data()); err != nil {
 		t.Fatalf("AppendFrame failed: %v", err)
 	}
@@ -238,7 +244,13 @@ func TestCatalogWAL_LSNCheckSkipsOlderWALFrames(t *testing.T) {
 	// Write WAL frame with older LSN (e.g. LSN 10) and commit it
 	txID := uint32(303)
 	olderSP := pages[SysTablesPageID]
-	olderFrame := wal.NewFrame(0, txID, page.ID(SysTablesPageID), wal.FrameTypePageWrite, page.PageSize)
+	olderFrame := wal.NewFrame(
+		0,
+		txID,
+		page.ID(SysTablesPageID),
+		wal.FrameTypePageWrite,
+		page.PageSize,
+	)
 	_, _ = w.AppendFrame(olderFrame, olderSP.Data())
 	_ = w.Commit(txID)
 

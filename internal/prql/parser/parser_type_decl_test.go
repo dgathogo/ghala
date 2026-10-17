@@ -30,7 +30,8 @@ func TestParseBareTypeDeclaration(t *testing.T) {
 	if !ok {
 		t.Fatalf("type = %T, want *ast.TupleType", typ.Type)
 	}
-	if len(tup.Fields) != 2 || tup.Fields[0].Name != "street" || tup.Fields[0].Type.String() != "text" {
+	if len(tup.Fields) != 2 || tup.Fields[0].Name != "street" ||
+		tup.Fields[0].Type.String() != "text" {
 		t.Fatalf("fields = %#v, want street = text and zip = int", tup.Fields)
 	}
 	if tup.Fields[1].Name != "zip" || tup.Fields[1].Type.String() != "int" {
@@ -54,7 +55,8 @@ func TestParseCreateTypeDeclaration(t *testing.T) {
 	if !ok {
 		t.Fatalf("type = %T, want *ast.TupleType", typ.Type)
 	}
-	if len(tup.Fields) != 2 || tup.Fields[0].Type.String() != "text" || tup.Fields[1].Type.String() != "int" {
+	if len(tup.Fields) != 2 || tup.Fields[0].Type.String() != "text" ||
+		tup.Fields[1].Type.String() != "int" {
 		t.Fatalf("fields = %#v, want street = text and zip = int", tup.Fields)
 	}
 }
@@ -90,7 +92,11 @@ func TestParseBareEnumDeclaration(t *testing.T) {
 	if enum.Create {
 		t.Error("a bare enum declaration must not be marked create")
 	}
-	want := []ast.EnumMember{{Name: "admin", Value: 0}, {Name: "member", Value: 1}, {Name: "guest", Value: 2}}
+	want := []ast.EnumMember{
+		{Name: "admin", Value: 0},
+		{Name: "member", Value: 1},
+		{Name: "guest", Value: 2},
+	}
 	if len(enum.Members) != len(want) {
 		t.Fatalf("members = %#v, want %#v", enum.Members, want)
 	}

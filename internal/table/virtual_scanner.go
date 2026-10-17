@@ -240,7 +240,7 @@ func (p *VirtualScanner) buildEnumsTable() *Table {
 	var rows [][]any
 
 	for _, et := range enums {
-		for idx, val := range et.Values {
+		for idx, val := range et.Values() {
 			rows = append(rows, []any{et.Name, int64(idx), val})
 		}
 	}

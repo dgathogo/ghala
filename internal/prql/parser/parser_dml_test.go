@@ -97,7 +97,11 @@ func TestParseInsertTakesRelationLiteral(t *testing.T) {
 	}
 	arr, ok := fromArg(t, pipe).Value.(*ast.ArrayExpr)
 	if !ok || len(arr.Items) != len(ins.Rows) {
-		t.Fatalf("from arg = %#v, want a relation literal with %d rows", fromArg(t, pipe).Value, len(ins.Rows))
+		t.Fatalf(
+			"from arg = %#v, want a relation literal with %d rows",
+			fromArg(t, pipe).Value,
+			len(ins.Rows),
+		)
 	}
 }
 

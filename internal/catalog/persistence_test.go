@@ -47,7 +47,12 @@ func TestCatalogPersistence_BootstrapRoundTrip(t *testing.T) {
 			t.Fatalf("missing page ID %d", pageID)
 		}
 		if sp.PageType() != page.PageTypeHeap {
-			t.Errorf("page %d has type %d, expected PageTypeHeap (%d)", pageID, sp.PageType(), page.PageTypeHeap)
+			t.Errorf(
+				"page %d has type %d, expected PageTypeHeap (%d)",
+				pageID,
+				sp.PageType(),
+				page.PageTypeHeap,
+			)
 		}
 	}
 
@@ -61,7 +66,11 @@ func TestCatalogPersistence_BootstrapRoundTrip(t *testing.T) {
 	sysColumnsPage := pages[SysColumnsPageID]
 	expectedCols := uint16(len(c.columns))
 	if sysColumnsPage.SlotCount() != expectedCols {
-		t.Errorf("sys_columns slot count = %d, expected %d", sysColumnsPage.SlotCount(), expectedCols)
+		t.Errorf(
+			"sys_columns slot count = %d, expected %d",
+			sysColumnsPage.SlotCount(),
+			expectedCols,
+		)
 	}
 
 	// Deserialize back into a fresh catalog
@@ -172,13 +181,27 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 		t.Fatalf("expected 3 columns for users, got %d", len(usersCols))
 	}
 	if loadedCat.ColumnName(&usersCols[0]) != "id" || usersCols[0].TypeID != encoding.TypeInt {
-		t.Errorf("unexpected column 0: %s %d", loadedCat.ColumnName(&usersCols[0]), usersCols[0].TypeID)
+		t.Errorf(
+			"unexpected column 0: %s %d",
+			loadedCat.ColumnName(&usersCols[0]),
+			usersCols[0].TypeID,
+		)
 	}
-	if loadedCat.ColumnName(&usersCols[1]) != "email" || usersCols[1].TypeID != encoding.TypeVarchar {
-		t.Errorf("unexpected column 1: %s %d", loadedCat.ColumnName(&usersCols[1]), usersCols[1].TypeID)
+	if loadedCat.ColumnName(&usersCols[1]) != "email" ||
+		usersCols[1].TypeID != encoding.TypeVarchar {
+		t.Errorf(
+			"unexpected column 1: %s %d",
+			loadedCat.ColumnName(&usersCols[1]),
+			usersCols[1].TypeID,
+		)
 	}
-	if loadedCat.ColumnName(&usersCols[2]) != "created_at" || usersCols[2].TypeID != encoding.TypeTimestampTZ {
-		t.Errorf("unexpected column 2: %s %d", loadedCat.ColumnName(&usersCols[2]), usersCols[2].TypeID)
+	if loadedCat.ColumnName(&usersCols[2]) != "created_at" ||
+		usersCols[2].TypeID != encoding.TypeTimestampTZ {
+		t.Errorf(
+			"unexpected column 2: %s %d",
+			loadedCat.ColumnName(&usersCols[2]),
+			usersCols[2].TypeID,
+		)
 	}
 
 	// Verify user table "orders"

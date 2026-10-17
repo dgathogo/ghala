@@ -47,7 +47,13 @@ func TestLexerPipelineInline(t *testing.T) {
 
 	for i, exp := range expected {
 		if tokens[i].Type != exp.typ {
-			t.Errorf("[%d] type mismatch: got %v, want %v (literal %q)", i, tokens[i].Type, exp.typ, tokens[i].Literal)
+			t.Errorf(
+				"[%d] type mismatch: got %v, want %v (literal %q)",
+				i,
+				tokens[i].Type,
+				exp.typ,
+				tokens[i].Literal,
+			)
 		}
 		if tokens[i].Literal != exp.lit {
 			t.Errorf("[%d] literal mismatch: got %q, want %q", i, tokens[i].Literal, exp.lit)
@@ -75,7 +81,14 @@ func TestLexerArrows(t *testing.T) {
 	}
 	for i, w := range want {
 		if tokens[i].Type != w.typ || tokens[i].Literal != w.lit {
-			t.Errorf("[%d] = (%v, %q), want (%v, %q)", i, tokens[i].Type, tokens[i].Literal, w.typ, w.lit)
+			t.Errorf(
+				"[%d] = (%v, %q), want (%v, %q)",
+				i,
+				tokens[i].Type,
+				tokens[i].Literal,
+				w.typ,
+				w.lit,
+			)
 		}
 	}
 }
@@ -99,7 +112,14 @@ func TestLexerRange(t *testing.T) {
 	}
 	for i, w := range want {
 		if tokens[i].Type != w.typ || tokens[i].Literal != w.lit {
-			t.Errorf("[%d] = (%v, %q), want (%v, %q)", i, tokens[i].Type, tokens[i].Literal, w.typ, w.lit)
+			t.Errorf(
+				"[%d] = (%v, %q), want (%v, %q)",
+				i,
+				tokens[i].Type,
+				tokens[i].Literal,
+				w.typ,
+				w.lit,
+			)
 		}
 	}
 
@@ -238,11 +258,23 @@ func TestLexerPipelineMultiline(t *testing.T) {
 
 	// In multiline pipeline outside brackets, newlines separate transforms
 	expectedTypes := []token.Type{
-		token.TokenIdentifier, token.TokenIdentifier, token.TokenNewline,
-		token.TokenIdentifier, token.TokenIdentifier, token.TokenEq, token.TokenString, token.TokenNewline,
-		token.TokenIdentifier, token.TokenLBrace, token.TokenIdentifier, token.TokenComma,
-		token.TokenIdentifier, token.TokenRBrace, token.TokenNewline,
-		token.TokenIdentifier, token.TokenNumber,
+		token.TokenIdentifier,
+		token.TokenIdentifier,
+		token.TokenNewline,
+		token.TokenIdentifier,
+		token.TokenIdentifier,
+		token.TokenEq,
+		token.TokenString,
+		token.TokenNewline,
+		token.TokenIdentifier,
+		token.TokenLBrace,
+		token.TokenIdentifier,
+		token.TokenComma,
+		token.TokenIdentifier,
+		token.TokenRBrace,
+		token.TokenNewline,
+		token.TokenIdentifier,
+		token.TokenNumber,
 	}
 
 	if len(tokens) != len(expectedTypes) {
@@ -358,11 +390,25 @@ func TestLexerOperatorsAndLiterals(t *testing.T) {
 	}
 
 	expectedTypes := []token.Type{
-		token.TokenEq, token.TokenNeq, token.TokenLte, token.TokenGte, token.TokenLt, token.TokenGt,
-		token.TokenAssign, token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
-		token.TokenAnd, token.TokenOr, token.TokenNot,
-		token.TokenDate, token.TokenDate,
-		token.TokenNumber, token.TokenNumber,
+		token.TokenEq,
+		token.TokenNeq,
+		token.TokenLte,
+		token.TokenGte,
+		token.TokenLt,
+		token.TokenGt,
+		token.TokenAssign,
+		token.TokenPlus,
+		token.TokenMinus,
+		token.TokenStar,
+		token.TokenSlash,
+		token.TokenPercent,
+		token.TokenAnd,
+		token.TokenOr,
+		token.TokenNot,
+		token.TokenDate,
+		token.TokenDate,
+		token.TokenNumber,
+		token.TokenNumber,
 		token.TokenQuotedIdent,
 	}
 
@@ -483,7 +529,12 @@ func TestLexerStringForms(t *testing.T) {
 		{"multiline", "\"\"\"a\nb\"\"\"", token.TokenString, "a\nb"},
 		{"hex escape", `"\x48\x65\x6C\x6C\x6F"`, token.TokenString, "Hello"},
 		{"hex escape nul", `"\x00"`, token.TokenString, "\x00"},
-		{"unicode escape", `"\u{0048}\u{0065}\u{006C}\u{006C}\u{006F}"`, token.TokenString, "Hello"},
+		{
+			"unicode escape",
+			`"\u{0048}\u{0065}\u{006C}\u{006C}\u{006F}"`,
+			token.TokenString,
+			"Hello",
+		},
 		{"unicode astral", `"\u{01F422}"`, token.TokenString, "\U0001F422"},
 		{"backspace formfeed", `"\b\f"`, token.TokenString, "\b\f"},
 		{"raw", `r"\\\t"`, token.TokenString, `\\\t`},

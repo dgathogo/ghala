@@ -27,11 +27,15 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
-	if enum == nil || enum.Name != "color" || len(enum.Values) != 3 {
+	if enum == nil || enum.Name != "color" || len(enum.Values()) != 3 {
 		t.Fatalf("invalid enum type returned: %+v", enum)
 	}
 	if enum.TypeID < encoding.FirstUserTypeID {
-		t.Errorf("enum encoding.TypeID %d below user watermark %d", enum.TypeID, encoding.FirstUserTypeID)
+		t.Errorf(
+			"enum encoding.TypeID %d below user watermark %d",
+			enum.TypeID,
+			encoding.FirstUserTypeID,
+		)
 	}
 
 	// Lookup by name
@@ -173,7 +177,13 @@ func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
 				t.Fatalf("DecodeEnum failed: %v", err)
 			}
 			if decodedEnumID != uint16(enum.TypeID) || decodedIdx != tc.valueIndex {
-				t.Errorf("decoded (%d, %d), expected (%d, %d)", decodedEnumID, decodedIdx, enum.TypeID, tc.valueIndex)
+				t.Errorf(
+					"decoded (%d, %d), expected (%d, %d)",
+					decodedEnumID,
+					decodedIdx,
+					enum.TypeID,
+					tc.valueIndex,
+				)
 			}
 		})
 	}
@@ -201,7 +211,10 @@ func TestEnumType_EncodeValidation(t *testing.T) {
 		t.Errorf("ValidateEnumIndex(0) failed: %v", err)
 	}
 	// NULL sentinel is always valid
-	if err := c.ValidateEnumIndex(enum.TypeID, encoding.TypeID(encoding.EnumNullSentinel)); err != nil {
+	if err := c.ValidateEnumIndex(
+		enum.TypeID,
+		encoding.TypeID(encoding.EnumNullSentinel),
+	); err != nil {
 		t.Errorf("ValidateEnumIndex(NULL sentinel) failed: %v", err)
 	}
 }
@@ -238,12 +251,12 @@ func TestEnumType_PersistenceSysEnums(t *testing.T) {
 	if !ok {
 		t.Fatalf("day enum type missing after LoadCatalog")
 	}
-	if day.Name != "day" || len(day.Values) != 5 {
+	if day.Name != "day" || len(day.Values()) != 5 {
 		t.Errorf("unexpected loaded day enum: %+v", day)
 	}
 	for i, expected := range []string{"mon", "tue", "wed", "thu", "fri"} {
-		if day.Values[i] != expected {
-			t.Errorf("Values[%d] = %q, expected %q", i, day.Values[i], expected)
+		if day.Values()[i] != expected {
+			t.Errorf("Values[%d] = %q, expected %q", i, day.Values()[i], expected)
 		}
 	}
 
@@ -253,6 +266,10 @@ func TestEnumType_PersistenceSysEnums(t *testing.T) {
 		t.Fatalf("AddEnumType month failed: %v", err)
 	}
 	if second.TypeID <= day.TypeID {
-		t.Errorf("new encoding.TypeID %d must be > day encoding.TypeID %d", second.TypeID, day.TypeID)
+		t.Errorf(
+			"new encoding.TypeID %d must be > day encoding.TypeID %d",
+			second.TypeID,
+			day.TypeID,
+		)
 	}
 }

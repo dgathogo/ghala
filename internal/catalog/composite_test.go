@@ -36,7 +36,11 @@ func TestCompositeType_RegistrationAndLookup(t *testing.T) {
 		t.Fatalf("invalid composite type returned: %+v", comp)
 	}
 	if comp.TypeID <= encoding.TypeComposite {
-		t.Errorf("expected user composite encoding.TypeID > %d, got %d", encoding.TypeComposite, comp.TypeID)
+		t.Errorf(
+			"expected user composite encoding.TypeID > %d, got %d",
+			encoding.TypeComposite,
+			comp.TypeID,
+		)
 	}
 
 	// Lookup by name
@@ -114,7 +118,8 @@ func TestCompositeType_Flattening(t *testing.T) {
 		t.Fatalf("expected 1 composite mapping, got %d", len(mappings))
 	}
 	m := mappings[0]
-	if m.ParentName != "location" || m.ParentIndex != 0 || m.StartLeafIndex != 1 || m.LeafCount != 2 {
+	if m.ParentName != "location" || m.ParentIndex != 0 || m.StartLeafIndex != 1 ||
+		m.LeafCount != 2 {
 		t.Errorf("unexpected composite mapping: %+v", m)
 	}
 }

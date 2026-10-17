@@ -30,7 +30,8 @@ func TestParseNamedParameters(t *testing.T) {
 	}
 	left, lok := bin.Left.(*ast.ParamExpr)
 	right, rok := bin.Right.(*ast.ParamExpr)
-	if !lok || !rok || left.Name != "b" || left.Index != 1 || right.Name != "a" || right.Index != 2 {
+	if !lok || !rok || left.Name != "b" || left.Index != 1 || right.Name != "a" ||
+		right.Index != 2 {
 		t.Errorf("got %#v, want b=1 and a=2", expr)
 	}
 

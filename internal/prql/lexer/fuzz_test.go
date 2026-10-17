@@ -127,11 +127,22 @@ func FuzzTokenizeAll(f *testing.F) {
 			return
 		}
 		if len(got) != len(want) {
-			t.Fatalf("TokenizeAll produced %d tokens, drain produced %d for %q", len(got), len(want), input)
+			t.Fatalf(
+				"TokenizeAll produced %d tokens, drain produced %d for %q",
+				len(got),
+				len(want),
+				input,
+			)
 		}
 		for i := range got {
 			if got[i] != want[i] {
-				t.Fatalf("token %d differs for %q: TokenizeAll=%+v drain=%+v", i, input, got[i], want[i])
+				t.Fatalf(
+					"token %d differs for %q: TokenizeAll=%+v drain=%+v",
+					i,
+					input,
+					got[i],
+					want[i],
+				)
 			}
 		}
 	})
@@ -182,7 +193,12 @@ func FuzzTokenizeAssertUTF8(f *testing.F) {
 		}
 		for _, tok := range tokens {
 			if !utf8.ValidString(tok.Literal) {
-				t.Fatalf("token %v emitted invalid UTF-8 literal %q for input %q", tok.Type, tok.Literal, input)
+				t.Fatalf(
+					"token %v emitted invalid UTF-8 literal %q for input %q",
+					tok.Type,
+					tok.Literal,
+					input,
+				)
 			}
 		}
 	})

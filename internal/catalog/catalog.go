@@ -184,7 +184,12 @@ func (c *Catalog) addInternalTable(
 	for _, col := range cols {
 		entry, ok := c.typesByID[col.TypeID]
 		if !ok || entry.kind == TypeKindReserved {
-			return nil, fmt.Errorf("%w: column %q references type %d", ErrUnknownType, col.Name, col.TypeID)
+			return nil, fmt.Errorf(
+				"%w: column %q references type %d",
+				ErrUnknownType,
+				col.Name,
+				col.TypeID,
+			)
 		}
 		folded := foldTypeName(col.Name)
 		if _, dup := seenColNames[folded]; dup {

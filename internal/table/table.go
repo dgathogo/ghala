@@ -41,7 +41,7 @@ func MetaFromCatalog(cat *catalog.Catalog, name string, typeID encoding.TypeID, 
 	var compFields []catalog.CompositeField
 	if cat != nil {
 		if et, ok := cat.GetEnumTypeByID(typeID); ok {
-			enumValues = et.Values
+			enumValues = et.Values()
 		}
 		if ct, ok := cat.GetCompositeTypeByID(typeID); ok {
 			compFields = ct.Fields

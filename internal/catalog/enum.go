@@ -18,33 +18,78 @@ var (
 	// ErrEmptyEnumType indicates an enum type definition has no values.
 	ErrEmptyEnumType = errors.New("enum type must contain at least one value")
 
-	// ErrEnumTooManyValues indicates an enum type exceeds the uint16 value index space.
+	// ErrEnumTooManyValues indicates an enum type exceeds the value index space.
 	ErrEnumTooManyValues = errors.New("enum type exceeds maximum value count")
+
+	// ErrEnumMemberNameDuplicate indicates a declaration repeats a member label.
+	ErrEnumMemberNameDuplicate = errors.New("enum member name is not unique")
+
+	// ErrEnumMemberValueDuplicate indicates a declaration repeats a member value.
+	ErrEnumMemberValueDuplicate = errors.New("enum member value is not unique")
 )
 
 // maxEnumValues is the maximum number of enum values (sentinel EnumNullSentinel reserved for NULL).
 const maxEnumValues = int(encoding.EnumNullSentinel)
 
+// EnumMember is one declared enum member: a label and its explicit 16-bit
+// value. Values are user-declared, need not be contiguous, and may be
+// negative; two members sharing a name or a value are rejected so that label
+// and value both identify exactly one member.
+type EnumMember struct {
+	Name  string
+	Value int16
+}
+
 // EnumTypeSchema defines a user-defined ENUM type schema.
 //
 // Identity: the enum's unified registry identity is its TypeID — there is
-// no separate EnumID. The physical encoding is 2B TypeID + 2B value index.
-// Name is the case-folded canonical form; declaration order of Values is the
-// on-disk identity of value indices and must never be reordered.
+// no separate EnumID. Members are stored in declaration order; the ordinal of
+// a member in this list is the on-disk identity of the physical value index
+// and must never be reordered. The declared value becomes the physical
+// encoding when the row encoding switches from the ordinal to member values.
+// Name is the case-folded canonical form.
 type EnumTypeSchema struct {
-	TypeID encoding.TypeID
-	Name   string
-	Values []string
+	TypeID  encoding.TypeID
+	Name    string
+	Members []EnumMember
 }
 
-// AddEnumType registers a user-defined ENUM type with its ordered value list.
-// Value indices are assigned by position: the first value gets index 0.
-func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, error) {
-	if len(values) == 0 {
+// Values returns the member labels in declaration order. The ordinal of a
+// label in this list is the physical value index; the flagged value is in the
+// member itself.
+func (et *EnumTypeSchema) Values() []string {
+	out := make([]string, len(et.Members))
+	for i, m := range et.Members {
+		out[i] = m.Name
+	}
+	return out
+}
+
+// AddEnumTypeWithMembers registers a user-defined ENUM type with explicit
+// member values. Duplicate member names and duplicate member values are
+// rejected.
+func (c *Catalog) AddEnumTypeWithMembers(
+	name string,
+	members []EnumMember,
+) (*EnumTypeSchema, error) {
+	if len(members) == 0 {
 		return nil, ErrEmptyEnumType
 	}
-	if len(values) > maxEnumValues {
+	if len(members) > maxEnumValues {
 		return nil, ErrEnumTooManyValues
+	}
+
+	seenNames := make(map[string]struct{}, len(members))
+	seenValues := make(map[int16]struct{}, len(members))
+	for _, m := range members {
+		if _, dup := seenNames[m.Name]; dup {
+			return nil, ErrEnumMemberNameDuplicate
+		}
+		if _, dup := seenValues[m.Value]; dup {
+			return nil, ErrEnumMemberValueDuplicate
+		}
+		seenNames[m.Name] = struct{}{}
+		seenValues[m.Value] = struct{}{}
 	}
 
 	c.mu.Lock()
@@ -60,13 +105,24 @@ func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, er
 	}
 
 	et := &EnumTypeSchema{
-		TypeID: typeID,
-		Name:   foldTypeName(name),
-		Values: append([]string(nil), values...),
+		TypeID:  typeID,
+		Name:    foldTypeName(name),
+		Members: append([]EnumMember(nil), members...),
 	}
 	c.registerTypeLocked(&typeEntry{kind: TypeKindEnum, enum: et})
 	c.BumpEpochLocked()
 	return et, nil
+}
+
+// AddEnumType registers a user-defined ENUM type from a bare label list,
+// assigning values 0..n-1 by position: the first value gets value 0. For
+// explicit member values use AddEnumTypeWithMembers.
+func (c *Catalog) AddEnumType(name string, values []string) (*EnumTypeSchema, error) {
+	members := make([]EnumMember, len(values))
+	for i, v := range values {
+		members[i] = EnumMember{Name: v, Value: int16(i)}
+	}
+	return c.AddEnumTypeWithMembers(name, members)
 }
 
 // EnumTypes returns a copy of all registered enum type schemas in registration order.
@@ -111,7 +167,8 @@ func (c *Catalog) GetEnumTypeByID(typeID encoding.TypeID) (*EnumTypeSchema, bool
 	return entry.enum, true
 }
 
-// EnumValueIndex returns the 16-bit value index for the given enum value name.
+// EnumValueIndex returns the 16-bit value index (the member's declaration
+// ordinal) for the given enum value name.
 func (c *Catalog) EnumValueIndex(typeID encoding.TypeID, value string) (uint16, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -120,8 +177,8 @@ func (c *Catalog) EnumValueIndex(typeID encoding.TypeID, value string) (uint16, 
 	if !ok || entry.kind != TypeKindEnum {
 		return 0, ErrEnumTypeNotFound
 	}
-	for i, v := range entry.enum.Values {
-		if v == value {
+	for i, m := range entry.enum.Members {
+		if m.Name == value {
 			return uint16(i), nil
 		}
 	}
@@ -137,10 +194,10 @@ func (c *Catalog) EnumValueByIndex(typeID, index encoding.TypeID) (string, error
 	if !ok || entry.kind != TypeKindEnum {
 		return "", ErrEnumTypeNotFound
 	}
-	if int(index) >= len(entry.enum.Values) {
+	if int(index) >= len(entry.enum.Members) {
 		return "", ErrEnumValueNotFound
 	}
-	return entry.enum.Values[index], nil
+	return entry.enum.Members[index].Name, nil
 }
 
 // ValidateEnumIndex checks whether the given value index is valid for the enum type.
@@ -157,7 +214,7 @@ func (c *Catalog) ValidateEnumIndex(typeID, index encoding.TypeID) error {
 	if !ok || entry.kind != TypeKindEnum {
 		return ErrEnumTypeNotFound
 	}
-	if int(index) >= len(entry.enum.Values) {
+	if int(index) >= len(entry.enum.Members) {
 		return ErrEnumValueNotFound
 	}
 	return nil
@@ -191,10 +248,11 @@ func DecodeEnum(src []byte) (typeID, valueIndex uint16, err error) {
 	return typeID, valueIndex, nil
 }
 
-// encodeSysEnumsRow encodes an enum value row for the sys_enums table (SysEnumsPageID).
-// Layout: 4B header + 16B fixed (type_id 8B, value_index 8B) + var payload (name\0value_string).
-func encodeSysEnumsRow(dst []byte, typeID, valueIndex uint16, enumName, valueString string) []byte {
-	combinedLen := len(enumName) + 1 + len(valueString)
+// encodeSysEnumsRow encodes an enum member row for the sys_enums table
+// (SysEnumsPageID). Layout: 4B header + 16B fixed (type_id 8B, member value 8B,
+// bit-extended from int16) + var payload (type_name\0member_name).
+func encodeSysEnumsRow(dst []byte, typeID, memberValue uint16, typeName, memberName string) []byte {
+	combinedLen := len(typeName) + 1 + len(memberName)
 	if combinedLen > math.MaxUint16 {
 		combinedLen = math.MaxUint16
 	}
@@ -211,17 +269,21 @@ func encodeSysEnumsRow(dst []byte, typeID, valueIndex uint16, enumName, valueStr
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(combinedLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(typeID))
-	binary.LittleEndian.PutUint64(buf[12:20], uint64(valueIndex))
+	binary.LittleEndian.PutUint64(buf[12:20], uint64(memberValue))
 
-	// Write enumName + 0x00 + valueString directly without string concatenation
-	copy(buf[20:], enumName)
-	buf[20+len(enumName)] = 0x00
-	copy(buf[20+len(enumName)+1:], valueString)
+	// Write typeName + 0x00 + memberName directly without string concatenation
+	copy(buf[20:], typeName)
+	buf[20+len(typeName)] = 0x00
+	copy(buf[20+len(typeName)+1:], memberName)
 	return buf
 }
 
-// decodeSysEnumsRow decodes an enum value row from the sys_enums table (SysEnumsPageID).
-func decodeSysEnumsRow(row []byte) (typeID, valueIndex uint16, enumName, valueString string, err error) {
+// decodeSysEnumsRow decodes an enum member row from the sys_enums table
+// (SysEnumsPageID). The member value field is the declared 16-bit value,
+// bit-extended from int16, not a positional index.
+func decodeSysEnumsRow(
+	row []byte,
+) (typeID, memberValue uint16, typeName, memberName string, err error) {
 	if len(row) < 20 {
 		return 0, 0, "", "", ErrCorruptedCatalog
 	}
@@ -235,20 +297,20 @@ func decodeSysEnumsRow(row []byte) (typeID, valueIndex uint16, enumName, valueSt
 	}
 
 	rawTypeID := binary.LittleEndian.Uint64(row[4:12])
-	rawValueIndex := binary.LittleEndian.Uint64(row[12:20])
-	if rawTypeID > math.MaxUint16 || rawValueIndex > math.MaxUint16 {
+	rawMemberValue := binary.LittleEndian.Uint64(row[12:20])
+	if rawTypeID > math.MaxUint16 || rawMemberValue > math.MaxUint16 {
 		return 0, 0, "", "", ErrCorruptedCatalog
 	}
 	typeID = uint16(rawTypeID)
-	valueIndex = uint16(rawValueIndex)
+	memberValue = uint16(rawMemberValue)
 
 	combined := string(row[20 : 20+combinedLen])
 	parts := splitNUL(combined)
 	if len(parts) != 2 {
 		return 0, 0, "", "", ErrCorruptedCatalog
 	}
-	enumName = parts[0]
-	valueString = parts[1]
+	typeName = parts[0]
+	memberName = parts[1]
 
-	return typeID, valueIndex, enumName, valueString, nil
+	return typeID, memberValue, typeName, memberName, nil
 }

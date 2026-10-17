@@ -141,7 +141,11 @@ func (c *Catalog) computeCompositeDepthsLocked() error {
 		if !ok || entry.kind != TypeKindComposite {
 			continue
 		}
-		if _, err := c.compositeDepthLocked(entry.composite, make(map[encoding.TypeID]int, 8), visiting); err != nil {
+		if _, err := c.compositeDepthLocked(
+			entry.composite,
+			make(map[encoding.TypeID]int, 8),
+			visiting,
+		); err != nil {
 			return err
 		}
 	}
@@ -279,7 +283,10 @@ func (c *Catalog) validateCompositeTypeLocked(fields []ColumnDef) (int, error) {
 		entry, ok := c.typesByID[fields[i].TypeID]
 		if !ok {
 			return 0, fmt.Errorf(
-				"%w: field %q references TypeID %d", ErrUnknownType, fields[i].Name, fields[i].TypeID,
+				"%w: field %q references TypeID %d",
+				ErrUnknownType,
+				fields[i].Name,
+				fields[i].TypeID,
 			)
 		}
 		switch entry.kind {

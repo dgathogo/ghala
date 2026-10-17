@@ -129,7 +129,8 @@ func TestLowerStatementUpdateDelete(t *testing.T) {
 	if !ok {
 		t.Fatalf("got %T, want *ir.UpdateStmt", upd)
 	}
-	if upd.Pipeline.Source != "users" || len(upd.Assignments) != 1 || upd.Assignments[0].Name != "status" {
+	if upd.Pipeline.Source != "users" || len(upd.Assignments) != 1 ||
+		upd.Assignments[0].Name != "status" {
 		t.Fatalf("update = %#v, want one assignment to status", upd)
 	}
 

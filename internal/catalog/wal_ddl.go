@@ -43,7 +43,13 @@ func (c *Catalog) AddTableDDL(
 
 	// Write sys_columns (SysColumnsPageID) frame to WAL
 	p3 := pages[SysColumnsPageID]
-	frame3 := wal.NewFrame(0, txID, page.ID(SysColumnsPageID), wal.FrameTypePageWrite, page.PageSize)
+	frame3 := wal.NewFrame(
+		0,
+		txID,
+		page.ID(SysColumnsPageID),
+		wal.FrameTypePageWrite,
+		page.PageSize,
+	)
 	lsn3, err := w.AppendFrame(frame3, p3.Data())
 	if err != nil {
 		return nil, err

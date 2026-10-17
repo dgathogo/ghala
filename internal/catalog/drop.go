@@ -91,7 +91,12 @@ func (c *Catalog) DropType(name string) error {
 	// 1. Check table columns for references
 	for _, col := range c.columns {
 		if col.TypeID == typeID {
-			return fmt.Errorf("%w: type %q referenced by column in table %d", ErrTypeInUse, name, col.TableID)
+			return fmt.Errorf(
+				"%w: type %q referenced by column in table %d",
+				ErrTypeInUse,
+				name,
+				col.TableID,
+			)
 		}
 	}
 

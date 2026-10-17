@@ -17,7 +17,11 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 	cat := catalog.NewCatalog()
 	stmts := make([]prql.Statement, batch)
 	for i := range batch {
-		s := compileDDL(b, cat, fmt.Sprintf(`create enum UserRole_%d { admin = 0, member = 1, guest = 2 }`, i))
+		s := compileDDL(
+			b,
+			cat,
+			fmt.Sprintf(`create enum UserRole_%d { admin = 0, member = 1, guest = 2 }`, i),
+		)
 		stmts[i] = s
 	}
 	exec := NewDDLExecutor(cat, nil, nil, 1)

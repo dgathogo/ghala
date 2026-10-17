@@ -56,7 +56,12 @@ func TestCatalogBootstrapSystemTables(t *testing.T) {
 				t.Errorf("table %q ID mismatch: expected %d, got %d", tt.name, tt.id, tbl.TableID)
 			}
 			if tbl.RootPageID != tt.rootPageID {
-				t.Errorf("table %q root page mismatch: expected %d, got %d", tt.name, tt.rootPageID, tbl.RootPageID)
+				t.Errorf(
+					"table %q root page mismatch: expected %d, got %d",
+					tt.name,
+					tt.rootPageID,
+					tbl.RootPageID,
+				)
 			}
 			if int(tbl.ColumnCount) != tt.columnCount {
 				t.Errorf(
@@ -120,7 +125,12 @@ func TestCatalogBootstrapColumnDefinitions(t *testing.T) {
 				t.Errorf("col %d type: expected %d, got %d", i, exp.typeID, cols[i].TypeID)
 			}
 			if cols[i].IsNullable != exp.nullable {
-				t.Errorf("col %d nullable: expected %v, got %v", i, exp.nullable, cols[i].IsNullable)
+				t.Errorf(
+					"col %d nullable: expected %v, got %v",
+					i,
+					exp.nullable,
+					cols[i].IsNullable,
+				)
 			}
 		}
 	})
@@ -248,13 +258,28 @@ func TestCatalogUserTableRegistration(t *testing.T) {
 	}
 	for i, exp := range cols {
 		if c.ColumnName(&tableCols[i]) != exp.Name {
-			t.Errorf("col %d name mismatch: expected %q, got %q", i, exp.Name, c.ColumnName(&tableCols[i]))
+			t.Errorf(
+				"col %d name mismatch: expected %q, got %q",
+				i,
+				exp.Name,
+				c.ColumnName(&tableCols[i]),
+			)
 		}
 		if tableCols[i].TypeID != exp.TypeID {
-			t.Errorf("col %d type mismatch: expected %d, got %d", i, exp.TypeID, tableCols[i].TypeID)
+			t.Errorf(
+				"col %d type mismatch: expected %d, got %d",
+				i,
+				exp.TypeID,
+				tableCols[i].TypeID,
+			)
 		}
 		if tableCols[i].IsNullable != exp.IsNullable {
-			t.Errorf("col %d nullable mismatch: expected %v, got %v", i, exp.IsNullable, tableCols[i].IsNullable)
+			t.Errorf(
+				"col %d nullable mismatch: expected %v, got %v",
+				i,
+				exp.IsNullable,
+				tableCols[i].IsNullable,
+			)
 		}
 	}
 
@@ -331,7 +356,11 @@ func TestCatalog_BoundsCheckingAndSafety(t *testing.T) {
 
 	// Force arena reallocation by adding many tables with large names
 	for i := range 100 {
-		_, err := c.AddTable(fmt.Sprintf("table_with_very_long_name_to_force_arena_growth_%04d", i), uint32(100+i), nil)
+		_, err := c.AddTable(
+			fmt.Sprintf("table_with_very_long_name_to_force_arena_growth_%04d", i),
+			uint32(100+i),
+			nil,
+		)
 		if err != nil {
 			t.Fatalf("AddTable %d failed: %v", i, err)
 		}

@@ -28,7 +28,12 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
 			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 
@@ -111,7 +116,12 @@ func TestDMLExecute_UndeclaredCompositeLeafRejected(t *testing.T) {
 		[]string{"id", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 

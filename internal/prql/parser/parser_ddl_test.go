@@ -30,7 +30,11 @@ func TestParseCreateEnum(t *testing.T) {
 	if len(enumStmt.Members) != 3 {
 		t.Fatalf("expected 3 members, got %d", len(enumStmt.Members))
 	}
-	expected := []ast.EnumMember{{Name: "admin", Value: 0}, {Name: "member", Value: 1}, {Name: "guest", Value: 2}}
+	expected := []ast.EnumMember{
+		{Name: "admin", Value: 0},
+		{Name: "member", Value: 1},
+		{Name: "guest", Value: 2},
+	}
 	for i, want := range expected {
 		if enumStmt.Members[i] != want {
 			t.Errorf("[%d] got member %+v, want %+v", i, enumStmt.Members[i], want)
@@ -142,7 +146,8 @@ func TestParseCreateIndex(t *testing.T) {
 	if idxStmt.Table != "users" {
 		t.Errorf("got table %q, want 'users'", idxStmt.Table)
 	}
-	if len(idxStmt.Columns) != 2 || idxStmt.Columns[0] != "location.zip" || idxStmt.Columns[1] != "created_at" {
+	if len(idxStmt.Columns) != 2 || idxStmt.Columns[0] != "location.zip" ||
+		idxStmt.Columns[1] != "created_at" {
 		t.Errorf("columns mismatch: %v", idxStmt.Columns)
 	}
 }

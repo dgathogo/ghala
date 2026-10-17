@@ -25,8 +25,8 @@ func TestExecuteCreateEnum(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected enum 'userrole' in catalog")
 	}
-	if len(enum.Values) != 3 || enum.Values[0] != "admin" {
-		t.Errorf("enum values mismatch: %v", enum.Values)
+	if len(enum.Values()) != 3 || enum.Values()[0] != "admin" {
+		t.Errorf("enum values mismatch: %v", enum.Values())
 	}
 }
 

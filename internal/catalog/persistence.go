@@ -46,7 +46,13 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	for i := range c.tables {
 		tbl := &c.tables[i]
 		nameBytes := c.arena[tbl.NameOffset : tbl.NameOffset+uint32(tbl.NameLen)]
-		rowBytes, err := encodeSysTablesRow(rowBuf[:], tbl.TableID, nameBytes, tbl.RootPageID, createdTZ)
+		rowBytes, err := encodeSysTablesRow(
+			rowBuf[:],
+			tbl.TableID,
+			nameBytes,
+			tbl.RootPageID,
+			createdTZ,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -121,8 +127,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 			continue
 		}
 		et := entry.enum
-		for valueIndex, valueString := range et.Values {
-			rowBytes := encodeSysEnumsRow(rowBuf[:], uint16(et.TypeID), uint16(valueIndex), et.Name, valueString)
+		for _, m := range et.Members {
+			rowBytes := encodeSysEnumsRow(
+				rowBuf[:],
+				uint16(et.TypeID),
+				uint16(m.Value),
+				et.Name,
+				m.Name,
+			)
 			if _, err := sysEnumsPage.Insert(rowBytes); err != nil {
 				return nil, err
 			}
@@ -332,7 +344,9 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		indexID, tableID, idxNameBytes, rootPageID, isUnique, idxColBytes, err := decodeSysIndexesRow(row)
+		indexID, tableID, idxNameBytes, rootPageID, isUnique, idxColBytes, err := decodeSysIndexesRow(
+			row,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -428,7 +442,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		enumID, valueIndex, enumName, valueString, err := decodeSysEnumsRow(row)
+		enumID, memberValue, enumName, valueString, err := decodeSysEnumsRow(row)
 		if err != nil {
 			return nil, err
 		}
@@ -436,19 +450,18 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		et, ok := enumByID[enumID]
 		if !ok {
 			et = &EnumTypeSchema{
-				TypeID: encoding.TypeID(enumID),
-				Name:   enumName,
-				Values: make([]string, 0, 4),
+				TypeID:  encoding.TypeID(enumID),
+				Name:    enumName,
+				Members: make([]EnumMember, 0, 4),
 			}
 			enumByID[enumID] = et
 			enumOrder = append(enumOrder, encoding.TypeID(enumID))
 		}
 
-		// Expand value slice to fit the value index
-		for int(valueIndex) >= len(et.Values) {
-			et.Values = append(et.Values, "")
-		}
-		et.Values[valueIndex] = valueString
+		// Rows are written in declaration order, so appending in slot order
+		// preserves it. The value field is the declared 16-bit member value,
+		// bit-extended from int16.
+		et.Members = append(et.Members, EnumMember{Name: valueString, Value: int16(memberValue)})
 	}
 
 	// Preserve registration order and advance the watermark monotonically
@@ -900,7 +913,8 @@ func decodeSysIndexesRow(
 	rawIndexID := binary.LittleEndian.Uint64(row[4:12])
 	rawTableID := binary.LittleEndian.Uint64(row[12:20])
 	rawRootPageID := binary.LittleEndian.Uint64(row[20:28])
-	if rawIndexID > math.MaxUint32 || rawTableID > math.MaxUint32 || rawRootPageID > math.MaxUint32 {
+	if rawIndexID > math.MaxUint32 || rawTableID > math.MaxUint32 ||
+		rawRootPageID > math.MaxUint32 {
 		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
 	}
 	indexID = uint32(rawIndexID)

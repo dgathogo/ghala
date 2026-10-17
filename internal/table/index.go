@@ -73,7 +73,7 @@ func resolveIndexedValue(
 				}
 				if cat != nil {
 					if et, ok := cat.GetEnumTypeByID(f.TypeID); ok {
-						leafMeta.EnumValues = et.Values
+						leafMeta.EnumValues = et.Values()
 					}
 				}
 				return cv.Fields[f.ID], leafMeta, nil

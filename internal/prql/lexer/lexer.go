@@ -348,7 +348,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		if l.pos == idStart {
 			return token.Token{Type: token.TokenIllegal, Literal: "$", Pos: startPos}, nil
 		}
-		return token.Token{Type: token.TokenParam, Literal: l.input[idStart:l.pos], Pos: startPos}, nil
+		return token.Token{
+			Type:    token.TokenParam,
+			Literal: l.input[idStart:l.pos],
+			Pos:     startPos,
+		}, nil
 
 	case '@':
 		// Date / timestamp literal: @2026-09-15 or @2026-09-15T12:00:00Z
@@ -358,7 +362,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			l.readRune()
 		}
 		if l.pos == dateStart {
-			return token.Token{Type: token.TokenIllegal, Literal: "@", Pos: startPos}, ErrInvalidDate
+			return token.Token{
+				Type:    token.TokenIllegal,
+				Literal: "@",
+				Pos:     startPos,
+			}, ErrInvalidDate
 		}
 		dateLit := l.input[dateStart:l.pos]
 		return token.Token{Type: token.TokenDate, Literal: dateLit, Pos: startPos}, nil
@@ -372,7 +380,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			l.readRune()
 		}
 		if l.ch == 0 {
-			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrUnterminatedQuotedIdent
+			return token.Token{
+				Type:    token.TokenIllegal,
+				Literal: "",
+				Pos:     startPos,
+			}, ErrUnterminatedQuotedIdent
 		}
 		ident := l.input[identStart:l.pos]
 		l.readRune() // consume closing backtick
@@ -389,7 +401,8 @@ func (l *Lexer) nextToken() (token.Token, error) {
 	// Prefixed strings: r"…" (raw), f"…" (interpolated), s"…" (SQL). The
 	// prefix must be immediately followed by a quote, so `f "x"` is still a
 	// call to `f` with a string argument.
-	if (l.ch == 'r' || l.ch == 'f' || l.ch == 's') && (l.peekRune() == '\'' || l.peekRune() == '"') {
+	if (l.ch == 'r' || l.ch == 'f' || l.ch == 's') &&
+		(l.peekRune() == '\'' || l.peekRune() == '"') {
 		prefix := l.ch
 		l.readRune() // consume the prefix
 		body, err := l.readString(l.ch, prefix == 'r')

@@ -43,7 +43,7 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 		[]string{"id", "role", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "role", TypeID: roleEnum.TypeID, EnumValues: roleEnum.Values},
+			{Name: "role", TypeID: roleEnum.TypeID, EnumValues: roleEnum.Values()},
 			{Name: "location", TypeID: addrType.TypeID, CompositeFields: addrType.Fields},
 		},
 	)

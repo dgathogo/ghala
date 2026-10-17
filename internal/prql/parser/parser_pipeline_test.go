@@ -365,7 +365,8 @@ func TestParsePipelineSelectExclude(t *testing.T) {
 	if id, ok := tup.Fields[0].Value.(*ast.IdentExpr); !ok || id.Name != "name" {
 		t.Errorf("excluded[0] = %#v, want name", tup.Fields[0].Value)
 	}
-	if fa, ok := tup.Fields[1].Value.(*ast.FieldAccessExpr); !ok || fa.DottedName() != "location.zip" {
+	if fa, ok := tup.Fields[1].Value.(*ast.FieldAccessExpr); !ok ||
+		fa.DottedName() != "location.zip" {
 		t.Errorf("excluded[1] = %#v, want location.zip", tup.Fields[1].Value)
 	}
 	if fa, ok := tup.Fields[2].Value.(*ast.FieldAccessExpr); !ok || fa.DottedName() != "orders.*" {
@@ -417,7 +418,13 @@ func TestParsePipelineTakeRanges(t *testing.T) {
 		}
 		_, isRange := cs[1].Args[0].Value.(*ast.RangeExpr)
 		if isRange != tt.isRange {
-			t.Errorf("%q: take arg = %T, isRange = %v, want %v", tt.input, cs[1].Args[0].Value, isRange, tt.isRange)
+			t.Errorf(
+				"%q: take arg = %T, isRange = %v, want %v",
+				tt.input,
+				cs[1].Args[0].Value,
+				isRange,
+				tt.isRange,
+			)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package sema
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -127,10 +128,23 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 		return nil, unimplemented("bare enum declarations")
 	}
 	if len(st.Members) > maxEnumMembers {
-		return nil, fmt.Errorf("%w: %d members, maximum is %d", ErrEnumMemberLimit, len(st.Members), maxEnumMembers)
+		return nil, fmt.Errorf(
+			"%w: %d members, maximum is %d",
+			ErrEnumMemberLimit,
+			len(st.Members),
+			maxEnumMembers,
+		)
 	}
 	members := make([]ir.EnumMember, len(st.Members))
 	for i, m := range st.Members {
+		if m.Value < math.MinInt16 || m.Value > math.MaxInt16 {
+			return nil, fmt.Errorf(
+				"%w: member %q has value %d",
+				ErrEnumValueOutOfRange,
+				m.Name,
+				m.Value,
+			)
+		}
 		members[i] = ir.EnumMember{Name: m.Name, Value: m.Value}
 	}
 	return &ir.CreateEnumStmt{Name: st.Name, Members: members}, nil
@@ -210,7 +224,12 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 
 // validateInsertField checks that an insert field name matches the table schema,
 // verifying composite column leaves and rejecting undeclared fields.
-func validateInsertField(name string, expr ast.Expr, tableCols []ir.Column, tableName string) error {
+func validateInsertField(
+	name string,
+	expr ast.Expr,
+	tableCols []ir.Column,
+	tableName string,
+) error {
 	// Direct column match first (handles bare columns as well as flattened dotted column names).
 	var directCol *ir.Column
 	for idx := range tableCols {
@@ -269,7 +288,12 @@ func validateInsertField(name string, expr ast.Expr, tableCols []ir.Column, tabl
 				}
 			}
 			if found == nil {
-				return fmt.Errorf("%w: field %q not found in composite %q", ErrUnknownField, part, curr.Name)
+				return fmt.Errorf(
+					"%w: field %q not found in composite %q",
+					ErrUnknownField,
+					part,
+					curr.Name,
+				)
 			}
 			curr = found
 		}

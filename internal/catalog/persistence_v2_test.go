@@ -62,7 +62,8 @@ func TestPersistenceV2_CompositeFieldRoundTrip(t *testing.T) {
 	}
 	for i, want := range original.Fields {
 		have := got.Fields[i]
-		if have.ID != want.ID || have.Name != want.Name || have.TypeID != want.TypeID || have.NotNull != want.NotNull {
+		if have.ID != want.ID || have.Name != want.Name || have.TypeID != want.TypeID ||
+			have.NotNull != want.NotNull {
 			t.Errorf("field %d mismatch: have %+v, want %+v", i, have, want)
 		}
 	}
@@ -123,7 +124,12 @@ func TestPersistenceV2_LeafStabilityAcrossRestart(t *testing.T) {
 			t.Errorf("leaf %d ColumnID changed: %d -> %d", i, want.ColumnID, have.ColumnID)
 		}
 		if have.ParentColumnID != want.ParentColumnID {
-			t.Errorf("leaf %d ParentColumnID changed: %d -> %d", i, want.ParentColumnID, have.ParentColumnID)
+			t.Errorf(
+				"leaf %d ParentColumnID changed: %d -> %d",
+				i,
+				want.ParentColumnID,
+				have.ParentColumnID,
+			)
 		}
 		if have.LogicalName != want.LogicalName {
 			t.Errorf("leaf %d LogicalName changed: %q -> %q", i, want.LogicalName, have.LogicalName)
@@ -132,14 +138,25 @@ func TestPersistenceV2_LeafStabilityAcrossRestart(t *testing.T) {
 			t.Errorf("leaf %d type/nullability changed: %+v vs %+v", i, have, want)
 		}
 		if have.PhysicalOrdinal != want.PhysicalOrdinal {
-			t.Errorf("leaf %d PhysicalOrdinal changed: %d -> %d", i, want.PhysicalOrdinal, have.PhysicalOrdinal)
+			t.Errorf(
+				"leaf %d PhysicalOrdinal changed: %d -> %d",
+				i,
+				want.PhysicalOrdinal,
+				have.PhysicalOrdinal,
+			)
 		}
 		if len(have.FieldPath) != len(want.FieldPath) {
 			t.Fatalf("leaf %d FieldPath changed: %v vs %v", i, have.FieldPath, want.FieldPath)
 		}
 		for j := range want.FieldPath {
 			if have.FieldPath[j] != want.FieldPath[j] {
-				t.Errorf("leaf %d FieldPath[%d] changed: %d -> %d", i, j, want.FieldPath[j], have.FieldPath[j])
+				t.Errorf(
+					"leaf %d FieldPath[%d] changed: %d -> %d",
+					i,
+					j,
+					want.FieldPath[j],
+					have.FieldPath[j],
+				)
 			}
 		}
 	}
@@ -262,7 +279,9 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 			{"unnamed composite", encodeSysCompositeRowV2(make([]byte, 64), &CompositeTypeSchema{
 				TypeID: 100,
 				Name:   "",
-				Fields: []CompositeField{{ID: 1, Name: "x", TypeID: encoding.TypeInt, NotNull: true}},
+				Fields: []CompositeField{
+					{ID: 1, Name: "x", TypeID: encoding.TypeInt, NotNull: true},
+				},
 			})},
 			{"fieldless composite", encodeSysCompositeRowV2(make([]byte, 64), &CompositeTypeSchema{
 				TypeID: 100,
@@ -279,7 +298,12 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				if _, _, _, _, err := decodeSysTypeRowV2(tc.row); !errors.Is(err, ErrCorruptedCatalog) {
+				if _, _, _, _, err := decodeSysTypeRowV2(
+					tc.row,
+				); !errors.Is(
+					err,
+					ErrCorruptedCatalog,
+				) {
 					t.Fatalf("expected ErrCorruptedCatalog, got %v", err)
 				}
 			})

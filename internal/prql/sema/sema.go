@@ -61,7 +61,11 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 	for _, c := range calls[1:] {
 		call, ok := c.(*ast.CallExpr)
 		if !ok {
-			return nil, fmt.Errorf("%w: expected a transform call, got %s", ErrInvalidPipeline, describeExpr(c))
+			return nil, fmt.Errorf(
+				"%w: expected a transform call, got %s",
+				ErrInvalidPipeline,
+				describeExpr(c),
+			)
 		}
 		rt, next, err := scope.resolveCall(call)
 		if err != nil {
@@ -79,11 +83,19 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 // (optionally aliased), an inline relation literal, or a subquery.
 func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("%w: `from` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
+		return nil, nil, fmt.Errorf(
+			"%w: `from` takes one argument, got %d",
+			ErrInvalidArgument,
+			len(call.Args),
+		)
 	}
 	arg := call.Args[0]
 	if arg.Name != "" {
-		return nil, nil, fmt.Errorf("%w: `from` does not take a named argument %q", ErrInvalidArgument, arg.Name)
+		return nil, nil, fmt.Errorf(
+			"%w: `from` does not take a named argument %q",
+			ErrInvalidArgument,
+			arg.Name,
+		)
 	}
 
 	p := &ir.Pipeline{}
@@ -149,17 +161,29 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
-		return nil, fmt.Errorf("%w: expected a pipeline, got %s", ErrInvalidPipeline, describeExpr(e))
+		return nil, fmt.Errorf(
+			"%w: expected a pipeline, got %s",
+			ErrInvalidPipeline,
+			describeExpr(e),
+		)
 	}
 	if isFromCall(call) {
 		return []ast.Expr{call}, nil
 	}
 	if len(call.Args) == 0 {
-		return nil, fmt.Errorf("%w: transform %q requires an input relation", ErrInvalidPipeline, call.Func)
+		return nil, fmt.Errorf(
+			"%w: transform %q requires an input relation",
+			ErrInvalidPipeline,
+			call.Func,
+		)
 	}
 	last := call.Args[len(call.Args)-1]
 	if last.Name != "" {
-		return nil, fmt.Errorf("%w: transform %q requires a positional input relation", ErrInvalidPipeline, call.Func)
+		return nil, fmt.Errorf(
+			"%w: transform %q requires a positional input relation",
+			ErrInvalidPipeline,
+			call.Func,
+		)
 	}
 	inner, err := flattenPipelineExpr(last.Value)
 	if err != nil {
@@ -238,14 +262,23 @@ func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
 		}
 		if len(tup.Fields) != len(names) {
 			return nil, fmt.Errorf(
-				"%w: row %d has %d fields, want %d", ErrInvalidRelation, ri, len(tup.Fields), len(names),
+				"%w: row %d has %d fields, want %d",
+				ErrInvalidRelation,
+				ri,
+				len(tup.Fields),
+				len(names),
 			)
 		}
 		row := make([]ir.Expr, len(names))
 		for ci, f := range tup.Fields {
 			if f.Name != names[ci] {
 				return nil, fmt.Errorf(
-					"%w: row %d field %d is %q, want %q", ErrInvalidRelation, ri, ci, f.Name, names[ci],
+					"%w: row %d field %d is %q, want %q",
+					ErrInvalidRelation,
+					ri,
+					ci,
+					f.Name,
+					names[ci],
 				)
 			}
 			e, err := empty.resolveExpr(f.Value)
@@ -321,7 +354,11 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("%w: `filter` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
+		return nil, nil, fmt.Errorf(
+			"%w: `filter` takes one argument, got %d",
+			ErrInvalidArgument,
+			len(call.Args),
+		)
 	}
 	pred, err := s.resolveExpr(call.Args[0].Value)
 	if err != nil {
@@ -332,7 +369,11 @@ func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) 
 
 func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("%w: `select` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
+		return nil, nil, fmt.Errorf(
+			"%w: `select` takes one argument, got %d",
+			ErrInvalidArgument,
+			len(call.Args),
+		)
 	}
 	arg := call.Args[0]
 
@@ -340,7 +381,10 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if un, ok := arg.Value.(*ast.UnaryExpr); ok && un.Op == token.TokenNot {
 		tup, ok := un.Expr.(*ast.TupleExpr)
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: `select !` requires a tuple of column names", ErrInvalidArgument)
+			return nil, nil, fmt.Errorf(
+				"%w: `select !` requires a tuple of column names",
+				ErrInvalidArgument,
+			)
 		}
 		excluded, err := exclusionPaths(tup)
 		if err != nil {
@@ -418,7 +462,11 @@ func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
-		return nil, nil, fmt.Errorf("%w: `take` takes one argument, got %d", ErrInvalidArgument, len(call.Args))
+		return nil, nil, fmt.Errorf(
+			"%w: `take` takes one argument, got %d",
+			ErrInvalidArgument,
+			len(call.Args),
+		)
 	}
 	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
 		t, err := takeRange(rng)
@@ -432,7 +480,11 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return nil, nil, err
 	}
 	if n < 0 {
-		return nil, nil, fmt.Errorf("%w: take count must be non-negative, got %d", ErrInvalidArgument, n)
+		return nil, nil, fmt.Errorf(
+			"%w: take count must be non-negative, got %d",
+			ErrInvalidArgument,
+			n,
+		)
 	}
 	return &ir.Take{Limit: n}, s, nil
 }
@@ -455,7 +507,11 @@ func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
 	offset := int64(0)
 	if hasStart {
 		if start < 1 {
-			return nil, fmt.Errorf("%w: take range start must be >= 1, got %d", ErrInvalidArgument, start)
+			return nil, fmt.Errorf(
+				"%w: take range start must be >= 1, got %d",
+				ErrInvalidArgument,
+				start,
+			)
 		}
 		offset = start - 1
 	}
@@ -463,7 +519,12 @@ func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
 	if hasEnd {
 		if hasStart {
 			if end < start {
-				return nil, fmt.Errorf("%w: take range end %d is before start %d", ErrInvalidArgument, end, start)
+				return nil, fmt.Errorf(
+					"%w: take range end %d is before start %d",
+					ErrInvalidArgument,
+					end,
+					start,
+				)
 			}
 			limit = end - start + 1
 		} else {
@@ -494,7 +555,11 @@ func intLiteral(e ast.Expr) (int64, error) {
 	clean := strings.ReplaceAll(lit.Value, "_", "")
 	n, err := strconv.ParseInt(clean, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("%w: expected an integer literal, got %q", ErrInvalidLiteral, lit.Value)
+		return 0, fmt.Errorf(
+			"%w: expected an integer literal, got %q",
+			ErrInvalidLiteral,
+			lit.Value,
+		)
 	}
 	return n, nil
 }
@@ -578,7 +643,10 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		case a.Name == "side":
 			id, ok := a.Value.(*ast.IdentExpr)
 			if !ok {
-				return nil, nil, fmt.Errorf("%w: join `side` must be an identifier", ErrInvalidArgument)
+				return nil, nil, fmt.Errorf(
+					"%w: join `side` must be an identifier",
+					ErrInvalidArgument,
+				)
 			}
 			side = id.Name
 		case a.Name != "":
@@ -588,11 +656,17 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		case condArg == nil:
 			condArg = a
 		default:
-			return nil, nil, fmt.Errorf("%w: join takes a relation and a condition", ErrInvalidArgument)
+			return nil, nil, fmt.Errorf(
+				"%w: join takes a relation and a condition",
+				ErrInvalidArgument,
+			)
 		}
 	}
 	if relArg == nil || condArg == nil {
-		return nil, nil, fmt.Errorf("%w: join requires a relation and a condition", ErrInvalidArgument)
+		return nil, nil, fmt.Errorf(
+			"%w: join requires a relation and a condition",
+			ErrInvalidArgument,
+		)
 	}
 
 	table, err := exprName(relArg.Value)
@@ -633,8 +707,19 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return nil, nil, err
 	}
 
-	joined := &scope{provider: s.provider, columns: combined, source: s.source, sourceCols: s.sourceCols}
-	return &ir.Join{Table: table, Alias: relArg.Alias, On: on, Side: side, Columns: prefixed}, joined, nil
+	joined := &scope{
+		provider:   s.provider,
+		columns:    combined,
+		source:     s.source,
+		sourceCols: s.sourceCols,
+	}
+	return &ir.Join{
+		Table:   table,
+		Alias:   relArg.Alias,
+		On:      on,
+		Side:    side,
+		Columns: prefixed,
+	}, joined, nil
 }
 
 // resolveSelectExclude resolves `select !{ … }`: it keeps every visible column
@@ -651,7 +736,12 @@ func (s *scope) resolveSelectExclude(excluded []string) (ir.Transform, *scope, e
 		names = append(names, c.Name)
 		cols = append(cols, c)
 	}
-	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: columnSetOf(cols, s.sourceCols)}
+	next := &scope{
+		provider:   s.provider,
+		columns:    cols,
+		source:     s.source,
+		sourceCols: columnSetOf(cols, s.sourceCols),
+	}
 	return &ir.Select{Fields: fields, Names: names}, next, nil
 }
 
@@ -888,7 +978,12 @@ func (s *scope) resolveBinary(ex *ast.BinaryExpr) (ir.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.Binary{Op: ex.Op, Left: left, Right: right, Type: binaryType(ex.Op, left, right)}, nil
+	return &ir.Binary{
+		Op:    ex.Op,
+		Left:  left,
+		Right: right,
+		Type:  binaryType(ex.Op, left, right),
+	}, nil
 }
 
 // resolveColumn resolves a (possibly dotted) column path against the scope.
@@ -906,7 +1001,10 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	}
 	if path == "that" {
 		if s.thatCols == nil {
-			return nil, fmt.Errorf("%w: 'that' is only valid inside a join condition", ErrInvalidQualifier)
+			return nil, fmt.Errorf(
+				"%w: 'that' is only valid inside a join condition",
+				ErrInvalidQualifier,
+			)
 		}
 		return rowRef("that", s.thatCols, s.thatOffset), nil
 	}
@@ -919,7 +1017,10 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	}
 	if rest, ok := strings.CutPrefix(path, "that."); ok {
 		if s.thatCols == nil {
-			return nil, fmt.Errorf("%w: 'that' is only valid inside a join condition", ErrInvalidQualifier)
+			return nil, fmt.Errorf(
+				"%w: 'that' is only valid inside a join condition",
+				ErrInvalidQualifier,
+			)
 		}
 		return resolveInColumns(s.thatCols, rest, path, s.thatOffset)
 	}
@@ -946,10 +1047,20 @@ func (s *scope) resolveEnumRef(ex *ast.FieldAccessExpr) (ir.Expr, bool, error) {
 	}
 	for i, m := range et.Members {
 		if strings.EqualFold(m.Name, ex.Field) {
-			return &ir.EnumRef{EnumID: et.ID, Member: m.Name, Index: i, Type: ir.TypeEnum}, true, nil
+			return &ir.EnumRef{
+				EnumID: et.ID,
+				Member: m.Name,
+				Index:  i,
+				Type:   ir.TypeEnum,
+			}, true, nil
 		}
 	}
-	return nil, false, fmt.Errorf("%w: %q is not a member of enum %q", ErrFieldNotFound, ex.Field, parent.Name)
+	return nil, false, fmt.Errorf(
+		"%w: %q is not a member of enum %q",
+		ErrFieldNotFound,
+		ex.Field,
+		parent.Name,
+	)
 }
 
 // rowRef builds a whole-row reference to cols, which begin at offset in the
@@ -994,7 +1105,12 @@ func resolveInColumns(cols []ir.Column, path, display string, base int) (ir.Expr
 			if err != nil {
 				return nil, err
 			}
-			return &ir.ColumnRef{Index: base + idx, Path: fieldPath, Name: display, Type: leaf.Type}, nil
+			return &ir.ColumnRef{
+				Index: base + idx,
+				Path:  fieldPath,
+				Name:  display,
+				Type:  leaf.Type,
+			}, nil
 		}
 		dot := strings.LastIndexByte(path[:end], '.')
 		if dot < 0 {
@@ -1029,7 +1145,12 @@ func walkFieldPath(col ir.Column, rest string) ([]int, ir.Column, error) {
 			}
 		}
 		if fi == -1 {
-			return nil, ir.Column{}, fmt.Errorf("%w: %q in column %q", ErrFieldNotFound, seg, col.Name)
+			return nil, ir.Column{}, fmt.Errorf(
+				"%w: %q in column %q",
+				ErrFieldNotFound,
+				seg,
+				col.Name,
+			)
 		}
 		fieldPath = append(fieldPath, col.Fields[fi].FieldID)
 		col = col.Fields[fi]
@@ -1250,8 +1371,15 @@ func unaryType(op token.Type, operand ir.Expr) ir.Type {
 
 func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 	switch op {
-	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
-		token.TokenAnd, token.TokenOr, token.TokenRegex:
+	case token.TokenEq,
+		token.TokenNeq,
+		token.TokenLt,
+		token.TokenLte,
+		token.TokenGt,
+		token.TokenGte,
+		token.TokenAnd,
+		token.TokenOr,
+		token.TokenRegex:
 		return ir.TypeBool
 	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
 		token.TokenIntDiv, token.TokenPow, token.TokenCoalesce:

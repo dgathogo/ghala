@@ -37,9 +37,9 @@ func (c *Catalog) Snapshot() *Catalog {
 		newEntry := &typeEntry{kind: entry.kind}
 		if entry.enum != nil {
 			newEntry.enum = &EnumTypeSchema{
-				TypeID: entry.enum.TypeID,
-				Name:   entry.enum.Name,
-				Values: append([]string(nil), entry.enum.Values...),
+				TypeID:  entry.enum.TypeID,
+				Name:    entry.enum.Name,
+				Members: append([]EnumMember(nil), entry.enum.Members...),
 			}
 		}
 		if entry.composite != nil {
@@ -92,9 +92,9 @@ func (c *Catalog) Restore(snap *Catalog) {
 		newEntry := &typeEntry{kind: entry.kind}
 		if entry.enum != nil {
 			newEntry.enum = &EnumTypeSchema{
-				TypeID: entry.enum.TypeID,
-				Name:   entry.enum.Name,
-				Values: append([]string(nil), entry.enum.Values...),
+				TypeID:  entry.enum.TypeID,
+				Name:    entry.enum.Name,
+				Members: append([]EnumMember(nil), entry.enum.Members...),
 			}
 		}
 		if entry.composite != nil {

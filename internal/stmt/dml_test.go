@@ -93,7 +93,12 @@ func TestDMLUpdate(t *testing.T) {
 	exec := NewDMLExecutor(cat, nil, 2)
 
 	// Pipelined update with filter
-	stmt := compileDML(t, cat, nil, `from users | filter id == $1 | update { status = "inactive", age = 31 }`)
+	stmt := compileDML(
+		t,
+		cat,
+		nil,
+		`from users | filter id == $1 | update { status = "inactive", age = 31 }`,
+	)
 
 	count, err := exec.Execute(stmt, int64(1))
 	if err != nil {

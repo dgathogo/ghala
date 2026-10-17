@@ -46,9 +46,9 @@ func (p *schemaProvider) Enum(name string) (prql.EnumType, bool) {
 	if !ok {
 		return prql.EnumType{}, false
 	}
-	members := make([]prql.EnumMember, len(et.Values))
-	for i, v := range et.Values {
-		members[i] = prql.EnumMember{Name: v, Value: int64(i)}
+	members := make([]prql.EnumMember, len(et.Members))
+	for i, m := range et.Members {
+		members[i] = prql.EnumMember{Name: m.Name, Value: int64(m.Value)}
 	}
 	return prql.EnumType{ID: int(et.TypeID), Members: members}, true
 }

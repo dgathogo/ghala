@@ -28,10 +28,12 @@ func TestCompositeFieldIDs(t *testing.T) {
 	if len(comp.Fields) != 2 {
 		t.Fatalf("expected 2 fields, got %d", len(comp.Fields))
 	}
-	if comp.Fields[0].ID != 1 || comp.Fields[0].Name != "street" || comp.Fields[0].TypeID != encoding.TypeVarchar {
+	if comp.Fields[0].ID != 1 || comp.Fields[0].Name != "street" ||
+		comp.Fields[0].TypeID != encoding.TypeVarchar {
 		t.Errorf("field 0 mismatch: %+v", comp.Fields[0])
 	}
-	if comp.Fields[1].ID != 2 || comp.Fields[1].Name != "zip" || comp.Fields[1].TypeID != encoding.TypeInt {
+	if comp.Fields[1].ID != 2 || comp.Fields[1].Name != "zip" ||
+		comp.Fields[1].TypeID != encoding.TypeInt {
 		t.Errorf("field 1 mismatch: %+v", comp.Fields[1])
 	}
 	// not_null mapping: IsNullable unset means the field is not-null (current
@@ -140,7 +142,12 @@ func TestAddTableMaterializesLeaves(t *testing.T) {
 			t.Errorf("leaf %d TableID = %d, want %d", i, got.TableID, tbl.TableID)
 		}
 		if got.ParentColumnID != want.ParentColumnID {
-			t.Errorf("leaf %d ParentColumnID = %d, want %d", i, got.ParentColumnID, want.ParentColumnID)
+			t.Errorf(
+				"leaf %d ParentColumnID = %d, want %d",
+				i,
+				got.ParentColumnID,
+				want.ParentColumnID,
+			)
 		}
 		if got.LogicalName != want.LogicalName {
 			t.Errorf("leaf %d LogicalName = %q, want %q", i, got.LogicalName, want.LogicalName)
@@ -152,14 +159,25 @@ func TestAddTableMaterializesLeaves(t *testing.T) {
 			t.Errorf("leaf %d Nullable = %v, want %v", i, got.Nullable, want.Nullable)
 		}
 		if got.PhysicalOrdinal != want.PhysicalOrdinal {
-			t.Errorf("leaf %d PhysicalOrdinal = %d, want %d", i, got.PhysicalOrdinal, want.PhysicalOrdinal)
+			t.Errorf(
+				"leaf %d PhysicalOrdinal = %d, want %d",
+				i,
+				got.PhysicalOrdinal,
+				want.PhysicalOrdinal,
+			)
 		}
 		if len(got.FieldPath) != len(want.FieldPath) {
 			t.Fatalf("leaf %d FieldPath = %v, want %v", i, got.FieldPath, want.FieldPath)
 		}
 		for j := range want.FieldPath {
 			if got.FieldPath[j] != want.FieldPath[j] {
-				t.Errorf("leaf %d FieldPath[%d] = %d, want %d", i, j, got.FieldPath[j], want.FieldPath[j])
+				t.Errorf(
+					"leaf %d FieldPath[%d] = %d, want %d",
+					i,
+					j,
+					got.FieldPath[j],
+					want.FieldPath[j],
+				)
 			}
 		}
 	}
@@ -208,7 +226,11 @@ func TestAddTableLeavesPerTableSpace(t *testing.T) {
 		t.Errorf("t2 leaf ColumnIDs = %d, %d; want 2, 3", leaves[0].ColumnID, leaves[1].ColumnID)
 	}
 	if leaves[0].ParentColumnID != 1 || leaves[1].ParentColumnID != 1 {
-		t.Errorf("t2 leaf parents = %d, %d; want 1, 1", leaves[0].ParentColumnID, leaves[1].ParentColumnID)
+		t.Errorf(
+			"t2 leaf parents = %d, %d; want 1, 1",
+			leaves[0].ParentColumnID,
+			leaves[1].ParentColumnID,
+		)
 	}
 }
 

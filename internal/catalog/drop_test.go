@@ -66,7 +66,10 @@ func TestCatalog_DropDependencies(t *testing.T) {
 
 	// address is still in use by contactType -> must fail
 	if err := cat.DropType(addrType.Name); !errors.Is(err, ErrTypeInUse) {
-		t.Fatalf("expected ErrTypeInUse when dropping address type in use by contact composite, got: %v", err)
+		t.Fatalf(
+			"expected ErrTypeInUse when dropping address type in use by contact composite, got: %v",
+			err,
+		)
 	}
 
 	// role is no longer in use by any table or type -> can be dropped

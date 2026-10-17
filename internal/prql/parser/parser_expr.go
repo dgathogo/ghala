@@ -106,7 +106,13 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precAnd
 	case token.TokenCoalesce:
 		return precCoalesce
-	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte, token.TokenRegex:
+	case token.TokenEq,
+		token.TokenNeq,
+		token.TokenLt,
+		token.TokenLte,
+		token.TokenGt,
+		token.TokenGte,
+		token.TokenRegex:
 		return precCompare
 	case token.TokenPlus, token.TokenMinus:
 		return precAdditive
@@ -225,7 +231,10 @@ func ParseExpr(input string) (ast.Expr, error) {
 		return nil, err
 	}
 	if p.cur().Type != token.TokenEOF {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("unexpected extra token %q", p.cur().Literal)}
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected extra token %q", p.cur().Literal),
+		}
 	}
 	return expr, nil
 }
@@ -317,7 +326,11 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 	case token.TokenKeyword:
 		if tok.Literal == "true" || tok.Literal == "false" || tok.Literal == "null" {
 			p.advance()
-			return &ast.LiteralExpr{Type: token.TokenKeyword, Value: tok.Literal, Position: tok.Pos}, nil
+			return &ast.LiteralExpr{
+				Type:     token.TokenKeyword,
+				Value:    tok.Literal,
+				Position: tok.Pos,
+			}, nil
 		}
 		if tok.Literal == "this" || tok.Literal == "that" {
 			p.advance()
@@ -329,7 +342,10 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 		if tok.Literal == "func" {
 			return p.parseFuncExpr()
 		}
-		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal)}
+		return nil, &ParseError{
+			Pos: tok.Pos,
+			Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal),
+		}
 
 	case token.TokenMinus, token.TokenNot, token.TokenEq:
 		p.advance()
@@ -420,7 +436,10 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	if startsExpr(tok) {
 		name, ok := callName(left)
 		if !ok {
-			return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected token %q", tok.Literal)}
+			return nil, &ParseError{
+				Pos: tok.Pos,
+				Msg: fmt.Sprintf("unexpected token %q", tok.Literal),
+			}
 		}
 		return p.parseCall(name, left.Pos())
 	}
@@ -695,7 +714,10 @@ func (p *Parser) parseFuncParams() ([]ast.FuncParam, error) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
 		}
 		if !isIdentLike(p.cur()) {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected a parameter name in function definition"}
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected a parameter name in function definition",
+			}
 		}
 		name := p.advance().Literal
 
@@ -790,7 +812,11 @@ func parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPa
 			if !isPlainIdent(name) {
 				return nil, &ParseError{
 					Pos: pos,
-					Msg: fmt.Sprintf("invalid %s interpolation %q: expected a variable name", kind, name),
+					Msg: fmt.Sprintf(
+						"invalid %s interpolation %q: expected a variable name",
+						kind,
+						name,
+					),
 				}
 			}
 			flush()

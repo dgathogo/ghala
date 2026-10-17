@@ -165,7 +165,8 @@ func TestParseFuncParamAnnotation(t *testing.T) {
 			if len(fn.Params) != 1 || fn.Params[0].Annotation == nil {
 				t.Fatalf("params = %#v, want one annotated param", fn.Params)
 			}
-			if named, ok := fn.Params[0].Annotation.Type.(*ast.NamedType); !ok || named.Name != "int" {
+			if named, ok := fn.Params[0].Annotation.Type.(*ast.NamedType); !ok ||
+				named.Name != "int" {
 				t.Fatalf("annotation = %#v, want named int", fn.Params[0].Annotation.Type)
 			}
 		})

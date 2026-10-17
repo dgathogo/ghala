@@ -17,10 +17,13 @@ func TestASTDeclarationNodes(t *testing.T) {
 
 	// let name = expr, optionally annotated.
 	let := &LetStmt{
-		Name:       "top_50",
-		Annotation: &TypeAnnotation{Type: &NamedType{Name: "relation", Position: pos}, Position: pos},
-		Value:      body,
-		Position:   pos,
+		Name: "top_50",
+		Annotation: &TypeAnnotation{
+			Type:     &NamedType{Name: "relation", Position: pos},
+			Position: pos,
+		},
+		Value:    body,
+		Position: pos,
 	}
 	let.statementNode()
 	if let.Pos() != pos {
@@ -71,7 +74,10 @@ func TestASTExpressionNodes(t *testing.T) {
 	// case [ cond => value, ... ]
 	cse := &CaseExpr{
 		Branches: []CaseBranch{
-			{Condition: cond, Value: &LiteralExpr{Type: token.TokenNumber, Value: "0", Position: pos}},
+			{
+				Condition: cond,
+				Value:     &LiteralExpr{Type: token.TokenNumber, Value: "0", Position: pos},
+			},
 		},
 		Position: pos,
 	}
@@ -81,7 +87,10 @@ func TestASTExpressionNodes(t *testing.T) {
 	}
 
 	// s"…" reuses the f-string part model (literal text + interpolated idents).
-	sstr := &SStringExpr{Parts: []FStringPart{{Text: "AVG("}, {Expr: cond}, {Text: ")"}}, Position: pos}
+	sstr := &SStringExpr{
+		Parts:    []FStringPart{{Text: "AVG("}, {Expr: cond}, {Text: ")"}},
+		Position: pos,
+	}
 	sstr.exprNode()
 	if sstr.Pos() != pos {
 		t.Errorf("s-string pos mismatch: %v", sstr.Pos())

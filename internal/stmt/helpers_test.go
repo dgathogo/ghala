@@ -68,7 +68,12 @@ func compileDDL(tb testing.TB, cat *catalog.Catalog, query string) prql.Statemen
 }
 
 // compileDML compiles a single DML statement into executable IR.
-func compileDML(tb testing.TB, provider table.Provider, cat *catalog.Catalog, query string) prql.Statement {
+func compileDML(
+	tb testing.TB,
+	provider table.Provider,
+	cat *catalog.Catalog,
+	query string,
+) prql.Statement {
 	tb.Helper()
 	stmts, err := prql.Compile(query, exec.NewSchemaProvider(provider, cat))
 	if err != nil {

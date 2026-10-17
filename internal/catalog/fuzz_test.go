@@ -47,7 +47,15 @@ func FuzzDecodeSysRows(f *testing.F) {
 		TableID: 7, ColumnID: 4, ParentColumnID: 2, FieldPath: []FieldID{1},
 		LogicalName: "loc.zip", TypeID: encoding.TypeInt, PhysicalOrdinal: 1,
 	})
-	validIdx := encodeSysIndexesRow(make([]byte, 64), 9, 7, []byte("idx_email"), 55, true, []byte("email"))
+	validIdx := encodeSysIndexesRow(
+		make([]byte, 64),
+		9,
+		7,
+		[]byte("idx_email"),
+		55,
+		true,
+		[]byte("email"),
+	)
 	validTypes := encodeSysCompositeRowV2(make([]byte, 128), &CompositeTypeSchema{
 		TypeID: 100,
 		Name:   "address",
@@ -112,11 +120,17 @@ func FuzzDecodeSysRows(f *testing.F) {
 			t.Fatalf("decodeSysIndexesRow unexpected error: %v", err)
 		}
 
-		if _, _, _, _, err := decodeSysTypeRowV2(data); err != nil && !errors.Is(err, ErrCorruptedCatalog) {
+		if _, _, _, _, err := decodeSysTypeRowV2(
+			data,
+		); err != nil &&
+			!errors.Is(err, ErrCorruptedCatalog) {
 			t.Fatalf("decodeSysTypeRowV2 unexpected error: %v", err)
 		}
 
-		if _, _, _, _, err := decodeSysEnumsRow(data); err != nil && !errors.Is(err, ErrCorruptedCatalog) {
+		if _, _, _, _, err := decodeSysEnumsRow(
+			data,
+		); err != nil &&
+			!errors.Is(err, ErrCorruptedCatalog) {
 			t.Fatalf("decodeSysEnumsRow unexpected error: %v", err)
 		}
 	})
@@ -293,7 +307,12 @@ func FuzzLeafMaterialization(f *testing.F) {
 				Name:   "t" + strconv.FormatUint(uint64(i), 10),
 				Depth:  1,
 				Fields: []CompositeField{
-					{ID: 1, Name: "f" + strconv.FormatUint(uint64(i), 10), TypeID: ref, NotNull: true},
+					{
+						ID:      1,
+						Name:    "f" + strconv.FormatUint(uint64(i), 10),
+						TypeID:  ref,
+						NotNull: true,
+					},
 				},
 			}
 			c.restoreCompositeLocked(comp)

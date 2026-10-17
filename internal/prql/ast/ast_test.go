@@ -93,12 +93,20 @@ func TestASTNodes(t *testing.T) {
 	}
 
 	// A dotted source name is preserved.
-	dotted := &FieldAccessExpr{Parent: &IdentExpr{Name: "db", Position: pos}, Field: "users", Position: pos}
+	dotted := &FieldAccessExpr{
+		Parent:   &IdentExpr{Name: "db", Position: pos},
+		Field:    "users",
+		Position: pos,
+	}
 	if got := dotted.DottedName(); got != "db.users" {
 		t.Errorf("DottedName: got %q, want %q", got, "db.users")
 	}
 
-	cEnum := &CreateEnumStmt{Name: "UserRole", Members: []EnumMember{{Name: "admin", Value: 0}}, Position: pos}
+	cEnum := &CreateEnumStmt{
+		Name:     "UserRole",
+		Members:  []EnumMember{{Name: "admin", Value: 0}},
+		Position: pos,
+	}
 	cEnum.statementNode()
 	if cEnum.Pos() != pos {
 		t.Errorf("create enum pos mismatch: %v", cEnum.Pos())
@@ -120,7 +128,12 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("create table pos mismatch: %v", cTable.Pos())
 	}
 
-	cIndex := &CreateIndexStmt{Name: "idx_role", Table: "users", Columns: []string{"role"}, Position: pos}
+	cIndex := &CreateIndexStmt{
+		Name:     "idx_role",
+		Table:    "users",
+		Columns:  []string{"role"},
+		Position: pos,
+	}
 	cIndex.statementNode()
 	if cIndex.Pos() != pos {
 		t.Errorf("create index pos mismatch: %v", cIndex.Pos())
@@ -150,13 +163,21 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("drop enum pos mismatch: %v", dEnum.Pos())
 	}
 
-	ins := &InsertStmt{Table: "users", Rows: []RowValue{{Fields: map[string]Expr{"id": lit}}}, Position: pos}
+	ins := &InsertStmt{
+		Table:    "users",
+		Rows:     []RowValue{{Fields: map[string]Expr{"id": lit}}},
+		Position: pos,
+	}
 	ins.statementNode()
 	if ins.Pos() != pos {
 		t.Errorf("insert pos mismatch: %v", ins.Pos())
 	}
 
-	upd := &UpdateStmt{Source: *pipe, Assignments: []Assignment{{Name: "active", Value: lit}}, Position: pos}
+	upd := &UpdateStmt{
+		Source:      *pipe,
+		Assignments: []Assignment{{Name: "active", Value: lit}},
+		Position:    pos,
+	}
 	upd.statementNode()
 	if upd.Pos() != pos {
 		t.Errorf("update pos mismatch: %v", upd.Pos())

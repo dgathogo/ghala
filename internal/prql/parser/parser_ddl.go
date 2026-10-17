@@ -147,7 +147,10 @@ func (p *Parser) parseEnumBody() ([]ast.EnumMember, error) {
 			continue
 		}
 		if p.cur().Type != token.TokenRBrace {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in enum member list"}
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected ',' or '}' in enum member list",
+			}
 		}
 	}
 	p.advance() // consume '}'
@@ -176,7 +179,12 @@ func (p *Parser) parseEnumValue() (int64, error) {
 }
 
 // newEnumStmt builds an enum declaration from its parsed members.
-func newEnumStmt(name string, members []ast.EnumMember, create bool, pos token.Pos) *ast.CreateEnumStmt {
+func newEnumStmt(
+	name string,
+	members []ast.EnumMember,
+	create bool,
+	pos token.Pos,
+) *ast.CreateEnumStmt {
 	return &ast.CreateEnumStmt{Name: name, Members: members, Create: create, Position: pos}
 }
 
@@ -250,7 +258,10 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 			p.advance()
 			break
 		}
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or '}' in column definition list"}
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected ',' or '}' in column definition list",
+		}
 	}
 
 	return &ast.CreateTableStmt{Name: name, Columns: columns, Position: pos}, nil
@@ -394,7 +405,10 @@ func (p *Parser) parseDrop() (ast.Statement, error) {
 	default:
 		return nil, &ParseError{
 			Pos: entityTok.Pos,
-			Msg: fmt.Sprintf("expected entity type (table, index, type, enum) after 'drop', got %q", entityTok.Literal),
+			Msg: fmt.Sprintf(
+				"expected entity type (table, index, type, enum) after 'drop', got %q",
+				entityTok.Literal,
+			),
 		}
 	}
 }

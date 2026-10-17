@@ -270,8 +270,10 @@ func TestNullNormalization(t *testing.T) {
 }
 
 func TestResolveJoin(t *testing.T) {
-	p := resolve(t,
-		`from users | join side:left profiles (id == profiles.user_id) | select { id, name, profiles.bio }`)
+	p := resolve(
+		t,
+		`from users | join side:left profiles (id == profiles.user_id) | select { id, name, profiles.bio }`,
+	)
 
 	if len(p.Transforms) != 2 {
 		t.Fatalf("transforms = %d, want 2", len(p.Transforms))

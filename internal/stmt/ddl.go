@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -87,11 +88,20 @@ func (e *DDLExecutor) Execute(stmt prql.Statement) error {
 }
 
 func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
-	values := make([]string, len(stmt.Members))
+	members := make([]catalog.EnumMember, len(stmt.Members))
 	for i, m := range stmt.Members {
-		values[i] = m.Name
+		if m.Value < int64(math.MinInt16) || m.Value > int64(math.MaxInt16) {
+			// The front-end gates this at compile time; refuse loudly here too
+			// rather than truncate an out-of-range declared value.
+			return fmt.Errorf(
+				"enum member %q value %d is outside the 16-bit member range",
+				m.Name,
+				m.Value,
+			)
+		}
+		members[i] = catalog.EnumMember{Name: m.Name, Value: int16(m.Value)}
 	}
-	_, err := e.Catalog.AddEnumType(stmt.Name, values)
+	_, err := e.Catalog.AddEnumTypeWithMembers(stmt.Name, members)
 	if err != nil {
 		return err
 	}
@@ -166,7 +176,13 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	if e.PageIO != nil {
 		root := page.NewSlottedPage(page.PageTypeHeap)
 		if e.WALWriter != nil {
-			frame := wal.NewFrame(0, e.TxID, page.ID(rootPageID), wal.FrameTypePageWrite, page.PageSize)
+			frame := wal.NewFrame(
+				0,
+				e.TxID,
+				page.ID(rootPageID),
+				wal.FrameTypePageWrite,
+				page.PageSize,
+			)
 			lsn, err := e.WALWriter.AppendFrame(frame, root.Data())
 			if err != nil {
 				return err

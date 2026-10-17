@@ -15,6 +15,10 @@ var (
 	// storage encoding can address.
 	ErrEnumMemberLimit = errors.New("sema: enum member limit exceeded")
 
+	// ErrEnumValueOutOfRange indicates an enum member value outside the 16-bit
+	// range the physical encoding reserves for member values.
+	ErrEnumValueOutOfRange = errors.New("sema: enum member value out of 16-bit range")
+
 	// ErrUnknownFunction indicates a call to a name that is not a stdlib function.
 	ErrUnknownFunction = errors.New("sema: unknown function")
 

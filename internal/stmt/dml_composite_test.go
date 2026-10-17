@@ -32,7 +32,12 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		[]string{"id", "location"},
 		[]table.ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 
@@ -67,7 +72,10 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	stmtMissing := compileDML(t, provider, cat, "insert users [ { id = 2, location = $1 } ]")
 	_, err = dml.Execute(stmtMissing, compMissingNotNull)
 	if !errors.Is(err, exec.ErrConstraintViolation) {
-		t.Fatalf("expected exec.ErrConstraintViolation when not_null composite leaf is omitted, got: %v", err)
+		t.Fatalf(
+			"expected exec.ErrConstraintViolation when not_null composite leaf is omitted, got: %v",
+			err,
+		)
 	}
 
 	// 3. Insert composite providing not_null field and omitting nullable leaf -> zip is null
@@ -91,7 +99,12 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			2: int64(99999),
 		},
 	}
-	stmtUpdate := compileDML(t, provider, cat, "from users | filter id == 1 | update { location = $1 }")
+	stmtUpdate := compileDML(
+		t,
+		provider,
+		cat,
+		"from users | filter id == 1 | update { location = $1 }",
+	)
 	n, err = dml.Execute(stmtUpdate, updateZipVal)
 	if err != nil || n != 1 {
 		t.Fatalf("update composite failed: %v", err)

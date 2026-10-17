@@ -76,7 +76,17 @@ func (c *Catalog) materializeLeavesLocked(
 		}
 		parentID := uint16(i + 1)
 		prefix := foldTypeName(col.Name)
-		err := c.appendLeafFieldsLocked(&leaves, tableID, &nextID, parentID, prefix, ct, nil, visiting, 1)
+		err := c.appendLeafFieldsLocked(
+			&leaves,
+			tableID,
+			&nextID,
+			parentID,
+			prefix,
+			ct,
+			nil,
+			visiting,
+			1,
+		)
 		if err != nil {
 			return nil, err
 		}

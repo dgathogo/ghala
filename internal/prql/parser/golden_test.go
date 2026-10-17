@@ -58,7 +58,12 @@ func TestGoldenAST(t *testing.T) {
 				t.Fatalf("read %s (run with -update to create it): %v", golden, err)
 			}
 			if got != string(want) {
-				t.Errorf("AST snapshot mismatch for %s\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+				t.Errorf(
+					"AST snapshot mismatch for %s\n--- got ---\n%s\n--- want ---\n%s",
+					name,
+					got,
+					want,
+				)
 			}
 		})
 	}
