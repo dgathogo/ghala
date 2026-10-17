@@ -484,25 +484,7 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		case "checkpoint":
 			db.mu.Lock()
 			defer db.mu.Unlock()
-			if db.checkpointer != nil {
-				if db.activeTxs.Load() > 0 {
-					// An open transaction's pages hold uncommitted rows; a
-					// checkpoint would persist them. Skip; a later checkpoint
-					// after the transaction closes covers the durable state.
-					return 0, nil
-				}
-				if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {
-					return 0, err
-				}
-				db.sweepOrphans()
-				return 0, nil
-			}
-			if db.walWriter != nil {
-				if err := db.walWriter.Sync(); err != nil {
-					return 0, err
-				}
-			}
-			return 0, nil
+			return 0, db.forcedCheckpoint()
 
 		case "flush":
 			db.mu.Lock()

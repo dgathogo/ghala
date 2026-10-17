@@ -436,17 +436,11 @@ func (db *Database) Close() error {
 	db.closed = true
 
 	if db.checkpointer != nil {
-		if db.activeTxs.Load() > 0 {
-			// Shutdown with an open transaction: skip the checkpoint so
-			// uncommitted pages never reach the base file. Committed data
-			// remains in the WAL for replay at the next open.
-			db.checkpointer.Close()
-		} else {
-			if ran, _ := db.checkpointer.MaybeCheckpoint(true); ran {
-				db.sweepOrphans()
-			}
-			db.checkpointer.Close()
-		}
+		// The forced checkpoint skips while a transaction is open, so shutdown
+		// with an open transaction leaves committed data in the WAL for replay
+		// at the next open and never persists uncommitted pages.
+		_ = db.forcedCheckpoint()
+		db.checkpointer.Close()
 	}
 	if db.walWriter != nil {
 		_ = db.walWriter.Close()
