@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -27,15 +29,16 @@ type RowIterator interface {
 }
 
 // Scan returns an iterator over the table's rows. Physical tables iterate their
-// heap chain through the buffer pool; virtual tables iterate their in-memory
-// rows. The caller must Close the iterator.
+// heap chain through the buffer pool, holding the table read lock for the
+// scan's lifetime and reading each page in place from its pinned frame; the
+// lock is released when the scan is exhausted or the iterator is closed.
+// Virtual tables iterate their in-memory rows, which are immutable once built.
+// The caller must Close the iterator.
 func (t *Table) Scan() (RowIterator, error) {
-	t.ReadLock()
-	defer t.ReadUnlock()
 	if t.virtual {
 		return &sliceIterator{rows: t.virtualRows}, nil
 	}
-	return t.newCursorLocked()
+	return t.newCursorWithReadLock()
 }
 
 // scanLocked is Scan without acquiring the table lock; the caller must hold the
@@ -68,56 +71,94 @@ func (s *sliceIterator) Next() (Row, error) {
 func (s *sliceIterator) Close() error { return nil }
 
 // Cursor iterates the live rows of a table's heap chain in physical order. It
-// snapshots each page's bytes under the table read lock, so a concurrent writer
-// cannot mutate a page mid-scan. A cursor is not safe for concurrent use.
+// holds the table read lock for the scan's lifetime (acquired by Scan and
+// NewCursor; released on exhaustion or Close) and keeps the current page's
+// frame pinned, reading it in place: under the engine's write gate no writer
+// can run during a scan, and the read lock is the backpressure that keeps a
+// caller streaming rows past their transaction's end from reading a page
+// mid-mutation. A cursor is not safe for concurrent use.
 type Cursor struct {
 	tbl      *Table
 	ids      []page.ID
+	schema   encoding.RowSchema
 	idx      int
 	pageID   page.ID
 	slot     uint16
 	count    uint16
 	loaded   bool
-	lockHeld bool // the caller already holds the table write lock
-	buf      []byte
-	schema   encoding.RowSchema
+	lockHeld bool              // the caller already holds the table write lock
+	frame    *buffer.Frame     // pinned frame of the current page
+	sp       *page.SlottedPage // wrapped over the pinned frame's bytes
+	release  func()            // releases the scan's read lock; nil when lockHeld
+	released sync.Once
 }
 
-// NewCursor snapshots the heap chain and returns a cursor over it. The caller
-// must Close the cursor to release the pinned frame.
+// NewCursor returns a cursor over the table's heap chain. The cursor holds
+// the table read lock for its lifetime; the caller must Close it to release
+// the lock and the current page's pin.
 func (t *Table) NewCursor() (*Cursor, error) {
-	t.ReadLock()
-	defer t.ReadUnlock()
-	return t.newCursorLocked()
+	if t.virtual {
+		return nil, errors.New("zenithdb: NewCursor requires a physical table")
+	}
+	return t.newCursorWithReadLock()
 }
 
-// newCursorLocked is NewCursor without acquiring the table lock; the caller
-// must hold at least a read lock.
-func (t *Table) newCursorLocked() (*Cursor, error) {
+// newCursorWithReadLock acquires the table read lock and returns a cursor that
+// owns it: the lock is released when the cursor is exhausted or closed.
+func (t *Table) newCursorWithReadLock() (*Cursor, error) {
 	if t.pool == nil {
 		return nil, ErrNoPool
 	}
+	t.ReadLock()
+	cur := t.newCursorLocked()
+	cur.release = t.ReadUnlock
+	return cur, nil
+}
+
+// newCursorLocked builds the cursor; the caller holds at least the table read
+// lock and arranges for its release.
+func (t *Table) newCursorLocked() *Cursor {
 	ids := append([]page.ID(nil), t.heapPageIDs...)
-	schema := t.rowSchema()
-	return &Cursor{tbl: t, ids: ids, schema: schema, buf: make([]byte, page.PageSize)}, nil
+	return &Cursor{tbl: t, ids: ids, schema: t.rowSchema()}
 }
 
 // newCursorWriteLocked is newCursorLocked for a caller that already holds the
-// table write lock: the cursor must not re-acquire the lock while iterating.
+// table write lock: the cursor neither acquires nor releases the read lock.
 func (t *Table) newCursorWriteLocked() (*Cursor, error) {
-	cur, err := t.newCursorLocked()
-	if err != nil {
-		return nil, err
+	if t.pool == nil {
+		return nil, ErrNoPool
 	}
+	cur := t.newCursorLocked()
 	cur.lockHeld = true
 	return cur, nil
 }
 
-// Next returns the next live row, or io.EOF when the chain is exhausted.
+// releaseReadLock releases the scan's read lock exactly once. It is a no-op
+// for a write-locked cursor, whose caller owns the write lock.
+func (c *Cursor) releaseReadLock() {
+	if c.release != nil {
+		c.released.Do(func() { c.release() })
+	}
+}
+
+// releasePage unpins the current page's frame, if any.
+func (c *Cursor) releasePage() {
+	if c.frame != nil {
+		_ = c.tbl.pool.UnpinPage(c.pageID, false)
+		c.frame = nil
+		c.sp = nil
+	}
+}
+
+// Next returns the next live row, or io.EOF when the chain is exhausted. On
+// EOF the scan's read lock is released, so a caller that drains the iterator
+// and then mutates the table cannot self-deadlock.
 func (c *Cursor) Next() (Row, error) {
 	for {
 		if !c.loaded {
+			c.releasePage()
 			if c.idx >= len(c.ids) {
+				c.releaseReadLock()
 				return Row{}, io.EOF
 			}
 			id := c.ids[c.idx]
@@ -134,11 +175,7 @@ func (c *Cursor) Next() (Row, error) {
 
 		slot := c.slot
 		c.slot++
-		sp, err := page.WrapSlottedPage(c.buf)
-		if err != nil {
-			return Row{}, err
-		}
-		payload, err := sp.Get(slot)
+		payload, err := c.sp.Get(slot)
 		if err != nil {
 			if errors.Is(err, page.ErrSlotDeleted) {
 				continue
@@ -153,14 +190,9 @@ func (c *Cursor) Next() (Row, error) {
 	}
 }
 
-// loadPage snapshots a heap page's bytes into the cursor's private buffer. The
-// copy runs under the table read lock so a concurrent writer cannot mutate the
-// page mid-copy; the frame is unpinned immediately afterwards.
+// loadPage pins the page's frame and wraps it in place; the frame stays pinned
+// until the cursor advances past it or closes.
 func (c *Cursor) loadPage(id page.ID) error {
-	if !c.lockHeld {
-		c.tbl.ReadLock()
-		defer c.tbl.ReadUnlock()
-	}
 	f, err := c.tbl.pool.FetchPage(id)
 	if err != nil {
 		return err
@@ -171,19 +203,20 @@ func (c *Cursor) loadPage(id page.ID) error {
 		return err
 	}
 	c.count = sp.SlotCount()
-	copy(c.buf, f.Data())
-	if err := c.tbl.pool.UnpinPage(id, false); err != nil {
-		return err
-	}
+	c.frame = f
+	c.sp = sp
 	c.pageID = id
 	c.slot = 0
 	c.loaded = true
 	return nil
 }
 
-// Close releases the cursor; it holds no pins between pages.
+// Close unpins the current page and releases the scan's read lock. It is
+// idempotent.
 func (c *Cursor) Close() error {
+	c.releasePage()
 	c.loaded = false
+	c.releaseReadLock()
 	return nil
 }
 
