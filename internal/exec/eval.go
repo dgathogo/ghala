@@ -49,6 +49,14 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 				}
 				return d, nil
 			}
+		case prql.TypeTime:
+			if s, ok := e.Value.(string); ok {
+				tod, err := encoding.ParseTimeOfDay(s)
+				if err != nil {
+					return nil, fmt.Errorf("time literal %q: %w", s, err)
+				}
+				return tod, nil
+			}
 		}
 		return e.Value, nil
 
@@ -654,6 +662,18 @@ func CompareValues(left, right any) int {
 		return 0
 	}
 
+	// Try time-of-day comparison. Strings coerce by parsing.
+	ltd, lok := asTimeOfDay(left)
+	rtd, rok := asTimeOfDay(right)
+	if lok && rok {
+		if ltd.Nanos < rtd.Nanos {
+			return -1
+		} else if ltd.Nanos > rtd.Nanos {
+			return 1
+		}
+		return 0
+	}
+
 	return -1
 }
 
@@ -674,5 +694,22 @@ func asTimestamp(v any) (encoding.TimestampTZ, bool) {
 		return ts, err == nil
 	default:
 		return encoding.TimestampTZ{}, false
+	}
+}
+
+// asTimeOfDay coerces a comparison operand to a time of day: a TimeOfDay
+// passes through, a time.Time converts to its UTC clock, and a string
+// parses. ok=false for anything else or an unparseable string.
+func asTimeOfDay(v any) (encoding.TimeOfDay, bool) {
+	switch t := v.(type) {
+	case encoding.TimeOfDay:
+		return t, true
+	case time.Time:
+		return encoding.TimeOfDayFromTime(t), true
+	case string:
+		tod, err := encoding.ParseTimeOfDay(t)
+		return tod, err == nil
+	default:
+		return encoding.TimeOfDay{}, false
 	}
 }

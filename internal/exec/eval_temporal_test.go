@@ -144,3 +144,29 @@ func TestCompareValues_DateCoercion(t *testing.T) {
 		t.Error("midnight must compare less than noon of the same day")
 	}
 }
+
+// A time-of-day compares by nanos since midnight; strings coerce by parsing;
+// an unparseable string never compares equal.
+func TestCompareValues_TimeOfDay(t *testing.T) {
+	noon := encoding.TimeOfDay{Nanos: 12 * 3600e9}
+
+	if CompareValues(noon, encoding.TimeOfDay{Nanos: 12 * 3600e9}) != 0 {
+		t.Error("equal times must compare equal")
+	}
+	if CompareValues(noon, encoding.TimeOfDay{Nanos: 13 * 3600e9}) != -1 {
+		t.Error("earlier time must compare less")
+	}
+	if CompareValues(noon, "12:00:00") != 0 {
+		t.Error("clock string must coerce to the equal time")
+	}
+	if CompareValues(noon, "12:00") != 0 {
+		t.Error("minutes-only clock string must coerce to the equal time")
+	}
+	if CompareValues(noon, "garbage") == 0 {
+		t.Error("unparseable string must not compare equal")
+	}
+	// An offset time.Time coerces to the clock it carries.
+	if CompareValues(noon, time.Date(2026, 9, 15, 14, 0, 0, 0, time.FixedZone("", 2*3600))) != -1 {
+		t.Error("offset time.Time must coerce to its own clock (14:00 > 12:00)")
+	}
+}

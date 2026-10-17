@@ -25,17 +25,14 @@ type Date struct {
 	Days int32
 }
 
-// DateFromTime constructs a Date from a Go time.Time, taking the instant's
-// UTC calendar day. The day count floors (pre-epoch instants belong to the
-// previous day), matching ToTime's inverse.
+// DateFromTime constructs a Date from a Go time.Time, taking the calendar
+// day the value itself carries. A bare date is a wall-clock value with no
+// zone: the civil date binds as written regardless of the writer's or
+// reader's zone. Zone-aware data belongs in a timestamp column.
 func DateFromTime(t time.Time) Date {
-	utc := t.UTC()
-	sec := utc.Unix()
-	days := sec / 86400
-	if sec%86400 < 0 {
-		days--
-	}
-	return Date{Days: int32(days)}
+	y, m, d := t.Date() // civil date in the value's own location
+	midnightUTC := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return Date{Days: int32(midnightUTC.Unix() / 86400)}
 }
 
 // ToTime converts Date to a Go time.Time at midnight UTC.
@@ -66,7 +63,7 @@ func DecodeDate(src []byte) (Date, error) {
 }
 
 // ParseDate parses a date literal: a date-only string (2026-09-15) or a full
-// RFC 3339 instant, truncated to its UTC calendar day.
+// RFC 3339 instant, taken as the calendar day the literal itself carries.
 func ParseDate(s string) (Date, error) {
 	if t, err := time.Parse(dateOnlyLayout, s); err == nil {
 		return DateFromTime(t), nil

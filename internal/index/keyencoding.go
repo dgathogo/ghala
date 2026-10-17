@@ -88,6 +88,31 @@ func EncodeDateKeyBytes(dst []byte, days int32) error {
 	return nil
 }
 
+// EncodeTimeOfDayKeyBytes encodes nanoseconds since midnight into an 8-byte
+// order-preserving big-endian key (sign bit flipped, mirroring the int64
+// encoding).
+func EncodeTimeOfDayKeyBytes(dst []byte, nanos int64) error {
+	if len(dst) < 8 {
+		return ErrInvalidKeySize
+	}
+	EncodeInt64KeyBytes(dst, nanos)
+	return nil
+}
+
+// asTimeOfDayKey coerces an index-key operand to a time of day: a TimeOfDay
+// passes through, a time.Time converts to its UTC clock. ok=false for
+// anything else.
+func asTimeOfDayKey(v any) (encoding.TimeOfDay, bool) {
+	switch t := v.(type) {
+	case encoding.TimeOfDay:
+		return t, true
+	case time.Time:
+		return encoding.TimeOfDayFromTime(t), true
+	default:
+		return encoding.TimeOfDay{}, false
+	}
+}
+
 // asTimestampKey coerces an index-key operand to a timestamp instant: a
 // TimestampTZ passes through, a Date means its midnight-UTC instant, a
 // time.Time converts. ok=false for anything else.

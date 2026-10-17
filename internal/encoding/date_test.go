@@ -64,10 +64,11 @@ func TestDate_Conversions(t *testing.T) {
 	if !back.Equal(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("ToTime = %v, want midnight UTC 2026-09-15", back)
 	}
-	// A non-UTC instant converts by its UTC calendar day.
-	paris := time.Date(2026, 9, 15, 23, 30, 0, 0, time.FixedZone("", 2*3600)) // 21:30 UTC same day
-	if got := DateFromTime(paris); got.Days != 20711 {
-		t.Errorf("DateFromTime(offset instant) = %d, want the UTC day 20711", got.Days)
+	// A non-UTC instant converts by its own calendar day: 00:30 in Paris on
+	// the 16th is the 16th, even though its UTC instant falls on the 15th.
+	paris := time.Date(2026, 9, 16, 0, 30, 0, 0, time.FixedZone("", 2*3600))
+	if got := DateFromTime(paris); got.Days != 20712 {
+		t.Errorf("DateFromTime(offset instant) = %d, want the value's own day 20712", got.Days)
 	}
 	if day.String() != "2026-09-15" {
 		t.Errorf("String = %q, want %q", day.String(), "2026-09-15")
@@ -82,7 +83,8 @@ func TestParseDate(t *testing.T) {
 		wantErr error
 	}{
 		{"date-only", "2026-09-15", Date{Days: 20711}, nil},
-		{"full instant truncates to UTC day", "2026-09-15T12:00:00Z", Date{Days: 20711}, nil},
+		{"full instant taken as its own day", "2026-09-15T12:00:00Z", Date{Days: 20711}, nil},
+		{"offset instant taken as its own day", "2026-09-15T01:00:00+02:00", Date{Days: 20711}, nil},
 		{"garbage is loud", "not-a-date", Date{}, ErrInvalidDateFormat},
 		{"time-only is not a date", "12:00:00", Date{}, ErrInvalidDateFormat},
 		{"impossible calendar day is loud", "2026-02-30", Date{}, ErrInvalidDateFormat},

@@ -206,6 +206,8 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			return v.String(), nil
 		case encoding.Date:
 			return v.String(), nil
+		case encoding.TimeOfDay:
+			return v.String(), nil
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected string, got %T",
@@ -285,6 +287,31 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected date, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
+		}
+	case encoding.TypeTime:
+		switch v := val.(type) {
+		case encoding.TimeOfDay:
+			return v, nil
+		case time.Time:
+			return encoding.TimeOfDayFromTime(v), nil
+		case string:
+			tod, err := encoding.ParseTimeOfDay(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
+			return tod, nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected time, got %T",
 				exec.ErrTypeMismatch,
 				meta.Name,
 				val,

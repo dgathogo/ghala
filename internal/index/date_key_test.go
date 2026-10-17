@@ -80,6 +80,24 @@ func TestEncodeIndexKey_TemporalCoercion(t *testing.T) {
 		t.Fatalf("date key from Date: %v", err)
 	}
 	if !bytes.Equal(fromTS2, fromDay) {
-		t.Error("a TimestampTZ operand must key as its UTC calendar day")
+		t.Error("a TimestampTZ operand must key as its own calendar day")
+	}
+
+	// An offset timestamp keys as the wall-clock day its offset declares:
+	// 00:30 +02:00 on the 16th is the 16th, though its UTC instant is the
+	// 15th.
+	fromParis, _, err := EncodeIndexKey(dayMeta, encoding.TimestampTZ{
+		Nanos:         encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 22, 30, 0, 0, time.UTC)).Nanos,
+		OffsetMinutes: 120,
+	})
+	if err != nil {
+		t.Fatalf("date key from offset TimestampTZ: %v", err)
+	}
+	fromParisDay, _, err := EncodeIndexKey(dayMeta, encoding.Date{Days: 20712})
+	if err != nil {
+		t.Fatalf("date key from Date: %v", err)
+	}
+	if !bytes.Equal(fromParis, fromParisDay) {
+		t.Error("an offset timestamp must key as its own wall-clock day")
 	}
 }

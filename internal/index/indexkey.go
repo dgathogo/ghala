@@ -117,6 +117,21 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		}
 		return key, true, nil
 
+	case encoding.TypeTime:
+		tod, ok := asTimeOfDayKey(val)
+		if !ok {
+			return nil, false, fmt.Errorf(
+				"%w: time key from %T",
+				ErrUnsupportedIndexType,
+				val,
+			)
+		}
+		key := make([]byte, 8)
+		if err := EncodeTimeOfDayKeyBytes(key, tod.Nanos); err != nil {
+			return nil, false, err
+		}
+		return key, true, nil
+
 	case encoding.TypeDecimal:
 		d, ok := val.(encoding.Decimal)
 		if !ok {

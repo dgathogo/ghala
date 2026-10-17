@@ -121,8 +121,7 @@ func TestDate_IndexedEquality(t *testing.T) {
 }
 
 // A date literal compares against a timestamp column as its midnight-UTC
-// instant: the common `filter at == @2026-09-15` pattern keeps working after
-// the literal typing split.
+// instant: `filter at == @2026-09-15` matches the midnight rows only.
 func TestDate_LiteralAgainstTimestampColumn(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "date_ts.zdb")
 	db, err := Open(dbPath)

@@ -94,9 +94,9 @@ func TestValidateAndConvertValue_TemporalIntoText(t *testing.T) {
 	}
 }
 
-// Contract: a date column accepts an encoding.Date, a Go time.Time (its UTC
-// calendar day), or a string naming a day. A timestamp column also accepts a
-// Date, meaning its midnight-UTC instant.
+// Contract: a date column accepts an encoding.Date, a Go time.Time (the
+// calendar day the value carries), or a string naming a day. A timestamp
+// column also accepts a Date, meaning its midnight-UTC instant.
 func TestValidateAndConvertValue_DateColumn(t *testing.T) {
 	meta := table.ColumnMeta{Name: "day", TypeID: encoding.TypeDate}
 
@@ -108,14 +108,20 @@ func TestValidateAndConvertValue_DateColumn(t *testing.T) {
 	}{
 		{"Date passes through", encoding.Date{Days: 20711}, encoding.Date{Days: 20711}, nil},
 		{
-			"time.Time converts to its UTC day",
+			"time.Time converts to the day it carries",
 			time.Date(2026, 9, 15, 23, 0, 0, 0, time.UTC),
 			encoding.Date{Days: 20711},
 			nil,
 		},
+		{
+			"offset time.Time converts to its own day",
+			time.Date(2026, 9, 16, 0, 30, 0, 0, time.FixedZone("", 2*3600)),
+			encoding.Date{Days: 20712},
+			nil,
+		},
 		{"date-only string parses", "2026-09-15", encoding.Date{Days: 20711}, nil},
 		{
-			"full instant truncates to UTC day",
+			"full instant taken as its own day",
 			"2026-09-15T23:00:00Z",
 			encoding.Date{Days: 20711},
 			nil,
@@ -147,7 +153,7 @@ func TestValidateAndConvertValue_DateColumn(t *testing.T) {
 }
 
 // A timestamp column accepts a Date operand: the date means its midnight-UTC
-// instant (the `at = @2026-09-15` pattern after the literal typing split).
+// instant (`at = @2026-09-15`).
 func TestValidateAndConvertValue_TimestampColumnAcceptsDate(t *testing.T) {
 	meta := table.ColumnMeta{Name: "at", TypeID: encoding.TypeTimestampTZ}
 	want := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC))
@@ -162,5 +168,62 @@ func TestValidateAndConvertValue_TimestampColumnAcceptsDate(t *testing.T) {
 	}
 	if ts.Nanos != want.Nanos || ts.OffsetMinutes != want.OffsetMinutes {
 		t.Errorf("got %+v, want %+v", ts, want)
+	}
+}
+
+// Contract: a time column accepts an encoding.TimeOfDay, a Go time.Time (the
+// clock the value carries), or a string naming a clock time.
+func TestValidateAndConvertValue_TimeColumn(t *testing.T) {
+	meta := table.ColumnMeta{Name: "t", TypeID: encoding.TypeTime}
+
+	tests := []struct {
+		name    string
+		val     any
+		want    encoding.TimeOfDay
+		wantErr error
+	}{
+		{
+			"TimeOfDay passes through",
+			encoding.TimeOfDay{Nanos: 43200e9},
+			encoding.TimeOfDay{Nanos: 43200e9},
+			nil,
+		},
+		{
+			"time.Time converts to the clock it carries",
+			time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC),
+			encoding.TimeOfDay{Nanos: 43200e9},
+			nil,
+		},
+		{"clock string parses", "12:00:00", encoding.TimeOfDay{Nanos: 43200e9}, nil},
+		{"minutes-only string parses", "12:00", encoding.TimeOfDay{Nanos: 43200e9}, nil},
+		{
+			"fraction string parses",
+			"12:00:00.5",
+			encoding.TimeOfDay{Nanos: 43200e9 + 500000000},
+			nil,
+		},
+		{"garbage string is loud", "noon", encoding.TimeOfDay{}, exec.ErrTypeMismatch},
+		{"int is not a time", int64(43200e9), encoding.TimeOfDay{}, exec.ErrTypeMismatch},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateAndConvertValue(meta, tc.val)
+			if tc.wantErr != nil {
+				if err == nil {
+					t.Fatalf("val %v: no error, want %v", tc.val, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("val %v: %v", tc.val, err)
+			}
+			gotT, ok := got.(encoding.TimeOfDay)
+			if !ok {
+				t.Fatalf("val %v: produced %T, want TimeOfDay", tc.val, got)
+			}
+			if gotT.Nanos != tc.want.Nanos {
+				t.Errorf("val %v: got nanos %d, want %d", tc.val, gotT.Nanos, tc.want.Nanos)
+			}
+		})
 	}
 }

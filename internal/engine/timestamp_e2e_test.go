@@ -101,7 +101,7 @@ func TestTimestamp_RoundTripsAcrossReopen(t *testing.T) {
 		t.Fatalf("next: %v", err)
 	}
 	// The exec-layer tuple carries the storage value; the driver surface
-	// (engine Rows) materializes it as time.Time — covered by the driver test.
+	// (engine Rows) materializes it as time.Time.
 	got, ok := tup.Values[0].(encoding.TimestampTZ)
 	if !ok {
 		t.Fatalf("timestamp value materialized as %T, want encoding.TimestampTZ", tup.Values[0])
@@ -112,6 +112,29 @@ func TestTimestamp_RoundTripsAcrossReopen(t *testing.T) {
 	}
 	if err := plan.Close(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// A zoneless instant literal is rejected loudly at compile time: the stored
+// instant must never depend on the server's zone.
+func TestTimestamp_ZonelessLiteralRejected(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := t.Context()
+
+	if _, err := db.Exec(ctx, `create table events { id = int primary_key, at = timestamp }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for _, q := range []string{
+		`insert events [ { id = 1, at = @2026-09-15T12:00:00 } ]`,
+		`from events | filter at == @2026-09-15T12:00:00`,
+	} {
+		if _, err := db.Exec(ctx, q); err == nil {
+			t.Errorf("zoneless instant accepted: %q", q)
+		}
 	}
 }
 

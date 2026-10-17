@@ -70,3 +70,22 @@ func TestDateLiteralClassificationRejectsGarbage(t *testing.T) {
 		}
 	}
 }
+
+// A zoneless instant (@2026-09-15T12:00:00, no offset) is rejected at compile
+// time. An instant requires an explicit offset (RFC 3339 mandates it);
+// assuming one — UTC or the server's local zone — would make the same script
+// store different instants on different machines. Zone-aware data names its
+// offset; wall-clock data uses the date or time types.
+func TestDateLiteralClassification_ZonelessInstantRejected(t *testing.T) {
+	cols := usersProvider()["users"]
+
+	for _, zoneless := range []string{"@2026-09-15T12:00:00", "@2026-09-15T12:00:00.5"} {
+		e, err := parser.ParseExpr(zoneless)
+		if err != nil {
+			t.Fatalf("parse %q: %v", zoneless, err)
+		}
+		if _, err := ResolveExpr(e, cols); err == nil {
+			t.Errorf("zoneless instant %q resolved with no error", zoneless)
+		}
+	}
+}

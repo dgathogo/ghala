@@ -102,6 +102,10 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 					if d, err := encoding.ParseDate(str); err == nil {
 						encoded = d
 					}
+				case encoding.TypeTime:
+					if tod, err := encoding.ParseTimeOfDay(str); err == nil {
+						encoded = tod
+					}
 				}
 			}
 			colTypes = append(colTypes, typeID)
@@ -576,6 +580,8 @@ func inferTypeID(v any) encoding.TypeID {
 		return encoding.TypeTimestampTZ
 	case encoding.Date:
 		return encoding.TypeDate
+	case encoding.TimeOfDay:
+		return encoding.TypeTime
 	case encoding.Decimal:
 		return encoding.TypeDecimal
 	case encoding.EnumValue:

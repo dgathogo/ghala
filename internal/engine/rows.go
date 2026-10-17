@@ -97,6 +97,12 @@ func (r *Rows) Next(dest []driver.Value) error {
 			dest[i] = d.ToTime()
 			continue
 		}
+		// A time of day names no instant, so it materializes as its canonical
+		// clock string (scannable into a string destination).
+		if tod, ok := val.(encoding.TimeOfDay); ok {
+			dest[i] = tod.String()
+			continue
+		}
 		dest[i] = val
 	}
 

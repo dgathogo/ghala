@@ -201,6 +201,24 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			}
 			off += DateSize
 
+		case TypeTime:
+			val, ok := v.(TimeOfDay)
+			if !ok {
+				return 0, fmt.Errorf(
+					"%w: column %d expected TimeOfDay, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
+			}
+			if len(dst)-off < TimeOfDaySize {
+				return 0, ErrBufferTooSmall
+			}
+			if err := EncodeTimeOfDay(dst[off:off+TimeOfDaySize], val); err != nil {
+				return 0, err
+			}
+			off += TimeOfDaySize
+
 		case TypeDecimal:
 			val, ok := v.(Decimal)
 			if !ok {
@@ -393,6 +411,17 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 			}
 			values[i] = val
 			off += DateSize
+
+		case TypeTime:
+			if len(src)-off < TimeOfDaySize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeTimeOfDay(src[off : off+TimeOfDaySize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += TimeOfDaySize
 
 		case TypeDecimal:
 			if len(src)-off < DecimalSize {
