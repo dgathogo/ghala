@@ -407,16 +407,37 @@ func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		return nil, nil, err
 	}
 	out := make([]ir.Assignment, len(assigns))
-	cols := append([]ir.Column(nil), s.columns...)
+	// The derive is a sequence of let-bindings over the frame: each assignment
+	// resolves against the frame as extended by the bindings before it, and
+	// re-binding a name replaces the column in place — the frame never holds
+	// two same-named columns, and column order only grows at the end. work
+	// copies s with its own columns slice so appends never alias s.columns.
+	work := *s
+	work.columns = append([]ir.Column(nil), s.columns...)
 	for i, a := range assigns {
-		e, err := s.resolveExpr(a.Value)
+		name := a.Name
+		if name == "" {
+			// Bare shorthand (`derive { id }`) and unnamed arguments infer
+			// their name like select does; a nameless column never reaches
+			// the frame.
+			name, err = work.inferName(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		e, err := work.resolveExpr(a.Value)
 		if err != nil {
 			return nil, nil, err
 		}
-		out[i] = ir.Assignment{Name: a.Name, Value: e}
-		cols = append(cols, columnFor(e, a.Name))
+		out[i] = ir.Assignment{Name: name, Value: e}
+		col := columnFor(e, name)
+		if idx := indexOfColumnFold(work.columns, name); idx >= 0 {
+			work.columns[idx] = col
+		} else {
+			work.columns = append(work.columns, col)
+		}
 	}
-	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: s.sourceCols}
+	next := &scope{provider: s.provider, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
 	return &ir.Derive{Assignments: out}, next, nil
 }
 
@@ -750,12 +771,18 @@ func (s *scope) isExcluded(name string, paths []string) bool {
 // columnContainsFold reports whether cols contains a column named name
 // (case-insensitively).
 func columnContainsFold(cols []ir.Column, name string) bool {
-	for _, c := range cols {
+	return indexOfColumnFold(cols, name) >= 0
+}
+
+// indexOfColumnFold returns the index of the first column whose name matches
+// case-insensitively, or -1.
+func indexOfColumnFold(cols []ir.Column, name string) int {
+	for i, c := range cols {
 		if strings.EqualFold(c.Name, name) {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // columnSetOf returns the columns of cols that were also in prev, preserving the

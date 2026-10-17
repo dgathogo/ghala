@@ -3,6 +3,7 @@ package exec
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
@@ -114,23 +115,14 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("derive transform requires at least one assignment")
 			}
-			// Derive keeps all existing columns, and appends new computed columns.
-			existingSchema := currentOp.Schema()
-			projections := make([]prql.Expr, 0, len(existingSchema)+len(t.Assignments))
-			newSchema := make([]string, 0, len(existingSchema)+len(t.Assignments))
-
-			for i, col := range existingSchema {
-				projections = append(
-					projections,
-					&prql.ColumnRef{Index: i, Name: col, Type: prql.TypeUnknown},
-				)
-				newSchema = append(newSchema, col)
-			}
-			for _, assign := range t.Assignments {
-				projections = append(projections, assign.Value)
-				newSchema = append(newSchema, assign.Name)
-			}
-			currentOp = NewProjectOperator(currentOp, projections, newSchema, params)
+			// Derive is a sequence of let-bindings over the frame: each
+			// assignment re-binds an existing column at its position or appends
+			// a new one at the end. An assignment may reference columns bound by
+			// earlier assignments of the same derive; those references index the
+			// extended frame, which does not exist until the earlier bindings
+			// materialize — so bindings group into stages, each a projection
+			// over the previous stage's output.
+			currentOp = buildDeriveOperators(currentOp, t.Assignments, params)
 
 		case *prql.Sort:
 			if len(t.Fields) == 0 {
@@ -245,5 +237,122 @@ func enumLiteralSide(side, other prql.Expr, metas []table.ColumnMeta) prql.Expr 
 		Member: label,
 		Value:  memberValue,
 		Type:   prql.TypeEnum,
+	}
+}
+
+// buildDeriveOperators lowers one derive's assignments into a chain of
+// projections, staging the bindings so that a binding reading an earlier
+// binding of the same derive evaluates against materialized columns: an
+// assignment joins the current stage only when every column it references
+// exists in the stage's input frame.
+func buildDeriveOperators(child Operator, assigns []prql.Assignment, params []any) Operator {
+	// frame tracks the names of the frame the current stage reads; flushing a
+	// stage applies its bindings to the frame the next stage reads.
+	frame := append([]string(nil), child.Schema()...)
+	var stages [][]prql.Assignment
+	cur := []prql.Assignment{}
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		stages = append(stages, cur)
+		for _, a := range cur {
+			idx := -1
+			for i, col := range frame {
+				if strings.EqualFold(col, a.Name) {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				frame[idx] = a.Name
+			} else {
+				frame = append(frame, a.Name)
+			}
+		}
+		cur = nil
+	}
+	for _, a := range assigns {
+		if maxColumnRefIndex(a.Value) >= len(frame) && len(cur) > 0 {
+			flush()
+		}
+		cur = append(cur, a)
+	}
+	flush()
+
+	op := child
+	for _, stage := range stages {
+		projections, names := deriveStageProjections(op.Schema(), stage)
+		op = NewProjectOperator(op, projections, names, params)
+	}
+	return op
+}
+
+// deriveStageProjections builds one stage's projection list: the input frame
+// passed through, with re-bound positions overwritten by their assignment
+// values and new names appended at the end.
+func deriveStageProjections(schema []string, stage []prql.Assignment) ([]prql.Expr, []string) {
+	posByName := make(map[string]int, len(schema)+len(stage))
+	projections := make([]prql.Expr, 0, len(schema)+len(stage))
+	names := make([]string, 0, len(schema)+len(stage))
+	for i, col := range schema {
+		projections = append(projections, &prql.ColumnRef{Index: i, Name: col, Type: prql.TypeUnknown})
+		names = append(names, col)
+		posByName[strings.ToLower(col)] = i
+	}
+	for _, a := range stage {
+		if pos, ok := posByName[strings.ToLower(a.Name)]; ok {
+			projections[pos] = a.Value
+			names[pos] = a.Name
+			continue
+		}
+		posByName[strings.ToLower(a.Name)] = len(projections)
+		projections = append(projections, a.Value)
+		names = append(names, a.Name)
+	}
+	return projections, names
+}
+
+// maxColumnRefIndex returns the highest column index referenced anywhere in
+// the expression, or -1 when the expression references no columns. Param and
+// EnumRef indices are parameter and member ordinals, not column positions.
+func maxColumnRefIndex(e prql.Expr) int {
+	switch ex := e.(type) {
+	case *prql.ColumnRef:
+		return ex.Index
+	case *prql.Unary:
+		return maxColumnRefIndex(ex.Expr)
+	case *prql.Binary:
+		return max(maxColumnRefIndex(ex.Left), maxColumnRefIndex(ex.Right))
+	case *prql.IsNull:
+		return maxColumnRefIndex(ex.Expr)
+	case *prql.Call:
+		m := -1
+		for _, arg := range ex.Args {
+			m = max(m, maxColumnRefIndex(arg.Value))
+		}
+		return m
+	case *prql.FString:
+		m := -1
+		for _, part := range ex.Parts {
+			m = max(m, maxColumnRefIndex(part.Expr))
+		}
+		return m
+	case *prql.Array:
+		m := -1
+		for _, item := range ex.Items {
+			m = max(m, maxColumnRefIndex(item))
+		}
+		return m
+	case *prql.Tuple:
+		m := -1
+		for _, f := range ex.Fields {
+			m = max(m, maxColumnRefIndex(f.Value))
+		}
+		return m
+	case *prql.Range:
+		return max(maxColumnRefIndex(ex.Start), maxColumnRefIndex(ex.End))
+	default:
+		return -1
 	}
 }
