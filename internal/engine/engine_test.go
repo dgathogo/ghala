@@ -376,7 +376,7 @@ func TestEngineRegistryAndDirtySource(t *testing.T) {
 	}
 
 	// Test dirty source directly
-	src := &engineDirtySource{cat: db1.cat, reclaimer: nil}
+	src := &engineDirtySource{cat: db1.cat}
 	_ = src.RequiresWALRetention()
 	dirtyPages := src.DirtyPages()
 	if len(dirtyPages) == 0 {

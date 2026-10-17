@@ -435,8 +435,6 @@ func typeSize(t encoding.TypeID) uint16 {
 		return 16
 	case encoding.TypeTimestampTZ:
 		return 10
-	case encoding.TypeDecimal:
-		return 9
 	case encoding.TypeEnum:
 		return 4
 	default:

@@ -221,7 +221,7 @@ func TestCatalogUserTableRegistration(t *testing.T) {
 		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "username", TypeID: encoding.TypeVarchar, IsNullable: false},
 		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
-		{Name: "balance", TypeID: encoding.TypeDecimal, IsNullable: false},
+		{Name: "balance", TypeID: encoding.TypeDouble, IsNullable: false},
 	}
 
 	tbl, err := c.AddTable("users", 10, cols)

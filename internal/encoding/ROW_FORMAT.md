@@ -1,8 +1,8 @@
-# ZenithDB Row Format v2 Specification
+# ZenithDB Row Format Specification
 
 ## 1. Overview
 
-Row Format v2 is a compact, schema-ordered, tag-free binary representation designed for 8KB heap slotted pages. It achieves zero allocations during encoding, predictable byte footprints, and constant-time field indexing.
+ZenithDB Row Format is a compact, schema-ordered, tag-free binary representation designed for 8KB heap slotted pages. It achieves zero allocations during encoding, predictable byte footprints, and constant-time field indexing.
 
 ## 2. Layout Structure
 
@@ -11,13 +11,13 @@ Each row consists of four sequential sections:
 ```text
 ┌──────────────────────┬──────────────────────┬───────────────────────────────┬─────────────────────────────┐
 │ Header (4 bytes)     │ Physical Col Count   │ Null Bitmap                   │ Data Payload                │
-│ FormatTag (0x02)     │ (uint16 LE)          │ (Leaf Bits + Parent Bits)     │ Sequential column values    │
+│ FormatTag (0x03)     │ (uint16 LE)          │ (Leaf Bits + Parent Bits)     │ Sequential column values    │
 │ ParentCount (uint8)  │                      │                               │ in schema order (no tags)   │
 └──────────────────────┴──────────────────────┴───────────────────────────────┴─────────────────────────────┘
 ```
 
 ### 2.1 Header (4 bytes)
-* `Byte 0`: `FormatVersion` (fixed `0x02` for Row Format v2).
+* `Byte 0`: `FormatVersion` (fixed `0x03` for Row Format v3).
 * `Byte 1-2`: `PhysicalColumnCount` (uint16 Little-Endian). Represents the total number of flattened leaf columns plus top-level primitive columns.
 * `Byte 3`: `ParentCount` (uint8). Represents the number of composite parent columns tracked for explicit parent-null flags.
 
@@ -43,15 +43,14 @@ Field encodings:
 * `DOUBLE` (TypeID 3): 8 bytes, IEEE 754 float64, Little-Endian.
 * `UUID` (TypeID 4): 16 bytes raw binary array.
 * `TIMESTAMPTZ` (TypeID 5): 10 bytes (8B UTC Epoch nanos int64 LE + 2B offset minutes int16 LE).
-* `DECIMAL` (TypeID 6): 9 bytes (8B unscaled int64 LE + 1B scale int8).
 * `VARCHAR` (TypeID 7): 2 bytes Little-Endian length prefix `N` + `N` bytes UTF-8 string.
-* `BLOB` (TypeID 8): 2 bytes Little-Endian length prefix `N` + `N` raw bytes.
+* `ENUM` (TypeID 9 or >= 100): 2 bytes Little-Endian int16 carrying the declared member value directly. NULL is owned by the null bitmap.
 * `JSONB` (TypeID 10): 2 bytes Little-Endian length prefix `N` + `N` binary JSONB bytes.
-* `ENUM` (TypeID >= 100): 4 bytes (2B TypeID uint16 LE + 2B ValueIndex uint16 LE). `0xFFFF` is the NULL sentinel.
+* `DATE` (TypeID 12): 4 bytes Little-Endian int32 days since Unix epoch.
+* `TIME` (TypeID 13): 8 bytes Little-Endian int64 nanoseconds of the day [0, 86400e9).
 
 ## 3. Constraints & Validation Rules
 
 1. **Maximum Row Size**: Total row size (header + bitmap + payload) cannot exceed `8100` bytes. Encodes exceeding 8100 bytes return `ErrRowTooLarge`.
 2. **Tag-Free Integrity**: Decoding consumes the exact payload length. Trailing bytes or unconsumed bytes return `ErrCorruptedRow`.
-3. **Consistency Tagging**: For enum columns, the 2-byte embedded TypeID must match the expected schema TypeID. A mismatch returns `ErrCorruptedRow`.
-4. **UTF-8 Enforcement**: All string payloads must be valid UTF-8. Non-UTF-8 bytes return `ErrCorruptedRow`.
+3. **UTF-8 Enforcement**: All string payloads must be valid UTF-8. Non-UTF-8 bytes return `ErrCorruptedRow`.

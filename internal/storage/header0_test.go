@@ -25,8 +25,8 @@ func TestHeader0Constants(t *testing.T) {
 		t.Fatalf("expected MagicString length to be 16, got %d", len(MagicString))
 	}
 
-	if FileVersion != 5 {
-		t.Fatalf("expected FileVersion to be 5, got %d", FileVersion)
+	if FileVersion != 6 {
+		t.Fatalf("expected FileVersion to be 6, got %d", FileVersion)
 	}
 }
 
@@ -41,9 +41,6 @@ func TestHeader0_NewDefault(t *testing.T) {
 	}
 	if h.PageSize != page.PageSize {
 		t.Errorf("expected page size %d, got %d", page.PageSize, h.PageSize)
-	}
-	if h.FreelistHead != 0 {
-		t.Errorf("expected freelist head 0, got %d", h.FreelistHead)
 	}
 	if h.TotalPageCount != ReservedPageCount { // reserved system pages below FirstUserPageID
 		t.Errorf("expected total page count %d, got %d", ReservedPageCount, h.TotalPageCount)
@@ -71,13 +68,13 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 				},
 				Version:        FileVersion,
 				PageSize:       page.PageSize,
-				FreelistHead:   page.ID(15),
 				TotalPageCount: page.ID(100),
 				CheckpointLSN:  2048,
 				NextUserPageID: 77,
-				Reserved: [24]byte{
+				Reserved: [28]byte{
 					1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
 					13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+					25, 26, 27, 28,
 				},
 			},
 		},
@@ -113,9 +110,6 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 			if decoded.PageSize != tt.header.PageSize {
 				t.Errorf("page size mismatch: expected %d, got %d", tt.header.PageSize, decoded.PageSize)
 			}
-			if decoded.FreelistHead != tt.header.FreelistHead {
-				t.Errorf("freelist head mismatch: expected %d, got %d", tt.header.FreelistHead, decoded.FreelistHead)
-			}
 			if decoded.TotalPageCount != tt.header.TotalPageCount {
 				t.Errorf("total pages mismatch: expected %d, got %d", tt.header.TotalPageCount, decoded.TotalPageCount)
 			}
@@ -139,9 +133,9 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	// Verify strict byte offsets
 	h := NewDefaultHeader0()
-	h.FreelistHead = page.ID(0x01020304)
-	h.TotalPageCount = page.ID(0x05060708)
-	h.CheckpointLSN = 0x090a0b0c
+	h.TotalPageCount = page.ID(0x01020304)
+	h.CheckpointLSN = 0x05060708
+	h.NextUserPageID = 0x090a0b0c
 
 	buf := make([]byte, Header0Size)
 	if err := h.Encode(buf); err != nil {
@@ -170,20 +164,20 @@ func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 		t.Errorf("offset 20-23: checksum mismatch, stored 0x%08x, expected 0x%08x", storedCRC, expectedCRC)
 	}
 
-	// Bytes 24-27: uint32 FreelistHead Little Endian
+	// Bytes 24-27: uint32 TotalPageCount Little Endian
 	if binary.LittleEndian.Uint32(buf[24:28]) != 0x01020304 {
-		t.Errorf("offset 24-27: freelist head mismatch 0x%x", binary.LittleEndian.Uint32(buf[24:28]))
+		t.Errorf("offset 24-27: total page count mismatch 0x%x", binary.LittleEndian.Uint32(buf[24:28]))
 	}
-	// Bytes 28-31: uint32 TotalPageCount Little Endian
+	// Bytes 28-31: uint32 CheckpointLSN Little Endian
 	if binary.LittleEndian.Uint32(buf[28:32]) != 0x05060708 {
-		t.Errorf("offset 28-31: total page count mismatch 0x%x", binary.LittleEndian.Uint32(buf[28:32]))
+		t.Errorf("offset 28-31: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[28:32]))
 	}
-	// Bytes 32-35: uint32 CheckpointLSN Little Endian
+	// Bytes 32-35: uint32 NextUserPageID Little Endian
 	if binary.LittleEndian.Uint32(buf[32:36]) != 0x090a0b0c {
-		t.Errorf("offset 32-35: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[32:36]))
+		t.Errorf("offset 32-35: next user page mismatch 0x%x", binary.LittleEndian.Uint32(buf[32:36]))
 	}
-	// Bytes 40-63: Reserved padding (24 bytes zeroed)
-	for i := 40; i < 64; i++ {
+	// Bytes 36-63: Reserved padding (28 bytes zeroed)
+	for i := 36; i < 64; i++ {
 		if buf[i] != 0 {
 			t.Errorf("offset %d: padding byte not zero: %d", i, buf[i])
 		}

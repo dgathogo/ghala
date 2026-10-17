@@ -8,10 +8,10 @@ This document defines the formal crash recovery matrix for ZenithDB across the 4
 
 | Component | Committed State | Rolled Back State | Torn / Corrupted Frame | Uncommitted at Crash |
 |:---|:---|:---|:---|:---|
-| **Catalog Metadata** (Pages 2–6) | Replayed from WAL to disk via Redo pass; schema versions & monotonic type watermarks match committed DDL | Reverted to pre-tx snapshot in memory; uncommitted WAL frames ignored | Truncated at first invalid frame; prior committed frames replayed safely | Ignored during WAL analysis; disk pages retain last committed checkpoint |
+| **Catalog Metadata** (Pages 2–6) | Replayed from WAL to disk via Redo pass; schema versions & monotonic type watermarks match committed DDL | N/A (DDL auto-commits prior to execution; DDL is never rolled back) | Truncated at first invalid frame; prior committed frames replayed safely | Ignored during WAL analysis; disk pages retain last committed checkpoint |
 | **Write-Ahead Log (WAL)** | Contains Page Write frames + trailing Commit Mark (wal.FrameTypeCommitMark) | Contains Page Write frames + Abort Mark (wal.FrameTypeAbortMark) | CRC32 mismatch or truncated header detected; truncated cleanly | Discarded during Redo pass (no Commit Mark found in Pass 1) |
-| **Heap Pages (Slotted Rows)** | Persisted to disk slotted page; reloaded into table data via heap scan on startup | Memory rows reverted to pre-tx copy; uncommitted page writes skipped | Truncated at WAL level; pages remain at last committed LSN | Slotted pages retain prior state; uncommitted LSN frames never applied |
-| **Secondary Indexes** | B+Tree leaf and interior pages persisted to disk; replayed during Redo pass | Uncommitted in-memory tree state reverted; uncommitted page writes skipped | Truncated at WAL level; pages remain at last committed LSN | Slotted B+Tree pages retain prior state; uncommitted LSN frames never applied |
+| **Heap Pages (Slotted Rows)** | Persisted to disk via buffer pool; reloaded into table data via heap chain on startup | Uncommitted slotted mutations reversed in-place via RowUndo replay; uncommitted pages pinned during tx | Truncated at WAL level; pages remain at last committed LSN | Slotted pages retain prior state; uncommitted LSN frames never applied |
+| **Secondary Indexes** | B+Tree leaf and interior pages persisted to disk; replayed during Redo pass | Index deletions/updates maintained synchronously or rolled back via undo; uncommitted frames never replay | Truncated at WAL level; pages remain at last committed LSN | Slotted B+Tree pages retain prior state; uncommitted LSN frames never applied |
 
 ---
 

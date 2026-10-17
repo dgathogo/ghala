@@ -18,9 +18,6 @@ func TestSlottedPage_Constants(t *testing.T) {
 	if PageTypeBTreeInterior != 3 {
 		t.Fatalf("expected PageTypeBTreeInterior to be 3, got %d", PageTypeBTreeInterior)
 	}
-	if PageTypeFreelist != 4 {
-		t.Fatalf("expected PageTypeFreelist to be 4, got %d", PageTypeFreelist)
-	}
 	if SlottedHeaderSize != 24 {
 		t.Fatalf("expected SlottedHeaderSize to be 24, got %d", SlottedHeaderSize)
 	}

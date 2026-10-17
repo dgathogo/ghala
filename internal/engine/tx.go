@@ -7,15 +7,13 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/txn"
 )
 
 // Tx represents an active engine transaction.
 type Tx struct {
-	mu     sync.Mutex
-	db     *Database
-	txID   uint32
-	walLog *txn.TransactionLog
+	mu   sync.Mutex
+	db   *Database
+	txID uint32
 
 	// done is closed exactly once when the transaction ends (commit or
 	// rollback). Read streams bound to the transaction watch it to fail fast
@@ -108,8 +106,8 @@ func (tx *Tx) Commit() error {
 	}
 	tx.closed = true
 
-	if tx.walLog != nil {
-		if err := tx.walLog.Commit(tx.txID); err != nil {
+	if tx.db.walWriter != nil {
+		if err := tx.db.walWriter.Commit(tx.txID); err != nil {
 			return err
 		}
 	}
@@ -149,8 +147,8 @@ func (tx *Tx) Rollback() error {
 	}
 	tx.closed = true
 
-	if tx.walLog != nil {
-		_ = tx.walLog.Rollback(tx.txID)
+	if tx.db.walWriter != nil {
+		_ = tx.db.walWriter.Abort(tx.txID)
 	}
 
 	// The undo hooks take table write locks; the open read streams' locks must
@@ -199,17 +197,9 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 // exclusive write gate (BeginTx and the admin begin statement acquire it);
 // the transaction records gate ownership and releases it at Commit/Rollback.
 func (db *Database) beginTxWithID(txID uint32) *Tx {
-	var walLog *txn.TransactionLog
-	if db.walWriter != nil {
-		// The engine-assigned ID seeds the transaction so concurrent
-		// transactions never share a WAL TxID. The log's commit/rollback marks
-		// drive WAL recovery; transaction state lives in Tx itself.
-		walLog = txn.NewTransactionLog(db.walWriter)
-	}
 	tx := &Tx{
 		db:        db,
 		txID:      txID,
-		walLog:    walLog,
 		holdsGate: true,
 		done:      make(chan struct{}),
 	}

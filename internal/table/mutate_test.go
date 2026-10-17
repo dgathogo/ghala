@@ -211,10 +211,9 @@ func TestInferTypeID(t *testing.T) {
 		{"float64", 1.5, encoding.TypeDouble},
 		{"bool", true, encoding.TypeBoolean},
 		{"string", "s", encoding.TypeVarchar},
-		{"bytes", []byte{1}, encoding.TypeBlob},
+		{"bytes", []byte{1}, encoding.TypeJSONB},
 		{"uuid", encoding.UUID{}, encoding.TypeUUID},
 		{"timestamptz", encoding.TimestampTZ{}, encoding.TypeTimestampTZ},
-		{"decimal", encoding.Decimal{}, encoding.TypeDecimal},
 		{"enum", encoding.EnumValue{}, encoding.TypeEnum},
 		{"unknown", struct{}{}, encoding.TypeVarchar},
 	}

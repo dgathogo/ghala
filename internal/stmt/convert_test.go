@@ -78,17 +78,6 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			wantErr: exec.ErrTypeMismatch,
 		},
 		{
-			name: "blob: bytes",
-			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
-			val:  []byte{0x01, 0x02},
-		},
-		{
-			name:    "blob: invalid",
-			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
-			val:     "bad",
-			wantErr: exec.ErrTypeMismatch,
-		},
-		{
 			name: "uuid: uuid",
 			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
 			val:  encoding.UUID{0x01},
@@ -107,17 +96,6 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 		{
 			name:    "timestamptz: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeTimestampTZ},
-			val:     "bad",
-			wantErr: exec.ErrTypeMismatch,
-		},
-		{
-			name: "decimal: decimal",
-			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeDecimal},
-			val:  encoding.Decimal{Unscaled: 123, Scale: 2},
-		},
-		{
-			name:    "decimal: invalid",
-			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeDecimal},
 			val:     "bad",
 			wantErr: exec.ErrTypeMismatch,
 		},

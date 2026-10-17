@@ -6,7 +6,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -156,8 +155,7 @@ func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
 	var checkpointer *wal.Checkpointer
 	var headerRef *storage.Header0
 	durableWatermark := h0.NextUserPageID
-	reclaimer := epoch.NewReclaimer(64)
-	dirtySrc := &engineDirtySource{cat: cat, reclaimer: reclaimer, provider: provider}
+	dirtySrc := &engineDirtySource{cat: cat, provider: provider}
 	cp, err := wal.NewCheckpointer(w, fm, dirtySrc, &h0)
 	if err == nil {
 		cp.SetRetentionSource(dirtySrc)

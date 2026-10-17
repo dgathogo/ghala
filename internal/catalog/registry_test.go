@@ -28,9 +28,7 @@ func TestRegistry_BaseTypesReserved(t *testing.T) {
 		{"float64", encoding.TypeDouble},
 		{"uuid", encoding.TypeUUID},
 		{"timestamptz", encoding.TypeTimestampTZ},
-		{"decimal", encoding.TypeDecimal},
 		{"varchar", encoding.TypeVarchar},
-		{"blob", encoding.TypeBlob},
 		{"jsonb", encoding.TypeJSONB},
 	}
 	for _, tc := range baseTypes {

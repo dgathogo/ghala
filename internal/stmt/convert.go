@@ -217,19 +217,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 				val,
 			)
 		}
-	case encoding.TypeBlob:
-		if b, ok := val.([]byte); ok {
-			// Copy bytes to ensure immutability
-			cp := make([]byte, len(b))
-			copy(cp, b)
-			return cp, nil
-		}
-		return nil, fmt.Errorf(
-			"%w: column %q expected []byte, got %T",
-			exec.ErrTypeMismatch,
-			meta.Name,
-			val,
-		)
+
 	case encoding.TypeUUID:
 		if u, ok := val.(encoding.UUID); ok {
 			return u, nil
@@ -365,16 +353,6 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 				val,
 			)
 		}
-	case encoding.TypeDecimal:
-		if d, ok := val.(encoding.Decimal); ok {
-			return d, nil
-		}
-		return nil, fmt.Errorf(
-			"%w: column %q expected Decimal, got %T",
-			exec.ErrTypeMismatch,
-			meta.Name,
-			val,
-		)
 	}
 
 	return val, nil

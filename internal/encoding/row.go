@@ -219,24 +219,6 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			}
 			off += TimeOfDaySize
 
-		case TypeDecimal:
-			val, ok := v.(Decimal)
-			if !ok {
-				return 0, fmt.Errorf(
-					"%w: column %d expected Decimal, got %T",
-					ErrTypeMismatch,
-					i,
-					v,
-				)
-			}
-			if len(dst)-off < DecimalSize {
-				return 0, ErrBufferTooSmall
-			}
-			if err := EncodeDecimal(dst[off:], val); err != nil {
-				return 0, err
-			}
-			off += DecimalSize
-
 		case TypeVarchar:
 			val, ok := v.(string)
 			if !ok {
@@ -248,16 +230,21 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			}
 			off += n
 
-		case TypeBlob, TypeJSONB:
+		case TypeJSONB:
 			val, ok := v.([]byte)
 			if !ok {
 				return 0, fmt.Errorf("%w: column %d expected []byte, got %T", ErrTypeMismatch, i, v)
 			}
-			n, err := EncodeBlob(dst[off:], val)
-			if err != nil {
-				return 0, err
+			if len(val) > 65535 {
+				return 0, ErrVarLengthTooLarge
 			}
-			off += n
+			needed := 2 + len(val)
+			if len(dst)-off < needed {
+				return 0, ErrBufferTooSmall
+			}
+			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(len(val)))
+			copy(dst[off+2:off+needed], val)
+			off += needed
 
 		default:
 			// Enum types: either generic TypeEnum or specific user TypeID >= FirstUserTypeID.
@@ -423,17 +410,6 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 			values[i] = val
 			off += TimeOfDaySize
 
-		case TypeDecimal:
-			if len(src)-off < DecimalSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeDecimal(src[off : off+DecimalSize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += DecimalSize
-
 		case TypeVarchar:
 			if len(src)-off < 2 {
 				return nil, nil, ErrCorruptedRow
@@ -449,7 +425,7 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 			values[i] = string(payload)
 			off += 2 + length
 
-		case TypeBlob, TypeJSONB:
+		case TypeJSONB:
 			if len(src)-off < 2 {
 				return nil, nil, ErrCorruptedRow
 			}

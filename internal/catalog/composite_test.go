@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
@@ -121,55 +120,6 @@ func TestCompositeType_Flattening(t *testing.T) {
 	if m.ParentName != "location" || m.ParentIndex != 0 || m.StartLeafIndex != 1 ||
 		m.LeafCount != 2 {
 		t.Errorf("unexpected composite mapping: %+v", m)
-	}
-}
-
-func TestCompositeType_NestedNullMapping(t *testing.T) {
-	c := NewCatalog()
-
-	addrType, _ := c.AddCompositeType("address", []ColumnDef{
-		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: true},
-		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: true},
-	})
-
-	cols := []ColumnDef{
-		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
-		{Name: "location", TypeID: addrType.TypeID, IsNullable: true},
-		{Name: "active", TypeID: encoding.TypeBoolean, IsNullable: false},
-	}
-
-	_, mappings, err := c.FlattenColumns(cols)
-	if err != nil {
-		t.Fatalf("FlattenColumns failed: %v", err)
-	}
-
-	nb := page.NewNullBitmap(4)
-	nb.SetParentCount(len(mappings))
-
-	// Case 1: Entire composite struct "location" is NULL
-	SetCompositeNull(nb, mappings[0])
-
-	// All leaf fields (indices 1 and 2) must be NULL
-	if !nb.IsNull(1) || !nb.IsNull(2) {
-		t.Errorf("leaf fields 1 and 2 must be NULL when parent is NULL")
-	}
-	// Parent-null flag must be set
-	if !IsCompositeNull(nb, mappings[0]) {
-		t.Errorf("IsCompositeNull must be true")
-	}
-
-	// Case 2: Individual child field is NULL, but struct itself is NOT NULL
-	nb.Reset()
-	nb.SetNull(2) // only zip is NULL
-
-	if !nb.IsNull(2) {
-		t.Errorf("leaf field 2 must be NULL")
-	}
-	if nb.IsNull(1) {
-		t.Errorf("leaf field 1 should NOT be NULL")
-	}
-	if IsCompositeNull(nb, mappings[0]) {
-		t.Errorf("IsCompositeNull must be false when only child is NULL")
 	}
 }
 

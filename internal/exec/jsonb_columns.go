@@ -8,8 +8,8 @@ import (
 
 // JSONBColumns reports which output columns of a plan carry binary JSONB
 // payloads (json columns), keyed by output position. The engine's row
-// materialization uses this to render json values as JSON text while blob
-// columns keep their raw bytes.
+// materialization uses this to render json values as JSON text while other
+// columns keep their native types.
 func JSONBColumns(plan Operator) map[int]bool {
 	out := make(map[int]bool)
 	if plan == nil {

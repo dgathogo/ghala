@@ -391,10 +391,6 @@ func typeIDToString(typeID encoding.TypeID) string {
 		return "DATE"
 	case encoding.TypeTime:
 		return "TIME"
-	case encoding.TypeDecimal:
-		return "DECIMAL"
-	case encoding.TypeBlob:
-		return "BLOB"
 	case encoding.TypeEnum:
 		return "ENUM"
 	case encoding.TypeJSONB:

@@ -37,8 +37,7 @@ var ErrUnsupportedIndexType = errors.New("unsupported index key type")
 //   - enum:       2B declaration-order index
 //   - uuid:       16B raw
 //   - timestamptz: 8B sign-flipped UTC nanos (offset is not part of identity)
-//   - decimal:    8B sign-flipped unscaled mantissa (scale is not part of order)
-//   - blob/jsonb: raw bytes
+//   - jsonb:      raw bytes
 func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 	if val == nil {
 		return nil, false, nil
@@ -132,19 +131,10 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		}
 		return key, true, nil
 
-	case encoding.TypeDecimal:
-		d, ok := val.(encoding.Decimal)
-		if !ok {
-			return nil, false, fmt.Errorf("%w: decimal key from %T", ErrUnsupportedIndexType, val)
-		}
-		key := make([]byte, 8)
-		EncodeInt64KeyBytes(key, d.Unscaled)
-		return key, true, nil
-
-	case encoding.TypeBlob, encoding.TypeJSONB:
+	case encoding.TypeJSONB:
 		b, ok := val.([]byte)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: blob key from %T", ErrUnsupportedIndexType, val)
+			return nil, false, fmt.Errorf("%w: jsonb key from %T", ErrUnsupportedIndexType, val)
 		}
 		return append([]byte(nil), b...), true, nil
 

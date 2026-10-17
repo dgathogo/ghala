@@ -1,9 +1,6 @@
 package catalog
 
-import (
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
-)
+import "github.com/dgathogo/zenithdb/internal/encoding"
 
 // FieldID identifies a field within a composite type. IDs are 1-based,
 // assigned in declaration order at create time, and stable for the type's
@@ -138,7 +135,7 @@ func (c *Catalog) GetCompositeTypeByID(typeID encoding.TypeID) (*CompositeTypeSc
 }
 
 // FlattenColumns recursively flattens composite struct columns into scalar leaf columns.
-// Returns the flattened leaf columns and the composite mappings for NullBitmap tracking.
+// Returns the flattened leaf columns and the composite mappings for row null tracking.
 func (c *Catalog) FlattenColumns(cols []ColumnDef) ([]ColumnDef, []CompositeFieldMapping, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -207,18 +204,4 @@ func (c *Catalog) flattenRecursive(
 	}
 
 	return nil
-}
-
-// SetCompositeNull marks all leaf fields of a composite struct as NULL in the NullBitmap,
-// and sets the dedicated parent-null flag.
-func SetCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) {
-	for i := mapping.StartLeafIndex; i < mapping.StartLeafIndex+mapping.LeafCount; i++ {
-		nb.SetNull(i)
-	}
-	nb.SetParentNull(mapping.ParentIndex)
-}
-
-// IsCompositeNull reports whether a composite struct parent is marked NULL.
-func IsCompositeNull(nb *page.NullBitmap, mapping CompositeFieldMapping) bool {
-	return nb.IsParentNull(mapping.ParentIndex)
 }

@@ -311,101 +311,6 @@ func TestPrimitiveEncoding_TimestampTZTimeConversion(t *testing.T) {
 	}
 }
 
-func TestPrimitiveEncoding_DecimalRoundTrip(t *testing.T) {
-	tests := []struct {
-		name     string
-		unscaled int64
-		scale    int8
-		expected float64
-	}{
-		{"zero", 0, 0, 0.0},
-		{"integer 42", 42, 0, 42.0},
-		{"pi to 4 places", 31416, 4, 3.1416},
-		{"negative decimal", -12345, 2, -123.45},
-		{"cents", 9995, 2, 99.95},
-		{"max scale 38", 1, 38, 1e-38},
-		{"large unscaled", 9223372036854775807, 10, 922337203.6854775807},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			dec := Decimal{
-				Unscaled: tc.unscaled,
-				Scale:    tc.scale,
-			}
-
-			buf := make([]byte, DecimalSize)
-			if err := EncodeDecimal(buf, dec); err != nil {
-				t.Fatalf("EncodeDecimal failed: %v", err)
-			}
-
-			decoded, err := DecodeDecimal(buf)
-			if err != nil {
-				t.Fatalf("DecodeDecimal failed: %v", err)
-			}
-
-			if decoded.Unscaled != tc.unscaled || decoded.Scale != tc.scale {
-				t.Errorf("decoded = %+v, expected %+v", decoded, dec)
-			}
-
-			if math.Abs(decoded.Float64()-tc.expected) > 1e-9 {
-				t.Errorf("Float64() = %v, expected %v", decoded.Float64(), tc.expected)
-			}
-		})
-	}
-}
-
-func TestPrimitiveEncoding_DecimalValidation(t *testing.T) {
-	buf := make([]byte, DecimalSize)
-
-	// Scale > 38
-	decOver := Decimal{Unscaled: 100, Scale: 39}
-	if err := EncodeDecimal(buf, decOver); !errors.Is(err, ErrInvalidDecimalScale) {
-		t.Errorf("expected ErrInvalidDecimalScale, got %v", err)
-	}
-
-	// Scale < 0
-	decUnder := Decimal{Unscaled: 100, Scale: -1}
-	if err := EncodeDecimal(buf, decUnder); !errors.Is(err, ErrInvalidDecimalScale) {
-		t.Errorf("expected ErrInvalidDecimalScale, got %v", err)
-	}
-
-	// Decoding invalid scale in buffer
-	_ = EncodeInt(buf[:8], 1000)
-	buf[8] = 39
-	if _, err := DecodeDecimal(buf); !errors.Is(err, ErrInvalidDecimalScale) {
-		t.Errorf("expected ErrInvalidDecimalScale on decode, got %v", err)
-	}
-
-	buf[8] = 0xFF // -1 as signed int8
-	if _, err := DecodeDecimal(buf); !errors.Is(err, ErrInvalidDecimalScale) {
-		t.Errorf("expected ErrInvalidDecimalScale on decode, got %v", err)
-	}
-}
-
-func TestPrimitiveEncoding_DecimalString(t *testing.T) {
-	tests := []struct {
-		dec      Decimal
-		expected string
-	}{
-		{Decimal{Unscaled: 0, Scale: 0}, "0"},
-		{Decimal{Unscaled: 42, Scale: 0}, "42"},
-		{Decimal{Unscaled: -42, Scale: 0}, "-42"},
-		{Decimal{Unscaled: 12345, Scale: 2}, "123.45"},
-		{Decimal{Unscaled: -12345, Scale: 2}, "-123.45"},
-		{Decimal{Unscaled: 5, Scale: 3}, "0.005"},
-		{Decimal{Unscaled: -5, Scale: 3}, "-0.005"},
-		{Decimal{Unscaled: 1000, Scale: 2}, "10.00"},
-	}
-
-	for _, tc := range tests {
-		s := tc.dec.String()
-		if s != tc.expected {
-			t.Errorf("Decimal%+v.String() = %q, expected %q", tc.dec, s, tc.expected)
-		}
-	}
-}
-
 // Torn / Truncated / Corrupted buffer tests with cap == len
 func TestPrimitiveEncoding_TruncatedBuffers(t *testing.T) {
 	// 1. Encode into undersized buffers
@@ -446,13 +351,6 @@ func TestPrimitiveEncoding_TruncatedBuffers(t *testing.T) {
 					i,
 					err,
 				)
-			}
-		}
-
-		for i := range DecimalSize {
-			buf := make([]byte, i)
-			if err := EncodeDecimal(buf, Decimal{}); !errors.Is(err, ErrBufferTooSmall) {
-				t.Errorf("EncodeDecimal with size %d: expected ErrBufferTooSmall, got %v", i, err)
 			}
 		}
 	})
@@ -497,13 +395,6 @@ func TestPrimitiveEncoding_TruncatedBuffers(t *testing.T) {
 				)
 			}
 		}
-
-		for i := range DecimalSize {
-			buf := make([]byte, i)
-			if _, err := DecodeDecimal(buf); !errors.Is(err, ErrBufferTooSmall) {
-				t.Errorf("DecodeDecimal with size %d: expected ErrBufferTooSmall, got %v", i, err)
-			}
-		}
 	})
 }
 
@@ -518,10 +409,8 @@ func TestPrimitiveEncoding_FixedTypeSize(t *testing.T) {
 		{TypeDouble, 8, true},
 		{TypeUUID, 16, true},
 		{TypeTimestampTZ, 10, true},
-		{TypeDecimal, 9, true},
 		{TypeEnum, 2, true},
 		{TypeVarchar, 0, false},
-		{TypeBlob, 0, false},
 		{TypeJSONB, 0, false},
 		{TypeComposite, 0, false},
 	}

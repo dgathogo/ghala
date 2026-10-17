@@ -71,7 +71,7 @@ func ValidateJSON(rawJSON []byte) error {
 }
 
 // JSONBIsNull reports whether the binary JSONB represents a JSON `null` literal.
-// This is distinct from SQL NULL (which is marked in a row's NullBitmap).
+// This is distinct from SQL NULL (which is marked in a row's null bitmap).
 func JSONBIsNull(bin []byte) bool {
 	return len(bin) > 0 && bin[0] == byte(JSONBTypeNull)
 }

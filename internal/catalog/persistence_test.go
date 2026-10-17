@@ -126,7 +126,7 @@ func TestCatalogPersistence_FileMangerRoundTrip(t *testing.T) {
 	_, err = cat.AddTable("orders", 11, []ColumnDef{
 		{Name: "order_id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "user_id", TypeID: encoding.TypeInt, IsNullable: false},
-		{Name: "total", TypeID: encoding.TypeDecimal, IsNullable: false},
+		{Name: "total", TypeID: encoding.TypeDouble, IsNullable: false},
 		{Name: "shipped", TypeID: encoding.TypeBoolean, IsNullable: false},
 	})
 	if err != nil {

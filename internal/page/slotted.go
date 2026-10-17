@@ -15,9 +15,6 @@ const (
 	// PageTypeBTreeInterior identifies a B+Tree interior index page.
 	PageTypeBTreeInterior uint16 = 3
 
-	// PageTypeFreelist identifies a page storing recycled free page IDs.
-	PageTypeFreelist uint16 = 4
-
 	// SlottedHeaderSize is the fixed size in bytes of a slotted page header.
 	SlottedHeaderSize = 24
 
@@ -51,7 +48,7 @@ type Slot struct {
 // SlottedPage wraps a PageSize-byte page buffer implementing slotted page architecture.
 //
 // Header (SlottedHeaderSize Bytes Little-Endian):
-//   - Bytes 0-1:   Page Type (PageTypeHeap, PageTypeBTreeLeaf, PageTypeBTreeInterior, PageTypeFreelist)
+//   - Bytes 0-1:   Page Type (PageTypeHeap, PageTypeBTreeLeaf, PageTypeBTreeInterior)
 //   - Bytes 2-3:   Slot Count (N)
 //   - Bytes 4-5:   Free Space Pointer (Offset to the end of free contiguous space)
 //   - Bytes 6-7:   Reserved / Alignment padding
@@ -75,7 +72,7 @@ func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
 		return nil, ErrInvalidPageSize
 	}
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior && pageType != PageTypeFreelist {
+		pageType != PageTypeBTreeInterior {
 		return nil, ErrInvalidPageType
 	}
 
@@ -97,7 +94,7 @@ func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
 
 	pageType := sp.PageType()
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior && pageType != PageTypeFreelist {
+		pageType != PageTypeBTreeInterior {
 		return nil, ErrInvalidPageType
 	}
 

@@ -146,34 +146,6 @@ func BenchmarkDecodeTimestampTZ(b *testing.B) {
 	}
 }
 
-func BenchmarkEncodeDecimal(b *testing.B) {
-	buf := make([]byte, DecimalSize)
-	dec := Decimal{Unscaled: 1234567890, Scale: 4}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		if err := EncodeDecimal(buf, dec); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkDecodeDecimal(b *testing.B) {
-	buf := make([]byte, DecimalSize)
-	dec := Decimal{Unscaled: 1234567890, Scale: 4}
-	_ = EncodeDecimal(buf, dec)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		v, err := DecodeDecimal(buf)
-		if err != nil || v != dec {
-			b.Fatal(err)
-		}
-	}
-}
-
 func BenchmarkEncodeJSONB(b *testing.B) {
 	raw := []byte(
 		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
@@ -317,92 +289,6 @@ func BenchmarkDecodeVarcharBytes(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_, _, err := DecodeVarcharBytes(buf)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkEncodeBlob(b *testing.B) {
-	data := []byte("ZenithDB raw binary blob benchmark payload 1234567890")
-	needed := BlobEncodedSize(data)
-	buf := make([]byte, needed)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		if _, err := EncodeBlob(buf, data); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkDecodeBlob(b *testing.B) {
-	data := []byte("ZenithDB raw binary blob benchmark payload 1234567890")
-	needed := BlobEncodedSize(data)
-	buf := make([]byte, needed)
-	_, _ = EncodeBlob(buf, data)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		_, _, err := DecodeBlob(buf)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkDecodeBlobZeroCopy(b *testing.B) {
-	data := []byte("ZenithDB raw binary blob benchmark payload 1234567890")
-	needed := BlobEncodedSize(data)
-	buf := make([]byte, needed)
-	_, _ = EncodeBlob(buf, data)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		_, _, err := DecodeBlobZeroCopy(buf)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkBlobToBase64(b *testing.B) {
-	data := []byte("ZenithDB raw binary blob benchmark payload 1234567890")
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		s := BlobToBase64(data)
-		if len(s) == 0 {
-			b.Fatal("unexpected empty base64 output")
-		}
-	}
-}
-
-func BenchmarkDecodeBlobBase64(b *testing.B) {
-	b64 := "WmVuaXRoREIgcmF3IGJpbmFyeSBibG9iIGJlbmNobWFyayBwYXlsb2FkIDEyMzQ1Njc4OTA="
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		_, err := DecodeBlobBase64(b64)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkDecodeBlobBase64To(b *testing.B) {
-	b64 := "WmVuaXRoREIgcmF3IGJpbmFyeSBibG9iIGJlbmNobWFyayBwYXlsb2FkIDEyMzQ1Njc4OTA="
-	dst := make([]byte, Base64DecodedLen(b64))
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		_, err := DecodeBlobBase64To(dst, b64)
 		if err != nil {
 			b.Fatal(err)
 		}

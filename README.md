@@ -3,7 +3,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/dgathogo/zenithdb.svg)](https://pkg.go.dev/github.com/dgathogo/zenithdb)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and lock-free page directory reads with Epoch-based memory reclamation.
+ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and a Clock-eviction Buffer Pool Manager with Single-Writer Multi-Reader (SWMR) concurrency.
 
 > **Status: alpha.** Not yet recommended for production use — APIs and the on-disk format may change.
 
@@ -18,7 +18,7 @@ on-disk format may change between releases without a migration path.
 That said, the storage engine, PRQL surface, and `database/sql` driver are
 implemented and exercised by unit, fuzz, and race-enabled tests; CI enforces a
 minimum coverage threshold and replays committed fuzz corpora on every change.
-The on-disk row format (v2) and the crash-recovery protocol are specified and
+The on-disk row format (v3) and the crash-recovery protocol are specified and
 pinned by tests.
 
 ---
@@ -46,9 +46,9 @@ pinned by tests.
 ## Key Features
 
 * **Pure Go Execution:** Operates strictly using the standard library with `CGO_ENABLED=0`.
-* **Slotted-Page Architecture:** 8KB fixed-size disk pages with self-contained row offsets, single-hop row forwarding, and memory-arena-backed catalog metadata.
-* **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums and two-pass crash recovery (Analysis + Redo).
-* **Concurrent Readers:** Lock-free Page Directory reads (`atomic.Pointer`) paired with CoW updates and Epoch-based memory reclamation.
+* **Slotted-Page Architecture:** 8KB fixed-size disk pages with self-contained row offsets, in-place payload compaction with stable RowIDs, and memory-arena-backed catalog metadata.
+* **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums, single-writer multi-reader concurrency gate, and two-pass crash recovery (Analysis + Redo).
+* **Buffer Pool Manager:** Disk-backed Clock eviction page frame pool with transaction pin awareness and durable-LSN flush gating.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
@@ -341,11 +341,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 
 ### Concurrency
 
-* **Single writer.** All DDL, DML, and administrative statements are serialized
-  behind one database-level write lock; only one write proceeds at a time.
-* **Concurrent readers.** Reads are lock-free at the page-directory level
-  (`atomic.Pointer` + copy-on-write + epoch reclamation), so many readers can run
-  alongside each other.
+* **Single writer.** All DDL, DML, and administrative mutations are serialized
+  behind a database-level write gate (`writeMu`) with configurable `busy_timeout`.
+* **Concurrent readers.** Reads take a shared database gate and stream directly
+  from pinned buffer-pool pages.
 * **Single process.** The engine takes an exclusive OS-level file lock on open, so
   a second process attempting to open the same database file fails with
   `ErrDatabaseLocked` rather than risking corruption. Within one process, multiple
@@ -390,8 +389,8 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 
 The internal specifications live alongside the code:
 
-* [`internal/encoding/ROW_FORMAT_V2.md`](internal/encoding/ROW_FORMAT_V2.md) — the
-  on-disk row binary format (v2): layout, type encodings, and validation rules.
+* [`internal/encoding/ROW_FORMAT.md`](internal/encoding/ROW_FORMAT.md) — the
+  on-disk row binary format: layout, type encodings, and validation rules.
 * [`internal/wal/CRASH_RECOVERY_MATRIX.md`](internal/wal/CRASH_RECOVERY_MATRIX.md) —
   the crash-recovery matrix across the catalog, WAL, heap pages, and secondary
   indexes, plus the two-pass (Analysis + Redo) invariants.

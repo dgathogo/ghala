@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -31,15 +29,8 @@ const (
 	// IntSize epoch nanos + 2B minute offset).
 	TypeTimestampTZ TypeID = 5
 
-	// TypeDecimal represents an arbitrary decimal (DecimalSize bytes:
-	// IntSize unscaled value + 1B scale exponent).
-	TypeDecimal TypeID = 6
-
 	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
 	TypeVarchar TypeID = 7
-
-	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
-	TypeBlob TypeID = 8
 
 	// TypeEnum represents an enum reference (EnumSize bytes: declared member value).
 	TypeEnum TypeID = 9
@@ -74,10 +65,6 @@ const (
 	// (IntSize Int64 UTC nanos + 2B Int16 minute offset).
 	TimestampTZSize = 10
 
-	// DecimalSize is the on-disk size in bytes for DECIMAL
-	// (IntSize Int64 unscaled value + 1B Int8 scale exponent).
-	DecimalSize = 9
-
 	// EnumSize is the on-disk size in bytes for ENUM
 	// (2B little-endian int16 declared member value).
 	EnumSize = 2
@@ -94,9 +81,6 @@ var (
 	ErrInvalidTimestampOffset = errors.New(
 		"invalid timezone offset: must be between -1439 and 1439 minutes",
 	)
-
-	// ErrInvalidDecimalScale indicates the scale exponent is outside the valid range [0, 38].
-	ErrInvalidDecimalScale = errors.New("invalid decimal scale: must be between 0 and 38")
 
 	// ErrInvalidUUIDString indicates the string is not a valid 36-character hyphenated UUID.
 	ErrInvalidUUIDString = errors.New("invalid UUID string format")
@@ -204,53 +188,6 @@ func ParseTimestampTZ(s string) (TimestampTZ, error) {
 		return TimestampTZFromTime(t), nil
 	}
 	return TimestampTZ{}, ErrInvalidTimestampFormat
-}
-
-// Decimal represents a fixed-point decimal value.
-// Stored on disk as 8 bytes Int64 unscaled value + 1 byte Int8 scale exponent (9 bytes total).
-// Value = Unscaled * 10^(-Scale).
-type Decimal struct {
-	Unscaled int64 // Signed integer mantissa
-	Scale    int8  // Exponent: number of digits to the right of decimal point (0 to 38)
-}
-
-// Float64 converts the Decimal to a float64 approximation.
-func (d Decimal) Float64() float64 {
-	return float64(d.Unscaled) * math.Pow10(-int(d.Scale))
-}
-
-// String formats the Decimal as a standard numeric string without float precision loss.
-func (d Decimal) String() string {
-	if d.Scale == 0 {
-		return strconv.FormatInt(d.Unscaled, 10)
-	}
-
-	negative := d.Unscaled < 0
-	unscaledStr := strconv.FormatInt(d.Unscaled, 10)
-	if negative {
-		unscaledStr = unscaledStr[1:]
-	}
-
-	scale := int(d.Scale)
-	var b strings.Builder
-	if negative {
-		b.WriteByte('-')
-	}
-
-	if len(unscaledStr) <= scale {
-		b.WriteString("0.")
-		for range scale - len(unscaledStr) {
-			b.WriteByte('0')
-		}
-		b.WriteString(unscaledStr)
-	} else {
-		split := len(unscaledStr) - scale
-		b.WriteString(unscaledStr[:split])
-		b.WriteByte('.')
-		b.WriteString(unscaledStr[split:])
-	}
-
-	return b.String()
 }
 
 // EncodeInt serializes a 64-bit signed integer into dst in Little-Endian format.
@@ -369,40 +306,6 @@ func DecodeTimestampTZ(src []byte) (TimestampTZ, error) {
 	}, nil
 }
 
-// EncodeDecimal serializes a Decimal into dst.
-// Stored as 8 bytes Int64 unscaled value + 1 byte Int8 scale exponent (Little-Endian).
-func EncodeDecimal(dst []byte, val Decimal) error {
-	if len(dst) < DecimalSize {
-		return ErrBufferTooSmall
-	}
-	if val.Scale < 0 || val.Scale > 38 {
-		return ErrInvalidDecimalScale
-	}
-
-	binary.LittleEndian.PutUint64(dst[0:8], uint64(val.Unscaled))
-	dst[8] = byte(val.Scale)
-	return nil
-}
-
-// DecodeDecimal deserializes a Decimal from src.
-func DecodeDecimal(src []byte) (Decimal, error) {
-	if len(src) < DecimalSize {
-		return Decimal{}, ErrBufferTooSmall
-	}
-
-	unscaled := int64(binary.LittleEndian.Uint64(src[0:8]))
-	scale := int8(src[8])
-
-	if scale < 0 || scale > 38 {
-		return Decimal{}, ErrInvalidDecimalScale
-	}
-
-	return Decimal{
-		Unscaled: unscaled,
-		Scale:    scale,
-	}, nil
-}
-
 // FixedTypeSize returns the fixed on-disk byte size for a primitive TypeID,
 // or (0, false) if the type is variable-length or not fixed.
 func FixedTypeSize(t TypeID) (int, bool) {
@@ -417,8 +320,6 @@ func FixedTypeSize(t TypeID) (int, bool) {
 		return UUIDSize, true
 	case TypeTimestampTZ:
 		return TimestampTZSize, true
-	case TypeDecimal:
-		return DecimalSize, true
 	case TypeEnum:
 		return EnumSize, true
 	default:

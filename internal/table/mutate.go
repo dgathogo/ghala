@@ -595,7 +595,7 @@ func inferTypeID(v any) encoding.TypeID {
 	case string:
 		return encoding.TypeVarchar
 	case []byte:
-		return encoding.TypeBlob
+		return encoding.TypeJSONB
 	case encoding.UUID:
 		return encoding.TypeUUID
 	case encoding.TimestampTZ:
@@ -604,8 +604,6 @@ func inferTypeID(v any) encoding.TypeID {
 		return encoding.TypeDate
 	case encoding.TimeOfDay:
 		return encoding.TypeTime
-	case encoding.Decimal:
-		return encoding.TypeDecimal
 	case encoding.EnumValue:
 		return encoding.TypeEnum
 	default:

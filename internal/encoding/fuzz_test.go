@@ -29,7 +29,6 @@ func sentinelErr(err error) bool {
 		errors.Is(err, ErrBufferTooSmall) ||
 		errors.Is(err, ErrVarLengthTooLarge) ||
 		errors.Is(err, ErrInvalidUTF8) ||
-		errors.Is(err, ErrInvalidBlobBase64) ||
 		errors.Is(err, ErrCorruptedRow) ||
 		errors.Is(err, ErrRowTooLarge) ||
 		errors.Is(err, ErrUnsupportedRowVersion) ||
@@ -197,10 +196,10 @@ func FuzzJSONBGet(f *testing.F) {
 	})
 }
 
-// FuzzVarcharBlob exercises the var-length codecs on truncated and hostile
+// FuzzVarchar exercises the var-length codecs on truncated and hostile
 // buffers. Contracts: ErrBufferTooSmall or a clean decode; DecodeVarchar must
 // only return valid UTF-8; column decode must be the inverse of column encode.
-func FuzzVarcharBlob(f *testing.F) {
+func FuzzVarchar(f *testing.F) {
 	// Encode a few valid payloads to seed truncated variants.
 	seedVar := func(f *testing.F, val string) {
 		buf := make([]byte, VarcharEncodedSize(val))
@@ -231,22 +230,6 @@ func FuzzVarcharBlob(f *testing.F) {
 			if !utf8.ValidString(s) {
 				t.Fatalf("DecodeVarchar produced invalid UTF-8: %q", s)
 			}
-		}
-
-		b, bn, berr := DecodeBlob(data)
-		if !sentinelErr(berr) {
-			t.Fatalf("DecodeBlob unexpected error type %T: %v", berr, berr)
-		}
-		if berr == nil && (bn < 2 || bn > len(data)) {
-			t.Fatalf("DecodeBlob consumed %d of %d bytes", bn, len(data))
-		}
-
-		bz, _, err := DecodeBlobZeroCopy(data)
-		if !sentinelErr(err) {
-			t.Fatalf("DecodeBlobZeroCopy unexpected error type %T: %v", err, err)
-		}
-		if err == nil && bz != nil && !bytes.Equal(b, bz) {
-			t.Fatalf("DecodeBlob and DecodeBlobZeroCopy disagree: % X vs % X", b, bz)
 		}
 
 		// Varchar round trip: a SUCCESSFUL decode must re-encode to the exact

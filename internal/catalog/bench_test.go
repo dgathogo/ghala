@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -128,27 +127,6 @@ func BenchmarkCompositeType_FlattenColumns(b *testing.B) {
 		flattened, mappings, err := c.FlattenColumns(cols)
 		if err != nil || len(flattened) != 4 || len(mappings) != 1 {
 			b.Fatal("unexpected flatten result")
-		}
-	}
-}
-
-func BenchmarkCompositeType_SetCompositeNull(b *testing.B) {
-	nb := page.NewNullBitmap(4)
-	nb.SetParentCount(1)
-	mapping := CompositeFieldMapping{
-		ParentName:     "location",
-		ParentIndex:    0,
-		StartLeafIndex: 1,
-		LeafCount:      2,
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		nb.Reset()
-		SetCompositeNull(nb, mapping)
-		if !IsCompositeNull(nb, mapping) {
-			b.Fatal("expected composite null")
 		}
 	}
 }

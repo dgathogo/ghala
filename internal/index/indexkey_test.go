@@ -106,13 +106,6 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 			encoding.TimestampTZ{Nanos: 42},
 			EncodeInt64KeyBytes(make([]byte, 8), 42),
 		},
-		{
-			"decimal",
-			KeyMeta{TypeID: encoding.TypeDecimal},
-			encoding.Decimal{Unscaled: 7, Scale: 2},
-			EncodeInt64KeyBytes(make([]byte, 8), 7),
-		},
-		{"blob", KeyMeta{TypeID: encoding.TypeBlob}, []byte{9, 9}, []byte{9, 9}},
 		{"jsonb", KeyMeta{TypeID: encoding.TypeJSONB}, []byte{1}, []byte{1}},
 		{
 			"enum",
@@ -144,8 +137,6 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 		{"bool from int", KeyMeta{TypeID: encoding.TypeBoolean}, int64(1)},
 		{"uuid from string", KeyMeta{TypeID: encoding.TypeUUID}, "x"},
 		{"timestamptz from int", KeyMeta{TypeID: encoding.TypeTimestampTZ}, int64(1)},
-		{"decimal from int", KeyMeta{TypeID: encoding.TypeDecimal}, int64(1)},
-		{"blob from string", KeyMeta{TypeID: encoding.TypeBlob}, "x"},
 		{"enum raw string", KeyMeta{TypeID: 100}, "a"},
 	}
 	for _, tc := range errCases {

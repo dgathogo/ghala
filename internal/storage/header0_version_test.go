@@ -25,8 +25,8 @@ func TestHeader0_FileVersionTracksPhysicalFormat(t *testing.T) {
 	// this gate (2-byte enum payloads, row tag 0x03); the file version
 	// advanced with it. Files stamped with the previous version carry the
 	// previous row layout and must never be reinterpreted.
-	if FileVersion != 5 {
-		t.Fatalf("FileVersion = %d, want 5", FileVersion)
+	if FileVersion != 6 {
+		t.Fatalf("FileVersion = %d, want 6", FileVersion)
 	}
 }
 
@@ -49,12 +49,12 @@ func TestHeader0_DecodeRefusesForeignVersionsLoudly(t *testing.T) {
 		name    string
 		version uint16
 	}{
-		{"two releases back", 2},
-		{"three releases back", 2},
-		{"two releases back", 3},
-		{"previous release", 4},
+		{"four releases back", 2},
+		{"three releases back", 3},
+		{"two releases back", 4},
+		{"previous release", 5},
 		{"older", 1},
-		{"newer build", 6},
+		{"newer build", 7},
 		{"zero", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

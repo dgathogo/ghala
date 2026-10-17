@@ -2,21 +2,16 @@ package engine
 
 import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/epoch"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // engineDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.
 type engineDirtySource struct {
-	cat       *catalog.Catalog
-	reclaimer *epoch.Reclaimer
-	provider  *sharedTableProvider
+	cat      *catalog.Catalog
+	provider *sharedTableProvider
 }
 
 func (s *engineDirtySource) RequiresWALRetention() bool {
-	if s.reclaimer != nil {
-		return s.reclaimer.MinActiveEpoch() < s.reclaimer.CurrentEpoch()
-	}
 	return false
 }
 

@@ -1,15 +1,6 @@
 package engine
 
-import (
-	"testing"
-
-	"github.com/dgathogo/zenithdb/internal/epoch"
-)
-
-func newTestReclaimer(t *testing.T) *epoch.Reclaimer {
-	t.Helper()
-	return epoch.NewReclaimer(8)
-}
+import "testing"
 
 // Contract tests for the forced-checkpoint entry points:
 //
@@ -103,26 +94,9 @@ func TestForcedCheckpointNoopWithoutCheckpointer(t *testing.T) {
 	}
 }
 
-func TestDirtySourceRetentionFollowsReaderEpochs(t *testing.T) {
-	s := &engineDirtySource{cat: nil, reclaimer: nil, provider: nil}
+func TestDirtySourceRequiresWALRetention(t *testing.T) {
+	s := &engineDirtySource{cat: nil, provider: nil}
 	if s.RequiresWALRetention() {
-		t.Fatal("retention required without a reclaimer")
-	}
-
-	r := newTestReclaimer(t)
-	s.reclaimer = r
-	if s.RequiresWALRetention() {
-		t.Fatal("retention required with no active reader epochs")
-	}
-
-	readerID, _ := r.Enter()
-	r.Advance()
-	if !s.RequiresWALRetention() {
-		t.Fatal("retention not required while a reader epoch is active")
-	}
-
-	r.Exit(readerID)
-	if s.RequiresWALRetention() {
-		t.Fatal("retention still required after the reader epoch exited")
+		t.Fatal("retention required unexpectedly")
 	}
 }

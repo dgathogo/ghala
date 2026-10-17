@@ -22,9 +22,7 @@ func TestRowV3_RoundTripAllTypes(t *testing.T) {
 			TypeDouble,
 			TypeUUID,
 			TypeTimestampTZ,
-			TypeDecimal,
 			TypeVarchar,
-			TypeBlob,
 			TypeJSONB,
 			TypeID(100), // user enum
 		},
@@ -37,7 +35,6 @@ func TestRowV3_RoundTripAllTypes(t *testing.T) {
 	}
 
 	testTime := TimestampTZFromTime(time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC))
-	testDecimal := Decimal{Unscaled: 12345, Scale: 2} // 123.45
 
 	values := []any{
 		int64(42),
@@ -45,9 +42,7 @@ func TestRowV3_RoundTripAllTypes(t *testing.T) {
 		3.14159,
 		testUUID,
 		testTime,
-		testDecimal,
 		"hello world",
-		[]byte{0xDE, 0xAD, 0xBE, 0xEF},
 		[]byte(`{"key":"value"}`),
 		EnumValue{TypeID: 100, Value: 3},
 	}
@@ -87,20 +82,14 @@ func TestRowV3_RoundTripAllTypes(t *testing.T) {
 	if decoded[4] != testTime {
 		t.Errorf("timestamptz mismatch: got %v", decoded[4])
 	}
-	if decoded[5] != testDecimal {
-		t.Errorf("decimal mismatch: got %v", decoded[5])
+	if decoded[5] != "hello world" {
+		t.Errorf("varchar mismatch: got %v", decoded[5])
 	}
-	if decoded[6] != "hello world" {
-		t.Errorf("varchar mismatch: got %v", decoded[6])
+	if !bytes.Equal(decoded[6].([]byte), []byte(`{"key":"value"}`)) {
+		t.Errorf("jsonb mismatch: got %v", decoded[6])
 	}
-	if !bytes.Equal(decoded[7].([]byte), []byte{0xDE, 0xAD, 0xBE, 0xEF}) {
-		t.Errorf("blob mismatch: got %v", decoded[7])
-	}
-	if !bytes.Equal(decoded[8].([]byte), []byte(`{"key":"value"}`)) {
-		t.Errorf("jsonb mismatch: got %v", decoded[8])
-	}
-	if decoded[9] != (EnumValue{TypeID: 100, Value: 3}) {
-		t.Errorf("enum mismatch: got %v", decoded[9])
+	if decoded[7] != (EnumValue{TypeID: 100, Value: 3}) {
+		t.Errorf("enum mismatch: got %v", decoded[7])
 	}
 }
 

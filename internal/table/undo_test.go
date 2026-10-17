@@ -239,8 +239,6 @@ func TestTypeIDToString(t *testing.T) {
 		{encoding.TypeBoolean, "BOOLEAN"},
 		{encoding.TypeUUID, "UUID"},
 		{encoding.TypeTimestampTZ, "TIMESTAMP"},
-		{encoding.TypeDecimal, "DECIMAL"},
-		{encoding.TypeBlob, "BLOB"},
 		{encoding.TypeEnum, "ENUM"},
 		{encoding.TypeJSONB, "JSONB"},
 		{encoding.TypeComposite, "COMPOSITE"},

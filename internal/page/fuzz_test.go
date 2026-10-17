@@ -1,7 +1,6 @@
 package page
 
 import (
-	"bytes"
 	"errors"
 	"testing"
 )
@@ -22,7 +21,6 @@ func sentinelPageErr(err error) bool {
 		errors.Is(err, ErrSlotDeleted) ||
 		errors.Is(err, ErrRowTooLarge) ||
 		errors.Is(err, ErrCorruptedPage) ||
-		errors.Is(err, ErrInvalidNullBitmapSize) ||
 		errors.Is(err, ErrInvalidRowIDSize)
 }
 
@@ -96,45 +94,6 @@ func FuzzSlottedPage(f *testing.F) {
 		// Compact must also be safe on any wrapped page.
 		if err := sp.Compact(); !sentinelPageErr(err) {
 			t.Fatalf("Compact unexpected error: %v", err)
-		}
-	})
-}
-
-// FuzzNullBitmap drives NullBitmap.Decode with arbitrary buffers and counts.
-// Contract: sentinel error or clean decode; re-encode reproduces the input.
-func FuzzNullBitmap(f *testing.F) {
-	nb := NewNullBitmap(9)
-	nb.SetParentCount(2)
-	nb.SetNull(0)
-	nb.SetNull(8)
-	nb.SetParentNull(1)
-	buf := make([]byte, nb.TotalByteCount())
-	if err := nb.Encode(buf); err != nil {
-		f.Fatal(err)
-	}
-	f.Add(buf)
-	f.Add(buf[:3])
-	f.Add([]byte{0xFF, 0xFF})
-	f.Add([]byte(nil))
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		for _, fields := range []int{0, 1, 9, MaxLeafFields} {
-			var decoded NullBitmap
-			err := decoded.Decode(data, fields, fields/8)
-			if !sentinelPageErr(err) {
-				t.Fatalf("Decode(fields=%d) unexpected error: %v", fields, err)
-			}
-			if err != nil {
-				continue
-			}
-			// Re-encode must reproduce the consumed prefix byte-for-byte.
-			out := make([]byte, decoded.TotalByteCount())
-			if err := decoded.Encode(out); err != nil {
-				t.Fatalf("Encode after Decode failed: %v", err)
-			}
-			if !bytes.Equal(out, data[:decoded.TotalByteCount()]) {
-				t.Fatalf("bitmap round trip mismatch for fields=%d", fields)
-			}
 		}
 	})
 }
