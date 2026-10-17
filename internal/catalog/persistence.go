@@ -213,9 +213,9 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, err
 		}
 		if i == 0 {
-			// Restore the catalog creation timestamp so re-serialization is
-			// stable; previously it was discarded and every checkpoint after a
-			// reload re-stamped all tables with time.Now().
+			// Restore the catalog creation timestamp so re-serialization after
+			// a reload is byte-stable: a discarded timestamp would re-stamp
+			// all tables with time.Now() on every checkpoint.
 			firstCreated = createdTZ
 		}
 

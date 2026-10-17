@@ -29,9 +29,9 @@ var (
 )
 
 // maxEnumMembers is the defensive count bound for one enum type; the
-// front-end enforces the tighter 1,000-member compile-time limit. The older
-// bound was derived from a physical null sentinel that no longer exists — the
-// row's null bitmap owns NULL, and member values are declared int16s.
+// front-end enforces the tighter 1,000-member compile-time limit. Member
+// values are declared int16s and NULL is owned by the row's null bitmap, so
+// no sentinel space is reserved.
 const maxEnumMembers = 65535
 
 // EnumMember is one declared enum member: a label and its explicit 16-bit

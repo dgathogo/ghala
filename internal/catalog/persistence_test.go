@@ -294,10 +294,10 @@ func TestCatalogPersistence_TimestampHandling(t *testing.T) {
 	}
 }
 
-// TestCatalogPersistence_CreatedAtRoundTrip locks in the fuzz finding that
-// DeserializeCatalog must restore the catalog creation timestamp: previously it
-// was discarded, leaving createdAt zero so every re-serialization after a
-// reload re-stamped all sys_tables rows with time.Now().
+// TestCatalogPersistence_CreatedAtRoundTrip pins the timestamp invariant:
+// DeserializeCatalog must restore the catalog creation timestamp — a
+// discarded timestamp leaves createdAt zero, so every re-serialization after
+// a reload re-stamps all sys_tables rows with time.Now().
 func TestCatalogPersistence_CreatedAtRoundTrip(t *testing.T) {
 	c := NewCatalog()
 	now := time.Date(2026, 9, 14, 23, 0, 0, 0, time.UTC)

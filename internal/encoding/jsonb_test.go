@@ -317,14 +317,14 @@ func TestJSONB_ColumnFormatRoundTrip(t *testing.T) {
 	}
 }
 
-// TestJSONB_RenderEscapingAndSelfReference locks in two fuzz findings:
+// TestJSONB_RenderEscapingAndSelfReference pins two render-path invariants:
 //
 //  1. JSONBToJSON must emit JSON-compliant escapes: strconv.Quote's Go escapes
 //     (e.g. \x7f) are INVALID JSON, so control characters must be rendered as
 //     \u00XX and the rendered form must re-encode cleanly.
 //  2. Container offsets pointing into their own header (offset < payloadStart)
-//     previously caused infinite recursion (stack overflow) in the render path.
-//     Such payloads must be rejected with ErrInvalidJSONB.
+//     would recurse infinitely in the render path; such payloads must be
+//     rejected with ErrInvalidJSONB.
 func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 	// 1. Control characters in keys and values escape as \uXXXX.
 	bin, err := EncodeJSONB([]byte(`{"\u007f": "line\nbreak"}`))
@@ -348,7 +348,7 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 	}
 
 	// 2. Self-referential array: element offset 0 points at the container's own
-	// header, which previously caused infinite recursion (stack overflow).
+	// header, which would recurse infinitely in the render path.
 	hostileArr := []byte{
 		0x05,       // JSONBTypeArray
 		0x30, 0x00, // totalLen = 48

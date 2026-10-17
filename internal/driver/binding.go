@@ -57,8 +57,9 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 	}
 
 	// 4. time.Time passes through: it is a valid driver.Value, and the
-	// statement layer converts it to the column's temporal type. Without this
-	// case the struct normalization below would mangle it into a map.
+	// statement layer converts it to the column's temporal type. time.Time is
+	// a struct; without this case the normalization below would convert it
+	// to a map.
 	if _, ok := nv.Value.(time.Time); ok {
 		return nil
 	}

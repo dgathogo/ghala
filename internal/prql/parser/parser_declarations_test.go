@@ -202,8 +202,8 @@ func TestParseCase(t *testing.T) {
 }
 
 func TestParseDeclarationsAreNotRejected(t *testing.T) {
-	// These were previously rejected with targeted "not implemented" errors; the
-	// parser must now accept them as valid PRQL.
+	// The parser must accept these declarations as valid PRQL; capability
+	// gating is a backend decision, not a parse-time one.
 	inputs := []string{
 		"let x = 1",
 		"let f = x -> x",

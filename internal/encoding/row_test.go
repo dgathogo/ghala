@@ -261,9 +261,9 @@ func TestRowV3_CorruptAndHostileInput(t *testing.T) {
 		t.Errorf("bad bool byte: expected ErrCorruptedRow, got %v", err)
 	}
 
-	// The in-payload enum type tag of the previous layout is gone (the value
-	// itself is the identity), so cross-type corruption is no longer detectable
-	// here — the version gate (below) is the boundary between layouts.
+	// No cross-type enum case: the payload carries no type tag (the value
+	// itself is the identity), so the version gate is the boundary between
+	// layouts.
 
 	// 5. Trailing garbage after a valid row must be rejected
 	valid := []byte{

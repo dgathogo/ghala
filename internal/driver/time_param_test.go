@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// Contract: time.Time works as a query parameter (bound as an instant, not
-// mangled into a composite map) and timestamp columns scan into *time.Time.
-// A string parameter naming an instant is accepted too.
+// Contract: time.Time works as a query parameter (bound as an instant) and
+// timestamp columns scan into *time.Time. A string parameter naming an
+// instant is accepted too.
 
 func TestDriver_TimeParamAndScan(t *testing.T) {
 	tmpDir := t.TempDir()

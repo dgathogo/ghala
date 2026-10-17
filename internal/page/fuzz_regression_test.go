@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestSlottedPage_CompactRejectsHostileSlots locks in the fuzz finding that
-// Compact must validate slot bounds before moving payload bytes: previously a
-// slot directory pointing outside the page caused a slice-bounds panic
-// (stack: slice bounds out of range [57324:8182]).
+// TestSlottedPage_CompactRejectsHostileSlots pins the slot-bounds invariant:
+// Compact must validate slot bounds before moving payload bytes — a slot
+// directory pointing outside the page is corruption, rejected with
+// ErrCorruptedPage rather than a slice-bounds panic.
 func TestSlottedPage_CompactRejectsHostileSlots(t *testing.T) {
 	// Craft a heap page with one live slot whose offset is far outside the page.
 	sp := NewSlottedPage(PageTypeHeap)
@@ -25,8 +25,8 @@ func TestSlottedPage_CompactRejectsHostileSlots(t *testing.T) {
 	}
 }
 
-// TestSlottedPage_CompactRejectsOverflowingSlots locks in the second half of
-// the finding: the running payload pointer must not underflow when the sum of
+// TestSlottedPage_CompactRejectsOverflowingSlots pins the underflow
+// invariant: the running payload pointer must not underflow when the sum of
 // live slot lengths exceeds the page payload area.
 func TestSlottedPage_CompactRejectsOverflowingSlots(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
