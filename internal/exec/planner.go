@@ -44,6 +44,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 	// Rules-based optimization: check for index scan candidates in filter.
 	var indexOp Operator
 	matchedFilterIdx := -1
+	var residualPred prql.Expr
 
 	for idx, transform := range p.Transforms {
 		if view == nil {
@@ -53,36 +54,14 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 		if !ok {
 			continue
 		}
-		bin, ok := ft.Predicate.(*prql.Binary)
-		if !ok {
+		pushed, residual, found := matchIndexConjunct(p.Source, ft.Predicate, view, params)
+		if !found {
 			continue
 		}
-		ref, ok := bin.Left.(*prql.ColumnRef)
-		if !ok {
-			continue
-		}
-		if idxMeta, found := FindMatchingIndex(view, ref.Name); found {
-			pred := rewriteEnumLiterals(ft.Predicate, view.ColumnMeta())
-			if rewritten, ok := pred.(*prql.Binary); ok {
-				ref, ok := rewritten.Left.(*prql.ColumnRef)
-				if !ok {
-					continue
-				}
-				targetVal, err := Eval(rewritten.Right, &EvalContext{Params: params})
-				if err == nil {
-					indexOp = NewIndexScanOperator(
-						p.Source,
-						idxMeta.Name,
-						ref,
-						rewritten.Op,
-						targetVal,
-						view,
-					)
-					matchedFilterIdx = idx
-					break
-				}
-			}
-		}
+		indexOp = pushed
+		matchedFilterIdx = idx
+		residualPred = residual
+		break
 	}
 
 	if indexOp != nil {
@@ -95,8 +74,12 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if t.Predicate == nil {
 				return nil, errors.New("filter transform missing predicate")
 			}
-			// Skip filter if completely pushed down to IndexScan
+			// The pushed conjunct is applied by the index scan; the residual
+			// conjuncts remain as a filter on top of it.
 			if idx == matchedFilterIdx && indexOp != nil {
+				if residualPred != nil {
+					currentOp = NewFilterOperator(currentOp, residualPred, params)
+				}
 				continue
 			}
 			pred := t.Predicate
@@ -238,6 +221,83 @@ func enumLiteralSide(side, other prql.Expr, metas []table.ColumnMeta) prql.Expr 
 		Value:  memberValue,
 		Type:   prql.TypeEnum,
 	}
+}
+
+// matchIndexConjunct finds the best indexable conjunct of a filter predicate
+// and returns its index scan operator plus the residual predicate (nil when
+// the filter is fully pushed). The predicate is enum-rewritten plan-locally
+// before matching, then flattened into conjuncts; a disjunction is atomic and
+// never indexable. Among indexable conjuncts, equality is preferred over a
+// range; ties keep the first.
+func matchIndexConjunct(source string, predicate prql.Expr, view table.View, params []any) (Operator, prql.Expr, bool) {
+	rewritten := rewriteEnumLiterals(predicate, view.ColumnMeta())
+	conjuncts := flattenAnd(rewritten)
+	bestOp := Operator(nil)
+	bestScore := 2
+	bestIdx := -1
+	for i, c := range conjuncts {
+		op, score, ok := indexableConjunct(source, c, view, params)
+		if ok && score < bestScore {
+			bestOp, bestScore, bestIdx = op, score, i
+		}
+	}
+	if bestOp == nil {
+		return nil, nil, false
+	}
+	return bestOp, recombineAndWithout(conjuncts, bestIdx), true
+}
+
+// indexableConjunct reports whether one conjunct can resolve through an
+// index: a comparison whose left side is a column with a matching index and
+// whose right side evaluates to a target value. Equality scores 0, a range 1.
+func indexableConjunct(source string, e prql.Expr, view table.View, params []any) (Operator, int, bool) {
+	bin, ok := e.(*prql.Binary)
+	if !ok {
+		return nil, 0, false
+	}
+	ref, ok := bin.Left.(*prql.ColumnRef)
+	if !ok {
+		return nil, 0, false
+	}
+	idxMeta, found := FindMatchingIndex(view, ref.Name)
+	if !found {
+		return nil, 0, false
+	}
+	targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
+	if err != nil {
+		return nil, 0, false
+	}
+	score := 1
+	if bin.Op == token.TokenEq {
+		score = 0
+	}
+	return NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view), score, true
+}
+
+// flattenAnd splits a conjunction chain into its conjuncts; any other
+// expression is a single conjunct, so a disjunction stays atomic.
+func flattenAnd(e prql.Expr) []prql.Expr {
+	if bin, ok := e.(*prql.Binary); ok && bin.Op == token.TokenAnd {
+		return append(flattenAnd(bin.Left), flattenAnd(bin.Right)...)
+	}
+	return []prql.Expr{e}
+}
+
+// recombineAndWithout rebuilds a conjunction from the conjuncts except the
+// one at skip, preserving order; nil when every conjunct was pushed.
+func recombineAndWithout(conjuncts []prql.Expr, skip int) prql.Expr {
+	var pred prql.Expr
+	for i, c := range conjuncts {
+		if i == skip {
+			continue
+		}
+		if pred == nil {
+			pred = c
+			continue
+		}
+		pred = &prql.Binary{Op: token.TokenAnd, Left: pred, Right: c}
+	}
+	return pred
 }
 
 // buildDeriveOperators lowers one derive's assignments into a chain of
