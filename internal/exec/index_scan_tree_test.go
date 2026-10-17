@@ -260,12 +260,12 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 	)
 	tbl.RegisterIndex(table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false}, index.NewTree(0, nil))
 
-	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)
-	for i := 1; i <= 3; i++ {
-		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { tag = "v%d" } ]`, i))
-		if _, err := dml.Execute(stmt); err != nil {
-			t.Fatalf("insert %d failed: %v", i, err)
-		}
+	seed := make([][]any, 3)
+	for i := range seed {
+		seed[i] = []any{fmt.Sprintf("v%d", i+1)}
+	}
+	if _, _, _, err := tbl.InsertRows(seed, nil); err != nil {
+		t.Fatalf("seed rows: %v", err)
 	}
 
 	// The tree must hold every inserted key under the row's physical RowID.
@@ -323,12 +323,12 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false}, index.NewTree(0, nil))
 
 	ages := []int64{10, 20, 30, 30, 40, 50}
-	dml := NewDMLExecutor(&MockTableProvider{tables: map[string]*table.Table{"t": tbl}}, nil, 1)
+	rows := make([][]any, len(ages))
 	for i, age := range ages {
-		stmt := compileDML(t, dml.Provider, nil, fmt.Sprintf(`insert t [ { age = %d } ]`, age))
-		if _, err := dml.Execute(stmt); err != nil {
-			t.Fatalf("insert %d failed: %v", i, err)
-		}
+		rows[i] = []any{age}
+	}
+	if _, _, _, err := tbl.InsertRows(rows, nil); err != nil {
+		t.Fatalf("seed rows: %v", err)
 	}
 
 	cases := []struct {

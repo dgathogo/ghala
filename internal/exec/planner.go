@@ -4,14 +4,14 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // BuildPlan constructs a Volcano physical operator tree from a resolved IR
 // pipeline. Name resolution has already happened in sema, so the planner only
 // maps resolved transforms onto operators.
-func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator, error) {
+func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operator, error) {
 	if p == nil {
 		return nil, errors.New("cannot build plan from nil pipeline")
 	}
@@ -47,15 +47,15 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 		if view == nil {
 			break // relation literals have no indexes
 		}
-		ft, ok := transform.(*ir.Filter)
+		ft, ok := transform.(*prql.Filter)
 		if !ok {
 			continue
 		}
-		bin, ok := ft.Predicate.(*ir.Binary)
+		bin, ok := ft.Predicate.(*prql.Binary)
 		if !ok {
 			continue
 		}
-		ref, ok := bin.Left.(*ir.ColumnRef)
+		ref, ok := bin.Left.(*prql.ColumnRef)
 		if !ok {
 			continue
 		}
@@ -75,7 +75,7 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 
 	for idx, transform := range p.Transforms {
 		switch t := transform.(type) {
-		case *ir.Filter:
+		case *prql.Filter:
 			if t.Predicate == nil {
 				return nil, errors.New("filter transform missing predicate")
 			}
@@ -85,23 +85,23 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 			}
 			currentOp = NewFilterOperator(currentOp, t.Predicate, params)
 
-		case *ir.Select:
+		case *prql.Select:
 			if len(t.Fields) == 0 {
 				return nil, errors.New("select transform requires at least one field")
 			}
 			currentOp = NewProjectOperator(currentOp, t.Fields, t.Names, params)
 
-		case *ir.Derive:
+		case *prql.Derive:
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("derive transform requires at least one assignment")
 			}
 			// Derive keeps all existing columns, and appends new computed columns.
 			existingSchema := currentOp.Schema()
-			projections := make([]ir.Expr, 0, len(existingSchema)+len(t.Assignments))
+			projections := make([]prql.Expr, 0, len(existingSchema)+len(t.Assignments))
 			newSchema := make([]string, 0, len(existingSchema)+len(t.Assignments))
 
 			for i, col := range existingSchema {
-				projections = append(projections, &ir.ColumnRef{Index: i, Name: col, Type: ir.TypeUnknown})
+				projections = append(projections, &prql.ColumnRef{Index: i, Name: col, Type: prql.TypeUnknown})
 				newSchema = append(newSchema, col)
 			}
 			for _, assign := range t.Assignments {
@@ -110,19 +110,19 @@ func BuildPlan(p *ir.Pipeline, provider table.Provider, params []any) (Operator,
 			}
 			currentOp = NewProjectOperator(currentOp, projections, newSchema, params)
 
-		case *ir.Sort:
+		case *prql.Sort:
 			if len(t.Fields) == 0 {
 				return nil, errors.New("sort transform requires at least one field")
 			}
 			currentOp = NewSortOperator(currentOp, t.Fields)
 
-		case *ir.Take:
+		case *prql.Take:
 			if t.Offset < 0 {
 				return nil, fmt.Errorf("take offset cannot be negative: %d", t.Offset)
 			}
 			currentOp = NewLimitOperator(currentOp, t.Limit, t.Offset)
 
-		case *ir.Join:
+		case *prql.Join:
 			if t.On == nil {
 				return nil, errors.New("join transform missing a condition")
 			}

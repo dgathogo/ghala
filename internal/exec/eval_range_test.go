@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // collectFirstColumn drains a plan and returns the first column of each row.
@@ -34,12 +34,12 @@ func collectFirstColumn(t *testing.T, plan Operator) []any {
 
 func TestEvalInArray(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
-		{Value: &ir.Array{Items: []ir.Expr{
-			&ir.Literal{Value: "IT", Type: ir.TypeText},
-			&ir.Literal{Value: "HR", Type: ir.TypeText},
+	call := &prql.Call{Func: "std.in", Args: []prql.CallArg{
+		{Value: &prql.Array{Items: []prql.Expr{
+			&prql.Literal{Value: "IT", Type: prql.TypeText},
+			&prql.Literal{Value: "HR", Type: prql.TypeText},
 		}}},
-		{Value: &ir.Literal{Value: "HR", Type: ir.TypeText}},
+		{Value: &prql.Literal{Value: "HR", Type: prql.TypeText}},
 	}}
 
 	v, err := Eval(call, ctx)
@@ -47,13 +47,13 @@ func TestEvalInArray(t *testing.T) {
 		t.Fatalf("in array hit: got %v, err %v", v, err)
 	}
 
-	call.Args[1] = ir.CallArg{Value: &ir.Literal{Value: "Sales", Type: ir.TypeText}}
+	call.Args[1] = prql.CallArg{Value: &prql.Literal{Value: "Sales", Type: prql.TypeText}}
 	if v, err = Eval(call, ctx); err != nil || v != false {
 		t.Fatalf("in array miss: got %v, err %v", v, err)
 	}
 
 	// A NULL value is never a member.
-	call.Args[1] = ir.CallArg{Value: &ir.Literal{Value: nil, Type: ir.TypeNull}}
+	call.Args[1] = prql.CallArg{Value: &prql.Literal{Value: nil, Type: prql.TypeNull}}
 	if v, err = Eval(call, ctx); err != nil || v != false {
 		t.Fatalf("in array null: got %v, err %v", v, err)
 	}
@@ -61,21 +61,21 @@ func TestEvalInArray(t *testing.T) {
 
 func TestEvalInRange(t *testing.T) {
 	ctx := &EvalContext{}
-	rangeExpr := func(start, end any) *ir.Range {
-		r := &ir.Range{}
+	rangeExpr := func(start, end any) *prql.Range {
+		r := &prql.Range{}
 		if start != nil {
-			r.Start = &ir.Literal{Value: start, Type: ir.TypeInt}
+			r.Start = &prql.Literal{Value: start, Type: prql.TypeInt}
 		}
 		if end != nil {
-			r.End = &ir.Literal{Value: end, Type: ir.TypeInt}
+			r.End = &prql.Literal{Value: end, Type: prql.TypeInt}
 		}
 		return r
 	}
-	in := func(r *ir.Range, v int64) any {
+	in := func(r *prql.Range, v int64) any {
 		t.Helper()
-		call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
+		call := &prql.Call{Func: "std.in", Args: []prql.CallArg{
 			{Value: r},
-			{Value: &ir.Literal{Value: v, Type: ir.TypeInt}},
+			{Value: &prql.Literal{Value: v, Type: prql.TypeInt}},
 		}}
 		got, err := Eval(call, ctx)
 		if err != nil {
@@ -105,9 +105,9 @@ func TestEvalInRange(t *testing.T) {
 
 func TestEvalInNullCollection(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
-		{Value: &ir.Literal{Value: nil, Type: ir.TypeNull}},
-		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+	call := &prql.Call{Func: "std.in", Args: []prql.CallArg{
+		{Value: &prql.Literal{Value: nil, Type: prql.TypeNull}},
+		{Value: &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
 	}}
 	v, err := Eval(call, ctx)
 	if err != nil || v != false {
@@ -117,9 +117,9 @@ func TestEvalInNullCollection(t *testing.T) {
 
 func TestEvalInRejectsNonCollection(t *testing.T) {
 	ctx := &EvalContext{}
-	call := &ir.Call{Func: "std.in", Args: []ir.CallArg{
-		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
-		{Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+	call := &prql.Call{Func: "std.in", Args: []prql.CallArg{
+		{Value: &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
+		{Value: &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
 	}}
 	if _, err := Eval(call, ctx); err == nil {
 		t.Error("expected an error for a non-collection argument")
@@ -128,7 +128,7 @@ func TestEvalInRejectsNonCollection(t *testing.T) {
 
 func TestEvalUnknownFunction(t *testing.T) {
 	ctx := &EvalContext{}
-	if _, err := Eval(&ir.Call{Func: "count"}, ctx); err == nil {
+	if _, err := Eval(&prql.Call{Func: "count"}, ctx); err == nil {
 		t.Error("expected an error for an unknown function")
 	}
 }
@@ -136,7 +136,7 @@ func TestEvalUnknownFunction(t *testing.T) {
 func TestEvalRowRef(t *testing.T) {
 	ctx := &EvalContext{Tuple: &Tuple{Values: []any{int64(1), "Alice", int64(30)}}}
 
-	v, err := Eval(&ir.RowRef{Which: "this", Offset: 0, Names: []string{"id", "name", "age"}}, ctx)
+	v, err := Eval(&prql.RowRef{Which: "this", Offset: 0, Names: []string{"id", "name", "age"}}, ctx)
 	if err != nil {
 		t.Fatalf("row ref: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestEvalRowRef(t *testing.T) {
 	}
 
 	// `that` addresses the other relation's columns, which begin at Offset.
-	v, err = Eval(&ir.RowRef{Which: "that", Offset: 2, Names: []string{"age"}}, ctx)
+	v, err = Eval(&prql.RowRef{Which: "that", Offset: 2, Names: []string{"age"}}, ctx)
 	if err != nil {
 		t.Fatalf("that row ref: %v", err)
 	}

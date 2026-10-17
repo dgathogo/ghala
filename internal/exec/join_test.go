@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -31,10 +31,10 @@ func TestJoinNullKeysDoNotMatch(t *testing.T) {
 		},
 	)
 	// Combined tuple: [id, name, orders.user_id, orders.item]
-	on := &ir.Binary{
+	on := &prql.Binary{
 		Op:    token.TokenEq,
-		Left:  &ir.ColumnRef{Index: 0, Name: "id"},
-		Right: &ir.ColumnRef{Index: 2, Name: "orders.user_id"},
+		Left:  &prql.ColumnRef{Index: 0, Name: "id"},
+		Right: &prql.ColumnRef{Index: 2, Name: "orders.user_id"},
 	}
 	joinOp, err := NewNestedLoopJoinOperator(
 		NewTableScanOperator("users", users),

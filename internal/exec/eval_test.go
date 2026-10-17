@@ -5,7 +5,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
@@ -204,9 +203,9 @@ func TestEvalArrayAndTuple(t *testing.T) {
 func TestEvalFString(t *testing.T) {
 	tuple := &Tuple{Values: []any{"Ada", int64(36), nil}}
 	ctx := &EvalContext{Tuple: tuple}
-	col := func(i int) ir.Expr { return &ir.ColumnRef{Index: i, Name: "c", Type: ir.TypeText} }
+	col := func(i int) prql.Expr { return &prql.ColumnRef{Index: i, Name: "c", Type: prql.TypeText} }
 
-	got, err := Eval(&ir.FString{Parts: []ir.FStringPart{
+	got, err := Eval(&prql.FString{Parts: []prql.FStringPart{
 		{Expr: col(0)},
 		{Text: " is "},
 		{Expr: col(1)},
@@ -216,7 +215,7 @@ func TestEvalFString(t *testing.T) {
 	}
 
 	// A NULL interpolation propagates, yielding NULL.
-	got, err = Eval(&ir.FString{Parts: []ir.FStringPart{
+	got, err = Eval(&prql.FString{Parts: []prql.FStringPart{
 		{Text: "x"},
 		{Expr: col(2)},
 	}}, ctx)
@@ -235,32 +234,32 @@ func TestEvalErrors(t *testing.T) {
 	}
 
 	// Unary minus on string
-	_, err = Eval(&ir.Unary{Op: token.TokenMinus, Expr: &ir.Literal{Value: "abc", Type: ir.TypeText}}, ctx)
+	_, err = Eval(&prql.Unary{Op: token.TokenMinus, Expr: &prql.Literal{Value: "abc", Type: prql.TypeText}}, ctx)
 	if err == nil {
 		t.Error("expected error applying minus to string")
 	}
 
 	// Unary not on int
-	_, err = Eval(&ir.Unary{Op: token.TokenNot, Expr: &ir.Literal{Value: int64(123), Type: ir.TypeInt}}, ctx)
+	_, err = Eval(&prql.Unary{Op: token.TokenNot, Expr: &prql.Literal{Value: int64(123), Type: prql.TypeInt}}, ctx)
 	if err == nil {
 		t.Error("expected error applying not to number")
 	}
 
 	// And on non-booleans
-	_, err = Eval(&ir.Binary{
-		Left:  &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+	_, err = Eval(&prql.Binary{
+		Left:  &prql.Literal{Value: int64(1), Type: prql.TypeInt},
 		Op:    token.TokenAnd,
-		Right: &ir.Literal{Value: int64(2), Type: ir.TypeInt},
+		Right: &prql.Literal{Value: int64(2), Type: prql.TypeInt},
 	}, ctx)
 	if err == nil {
 		t.Error("expected error applying and to numbers")
 	}
 
 	// Math on strings
-	_, err = Eval(&ir.Binary{
-		Left:  &ir.Literal{Value: "a", Type: ir.TypeText},
+	_, err = Eval(&prql.Binary{
+		Left:  &prql.Literal{Value: "a", Type: prql.TypeText},
 		Op:    token.TokenPlus,
-		Right: &ir.Literal{Value: "b", Type: ir.TypeText},
+		Right: &prql.Literal{Value: "b", Type: prql.TypeText},
 	}, ctx)
 	if err == nil {
 		t.Error("expected error adding strings")
@@ -269,28 +268,28 @@ func TestEvalErrors(t *testing.T) {
 
 func TestEvalNewOperators(t *testing.T) {
 	ctx := &EvalContext{}
-	lit := func(v any) ir.Expr { return &ir.Literal{Value: v, Type: ir.TypeInt} }
-	bin := func(op token.Type, l, r any) ir.Expr {
-		return &ir.Binary{Left: lit(l), Op: op, Right: lit(r)}
+	lit := func(v any) prql.Expr { return &prql.Literal{Value: v, Type: prql.TypeInt} }
+	bin := func(op token.Type, l, r any) prql.Expr {
+		return &prql.Binary{Left: lit(l), Op: op, Right: lit(r)}
 	}
-	str := func(v string) ir.Expr { return &ir.Literal{Value: v, Type: ir.TypeText} }
+	str := func(v string) prql.Expr { return &prql.Literal{Value: v, Type: prql.TypeText} }
 
 	tests := []struct {
 		name string
-		expr ir.Expr
+		expr prql.Expr
 		want any
 	}{
 		{"mod", bin(token.TokenPercent, int64(7), int64(3)), int64(1)},
 		{"intdiv", bin(token.TokenIntDiv, int64(7), int64(2)), int64(3)},
 		{"pow", bin(token.TokenPow, int64(2), int64(10)), int64(1024)},
-		{"coalesce null", &ir.Binary{
-			Left:  &ir.Literal{Value: nil, Type: ir.TypeNull},
+		{"coalesce null", &prql.Binary{
+			Left:  &prql.Literal{Value: nil, Type: prql.TypeNull},
 			Op:    token.TokenCoalesce,
 			Right: lit(int64(5)),
 		}, int64(5)},
 		{"coalesce value", bin(token.TokenCoalesce, int64(3), int64(5)), int64(3)},
-		{"regex match", &ir.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("b")}, true},
-		{"regex no match", &ir.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("^b")}, false},
+		{"regex match", &prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("b")}, true},
+		{"regex no match", &prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("^b")}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -307,14 +306,14 @@ func TestEvalNewOperators(t *testing.T) {
 	if _, err := Eval(bin(token.TokenRegex, int64(1), int64(2)), ctx); err == nil {
 		t.Error("expected error for '~=' on non-strings")
 	}
-	if _, err := Eval(&ir.Binary{Left: str("a"), Op: token.TokenRegex, Right: str("(")}, ctx); err == nil {
+	if _, err := Eval(&prql.Binary{Left: str("a"), Op: token.TokenRegex, Right: str("(")}, ctx); err == nil {
 		t.Error("expected error for an invalid regex")
 	}
 
 	// Zero divisors and non-numeric operands.
 	zeroCases := []struct {
 		name string
-		expr ir.Expr
+		expr prql.Expr
 		want any
 	}{
 		{"mod by zero", bin(token.TokenPercent, int64(7), int64(0)), int64(0)},
@@ -333,8 +332,8 @@ func TestEvalNewOperators(t *testing.T) {
 
 	// Coalesce treats a null composite as null.
 	nullComp := &composite.Record{Null: true}
-	got, err := Eval(&ir.Binary{
-		Left:  &ir.Literal{Value: nullComp, Type: ir.TypeComposite},
+	got, err := Eval(&prql.Binary{
+		Left:  &prql.Literal{Value: nullComp, Type: prql.TypeComposite},
 		Op:    token.TokenCoalesce,
 		Right: lit(int64(9)),
 	}, ctx)
@@ -342,8 +341,8 @@ func TestEvalNewOperators(t *testing.T) {
 		t.Errorf("coalesce null composite: got %v err %v, want 9", got, err)
 	}
 	nonNullComp := &composite.Record{}
-	got, err = Eval(&ir.Binary{
-		Left:  &ir.Literal{Value: nonNullComp, Type: ir.TypeComposite},
+	got, err = Eval(&prql.Binary{
+		Left:  &prql.Literal{Value: nonNullComp, Type: prql.TypeComposite},
 		Op:    token.TokenCoalesce,
 		Right: lit(int64(9)),
 	}, ctx)

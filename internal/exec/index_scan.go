@@ -8,7 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -17,7 +17,7 @@ import (
 type IndexScanOperator struct {
 	TableName string
 	IndexName string
-	Ref       *ir.ColumnRef
+	Ref       *prql.ColumnRef
 	Op        token.Type
 	TargetVal any
 	table     table.View
@@ -30,7 +30,7 @@ type IndexScanOperator struct {
 // reference.
 func NewIndexScanOperator(
 	tableName, indexName string,
-	ref *ir.ColumnRef,
+	ref *prql.ColumnRef,
 	op token.Type,
 	targetVal any,
 	tbl table.View,

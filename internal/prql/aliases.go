@@ -40,21 +40,22 @@ type (
 
 // IR expression types re-exported from ir.
 type (
-	Literal    = ir.Literal
-	ColumnRef  = ir.ColumnRef
-	Param      = ir.Param
-	Unary      = ir.Unary
-	Binary     = ir.Binary
-	IsNull     = ir.IsNull
-	Call       = ir.Call
-	CallArg    = ir.CallArg
-	FString    = ir.FString
-	Array      = ir.Array
-	Tuple      = ir.Tuple
-	TupleField = ir.TupleField
-	Range      = ir.Range
-	RowRef     = ir.RowRef
-	EnumRef    = ir.EnumRef
+	Literal     = ir.Literal
+	ColumnRef   = ir.ColumnRef
+	Param       = ir.Param
+	Unary       = ir.Unary
+	Binary      = ir.Binary
+	IsNull      = ir.IsNull
+	Call        = ir.Call
+	CallArg     = ir.CallArg
+	FString     = ir.FString
+	FStringPart = ir.FStringPart
+	Array       = ir.Array
+	Tuple       = ir.Tuple
+	TupleField  = ir.TupleField
+	Range       = ir.Range
+	RowRef      = ir.RowRef
+	EnumRef     = ir.EnumRef
 )
 
 // IR transform types re-exported from ir.

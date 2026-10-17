@@ -76,29 +76,3 @@ func mustPlan(tb testing.TB, query string, provider table.Provider, cat *catalog
 	}
 	return plan
 }
-
-// compileDDL compiles a single DDL statement into executable IR.
-func compileDDL(tb testing.TB, cat *catalog.Catalog, query string) prql.Statement {
-	tb.Helper()
-	stmts, err := prql.Compile(query, NewSchemaProvider(nil, cat))
-	if err != nil {
-		tb.Fatalf("compile DDL %q: %v", query, err)
-	}
-	if len(stmts) != 1 {
-		tb.Fatalf("compile DDL %q got %d statements, want 1", query, len(stmts))
-	}
-	return stmts[0]
-}
-
-// compileDML compiles a single DML statement into executable IR.
-func compileDML(tb testing.TB, provider table.Provider, cat *catalog.Catalog, query string) prql.Statement {
-	tb.Helper()
-	stmts, err := prql.Compile(query, NewSchemaProvider(provider, cat))
-	if err != nil {
-		tb.Fatalf("compile DML %q: %v", query, err)
-	}
-	if len(stmts) != 1 {
-		tb.Fatalf("compile DML %q got %d statements, want 1", query, len(stmts))
-	}
-	return stmts[0]
-}

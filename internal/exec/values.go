@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
 // ValuesOperator yields a fixed set of rows from an inline relation literal
@@ -12,13 +12,13 @@ import (
 // produced, so parameters are bound at execution time.
 type ValuesOperator struct {
 	names  []string
-	rows   [][]ir.Expr
+	rows   [][]prql.Expr
 	params []any
 	idx    int
 }
 
 // NewValuesOperator creates a ValuesOperator over a relation literal.
-func NewValuesOperator(columns []ir.Column, rows [][]ir.Expr, params []any) *ValuesOperator {
+func NewValuesOperator(columns []prql.Column, rows [][]prql.Expr, params []any) *ValuesOperator {
 	names := make([]string, len(columns))
 	for i, c := range columns {
 		names[i] = c.Name

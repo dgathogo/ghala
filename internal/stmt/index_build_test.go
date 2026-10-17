@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"errors"
@@ -7,6 +7,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -138,7 +139,7 @@ func TestDDLExecutor_UniqueBuildFailsOnDuplicates(t *testing.T) {
 	ddl.Provider = provider
 
 	stmt := compileDDL(t, cat, `create unique index idx_email on users { email }`)
-	if err := ddl.Execute(stmt); !errors.Is(err, ErrConstraintViolation) {
+	if err := ddl.Execute(stmt); !errors.Is(err, exec.ErrConstraintViolation) {
 		t.Fatalf("expected constraint violation, got %v", err)
 	}
 	if tableData.IndexTree("idx_email") != nil {
@@ -192,7 +193,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 
 	// Insert adds a key; duplicate insert violates.
 	dup := compileDML(t, provider, cat, `insert users [ { id = 3, email = "a@x" } ]`)
-	if _, err := dml.Execute(dup); !errors.Is(err, ErrConstraintViolation) {
+	if _, err := dml.Execute(dup); !errors.Is(err, exec.ErrConstraintViolation) {
 		t.Fatalf("expected duplicate insert violation, got %v", err)
 	}
 	fresh := compileDML(t, provider, cat, `insert users [ { id = 3, email = "c@x" } ]`)
@@ -205,7 +206,7 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 
 	// Update replaces the key: conflicting target violates, freed target works.
 	conflict := compileDML(t, provider, cat, `from users | filter id == 3 | update { email = "b@x" }`)
-	if _, err := dml.Execute(conflict); !errors.Is(err, ErrConstraintViolation) {
+	if _, err := dml.Execute(conflict); !errors.Is(err, exec.ErrConstraintViolation) {
 		t.Fatalf("expected conflicting update violation, got %v", err)
 	}
 	del := compileDML(t, provider, cat, `from users | filter id == 2 | delete`)

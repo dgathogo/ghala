@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"fmt"
@@ -7,11 +7,12 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // ValidateAndConvertValue strictly converts and validates an incoming value against the expected column metadata.
-// Invalid enum labels return ErrInvalidEnumLabel; type mismatches return ErrTypeMismatch.
+// Invalid enum labels return exec.ErrInvalidEnumLabel; type mismatches return exec.ErrTypeMismatch.
 // isUpdate indicates whether this is an UPDATE (which permits partial composite fields to be merged).
 func ValidateAndConvertValue(meta table.ColumnMeta, val any) (any, error) {
 	return validateAndConvertValueInternal(meta, val, false)
@@ -25,7 +26,11 @@ func ValidateAndConvertUpdateValue(meta table.ColumnMeta, val any) (any, error) 
 func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bool) (any, error) {
 	if val == nil {
 		if !meta.IsNullable || meta.IsPrimary {
-			return nil, fmt.Errorf("%w: column %q cannot be null", ErrConstraintViolation, meta.Name)
+			return nil, fmt.Errorf(
+				"%w: column %q cannot be null",
+				exec.ErrConstraintViolation,
+				meta.Name,
+			)
 		}
 		return nil, nil
 	}
@@ -47,7 +52,11 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 				for _, f := range meta.CompositeFields {
 					fVal := v.Fields[f.ID]
 					if f.NotNull && fVal == nil {
-						return nil, fmt.Errorf("%w: composite field %q cannot be null", ErrConstraintViolation, f.Name)
+						return nil, fmt.Errorf(
+							"%w: composite field %q cannot be null",
+							exec.ErrConstraintViolation,
+							f.Name,
+						)
 					}
 				}
 			}
@@ -71,7 +80,11 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 					}
 				}
 				if !isUpdate && f.NotNull && (!found || foundVal == nil) {
-					return nil, fmt.Errorf("%w: composite field %q cannot be null", ErrConstraintViolation, f.Name)
+					return nil, fmt.Errorf(
+						"%w: composite field %q cannot be null",
+						exec.ErrConstraintViolation,
+						f.Name,
+					)
 				}
 				if found {
 					compVal.Fields[f.ID] = foundVal
@@ -81,26 +94,27 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected composite value or map, got %T",
-				ErrTypeMismatch,
+				exec.ErrTypeMismatch,
 				meta.Name,
 				val,
 			)
 		}
 	}
-	if (targetType >= encoding.FirstUserTypeID || targetType == encoding.TypeEnum) && len(meta.EnumValues) > 0 {
+	if (targetType >= encoding.FirstUserTypeID || targetType == encoding.TypeEnum) &&
+		len(meta.EnumValues) > 0 {
 		switch v := val.(type) {
 		case encoding.EnumValue:
 			if targetType != encoding.TypeEnum && v.TypeID != targetType {
 				return nil, fmt.Errorf(
 					"%w: enum TypeID mismatch for column %q",
-					ErrTypeMismatch,
+					exec.ErrTypeMismatch,
 					meta.Name,
 				)
 			}
 			if int(v.Index) >= len(meta.EnumValues) {
 				return nil, fmt.Errorf(
 					"%w: invalid enum index %d for column %q",
-					ErrInvalidEnumLabel,
+					exec.ErrInvalidEnumLabel,
 					v.Index,
 					meta.Name,
 				)
@@ -117,7 +131,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			if foundIdx == -1 {
 				return nil, fmt.Errorf(
 					"%w: invalid enum label %q for column %q",
-					ErrInvalidEnumLabel,
+					exec.ErrInvalidEnumLabel,
 					v,
 					meta.Name,
 				)
@@ -129,7 +143,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected enum value or string, got %T",
-				ErrTypeMismatch,
+				exec.ErrTypeMismatch,
 				meta.Name,
 				val,
 			)
@@ -147,7 +161,12 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		case int32:
 			return int64(v), nil
 		default:
-			return nil, fmt.Errorf("%w: column %q expected int, got %T", ErrTypeMismatch, meta.Name, val)
+			return nil, fmt.Errorf(
+				"%w: column %q expected int, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
 		}
 	case encoding.TypeDouble:
 		switch v := val.(type) {
@@ -156,18 +175,33 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		case float32:
 			return float64(v), nil
 		default:
-			return nil, fmt.Errorf("%w: column %q expected float64, got %T", ErrTypeMismatch, meta.Name, val)
+			return nil, fmt.Errorf(
+				"%w: column %q expected float64, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
 		}
 	case encoding.TypeBoolean:
 		if b, ok := val.(bool); ok {
 			return b, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected bool, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected bool, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	case encoding.TypeVarchar:
 		if s, ok := val.(string); ok {
 			return s, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected string, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected string, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	case encoding.TypeBlob:
 		if b, ok := val.([]byte); ok {
 			// Copy bytes to ensure immutability
@@ -175,22 +209,42 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			copy(cp, b)
 			return cp, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected []byte, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected []byte, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	case encoding.TypeUUID:
 		if u, ok := val.(encoding.UUID); ok {
 			return u, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected UUID, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected UUID, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	case encoding.TypeTimestampTZ:
 		if ts, ok := val.(encoding.TimestampTZ); ok {
 			return ts, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected TimestampTZ, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected TimestampTZ, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	case encoding.TypeDecimal:
 		if d, ok := val.(encoding.Decimal); ok {
 			return d, nil
 		}
-		return nil, fmt.Errorf("%w: column %q expected Decimal, got %T", ErrTypeMismatch, meta.Name, val)
+		return nil, fmt.Errorf(
+			"%w: column %q expected Decimal, got %T",
+			exec.ErrTypeMismatch,
+			meta.Name,
+			val,
+		)
 	}
 
 	return val, nil

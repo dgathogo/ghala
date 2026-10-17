@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"errors"
@@ -7,12 +7,13 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for composite assignment and update semantics:
 // - Insert: writing any leaf materializes the composite; unspecified nullable leaves become NULL;
-//   unspecified not_null leaves fail with ErrConstraintViolation
+//   unspecified not_null leaves fail with exec.ErrConstraintViolation
 // - Update: updating a single leaf preserves previous values of other leaves
 // - Update: setting parent to NULL marks composite NULL
 // - Insert whole composite via composite.Record or map
@@ -56,7 +57,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("insert full composite failed: %v", err)
 	}
 
-	// 2. Insert composite missing not_null field (street missing) -> ErrConstraintViolation
+	// 2. Insert composite missing not_null field (street missing) -> exec.ErrConstraintViolation
 	compMissingNotNull := &composite.Record{
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{
@@ -65,8 +66,8 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 	}
 	stmtMissing := compileDML(t, provider, cat, "insert users [ { id = 2, location = $1 } ]")
 	_, err = dml.Execute(stmtMissing, compMissingNotNull)
-	if !errors.Is(err, ErrConstraintViolation) {
-		t.Fatalf("expected ErrConstraintViolation when not_null composite leaf is omitted, got: %v", err)
+	if !errors.Is(err, exec.ErrConstraintViolation) {
+		t.Fatalf("expected exec.ErrConstraintViolation when not_null composite leaf is omitted, got: %v", err)
 	}
 
 	// 3. Insert composite providing not_null field and omitting nullable leaf -> zip is null

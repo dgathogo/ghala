@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"errors"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -202,11 +203,11 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return fmt.Errorf("%w: index %q", catalog.ErrDuplicateIndexName, stmt.Name)
 	}
 	if len(stmt.Columns) != 1 {
-		return fmt.Errorf("%w: multi-column indexes are not supported", ErrInvalidOperation)
+		return fmt.Errorf("%w: multi-column indexes are not supported", exec.ErrInvalidOperation)
 	}
 	colPath := stmt.Columns[0]
 
-	// If indexing whole composite column, reject with ErrInvalidOperation
+	// If indexing whole composite column, reject with exec.ErrInvalidOperation
 	if !strings.Contains(colPath, ".") {
 		cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
 		for _, col := range cols {
@@ -215,7 +216,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				if _, isComp := e.Catalog.GetCompositeTypeByID(col.TypeID); isComp {
 					return fmt.Errorf(
 						"%w: indexes on whole composite column %q are not supported; index a leaf path instead",
-						ErrInvalidOperation,
+						exec.ErrInvalidOperation,
 						colPath,
 					)
 				}
@@ -285,7 +286,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 					_ = iter.Close()
 					return fmt.Errorf(
 						"%w: duplicate value for unique index %q on %q",
-						ErrConstraintViolation,
+						exec.ErrConstraintViolation,
 						stmt.Name,
 						colPath,
 					)
@@ -460,6 +461,6 @@ func ResolveTypeID(cat *catalog.Catalog, t prql.Type, typeName string) (encoding
 	default:
 		// date, time, array, tuple, range, and null have no concrete storage
 		// encoding yet; reject them explicitly rather than coercing silently.
-		return 0, fmt.Errorf("%w: type %s", ErrUnimplemented, t)
+		return 0, fmt.Errorf("%w: type %s", exec.ErrUnimplemented, t)
 	}
 }

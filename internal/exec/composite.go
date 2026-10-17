@@ -55,7 +55,7 @@ func CompareComposites(left, right *composite.Record) (int, bool) {
 			continue
 		}
 
-		if res := compareValues(lv, rv); res != 0 {
+		if res := CompareValues(lv, rv); res != 0 {
 			return res, false
 		}
 	}

@@ -231,7 +231,7 @@ func isContainer(v any) bool {
 }
 
 // valuesEqual compares two values for equality, recursing into arrays and
-// tuples. Scalars fall back to compareValues.
+// tuples. Scalars fall back to CompareValues.
 func valuesEqual(a, b any) bool {
 	switch av := a.(type) {
 	case []any:
@@ -257,7 +257,7 @@ func valuesEqual(a, b any) bool {
 		}
 		return true
 	default:
-		return compareValues(a, b) == 0
+		return CompareValues(a, b) == 0
 	}
 }
 
@@ -363,17 +363,17 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 
 	switch op {
 	case token.TokenEq:
-		return compareValues(left, right) == 0, nil
+		return CompareValues(left, right) == 0, nil
 	case token.TokenNeq:
-		return compareValues(left, right) != 0, nil
+		return CompareValues(left, right) != 0, nil
 	case token.TokenLt:
-		return compareValues(left, right) < 0, nil
+		return CompareValues(left, right) < 0, nil
 	case token.TokenLte:
-		return compareValues(left, right) <= 0, nil
+		return CompareValues(left, right) <= 0, nil
 	case token.TokenGt:
-		return compareValues(left, right) > 0, nil
+		return CompareValues(left, right) > 0, nil
 	case token.TokenGte:
-		return compareValues(left, right) >= 0, nil
+		return CompareValues(left, right) >= 0, nil
 	case token.TokenAnd:
 		lb, lok := left.(bool)
 		rb, rok := right.(bool)
@@ -526,7 +526,7 @@ func toFloat64(v any) (float64, bool) {
 	}
 }
 
-func compareValues(left, right any) int {
+func CompareValues(left, right any) int {
 	if left == nil && right == nil {
 		return 0
 	}

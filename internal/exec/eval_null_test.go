@@ -8,7 +8,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -61,10 +61,10 @@ func TestNullComparison_SQLSemantics(t *testing.T) {
 	}
 
 	// Sort ordering keeps NULLs first.
-	if compareValues(nil, int64(5)) != -1 {
+	if CompareValues(nil, int64(5)) != -1 {
 		t.Error("sort ordering: NULL must sort before values")
 	}
-	if compareValues(nil, nil) != 0 {
+	if CompareValues(nil, nil) != 0 {
 		t.Error("sort ordering: NULL must equal NULL")
 	}
 }
@@ -93,10 +93,10 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 	// loc == compPresent -> only row 1 (row 2 has a NULL leaf, row 3 is NULL).
 	filterOp := NewFilterOperator(
 		NewTableScanOperator("users", tbl),
-		&ir.Binary{
+		&prql.Binary{
 			Op:    token.TokenEq,
-			Left:  &ir.ColumnRef{Index: 1, Name: "loc"},
-			Right: &ir.Param{Index: 1},
+			Left:  &prql.ColumnRef{Index: 1, Name: "loc"},
+			Right: &prql.Param{Index: 1},
 		},
 		[]any{compPresent},
 	)
@@ -114,7 +114,7 @@ func TestNullComparison_CompositeUnknown(t *testing.T) {
 	// loc is null -> matches only row 3.
 	filterNull := NewFilterOperator(
 		NewTableScanOperator("users", tbl),
-		&ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "loc"}, Not: false},
+		&prql.IsNull{Expr: &prql.ColumnRef{Index: 1, Name: "loc"}, Not: false},
 		nil,
 	)
 	if err := filterNull.Init(ctx); err != nil {
@@ -137,7 +137,7 @@ func TestNullComparison_NullParamFilter(t *testing.T) {
 	)
 	ctx := context.Background()
 
-	firstID := func(t *testing.T, pred ir.Expr, params []any) any {
+	firstID := func(t *testing.T, pred prql.Expr, params []any) any {
 		t.Helper()
 		op := NewFilterOperator(NewTableScanOperator("users", tbl), pred, params)
 		if err := op.Init(ctx); err != nil {
@@ -153,17 +153,25 @@ func TestNullComparison_NullParamFilter(t *testing.T) {
 		return tup.Values[0]
 	}
 
-	eq := &ir.Binary{Op: token.TokenEq, Left: &ir.ColumnRef{Index: 1, Name: "email"}, Right: &ir.Param{Index: 1}}
+	eq := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 1, Name: "email"},
+		Right: &prql.Param{Index: 1},
+	}
 	if got := firstID(t, eq, []any{nil}); got != nil {
 		t.Errorf("email == NULL must match nothing, got %v", got)
 	}
 
-	neq := &ir.Binary{Op: token.TokenNeq, Left: &ir.ColumnRef{Index: 1, Name: "email"}, Right: &ir.Param{Index: 1}}
+	neq := &prql.Binary{
+		Op:    token.TokenNeq,
+		Left:  &prql.ColumnRef{Index: 1, Name: "email"},
+		Right: &prql.Param{Index: 1},
+	}
 	if got := firstID(t, neq, []any{nil}); got != nil {
 		t.Errorf("email != NULL must match nothing, got %v", got)
 	}
 
-	isNull := &ir.IsNull{Expr: &ir.ColumnRef{Index: 1, Name: "email"}, Not: false}
+	isNull := &prql.IsNull{Expr: &prql.ColumnRef{Index: 1, Name: "email"}, Not: false}
 	if got := firstID(t, isNull, nil); got != int64(2) {
 		t.Errorf("is null must match row 2, got %v", got)
 	}

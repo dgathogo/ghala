@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -167,7 +168,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		return 0, fmt.Errorf("column %q not found in table %q", colName, stmt.Table)
 	}
 
-	evalCtx := &EvalContext{Params: params}
+	evalCtx := &exec.EvalContext{Params: params}
 	var newRows [][]any
 
 	for _, row := range stmt.Rows {
@@ -176,7 +177,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			if expr == nil {
 				continue
 			}
-			val, err := Eval(expr, evalCtx)
+			val, err := exec.Eval(expr, evalCtx)
 			if err != nil {
 				return 0, err
 			}
@@ -234,11 +235,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 						_ = existing.Close()
 						return 0, rerr
 					}
-					if i < len(er.Values) && compareValues(er.Values[i], val) == 0 {
+					if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
 						_ = existing.Close()
 						return 0, fmt.Errorf(
 							"%w: duplicate primary key value %v for column %q",
-							ErrConstraintViolation,
+							exec.ErrConstraintViolation,
 							val,
 							colName,
 						)
@@ -248,10 +249,10 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 				// Check against prior rows in this batch
 				for _, priorRow := range newRows {
-					if i < len(priorRow) && compareValues(priorRow[i], val) == 0 {
+					if i < len(priorRow) && exec.CompareValues(priorRow[i], val) == 0 {
 						return 0, fmt.Errorf(
 							"%w: duplicate primary key value %v in insert batch for column %q",
-							ErrConstraintViolation,
+							exec.ErrConstraintViolation,
 							val,
 							colName,
 						)
@@ -302,7 +303,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 
 	resolvedAssigns := stmt.Assignments
 
-	plan, err := BuildPlan(p, e.Provider, params)
+	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err
 	}
@@ -313,7 +314,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	}
 	defer func() { _ = plan.Close() }()
 
-	evalCtx := &EvalContext{Params: params}
+	evalCtx := &exec.EvalContext{Params: params}
 
 	var cellUpdates []table.CellUpdate
 	var updated int64
@@ -341,7 +342,7 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				}
 			}
 			if colIdx >= 0 {
-				newVal, err := Eval(assign.Value, evalCtx)
+				newVal, err := exec.Eval(assign.Value, evalCtx)
 				if err != nil {
 					return 0, err
 				}
@@ -417,7 +418,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	// Filtered delete
-	plan, err := BuildPlan(p, e.Provider, params)
+	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return 0, err
 	}

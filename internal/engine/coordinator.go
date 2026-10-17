@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/stmt"
 	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
@@ -218,8 +219,8 @@ func isDDLStatement(stmt prql.Statement) bool {
 // inside a transaction the executor leaves the WAL commit mark to the
 // transaction's own Commit/Rollback; an autocommit statement commits per
 // statement.
-func (db *Database) newDMLExecutor(txID uint32, inTx bool) *exec.DMLExecutor {
-	dml := exec.NewDMLExecutor(db.provider, db.walWriter, txID)
+func (db *Database) newDMLExecutor(txID uint32, inTx bool) *stmt.DMLExecutor {
+	dml := stmt.NewDMLExecutor(db.provider, db.walWriter, txID)
 	dml.DeferCommit = inTx
 	dml.Catalog = db.cat
 	return dml
@@ -240,7 +241,7 @@ func dmlSource(stmt prql.Statement) string {
 
 func (db *Database) executeSingleStmt(
 	activeTx **Tx,
-	stmt prql.Statement,
+	st prql.Statement,
 	params []any,
 ) (int64, error) {
 	txID := db.nextTxID.Add(1)
@@ -255,7 +256,7 @@ func (db *Database) executeSingleStmt(
 	// statement. The transaction's earlier work becomes durable before the
 	// DDL executes; a failed DDL leaves that work committed and the session
 	// back in autocommit. DDL is never staged, overlaid, or rolled back.
-	if currentTx != nil && isDDLStatement(stmt) {
+	if currentTx != nil && isDDLStatement(st) {
 		if err := currentTx.Commit(); err != nil {
 			return 0, err
 		}
@@ -294,7 +295,7 @@ func (db *Database) executeSingleStmt(
 	// table → pool.
 	if currentTx == nil {
 		needsGate := false
-		switch stmt.(type) {
+		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
 			*prql.CreateIndexStmt, *prql.DropStmt, *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
 			needsGate = true
@@ -308,12 +309,12 @@ func (db *Database) executeSingleStmt(
 		}
 	}
 
-	switch s := stmt.(type) {
+	switch s := st.(type) {
 	case *prql.CreateTableStmt:
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		dll := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+		dll := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		dll.NextPageID = db.allocateUserPage
 		if err := dll.Execute(s); err != nil {
 			return 0, err
@@ -325,7 +326,7 @@ func (db *Database) executeSingleStmt(
 		cols := make([]string, len(s.Columns))
 		colMetas := make([]table.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
-			typeID, err := exec.ResolveTypeID(db.cat, col.Type, col.TypeName)
+			typeID, err := stmt.ResolveTypeID(db.cat, col.Type, col.TypeName)
 			if err != nil {
 				return 0, err
 			}
@@ -361,7 +362,7 @@ func (db *Database) executeSingleStmt(
 				droppedName = drop.Name
 			}
 		}
-		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+		dropDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		dropDDL.Provider = db.provider
 		dropDDL.NextPageID = db.allocateUserPage
 		if err := dropDDL.Execute(s); err != nil {
@@ -392,13 +393,13 @@ func (db *Database) executeSingleStmt(
 
 		var tbl table.View
 		if currentTx != nil {
-			if t, err := db.provider.GetTable(dmlSource(stmt)); err == nil {
+			if t, err := db.provider.GetTable(dmlSource(st)); err == nil {
 				tbl = t
 			}
 		}
 
 		dml := db.newDMLExecutor(txID, currentTx != nil)
-		res, err := dml.Execute(stmt, params...)
+		res, err := dml.Execute(st, params...)
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {
 				return 0, ErrConstraintViolation

@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"errors"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -36,7 +37,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "int: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeInt},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "double: float64",
@@ -52,7 +53,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "double: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeDouble},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "bool: bool",
@@ -63,7 +64,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "bool: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeBoolean},
 			val:     int(1),
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "varchar: string",
@@ -74,7 +75,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "varchar: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeVarchar},
 			val:     123,
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "blob: bytes",
@@ -85,7 +86,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "blob: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "uuid: uuid",
@@ -96,7 +97,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "uuid: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "timestamptz: timestamptz",
@@ -107,7 +108,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "timestamptz: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeTimestampTZ},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "decimal: decimal",
@@ -118,7 +119,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name:    "decimal: invalid",
 			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeDecimal},
 			val:     "bad",
-			wantErr: ErrTypeMismatch,
+			wantErr: exec.ErrTypeMismatch,
 		},
 		{
 			name: "composite: valid map",
@@ -143,7 +144,7 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 				},
 			},
 			val:     map[string]any{"zip": int64(123)},
-			wantErr: ErrConstraintViolation,
+			wantErr: exec.ErrConstraintViolation,
 		},
 		{
 			name: "composite: nil map",

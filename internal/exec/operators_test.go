@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
@@ -61,8 +61,8 @@ func TestOperatorsLifecycle(t *testing.T) {
 	}
 
 	// 3. Sort Operator Schema and Close
-	sortOp := NewSortOperator(scan, []ir.SortField{
-		{Expr: &ir.ColumnRef{Index: 0, Name: "id"}, Desc: false},
+	sortOp := NewSortOperator(scan, []prql.SortField{
+		{Expr: &prql.ColumnRef{Index: 0, Name: "id"}, Desc: false},
 	})
 	if len(sortOp.Schema()) != 5 {
 		t.Errorf("sort schema mismatch: %v", sortOp.Schema())
@@ -71,12 +71,12 @@ func TestOperatorsLifecycle(t *testing.T) {
 	_ = sortOp.Close()
 
 	// 4. Project Operator Close
-	projOp := NewProjectOperator(scan, []ir.Expr{&ir.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
+	projOp := NewProjectOperator(scan, []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
 	_ = projOp.Init(ctx)
 	_ = projOp.Close()
 
 	// 5. Filter Operator Close
-	filtOp := NewFilterOperator(scan, &ir.Literal{Value: true, Type: ir.TypeBool}, nil)
+	filtOp := NewFilterOperator(scan, &prql.Literal{Value: true, Type: prql.TypeBool}, nil)
 	_ = filtOp.Init(ctx)
 	_ = filtOp.Close()
 }
@@ -104,7 +104,7 @@ func TestOperators_ContextCancellation(t *testing.T) {
 
 	t.Run("FilterOperator_CancelledContext", func(t *testing.T) {
 		scan := NewTableScanOperator("users", tbl)
-		filt := NewFilterOperator(scan, &ir.Literal{Value: true, Type: ir.TypeBool}, nil)
+		filt := NewFilterOperator(scan, &prql.Literal{Value: true, Type: prql.TypeBool}, nil)
 		if err := filt.Init(canceledCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from Init, got: %v", err)
 		}
@@ -116,7 +116,7 @@ func TestOperators_ContextCancellation(t *testing.T) {
 
 	t.Run("ProjectOperator_CancelledContext", func(t *testing.T) {
 		scan := NewTableScanOperator("users", tbl)
-		proj := NewProjectOperator(scan, []ir.Expr{&ir.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
+		proj := NewProjectOperator(scan, []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
 		if err := proj.Init(canceledCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from Init, got: %v", err)
 		}
@@ -128,8 +128,8 @@ func TestOperators_ContextCancellation(t *testing.T) {
 
 	t.Run("SortOperator_CancelledContext", func(t *testing.T) {
 		scan := NewTableScanOperator("users", tbl)
-		sortOp := NewSortOperator(scan, []ir.SortField{
-			{Expr: &ir.ColumnRef{Index: 0, Name: "id"}, Desc: false},
+		sortOp := NewSortOperator(scan, []prql.SortField{
+			{Expr: &prql.ColumnRef{Index: 0, Name: "id"}, Desc: false},
 		})
 		if err := sortOp.Init(canceledCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from Init, got: %v", err)
@@ -155,7 +155,7 @@ func TestOperators_ContextCancellation(t *testing.T) {
 	t.Run("IndexScanOperator_CancelledContext", func(t *testing.T) {
 		idxScan := NewIndexScanOperator(
 			"users", "idx_users_id",
-			&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
 			token.TokenEq, int64(1), tbl,
 		)
 		if err := idxScan.Init(canceledCtx); !errors.Is(err, context.Canceled) {
@@ -174,7 +174,7 @@ func TestOperators_ContextCancellation(t *testing.T) {
 			outerScan,
 			innerScan,
 			"users",
-			&ir.Literal{Value: true, Type: ir.TypeBool},
+			&prql.Literal{Value: true, Type: prql.TypeBool},
 			"inner",
 			nil,
 		)
@@ -202,9 +202,9 @@ func TestSortOperator_SchwartzianTransform(t *testing.T) {
 
 	// Sort by age DESC, id ASC
 	scan := NewTableScanOperator("users", tbl)
-	sortOp := NewSortOperator(scan, []ir.SortField{
-		{Expr: &ir.ColumnRef{Index: 2, Name: "age"}, Desc: true},
-		{Expr: &ir.ColumnRef{Index: 0, Name: "id"}, Desc: false},
+	sortOp := NewSortOperator(scan, []prql.SortField{
+		{Expr: &prql.ColumnRef{Index: 2, Name: "age"}, Desc: true},
+		{Expr: &prql.ColumnRef{Index: 0, Name: "id"}, Desc: false},
 	})
 
 	if err := sortOp.Init(ctx); err != nil {

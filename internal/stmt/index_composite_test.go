@@ -1,4 +1,4 @@
-package exec
+package stmt
 
 import (
 	"errors"
@@ -6,12 +6,13 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for Phase F index semantics:
 // - Creating an index on a leaf path (e.g. location.zip) resolves to physical leaf column ID and succeeds
-// - Creating an index on a whole composite column is rejected with ErrInvalidOperation
+// - Creating an index on a whole composite column is rejected with exec.ErrInvalidOperation
 // - Creating an index on an enum column validates and registers declaration-order key semantics
 
 func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
@@ -55,11 +56,11 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	ddl := NewDDLExecutor(cat, nil, nil, 1)
 	ddl.Provider = provider
 
-	// 1. Whole-composite index must be rejected with ErrInvalidOperation
+	// 1. Whole-composite index must be rejected with exec.ErrInvalidOperation
 	wholeIdxStmt := compileDDL(t, cat, "create index idx_loc on users { location }")
 	err = ddl.Execute(wholeIdxStmt)
-	if !errors.Is(err, ErrInvalidOperation) {
-		t.Fatalf("expected ErrInvalidOperation for whole composite index, got: %v", err)
+	if !errors.Is(err, exec.ErrInvalidOperation) {
+		t.Fatalf("expected exec.ErrInvalidOperation for whole composite index, got: %v", err)
 	}
 
 	// 2. Leaf path index on location.zip must succeed
@@ -69,7 +70,7 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	}
 
 	// Verify index is registered on tableData
-	idxMeta, found := FindMatchingIndex(tableData, "location.zip")
+	idxMeta, found := exec.FindMatchingIndex(tableData, "location.zip")
 	if !found {
 		t.Fatal("expected idx_zip to be found on tableData")
 	}
@@ -82,7 +83,7 @@ func TestIndex_LeafPathAndCompositeRejection(t *testing.T) {
 	if err := ddl.Execute(enumIdxStmt); err != nil {
 		t.Fatalf("create index on enum column failed: %v", err)
 	}
-	_, foundEnum := FindMatchingIndex(tableData, "role")
+	_, foundEnum := exec.FindMatchingIndex(tableData, "role")
 	if !foundEnum {
 		t.Fatal("expected idx_role to be found on tableData")
 	}

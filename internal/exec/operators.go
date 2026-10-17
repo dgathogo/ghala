@@ -6,7 +6,7 @@ import (
 	"io"
 	"sort"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -79,13 +79,13 @@ func (op *TableScanOperator) Schema() []string {
 // FilterOperator filters child tuples using a resolved boolean expression.
 type FilterOperator struct {
 	Child     Operator
-	Predicate ir.Expr
+	Predicate prql.Expr
 	Params    []any
 	evalCtx   EvalContext
 }
 
 // NewFilterOperator creates a FilterOperator wrapping child.
-func NewFilterOperator(child Operator, pred ir.Expr, params []any) *FilterOperator {
+func NewFilterOperator(child Operator, pred prql.Expr, params []any) *FilterOperator {
 	return &FilterOperator{
 		Child:     child,
 		Predicate: pred,
@@ -135,14 +135,14 @@ func (op *FilterOperator) Schema() []string {
 // ProjectOperator projects child tuples into a new schema via expressions.
 type ProjectOperator struct {
 	Child       Operator
-	Projections []ir.Expr
+	Projections []prql.Expr
 	schema      []string
 	Params      []any
 	evalCtx     EvalContext
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
-func NewProjectOperator(child Operator, exprs []ir.Expr, schema []string, params []any) *ProjectOperator {
+func NewProjectOperator(child Operator, exprs []prql.Expr, schema []string, params []any) *ProjectOperator {
 	return &ProjectOperator{
 		Child:       child,
 		Projections: exprs,
@@ -196,13 +196,13 @@ func (op *ProjectOperator) Schema() []string {
 // SortOperator sorts child tuples based on one or more ordering criteria.
 type SortOperator struct {
 	Child  Operator
-	Fields []ir.SortField
+	Fields []prql.SortField
 	tuples []*Tuple
 	cursor int
 }
 
 // NewSortOperator creates a SortOperator wrapping child.
-func NewSortOperator(child Operator, fields []ir.SortField) *SortOperator {
+func NewSortOperator(child Operator, fields []prql.SortField) *SortOperator {
 	return &SortOperator{
 		Child:  child,
 		Fields: fields,
@@ -256,7 +256,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 
 	sort.SliceStable(items, func(i, j int) bool {
 		for fIdx, sf := range op.Fields {
-			cmp := compareValues(items[i].keys[fIdx], items[j].keys[fIdx])
+			cmp := CompareValues(items[i].keys[fIdx], items[j].keys[fIdx])
 			if cmp == 0 {
 				continue
 			}

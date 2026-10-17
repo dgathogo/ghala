@@ -59,10 +59,10 @@ func (r *RangeValue) Contains(v any) bool {
 	if r == nil || isNullValue(v) {
 		return false
 	}
-	if r.HasStart && compareValues(v, r.Start) < 0 {
+	if r.HasStart && CompareValues(v, r.Start) < 0 {
 		return false
 	}
-	if r.HasEnd && compareValues(v, r.End) > 0 {
+	if r.HasEnd && CompareValues(v, r.End) > 0 {
 		return false
 	}
 	return true
