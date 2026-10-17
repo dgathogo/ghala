@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -126,7 +125,12 @@ func (db *Database) Query(ctx context.Context, query string, params ...any) (exe
 // rows. Callers executing inside a transaction that already holds the gate
 // exclusively pass holdGate=false; taking the shared lock again would
 // deadlock.
-func (db *Database) query(ctx context.Context, query string, params []any, holdGate bool) (exec.Operator, error) {
+func (db *Database) query(
+	ctx context.Context,
+	query string,
+	params []any,
+	holdGate bool,
+) (exec.Operator, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
@@ -176,7 +180,12 @@ func (db *Database) Exec(ctx context.Context, query string, params ...any) (int6
 }
 
 // ExecStatements executes statements with an active transaction pointer (which can be modified by begin/commit/rollback).
-func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query string, params []any) (int64, error) {
+func (db *Database) ExecStatements(
+	ctx context.Context,
+	activeTx **Tx,
+	query string,
+	params []any,
+) (int64, error) {
 	if err := exec.CheckContext(ctx); err != nil {
 		return 0, err
 	}
@@ -219,7 +228,11 @@ func isDDLStatement(stmt prql.Statement) bool {
 	return false
 }
 
-func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params []any) (int64, error) {
+func (db *Database) executeSingleStmt(
+	activeTx **Tx,
+	stmt prql.Statement,
+	params []any,
+) (int64, error) {
 	txID := db.nextTxID.Add(1)
 	var currentTx *Tx
 	if activeTx != nil && *activeTx != nil {
@@ -306,23 +319,14 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 			if err != nil {
 				return 0, err
 			}
-			var enumValues []string
-			if et, ok := db.cat.GetEnumTypeByID(typeID); ok {
-				enumValues = et.Values
-			}
-			var compFields []catalog.CompositeField
-			if ct, ok := db.cat.GetCompositeTypeByID(typeID); ok {
-				compFields = ct.Fields
-			}
 			cols[i] = col.Name
-			colMetas[i] = table.ColumnMeta{
-				Name:            col.Name,
-				TypeID:          typeID,
-				IsNullable:      !col.NotNull && !col.PrimaryKey,
-				IsPrimary:       col.PrimaryKey,
-				EnumValues:      enumValues,
-				CompositeFields: compFields,
-			}
+			colMetas[i] = table.MetaFromCatalog(
+				db.cat,
+				col.Name,
+				typeID,
+				!col.NotNull && !col.PrimaryKey,
+				col.PrimaryKey,
+			)
 		}
 		newTable := table.NewTableWithMeta(cols, colMetas)
 		if tbl, ok := db.cat.GetTableByName(s.Name); ok {

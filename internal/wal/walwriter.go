@@ -270,6 +270,51 @@ func (w *Writer) Truncate(offset int64) error {
 	return nil
 }
 
+// Clear discards the WAL file's contents while keeping the frame sequence
+// monotonic: the LSN watermark continues from the highest frame ever written,
+// so page PageLSN stamps and the persisted checkpoint watermark stay
+// comparable across the reset and replay after a crash still applies every
+// frame newer than a page. Call it only when the log's frames are fully
+// captured by the base file (after a checkpoint that flushed every live page);
+// the durable watermark rises to the current LSN because that capture is
+// durable.
+func (w *Writer) Clear() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return ErrWALClosed
+	}
+
+	if err := w.file.Truncate(0); err != nil {
+		return fmt.Errorf("clear WAL: %w", err)
+	}
+	if err := storage.SyncFile(w.file); err != nil {
+		return fmt.Errorf("sync cleared WAL: %w", err)
+	}
+	w.offset = 0
+	w.durable = w.lsn
+	return nil
+}
+
+// ContinueFrom seeds the writer's frame sequence from a known watermark and
+// returns the resulting LSN. An empty or cleared log recovers LSN 0 at open,
+// but the base file's page stamps and the checkpoint watermark are ahead of
+// it; seeding from that watermark keeps new frames strictly newer than every
+// page the base file carries. The durable watermark rises with it: frames up
+// to the watermark were captured by the checkpoint that cleared the log. A
+// watermark below the current LSN is ignored.
+func (w *Writer) ContinueFrom(watermark uint32) uint32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if watermark > w.lsn {
+		w.lsn = watermark
+		w.durable = watermark
+	}
+	return w.lsn
+}
+
 // Sync flushes all buffered WAL writes to durable storage.
 func (w *Writer) Sync() error {
 	w.mu.Lock()

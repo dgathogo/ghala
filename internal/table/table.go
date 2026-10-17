@@ -32,6 +32,31 @@ type ColumnMeta struct {
 	CompositeFields []catalog.CompositeField
 }
 
+// MetaFromCatalog builds column metadata from the catalog's type registry:
+// enum members and composite fields are hydrated from the declared types so
+// physical encoding and constraint checks see the same type information at
+// startup restore and at DDL time. A nil catalog yields bare metadata.
+func MetaFromCatalog(cat *catalog.Catalog, name string, typeID encoding.TypeID, isNullable, isPrimary bool) ColumnMeta {
+	var enumValues []string
+	var compFields []catalog.CompositeField
+	if cat != nil {
+		if et, ok := cat.GetEnumTypeByID(typeID); ok {
+			enumValues = et.Values
+		}
+		if ct, ok := cat.GetCompositeTypeByID(typeID); ok {
+			compFields = ct.Fields
+		}
+	}
+	return ColumnMeta{
+		Name:            name,
+		TypeID:          typeID,
+		IsNullable:      isNullable,
+		IsPrimary:       isPrimary,
+		EnumValues:      enumValues,
+		CompositeFields: compFields,
+	}
+}
+
 // KeyMeta narrows the column to the typed facts the index layer's key
 // encoder needs: resolution has already produced the leaf, so composite
 // fields and constraint flags are irrelevant to encoding.
