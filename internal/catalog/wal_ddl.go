@@ -6,14 +6,47 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// AddTableDDL registers a user table and routes all catalog mutations through the WAL.
+// LogPagesDDL routes catalog page mutations through the WAL. It is the
+// single implementation of the catalog DDL durability protocol:
 //
-// Protocol:
-//  1. Mutates in-memory catalog descriptors.
-//  2. Serializes modified catalog heap pages (SysTablesPageID, SysColumnsPageID).
-//  3. Appends Page Write frames (wal.FrameTypePageWrite) to the WAL.
+//  1. Serializes the in-memory catalog descriptors into sys pages.
+//  2. Appends one Page Write frame (wal.FrameTypePageWrite) per requested page.
+//  3. Stamps each page's replay-barrier LSN from its frame.
 //  4. Appends a Commit Mark (wal.FrameTypeCommitMark) and fsyncs the WAL for durability.
-//  5. Opportunistically flushes modified pages to main database storage if io is non-nil.
+//  5. Opportunistically flushes the framed pages to main database storage if io is non-nil.
+//
+// All frames precede the commit mark, so recovery either applies the whole
+// statement or none of it.
+func (c *Catalog) LogPagesDDL(w *wal.Writer, io storage.IO, txID uint32, pageIDs ...uint32) error {
+	pages, err := c.SerializePages()
+	if err != nil {
+		return err
+	}
+
+	for _, id := range pageIDs {
+		p := pages[id]
+		lsn, err := w.AppendPageWrite(txID, page.ID(id), p.Data())
+		if err != nil {
+			return err
+		}
+		p.SetPageLSN(lsn)
+	}
+
+	if err := w.Commit(txID); err != nil {
+		return err
+	}
+
+	if io != nil {
+		for _, id := range pageIDs {
+			_ = io.WritePage(page.ID(id), pages[id].Data())
+		}
+		_ = io.Sync()
+	}
+	return nil
+}
+
+// AddTableDDL registers a user table and routes the catalog mutation through
+// the WAL via LogPagesDDL.
 func (c *Catalog) AddTableDDL(
 	w *wal.Writer,
 	io storage.IO,
@@ -26,47 +59,8 @@ func (c *Catalog) AddTableDDL(
 	if err != nil {
 		return nil, err
 	}
-
-	pages, err := c.SerializePages()
-	if err != nil {
+	if err := c.LogPagesDDL(w, io, txID, SysTablesPageID, SysColumnsPageID); err != nil {
 		return nil, err
 	}
-
-	// Write sys_tables (SysTablesPageID) frame to WAL
-	p2 := pages[SysTablesPageID]
-	frame2 := wal.NewFrame(0, txID, page.ID(SysTablesPageID), wal.FrameTypePageWrite, page.PageSize)
-	lsn2, err := w.AppendFrame(frame2, p2.Data())
-	if err != nil {
-		return nil, err
-	}
-	p2.SetPageLSN(lsn2)
-
-	// Write sys_columns (SysColumnsPageID) frame to WAL
-	p3 := pages[SysColumnsPageID]
-	frame3 := wal.NewFrame(
-		0,
-		txID,
-		page.ID(SysColumnsPageID),
-		wal.FrameTypePageWrite,
-		page.PageSize,
-	)
-	lsn3, err := w.AppendFrame(frame3, p3.Data())
-	if err != nil {
-		return nil, err
-	}
-	p3.SetPageLSN(lsn3)
-
-	// Commit transaction with fsync in WAL
-	if err := w.Commit(txID); err != nil {
-		return nil, err
-	}
-
-	// If main database storage is provided, flush pages to disk
-	if io != nil {
-		_ = io.WritePage(page.ID(SysTablesPageID), p2.Data())
-		_ = io.WritePage(page.ID(SysColumnsPageID), p3.Data())
-		_ = io.Sync()
-	}
-
 	return tbl, nil
 }

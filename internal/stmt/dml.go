@@ -476,8 +476,7 @@ func (e *DMLExecutor) framePages(view table.View, touched []page.ID) error {
 		if err != nil {
 			return err
 		}
-		frame := wal.NewFrame(0, e.TxID, id, wal.FrameTypePageWrite, page.PageSize)
-		lsn, err := e.WALWriter.AppendFrame(frame, img)
+		lsn, err := e.WALWriter.AppendPageWrite(e.TxID, id, img)
 		if err != nil {
 			return err
 		}

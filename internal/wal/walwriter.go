@@ -176,6 +176,18 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 	return w.lsn, nil
 }
 
+// AppendPageWrite appends a Page Write frame for pageID carrying the page
+// image and returns the assigned LSN. It is the single place that constructs
+// a page-write frame, so every producer of a page post-image shares one
+// frame shape. The image must be at most one page; a larger image is
+// rejected rather than truncated.
+func (w *Writer) AppendPageWrite(txID uint32, pageID page.ID, img []byte) (uint32, error) {
+	if len(img) > page.PageSize {
+		return 0, fmt.Errorf("page write image of %d bytes exceeds the %d-byte page size", len(img), page.PageSize)
+	}
+	return w.AppendFrame(NewFrame(0, txID, pageID, FrameTypePageWrite, len(img)), img)
+}
+
 // encodeMarkerFrame writes a zero-payload marker frame (Commit/Abort) header into buf and
 // computes its CRC32-IEEE checksum. The caller must hold w.mu.
 func encodeMarkerFrame(buf []byte, lsn, txID uint32, frameType uint16) {

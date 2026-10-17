@@ -106,7 +106,7 @@ func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysEnumsPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysEnumsPageID)
 	}
 	return nil
 }
@@ -130,7 +130,7 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysTypesPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysTypesPageID)
 	}
 	return nil
 }
@@ -176,14 +176,7 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	if e.PageIO != nil {
 		root := page.NewSlottedPage(page.PageTypeHeap)
 		if e.WALWriter != nil {
-			frame := wal.NewFrame(
-				0,
-				e.TxID,
-				page.ID(rootPageID),
-				wal.FrameTypePageWrite,
-				page.PageSize,
-			)
-			lsn, err := e.WALWriter.AppendFrame(frame, root.Data())
+			lsn, err := e.WALWriter.AppendPageWrite(e.TxID, page.ID(rootPageID), root.Data())
 			if err != nil {
 				return err
 			}
@@ -341,7 +334,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	}
 
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysIndexesPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysIndexesPageID)
 	}
 	return nil
 }
@@ -355,7 +348,7 @@ func (e *DDLExecutor) executeDropTable(name string) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysTablesPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysTablesPageID)
 	}
 	return nil
 }
@@ -392,7 +385,7 @@ func (e *DDLExecutor) executeDropIndex(name string) error {
 	}
 
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysIndexesPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysIndexesPageID)
 	}
 	return nil
 }
@@ -402,7 +395,7 @@ func (e *DDLExecutor) executeDropType(name string) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysTypesPageID)
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysTypesPageID)
 	}
 	return nil
 }
@@ -412,32 +405,7 @@ func (e *DDLExecutor) executeDropEnum(name string) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.logCatalogPage(catalog.SysEnumsPageID)
-	}
-	return nil
-}
-
-func (e *DDLExecutor) logCatalogPage(pageID uint32) error {
-	pages, err := e.Catalog.SerializePages()
-	if err != nil {
-		return err
-	}
-
-	p := pages[pageID]
-	frame := wal.NewFrame(0, e.TxID, page.ID(pageID), wal.FrameTypePageWrite, page.PageSize)
-	lsn, err := e.WALWriter.AppendFrame(frame, p.Data())
-	if err != nil {
-		return err
-	}
-	p.SetPageLSN(lsn)
-
-	if err := e.WALWriter.Commit(e.TxID); err != nil {
-		return err
-	}
-
-	if e.PageIO != nil {
-		_ = e.PageIO.WritePage(page.ID(pageID), p.Data())
-		_ = e.PageIO.Sync()
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysEnumsPageID)
 	}
 	return nil
 }
