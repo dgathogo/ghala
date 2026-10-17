@@ -387,6 +387,8 @@ func typeIDToString(typeID encoding.TypeID) string {
 		return "UUID"
 	case encoding.TypeTimestampTZ:
 		return "TIMESTAMP"
+	case encoding.TypeDate:
+		return "DATE"
 	case encoding.TypeDecimal:
 		return "DECIMAL"
 	case encoding.TypeBlob:

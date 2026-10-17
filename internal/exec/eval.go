@@ -32,13 +32,22 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		return resolveColumnRef(e, ctx.Tuple)
 
 	case *prql.Literal:
-		if e.Type == prql.TypeTimestamp {
+		switch e.Type {
+		case prql.TypeTimestamp:
 			if s, ok := e.Value.(string); ok {
 				ts, err := encoding.ParseTimestampTZ(s)
 				if err != nil {
 					return nil, fmt.Errorf("timestamp literal %q: %w", s, err)
 				}
 				return ts, nil
+			}
+		case prql.TypeDate:
+			if s, ok := e.Value.(string); ok {
+				d, err := encoding.ParseDate(s)
+				if err != nil {
+					return nil, fmt.Errorf("date literal %q: %w", s, err)
+				}
+				return d, nil
 			}
 		}
 		return e.Value, nil
@@ -649,13 +658,15 @@ func CompareValues(left, right any) int {
 }
 
 // asTimestamp coerces a comparison operand to a timestamp instant: an
-// encoding.TimestampTZ passes through, a time.Time converts, and a string
-// parses (RFC 3339 or date-only). ok=false for anything else or an
-// unparseable string.
+// encoding.TimestampTZ passes through, a Date means its midnight-UTC
+// instant, a time.Time converts, and a string parses (RFC 3339 or
+// date-only). ok=false for anything else or an unparseable string.
 func asTimestamp(v any) (encoding.TimestampTZ, bool) {
 	switch t := v.(type) {
 	case encoding.TimestampTZ:
 		return t, true
+	case encoding.Date:
+		return encoding.TimestampTZFromTime(t.ToTime()), true
 	case time.Time:
 		return encoding.TimestampTZFromTime(t), true
 	case string:

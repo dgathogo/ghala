@@ -10,6 +10,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"time"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
 )
 
 // ErrInvalidKeySize indicates a key buffer is smaller than the required encoding size.
@@ -72,4 +75,47 @@ func EncodeEnumKeyBytes(dst []byte, value int16) error {
 	}
 	binary.BigEndian.PutUint16(dst[:2], uint16(value)^0x8000)
 	return nil
+}
+
+// EncodeDateKeyBytes encodes a day count into a 4-byte order-preserving
+// big-endian key (sign bit flipped, mirroring the int64 encoding, so byte
+// order tracks chronological order including pre-epoch dates).
+func EncodeDateKeyBytes(dst []byte, days int32) error {
+	if len(dst) < 4 {
+		return ErrInvalidKeySize
+	}
+	binary.BigEndian.PutUint32(dst[:4], uint32(days)^0x80000000)
+	return nil
+}
+
+// asTimestampKey coerces an index-key operand to a timestamp instant: a
+// TimestampTZ passes through, a Date means its midnight-UTC instant, a
+// time.Time converts. ok=false for anything else.
+func asTimestampKey(v any) (encoding.TimestampTZ, bool) {
+	switch t := v.(type) {
+	case encoding.TimestampTZ:
+		return t, true
+	case encoding.Date:
+		return encoding.TimestampTZFromTime(t.ToTime()), true
+	case time.Time:
+		return encoding.TimestampTZFromTime(t), true
+	default:
+		return encoding.TimestampTZ{}, false
+	}
+}
+
+// asDateKey coerces an index-key operand to a calendar day: a Date passes
+// through, a TimestampTZ truncates to its UTC calendar day, a time.Time
+// converts. ok=false for anything else.
+func asDateKey(v any) (encoding.Date, bool) {
+	switch t := v.(type) {
+	case encoding.Date:
+		return t, true
+	case encoding.TimestampTZ:
+		return encoding.DateFromTime(t.ToTime()), true
+	case time.Time:
+		return encoding.DateFromTime(t), true
+	default:
+		return encoding.Date{}, false
+	}
 }

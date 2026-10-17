@@ -178,10 +178,28 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			if len(dst)-off < TimestampTZSize {
 				return 0, ErrBufferTooSmall
 			}
-			if err := EncodeTimestampTZ(dst[off:], val); err != nil {
+			if err := EncodeTimestampTZ(dst[off:off+TimestampTZSize], val); err != nil {
 				return 0, err
 			}
 			off += TimestampTZSize
+
+		case TypeDate:
+			val, ok := v.(Date)
+			if !ok {
+				return 0, fmt.Errorf(
+					"%w: column %d expected Date, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
+			}
+			if len(dst)-off < DateSize {
+				return 0, ErrBufferTooSmall
+			}
+			if err := EncodeDate(dst[off:off+DateSize], val); err != nil {
+				return 0, err
+			}
+			off += DateSize
 
 		case TypeDecimal:
 			val, ok := v.(Decimal)
@@ -364,6 +382,17 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 			}
 			values[i] = val
 			off += TimestampTZSize
+
+		case TypeDate:
+			if len(src)-off < DateSize {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, err := DecodeDate(src[off : off+DateSize])
+			if err != nil {
+				return nil, nil, ErrCorruptedRow
+			}
+			values[i] = val
+			off += DateSize
 
 		case TypeDecimal:
 			if len(src)-off < DecimalSize {

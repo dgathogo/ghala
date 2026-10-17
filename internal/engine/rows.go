@@ -87,9 +87,14 @@ func (r *Rows) Next(dest []driver.Value) error {
 			continue
 		}
 		// Temporal storage types materialize as driver-compatible values:
-		// instants as time.Time so database/sql scans them natively.
+		// instants and calendar days as time.Time so database/sql scans them
+		// natively.
 		if ts, ok := val.(encoding.TimestampTZ); ok {
 			dest[i] = ts.ToTime()
+			continue
+		}
+		if d, ok := val.(encoding.Date); ok {
+			dest[i] = d.ToTime()
 			continue
 		}
 		dest[i] = val

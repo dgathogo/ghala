@@ -24,6 +24,7 @@ var baseTypeNames = map[encoding.TypeID]string{
 	encoding.TypeDouble:      "float64",
 	encoding.TypeUUID:        "uuid",
 	encoding.TypeTimestampTZ: "timestamptz",
+	encoding.TypeDate:        "date",
 	encoding.TypeDecimal:     "decimal",
 	encoding.TypeVarchar:     "varchar",
 	encoding.TypeBlob:        "blob",

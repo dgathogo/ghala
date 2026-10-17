@@ -90,6 +90,20 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 					}
 				}
 			}
+			// Temporal columns accept human-readable strings at the storage
+			// boundary, mirroring the statement layer's conversion.
+			if str, ok := val.(string); ok && encoded == val {
+				switch typeID {
+				case encoding.TypeTimestampTZ:
+					if ts, err := encoding.ParseTimestampTZ(str); err == nil {
+						encoded = ts
+					}
+				case encoding.TypeDate:
+					if d, err := encoding.ParseDate(str); err == nil {
+						encoded = d
+					}
+				}
+			}
 			colTypes = append(colTypes, typeID)
 			encodedValues = append(encodedValues, encoded)
 		}
@@ -560,6 +574,8 @@ func inferTypeID(v any) encoding.TypeID {
 		return encoding.TypeUUID
 	case encoding.TimestampTZ:
 		return encoding.TypeTimestampTZ
+	case encoding.Date:
+		return encoding.TypeDate
 	case encoding.Decimal:
 		return encoding.TypeDecimal
 	case encoding.EnumValue:

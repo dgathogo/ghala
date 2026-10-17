@@ -654,7 +654,7 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 		{"1", ir.TypeInt},
 		{"1.5", ir.TypeFloat},
 		{"'x'", ir.TypeText},
-		{"@2026-09-15", ir.TypeTimestamp},
+		{"@2026-09-15", ir.TypeDate},
 		{"true", ir.TypeBool},
 		{"false", ir.TypeBool},
 		{"null", ir.TypeNull},

@@ -460,6 +460,8 @@ func ResolveTypeID(cat *catalog.Catalog, t prql.Type, typeName string) (encoding
 		return encoding.TypeUUID, nil
 	case prql.TypeTimestamp:
 		return encoding.TypeTimestampTZ, nil
+	case prql.TypeDate:
+		return encoding.TypeDate, nil
 	case prql.TypeJSON:
 		return encoding.TypeJSONB, nil
 	case prql.TypeUnknown:
@@ -475,8 +477,8 @@ func ResolveTypeID(cat *catalog.Catalog, t prql.Type, typeName string) (encoding
 		}
 		return 0, fmt.Errorf("%w: unknown type %q", catalog.ErrUnknownType, typeName)
 	default:
-		// date, time, array, tuple, range, and null have no concrete storage
-		// encoding yet; reject them explicitly rather than coercing silently.
+		// time, array, tuple, range, and null have no concrete storage encoding
+		// yet; reject them explicitly rather than coercing silently.
 		return 0, fmt.Errorf("%w: type %s", exec.ErrUnimplemented, t)
 	}
 }

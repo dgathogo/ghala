@@ -204,6 +204,8 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			// A temporal value landing in a text column stores its canonical
 			// rendering rather than erroring.
 			return v.String(), nil
+		case encoding.Date:
+			return v.String(), nil
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected string, got %T",
@@ -239,6 +241,9 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		switch v := val.(type) {
 		case encoding.TimestampTZ:
 			return v, nil
+		case encoding.Date:
+			// A date operand means its midnight-UTC instant.
+			return encoding.TimestampTZFromTime(v.ToTime()), nil
 		case time.Time:
 			return encoding.TimestampTZFromTime(v), nil
 		case string:
@@ -255,6 +260,31 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		default:
 			return nil, fmt.Errorf(
 				"%w: column %q expected timestamp, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
+		}
+	case encoding.TypeDate:
+		switch v := val.(type) {
+		case encoding.Date:
+			return v, nil
+		case time.Time:
+			return encoding.DateFromTime(v), nil
+		case string:
+			d, err := encoding.ParseDate(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
+			return d, nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected date, got %T",
 				exec.ErrTypeMismatch,
 				meta.Name,
 				val,

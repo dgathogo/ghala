@@ -90,12 +90,31 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		return append([]byte(nil), u[:]...), true, nil
 
 	case encoding.TypeTimestampTZ:
-		ts, ok := val.(encoding.TimestampTZ)
+		ts, ok := asTimestampKey(val)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: timestamp key from %T", ErrUnsupportedIndexType, val)
+			return nil, false, fmt.Errorf(
+				"%w: timestamp key from %T",
+				ErrUnsupportedIndexType,
+				val,
+			)
 		}
 		key := make([]byte, 8)
 		EncodeInt64KeyBytes(key, ts.Nanos)
+		return key, true, nil
+
+	case encoding.TypeDate:
+		d, ok := asDateKey(val)
+		if !ok {
+			return nil, false, fmt.Errorf(
+				"%w: date key from %T",
+				ErrUnsupportedIndexType,
+				val,
+			)
+		}
+		key := make([]byte, 4)
+		if err := EncodeDateKeyBytes(key, d.Days); err != nil {
+			return nil, false, err
+		}
 		return key, true, nil
 
 	case encoding.TypeDecimal:

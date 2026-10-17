@@ -1287,7 +1287,11 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 	case token.TokenString:
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	case token.TokenDate:
-		return &ir.Literal{Value: lit.Value, Type: ir.TypeTimestamp}, nil
+		typ, err := classifyDateLiteral(lit.Value)
+		if err != nil {
+			return nil, err
+		}
+		return &ir.Literal{Value: lit.Value, Type: typ}, nil
 	case token.TokenKeyword:
 		switch lit.Value {
 		case "true":

@@ -123,3 +123,24 @@ func TestCompareValues_TimestampCoercesTimeTime(t *testing.T) {
 		t.Error("later time.Time must compare greater")
 	}
 }
+
+// A Date compares against a TimestampTZ as its midnight-UTC instant, and
+// against another Date by calendar day.
+func TestCompareValues_DateCoercion(t *testing.T) {
+	day := encoding.Date{Days: 20711} // 2026-09-15
+	midnight := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC))
+	noon := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC))
+
+	if CompareValues(day, encoding.Date{Days: 20711}) != 0 {
+		t.Error("equal days must compare equal")
+	}
+	if CompareValues(day, encoding.Date{Days: 20712}) != -1 {
+		t.Error("earlier day must compare less")
+	}
+	if CompareValues(day, midnight) != 0 {
+		t.Error("a date must compare equal to its midnight-UTC instant")
+	}
+	if CompareValues(day, noon) != -1 {
+		t.Error("midnight must compare less than noon of the same day")
+	}
+}
