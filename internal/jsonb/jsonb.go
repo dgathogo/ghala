@@ -1,4 +1,4 @@
-package encoding
+package jsonb
 
 import (
 	"bytes"
@@ -12,30 +12,30 @@ import (
 	"unicode/utf8"
 )
 
-// JSONBType represents the 1-byte type tag for binary JSONB elements.
-type JSONBType uint8
+// Type represents the 1-byte type tag for binary JSONB elements.
+type Type uint8
 
 const (
-	// JSONBTypeNull indicates a JSON null value (distinct from SQL NULL).
-	JSONBTypeNull JSONBType = 0x00
+	// TypeNull indicates a JSON null value (distinct from SQL NULL).
+	TypeNull Type = 0x00
 
-	// JSONBTypeTrue indicates boolean true.
-	JSONBTypeTrue JSONBType = 0x01
+	// TypeTrue indicates boolean true.
+	TypeTrue Type = 0x01
 
-	// JSONBTypeFalse indicates boolean false.
-	JSONBTypeFalse JSONBType = 0x02
+	// TypeFalse indicates boolean false.
+	TypeFalse Type = 0x02
 
-	// JSONBTypeNumber indicates a numeric value stored as IEEE 754 64-bit float.
-	JSONBTypeNumber JSONBType = 0x03
+	// TypeNumber indicates a numeric value stored as IEEE 754 64-bit float.
+	TypeNumber Type = 0x03
 
-	// JSONBTypeString indicates a UTF-8 string (uint16 length + bytes).
-	JSONBTypeString JSONBType = 0x04
+	// TypeString indicates a UTF-8 string (uint16 length + bytes).
+	TypeString Type = 0x04
 
-	// JSONBTypeArray indicates a JSON array with offset directory for O(1) indexed lookup.
-	JSONBTypeArray JSONBType = 0x05
+	// TypeArray indicates a JSON array with offset directory for O(1) indexed lookup.
+	TypeArray Type = 0x05
 
-	// JSONBTypeObject indicates a JSON object with sorted key directory for O(log K) binary search.
-	JSONBTypeObject JSONBType = 0x06
+	// TypeObject indicates a JSON object with sorted key directory for O(log K) binary search.
+	TypeObject Type = 0x06
 )
 
 var (
@@ -45,21 +45,30 @@ var (
 	// ErrInvalidJSONB indicates binary JSONB payload is malformed or corrupted.
 	ErrInvalidJSONB = errors.New("invalid binary JSONB format")
 
-	// ErrJSONBKeyNotFound indicates the requested key does not exist in the JSONB object.
-	ErrJSONBKeyNotFound = errors.New("JSONB object key not found")
+	// ErrKeyNotFound indicates the requested key does not exist in the JSONB object.
+	ErrKeyNotFound = errors.New("JSONB object key not found")
 
-	// ErrJSONBIndexOutOfBounds indicates the requested array index is out of bounds.
-	ErrJSONBIndexOutOfBounds = errors.New("JSONB array index out of bounds")
+	// ErrIndexOutOfBounds indicates the requested array index is out of bounds.
+	ErrIndexOutOfBounds = errors.New("JSONB array index out of bounds")
 
-	// ErrJSONBNotAnObject indicates a key lookup was performed on a non-object JSONB value.
-	ErrJSONBNotAnObject = errors.New("JSONB value is not an object")
+	// ErrNotAnObject indicates a key lookup was performed on a non-object JSONB value.
+	ErrNotAnObject = errors.New("JSONB value is not an object")
 
 	// ErrJSONBNotAnArray indicates an indexed lookup was performed on a non-array JSONB value.
-	ErrJSONBNotAnArray = errors.New("JSONB value is not an array")
+	ErrNotAnArray = errors.New("JSONB value is not an array")
+
+	// ErrBufferTooSmall indicates the buffer provided is smaller than the required type size.
+	ErrBufferTooSmall = errors.New("buffer too small for type encoding")
+
+	// ErrVarLengthTooLarge indicates variable length data exceeds the uint16 maximum (65535 bytes).
+	ErrVarLengthTooLarge = errors.New("variable length exceeds 65535 bytes")
+
+	// ErrInvalidUTF8 indicates the bytes for a VARCHAR/TEXT field are not valid UTF-8.
+	ErrInvalidUTF8 = errors.New("invalid UTF-8 sequence in varchar")
 )
 
-// ValidateJSON checks whether the provided bytes constitute valid JSON.
-func ValidateJSON(rawJSON []byte) error {
+// Validate checks whether the provided bytes constitute valid JSON.
+func Validate(rawJSON []byte) error {
 	trimmed := bytes.TrimSpace(rawJSON)
 	if len(trimmed) == 0 {
 		return ErrInvalidJSON
@@ -70,19 +79,19 @@ func ValidateJSON(rawJSON []byte) error {
 	return nil
 }
 
-// JSONBIsNull reports whether the binary JSONB represents a JSON `null` literal.
+// IsNull reports whether the binary JSONB represents a JSON `null` literal.
 // This is distinct from SQL NULL (which is marked in a row's null bitmap).
-func JSONBIsNull(bin []byte) bool {
-	return len(bin) > 0 && bin[0] == byte(JSONBTypeNull)
+func IsNull(bin []byte) bool {
+	return len(bin) > 0 && bin[0] == byte(TypeNull)
 }
 
-// EncodeJSONB validates raw JSON, deduplicates object keys, sorts keys lexicographically,
+// Encode validates raw JSON, deduplicates object keys, sorts keys lexicographically,
 // and produces a binary JSONB representation.
 //
 // Encoding is single-pass: values are read directly from the json.Decoder token
 // stream and appended into one output buffer, avoiding the intermediate
 // map[string]any / []any unmarshal and a separate json.Valid pre-parse.
-func EncodeJSONB(rawJSON []byte) ([]byte, error) {
+func Encode(rawJSON []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		return nil, ErrInvalidJSON
 	}
@@ -133,7 +142,7 @@ func appendTokenValue(dst []byte, dec *json.Decoder, tok json.Token) ([]byte, er
 		if len(t) > math.MaxUint16 {
 			return nil, ErrVarLengthTooLarge
 		}
-		dst = append(dst, byte(JSONBTypeString))
+		dst = append(dst, byte(TypeString))
 		dst = binary.LittleEndian.AppendUint16(dst, uint16(len(t)))
 		return append(dst, t...), nil
 	case json.Number:
@@ -141,18 +150,18 @@ func appendTokenValue(dst []byte, dec *json.Decoder, tok json.Token) ([]byte, er
 		if err != nil {
 			return nil, ErrInvalidJSON
 		}
-		dst = append(dst, byte(JSONBTypeNumber))
+		dst = append(dst, byte(TypeNumber))
 		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(f)), nil
 	case float64:
-		dst = append(dst, byte(JSONBTypeNumber))
+		dst = append(dst, byte(TypeNumber))
 		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(t)), nil
 	case bool:
 		if t {
-			return append(dst, byte(JSONBTypeTrue)), nil
+			return append(dst, byte(TypeTrue)), nil
 		}
-		return append(dst, byte(JSONBTypeFalse)), nil
+		return append(dst, byte(TypeFalse)), nil
 	case nil:
-		return append(dst, byte(JSONBTypeNull)), nil
+		return append(dst, byte(TypeNull)), nil
 	default:
 		return nil, ErrInvalidJSON
 	}
@@ -222,7 +231,7 @@ func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
 
 	out := make([]byte, 0, len(dst[:base])+total)
 	out = append(out, dst[:base]...)
-	out = append(out, byte(JSONBTypeObject))
+	out = append(out, byte(TypeObject))
 	out = binary.LittleEndian.AppendUint16(out, uint16(total))
 	out = binary.LittleEndian.AppendUint16(out, uint16(len(kept)))
 	dirStart := len(out)
@@ -291,7 +300,7 @@ func appendStreamArray(dst []byte, dec *json.Decoder) ([]byte, error) {
 
 	out := make([]byte, 0, len(dst[:base])+total)
 	out = append(out, dst[:base]...)
-	out = append(out, byte(JSONBTypeArray))
+	out = append(out, byte(TypeArray))
 	out = binary.LittleEndian.AppendUint16(out, uint16(total))
 	out = binary.LittleEndian.AppendUint16(out, uint16(elemCount))
 	dirStart := len(out)
@@ -311,14 +320,14 @@ func appendStreamArray(dst []byte, dec *json.Decoder) ([]byte, error) {
 	return out, nil
 }
 
-// JSONBGet looks up a key in a JSONB object using O(log K) binary search on the sorted key directory.
+// Get looks up a key in a JSONB object using O(log K) binary search on the sorted key directory.
 // Returns a zero-copy slice of the child JSONB value, or an error.
-func JSONBGet(bin []byte, targetKey string) ([]byte, error) {
+func Get(bin []byte, targetKey string) ([]byte, error) {
 	if len(bin) < 5 {
 		return nil, ErrBufferTooSmall
 	}
-	if JSONBType(bin[0]) != JSONBTypeObject {
-		return nil, ErrJSONBNotAnObject
+	if Type(bin[0]) != TypeObject {
+		return nil, ErrNotAnObject
 	}
 
 	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
@@ -359,17 +368,17 @@ func JSONBGet(bin []byte, targetKey string) ([]byte, error) {
 		}
 	}
 
-	return nil, ErrJSONBKeyNotFound
+	return nil, ErrKeyNotFound
 }
 
-// JSONBGetIndex retrieves an element by index from a JSONB array in O(1) time.
+// GetIndex retrieves an element by index from a JSONB array in O(1) time.
 // Returns a zero-copy slice of the element, or an error.
-func JSONBGetIndex(bin []byte, index int) ([]byte, error) {
+func GetIndex(bin []byte, index int) ([]byte, error) {
 	if len(bin) < 5 {
 		return nil, ErrBufferTooSmall
 	}
-	if JSONBType(bin[0]) != JSONBTypeArray {
-		return nil, ErrJSONBNotAnArray
+	if Type(bin[0]) != TypeArray {
+		return nil, ErrNotAnArray
 	}
 
 	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
@@ -383,7 +392,7 @@ func JSONBGetIndex(bin []byte, index int) ([]byte, error) {
 		return nil, ErrInvalidJSONB
 	}
 	if index < 0 || index >= elemCount {
-		return nil, ErrJSONBIndexOutOfBounds
+		return nil, ErrIndexOutOfBounds
 	}
 
 	dirPos := 5 + index*4
@@ -396,8 +405,8 @@ func JSONBGetIndex(bin []byte, index int) ([]byte, error) {
 	return bin[elemOff : elemOff+elemLen], nil
 }
 
-// JSONBToJSON converts a binary JSONB payload back to canonical formatted JSON string/bytes.
-func JSONBToJSON(bin []byte) ([]byte, error) {
+// ToJSON converts a binary JSONB payload back to canonical formatted JSON string/bytes.
+func ToJSON(bin []byte) ([]byte, error) {
 	if len(bin) == 0 {
 		return nil, ErrBufferTooSmall
 	}
@@ -409,35 +418,35 @@ func JSONBToJSON(bin []byte) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// jsonbMaxRenderDepth bounds container recursion in renderJSONB. Legitimate
+// maxRenderDepth bounds container recursion in renderJSONB. Legitimate
 // payloads cannot exceed this (each nesting level costs >= 5 payload bytes of
 // a 65535-byte container), so exceeding it implies a self-referential cycle.
-const jsonbMaxRenderDepth = 1024
+const maxRenderDepth = 1024
 
 // renderJSONB recursively writes formatted JSON into builder b.
 func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
-	if depth > jsonbMaxRenderDepth {
+	if depth > maxRenderDepth {
 		return ErrInvalidJSONB
 	}
 	if len(bin) == 0 {
 		return ErrBufferTooSmall
 	}
 
-	tag := JSONBType(bin[0])
+	tag := Type(bin[0])
 	switch tag {
-	case JSONBTypeNull:
+	case TypeNull:
 		b.WriteString("null")
 		return nil
 
-	case JSONBTypeTrue:
+	case TypeTrue:
 		b.WriteString("true")
 		return nil
 
-	case JSONBTypeFalse:
+	case TypeFalse:
 		b.WriteString("false")
 		return nil
 
-	case JSONBTypeNumber:
+	case TypeNumber:
 		if len(bin) < 9 {
 			return ErrBufferTooSmall
 		}
@@ -449,7 +458,7 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 		}
 		return nil
 
-	case JSONBTypeString:
+	case TypeString:
 		if len(bin) < 3 {
 			return ErrBufferTooSmall
 		}
@@ -464,10 +473,10 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 		writeJSONString(b, string(strBytes))
 		return nil
 
-	case JSONBTypeArray:
+	case TypeArray:
 		return renderArray(b, bin, depth)
 
-	case JSONBTypeObject:
+	case TypeObject:
 		return renderObject(b, bin, depth)
 
 	default:
@@ -599,41 +608,4 @@ func renderObject(b *strings.Builder, bin []byte, depth int) error {
 	}
 	b.WriteByte('}')
 	return nil
-}
-
-// EncodeJSONBColumn serializes raw JSON into dst in on-disk column format
-// (2-byte uint16 Little-Endian length prefix + binary JSONB payload).
-func EncodeJSONBColumn(dst, rawJSON []byte) (int, error) {
-	bin, err := EncodeJSONB(rawJSON)
-	if err != nil {
-		return 0, err
-	}
-	if len(bin) > math.MaxUint16 {
-		return 0, ErrVarLengthTooLarge
-	}
-
-	needed := 2 + len(bin)
-	if len(dst) < needed {
-		return 0, ErrBufferTooSmall
-	}
-
-	binary.LittleEndian.PutUint16(dst[:2], uint16(len(bin)))
-	copy(dst[2:needed], bin)
-	return needed, nil
-}
-
-// DecodeJSONBColumn extracts the binary JSONB slice from an on-disk column buffer
-// (2-byte uint16 Little-Endian length prefix + binary JSONB payload).
-// Returns the binary JSONB payload, total bytes consumed (2 + len), or an error.
-func DecodeJSONBColumn(src []byte) ([]byte, int, error) {
-	if len(src) < 2 {
-		return nil, 0, ErrBufferTooSmall
-	}
-	length := int(binary.LittleEndian.Uint16(src[:2]))
-	needed := 2 + length
-	if len(src) < needed {
-		return nil, 0, ErrBufferTooSmall
-	}
-
-	return src[2:needed], needed, nil
 }

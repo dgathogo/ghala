@@ -9,6 +9,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/jsonb"
 )
 
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.
@@ -112,7 +113,7 @@ func (r *Rows) Next(dest []driver.Value) error {
 		// JSON text (scannable into a string destination). The column's
 		// declared type decides: []byte in a blob column stays raw bytes.
 		if bin, ok := val.([]byte); ok && r.isJSONBColumn(i) {
-			if rendered, err := encoding.JSONBToJSON(bin); err == nil {
+			if rendered, err := jsonb.ToJSON(bin); err == nil {
 				dest[i] = string(rendered)
 				continue
 			}

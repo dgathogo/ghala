@@ -1,4 +1,4 @@
-package encoding
+package jsonb
 
 import (
 	"errors"
@@ -15,7 +15,7 @@ import (
 //  binary tree structure) and stored. Empty JSONB (null) is allowed and distinct
 //  from SQL NULL."
 
-func TestJSONB_ValidateJSON(t *testing.T) {
+func TestJSONB_Validate(t *testing.T) {
 	valid := []string{
 		"null",
 		"true",
@@ -32,8 +32,8 @@ func TestJSONB_ValidateJSON(t *testing.T) {
 	}
 
 	for _, s := range valid {
-		if err := ValidateJSON([]byte(s)); err != nil {
-			t.Errorf("ValidateJSON(%q) failed: %v", s, err)
+		if err := Validate([]byte(s)); err != nil {
+			t.Errorf("Validate(%q) failed: %v", s, err)
 		}
 	}
 
@@ -49,14 +49,14 @@ func TestJSONB_ValidateJSON(t *testing.T) {
 	}
 
 	for _, s := range invalid {
-		if err := ValidateJSON([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
-			t.Errorf("ValidateJSON(%q) expected ErrInvalidJSON, got %v", s, err)
+		if err := Validate([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
+			t.Errorf("Validate(%q) expected ErrInvalidJSON, got %v", s, err)
 		}
 	}
 }
 
-// TestJSONB_EncodeRejectsInvalid ensures EncodeJSONB's single-pass validation
-// rejects the same malformed inputs as ValidateJSON (no separate pre-parse).
+// TestJSONB_EncodeRejectsInvalid ensures Encode's single-pass validation
+// rejects the same malformed inputs as Validate (no separate pre-parse).
 func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 	invalid := []string{
 		"",
@@ -74,8 +74,8 @@ func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 	}
 
 	for _, s := range invalid {
-		if _, err := EncodeJSONB([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
-			t.Errorf("EncodeJSONB(%q) expected ErrInvalidJSON, got %v", s, err)
+		if _, err := Encode([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
+			t.Errorf("Encode(%q) expected ErrInvalidJSON, got %v", s, err)
 		}
 	}
 
@@ -89,8 +89,8 @@ func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 		`{"nested": {"array": [null, false]}}`,
 	}
 	for _, s := range valid {
-		if _, err := EncodeJSONB([]byte(s)); err != nil {
-			t.Errorf("EncodeJSONB(%q) unexpectedly failed: %v", s, err)
+		if _, err := Encode([]byte(s)); err != nil {
+			t.Errorf("Encode(%q) unexpectedly failed: %v", s, err)
 		}
 	}
 }
@@ -116,28 +116,28 @@ func TestJSONB_RoundTripPrimitives(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, err := EncodeJSONB([]byte(tc.input))
+			bin, err := Encode([]byte(tc.input))
 			if err != nil {
-				t.Fatalf("EncodeJSONB failed: %v", err)
+				t.Fatalf("Encode failed: %v", err)
 			}
 
 			if tc.isJSONNull {
-				if !JSONBIsNull(bin) {
-					t.Errorf("expected JSONBIsNull to be true")
+				if !IsNull(bin) {
+					t.Errorf("expected IsNull to be true")
 				}
 			} else {
-				if JSONBIsNull(bin) {
-					t.Errorf("expected JSONBIsNull to be false")
+				if IsNull(bin) {
+					t.Errorf("expected IsNull to be false")
 				}
 			}
 
-			out, err := JSONBToJSON(bin)
+			out, err := ToJSON(bin)
 			if err != nil {
-				t.Fatalf("JSONBToJSON failed: %v", err)
+				t.Fatalf("ToJSON failed: %v", err)
 			}
 
 			if string(out) != tc.expected {
-				t.Errorf("JSONBToJSON = %q, expected %q", string(out), tc.expected)
+				t.Errorf("ToJSON = %q, expected %q", string(out), tc.expected)
 			}
 		})
 	}
@@ -165,18 +165,18 @@ func TestJSONB_RoundTripContainers(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, err := EncodeJSONB([]byte(tc.input))
+			bin, err := Encode([]byte(tc.input))
 			if err != nil {
-				t.Fatalf("EncodeJSONB failed: %v", err)
+				t.Fatalf("Encode failed: %v", err)
 			}
 
-			out, err := JSONBToJSON(bin)
+			out, err := ToJSON(bin)
 			if err != nil {
-				t.Fatalf("JSONBToJSON failed: %v", err)
+				t.Fatalf("ToJSON failed: %v", err)
 			}
 
 			if string(out) != tc.expected {
-				t.Errorf("JSONBToJSON = %q, expected %q", string(out), tc.expected)
+				t.Errorf("ToJSON = %q, expected %q", string(out), tc.expected)
 			}
 		})
 	}
@@ -184,142 +184,115 @@ func TestJSONB_RoundTripContainers(t *testing.T) {
 
 func TestJSONB_ObjectRandomAccess(t *testing.T) {
 	input := `{"title": "ZenithDB", "version": 1, "beta": false, "meta": {"engine": "lsm"}}`
-	bin, err := EncodeJSONB([]byte(input))
+	bin, err := Encode([]byte(input))
 	if err != nil {
-		t.Fatalf("EncodeJSONB failed: %v", err)
+		t.Fatalf("Encode failed: %v", err)
 	}
 
 	// Lookup "title"
-	titleVal, err := JSONBGet(bin, "title")
+	titleVal, err := Get(bin, "title")
 	if err != nil {
-		t.Fatalf("JSONBGet(title) failed: %v", err)
+		t.Fatalf("Get(title) failed: %v", err)
 	}
-	out, _ := JSONBToJSON(titleVal)
+	out, _ := ToJSON(titleVal)
 	if string(out) != `"ZenithDB"` {
 		t.Errorf("titleVal = %q, expected %q", string(out), `"ZenithDB"`)
 	}
 
 	// Lookup "version"
-	verVal, err := JSONBGet(bin, "version")
+	verVal, err := Get(bin, "version")
 	if err != nil {
-		t.Fatalf("JSONBGet(version) failed: %v", err)
+		t.Fatalf("Get(version) failed: %v", err)
 	}
-	out, _ = JSONBToJSON(verVal)
+	out, _ = ToJSON(verVal)
 	if string(out) != "1" {
 		t.Errorf("verVal = %q, expected %q", string(out), "1")
 	}
 
 	// Lookup nested "meta"
-	metaVal, err := JSONBGet(bin, "meta")
+	metaVal, err := Get(bin, "meta")
 	if err != nil {
-		t.Fatalf("JSONBGet(meta) failed: %v", err)
+		t.Fatalf("Get(meta) failed: %v", err)
 	}
-	engineVal, err := JSONBGet(metaVal, "engine")
+	engineVal, err := Get(metaVal, "engine")
 	if err != nil {
-		t.Fatalf("JSONBGet(meta.engine) failed: %v", err)
+		t.Fatalf("Get(meta.engine) failed: %v", err)
 	}
-	out, _ = JSONBToJSON(engineVal)
+	out, _ = ToJSON(engineVal)
 	if string(out) != `"lsm"` {
 		t.Errorf("engineVal = %q, expected %q", string(out), `"lsm"`)
 	}
 
 	// Non-existent key
-	_, err = JSONBGet(bin, "nonexistent")
-	if !errors.Is(err, ErrJSONBKeyNotFound) {
-		t.Errorf("expected ErrJSONBKeyNotFound, got %v", err)
+	_, err = Get(bin, "nonexistent")
+	if !errors.Is(err, ErrKeyNotFound) {
+		t.Errorf("expected ErrKeyNotFound, got %v", err)
 	}
 
-	// Calling JSONBGet on non-object
-	_, err = JSONBGet(titleVal, "field")
-	if !errors.Is(err, ErrJSONBNotAnObject) {
-		t.Errorf("expected ErrJSONBNotAnObject, got %v", err)
+	// Calling Get on non-object
+	_, err = Get(titleVal, "field")
+	if !errors.Is(err, ErrNotAnObject) {
+		t.Errorf("expected ErrNotAnObject, got %v", err)
 	}
 }
 
 func TestJSONB_ArrayRandomAccess(t *testing.T) {
 	input := `["alpha", "beta", "gamma", 42]`
-	bin, err := EncodeJSONB([]byte(input))
+	bin, err := Encode([]byte(input))
 	if err != nil {
-		t.Fatalf("EncodeJSONB failed: %v", err)
+		t.Fatalf("Encode failed: %v", err)
 	}
 
 	// Index 0
-	val0, err := JSONBGetIndex(bin, 0)
+	val0, err := GetIndex(bin, 0)
 	if err != nil {
-		t.Fatalf("JSONBGetIndex(0) failed: %v", err)
+		t.Fatalf("GetIndex(0) failed: %v", err)
 	}
-	out, _ := JSONBToJSON(val0)
+	out, _ := ToJSON(val0)
 	if string(out) != `"alpha"` {
 		t.Errorf("val0 = %q, expected %q", string(out), `"alpha"`)
 	}
 
 	// Index 2
-	val2, err := JSONBGetIndex(bin, 2)
+	val2, err := GetIndex(bin, 2)
 	if err != nil {
-		t.Fatalf("JSONBGetIndex(2) failed: %v", err)
+		t.Fatalf("GetIndex(2) failed: %v", err)
 	}
-	out, _ = JSONBToJSON(val2)
+	out, _ = ToJSON(val2)
 	if string(out) != `"gamma"` {
 		t.Errorf("val2 = %q, expected %q", string(out), `"gamma"`)
 	}
 
 	// Index 3
-	val3, err := JSONBGetIndex(bin, 3)
+	val3, err := GetIndex(bin, 3)
 	if err != nil {
-		t.Fatalf("JSONBGetIndex(3) failed: %v", err)
+		t.Fatalf("GetIndex(3) failed: %v", err)
 	}
-	out, _ = JSONBToJSON(val3)
+	out, _ = ToJSON(val3)
 	if string(out) != "42" {
 		t.Errorf("val3 = %q, expected %q", string(out), "42")
 	}
 
 	// Out of bounds
-	_, err = JSONBGetIndex(bin, -1)
-	if !errors.Is(err, ErrJSONBIndexOutOfBounds) {
-		t.Errorf("expected ErrJSONBIndexOutOfBounds for -1, got %v", err)
+	_, err = GetIndex(bin, -1)
+	if !errors.Is(err, ErrIndexOutOfBounds) {
+		t.Errorf("expected ErrIndexOutOfBounds for -1, got %v", err)
 	}
-	_, err = JSONBGetIndex(bin, 4)
-	if !errors.Is(err, ErrJSONBIndexOutOfBounds) {
-		t.Errorf("expected ErrJSONBIndexOutOfBounds for 4, got %v", err)
-	}
-
-	// Calling JSONBGetIndex on non-array
-	_, err = JSONBGetIndex(val0, 0)
-	if !errors.Is(err, ErrJSONBNotAnArray) {
-		t.Errorf("expected ErrJSONBNotAnArray, got %v", err)
-	}
-}
-
-func TestJSONB_ColumnFormatRoundTrip(t *testing.T) {
-	raw := `{"status": "ok", "code": 200}`
-	dst := make([]byte, 256)
-
-	written, err := EncodeJSONBColumn(dst, []byte(raw))
-	if err != nil {
-		t.Fatalf("EncodeJSONBColumn failed: %v", err)
+	_, err = GetIndex(bin, 4)
+	if !errors.Is(err, ErrIndexOutOfBounds) {
+		t.Errorf("expected ErrIndexOutOfBounds for 4, got %v", err)
 	}
 
-	bin, consumed, err := DecodeJSONBColumn(dst[:written])
-	if err != nil {
-		t.Fatalf("DecodeJSONBColumn failed: %v", err)
-	}
-	if consumed != written {
-		t.Errorf("consumed = %d, written = %d", consumed, written)
-	}
-
-	jsonOut, err := JSONBToJSON(bin)
-	if err != nil {
-		t.Fatalf("JSONBToJSON failed: %v", err)
-	}
-	expected := `{"code": 200, "status": "ok"}`
-	if string(jsonOut) != expected {
-		t.Errorf("jsonOut = %q, expected %q", string(jsonOut), expected)
+	// Calling GetIndex on non-array
+	_, err = GetIndex(val0, 0)
+	if !errors.Is(err, ErrNotAnArray) {
+		t.Errorf("expected ErrNotAnArray, got %v", err)
 	}
 }
 
 // TestJSONB_RenderEscapingAndSelfReference pins two render-path invariants:
 //
-//  1. JSONBToJSON must emit JSON-compliant escapes: strconv.Quote's Go escapes
+//  1. ToJSON must emit JSON-compliant escapes: strconv.Quote's Go escapes
 //     (e.g. \x7f) are INVALID JSON, so control characters must be rendered as
 //     \u00XX and the rendered form must re-encode cleanly.
 //  2. Container offsets pointing into their own header (offset < payloadStart)
@@ -327,13 +300,13 @@ func TestJSONB_ColumnFormatRoundTrip(t *testing.T) {
 //     rejected with ErrInvalidJSONB.
 func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 	// 1. Control characters in keys and values escape as \uXXXX.
-	bin, err := EncodeJSONB([]byte(`{"\u007f": "line\nbreak"}`))
+	bin, err := Encode([]byte(`{"\u007f": "line\nbreak"}`))
 	if err != nil {
-		t.Fatalf("EncodeJSONB failed: %v", err)
+		t.Fatalf("Encode failed: %v", err)
 	}
-	rendered, err := JSONBToJSON(bin)
+	rendered, err := ToJSON(bin)
 	if err != nil {
-		t.Fatalf("JSONBToJSON failed: %v", err)
+		t.Fatalf("ToJSON failed: %v", err)
 	}
 	if !strings.Contains(string(rendered), `\u007f`) {
 		t.Errorf("expected \\u007f escape in rendered output, got %q", rendered)
@@ -343,82 +316,69 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 	}
 
 	// Rendered output must be re-encodable (the exact fuzz finding).
-	if _, err := EncodeJSONB(rendered); err != nil {
+	if _, err := Encode(rendered); err != nil {
 		t.Fatalf("re-encode of rendered JSON failed: %v (rendered: %q)", err, rendered)
 	}
 
 	// 2. Self-referential array: element offset 0 points at the container's own
 	// header, which would recurse infinitely in the render path.
 	hostileArr := []byte{
-		0x05,       // JSONBTypeArray
+		0x05,       // TypeArray
 		0x30, 0x00, // totalLen = 48
 		0x05, 0x00, // elemCount = 5
 		0x00, 0x00, 0x00, 0x00, // elem[0]: off 0, len 0  (header overlap)
 		0x00, 0x00, 0x1f, 0x00, // elem[1]: off 0, len 31 (header overlap, cycle)
 	}
 	hostileArr = append(hostileArr, make([]byte, 40)...)
-	if _, err := JSONBToJSON(hostileArr); !errors.Is(err, ErrInvalidJSONB) {
+	if _, err := ToJSON(hostileArr); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB for self-referential array, got %v", err)
 	}
 
 	// Self-referential object: key/value offsets into the header.
 	hostileObj := []byte{
-		0x06,       // JSONBTypeObject
+		0x06,       // TypeObject
 		0x18, 0x00, // totalLen = 24
 		0x01, 0x00, // numPairs = 1
 		0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, // key off 0, val off 0 (header overlap)
 	}
 	hostileObj = append(hostileObj, make([]byte, 16)...)
-	if _, err := JSONBToJSON(hostileObj); !errors.Is(err, ErrInvalidJSONB) {
+	if _, err := ToJSON(hostileObj); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB for self-referential object, got %v", err)
 	}
 
 	// Accessors must also reject header-overlapping offsets.
-	if _, err := JSONBGet(hostileObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
-		t.Fatalf("expected ErrInvalidJSONB from JSONBGet, got %v", err)
+	if _, err := Get(hostileObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from Get, got %v", err)
 	}
-	if _, err := JSONBGetIndex(hostileArr, 1); !errors.Is(err, ErrInvalidJSONB) {
-		t.Fatalf("expected ErrInvalidJSONB from JSONBGetIndex, got %v", err)
+	if _, err := GetIndex(hostileArr, 1); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from GetIndex, got %v", err)
 	}
 }
 
 func TestJSONB_TruncatedBuffers(t *testing.T) {
 	raw := `{"key": "value", "arr": [1, 2]}`
-	bin, err := EncodeJSONB([]byte(raw))
+	bin, err := Encode([]byte(raw))
 	if err != nil {
-		t.Fatalf("EncodeJSONB failed: %v", err)
+		t.Fatalf("Encode failed: %v", err)
 	}
 
 	for i := range bin {
 		truncated := make([]byte, i)
 		copy(truncated, bin[:i])
 
-		_, err := JSONBToJSON(truncated)
+		_, err := ToJSON(truncated)
 		if err == nil {
-			t.Errorf("JSONBToJSON size %d: expected error, got nil", i)
+			t.Errorf("ToJSON size %d: expected error, got nil", i)
 		}
 
-		_, err = JSONBGet(truncated, "key")
+		_, err = Get(truncated, "key")
 		if err == nil {
-			t.Errorf("JSONBGet size %d: expected error, got nil", i)
+			t.Errorf("Get size %d: expected error, got nil", i)
 		}
 
-		_, err = JSONBGetIndex(truncated, 0)
+		_, err = GetIndex(truncated, 0)
 		if err == nil {
-			t.Errorf("JSONBGetIndex size %d: expected error, got nil", i)
-		}
-	}
-
-	// Column format truncated
-	colBuf := make([]byte, 2+len(bin))
-	_, _ = EncodeJSONBColumn(colBuf, []byte(raw))
-	for i := range colBuf {
-		truncated := make([]byte, i)
-		copy(truncated, colBuf[:i])
-
-		_, _, err := DecodeJSONBColumn(truncated)
-		if !errors.Is(err, ErrBufferTooSmall) {
-			t.Errorf("DecodeJSONBColumn size %d: expected ErrBufferTooSmall, got %v", i, err)
+			t.Errorf("GetIndex size %d: expected error, got nil", i)
 		}
 	}
 }

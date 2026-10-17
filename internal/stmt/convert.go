@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/jsonb"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -260,7 +261,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		switch v := val.(type) {
 		case []byte:
 			// Raw bytes are raw JSON text: validate by encoding.
-			bin, err := encoding.EncodeJSONB(v)
+			bin, err := jsonb.Encode(v)
 			if err != nil {
 				return nil, fmt.Errorf(
 					"%w: column %q: %w",
@@ -271,7 +272,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			}
 			return bin, nil
 		case string:
-			bin, err := encoding.EncodeJSONB([]byte(v))
+			bin, err := jsonb.Encode([]byte(v))
 			if err != nil {
 				return nil, fmt.Errorf(
 					"%w: column %q: %w",
@@ -370,7 +371,7 @@ func marshalJSONColumn(v any, column string) (any, error) {
 			err,
 		)
 	}
-	bin, err := encoding.EncodeJSONB(raw)
+	bin, err := jsonb.Encode(raw)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"%w: column %q: %w",

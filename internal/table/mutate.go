@@ -11,6 +11,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/jsonb"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -119,12 +120,12 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 			if !converted && typeID == encoding.TypeJSONB {
 				switch v := val.(type) {
 				case string:
-					if bin, err := encoding.EncodeJSONB([]byte(v)); err == nil {
+					if bin, err := jsonb.Encode([]byte(v)); err == nil {
 						encoded = bin
 					}
 				case map[string]any, []any:
 					if raw, err := json.Marshal(v); err == nil {
-						if bin, err := encoding.EncodeJSONB(raw); err == nil {
+						if bin, err := jsonb.Encode(raw); err == nil {
 							encoded = bin
 						}
 					}

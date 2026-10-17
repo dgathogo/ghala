@@ -5,6 +5,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/jsonb"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -56,7 +57,7 @@ func TestValidateAndConvertValue_JSONColumn(t *testing.T) {
 				t.Fatal("produced empty binary JSONB payload")
 			}
 			// The payload must be valid binary JSONB: it renders back to JSON.
-			rendered, err := encoding.JSONBToJSON(bin)
+			rendered, err := jsonb.ToJSON(bin)
 			if err != nil {
 				t.Fatalf("stored payload does not render: %v", err)
 			}
@@ -91,7 +92,7 @@ func TestValidateAndConvertValue_JSONRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("val %v: %v", tc.val, err)
 			}
-			rendered, err := encoding.JSONBToJSON(bin.([]byte))
+			rendered, err := jsonb.ToJSON(bin.([]byte))
 			if err != nil {
 				t.Fatalf("render: %v", err)
 			}
