@@ -2,8 +2,10 @@ package exec
 
 import (
 	"testing"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/composite"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
@@ -137,8 +139,14 @@ func TestEvalExpressions(t *testing.T) {
 		t.Errorf("null failed: %v, err: %v", val, err)
 	}
 	val, err = Eval(&prql.Literal{Value: "2026-09-15", Type: prql.TypeTimestamp}, ctx)
-	if err != nil || val != "2026-09-15" {
+	if err != nil {
 		t.Errorf("date failed: %v, err: %v", val, err)
+	}
+	ts, ok := val.(encoding.TimestampTZ)
+	if !ok {
+		t.Errorf("date literal materialized as %T, want TimestampTZ", val)
+	} else if want := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)); ts.Nanos != want.Nanos {
+		t.Errorf("date literal instant = %d, want %d", ts.Nanos, want.Nanos)
 	}
 
 	// 7. IsNull: is null, is not null

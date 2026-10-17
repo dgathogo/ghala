@@ -3,6 +3,7 @@ package stmt
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -196,15 +197,21 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			val,
 		)
 	case encoding.TypeVarchar:
-		if s, ok := val.(string); ok {
-			return s, nil
+		switch v := val.(type) {
+		case string:
+			return v, nil
+		case encoding.TimestampTZ:
+			// A temporal value landing in a text column stores its canonical
+			// rendering rather than erroring.
+			return v.String(), nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected string, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
 		}
-		return nil, fmt.Errorf(
-			"%w: column %q expected string, got %T",
-			exec.ErrTypeMismatch,
-			meta.Name,
-			val,
-		)
 	case encoding.TypeBlob:
 		if b, ok := val.([]byte); ok {
 			// Copy bytes to ensure immutability
@@ -229,15 +236,30 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			val,
 		)
 	case encoding.TypeTimestampTZ:
-		if ts, ok := val.(encoding.TimestampTZ); ok {
+		switch v := val.(type) {
+		case encoding.TimestampTZ:
+			return v, nil
+		case time.Time:
+			return encoding.TimestampTZFromTime(v), nil
+		case string:
+			ts, err := encoding.ParseTimestampTZ(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
 			return ts, nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected timestamp, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
 		}
-		return nil, fmt.Errorf(
-			"%w: column %q expected TimestampTZ, got %T",
-			exec.ErrTypeMismatch,
-			meta.Name,
-			val,
-		)
 	case encoding.TypeDecimal:
 		if d, ok := val.(encoding.Decimal); ok {
 			return d, nil

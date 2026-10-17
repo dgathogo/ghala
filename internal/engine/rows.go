@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/dgathogo/zenithdb/internal/composite"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 )
 
@@ -83,9 +84,15 @@ func (r *Rows) Next(dest []driver.Value) error {
 			} else {
 				dest[i] = cv.ToMap(nil)
 			}
-		} else {
-			dest[i] = val
+			continue
 		}
+		// Temporal storage types materialize as driver-compatible values:
+		// instants as time.Time so database/sql scans them natively.
+		if ts, ok := val.(encoding.TimestampTZ); ok {
+			dest[i] = ts.ToTime()
+			continue
+		}
+		dest[i] = val
 	}
 
 	return nil

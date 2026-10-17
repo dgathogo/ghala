@@ -1,0 +1,125 @@
+package exec
+
+import (
+	"testing"
+	"time"
+
+	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/prql"
+)
+
+// Contract: a timestamp literal (@2026-09-15, @2026-09-15T12:00:00Z) is a
+// typed value, not a string. Evaluating it materializes an
+// encoding.TimestampTZ so comparisons, index keys, and column conversion see
+// the real instant. A date-only literal means midnight UTC. A literal that
+// does not parse is a loud evaluation error, never a silent string.
+
+func TestEval_TimestampLiteralMaterializesInstant(t *testing.T) {
+	tests := []struct {
+		name    string
+		literal string
+		want    encoding.TimestampTZ
+	}{
+		{
+			name:    "date-only means midnight UTC",
+			literal: "2026-09-15",
+			want:    encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:    "full UTC instant",
+			literal: "2026-09-15T12:00:00Z",
+			want:    encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:    "explicit offset is preserved",
+			literal: "2026-09-15T12:00:00+02:00",
+			want:    encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.FixedZone("", 2*3600))),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := Eval(&prql.Literal{Value: tc.literal, Type: prql.TypeTimestamp}, &EvalContext{})
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			got, ok := v.(encoding.TimestampTZ)
+			if !ok {
+				t.Fatalf("Eval produced %T, want encoding.TimestampTZ", v)
+			}
+			if got.Nanos != tc.want.Nanos {
+				t.Errorf("Nanos = %d, want %d", got.Nanos, tc.want.Nanos)
+			}
+			if got.OffsetMinutes != tc.want.OffsetMinutes {
+				t.Errorf("OffsetMinutes = %d, want %d", got.OffsetMinutes, tc.want.OffsetMinutes)
+			}
+		})
+	}
+}
+
+func TestEval_TimestampLiteralRejectsGarbage(t *testing.T) {
+	for _, bad := range []string{"not-a-date", "2026-13-40", "12:00:00"} {
+		v, err := Eval(&prql.Literal{Value: bad, Type: prql.TypeTimestamp}, &EvalContext{})
+		if err == nil {
+			t.Errorf("literal %q evaluated to %v with no error", bad, v)
+		}
+		if v != nil {
+			t.Errorf("literal %q: value %v returned alongside error", bad, v)
+		}
+	}
+}
+
+// A timestamp literal compared against a stored TimestampTZ column value must
+// be equal when they name the same instant, regardless of the literal's
+// textual offset form.
+func TestCompareValues_TimestampInstantEquality(t *testing.T) {
+	stored := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC))
+	sameInstantOtherZone := encoding.TimestampTZFromTime(
+		time.Date(2026, 9, 15, 14, 0, 0, 0, time.FixedZone("", 2*3600)),
+	)
+	if stored.Nanos != sameInstantOtherZone.Nanos {
+		t.Fatalf("test setup: same instant must produce equal Nanos")
+	}
+	if CompareValues(stored, sameInstantOtherZone) != 0 {
+		t.Error("same instant in different zones must compare equal")
+	}
+
+	earlier := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 11, 0, 0, 0, time.UTC))
+	if CompareValues(earlier, stored) != -1 {
+		t.Error("earlier instant must compare less")
+	}
+	if CompareValues(stored, earlier) != 1 {
+		t.Error("later instant must compare greater")
+	}
+}
+
+// A string on one side of a comparison against a TimestampTZ is coerced by
+// parsing; an unparseable string never compares equal.
+func TestCompareValues_TimestampCoercesString(t *testing.T) {
+	stored := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC))
+
+	if CompareValues(stored, "2026-09-15T12:00:00Z") != 0 {
+		t.Error("RFC3339 string must coerce to the equal instant")
+	}
+	if CompareValues("2026-09-15T12:00:00Z", stored) != 0 {
+		t.Error("coercion must work with the string on either side")
+	}
+	if CompareValues(stored, "garbage") == 0 {
+		t.Error("unparseable string must not compare equal")
+	}
+	// A date-only string means midnight UTC of that day: earlier than noon.
+	if CompareValues(stored, "2026-09-15") != 1 {
+		t.Error("noon must compare greater than the date-only midnight")
+	}
+}
+
+// A time.Time on one side of a comparison against a TimestampTZ is coerced by
+// instant (query parameters arrive as time.Time through the driver).
+func TestCompareValues_TimestampCoercesTimeTime(t *testing.T) {
+	stored := encoding.TimestampTZFromTime(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC))
+	if CompareValues(stored, time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)) != 0 {
+		t.Error("equal time.Time must compare equal")
+	}
+	if CompareValues(stored, time.Date(2026, 9, 15, 13, 0, 0, 0, time.UTC)) != -1 {
+		t.Error("later time.Time must compare greater")
+	}
+}

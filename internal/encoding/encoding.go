@@ -177,6 +177,35 @@ func (tz TimestampTZ) ToTime() time.Time {
 	return time.Unix(sec, nsec).In(loc)
 }
 
+// String returns the canonical RFC 3339 rendering in the stored offset.
+func (tz TimestampTZ) String() string {
+	return tz.ToTime().Format(time.RFC3339Nano)
+}
+
+// ErrInvalidTimestampFormat indicates a timestamp string that is neither an
+// RFC 3339 instant nor a date-only literal.
+var ErrInvalidTimestampFormat = errors.New(
+	"invalid timestamp: must be RFC 3339 (e.g. 2026-09-15T12:00:00Z) or a date (2026-09-15)",
+)
+
+// dateOnlyLayout is the date-only literal form accepted wherever a timestamp
+// is parsed; it names midnight UTC of that day.
+const dateOnlyLayout = "2006-01-02"
+
+// ParseTimestampTZ parses a timestamp literal: an RFC 3339 instant
+// (2026-09-15T12:00:00Z, offsets and fractional seconds accepted) or a
+// date-only literal (2026-09-15, meaning midnight UTC). The stored offset is
+// the literal's own; Nanos is always the UTC instant.
+func ParseTimestampTZ(s string) (TimestampTZ, error) {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return TimestampTZFromTime(t), nil
+	}
+	if t, err := time.Parse(dateOnlyLayout, s); err == nil {
+		return TimestampTZFromTime(t), nil
+	}
+	return TimestampTZ{}, ErrInvalidTimestampFormat
+}
+
 // Decimal represents a fixed-point decimal value.
 // Stored on disk as 8 bytes Int64 unscaled value + 1 byte Int8 scale exponent (9 bytes total).
 // Value = Unscaled * 10^(-Scale).

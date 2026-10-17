@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // CompositeValuer is an interface allowing custom user types to marshal themselves
@@ -55,7 +56,14 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 		return c.CheckNamedValue(nv)
 	}
 
-	// 4. Struct normalization to map[string]any
+	// 4. time.Time passes through: it is a valid driver.Value, and the
+	// statement layer converts it to the column's temporal type. Without this
+	// case the struct normalization below would mangle it into a map.
+	if _, ok := nv.Value.(time.Time); ok {
+		return nil
+	}
+
+	// 6. Struct normalization to map[string]any
 	if rv.Kind() == reflect.Struct {
 		m, err := structToMap(rv)
 		if err != nil {
@@ -65,7 +73,7 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 		return nil
 	}
 
-	// 5. Map normalization
+	// 7. Map normalization
 	if rv.Kind() == reflect.Map {
 		m, err := normalizeMap(rv)
 		if err != nil {
@@ -75,7 +83,7 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 		return nil
 	}
 
-	// 6. Base primitive scalar types and custom types supported by ZenithDB
+	// 8. Base primitive scalar types and custom types supported by ZenithDB
 	switch v := nv.Value.(type) {
 	case int:
 		nv.Value = int64(v)

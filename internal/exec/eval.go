@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -31,6 +32,15 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		return resolveColumnRef(e, ctx.Tuple)
 
 	case *prql.Literal:
+		if e.Type == prql.TypeTimestamp {
+			if s, ok := e.Value.(string); ok {
+				ts, err := encoding.ParseTimestampTZ(s)
+				if err != nil {
+					return nil, fmt.Errorf("timestamp literal %q: %w", s, err)
+				}
+				return ts, nil
+			}
+		}
 		return e.Value, nil
 
 	case *prql.EnumRef:
@@ -621,5 +631,37 @@ func CompareValues(left, right any) int {
 		return 0
 	}
 
+	// Try timestamp comparison. Strings and time.Time coerce by parsing, so
+	// literals and query parameters compare against stored instants by
+	// instant, not by textual form. An unparseable string never matches.
+	lt, lok := asTimestamp(left)
+	rt, rok := asTimestamp(right)
+	if lok && rok {
+		if lt.Nanos < rt.Nanos {
+			return -1
+		} else if lt.Nanos > rt.Nanos {
+			return 1
+		}
+		return 0
+	}
+
 	return -1
+}
+
+// asTimestamp coerces a comparison operand to a timestamp instant: an
+// encoding.TimestampTZ passes through, a time.Time converts, and a string
+// parses (RFC 3339 or date-only). ok=false for anything else or an
+// unparseable string.
+func asTimestamp(v any) (encoding.TimestampTZ, bool) {
+	switch t := v.(type) {
+	case encoding.TimestampTZ:
+		return t, true
+	case time.Time:
+		return encoding.TimestampTZFromTime(t), true
+	case string:
+		ts, err := encoding.ParseTimestampTZ(t)
+		return ts, err == nil
+	default:
+		return encoding.TimestampTZ{}, false
+	}
 }
