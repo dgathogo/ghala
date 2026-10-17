@@ -6,7 +6,6 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // firstRootPageID is the lowest page ID ever handed to a user table root.
@@ -133,7 +132,7 @@ func (db *Database) sweepOrphans() {
 		sp.SetPageLSN(lsn)
 		if err := db.fm.WritePage(page.ID(id), sp.Data()); err != nil {
 			// Keep the orphan registered; the next checkpoint retries.
-			telemetry.Default.RecordError()
+			db.metrics.RecordError()
 			continue
 		}
 		db.orphans.Release(id)
@@ -141,7 +140,7 @@ func (db *Database) sweepOrphans() {
 	}
 	if swept > 0 {
 		if err := db.fm.Sync(); err != nil {
-			telemetry.Default.RecordError()
+			db.metrics.RecordError()
 		}
 	}
 }

@@ -73,12 +73,15 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	var filePageCount uint32
 	var startTxID uint32 = 1
 	var pool *buffer.Pool
+	var replayedFrames int
+
+	metrics := telemetry.NewCollector()
 
 	cat := catalog.NewCatalog()
 	provider := newSharedTableProvider(cat)
 
 	if targetPath != ":memory:" {
-		rec, err := recoverFileDatabase(targetPath)
+		rec, err := recoverFileDatabase(targetPath, metrics)
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +95,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		durableWatermark = rec.durableWatermark
 		filePageCount = rec.filePageCount
 		startTxID = rec.startTxID
+		replayedFrames = rec.replayedFrames
 	}
 
 	// In-memory databases use a RAM-backed page store so the buffer pool and
@@ -103,6 +107,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		}
 		pool = memPool
 	}
+	pool.SetObserver(metrics)
 
 	// Derive the durable page watermark and re-derive orphans left unswept by
 	// a crash. Pages below the watermark that the catalog no longer references
@@ -130,9 +135,25 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		header:         headerRef,
 		nextUserPageID: watermark,
 		orphans:        newOrphanRegistry(),
+		metrics:        metrics,
 		stmtCache:      make(map[string]cachedPipeline, 64),
 		stmtListCache:  make(map[string]cachedStatements, 64),
 		busyTimeout:    busyTimeoutOrDefault(opts),
+	}
+	// Wire the per-database collector to the engine's observable seams: the
+	// WAL writer (frames, commit and abort marks), the write gate (busy
+	// timeouts), and the information_schema.telemetry virtual table.
+	if walWriter != nil {
+		walWriter.SetHooks(wal.WriterHooks{
+			FrameAppended: metrics.RecordWALFrameWritten,
+			Committed:     metrics.RecordTxCommitted,
+			Aborted:       metrics.RecordTxAborted,
+		})
+	}
+	metrics.RecordWALFrameReplayed(replayedFrames)
+	db.gate.onBusy = metrics.RecordGateBusy
+	if db.provider != nil {
+		db.provider.info.SetMetrics(metrics)
 	}
 	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
 		db.orphans.Orphan(pg)
@@ -213,6 +234,10 @@ type Database struct {
 
 	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
 	orphans *orphanRegistry
+
+	// metrics is this database's collector. Each open database owns an
+	// independent set of counters; there is no process-global telemetry state.
+	metrics *telemetry.Collector
 
 	// stmtCache caches resolved IR pipelines keyed by query text; each entry
 	// records the catalog epoch it was compiled against and is served only
@@ -311,7 +336,7 @@ func (db *Database) Close() error {
 						if err := tree.Flush(func(pageID uint32, buf []byte) error {
 							return db.fm.WritePage(page.ID(pageID), buf)
 						}); err != nil {
-							telemetry.Default.RecordError()
+							db.metrics.RecordError()
 						}
 					}
 				}
@@ -334,14 +359,10 @@ func (db *Database) Close() error {
 	return nil
 }
 
-// Snapshot returns a point-in-time snapshot of engine metrics.
-func (db *Database) Snapshot() telemetry.Snapshot {
-	return telemetry.Default.Snapshot()
-}
-
-// ResetTelemetry zeroes all metrics counters and gauges.
-func (db *Database) ResetTelemetry() {
-	telemetry.Default.Reset()
+// Metrics returns a point-in-time snapshot of this database's engine metrics,
+// in registry order.
+func (db *Database) Metrics() []telemetry.Metric {
+	return db.metrics.Snapshot()
 }
 
 // allocateUserPage returns the next user root page ID from the durable

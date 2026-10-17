@@ -5,6 +5,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 func scannerTestCatalog(t *testing.T) *catalog.Catalog {
@@ -119,6 +120,11 @@ func TestVirtualScanner_Enums(t *testing.T) {
 
 func TestVirtualScanner_Telemetry(t *testing.T) {
 	s := NewVirtualScanner(scannerTestCatalog(t))
+	metrics := telemetry.NewCollector()
+	metrics.OnPoolHit()
+	metrics.RecordError()
+	s.SetMetrics(metrics)
+
 	tbl, err := s.GetTable("information_schema.telemetry")
 	if err != nil {
 		t.Fatalf("get telemetry: %v", err)
@@ -128,6 +134,35 @@ func TestVirtualScanner_Telemetry(t *testing.T) {
 	}
 	if tbl.RowCount() == 0 {
 		t.Fatal("telemetry view has no rows")
+	}
+
+	// The view renders the collector's registry live: a second read after new
+	// recordings must observe the updated values.
+	before := tbl.RowCount()
+	metrics.RecordError()
+	tbl2, err := s.GetTable("information_schema.telemetry")
+	if err != nil {
+		t.Fatalf("get telemetry again: %v", err)
+	}
+	if tbl2.RowCount() != before {
+		t.Fatalf("telemetry row count changed: %d -> %d, want stable registry size", before, tbl2.RowCount())
+	}
+	rows, err := ScanAll(tbl2.(*Table))
+	if err != nil {
+		t.Fatalf("scan telemetry: %v", err)
+	}
+	found := 0
+	for _, row := range rows {
+		name, _ := row.Values[0].(string)
+		if name == "errors_total" {
+			found++
+			if v, _ := row.Values[1].(int64); v != 2 {
+				t.Errorf("errors_total = %d, want 2 (view must not be cached)", v)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("errors_total appears %d times in telemetry view", found)
 	}
 }
 

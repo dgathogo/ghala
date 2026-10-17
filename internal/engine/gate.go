@@ -33,6 +33,10 @@ type Options struct {
 // interleave with each other.
 type writeGate struct {
 	mu sync.RWMutex
+
+	// onBusy fires when a writer's wait for the exclusive lock exceeds its
+	// busy timeout. Nil reports nothing.
+	onBusy func()
 }
 
 // acquireWrite takes the exclusive gate, bounding the wait by the busy
@@ -44,6 +48,9 @@ func (g *writeGate) acquireWrite(timeout time.Duration) (func(), error) {
 			return g.mu.Unlock, nil
 		}
 		if time.Now().After(deadline) {
+			if g.onBusy != nil {
+				g.onBusy()
+			}
 			return nil, ErrDatabaseBusy
 		}
 		time.Sleep(gatePollInterval)

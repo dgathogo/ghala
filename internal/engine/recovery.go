@@ -30,6 +30,7 @@ type recoveredStartup struct {
 	startTxID        uint32
 	durableWatermark uint32
 	filePageCount    uint32
+	replayedFrames   int
 }
 
 // recoverFileDatabase opens a file-backed database: it initializes or loads
@@ -43,7 +44,7 @@ type recoveredStartup struct {
 // Any failure refuses the open: continuing from a half-recovered state would
 // present truncated tables or a stale catalog, and the WAL is left untouched
 // so a later good open can retry the replay.
-func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
+func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*recoveredStartup, error) {
 	cat := catalog.NewCatalog()
 	provider := newSharedTableProvider(cat)
 
@@ -57,6 +58,7 @@ func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
 		_ = fm.Close()
 		return nil, err
 	}
+	pool.SetObserver(metrics)
 
 	pageCount, err := fm.PageCount()
 	if err != nil {
@@ -127,12 +129,15 @@ func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
 		_ = fm.Close()
 		return nil, fmt.Errorf("read wal: %w", err)
 	}
+	replayedFrames := 0
 	if len(walData) > 0 {
-		if _, err := replayWAL(walData, fm); err != nil {
+		applied, err := replayWAL(walData, fm)
+		if err != nil {
 			_ = w.Close()
 			_ = fm.Close()
 			return nil, fmt.Errorf("replay wal: %w", err)
 		}
+		replayedFrames = applied
 		loadedCat, err := catalog.LoadCatalog(fm)
 		if err != nil {
 			_ = w.Close()
@@ -145,7 +150,7 @@ func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
 
 	// Restore user tables whether or not the log held frames: the catalog in
 	// the base file is the source of truth for what must exist.
-	if err := restoreUserTables(cat, provider, pool, fm); err != nil {
+	if err := restoreUserTables(cat, provider, pool, fm, metrics); err != nil {
 		_ = w.Close()
 		_ = fm.Close()
 		return nil, err
@@ -193,6 +198,7 @@ func recoverFileDatabase(targetPath string) (*recoveredStartup, error) {
 		startTxID:        startTxSessionIDOf(walData),
 		durableWatermark: durableWatermark,
 		filePageCount:    filePageCount,
+		replayedFrames:   replayedFrames,
 	}, nil
 }
 
@@ -224,6 +230,7 @@ func restoreUserTables(
 	provider *sharedTableProvider,
 	pool *buffer.Pool,
 	fm *storage.FileManager,
+	metrics *telemetry.Collector,
 ) error {
 	for _, tbl := range cat.Tables() {
 		if cat.IsSystemTable(tbl.TableID) {
@@ -255,7 +262,7 @@ func restoreUserTables(
 				return err
 			}
 			for range corrupt {
-				telemetry.Default.RecordError()
+				metrics.RecordError()
 			}
 		}
 

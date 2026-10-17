@@ -1,155 +1,159 @@
-//go:build !notelem
-
 package telemetry
 
+// Contract tests for the engine metrics collector.
+//
+// Semantics under test:
+//   - Metrics are declared once in a fixed registry. Snapshot derives its
+//     output entirely from that registry, so metric names, kinds, and ordering
+//     are stable and cannot drift from the counters they report.
+//   - Counters are monotonic; tx_active is a gauge tracking balanced inc/dec.
+//   - A nil Collector is a disabled collector: every recorder is a no-op and
+//     Snapshot reports nothing. The nil collector replaces the former
+//     notelem build tag as the zero-overhead mode.
+//   - Recording is safe from concurrent goroutines; totals are exact.
+
 import (
-	"bytes"
-	"log/slog"
-	"strings"
+	"reflect"
 	"sync"
 	"testing"
 )
 
-// Tests local telemetry and observability:
-// In-process atomic metric counters, Snapshot, ResetTelemetry, structured logging via log/slog.
+// metricByName fetches one metric from a snapshot or fails the test.
+func metricByName(t *testing.T, snap []Metric, name string) Metric {
+	t.Helper()
+	for _, m := range snap {
+		if m.Name == name {
+			return m
+		}
+	}
+	t.Fatalf("metric %q not in snapshot %+v", name, snap)
+	return Metric{}
+}
 
-func TestTelemetrySnapshotCollection(t *testing.T) {
-	col := NewCollector()
+func TestSnapshot_RegistryContract(t *testing.T) {
+	c := NewCollector()
 
-	// Record individual events
-	col.RecordPageRead()
-	col.RecordPageRead()
-	col.RecordPageWrite()
-	col.RecordPageEvict()
-	col.RecordWALFrameWritten()
-	col.RecordWALFrameWritten()
-	col.RecordWALFrameWritten()
-	col.RecordWALFrameReplayed()
-	col.RecordTxCommitted()
-	col.RecordTxAborted()
-	col.IncActiveTx()
-	col.IncActiveTx()
-	col.DecActiveTx()
-	col.RecordLockConflict()
-	col.RecordBTreeSplit()
-	col.RecordError()
+	c.OnPoolHit()
+	c.OnPoolHit()
+	c.OnPoolMiss()
+	c.OnPageEvict()
+	c.OnPageFlush()
+	c.OnFlushRefusal()
+	c.RecordWALFrameWritten()
+	c.RecordWALFrameReplayed(3)
+	c.RecordTxCommitted()
+	c.RecordTxAborted()
+	c.IncActiveTx()
+	c.IncActiveTx()
+	c.DecActiveTx()
+	c.RecordGateBusy()
+	c.RecordError()
 
-	snap := col.Snapshot()
+	// The full registry in its declared order: names, kinds, and values must
+	// all match exactly, so the virtual table and any Go consumer observe the
+	// same stable contract.
+	want := []Metric{
+		{Name: "pool_hits_total", Value: 2, Kind: KindCounter},
+		{Name: "pool_misses_total", Value: 1, Kind: KindCounter},
+		{Name: "pages_evicted_total", Value: 1, Kind: KindCounter},
+		{Name: "pages_flushed_total", Value: 1, Kind: KindCounter},
+		{Name: "flush_refusals_total", Value: 1, Kind: KindCounter},
+		{Name: "wal_frames_written_total", Value: 1, Kind: KindCounter},
+		{Name: "wal_frames_replayed_total", Value: 3, Kind: KindCounter},
+		{Name: "tx_committed_total", Value: 1, Kind: KindCounter},
+		{Name: "tx_aborted_total", Value: 1, Kind: KindCounter},
+		{Name: "tx_active", Value: 1, Kind: KindGauge},
+		{Name: "gate_busy_total", Value: 1, Kind: KindCounter},
+		{Name: "errors_total", Value: 1, Kind: KindCounter},
+	}
 
-	if snap.PagesReadTotal != 2 {
-		t.Errorf("PagesReadTotal got %d, want 2", snap.PagesReadTotal)
-	}
-	if snap.PagesWrittenTotal != 1 {
-		t.Errorf("PagesWrittenTotal got %d, want 1", snap.PagesWrittenTotal)
-	}
-	if snap.PagesEvictedTotal != 1 {
-		t.Errorf("PagesEvictedTotal got %d, want 1", snap.PagesEvictedTotal)
-	}
-	if snap.WALFramesWrittenTotal != 3 {
-		t.Errorf("WALFramesWrittenTotal got %d, want 3", snap.WALFramesWrittenTotal)
-	}
-	if snap.WALFramesReplayedTotal != 1 {
-		t.Errorf("WALFramesReplayedTotal got %d, want 1", snap.WALFramesReplayedTotal)
-	}
-	if snap.TransactionsCommittedTotal != 1 {
-		t.Errorf("TransactionsCommittedTotal got %d, want 1", snap.TransactionsCommittedTotal)
-	}
-	if snap.TransactionsAbortedTotal != 1 {
-		t.Errorf("TransactionsAbortedTotal got %d, want 1", snap.TransactionsAbortedTotal)
-	}
-	if snap.TransactionsActive != 1 {
-		t.Errorf("TransactionsActive got %d, want 1", snap.TransactionsActive)
-	}
-	if snap.LockConflictsTotal != 1 {
-		t.Errorf("LockConflictsTotal got %d, want 1", snap.LockConflictsTotal)
-	}
-	if snap.BTreeNodeSplitsTotal != 1 {
-		t.Errorf("BTreeNodeSplitsTotal got %d, want 1", snap.BTreeNodeSplitsTotal)
-	}
-	if snap.ErrorsTotal != 1 {
-		t.Errorf("ErrorsTotal got %d, want 1", snap.ErrorsTotal)
-	}
-	if snap.GoroutinesActive == 0 {
-		t.Errorf("GoroutinesActive should be > 0, got %d", snap.GoroutinesActive)
+	snap := c.Snapshot()
+	if !reflect.DeepEqual(snap, want) {
+		t.Fatalf("snapshot mismatch:\n got: %+v\nwant: %+v", snap, want)
 	}
 }
 
-func TestTelemetryReset(t *testing.T) {
-	col := NewCollector()
+func TestSnapshot_EmptyCollectorReportsZeroes(t *testing.T) {
+	c := NewCollector()
 
-	col.RecordPageRead()
-	col.RecordPageWrite()
-	col.RecordError()
-
-	if snap := col.Snapshot(); snap.PagesReadTotal != 1 {
-		t.Fatalf("expected 1 page read before reset, got %d", snap.PagesReadTotal)
+	snap := c.Snapshot()
+	if len(snap) == 0 {
+		t.Fatal("snapshot of a fresh collector is empty; the registry must always report every metric")
 	}
-
-	col.Reset()
-
-	snap := col.Snapshot()
-	if snap.PagesReadTotal != 0 || snap.PagesWrittenTotal != 0 || snap.ErrorsTotal != 0 {
-		t.Errorf("expected all counters 0 after reset, got %+v", snap)
+	for _, m := range snap {
+		if m.Value != 0 {
+			t.Errorf("fresh collector metric %q = %d, want 0", m.Name, m.Value)
+		}
+		if m.Kind != KindCounter && m.Kind != KindGauge {
+			t.Errorf("metric %q has unknown kind %q", m.Name, m.Kind)
+		}
 	}
 }
 
-func TestTelemetryConcurrentAccess(t *testing.T) {
-	col := NewCollector()
-	const goroutines = 10
-	const iterations = 500
+func TestNilCollector_IsDisabled(t *testing.T) {
+	var c *Collector
 
+	// Every recorder must tolerate a nil receiver: a disabled collector is
+	// expressed as a nil pointer, not a build tag.
+	c.OnPoolHit()
+	c.OnPoolMiss()
+	c.OnPageEvict()
+	c.OnPageFlush()
+	c.OnFlushRefusal()
+	c.RecordWALFrameWritten()
+	c.RecordWALFrameReplayed(2)
+	c.RecordTxCommitted()
+	c.RecordTxAborted()
+	c.IncActiveTx()
+	c.DecActiveTx()
+	c.RecordGateBusy()
+	c.RecordError()
+
+	if snap := c.Snapshot(); snap != nil {
+		t.Fatalf("nil collector snapshot = %+v, want nil", snap)
+	}
+}
+
+func TestCollector_ConcurrentRecordingIsExact(t *testing.T) {
+	const goroutines = 8
+	const iterations = 1000
+
+	c := NewCollector()
 	var wg sync.WaitGroup
 	for range goroutines {
-		wg.Go(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for range iterations {
-				col.RecordPageRead()
-				col.RecordPageWrite()
-				col.RecordWALFrameWritten()
-				col.IncActiveTx()
-				col.DecActiveTx()
-				_ = col.Snapshot()
+				c.OnPoolHit()
+				c.RecordWALFrameWritten()
+				c.RecordTxCommitted()
+				c.IncActiveTx()
+				c.DecActiveTx()
 			}
-		})
+		}()
 	}
 	wg.Wait()
 
-	snap := col.Snapshot()
-	if snap.PagesReadTotal != uint64(goroutines*iterations) {
-		t.Errorf("PagesReadTotal got %d, want %d", snap.PagesReadTotal, goroutines*iterations)
+	want := int64(goroutines * iterations)
+	snap := c.Snapshot()
+	for _, name := range []string{"pool_hits_total", "wal_frames_written_total", "tx_committed_total"} {
+		if got := metricByName(t, snap, name).Value; got != want {
+			t.Errorf("%s = %d, want %d", name, got, want)
+		}
 	}
-	if snap.TransactionsActive != 0 {
-		t.Errorf("TransactionsActive got %d, want 0", snap.TransactionsActive)
+	if got := metricByName(t, snap, "tx_active").Value; got != 0 {
+		t.Errorf("tx_active = %d after balanced inc/dec, want 0", got)
 	}
 }
 
-func TestStructuredLogging(t *testing.T) {
-	var buf bytes.Buffer
+func TestRecordWALFrameReplayed_ZeroAndNegativeAreNoOp(t *testing.T) {
+	c := NewCollector()
 
-	// 1. Writer-based logger
-	logger := NewLogger(&buf)
-	logger.Info("database started", "version", 1)
-	logger.Debug("page read", "page_id", 5)
+	c.RecordWALFrameReplayed(0)
+	c.RecordWALFrameReplayed(-5)
 
-	out := buf.String()
-	if !strings.Contains(out, "database started") || !strings.Contains(out, "version=1") {
-		t.Errorf("expected log output, got: %s", out)
+	if got := metricByName(t, c.Snapshot(), "wal_frames_replayed_total").Value; got != 0 {
+		t.Errorf("wal_frames_replayed_total = %d after zero/negative counts, want 0", got)
 	}
-
-	// 2. slog.Logger
-	buf.Reset()
-	slogHandler := slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})
-	slogLogger := slog.New(slogHandler)
-	wrapped := NewLogger(slogLogger)
-	wrapped.Info("checkpoint completed", "lsn", 1000)
-
-	out2 := buf.String()
-	if !strings.Contains(out2, "checkpoint completed") || !strings.Contains(out2, "lsn=1000") {
-		t.Errorf("expected slog output, got: %s", out2)
-	}
-
-	// 3. Silent logger (nil)
-	silent := NewLogger(nil)
-	silent.Info("nothing will happen")
-	silent.Debug("nothing will happen")
-	silent.Error("nothing will happen")
 }

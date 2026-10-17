@@ -138,7 +138,7 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 	cat := catalog.NewCatalog()
 	provider := table.NewVirtualScanner(cat)
-	input := `from information_schema.telemetry | filter metric_name == "pages_read_total" | select { value }`
+	input := `from information_schema.telemetry | filter metric_name == "pool_hits_total" | select { value }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
 

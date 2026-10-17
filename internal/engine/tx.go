@@ -130,6 +130,7 @@ func (tx *Tx) Commit() error {
 	// and the pool may flush or evict them again.
 	tx.unpinPages()
 	tx.db.activeTxs.Add(-1)
+	tx.db.metrics.DecActiveTx()
 	if tx.holdsGate {
 		tx.db.gate.mu.Unlock()
 		tx.holdsGate = false
@@ -163,6 +164,7 @@ func (tx *Tx) Rollback() error {
 
 	tx.unpinPages()
 	tx.db.activeTxs.Add(-1)
+	tx.db.metrics.DecActiveTx()
 	if tx.holdsGate {
 		tx.db.gate.mu.Unlock()
 		tx.holdsGate = false
@@ -204,6 +206,7 @@ func (db *Database) beginTxWithID(txID uint32) *Tx {
 		done:      make(chan struct{}),
 	}
 	db.activeTxs.Add(1)
+	db.metrics.IncActiveTx()
 	return tx
 }
 

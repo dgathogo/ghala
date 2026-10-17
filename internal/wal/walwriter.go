@@ -26,6 +26,19 @@ var walBufferPool = sync.Pool{
 // ErrWALClosed indicates an operation was attempted on a closed WAL writer.
 var ErrWALClosed = errors.New("WAL writer is closed")
 
+// WriterHooks carries the callbacks a Writer invokes after each successful
+// durable log event. The writer is the single choke point for frame appends
+// and commit/abort marks, so hooking it observes every transaction outcome
+// regardless of which package issued the call. Nil callbacks report nothing.
+type WriterHooks struct {
+	// FrameAppended fires after one frame is successfully appended.
+	FrameAppended func()
+	// Committed fires after a commit mark is written and fsynced.
+	Committed func()
+	// Aborted fires after an abort mark is written.
+	Aborted func()
+}
+
 // Writer appends WAL frames to a companion `<dbname>.wal` file and enforces the
 // durability guarantee: a transaction is committed if and only if a Commit Mark (FrameTypeCommitMark)
 // frame is written and flushed with fsync.
@@ -36,6 +49,7 @@ type Writer struct {
 	durable uint32 // highest LSN known to be fsynced
 	offset  int64
 	closed  bool
+	hooks   WriterHooks
 }
 
 // OpenWriter opens or creates a WAL file for append-only frame writes.
@@ -87,6 +101,14 @@ func OpenWriter(path string) (*Writer, error) {
 	w.durable = w.lsn
 
 	return w, nil
+}
+
+// SetHooks installs the writer's durable-event callbacks. It must be called
+// before the writer is used; a zero WriterHooks reports nothing.
+func (w *Writer) SetHooks(hooks WriterHooks) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hooks = hooks
 }
 
 // LSN returns the current frame sequence number (number of frames appended).
@@ -148,6 +170,9 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 	}
 
 	w.offset += int64(total)
+	if w.hooks.FrameAppended != nil {
+		w.hooks.FrameAppended()
+	}
 	return w.lsn, nil
 }
 
@@ -201,6 +226,9 @@ func (w *Writer) Commit(txID uint32) error {
 	}
 	w.durable = w.lsn
 
+	if w.hooks.Committed != nil {
+		w.hooks.Committed()
+	}
 	return nil
 }
 
@@ -229,6 +257,9 @@ func (w *Writer) Abort(txID uint32) error {
 	}
 
 	w.offset += int64(WALFrameHeaderSize)
+	if w.hooks.Aborted != nil {
+		w.hooks.Aborted()
+	}
 	return nil
 }
 

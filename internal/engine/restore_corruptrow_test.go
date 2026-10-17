@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // Contract: a row that fails decode during heap restore is skipped, not fatal —
@@ -60,7 +59,6 @@ func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 	if err := os.Remove(dbPath + ".wal"); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("remove wal failed: %v", err)
 	}
-	telemetry.Default.Reset()
 	db2, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("reopen with corrupt row failed: %v", err)
@@ -74,7 +72,7 @@ func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 	if plain.RowCount() != 0 {
 		t.Fatalf("expected corrupt row to be skipped, got %d rows", plain.RowCount())
 	}
-	if snap := telemetry.Default.Snapshot(); snap.ErrorsTotal < 1 {
-		t.Fatalf("expected corrupt-row skip to be counted, ErrorsTotal=%d", snap.ErrorsTotal)
+	if got := metricValue(t, db2.Metrics(), "errors_total"); got < 1 {
+		t.Fatalf("expected corrupt-row skip to be counted, errors_total=%d", got)
 	}
 }

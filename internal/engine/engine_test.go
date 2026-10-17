@@ -72,10 +72,11 @@ func TestEngineLifecycle(t *testing.T) {
 		t.Fatalf("expected EOF, got %v", err)
 	}
 
-	// 4. Telemetry
-	snap := db.Snapshot()
-	_ = snap.PagesReadTotal
-	db.ResetTelemetry()
+	// 4. Telemetry: the database owns an independent collector whose registry
+	// always reports the full metric set.
+	if metrics := db.Metrics(); len(metrics) == 0 {
+		t.Fatal("db.Metrics returned no metrics; the registry must always report every metric")
+	}
 }
 
 func TestEngineTransactionRollback(t *testing.T) {

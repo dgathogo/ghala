@@ -25,6 +25,24 @@ var (
 	ErrPageResident = errors.New("buffer: page is already resident in the pool")
 )
 
+// Observer receives buffer pool lifecycle events. It is the pool's entire
+// observable surface: hit/miss accounting, eviction, write-back, and
+// durability refusals. Implementations must be safe for concurrent use; the
+// pool invokes the observer while holding its own lock, so implementations
+// must not call back into the pool.
+type Observer interface {
+	// OnPoolHit reports a page fetch served from a resident frame.
+	OnPoolHit()
+	// OnPoolMiss reports a page fetch that required storage I/O.
+	OnPoolMiss()
+	// OnPageEvict reports a resident frame evicted from the pool.
+	OnPageEvict()
+	// OnPageFlush reports a dirty frame successfully written to storage.
+	OnPageFlush()
+	// OnFlushRefusal reports a dirty frame the durability tripwire held back.
+	OnFlushRefusal()
+}
+
 // Pool is a fixed-capacity buffer pool caching page-sized frames over a
 // storage.IO backend. It is the single owner of frame pin counts and dirty
 // state; all operations are serialized by an internal mutex.
@@ -42,6 +60,7 @@ type Pool struct {
 	freeFrames []FrameID
 	nextPage   page.ID
 	durableLSN func() uint32
+	obs        Observer
 }
 
 // NewPool creates a buffer pool with the given number of frames over io. The
@@ -73,6 +92,14 @@ func NewPool(io storage.IO, capacity int) (*Pool, error) {
 		p.freeFrames = append(p.freeFrames, FrameID(i))
 	}
 	return p, nil
+}
+
+// SetObserver installs the pool's event observer. It must be called before
+// the pool is used; passing nil disables reporting.
+func (p *Pool) SetObserver(obs Observer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.obs = obs
 }
 
 // SetDurableLSNProvider installs a callback returning the highest log sequence
@@ -122,7 +149,13 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 		f := p.frames[fid]
 		f.Pin()
 		p.replacer.Pin(fid)
+		if p.obs != nil {
+			p.obs.OnPoolHit()
+		}
 		return f, nil
+	}
+	if p.obs != nil {
+		p.obs.OnPoolMiss()
 	}
 
 	fid, err := p.acquireFrame()
@@ -187,6 +220,23 @@ func (p *Pool) FlushAll() error {
 
 	for _, fid := range p.pageTable {
 		if err := p.flushFrame(p.frames[fid]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FlushAllDurable writes every resident dirty frame whose WAL record is
+// durable, skipping frames the durability tripwire refuses instead of
+// failing. It is the sweep an administrative flush wants: write everything
+// safely writable, hold back the rest. Storage errors other than a tripwire
+// refusal still abort the sweep.
+func (p *Pool) FlushAllDurable() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, fid := range p.pageTable {
+		if err := p.flushFrame(p.frames[fid]); err != nil && !errors.Is(err, ErrWALNotDurable) {
 			return err
 		}
 	}
@@ -303,6 +353,9 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 	}
 	delete(p.pageTable, f.PageID())
 	f.Reset()
+	if p.obs != nil {
+		p.obs.OnPageEvict()
+	}
 	return victim, nil
 }
 
@@ -320,6 +373,9 @@ func (p *Pool) flushFrame(f *Frame) error {
 		// the frame's WAL record is not fsynced. Both must stay in the pool
 		// until the WAL covers them.
 		if lsn := f.LSN(); lsn == 0 || lsn > p.durableLSN() {
+			if p.obs != nil {
+				p.obs.OnFlushRefusal()
+			}
 			return ErrWALNotDurable
 		}
 	}
@@ -327,5 +383,8 @@ func (p *Pool) flushFrame(f *Frame) error {
 		return err
 	}
 	f.SetDirty(false)
+	if p.obs != nil {
+		p.obs.OnPageFlush()
+	}
 	return nil
 }

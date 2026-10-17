@@ -15,13 +15,16 @@ import (
 type VirtualScanner struct {
 	cat *catalog.Catalog
 
+	// metrics feeds the information_schema.telemetry view. Nil means no
+	// collector is attached and the view renders no rows.
+	metrics *telemetry.Collector
+
 	// Cache for information schema views to reduce allocations
 	mu              sync.RWMutex
 	tablesCache     *Table
 	columnsCache    *Table
 	attributesCache *Table
 	enumsCache      *Table
-	telemetryCache  *Table
 }
 
 // NewVirtualScanner creates a table.Provider backed by a catalog.Catalog.
@@ -29,6 +32,15 @@ func NewVirtualScanner(cat *catalog.Catalog) *VirtualScanner {
 	return &VirtualScanner{
 		cat: cat,
 	}
+}
+
+// SetMetrics attaches the collector the information_schema.telemetry view
+// renders. It must be called before the view is queried; passing nil empties
+// the view.
+func (p *VirtualScanner) SetMetrics(c *telemetry.Collector) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.metrics = c
 }
 
 // GetTable returns a table for user tables or virtual information_schema tables.
@@ -250,22 +262,14 @@ func (p *VirtualScanner) buildEnumsTable() *Table {
 
 func (p *VirtualScanner) buildTelemetryTable() *Table {
 	schema := []string{"metric_name", "value", "metric_type"}
-	snap := telemetry.Default.Snapshot()
 
-	rows := [][]any{
-		{"pages_read_total", safeInt64(snap.PagesReadTotal), "counter"},
-		{"pages_written_total", safeInt64(snap.PagesWrittenTotal), "counter"},
-		{"pages_evicted_total", safeInt64(snap.PagesEvictedTotal), "counter"},
-		{"wal_frames_written_total", safeInt64(snap.WALFramesWrittenTotal), "counter"},
-		{"wal_frames_replayed_total", safeInt64(snap.WALFramesReplayedTotal), "counter"},
-		{"transactions_committed_total", safeInt64(snap.TransactionsCommittedTotal), "counter"},
-		{"transactions_aborted_total", safeInt64(snap.TransactionsAbortedTotal), "counter"},
-		{"transactions_active", int64(snap.TransactionsActive), "gauge"},
-		{"lock_conflicts_total", safeInt64(snap.LockConflictsTotal), "counter"},
-		{"btree_node_splits_total", safeInt64(snap.BTreeNodeSplitsTotal), "counter"},
-		{"errors_total", safeInt64(snap.ErrorsTotal), "counter"},
-		{"gc_allocations_bytes", safeInt64(snap.GCAllocationsBytes), "gauge"},
-		{"goroutines_active", int64(snap.GoroutinesActive), "gauge"},
+	// Rendered from the collector's registry on every query: metric values
+	// change between reads, so this view is never cached.
+	var rows [][]any
+	if p.metrics != nil {
+		for _, m := range p.metrics.Snapshot() {
+			rows = append(rows, []any{m.Name, m.Value, string(m.Kind)})
+		}
 	}
 
 	return NewVirtualTable(schema, rows)
@@ -349,28 +353,10 @@ func (p *VirtualScanner) getEnumsView() *Table {
 
 func (p *VirtualScanner) getTelemetryView() *Table {
 	p.mu.RLock()
-	cached := p.telemetryCache
-	p.mu.RUnlock()
+	defer p.mu.RUnlock()
 
-	if cached != nil {
-		return cached
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// Double-check after acquiring write lock
-	if p.telemetryCache != nil {
-		return p.telemetryCache
-	}
-	p.telemetryCache = p.buildTelemetryTable()
-	return p.telemetryCache
-}
-
-func safeInt64(u uint64) int64 {
-	if u > 9_223_372_036_854_775_807 {
-		return 9_223_372_036_854_775_807
-	}
-	return int64(u)
+	// Built fresh on every query: metric values change between reads.
+	return p.buildTelemetryTable()
 }
 
 func typeIDToString(typeID encoding.TypeID) string {

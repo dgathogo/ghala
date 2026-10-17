@@ -9,6 +9,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // Tests ANSI information_schema Virtual Tables:
@@ -305,11 +306,17 @@ sort { value_index }
 func TestInformationSchemaTelemetry(t *testing.T) {
 	cat := setupTestCatalogWithTables(t)
 	provider := table.NewVirtualScanner(cat)
+	metrics := telemetry.NewCollector()
+	metrics.OnPoolHit()
+	metrics.OnPoolHit()
+	metrics.OnPoolMiss()
+	metrics.IncActiveTx()
+	provider.SetMetrics(metrics)
 
 	input := `
 from information_schema.telemetry
-filter metric_name == "pages_read_total" || metric_name == "goroutines_active"
-select { metric_name, metric_type }
+filter metric_name == "pool_hits_total" || metric_name == "tx_active"
+select { metric_name, metric_type, value }
 sort { metric_name }
 `
 	plan := mustPlan(t, input, provider, nil, nil)
@@ -320,8 +327,12 @@ sort { metric_name }
 	}
 	defer func() { _ = plan.Close() }()
 
-	var metricNames []string
-	var metricTypes []string
+	type metricRow struct {
+		name string
+		kind string
+		val  int64
+	}
+	var rows []metricRow
 	for {
 		tuple, err := plan.Next(ctx)
 		if errors.Is(err, io.EOF) || tuple == nil {
@@ -330,18 +341,21 @@ sort { metric_name }
 		if err != nil {
 			t.Fatalf("next error: %v", err)
 		}
-		metricNames = append(metricNames, tuple.Values[0].(string))
-		metricTypes = append(metricTypes, tuple.Values[1].(string))
+		rows = append(rows, metricRow{
+			name: tuple.Values[0].(string),
+			kind: tuple.Values[1].(string),
+			val:  tuple.Values[2].(int64),
+		})
 	}
 
-	if len(metricNames) != 2 {
-		t.Fatalf("expected 2 metrics, got %d (%v)", len(metricNames), metricNames)
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 metrics, got %d (%v)", len(rows), rows)
 	}
-	if metricNames[0] != "goroutines_active" || metricTypes[0] != "gauge" {
-		t.Errorf("metric 0 mismatch: %s, %s", metricNames[0], metricTypes[0])
+	if rows[0].name != "pool_hits_total" || rows[0].kind != "counter" || rows[0].val != 2 {
+		t.Errorf("metric 0 mismatch: %+v", rows[0])
 	}
-	if metricNames[1] != "pages_read_total" || metricTypes[1] != "counter" {
-		t.Errorf("metric 1 mismatch: %s, %s", metricNames[1], metricTypes[1])
+	if rows[1].name != "tx_active" || rows[1].kind != "gauge" || rows[1].val != 1 {
+		t.Errorf("metric 1 mismatch: %+v", rows[1])
 	}
 }
 

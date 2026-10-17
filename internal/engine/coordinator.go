@@ -8,7 +8,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/stmt"
 	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
 // cachedPipeline couples a compiled pipeline with the catalog epoch it was
@@ -411,7 +410,7 @@ func (db *Database) executeSingleStmt(
 			undo := append([]table.RowUndo(nil), dml.Undo...)
 			currentTx.onRollback = append(currentTx.onRollback, func() {
 				if err := tbl.UndoRows(undo); err != nil {
-					telemetry.Default.RecordError()
+					db.metrics.RecordError()
 				}
 			})
 		}
@@ -432,6 +431,18 @@ func (db *Database) executeSingleStmt(
 		case "flush":
 			db.mu.Lock()
 			defer db.mu.Unlock()
+			// Flush writes every dirty page whose WAL frame is durable and
+			// fsyncs the base file, without truncating the log (that is
+			// checkpoint's job). Pages an open transaction holds back are
+			// skipped by the durability tripwire and counted as refusals.
+			if db.pool != nil {
+				if err := db.pool.FlushAllDurable(); err != nil {
+					return 0, err
+				}
+			}
+			if db.fm != nil {
+				return 0, db.fm.Sync()
+			}
 			return 0, nil
 
 		case "begin":
