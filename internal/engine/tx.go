@@ -172,13 +172,19 @@ func (tx *Tx) Rollback() error {
 	return nil
 }
 
-// Exec executes a mutation query inside this transaction.
+// Exec executes a mutation query inside this transaction. tx.mu is not held
+// across statement execution: the database gate and db.mu serialize the
+// statements physically, and the transaction's ended state is observable
+// lock-free through done. A transaction is used by one goroutine at a time,
+// as in database/sql.
 func (tx *Tx) Exec(ctx context.Context, query string, params ...any) (int64, error) {
-	tx.mu.Lock()
-	defer tx.mu.Unlock()
-
-	if tx.closed {
-		return 0, ErrTxClosed
+	if tx.IsClosed() {
+		// The transaction ended (its own DDL's implicit commit, or an explicit
+		// Commit/Rollback): heal to autocommit rather than fail, matching the
+		// session behavior. Statements must never run inside a dead
+		// transaction, whose frames would never be committed.
+		var nilTx *Tx
+		return tx.db.ExecStatements(ctx, &nilTx, query, params)
 	}
 	current := tx
 	return tx.db.ExecStatements(ctx, &current, query, params)

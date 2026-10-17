@@ -71,7 +71,9 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 	}
 }
 
-func TestOrphans_RollbackDoesNotReusePage(t *testing.T) {
+// DDL auto-commits, so a created table's root page is committed state: the
+// monotonic watermark guarantees a later table never reuses it.
+func TestOrphans_WatermarkNeverReusesPages(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "rollback.zdb")
 	ctx := context.Background()
@@ -82,22 +84,15 @@ func TestOrphans_RollbackDoesNotReusePage(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	tx, err := db.BeginTx(ctx)
-	if err != nil {
-		t.Fatalf("begin failed: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `create table t1 { id = int primary_key }`); err != nil {
+	if _, err := db.Exec(ctx, `create table t1 { id = int primary_key }`); err != nil {
 		t.Fatalf("create t1 failed: %v", err)
 	}
 	t1, err := db.provider.GetPhysical("t1")
 	if err != nil {
-		t.Fatalf("t1 missing before rollback: %v", err)
+		t.Fatalf("t1 missing: %v", err)
 	}
 	t1Page := t1.RootPageID()
 
-	if err := tx.Rollback(); err != nil {
-		t.Fatalf("rollback failed: %v", err)
-	}
 	if _, err := db.Exec(ctx, `create table t2 { id = int primary_key }`); err != nil {
 		t.Fatalf("create t2 failed: %v", err)
 	}
@@ -107,7 +102,7 @@ func TestOrphans_RollbackDoesNotReusePage(t *testing.T) {
 	}
 
 	if t2.RootPageID() <= t1Page {
-		t.Fatalf("page reused after rollback: t1 page %d, t2 page %d", t1Page, t2.RootPageID())
+		t.Fatalf("page reused across creates: t1 page %d, t2 page %d", t1Page, t2.RootPageID())
 	}
 }
 

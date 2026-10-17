@@ -12,9 +12,7 @@ import (
 //  1. Mutates in-memory catalog descriptors.
 //  2. Serializes modified catalog heap pages (SysTablesPageID, SysColumnsPageID).
 //  3. Appends Page Write frames (wal.FrameTypePageWrite) to the WAL.
-//  4. Appends a Commit Mark (wal.FrameTypeCommitMark) and fsyncs the WAL for durability — unless
-//     deferCommit is set, in which case the enclosing transaction's own Commit/Rollback
-//     writes the terminal mark and in-place page flushes are deferred with it.
+//  4. Appends a Commit Mark (wal.FrameTypeCommitMark) and fsyncs the WAL for durability.
 //  5. Opportunistically flushes modified pages to main database storage if io is non-nil.
 func (c *Catalog) AddTableDDL(
 	w *wal.Writer,
@@ -23,7 +21,6 @@ func (c *Catalog) AddTableDDL(
 	name string,
 	rootPageID uint32,
 	cols []ColumnDef,
-	deferCommit bool,
 ) (*TableSchema, error) {
 	tbl, err := c.AddTable(name, rootPageID, cols)
 	if err != nil {
@@ -52,12 +49,6 @@ func (c *Catalog) AddTableDDL(
 		return nil, err
 	}
 	p3.SetPageLSN(lsn3)
-
-	// Inside an explicit transaction the terminal commit mark and in-place
-	// flushes belong to the transaction's own Commit/Rollback.
-	if deferCommit {
-		return tbl, nil
-	}
 
 	// Commit transaction with fsync in WAL
 	if err := w.Commit(txID); err != nil {

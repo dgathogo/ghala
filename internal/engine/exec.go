@@ -220,12 +220,50 @@ func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query str
 	return totalAffected, nil
 }
 
+// isDDLStatement reports whether the statement is data definition. DDL
+// auto-commits (Plan §3.3): it never runs inside a transaction.
+func isDDLStatement(stmt prql.Statement) bool {
+	switch stmt.(type) {
+	case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
+		*prql.CreateIndexStmt, *prql.DropStmt:
+		return true
+	}
+	return false
+}
+
 func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params []any) (int64, error) {
 	txID := db.nextTxID.Add(1)
 	var currentTx *Tx
 	if activeTx != nil && *activeTx != nil {
 		currentTx = *activeTx
 		txID = currentTx.txID
+	}
+
+	// DDL auto-commits: a DDL statement inside an open transaction implicitly
+	// commits the transaction first, then runs as its own autocommit
+	// statement. The transaction's earlier work becomes durable before the
+	// DDL executes; a failed DDL leaves that work committed and the session
+	// back in autocommit. DDL is never staged, overlaid, or rolled back.
+	if currentTx != nil && isDDLStatement(stmt) {
+		if err := currentTx.Commit(); err != nil {
+			return 0, err
+		}
+		if activeTx != nil {
+			*activeTx = nil
+		}
+		currentTx = nil
+		txID = db.nextTxID.Add(1)
+	}
+
+	// A transaction that ended mid-script (its own DDL's implicit commit, or a
+	// concurrent Commit) must not silently execute further statements inside
+	// itself: heal to autocommit instead.
+	if currentTx != nil && currentTx.IsClosed() {
+		if activeTx != nil {
+			*activeTx = nil
+		}
+		currentTx = nil
+		txID = db.nextTxID.Add(1)
 	}
 
 	// A statement inside a transaction invalidates the transaction's open read
@@ -264,37 +302,13 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		if currentTx != nil {
-			catSnap := db.cat.Snapshot()
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				db.mu.Lock()
-				defer db.mu.Unlock()
-				db.cat.Restore(catSnap)
-				db.provider.mu.Lock()
-				delete(db.provider.tables, s.Name)
-				db.provider.mu.Unlock()
-			})
-		}
-
-		ddl := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
-		ddl.NextPageID = db.allocateUserPage
-		ddl.DeferCommit = currentTx != nil
-		if err := ddl.Execute(s); err != nil {
+		dll := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+		dll.NextPageID = db.allocateUserPage
+		if err := dll.Execute(s); err != nil {
 			return 0, err
 		}
-		// Inside a transaction the in-place catalog save is deferred with the
-		// commit: a rollback must leave the main file at its pre-statement state.
-		if db.fm != nil && currentTx == nil {
+		if db.fm != nil {
 			_ = db.cat.Save(db.fm)
-		}
-
-		// Pages allocated by this DDL are deferred to the orphan registry if
-		// the transaction rolls back; the watermark itself never rolls back.
-		if currentTx != nil && len(ddl.AllocatedPages) > 0 {
-			allocated := append([]uint32(nil), ddl.AllocatedPages...)
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				db.orphans.Orphan(allocated...)
-			})
 		}
 
 		cols := make([]string, len(s.Columns))
@@ -337,40 +351,6 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		if currentTx != nil {
-			catSnap := db.cat.Snapshot()
-			var droppedRoot uint32
-			var droppedIndexPages []uint32
-			if drop, ok := s.(*prql.DropStmt); ok && drop.Kind == "table" {
-				if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
-					droppedRoot = tbl.RootPageID
-				}
-			}
-			if ci, ok := s.(*prql.CreateIndexStmt); ok {
-				idxName := ci.Name
-				tblName := ci.Table
-				currentTx.onRollback = append(currentTx.onRollback, func() {
-					db.mu.Lock()
-					defer db.mu.Unlock()
-					db.cat.Restore(catSnap)
-					if tdata, err := db.provider.GetPhysical(tblName); err == nil && tdata != nil {
-						_, _ = tdata.DropIndex(idxName)
-					}
-				})
-			}
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				db.mu.Lock()
-				defer db.mu.Unlock()
-				db.cat.Restore(catSnap)
-				if droppedRoot != 0 {
-					db.orphans.Release(droppedRoot)
-				}
-				for _, pg := range droppedIndexPages {
-					db.orphans.Release(pg)
-				}
-			})
-		}
-
 		droppedPage := uint32(0)
 		var droppedName string
 		if drop, ok := s.(*prql.DropStmt); ok && drop.Kind == "table" {
@@ -381,31 +361,15 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		}
 		dropDDL := exec.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		dropDDL.Provider = db.provider
-		dropDDL.DeferCommit = currentTx != nil
 		dropDDL.NextPageID = db.allocateUserPage
 		if err := dropDDL.Execute(s); err != nil {
 			return 0, err
 		}
 		if len(dropDDL.DroppedIndexPages) > 0 {
-			if currentTx != nil {
-				pages := append([]uint32(nil), dropDDL.DroppedIndexPages...)
-				currentTx.onCommit = append(currentTx.onCommit, func() {
-					db.orphans.Orphan(pages...)
-				})
-			} else {
-				db.orphans.Orphan(dropDDL.DroppedIndexPages...)
-			}
+			db.orphans.Orphan(dropDDL.DroppedIndexPages...)
 		}
 		if droppedPage != 0 {
-			if currentTx != nil {
-				// The page becomes reclaimable only if the drop commits; a
-				// mid-transaction checkpoint must never zero it.
-				currentTx.onCommit = append(currentTx.onCommit, func() {
-					db.orphans.Orphan(droppedPage)
-				})
-			} else {
-				db.orphans.Orphan(droppedPage)
-			}
+			db.orphans.Orphan(droppedPage)
 			// Evict the dropped table from the runtime provider so it stops
 			// serving queries and its heap image is not flushed over the
 			// sweep at close.

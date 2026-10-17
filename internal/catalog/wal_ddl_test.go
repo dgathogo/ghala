@@ -49,7 +49,7 @@ func TestCatalogWAL_AddTableCommittedAndPersisted(t *testing.T) {
 	tbl, err := cat.AddTableDDL(w, fm, txID, "customers", 20, []ColumnDef{
 		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("AddTableDDL failed: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestCatalogWAL_CrashRecoveryReplaysCommittedDDL(t *testing.T) {
 	_, err = cat.AddTableDDL(w, nil, txID, "audit_log", 30, []ColumnDef{
 		{Name: "event_id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "action", TypeID: encoding.TypeVarchar, IsNullable: false},
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("AddTableDDL with nil io failed: %v", err)
 	}

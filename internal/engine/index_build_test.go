@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -219,7 +220,8 @@ func TestIndexBuild_Transactional(t *testing.T) {
 		t.Fatalf("insert failed: %v", err)
 	}
 
-	// Rolled-back build leaves no index.
+	// A create-index inside a transaction auto-commits: the index is registered
+	// and enforcing immediately, and a later Rollback finds the transaction closed.
 	tx, err := db.BeginTx(ctx)
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
@@ -227,32 +229,20 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	if _, err := tx.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
 		t.Fatalf("create index in tx failed: %v", err)
 	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatalf("rollback failed: %v", err)
+	if err := tx.Rollback(); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("rollback after in-tx create index = %v, want ErrTxClosed", err)
 	}
 	users, _ := db.provider.GetTable("users")
-	if users.IndexTree("idx_email") != nil {
-		t.Fatal("rolled-back index still registered at runtime")
+	if users.IndexTree("idx_email") == nil {
+		t.Fatal("auto-committed index not registered at runtime")
 	}
-	if _, err := db.Exec(ctx, `insert users [ { id: 2, email: "a@x" } ]`); err != nil {
-		t.Fatalf("rolled-back index still enforcing: %v", err)
-	}
-	// Remove the duplicate so the committed unique build below can succeed.
-	if _, err := db.Exec(ctx, `from users | filter id == 2 | delete`); err != nil {
-		t.Fatalf("cleanup delete failed: %v", err)
+	// The unique index enforces immediately: a duplicate email is rejected.
+	_, dupErr := db.Exec(ctx, `insert users [ { id: 2, email: "a@x" } ]`)
+	if !errors.Is(dupErr, exec.ErrConstraintViolation) {
+		t.Fatalf("duplicate insert under auto-committed index = %v, want constraint violation", dupErr)
 	}
 
-	// Committed build persists across reopen.
-	tx2, err := db.BeginTx(ctx)
-	if err != nil {
-		t.Fatalf("begin 2 failed: %v", err)
-	}
-	if _, err := tx2.Exec(ctx, `create unique index idx_email on users { email }`); err != nil {
-		t.Fatalf("create index in tx 2 failed: %v", err)
-	}
-	if err := tx2.Commit(); err != nil {
-		t.Fatalf("commit failed: %v", err)
-	}
+	// The auto-committed build persists across reopen and still enforces.
 	if err := db.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
@@ -509,7 +499,8 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 			payloadStart := offset + wal.WALFrameHeaderSize
 			payloadEnd := payloadStart + int(frame.PayloadLength())
 			lastFrameImage[frame.PageID()] = append(
-				[]byte(nil), data[payloadStart:payloadEnd]...)
+				[]byte(nil), data[payloadStart:payloadEnd]...,
+			)
 		}
 		offset += frame.TotalSize()
 	}

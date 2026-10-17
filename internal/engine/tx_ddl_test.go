@@ -2,13 +2,16 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
 
-// Tests that DDL executed inside an active transaction is rolled back completely
-// on Rollback(), restoring previous catalog and provider state.
-func TestEngine_TransactionalDDL(t *testing.T) {
+// DDL auto-commits: a DDL statement inside an open transaction implicitly
+// commits the transaction first, so the DDL's effects (and the transaction's
+// earlier work) are durable and a later Rollback finds no transaction to
+// unwind. This test pins that contract end to end.
+func TestEngine_DDLAutoCommit(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "tx_ddl.db")
 
@@ -16,8 +19,6 @@ func TestEngine_TransactionalDDL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
-	defer func() { _ = db.Close() }()
-
 	ctx := context.Background()
 
 	// 1. Begin explicit transaction
@@ -26,35 +27,47 @@ func TestEngine_TransactionalDDL(t *testing.T) {
 		t.Fatalf("BeginTx failed: %v", err)
 	}
 
-	// 2. Execute DDL in transaction: create type, create table
+	// 2. Execute DDL in transaction: create type, create table. Each DDL
+	//    statement implicitly commits the transaction.
 	_, err = tx.Exec(ctx, "create type Coordinates { lat = float, lon = float }")
 	if err != nil {
 		t.Fatalf("create type in tx failed: %v", err)
 	}
-
 	_, err = tx.Exec(ctx, "create table places { id = int, pos = Coordinates }")
 	if err != nil {
 		t.Fatalf("create table in tx failed: %v", err)
 	}
 
-	// Table exists inside tx
+	// 3. The transaction ended at the first DDL: Rollback finds it closed.
+	if err := tx.Rollback(); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("Rollback after in-tx DDL = %v, want ErrTxClosed", err)
+	}
+
+	// 4. The type and table survive: DDL is never rolled back.
 	if _, ok := db.cat.GetTableByName("places"); !ok {
-		t.Fatal("expected table 'places' in catalog before rollback")
+		t.Fatal("expected table 'places' to survive the DDL auto-commit")
+	}
+	if _, ok := db.cat.GetCompositeTypeByName("coordinates"); !ok {
+		t.Fatal("expected composite type 'coordinates' to survive the DDL auto-commit")
+	}
+	if _, err := db.provider.GetTable("places"); err != nil {
+		t.Fatalf("expected provider to serve 'places': %v", err)
 	}
 
-	// 3. Roll back transaction
-	if err := tx.Rollback(); err != nil {
-		t.Fatalf("Rollback failed: %v", err)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
 	}
 
-	// 4. Verify table and type are gone
-	if _, ok := db.cat.GetTableByName("places"); ok {
-		t.Fatal("expected table 'places' to be rolled back")
+	// 5. The effects are durable across reopen.
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
 	}
-	if _, ok := db.cat.GetCompositeTypeByName("coordinates"); ok {
-		t.Fatal("expected composite type 'coordinates' to be rolled back")
+	defer func() { _ = db2.Close() }()
+	if _, ok := db2.cat.GetTableByName("places"); !ok {
+		t.Fatal("expected table 'places' to persist across reopen")
 	}
-	if _, err := db.provider.GetTable("places"); err == nil {
-		t.Fatal("expected provider to have removed 'places'")
+	if _, ok := db2.cat.GetCompositeTypeByName("coordinates"); !ok {
+		t.Fatal("expected composite type 'coordinates' to persist across reopen")
 	}
 }
