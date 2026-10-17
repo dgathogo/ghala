@@ -7,7 +7,14 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/wal"
 )
+
+// commitWAL is the transaction commit entry point. A package-level variable
+// so tests can inject commit failures.
+var commitWAL = func(w *wal.Writer, txID uint32) error {
+	return w.Commit(txID)
+}
 
 // Tx represents an active engine transaction.
 type Tx struct {
@@ -96,7 +103,12 @@ func (tx *Tx) unpinPages() {
 	tx.pinned = nil
 }
 
-// Commit commits the transaction and persists changes to WAL.
+// Commit commits the transaction and persists changes to WAL. If the commit
+// mark cannot be made durable, the transaction ends as a rollback: the error
+// is returned, the write gate and page pins are released, the transaction's
+// in-memory mutations are undone, and further use reports ErrTxClosed. If the
+// commit mark nonetheless reached the log, recovery replays the transaction's
+// frames — the commit mark, not the abort mark, decides durability.
 func (tx *Tx) Commit() error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -104,13 +116,18 @@ func (tx *Tx) Commit() error {
 	if tx.closed {
 		return ErrTxClosed
 	}
-	tx.closed = true
 
 	if tx.db.walWriter != nil {
-		if err := tx.db.walWriter.Commit(tx.txID); err != nil {
+		if err := commitWAL(tx.db.walWriter, tx.txID); err != nil {
+			// The commit mark is not durably written, so the transaction cannot
+			// complete. End it as a rollback rather than leaving the gate held
+			// and the transaction unclosable: when Commit returns, the
+			// transaction is always ended.
+			tx.rollbackLocked()
 			return err
 		}
 	}
+	tx.closed = true
 
 	// The transaction has ended: its open read streams die here, before any
 	// hook runs, so their table read locks cannot deadlock the hooks.
@@ -146,6 +163,14 @@ func (tx *Tx) Rollback() error {
 	if tx.closed {
 		return ErrTxClosed
 	}
+	tx.rollbackLocked()
+	return nil
+}
+
+// rollbackLocked finalizes the transaction as a rollback: abort mark, undo
+// hooks in reverse, pin release, transaction accounting, and gate release.
+// The caller holds tx.mu.
+func (tx *Tx) rollbackLocked() {
 	tx.closed = true
 
 	if tx.db.walWriter != nil {
@@ -169,8 +194,6 @@ func (tx *Tx) Rollback() error {
 		tx.db.gate.mu.Unlock()
 		tx.holdsGate = false
 	}
-
-	return nil
 }
 
 // BeginTx creates a new transaction session in the engine. The transaction
