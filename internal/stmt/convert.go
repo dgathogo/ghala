@@ -1,6 +1,7 @@
 package stmt
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -267,6 +268,53 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 				val,
 			)
 		}
+	case encoding.TypeJSONB:
+		switch v := val.(type) {
+		case []byte:
+			// Raw bytes are raw JSON text: validate by encoding.
+			bin, err := encoding.EncodeJSONB(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
+			return bin, nil
+		case string:
+			bin, err := encoding.EncodeJSONB([]byte(v))
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
+			return bin, nil
+		case *exec.TupleValue:
+			// A PRQL tuple literal ({ k = 1 }) evaluates to a TupleValue.
+			m, err := tupleValueToMap(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q: %w",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					err,
+				)
+			}
+			return marshalJSONColumn(m, meta.Name)
+		case map[string]any, []any:
+			return marshalJSONColumn(v, meta.Name)
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected json (text, map, or array), got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
+		}
 	case encoding.TypeDate:
 		switch v := val.(type) {
 		case encoding.Date:
@@ -330,4 +378,52 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 	}
 
 	return val, nil
+}
+
+// marshalJSONColumn marshals a Go value to JSON text and encodes it as a
+// binary JSONB payload for a json column.
+func marshalJSONColumn(v any, column string) (any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"%w: column %q: %w",
+			exec.ErrTypeMismatch,
+			column,
+			err,
+		)
+	}
+	bin, err := encoding.EncodeJSONB(raw)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"%w: column %q: %w",
+			exec.ErrTypeMismatch,
+			column,
+			err,
+		)
+	}
+	return bin, nil
+}
+
+// tupleValueToMap flattens a TupleValue into a map for JSON marshaling.
+func tupleValueToMap(v *exec.TupleValue) (map[string]any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	m := make(map[string]any, len(v.Fields))
+	for _, f := range v.Fields {
+		if inner, ok := f.Value.(*exec.TupleValue); ok {
+			innerMap, err := tupleValueToMap(inner)
+			if err != nil {
+				return nil, err
+			}
+			m[f.Name] = innerMap
+			continue
+		}
+		if arr, ok := f.Value.([]any); ok {
+			m[f.Name] = arr
+			continue
+		}
+		m[f.Name] = f.Value
+	}
+	return m, nil
 }

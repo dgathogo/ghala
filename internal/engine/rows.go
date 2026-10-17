@@ -16,15 +16,20 @@ type Rows struct {
 	ctx    context.Context
 	plan   exec.Operator
 	schema []string
-	closed bool
+	// jsonbCols[i] is true when output column i carries a binary JSONB
+	// payload (a json column); those values materialize as JSON text.
+	jsonbCols map[int]bool
+	closed    bool
 }
 
 // NewRowsWithContext wraps a Volcano operator plan into driver.Rows with context tracking.
 func NewRowsWithContext(ctx context.Context, plan exec.Operator) *Rows {
 	return &Rows{
-		ctx:    ctx,
-		plan:   plan,
-		schema: plan.Schema(),
+		ctx:       ctx,
+		plan:      plan,
+		schema:    plan.Schema(),
+		jsonbCols: exec.JSONBColumns(plan),
+		closed:    false,
 	}
 }
 
@@ -103,8 +108,24 @@ func (r *Rows) Next(dest []driver.Value) error {
 			dest[i] = tod.String()
 			continue
 		}
+		// A stored json column is a binary JSONB payload; it materializes as
+		// JSON text (scannable into a string destination). The column's
+		// declared type decides: []byte in a blob column stays raw bytes.
+		if bin, ok := val.([]byte); ok && r.isJSONBColumn(i) {
+			if rendered, err := encoding.JSONBToJSON(bin); err == nil {
+				dest[i] = string(rendered)
+				continue
+			}
+		}
 		dest[i] = val
 	}
 
 	return nil
+}
+
+// isJSONBColumn reports whether output column i's declared storage type is
+// jsonb. Blob columns also carry []byte values; only a jsonb column's bytes
+// are a binary JSONB payload.
+func (r *Rows) isJSONBColumn(i int) bool {
+	return r.jsonbCols[i]
 }

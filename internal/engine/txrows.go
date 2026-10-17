@@ -33,6 +33,10 @@ type txBoundPlan struct {
 	invalidated atomic.Bool
 }
 
+// UnwrapOperator exposes the wrapped plan for structural inspection (the
+// engine's row materialization walks the plan for column types).
+func (t *txBoundPlan) UnwrapOperator() exec.Operator { return t.Operator }
+
 // bindPlan wraps op in a plan bound to the transaction and registers it as an
 // open read stream.
 func (tx *Tx) bindPlan(op exec.Operator) *txBoundPlan {

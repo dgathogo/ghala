@@ -68,6 +68,10 @@ type gatedPlan struct {
 	release func()
 }
 
+// UnwrapOperator exposes the wrapped plan for structural inspection (the
+// engine's row materialization walks the plan for column types).
+func (g *gatedPlan) UnwrapOperator() exec.Operator { return g.Operator }
+
 // Next delegates to the wrapped plan, releasing the read gate once the stream
 // is exhausted.
 func (g *gatedPlan) Next(ctx context.Context) (*exec.Tuple, error) {

@@ -1,6 +1,7 @@
 package table
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,6 +80,7 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 			// Convert string to EnumValue if column is an enum: the value stored
 			// is the member's declared 16-bit value, not the label's position.
 			encoded := val
+			converted := false
 			if (typeID >= encoding.FirstUserTypeID || typeID == encoding.TypeEnum) &&
 				len(cm.EnumValues) > 0 {
 				if str, ok := val.(string); ok {
@@ -87,24 +89,44 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 							TypeID: typeID,
 							Value:  memberValue,
 						}
+						converted = true
 					}
 				}
 			}
 			// Temporal columns accept human-readable strings at the storage
 			// boundary, mirroring the statement layer's conversion.
-			if str, ok := val.(string); ok && encoded == val {
+			if str, ok := val.(string); ok && !converted {
 				switch typeID {
 				case encoding.TypeTimestampTZ:
 					if ts, err := encoding.ParseTimestampTZ(str); err == nil {
 						encoded = ts
+						converted = true
 					}
 				case encoding.TypeDate:
 					if d, err := encoding.ParseDate(str); err == nil {
 						encoded = d
+						converted = true
 					}
 				case encoding.TypeTime:
 					if tod, err := encoding.ParseTimeOfDay(str); err == nil {
 						encoded = tod
+						converted = true
+					}
+				}
+			}
+			// A json column accepts JSON text, maps, and arrays at the storage
+			// boundary, mirroring the statement layer's conversion.
+			if !converted && typeID == encoding.TypeJSONB {
+				switch v := val.(type) {
+				case string:
+					if bin, err := encoding.EncodeJSONB([]byte(v)); err == nil {
+						encoded = bin
+					}
+				case map[string]any, []any:
+					if raw, err := json.Marshal(v); err == nil {
+						if bin, err := encoding.EncodeJSONB(raw); err == nil {
+							encoded = bin
+						}
 					}
 				}
 			}
