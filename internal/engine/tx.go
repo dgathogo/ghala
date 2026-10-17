@@ -16,6 +16,16 @@ type Tx struct {
 	txID uint32
 	txn  *txn.Transaction
 
+	// done is closed exactly once when the transaction ends (commit or
+	// rollback). Read streams bound to the transaction watch it to fail fast
+	// instead of streaming past the transaction's end.
+	done chan struct{}
+
+	// plansMu guards openPlans. It is a leaf lock: never held while acquiring
+	// another lock.
+	plansMu   sync.Mutex
+	openPlans map[*txBoundPlan]struct{}
+
 	// holdsGate records that this transaction owns the database's exclusive
 	// write gate, acquired at BeginTx and released at Commit/Rollback.
 	holdsGate bool
@@ -35,6 +45,20 @@ type Tx struct {
 // TxID returns the transaction ID.
 func (tx *Tx) TxID() uint32 {
 	return tx.txID
+}
+
+// IsClosed reports whether the transaction has ended (committed or rolled
+// back). It is safe to call from any goroutine.
+func (tx *Tx) IsClosed() bool {
+	if tx == nil {
+		return true
+	}
+	select {
+	case <-tx.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // pinPages pins every named page in the buffer pool for the remainder of the
@@ -89,6 +113,11 @@ func (tx *Tx) Commit() error {
 		}
 	}
 
+	// The transaction has ended: its open read streams die here, before any
+	// hook runs, so their table read locks cannot deadlock the hooks.
+	close(tx.done)
+	tx.invalidatePlans()
+
 	// Post-commit hooks run only after the commit mark is durable. A crash
 	// between the mark and the hooks is safe: recovery replays the committed
 	// frames and re-derives any state the hooks would have recorded.
@@ -122,6 +151,11 @@ func (tx *Tx) Rollback() error {
 	if tx.txn != nil {
 		_ = tx.txn.Rollback()
 	}
+
+	// The undo hooks take table write locks; the open read streams' locks must
+	// be released before they run, or the rollback deadlocks against itself.
+	close(tx.done)
+	tx.invalidatePlans()
 
 	for _, v := range slices.Backward(tx.onRollback) {
 		v()

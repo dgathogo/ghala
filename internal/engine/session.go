@@ -87,6 +87,14 @@ func (s *Session) Exec(ctx context.Context, query string, args []driver.NamedVal
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// A transaction that has already ended must not silently execute further
+	// statements inside itself: its WAL frames would never be committed. The
+	// session heals back to autocommit instead, mirroring database/sql where
+	// the connection remains usable after a transaction ends.
+	if s.activeTx != nil && s.activeTx.IsClosed() {
+		s.activeTx = nil
+	}
+
 	affected, err := s.db.ExecStatements(ctx, &s.activeTx, query, params)
 	if err != nil {
 		return 0, err
@@ -97,20 +105,44 @@ func (s *Session) Exec(ctx context.Context, query string, args []driver.NamedVal
 
 // Query executes a PRQL query pipeline within this session and returns driver.Rows.
 // A query inside the session's own write transaction streams under the
-// transaction's exclusive gate; any other query takes the shared read gate for
-// the lifetime of the row stream.
+// transaction's exclusive gate and is bound to it: the rows die when the
+// transaction ends or a new statement runs. Any other query takes the shared
+// read gate for the lifetime of the row stream.
 func (s *Session) Query(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if s.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
 
 	params := namedValuesToAny(args)
-	plan, err := s.db.query(ctx, query, params, s.activeTx == nil)
+
+	s.mu.Lock()
+	if s.activeTx != nil && s.activeTx.IsClosed() {
+		s.activeTx = nil
+	}
+	activeTx := s.activeTx
+	s.mu.Unlock()
+
+	plan, err := s.db.query(ctx, query, params, activeTx == nil)
 	if err != nil {
 		return nil, err
 	}
 
+	if activeTx != nil {
+		plan = activeTx.bindPlan(plan)
+	}
+
 	return NewRowsWithContext(ctx, plan), nil
+}
+
+// endTx clears the session's transaction reference once the transaction has
+// ended, returning the session to autocommit. Safe to call after every
+// Commit/Rollback; it is a no-op when no transaction is active.
+func (s *Session) EndTx() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeTx != nil && s.activeTx.IsClosed() {
+		s.activeTx = nil
+	}
 }
 
 func namedValuesToAny(args []driver.NamedValue) []any {

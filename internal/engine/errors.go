@@ -56,6 +56,11 @@ var (
 	// 5s); retrying is safe.
 	ErrDatabaseBusy = errors.New("zenithdb: database busy")
 
+	// ErrRowsInvalidated indicates an open read stream was closed because its
+	// transaction ended or a new statement ran in the same transaction. The
+	// stream must not be read further; Close is still safe.
+	ErrRowsInvalidated = errors.New("zenithdb: rows invalidated")
+
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.
 	ErrDatabaseLocked = storage.ErrDatabaseLocked

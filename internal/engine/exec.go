@@ -228,6 +228,14 @@ func (db *Database) executeSingleStmt(activeTx **Tx, stmt prql.Statement, params
 		txID = currentTx.txID
 	}
 
+	// A statement inside a transaction invalidates the transaction's open read
+	// streams first: their table read locks must be released before the
+	// statement's mutations take write locks, or the statement deadlocks
+	// against its own open cursor.
+	if currentTx != nil {
+		currentTx.invalidatePlans()
+	}
+
 	// Writers take the exclusive gate for the statement's duration. An open
 	// transaction already holds it from BeginTx — re-acquiring would deadlock —
 	// so only autocommit mutations acquire here. The admin begin statement
@@ -624,6 +632,7 @@ func (db *Database) beginTxWithID(txID uint32) (*Tx, error) {
 		txID:      txID,
 		txn:       txnCtx,
 		holdsGate: true,
+		done:      make(chan struct{}),
 	}
 	db.activeTxs.Add(1)
 	return tx, nil

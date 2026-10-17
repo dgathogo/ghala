@@ -54,7 +54,7 @@ func (c *Conn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Tx{engineTx: tx}, nil
+	return &Tx{engineTx: tx, session: c.session}, nil
 }
 
 // Ping verifies connection connectivity.

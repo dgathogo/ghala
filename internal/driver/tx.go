@@ -7,6 +7,7 @@ import (
 // Tx implements driver.Tx.
 type Tx struct {
 	engineTx *engine.Tx
+	session  *engine.Session
 }
 
 // Commit commits the transaction.
@@ -14,7 +15,9 @@ func (tx *Tx) Commit() error {
 	if tx.engineTx == nil {
 		return engine.ErrTxClosed
 	}
-	return tx.engineTx.Commit()
+	err := tx.engineTx.Commit()
+	tx.session.EndTx()
+	return err
 }
 
 // Rollback rolls back the transaction and reverts in-memory mutations.
@@ -22,5 +25,7 @@ func (tx *Tx) Rollback() error {
 	if tx.engineTx == nil {
 		return engine.ErrTxClosed
 	}
-	return tx.engineTx.Rollback()
+	err := tx.engineTx.Rollback()
+	tx.session.EndTx()
+	return err
 }
