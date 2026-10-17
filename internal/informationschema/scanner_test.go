@@ -1,10 +1,11 @@
-package table
+package informationschema
 
 import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
@@ -32,8 +33,8 @@ func scannerTestCatalog(t *testing.T) *catalog.Catalog {
 	return cat
 }
 
-func TestVirtualScanner_Schemata(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Schemata(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("information_schema.schemata")
 	if err != nil {
 		t.Fatalf("get schemata: %v", err)
@@ -46,8 +47,8 @@ func TestVirtualScanner_Schemata(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_Tables(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Tables(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("information_schema.tables")
 	if err != nil {
 		t.Fatalf("get tables: %v", err)
@@ -57,7 +58,7 @@ func TestVirtualScanner_Tables(t *testing.T) {
 	}
 	// The users table must appear as a base table.
 	found := false
-	rows, err := ScanAll(tbl.(*Table))
+	rows, err := table.ScanAll(tbl.(*table.Table))
 	if err != nil {
 		t.Fatalf("scan tables: %v", err)
 	}
@@ -71,15 +72,15 @@ func TestVirtualScanner_Tables(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_Columns(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Columns(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("information_schema.columns")
 	if err != nil {
 		t.Fatalf("get columns: %v", err)
 	}
 	// The composite column is reported as one logical column with category COMPOSITE.
 	var sawComposite bool
-	rows, err := ScanAll(tbl.(*Table))
+	rows, err := table.ScanAll(tbl.(*table.Table))
 	if err != nil {
 		t.Fatalf("scan columns: %v", err)
 	}
@@ -96,8 +97,8 @@ func TestVirtualScanner_Columns(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_Attributes(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Attributes(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("information_schema.attributes")
 	if err != nil {
 		t.Fatalf("get attributes: %v", err)
@@ -107,8 +108,8 @@ func TestVirtualScanner_Attributes(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_Enums(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Enums(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("information_schema.enums")
 	if err != nil {
 		t.Fatalf("get enums: %v", err)
@@ -118,8 +119,8 @@ func TestVirtualScanner_Enums(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_Telemetry(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_Telemetry(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	metrics := telemetry.NewCollector()
 	metrics.OnPoolHit()
 	metrics.RecordError()
@@ -147,7 +148,7 @@ func TestVirtualScanner_Telemetry(t *testing.T) {
 	if tbl2.RowCount() != before {
 		t.Fatalf("telemetry row count changed: %d -> %d, want stable registry size", before, tbl2.RowCount())
 	}
-	rows, err := ScanAll(tbl2.(*Table))
+	rows, err := table.ScanAll(tbl2.(*table.Table))
 	if err != nil {
 		t.Fatalf("scan telemetry: %v", err)
 	}
@@ -166,15 +167,15 @@ func TestVirtualScanner_Telemetry(t *testing.T) {
 	}
 }
 
-func TestVirtualScanner_UnknownTable(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_UnknownTable(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	if _, err := s.GetTable("information_schema.unknown"); err == nil {
 		t.Fatal("expected error for unknown information_schema table")
 	}
 }
 
-func TestVirtualScanner_UserTableSchema(t *testing.T) {
-	s := NewVirtualScanner(scannerTestCatalog(t))
+func TestScanner_UserTableSchema(t *testing.T) {
+	s := NewScanner(scannerTestCatalog(t))
 	tbl, err := s.GetTable("users")
 	if err != nil {
 		t.Fatalf("get users: %v", err)
@@ -185,7 +186,7 @@ func TestVirtualScanner_UserTableSchema(t *testing.T) {
 }
 
 func TestVirtualScanner_NilCatalog(t *testing.T) {
-	s := NewVirtualScanner(nil)
+	s := NewScanner(nil)
 	if _, err := s.GetTable("users"); err == nil {
 		t.Fatal("expected error with nil catalog")
 	}
@@ -196,5 +197,33 @@ func TestVirtualScanner_NilCatalog(t *testing.T) {
 	}
 	if tbl.RowCount() != 0 {
 		t.Fatalf("nil-catalog tables view rows = %d, want 0", tbl.RowCount())
+	}
+}
+
+// TestTypeIDToString pins the data_type rendering contract: every storage
+// base type renders a SQL-style name, and an unregistered TypeID renders as
+// UNKNOWN rather than panicking.
+func TestTypeIDToString(t *testing.T) {
+	cases := []struct {
+		id   encoding.TypeID
+		want string
+	}{
+		{encoding.TypeInt, "INT"},
+		{encoding.TypeDouble, "DOUBLE"},
+		{encoding.TypeVarchar, "VARCHAR"},
+		{encoding.TypeBoolean, "BOOLEAN"},
+		{encoding.TypeUUID, "UUID"},
+		{encoding.TypeTimestampTZ, "TIMESTAMP"},
+		{encoding.TypeDate, "DATE"},
+		{encoding.TypeTime, "TIME"},
+		{encoding.TypeEnum, "ENUM"},
+		{encoding.TypeJSONB, "JSONB"},
+		{encoding.TypeComposite, "COMPOSITE"},
+		{encoding.TypeID(9999), "UNKNOWN"},
+	}
+	for _, tc := range cases {
+		if got := typeIDToString(tc.id); got != tc.want {
+			t.Errorf("typeIDToString(%d) = %q, want %q", tc.id, got, tc.want)
+		}
 	}
 }

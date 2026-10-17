@@ -93,6 +93,7 @@ linters:
             - "**/internal/telemetry/**"
             - "**/internal/composite/**"
             - "**/internal/typemap/**"
+            - "**/internal/informationschema/**"
           deny:
             - pkg: github.com/dgathogo/zenithdb/internal/prql/ast
               desc: "the backend consumes the prql facade, not the AST"

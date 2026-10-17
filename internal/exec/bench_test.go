@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/informationschema"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -20,7 +21,7 @@ func BenchmarkInfoSchemaTables(b *testing.B) {
 	_, _ = cat.AddTable("users", 10, []catalog.ColumnDef{
 		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 	})
-	provider := table.NewVirtualScanner(cat)
+	provider := informationschema.NewScanner(cat)
 	input := `from information_schema.tables | filter table_type == "BASE TABLE" | select { table_name }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
@@ -51,7 +52,7 @@ func BenchmarkInfoSchemaColumns(b *testing.B) {
 		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
 	})
-	provider := table.NewVirtualScanner(cat)
+	provider := informationschema.NewScanner(cat)
 	input := `from information_schema.columns | filter table_name == "users" | select { column_name, data_type }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
@@ -79,7 +80,7 @@ func BenchmarkInfoSchemaColumns(b *testing.B) {
 func BenchmarkInfoSchemaEnums(b *testing.B) {
 	cat := catalog.NewCatalog()
 	_, _ = cat.AddEnumType("UserRole", []string{"admin", "member", "guest"})
-	provider := table.NewVirtualScanner(cat)
+	provider := informationschema.NewScanner(cat)
 	input := `from information_schema.enums | filter enum_name == "UserRole" | select { value_string }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
@@ -110,7 +111,7 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
 		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
 	})
-	provider := table.NewVirtualScanner(cat)
+	provider := informationschema.NewScanner(cat)
 	input := `from information_schema.attributes | filter udt_name == "Address" | select { attribute_name, data_type }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()
@@ -137,7 +138,7 @@ func BenchmarkInfoSchemaAttributes(b *testing.B) {
 
 func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 	cat := catalog.NewCatalog()
-	provider := table.NewVirtualScanner(cat)
+	provider := informationschema.NewScanner(cat)
 	input := `from information_schema.telemetry | filter metric_name == "pool_hits_total" | select { value }`
 	p := mustResolve(b, input, provider, nil)
 	ctx := context.Background()

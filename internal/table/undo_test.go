@@ -227,26 +227,3 @@ func TestNewCursorAndDecodePayload(t *testing.T) {
 		t.Fatalf("decoded = %v, want [42]", vals)
 	}
 }
-
-func TestTypeIDToString(t *testing.T) {
-	cases := []struct {
-		id   encoding.TypeID
-		want string
-	}{
-		{encoding.TypeInt, "INT"},
-		{encoding.TypeDouble, "DOUBLE"},
-		{encoding.TypeVarchar, "VARCHAR"},
-		{encoding.TypeBoolean, "BOOLEAN"},
-		{encoding.TypeUUID, "UUID"},
-		{encoding.TypeTimestampTZ, "TIMESTAMP"},
-		{encoding.TypeEnum, "ENUM"},
-		{encoding.TypeJSONB, "JSONB"},
-		{encoding.TypeComposite, "COMPOSITE"},
-		{encoding.TypeID(9999), "UNKNOWN"},
-	}
-	for _, tc := range cases {
-		if got := typeIDToString(tc.id); got != tc.want {
-			t.Errorf("typeIDToString(%d) = %q, want %q", tc.id, got, tc.want)
-		}
-	}
-}

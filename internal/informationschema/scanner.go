@@ -1,4 +1,10 @@
-package table
+// Package informationschema renders the ANSI information_schema virtual
+// views (schemata, tables, columns, attributes, enums, telemetry) directly
+// from the catalog on every query, without allocating slotted pages or buffer
+// frames. Its Scanner adapts a catalog.Catalog into a table.Provider so the
+// query engine reads metadata views through the same single data path as
+// physical tables.
+package informationschema
 
 import (
 	"fmt"
@@ -7,12 +13,13 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 )
 
-// VirtualScanner adapts catalog.Catalog into a table.Provider,
+// Scanner adapts catalog.Catalog into a table.Provider,
 // implementing ANSI information_schema virtual views.
-type VirtualScanner struct {
+type Scanner struct {
 	cat *catalog.Catalog
 
 	// metrics feeds the information_schema.telemetry view. Nil means no
@@ -21,15 +28,15 @@ type VirtualScanner struct {
 
 	// Cache for information schema views to reduce allocations
 	mu              sync.RWMutex
-	tablesCache     *Table
-	columnsCache    *Table
-	attributesCache *Table
-	enumsCache      *Table
+	tablesCache     *table.Table
+	columnsCache    *table.Table
+	attributesCache *table.Table
+	enumsCache      *table.Table
 }
 
-// NewVirtualScanner creates a table.Provider backed by a catalog.Catalog.
-func NewVirtualScanner(cat *catalog.Catalog) *VirtualScanner {
-	return &VirtualScanner{
+// NewScanner creates a table.Provider backed by a catalog.Catalog.
+func NewScanner(cat *catalog.Catalog) *Scanner {
+	return &Scanner{
 		cat: cat,
 	}
 }
@@ -37,14 +44,14 @@ func NewVirtualScanner(cat *catalog.Catalog) *VirtualScanner {
 // SetMetrics attaches the collector the information_schema.telemetry view
 // renders. It must be called before the view is queried; passing nil empties
 // the view.
-func (p *VirtualScanner) SetMetrics(c *telemetry.Collector) {
+func (p *Scanner) SetMetrics(c *telemetry.Collector) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.metrics = c
 }
 
 // GetTable returns a table for user tables or virtual information_schema tables.
-func (p *VirtualScanner) GetTable(name string) (View, error) {
+func (p *Scanner) GetTable(name string) (table.View, error) {
 	tbl, err := p.getVirtual(name)
 	if err != nil {
 		return nil, err
@@ -54,11 +61,11 @@ func (p *VirtualScanner) GetTable(name string) (View, error) {
 
 // GetPhysical returns the concrete virtual table for the sanctioned DDL escape
 // hatch and physical machinery — never for row access.
-func (p *VirtualScanner) GetPhysical(name string) (*Table, error) {
+func (p *Scanner) GetPhysical(name string) (*table.Table, error) {
 	return p.getVirtual(name)
 }
 
-func (p *VirtualScanner) getVirtual(name string) (*Table, error) {
+func (p *Scanner) getVirtual(name string) (*table.Table, error) {
 	lowerName := strings.ToLower(name)
 
 	switch lowerName {
@@ -95,20 +102,20 @@ func (p *VirtualScanner) getVirtual(name string) (*Table, error) {
 		schema[i] = p.cat.ColumnName(&cols[i])
 	}
 
-	return NewVirtualTable(schema, nil), nil
+	return table.NewVirtualTable(schema, nil), nil
 }
 
-func (p *VirtualScanner) buildSchemataTable() *Table {
-	return NewVirtualTable([]string{"schema_name"}, [][]any{
+func (p *Scanner) buildSchemataTable() *table.Table {
+	return table.NewVirtualTable([]string{"schema_name"}, [][]any{
 		{"information_schema"},
 		{"public"},
 	})
 }
 
-func (p *VirtualScanner) buildTablesTable() *Table {
+func (p *Scanner) buildTablesTable() *table.Table {
 	schema := []string{"table_schema", "table_name", "table_type"}
 	if p.cat == nil {
-		return NewVirtualTable(schema, nil)
+		return table.NewVirtualTable(schema, nil)
 	}
 
 	allTables := p.cat.Tables()
@@ -128,10 +135,10 @@ func (p *VirtualScanner) buildTablesTable() *Table {
 		rows = append(rows, []any{tblSchema, tblName, tblType})
 	}
 
-	return NewVirtualTable(schema, rows)
+	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *VirtualScanner) buildColumnsTable() *Table {
+func (p *Scanner) buildColumnsTable() *table.Table {
 	schema := []string{
 		"table_schema",
 		"table_name",
@@ -142,7 +149,7 @@ func (p *VirtualScanner) buildColumnsTable() *Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return NewVirtualTable(schema, nil)
+		return table.NewVirtualTable(schema, nil)
 	}
 
 	allTables := p.cat.Tables()
@@ -199,10 +206,10 @@ func (p *VirtualScanner) buildColumnsTable() *Table {
 		}
 	}
 
-	return NewVirtualTable(schema, rows)
+	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *VirtualScanner) buildAttributesTable() *Table {
+func (p *Scanner) buildAttributesTable() *table.Table {
 	schema := []string{
 		"udt_name",
 		"attribute_name",
@@ -211,7 +218,7 @@ func (p *VirtualScanner) buildAttributesTable() *Table {
 		"is_nullable",
 	}
 	if p.cat == nil {
-		return NewVirtualTable(schema, nil)
+		return table.NewVirtualTable(schema, nil)
 	}
 
 	compTypes := p.cat.CompositeTypes()
@@ -239,13 +246,13 @@ func (p *VirtualScanner) buildAttributesTable() *Table {
 		}
 	}
 
-	return NewVirtualTable(schema, rows)
+	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *VirtualScanner) buildEnumsTable() *Table {
+func (p *Scanner) buildEnumsTable() *table.Table {
 	schema := []string{"enum_name", "value_index", "value_string"}
 	if p.cat == nil {
-		return NewVirtualTable(schema, nil)
+		return table.NewVirtualTable(schema, nil)
 	}
 
 	enums := p.cat.EnumTypes()
@@ -257,10 +264,10 @@ func (p *VirtualScanner) buildEnumsTable() *Table {
 		}
 	}
 
-	return NewVirtualTable(schema, rows)
+	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *VirtualScanner) buildTelemetryTable() *Table {
+func (p *Scanner) buildTelemetryTable() *table.Table {
 	schema := []string{"metric_name", "value", "metric_type"}
 
 	// Rendered from the collector's registry on every query: metric values
@@ -272,10 +279,10 @@ func (p *VirtualScanner) buildTelemetryTable() *Table {
 		}
 	}
 
-	return NewVirtualTable(schema, rows)
+	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *VirtualScanner) getTablesView() *Table {
+func (p *Scanner) getTablesView() *table.Table {
 	p.mu.RLock()
 	cached := p.tablesCache
 	p.mu.RUnlock()
@@ -294,7 +301,7 @@ func (p *VirtualScanner) getTablesView() *Table {
 	return p.tablesCache
 }
 
-func (p *VirtualScanner) getColumnsView() *Table {
+func (p *Scanner) getColumnsView() *table.Table {
 	p.mu.RLock()
 	cached := p.columnsCache
 	p.mu.RUnlock()
@@ -313,7 +320,7 @@ func (p *VirtualScanner) getColumnsView() *Table {
 	return p.columnsCache
 }
 
-func (p *VirtualScanner) getAttributesView() *Table {
+func (p *Scanner) getAttributesView() *table.Table {
 	p.mu.RLock()
 	cached := p.attributesCache
 	p.mu.RUnlock()
@@ -332,7 +339,7 @@ func (p *VirtualScanner) getAttributesView() *Table {
 	return p.attributesCache
 }
 
-func (p *VirtualScanner) getEnumsView() *Table {
+func (p *Scanner) getEnumsView() *table.Table {
 	p.mu.RLock()
 	cached := p.enumsCache
 	p.mu.RUnlock()
@@ -351,7 +358,7 @@ func (p *VirtualScanner) getEnumsView() *Table {
 	return p.enumsCache
 }
 
-func (p *VirtualScanner) getTelemetryView() *Table {
+func (p *Scanner) getTelemetryView() *table.Table {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 

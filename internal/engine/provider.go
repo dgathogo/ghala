@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/informationschema"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -12,14 +13,14 @@ import (
 type sharedTableProvider struct {
 	mu     sync.RWMutex
 	cat    *catalog.Catalog
-	info   *table.VirtualScanner
+	info   *informationschema.Scanner
 	tables map[string]*table.Table
 }
 
 func newSharedTableProvider(cat *catalog.Catalog) *sharedTableProvider {
 	return &sharedTableProvider{
 		cat:    cat,
-		info:   table.NewVirtualScanner(cat),
+		info:   informationschema.NewScanner(cat),
 		tables: make(map[string]*table.Table),
 	}
 }
