@@ -57,7 +57,12 @@ func TestView_InsertScanRoundTripWithoutExternalLocks(t *testing.T) {
 		t.Fatalf("InsertRows: %v", err)
 	}
 	if len(rowIDs) != 3 || len(touched) == 0 || len(undo) != 3 {
-		t.Fatalf("insert results: rowIDs=%d touched=%d undo=%d, want 3/nonzero/3", len(rowIDs), len(touched), len(undo))
+		t.Fatalf(
+			"insert results: rowIDs=%d touched=%d undo=%d, want 3/nonzero/3",
+			len(rowIDs),
+			len(touched),
+			len(undo),
+		)
 	}
 	for i, u := range undo {
 		if u.RowID != rowIDs[i] || !u.Inserted || u.Payload != nil {
@@ -144,7 +149,10 @@ func TestView_UpdateDeleteUndoWithoutExternalLocks(t *testing.T) {
 		t.Fatalf("InsertRows: %v", err)
 	}
 
-	touched, undo, err := v.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}}, nil)
+	touched, undo, err := v.UpdateRows(
+		[]CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("UpdateRows: %v", err)
 	}

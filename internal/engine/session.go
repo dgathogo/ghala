@@ -108,7 +108,11 @@ func (s *Session) Exec(ctx context.Context, query string, args []driver.NamedVal
 // transaction's exclusive gate and is bound to it: the rows die when the
 // transaction ends or a new statement runs. Any other query takes the shared
 // read gate for the lifetime of the row stream.
-func (s *Session) Query(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+func (s *Session) Query(
+	ctx context.Context,
+	query string,
+	args []driver.NamedValue,
+) (driver.Rows, error) {
 	if s.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}

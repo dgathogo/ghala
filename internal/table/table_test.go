@@ -60,9 +60,6 @@ func TestColumnMeta_KeyMeta(t *testing.T) {
 	if km.TypeID != encoding.TypeEnum {
 		t.Fatalf("key meta type = %d, want %d", km.TypeID, encoding.TypeEnum)
 	}
-	if len(km.EnumValues) != 2 {
-		t.Fatalf("key meta enum values = %v, want 2 entries", km.EnumValues)
-	}
 }
 
 func TestHeapChain_AllocatorErrorPropagates(t *testing.T) {

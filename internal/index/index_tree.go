@@ -926,7 +926,12 @@ func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 	covered := 0
 	for i := range t.parents {
 		if t.parents[i].firstLeaf != covered {
-			return fmt.Errorf("index parent %d covers leaves from %d, want %d", i, t.parents[i].firstLeaf, covered)
+			return fmt.Errorf(
+				"index parent %d covers leaves from %d, want %d",
+				i,
+				t.parents[i].firstLeaf,
+				covered,
+			)
 		}
 		covered = t.parents[i].firstLeaf + int(t.parents[i].bp.Count()) + 1
 	}
@@ -938,7 +943,10 @@ func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 
 // readInteriorPage reads and validates one interior page through the load
 // callback.
-func readInteriorPage(pageID uint32, read func(pageID uint32, buf []byte) error) (*BTreePage, error) {
+func readInteriorPage(
+	pageID uint32,
+	read func(pageID uint32, buf []byte) error,
+) (*BTreePage, error) {
 	buf := make([]byte, page.PageSize)
 	if err := read(pageID, buf); err != nil {
 		return nil, fmt.Errorf("read index interior page %d: %w", pageID, err)
@@ -992,7 +1000,11 @@ func (t *Tree) verifyParent(ip *indexPage) error {
 		}
 	}
 	if firstLeaf <= 0 {
-		return fmt.Errorf("index parent page %d entry 0 references leaf %d with no preceding leaf", ip.id, firstChild)
+		return fmt.Errorf(
+			"index parent page %d entry 0 references leaf %d with no preceding leaf",
+			ip.id,
+			firstChild,
+		)
 	}
 	ip.firstLeaf = firstLeaf - 1
 
@@ -1018,7 +1030,12 @@ func (t *Tree) verifyParent(ip *indexPage) error {
 			return fmt.Errorf("leaf %d first key: %w", leafIdx, err)
 		}
 		if bytes.Compare(sep, firstKey) > 0 {
-			return fmt.Errorf("index parent page %d entry %d separator exceeds leaf %d first key", ip.id, j, leafIdx)
+			return fmt.Errorf(
+				"index parent page %d entry %d separator exceeds leaf %d first key",
+				ip.id,
+				j,
+				leafIdx,
+			)
 		}
 	}
 	return nil

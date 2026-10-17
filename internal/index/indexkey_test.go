@@ -116,9 +116,9 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 		{"jsonb", KeyMeta{TypeID: encoding.TypeJSONB}, []byte{1}, []byte{1}},
 		{
 			"enum",
-			KeyMeta{TypeID: 100, EnumValues: []string{"low", "high"}},
-			encoding.EnumValue{TypeID: 100, Index: 1},
-			[]byte{0x00, 0x01},
+			KeyMeta{TypeID: 100},
+			encoding.EnumValue{TypeID: 100, Value: 1},
+			[]byte{0x80, 0x01},
 		},
 	}
 	for _, tc := range cases {
@@ -146,12 +146,7 @@ func TestEncodeIndexKey_AllTypes(t *testing.T) {
 		{"timestamptz from int", KeyMeta{TypeID: encoding.TypeTimestampTZ}, int64(1)},
 		{"decimal from int", KeyMeta{TypeID: encoding.TypeDecimal}, int64(1)},
 		{"blob from string", KeyMeta{TypeID: encoding.TypeBlob}, "x"},
-		{"enum raw string", KeyMeta{TypeID: 100, EnumValues: []string{"a"}}, "a"},
-		{
-			"enum index out of range",
-			KeyMeta{TypeID: 100, EnumValues: []string{"a"}},
-			encoding.EnumValue{TypeID: 100, Index: 5},
-		},
+		{"enum raw string", KeyMeta{TypeID: 100}, "a"},
 	}
 	for _, tc := range errCases {
 		t.Run("error/"+tc.name, func(t *testing.T) {

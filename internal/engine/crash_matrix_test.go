@@ -73,7 +73,10 @@ insert markers [
 		defer func() { _ = db2.Close() }()
 
 		ctx := context.Background()
-		plan, err := db2.Query(ctx, `from markers | filter id == 1 | select { id, level, pos.lat, pos.lon }`)
+		plan, err := db2.Query(
+			ctx,
+			`from markers | filter id == 1 | select { id, level, pos.lat, pos.lon }`,
+		)
 		if err != nil {
 			t.Fatalf("query after crash recovery failed: %v", err)
 		}
@@ -103,7 +106,7 @@ insert markers [
 			t.Fatalf("pos.lon column type: got %T", tup.Values[3])
 		}
 
-		if id != 1 || level.Index != 1 || lat != 37.7749 || lon != -122.4194 {
+		if id != 1 || level.Value != 1 || lat != 37.7749 || lon != -122.4194 {
 			t.Errorf("recovered data mismatch: id=%d level=%+v lat=%f lon=%f", id, level, lat, lon)
 		}
 	}

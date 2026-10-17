@@ -113,7 +113,11 @@ func TestIndexTree_LookupDuplicatesAcrossPages(t *testing.T) {
 		t.Fatalf("lookup failed: %v", err)
 	}
 	if len(ids) != total {
-		t.Fatalf("lookup returned %d entries, want %d (duplicates must span pages)", len(ids), total)
+		t.Fatalf(
+			"lookup returned %d entries, want %d (duplicates must span pages)",
+			len(ids),
+			total,
+		)
 	}
 }
 

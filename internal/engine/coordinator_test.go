@@ -76,7 +76,11 @@ func TestCoordinator_CacheEntriesSurviveDDLAndRetireByEpoch(t *testing.T) {
 		t.Fatalf("q1 entry epoch %d, want current %d", c1.epoch, db.cat.Epoch())
 	}
 	if c2.epoch != before {
-		t.Fatalf("q2 entry epoch %d, want its compile epoch %d (not yet recompiled)", c2.epoch, before)
+		t.Fatalf(
+			"q2 entry epoch %d, want its compile epoch %d (not yet recompiled)",
+			c2.epoch,
+			before,
+		)
 	}
 
 	// q2 recompiles against the current epoch on its next use and must be
@@ -92,7 +96,12 @@ func TestCoordinator_CacheEntriesSurviveDDLAndRetireByEpoch(t *testing.T) {
 	c2, ok2 = db.stmtCache[q2]
 	db.stmtCacheMu.RUnlock()
 	if !ok2 || c2.epoch != db.cat.Epoch() {
-		t.Fatalf("q2 entry after re-query: ok=%v epoch=%d, want epoch %d", ok2, c2.epoch, db.cat.Epoch())
+		t.Fatalf(
+			"q2 entry after re-query: ok=%v epoch=%d, want epoch %d",
+			ok2,
+			c2.epoch,
+			db.cat.Epoch(),
+		)
 	}
 }
 

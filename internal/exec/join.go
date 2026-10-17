@@ -50,7 +50,10 @@ func NewNestedLoopJoinOperator(
 		normalizedSide = "inner"
 	}
 	if normalizedSide != "inner" && normalizedSide != "left" {
-		return nil, fmt.Errorf("unsupported join side %q (only 'inner' and 'left' are supported)", side)
+		return nil, fmt.Errorf(
+			"unsupported join side %q (only 'inner' and 'left' are supported)",
+			side,
+		)
 	}
 
 	outerSchema := outer.Schema()

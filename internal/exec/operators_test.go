@@ -71,7 +71,12 @@ func TestOperatorsLifecycle(t *testing.T) {
 	_ = sortOp.Close()
 
 	// 4. Project Operator Close
-	projOp := NewProjectOperator(scan, []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
+	projOp := NewProjectOperator(
+		scan,
+		[]prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}},
+		[]string{"id"},
+		nil,
+	)
 	_ = projOp.Init(ctx)
 	_ = projOp.Close()
 
@@ -116,7 +121,12 @@ func TestOperators_ContextCancellation(t *testing.T) {
 
 	t.Run("ProjectOperator_CancelledContext", func(t *testing.T) {
 		scan := NewTableScanOperator("users", tbl)
-		proj := NewProjectOperator(scan, []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}}, []string{"id"}, nil)
+		proj := NewProjectOperator(
+			scan,
+			[]prql.Expr{&prql.ColumnRef{Index: 0, Name: "id"}},
+			[]string{"id"},
+			nil,
+		)
 		if err := proj.Init(canceledCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from Init, got: %v", err)
 		}

@@ -85,7 +85,12 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 			fmt.Fprintf(&sb, "  -> NestedLoopJoin (%s) on %s\n", op.Side, op.InnerTable)
 			curr = op.Outer
 		case *IndexScanOperator:
-			scanType = fmt.Sprintf("IndexScan(%s.%s on %s)", op.TableName, op.IndexName, op.Ref.Name)
+			scanType = fmt.Sprintf(
+				"IndexScan(%s.%s on %s)",
+				op.TableName,
+				op.IndexName,
+				op.Ref.Name,
+			)
 			cost = EstimateScanCost(rows, true)
 			curr = nil
 		case *TableScanOperator:

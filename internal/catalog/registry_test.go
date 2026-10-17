@@ -352,8 +352,8 @@ func TestRegistry_EnumHelpersUseTypeID(t *testing.T) {
 	if err != nil || val != "active" {
 		t.Errorf("EnumValueByIndex = %q, %v; want active, nil", val, err)
 	}
-	if err := c.ValidateEnumIndex(e.TypeID, 5); !errors.Is(err, ErrEnumValueNotFound) {
-		t.Errorf("ValidateEnumIndex(5): expected ErrEnumValueNotFound, got %v", err)
+	if _, err := c.EnumValueByIndex(e.TypeID, 5); !errors.Is(err, ErrEnumValueNotFound) {
+		t.Errorf("EnumValueByIndex(5): expected ErrEnumValueNotFound, got %v", err)
 	}
 
 	// Unknown IDs still report the enum-specific sentinel.
@@ -369,7 +369,7 @@ func TestRegistry_EnumValueLimits(t *testing.T) {
 		t.Errorf("empty values: expected ErrEmptyEnumType, got %v", err)
 	}
 
-	tooMany := make([]string, maxEnumValues+1)
+	tooMany := make([]string, maxEnumMembers+1)
 	for i := range tooMany {
 		tooMany[i] = "v"
 	}

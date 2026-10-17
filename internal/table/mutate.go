@@ -76,21 +76,16 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 				typeID = inferTypeID(val)
 			}
 
-			// Convert string to EnumValue if column is an enum
+			// Convert string to EnumValue if column is an enum: the value stored
+			// is the member's declared 16-bit value, not the label's position.
 			encoded := val
-			if (typeID >= encoding.FirstUserTypeID || typeID == encoding.TypeEnum) && len(cm.EnumValues) > 0 {
+			if (typeID >= encoding.FirstUserTypeID || typeID == encoding.TypeEnum) &&
+				len(cm.EnumValues) > 0 {
 				if str, ok := val.(string); ok {
-					foundIdx := -1
-					for idx, v := range cm.EnumValues {
-						if strings.EqualFold(v, str) {
-							foundIdx = idx
-							break
-						}
-					}
-					if foundIdx >= 0 {
+					if memberValue, found := cm.EnumValueOf(str); found {
 						encoded = encoding.EnumValue{
 							TypeID: typeID,
-							Index:  uint16(foundIdx),
+							Value:  memberValue,
 						}
 					}
 				}
@@ -162,7 +157,12 @@ func (t *Table) undoRowsLocked(entries []RowUndo) error {
 
 // indexKeyForValues encodes the index key an index sees for the given row.
 // ok is false for NULL values, which indexes exclude by contract.
-func indexKeyForValues(tbl *Table, cat *catalog.Catalog, idx IndexMeta, row []any) ([]byte, bool, error) {
+func indexKeyForValues(
+	tbl *Table,
+	cat *catalog.Catalog,
+	idx IndexMeta,
+	row []any,
+) ([]byte, bool, error) {
 	val, meta, err := resolveIndexedValue(tbl, row, idx.Column, cat)
 	if err != nil {
 		return nil, false, err
@@ -207,7 +207,10 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 // internally; callers never lock. It returns the physical RowID of each
 // inserted row, the IDs of the heap pages touched (so the caller can frame
 // each page for WAL replay), and the undo entries that reverse the insert.
-func (t *Table) InsertRows(rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, []RowUndo, error) {
+func (t *Table) InsertRows(
+	rows [][]any,
+	cat *catalog.Catalog,
+) ([]page.RowID, []page.ID, []RowUndo, error) {
 	t.WriteLock()
 	defer t.WriteUnlock()
 	rowIDs, touched, err := insertRowsLocked(t, rows, cat)
@@ -223,7 +226,11 @@ func (t *Table) InsertRows(rows [][]any, cat *catalog.Catalog) ([]page.RowID, []
 
 // insertRowsLocked is InsertRows without acquiring the table lock; the caller
 // must hold the table write lock.
-func insertRowsLocked(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.RowID, []page.ID, error) {
+func insertRowsLocked(
+	tbl *Table,
+	rows [][]any,
+	cat *catalog.Catalog,
+) ([]page.RowID, []page.ID, error) {
 	for _, r := range rows {
 		for _, idx := range tbl.indexes {
 			if !idx.IsUnique {
@@ -245,7 +252,11 @@ func insertRowsLocked(tbl *Table, rows [][]any, cat *catalog.Catalog) ([]page.Ro
 				return nil, nil, err
 			}
 			if len(ids) > 0 {
-				return nil, nil, fmt.Errorf("%w: duplicate value for unique index %q", ErrConstraintViolation, idx.Name)
+				return nil, nil, fmt.Errorf(
+					"%w: duplicate value for unique index %q",
+					ErrConstraintViolation,
+					idx.Name,
+				)
 			}
 		}
 	}
@@ -298,7 +309,11 @@ func (t *Table) UpdateRows(cells []CellUpdate, cat *catalog.Catalog) ([]page.ID,
 
 // updateRowsLocked is UpdateRows without acquiring the table lock; the caller
 // must hold the table write lock.
-func updateRowsLocked(tbl *Table, cells []CellUpdate, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+func updateRowsLocked(
+	tbl *Table,
+	cells []CellUpdate,
+	cat *catalog.Catalog,
+) ([]page.ID, []RowUndo, error) {
 	// Group cells by row so each row is decoded, mutated, and re-encoded once.
 	order := make([]page.RowID, 0, len(cells))
 	grouped := make(map[page.RowID][]CellUpdate, len(cells))
@@ -427,7 +442,10 @@ func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 // dead, and rebuilds secondary index trees. The write lock is taken internally;
 // callers never lock. It returns the IDs of the heap pages touched for WAL
 // framing and the prior row images for transaction undo.
-func (t *Table) DeleteRows(rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+func (t *Table) DeleteRows(
+	rowIDs []page.RowID,
+	cat *catalog.Catalog,
+) ([]page.ID, []RowUndo, error) {
 	t.WriteLock()
 	defer t.WriteUnlock()
 	return deleteRowsLocked(t, rowIDs, cat)
@@ -435,7 +453,11 @@ func (t *Table) DeleteRows(rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID
 
 // deleteRowsLocked is DeleteRows without acquiring the table lock; the caller
 // must hold the table write lock.
-func deleteRowsLocked(tbl *Table, rowIDs []page.RowID, cat *catalog.Catalog) ([]page.ID, []RowUndo, error) {
+func deleteRowsLocked(
+	tbl *Table,
+	rowIDs []page.RowID,
+	cat *catalog.Catalog,
+) ([]page.ID, []RowUndo, error) {
 	touched := make([]page.ID, 0, len(rowIDs))
 	undo := make([]RowUndo, 0, len(rowIDs))
 	seen := make(map[page.ID]bool, len(rowIDs))

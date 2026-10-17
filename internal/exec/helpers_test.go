@@ -49,7 +49,12 @@ func newSeededTable(
 
 // resolveAndBuild parses, resolves, and builds a plan for a query against a
 // provider, returning the first error encountered.
-func resolveAndBuild(query string, provider table.Provider, cat *catalog.Catalog, params []any) (Operator, error) {
+func resolveAndBuild(
+	query string,
+	provider table.Provider,
+	cat *catalog.Catalog,
+	params []any,
+) (Operator, error) {
 	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
 	if err != nil {
 		return nil, err
@@ -58,7 +63,12 @@ func resolveAndBuild(query string, provider table.Provider, cat *catalog.Catalog
 }
 
 // mustResolve parses and resolves a query against a provider.
-func mustResolve(tb testing.TB, query string, provider table.Provider, cat *catalog.Catalog) *prql.Pipeline {
+func mustResolve(
+	tb testing.TB,
+	query string,
+	provider table.Provider,
+	cat *catalog.Catalog,
+) *prql.Pipeline {
 	tb.Helper()
 	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
 	if err != nil {
@@ -68,7 +78,13 @@ func mustResolve(tb testing.TB, query string, provider table.Provider, cat *cata
 }
 
 // mustPlan is resolveAndBuild for tests that expect success.
-func mustPlan(tb testing.TB, query string, provider table.Provider, cat *catalog.Catalog, params []any) Operator {
+func mustPlan(
+	tb testing.TB,
+	query string,
+	provider table.Provider,
+	cat *catalog.Catalog,
+	params []any,
+) Operator {
 	tb.Helper()
 	plan, err := resolveAndBuild(query, provider, cat, params)
 	if err != nil {

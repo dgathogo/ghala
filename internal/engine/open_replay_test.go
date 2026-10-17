@@ -26,7 +26,10 @@ func TestOpen_FailsLoudWhenWALReplayFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(context.Background(), `create table t1 { id = int primary_key }`); err != nil {
+	if _, err := db.Exec(
+		context.Background(),
+		`create table t1 { id = int primary_key }`,
+	); err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
 	if err := db.Close(); err != nil {

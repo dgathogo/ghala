@@ -136,7 +136,10 @@ func TestEvalUnknownFunction(t *testing.T) {
 func TestEvalRowRef(t *testing.T) {
 	ctx := &EvalContext{Tuple: &Tuple{Values: []any{int64(1), "Alice", int64(30)}}}
 
-	v, err := Eval(&prql.RowRef{Which: "this", Offset: 0, Names: []string{"id", "name", "age"}}, ctx)
+	v, err := Eval(
+		&prql.RowRef{Which: "this", Offset: 0, Names: []string{"id", "name", "age"}},
+		ctx,
+	)
 	if err != nil {
 		t.Fatalf("row ref: %v", err)
 	}

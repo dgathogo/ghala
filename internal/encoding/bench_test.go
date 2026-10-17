@@ -175,7 +175,9 @@ func BenchmarkDecodeDecimal(b *testing.B) {
 }
 
 func BenchmarkEncodeJSONB(b *testing.B) {
-	raw := []byte(`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`)
+	raw := []byte(
+		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
+	)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -188,7 +190,9 @@ func BenchmarkEncodeJSONB(b *testing.B) {
 }
 
 func BenchmarkJSONBToJSON(b *testing.B) {
-	raw := []byte(`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`)
+	raw := []byte(
+		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
+	)
 	bin, err := EncodeJSONB(raw)
 	if err != nil {
 		b.Fatal(err)
@@ -205,7 +209,9 @@ func BenchmarkJSONBToJSON(b *testing.B) {
 }
 
 func BenchmarkJSONBGet(b *testing.B) {
-	raw := []byte(`{"active": true, "id": 42, "meta": {"v": 1}, "name": "ZenithDB", "tags": ["db", "storage", "sql"]}`)
+	raw := []byte(
+		`{"active": true, "id": 42, "meta": {"v": 1}, "name": "ZenithDB", "tags": ["db", "storage", "sql"]}`,
+	)
 	bin, err := EncodeJSONB(raw)
 	if err != nil {
 		b.Fatal(err)

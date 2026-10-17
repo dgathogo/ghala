@@ -142,7 +142,12 @@ type ProjectOperator struct {
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
-func NewProjectOperator(child Operator, exprs []prql.Expr, schema []string, params []any) *ProjectOperator {
+func NewProjectOperator(
+	child Operator,
+	exprs []prql.Expr,
+	schema []string,
+	params []any,
+) *ProjectOperator {
 	return &ProjectOperator{
 		Child:       child,
 		Projections: exprs,

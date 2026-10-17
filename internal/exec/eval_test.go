@@ -142,12 +142,18 @@ func TestEvalExpressions(t *testing.T) {
 	}
 
 	// 7. IsNull: is null, is not null
-	val, err = Eval(&prql.IsNull{Expr: &prql.Literal{Value: nil, Type: prql.TypeNull}, Not: false}, ctx)
+	val, err = Eval(
+		&prql.IsNull{Expr: &prql.Literal{Value: nil, Type: prql.TypeNull}, Not: false},
+		ctx,
+	)
 	if err != nil || val != true {
 		t.Errorf("null is null: got %v (err %v), want true", val, err)
 	}
 
-	val, err = Eval(&prql.IsNull{Expr: &prql.Literal{Value: nil, Type: prql.TypeNull}, Not: true}, ctx)
+	val, err = Eval(
+		&prql.IsNull{Expr: &prql.Literal{Value: nil, Type: prql.TypeNull}, Not: true},
+		ctx,
+	)
 	if err != nil || val != false {
 		t.Errorf("null is not null: got %v (err %v), want false", val, err)
 	}
@@ -195,7 +201,10 @@ func TestEvalArrayAndTuple(t *testing.T) {
 	if err != nil || got != true {
 		t.Errorf("array equality: got %v err %v, want true", got, err)
 	}
-	if _, err := Eval(&prql.Binary{Left: eq.Left, Op: token.TokenLt, Right: eq.Right}, ctx); err == nil {
+	if _, err := Eval(
+		&prql.Binary{Left: eq.Left, Op: token.TokenLt, Right: eq.Right},
+		ctx,
+	); err == nil {
 		t.Error("expected an error ordering arrays")
 	}
 }
@@ -234,13 +243,19 @@ func TestEvalErrors(t *testing.T) {
 	}
 
 	// Unary minus on string
-	_, err = Eval(&prql.Unary{Op: token.TokenMinus, Expr: &prql.Literal{Value: "abc", Type: prql.TypeText}}, ctx)
+	_, err = Eval(
+		&prql.Unary{Op: token.TokenMinus, Expr: &prql.Literal{Value: "abc", Type: prql.TypeText}},
+		ctx,
+	)
 	if err == nil {
 		t.Error("expected error applying minus to string")
 	}
 
 	// Unary not on int
-	_, err = Eval(&prql.Unary{Op: token.TokenNot, Expr: &prql.Literal{Value: int64(123), Type: prql.TypeInt}}, ctx)
+	_, err = Eval(
+		&prql.Unary{Op: token.TokenNot, Expr: &prql.Literal{Value: int64(123), Type: prql.TypeInt}},
+		ctx,
+	)
 	if err == nil {
 		t.Error("expected error applying not to number")
 	}
@@ -288,8 +303,16 @@ func TestEvalNewOperators(t *testing.T) {
 			Right: lit(int64(5)),
 		}, int64(5)},
 		{"coalesce value", bin(token.TokenCoalesce, int64(3), int64(5)), int64(3)},
-		{"regex match", &prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("b")}, true},
-		{"regex no match", &prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("^b")}, false},
+		{
+			"regex match",
+			&prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("b")},
+			true,
+		},
+		{
+			"regex no match",
+			&prql.Binary{Left: str("abc"), Op: token.TokenRegex, Right: str("^b")},
+			false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -306,7 +329,10 @@ func TestEvalNewOperators(t *testing.T) {
 	if _, err := Eval(bin(token.TokenRegex, int64(1), int64(2)), ctx); err == nil {
 		t.Error("expected error for '~=' on non-strings")
 	}
-	if _, err := Eval(&prql.Binary{Left: str("a"), Op: token.TokenRegex, Right: str("(")}, ctx); err == nil {
+	if _, err := Eval(
+		&prql.Binary{Left: str("a"), Op: token.TokenRegex, Right: str("(")},
+		ctx,
+	); err == nil {
 		t.Error("expected error for an invalid regex")
 	}
 

@@ -9,6 +9,7 @@ package sema
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -1047,10 +1048,19 @@ func (s *scope) resolveEnumRef(ex *ast.FieldAccessExpr) (ir.Expr, bool, error) {
 	}
 	for i, m := range et.Members {
 		if strings.EqualFold(m.Name, ex.Field) {
+			if m.Value < int64(math.MinInt16) || m.Value > int64(math.MaxInt16) {
+				// Defensive: sema's enum range gate rejects this at declaration
+				// time. Refuse rather than truncate a stale catalog entry.
+				return nil, false, fmt.Errorf(
+					"%w: member %q of enum %q has value %d outside the 16-bit range",
+					ErrInvalidLiteral, m.Name, parent.Name, m.Value,
+				)
+			}
 			return &ir.EnumRef{
 				EnumID: et.ID,
 				Member: m.Name,
 				Index:  i,
+				Value:  int16(m.Value),
 				Type:   ir.TypeEnum,
 			}, true, nil
 		}

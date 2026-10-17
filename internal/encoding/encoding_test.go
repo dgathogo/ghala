@@ -135,7 +135,11 @@ func TestPrimitiveEncoding_DoubleRoundTrip(t *testing.T) {
 					t.Errorf("expected -Inf, got %v", decoded)
 				}
 			} else if math.Float64bits(decoded) != math.Float64bits(tc.val) {
-				t.Errorf("decoded bits = %x, expected %x", math.Float64bits(decoded), math.Float64bits(tc.val))
+				t.Errorf(
+					"decoded bits = %x, expected %x",
+					math.Float64bits(decoded),
+					math.Float64bits(tc.val),
+				)
 			}
 		})
 	}
@@ -157,7 +161,24 @@ func TestPrimitiveEncoding_DoubleRoundTrip(t *testing.T) {
 }
 
 func TestPrimitiveEncoding_UUIDRoundTrip(t *testing.T) {
-	raw := [16]byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}
+	raw := [16]byte{
+		0x01,
+		0x23,
+		0x45,
+		0x67,
+		0x89,
+		0xab,
+		0xcd,
+		0xef,
+		0xfe,
+		0xdc,
+		0xba,
+		0x98,
+		0x76,
+		0x54,
+		0x32,
+		0x10,
+	}
 	uuid := UUID(raw)
 
 	buf := make([]byte, UUIDSize)
@@ -420,7 +441,11 @@ func TestPrimitiveEncoding_TruncatedBuffers(t *testing.T) {
 		for i := range TimestampTZSize {
 			buf := make([]byte, i)
 			if err := EncodeTimestampTZ(buf, TimestampTZ{}); !errors.Is(err, ErrBufferTooSmall) {
-				t.Errorf("EncodeTimestampTZ with size %d: expected ErrBufferTooSmall, got %v", i, err)
+				t.Errorf(
+					"EncodeTimestampTZ with size %d: expected ErrBufferTooSmall, got %v",
+					i,
+					err,
+				)
 			}
 		}
 
@@ -465,7 +490,11 @@ func TestPrimitiveEncoding_TruncatedBuffers(t *testing.T) {
 		for i := range TimestampTZSize {
 			buf := make([]byte, i)
 			if _, err := DecodeTimestampTZ(buf); !errors.Is(err, ErrBufferTooSmall) {
-				t.Errorf("DecodeTimestampTZ with size %d: expected ErrBufferTooSmall, got %v", i, err)
+				t.Errorf(
+					"DecodeTimestampTZ with size %d: expected ErrBufferTooSmall, got %v",
+					i,
+					err,
+				)
 			}
 		}
 
@@ -490,7 +519,7 @@ func TestPrimitiveEncoding_FixedTypeSize(t *testing.T) {
 		{TypeUUID, 16, true},
 		{TypeTimestampTZ, 10, true},
 		{TypeDecimal, 9, true},
-		{TypeEnum, 4, true},
+		{TypeEnum, 2, true},
 		{TypeVarchar, 0, false},
 		{TypeBlob, 0, false},
 		{TypeJSONB, 0, false},

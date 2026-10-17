@@ -12,13 +12,16 @@ import (
 
 // Tests in this file validate the following requirements:
 //
-// "ENUM | Uint16 TypeID + Uint16 ValueIndex | References a user-defined enum definition
-//  via sys_enums table. Enum values are stored as 16-bit indices into a global enum value array.
-//  The enum's unified registry identity is its TypeID; declaration order is value identity."
+// "ENUM | Uint16 TypeID + int16 member value | References a user-defined enum
+//  definition via the sys_enums table. Each member carries an explicit,
+//  user-declared 16-bit value; values need not be contiguous and may be
+//  negative. The enum's unified registry identity is its TypeID; declaration
+//  order is retained for display and positional convenience only."
 //
-// And the NULL handling foot gun rule:
-// "ENUM NULL Handling: ENUM values are stored as 16-bit indices. Mitigation: A NULL enum
-//  column stores a sentinel index value (0xFFFF) distinct from the first enum value (index 0)."
+// And the NULL handling rule:
+// "ENUM NULL Handling: a NULL enum column is owned by the row's null bitmap;
+//  no in-payload sentinel value exists, so every declared 16-bit member value
+//  (including the boundaries) is representable."
 
 func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	c := NewCatalog()
@@ -61,7 +64,7 @@ func TestEnumType_RegistrationAndLookup(t *testing.T) {
 	}
 
 	// Too many values error (exceeds uint16 sentinel space)
-	tooMany := make([]string, 0x10000) // 65536 values: EnumNullSentinel reserved for NULL
+	tooMany := make([]string, maxEnumMembers+1) // one beyond the catalog bound
 	for i := range tooMany {
 		tooMany[i] = "v"
 	}
@@ -107,115 +110,6 @@ func TestEnumType_ValueIndexLookup(t *testing.T) {
 	// Out of bounds index
 	if _, err := c.EnumValueByIndex(enum.TypeID, 3); !errors.Is(err, ErrEnumValueNotFound) {
 		t.Errorf("expected ErrEnumValueNotFound for out-of-bounds index, got %v", err)
-	}
-}
-
-func TestEnumType_NullSentinel(t *testing.T) {
-	c := NewCatalog()
-
-	enum, _ := c.AddEnumType("mood", []string{"happy", "sad"})
-
-	// EnumNullSentinel must be distinct from the first value (index 0)
-	if encoding.EnumNullSentinel != 0xFFFF {
-		t.Fatalf("EnumNullSentinel = 0x%04X, expected 0xFFFF", encoding.EnumNullSentinel)
-	}
-
-	// Encode NULL enum
-	buf := make([]byte, encoding.EnumSize)
-	if err := EncodeEnum(buf, uint16(enum.TypeID), encoding.EnumNullSentinel); err != nil {
-		t.Fatalf("EncodeEnum(NULL) failed: %v", err)
-	}
-
-	// Decode and verify NULL detection
-	decodedEnumID, decodedIdx, err := DecodeEnum(buf)
-	if err != nil {
-		t.Fatalf("DecodeEnum failed: %v", err)
-	}
-	if decodedEnumID != uint16(enum.TypeID) {
-		t.Errorf("decoded encoding.TypeID = %d, expected %d", decodedEnumID, enum.TypeID)
-	}
-	if !IsEnumNull(decodedIdx) {
-		t.Errorf("IsEnumNull(0xFFFF) must be true")
-	}
-
-	// First enum value (index 0) must NOT be detected as NULL
-	if err := EncodeEnum(buf, uint16(enum.TypeID), 0); err != nil {
-		t.Fatalf("EncodeEnum(0) failed: %v", err)
-	}
-	_, decodedIdx, err = DecodeEnum(buf)
-	if err != nil {
-		t.Fatalf("DecodeEnum failed: %v", err)
-	}
-	if IsEnumNull(decodedIdx) {
-		t.Errorf("IsEnumNull(0) must be false")
-	}
-}
-
-func TestEnumType_EncodeDecodeRoundTrip(t *testing.T) {
-	c := NewCatalog()
-	enum, _ := c.AddEnumType("priority", []string{"low", "medium", "high"})
-
-	tests := []struct {
-		name       string
-		valueIndex uint16
-	}{
-		{"low", 0},
-		{"medium", 1},
-		{"high", 2},
-		{"null sentinel", encoding.EnumNullSentinel},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			buf := make([]byte, encoding.EnumSize)
-			if err := EncodeEnum(buf, uint16(enum.TypeID), tc.valueIndex); err != nil {
-				t.Fatalf("EncodeEnum failed: %v", err)
-			}
-
-			decodedEnumID, decodedIdx, err := DecodeEnum(buf)
-			if err != nil {
-				t.Fatalf("DecodeEnum failed: %v", err)
-			}
-			if decodedEnumID != uint16(enum.TypeID) || decodedIdx != tc.valueIndex {
-				t.Errorf(
-					"decoded (%d, %d), expected (%d, %d)",
-					decodedEnumID,
-					decodedIdx,
-					enum.TypeID,
-					tc.valueIndex,
-				)
-			}
-		})
-	}
-}
-
-func TestEnumType_EncodeValidation(t *testing.T) {
-	// Undersized destination
-	for i := range encoding.EnumSize {
-		small := make([]byte, i)
-		if err := EncodeEnum(small, 1, 0); !errors.Is(err, encoding.ErrBufferTooSmall) {
-			t.Errorf("EncodeEnum size %d: expected encoding.ErrBufferTooSmall, got %v", i, err)
-		}
-		if _, _, err := DecodeEnum(small); !errors.Is(err, encoding.ErrBufferTooSmall) {
-			t.Errorf("DecodeEnum size %d: expected encoding.ErrBufferTooSmall, got %v", i, err)
-		}
-	}
-
-	// Value index beyond enum's value count
-	c := NewCatalog()
-	enum, _ := c.AddEnumType("tiny", []string{"only"})
-	if err := c.ValidateEnumIndex(enum.TypeID, 1); !errors.Is(err, ErrEnumValueNotFound) {
-		t.Errorf("expected ErrEnumValueNotFound for index 1, got %v", err)
-	}
-	if err := c.ValidateEnumIndex(enum.TypeID, 0); err != nil {
-		t.Errorf("ValidateEnumIndex(0) failed: %v", err)
-	}
-	// NULL sentinel is always valid
-	if err := c.ValidateEnumIndex(
-		enum.TypeID,
-		encoding.TypeID(encoding.EnumNullSentinel),
-	); err != nil {
-		t.Errorf("ValidateEnumIndex(NULL sentinel) failed: %v", err)
 	}
 }
 

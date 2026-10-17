@@ -362,7 +362,8 @@ func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any,
 	parentIdx := 0
 	for i, cm := range t.columnMeta {
 		if len(cm.CompositeFields) > 0 {
-			parentNull := parentNulls != nil && parentIdx < len(parentNulls) && parentNulls[parentIdx]
+			parentNull := parentNulls != nil && parentIdx < len(parentNulls) &&
+				parentNulls[parentIdx]
 			if parentNull {
 				row[i] = nil
 			} else {

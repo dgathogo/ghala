@@ -239,7 +239,10 @@ func TestIndexBuild_Transactional(t *testing.T) {
 	// The unique index enforces immediately: a duplicate email is rejected.
 	_, dupErr := db.Exec(ctx, `insert users [ { id: 2, email: "a@x" } ]`)
 	if !errors.Is(dupErr, exec.ErrConstraintViolation) {
-		t.Fatalf("duplicate insert under auto-committed index = %v, want constraint violation", dupErr)
+		t.Fatalf(
+			"duplicate insert under auto-committed index = %v, want constraint violation",
+			dupErr,
+		)
 	}
 
 	// The auto-committed build persists across reopen and still enforces.
@@ -510,11 +513,19 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 			t.Fatalf("heap page %d has no WAL frame; replay would truncate the chain", id)
 		}
 		if len(framed) != len(live) {
-			t.Fatalf("heap page %d frame is %d bytes, live image %d bytes", id, len(framed), len(live))
+			t.Fatalf(
+				"heap page %d frame is %d bytes, live image %d bytes",
+				id,
+				len(framed),
+				len(live),
+			)
 		}
 		clear(framed[16:20])
 		if !bytes.Equal(framed, live) {
-			t.Fatalf("heap page %d's latest frame predates its live image; replay would restore a stale page", id)
+			t.Fatalf(
+				"heap page %d's latest frame predates its live image; replay would restore a stale page",
+				id,
+			)
 		}
 	}
 	if err := db.Close(); err != nil {

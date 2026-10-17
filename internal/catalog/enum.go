@@ -28,8 +28,11 @@ var (
 	ErrEnumMemberValueDuplicate = errors.New("enum member value is not unique")
 )
 
-// maxEnumValues is the maximum number of enum values (sentinel EnumNullSentinel reserved for NULL).
-const maxEnumValues = int(encoding.EnumNullSentinel)
+// maxEnumMembers is the defensive count bound for one enum type; the
+// front-end enforces the tighter 1,000-member compile-time limit. The older
+// bound was derived from a physical null sentinel that no longer exists — the
+// row's null bitmap owns NULL, and member values are declared int16s.
+const maxEnumMembers = 65535
 
 // EnumMember is one declared enum member: a label and its explicit 16-bit
 // value. Values are user-declared, need not be contiguous, and may be
@@ -75,7 +78,7 @@ func (c *Catalog) AddEnumTypeWithMembers(
 	if len(members) == 0 {
 		return nil, ErrEmptyEnumType
 	}
-	if len(members) > maxEnumValues {
+	if len(members) > maxEnumMembers {
 		return nil, ErrEnumTooManyValues
 	}
 
@@ -198,54 +201,6 @@ func (c *Catalog) EnumValueByIndex(typeID, index encoding.TypeID) (string, error
 		return "", ErrEnumValueNotFound
 	}
 	return entry.enum.Members[index].Name, nil
-}
-
-// ValidateEnumIndex checks whether the given value index is valid for the enum type.
-// The NULL sentinel (EnumNullSentinel) is always valid.
-func (c *Catalog) ValidateEnumIndex(typeID, index encoding.TypeID) error {
-	if index == encoding.TypeID(encoding.EnumNullSentinel) {
-		return nil
-	}
-
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	entry, ok := c.typesByID[typeID]
-	if !ok || entry.kind != TypeKindEnum {
-		return ErrEnumTypeNotFound
-	}
-	if int(index) >= len(entry.enum.Members) {
-		return ErrEnumValueNotFound
-	}
-	return nil
-}
-
-// IsEnumNull reports whether the given 16-bit value index is the NULL sentinel.
-func IsEnumNull(valueIndex uint16) bool {
-	return valueIndex == encoding.EnumNullSentinel
-}
-
-// EncodeEnum serializes an ENUM value into dst as EnumSize bytes (uint16 TypeID +
-// uint16 ValueIndex) in Little-Endian format. The embedded TypeID is a
-// consistency tag; the column schema's TypeID remains authoritative.
-func EncodeEnum(dst []byte, typeID, valueIndex uint16) error {
-	if len(dst) < encoding.EnumSize {
-		return encoding.ErrBufferTooSmall
-	}
-	binary.LittleEndian.PutUint16(dst[0:2], typeID)
-	binary.LittleEndian.PutUint16(dst[2:4], valueIndex)
-	return nil
-}
-
-// DecodeEnum deserializes an ENUM value from src as 2-byte uint16 TypeID +
-// 2-byte uint16 ValueIndex in Little-Endian format.
-func DecodeEnum(src []byte) (typeID, valueIndex uint16, err error) {
-	if len(src) < encoding.EnumSize {
-		return 0, 0, encoding.ErrBufferTooSmall
-	}
-	typeID = binary.LittleEndian.Uint16(src[0:2])
-	valueIndex = binary.LittleEndian.Uint16(src[2:4])
-	return typeID, valueIndex, nil
 }
 
 // encodeSysEnumsRow encodes an enum member row for the sys_enums table

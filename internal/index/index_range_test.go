@@ -283,7 +283,10 @@ func TestIndexTree_LookupRangeOpenBounds(t *testing.T) {
 	}
 	// At-or-below-1000 takes the 50 low keys AND the 50 run entries.
 	if len(got) != 100 {
-		t.Fatalf("open-below scan returned %d rows, want 100 (50 low keys + 50 run entries)", len(got))
+		t.Fatalf(
+			"open-below scan returned %d rows, want 100 (50 low keys + 50 run entries)",
+			len(got),
+		)
 	}
 }
 

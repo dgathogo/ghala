@@ -100,13 +100,16 @@ sort { id }
 		t.Fatalf("expected 3 results for inner join, got %d", len(results))
 	}
 
-	if results[0].Values[0] != int64(1) || results[0].Values[1] != "Alice" || results[0].Values[2] != 25.5 {
+	if results[0].Values[0] != int64(1) || results[0].Values[1] != "Alice" ||
+		results[0].Values[2] != 25.5 {
 		t.Errorf("result 0 mismatch: %v", results[0].Values)
 	}
-	if results[1].Values[0] != int64(2) || results[1].Values[1] != "Bob" || results[1].Values[2] != 10.0 {
+	if results[1].Values[0] != int64(2) || results[1].Values[1] != "Bob" ||
+		results[1].Values[2] != 10.0 {
 		t.Errorf("result 1 mismatch: %v", results[1].Values)
 	}
-	if results[2].Values[0] != int64(3) || results[2].Values[1] != "Charlie" || results[2].Values[2] != 50.0 {
+	if results[2].Values[0] != int64(3) || results[2].Values[1] != "Charlie" ||
+		results[2].Values[2] != 50.0 {
 		t.Errorf("result 2 mismatch: %v", results[2].Values)
 	}
 }
@@ -144,7 +147,8 @@ sort { id }
 		t.Fatalf("expected 4 results for left join, got %d", len(results))
 	}
 
-	if results[3].Values[0] != int64(4) || results[3].Values[1] != "Diana" || results[3].Values[2] != nil {
+	if results[3].Values[0] != int64(4) || results[3].Values[1] != "Diana" ||
+		results[3].Values[2] != nil {
 		t.Errorf("result 3 (Diana) mismatch in left join: %v", results[3].Values)
 	}
 }
@@ -158,7 +162,12 @@ func TestJoinErrors(t *testing.T) {
 	}
 
 	// Unknown join table
-	if _, err := resolveAndBuild("from users | join non_existent (id == 1)", cat, nil, nil); err == nil {
+	if _, err := resolveAndBuild(
+		"from users | join non_existent (id == 1)",
+		cat,
+		nil,
+		nil,
+	); err == nil {
 		t.Error("expected error for join with non-existent table")
 	}
 }
@@ -193,9 +202,13 @@ func TestCrossJoin(t *testing.T) {
 
 func TestJoinAlias(t *testing.T) {
 	cat := newMockCatalog(t)
-	plan := mustPlan(t,
+	plan := mustPlan(
+		t,
 		`from users | join side:left o=orders (users.id == o.user_id) | select { id, o.price } | sort { id }`,
-		cat, nil, nil)
+		cat,
+		nil,
+		nil,
+	)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {

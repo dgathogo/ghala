@@ -26,7 +26,12 @@ func TestEncodeDoubleKey_Ordering(t *testing.T) {
 
 	for i := range len(values) - 1 {
 		if encoded[i] >= encoded[i+1] {
-			t.Errorf("encoding not strictly increasing at %d: %016X >= %016X", i, encoded[i], encoded[i+1])
+			t.Errorf(
+				"encoding not strictly increasing at %d: %016X >= %016X",
+				i,
+				encoded[i],
+				encoded[i+1],
+			)
 		}
 	}
 }

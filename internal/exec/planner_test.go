@@ -149,7 +149,13 @@ func TestSelectAliasAndExclude(t *testing.T) {
 
 func TestNamedParameter(t *testing.T) {
 	cat := newMockCatalog(t)
-	plan := mustPlan(t, `from users | filter id == $id | select { name }`, cat, nil, []any{int64(2)})
+	plan := mustPlan(
+		t,
+		`from users | filter id == $id | select { name }`,
+		cat,
+		nil,
+		[]any{int64(2)},
+	)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
@@ -168,7 +174,13 @@ func TestNamedParameter(t *testing.T) {
 func TestNumericParameterIsPositional(t *testing.T) {
 	cat := newMockCatalog(t)
 	// $2 is the second argument, not the first.
-	plan := mustPlan(t, `from users | filter id == $2 | select { name }`, cat, nil, []any{int64(0), int64(2)})
+	plan := mustPlan(
+		t,
+		`from users | filter id == $2 | select { name }`,
+		cat,
+		nil,
+		[]any{int64(0), int64(2)},
+	)
 
 	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {

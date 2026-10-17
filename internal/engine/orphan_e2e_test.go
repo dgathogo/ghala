@@ -31,7 +31,10 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open 1 failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table items_a { id = int primary_key, name = text }`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table items_a { id = int primary_key, name = text }`,
+	); err != nil {
 		t.Fatalf("create items_a failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert items_a [ { id: 1, name: "ghost" } ]`); err != nil {
@@ -49,7 +52,10 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 	if _, err := db2.Exec(ctx, `drop table items_a`); err != nil {
 		t.Fatalf("drop failed: %v", err)
 	}
-	if _, err := db2.Exec(ctx, `create table items_b { id = int primary_key, name = text }`); err != nil {
+	if _, err := db2.Exec(
+		ctx,
+		`create table items_b { id = int primary_key, name = text }`,
+	); err != nil {
 		t.Fatalf("create items_b failed: %v", err)
 	}
 	if err := db2.Close(); err != nil {
@@ -116,7 +122,10 @@ func TestOrphans_SweepZeroesDroppedPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open 1 failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table items_a { id = int primary_key, name = text }`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table items_a { id = int primary_key, name = text }`,
+	); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert items_a [ { id: 1, name: "ghost" } ]`); err != nil {

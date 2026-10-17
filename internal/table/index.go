@@ -79,7 +79,11 @@ func resolveIndexedValue(
 				return cv.Fields[f.ID], leafMeta, nil
 			}
 		}
-		return nil, ColumnMeta{}, fmt.Errorf("field %q not found in composite %q", leafName, parentName)
+		return nil, ColumnMeta{}, fmt.Errorf(
+			"field %q not found in composite %q",
+			leafName,
+			parentName,
+		)
 	}
 	return nil, ColumnMeta{}, fmt.Errorf("column %q not found in table %q", parentName, tbl.schema)
 }

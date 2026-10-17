@@ -53,7 +53,10 @@ func newIndexedTable(t *testing.T) (*Table, *index.Tree) {
 
 func emailKey(t *testing.T, email string) []byte {
 	t.Helper()
-	key, ok, err := index.EncodeIndexKey(ColumnMeta{Name: "email", TypeID: encoding.TypeVarchar}.KeyMeta(), email)
+	key, ok, err := index.EncodeIndexKey(
+		ColumnMeta{Name: "email", TypeID: encoding.TypeVarchar}.KeyMeta(),
+		email,
+	)
 	if err != nil || !ok {
 		t.Fatalf("encode email key %q: ok=%v err=%v", email, ok, err)
 	}
@@ -73,12 +76,20 @@ func TestResolveIndexedValue(t *testing.T) {
 		[]string{"id", "location"},
 		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 	populated := &composite.Record{
 		TypeID: addrType.TypeID,
-		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
+		Fields: map[catalog.FieldID]any{
+			addrType.Fields[0].ID: "Main St",
+			addrType.Fields[1].ID: int64(95110),
+		},
 	}
 
 	t.Run("direct column resolves value and meta", func(t *testing.T) {
@@ -124,7 +135,11 @@ func TestResolveIndexedValue(t *testing.T) {
 	})
 
 	t.Run("unknown leaf fails", func(t *testing.T) {
-		if _, _, err := tbl.ResolveIndexedValue([]any{int64(1), populated}, "location.missing", cat); err == nil {
+		if _, _, err := tbl.ResolveIndexedValue(
+			[]any{int64(1), populated},
+			"location.missing",
+			cat,
+		); err == nil {
 			t.Fatal("expected error for unknown composite leaf")
 		}
 	})
@@ -133,7 +148,10 @@ func TestResolveIndexedValue(t *testing.T) {
 func TestInsertRows_AppendsAndIndexes(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
 
-	rowIDs, touched, _, err := tbl.InsertRows([][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}}, nil)
+	rowIDs, touched, _, err := tbl.InsertRows(
+		[][]any{{int64(1), "a@x.com"}, {int64(2), "b@x.com"}},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("InsertRows failed: %v", err)
 	}
@@ -171,12 +189,18 @@ func TestInsertRows_UniqueConflict(t *testing.T) {
 
 func TestUpdateRows_MovesIndexKeys(t *testing.T) {
 	tbl, tree := newIndexedTable(t)
-	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}}, nil)
+	rowIDs, _, _, err := tbl.InsertRows(
+		[][]any{{int64(1), "old@x.com"}, {int64(2), "keep@x.com"}},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 
-	if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "new@x.com"}}, nil); err != nil {
+	if _, _, err := tbl.UpdateRows(
+		[]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "new@x.com"}},
+		nil,
+	); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
 	row, err := tbl.RowAt(rowIDs[0])
@@ -214,7 +238,10 @@ func TestUpdateRows_UniqueConflict(t *testing.T) {
 		t.Fatalf("RowAt failed: %v", err)
 	}
 	if row[1] != "a@x.com" {
-		t.Fatalf("row 0 email = %v after rejected update, want a@x.com (no partial mutation)", row[1])
+		t.Fatalf(
+			"row 0 email = %v after rejected update, want a@x.com (no partial mutation)",
+			row[1],
+		)
 	}
 }
 
@@ -231,14 +258,22 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 		[]string{"id", "location"},
 		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 	tbl.SetRootPageID(1)
 	tbl.SetPool(newTestPool(t))
 	original := &composite.Record{
 		TypeID: addrType.TypeID,
-		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
+		Fields: map[catalog.FieldID]any{
+			addrType.Fields[0].ID: "Main St",
+			addrType.Fields[1].ID: int64(95110),
+		},
 	}
 	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), original}}, nil)
 	if err != nil {
@@ -250,7 +285,10 @@ func TestUpdateRows_PartialCompositeMerge(t *testing.T) {
 		TypeID: addrType.TypeID,
 		Fields: map[catalog.FieldID]any{addrType.Fields[0].ID: "Second St"},
 	}
-	if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: partial}}, nil); err != nil {
+	if _, _, err := tbl.UpdateRows(
+		[]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: partial}},
+		nil,
+	); err != nil {
 		t.Fatalf("UpdateRows failed: %v", err)
 	}
 	row, err := tbl.RowAt(rowIDs[0])

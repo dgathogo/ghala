@@ -38,7 +38,11 @@ func setupTestCatalogWithTables(t *testing.T) *catalog.Catalog {
 	_, err = cat.AddTable("users", 10, []catalog.ColumnDef{
 		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
 		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
-		{Name: "role", TypeID: roleEnum.TypeID, IsNullable: false}, // columns reference the enum's own TypeID
+		{
+			Name:       "role",
+			TypeID:     roleEnum.TypeID,
+			IsNullable: false,
+		}, // columns reference the enum's own TypeID
 		{Name: "location", TypeID: compType.TypeID, IsNullable: true},
 	})
 	if err != nil {
@@ -231,11 +235,24 @@ sort { ordinal_position }
 	if len(attrNames) != 2 {
 		t.Fatalf("expected 2 composite attributes, got %d (%v)", len(attrNames), attrNames)
 	}
-	if attrNames[0] != "street" || attrTypes[0] != "VARCHAR" || ordinals[0] != 1 || nullables[0] != "NO" {
-		t.Errorf("attr 0 mismatch: %v, %v, %v, %v", attrNames[0], attrTypes[0], ordinals[0], nullables[0])
+	if attrNames[0] != "street" || attrTypes[0] != "VARCHAR" || ordinals[0] != 1 ||
+		nullables[0] != "NO" {
+		t.Errorf(
+			"attr 0 mismatch: %v, %v, %v, %v",
+			attrNames[0],
+			attrTypes[0],
+			ordinals[0],
+			nullables[0],
+		)
 	}
 	if attrNames[1] != "zip" || attrTypes[1] != "INT" || ordinals[1] != 2 || nullables[1] != "NO" {
-		t.Errorf("attr 1 mismatch: %v, %v, %v, %v", attrNames[1], attrTypes[1], ordinals[1], nullables[1])
+		t.Errorf(
+			"attr 1 mismatch: %v, %v, %v, %v",
+			attrNames[1],
+			attrTypes[1],
+			ordinals[1],
+			nullables[1],
+		)
 	}
 }
 

@@ -128,7 +128,10 @@ func buildRecoverySeed(t testing.TB) (dbImage, walImage []byte) {
 		t.Fatalf("seed open failed: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "create table users { id = int primary_key, name = text }"); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		"create table users { id = int primary_key, name = text }",
+	); err != nil {
 		t.Fatalf("seed create table failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert users [ { id: 1, name: "seed" } ]`); err != nil {

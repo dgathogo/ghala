@@ -222,12 +222,23 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 			t.Fatalf("Insert failed: %v", ierr)
 		}
 	}
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false}, tree)
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false},
+		tree,
+	)
 
 	op := NewIndexScanOperator(
-		"users", "idx_zip",
-		&prql.ColumnRef{Index: 1, Name: "location.zip", Path: []int{int(addrType.Fields[0].ID)}, Type: prql.TypeInt},
-		token.TokenEq, int64(95110), tbl,
+		"users",
+		"idx_zip",
+		&prql.ColumnRef{
+			Index: 1,
+			Name:  "location.zip",
+			Path:  []int{int(addrType.Fields[0].ID)},
+			Type:  prql.TypeInt,
+		},
+		token.TokenEq,
+		int64(95110),
+		tbl,
 	)
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
@@ -258,7 +269,10 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		[]string{"tag"},
 		[]table.ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false}, index.NewTree(0, nil))
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false},
+		index.NewTree(0, nil),
+	)
 
 	seed := make([][]any, 3)
 	for i := range seed {
@@ -275,7 +289,10 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		t.Fatalf("scan failed: %v", err)
 	}
 	for i, row := range rows {
-		key, _, err := index.EncodeIndexKey(tbl.ColumnMeta()[0].KeyMeta(), "v"+string(rune('0'+i+1)))
+		key, _, err := index.EncodeIndexKey(
+			tbl.ColumnMeta()[0].KeyMeta(),
+			"v"+string(rune('0'+i+1)),
+		)
 		if err != nil {
 			t.Fatalf("encode key %d failed: %v", i, err)
 		}
@@ -320,7 +337,10 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		[]string{"age"},
 		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false}, index.NewTree(0, nil))
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false},
+		index.NewTree(0, nil),
+	)
 
 	ages := []int64{10, 20, 30, 30, 40, 50}
 	rows := make([][]any, len(ages))

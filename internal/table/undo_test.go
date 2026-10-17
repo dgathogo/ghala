@@ -94,7 +94,10 @@ func TestUndoRows_ReversesUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	_, undo, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}}, nil)
+	_, undo, err := tbl.UpdateRows(
+		[]CellUpdate{{RowID: rowIDs[0], ColIdx: 0, NewVal: int64(99)}},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("UpdateRows: %v", err)
 	}
@@ -178,7 +181,11 @@ func TestPoolAndHeapPageIDs(t *testing.T) {
 		t.Fatalf("InsertRows: %v", err)
 	}
 	if tbl.HeapPageCount() != len(tbl.HeapPageIDs()) {
-		t.Fatalf("HeapPageCount = %d, HeapPageIDs length = %d, want equal", tbl.HeapPageCount(), len(tbl.HeapPageIDs()))
+		t.Fatalf(
+			"HeapPageCount = %d, HeapPageIDs length = %d, want equal",
+			tbl.HeapPageCount(),
+			len(tbl.HeapPageIDs()),
+		)
 	}
 	if len(rowIDs) != 2 {
 		t.Fatalf("rowIDs = %d, want 2", len(rowIDs))

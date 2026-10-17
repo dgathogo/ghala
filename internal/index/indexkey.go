@@ -11,12 +11,12 @@ import (
 )
 
 // KeyMeta carries the typed facts key encoding needs from a column: its type
-// identity and, for enums, the declared values. It is the narrow seam between
-// the index layer and the executor's richer column metadata.
+// identity. It is the narrow seam between the index layer and the executor's
+// richer column metadata. Enum keys carry their declared 16-bit member value
+// directly — no lookup table is needed.
 type KeyMeta struct {
-	Name       string
-	TypeID     encoding.TypeID
-	EnumValues []string
+	Name   string
+	TypeID encoding.TypeID
 }
 
 // ErrUnsupportedIndexType indicates a value type has no order-preserving key
@@ -115,18 +115,16 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		return append([]byte(nil), b...), true, nil
 
 	default:
-		// Enum columns: user TypeID at or above encoding.FirstUserTypeID with declared
-		// values; the declaration-order index is the key identity.
-		if meta.TypeID >= encoding.FirstUserTypeID && len(meta.EnumValues) > 0 {
+		// Enum columns: user TypeID at or above encoding.FirstUserTypeID; the
+		// declared 16-bit member value is the key identity, sign-flipped so
+		// byte order preserves numeric order.
+		if meta.TypeID >= encoding.FirstUserTypeID {
 			ev, ok := val.(encoding.EnumValue)
 			if !ok {
 				return nil, false, fmt.Errorf("%w: enum key from %T", ErrUnsupportedIndexType, val)
 			}
-			if int(ev.Index) >= len(meta.EnumValues) {
-				return nil, false, fmt.Errorf("%w: enum index %d out of range", ErrUnsupportedIndexType, ev.Index)
-			}
 			key := make([]byte, 2)
-			if err := EncodeEnumKeyBytes(key, ev.Index); err != nil {
+			if err := EncodeEnumKeyBytes(key, ev.Value); err != nil {
 				return nil, false, err
 			}
 			return key, true, nil

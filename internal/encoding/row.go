@@ -7,10 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-// Row format v2 constants and sentinels.
+// Row format v3 constants and sentinels.
 const (
-	// RowFormatV2Tag is the 1-byte version tag identifying a v2 row payload.
-	RowFormatV2Tag byte = 0x02
+	// RowFormatV3Tag is the 1-byte version tag identifying a v3 row payload.
+	RowFormatV3Tag byte = 0x03
 
 	// MaxRowSize is the maximum binary size of an on-disk row.
 	MaxRowSize = 8100
@@ -23,7 +23,7 @@ var (
 	// ErrRowTooLarge indicates the encoded row exceeds the MaxRowSize page boundary limit.
 	ErrRowTooLarge = errors.New("row size exceeds page limit (8100 bytes)")
 
-	// ErrUnsupportedRowVersion indicates the row header does not carry the expected RowFormatV2Tag version tag.
+	// ErrUnsupportedRowVersion indicates the row header does not carry the expected RowFormatV3Tag version tag.
 	ErrUnsupportedRowVersion = errors.New("unsupported row format version")
 
 	// ErrSchemaMismatch indicates the row's physical column count or parent count does not match the schema.
@@ -33,20 +33,13 @@ var (
 	ErrTypeMismatch = errors.New("value type mismatch for column encoding")
 )
 
-// EnumValue represents a typed enum value in the engine.
-// It is directly comparable and carries an EnumSize on-disk footprint.
+// EnumValue is a resolved enum value in the engine: the column's enum type
+// identity and the member's declared 16-bit value. It is directly comparable
+// and occupies two bytes of row payload; NULL is owned by the row's null
+// bitmap and never appears here.
 type EnumValue struct {
 	TypeID TypeID
-	Index  uint16
-}
-
-// EnumNullSentinel is the reserved 16-bit value index marking a NULL enum.
-// It is distinct from the first enum value (index 0).
-const EnumNullSentinel uint16 = 0xFFFF
-
-// IsNull reports whether the enum value represents NULL (index EnumNullSentinel).
-func (e EnumValue) IsNull() bool {
-	return e.Index == EnumNullSentinel
+	Value  int16
 }
 
 // RowSchema describes the physical layout expected by the row encoder/decoder.
@@ -61,7 +54,12 @@ type RowSchema struct {
 func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (int, error) {
 	colCount := len(schema.Columns)
 	if len(values) != colCount {
-		return 0, fmt.Errorf("%w: expected %d values, got %d", ErrSchemaMismatch, colCount, len(values))
+		return 0, fmt.Errorf(
+			"%w: expected %d values, got %d",
+			ErrSchemaMismatch,
+			colCount,
+			len(values),
+		)
 	}
 	if schema.ParentCount > 0 && parentNulls != nil && len(parentNulls) != schema.ParentCount {
 		return 0, fmt.Errorf(
@@ -81,7 +79,7 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 		return 0, ErrBufferTooSmall
 	}
 
-	dst[0] = RowFormatV2Tag
+	dst[0] = RowFormatV3Tag
 	binary.LittleEndian.PutUint16(dst[1:3], uint16(colCount))
 	dst[3] = byte(schema.ParentCount)
 
@@ -141,7 +139,12 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 		case TypeDouble:
 			val, ok := toFloat64(v)
 			if !ok {
-				return 0, fmt.Errorf("%w: column %d expected float64, got %T", ErrTypeMismatch, i, v)
+				return 0, fmt.Errorf(
+					"%w: column %d expected float64, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
 			}
 			if len(dst)-off < DoubleSize {
 				return 0, ErrBufferTooSmall
@@ -165,7 +168,12 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 		case TypeTimestampTZ:
 			val, ok := v.(TimestampTZ)
 			if !ok {
-				return 0, fmt.Errorf("%w: column %d expected TimestampTZ, got %T", ErrTypeMismatch, i, v)
+				return 0, fmt.Errorf(
+					"%w: column %d expected TimestampTZ, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
 			}
 			if len(dst)-off < TimestampTZSize {
 				return 0, ErrBufferTooSmall
@@ -178,7 +186,12 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 		case TypeDecimal:
 			val, ok := v.(Decimal)
 			if !ok {
-				return 0, fmt.Errorf("%w: column %d expected Decimal, got %T", ErrTypeMismatch, i, v)
+				return 0, fmt.Errorf(
+					"%w: column %d expected Decimal, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
 			}
 			if len(dst)-off < DecimalSize {
 				return 0, ErrBufferTooSmall
@@ -211,10 +224,15 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			off += n
 
 		default:
-			// Enum types: either generic TypeEnum or specific user TypeID >= FirstUserTypeID
+			// Enum types: either generic TypeEnum or specific user TypeID >= FirstUserTypeID.
 			ev, ok := v.(EnumValue)
 			if !ok {
-				return 0, fmt.Errorf("%w: column %d expected EnumValue, got %T", ErrTypeMismatch, i, v)
+				return 0, fmt.Errorf(
+					"%w: column %d expected EnumValue, got %T",
+					ErrTypeMismatch,
+					i,
+					v,
+				)
 			}
 			if typeID != TypeEnum && ev.TypeID != typeID {
 				return 0, fmt.Errorf(
@@ -227,8 +245,7 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			if len(dst)-off < EnumSize {
 				return 0, ErrBufferTooSmall
 			}
-			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(ev.TypeID))
-			binary.LittleEndian.PutUint16(dst[off+2:off+4], ev.Index)
+			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(ev.Value))
 			off += EnumSize
 		}
 
@@ -246,7 +263,7 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 	if len(src) < 4 {
 		return nil, nil, ErrCorruptedRow
 	}
-	if src[0] != RowFormatV2Tag {
+	if src[0] != RowFormatV3Tag {
 		return nil, nil, ErrUnsupportedRowVersion
 	}
 
@@ -388,21 +405,15 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 			off += 2 + length
 
 		default:
-			// Enum column
+			// Enum column: two bytes carrying the declared member value. The
+			// schema TypeID is authoritative; no in-payload type tag is stored.
 			if len(src)-off < EnumSize {
 				return nil, nil, ErrCorruptedRow
 			}
-			embeddedTypeID := TypeID(binary.LittleEndian.Uint16(src[off : off+2]))
-			valIndex := binary.LittleEndian.Uint16(src[off+2 : off+4])
-
-			// Consistency tag check: schema TypeID is authoritative
-			if expectedType != TypeEnum && embeddedTypeID != expectedType {
-				return nil, nil, ErrCorruptedRow
-			}
-
+			raw := binary.LittleEndian.Uint16(src[off : off+2])
 			values[i] = EnumValue{
-				TypeID: embeddedTypeID,
-				Index:  valIndex,
+				TypeID: expectedType,
+				Value:  int16(raw),
 			}
 			off += EnumSize
 		}

@@ -277,13 +277,15 @@ type RowRef struct {
 }
 
 // EnumRef is a reference to a declared enum member, e.g. `UserRole.admin`.
-// EnumID is the enum type's opaque identity (assigned by the schema provider)
-// and Index is the member's position in declaration order; the backend maps
-// these to its concrete enum encoding. Member is retained for diagnostics.
+// EnumID is the enum type's opaque identity (assigned by the schema provider);
+// Value is the member's declared 16-bit value, resolved by the front-end, so
+// the backend needs no member-table lookup to materialize it. Index and
+// Member are retained for diagnostics.
 type EnumRef struct {
 	EnumID int
 	Member string
 	Index  int
+	Value  int16
 	Type   Type
 }
 

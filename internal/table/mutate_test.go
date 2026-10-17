@@ -55,7 +55,12 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 		[]string{"id", "location"},
 		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "location", TypeID: addrType.TypeID, IsNullable: true, CompositeFields: addrType.Fields},
+			{
+				Name:            "location",
+				TypeID:          addrType.TypeID,
+				IsNullable:      true,
+				CompositeFields: addrType.Fields,
+			},
 		},
 	)
 
@@ -66,8 +71,11 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 
 	t.Run("populated composite flattens and reassembles", func(t *testing.T) {
 		cv := &composite.Record{
-			TypeID:     addrType.TypeID,
-			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: int64(95110)},
+			TypeID: addrType.TypeID,
+			Fields: map[catalog.FieldID]any{
+				addrType.Fields[0].ID: "Main St",
+				addrType.Fields[1].ID: int64(95110),
+			},
 			FieldNames: fnMap,
 		}
 		leaves, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
@@ -109,8 +117,11 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 
 	t.Run("null leaf inside non-null parent", func(t *testing.T) {
 		cv := &composite.Record{
-			TypeID:     addrType.TypeID,
-			Fields:     map[catalog.FieldID]any{addrType.Fields[0].ID: "Main St", addrType.Fields[1].ID: nil},
+			TypeID: addrType.TypeID,
+			Fields: map[catalog.FieldID]any{
+				addrType.Fields[0].ID: "Main St",
+				addrType.Fields[1].ID: nil,
+			},
 			FieldNames: fnMap,
 		}
 		leaves, parents, err := serializeThenDecode(t, tbl, []any{int64(1), cv})
@@ -127,20 +138,25 @@ func TestSerializeRow_CompositeRoundTrip(t *testing.T) {
 }
 
 func TestSerializeRow_EnumAndFallback(t *testing.T) {
-	priority, err := catalog.NewCatalog().AddEnumType("priority", []string{"low", "high"})
+	cat := catalog.NewCatalog()
+	priority, err := cat.AddEnumType("priority", []string{"low", "high"})
 	if err != nil {
 		t.Fatalf("AddEnumType failed: %v", err)
 	}
-
 	tbl := NewTableWithMeta(
 		[]string{"id", "level"},
 		[]ColumnMeta{
 			{Name: "id", TypeID: encoding.TypeInt},
-			{Name: "level", TypeID: priority.TypeID, EnumValues: priority.Values()},
+			{
+				Name:             "level",
+				TypeID:           priority.TypeID,
+				EnumValues:       priority.Values(),
+				EnumMemberValues: []int16{0, 1}, // positional registration declares 0..n-1
+			},
 		},
 	)
 
-	t.Run("enum string converts to declaration-order EnumValue", func(t *testing.T) {
+	t.Run("enum string converts to the declared member value", func(t *testing.T) {
 		payload, err := SerializeRow(tbl, []any{int64(1), "high"})
 		if err != nil {
 			t.Fatalf("SerializeRow failed: %v", err)
@@ -154,7 +170,7 @@ func TestSerializeRow_EnumAndFallback(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected EnumValue, got %T", leaves[1])
 		}
-		if ev.TypeID != priority.TypeID || ev.Index != 1 {
+		if ev.TypeID != priority.TypeID || ev.Value != 1 {
 			t.Fatalf("enum identity mismatch: %+v", ev)
 		}
 	})

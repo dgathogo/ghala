@@ -14,7 +14,7 @@ import (
 //   - Detection of truncated, malformed, or hostile row bytes.
 //   - Enforcing the MaxRowSize row boundary limit.
 
-func TestRowV2_RoundTripAllTypes(t *testing.T) {
+func TestRowV3_RoundTripAllTypes(t *testing.T) {
 	schema := RowSchema{
 		Columns: []TypeID{
 			TypeInt,
@@ -49,7 +49,7 @@ func TestRowV2_RoundTripAllTypes(t *testing.T) {
 		"hello world",
 		[]byte{0xDE, 0xAD, 0xBE, 0xEF},
 		[]byte(`{"key":"value"}`),
-		EnumValue{TypeID: 100, Index: 3},
+		EnumValue{TypeID: 100, Value: 3},
 	}
 
 	buf := make([]byte, 1024)
@@ -99,12 +99,12 @@ func TestRowV2_RoundTripAllTypes(t *testing.T) {
 	if !bytes.Equal(decoded[8].([]byte), []byte(`{"key":"value"}`)) {
 		t.Errorf("jsonb mismatch: got %v", decoded[8])
 	}
-	if decoded[9] != (EnumValue{TypeID: 100, Index: 3}) {
+	if decoded[9] != (EnumValue{TypeID: 100, Value: 3}) {
 		t.Errorf("enum mismatch: got %v", decoded[9])
 	}
 }
 
-func TestRowV2_NullBitmapAndParentNulls(t *testing.T) {
+func TestRowV3_NullBitmapAndParentNulls(t *testing.T) {
 	// Schema: id (int), street (varchar), zip (int) with 1 composite parent
 	schema := RowSchema{
 		Columns:     []TypeID{TypeInt, TypeVarchar, TypeInt},
@@ -173,7 +173,7 @@ func TestRowV2_NullBitmapAndParentNulls(t *testing.T) {
 	})
 }
 
-func TestRowV2_GoldenByteFixture(t *testing.T) {
+func TestRowV3_GoldenByteFixture(t *testing.T) {
 	// A pinned row encoding to guarantee wire compatibility:
 	// Schema: id: int64, active: bool, tag: varchar
 	// Values: id=1, active=true, tag="ok"
@@ -194,7 +194,7 @@ func TestRowV2_GoldenByteFixture(t *testing.T) {
 	}
 
 	// Layout breakdown:
-	// Byte 0: 0x02 (RowFormatV2Tag)
+	// Byte 0: 0x03 (RowFormatV3Tag)
 	// Byte 1-2: 0x03, 0x00 (3 columns, uint16 LE)
 	// Byte 3: 0x00 (0 parents)
 	// Byte 4: 0x00 (null bitmap for 3 columns: all present, 0b000)
@@ -203,7 +203,7 @@ func TestRowV2_GoldenByteFixture(t *testing.T) {
 	// Byte 14-15: len("ok") = 2 in uint16 LE: 0x02, 0x00
 	// Byte 16-17: 'o', 'k': 0x6F, 0x6B
 	expected := []byte{
-		0x02,       // version tag
+		0x03,       // version tag
 		0x03, 0x00, // 3 columns
 		0x00,                   // 0 parents
 		0x00,                   // null bitmap byte
@@ -229,7 +229,7 @@ func TestRowV2_GoldenByteFixture(t *testing.T) {
 	}
 }
 
-func TestRowV2_CorruptAndHostileInput(t *testing.T) {
+func TestRowV3_CorruptAndHostileInput(t *testing.T) {
 	schema := RowSchema{
 		Columns:     []TypeID{TypeInt, TypeVarchar},
 		ParentCount: 0,
@@ -248,31 +248,26 @@ func TestRowV2_CorruptAndHostileInput(t *testing.T) {
 	if _, _, err := DecodeRow(badTag, schema); !errors.Is(err, ErrUnsupportedRowVersion) {
 		t.Errorf("bad tag: expected ErrUnsupportedRowVersion, got %v", err)
 	}
-
 	// 3. Schema column count mismatch
-	wrongColCount := []byte{0x02, 0x05, 0x00, 0x00, 0x00} // claims 5 cols, schema has 2
+	wrongColCount := []byte{0x03, 0x05, 0x00, 0x00, 0x00} // claims 5 cols, schema has 2
 	if _, _, err := DecodeRow(wrongColCount, schema); !errors.Is(err, ErrSchemaMismatch) {
 		t.Errorf("wrong col count: expected ErrSchemaMismatch, got %v", err)
 	}
 
 	// 4. Invalid boolean value (0x02 is neither 0x00 nor 0x01)
 	boolSchema := RowSchema{Columns: []TypeID{TypeBoolean}}
-	badBool := []byte{0x02, 0x01, 0x00, 0x00, 0x00, 0x02}
+	badBool := []byte{0x03, 0x01, 0x00, 0x00, 0x00, 0x02}
 	if _, _, err := DecodeRow(badBool, boolSchema); !errors.Is(err, ErrCorruptedRow) {
 		t.Errorf("bad bool byte: expected ErrCorruptedRow, got %v", err)
 	}
 
-	// 5. Enum TypeID consistency tag mismatch
-	enumSchema := RowSchema{Columns: []TypeID{TypeID(100)}}
-	// Payload has TypeID 101 instead of 100
-	badEnum := []byte{0x02, 0x01, 0x00, 0x00, 0x00, 0x65, 0x00, 0x01, 0x00} // TypeID 101, idx 1
-	if _, _, err := DecodeRow(badEnum, enumSchema); !errors.Is(err, ErrCorruptedRow) {
-		t.Errorf("mismatched enum TypeID: expected ErrCorruptedRow, got %v", err)
-	}
+	// The in-payload enum type tag of the previous layout is gone (the value
+	// itself is the identity), so cross-type corruption is no longer detectable
+	// here — the version gate (below) is the boundary between layouts.
 
-	// 6. Trailing garbage bytes
+	// 5. Trailing garbage after a valid row must be rejected
 	valid := []byte{
-		0x02, 0x01, 0x00, 0x00, 0x00,
+		0x03, 0x01, 0x00, 0x00, 0x00,
 		0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // int64(5)
 		0xFF, 0xFE, // unexpected extra bytes
 	}
@@ -282,7 +277,7 @@ func TestRowV2_CorruptAndHostileInput(t *testing.T) {
 	}
 }
 
-func TestRowV2_RowTooLargeLimit(t *testing.T) {
+func TestRowV3_RowTooLargeLimit(t *testing.T) {
 	schema := RowSchema{
 		Columns: []TypeID{TypeVarchar},
 	}

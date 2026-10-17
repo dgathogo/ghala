@@ -63,11 +63,13 @@ func EncodeInt64KeyBytes(dst []byte, val int64) []byte {
 	return dst
 }
 
-// EncodeEnumKeyBytes encodes an enum declaration index into a 2-byte big-endian key.
-func EncodeEnumKeyBytes(dst []byte, index uint16) error {
+// EncodeEnumKeyBytes encodes a declared int16 member value into a 2-byte
+// order-preserving big-endian key (sign bit flipped, mirroring the int64
+// encoding, so byte order tracks numeric order including negatives).
+func EncodeEnumKeyBytes(dst []byte, value int16) error {
 	if len(dst) < 2 {
 		return ErrInvalidKeySize
 	}
-	binary.BigEndian.PutUint16(dst[:2], index)
+	binary.BigEndian.PutUint16(dst[:2], uint16(value)^0x8000)
 	return nil
 }

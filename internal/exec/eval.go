@@ -34,11 +34,15 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		return e.Value, nil
 
 	case *prql.EnumRef:
-		return encoding.EnumValue{TypeID: encoding.TypeID(e.EnumID), Index: uint16(e.Index)}, nil
+		return encoding.EnumValue{TypeID: encoding.TypeID(e.EnumID), Value: e.Value}, nil
 
 	case *prql.Param:
 		if e.Index <= 0 || e.Index > len(ctx.Params) {
-			return nil, fmt.Errorf("parameter index $%d out of bounds (have %d params)", e.Index, len(ctx.Params))
+			return nil, fmt.Errorf(
+				"parameter index $%d out of bounds (have %d params)",
+				e.Index,
+				len(ctx.Params),
+			)
 		}
 		return ctx.Params[e.Index-1], nil
 
@@ -251,7 +255,8 @@ func valuesEqual(a, b any) bool {
 			return false
 		}
 		for i := range av.Fields {
-			if av.Fields[i].Name != bv.Fields[i].Name || !valuesEqual(av.Fields[i].Value, bv.Fields[i].Value) {
+			if av.Fields[i].Name != bv.Fields[i].Name ||
+				!valuesEqual(av.Fields[i].Value, bv.Fields[i].Value) {
 				return false
 			}
 		}
@@ -322,7 +327,10 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		case token.TokenNeq:
 			return !valuesEqual(left, right), nil
 		default:
-			return nil, fmt.Errorf("%w: arrays and tuples do not support ordering operators", ErrTypeMismatch)
+			return nil, fmt.Errorf(
+				"%w: arrays and tuples do not support ordering operators",
+				ErrTypeMismatch,
+			)
 		}
 	}
 
@@ -345,7 +353,10 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 			}
 			return cmp != 0, nil
 		default:
-			return nil, fmt.Errorf("%w: composite types do not support ordering operators", ErrTypeMismatch)
+			return nil, fmt.Errorf(
+				"%w: composite types do not support ordering operators",
+				ErrTypeMismatch,
+			)
 		}
 	}
 
@@ -355,7 +366,12 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 	// that reaches here is therefore a column/parameter comparison, which PRQL
 	// leaves to the database.
 	switch op {
-	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+	case token.TokenEq,
+		token.TokenNeq,
+		token.TokenLt,
+		token.TokenLte,
+		token.TokenGt,
+		token.TokenGte:
 		if left == nil || right == nil {
 			return nil, nil
 		}
@@ -410,12 +426,17 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 			func(a, b int64) int64 { return a * b },
 		)
 	case token.TokenSlash:
-		return evalMath(left, right, func(a, b float64) float64 { return a / b }, func(a, b int64) int64 {
-			if b == 0 {
-				return 0
-			}
-			return a / b
-		})
+		return evalMath(
+			left,
+			right,
+			func(a, b float64) float64 { return a / b },
+			func(a, b int64) int64 {
+				if b == 0 {
+					return 0
+				}
+				return a / b
+			},
+		)
 	case token.TokenPercent:
 		return evalMath(left, right, math.Mod, func(a, b int64) int64 {
 			if b == 0 {
@@ -480,7 +501,11 @@ func intPow(base, exp int64) int64 {
 	return result
 }
 
-func evalMath(left, right any, fOp func(float64, float64) float64, iOp func(int64, int64) int64) (any, error) {
+func evalMath(
+	left, right any,
+	fOp func(float64, float64) float64,
+	iOp func(int64, int64) int64,
+) (any, error) {
 	li, lok := toInt64(left)
 	ri, rok := toInt64(right)
 	if lok && rok {
@@ -588,9 +613,9 @@ func CompareValues(left, right any) int {
 		if le.TypeID != re.TypeID {
 			return -1
 		}
-		if le.Index < re.Index {
+		if le.Value < re.Value {
 			return -1
-		} else if le.Index > re.Index {
+		} else if le.Value > re.Value {
 			return 1
 		}
 		return 0

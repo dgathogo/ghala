@@ -41,7 +41,7 @@ const (
 	// TypeBlob represents variable-length raw binary data (2B length prefix + bytes).
 	TypeBlob TypeID = 8
 
-	// TypeEnum represents an enum reference (EnumSize bytes: EnumID + ValueIndex).
+	// TypeEnum represents an enum reference (EnumSize bytes: declared member value).
 	TypeEnum TypeID = 9
 
 	// TypeJSONB represents a binary-encoded JSON structure.
@@ -79,8 +79,8 @@ const (
 	DecimalSize = 9
 
 	// EnumSize is the on-disk size in bytes for ENUM
-	// (2B Uint16 EnumID + 2B Uint16 ValueIndex).
-	EnumSize = 4
+	// (2B little-endian int16 declared member value).
+	EnumSize = 2
 )
 
 var (
@@ -91,7 +91,9 @@ var (
 	ErrInvalidBoolean = errors.New("invalid boolean byte: must be 0x00 or 0x01")
 
 	// ErrInvalidTimestampOffset indicates the minute offset exceeds the valid range [-1439, 1439].
-	ErrInvalidTimestampOffset = errors.New("invalid timezone offset: must be between -1439 and 1439 minutes")
+	ErrInvalidTimestampOffset = errors.New(
+		"invalid timezone offset: must be between -1439 and 1439 minutes",
+	)
 
 	// ErrInvalidDecimalScale indicates the scale exponent is outside the valid range [0, 38].
 	ErrInvalidDecimalScale = errors.New("invalid decimal scale: must be between 0 and 38")

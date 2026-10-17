@@ -39,7 +39,10 @@ func TestTxWAL_DropAutoCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open 1 failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table items_a { id = int primary_key, name = text }`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table items_a { id = int primary_key, name = text }`,
+	); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, `insert items_a [ { id: 1, name: "kept" } ]`); err != nil {
@@ -216,7 +219,10 @@ func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `create table kept { id = int primary_key, name = text }`); err != nil {
+	if _, err := db.Exec(
+		ctx,
+		`create table kept { id = int primary_key, name = text }`,
+	); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	tx, err := db.BeginTx(ctx)

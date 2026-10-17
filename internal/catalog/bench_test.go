@@ -211,22 +211,6 @@ func BenchmarkEnumType_EnumValueByIndex(b *testing.B) {
 	}
 }
 
-func BenchmarkEnumType_EncodeDecode(b *testing.B) {
-	buf := make([]byte, encoding.EnumSize)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		if err := EncodeEnum(buf, 42, 7); err != nil {
-			b.Fatal(err)
-		}
-		enumID, valueIndex, err := DecodeEnum(buf)
-		if err != nil || enumID != 42 || valueIndex != 7 {
-			b.Fatal(err)
-		}
-	}
-}
-
 func BenchmarkCatalog_SerializePages(b *testing.B) {
 	c := NewCatalog()
 	for i := range 10 {

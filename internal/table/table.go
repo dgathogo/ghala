@@ -24,36 +24,64 @@ type IndexMeta struct {
 
 // ColumnMeta describes nullability and constraint metadata for a table column.
 type ColumnMeta struct {
-	Name            string
-	TypeID          encoding.TypeID
-	IsNullable      bool
-	IsPrimary       bool
-	EnumValues      []string
-	CompositeFields []catalog.CompositeField
+	Name       string
+	TypeID     encoding.TypeID
+	IsNullable bool
+	IsPrimary  bool
+	// EnumValues lists the member labels in declaration order (the physical
+	// value index ordering used for validation and display).
+	EnumValues []string
+	// EnumMemberValues holds each label's declared 16-bit value, index-aligned
+	// with EnumValues. It is the label→value mapping the physical row encoding
+	// uses: a row stores the value, not the label's position.
+	EnumMemberValues []int16
+	CompositeFields  []catalog.CompositeField
+}
+
+// EnumValueOf maps a declared label to its 16-bit member value, matching the
+// label case-folded. ok=false for labels that are not declared members.
+func (c ColumnMeta) EnumValueOf(label string) (int16, bool) {
+	for i, l := range c.EnumValues {
+		if strings.EqualFold(l, label) && i < len(c.EnumMemberValues) {
+			return c.EnumMemberValues[i], true
+		}
+	}
+	return 0, false
 }
 
 // MetaFromCatalog builds column metadata from the catalog's type registry:
 // enum members and composite fields are hydrated from the declared types so
 // physical encoding and constraint checks see the same type information at
 // startup restore and at DDL time. A nil catalog yields bare metadata.
-func MetaFromCatalog(cat *catalog.Catalog, name string, typeID encoding.TypeID, isNullable, isPrimary bool) ColumnMeta {
+func MetaFromCatalog(
+	cat *catalog.Catalog,
+	name string,
+	typeID encoding.TypeID,
+	isNullable, isPrimary bool,
+) ColumnMeta {
 	var enumValues []string
+	var enumMemberValues []int16
 	var compFields []catalog.CompositeField
 	if cat != nil {
 		if et, ok := cat.GetEnumTypeByID(typeID); ok {
 			enumValues = et.Values()
+			enumMemberValues = make([]int16, len(et.Members))
+			for i, m := range et.Members {
+				enumMemberValues[i] = m.Value
+			}
 		}
 		if ct, ok := cat.GetCompositeTypeByID(typeID); ok {
 			compFields = ct.Fields
 		}
 	}
 	return ColumnMeta{
-		Name:            name,
-		TypeID:          typeID,
-		IsNullable:      isNullable,
-		IsPrimary:       isPrimary,
-		EnumValues:      enumValues,
-		CompositeFields: compFields,
+		Name:             name,
+		TypeID:           typeID,
+		IsNullable:       isNullable,
+		IsPrimary:        isPrimary,
+		EnumValues:       enumValues,
+		EnumMemberValues: enumMemberValues,
+		CompositeFields:  compFields,
 	}
 }
 
@@ -61,7 +89,7 @@ func MetaFromCatalog(cat *catalog.Catalog, name string, typeID encoding.TypeID, 
 // encoder needs: resolution has already produced the leaf, so composite
 // fields and constraint flags are irrelevant to encoding.
 func (c ColumnMeta) KeyMeta() index.KeyMeta {
-	return index.KeyMeta{Name: c.Name, TypeID: c.TypeID, EnumValues: c.EnumValues}
+	return index.KeyMeta{Name: c.Name, TypeID: c.TypeID}
 }
 
 // Table holds schema, column metadata, the heap page chain, and index trees for

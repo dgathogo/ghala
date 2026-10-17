@@ -111,24 +111,27 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 					meta.Name,
 				)
 			}
-			if int(v.Index) >= len(meta.EnumValues) {
+			// The value must be a declared member value: label and value both
+			// identify exactly one member per the catalog's conflict rules.
+			declared := false
+			for _, mv := range meta.EnumMemberValues {
+				if mv == v.Value {
+					declared = true
+					break
+				}
+			}
+			if !declared {
 				return nil, fmt.Errorf(
-					"%w: invalid enum index %d for column %q",
+					"%w: value %d is not a declared member of enum column %q",
 					exec.ErrInvalidEnumLabel,
-					v.Index,
+					v.Value,
 					meta.Name,
 				)
 			}
 			return v, nil
 		case string:
-			foundIdx := -1
-			for idx, ev := range meta.EnumValues {
-				if strings.EqualFold(ev, v) {
-					foundIdx = idx
-					break
-				}
-			}
-			if foundIdx == -1 {
+			memberValue, ok := meta.EnumValueOf(v)
+			if !ok {
 				return nil, fmt.Errorf(
 					"%w: invalid enum label %q for column %q",
 					exec.ErrInvalidEnumLabel,
@@ -138,7 +141,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			}
 			return encoding.EnumValue{
 				TypeID: targetType,
-				Index:  uint16(foundIdx),
+				Value:  memberValue,
 			}, nil
 		default:
 			return nil, fmt.Errorf(
