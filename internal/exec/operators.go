@@ -28,7 +28,7 @@ func NewTableScanOperator(name string, tbl table.View) *TableScanOperator {
 }
 
 func (op *TableScanOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	if op.iter != nil {
@@ -47,7 +47,7 @@ func (op *TableScanOperator) Init(ctx context.Context) error {
 }
 
 func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 	if op.iter == nil {
@@ -94,7 +94,7 @@ func NewFilterOperator(child Operator, pred ir.Expr, params []any) *FilterOperat
 }
 
 func (op *FilterOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.Params}
@@ -103,7 +103,7 @@ func (op *FilterOperator) Init(ctx context.Context) error {
 
 func (op *FilterOperator) Next(ctx context.Context) (*Tuple, error) {
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return nil, err
 		}
 		tuple, err := op.Child.Next(ctx)
@@ -152,7 +152,7 @@ func NewProjectOperator(child Operator, exprs []ir.Expr, schema []string, params
 }
 
 func (op *ProjectOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.Params}
@@ -160,7 +160,7 @@ func (op *ProjectOperator) Init(ctx context.Context) error {
 }
 
 func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 	tuple, err := op.Child.Next(ctx)
@@ -210,7 +210,7 @@ func NewSortOperator(child Operator, fields []ir.SortField) *SortOperator {
 }
 
 func (op *SortOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	if err := op.Child.Init(ctx); err != nil {
@@ -220,7 +220,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	op.cursor = 0
 
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		tuple, err := op.Child.Next(ctx)
@@ -242,7 +242,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	}
 	items := make([]sortedItem, len(op.tuples))
 	for idx, tup := range op.tuples {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		evalCtx.Tuple = tup
@@ -276,7 +276,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 }
 
 func (op *SortOperator) Next(ctx context.Context) (*Tuple, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 	if op.cursor >= len(op.tuples) {
@@ -315,7 +315,7 @@ func NewLimitOperator(child Operator, limit, offset int64) *LimitOperator {
 }
 
 func (op *LimitOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	op.count = 0
@@ -325,7 +325,7 @@ func (op *LimitOperator) Init(ctx context.Context) error {
 
 func (op *LimitOperator) Next(ctx context.Context) (*Tuple, error) {
 	for op.skipped < op.Offset {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return nil, err
 		}
 		_, err := op.Child.Next(ctx)
@@ -335,7 +335,7 @@ func (op *LimitOperator) Next(ctx context.Context) (*Tuple, error) {
 		op.skipped++
 	}
 
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 

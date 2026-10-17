@@ -34,7 +34,7 @@ func (o *ValuesOperator) Init(ctx context.Context) error {
 
 // Next evaluates and returns the next row, or io.EOF when exhausted.
 func (o *ValuesOperator) Next(ctx context.Context) (*Tuple, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 	if o.idx >= len(o.rows) {

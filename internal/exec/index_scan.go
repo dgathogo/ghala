@@ -46,7 +46,7 @@ func NewIndexScanOperator(
 }
 
 func (op *IndexScanOperator) Init(ctx context.Context) error {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return err
 	}
 	op.matching = nil
@@ -73,7 +73,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	}
 	defer func() { _ = iter.Close() }()
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		row, rerr := iter.Next()
@@ -167,7 +167,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	for _, rowID := range rowIDs {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return true, err
 		}
 		row, rerr := op.table.RowAt(rowID)
@@ -205,7 +205,7 @@ func indexKeyForTarget(meta table.ColumnMeta, val any) ([]byte, bool) {
 }
 
 func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
 	if op.cursor >= len(op.matching) {

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/txn"
 )
@@ -170,6 +171,32 @@ func (tx *Tx) Rollback() error {
 	}
 
 	return nil
+}
+
+// BeginTx creates a new transaction session in the engine. The transaction
+// holds the database's exclusive write gate until Commit or Rollback, so at
+// most one write transaction is active at a time; a caller whose wait exceeds
+// the busy timeout receives ErrDatabaseBusy.
+func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
+	if db.IsClosed() {
+		return nil, ErrDatabaseClosed
+	}
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, err
+	}
+
+	release, err := db.gate.acquireWrite(db.busyTimeout)
+	if err != nil {
+		return nil, err
+	}
+
+	txID := db.nextTxID.Add(1)
+	tx, err := db.beginTxWithID(txID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return tx, nil
 }
 
 // Exec executes a mutation query inside this transaction. tx.mu is not held

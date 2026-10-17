@@ -83,7 +83,7 @@ type Operator interface {
 	Schema() []string
 }
 
-func checkContext(ctx context.Context) error {
+func CheckContext(ctx context.Context) error {
 	if ctx == nil {
 		return nil
 	}

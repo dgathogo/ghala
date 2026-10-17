@@ -52,7 +52,7 @@ func (r *Rows) Next(dest []driver.Value) error {
 	if r.closed {
 		return io.EOF
 	}
-	if err := checkContext(r.ctx); err != nil {
+	if err := exec.CheckContext(r.ctx); err != nil {
 		_ = r.Close()
 		return err
 	}

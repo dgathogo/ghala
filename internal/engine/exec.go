@@ -25,18 +25,6 @@ func (db *Database) pageIO() storage.IO {
 	return db.fm
 }
 
-func checkContext(ctx context.Context) error {
-	if ctx == nil {
-		return nil
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-		return nil
-	}
-}
-
 // parsePipelineCached returns a parsed pipeline AST for the query text, reusing
 // a previously parsed AST when available. This skips tokenization and parsing
 // entirely for repeated queries (the dominant OLTP pattern).
@@ -142,7 +130,7 @@ func (db *Database) query(ctx context.Context, query string, params []any, holdG
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
-	if err := checkContext(ctx); err != nil {
+	if err := exec.CheckContext(ctx); err != nil {
 		return nil, err
 	}
 
@@ -180,7 +168,7 @@ func (db *Database) Exec(ctx context.Context, query string, params ...any) (int6
 	if db.IsClosed() {
 		return 0, ErrDatabaseClosed
 	}
-	if err := checkContext(ctx); err != nil {
+	if err := exec.CheckContext(ctx); err != nil {
 		return 0, err
 	}
 	var nilTx *Tx
@@ -189,7 +177,7 @@ func (db *Database) Exec(ctx context.Context, query string, params ...any) (int6
 
 // ExecStatements executes statements with an active transaction pointer (which can be modified by begin/commit/rollback).
 func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query string, params []any) (int64, error) {
-	if err := checkContext(ctx); err != nil {
+	if err := exec.CheckContext(ctx); err != nil {
 		return 0, err
 	}
 	stmts, err := db.parseStatementsCached(query)
@@ -203,7 +191,7 @@ func (db *Database) ExecStatements(ctx context.Context, activeTx **Tx, query str
 	schema := exec.NewSchemaProvider(db.provider, db.cat)
 	var totalAffected int64
 	for _, stmt := range stmts {
-		if err := checkContext(ctx); err != nil {
+		if err := exec.CheckContext(ctx); err != nil {
 			return 0, err
 		}
 		lowered, err := prql.Lower(stmt, schema)

@@ -99,7 +99,7 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 
 	// Cache all inner tuples
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		tuple, err := op.Inner.Next(ctx)
@@ -120,7 +120,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 	op.evalCtx.Tuple = nil
 
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := CheckContext(ctx); err != nil {
 			return nil, err
 		}
 
@@ -135,7 +135,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		}
 
 		for op.innerCursor < len(op.innerTuples) {
-			if err := checkContext(ctx); err != nil {
+			if err := CheckContext(ctx); err != nil {
 				return nil, err
 			}
 			innerTup := op.innerTuples[op.innerCursor]
