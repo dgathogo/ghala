@@ -8,6 +8,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/stmt"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/typemap"
 )
 
 // cachedPipeline couples a compiled pipeline with the catalog epoch it was
@@ -44,7 +45,7 @@ func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) 
 		return c.pipeline, nil
 	}
 
-	p, err := prql.CompilePipeline(query, exec.NewSchemaProvider(db.provider, db.cat))
+	p, err := prql.CompilePipeline(query, typemap.NewSchemaProvider(db.provider, db.cat))
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +183,7 @@ func (db *Database) ExecStatements(
 	// Lower each statement against the live catalog immediately before
 	// executing it, so DDL from an earlier statement is visible to the schema
 	// resolution of a later one.
-	schema := exec.NewSchemaProvider(db.provider, db.cat)
+	schema := typemap.NewSchemaProvider(db.provider, db.cat)
 	var totalAffected int64
 	for _, stmt := range stmts {
 		if err := exec.CheckContext(ctx); err != nil {
@@ -325,7 +326,7 @@ func (db *Database) executeSingleStmt(
 		cols := make([]string, len(s.Columns))
 		colMetas := make([]table.ColumnMeta, len(s.Columns))
 		for i, col := range s.Columns {
-			typeID, err := stmt.ResolveTypeID(db.cat, col.Type, col.TypeName)
+			typeID, err := typemap.ToStorage(db.cat, col.Type, col.TypeName)
 			if err != nil {
 				return 0, err
 			}

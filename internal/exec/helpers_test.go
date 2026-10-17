@@ -8,6 +8,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/typemap"
 )
 
 // newTestTable returns a pool-backed physical table rooted at page 1 with an
@@ -55,7 +56,7 @@ func resolveAndBuild(
 	cat *catalog.Catalog,
 	params []any,
 ) (Operator, error) {
-	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
+	p, err := prql.CompilePipeline(query, typemap.NewSchemaProvider(provider, cat))
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ func mustResolve(
 	cat *catalog.Catalog,
 ) *prql.Pipeline {
 	tb.Helper()
-	p, err := prql.CompilePipeline(query, NewSchemaProvider(provider, cat))
+	p, err := prql.CompilePipeline(query, typemap.NewSchemaProvider(provider, cat))
 	if err != nil {
 		tb.Fatalf("compile pipeline %q: %v", query, err)
 	}

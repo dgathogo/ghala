@@ -6,10 +6,10 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/typemap"
 )
 
 // Test helpers for the statement-executor contract tests. The table builders,
@@ -57,7 +57,7 @@ func newSeededTable(
 // compileDDL compiles a single DDL statement into executable IR.
 func compileDDL(tb testing.TB, cat *catalog.Catalog, query string) prql.Statement {
 	tb.Helper()
-	stmts, err := prql.Compile(query, exec.NewSchemaProvider(nil, cat))
+	stmts, err := prql.Compile(query, typemap.NewSchemaProvider(nil, cat))
 	if err != nil {
 		tb.Fatalf("compile DDL %q: %v", query, err)
 	}
@@ -75,7 +75,7 @@ func compileDML(
 	query string,
 ) prql.Statement {
 	tb.Helper()
-	stmts, err := prql.Compile(query, exec.NewSchemaProvider(provider, cat))
+	stmts, err := prql.Compile(query, typemap.NewSchemaProvider(provider, cat))
 	if err != nil {
 		tb.Fatalf("compile DML %q: %v", query, err)
 	}

@@ -8,13 +8,13 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/typemap"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -114,7 +114,7 @@ func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
 func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Fields))
 	for i, f := range stmt.Fields {
-		typeID, err := ResolveTypeID(e.Catalog, f.Type, f.TypeName)
+		typeID, err := typemap.ToStorage(e.Catalog, f.Type, f.TypeName)
 		if err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	cols := make([]catalog.ColumnDef, len(stmt.Columns))
 	for i, col := range stmt.Columns {
-		typeID, err := ResolveTypeID(e.Catalog, col.Type, col.TypeName)
+		typeID, err := typemap.ToStorage(e.Catalog, col.Type, col.TypeName)
 		if err != nil {
 			return err
 		}
@@ -408,47 +408,4 @@ func (e *DDLExecutor) executeDropEnum(name string) error {
 		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysEnumsPageID)
 	}
 	return nil
-}
-
-// ResolveTypeID maps an abstract IR type to a concrete storage TypeID. For a
-// user-defined type (prql.TypeUnknown with a declared name) it resolves the name
-// against the catalog. The mapping is total or explicit: every abstract type
-// either maps to a storage type or is rejected with a structured error.
-func ResolveTypeID(cat *catalog.Catalog, t prql.Type, typeName string) (encoding.TypeID, error) {
-	switch t {
-	case prql.TypeInt:
-		return encoding.TypeInt, nil
-	case prql.TypeFloat:
-		return encoding.TypeDouble, nil
-	case prql.TypeText:
-		return encoding.TypeVarchar, nil
-	case prql.TypeBool:
-		return encoding.TypeBoolean, nil
-	case prql.TypeUUID:
-		return encoding.TypeUUID, nil
-	case prql.TypeTimestamp:
-		return encoding.TypeTimestampTZ, nil
-	case prql.TypeDate:
-		return encoding.TypeDate, nil
-	case prql.TypeTime:
-		return encoding.TypeTime, nil
-	case prql.TypeJSON:
-		return encoding.TypeJSONB, nil
-	case prql.TypeUnknown:
-		// A user-defined type: resolve the declared name by identity.
-		if cat != nil && typeName != "" {
-			norm := strings.ToLower(typeName)
-			if ct, ok := cat.GetCompositeTypeByName(norm); ok {
-				return ct.TypeID, nil
-			}
-			if et, ok := cat.GetEnumTypeByName(norm); ok {
-				return et.TypeID, nil
-			}
-		}
-		return 0, fmt.Errorf("%w: unknown type %q", catalog.ErrUnknownType, typeName)
-	default:
-		// array, tuple, range, and null have no concrete storage encoding yet;
-		// reject them explicitly rather than coercing silently.
-		return 0, fmt.Errorf("%w: type %s", exec.ErrUnimplemented, t)
-	}
 }
