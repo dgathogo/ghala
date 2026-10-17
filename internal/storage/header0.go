@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -16,8 +17,11 @@ const (
 	// MagicString is the 16-byte magic identifier for ZenithDB files.
 	MagicString = "ZENITHDB_SQL_GO_"
 
-	// FileVersion is the current supported ZenithDB file version.
-	FileVersion = 2
+	// FileVersion is the current supported ZenithDB file version. It advances
+	// whenever the physical on-disk layout changes (row payload format, catalog
+	// page layout) so files written by an incompatible build are refused at
+	// open instead of failing mid-query on a stale image.
+	FileVersion = 3
 
 	// ReservedPageCount is the total number of reserved system pages: the Page 0
 	// header, then the five system catalog pages (sys_tables, sys_columns,
@@ -142,7 +146,12 @@ func (h *Header0) Decode(buf []byte) error {
 	// 3. Verify Version
 	version := binary.LittleEndian.Uint16(buf[16:18])
 	if version != FileVersion {
-		return ErrInvalidVersion
+		return fmt.Errorf(
+			"%w: file version %d, this build supports %d",
+			ErrInvalidVersion,
+			version,
+			FileVersion,
+		)
 	}
 
 	// 4. Verify Page Size
