@@ -12,6 +12,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/telemetry"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -28,6 +29,15 @@ func busyTimeoutOrDefault(opts Options) time.Duration {
 		return defaultBusyTimeout
 	}
 	return opts.BusyTimeout
+}
+
+// stagedRowLimitOrDefault resolves the configured staged-row limit, falling
+// back to the default when unset or non-positive.
+func stagedRowLimitOrDefault(opts Options) int {
+	if opts.StagedRowLimit <= 0 {
+		return table.DefaultStagedRowLimit
+	}
+	return opts.StagedRowLimit
 }
 
 // defaultBufferPoolFrames is the number of page frames in each database's
@@ -139,6 +149,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		stmtCache:      make(map[string]cachedPipeline, 64),
 		stmtListCache:  make(map[string]cachedStatements, 64),
 		busyTimeout:    busyTimeoutOrDefault(opts),
+		stagedRowLimit: stagedRowLimitOrDefault(opts),
 	}
 	// Wire the per-database collector to the engine's observable seams: the
 	// WAL writer (frames, commit and abort marks), the write gate (busy
@@ -210,17 +221,29 @@ type Database struct {
 	nextTxID     atomic.Uint32
 
 	// activeTxs counts open write transactions. While it is non-zero, the
-	// checkpointer must not run: a checkpoint copies live pool images, and a
-	// page mutated by the open transaction holds uncommitted rows.
+	// checkpointer does not run: the open transaction's changes are staged in
+	// its workspace, and the skip keeps a checkpoint from racing the commit's
+	// apply burst.
 	activeTxs atomic.Int64
 
-	// gate implements single-writer multi-reader concurrency: write
-	// transactions and autocommit mutations hold it exclusively for their
-	// duration; reader queries hold it shared while their rows stream.
+	// gate implements reader exclusion: reader queries hold it shared while
+	// their rows stream; writers hold it exclusively only while mutating
+	// committed pages (DDL statements, autocommit applies, and a commit's
+	// apply burst).
 	gate writeGate
 
-	// busyTimeout bounds a writer's wait for the gate.
+	// writerMu serializes writers: write transactions hold it from BeginTx
+	// to Commit/Rollback, autocommit mutations per statement. It is what
+	// keeps staging single-writer and committed state frozen while a
+	// transaction's constraint checks run.
+	writerMu sync.Mutex
+
+	// busyTimeout bounds a writer's wait for the writer mutex or the
+	// apply-burst gate.
 	busyTimeout time.Duration
+
+	// stagedRowLimit caps the rows one transaction may stage.
+	stagedRowLimit int
 
 	// header points at the Page 0 header whose NextUserPageID watermark the
 	// checkpointer persists at every checkpoint. nil for :memory: databases.

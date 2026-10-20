@@ -21,16 +21,47 @@ const gatePollInterval = 500 * time.Microsecond
 
 // Options carries open-time configuration for a database.
 type Options struct {
-	// BusyTimeout bounds how long a writer waits for the exclusive write gate
-	// before failing with ErrDatabaseBusy. Zero selects the default (5s).
+	// BusyTimeout bounds how long a writer waits for the writer-serialization
+	// mutex or the apply-burst gate before failing with ErrDatabaseBusy. Zero
+	// selects the default (5s).
 	BusyTimeout time.Duration
+
+	// StagedRowLimit caps the rows one transaction may stage. Zero selects
+	// the default.
+	StagedRowLimit int
 }
 
-// writeGate implements the single-writer multi-reader concurrency model: at
-// most one mutating transaction (or autocommit mutation) holds the exclusive
-// lock, and reader queries hold the shared lock for the lifetime of their row
-// stream. Readers therefore never observe uncommitted rows, and writers never
-// interleave with each other.
+// acquireWriter takes the writer-serialization mutex, bounding the wait by
+// the busy timeout. The returned release function must be called exactly
+// once. Write transactions hold it from BeginTx to Commit/Rollback;
+// autocommit mutations hold it per statement. While it is held, committed
+// state is frozen, which is what makes staged constraint checks valid until
+// the commit apply.
+func (db *Database) acquireWriter() (func(), error) {
+	deadline := time.Now().Add(db.busyTimeout)
+	for {
+		if db.writerMu.TryLock() {
+			return db.writerMu.Unlock, nil
+		}
+		if time.Now().After(deadline) {
+			if db.gate.onBusy != nil {
+				db.gate.onBusy()
+			}
+			return nil, ErrDatabaseBusy
+		}
+		time.Sleep(gatePollInterval)
+	}
+}
+
+// writeGate implements reader exclusion: reader queries hold the shared lock
+// for the lifetime of their row stream, and the writers that mutate committed
+// pages (DDL statements, autocommit applies, and a commit's apply burst) hold
+// the exclusive lock for exactly that mutation. Writer SERIALIZATION is a
+// separate mutex (Database.writerMu) held for a whole transaction or
+// autocommit statement: the split is what lets a write transaction stage its
+// changes without blocking readers, while keeping single-writer staging —
+// without it, two transactions could stage the same unique key, both pass
+// their constraint checks against frozen committed state, and both apply.
 type writeGate struct {
 	mu sync.RWMutex
 

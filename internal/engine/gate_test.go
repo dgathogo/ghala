@@ -9,19 +9,19 @@ import (
 	"time"
 )
 
-// Contract tests for the database concurrency gate:
+// Contract tests for the database concurrency model:
 //
 // - Single writer: at most one write transaction is active at a time. A second
 //   BeginTx waits until the first commits or rolls back.
-// - Busy timeout: a writer that cannot take the gate within the configured
-//   timeout fails with ErrDatabaseBusy, never a hang.
+// - Busy timeout: a writer that cannot take the writer-serialization mutex
+//   within the configured timeout fails with ErrDatabaseBusy, never a hang.
 // - Autocommit mutations are writers too: an autocommit Exec waits for an open
 //   transaction and fails with ErrDatabaseBusy past the timeout.
-// - Rollback-mode isolation: a reader query started while a write transaction
-//   is open blocks until the transaction closes, then sees exactly the
-//   committed state - never the transaction's uncommitted rows.
-// - A read query inside the write transaction itself must not deadlock: the
-//   transaction already holds the gate exclusively.
+// - Staged isolation: a reader query started while a write transaction is open
+//   completes without waiting and sees exactly the committed state - never the
+//   transaction's staged rows. Readers wait only for a commit's apply burst.
+// - A read query inside the write transaction itself must not deadlock: it
+//   reads through the transaction's staged provider.
 
 func openGateDB(t *testing.T, opts Options) (*Database, *Session, *Session) {
 	t.Helper()
@@ -137,7 +137,7 @@ func TestWriteMu_AutocommitWaitsForOpenTx(t *testing.T) {
 	}
 }
 
-func TestGate_ReaderBlocksDuringWriteTx(t *testing.T) {
+func TestGate_ReaderProceedsDuringWriteTx(t *testing.T) {
 	_, sessA, sessB := openGateDB(t, Options{})
 
 	ctx := context.Background()
@@ -149,8 +149,9 @@ func TestGate_ReaderBlocksDuringWriteTx(t *testing.T) {
 		t.Fatalf("insert in tx: %v", err)
 	}
 
-	// A concurrent reader must not observe the uncommitted row: its query
-	// cannot even start streaming while the writer holds the gate.
+	// A concurrent reader completes while the transaction is open and sees
+	// exactly the committed state: staging never blocks readers and never
+	// leaks staged rows to them.
 	type result struct {
 		count int
 		err   error
@@ -181,24 +182,24 @@ func TestGate_ReaderBlocksDuringWriteTx(t *testing.T) {
 
 	select {
 	case r := <-done:
-		t.Fatalf("reader completed during open write tx: count=%d err=%v", r.count, r.err)
-	case <-time.After(100 * time.Millisecond):
+		if r.err != nil {
+			t.Fatalf("reader during open write tx: %v", r.err)
+		}
+		if r.count != 0 {
+			t.Fatalf("reader saw %d staged rows during the write tx, want 0", r.count)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader blocked for the whole write transaction")
 	}
 
 	if err := txA.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("reader after commit: %v", r.err)
-		}
-		if r.count != 1 {
-			t.Fatalf("reader saw %d rows after commit, want 1", r.count)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("reader never completed after the transaction committed")
+	rows, err := sessB.Query(ctx, `from t`, nil)
+	if err != nil {
+		t.Fatalf("reader after commit: %v", err)
 	}
+	drainRows(t, rows, 1)
 }
 
 func TestGate_ReaderSeesNoRolledBackRows(t *testing.T) {
@@ -269,8 +270,8 @@ func TestGate_QueryInsideTxDoesNotDeadlock(t *testing.T) {
 	}
 	defer func() { _ = txA.Rollback() }()
 
-	// The transaction holds the gate exclusively; its own read query must
-	// stream without taking the read gate again.
+	// The transaction holds writerMu; its own read query must stream
+	// without blocking.
 	finished := make(chan error, 1)
 	go func() {
 		rows, err := sessA.Query(ctx, `from t`, nil)

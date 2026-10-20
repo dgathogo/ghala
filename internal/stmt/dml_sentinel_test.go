@@ -17,7 +17,7 @@ import (
 
 func TestDML_UpdateUnknownColumnSentinel(t *testing.T) {
 	prov := setupDMLCatalog(t)
-	e := NewDMLExecutor(prov, nil, 1)
+	e, _ := stagedDML(prov)
 
 	s := compileDML(t, prov, nil, `from users | filter id == 1 | update { nope = 1 }`)
 	if _, err := e.Execute(s); !errors.Is(err, exec.ErrColumnNotFound) {
@@ -27,7 +27,7 @@ func TestDML_UpdateUnknownColumnSentinel(t *testing.T) {
 
 func TestDML_InsertUnknownColumnSentinel(t *testing.T) {
 	prov := setupDMLCatalog(t)
-	e := NewDMLExecutor(prov, nil, 2)
+	e, _ := stagedDML(prov)
 
 	// Hand-built IR bypasses sema's insert validation, reaching the
 	// executor's own column resolution.

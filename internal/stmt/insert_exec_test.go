@@ -42,7 +42,7 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 			"users": tableData,
 		},
 	}
-	dml := NewDMLExecutor(provider, nil, 1)
+	dml, ws := stagedDML(provider)
 
 	// Row 1: id=1, name="Alice", location.street="Main St", location.zip=94105
 	// Row 2: id=2, name=nil, location.street="Oak Ave", location.zip=nil
@@ -73,6 +73,9 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 		t.Fatalf("dml.Execute affected = %d, want 2", n)
 	}
 
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 	if tableData.RowCount() != 2 {
 		t.Fatalf("tableData rows = %d, want 2", tableData.RowCount())
 	}
@@ -128,7 +131,7 @@ func TestDMLExecute_UndeclaredCompositeLeafRejected(t *testing.T) {
 	provider := &MockTableProvider{
 		tables: map[string]*table.Table{"users": tableData},
 	}
-	dml := NewDMLExecutor(provider, nil, 1)
+	dml, _ := stagedDML(provider)
 
 	stmt := &prql.InsertStmt{
 		Table:   "users",

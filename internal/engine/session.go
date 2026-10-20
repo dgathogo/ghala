@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql/driver"
 	"sync"
+
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Session represents a connection session bound to a Database instance.
@@ -104,10 +106,12 @@ func (s *Session) Exec(ctx context.Context, query string, args []driver.NamedVal
 }
 
 // Query executes a PRQL query pipeline within this session and returns driver.Rows.
-// A query inside the session's own write transaction streams under the
-// transaction's exclusive gate and is bound to it: the rows die when the
-// transaction ends or a new statement runs. Any other query takes the shared
-// read gate for the lifetime of the row stream.
+// A query inside the session's own write transaction reads through the
+// transaction's staged provider (read-your-own-writes) and is bound to the
+// transaction: the rows die when the transaction ends or a new statement
+// runs. Staging never mutates committed pages, so the query needs no gate.
+// Any other query takes the shared read gate for the lifetime of the row
+// stream.
 func (s *Session) Query(
 	ctx context.Context,
 	query string,
@@ -126,7 +130,12 @@ func (s *Session) Query(
 	activeTx := s.activeTx
 	s.mu.Unlock()
 
-	plan, err := s.db.query(ctx, query, params, activeTx == nil)
+	var provider table.Provider = s.db.provider
+	if activeTx != nil {
+		provider = activeTx.stagedProvider()
+	}
+
+	plan, err := s.db.query(ctx, query, params, provider, activeTx == nil)
 	if err != nil {
 		return nil, err
 	}

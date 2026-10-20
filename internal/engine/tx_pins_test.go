@@ -1,26 +1,24 @@
 package engine
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// Contract tests for transaction durability:
+// Contract tests for staged-write durability:
 //
-// - Uncommitted rows never reach the base file. While a transaction is open,
-//   checkpoints are skipped, the transaction's touched pages stay pinned in
-//   the buffer pool, and any attempt to flush an undurable page is refused
-//   loudly. Only after commit does the page image become persistable.
-// - Rollback releases the pins and leaves the base file untouched; a reopen
-//   sees neither the rolled-back rows nor any residue.
-// - The durable-LSN tripwire is wired: flushing a page mutated inside an open
-//   transaction fails with the WAL-durability error until the commit mark is
-//   fsynced.
+// - Uncommitted rows never reach the base file — structurally: a staged row
+//   lives in the transaction's workspace, not in any buffer-pool page, so
+//   neither a mid-transaction checkpoint nor a flush can persist it. The
+//   committed table's physical row count is unchanged while the transaction
+//   is open.
+// - Only after commit does the applied row become persistable: the next
+//   checkpoint writes it to the base file, and it survives reopen.
+// - Rollback discards the workspace and leaves the base file untouched; a
+//   reopen sees neither the rolled-back rows nor any residue.
 
 func openPinTestDB(t *testing.T) (*Database, string) {
 	t.Helper()
@@ -83,17 +81,23 @@ func TestTx_UncommittedRowsNeverReachBaseFile(t *testing.T) {
 		t.Fatalf("insert in tx: %v", err)
 	}
 
-	// A forced checkpoint must be skipped while the transaction is open: the
-	// base file must not gain the uncommitted row.
+	// The staged row exists only in the workspace: the committed table's
+	// physical state is unchanged.
+	if got := tbl.RowCount(); got != 0 {
+		t.Fatalf("committed row count during tx = %d, want 0 (staged rows never touch pages)", got)
+	}
+
+	// A forced checkpoint and a flush must both leave the base file without
+	// the uncommitted row.
 	db.maybeCheckpointSweep(true)
 	if after := rootPageImage(t, dbPath, rootID); !sameImage(before, after) {
 		t.Fatal("uncommitted row reached the base file via a mid-transaction checkpoint")
 	}
-
-	// The tripwire: flushing the touched page directly must be refused while
-	// the mutation's WAL frames are not yet durable.
-	if err := db.pool.FlushPage(page.ID(rootID)); !errors.Is(err, buffer.ErrWALNotDurable) {
-		t.Fatalf("FlushPage of tx-dirty page = %v, want ErrWALNotDurable", err)
+	if err := db.pool.FlushAllDurable(); err != nil {
+		t.Fatalf("flush during tx: %v", err)
+	}
+	if after := rootPageImage(t, dbPath, rootID); !sameImage(before, after) {
+		t.Fatal("uncommitted row reached the base file via a mid-transaction flush")
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -130,49 +134,7 @@ func TestTx_UncommittedRowsNeverReachBaseFile(t *testing.T) {
 	}
 }
 
-func TestTx_TouchedPagesPinnedUntilCommit(t *testing.T) {
-	db, _ := openPinTestDB(t)
-	defer func() { _ = db.Close() }()
-
-	ctx := t.Context()
-	if _, err := db.Exec(ctx, `create table t { id = int primary_key }`); err != nil {
-		t.Fatalf("create table: %v", err)
-	}
-	tbl, err := db.provider.GetPhysical("t")
-	if err != nil {
-		t.Fatalf("table missing: %v", err)
-	}
-	rootID := tbl.RootPageID()
-
-	tx, err := db.BeginTx(ctx)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `insert t [ { id = 1 } ]`); err != nil {
-		t.Fatalf("insert in tx: %v", err)
-	}
-
-	n, err := db.pool.PinCount(page.ID(rootID))
-	if err != nil {
-		t.Fatalf("PinCount: %v", err)
-	}
-	if n < 1 {
-		t.Fatalf("tx-touched page pin count = %d, want >= 1 while the transaction is open", n)
-	}
-
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-	n, err = db.pool.PinCount(page.ID(rootID))
-	if err != nil {
-		t.Fatalf("PinCount after commit: %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("pin count after commit = %d, want 0", n)
-	}
-}
-
-func TestTx_RollbackReleasesPinsAndKeepsBaseFileClean(t *testing.T) {
+func TestTx_RollbackKeepsBaseFileClean(t *testing.T) {
 	db, dbPath := openPinTestDB(t)
 	defer func() { _ = db.Close() }()
 
@@ -198,13 +160,6 @@ func TestTx_RollbackReleasesPinsAndKeepsBaseFileClean(t *testing.T) {
 		t.Fatalf("Rollback: %v", err)
 	}
 
-	n, err := db.pool.PinCount(page.ID(rootID))
-	if err != nil {
-		t.Fatalf("PinCount after rollback: %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("pin count after rollback = %d, want 0", n)
-	}
 	if after := rootPageImage(t, dbPath, rootID); !sameImage(before, after) {
 		t.Fatal("rolled-back row reached the base file")
 	}

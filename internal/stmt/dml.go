@@ -13,44 +13,25 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// DMLExecutor executes insert, update, and delete statements.
+// DMLExecutor executes insert, update, and delete statements. The executor is
+// durability-agnostic: it evaluates and converts rows, then hands them to the
+// provider's views. A staged (workspace) provider stages the changes for
+// commit-time apply; the caller owns applying them, framing the touched pages
+// for WAL replay, and terminating the transaction in the log.
 type DMLExecutor struct {
-	Provider  table.Provider
-	WALWriter *wal.Writer
-	TxID      uint32
+	Provider table.Provider
 
 	// Catalog resolves declared enum values for composite leaf index keys;
 	// may be nil (leaf enum keys then fail loudly rather than silently
 	// mis-ordering).
 	Catalog *catalog.Catalog
-
-	// DeferCommit, when set, keeps the executor from writing the WAL terminal
-	// commit mark: the enclosing transaction's own Commit/Rollback terminates
-	// the transaction's frames, so a rollback discards them at recovery.
-	DeferCommit bool
-
-	// Undo collects the row-level changes the statement made, so the enclosing
-	// transaction can reverse them on rollback without disturbing rows written
-	// by other transactions.
-	Undo []table.RowUndo
-
-	// Touched collects the heap pages the statement modified, so the enclosing
-	// transaction can pin them in the buffer pool until commit or rollback:
-	// pinned frames cannot be evicted, so uncommitted rows cannot reach the
-	// base file ahead of the commit mark.
-	Touched []page.ID
 }
 
 // NewDMLExecutor creates a DMLExecutor.
-func NewDMLExecutor(provider table.Provider, w *wal.Writer, txID uint32) *DMLExecutor {
-	return &DMLExecutor{
-		Provider:  provider,
-		WALWriter: w,
-		TxID:      txID,
-	}
+func NewDMLExecutor(provider table.Provider) *DMLExecutor {
+	return &DMLExecutor{Provider: provider}
 }
 
 // columnExists reports whether a column name matches a schema column exactly
@@ -264,27 +245,10 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		newRows = append(newRows, rowSlice)
 	}
 
-	_, touched, undo, err := view.InsertRows(newRows, e.Catalog)
-	if err != nil {
+	if _, _, _, err := view.InsertRows(newRows, e.Catalog); err != nil {
 		return 0, err
 	}
-	inserted := int64(len(newRows))
-	e.Undo = append(e.Undo, undo...)
-	e.Touched = append(e.Touched, touched...)
-
-	if e.WALWriter != nil {
-		if err := e.framePages(view, touched); err != nil {
-			return 0, err
-		}
-		if e.DeferCommit {
-			return inserted, nil
-		}
-		if err := e.WALWriter.Commit(e.TxID); err != nil {
-			return 0, err
-		}
-	}
-
-	return inserted, nil
+	return int64(len(newRows)), nil
 }
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
@@ -365,25 +329,9 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		updated++
 	}
 
-	touched, undo, err := view.UpdateRows(cellUpdates, e.Catalog)
-	if err != nil {
+	if _, _, err := view.UpdateRows(cellUpdates, e.Catalog); err != nil {
 		return 0, err
 	}
-	e.Undo = append(e.Undo, undo...)
-	e.Touched = append(e.Touched, touched...)
-
-	if e.WALWriter != nil {
-		if err := e.framePages(view, touched); err != nil {
-			return 0, err
-		}
-		if e.DeferCommit {
-			return updated, nil
-		}
-		if err := e.WALWriter.Commit(e.TxID); err != nil {
-			return 0, err
-		}
-	}
-
 	return updated, nil
 }
 
@@ -397,22 +345,8 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	// Unconditional delete
 	if len(p.Transforms) == 0 {
 		deleted := int64(view.RowCount())
-		touched, undo, err := view.DeleteAll()
-		if err != nil {
+		if _, _, err := view.DeleteAll(); err != nil {
 			return 0, err
-		}
-		e.Undo = append(e.Undo, undo...)
-		e.Touched = append(e.Touched, touched...)
-		if e.WALWriter != nil {
-			if err := e.framePages(view, touched); err != nil {
-				return 0, err
-			}
-			if e.DeferCommit {
-				return deleted, nil
-			}
-			if err := e.WALWriter.Commit(e.TxID); err != nil {
-				return 0, err
-			}
 		}
 		return deleted, nil
 	}
@@ -444,45 +378,8 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	deleted := int64(len(rowIDs))
-	touched, undo, err := view.DeleteRows(rowIDs, e.Catalog)
-	if err != nil {
+	if _, _, err := view.DeleteRows(rowIDs, e.Catalog); err != nil {
 		return 0, err
 	}
-	e.Undo = append(e.Undo, undo...)
-	e.Touched = append(e.Touched, touched...)
-
-	if e.WALWriter != nil {
-		if err := e.framePages(view, touched); err != nil {
-			return 0, err
-		}
-		if e.DeferCommit {
-			return deleted, nil
-		}
-		if err := e.WALWriter.Commit(e.TxID); err != nil {
-			return 0, err
-		}
-	}
-
 	return deleted, nil
-}
-
-// framePages writes a WAL page-write frame for each touched heap page and
-// stamps the returned LSN into the page header. The checkpointer uses the
-// stamped LSN as a replay barrier, so every framed page must carry the LSN of
-// its frame.
-func (e *DMLExecutor) framePages(view table.View, touched []page.ID) error {
-	for _, id := range touched {
-		img, err := view.PageImage(id)
-		if err != nil {
-			return err
-		}
-		lsn, err := e.WALWriter.AppendPageWrite(e.TxID, id, img)
-		if err != nil {
-			return err
-		}
-		if err := view.SetPageLSN(id, lsn); err != nil {
-			return err
-		}
-	}
-	return nil
 }

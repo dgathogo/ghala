@@ -46,7 +46,7 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 			"users": tableData,
 		},
 	}
-	dml := NewDMLExecutor(provider, nil, 1)
+	dml, ws := stagedDML(provider)
 
 	// 1. Insert full composite via composite.Record
 	compVal := &composite.Record{
@@ -110,6 +110,9 @@ func TestComposite_InsertAndPartialUpdateSemantics(t *testing.T) {
 		t.Fatalf("update composite failed: %v", err)
 	}
 
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 	rows, err := table.ScanAll(tableData)
 	if err != nil {
 		t.Fatalf("scan tableData: %v", err)

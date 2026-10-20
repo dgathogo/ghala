@@ -1,11 +1,12 @@
 package engine
 
 // Checkpoint entry points. All three (passive sweep, admin forced checkpoint,
-// shutdown checkpoint) share one durability guard: while a write transaction
-// is open, checkpoints are skipped, because a checkpoint copies live pool
-// images and would persist the transaction's uncommitted rows. The
-// transaction's touched pages also stay pinned in the buffer pool until its
-// commit mark is durable, so neither eviction nor flushing can leak them.
+// shutdown checkpoint) share one guard: while a write transaction is open,
+// checkpoints are skipped. With staged writes the open transaction's changes
+// live in its workspace rather than in pool pages, so the skip is
+// conservative rather than load-bearing — but it also keeps a checkpoint from
+// racing the commit's apply burst, which mutates pages under the reader gate
+// on the writer's own path.
 
 // maybeCheckpointSweep runs a possibly-forced checkpoint and, when one
 // actually executed, reclaims orphaned pages. Sweeping only after a real
@@ -18,9 +19,10 @@ func (db *Database) maybeCheckpointSweep(force bool) {
 		return
 	}
 	if db.activeTxs.Load() > 0 {
-		// An open transaction's pages hold uncommitted rows; a checkpoint
-		// copies live pool images and would persist them. Skip; the next
-		// sweep after the transaction closes runs instead.
+		// An open transaction's changes are staged in its workspace, not in
+		// pool pages, but the skip also keeps a checkpoint from racing the
+		// commit's apply burst. Skip; the next sweep after the transaction
+		// closes runs instead.
 		return
 	}
 	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {
@@ -42,9 +44,10 @@ func (db *Database) forcedCheckpoint() error {
 		return nil
 	}
 	if db.activeTxs.Load() > 0 {
-		// An open transaction's pages hold uncommitted rows; a checkpoint
-		// would persist them. Skip; a later checkpoint after the transaction
-		// closes covers the durable state.
+		// An open transaction's changes are staged in its workspace; the skip
+		// also keeps a checkpoint from racing the commit's apply burst. Skip;
+		// a later checkpoint after the transaction closes covers the durable
+		// state.
 		return nil
 	}
 	if _, err := db.checkpointer.MaybeCheckpoint(true); err != nil {

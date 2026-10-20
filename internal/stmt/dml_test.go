@@ -1,17 +1,14 @@
 package stmt
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// Tests DML Execution Engine Integration:
-// Executing insert, pipelined update, and pipelined delete against table storage and WAL.
+// Tests DML statement execution: insert, pipelined update, and pipelined
+// delete stage into a workspace and apply to table storage.
 
 func setupDMLCatalog(tb testing.TB) *MockTableProvider {
 	tb.Helper()
@@ -56,7 +53,7 @@ func setupDMLCatalog(tb testing.TB) *MockTableProvider {
 
 func TestDMLInsert(t *testing.T) {
 	cat := setupDMLCatalog(t)
-	exec := NewDMLExecutor(cat, nil, 1)
+	exec, ws := stagedDML(cat)
 
 	// Insert single row with positional parameters
 	stmt := compileDML(
@@ -72,6 +69,9 @@ func TestDMLInsert(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected 1 inserted row, got %d", count)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
 	}
 
 	tbl, _ := cat.GetPhysical("users")
@@ -90,7 +90,7 @@ func TestDMLInsert(t *testing.T) {
 
 func TestDMLUpdate(t *testing.T) {
 	cat := setupDMLCatalog(t)
-	exec := NewDMLExecutor(cat, nil, 2)
+	exec, ws := stagedDML(cat)
 
 	// Pipelined update with filter
 	stmt := compileDML(
@@ -107,6 +107,9 @@ func TestDMLUpdate(t *testing.T) {
 	if count != 1 {
 		t.Errorf("expected 1 updated row, got %d", count)
 	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 
 	tbl, _ := cat.GetPhysical("users")
 	rows, err := table.ScanAll(tbl)
@@ -121,7 +124,7 @@ func TestDMLUpdate(t *testing.T) {
 
 func TestDMLDelete(t *testing.T) {
 	cat := setupDMLCatalog(t)
-	exec := NewDMLExecutor(cat, nil, 3)
+	exec, ws := stagedDML(cat)
 
 	// 1. Delete matching row
 	stmt := compileDML(t, cat, nil, `from users | filter id == 2 | delete`)
@@ -132,6 +135,9 @@ func TestDMLDelete(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected 1 deleted row, got %d", count)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
 	}
 
 	tbl, _ := cat.GetPhysical("users")
@@ -157,6 +163,9 @@ func TestDMLDelete(t *testing.T) {
 	if countAll != 3 {
 		t.Errorf("expected 3 deleted rows, got %d", countAll)
 	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 
 	tblOrders, _ := cat.GetPhysical("orders")
 	if tblOrders.RowCount() != 0 {
@@ -164,48 +173,6 @@ func TestDMLDelete(t *testing.T) {
 	}
 }
 
-func TestDMLWithWAL(t *testing.T) {
-	tmpDir := t.TempDir()
-	walPath := filepath.Join(tmpDir, "dml_test.wal")
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		t.Fatalf("open wal writer error: %v", err)
-	}
-	defer func() { _ = w.Close() }()
-
-	cat := setupDMLCatalog(t)
-	exec := NewDMLExecutor(cat, w, 77)
-
-	stmt := compileDML(t, cat, nil, `insert users [ { id = 10, name = "Jack" } ]`)
-	count, err := exec.Execute(stmt)
-	if err != nil || count != 1 {
-		t.Fatalf("execute insert error: %v, count: %d", err, count)
-	}
-
-	// Check WAL has committed tx 77
-	data, err := os.ReadFile(walPath)
-	if err != nil || len(data) == 0 {
-		t.Fatalf("expected non-empty WAL data")
-	}
-	rec := wal.AnalyzeWAL(data)
-	if !rec.IsCommitted(77) {
-		t.Errorf("expected tx 77 committed in WAL")
-	}
-
-	var hasPageWrite bool
-	offset := 0
-	for offset+wal.WALFrameHeaderSize <= len(data) {
-		var frame wal.Frame
-		if err := frame.Decode(data[offset:]); err != nil {
-			break
-		}
-		if frame.IsPageWrite() && frame.TxID() == 77 {
-			hasPageWrite = true
-		}
-		offset += frame.TotalSize()
-	}
-	if !hasPageWrite {
-		t.Errorf("expected Page Write frame in WAL for tx 77")
-	}
-}
+// TestDMLWithWAL was deleted with the per-statement WAL framing: the
+// executor stages changes and the caller frames the touched pages at commit
+// time, so the WAL contract is pinned at the engine level.

@@ -176,10 +176,13 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 		t, provider, cat,
 		`insert users [ { id = 1, email = "a@x" }, { id = 2, email = "b@x" } ]`,
 	)
-	dml := NewDMLExecutor(provider, nil, 1)
+	dml, ws := stagedDML(provider)
 	dml.Catalog = cat
 	if _, err := dml.Execute(insertStmt); err != nil {
 		t.Fatalf("insert failed: %v", err)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
 	}
 
 	idxStmt := compileDDL(t, cat, `create unique index idx_email on users { email }`)
@@ -200,6 +203,9 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	if _, err := dml.Execute(fresh); err != nil {
 		t.Fatalf("insert of new key failed: %v", err)
 	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
 	if got := tableData.IndexTree("idx_email").Count(); got != 3 {
 		t.Fatalf("tree holds %d entries after insert, want 3", got)
 	}
@@ -218,8 +224,14 @@ func TestDMLExecutor_IndexKeyMaintenance(t *testing.T) {
 	if _, err := dml.Execute(del); err != nil {
 		t.Fatalf("delete failed: %v", err)
 	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply after delete: %v", err)
+	}
 	if _, err := dml.Execute(conflict); err != nil {
 		t.Fatalf("update onto freed key failed: %v", err)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply after update: %v", err)
 	}
 	if got := tableData.IndexTree("idx_email").Count(); got != 2 {
 		t.Fatalf("tree holds %d entries after delete+update, want 2", got)

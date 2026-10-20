@@ -191,8 +191,10 @@ func TestMetrics_FlushAdminStatement(t *testing.T) {
 		t.Fatalf("pages_flushed_total %d -> %d after flush, want an increase", before, after)
 	}
 
-	// Inside an open transaction the touched pages are not yet durable: flush
-	// must skip them (counting refusals) instead of failing.
+	// Inside an open transaction nothing is dirty: the transaction's changes
+	// are staged in its workspace, not in pool pages, so flush has nothing to
+	// refuse and succeeds. The durable-LSN tripwire that backs the refusal
+	// counter is pinned at the buffer level.
 	tx, err := db.BeginTx(ctx)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
@@ -201,10 +203,7 @@ func TestMetrics_FlushAdminStatement(t *testing.T) {
 		t.Fatalf("insert in tx: %v", err)
 	}
 	if _, err := db.Exec(ctx, "flush"); err != nil {
-		t.Fatalf("flush during open transaction = %v, want nil (refusals are skipped)", err)
-	}
-	if got := metricValue(t, db.Metrics(), "flush_refusals_total"); got < 1 {
-		t.Fatalf("flush_refusals_total = %d after flush during open tx, want >= 1", got)
+		t.Fatalf("flush during open transaction = %v, want nil", err)
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatalf("rollback: %v", err)

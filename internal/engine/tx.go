@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
@@ -32,16 +34,17 @@ type Tx struct {
 	plansMu   sync.Mutex
 	openPlans map[*txBoundPlan]struct{}
 
-	// holdsGate records that this transaction owns the database's exclusive
-	// write gate, acquired at BeginTx and released at Commit/Rollback.
-	holdsGate bool
+	// holdsWriter records that this transaction owns the database's
+	// writer-serialization mutex, acquired at BeginTx and released at
+	// Commit/Rollback. The mutex preserves single-writer staging: while it is
+	// held, committed state is frozen, so the workspace's constraint checks
+	// remain valid until the commit apply.
+	holdsWriter bool
 
-	// pinned counts the pins this transaction holds on buffer-pool frames for
-	// pages its statements touched. Pinned frames cannot be evicted, so
-	// uncommitted rows cannot reach the base file before the commit mark is
-	// durable. Guarded by mu: every accessor runs inside Exec, Commit, or
-	// Rollback, which hold it.
-	pinned map[page.ID]int
+	// ws stages the transaction's uncommitted row changes. Statements stage
+	// into it; Commit applies it to the committed tables under the reader
+	// gate, and Rollback discards it.
+	ws *table.Workspace
 
 	onRollback []func()
 	onCommit   []func()
@@ -67,46 +70,125 @@ func (tx *Tx) IsClosed() bool {
 	}
 }
 
-// pinPages pins every named page in the buffer pool for the remainder of the
-// transaction. A failed pin means the page is not resident; a non-resident
-// page cannot be evicted or written back, so skipping it keeps the invariant
-// (uncommitted data never reaches storage) while avoiding a spurious error.
-// The caller must hold tx.mu.
-func (tx *Tx) pinPages(ids []page.ID) {
-	if tx.db.pool == nil {
-		return
-	}
-	if tx.pinned == nil {
-		tx.pinned = make(map[page.ID]int)
-	}
-	for _, id := range ids {
-		if tx.pinned[id] > 0 {
-			continue // one pin per page keeps it resident for the transaction
+// stagedProvider returns the table provider whose views overlay this
+// transaction's staged state: the writer's statements and queries read and
+// write through it, while every other reader sees committed state only.
+func (tx *Tx) stagedProvider() table.Provider {
+	return table.StagedProvider(tx.db.provider, tx.ws)
+}
+
+// commitApply applies the staged workspace and terminates the WAL. The reader
+// gate is held for the apply burst only; the writer-serialization mutex is
+// already held for the transaction's duration.
+//
+// If any step fails, the already-applied pages are reverted from the undo
+// entries the apply produced, and the error is returned: the caller ends the
+// transaction as a rollback. A crash mid-apply loses nothing — the framed
+// pages carry no commit mark, so recovery ignores them, and the durable-LSN
+// tripwire keeps them out of the base file.
+func (tx *Tx) commitApply() error {
+	var applied []table.AppliedTable
+	if !tx.ws.Empty() {
+		release, err := tx.db.gate.acquireWrite(tx.db.busyTimeout)
+		if err != nil {
+			return err
 		}
-		if _, err := tx.db.pool.FetchPage(id); err != nil {
+		defer release()
+
+		db := tx.db
+		db.mu.Lock()
+		applied, err = tx.ws.Apply()
+		if err != nil {
+			rerr := revertApplied(db, applied)
+			db.mu.Unlock()
+			return errors.Join(err, rerr)
+		}
+		if db.walWriter != nil {
+			if err := frameApplied(db.walWriter, tx.txID, applied); err != nil {
+				rerr := revertApplied(db, applied)
+				db.mu.Unlock()
+				return errors.Join(err, rerr)
+			}
+		}
+		db.mu.Unlock()
+	}
+	if tx.db.walWriter != nil {
+		// A commit mark that fails after the apply reverts the applied pages:
+		// the workspace is being discarded either way, and the pages must
+		// match the committed state the surviving transaction history
+		// describes. applied is empty when nothing was staged, so this is a
+		// no-op for a mark-only failure.
+		if err := commitWAL(tx.db.walWriter, tx.txID); err != nil {
+			rerr := revertApplied(tx.db, applied)
+			return errors.Join(err, rerr)
+		}
+	}
+	return nil
+}
+
+// revertApplied replays the undo entries a failed apply produced, in reverse,
+// and rebuilds the affected tables' index trees: restoring payloads in place
+// is not enough, because deletes and updates moved tree keys while applying.
+// Any failure during revert is returned so it is not swallowed silently.
+//
+// Note on page LSNs: pages framed before a failure retain their stamped frame
+// LSNs while their payloads are restored by UndoRows. In the single-writer
+// model, any frames written for this uncommitted tx have LSNs strictly greater
+// than the last durable commit mark; on recovery or restart, uncommitted
+// frames are dropped, and subsequent transactions will overwrite and restamp
+// the pages before any checkpoint flushes them.
+func revertApplied(db *Database, applied []table.AppliedTable) error {
+	var errs []error
+	for _, at := range slices.Backward(applied) {
+		if len(at.Undo) == 0 {
 			continue
 		}
-		tx.pinned[id] = 1
+		if err := at.View.UndoRows(at.Undo); err != nil {
+			db.metrics.RecordError()
+			errs = append(errs, fmt.Errorf("revert table %q undo: %w", at.Name, err))
+		}
+		phys, err := db.provider.GetPhysical(at.Name)
+		if err != nil {
+			db.metrics.RecordError()
+			errs = append(errs, fmt.Errorf("revert table %q physical: %w", at.Name, err))
+			continue
+		}
+		if err := phys.RebuildIndexes(db.cat); err != nil {
+			db.metrics.RecordError()
+			errs = append(errs, fmt.Errorf("revert table %q rebuild indexes: %w", at.Name, err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
-// unpinPages releases every pin the transaction holds. The caller must hold
-// tx.mu.
-func (tx *Tx) unpinPages() {
-	if tx.db.pool == nil || len(tx.pinned) == 0 {
-		tx.pinned = nil
-		return
+// frameApplied writes a WAL page-write frame for every page the apply touched
+// and stamps the returned LSN into the page header. The checkpointer uses the
+// stamped LSN as a replay barrier, so every framed page must carry the LSN of
+// its frame.
+func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) error {
+	for _, at := range applied {
+		for _, id := range at.Touched {
+			img, err := at.View.PageImage(id)
+			if err != nil {
+				return err
+			}
+			lsn, err := w.AppendPageWrite(txID, id, img)
+			if err != nil {
+				return err
+			}
+			if err := at.View.SetPageLSN(id, lsn); err != nil {
+				return err
+			}
+		}
 	}
-	for id := range tx.pinned {
-		_ = tx.db.pool.UnpinPage(id, false)
-	}
-	tx.pinned = nil
+	return nil
 }
 
-// Commit commits the transaction and persists changes to WAL. If the commit
-// mark cannot be made durable, the transaction ends as a rollback: the error
-// is returned, the write gate and page pins are released, the transaction's
-// in-memory mutations are undone, and further use reports ErrTxClosed. If the
+// Commit commits the transaction: the staged workspace is applied to the
+// committed tables under the reader gate, the touched pages are framed, and
+// the commit mark is made durable. If any step fails, the transaction ends as
+// a rollback — the applied pages are reverted, the staged work is discarded,
+// the writer slot is released, and further use reports ErrTxClosed. If the
 // commit mark nonetheless reached the log, recovery replays the transaction's
 // frames — the commit mark, not the abort mark, decides durability.
 func (tx *Tx) Commit() error {
@@ -117,22 +199,23 @@ func (tx *Tx) Commit() error {
 		return ErrTxClosed
 	}
 
-	if tx.db.walWriter != nil {
-		if err := commitWAL(tx.db.walWriter, tx.txID); err != nil {
-			// The commit mark is not durably written, so the transaction cannot
-			// complete. End it as a rollback rather than leaving the gate held
-			// and the transaction unclosable: when Commit returns, the
-			// transaction is always ended.
-			tx.rollbackLocked()
-			return err
-		}
+	// The transaction's open read streams die here, BEFORE the apply burst:
+	// their cursors hold table read locks for their scan lifetime, and the
+	// apply takes table write locks, so an open stream would deadlock the
+	// commit against itself. The done channel stays open until the outcome is
+	// decided — rollbackLocked closes it on the failure path.
+	tx.invalidatePlans()
+
+	if err := tx.commitApply(); err != nil {
+		// The commit did not complete, so the transaction cannot survive:
+		// end it as a rollback rather than leaving the writer slot held and
+		// the transaction unclosable. When Commit returns, the transaction is
+		// always ended.
+		tx.rollbackLocked()
+		return err
 	}
 	tx.closed = true
-
-	// The transaction has ended: its open read streams die here, before any
-	// hook runs, so their table read locks cannot deadlock the hooks.
 	close(tx.done)
-	tx.invalidatePlans()
 
 	// Post-commit hooks run only after the commit mark is durable. A crash
 	// between the mark and the hooks is safe: recovery replays the committed
@@ -143,19 +226,17 @@ func (tx *Tx) Commit() error {
 	tx.onCommit = nil
 	tx.onRollback = nil
 
-	// The commit mark is durable, so the touched pages' WAL frames are covered
-	// and the pool may flush or evict them again.
-	tx.unpinPages()
 	tx.db.activeTxs.Add(-1)
 	tx.db.metrics.DecActiveTx()
-	if tx.holdsGate {
-		tx.db.gate.mu.Unlock()
-		tx.holdsGate = false
+	if tx.holdsWriter {
+		tx.db.writerMu.Unlock()
+		tx.holdsWriter = false
 	}
 	return nil
 }
 
-// Rollback rolls back the transaction, executing registered compensation hooks in reverse.
+// Rollback rolls back the transaction, discarding the staged workspace and
+// executing registered compensation hooks in reverse.
 func (tx *Tx) Rollback() error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
@@ -167,9 +248,9 @@ func (tx *Tx) Rollback() error {
 	return nil
 }
 
-// rollbackLocked finalizes the transaction as a rollback: abort mark, undo
-// hooks in reverse, pin release, transaction accounting, and gate release.
-// The caller holds tx.mu.
+// rollbackLocked finalizes the transaction as a rollback: abort mark,
+// workspace discard, compensation hooks in reverse, transaction accounting,
+// and writer-slot release. The caller holds tx.mu.
 func (tx *Tx) rollbackLocked() {
 	tx.closed = true
 
@@ -177,7 +258,7 @@ func (tx *Tx) rollbackLocked() {
 		_ = tx.db.walWriter.Abort(tx.txID)
 	}
 
-	// The undo hooks take table write locks; the open read streams' locks must
+	// The hooks may take table write locks; the open read streams' locks must
 	// be released before they run, or the rollback deadlocks against itself.
 	close(tx.done)
 	tx.invalidatePlans()
@@ -187,19 +268,24 @@ func (tx *Tx) rollbackLocked() {
 	}
 	tx.onRollback = nil
 
-	tx.unpinPages()
+	// Discard the staged workspace: uncommitted changes never touched
+	// committed pages, so there is nothing to undo.
+	tx.ws.Reset()
+
 	tx.db.activeTxs.Add(-1)
 	tx.db.metrics.DecActiveTx()
-	if tx.holdsGate {
-		tx.db.gate.mu.Unlock()
-		tx.holdsGate = false
+	if tx.holdsWriter {
+		tx.db.writerMu.Unlock()
+		tx.holdsWriter = false
 	}
 }
 
 // BeginTx creates a new transaction session in the engine. The transaction
-// holds the database's exclusive write gate until Commit or Rollback, so at
-// most one write transaction is active at a time; a caller whose wait exceeds
-// the busy timeout receives ErrDatabaseBusy.
+// holds the database's writer-serialization mutex until Commit or Rollback,
+// so at most one write transaction is active at a time and committed state is
+// frozen while it stages; a caller whose wait exceeds the busy timeout
+// receives ErrDatabaseBusy. Readers are not blocked by the transaction — they
+// wait only for a commit's apply burst.
 func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
@@ -208,25 +294,26 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 
-	release, err := db.gate.acquireWrite(db.busyTimeout)
+	release, err := db.acquireWriter()
 	if err != nil {
 		return nil, err
 	}
-	_ = release // gate ownership transfers to the new transaction
+	_ = release // writer-slot ownership transfers to the new transaction
 
 	txID := db.nextTxID.Add(1)
 	return db.beginTxWithID(txID), nil
 }
 
 // beginTxWithID constructs a transaction. The caller must already hold the
-// exclusive write gate (BeginTx and the admin begin statement acquire it);
-// the transaction records gate ownership and releases it at Commit/Rollback.
+// writer-serialization mutex (BeginTx and the admin begin statement acquire
+// it); the transaction records ownership and releases it at Commit/Rollback.
 func (db *Database) beginTxWithID(txID uint32) *Tx {
 	tx := &Tx{
-		db:        db,
-		txID:      txID,
-		holdsGate: true,
-		done:      make(chan struct{}),
+		db:          db,
+		txID:        txID,
+		holdsWriter: true,
+		done:        make(chan struct{}),
+		ws:          table.NewWorkspaceWithLimit(db.cat, db.stagedRowLimit),
 	}
 	db.activeTxs.Add(1)
 	db.metrics.IncActiveTx()
@@ -234,10 +321,10 @@ func (db *Database) beginTxWithID(txID uint32) *Tx {
 }
 
 // Exec executes a mutation query inside this transaction. tx.mu is not held
-// across statement execution: the database gate and db.mu serialize the
-// statements physically, and the transaction's ended state is observable
-// lock-free through done. A transaction is used by one goroutine at a time,
-// as in database/sql.
+// across statement execution: the writer-serialization mutex and db.mu
+// serialize the statements physically, and the transaction's ended state is
+// observable lock-free through done. A transaction is used by one goroutine
+// at a time, as in database/sql.
 func (tx *Tx) Exec(ctx context.Context, query string, params ...any) (int64, error) {
 	if tx.IsClosed() {
 		// The transaction ended (its own DDL's implicit commit, or an explicit

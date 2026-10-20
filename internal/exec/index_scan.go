@@ -166,6 +166,10 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	rowIDs, err = mergeStagedCandidates(op.table, op.IndexName, op.Op, key, rowIDs)
+	if err != nil {
+		return true, err
+	}
 	for _, rowID := range rowIDs {
 		if err := CheckContext(ctx); err != nil {
 			return true, err
@@ -190,6 +194,59 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// mergeStagedCandidates appends a workspace overlay's staged candidates to
+// the tree's row IDs, deduplicating by RowID: a patched row whose key did not
+// change is proposed by both the tree (committed key) and the overlay
+// (current key). Every candidate — tree or staged — is re-verified against
+// the predicate by the caller, so the merge only widens the candidate set.
+func mergeStagedCandidates(
+	v table.View,
+	indexName string,
+	op token.Type,
+	key []byte,
+	rowIDs []page.RowID,
+) ([]page.RowID, error) {
+	ov, ok := v.(table.IndexOverlay)
+	if !ok {
+		return rowIDs, nil
+	}
+	var low, high []byte
+	var lowIncl, highIncl bool
+	switch op {
+	case token.TokenEq:
+		low, high, lowIncl, highIncl = key, key, true, true
+	case token.TokenGt:
+		low, high, lowIncl, highIncl = key, nil, false, false
+	case token.TokenGte:
+		low, high, lowIncl, highIncl = key, nil, true, false
+	case token.TokenLt:
+		low, high, lowIncl, highIncl = nil, key, false, false
+	case token.TokenLte:
+		low, high, lowIncl, highIncl = nil, key, false, true
+	default:
+		return rowIDs, nil
+	}
+	staged, err := ov.StagedIndexCandidates(indexName, low, high, lowIncl, highIncl)
+	if err != nil {
+		return nil, err
+	}
+	if len(staged) == 0 {
+		return rowIDs, nil
+	}
+	seen := make(map[page.RowID]struct{}, len(rowIDs)+len(staged))
+	for _, id := range rowIDs {
+		seen[id] = struct{}{}
+	}
+	for _, id := range staged {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		rowIDs = append(rowIDs, id)
+	}
+	return rowIDs, nil
 }
 
 // indexKeyForTarget encodes a query target value for tree lookup. A false

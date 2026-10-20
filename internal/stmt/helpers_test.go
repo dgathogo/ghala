@@ -103,3 +103,12 @@ func (m *MockTableProvider) GetPhysical(name string) (*table.Table, error) {
 	}
 	return nil, fmt.Errorf("table not found: %s", name)
 }
+
+// stagedDML returns an executor over a staged provider and its workspace.
+// The executor stages every mutation into the workspace; a test that asserts
+// on the committed tables applies the workspace after execution, mirroring
+// the engine's commit path.
+func stagedDML(p table.Provider) (*DMLExecutor, *table.Workspace) {
+	ws := table.NewWorkspace(nil)
+	return NewDMLExecutor(table.StagedProvider(p, ws)), ws
+}

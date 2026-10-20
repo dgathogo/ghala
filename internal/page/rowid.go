@@ -12,6 +12,10 @@ const (
 
 	// BackPointerSize is the size in bytes of a forwarding back-pointer (uint32 Page ID + uint16 Slot Index).
 	BackPointerSize = 6
+
+	// FlagTentative (bit 0) is reserved for workspace tentative row identities,
+	// ensuring tentative RowIDs never collide with physical ones (flags == 0).
+	FlagTentative uint16 = 0x0001
 )
 
 // ErrInvalidRowIDSize indicates a buffer is smaller than the required RowIDSize for RowID or BackPointerSize for BackPointer.

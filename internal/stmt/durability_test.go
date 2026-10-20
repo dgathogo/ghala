@@ -55,12 +55,12 @@ func TestDMLExecutor_GuardRejections(t *testing.T) {
 	)
 	provider := &MockTableProvider{tables: map[string]*table.Table{"t": tbl}}
 
-	dml := NewDMLExecutor(provider, nil, 1)
+	dml, _ := stagedDML(provider)
 	if _, err := dml.Execute(nil); err == nil {
 		t.Fatal("nil statement accepted")
 	}
 
-	empty := NewDMLExecutor(nil, nil, 1)
+	empty := NewDMLExecutor(nil)
 	stmt := compileDML(t, provider, nil, "insert t [ { id = 1 } ]")
 	if _, err := empty.Execute(stmt); err == nil {
 		t.Fatal("nil provider accepted")

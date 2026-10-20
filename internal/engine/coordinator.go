@@ -102,19 +102,20 @@ func evictStmtCacheLocked[T any](cache *map[string]T) {
 
 // Query compiles and executes a PRQL query pipeline, returning the Volcano operator plan.
 func (db *Database) Query(ctx context.Context, query string, params ...any) (exec.Operator, error) {
-	return db.query(ctx, query, params, true)
+	return db.query(ctx, query, params, db.provider, true)
 }
 
-// query builds and initializes a query plan. When holdGate is true the plan
-// runs under the shared read gate — released when the plan is closed or
-// exhausted — so a reader never observes a concurrent writer's uncommitted
-// rows. Callers executing inside a transaction that already holds the gate
-// exclusively pass holdGate=false; taking the shared lock again would
-// deadlock.
+// query builds and initializes a query plan over the given provider. When
+// holdGate is true the plan runs under the shared read gate — released when
+// the plan is closed or exhausted — so a reader never observes a concurrent
+// apply burst. Callers executing inside a transaction pass holdGate=false:
+// the transaction's staged state is visible only through its own provider,
+// and staging never mutates committed pages, so no exclusion is needed.
 func (db *Database) query(
 	ctx context.Context,
 	query string,
 	params []any,
+	provider table.Provider,
 	holdGate bool,
 ) (exec.Operator, error) {
 	if db.IsClosed() {
@@ -132,7 +133,7 @@ func (db *Database) query(
 		return nil, err
 	}
 
-	plan, err := exec.BuildPlan(p, db.provider, params)
+	plan, err := exec.BuildPlan(p, provider, params)
 	if err != nil {
 		return nil, err
 	}
@@ -215,28 +216,14 @@ func isDDLStatement(stmt prql.Statement) bool {
 }
 
 // newDMLExecutor builds the mutation executor for one statement — the single
-// construction path for DML. DeferCommit is a coordinator-controlled mode:
-// inside a transaction the executor leaves the WAL commit mark to the
-// transaction's own Commit/Rollback; an autocommit statement commits per
-// statement.
-func (db *Database) newDMLExecutor(txID uint32, inTx bool) *stmt.DMLExecutor {
-	dml := stmt.NewDMLExecutor(db.provider, db.walWriter, txID)
-	dml.DeferCommit = inTx
+// construction path for DML. The provider decides the durability mode: a
+// staged provider stages the statement's changes into the workspace for
+// commit-time apply; the caller owns the apply, the WAL framing, and the
+// commit mark.
+func (db *Database) newDMLExecutor(provider table.Provider) *stmt.DMLExecutor {
+	dml := stmt.NewDMLExecutor(provider)
 	dml.Catalog = db.cat
 	return dml
-}
-
-// dmlSource returns the mutation's target table name.
-func dmlSource(stmt prql.Statement) string {
-	switch s := stmt.(type) {
-	case *prql.InsertStmt:
-		return s.Table
-	case *prql.UpdateStmt:
-		return s.Pipeline.Source
-	case *prql.DeleteStmt:
-		return s.Pipeline.Source
-	}
-	return ""
 }
 
 func (db *Database) executeSingleStmt(
@@ -286,21 +273,39 @@ func (db *Database) executeSingleStmt(
 		currentTx.invalidatePlans()
 	}
 
-	// Writers take the exclusive gate for the statement's duration. An open
-	// transaction already holds it from BeginTx — re-acquiring would deadlock —
-	// so only autocommit mutations acquire here. The admin begin statement
-	// acquires inside its own case because gate ownership transfers to the new
-	// transaction instead of being released at statement end. The gate is
-	// taken before db.mu everywhere, keeping the lock order gate → db.mu →
-	// table → pool.
+	// Writers serialize on the writer mutex: an open transaction already
+	// holds it from BeginTx — re-acquiring would deadlock — so only autocommit
+	// mutations acquire here, per statement. The admin begin statement
+	// acquires inside its own case because ownership transfers to the new
+	// transaction instead of being released at statement end.
+	var releaseWriter func()
 	if currentTx == nil {
-		needsGate := false
+		needsWriter := false
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
 			*prql.CreateIndexStmt, *prql.DropStmt, *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
-			needsGate = true
+			needsWriter = true
 		}
-		if needsGate {
+		if needsWriter {
+			release, werr := db.acquireWriter()
+			if werr != nil {
+				return 0, werr
+			}
+			releaseWriter = release
+			defer releaseWriter()
+		}
+	}
+
+	// DDL mutates committed structure (catalog pages, index trees, the
+	// CREATE TABLE bootstrap page), so it also takes the exclusive reader
+	// gate for the statement: readers must never observe half-applied
+	// structure. DML does not take the gate here — its staged changes are
+	// invisible to readers, and the apply burst takes the gate when the
+	// committed pages actually change.
+	if currentTx == nil && releaseWriter != nil {
+		switch st.(type) {
+		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
+			*prql.CreateIndexStmt, *prql.DropStmt:
 			release, gerr := db.gate.acquireWrite(db.busyTimeout)
 			if gerr != nil {
 				return 0, gerr
@@ -388,35 +393,82 @@ func (db *Database) executeSingleStmt(
 		return 0, nil
 
 	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
-		db.mu.Lock()
-		defer db.mu.Unlock()
-
-		var tbl table.View
+		// The statement stages into a workspace: the transaction's own when one
+		// is open (applied at commit), or a statement-scoped workspace for
+		// autocommit (applied immediately below). Staging reads committed state
+		// and mutates only transaction-local memory, so it needs neither the
+		// reader gate nor db.mu — the writer mutex already freezes committed
+		// state, which is what makes the staged constraint checks valid.
+		var ws *table.Workspace
+		var provider table.Provider
 		if currentTx != nil {
-			if t, err := db.provider.GetTable(dmlSource(st)); err == nil {
-				tbl = t
-			}
+			ws = currentTx.ws
+			provider = currentTx.stagedProvider()
+		} else {
+			ws = table.NewWorkspaceWithLimit(db.cat, db.stagedRowLimit)
+			provider = table.StagedProvider(db.provider, ws)
 		}
 
-		dml := db.newDMLExecutor(txID, currentTx != nil)
+		sp := ws.Savepoint()
+		dml := db.newDMLExecutor(provider)
 		res, err := dml.Execute(st, params...)
 		if err != nil {
+			ws.RollbackTo(sp)
 			if errors.Is(err, exec.ErrConstraintViolation) {
 				return 0, ErrConstraintViolation
 			}
 			return 0, err
 		}
+		// A failed statement leaves the workspace untouched (nothing was
+		// applied), so discarding it is the whole rollback.
 
-		if currentTx != nil && tbl != nil && len(dml.Undo) > 0 {
-			undo := append([]table.RowUndo(nil), dml.Undo...)
-			currentTx.onRollback = append(currentTx.onRollback, func() {
-				if err := tbl.UndoRows(undo); err != nil {
-					db.metrics.RecordError()
-				}
-			})
+		if currentTx != nil {
+			db.maybeCheckpointSweep(false)
+			return res, nil // applied by the transaction's Commit
 		}
-		if currentTx != nil && len(dml.Touched) > 0 {
-			currentTx.pinPages(dml.Touched)
+
+		// Autocommit: apply the staged changes under the exclusive reader
+		// gate — the apply burst is the only window in which committed pages
+		// change. Lock order: writerMu → gate → db.mu → table → pool.
+		release, gerr := db.gate.acquireWrite(db.busyTimeout)
+		if gerr != nil {
+			return 0, gerr
+			// The workspace is discarded on return; nothing was applied.
+		}
+		func() {
+			defer release()
+			var applied []table.AppliedTable
+			db.mu.Lock()
+			applied, aerr := ws.Apply()
+			if aerr != nil {
+				rerr := revertApplied(db, applied)
+				db.mu.Unlock()
+				err = errors.Join(aerr, rerr)
+				return
+			}
+			if db.walWriter != nil {
+				if ferr := frameApplied(db.walWriter, txID, applied); ferr != nil {
+					rerr := revertApplied(db, applied)
+					db.mu.Unlock()
+					err = errors.Join(ferr, rerr)
+					return
+				}
+			}
+			db.mu.Unlock()
+
+			if db.walWriter != nil {
+				if cerr := commitWAL(db.walWriter, txID); cerr != nil {
+					rerr := revertApplied(db, applied)
+					err = errors.Join(cerr, rerr)
+					return
+				}
+			}
+		}()
+		if err != nil {
+			if errors.Is(err, exec.ErrConstraintViolation) {
+				return 0, ErrConstraintViolation
+			}
+			return 0, err
 		}
 
 		db.maybeCheckpointSweep(false)
@@ -450,13 +502,11 @@ func (db *Database) executeSingleStmt(
 			if currentTx != nil {
 				return 0, ErrTransactionActive
 			}
-			// Gate ownership transfers to the transaction on success: the tx
-			// releases it at Commit/Rollback. db.mu is unlocked explicitly so
-			// the deferred release of the enclosing statement cannot
-			// double-release.
-			_, gerr := db.gate.acquireWrite(db.busyTimeout)
-			if gerr != nil {
-				return 0, gerr
+			// Writer-slot ownership transfers to the transaction on success: the
+			// tx releases it at Commit/Rollback.
+			_, werr := db.acquireWriter()
+			if werr != nil {
+				return 0, werr
 			}
 			db.mu.Lock()
 			newTx := db.beginTxWithID(db.nextTxID.Add(1))
