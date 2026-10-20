@@ -250,6 +250,13 @@ func (p *Pool) NewPage() (page.ID, *Frame, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// Skip IDs a caller pinned via NewPageWithID: issuing one would overwrite
+	// the page table entry and orphan the old frame, which stays registered in
+	// the replacer and writes its stale image over the new page on eviction.
+	for _, ok := p.pageTable[p.nextPage]; ok; _, ok = p.pageTable[p.nextPage] {
+		p.nextPage++
+	}
+
 	fid, err := p.acquireFrame()
 	if err != nil {
 		return 0, nil, err
@@ -275,12 +282,18 @@ func (p *Pool) NewPage() (page.ID, *Frame, error) {
 // It is used when the caller owns page allocation (for example a durable
 // watermark) and needs the pool to cache the page under that ID. It returns
 // ErrPageResident if the ID is already cached.
+//
+// The allocator is advanced past id so a later NewPage cannot reissue it —
+// reissuing would overwrite the page table entry and orphan the old frame.
 func (p *Pool) NewPageWithID(id page.ID) (*Frame, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if _, ok := p.pageTable[id]; ok {
 		return nil, ErrPageResident
+	}
+	if id >= p.nextPage {
+		p.nextPage = id + 1
 	}
 	fid, err := p.acquireFrame()
 	if err != nil {

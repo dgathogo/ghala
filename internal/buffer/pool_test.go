@@ -123,6 +123,49 @@ func TestPool_FetchMissingPageReturnsError(t *testing.T) {
 	}
 }
 
+// TestPool_NewPageWithIDAdvancesAllocator pins the allocator-collision
+// invariant: NewPageWithID must advance the allocator past its ID, and NewPage
+// must skip resident IDs. Before the fix, NewPageWithID(0) followed by NewPage
+// reissued ID 0, overwriting the page table entry and orphaning the old frame —
+// which stayed registered in the replacer and wrote its stale image over the
+// new page on eviction. Found by FuzzPoolOpSequence.
+func TestPool_NewPageWithIDAdvancesAllocator(t *testing.T) {
+	p, _ := newTestPool(t, 4)
+
+	if _, err := p.NewPageWithID(0); err != nil {
+		t.Fatalf("NewPageWithID(0): %v", err)
+	}
+	id, f, err := p.NewPage()
+	if err != nil {
+		t.Fatalf("NewPage after NewPageWithID(0): %v", err)
+	}
+	if id == 0 {
+		t.Fatal("NewPage reissued page 0 already claimed by NewPageWithID")
+	}
+	if f.PageID() != id {
+		t.Fatalf("frame page id = %d, want %d", f.PageID(), id)
+	}
+
+	// The allocator must also skip a resident ID claimed out of order.
+	if _, err := p.NewPageWithID(id + 5); err != nil {
+		t.Fatalf("NewPageWithID(%d): %v", id+5, err)
+	}
+	for range 10 {
+		next, _, err := p.NewPage()
+		if err != nil {
+			t.Fatalf("NewPage: %v", err)
+		}
+		if next == id+5 {
+			t.Fatalf("NewPage reissued resident page %d", id+5)
+		}
+		// Release each page so the fixed-capacity pool never runs out of
+		// victims; the allocator invariant is independent of residency.
+		if err := p.UnpinPage(next, false); err != nil {
+			t.Fatalf("UnpinPage(%d): %v", next, err)
+		}
+	}
+}
+
 func TestPool_NewPageAllocatesMonotonicIDs(t *testing.T) {
 	p, io := newTestPool(t, 4)
 
