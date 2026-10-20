@@ -297,7 +297,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			b.WriteString(pad + "  ")
+			b.WriteString(pad)
+			b.WriteString("  ")
 			fmt.Fprintf(b, "Field name=%s\n", k)
 			dumpNode(b, depth+2, n.Fields[k])
 		}

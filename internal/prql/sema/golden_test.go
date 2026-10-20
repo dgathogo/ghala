@@ -158,12 +158,14 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 	case *ir.InsertStmt:
 		line("InsertStmt table=%s columns=%s", n.Table, strings.Join(n.Columns, ","))
 		for _, row := range n.Rows {
-			b.WriteString(pad + "  Row\n")
+			b.WriteString(pad)
+			b.WriteString("  Row\n")
 			for j, e := range row {
 				if e == nil {
 					continue
 				}
-				b.WriteString(pad + "    ")
+				b.WriteString(pad)
+				b.WriteString("    ")
 				fmt.Fprintf(b, "Field name=%s\n", n.Columns[j])
 				dumpIRNode(b, depth+3, e)
 			}
