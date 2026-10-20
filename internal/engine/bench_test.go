@@ -6,8 +6,110 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
+
+// BenchmarkEngine_QueryCacheHit and BenchmarkEngine_QueryCacheMiss isolate
+// the Task 3.2 IR pipeline cache. Both run the same query shape; the hit case
+// repeats one query text (epoch stable, cache serves the compiled pipeline),
+// the miss case alternates between two texts (every iteration compiles).
+// The hit-vs-miss delta is the cache's per-query value.
+func BenchmarkEngine_QueryCacheHit(b *testing.B) {
+	dir := b.TempDir()
+	dbPath := filepath.Join(dir, "bench_engine_cache_hit.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	}()
+
+	ctx := context.Background()
+	_, _ = db.Exec(ctx, "create table users { id = int, name = text }")
+	_, _ = db.Exec(ctx, `insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
+
+	// Warm the cache once so the loop measures hits, not the first compile.
+	plan, err := db.Query(ctx, "from users | select { id, name }")
+	if err != nil {
+		b.Fatal(err)
+	}
+	_ = plan.Close()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := db.Query(ctx, "from users | select { id, name }")
+		if err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if errors.Is(err, io.EOF) || tup == nil {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+func BenchmarkEngine_QueryCacheMiss(b *testing.B) {
+	dir := b.TempDir()
+	dbPath := filepath.Join(dir, "bench_engine_cache_miss.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	}()
+
+	ctx := context.Background()
+	_, _ = db.Exec(ctx, "create table users { id = int, name = text }")
+	_, _ = db.Exec(ctx, `insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
+
+	// Two alternating texts: each iteration misses (the other text was the
+	// last one compiled) and pays the full lex/parse/resolve cost.
+	queries := []string{
+		"from users | select { id, name }",
+		"from users | select { name, id }",
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		q := queries[nextBenchLoopIndex()%2]
+		plan, err := db.Query(ctx, q)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if errors.Is(err, io.EOF) || tup == nil {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+// nextBenchLoopIndex alternates query texts in the miss benchmark.
+var benchLoopIndex atomic.Uint64
+
+func nextBenchLoopIndex() uint64 { return benchLoopIndex.Add(1) }
 
 func BenchmarkEngine_ExecInsert(b *testing.B) {
 	dir := b.TempDir()

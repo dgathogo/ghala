@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 func BenchmarkExecuteCreateEnum(b *testing.B) {
@@ -71,7 +72,6 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 
 func BenchmarkDMLInsert(b *testing.B) {
 	cat := setupDMLCatalog(b)
-	exec := NewDMLExecutor(cat, nil, 1)
 	query := `insert users [ { id = 10, name = "Jack", age = 30, status = "active", location.zip = 94105 } ]`
 	stmt := compileDML(b, cat, nil, query)
 
@@ -85,11 +85,18 @@ func BenchmarkDMLInsert(b *testing.B) {
 
 	for b.Loop() {
 		// Reset the heap chain to its starting state so each iteration measures
-		// a steady-state insert rather than an ever-growing heap.
+		// a steady-state insert rather than an ever-growing heap. Each
+		// iteration stages into a fresh statement-scoped workspace, matching
+		// the autocommit path's per-statement workspace.
 		if err := tbl.ResetHeap(); err != nil {
 			b.Fatal(err)
 		}
+		ws := table.NewWorkspace(nil)
+		exec := NewDMLExecutor(table.StagedProvider(cat, ws))
 		if _, err := exec.Execute(stmt); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := ws.Apply(); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -97,14 +104,17 @@ func BenchmarkDMLInsert(b *testing.B) {
 
 func BenchmarkDMLUpdate(b *testing.B) {
 	cat := setupDMLCatalog(b)
-	exec := NewDMLExecutor(cat, nil, 1)
 	stmt := compileDML(b, cat, nil, `from users | filter id == 1 | update { status = "inactive" }`)
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, err := exec.Execute(stmt)
-		if err != nil {
+		ws := table.NewWorkspace(nil)
+		exec := NewDMLExecutor(table.StagedProvider(cat, ws))
+		if _, err := exec.Execute(stmt); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := ws.Apply(); err != nil {
 			b.Fatal(err)
 		}
 	}

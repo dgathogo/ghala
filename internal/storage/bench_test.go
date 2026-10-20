@@ -38,7 +38,10 @@ func BenchmarkHeader0_Decode(b *testing.B) {
 	}
 }
 
-func BenchmarkBufferPool(b *testing.B) {
+// BenchmarkPageBufferSyncPool measures the page.GetBuffer/PutBuffer sync.Pool
+// recycling path. (The buffer pool manager lives in internal/buffer; its
+// benchmarks are internal/buffer/bench_test.go.)
+func BenchmarkPageBufferSyncPool(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {

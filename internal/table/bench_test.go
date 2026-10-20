@@ -1,0 +1,197 @@
+package table
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/buffer"
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
+)
+
+// Benchmarks for the physical mutation layer. The stmt/engine benches measure
+// end-to-end; these isolate the mutation seam so regressions surface before
+// they reach a query path. Two live-row counts per case: 1k (fits a handful of
+// heap pages) and 100k (hundreds of pages, exposing heap-chain traversal and
+// compaction costs).
+
+// benchTable builds a two-column table (int id + varchar email) with a unique
+// index on email, rooted at page 10 over a RAM-backed pool.
+func benchTable(b *testing.B) *Table {
+	b.Helper()
+	tbl := NewTableWithMeta(
+		[]string{"id", "email"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "email", TypeID: encoding.TypeVarchar},
+		},
+	)
+	tbl.SetRootPageID(10)
+	p, err := newBenchPool()
+	if err != nil {
+		b.Fatalf("NewPool: %v", err)
+	}
+	tbl.SetPool(p)
+	next := uint32(11)
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := next
+		next++
+		return id, nil
+	})
+	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Column: "email", IsUnique: true},
+		index.NewTree(1, func() (uint32, error) { return 2, nil }))
+	return tbl
+}
+
+// newBenchPool returns a buffer pool over a RAM-backed page store (the test
+// helper's construction, without its testing.T plumbing).
+func newBenchPool() (*buffer.Pool, error) {
+	return buffer.NewPool(storage.NewMemIO(), 64)
+}
+
+// seedRows inserts n rows (id = i, email = "u<i>@x", fixed width) and returns
+// their RowIDs. Fixed-width emails keep updates same-size, so the update
+// benchmark measures in-place rewrite + index surgery, not overflow reallocation.
+func seedRows(b *testing.B, tbl *Table, n int) []page.RowID {
+	b.Helper()
+	rows := make([][]any, 0, n)
+	for i := range n {
+		rows = append(rows, []any{int64(i), fmt.Sprintf("u%06d@x", i)})
+	}
+	rowIDs, _, _, err := tbl.InsertRows(rows, catalog.NewCatalog())
+	if err != nil {
+		b.Fatalf("seed insert: %v", err)
+	}
+	return rowIDs
+}
+
+// BenchmarkInsertRows measures batched inserts into a table already holding n
+// live rows: unique-index collision checks, row serialization, heap append,
+// and index entry insertion.
+func BenchmarkInsertRows(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			seedRows(b, tbl, n)
+			cat := catalog.NewCatalog()
+
+			const batch = 100
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				b.StopTimer()
+				rows := make([][]any, 0, batch)
+				for j := range batch {
+					rows = append(rows, []any{int64(1 << 40), fmt.Sprintf("bench%d@x", j)})
+				}
+				b.StartTimer()
+
+				if _, _, _, err := tbl.InsertRows(rows, cat); err != nil {
+					b.Fatal(err)
+				}
+
+				b.StopTimer()
+				// Drop the batch so every iteration sees the same n live rows.
+				delIDs := make([]page.RowID, 0, batch)
+				iter, err := tbl.Scan()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					row, err := iter.Next()
+					if err != nil {
+						break
+					}
+					if row.Values[0] == int64(1<<40) {
+						delIDs = append(delIDs, row.RowID)
+					}
+				}
+				_ = iter.Close()
+				if _, _, err := tbl.DeleteRows(delIDs, cat); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+// BenchmarkUpdateRows measures in-place cell updates that also move a unique
+// index key (old key out, new key in): slot read, row decode, re-encode,
+// slot rewrite, index surgery.
+func BenchmarkUpdateRows(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			rowIDs := seedRows(b, tbl, n)
+			cat := catalog.NewCatalog()
+
+			const batch = 100
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				cells := make([]CellUpdate, 0, batch)
+				for j := range batch {
+					// Update the email of every 100th row: the index key moves
+					// on every update.
+					idx := (j * 100) % len(rowIDs)
+					cells = append(cells, CellUpdate{
+						RowID:  rowIDs[idx],
+						ColIdx: 1,
+						NewVal: fmt.Sprintf("w%06d@x", j),
+					})
+				}
+				if _, _, err := tbl.UpdateRows(cells, cat); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDeleteRows measures slot deletion plus index-tree rebuild over a
+// table holding n live rows.
+func BenchmarkDeleteRows(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			cat := catalog.NewCatalog()
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				b.StopTimer()
+				tbl := benchTable(b)
+				rowIDs := seedRows(b, tbl, n)
+				b.StartTimer()
+
+				// Delete every 10th row: the index rebuild dominates, and the
+				// workload is identical every iteration.
+				delIDs := make([]page.RowID, 0, n/10)
+				for i := 0; i < len(rowIDs); i += 10 {
+					delIDs = append(delIDs, rowIDs[i])
+				}
+				if _, _, err := tbl.DeleteRows(delIDs, cat); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkSerializeRow isolates the per-row encode cost: leaf layout, varint
+// headers, varchar bytes.
+func BenchmarkSerializeRow(b *testing.B) {
+	tbl := benchTable(b)
+	row := []any{int64(42), "benchmark@example.com"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := SerializeRow(tbl, row); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
