@@ -11,7 +11,6 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -413,7 +412,8 @@ func (e *DMLExecutor) findConflict(
 			return e.findPrimaryKeyConflict(view, newRows, row)
 		}
 		for _, idx := range view.Indexes() {
-			if idx.IsUnique && strings.EqualFold(idx.Column, target) {
+			if idx.IsUnique && len(idx.Columns) == 1 &&
+				strings.EqualFold(idx.Columns[0], target) {
 				return e.findUniqueIndexConflict(view, newRows, row, idx)
 			}
 		}
@@ -537,16 +537,15 @@ func (e *DMLExecutor) scanForKeys(view table.View, pkIdx []int, row []any) (page
 }
 
 // findUniqueIndexConflict reports the first collision for the proposed row
-// against a single-column unique index, checking the index tree and then prior
-// rows in the same batch. A NULL key is excluded from the index and never
-// collides.
+// against a unique index, checking the index tree and then prior rows in the
+// same batch. A NULL key is excluded from the index and never collides.
 func (e *DMLExecutor) findUniqueIndexConflict(
 	view table.View,
 	newRows [][]any,
 	row []any,
 	idx table.IndexMeta,
 ) (*conflict, error) {
-	val, key, ok, err := e.indexKeyFor(view, row, idx.Column)
+	key, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, row)
 	if err != nil {
 		return nil, err
 	}
@@ -565,40 +564,52 @@ func (e *DMLExecutor) findUniqueIndexConflict(
 				batchIdx:      -1,
 				unique:        true,
 				name:          idx.Name,
-				val:           val,
+				val:           e.indexConflictValue(view, row, idx),
 			}, nil
 		}
 	}
 
 	for j, priorRow := range newRows {
-		_, priorKey, ok, err := e.indexKeyFor(view, priorRow, idx.Column)
+		priorKey, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, priorRow)
 		if err != nil {
 			return nil, err
 		}
 		if ok && bytes.Equal(priorKey, key) {
-			return &conflict{batchIdx: j, unique: true, name: idx.Name, val: val}, nil
+			return &conflict{
+				batchIdx: j,
+				unique:   true,
+				name:     idx.Name,
+				val:      e.indexConflictValue(view, row, idx),
+			}, nil
 		}
 	}
 	return nil, nil
 }
 
-// indexKeyFor resolves and encodes the index key a single-column index sees for
-// the given row, returning the resolved value for error messages. ok is false
-// for a NULL key (excluded from the index).
-func (e *DMLExecutor) indexKeyFor(
+// indexConflictValue resolves the indexed value(s) for a conflict error
+// message: the single value for a single-column index, or the tuple of values
+// for a multi-column index.
+func (e *DMLExecutor) indexConflictValue(
 	view table.View,
 	row []any,
-	colPath string,
-) (val any, key []byte, ok bool, err error) {
-	val, meta, err := view.ResolveIndexedValue(row, colPath, e.Catalog)
-	if err != nil {
-		return nil, nil, false, err
+	idx table.IndexMeta,
+) any {
+	if len(idx.Columns) == 1 {
+		val, _, err := view.ResolveIndexedValue(row, idx.Columns[0], e.Catalog)
+		if err != nil {
+			return nil
+		}
+		return val
 	}
-	key, ok, err = index.EncodeIndexKey(meta.KeyMeta(), val)
-	if err != nil {
-		return nil, nil, false, err
+	vals := make([]any, len(idx.Columns))
+	for i, colPath := range idx.Columns {
+		val, _, err := view.ResolveIndexedValue(row, colPath, e.Catalog)
+		if err != nil {
+			return nil
+		}
+		vals[i] = val
 	}
-	return val, key, ok, nil
+	return vals
 }
 
 // applyConflictUpdate applies a `do update { … }` body to the row that

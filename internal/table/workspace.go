@@ -7,7 +7,6 @@ import (
 	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -415,11 +414,7 @@ func (tw *tableWorkspace) currentRow(id page.RowID) ([]any, error) {
 // keyFor encodes the index key an index sees for the given merged row values.
 // ok is false for NULL values, which indexes exclude by contract.
 func (tw *tableWorkspace) keyFor(idx IndexMeta, row []any) ([]byte, bool, error) {
-	val, meta, err := tw.base.ResolveIndexedValue(row, idx.Column, tw.cat)
-	if err != nil {
-		return nil, false, err
-	}
-	return index.EncodeIndexKey(meta.KeyMeta(), val)
+	return IndexKeyForRow(tw.base, tw.cat, idx, row)
 }
 
 // uniqueViolation reports whether any live row in the merged state already

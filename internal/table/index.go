@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
+	"github.com/dgathogo/zenithdb/internal/index"
 )
 
 // ResolveIndexedValue resolves the value and column metadata an index on
@@ -19,6 +20,37 @@ func (t *Table) ResolveIndexedValue(
 	cat *catalog.Catalog,
 ) (any, ColumnMeta, error) {
 	return resolveIndexedValue(t, row, colPath, cat)
+}
+
+// IndexKeyForRow encodes the key an index sees for the given row values. A
+// single-column index uses the column's typed encoding directly; a
+// multi-column index uses the composite (escaped, terminated) encoding. ok is
+// false when any indexed component is NULL, which excludes the row from the
+// index by contract.
+func IndexKeyForRow(
+	v View,
+	cat *catalog.Catalog,
+	idx IndexMeta,
+	row []any,
+) ([]byte, bool, error) {
+	if len(idx.Columns) == 1 {
+		val, meta, err := v.ResolveIndexedValue(row, idx.Columns[0], cat)
+		if err != nil {
+			return nil, false, err
+		}
+		return index.EncodeIndexKey(meta.KeyMeta(), val)
+	}
+	metas := make([]index.KeyMeta, len(idx.Columns))
+	vals := make([]any, len(idx.Columns))
+	for i, colPath := range idx.Columns {
+		val, meta, err := v.ResolveIndexedValue(row, colPath, cat)
+		if err != nil {
+			return nil, false, err
+		}
+		metas[i] = meta.KeyMeta()
+		vals[i] = val
+	}
+	return index.EncodeCompositeIndexKey(metas, vals)
 }
 
 // resolveIndexedValue is ResolveIndexedValue over a concrete table.

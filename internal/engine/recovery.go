@@ -283,7 +283,7 @@ func restoreUserTables(
 			idxName := cat.IndexName(&catIdx)
 			userTbl.RegisterIndex(table.IndexMeta{
 				Name:     idxName,
-				Column:   cat.IndexColumn(&catIdx),
+				Columns:  cat.IndexColumns(&catIdx),
 				IsUnique: catIdx.IsUnique,
 			}, tree)
 		}

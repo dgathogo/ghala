@@ -15,10 +15,12 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-// IndexMeta describes a secondary or primary key index on a table.
+// IndexMeta describes a secondary or primary key index on a table. Columns
+// lists the indexed column or dotted leaf paths in key order; a single-column
+// index has one entry.
 type IndexMeta struct {
 	Name     string
-	Column   string
+	Columns  []string
 	IsUnique bool
 }
 

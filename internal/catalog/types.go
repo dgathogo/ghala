@@ -97,6 +97,13 @@ var (
 	// ErrIndexNotFound indicates an index does not exist in the catalog.
 	ErrIndexNotFound = errors.New("index not found in catalog")
 
+	// ErrEmptyIndexColumns indicates an index declaration names no columns.
+	ErrEmptyIndexColumns = errors.New("index must name at least one column")
+
+	// ErrInvalidIndexColumn indicates an index column path contains a byte the
+	// catalog's joined column-list encoding reserves (NUL).
+	ErrInvalidIndexColumn = errors.New("invalid index column")
+
 	// ErrNameTooLong indicates an identifier exceeds the 65535 byte length limit.
 	ErrNameTooLong = errors.New("identifier name exceeds uint16 limit")
 
@@ -179,11 +186,13 @@ type ColumnSchema struct {
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
 type IndexSchema struct {
-	IndexID      uint32
-	TableID      uint32
-	NameOffset   uint32
-	NameLen      uint16
-	ColumnOffset uint32 // indexed column or dotted leaf path, in the arena
+	IndexID    uint32
+	TableID    uint32
+	NameOffset uint32
+	NameLen    uint16
+	// ColumnOffset/ColumnLen bound the indexed column paths in the arena, joined
+	// by a NUL separator in key order (a single path has no separator).
+	ColumnOffset uint32
 	ColumnLen    uint16
 	RootPageID   uint32
 	IsUnique     bool

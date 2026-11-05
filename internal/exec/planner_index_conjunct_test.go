@@ -38,14 +38,14 @@ func newIndexConjunctProvider(t *testing.T) *MockTableProvider {
 		nextID++
 		return id, nil
 	})
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_id", Column: "id"}, idTree)
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_id", Columns: []string{"id"}}, idTree)
 	var nextAge uint32 = 50
 	ageTree := index.NewTree(40, func() (uint32, error) {
 		id := nextAge
 		nextAge++
 		return id, nil
 	})
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age"}, ageTree)
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Columns: []string{"age"}}, ageTree)
 
 	rows := [][]any{
 		{int64(1), "Alice", int64(30), "active"},

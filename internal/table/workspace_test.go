@@ -400,7 +400,7 @@ func TestWorkspaceView_NonUniqueIndexAllowsDuplicates(t *testing.T) {
 		tbl.SetPool(newTestPool(t))
 		next := uint32(11)
 		tbl.SetHeapAllocator(func() (uint32, error) { id := next; next++; return id, nil })
-		tbl.RegisterIndex(IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false},
+		tbl.RegisterIndex(IndexMeta{Name: "idx_tag", Columns: []string{"tag"}, IsUnique: false},
 			index.NewTree(1, func() (uint32, error) { return 2, nil }))
 		return tbl, NewWorkspace(nil)
 	}()

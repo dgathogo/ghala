@@ -283,6 +283,9 @@ create table station_tags {
 # Secondary Index
 create index idx_user_zip on users { location.zip }
 
+# Multi-column index (composite key); `unique` enforces the tuple
+create unique index idx_playlist_pos on playlist_items { playlist_id, position }
+
 # Drops
 drop index idx_user_zip
 drop table users

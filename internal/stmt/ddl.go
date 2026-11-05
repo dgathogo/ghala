@@ -212,14 +212,16 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	if _, exists := e.Catalog.GetIndexByName(stmt.Name); exists {
 		return fmt.Errorf("%w: index %q", catalog.ErrDuplicateIndexName, stmt.Name)
 	}
-	if len(stmt.Columns) != 1 {
-		return fmt.Errorf("%w: multi-column indexes are not supported", exec.ErrInvalidOperation)
+	if len(stmt.Columns) == 0 {
+		return fmt.Errorf("%w: index %q names no columns", exec.ErrInvalidOperation, stmt.Name)
 	}
-	colPath := stmt.Columns[0]
 
-	// If indexing whole composite column, reject with exec.ErrInvalidOperation
-	if !strings.Contains(colPath, ".") {
-		cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
+	// Reject indexing a whole composite column; index a leaf path instead.
+	cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
+	for _, colPath := range stmt.Columns {
+		if strings.Contains(colPath, ".") {
+			continue
+		}
 		for _, col := range cols {
 			colCopy := col
 			if strings.EqualFold(e.Catalog.ColumnName(&colCopy), colPath) {
@@ -260,6 +262,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		if err != nil || view == nil {
 			return fmt.Errorf("table %q not available for index build", stmt.Table)
 		}
+		idxMeta := table.IndexMeta{Name: stmt.Name, Columns: stmt.Columns, IsUnique: stmt.Unique}
 		iter, ierr := view.Scan()
 		if ierr != nil {
 			return ierr
@@ -273,12 +276,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				_ = iter.Close()
 				return rerr
 			}
-			val, leafMeta, rerr := view.ResolveIndexedValue(row.Values, colPath, e.Catalog)
-			if rerr != nil {
-				_ = iter.Close()
-				return rerr
-			}
-			key, ok, kerr := index.EncodeIndexKey(leafMeta.KeyMeta(), val)
+			key, ok, kerr := table.IndexKeyForRow(view, e.Catalog, idxMeta, row.Values)
 			if kerr != nil {
 				_ = iter.Close()
 				return fmt.Errorf("row %s: %w", row.RowID, kerr)
@@ -298,7 +296,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 						"%w: duplicate value for unique index %q on %q",
 						exec.ErrConstraintViolation,
 						stmt.Name,
-						colPath,
+						strings.Join(stmt.Columns, ", "),
 					)
 				}
 			}
@@ -316,7 +314,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		tbl.TableID,
 		tree.HeadID(),
 		stmt.Unique,
-		colPath,
+		stmt.Columns,
 	); err != nil {
 		return err
 	}
@@ -328,7 +326,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		if tData, err := e.Provider.GetPhysical(stmt.Table); err == nil && tData != nil {
 			tData.RegisterIndex(table.IndexMeta{
 				Name:     stmt.Name,
-				Column:   colPath,
+				Columns:  stmt.Columns,
 				IsUnique: stmt.Unique,
 			}, tree)
 		}

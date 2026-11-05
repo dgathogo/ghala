@@ -74,7 +74,10 @@ func buildIndexedTable(t *testing.T) (*table.Table, *catalog.Catalog) {
 			t.Fatalf("Insert failed: %v", err)
 		}
 	}
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, tree)
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_email", Columns: []string{"email"}, IsUnique: false},
+		tree,
+	)
 	return tbl, cat
 }
 
@@ -150,8 +153,9 @@ func TestIndexScan_FallbacksMatchScanSemantics(t *testing.T) {
 	t.Run("missing tree falls back to full scan", func(t *testing.T) {
 		saved := tbl.IndexTree("idx_email")
 		// Declared but not loaded: lookups miss the tree and fall back.
-		tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, nil)
-		defer func() { tbl.RegisterIndex(table.IndexMeta{Name: "idx_email", Column: "email", IsUnique: false}, saved) }()
+		meta := table.IndexMeta{Name: "idx_email", Columns: []string{"email"}, IsUnique: false}
+		tbl.RegisterIndex(meta, nil)
+		defer func() { tbl.RegisterIndex(meta, saved) }()
 
 		rows := indexScanRows(t, tbl, "email", "a@x")
 		if len(rows) != 2 {
@@ -223,7 +227,7 @@ func TestIndexScan_LeafPathEquality(t *testing.T) {
 		}
 	}
 	tbl.RegisterIndex(
-		table.IndexMeta{Name: "idx_zip", Column: "location.zip", IsUnique: false},
+		table.IndexMeta{Name: "idx_zip", Columns: []string{"location.zip"}, IsUnique: false},
 		tree,
 	)
 
@@ -270,7 +274,7 @@ func TestIndexScan_ResolveRowsInsertedAfterIndexCreation(t *testing.T) {
 		[]table.ColumnMeta{{Name: "tag", TypeID: encoding.TypeVarchar}},
 	)
 	tbl.RegisterIndex(
-		table.IndexMeta{Name: "idx_tag", Column: "tag", IsUnique: false},
+		table.IndexMeta{Name: "idx_tag", Columns: []string{"tag"}, IsUnique: false},
 		index.NewTree(0, nil),
 	)
 
@@ -338,7 +342,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 		[]table.ColumnMeta{{Name: "age", TypeID: encoding.TypeInt}},
 	)
 	tbl.RegisterIndex(
-		table.IndexMeta{Name: "idx_age", Column: "age", IsUnique: false},
+		table.IndexMeta{Name: "idx_age", Columns: []string{"age"}, IsUnique: false},
 		index.NewTree(0, nil),
 	)
 

@@ -285,13 +285,16 @@ func (op *IndexScanOperator) Schema() []string {
 	return op.table.Schema()
 }
 
-// FindMatchingIndex returns the index metadata if the column is indexed.
+// FindMatchingIndex returns the metadata of a single-column index on the
+// named column. Multi-column indexes are not matched: their composite key
+// encoding cannot serve a single-column probe, so the planner falls back to a
+// scan for them.
 func FindMatchingIndex(view table.View, column string) (table.IndexMeta, bool) {
 	if view == nil {
 		return table.IndexMeta{}, false
 	}
 	for _, idx := range view.Indexes() {
-		if strings.EqualFold(idx.Column, column) {
+		if len(idx.Columns) == 1 && strings.EqualFold(idx.Columns[0], column) {
 			return idx, true
 		}
 	}

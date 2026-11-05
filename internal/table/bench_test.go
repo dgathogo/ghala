@@ -41,7 +41,7 @@ func benchTable(b *testing.B) *Table {
 		next++
 		return id, nil
 	})
-	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Column: "email", IsUnique: true},
+	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Columns: []string{"email"}, IsUnique: true},
 		index.NewTree(1, func() (uint32, error) { return 2, nil }))
 	return tbl
 }

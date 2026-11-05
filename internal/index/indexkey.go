@@ -157,6 +157,58 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 	}
 }
 
+// EncodeCompositeIndexKey encodes a tuple of validated values into one
+// order-preserving key for a multi-column index. Each component is encoded
+// with EncodeIndexKey, then escaped and terminated so the concatenation is
+// unambiguous even for variable-length components: every 0x00 byte in a
+// component is escaped to 0x00 0xFF, and each component is terminated by
+// 0x00 0x00 (FoundationDB's tuple encoding). A component that is NULL excludes
+// the whole row from the index, matching the single-column contract: the
+// second return is false and no key is produced. A single-component tuple
+// delegates to EncodeIndexKey so single-column indexes keep their exact
+// existing encoding.
+func EncodeCompositeIndexKey(metas []KeyMeta, vals []any) ([]byte, bool, error) {
+	if len(metas) == 0 || len(metas) != len(vals) {
+		return nil, false, fmt.Errorf(
+			"%w: %d key metas for %d values",
+			ErrUnsupportedIndexType,
+			len(metas),
+			len(vals),
+		)
+	}
+	if len(metas) == 1 {
+		return EncodeIndexKey(metas[0], vals[0])
+	}
+	var key []byte
+	for i := range metas {
+		part, ok, err := EncodeIndexKey(metas[i], vals[i])
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return nil, false, nil
+		}
+		key = appendEscapedComponent(key, part)
+	}
+	return key, true, nil
+}
+
+// appendEscapedComponent appends one encoded component to a composite key,
+// escaping 0x00 as 0x00 0xFF and terminating the component with 0x00 0x00.
+// The escaping keeps the concatenation order-preserving and unambiguous: a
+// terminator can never be confused with an escaped NUL, and a component that
+// is a prefix of another sorts first.
+func appendEscapedComponent(dst, part []byte) []byte {
+	for _, b := range part {
+		if b == 0x00 {
+			dst = append(dst, 0x00, 0xFF)
+			continue
+		}
+		dst = append(dst, b)
+	}
+	return append(dst, 0x00, 0x00)
+}
+
 // toInt64 coerces the integer-adjacent runtime value kinds key encoding
 // accepts. It mirrors exec's evaluator coercions so a value that compares as
 // an int encodes as one.

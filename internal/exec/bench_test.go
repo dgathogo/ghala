@@ -377,7 +377,7 @@ func benchRangeTable(b *testing.B, rows int) *table.Table {
 		nextID++
 		return id, nil
 	})
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age"}, tree)
+	tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Columns: []string{"age"}}, tree)
 
 	vals := make([][]any, rows)
 	for i := range rows {
@@ -417,7 +417,7 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			tbl := benchRangeTable(b, rows)
 			if !tc.viaTree {
 				// No registered tree: the operator falls back to the scan.
-				tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Column: "age"}, nil)
+				tbl.RegisterIndex(table.IndexMeta{Name: "idx_age", Columns: []string{"age"}}, nil)
 			}
 			threshold := int64(rows) * int64(100-tc.selectivity) / 100
 			op := NewIndexScanOperator(

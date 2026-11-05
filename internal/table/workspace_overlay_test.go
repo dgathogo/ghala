@@ -184,7 +184,7 @@ func TestWorkspaceOverlay_IndependentOfCommittedTree(t *testing.T) {
 	tbl.SetPool(newTestPool(t))
 	next := uint32(11)
 	tbl.SetHeapAllocator(func() (uint32, error) { id := next; next++; return id, nil })
-	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Column: "email", IsUnique: true}, nil)
+	tbl.RegisterIndex(IndexMeta{Name: "idx_email", Columns: []string{"email"}, IsUnique: true}, nil)
 
 	ws := NewWorkspace(nil)
 	view := ws.ViewFor("t", tbl)

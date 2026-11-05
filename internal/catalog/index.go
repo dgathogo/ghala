@@ -5,17 +5,27 @@ import (
 	"strings"
 )
 
+// indexColumnSep separates the column paths of a multi-column index in the
+// arena. NUL cannot appear in an identifier, so the joined form is
+// unambiguous; a single-column index stores its one path with no separator.
+const indexColumnSep = "\x00"
+
 // AddIndex registers a secondary index on a table and returns its schema.
-// Index IDs are allocated from a monotonic watermark and are never reused.
+// columns lists the indexed column or dotted leaf paths in key order; a
+// single-column index has one entry. Index IDs are allocated from a monotonic
+// watermark and are never reused.
 func (c *Catalog) AddIndex(
 	name string,
 	tableID, rootPageID uint32,
 	isUnique bool,
-	column string,
+	columns []string,
 ) (*IndexSchema, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if len(columns) == 0 {
+		return nil, fmt.Errorf("%w: index %q", ErrEmptyIndexColumns, name)
+	}
 	folded := strings.ToLower(name)
 	for i := range c.indexes {
 		idx := &c.indexes[i]
@@ -25,17 +35,26 @@ func (c *Catalog) AddIndex(
 		}
 	}
 
+	foldedCols := make([]string, len(columns))
+	for i, col := range columns {
+		if strings.ContainsRune(col, 0x00) {
+			return nil, fmt.Errorf("%w: index column %q", ErrInvalidIndexColumn, col)
+		}
+		foldedCols[i] = strings.ToLower(col)
+	}
+	colList := strings.Join(foldedCols, indexColumnSep)
+
 	nameOffset := int64(len(c.arena))
 	c.arena = append(c.arena, folded...)
 	colOffset := int64(len(c.arena))
-	c.arena = append(c.arena, strings.ToLower(column)...)
+	c.arena = append(c.arena, colList...)
 	idx := IndexSchema{
 		IndexID:      c.nextIndexID,
 		TableID:      tableID,
 		NameOffset:   uint32(nameOffset),
 		NameLen:      uint16(len(folded)),
 		ColumnOffset: uint32(colOffset),
-		ColumnLen:    uint16(len(column)),
+		ColumnLen:    uint16(len(colList)),
 		RootPageID:   rootPageID,
 		IsUnique:     isUnique,
 	}
@@ -95,13 +114,14 @@ func (c *Catalog) GetIndexesByTableID(tableID uint32) []IndexSchema {
 	return out
 }
 
-// IndexColumn returns the indexed column or dotted leaf path for a schema entry.
-func (c *Catalog) IndexColumn(idx *IndexSchema) string {
+// IndexColumns returns the indexed column or dotted leaf paths for a schema
+// entry, in key order. A single-column index yields a one-element slice.
+func (c *Catalog) IndexColumns(idx *IndexSchema) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	end := int64(idx.ColumnOffset) + int64(idx.ColumnLen)
-	if end > int64(len(c.arena)) {
-		return ""
+	if end > int64(len(c.arena)) || idx.ColumnLen == 0 {
+		return nil
 	}
-	return string(c.arena[idx.ColumnOffset:end])
+	return strings.Split(string(c.arena[idx.ColumnOffset:end]), indexColumnSep)
 }

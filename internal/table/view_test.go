@@ -223,7 +223,7 @@ func TestView_RegisterAndDropIndex(t *testing.T) {
 	var v View = tbl
 
 	tree := index.NewTree(0, nil)
-	tbl.RegisterIndex(IndexMeta{Name: "idx_id", Column: "id", IsUnique: true}, tree)
+	tbl.RegisterIndex(IndexMeta{Name: "idx_id", Columns: []string{"id"}, IsUnique: true}, tree)
 
 	if got := tbl.IndexTree("idx_id"); got != tree {
 		t.Fatalf("IndexTree(idx_id) = %v, want the registered tree", got)

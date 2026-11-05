@@ -197,21 +197,6 @@ func (t *Table) undoRowsLocked(entries []RowUndo) error {
 	return nil
 }
 
-// indexKeyForValues encodes the index key an index sees for the given row.
-// ok is false for NULL values, which indexes exclude by contract.
-func indexKeyForValues(
-	tbl *Table,
-	cat *catalog.Catalog,
-	idx IndexMeta,
-	row []any,
-) ([]byte, bool, error) {
-	val, meta, err := resolveIndexedValue(tbl, row, idx.Column, cat)
-	if err != nil {
-		return nil, false, err
-	}
-	return index.EncodeIndexKey(meta.KeyMeta(), val)
-}
-
 // RebuildIndexes refills every live index tree from the table's current rows.
 // Reverting applied changes restores payloads in place but cannot undo the
 // key movements the apply made in the trees, so the reverter rebuilds; the
@@ -251,7 +236,7 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 		if rerr != nil {
 			return rerr
 		}
-		key, ok, kerr := indexKeyForValues(tbl, cat, idx, row.Values)
+		key, ok, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
 		if kerr != nil || !ok {
 			continue
 		}
@@ -293,7 +278,7 @@ func insertRowsLocked(
 			if tree == nil {
 				continue
 			}
-			key, ok, err := indexKeyForValues(tbl, cat, idx, r)
+			key, ok, err := IndexKeyForRow(tbl, cat, idx, r)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -337,7 +322,7 @@ func insertRowsLocked(
 			if tree == nil {
 				continue
 			}
-			key, ok, err := indexKeyForValues(tbl, cat, idx, row)
+			key, ok, err := IndexKeyForRow(tbl, cat, idx, row)
 			if err != nil {
 				return rowIDs, touched, undo, err
 			}
@@ -424,11 +409,11 @@ func updateRowsLocked(
 			if tree == nil {
 				continue
 			}
-			oldKey, oldOK, err := indexKeyForValues(tbl, cat, idx, oldRow)
+			oldKey, oldOK, err := IndexKeyForRow(tbl, cat, idx, oldRow)
 			if err != nil {
 				return nil, nil, err
 			}
-			newKey, newOK, err := indexKeyForValues(tbl, cat, idx, newRow)
+			newKey, newOK, err := IndexKeyForRow(tbl, cat, idx, newRow)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -614,8 +599,14 @@ func applyCellUpdates(meta []ColumnMeta, row []any, cells []CellUpdate) []any {
 // that the index is built on.
 func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 	for _, cu := range cells {
-		if cu.ColIdx < len(tbl.schema) && strings.EqualFold(idx.Column, tbl.schema[cu.ColIdx]) {
-			return true
+		if cu.ColIdx >= len(tbl.schema) {
+			continue
+		}
+		col := tbl.schema[cu.ColIdx]
+		for _, indexed := range idx.Columns {
+			if strings.EqualFold(indexed, col) {
+				return true
+			}
 		}
 	}
 	return false

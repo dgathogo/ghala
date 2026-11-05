@@ -116,8 +116,10 @@ func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
 	}
 	uniqueCols := make(map[string]bool)
 	for _, idx := range view.Indexes() {
-		if idx.IsUnique {
-			uniqueCols[strings.ToLower(idx.Column)] = true
+		// Only a single-column unique index makes its column unique; a
+		// composite unique index constrains the tuple, not each column.
+		if idx.IsUnique && len(idx.Columns) == 1 {
+			uniqueCols[strings.ToLower(idx.Columns[0])] = true
 		}
 	}
 
