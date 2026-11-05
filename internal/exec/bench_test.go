@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -192,6 +193,52 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	cat := newMockCatalog(b)
 	input := `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`
+	p := mustResolve(b, input, cat, nil)
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		plan, err := BuildPlan(p, cat, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := plan.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := plan.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = plan.Close()
+	}
+}
+
+// newAggBenchTable builds a table with many rows and a modest number of
+// distinct group keys, so the aggregate benchmark exercises hashing and
+// accumulation rather than a degenerate single-group input.
+func newAggBenchTable(b *testing.B, rows, groups int) *MockTableProvider {
+	b.Helper()
+	data := make([][]any, rows)
+	for i := range data {
+		data[i] = []any{int64(i), "tag-" + strconv.Itoa(i%groups) + "-suffix"}
+	}
+	tbl := newSeededTable(b,
+		[]string{"id", "tag"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
+		},
+		data,
+	)
+	return &MockTableProvider{tables: map[string]*table.Table{"events": tbl}}
+}
+
+func BenchmarkHashAggregateGroupCount(b *testing.B) {
+	cat := newAggBenchTable(b, 2000, 50)
+	input := `from events | group {tag} (aggregate {n = count this})`
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 

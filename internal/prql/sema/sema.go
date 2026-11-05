@@ -328,6 +328,10 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return s.resolveTake(call)
 	case "std.join":
 		return s.resolveJoin(call)
+	case "std.aggregate":
+		return s.resolveAggregate(call)
+	case "std.group":
+		return s.resolveGroup(call)
 	default:
 		return nil, nil, unimplemented(fn.Name)
 	}
@@ -722,6 +726,169 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		Side:    side,
 		Columns: prefixed,
 	}, joined, nil
+}
+
+// resolveAggregate lowers `aggregate { … }`: each assignment is an aggregate
+// function call over the input relation, and the output is one row per group
+// (or a single row when the input is not grouped). Only `count` is implemented
+// in this slice; every other aggregate function is gated as unimplemented.
+func (s *scope) resolveAggregate(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	assigns, err := assignmentsFromArgs(call.Args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(assigns) == 0 {
+		return nil, nil, fmt.Errorf(
+			"%w: `aggregate` requires at least one assignment",
+			ErrInvalidArgument,
+		)
+	}
+	out := make([]ir.Assignment, len(assigns))
+	cols := make([]ir.Column, len(assigns))
+	for i, a := range assigns {
+		val, err := s.resolveAggregateExpr(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		name := a.Name
+		if name == "" {
+			name = aggregateColumnName(a.Value)
+		}
+		out[i] = ir.Assignment{Name: name, Value: val}
+		cols[i] = columnFor(val, name)
+	}
+	next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
+	return &ir.Aggregate{Assignments: out}, next, nil
+}
+
+// resolveGroup lowers `group {keys} (body)`. The keys partition the input and
+// the body is applied to each partition. This slice supports only an
+// `aggregate` body; any other body is gated as unimplemented.
+func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	if len(call.Args) != 2 {
+		return nil, nil, fmt.Errorf(
+			"%w: `group` takes a key tuple and a pipeline, got %d arguments",
+			ErrInvalidArgument,
+			len(call.Args),
+		)
+	}
+	keyArg, bodyArg := call.Args[0], call.Args[1]
+	if keyArg.Name != "" || bodyArg.Name != "" {
+		return nil, nil, fmt.Errorf("%w: `group` does not take named arguments", ErrInvalidArgument)
+	}
+
+	keyAssigns, err := assignmentsFromArgs([]ast.CallArg{keyArg})
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := make([]ir.Assignment, len(keyAssigns))
+	keyCols := make([]ir.Column, len(keyAssigns))
+	for i, a := range keyAssigns {
+		e, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		name := a.Name
+		if name == "" {
+			name, err = s.inferName(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		keys[i] = ir.Assignment{Name: name, Value: e}
+		keyCols[i] = columnFor(e, name)
+	}
+
+	bodyCall, ok := bodyArg.Value.(*ast.CallExpr)
+	if !ok {
+		return nil, nil, unimplemented("`group` body")
+	}
+	if fn, ok := lookupFunc(bodyCall.Func); !ok || fn.Name != "std.aggregate" {
+		return nil, nil, unimplemented("`group` body other than `aggregate`")
+	}
+	body, bodyScope, err := s.resolveCall(bodyCall)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, ok := body.(*ir.Aggregate); !ok {
+		return nil, nil, unimplemented("`group` body other than `aggregate`")
+	}
+
+	cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
+	cols = append(cols, keyCols...)
+	cols = append(cols, bodyScope.columns...)
+	next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
+	return &ir.Group{Keys: keys, Body: body}, next, nil
+}
+
+// resolveAggregateExpr lowers an expression in aggregate position. Only an
+// aggregate function call is supported in this slice; anything else is gated as
+// unimplemented. A bare aggregate name (`count`) parses as an identifier and is
+// treated as a zero-argument call.
+func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
+	switch ex := e.(type) {
+	case *ast.CallExpr:
+		fn, ok := lookupFunc(ex.Func)
+		if !ok {
+			return nil, unknownFunc(ex.Func)
+		}
+		if fn.Kind != FuncAggregate {
+			return nil, fmt.Errorf(
+				"%w: %q is not an aggregate function",
+				ErrInvalidArgument,
+				ex.Func,
+			)
+		}
+		return s.lowerAggregateCall(fn, ex.Args)
+	case *ast.IdentExpr:
+		if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
+			return s.lowerAggregateCall(fn, nil)
+		}
+	}
+	return nil, unimplemented("non-aggregate expression in `aggregate`")
+}
+
+// lowerAggregateCall lowers a recognized aggregate function call. Only `count`
+// is implemented in this slice; the rest are gated as unimplemented.
+func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
+	switch fn.Name {
+	case "std.count":
+		if len(args) > 1 {
+			return nil, fmt.Errorf(
+				"%w: `count` takes at most one argument, got %d",
+				ErrInvalidArgument,
+				len(args),
+			)
+		}
+		out := make([]ir.CallArg, len(args))
+		for i, a := range args {
+			r, err := s.resolveExpr(a.Value)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = ir.CallArg{Name: a.Name, Value: r}
+		}
+		return &ir.Call{Func: fn.Name, Args: out, Type: ir.TypeInt}, nil
+	default:
+		return nil, unimplemented(fn.Name)
+	}
+}
+
+// aggregateColumnName infers the output column name of an unnamed aggregate
+// assignment from the function it calls (`count this` -> `count`).
+func aggregateColumnName(e ast.Expr) string {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		if id, ok := e.(*ast.IdentExpr); ok {
+			return id.Name
+		}
+		return ""
+	}
+	name := call.Func
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
 }
 
 // resolveSelectExclude resolves `select !{ … }`: it keeps every visible column

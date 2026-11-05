@@ -146,12 +146,27 @@ type Join struct {
 	Columns []Column
 }
 
-func (*Filter) transformNode() {}
-func (*Select) transformNode() {}
-func (*Derive) transformNode() {}
-func (*Sort) transformNode()   {}
-func (*Take) transformNode()   {}
-func (*Join) transformNode()   {}
+// Aggregate summarizes the input relation into one row per group (or a single
+// row when the input is not grouped). Assignments are named aggregate
+// expressions; each value is an aggregate function call.
+type Aggregate struct{ Assignments []Assignment }
+
+// Group partitions the input rows by Keys and applies Body to each partition.
+// Keys are named so the output schema can carry the key columns. This slice
+// supports only an *Aggregate body; any other body is gated as unimplemented.
+type Group struct {
+	Keys []Assignment
+	Body Transform
+}
+
+func (*Filter) transformNode()    {}
+func (*Select) transformNode()    {}
+func (*Derive) transformNode()    {}
+func (*Sort) transformNode()      {}
+func (*Take) transformNode()      {}
+func (*Join) transformNode()      {}
+func (*Aggregate) transformNode() {}
+func (*Group) transformNode()     {}
 
 // Assignment is a named expression in a derive.
 type Assignment struct {

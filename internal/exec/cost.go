@@ -84,6 +84,9 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 		case *NestedLoopJoinOperator:
 			fmt.Fprintf(&sb, "  -> NestedLoopJoin (%s) on %s\n", op.Side, op.InnerTable)
 			curr = op.Outer
+		case *HashAggregateOperator:
+			fmt.Fprintf(&sb, "  -> HashAggregate (%s)\n", strings.Join(op.Schema(), ", "))
+			curr = op.Child
 		case *IndexScanOperator:
 			scanType = fmt.Sprintf(
 				"IndexScan(%s.%s on %s)",

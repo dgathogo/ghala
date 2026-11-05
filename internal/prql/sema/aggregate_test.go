@@ -1,0 +1,137 @@
+package sema
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/parser"
+)
+
+// Contract: `aggregate { … }` lowers to an ir.Aggregate whose assignments are
+// aggregate function calls, and `group { … } (aggregate { … })` lowers to an
+// ir.Group carrying the named keys and the aggregate body. Only `count` is
+// implemented in this slice; every other aggregate function and every
+// non-aggregate group body is gated as ErrUnimplemented.
+
+func TestResolveAggregateCount(t *testing.T) {
+	for _, query := range []string{
+		`from users | aggregate {n = count this}`,
+		`from users | aggregate {n = count}`,
+	} {
+		p := resolve(t, query)
+		if len(p.Transforms) != 1 {
+			t.Fatalf("%q: got %d transforms, want 1", query, len(p.Transforms))
+		}
+		agg, ok := p.Transforms[0].(*ir.Aggregate)
+		if !ok {
+			t.Fatalf("%q: transform is %T, want *ir.Aggregate", query, p.Transforms[0])
+		}
+		if len(agg.Assignments) != 1 {
+			t.Fatalf("%q: got %d assignments, want 1", query, len(agg.Assignments))
+		}
+		a := agg.Assignments[0]
+		if a.Name != "n" {
+			t.Errorf("%q: assignment name = %q, want %q", query, a.Name, "n")
+		}
+		call, ok := a.Value.(*ir.Call)
+		if !ok {
+			t.Fatalf("%q: value is %T, want *ir.Call", query, a.Value)
+		}
+		if call.Func != "std.count" {
+			t.Errorf("%q: func = %q, want std.count", query, call.Func)
+		}
+		if call.Type != ir.TypeInt {
+			t.Errorf("%q: type = %v, want int", query, call.Type)
+		}
+		if len(p.Columns) != 1 || p.Columns[0].Name != "n" {
+			t.Errorf("%q: columns = %v, want [n]", query, p.Columns)
+		}
+	}
+}
+
+func TestResolveAggregateCountUnnamed(t *testing.T) {
+	p := resolve(t, `from users | aggregate {count this}`)
+	agg, ok := p.Transforms[0].(*ir.Aggregate)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Aggregate", p.Transforms[0])
+	}
+	if agg.Assignments[0].Name != "count" {
+		t.Errorf("name = %q, want count", agg.Assignments[0].Name)
+	}
+}
+
+func TestResolveGroupAggregate(t *testing.T) {
+	p := resolve(t, `from users | group {id} (aggregate {n = count this})`)
+	if len(p.Transforms) != 1 {
+		t.Fatalf("got %d transforms, want 1", len(p.Transforms))
+	}
+	g, ok := p.Transforms[0].(*ir.Group)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Group", p.Transforms[0])
+	}
+	if len(g.Keys) != 1 || g.Keys[0].Name != "id" {
+		t.Fatalf("keys = %v, want [id]", g.Keys)
+	}
+	agg, ok := g.Body.(*ir.Aggregate)
+	if !ok {
+		t.Fatalf("body is %T, want *ir.Aggregate", g.Body)
+	}
+	if len(agg.Assignments) != 1 || agg.Assignments[0].Name != "n" {
+		t.Fatalf("assignments = %v, want [n]", agg.Assignments)
+	}
+	// The output schema is the key columns followed by the aggregate columns.
+	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[1].Name != "n" {
+		t.Errorf("columns = %v, want [id n]", p.Columns)
+	}
+}
+
+func TestResolveGroupAggregateMultiKey(t *testing.T) {
+	p := resolve(t, `from users | group {id, name} (aggregate {n = count this})`)
+	g, ok := p.Transforms[0].(*ir.Group)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Group", p.Transforms[0])
+	}
+	if len(g.Keys) != 2 || g.Keys[0].Name != "id" || g.Keys[1].Name != "name" {
+		t.Fatalf("keys = %v, want [id name]", g.Keys)
+	}
+	if len(p.Columns) != 3 {
+		t.Errorf("columns = %v, want 3", p.Columns)
+	}
+}
+
+func TestResolveGroupAggregateAliasedKey(t *testing.T) {
+	p := resolve(t, `from users | group {uid = id} (aggregate {n = count this})`)
+	g, ok := p.Transforms[0].(*ir.Group)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Group", p.Transforms[0])
+	}
+	if g.Keys[0].Name != "uid" {
+		t.Errorf("key name = %q, want uid", g.Keys[0].Name)
+	}
+	if p.Columns[0].Name != "uid" {
+		t.Errorf("column name = %q, want uid", p.Columns[0].Name)
+	}
+}
+
+func TestResolveAggregateUnsupported(t *testing.T) {
+	for _, query := range []string{
+		`from users | aggregate {n = sum id}`,
+		`from users | aggregate {n = min id}`,
+		`from users | aggregate {n = count_distinct id}`,
+		`from users | aggregate {n = id}`,
+		`from users | group {id} (take 1)`,
+		`from users | group {id} (sort id)`,
+		`from users | group {id} (filter id > 1)`,
+		`from users | group {id} (aggregate {n = count this} | sort {n})`,
+	} {
+		stmt, err := parser.ParsePipeline(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		_, err = Resolve(stmt, usersProvider())
+		if !errors.Is(err, ErrUnimplemented) {
+			t.Errorf("%q: err = %v, want ErrUnimplemented", query, err)
+		}
+	}
+}

@@ -67,6 +67,8 @@ type (
 	Take      = ir.Take
 	Sort      = ir.Sort
 	Join      = ir.Join
+	Aggregate = ir.Aggregate
+	Group     = ir.Group
 )
 
 // IR abstract types and constants re-exported from ir.

@@ -145,6 +145,30 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			}
 			currentOp = joinOp
 
+		case *prql.Aggregate:
+			if len(t.Assignments) == 0 {
+				return nil, errors.New("aggregate transform requires at least one assignment")
+			}
+			aggOp, err := NewHashAggregateOperator(currentOp, nil, t.Assignments, params)
+			if err != nil {
+				return nil, err
+			}
+			currentOp = aggOp
+
+		case *prql.Group:
+			agg, ok := t.Body.(*prql.Aggregate)
+			if !ok {
+				return nil, fmt.Errorf("unsupported group body %T", t.Body)
+			}
+			if len(agg.Assignments) == 0 {
+				return nil, errors.New("aggregate transform requires at least one assignment")
+			}
+			aggOp, err := NewHashAggregateOperator(currentOp, t.Keys, agg.Assignments, params)
+			if err != nil {
+				return nil, err
+			}
+			currentOp = aggOp
+
 		default:
 			return nil, fmt.Errorf("unsupported transform type %T", transform)
 		}

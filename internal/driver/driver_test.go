@@ -129,6 +129,59 @@ create table users { id = int primary_key, name = text not_null, role = UserRole
 	}
 }
 
+func TestDriverAggregateGroupCount(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "agg.zdb")
+
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`create table events { id = int primary_key, tag = text }`)
+	if err != nil {
+		t.Fatalf("exec DDL error: %v", err)
+	}
+	_, err = db.Exec(`insert events [
+		{ id: 1, tag: "a" },
+		{ id: 2, tag: "a" },
+		{ id: 3, tag: "b" },
+		{ id: 4, tag: "a" },
+	]`)
+	if err != nil {
+		t.Fatalf("exec insert error: %v", err)
+	}
+
+	rows, err := db.Query(`from events | group {tag} (aggregate {n = count this})`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	got := map[string]int64{}
+	for rows.Next() {
+		var tag string
+		var n int64
+		if err := rows.Scan(&tag, &n); err != nil {
+			t.Fatalf("scan error: %v", err)
+		}
+		got[tag] = n
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows iteration error: %v", err)
+	}
+	want := map[string]int64{"a": 3, "b": 1}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("group %q count = %d, want %d", k, got[k], v)
+		}
+	}
+}
+
 func TestDriverTransactions(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "tx.zdb")
