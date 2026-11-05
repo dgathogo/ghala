@@ -1,22 +1,42 @@
 # ZenithDB Crash Recovery Matrix
 
-This document defines the formal crash recovery matrix for ZenithDB across the 4 core storage components (`Catalog`, `WAL`, `Heap Slotted Pages`, and `Secondary Indexes`) under each transaction lifecycle state.
+How each storage component behaves across the transaction lifecycle and a crash.
+Recovery is WAL **redo-only**: `wal.AnalyzeWAL` (Pass 1) collects the committed
+transaction IDs, then `wal.Redo` (Pass 2) replays committed Page Write frames;
+uncommitted transactions are discarded. See `docs/ARCHITECTURE.md` for the
+staged-write model.
 
 ---
 
 ## Recovery Matrix
 
-| Component | Committed State | Rolled Back State | Torn / Corrupted Frame | Uncommitted at Crash |
+| Component | Committed | Rolled back | Torn / corrupted frame | Uncommitted at crash |
 |:---|:---|:---|:---|:---|
-| **Catalog Metadata** (Pages 2–6) | Replayed from WAL to disk via Redo pass; schema versions & monotonic type watermarks match committed DDL | N/A (DDL auto-commits prior to execution; DDL is never rolled back) | Truncated at first invalid frame; prior committed frames replayed safely | Ignored during WAL analysis; disk pages retain last committed checkpoint |
-| **Write-Ahead Log (WAL)** | Contains Page Write frames + trailing Commit Mark (wal.FrameTypeCommitMark) | Contains Page Write frames + Abort Mark (wal.FrameTypeAbortMark) | CRC32 mismatch or truncated header detected; truncated cleanly | Discarded during Redo pass (no Commit Mark found in Pass 1) |
-| **Heap Pages (Slotted Rows)** | Persisted to disk via buffer pool; reloaded into table data via heap chain on startup | Uncommitted slotted mutations reversed in-place via RowUndo replay; uncommitted pages pinned during tx | Truncated at WAL level; pages remain at last committed LSN | Slotted pages retain prior state; uncommitted LSN frames never applied |
-| **Secondary Indexes** | B+Tree leaf and interior pages persisted to disk; replayed during Redo pass | Index deletions/updates maintained synchronously or rolled back via undo; uncommitted frames never replay | Truncated at WAL level; pages remain at last committed LSN | Slotted B+Tree pages retain prior state; uncommitted LSN frames never applied |
+| **Catalog metadata** (pages 2–6) | Replayed from the WAL into the base file by the redo pass; schema and type watermarks match the committed DDL | N/A — DDL auto-commits before it runs and is never rolled back | Analysis stops at the first invalid frame; earlier committed frames replay safely | Ignored by analysis; the base file keeps the last committed checkpoint |
+| **Write-ahead log** | Page Write frames + a trailing Commit Mark (`FrameTypeCommitMark`) | Page Write frames + an Abort Mark (`FrameTypeAbortMark`) | CRC32 mismatch or a short header stops analysis; the log is truncated at that offset | Discarded — no Commit Mark, so the TxID is never in the committed set |
+| **Heap pages (slotted rows)** | Applied from the workspace at commit, framed, and persisted through the buffer pool; reloaded via the heap chain on startup | The workspace is discarded — nothing was applied to pages, so there is nothing to undo | Analysis stops at the first bad frame; pages keep their last committed LSN | Never reached the pages: uncommitted rows live only in the workspace, and their frames are not replayed |
+| **Secondary indexes** | B+Tree pages applied and framed with the heap at commit; reloaded by walking each chain at startup | Staged index keys live in the workspace overlay and are discarded with it | Analysis stops at the first bad frame; pages keep their last committed LSN | Never reached the pages — staged keys are not applied until commit |
 
 ---
 
-## Invariant Guarantees
-1. **Analysis Pass (Pass 1)**: `wal.AnalyzeWAL` identifies all committed TxIDs before any page writes occur. Uncommitted or aborted TxIDs are never written to disk pages.
-2. **Idempotent Redo (Pass 2)**: Replay compares frame LSN with `diskLSN`. If `diskLSN >= frame.LSN()`, replay is safely skipped.
-3. **No Phantom Re-use**: Dropped types write persistent tombstones; the watermark monotonically increases past dropped IDs even across crashes.
-4. **Crash Safety for Torn Frames**: Any partial write at EOF terminates analysis; the WAL is truncated at the clean boundary without data corruption.
+## Invariants
+
+1. **Analysis (Pass 1)** — `wal.AnalyzeWAL` scans the log, verifies each frame's
+   CRC32, and collects the TxIDs that carry a Commit Mark. A corrupt or torn
+   frame stops the scan and records the truncation offset; the file is truncated
+   there before replay.
+2. **Redo (Pass 2)** — `wal.Redo` replays a Page Write frame only if its TxID was
+   committed in Pass 1 **and** its LSN is strictly greater than the target page's
+   embedded Page LSN (a newer on-disk page is never overwritten). Uncommitted and
+   aborted frames are dropped.
+3. **Staged writes** — DML mutates pages only at commit, under the exclusive
+   reader gate; a rollback discards the workspace, so uncommitted data never
+   reaches a page. A commit mark that fails *after* the apply reverts the applied
+   pages (burst-scoped undo + index rebuilds).
+4. **No phantom reuse** — a dropped type writes a persistent tombstone in
+   `sys_types`, so its TypeID is never reused; dropped DDL pages go to the orphan
+   registry and are swept at the next checkpoint.
+5. **Clean recovery** — after replay the engine restores user tables and index
+   trees, runs a startup checkpoint to capture the replayed state in the base
+   file, then clears the log. The frame sequence continues from the checkpoint
+   watermark, so page stamps stay comparable across sessions.

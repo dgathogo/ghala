@@ -1,59 +1,39 @@
 # .gitignore
 
-# Go files
-*.a
-*.o
-*.exe
-*.test
-*.prof
-*.pp
-*.swp
-*.swo
-*.swn
-
-# Binaries
-/bin
-/out
-
-# IDE files
-.vscode/
-.idea/
-*.iml
-.agents/
-
-# Editor files
-*.swp
-*.swo
-*.swn
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Logs
-*.log
-
-# Temporary files
-*.tmp
-*.temp
-
-# Build artifacts
+# Build artifacts & binaries
 *.a
 *.o
 *.so
 *.dll
+*.exe
+*.test
+*.prof
+*.pp
+*.out
+/bin
+/out
 
-# Vendor directory
+# Editor / OS / logs / temp
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*.swn
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.temp
+
+# Vendor
 /vendor/
 
-# Go module files
-go.sum
-
-# Executables
-*.exe
-*.out
+# Caches & profiling output
 .gocache/
 profile-*/
+perf/
 
-# Local dev docs
+# Local-only agent tooling and dev docs
+.agents/
 docs/
