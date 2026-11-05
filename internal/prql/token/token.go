@@ -199,11 +199,12 @@ var keywords = map[string]bool{
 	"internal": true,
 
 	// DDL statements
-	"create": true,
-	"alter":  true,
-	"enum":   true,
-	"type":   true,
-	"drop":   true,
+	"create":  true,
+	"alter":   true,
+	"explain": true,
+	"enum":    true,
+	"type":    true,
+	"drop":    true,
 
 	// DML statements
 	"insert": true,

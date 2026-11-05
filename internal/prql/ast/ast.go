@@ -349,6 +349,9 @@ func (a *TypeAnnotation) Pos() token.Pos { return a.Position }
 type PipelineStmt struct {
 	Calls    []Expr
 	Position token.Pos
+	// Explain marks an `explain <pipeline>` statement: the engine returns the
+	// plan text instead of executing the pipeline.
+	Explain bool
 }
 
 func (s *PipelineStmt) Pos() token.Pos { return s.Position }

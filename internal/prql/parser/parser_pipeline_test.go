@@ -54,6 +54,24 @@ func sourceName(t *testing.T, stmt *ast.PipelineStmt) string {
 	return ""
 }
 
+func TestParseExplain(t *testing.T) {
+	stmt, err := ParsePipeline(`explain from users | filter id == 1`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !stmt.Explain {
+		t.Error("Explain not set for an explain pipeline")
+	}
+
+	plain, err := ParsePipeline(`from users | filter id == 1`)
+	if err != nil {
+		t.Fatalf("parse plain: %v", err)
+	}
+	if plain.Explain {
+		t.Error("Explain set without the prefix")
+	}
+}
+
 func TestParseSubquery(t *testing.T) {
 	stmt, err := ParsePipeline("from (from employees | filter active == true) | select { id }")
 	if err != nil {

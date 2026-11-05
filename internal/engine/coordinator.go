@@ -133,6 +133,16 @@ func (db *Database) query(
 		return nil, err
 	}
 
+	// `explain` returns the plan text as a one-column result instead of
+	// executing the pipeline.
+	if p.Explain {
+		if holdGate {
+			release := db.gate.acquireRead()
+			defer release()
+		}
+		return explainOperator(p, provider, params)
+	}
+
 	plan, err := exec.BuildPlan(p, provider, params)
 	if err != nil {
 		return nil, err
@@ -152,6 +162,26 @@ func (db *Database) query(
 	}
 
 	return plan, nil
+}
+
+// explainOperator builds a one-column, one-row operator carrying the textual
+// execution plan for p.
+func explainOperator(
+	p *prql.Pipeline,
+	provider table.Provider,
+	params []any,
+) (exec.Operator, error) {
+	text, err := exec.ExplainPlan(p, provider, params)
+	if err != nil {
+		return nil, err
+	}
+	cols := []prql.Column{{Name: "plan"}}
+	rows := [][]prql.Expr{{&prql.Literal{Value: text, Type: prql.TypeText}}}
+	op := exec.NewValuesOperator(cols, rows, nil)
+	if err := op.Init(context.Background()); err != nil {
+		return nil, err
+	}
+	return op, nil
 }
 
 // Exec executes one or more PRQL statements outside an explicit transaction.

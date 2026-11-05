@@ -1,0 +1,51 @@
+package driver
+
+import (
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// End-to-end EXPLAIN: `explain <pipeline>` returns the textual plan as a
+// one-column result instead of executing the pipeline.
+
+func TestExplainEndToEnd(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "explain.zdb")
+
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table users { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(`create index idx_users_name on users { name }`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+
+	var plan string
+	if err := db.QueryRow(`explain from users | filter name == "Alice" | select { id }`).Scan(&plan); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	if !strings.Contains(plan, "Physical Execution Plan") {
+		t.Errorf("plan missing header: %q", plan)
+	}
+	if !strings.Contains(plan, "IndexScan") || !strings.Contains(plan, "idx_users_name") {
+		t.Errorf("plan should use idx_users_name: %q", plan)
+	}
+
+	// A sequential scan is reported when no index applies.
+	var seqPlan string
+	if err := db.QueryRow(`explain from users | filter id == 1`).Scan(&seqPlan); err != nil {
+		t.Fatalf("explain seq: %v", err)
+	}
+	if !strings.Contains(seqPlan, "SeqScan") {
+		t.Errorf("plan should be a SeqScan: %q", seqPlan)
+	}
+}

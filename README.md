@@ -359,6 +359,16 @@ commit
 rollback
 ```
 
+### EXPLAIN
+
+Prefix a pipeline with `explain` to get its textual execution plan (the chosen
+scan, filters, joins, aggregates, and an estimated cost) as a one-column result
+instead of running it:
+
+```prql
+explain from users | filter name == "Alice" | select { id }
+```
+
 ---
 
 ## Observability & Diagnostics

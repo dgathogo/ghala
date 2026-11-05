@@ -68,6 +68,8 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 		switch tok.Literal {
 		case "create", "drop", "alter":
 			return p.ParseDDL()
+		case "explain":
+			return p.parseExplainStatement()
 		case "insert":
 			return p.parseInsert()
 		case "let":
@@ -297,6 +299,20 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 // parseFromStatement parses a pipeline that may end in a DML transform
 // (`update`/`delete`). It returns an UpdateStmt/DeleteStmt in that case, and the
 // plain pipeline otherwise.
+// parseExplainStatement parses `explain <pipeline>`: it consumes the keyword and
+// marks the following pipeline statement as an explain.
+func (p *Parser) parseExplainStatement() (ast.Statement, error) {
+	p.advance() // consume 'explain'
+	stmt, err := p.parseFromStatement()
+	if err != nil {
+		return nil, err
+	}
+	if ps, ok := stmt.(*ast.PipelineStmt); ok {
+		ps.Explain = true
+	}
+	return stmt, nil
+}
+
 func (p *Parser) parseFromStatement() (ast.Statement, error) {
 	pipe, err := p.parsePipeline(token.TokenEOF, true)
 	if err != nil {

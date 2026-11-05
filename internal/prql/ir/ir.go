@@ -114,6 +114,9 @@ type Pipeline struct {
 	Subquery   *Pipeline
 	Columns    []Column
 	Transforms []Transform
+	// Explain marks an `explain` pipeline: the engine returns the plan text
+	// instead of executing it.
+	Explain bool
 }
 
 // Relation is an inline relation literal: a fixed schema and a fixed set of

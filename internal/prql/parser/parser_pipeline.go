@@ -24,10 +24,12 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.resetParams()
 	p.skipSeparators()
 	p.skipPrqlHeader()
+	explain := p.consumeExplain()
 	stmt, err := p.parsePipeline(token.TokenEOF, false)
 	if err != nil {
 		return nil, err
 	}
+	stmt.Explain = explain
 	if p.atInto() {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
@@ -44,6 +46,16 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 		}
 	}
 	return stmt, nil
+}
+
+// consumeExplain consumes a leading `explain` keyword, reporting whether one was
+// present. The pipeline that follows is parsed normally.
+func (p *Parser) consumeExplain() bool {
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "explain" {
+		p.advance()
+		return true
+	}
+	return false
 }
 
 // parsePipeline parses a pipeline: a sequence of expressions separated by pipes

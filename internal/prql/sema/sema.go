@@ -39,7 +39,12 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 	if provider == nil {
 		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
 	}
-	return resolvePipelineCalls(stmt.Calls, provider)
+	p, err := resolvePipelineCalls(stmt.Calls, provider)
+	if err != nil {
+		return nil, err
+	}
+	p.Explain = stmt.Explain
+	return p, nil
 }
 
 // resolvePipelineCalls lowers a flat list of pipeline calls into an IR pipeline.
