@@ -84,7 +84,22 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 		return nil
 	}
 
-	// 8. Base primitive scalar types and custom types supported by ZenithDB
+	// 8. Slice and array normalization: a Go slice or array (other than a byte
+	// slice, which is a blob) is bound as an array parameter, so `in $1`
+	// accepts []string, []int, []any, and so on. Elements are carried through
+	// unchanged; the comparison layer compares numeric elements by value.
+	if k := rv.Kind(); k == reflect.Slice || k == reflect.Array {
+		if rv.Type().Elem().Kind() != reflect.Uint8 {
+			items := make([]any, rv.Len())
+			for i := range rv.Len() {
+				items[i] = rv.Index(i).Interface()
+			}
+			nv.Value = items
+			return nil
+		}
+	}
+
+	// 9. Base primitive scalar types and custom types supported by ZenithDB
 	switch v := nv.Value.(type) {
 	case int:
 		nv.Value = int64(v)

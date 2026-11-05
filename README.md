@@ -207,6 +207,9 @@ from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 from users
 join side:left profiles (id == profiles.user_id)
 select { id, name, profiles.bio }
+
+# 4. Membership with a bound array parameter ([]string, []any, []int, …)
+from stations | filter (stationuuid | in $1)
 ```
 
 ### Schema Introspection (`information_schema`)
