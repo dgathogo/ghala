@@ -285,6 +285,10 @@ insert users [
 # Insert, skipping rows that collide on the primary key
 insert users [ { id = $1, name = "Alice" } ] on conflict do nothing
 
+# Upsert: on a primary-key collision, update the existing row. The assignment
+# is evaluated over the existing row; `excluded.<col>` is the proposed row.
+insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name }
+
 # Pipeline-driven Update
 from users | filter id == $1 | update { status = "inactive" }
 

@@ -16,9 +16,12 @@ import (
 )
 
 // EvalContext provides execution context for evaluating resolved IR expressions.
+// Excluded, when set, is the proposed row an `on conflict … do update`
+// assignment's `excluded.<col>` references resolve against.
 type EvalContext struct {
-	Tuple  *Tuple
-	Params []any
+	Tuple    *Tuple
+	Excluded *Tuple
+	Params   []any
 }
 
 // Eval evaluates a resolved IR expression in the given context.
@@ -30,6 +33,17 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 	switch e := expr.(type) {
 	case *prql.ColumnRef:
 		return resolveColumnRef(e, ctx.Tuple)
+
+	case *prql.ExcludedRef:
+		if ctx.Excluded == nil {
+			return nil, errors.New("cannot evaluate `excluded` outside an on conflict do update")
+		}
+		return resolveColumnRef(&prql.ColumnRef{
+			Index: e.Index,
+			Path:  e.Path,
+			Name:  e.Name,
+			Type:  e.Type,
+		}, ctx.Excluded)
 
 	case *prql.Literal:
 		switch e.Type {

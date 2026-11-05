@@ -560,12 +560,15 @@ type InsertStmt struct {
 	Position token.Pos
 }
 
-// ConflictClause describes an `on conflict [<target>] do nothing` clause.
+// ConflictClause describes an `on conflict [<target>] do nothing|update` clause.
 // Target is the conflict-target column, or "" for a bare `on conflict` (any
-// primary-key collision).
+// primary-key collision). Action is "nothing" or "update"; Assignments holds
+// the `do update { … }` body.
 type ConflictClause struct {
-	Target   string
-	Position token.Pos
+	Target      string
+	Action      string
+	Assignments []Assignment
+	Position    token.Pos
 }
 
 func (s *InsertStmt) Pos() token.Pos { return s.Position }

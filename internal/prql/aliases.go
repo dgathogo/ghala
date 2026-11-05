@@ -20,6 +20,7 @@ type (
 	CreateIndexStmt = ir.CreateIndexStmt
 	DropStmt        = ir.DropStmt
 	InsertStmt      = ir.InsertStmt
+	ConflictClause  = ir.ConflictClause
 	UpdateStmt      = ir.UpdateStmt
 	DeleteStmt      = ir.DeleteStmt
 	AdminStmt       = ir.AdminStmt
@@ -42,6 +43,7 @@ type (
 type (
 	Literal     = ir.Literal
 	ColumnRef   = ir.ColumnRef
+	ExcludedRef = ir.ExcludedRef
 	Param       = ir.Param
 	Unary       = ir.Unary
 	Binary      = ir.Binary

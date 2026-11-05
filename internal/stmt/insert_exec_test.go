@@ -119,9 +119,9 @@ func TestDMLExecute_InsertOnConflictDoNothing(t *testing.T) {
 	dml, ws := stagedDML(provider)
 
 	stmt := &prql.InsertStmt{
-		Table:               "users",
-		Columns:             []string{"id", "name"},
-		OnConflictDoNothing: true,
+		Table:    "users",
+		Columns:  []string{"id", "name"},
+		Conflict: &prql.ConflictClause{DoNothing: true},
 		Rows: [][]prql.Expr{
 			{
 				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
@@ -173,9 +173,9 @@ func TestDMLExecute_InsertOnConflictDoNothingBatch(t *testing.T) {
 	dml, ws := stagedDML(provider)
 
 	stmt := &prql.InsertStmt{
-		Table:               "users",
-		Columns:             []string{"id", "name"},
-		OnConflictDoNothing: true,
+		Table:    "users",
+		Columns:  []string{"id", "name"},
+		Conflict: &prql.ConflictClause{DoNothing: true},
 		Rows: [][]prql.Expr{
 			{
 				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
@@ -204,6 +204,132 @@ func TestDMLExecute_InsertOnConflictDoNothingBatch(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Values[1] != "first" {
 		t.Fatalf("rows = %v, want one row named first", rows)
+	}
+}
+
+// TestDMLExecute_InsertOnConflictDoUpdate confirms that a `do update` body is
+// applied to the colliding existing row, with `excluded.<col>` referencing the
+// proposed row and a bare reference resolving to the existing row.
+func TestDMLExecute_InsertOnConflictDoUpdate(t *testing.T) {
+	tests := []struct {
+		name   string
+		assign prql.Expr
+		want   string
+	}{
+		{
+			name:   "excluded references the proposed row",
+			assign: &prql.ExcludedRef{Index: 1, Name: "excluded.name", Type: prql.TypeText},
+			want:   "new",
+		},
+		{
+			name:   "bare reference is the existing row",
+			assign: &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+			want:   "old",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tableData := newSeededTable(t,
+				[]string{"id", "name"},
+				[]table.ColumnMeta{
+					{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+					{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+				},
+				[][]any{{int64(1), "old"}},
+			)
+			provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+			dml, ws := stagedDML(provider)
+
+			stmt := &prql.InsertStmt{
+				Table:   "users",
+				Columns: []string{"id", "name"},
+				Conflict: &prql.ConflictClause{
+					Assignments: []prql.Assignment{{Name: "name", Value: tt.assign}},
+				},
+				Rows: [][]prql.Expr{
+					{
+						&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+						&prql.Literal{Value: "new", Type: prql.TypeText},
+					},
+				},
+			}
+
+			n, err := dml.Execute(stmt)
+			if err != nil {
+				t.Fatalf("dml.Execute: %v", err)
+			}
+			if n != 1 {
+				t.Fatalf("affected = %d, want 1 (the conflicting row is updated)", n)
+			}
+			if _, err := ws.Apply(); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if got := tableData.RowCount(); got != 1 {
+				t.Fatalf("rows = %d, want 1", got)
+			}
+			rows, err := table.ScanAll(tableData)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if rows[0].Values[1] != tt.want {
+				t.Errorf("name = %v, want %q", rows[0].Values[1], tt.want)
+			}
+		})
+	}
+}
+
+// TestDMLExecute_InsertOnConflictDoUpdateBatch confirms that a duplicate primary
+// key within the same insert batch updates the pending row in place.
+func TestDMLExecute_InsertOnConflictDoUpdateBatch(t *testing.T) {
+	tableData := newTestTable(t,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+	dml, ws := stagedDML(provider)
+
+	stmt := &prql.InsertStmt{
+		Table:   "users",
+		Columns: []string{"id", "name"},
+		Conflict: &prql.ConflictClause{
+			Assignments: []prql.Assignment{
+				{
+					Name:  "name",
+					Value: &prql.ExcludedRef{Index: 1, Name: "excluded.name", Type: prql.TypeText},
+				},
+			},
+		},
+		Rows: [][]prql.Expr{
+			{
+				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+				&prql.Literal{Value: "first", Type: prql.TypeText},
+			},
+			{
+				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+				&prql.Literal{Value: "second", Type: prql.TypeText},
+			},
+		},
+	}
+
+	n, err := dml.Execute(stmt)
+	if err != nil {
+		t.Fatalf("dml.Execute: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("affected = %d, want 2 (one insert, one update)", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	rows, err := table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Values[1] != "second" {
+		t.Fatalf("rows = %v, want one row named second", rows)
 	}
 }
 

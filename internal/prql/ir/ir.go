@@ -196,6 +196,17 @@ type ColumnRef struct {
 	Type  Type
 }
 
+// ExcludedRef references a column of the proposed row in an `on conflict … do
+// update` assignment — the `excluded.<col>` qualifier. It resolves against the
+// statement's proposed row rather than the existing row the assignment is
+// otherwise evaluated over.
+type ExcludedRef struct {
+	Index int
+	Path  []int
+	Name  string
+	Type  Type
+}
+
 // Literal is a constant value.
 type Literal struct {
 	Value any
@@ -308,19 +319,20 @@ type EnumRef struct {
 	Type   Type
 }
 
-func (*ColumnRef) exprNode() {}
-func (*Literal) exprNode()   {}
-func (*Param) exprNode()     {}
-func (*Unary) exprNode()     {}
-func (*Binary) exprNode()    {}
-func (*IsNull) exprNode()    {}
-func (*Call) exprNode()      {}
-func (*FString) exprNode()   {}
-func (*Array) exprNode()     {}
-func (*Tuple) exprNode()     {}
-func (*Range) exprNode()     {}
-func (*RowRef) exprNode()    {}
-func (*EnumRef) exprNode()   {}
+func (*ColumnRef) exprNode()   {}
+func (*ExcludedRef) exprNode() {}
+func (*Literal) exprNode()     {}
+func (*Param) exprNode()       {}
+func (*Unary) exprNode()       {}
+func (*Binary) exprNode()      {}
+func (*IsNull) exprNode()      {}
+func (*Call) exprNode()        {}
+func (*FString) exprNode()     {}
+func (*Array) exprNode()       {}
+func (*Tuple) exprNode()       {}
+func (*Range) exprNode()       {}
+func (*RowRef) exprNode()      {}
+func (*EnumRef) exprNode()     {}
 
 // -------------------------------------------------------------------------
 // Statements
@@ -419,16 +431,20 @@ func (*DropStmt) statementNode() {}
 // is the expression for Columns[j]; a nil entry means the field was omitted for
 // that row.
 type InsertStmt struct {
-	Table   string
-	Columns []string
-	Rows    [][]Expr
-	// OnConflictDoNothing is true when the statement carries an
-	// `on conflict … do nothing` clause: a row whose primary key collides
-	// with an existing row is skipped rather than rejected.
-	OnConflictDoNothing bool
-	// ConflictTarget is the conflict-target column, or "" for a bare
-	// `on conflict` (any primary-key collision).
-	ConflictTarget string
+	Table    string
+	Columns  []string
+	Rows     [][]Expr
+	Conflict *ConflictClause
+}
+
+// ConflictClause is a resolved `on conflict …` clause. Target is the
+// conflict-target column, or "" for a bare `on conflict` (any primary-key
+// collision). DoNothing is true for `do nothing`; otherwise the clause is
+// `do update` and Assignments holds its body.
+type ConflictClause struct {
+	Target      string
+	DoNothing   bool
+	Assignments []Assignment
 }
 
 func (*InsertStmt) statementNode() {}

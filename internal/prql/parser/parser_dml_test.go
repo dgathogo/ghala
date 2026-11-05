@@ -146,15 +146,42 @@ func TestParseInsertOnConflictDoNothing(t *testing.T) {
 	}
 }
 
-// TestParseInsertOnConflictErrors covers malformed `on conflict` clauses,
-// including `do update`, which is a later slice and rejected today.
+// TestParseInsertOnConflictDoUpdate covers the `on conflict [<target>] do
+// update { … }` clause and its assignments.
+func TestParseInsertOnConflictDoUpdate(t *testing.T) {
+	stmt, err := ParseStatement(
+		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value }`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ins, ok := stmt.(*ast.InsertStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.InsertStmt", stmt)
+	}
+	if ins.Conflict == nil {
+		t.Fatal("expected a conflict clause, got nil")
+	}
+	if ins.Conflict.Action != "update" {
+		t.Errorf("action = %q, want update", ins.Conflict.Action)
+	}
+	if ins.Conflict.Target != "key" {
+		t.Errorf("target = %q, want key", ins.Conflict.Target)
+	}
+	if len(ins.Conflict.Assignments) != 1 || ins.Conflict.Assignments[0].Name != "value" {
+		t.Fatalf("assignments = %#v, want one assignment to value", ins.Conflict.Assignments)
+	}
+}
+
+// TestParseInsertOnConflictErrors covers malformed `on conflict` clauses.
 func TestParseInsertOnConflictErrors(t *testing.T) {
 	inputs := []string{
 		`insert users [ { id = 1 } ] on`,
 		`insert users [ { id = 1 } ] on conflict`,
 		`insert users [ { id = 1 } ] on conflict id`,
 		`insert users [ { id = 1 } ] on conflict id do`,
-		`insert users [ { id = 1 } ] on conflict id do update { name = "x" }`,
+		`insert users [ { id = 1 } ] on conflict id do bogus`,
+		`insert users [ { id = 1 } ] on conflict id do update`,
 	}
 	for _, input := range inputs {
 		if _, err := ParseStatement(input); err == nil {

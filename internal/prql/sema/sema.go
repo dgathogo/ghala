@@ -300,6 +300,11 @@ type scope struct {
 	thisCols   []ir.Column // columns for `this.`; nil means use columns
 	thatCols   []ir.Column // columns for `that.`; nil means `that` is invalid
 	thatOffset int         // index offset for `that.` into columns
+
+	// excludedCols, when non-nil, enables the `excluded.<col>` qualifier in an
+	// `on conflict … do update` assignment: it names the proposed row's
+	// columns, resolved to an ExcludedRef rather than a ColumnRef.
+	excludedCols []ir.Column
 }
 
 // resolveCall resolves a transform call against the current scope, returning the
@@ -1227,6 +1232,23 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 			)
 		}
 		return resolveInColumns(s.thatCols, rest, path, s.thatOffset)
+	}
+	if rest, ok := strings.CutPrefix(path, "excluded."); ok {
+		if s.excludedCols == nil {
+			return nil, fmt.Errorf(
+				"%w: 'excluded' is only valid in an `on conflict … do update` assignment",
+				ErrInvalidQualifier,
+			)
+		}
+		ref, err := resolveInColumns(s.excludedCols, rest, path, 0)
+		if err != nil {
+			return nil, err
+		}
+		cr, ok := ref.(*ir.ColumnRef)
+		if !ok {
+			return nil, fmt.Errorf("%w: %q is not a column", ErrColumnNotFound, path)
+		}
+		return &ir.ExcludedRef{Index: cr.Index, Path: cr.Path, Name: cr.Name, Type: cr.Type}, nil
 	}
 	if s.source != "" {
 		if rest, ok := strings.CutPrefix(path, s.source+"."); ok {

@@ -186,10 +186,9 @@ func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 	}, nil
 }
 
-// parseConflictClause parses an optional `on conflict [<target>] do nothing`
-// clause after an insert's row list. It returns nil when no `on` follows, so a
-// plain insert is unaffected. Only `do nothing` is accepted today; `do update`
-// is a later slice.
+// parseConflictClause parses an optional `on conflict [<target>] do nothing` or
+// `on conflict [<target>] do update { … }` clause after an insert's row list. It
+// returns nil when no `on` follows, so a plain insert is unaffected.
 func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
 		return nil, nil
@@ -216,15 +215,31 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 	}
 	p.advance() // consume 'do'
 
-	if !isIdentLike(p.cur()) || p.cur().Literal != "nothing" {
+	if !isIdentLike(p.cur()) {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'nothing' or 'update' after 'do'"}
+	}
+	switch action := p.cur().Literal; action {
+	case "nothing":
+		p.advance() // consume 'nothing'
+		return &ast.ConflictClause{Target: target, Action: "nothing", Position: pos}, nil
+	case "update":
+		p.advance() // consume 'update'
+		assignments, err := p.parseUpdateAssignments()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.ConflictClause{
+			Target:      target,
+			Action:      "update",
+			Assignments: assignments,
+			Position:    pos,
+		}, nil
+	default:
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
-			Msg: "expected 'nothing' after 'do' (only `on conflict … do nothing` is supported)",
+			Msg: fmt.Sprintf("expected 'nothing' or 'update' after 'do', got %q", action),
 		}
 	}
-	p.advance() // consume 'nothing'
-
-	return &ast.ConflictClause{Target: target, Position: pos}, nil
 }
 
 func (p *Parser) parseRowValue() (ast.RowValue, error) {

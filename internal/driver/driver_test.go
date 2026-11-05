@@ -605,6 +605,48 @@ func TestDriver_InsertOnConflictDoNothing(t *testing.T) {
 	}
 }
 
+// TestDriver_InsertOnConflictDoUpdate exercises `on conflict … do update`
+// end-to-end: the colliding row is overwritten with the proposed value via the
+// `excluded` qualifier.
+func TestDriver_InsertOnConflictDoUpdate(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "upsert-update.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table settings { key = text primary_key, value = text }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	if _, err := db.Exec(`insert settings [ { key: "theme", value: "light" } ]`); err != nil {
+		t.Fatalf("seed insert error: %v", err)
+	}
+
+	res, err := db.Exec(
+		`insert settings [ { key: "theme", value: "dark" } ] on conflict key do update { value = excluded.value }`,
+	)
+	if err != nil {
+		t.Fatalf("upsert error: %v", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("RowsAffected: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RowsAffected = %d, want 1", n)
+	}
+
+	var value string
+	if err := db.QueryRow(`from settings | filter key == "theme" | select { value }`).Scan(&value); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	if value != "dark" {
+		t.Fatalf("value = %q, want dark", value)
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

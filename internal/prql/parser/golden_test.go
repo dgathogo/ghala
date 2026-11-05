@@ -287,7 +287,10 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case *ast.InsertStmt:
 		line("InsertStmt table=%s", n.Table)
 		if n.Conflict != nil {
-			line("Conflict target=%s", n.Conflict.Target)
+			line("Conflict target=%s action=%s", n.Conflict.Target, n.Conflict.Action)
+			for _, a := range n.Conflict.Assignments {
+				child(a)
+			}
 		}
 		for _, r := range n.Rows {
 			child(r)

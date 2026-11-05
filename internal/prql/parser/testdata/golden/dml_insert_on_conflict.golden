@@ -1,5 +1,5 @@
 InsertStmt table=users
-Conflict target=
+Conflict target= action=nothing
   RowValue
     Field name=id
       LiteralExpr type=NUMBER value="1"
@@ -7,9 +7,20 @@ Conflict target=
       LiteralExpr type=STRING value="Jack"
 
 InsertStmt table=users
-Conflict target=id
+Conflict target=id action=nothing
   RowValue
     Field name=id
       LiteralExpr type=NUMBER value="2"
     Field name=name
       LiteralExpr type=STRING value="Jill"
+
+InsertStmt table=settings
+Conflict target=key action=update
+  Assignment name=value
+    FieldAccessExpr field=value
+      IdentExpr name=excluded
+  RowValue
+    Field name=key
+      LiteralExpr type=STRING value="k"
+    Field name=value
+      LiteralExpr type=STRING value="v"

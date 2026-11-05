@@ -159,11 +159,69 @@ func TestLowerInsert_OnConflict(t *testing.T) {
 			if !ok {
 				t.Fatalf("statement = %T, want *ir.InsertStmt", out)
 			}
-			if !ins.OnConflictDoNothing {
-				t.Error("OnConflictDoNothing = false, want true")
+			if ins.Conflict == nil || !ins.Conflict.DoNothing {
+				t.Errorf("Conflict = %#v, want do nothing", ins.Conflict)
 			}
-			if ins.ConflictTarget != tt.wantTarget {
-				t.Errorf("ConflictTarget = %q, want %q", ins.ConflictTarget, tt.wantTarget)
+			if ins.Conflict.Target != tt.wantTarget {
+				t.Errorf("Conflict.Target = %q, want %q", ins.Conflict.Target, tt.wantTarget)
+			}
+		})
+	}
+}
+
+// TestLowerInsert_OnConflictDoUpdate covers the `do update` clause: lowering
+// resolves the assignments with `excluded.<col>` enabled and validates the
+// assignment targets.
+func TestLowerInsert_OnConflictDoUpdate(t *testing.T) {
+	tests := []struct {
+		name    string
+		query   string
+		wantErr error
+	}{
+		{
+			name:  "excluded reference",
+			query: `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name }`,
+		},
+		{
+			name:  "existing-row reference",
+			query: `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = name }`,
+		},
+		{
+			name:    "unknown assignment target",
+			query:   `insert users [ { id = 1 } ] on conflict id do update { bogus = 1 }`,
+			wantErr: ErrColumnNotFound,
+		},
+		{
+			name:    "excluded outside do update",
+			query:   `insert users [ { id = 1, name = excluded.name } ]`,
+			wantErr: ErrInvalidQualifier,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := parser.ParseStatement(tt.query)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			out, err := LowerStatement(stmt, usersProvider())
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LowerStatement err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LowerStatement: %v", err)
+			}
+			ins, ok := out.(*ir.InsertStmt)
+			if !ok {
+				t.Fatalf("statement = %T, want *ir.InsertStmt", out)
+			}
+			if ins.Conflict == nil || ins.Conflict.DoNothing {
+				t.Fatalf("Conflict = %#v, want do update", ins.Conflict)
+			}
+			if len(ins.Conflict.Assignments) != 1 {
+				t.Fatalf("assignments = %#v, want one", ins.Conflict.Assignments)
 			}
 		})
 	}

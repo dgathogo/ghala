@@ -270,10 +270,68 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 				return nil, err
 			}
 		}
-		out.OnConflictDoNothing = true
-		out.ConflictTarget = st.Conflict.Target
+		clause := &ir.ConflictClause{Target: st.Conflict.Target}
+		switch st.Conflict.Action {
+		case "nothing":
+			clause.DoNothing = true
+		case "update":
+			assignments, err := s.lowerConflictAssignments(st.Conflict.Assignments, tableCols, st.Table)
+			if err != nil {
+				return nil, err
+			}
+			clause.Assignments = assignments
+		default:
+			return nil, fmt.Errorf(
+				"%w: unknown on conflict action %q",
+				ErrInvalidArgument,
+				st.Conflict.Action,
+			)
+		}
+		out.Conflict = clause
 	}
 	return out, nil
+}
+
+// lowerConflictAssignments resolves the `do update { … }` body. Each assignment
+// target must name a table column, and the value is resolved with the
+// `excluded.<col>` qualifier enabled so it can reference the proposed row.
+func (s *scope) lowerConflictAssignments(
+	assignments []ast.Assignment,
+	tableCols []ir.Column,
+	tableName string,
+) ([]ir.Assignment, error) {
+	// The existing row is the assignment context: bare references resolve to
+	// its columns, and `excluded.<col>` to the proposed row.
+	s.columns = tableCols
+	s.source = tableName
+	s.excludedCols = tableCols
+	out := make([]ir.Assignment, 0, len(assignments))
+	for _, a := range assignments {
+		if tableCols != nil && !hasColumn(tableCols, a.Name) {
+			return nil, fmt.Errorf(
+				"%w: column %q not found in table %q",
+				ErrColumnNotFound,
+				a.Name,
+				tableName,
+			)
+		}
+		v, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ir.Assignment{Name: a.Name, Value: v})
+	}
+	return out, nil
+}
+
+// hasColumn reports whether name matches a top-level column (case-insensitively).
+func hasColumn(cols []ir.Column, name string) bool {
+	for idx := range cols {
+		if strings.EqualFold(cols[idx].Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateConflictTarget checks that an `on conflict <target>` clause names a
