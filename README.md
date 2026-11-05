@@ -210,6 +210,9 @@ select { id, name, profiles.bio }
 
 # 4. Membership with a bound array parameter ([]string, []any, []int, …)
 from stations | filter (stationuuid | in $1)
+
+# 5. Case-insensitive ordering: sort on the lowered key
+from stations | sort { text.lower name } | select { name }
 ```
 
 ### Schema Introspection (`information_schema`)
