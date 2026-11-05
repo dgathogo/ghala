@@ -55,7 +55,7 @@ func TestPlanner_MultiColumnIndex_LeadingColumnPrefixProbe(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("rows = %d, want 2", len(rows))
 	}
-	if !scan.prefix {
+	if !scan.compositePrefix {
 		t.Fatal("leading-column probe must be a prefix scan")
 	}
 }

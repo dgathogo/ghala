@@ -79,7 +79,7 @@ func multiColumnProbe(t *testing.T, tbl *table.Table, op token.Type, target any)
 		t.Fatalf("Init failed: %v", err)
 	}
 	defer func() { _ = scan.Close() }()
-	if !scan.prefix {
+	if !scan.compositePrefix {
 		t.Fatal("operator did not recognize the multi-column leading-column probe")
 	}
 	got := map[plPos]bool{}
@@ -144,7 +144,7 @@ func TestIndexScan_MultiColumnNonLeadingFallsBack(t *testing.T) {
 		t.Fatalf("Init failed: %v", err)
 	}
 	defer func() { _ = scan.Close() }()
-	if scan.prefix {
+	if scan.compositePrefix {
 		t.Fatal("non-leading column must not be treated as a prefix probe")
 	}
 	// The scan evaluates the predicate directly, so position == 0 matches

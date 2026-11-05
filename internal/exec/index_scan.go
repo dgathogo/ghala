@@ -13,18 +13,26 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// IndexScanOperator retrieves tuples by index lookup on an indexed column.
+// IndexScanOperator retrieves tuples by index lookup on an indexed column. It
+// serves three probe shapes: an exact-key or one-sided range probe on a
+// single-column index (Op/TargetVal), a leading-component prefix probe on a
+// multi-column index (compositePrefix), and a text prefix scan on a
+// single-column text index (TextPrefix).
 type IndexScanOperator struct {
 	TableName string
 	IndexName string
 	Ref       *prql.ColumnRef
 	Op        token.Type
 	TargetVal any
-	table     table.View
-	colMeta   table.ColumnMeta
-	prefix    bool
-	matching  []*Tuple
-	cursor    int
+	// TextPrefix, when set, switches the operator to a text prefix scan: it
+	// matches rows whose indexed text starts with *TextPrefix. Op and TargetVal
+	// are then unused.
+	TextPrefix      *string
+	table           table.View
+	colMeta         table.ColumnMeta
+	compositePrefix bool
+	matching        []*Tuple
+	cursor          int
 }
 
 // NewIndexScanOperator creates an IndexScanOperator for a resolved column
@@ -89,18 +97,29 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		if rerr != nil {
 			continue
 		}
-
-		matched, err := evalBinary(op.Op, val, op.TargetVal)
-		if err != nil {
-			continue
-		}
-
-		if b, ok := matched.(bool); ok && b {
+		if op.matches(val) {
 			op.matching = append(op.matching, tup)
 		}
 	}
 
 	return nil
+}
+
+// matches reports whether a candidate value satisfies the operator's
+// predicate. It is the single re-verification the tree and scan paths share, so
+// both return identical results even when key encoding collapses distinct
+// values.
+func (op *IndexScanOperator) matches(val any) bool {
+	if op.TextPrefix != nil {
+		s, ok := val.(string)
+		return ok && strings.HasPrefix(s, *op.TextPrefix)
+	}
+	matched, err := evalBinary(op.Op, val, op.TargetVal)
+	if err != nil {
+		return false
+	}
+	b, ok := matched.(bool)
+	return ok && b
 }
 
 // resolveMeta computes the column metadata that types key encoding, walking the
@@ -136,23 +155,36 @@ func (op *IndexScanOperator) resolveMeta() {
 // are identical even when key encoding collapses distinct values (decimals
 // differing only in scale, timestamps differing only in offset).
 func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
-	switch op.Op {
-	case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
-	default:
-		return false, nil
+	if op.TextPrefix == nil {
+		switch op.Op {
+		case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
+		default:
+			return false, nil
+		}
 	}
 	tree := op.table.IndexTree(op.IndexName)
 	if tree == nil {
 		return false, nil
 	}
-	servable, prefix := op.indexProbe()
+	servable, compositePrefix := op.indexProbe()
 	if !servable {
 		return false, nil
 	}
-	op.prefix = prefix
-	key, usable := indexKeyForTarget(op.colMeta, op.TargetVal)
-	if !usable {
+	// A text prefix scan is only meaningful on a single-column text index; a
+	// composite key would need the escaped prefix encoding instead.
+	if op.TextPrefix != nil && compositePrefix {
 		return false, nil
+	}
+	op.compositePrefix = compositePrefix
+	var key []byte
+	if op.TextPrefix != nil {
+		key = []byte(*op.TextPrefix)
+	} else {
+		var usable bool
+		key, usable = indexKeyForTarget(op.colMeta, op.TargetVal)
+		if !usable {
+			return false, nil
+		}
 	}
 
 	low, high, lowIncl, highIncl := op.probeBounds(key)
@@ -179,11 +211,7 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 		if verr != nil {
 			continue
 		}
-		matched, merr := evalBinary(op.Op, val, op.TargetVal)
-		if merr != nil {
-			continue
-		}
-		if b, ok := matched.(bool); ok && b {
+		if op.matches(val) {
 			// The tuple is materialized only for candidates that pass
 			// verification; rejected candidates allocate nothing.
 			op.matching = append(op.matching, tup)
@@ -198,7 +226,10 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 // leading-component prefix. A nil bound is open; the incl flags set
 // inclusivity.
 func (op *IndexScanOperator) probeBounds(key []byte) (low, high []byte, lowIncl, highIncl bool) {
-	if op.prefix {
+	if op.TextPrefix != nil {
+		return prefixRange(key)
+	}
+	if op.compositePrefix {
 		lo, hi := index.CompositePrefixBounds(key)
 		switch op.Op {
 		case token.TokenEq:
@@ -227,6 +258,29 @@ func (op *IndexScanOperator) probeBounds(key []byte) (low, high []byte, lowIncl,
 		return nil, key, false, true
 	}
 	return nil, nil, false, false
+}
+
+// prefixRange returns the half-open key range [lo, hi) covering every key that
+// starts with prefix. hi is nil when prefix is empty or all 0xFF, which leaves
+// the range open above.
+func prefixRange(prefix []byte) (lo, hi []byte, lowIncl, highIncl bool) {
+	return prefix, prefixUpperBound(prefix), true, false
+}
+
+// prefixUpperBound returns the smallest byte string greater than every string
+// that starts with prefix: prefix with its last non-0xFF byte incremented and
+// the trailing 0xFF run dropped. It returns nil when prefix is empty or all
+// 0xFF (no finite upper bound).
+func prefixUpperBound(prefix []byte) []byte {
+	for i := len(prefix) - 1; i >= 0; i-- {
+		if prefix[i] != 0xFF {
+			up := make([]byte, i+1)
+			copy(up, prefix[:i+1])
+			up[i]++
+			return up
+		}
+	}
+	return nil
 }
 
 // indexProbe reports whether the operator's index can serve the predicate and,

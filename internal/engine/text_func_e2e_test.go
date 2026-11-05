@@ -68,3 +68,53 @@ func TestTextFunctions_E2E(t *testing.T) {
 		t.Fatalf("contains ids = %v, want [1]", ids)
 	}
 }
+
+// Contract: a text.starts_with predicate resolves through a single-column text
+// index by a prefix range scan, and the index survives reopen.
+func TestTextPrefixIndex_E2E(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "textprefix.zdb")
+	ctx := context.Background()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create table stations { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert stations [
+		{ id: 1, name: "jazz fm" },
+		{ id: 2, name: "jazz" },
+		{ id: 3, name: "blues" }
+	]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create index stations_name on stations { name }`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+
+	plan, err := db.Query(ctx, `from stations | filter (text.starts_with name "jazz") | select { id }`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if ids := collectIDs(t, plan); len(ids) != 2 {
+		t.Fatalf("ids = %v, want two jazz stations", ids)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// The index survives reopen and still serves the prefix scan.
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	plan, err = db2.Query(ctx, `from stations | filter (text.starts_with name "blues") | select { id }`)
+	if err != nil {
+		t.Fatalf("query after reopen: %v", err)
+	}
+	if ids := collectIDs(t, plan); len(ids) != 1 || ids[0] != 3 {
+		t.Fatalf("ids after reopen = %v, want [3]", ids)
+	}
+}

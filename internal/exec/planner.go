@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -275,6 +276,9 @@ func matchIndexConjunct(source string, predicate prql.Expr, view table.View, par
 // index: a comparison whose left side is a column with a matching index and
 // whose right side evaluates to a target value. Equality scores 0, a range 1.
 func indexableConjunct(source string, e prql.Expr, view table.View, params []any) (Operator, int, bool) {
+	if call, ok := e.(*prql.Call); ok {
+		return indexableCall(source, call, view, params)
+	}
 	bin, ok := e.(*prql.Binary)
 	if !ok {
 		return nil, 0, false
@@ -296,6 +300,40 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 		score = 0
 	}
 	return NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view), score, true
+}
+
+// indexableCall recognizes a `text.starts_with(col, prefix)` predicate whose
+// column is a plain text column with a single-column index, producing a text
+// prefix scan. The prefix must be a non-empty constant (or a bound parameter).
+func indexableCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
+	if call.Func != "std.text.starts_with" || len(call.Args) != 2 {
+		return nil, 0, false
+	}
+	ref, ok := call.Args[0].Value.(*prql.ColumnRef)
+	if !ok || len(ref.Path) != 0 {
+		return nil, 0, false
+	}
+	if ref.Index < 0 || ref.Index >= len(view.ColumnMeta()) {
+		return nil, 0, false
+	}
+	if view.ColumnMeta()[ref.Index].TypeID != encoding.TypeVarchar {
+		return nil, 0, false
+	}
+	idxMeta, found := FindMatchingIndex(view, ref.Name)
+	if !found || len(idxMeta.Columns) != 1 {
+		return nil, 0, false
+	}
+	prefixVal, err := Eval(call.Args[1].Value, &EvalContext{Params: params})
+	if err != nil {
+		return nil, 0, false
+	}
+	prefix, ok := prefixVal.(string)
+	if !ok || prefix == "" {
+		return nil, 0, false
+	}
+	op := NewIndexScanOperator(source, idxMeta.Name, ref, token.TokenEq, nil, view)
+	op.TextPrefix = &prefix
+	return op, 1, true
 }
 
 // flattenAnd splits a conjunction chain into its conjuncts; any other
