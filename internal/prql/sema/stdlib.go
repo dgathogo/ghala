@@ -93,3 +93,11 @@ func lookupFunc(name string) (Func, bool) {
 	f, ok := stdlib[name]
 	return f, ok
 }
+
+// nullaryFuncs are the stdlib scalar functions that take no arguments. They are
+// written bare (`date.now`), so the parser yields a field access rather than a
+// call; sema resolves the bare name as a zero-argument call.
+var nullaryFuncs = map[string]bool{
+	"date.now":     true,
+	"std.date.now": true,
+}

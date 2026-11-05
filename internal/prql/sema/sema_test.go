@@ -932,6 +932,26 @@ func TestResolveUnimplementedFunction(t *testing.T) {
 	}
 }
 
+func TestResolveDateNow(t *testing.T) {
+	p := resolve(t, `from users | derive { at = date.now }`)
+	d, ok := p.Transforms[0].(*ir.Derive)
+	if !ok {
+		t.Fatalf("transform 0 = %T, want *ir.Derive", p.Transforms[0])
+	}
+	call, ok := d.Assignments[0].Value.(*ir.Call)
+	if !ok || call.Func != "std.date.now" || call.Type != ir.TypeTimestamp {
+		t.Fatalf("assignment = %#v, want a std.date.now call of type timestamp", d.Assignments[0].Value)
+	}
+
+	stmt, err := parser.ParsePipeline(`from users | derive { at = date.now 1 }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := Resolve(stmt, usersProvider()); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("date.now with an argument = %v, want ErrInvalidArgument", err)
+	}
+}
+
 func TestResolveTransformAsValue(t *testing.T) {
 	stmt, err := parser.ParsePipeline(`from users | derive { x = filter id }`)
 	if err != nil {

@@ -208,9 +208,21 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextPredicate(c, ctx, strings.Contains)
 	case "std.text.starts_with":
 		return evalTextPredicate(c, ctx, strings.HasPrefix)
+	case "std.date.now":
+		return evalDateNow(c)
 	default:
 		return nil, fmt.Errorf("unknown function %q", c.Func)
 	}
+}
+
+// evalDateNow returns the current instant. The value is a time.Time so the
+// statement layer can coerce it to the target column's temporal type (date,
+// time, or timestamp).
+func evalDateNow(c *prql.Call) (any, error) {
+	if len(c.Args) != 0 {
+		return nil, fmt.Errorf("date.now takes no arguments, got %d", len(c.Args))
+	}
+	return time.Now(), nil
 }
 
 // evalTextArgs evaluates a text function's arguments and coerces each to a

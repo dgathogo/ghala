@@ -14,6 +14,30 @@ import (
 // the real instant. A date-only literal means midnight UTC. A literal that
 // does not parse is a loud evaluation error, never a silent string.
 
+// TestEval_DateNow checks that date.now yields the current instant as a
+// time.Time, so the statement layer can coerce it to any temporal column type.
+func TestEval_DateNow(t *testing.T) {
+	before := time.Now()
+	v, err := Eval(&prql.Call{Func: "std.date.now"}, &EvalContext{})
+	if err != nil {
+		t.Fatalf("Eval(date.now): %v", err)
+	}
+	got, ok := v.(time.Time)
+	if !ok {
+		t.Fatalf("date.now produced %T, want time.Time", v)
+	}
+	if got.Before(before) || got.After(time.Now()) {
+		t.Errorf("date.now = %v, want within [%v, now]", got, before)
+	}
+
+	_, err = Eval(&prql.Call{Func: "std.date.now", Args: []prql.CallArg{
+		{Value: &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
+	}}, &EvalContext{})
+	if err == nil {
+		t.Error("expected an error for date.now with an argument")
+	}
+}
+
 func TestEval_TimestampLiteralMaterializesInstant(t *testing.T) {
 	tests := []struct {
 		name    string

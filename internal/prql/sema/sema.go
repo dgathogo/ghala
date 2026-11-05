@@ -987,6 +987,11 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		} else if ok {
 			return ref, nil
 		}
+		// A nullary stdlib function is written bare (`date.now`), so the parser
+		// yields a field access rather than a call. Resolve it as a call.
+		if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
+			return s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
+		}
 		return s.resolveColumn(dottedPath(ex))
 
 	case *ast.UnaryExpr:
@@ -1047,6 +1052,19 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
+		case "std.date.now":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 0 {
+				return nil, fmt.Errorf(
+					"%w: date.now takes no arguments, got %d",
+					ErrInvalidArgument,
+					len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Type: ir.TypeTimestamp}, nil
 		case "std.coalesce":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {
