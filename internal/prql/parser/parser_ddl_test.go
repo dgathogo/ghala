@@ -163,6 +163,44 @@ func TestParseCreateUniqueIndex(t *testing.T) {
 	}
 }
 
+func TestParseColumnDefault(t *testing.T) {
+	stmt, err := ParseDDL(`create table favorites {
+		stationuuid = text primary_key,
+		added_at = timestamp default date.now,
+		reason = text default '',
+		count = int default 0
+	}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	tbl, ok := stmt.(*ast.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.CreateTableStmt", stmt)
+	}
+	if tbl.Columns[0].Default != nil {
+		t.Errorf("stationuuid default = %#v, want nil", tbl.Columns[0].Default)
+	}
+	if _, ok := tbl.Columns[1].Default.(*ast.FieldAccessExpr); !ok {
+		t.Errorf("added_at default = %T, want *ast.FieldAccessExpr", tbl.Columns[1].Default)
+	}
+	if lit, ok := tbl.Columns[2].Default.(*ast.LiteralExpr); !ok || lit.Value != "" {
+		t.Errorf("reason default = %#v, want empty string literal", tbl.Columns[2].Default)
+	}
+	if lit, ok := tbl.Columns[3].Default.(*ast.LiteralExpr); !ok || lit.Value != "0" {
+		t.Errorf("count default = %#v, want 0 literal", tbl.Columns[3].Default)
+	}
+
+	// An attribute after `default` still parses.
+	withAttr, err := ParseDDL(`create table t { at = timestamp default date.now not_null }`)
+	if err != nil {
+		t.Fatalf("parse with attribute: %v", err)
+	}
+	tbl, ok = withAttr.(*ast.CreateTableStmt)
+	if !ok || !tbl.Columns[0].NotNull || tbl.Columns[0].Default == nil {
+		t.Fatalf("got %#v, want a not-null column with a default", withAttr)
+	}
+}
+
 func TestParseIfNotExists(t *testing.T) {
 	table, err := ParseDDL(`create table if not exists users { id = int }`)
 	if err != nil {

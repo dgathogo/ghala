@@ -341,6 +341,10 @@ func (db *Database) executeSingleStmt(
 			if err != nil {
 				return 0, err
 			}
+			def, err := stmt.ColumnDefaultFromExpr(col.Default)
+			if err != nil {
+				return 0, err
+			}
 			cols[i] = col.Name
 			colMetas[i] = table.MetaFromCatalog(
 				db.cat,
@@ -349,6 +353,7 @@ func (db *Database) executeSingleStmt(
 				!col.NotNull && !col.PrimaryKey,
 				col.PrimaryKey,
 				col.AutoIncrement,
+				def,
 			)
 		}
 		newTable := table.NewTableWithMeta(cols, colMetas)

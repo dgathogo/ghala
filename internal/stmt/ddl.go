@@ -135,6 +135,36 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 	return nil
 }
 
+// ColumnDefaultFromExpr converts a resolved column default expression into a
+// catalog default. `date.now` is stored as DefaultNow so it is evaluated per
+// insert; any other expression must be a constant, evaluated once here.
+func ColumnDefaultFromExpr(expr prql.Expr) (catalog.ColumnDefault, error) {
+	if expr == nil {
+		return catalog.ColumnDefault{}, nil
+	}
+	if call, ok := expr.(*prql.Call); ok && call.Func == "std.date.now" {
+		return catalog.ColumnDefault{Kind: catalog.DefaultNow}, nil
+	}
+	v, err := exec.Eval(expr, &exec.EvalContext{})
+	if err != nil {
+		return catalog.ColumnDefault{}, fmt.Errorf(
+			"%w: column default must be a constant or date.now: %w",
+			exec.ErrInvalidOperation,
+			err,
+		)
+	}
+	switch v.(type) {
+	case nil, int64, float64, bool, string:
+		return catalog.ColumnDefault{Kind: catalog.DefaultLiteral, Value: v}, nil
+	default:
+		return catalog.ColumnDefault{}, fmt.Errorf(
+			"%w: unsupported column default value type %T",
+			exec.ErrInvalidOperation,
+			v,
+		)
+	}
+}
+
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	if stmt.IfNotExists {
 		if _, ok := e.Catalog.GetTableByName(stmt.Name); ok {
@@ -148,12 +178,17 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 		if err != nil {
 			return err
 		}
+		def, err := ColumnDefaultFromExpr(col.Default)
+		if err != nil {
+			return err
+		}
 		cols[i] = catalog.ColumnDef{
 			Name:          col.Name,
 			TypeID:        typeID,
 			IsNullable:    !col.NotNull,
 			IsPrimary:     col.PrimaryKey,
 			AutoIncrement: col.AutoIncrement,
+			Default:       def,
 		}
 	}
 

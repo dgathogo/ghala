@@ -296,6 +296,14 @@ create unique index idx_playlist_pos on playlist_items { playlist_id, position }
 create table if not exists stations { id = int primary_key, name = text }
 create index if not exists idx_stations_name on stations { name }
 
+# Column defaults: an omitted column takes its default on insert. `date.now`
+# is evaluated per insert; a literal is stored as-is.
+create table favorites {
+  stationuuid = text primary_key,
+  added_at = timestamp default date.now,
+  reason = text default ''
+}
+
 # Drops
 drop index idx_user_zip
 drop table users

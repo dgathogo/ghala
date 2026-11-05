@@ -1,3 +1,3 @@
 CreateTableStmt name=station_tags primary_key=stationuuid,tag if_not_exists=false
-  ColumnDef name=stationuuid type=text primary_key=false not_null=true unique=false autoincrement=false
-  ColumnDef name=tag type=text primary_key=false not_null=true unique=false autoincrement=false
+  ColumnDef name=stationuuid type=text primary_key=false not_null=true unique=false autoincrement=false has_default=false
+  ColumnDef name=tag type=text primary_key=false not_null=true unique=false autoincrement=false has_default=false

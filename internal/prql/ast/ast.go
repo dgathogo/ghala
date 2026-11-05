@@ -478,6 +478,8 @@ type ColumnDef struct {
 	NotNull       bool
 	Unique        bool
 	AutoIncrement bool
+	// Default is the `default <expr>` value, or nil when the column has none.
+	Default Expr
 }
 
 // CreateTableStmt represents `create table [if not exists] Name { col = type …, … }`.

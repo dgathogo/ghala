@@ -199,6 +199,15 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 			return nil, err
 		}
 		types[i] = typ
+		var def ir.Expr
+		if c.Default != nil {
+			// A default is a constant expression: resolve it against no columns,
+			// so a column reference is rejected.
+			def, err = ResolveExpr(c.Default, nil)
+			if err != nil {
+				return nil, err
+			}
+		}
 		cols[i] = ir.ColumnDef{
 			Name:          c.Name,
 			Type:          typ,
@@ -207,6 +216,7 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 			NotNull:       c.NotNull,
 			Unique:        c.Unique,
 			AutoIncrement: c.AutoIncrement,
+			Default:       def,
 		}
 		byName[strings.ToLower(c.Name)] = i
 	}

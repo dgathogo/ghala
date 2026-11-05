@@ -41,6 +41,8 @@ type ColumnMeta struct {
 	// uses: a row stores the value, not the label's position.
 	EnumMemberValues []int16
 	CompositeFields  []catalog.CompositeField
+	// Default is the value applied to this column when an insert omits it.
+	Default catalog.ColumnDefault
 }
 
 // EnumValueOf maps a declared label to its 16-bit member value, matching the
@@ -63,6 +65,7 @@ func MetaFromCatalog(
 	name string,
 	typeID encoding.TypeID,
 	isNullable, isPrimary, isAutoIncrement bool,
+	defaultVal catalog.ColumnDefault,
 ) ColumnMeta {
 	var enumValues []string
 	var enumMemberValues []int16
@@ -88,6 +91,7 @@ func MetaFromCatalog(
 		EnumValues:       enumValues,
 		EnumMemberValues: enumMemberValues,
 		CompositeFields:  compFields,
+		Default:          defaultVal,
 	}
 }
 

@@ -137,7 +137,7 @@ func TestMetaFromCatalog(t *testing.T) {
 		t.Fatalf("AddCompositeType: %v", err)
 	}
 
-	enumMeta := MetaFromCatalog(cat, "role", role.TypeID, false, true, false)
+	enumMeta := MetaFromCatalog(cat, "role", role.TypeID, false, true, false, catalog.ColumnDefault{})
 	if enumMeta.Name != "role" || enumMeta.TypeID != role.TypeID || enumMeta.IsNullable || !enumMeta.IsPrimary {
 		t.Errorf("enum meta = %+v, want name/type/nullability preserved", enumMeta)
 	}
@@ -148,7 +148,7 @@ func TestMetaFromCatalog(t *testing.T) {
 		t.Errorf("EnumMemberValues = %v, want declared values", enumMeta.EnumMemberValues)
 	}
 
-	compMeta := MetaFromCatalog(cat, "location", addr.TypeID, true, false, false)
+	compMeta := MetaFromCatalog(cat, "location", addr.TypeID, true, false, false, catalog.ColumnDefault{})
 	if len(compMeta.CompositeFields) != 2 {
 		t.Fatalf("CompositeFields = %d entries, want 2", len(compMeta.CompositeFields))
 	}
@@ -158,12 +158,12 @@ func TestMetaFromCatalog(t *testing.T) {
 		}
 	}
 
-	bare := MetaFromCatalog(nil, "x", encoding.TypeInt, true, false, false)
+	bare := MetaFromCatalog(nil, "x", encoding.TypeInt, true, false, false, catalog.ColumnDefault{})
 	if len(bare.EnumValues) != 0 || len(bare.EnumMemberValues) != 0 || len(bare.CompositeFields) != 0 {
 		t.Errorf("nil catalog must yield bare metadata, got %+v", bare)
 	}
 
-	idMeta := MetaFromCatalog(cat, "id", encoding.TypeInt, false, true, true)
+	idMeta := MetaFromCatalog(cat, "id", encoding.TypeInt, false, true, true, catalog.ColumnDefault{})
 	if !idMeta.IsAutoIncrement {
 		t.Errorf("id meta = %+v, want IsAutoIncrement", idMeta)
 	}

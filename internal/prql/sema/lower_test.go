@@ -111,6 +111,42 @@ func TestLowerCreateTableAutoIncrement(t *testing.T) {
 	}
 }
 
+// TestLowerCreateTableDefault covers the `default` attribute: a literal or
+// `date.now` lowers to a resolved expression, and a column reference is
+// rejected because a default is a constant.
+func TestLowerCreateTableDefault(t *testing.T) {
+	out, ok := lower(t, `create table favorites {
+		stationuuid = text primary_key,
+		added_at = timestamp default date.now,
+		reason = text default '',
+		count = int default 0
+	}`).(*ir.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateTableStmt", out)
+	}
+	if out.Columns[0].Default != nil {
+		t.Errorf("stationuuid default = %#v, want nil", out.Columns[0].Default)
+	}
+	call, ok := out.Columns[1].Default.(*ir.Call)
+	if !ok || call.Func != "std.date.now" {
+		t.Errorf("added_at default = %#v, want std.date.now", out.Columns[1].Default)
+	}
+	if lit, ok := out.Columns[2].Default.(*ir.Literal); !ok || lit.Value != "" {
+		t.Errorf("reason default = %#v, want empty string", out.Columns[2].Default)
+	}
+	if lit, ok := out.Columns[3].Default.(*ir.Literal); !ok || lit.Value != int64(0) {
+		t.Errorf("count default = %#v, want 0", out.Columns[3].Default)
+	}
+
+	stmt, err := parser.ParseStatement(`create table t { a = int, b = int default a }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := LowerStatement(stmt, usersProvider()); err == nil {
+		t.Error("expected an error for a default referencing a column")
+	}
+}
+
 // TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
 // constraint: it folds into the named columns and validates them.
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {

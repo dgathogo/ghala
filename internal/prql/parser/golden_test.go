@@ -272,8 +272,11 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			child(c)
 		}
 	case ast.ColumnDef:
-		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t autoincrement=%t",
-			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement)
+		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t autoincrement=%t has_default=%t",
+			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement, n.Default != nil)
+		if n.Default != nil {
+			child(n.Default)
+		}
 	case *ast.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)

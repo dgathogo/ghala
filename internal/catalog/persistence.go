@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -66,7 +67,10 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	for i := range c.columns {
 		col := &c.columns[i]
 		nameBytes := c.arena[col.NameOffset : col.NameOffset+uint32(col.NameLen)]
-		rowBytes := encodeSysColumnRowV2(rowBuf[:], *col, nameBytes)
+		rowBytes, err := encodeSysColumnRowV2(rowBuf[:], *col, nameBytes)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
 			return nil, err
 		}
@@ -294,6 +298,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			IsUnique:        parsed.isUnique,
 			IsAutoIncrement: parsed.isAutoIncrement,
 			FieldOffset:     parsed.fieldOffset,
+			Default:         parsed.def,
 		})
 	}
 
@@ -582,6 +587,18 @@ const (
 	sysColFlagPrimary       byte = 1 << 1
 	sysColFlagUnique        byte = 1 << 2
 	sysColFlagAutoIncrement byte = 1 << 3
+	sysColFlagHasDefault    byte = 1 << 4
+
+	// Column default blob tags, appended after the column name when
+	// sysColFlagHasDefault is set.
+	sysDefaultKindNow     byte = 1
+	sysDefaultKindLiteral byte = 2
+
+	sysDefaultValNull  byte = 0
+	sysDefaultValInt   byte = 1
+	sysDefaultValFloat byte = 2
+	sysDefaultValBool  byte = 3
+	sysDefaultValText  byte = 4
 )
 
 // sysColumnRowV2 is the neutral decode form of a v2 sys_columns row.
@@ -599,26 +616,12 @@ type sysColumnRowV2 struct {
 	path            []FieldID
 	ordinal         uint16
 	name            []byte
+	def             ColumnDefault
 }
 
-// encodeSysColumnRowV2 serializes a logical column row.
-func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) []byte {
-	nameLen := len(name)
-	rowLen := 20 + nameLen
-	buf := dst
-	if len(buf) < rowLen {
-		buf = make([]byte, rowLen)
-	} else {
-		buf = buf[:rowLen]
-	}
-
-	buf[0] = sysRowTagV2
-	buf[1] = sysColKindLogical
-	binary.LittleEndian.PutUint32(buf[2:6], col.TableID)
-	binary.LittleEndian.PutUint16(buf[6:8], col.ColumnID)
-	binary.LittleEndian.PutUint16(buf[8:10], 0) // parent
-	binary.LittleEndian.PutUint16(buf[10:12], uint16(col.TypeID))
-
+// encodeSysColumnRowV2 serializes a logical column row. The column default, if
+// any, is appended after the name.
+func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) ([]byte, error) {
 	var flags byte
 	if col.IsNullable {
 		flags |= sysColFlagNullable
@@ -632,13 +635,59 @@ func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) []byte {
 	if col.IsAutoIncrement {
 		flags |= sysColFlagAutoIncrement
 	}
-	buf[12] = flags
-	binary.LittleEndian.PutUint16(buf[13:15], col.FieldOffset)
-	buf[15] = 0                                  // pathLen
-	binary.LittleEndian.PutUint16(buf[16:18], 0) // ordinal
-	binary.LittleEndian.PutUint16(buf[18:20], uint16(nameLen))
-	copy(buf[20:], name)
-	return buf
+	if col.Default.Kind != DefaultNone {
+		flags |= sysColFlagHasDefault
+	}
+
+	buf := dst[:0]
+	buf = append(buf, sysRowTagV2, sysColKindLogical)
+	buf = binary.LittleEndian.AppendUint32(buf, col.TableID)
+	buf = binary.LittleEndian.AppendUint16(buf, col.ColumnID)
+	buf = binary.LittleEndian.AppendUint16(buf, 0) // parent
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(col.TypeID))
+	buf = append(buf, flags)
+	buf = binary.LittleEndian.AppendUint16(buf, col.FieldOffset)
+	buf = append(buf, 0)                           // pathLen
+	buf = binary.LittleEndian.AppendUint16(buf, 0) // ordinal
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(len(name)))
+	buf = append(buf, name...)
+	return appendColumnDefault(buf, col.Default)
+}
+
+// appendColumnDefault appends a column default blob to a sys_columns row.
+func appendColumnDefault(dst []byte, def ColumnDefault) ([]byte, error) {
+	switch def.Kind {
+	case DefaultNone:
+		return dst, nil
+	case DefaultNow:
+		return append(dst, sysDefaultKindNow), nil
+	case DefaultLiteral:
+		dst = append(dst, sysDefaultKindLiteral)
+		switch v := def.Value.(type) {
+		case nil:
+			return append(dst, sysDefaultValNull), nil
+		case int64:
+			dst = append(dst, sysDefaultValInt)
+			return binary.LittleEndian.AppendUint64(dst, uint64(v)), nil
+		case float64:
+			dst = append(dst, sysDefaultValFloat)
+			return binary.LittleEndian.AppendUint64(dst, math.Float64bits(v)), nil
+		case bool:
+			b := byte(0)
+			if v {
+				b = 1
+			}
+			return append(dst, sysDefaultValBool, b), nil
+		case string:
+			dst = append(dst, sysDefaultValText)
+			dst = binary.LittleEndian.AppendUint32(dst, uint32(len(v)))
+			return append(dst, v...), nil
+		default:
+			return nil, fmt.Errorf("catalog: unsupported default value type %T", def.Value)
+		}
+	default:
+		return nil, fmt.Errorf("catalog: unknown default kind %d", def.Kind)
+	}
 }
 
 // encodeSysLeafRowV2 serializes a physical leaf column row.
@@ -726,7 +775,68 @@ func decodeSysColumnRowV2(row []byte) (sysColumnRowV2, error) {
 			parsed.path[i] = FieldID(id)
 		}
 	}
+	if kind == sysColKindLogical && flags&sysColFlagHasDefault != 0 {
+		def, err := decodeColumnDefault(row[20+nameLen:])
+		if err != nil {
+			return sysColumnRowV2{}, err
+		}
+		parsed.def = def
+	}
 	return parsed, nil
+}
+
+// decodeColumnDefault parses a column default blob appended to a sys_columns
+// row.
+func decodeColumnDefault(b []byte) (ColumnDefault, error) {
+	if len(b) == 0 {
+		return ColumnDefault{}, ErrCorruptedCatalog
+	}
+	switch b[0] {
+	case sysDefaultKindNow:
+		return ColumnDefault{Kind: DefaultNow}, nil
+	case sysDefaultKindLiteral:
+		if len(b) < 2 {
+			return ColumnDefault{}, ErrCorruptedCatalog
+		}
+		switch b[1] {
+		case sysDefaultValNull:
+			return ColumnDefault{Kind: DefaultLiteral}, nil
+		case sysDefaultValInt:
+			if len(b) < 10 {
+				return ColumnDefault{}, ErrCorruptedCatalog
+			}
+			return ColumnDefault{
+				Kind:  DefaultLiteral,
+				Value: int64(binary.LittleEndian.Uint64(b[2:10])),
+			}, nil
+		case sysDefaultValFloat:
+			if len(b) < 10 {
+				return ColumnDefault{}, ErrCorruptedCatalog
+			}
+			return ColumnDefault{
+				Kind:  DefaultLiteral,
+				Value: math.Float64frombits(binary.LittleEndian.Uint64(b[2:10])),
+			}, nil
+		case sysDefaultValBool:
+			if len(b) < 3 {
+				return ColumnDefault{}, ErrCorruptedCatalog
+			}
+			return ColumnDefault{Kind: DefaultLiteral, Value: b[2] != 0}, nil
+		case sysDefaultValText:
+			if len(b) < 6 {
+				return ColumnDefault{}, ErrCorruptedCatalog
+			}
+			n := int(binary.LittleEndian.Uint32(b[2:6]))
+			if len(b) < 6+n {
+				return ColumnDefault{}, ErrCorruptedCatalog
+			}
+			return ColumnDefault{Kind: DefaultLiteral, Value: string(b[6 : 6+n])}, nil
+		default:
+			return ColumnDefault{}, ErrCorruptedCatalog
+		}
+	default:
+		return ColumnDefault{}, ErrCorruptedCatalog
+	}
 }
 
 // encodeSysCompositeRowV2 serializes a composite type row.

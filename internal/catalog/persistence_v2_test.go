@@ -11,6 +11,16 @@ import (
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
+// mustEncodeColumnRow encodes a logical column row, failing the test on error.
+func mustEncodeColumnRow(t *testing.T, col ColumnSchema, name []byte) []byte {
+	t.Helper()
+	row, err := encodeSysColumnRowV2(make([]byte, 64), col, name)
+	if err != nil {
+		t.Fatalf("encodeSysColumnRowV2: %v", err)
+	}
+	return row
+}
+
 // Persistence v2 contract tests (catalog durability for the custom types
 // redesign):
 //   - Composite field identities (FieldID, not-null) survive save/reload.
@@ -201,6 +211,55 @@ func TestPersistenceV2_ConstraintFlags(t *testing.T) {
 	}
 }
 
+// TestPersistenceV2_ColumnDefaults checks that a column default survives a
+// save/reload for every supported literal type and for date.now.
+func TestPersistenceV2_ColumnDefaults(t *testing.T) {
+	fm, _ := openV2TestDB(t)
+
+	c := NewCatalog()
+	if _, err := c.AddTable("favorites", 10, []ColumnDef{
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+		{Name: "added_at", TypeID: encoding.TypeTimestampTZ, Default: ColumnDefault{Kind: DefaultNow}},
+		{Name: "reason", TypeID: encoding.TypeVarchar, Default: ColumnDefault{Kind: DefaultLiteral, Value: ""}},
+		{Name: "count", TypeID: encoding.TypeInt, Default: ColumnDefault{Kind: DefaultLiteral, Value: int64(7)}},
+		{Name: "ratio", TypeID: encoding.TypeDouble, Default: ColumnDefault{Kind: DefaultLiteral, Value: 1.5}},
+		{Name: "active", TypeID: encoding.TypeBoolean, Default: ColumnDefault{Kind: DefaultLiteral, Value: true}},
+		{Name: "note", TypeID: encoding.TypeVarchar, Default: ColumnDefault{Kind: DefaultLiteral, Value: nil}},
+	}); err != nil {
+		t.Fatalf("AddTable failed: %v", err)
+	}
+	if err := c.Save(fm); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	loaded, err := LoadCatalog(fm)
+	if err != nil {
+		t.Fatalf("LoadCatalog failed: %v", err)
+	}
+	tbl, ok := loaded.GetTableByName("favorites")
+	if !ok {
+		t.Fatal("favorites table missing after reload")
+	}
+	cols, _ := loaded.GetColumnsByTableID(tbl.TableID)
+	want := []ColumnDefault{
+		{},
+		{Kind: DefaultNow},
+		{Kind: DefaultLiteral, Value: ""},
+		{Kind: DefaultLiteral, Value: int64(7)},
+		{Kind: DefaultLiteral, Value: 1.5},
+		{Kind: DefaultLiteral, Value: true},
+		{Kind: DefaultLiteral, Value: nil},
+	}
+	if len(cols) != len(want) {
+		t.Fatalf("got %d columns, want %d", len(cols), len(want))
+	}
+	for i := range want {
+		if cols[i].Default.Kind != want[i].Kind || cols[i].Default.Value != want[i].Value {
+			t.Errorf("column %d default = %+v, want %+v", i, cols[i].Default, want[i])
+		}
+	}
+}
+
 func TestPersistenceV2_TombstonesAndWatermark(t *testing.T) {
 	fm, _ := openV2TestDB(t)
 
@@ -315,7 +374,7 @@ func TestPersistenceV2_DecodeRejectsInvalidRows(t *testing.T) {
 			name string
 			row  []byte
 		}{
-			{"zero column id", encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
+			{"zero column id", mustEncodeColumnRow(t, ColumnSchema{
 				TableID: 1, ColumnID: 0, TypeID: encoding.TypeInt, FieldOffset: 8,
 			}, []byte("c"))},
 			{"parentless leaf", encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{

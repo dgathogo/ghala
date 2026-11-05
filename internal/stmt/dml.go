@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -175,6 +176,17 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 	e.LastInsertID = 0
 
+	// Columns the statement names, so an omitted column can take its default.
+	// A composite leaf marks its parent column provided.
+	provided := make([]bool, len(view.Schema()))
+	for _, t := range targets {
+		if t.parentIdx == -1 {
+			provided[t.colIdx] = true
+		} else {
+			provided[t.parentIdx] = true
+		}
+	}
+
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(view.Schema()))
 		for j, expr := range row {
@@ -211,6 +223,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
 			return 0, err
 		}
+
+		// Fill any remaining omitted column with its declared default.
+		e.fillDefaults(view, rowSlice, provided)
 
 		// Enforce schema constraints and type validation if column metadata is configured.
 		for i, colName := range view.Schema() {
@@ -277,6 +292,24 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 	return int64(len(newRows)) + updated, nil
+}
+
+// fillDefaults assigns each omitted column its declared default. A column is
+// omitted when the insert statement does not name it; an explicit null is not
+// replaced.
+func (e *DMLExecutor) fillDefaults(view table.View, row []any, provided []bool) {
+	metas := view.ColumnMeta()
+	for i := range view.Schema() {
+		if i >= len(metas) || i >= len(provided) || provided[i] || row[i] != nil {
+			continue
+		}
+		switch metas[i].Default.Kind {
+		case catalog.DefaultNow:
+			row[i] = time.Now()
+		case catalog.DefaultLiteral:
+			row[i] = metas[i].Default.Value
+		}
+	}
 }
 
 // fillAutoIncrement assigns the next value to every omitted auto-increment

@@ -374,7 +374,8 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 	}
 	col := ast.ColumnDef{Name: colName, Type: typ}
 
-	// Parse optional column attributes: primary_key, not_null, unique
+	// Parse optional column attributes: primary_key, not_null, unique,
+	// autoincrement, default.
 	for isIdentLike(p.cur()) {
 		switch p.cur().Literal {
 		case "primary_key":
@@ -389,6 +390,15 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 		case "autoincrement":
 			col.AutoIncrement = true
 			p.advance()
+		case "default":
+			p.advance() // consume 'default'
+			// Parse at function-application precedence so the expression stops
+			// before the next attribute or the column separator.
+			def, err := p.ParseExpression(precFuncApply)
+			if err != nil {
+				return ast.ColumnDef{}, err
+			}
+			col.Default = def
 		default:
 			return col, nil
 		}

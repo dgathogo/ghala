@@ -40,7 +40,7 @@ func FuzzDecodeSysRows(f *testing.F) {
 		make([]byte, 64), 7, []byte("users"), 42,
 		encoding.TimestampTZFromTime(time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)),
 	)
-	validCols := encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
+	validCols, _ := encodeSysColumnRowV2(make([]byte, 64), ColumnSchema{
 		TableID: 7, ColumnID: 3, TypeID: encoding.TypeVarchar, IsNullable: true, FieldOffset: 8,
 	}, []byte("email"))
 	validLeaf := encodeSysLeafRowV2(make([]byte, 64), LeafColumnSchema{

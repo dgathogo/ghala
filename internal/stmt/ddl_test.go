@@ -54,6 +54,17 @@ func TestExecuteCreateType(t *testing.T) {
 	}
 }
 
+func TestExecuteCreateTableRejectsUnsupportedDefault(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	// A temporal literal is not a supported default value type.
+	stmt := compileDDL(t, cat, `create table t { at = timestamp default @2026-01-01 }`)
+	if err := exec.Execute(stmt); err == nil {
+		t.Error("expected an error for an unsupported default value type")
+	}
+}
+
 func TestExecuteCreateIfNotExists(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)

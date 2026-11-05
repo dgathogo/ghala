@@ -182,6 +182,7 @@ type ColumnSchema struct {
 	IsUnique        bool            // Unique constraint column
 	IsAutoIncrement bool            // Identity column: the engine generates its value
 	FieldOffset     uint16          // Byte offset in physical fixed tuple or slot index
+	Default         ColumnDefault   // Default value applied to an omitted column
 }
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
@@ -206,4 +207,24 @@ type ColumnDef struct {
 	IsPrimary     bool
 	IsUnique      bool
 	AutoIncrement bool
+	Default       ColumnDefault
+}
+
+// ColumnDefaultKind discriminates a column default.
+type ColumnDefaultKind uint8
+
+const (
+	// DefaultNone means the column has no default.
+	DefaultNone ColumnDefaultKind = iota
+	// DefaultNow means the default is the current instant (date.now).
+	DefaultNow
+	// DefaultLiteral means the default is the constant Value.
+	DefaultLiteral
+)
+
+// ColumnDefault is a column's default value: the current instant, a constant,
+// or nothing. Value holds the constant when Kind is DefaultLiteral.
+type ColumnDefault struct {
+	Kind  ColumnDefaultKind
+	Value any
 }

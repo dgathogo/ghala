@@ -406,6 +406,9 @@ type ColumnDef struct {
 	NotNull       bool
 	Unique        bool
 	AutoIncrement bool
+	// Default is the resolved `default <expr>` value, or nil when the column
+	// has none.
+	Default Expr
 }
 
 // CreateTableStmt is a resolved table declaration.

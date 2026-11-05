@@ -1,0 +1,8 @@
+CreateTableStmt name=favorites if_not_exists=false
+  ColumnDef name=stationuuid type=text type_name=text primary_key=true not_null=false unique=false autoincrement=false has_default=false
+  ColumnDef name=added_at type=timestamp type_name=timestamp primary_key=false not_null=false unique=false autoincrement=false has_default=true
+    Call func=std.date.now type=timestamp
+  ColumnDef name=reason type=text type_name=text primary_key=false not_null=false unique=false autoincrement=false has_default=true
+    Literal type=text value=""
+  ColumnDef name=count type=int type_name=int primary_key=false not_null=false unique=false autoincrement=false has_default=true
+    Literal type=int value=0
