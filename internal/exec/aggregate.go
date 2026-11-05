@@ -141,6 +141,20 @@ func aggregateSpecs(assigns []prql.Assignment) ([]aggSpec, error) {
 				return nil, err
 			}
 			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &avgAccumulator{} }}
+		case "std.count_distinct":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator {
+				return &countDistinctAccumulator{seen: make(map[string]struct{})}
+			}}
+		case "std.stddev":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &stddevAccumulator{} }}
 		default:
 			return nil, fmt.Errorf("unsupported aggregate function %q", call.Func)
 		}
@@ -402,6 +416,60 @@ func (a *avgAccumulator) result() any {
 		return nil
 	}
 	return a.sum / float64(a.count)
+}
+
+// countDistinctAccumulator counts the distinct non-null values it is fed. The
+// distinct set is keyed by the same canonical encoding the group keys use, so
+// values of different types never collide.
+type countDistinctAccumulator struct {
+	seen map[string]struct{}
+	buf  []byte
+}
+
+func (a *countDistinctAccumulator) add(val any) error {
+	if isNullValue(val) {
+		return nil
+	}
+	a.buf = appendGroupKey(a.buf[:0], val)
+	// The lookup does not allocate; only a new distinct value pays for a
+	// stable copy of the key.
+	if _, ok := a.seen[string(a.buf)]; !ok {
+		a.seen[string(a.buf)] = struct{}{}
+	}
+	return nil
+}
+
+func (a *countDistinctAccumulator) result() any { return int64(len(a.seen)) }
+
+// stddevAccumulator computes the sample standard deviation (the n-1
+// denominator, matching SQL's STDDEV) of the non-null values it is fed, using
+// Welford's online algorithm. Fewer than two values yields NULL.
+type stddevAccumulator struct {
+	n    int64
+	mean float64
+	m2   float64
+}
+
+func (a *stddevAccumulator) add(val any) error {
+	if isNullValue(val) {
+		return nil
+	}
+	f, ok := toFloat64(val)
+	if !ok {
+		return fmt.Errorf("stddev: cannot average %T", val)
+	}
+	a.n++
+	delta := f - a.mean
+	a.mean += delta / float64(a.n)
+	a.m2 += delta * (f - a.mean)
+	return nil
+}
+
+func (a *stddevAccumulator) result() any {
+	if a.n < 2 {
+		return nil
+	}
+	return math.Sqrt(a.m2 / float64(a.n-1))
 }
 
 // appendGroupKey appends a canonical, collision-free encoding of v to b, so two

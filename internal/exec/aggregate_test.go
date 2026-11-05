@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"math"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -242,6 +243,77 @@ func TestAggregateNullHandling(t *testing.T) {
 	}
 	if rows[0].Values[1] != int64(3) {
 		t.Errorf("count = %v, want 3", rows[0].Values[1])
+	}
+}
+
+func TestAggregateCountDistinct(t *testing.T) {
+	cat := newMockCatalog(t)
+	// users statuses: active, inactive, active, active -> 2 distinct.
+	plan := mustPlan(t, `from users | aggregate {d = count_distinct status}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 || rows[0].Values[0] != int64(2) {
+		t.Fatalf("got %v, want 2", rows)
+	}
+}
+
+func TestAggregateCountDistinctNulls(t *testing.T) {
+	cat := newAggProvider(t)
+	// nullable tags: a, null, a, null, b -> 2 distinct non-null.
+	plan := mustPlan(t, `from nullable | aggregate {d = count_distinct tag}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 || rows[0].Values[0] != int64(2) {
+		t.Fatalf("got %v, want 2", rows)
+	}
+}
+
+func TestAggregateStddev(t *testing.T) {
+	cat := newMockCatalog(t)
+	// users ages 30, 17, 25, 40: mean 28, sample variance 278/3.
+	plan := mustPlan(t, `from users | aggregate {sd = stddev age}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	got, ok := rows[0].Values[0].(float64)
+	if !ok {
+		t.Fatalf("stddev = %v (%T), want float64", rows[0].Values[0], rows[0].Values[0])
+	}
+	want := math.Sqrt(278.0 / 3.0)
+	if math.Abs(got-want) > 1e-9 {
+		t.Errorf("stddev = %v, want %v", got, want)
+	}
+}
+
+func TestAggregateStddevNeedsTwoValues(t *testing.T) {
+	cat := newAggProvider(t)
+	plan := mustPlan(t, `from nullable | group {tag} (aggregate {sd = stddev id})`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	got := map[any]any{}
+	for _, r := range rows {
+		got[r.Values[0]] = r.Values[1]
+	}
+	// tag "b" has a single row -> NULL; "a" has ids 1 and 3 -> sqrt(2).
+	if got["b"] != nil {
+		t.Errorf("single-value group stddev = %v, want NULL", got["b"])
+	}
+	if sd, ok := got["a"].(float64); !ok || math.Abs(sd-math.Sqrt(2)) > 1e-9 {
+		t.Errorf("group a stddev = %v, want %v", got["a"], math.Sqrt(2))
+	}
+}
+
+func TestAggregateOutputOrdering(t *testing.T) {
+	cat := newMockCatalog(t)
+	plan := mustPlan(
+		t,
+		`from users | group {status} (aggregate {n = count this}) | sort {n}`,
+		cat,
+		nil,
+		nil,
+	)
+	rows := drainPlan(t, plan)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2", len(rows))
+	}
+	// inactive (1) sorts before active (3).
+	if rows[0].Values[1] != int64(1) || rows[1].Values[1] != int64(3) {
+		t.Errorf("got %v, want ascending counts [1 3]", rows)
 	}
 }
 

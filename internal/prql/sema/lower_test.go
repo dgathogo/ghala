@@ -191,7 +191,7 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 	// Unimplemented transforms and functions wrap ErrUnimplemented.
 	for _, query := range []string{
 		`from users | group {id} (take 1)`,
-		`from users | aggregate {n = count_distinct id}`,
+		`from users | aggregate {n = concat_array id}`,
 		`from users | derive { total = sum id }`,
 		`from users | derive { r = math.round 2 id }`,
 	} {

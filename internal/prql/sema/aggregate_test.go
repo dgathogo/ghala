@@ -124,6 +124,8 @@ func TestResolveAggregateFunctions(t *testing.T) {
 		{`from users | aggregate {v = min id}`, "std.min", ir.TypeInt},
 		{`from users | aggregate {v = max id}`, "std.max", ir.TypeInt},
 		{`from users | aggregate {v = average id}`, "std.average", ir.TypeFloat},
+		{`from users | aggregate {v = count_distinct id}`, "std.count_distinct", ir.TypeInt},
+		{`from users | aggregate {v = stddev id}`, "std.stddev", ir.TypeFloat},
 		{`from users | aggregate {v = min name}`, "std.min", ir.TypeText},
 	}
 	for _, tt := range tests {
@@ -147,9 +149,9 @@ func TestResolveAggregateFunctions(t *testing.T) {
 
 func TestResolveAggregateUnsupported(t *testing.T) {
 	for _, query := range []string{
-		`from users | aggregate {n = stddev id}`,
-		`from users | aggregate {n = count_distinct id}`,
 		`from users | aggregate {n = all id}`,
+		`from users | aggregate {n = any id}`,
+		`from users | aggregate {n = concat_array id}`,
 		`from users | aggregate {n = id}`,
 		`from users | group {id} (take 1)`,
 		`from users | group {id} (sort id)`,

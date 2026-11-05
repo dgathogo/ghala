@@ -870,7 +870,7 @@ func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error)
 			out[i] = ir.CallArg{Name: a.Name, Value: r}
 		}
 		return &ir.Call{Func: fn.Name, Args: out, Type: ir.TypeInt}, nil
-	case "std.sum", "std.min", "std.max", "std.average":
+	case "std.sum", "std.min", "std.max", "std.average", "std.count_distinct", "std.stddev":
 		if len(args) != 1 {
 			return nil, fmt.Errorf(
 				"%w: `%s` takes exactly one argument, got %d",
@@ -883,12 +883,15 @@ func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error)
 		if err != nil {
 			return nil, err
 		}
-		// `average` always yields a float; `sum` is an int only over an int
-		// argument and a float otherwise; `min`/`max` keep the argument's type.
+		// `average`/`stddev` always yield a float and `count_distinct` an int;
+		// `sum` is an int only over an int argument and a float otherwise;
+		// `min`/`max` keep the argument's type.
 		typ := exprType(arg)
 		switch fn.Name {
-		case "std.average":
+		case "std.average", "std.stddev":
 			typ = ir.TypeFloat
+		case "std.count_distinct":
+			typ = ir.TypeInt
 		case "std.sum":
 			if typ != ir.TypeInt {
 				typ = ir.TypeFloat
