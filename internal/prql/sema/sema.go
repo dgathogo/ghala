@@ -1075,6 +1075,29 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
+		case "std.coalesce":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) < 2 {
+				return nil, fmt.Errorf(
+					"%w: coalesce takes at least two arguments, got %d",
+					ErrInvalidArgument, len(args),
+				)
+			}
+			// Fold left-associatively onto the `??` operator, which already
+			// short-circuits on null.
+			out := args[0].Value
+			for _, a := range args[1:] {
+				out = &ir.Binary{
+					Op:    token.TokenCoalesce,
+					Left:  out,
+					Right: a.Value,
+					Type:  binaryType(token.TokenCoalesce, out, a.Value),
+				}
+			}
+			return out, nil
 		default:
 			return nil, unimplemented(fn.Name)
 		}
