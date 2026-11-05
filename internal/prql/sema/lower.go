@@ -253,15 +253,20 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 		}
 	}
 
-	return &ir.CreateTableStmt{Name: st.Name, Columns: cols}, nil
+	return &ir.CreateTableStmt{
+		Name:        st.Name,
+		Columns:     cols,
+		IfNotExists: st.IfNotExists,
+	}, nil
 }
 
 func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
 	return &ir.CreateIndexStmt{
-		Name:    st.Name,
-		Table:   st.Table,
-		Columns: st.Columns,
-		Unique:  st.Unique,
+		Name:        st.Name,
+		Table:       st.Table,
+		Columns:     st.Columns,
+		Unique:      st.Unique,
+		IfNotExists: st.IfNotExists,
 	}, nil
 }
 

@@ -1,0 +1,3 @@
+create table if not exists users { id = int primary_key, name = text }
+create index if not exists idx_users_email on users { email }
+create unique index if not exists idx_users_name on users { name }

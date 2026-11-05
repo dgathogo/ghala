@@ -224,6 +224,7 @@ func newTypeStmt(name string, typ ast.TypeExpr, create bool, pos token.Pos) *ast
 }
 
 func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
+	ifNotExists := p.parseIfNotExists()
 	name, err := p.parseIdentName("expected table name")
 	if err != nil {
 		return nil, err
@@ -275,11 +276,34 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 	}
 
 	return &ast.CreateTableStmt{
-		Name:       name,
-		Columns:    columns,
-		PrimaryKey: primaryKey,
-		Position:   pos,
+		Name:        name,
+		Columns:     columns,
+		PrimaryKey:  primaryKey,
+		IfNotExists: ifNotExists,
+		Position:    pos,
 	}, nil
+}
+
+// parseIfNotExists consumes an optional `if not exists` clause, reporting
+// whether it was present. It backtracks when the three-token sequence does not
+// match, so a name that merely starts with `if` is still parsed as a name.
+func (p *Parser) parseIfNotExists() bool {
+	if !isIdentLike(p.cur()) || p.cur().Literal != "if" {
+		return false
+	}
+	save := p.pos
+	p.advance() // consume 'if'
+	if !isIdentLike(p.cur()) || p.cur().Literal != "not" {
+		p.pos = save
+		return false
+	}
+	p.advance() // consume 'not'
+	if !isIdentLike(p.cur()) || p.cur().Literal != "exists" {
+		p.pos = save
+		return false
+	}
+	p.advance() // consume 'exists'
+	return true
 }
 
 // parseTablePrimaryKey parses a table-level `primary key { a, b }` constraint.
@@ -374,6 +398,7 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 }
 
 func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
+	ifNotExists := p.parseIfNotExists()
 	indexName, err := p.parseIdentName("expected index name")
 	if err != nil {
 		return nil, err
@@ -422,10 +447,11 @@ func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {
 	}
 
 	return &ast.CreateIndexStmt{
-		Name:     indexName,
-		Table:    tableName,
-		Columns:  cols,
-		Position: pos,
+		Name:        indexName,
+		Table:       tableName,
+		Columns:     cols,
+		IfNotExists: ifNotExists,
+		Position:    pos,
 	}, nil
 }
 

@@ -143,7 +143,7 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 	case ir.EnumMember:
 		line("EnumMember name=%s value=%d", n.Name, n.Value)
 	case *ir.CreateTableStmt:
-		line("CreateTableStmt name=%s", n.Name)
+		line("CreateTableStmt name=%s if_not_exists=%t", n.Name, n.IfNotExists)
 		for _, c := range n.Columns {
 			child(c)
 		}
@@ -151,8 +151,8 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		line("ColumnDef name=%s type=%s type_name=%s primary_key=%t not_null=%t unique=%t autoincrement=%t",
 			n.Name, n.Type, n.TypeName, n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement)
 	case *ir.CreateIndexStmt:
-		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
-			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))
+		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
+			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)
 	case *ir.DropStmt:
 		line("DropStmt kind=%s name=%s", n.Kind, n.Name)
 	case *ir.InsertStmt:

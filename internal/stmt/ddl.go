@@ -136,6 +136,12 @@ func (e *DDLExecutor) executeCreateType(stmt *prql.CreateTypeStmt) error {
 }
 
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
+	if stmt.IfNotExists {
+		if _, ok := e.Catalog.GetTableByName(stmt.Name); ok {
+			return nil
+		}
+	}
+
 	cols := make([]catalog.ColumnDef, len(stmt.Columns))
 	for i, col := range stmt.Columns {
 		typeID, err := typemap.ToStorage(e.Catalog, col.Type, col.TypeName)
@@ -205,6 +211,12 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 }
 
 func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
+	if stmt.IfNotExists {
+		if _, exists := e.Catalog.GetIndexByName(stmt.Name); exists {
+			return nil
+		}
+	}
+
 	tbl, ok := e.Catalog.GetTableByName(stmt.Table)
 	if !ok {
 		return catalog.ErrTableNotFound

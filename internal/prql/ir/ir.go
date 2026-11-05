@@ -410,18 +410,20 @@ type ColumnDef struct {
 
 // CreateTableStmt is a resolved table declaration.
 type CreateTableStmt struct {
-	Name    string
-	Columns []ColumnDef
+	Name        string
+	Columns     []ColumnDef
+	IfNotExists bool
 }
 
 func (*CreateTableStmt) statementNode() {}
 
 // CreateIndexStmt is a resolved index declaration.
 type CreateIndexStmt struct {
-	Name    string
-	Table   string
-	Columns []string
-	Unique  bool
+	Name        string
+	Table       string
+	Columns     []string
+	Unique      bool
+	IfNotExists bool
 }
 
 func (*CreateIndexStmt) statementNode() {}

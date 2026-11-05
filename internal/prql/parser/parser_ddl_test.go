@@ -163,6 +163,45 @@ func TestParseCreateUniqueIndex(t *testing.T) {
 	}
 }
 
+func TestParseIfNotExists(t *testing.T) {
+	table, err := ParseDDL(`create table if not exists users { id = int }`)
+	if err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	tbl, ok := table.(*ast.CreateTableStmt)
+	if !ok || !tbl.IfNotExists || tbl.Name != "users" {
+		t.Fatalf("got %#v, want a table named users with if_not_exists", table)
+	}
+
+	index, err := ParseDDL(`create index if not exists idx on users { email }`)
+	if err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+	idx, ok := index.(*ast.CreateIndexStmt)
+	if !ok || !idx.IfNotExists || idx.Name != "idx" {
+		t.Fatalf("got %#v, want an index named idx with if_not_exists", index)
+	}
+
+	unique, err := ParseDDL(`create unique index if not exists idx on users { email }`)
+	if err != nil {
+		t.Fatalf("create unique index: %v", err)
+	}
+	uidx, ok := unique.(*ast.CreateIndexStmt)
+	if !ok || !uidx.IfNotExists || !uidx.Unique {
+		t.Fatalf("got %#v, want a unique index with if_not_exists", unique)
+	}
+
+	// A table whose name merely starts with `if` still parses as a name.
+	plain, err := ParseDDL(`create table iffy { id = int }`)
+	if err != nil {
+		t.Fatalf("create table iffy: %v", err)
+	}
+	p, ok := plain.(*ast.CreateTableStmt)
+	if !ok || p.IfNotExists || p.Name != "iffy" {
+		t.Fatalf("got %#v, want a table named iffy without if_not_exists", plain)
+	}
+}
+
 func TestParseDrop(t *testing.T) {
 	// Drop table
 	stmt, err := ParseDDL("drop table users")

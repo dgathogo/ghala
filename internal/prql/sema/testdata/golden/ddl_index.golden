@@ -1,1 +1,1 @@
-CreateIndexStmt name=idx table=users unique=true columns=email
+CreateIndexStmt name=idx table=users unique=true columns=email if_not_exists=false

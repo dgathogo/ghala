@@ -781,6 +781,40 @@ func TestDriver_CompositePrimaryKey(t *testing.T) {
 	}
 }
 
+func TestDriver_CreateIfNotExists(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "if_not_exists.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Re-running the same migration is a no-op.
+	for range 2 {
+		if _, err := db.Exec(
+			`create table if not exists stations { id = int primary_key, name = text }`,
+		); err != nil {
+			t.Fatalf("create table if not exists: %v", err)
+		}
+		if _, err := db.Exec(
+			`create index if not exists idx_stations_name on stations { name }`,
+		); err != nil {
+			t.Fatalf("create index if not exists: %v", err)
+		}
+	}
+
+	// Without the clause, a duplicate create is still an error.
+	if _, err := db.Exec(`create table stations { id = int primary_key }`); err == nil {
+		t.Error("expected an error for a duplicate create table without if not exists")
+	}
+
+	// The table is usable after the idempotent creates.
+	if _, err := db.Exec(`insert stations [ { id = 1, name = "alpha" } ]`); err != nil {
+		t.Fatalf("insert after idempotent create: %v", err)
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

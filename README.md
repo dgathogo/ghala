@@ -292,6 +292,10 @@ create index idx_user_zip on users { location.zip }
 # Multi-column index (composite key); `unique` enforces the tuple
 create unique index idx_playlist_pos on playlist_items { playlist_id, position }
 
+# Idempotent DDL: `if not exists` makes a re-run a no-op
+create table if not exists stations { id = int primary_key, name = text }
+create index if not exists idx_stations_name on stations { name }
+
 # Drops
 drop index idx_user_zip
 drop table users

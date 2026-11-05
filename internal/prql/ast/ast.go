@@ -480,25 +480,29 @@ type ColumnDef struct {
 	AutoIncrement bool
 }
 
-// CreateTableStmt represents `create table Name { col = type …, … }`.
+// CreateTableStmt represents `create table [if not exists] Name { col = type …, … }`.
 type CreateTableStmt struct {
 	Name    string
 	Columns []ColumnDef
 	// PrimaryKey is a table-level `primary key { a, b }` constraint, or nil.
 	PrimaryKey []string
-	Position   token.Pos
+	// IfNotExists makes the statement a no-op when the table already exists.
+	IfNotExists bool
+	Position    token.Pos
 }
 
 func (s *CreateTableStmt) Pos() token.Pos { return s.Position }
 func (s *CreateTableStmt) statementNode() {}
 
-// CreateIndexStmt represents `create index Name on Table [ col1, col2 ]`.
+// CreateIndexStmt represents `create [unique] index [if not exists] Name on Table { col1, col2 }`.
 type CreateIndexStmt struct {
-	Name     string
-	Table    string
-	Columns  []string
-	Unique   bool
-	Position token.Pos
+	Name    string
+	Table   string
+	Columns []string
+	Unique  bool
+	// IfNotExists makes the statement a no-op when the index already exists.
+	IfNotExists bool
+	Position    token.Pos
 }
 
 func (s *CreateIndexStmt) Pos() token.Pos { return s.Position }

@@ -266,7 +266,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case ast.EnumMember:
 		line("EnumMember name=%s value=%d", n.Name, n.Value)
 	case *ast.CreateTableStmt:
-		line("CreateTableStmt name=%s primary_key=%s", n.Name, strings.Join(n.PrimaryKey, ","))
+		line("CreateTableStmt name=%s primary_key=%s if_not_exists=%t",
+			n.Name, strings.Join(n.PrimaryKey, ","), n.IfNotExists)
 		for _, c := range n.Columns {
 			child(c)
 		}
@@ -274,8 +275,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t autoincrement=%t",
 			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement)
 	case *ast.CreateIndexStmt:
-		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
-			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))
+		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
+			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)
 	case *ast.DropTableStmt:
 		line("DropTableStmt name=%s", n.Name)
 	case *ast.DropIndexStmt:

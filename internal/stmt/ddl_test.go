@@ -54,6 +54,48 @@ func TestExecuteCreateType(t *testing.T) {
 	}
 }
 
+func TestExecuteCreateIfNotExists(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	// Table: the first create is real, the second is a no-op.
+	create := compileDDL(t, cat, `create table if not exists users { id = int primary_key, name = text }`)
+	if err := exec.Execute(create); err != nil {
+		t.Fatalf("first create table: %v", err)
+	}
+	if _, ok := cat.GetTableByName("users"); !ok {
+		t.Fatal("expected table users after create")
+	}
+	again := compileDDL(t, cat, `create table if not exists users { id = int primary_key, name = text }`)
+	if err := exec.Execute(again); err != nil {
+		t.Fatalf("second create table (if not exists): %v", err)
+	}
+
+	// Without the clause, a duplicate create is an error.
+	dup := compileDDL(t, cat, `create table users { id = int primary_key }`)
+	if err := exec.Execute(dup); err == nil {
+		t.Error("expected an error for a duplicate create table without if not exists")
+	}
+
+	// Index: the first create is real, the second is a no-op.
+	createIdx := compileDDL(t, cat, `create index if not exists idx_users_name on users { name }`)
+	if err := exec.Execute(createIdx); err != nil {
+		t.Fatalf("first create index: %v", err)
+	}
+	if _, ok := cat.GetIndexByName("idx_users_name"); !ok {
+		t.Fatal("expected index idx_users_name after create")
+	}
+	againIdx := compileDDL(t, cat, `create index if not exists idx_users_name on users { name }`)
+	if err := exec.Execute(againIdx); err != nil {
+		t.Fatalf("second create index (if not exists): %v", err)
+	}
+
+	dupIdx := compileDDL(t, cat, `create index idx_users_name on users { name }`)
+	if err := exec.Execute(dupIdx); err == nil {
+		t.Error("expected an error for a duplicate create index without if not exists")
+	}
+}
+
 func TestExecuteCreateTableWithCustomTypes(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)
