@@ -368,14 +368,14 @@ func (c *conflict) err() error {
 	}
 	if c.batchIdx >= 0 {
 		return fmt.Errorf(
-			"%w: duplicate primary key value %v in insert batch for column %q",
+			"%w: duplicate primary key %v in insert batch for column(s) %q",
 			exec.ErrConstraintViolation,
 			c.val,
 			c.name,
 		)
 	}
 	return fmt.Errorf(
-		"%w: duplicate primary key value %v for column %q",
+		"%w: duplicate primary key %v for column(s) %q",
 		exec.ErrConstraintViolation,
 		c.val,
 		c.name,
@@ -442,34 +442,98 @@ func (e *DMLExecutor) findConflict(
 
 // findPrimaryKeyConflict reports the first primary-key collision for the
 // proposed row, checking committed/staged rows and then prior rows in the same
-// batch. It returns nil when the row is free to insert.
+// batch. A composite key collides only when every primary-key column matches.
+// It returns nil when the row is free to insert.
 func (e *DMLExecutor) findPrimaryKeyConflict(
 	view table.View,
 	newRows [][]any,
 	row []any,
 ) (*conflict, error) {
 	metas := view.ColumnMeta()
-	for i, colName := range view.Schema() {
-		if i >= len(metas) || !metas[i].IsPrimary {
-			continue
+	schema := view.Schema()
+	var pkIdx []int
+	for i := range schema {
+		if i < len(metas) && metas[i].IsPrimary {
+			pkIdx = append(pkIdx, i)
 		}
-		val := row[i]
+	}
+	if len(pkIdx) == 0 {
+		return nil, nil
+	}
 
-		matchID, found, err := e.scanForKey(view, i, val)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			return &conflict{existingRowID: matchID, batchIdx: -1, name: colName, val: val}, nil
-		}
+	name, val := describeKey(schema, row, pkIdx)
 
-		for j, priorRow := range newRows {
-			if i < len(priorRow) && exec.CompareValues(priorRow[i], val) == 0 {
-				return &conflict{batchIdx: j, name: colName, val: val}, nil
-			}
+	matchID, found, err := e.scanForKeys(view, pkIdx, row)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return &conflict{existingRowID: matchID, batchIdx: -1, name: name, val: val}, nil
+	}
+
+	for j, priorRow := range newRows {
+		if keysEqual(priorRow, row, pkIdx) {
+			return &conflict{batchIdx: j, name: name, val: val}, nil
 		}
 	}
 	return nil, nil
+}
+
+// describeKey names the primary-key columns and formats the proposed row's key
+// for the constraint-violation message.
+func describeKey(schema []string, row []any, pkIdx []int) (string, any) {
+	if len(pkIdx) == 1 {
+		i := pkIdx[0]
+		var val any
+		if i < len(row) {
+			val = row[i]
+		}
+		return schema[i], val
+	}
+	names := make([]string, len(pkIdx))
+	parts := make([]string, len(pkIdx))
+	for k, i := range pkIdx {
+		names[k] = schema[i]
+		if i < len(row) {
+			parts[k] = fmt.Sprintf("%v", row[i])
+		}
+	}
+	return strings.Join(names, ", "), "(" + strings.Join(parts, ", ") + ")"
+}
+
+// keysEqual reports whether every pkIdx column of a and b compare equal.
+func keysEqual(a, b []any, pkIdx []int) bool {
+	for _, i := range pkIdx {
+		if i >= len(a) || i >= len(b) {
+			return false
+		}
+		if exec.CompareValues(a[i], b[i]) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// scanForKeys scans the merged view for a row whose pkIdx columns all equal the
+// proposed row's, returning the matching RowID.
+func (e *DMLExecutor) scanForKeys(view table.View, pkIdx []int, row []any) (page.RowID, bool, error) {
+	iter, err := view.Scan()
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		er, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			return 0, false, nil
+		}
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if keysEqual(er.Values, row, pkIdx) {
+			return er.RowID, true, nil
+		}
+	}
 }
 
 // findUniqueIndexConflict reports the first collision for the proposed row
@@ -516,28 +580,6 @@ func (e *DMLExecutor) findUniqueIndexConflict(
 		}
 	}
 	return nil, nil
-}
-
-// scanForKey scans the merged view for a row whose column i equals val,
-// returning the matching RowID.
-func (e *DMLExecutor) scanForKey(view table.View, i int, val any) (page.RowID, bool, error) {
-	iter, err := view.Scan()
-	if err != nil {
-		return 0, false, err
-	}
-	defer func() { _ = iter.Close() }()
-	for {
-		er, rerr := iter.Next()
-		if errors.Is(rerr, io.EOF) {
-			return 0, false, nil
-		}
-		if rerr != nil {
-			return 0, false, rerr
-		}
-		if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
-			return er.RowID, true, nil
-		}
-	}
 }
 
 // indexKeyFor resolves and encodes the index key a single-column index sees for

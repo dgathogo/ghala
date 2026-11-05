@@ -748,6 +748,39 @@ func TestDriver_AutoIncrement(t *testing.T) {
 	}
 }
 
+// TestDriver_CompositePrimaryKey exercises a table-level composite primary key
+// end-to-end: a full-key collision is rejected, a partial-key row is not.
+func TestDriver_CompositePrimaryKey(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "composite_pk.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(
+		`create table station_tags { stationuuid = text, tag = text, primary key {stationuuid, tag} }`,
+	); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	if _, err := db.Exec(`insert station_tags [ { stationuuid: "s1", tag: "jazz" } ]`); err != nil {
+		t.Fatalf("seed insert error: %v", err)
+	}
+
+	// A partial-key row is a distinct key.
+	if _, err := db.Exec(`insert station_tags [ { stationuuid: "s1", tag: "rock" } ]`); err != nil {
+		t.Fatalf("partial-key insert error: %v", err)
+	}
+
+	// A full-key collision is rejected.
+	if _, err := db.Exec(
+		`insert station_tags [ { stationuuid: "s1", tag: "jazz" } ]`,
+	); !errors.Is(err, engine.ErrConstraintViolation) {
+		t.Fatalf("full-key insert err = %v, want ErrConstraintViolation", err)
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

@@ -266,7 +266,7 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case ast.EnumMember:
 		line("EnumMember name=%s value=%d", n.Name, n.Value)
 	case *ast.CreateTableStmt:
-		line("CreateTableStmt name=%s", n.Name)
+		line("CreateTableStmt name=%s primary_key=%s", n.Name, strings.Join(n.PrimaryKey, ","))
 		for _, c := range n.Columns {
 			child(c)
 		}

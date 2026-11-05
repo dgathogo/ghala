@@ -464,6 +464,57 @@ func TestDMLExecute_AutoIncrement(t *testing.T) {
 	}
 }
 
+// TestDMLExecute_CompositePrimaryKey confirms that a composite primary key
+// collides only when every key column matches.
+func TestDMLExecute_CompositePrimaryKey(t *testing.T) {
+	tableData := newSeededTable(t,
+		[]string{"stationuuid", "tag"},
+		[]table.ColumnMeta{
+			{Name: "stationuuid", TypeID: encoding.TypeVarchar, IsPrimary: true},
+			{Name: "tag", TypeID: encoding.TypeVarchar, IsPrimary: true},
+		},
+		[][]any{{"s1", "jazz"}},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"station_tags": tableData}}
+	dml, ws := stagedDML(provider)
+
+	// A row sharing only one key column is not a conflict.
+	partial := &prql.InsertStmt{
+		Table:   "station_tags",
+		Columns: []string{"stationuuid", "tag"},
+		Rows: [][]prql.Expr{
+			{
+				&prql.Literal{Value: "s1", Type: prql.TypeText},
+				&prql.Literal{Value: "rock", Type: prql.TypeText},
+			},
+		},
+	}
+	if _, err := dml.Execute(partial); err != nil {
+		t.Fatalf("partial-key insert: %v", err)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := tableData.RowCount(); got != 2 {
+		t.Fatalf("rows = %d, want 2", got)
+	}
+
+	// A row matching both key columns is a conflict.
+	dup := &prql.InsertStmt{
+		Table:   "station_tags",
+		Columns: []string{"stationuuid", "tag"},
+		Rows: [][]prql.Expr{
+			{
+				&prql.Literal{Value: "s1", Type: prql.TypeText},
+				&prql.Literal{Value: "jazz", Type: prql.TypeText},
+			},
+		},
+	}
+	if _, err := dml.Execute(dup); !errors.Is(err, exec.ErrConstraintViolation) {
+		t.Fatalf("full-key insert err = %v, want ErrConstraintViolation", err)
+	}
+}
+
 // TestDMLExecute_UndeclaredCompositeLeafRejected confirms that if an undeclared
 // composite leaf reaches the executor, it returns ErrUnknownField rather than
 // silently swallowing it.

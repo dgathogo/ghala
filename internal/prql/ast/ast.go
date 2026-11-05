@@ -482,9 +482,11 @@ type ColumnDef struct {
 
 // CreateTableStmt represents `create table Name { col = type …, … }`.
 type CreateTableStmt struct {
-	Name     string
-	Columns  []ColumnDef
-	Position token.Pos
+	Name    string
+	Columns []ColumnDef
+	// PrimaryKey is a table-level `primary key { a, b }` constraint, or nil.
+	PrimaryKey []string
+	Position   token.Pos
 }
 
 func (s *CreateTableStmt) Pos() token.Pos { return s.Position }

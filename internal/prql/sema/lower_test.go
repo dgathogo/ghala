@@ -111,6 +111,34 @@ func TestLowerCreateTableAutoIncrement(t *testing.T) {
 	}
 }
 
+// TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
+// constraint: it folds into the named columns and validates them.
+func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
+	out, ok := lower(
+		t,
+		`create table station_tags { stationuuid = text, tag = text, primary key {stationuuid, tag} }`,
+	).(*ir.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateTableStmt", out)
+	}
+	if !out.Columns[0].PrimaryKey || !out.Columns[1].PrimaryKey {
+		t.Fatalf("columns = %#v, want both primary", out.Columns)
+	}
+
+	for _, query := range []string{
+		`create table t { a = text, primary key {b} }`,
+		`create table t { a = text primary_key, primary key {a} }`,
+	} {
+		stmt, err := parser.ParseStatement(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		if _, err := LowerStatement(stmt, usersProvider()); err == nil {
+			t.Errorf("lower %q: expected error, got nil", query)
+		}
+	}
+}
+
 func TestLowerStatementCreateIndex(t *testing.T) {
 	out, ok := lower(t, `create unique index idx on users { email }`).(*ir.CreateIndexStmt)
 	if !ok {

@@ -235,6 +235,7 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 	p.advance() // consume '{'
 
 	var columns []ast.ColumnDef
+	var primaryKey []string
 	for {
 		if p.cur().Type == token.TokenRBrace {
 			p.advance()
@@ -244,11 +245,20 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in table definition"}
 		}
 
-		col, err := p.parseColumnDef()
-		if err != nil {
-			return nil, err
+		if isIdentLike(p.cur()) && p.cur().Literal == "primary" &&
+			isIdentLike(p.peek()) && p.peek().Literal == "key" {
+			pk, err := p.parseTablePrimaryKey()
+			if err != nil {
+				return nil, err
+			}
+			primaryKey = pk
+		} else {
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return nil, err
+			}
+			columns = append(columns, col)
 		}
-		columns = append(columns, col)
 
 		if p.cur().Type == token.TokenComma {
 			p.advance()
@@ -264,7 +274,57 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 		}
 	}
 
-	return &ast.CreateTableStmt{Name: name, Columns: columns, Position: pos}, nil
+	return &ast.CreateTableStmt{
+		Name:       name,
+		Columns:    columns,
+		PrimaryKey: primaryKey,
+		Position:   pos,
+	}, nil
+}
+
+// parseTablePrimaryKey parses a table-level `primary key { a, b }` constraint.
+func (p *Parser) parseTablePrimaryKey() ([]string, error) {
+	p.advance() // consume 'primary'
+	p.advance() // consume 'key'
+
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' after 'primary key'"}
+	}
+	p.advance() // consume '{'
+
+	var cols []string
+	for {
+		if p.cur().Type == token.TokenRBrace {
+			p.advance()
+			break
+		}
+		if p.cur().Type == token.TokenEOF {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in primary key"}
+		}
+
+		colName, err := p.parseDottedIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		cols = append(cols, colName)
+
+		if p.cur().Type == token.TokenComma {
+			p.advance()
+			continue
+		}
+		if p.cur().Type == token.TokenRBrace {
+			p.advance()
+			break
+		}
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected ',' or '}' in primary key column list",
+		}
+	}
+	if len(cols) == 0 {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "primary key requires at least one column"}
+	}
+	return cols, nil
 }
 
 func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {

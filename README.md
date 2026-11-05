@@ -273,6 +273,13 @@ create table playlists {
   name = text not_null
 }
 
+# Composite primary key
+create table station_tags {
+  stationuuid = text not_null,
+  tag = text not_null,
+  primary key {stationuuid, tag}
+}
+
 # Secondary Index
 create index idx_user_zip on users { location.zip }
 

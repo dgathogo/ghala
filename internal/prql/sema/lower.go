@@ -191,27 +191,14 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 
 func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 	cols := make([]ir.ColumnDef, len(st.Columns))
+	types := make([]ir.Type, len(st.Columns))
+	byName := make(map[string]int, len(st.Columns))
 	for i, c := range st.Columns {
 		typ, typeName, err := columnTypeName(c.Name, c.Type)
 		if err != nil {
 			return nil, err
 		}
-		if c.AutoIncrement {
-			if !c.PrimaryKey {
-				return nil, fmt.Errorf(
-					"%w: autoincrement column %q must be a primary key",
-					ErrInvalidArgument,
-					c.Name,
-				)
-			}
-			if typ != ir.TypeInt {
-				return nil, fmt.Errorf(
-					"%w: autoincrement column %q must be an int",
-					ErrInvalidArgument,
-					c.Name,
-				)
-			}
-		}
+		types[i] = typ
 		cols[i] = ir.ColumnDef{
 			Name:          c.Name,
 			Type:          typ,
@@ -221,7 +208,51 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 			Unique:        c.Unique,
 			AutoIncrement: c.AutoIncrement,
 		}
+		byName[strings.ToLower(c.Name)] = i
 	}
+
+	// Fold a table-level `primary key { … }` into the named columns; the
+	// executor and catalog see only per-column primary-key flags.
+	for _, name := range st.PrimaryKey {
+		idx, ok := byName[strings.ToLower(name)]
+		if !ok {
+			return nil, fmt.Errorf(
+				"%w: primary key column %q not found in table %q",
+				ErrColumnNotFound,
+				name,
+				st.Name,
+			)
+		}
+		if cols[idx].PrimaryKey {
+			return nil, fmt.Errorf(
+				"%w: column %q is both a column and table primary key",
+				ErrInvalidArgument,
+				name,
+			)
+		}
+		cols[idx].PrimaryKey = true
+	}
+
+	for i := range cols {
+		if !cols[i].AutoIncrement {
+			continue
+		}
+		if !cols[i].PrimaryKey {
+			return nil, fmt.Errorf(
+				"%w: autoincrement column %q must be a primary key",
+				ErrInvalidArgument,
+				cols[i].Name,
+			)
+		}
+		if types[i] != ir.TypeInt {
+			return nil, fmt.Errorf(
+				"%w: autoincrement column %q must be an int",
+				ErrInvalidArgument,
+				cols[i].Name,
+			)
+		}
+	}
+
 	return &ir.CreateTableStmt{Name: st.Name, Columns: cols}, nil
 }
 
