@@ -250,6 +250,7 @@ func restoreUserTables(
 				col.TypeID,
 				col.IsNullable,
 				col.IsPrimary,
+				col.IsAutoIncrement,
 			)
 		}
 		userTbl := table.NewTableWithMeta(colNames, colMetas)

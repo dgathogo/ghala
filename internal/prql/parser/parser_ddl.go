@@ -302,6 +302,9 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 		case "unique":
 			col.Unique = true
 			p.advance()
+		case "autoincrement":
+			col.AutoIncrement = true
+			p.advance()
 		default:
 			return col, nil
 		}

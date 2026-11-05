@@ -284,15 +284,16 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		cat.arena = append(cat.arena, parsed.name...)
 
 		cat.columns = append(cat.columns, ColumnSchema{
-			TableID:     parsed.tableID,
-			ColumnID:    parsed.columnID,
-			NameOffset:  cNameOffset,
-			NameLen:     cNameLen,
-			TypeID:      parsed.typeID,
-			IsNullable:  parsed.nullable,
-			IsPrimary:   parsed.isPrimary,
-			IsUnique:    parsed.isUnique,
-			FieldOffset: parsed.fieldOffset,
+			TableID:         parsed.tableID,
+			ColumnID:        parsed.columnID,
+			NameOffset:      cNameOffset,
+			NameLen:         cNameLen,
+			TypeID:          parsed.typeID,
+			IsNullable:      parsed.nullable,
+			IsPrimary:       parsed.isPrimary,
+			IsUnique:        parsed.isUnique,
+			IsAutoIncrement: parsed.isAutoIncrement,
+			FieldOffset:     parsed.fieldOffset,
 		})
 	}
 
@@ -577,25 +578,27 @@ const (
 	sysTypeKindComposite byte = 1
 	sysTypeKindTombstone byte = 2
 
-	sysColFlagNullable byte = 1 << 0
-	sysColFlagPrimary  byte = 1 << 1
-	sysColFlagUnique   byte = 1 << 2
+	sysColFlagNullable      byte = 1 << 0
+	sysColFlagPrimary       byte = 1 << 1
+	sysColFlagUnique        byte = 1 << 2
+	sysColFlagAutoIncrement byte = 1 << 3
 )
 
 // sysColumnRowV2 is the neutral decode form of a v2 sys_columns row.
 type sysColumnRowV2 struct {
-	kind        byte
-	tableID     uint32
-	columnID    uint16
-	parentID    uint16
-	typeID      encoding.TypeID
-	nullable    bool
-	isPrimary   bool
-	isUnique    bool
-	fieldOffset uint16
-	path        []FieldID
-	ordinal     uint16
-	name        []byte
+	kind            byte
+	tableID         uint32
+	columnID        uint16
+	parentID        uint16
+	typeID          encoding.TypeID
+	nullable        bool
+	isPrimary       bool
+	isUnique        bool
+	isAutoIncrement bool
+	fieldOffset     uint16
+	path            []FieldID
+	ordinal         uint16
+	name            []byte
 }
 
 // encodeSysColumnRowV2 serializes a logical column row.
@@ -625,6 +628,9 @@ func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) []byte {
 	}
 	if col.IsUnique {
 		flags |= sysColFlagUnique
+	}
+	if col.IsAutoIncrement {
+		flags |= sysColFlagAutoIncrement
 	}
 	buf[12] = flags
 	binary.LittleEndian.PutUint16(buf[13:15], col.FieldOffset)
@@ -688,6 +694,7 @@ func decodeSysColumnRowV2(row []byte) (sysColumnRowV2, error) {
 	parsed.nullable = flags&sysColFlagNullable != 0
 	parsed.isPrimary = flags&sysColFlagPrimary != 0
 	parsed.isUnique = flags&sysColFlagUnique != 0
+	parsed.isAutoIncrement = flags&sysColFlagAutoIncrement != 0
 	parsed.fieldOffset = binary.LittleEndian.Uint16(row[13:15])
 	pathLen := int(row[15])
 	parsed.ordinal = binary.LittleEndian.Uint16(row[16:18])

@@ -271,8 +271,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			child(c)
 		}
 	case ast.ColumnDef:
-		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t",
-			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique)
+		line("ColumnDef name=%s type=%s primary_key=%t not_null=%t unique=%t autoincrement=%t",
+			n.Name, n.Type.String(), n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement)
 	case *ast.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))

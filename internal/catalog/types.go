@@ -165,15 +165,16 @@ type TableSchema struct {
 
 // ColumnSchema defines a column's metadata using offsets into the string arena.
 type ColumnSchema struct {
-	TableID     uint32
-	ColumnID    uint16
-	NameOffset  uint32          // Byte offset into the global string arena
-	NameLen     uint16          // Length of column name in bytes
-	TypeID      encoding.TypeID // Data type identifier
-	IsNullable  bool            // Whether NULL values are permitted
-	IsPrimary   bool            // Primary key column
-	IsUnique    bool            // Unique constraint column
-	FieldOffset uint16          // Byte offset in physical fixed tuple or slot index
+	TableID         uint32
+	ColumnID        uint16
+	NameOffset      uint32          // Byte offset into the global string arena
+	NameLen         uint16          // Length of column name in bytes
+	TypeID          encoding.TypeID // Data type identifier
+	IsNullable      bool            // Whether NULL values are permitted
+	IsPrimary       bool            // Primary key column
+	IsUnique        bool            // Unique constraint column
+	IsAutoIncrement bool            // Identity column: the engine generates its value
+	FieldOffset     uint16          // Byte offset in physical fixed tuple or slot index
 }
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
@@ -190,9 +191,10 @@ type IndexSchema struct {
 
 // ColumnDef is used by callers to define new columns when creating a table.
 type ColumnDef struct {
-	Name       string
-	TypeID     encoding.TypeID
-	IsNullable bool
-	IsPrimary  bool
-	IsUnique   bool
+	Name          string
+	TypeID        encoding.TypeID
+	IsNullable    bool
+	IsPrimary     bool
+	IsUnique      bool
+	AutoIncrement bool
 }

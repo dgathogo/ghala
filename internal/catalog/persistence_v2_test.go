@@ -167,7 +167,7 @@ func TestPersistenceV2_ConstraintFlags(t *testing.T) {
 
 	c := NewCatalog()
 	if _, err := c.AddTable("users", 10, []ColumnDef{
-		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false, IsPrimary: true, IsUnique: true},
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false, IsPrimary: true, IsUnique: true, AutoIncrement: true},
 		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: false, IsUnique: true},
 		{Name: "bio", TypeID: encoding.TypeVarchar, IsNullable: true},
 	}); err != nil {
@@ -190,7 +190,7 @@ func TestPersistenceV2_ConstraintFlags(t *testing.T) {
 		t.Fatalf("expected 3 columns, got %d", len(cols))
 	}
 
-	if !cols[0].IsPrimary || !cols[0].IsUnique || cols[0].IsNullable {
+	if !cols[0].IsPrimary || !cols[0].IsUnique || cols[0].IsNullable || !cols[0].IsAutoIncrement {
 		t.Errorf("id column flags wrong: %+v", cols[0])
 	}
 	if cols[1].IsPrimary || !cols[1].IsUnique || cols[1].IsNullable {

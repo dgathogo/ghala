@@ -192,6 +192,12 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 		}
 
+		// Fill any omitted identity column before validation, so the generated
+		// value satisfies the primary-key/not-null checks.
+		if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
+			return 0, err
+		}
+
 		// Enforce schema constraints and type validation if column metadata is configured.
 		for i, colName := range view.Schema() {
 			var meta table.ColumnMeta
@@ -252,6 +258,58 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 	return int64(len(newRows)) + updated, nil
+}
+
+// fillAutoIncrement assigns the next value to every omitted auto-increment
+// column in the proposed row, derived from the current maximum so the value
+// never collides with an existing or pending row.
+func (e *DMLExecutor) fillAutoIncrement(view table.View, newRows [][]any, row []any) error {
+	metas := view.ColumnMeta()
+	for i := range view.Schema() {
+		if i >= len(metas) || !metas[i].IsAutoIncrement || row[i] != nil {
+			continue
+		}
+		next, err := e.nextAutoIncrement(view, newRows, i)
+		if err != nil {
+			return err
+		}
+		row[i] = next
+	}
+	return nil
+}
+
+// nextAutoIncrement returns one past the maximum value of column i across the
+// merged view and the pending batch.
+func (e *DMLExecutor) nextAutoIncrement(view table.View, newRows [][]any, i int) (int64, error) {
+	var max int64
+	iter, err := view.Scan()
+	if err != nil {
+		return 0, err
+	}
+	for {
+		er, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = iter.Close()
+			return 0, rerr
+		}
+		if i < len(er.Values) {
+			if n, ok := er.Values[i].(int64); ok && n > max {
+				max = n
+			}
+		}
+	}
+	_ = iter.Close()
+	for _, priorRow := range newRows {
+		if i < len(priorRow) {
+			if n, ok := priorRow[i].(int64); ok && n > max {
+				max = n
+			}
+		}
+	}
+	return max + 1, nil
 }
 
 // conflict describes a uniqueness collision detected while staging an insert.

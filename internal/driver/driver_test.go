@@ -691,6 +691,55 @@ func TestDriver_InsertOnConflictUniqueIndex(t *testing.T) {
 	}
 }
 
+// TestDriver_AutoIncrement exercises an identity column end-to-end: an insert
+// that omits the column gets a generated, increasing value.
+func TestDriver_AutoIncrement(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "autoincrement.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(
+		`create table playlists { id = int primary_key autoincrement, name = text not_null }`,
+	); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	inserts := []string{
+		`insert playlists [ { name: "first" } ]`,
+		`insert playlists [ { name: "second" } ]`,
+	}
+	for _, q := range inserts {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("insert error: %v", err)
+		}
+	}
+
+	rows, err := db.Query(`from playlists | sort {id}`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows err: %v", err)
+	}
+	if len(ids) != 2 || ids[0] != 1 || ids[1] != 2 {
+		t.Fatalf("generated ids = %v, want [1 2]", ids)
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

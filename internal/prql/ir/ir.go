@@ -394,12 +394,13 @@ func (*CreateEnumStmt) statementNode() {}
 // as written (e.g. "int", "UserRole"); the backend maps it to a concrete
 // storage type.
 type ColumnDef struct {
-	Name       string
-	Type       Type
-	TypeName   string
-	PrimaryKey bool
-	NotNull    bool
-	Unique     bool
+	Name          string
+	Type          Type
+	TypeName      string
+	PrimaryKey    bool
+	NotNull       bool
+	Unique        bool
+	AutoIncrement bool
 }
 
 // CreateTableStmt is a resolved table declaration.

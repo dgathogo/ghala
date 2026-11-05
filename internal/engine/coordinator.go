@@ -342,6 +342,7 @@ func (db *Database) executeSingleStmt(
 				typeID,
 				!col.NotNull && !col.PrimaryKey,
 				col.PrimaryKey,
+				col.AutoIncrement,
 			)
 		}
 		newTable := table.NewTableWithMeta(cols, colMetas)

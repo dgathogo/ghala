@@ -1,6 +1,6 @@
 CreateTableStmt name=users
-  ColumnDef name=id type=uuid primary_key=true not_null=false unique=false
-  ColumnDef name=name type=text primary_key=false not_null=true unique=false
-  ColumnDef name=email type=text primary_key=false not_null=false unique=true
-  ColumnDef name=role type=userrole primary_key=false not_null=false unique=false
-  ColumnDef name=location type=address primary_key=false not_null=false unique=false
+  ColumnDef name=id type=uuid primary_key=true not_null=false unique=false autoincrement=false
+  ColumnDef name=name type=text primary_key=false not_null=true unique=false autoincrement=false
+  ColumnDef name=email type=text primary_key=false not_null=false unique=true autoincrement=false
+  ColumnDef name=role type=userrole primary_key=false not_null=false unique=false autoincrement=false
+  ColumnDef name=location type=address primary_key=false not_null=false unique=false autoincrement=false

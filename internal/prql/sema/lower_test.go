@@ -83,6 +83,34 @@ func TestLowerStatementCreateTable(t *testing.T) {
 	}
 }
 
+// TestLowerCreateTableAutoIncrement covers the autoincrement attribute: it
+// lowers on an int primary key and is rejected otherwise.
+func TestLowerCreateTableAutoIncrement(t *testing.T) {
+	out, ok := lower(
+		t,
+		`create table playlists { id = int primary_key autoincrement, name = text }`,
+	).(*ir.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.CreateTableStmt", out)
+	}
+	if !out.Columns[0].AutoIncrement {
+		t.Errorf("column 0 = %#v, want autoincrement", out.Columns[0])
+	}
+
+	for _, query := range []string{
+		`create table playlists { id = int autoincrement }`,
+		`create table playlists { id = text primary_key autoincrement }`,
+	} {
+		stmt, err := parser.ParseStatement(query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", query, err)
+		}
+		if _, err := LowerStatement(stmt, usersProvider()); err == nil {
+			t.Errorf("lower %q: expected error, got nil", query)
+		}
+	}
+}
+
 func TestLowerStatementCreateIndex(t *testing.T) {
 	out, ok := lower(t, `create unique index idx on users { email }`).(*ir.CreateIndexStmt)
 	if !ok {

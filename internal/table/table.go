@@ -28,6 +28,9 @@ type ColumnMeta struct {
 	TypeID     encoding.TypeID
 	IsNullable bool
 	IsPrimary  bool
+	// IsAutoIncrement marks an identity column: an insert that omits it has
+	// the engine generate the next value.
+	IsAutoIncrement bool
 	// EnumValues lists the member labels in declaration order (the physical
 	// value index ordering used for validation and display).
 	EnumValues []string
@@ -57,7 +60,7 @@ func MetaFromCatalog(
 	cat *catalog.Catalog,
 	name string,
 	typeID encoding.TypeID,
-	isNullable, isPrimary bool,
+	isNullable, isPrimary, isAutoIncrement bool,
 ) ColumnMeta {
 	var enumValues []string
 	var enumMemberValues []int16
@@ -79,6 +82,7 @@ func MetaFromCatalog(
 		TypeID:           typeID,
 		IsNullable:       isNullable,
 		IsPrimary:        isPrimary,
+		IsAutoIncrement:  isAutoIncrement,
 		EnumValues:       enumValues,
 		EnumMemberValues: enumMemberValues,
 		CompositeFields:  compFields,

@@ -148,8 +148,8 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 			child(c)
 		}
 	case ir.ColumnDef:
-		line("ColumnDef name=%s type=%s type_name=%s primary_key=%t not_null=%t unique=%t",
-			n.Name, n.Type, n.TypeName, n.PrimaryKey, n.NotNull, n.Unique)
+		line("ColumnDef name=%s type=%s type_name=%s primary_key=%t not_null=%t unique=%t autoincrement=%t",
+			n.Name, n.Type, n.TypeName, n.PrimaryKey, n.NotNull, n.Unique, n.AutoIncrement)
 	case *ir.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","))

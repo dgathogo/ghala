@@ -472,11 +472,12 @@ func (s *CreateTypeStmt) statementNode() {}
 
 // ColumnDef represents a column definition in a table.
 type ColumnDef struct {
-	Name       string
-	Type       TypeExpr
-	PrimaryKey bool
-	NotNull    bool
-	Unique     bool
+	Name          string
+	Type          TypeExpr
+	PrimaryKey    bool
+	NotNull       bool
+	Unique        bool
+	AutoIncrement bool
 }
 
 // CreateTableStmt represents `create table Name { col = type …, … }`.

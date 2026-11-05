@@ -249,15 +249,16 @@ func (c *Catalog) addInternalTable(
 		c.arena = append(c.arena, col.Name...)
 
 		c.columns = append(c.columns, ColumnSchema{
-			TableID:     tableID,
-			ColumnID:    cColID,
-			NameOffset:  cNameOffset,
-			NameLen:     cNameLen,
-			TypeID:      col.TypeID,
-			IsNullable:  col.IsNullable,
-			IsPrimary:   col.IsPrimary,
-			IsUnique:    col.IsUnique,
-			FieldOffset: fieldOffset,
+			TableID:         tableID,
+			ColumnID:        cColID,
+			NameOffset:      cNameOffset,
+			NameLen:         cNameLen,
+			TypeID:          col.TypeID,
+			IsNullable:      col.IsNullable,
+			IsPrimary:       col.IsPrimary,
+			IsUnique:        col.IsUnique,
+			IsAutoIncrement: col.AutoIncrement,
+			FieldOffset:     fieldOffset,
 		})
 		fieldOffset += typeSize(col.TypeID)
 	}

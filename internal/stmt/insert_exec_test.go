@@ -419,6 +419,51 @@ func TestDMLExecute_InsertOnConflictUniqueIndex(t *testing.T) {
 	}
 }
 
+// TestDMLExecute_AutoIncrement confirms that an omitted identity column is
+// filled with one past the current maximum, across existing and pending rows.
+func TestDMLExecute_AutoIncrement(t *testing.T) {
+	tableData := newSeededTable(t,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true, IsAutoIncrement: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+		[][]any{{int64(5), "existing"}},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+	dml, ws := stagedDML(provider)
+
+	stmt := &prql.InsertStmt{
+		Table:   "users",
+		Columns: []string{"name"},
+		Rows: [][]prql.Expr{
+			{&prql.Literal{Value: "a", Type: prql.TypeText}},
+			{&prql.Literal{Value: "b", Type: prql.TypeText}},
+		},
+	}
+
+	n, err := dml.Execute(stmt)
+	if err != nil {
+		t.Fatalf("dml.Execute: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("affected = %d, want 2", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	rows, err := table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	if rows[1].Values[0] != int64(6) || rows[2].Values[0] != int64(7) {
+		t.Fatalf("generated ids = %v, %v; want 6, 7", rows[1].Values[0], rows[2].Values[0])
+	}
+}
+
 // TestDMLExecute_UndeclaredCompositeLeafRejected confirms that if an undeclared
 // composite leaf reaches the executor, it returns ErrUnknownField rather than
 // silently swallowing it.

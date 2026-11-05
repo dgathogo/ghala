@@ -266,6 +266,12 @@ create table users {
   created_at = timestamp
 }
 
+# Identity column: an insert that omits `id` gets the next value generated
+create table playlists {
+  id = int primary_key autoincrement,
+  name = text not_null
+}
+
 # Secondary Index
 create index idx_user_zip on users { location.zip }
 

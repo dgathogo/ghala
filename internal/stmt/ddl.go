@@ -143,10 +143,11 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			return err
 		}
 		cols[i] = catalog.ColumnDef{
-			Name:       col.Name,
-			TypeID:     typeID,
-			IsNullable: !col.NotNull,
-			IsPrimary:  col.PrimaryKey,
+			Name:          col.Name,
+			TypeID:        typeID,
+			IsNullable:    !col.NotNull,
+			IsPrimary:     col.PrimaryKey,
+			AutoIncrement: col.AutoIncrement,
 		}
 	}
 

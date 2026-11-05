@@ -196,13 +196,30 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
+		if c.AutoIncrement {
+			if !c.PrimaryKey {
+				return nil, fmt.Errorf(
+					"%w: autoincrement column %q must be a primary key",
+					ErrInvalidArgument,
+					c.Name,
+				)
+			}
+			if typ != ir.TypeInt {
+				return nil, fmt.Errorf(
+					"%w: autoincrement column %q must be an int",
+					ErrInvalidArgument,
+					c.Name,
+				)
+			}
+		}
 		cols[i] = ir.ColumnDef{
-			Name:       c.Name,
-			Type:       typ,
-			TypeName:   typeName,
-			PrimaryKey: c.PrimaryKey,
-			NotNull:    c.NotNull,
-			Unique:     c.Unique,
+			Name:          c.Name,
+			Type:          typ,
+			TypeName:      typeName,
+			PrimaryKey:    c.PrimaryKey,
+			NotNull:       c.NotNull,
+			Unique:        c.Unique,
+			AutoIncrement: c.AutoIncrement,
 		}
 	}
 	return &ir.CreateTableStmt{Name: st.Name, Columns: cols}, nil
