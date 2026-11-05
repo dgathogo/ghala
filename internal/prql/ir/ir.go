@@ -467,9 +467,13 @@ func (*DropStmt) statementNode() {}
 // is the expression for Columns[j]; a nil entry means the field was omitted for
 // that row.
 type InsertStmt struct {
-	Table    string
-	Columns  []string
-	Rows     [][]Expr
+	Table   string
+	Columns []string
+	Rows    [][]Expr
+	// Source is the pipeline whose rows are inserted (`from … | insert t`), or
+	// nil for a row-literal insert. When set, Columns are the pipeline's output
+	// columns and Rows is nil.
+	Source   *Pipeline
 	Conflict *ConflictClause
 }
 

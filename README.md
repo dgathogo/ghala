@@ -347,6 +347,11 @@ from users | filter id == $1 | update { status = "inactive" }
 
 # Pipeline-driven Delete
 from users | filter id == $1 | delete
+
+# INSERT … SELECT: the pipeline's output columns map to the target's columns
+# by name. A conflict clause is supported here too.
+from stations | filter country == "US" | select { id, name } | insert favorites
+from src | insert dst on conflict do nothing
 ```
 
 ### Administrative Statements

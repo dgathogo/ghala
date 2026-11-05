@@ -322,6 +322,25 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 	}
 
 	s := &scope{provider: provider}
+
+	// `from … | insert target`: the pipeline's output columns are the target
+	// columns, positionally.
+	if st.Source != nil {
+		src, err := resolvePipelineCalls(st.Source.Calls, provider)
+		if err != nil {
+			return nil, err
+		}
+		columns := make([]string, len(src.Columns))
+		for i, c := range src.Columns {
+			columns[i] = c.Name
+		}
+		out := &ir.InsertStmt{Table: st.Table, Columns: columns, Source: src}
+		if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
 	resolved := make([]map[string]ir.Expr, len(st.Rows))
 	seen := make(map[string]bool, 8)
 	columns := make([]string, 0, 8)
@@ -358,32 +377,47 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 	}
 
 	out := &ir.InsertStmt{Table: st.Table, Columns: columns, Rows: rows}
-	if st.Conflict != nil {
-		if tableCols != nil {
-			if err := validateConflictTarget(st.Conflict.Target, tableCols, st.Table); err != nil {
-				return nil, err
-			}
-		}
-		clause := &ir.ConflictClause{Target: st.Conflict.Target}
-		switch st.Conflict.Action {
-		case "nothing":
-			clause.DoNothing = true
-		case "update":
-			assignments, err := s.lowerConflictAssignments(st.Conflict.Assignments, tableCols, st.Table)
-			if err != nil {
-				return nil, err
-			}
-			clause.Assignments = assignments
-		default:
-			return nil, fmt.Errorf(
-				"%w: unknown on conflict action %q",
-				ErrInvalidArgument,
-				st.Conflict.Action,
-			)
-		}
-		out.Conflict = clause
+	if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// lowerInsertConflict resolves an insert's optional `on conflict` clause into
+// out.Conflict.
+func lowerInsertConflict(
+	st *ast.InsertStmt,
+	s *scope,
+	tableCols []ir.Column,
+	out *ir.InsertStmt,
+) error {
+	if st.Conflict == nil {
+		return nil
+	}
+	if tableCols != nil {
+		if err := validateConflictTarget(st.Conflict.Target, tableCols, st.Table); err != nil {
+			return err
+		}
+	}
+	clause := &ir.ConflictClause{Target: st.Conflict.Target}
+	switch st.Conflict.Action {
+	case "nothing":
+		clause.DoNothing = true
+	case "update":
+		assignments, err := s.lowerConflictAssignments(st.Conflict.Assignments, tableCols, st.Table)
+		if err != nil {
+			return err
+		}
+		clause.Assignments = assignments
+	default:
+		return fmt.Errorf(
+			"%w: unknown on conflict action %q",
+			ErrInvalidArgument,
+			st.Conflict.Action,
+		)
+	}
+	out.Conflict = clause
+	return nil
 }
 
 // lowerConflictAssignments resolves the `do update { … }` body. Each assignment

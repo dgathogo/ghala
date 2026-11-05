@@ -187,41 +187,13 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 
-	for _, row := range stmt.Rows {
-		rowSlice := make([]any, len(view.Schema()))
-		for j, expr := range row {
-			if expr == nil {
-				continue
-			}
-			val, err := exec.Eval(expr, evalCtx)
-			if err != nil {
-				return 0, err
-			}
-			target := targets[j]
-			if target.parentIdx == -1 {
-				rowSlice[target.colIdx] = val
-			} else {
-				cv, ok := rowSlice[target.parentIdx].(*composite.Record)
-				if !ok || cv == nil {
-					fnMap := make(map[string]catalog.FieldID, len(target.meta.CompositeFields))
-					for _, f := range target.meta.CompositeFields {
-						fnMap[strings.ToLower(f.Name)] = f.ID
-					}
-					cv = &composite.Record{
-						TypeID:     target.meta.TypeID,
-						Fields:     make(map[catalog.FieldID]any, len(target.meta.CompositeFields)),
-						FieldNames: fnMap,
-					}
-					rowSlice[target.parentIdx] = cv
-				}
-				cv.Fields[target.fieldID] = val
-			}
-		}
-
+	// processRow fills defaults, validates, resolves conflicts, and stages one
+	// row. It is shared by the row-literal and pipeline-source paths.
+	processRow := func(rowSlice []any) error {
 		// Fill any omitted identity column before validation, so the generated
 		// value satisfies the primary-key/not-null checks.
 		if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
-			return 0, err
+			return err
 		}
 
 		// Fill any remaining omitted column with its declared default.
@@ -237,7 +209,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			}
 			convertedVal, err := ValidateAndConvertValue(meta, rowSlice[i])
 			if err != nil {
-				return 0, err
+				return err
 			}
 			rowSlice[i] = convertedVal
 		}
@@ -246,32 +218,33 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		// enforced by InsertRows); a conflict clause widens it to the named
 		// constraint or, when bare, every uniqueness constraint.
 		var conflict *conflict
+		var err error
 		if stmt.Conflict != nil {
 			conflict, err = e.findConflict(view, newRows, rowSlice, conflictTarget)
 		} else {
 			conflict, err = e.findPrimaryKeyConflict(view, newRows, rowSlice)
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if conflict != nil {
 			switch {
 			case stmt.Conflict != nil && stmt.Conflict.DoNothing:
 				// `on conflict … do nothing` skips the colliding row instead of
 				// failing the statement; RowsAffected counts only inserted rows.
-				continue
+				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
 				n, cells, err := e.applyConflictUpdate(
 					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, params,
 				)
 				if err != nil {
-					return 0, err
+					return err
 				}
 				updated += n
 				cellUpdates = append(cellUpdates, cells...)
-				continue
+				return nil
 			default:
-				return 0, conflict.err()
+				return conflict.err()
 			}
 		}
 
@@ -279,6 +252,43 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		if aiIdx >= 0 && aiIdx < len(rowSlice) {
 			if n, ok := rowSlice[aiIdx].(int64); ok {
 				e.LastInsertID = n
+			}
+		}
+		return nil
+	}
+
+	if stmt.Source != nil {
+		srcRows, err := e.drainSource(stmt.Source, params)
+		if err != nil {
+			return 0, err
+		}
+		for _, srcRow := range srcRows {
+			rowSlice := make([]any, len(view.Schema()))
+			for j, val := range srcRow {
+				if j >= len(targets) {
+					break
+				}
+				assignInsertTarget(rowSlice, targets[j], val)
+			}
+			if err := processRow(rowSlice); err != nil {
+				return 0, err
+			}
+		}
+	} else {
+		for _, row := range stmt.Rows {
+			rowSlice := make([]any, len(view.Schema()))
+			for j, expr := range row {
+				if expr == nil {
+					continue
+				}
+				val, err := exec.Eval(expr, evalCtx)
+				if err != nil {
+					return 0, err
+				}
+				assignInsertTarget(rowSlice, targets[j], val)
+			}
+			if err := processRow(rowSlice); err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -292,6 +302,56 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 	return int64(len(newRows)) + updated, nil
+}
+
+// assignInsertTarget writes val into rowSlice at the target's position,
+// assembling a composite record for a dotted leaf target.
+func assignInsertTarget(rowSlice []any, target insertTarget, val any) {
+	if target.parentIdx == -1 {
+		rowSlice[target.colIdx] = val
+		return
+	}
+	cv, ok := rowSlice[target.parentIdx].(*composite.Record)
+	if !ok || cv == nil {
+		fnMap := make(map[string]catalog.FieldID, len(target.meta.CompositeFields))
+		for _, f := range target.meta.CompositeFields {
+			fnMap[strings.ToLower(f.Name)] = f.ID
+		}
+		cv = &composite.Record{
+			TypeID:     target.meta.TypeID,
+			Fields:     make(map[catalog.FieldID]any, len(target.meta.CompositeFields)),
+			FieldNames: fnMap,
+		}
+		rowSlice[target.parentIdx] = cv
+	}
+	cv.Fields[target.fieldID] = val
+}
+
+// drainSource runs an insert's source pipeline and returns its rows. Unlike
+// planRows it keeps every tuple, including derived rows with no RowID.
+func (e *DMLExecutor) drainSource(p *prql.Pipeline, params []any) ([][]any, error) {
+	plan, err := exec.BuildPlan(p, e.Provider, params)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	if err := plan.Init(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { _ = plan.Close() }()
+
+	var rows [][]any
+	for {
+		tup, err := plan.Next(ctx)
+		if errors.Is(err, io.EOF) || tup == nil {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, tup.Values)
+	}
+	return rows, nil
 }
 
 // fillDefaults assigns each omitted column its declared default. A column is

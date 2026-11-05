@@ -232,6 +232,25 @@ func TestLowerStatementInsert(t *testing.T) {
 	}
 }
 
+func TestLowerStatementInsertFromPipeline(t *testing.T) {
+	out, ok := lower(
+		t,
+		`from users | filter id == 1 | select { id, name } | insert users`,
+	).(*ir.InsertStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.InsertStmt", out)
+	}
+	if out.Source == nil {
+		t.Fatal("Source is nil")
+	}
+	if len(out.Rows) != 0 {
+		t.Errorf("Rows = %d, want 0", len(out.Rows))
+	}
+	if len(out.Columns) != 2 || out.Columns[0] != "id" || out.Columns[1] != "name" {
+		t.Errorf("columns = %v, want [id name]", out.Columns)
+	}
+}
+
 func TestLowerStatementUpdateDelete(t *testing.T) {
 	upd, ok := lower(t, `from users | filter id == 1 | update { status = "x" }`).(*ir.UpdateStmt)
 	if !ok {

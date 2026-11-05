@@ -368,6 +368,31 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		}, nil
 	}
 
+	// `from source | … | insert target` inserts the pipeline's rows into target.
+	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "insert" {
+		insertPos := p.advance().Pos // consume 'insert'
+		table, err := p.parseDottedIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		conflict, err := p.parseConflictClause()
+		if err != nil {
+			return nil, err
+		}
+		if !p.atStatementEnd() {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: fmt.Sprintf("unexpected token %q after insert", p.cur().Literal),
+			}
+		}
+		return &ast.InsertStmt{
+			Table:    table,
+			Source:   pipe,
+			Conflict: conflict,
+			Position: insertPos,
+		}, nil
+	}
+
 	return pipe, nil
 }
 

@@ -108,6 +108,35 @@ func TestParseInsertTakesRelationLiteral(t *testing.T) {
 // TestParseInsertOnConflictDoNothing covers the `on conflict [<target>] do
 // nothing` clause: a bare clause, a targeted clause, and the absence of a
 // clause on a plain insert.
+func TestParseInsertFromPipeline(t *testing.T) {
+	stmt, err := ParseStatement(`from stations | filter country == "US" | select { id, name } | insert favorites`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ins, ok := stmt.(*ast.InsertStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.InsertStmt", stmt)
+	}
+	if ins.Table != "favorites" {
+		t.Errorf("table = %q, want favorites", ins.Table)
+	}
+	if ins.Source == nil {
+		t.Fatal("Source is nil")
+	}
+	if len(ins.Rows) != 0 {
+		t.Errorf("Rows = %d, want 0", len(ins.Rows))
+	}
+
+	// A conflict clause still parses after the target.
+	withConflict, err := ParseStatement(`from src | insert dst on conflict do nothing`)
+	if err != nil {
+		t.Fatalf("parse with conflict: %v", err)
+	}
+	if c := withConflict.(*ast.InsertStmt).Conflict; c == nil || c.Action != "nothing" {
+		t.Errorf("conflict = %+v, want do nothing", c)
+	}
+}
+
 func TestParseInsertOnConflictDoNothing(t *testing.T) {
 	tests := []struct {
 		name       string

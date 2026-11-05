@@ -587,8 +587,11 @@ type RowValue struct {
 // Conflict, when non-nil, is an `on conflict … do nothing` clause: a row that
 // would collide with an existing primary key is skipped instead of failing.
 type InsertStmt struct {
-	Table    string
-	Rows     []RowValue
+	Table string
+	Rows  []RowValue
+	// Source is the `from … | insert target` pipeline whose rows are inserted,
+	// or nil for a row-literal insert.
+	Source   *PipelineStmt
 	Conflict *ConflictClause
 	Position token.Pos
 }

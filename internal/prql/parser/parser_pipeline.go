@@ -135,7 +135,8 @@ func (p *Parser) atStatementEnd() bool {
 // isDMLKeyword reports whether tok is a DML statement keyword (`update` or
 // `delete`) that terminates a pipeline.
 func isDMLKeyword(tok token.Token) bool {
-	return tok.Type == token.TokenKeyword && (tok.Literal == "update" || tok.Literal == "delete")
+	return tok.Type == token.TokenKeyword &&
+		(tok.Literal == "update" || tok.Literal == "delete" || tok.Literal == "insert")
 }
 
 // atDMLTerminator reports whether the parser is positioned at a trailing
