@@ -115,10 +115,11 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			currentOp = NewSortOperator(currentOp, t.Fields)
 
 		case *prql.Take:
-			if t.Offset < 0 {
-				return nil, fmt.Errorf("take offset cannot be negative: %d", t.Offset)
+			limit, offset, err := takeBounds(t, params)
+			if err != nil {
+				return nil, err
 			}
-			currentOp = NewLimitOperator(currentOp, t.Limit, t.Offset)
+			currentOp = NewLimitOperator(currentOp, limit, offset)
 
 		case *prql.Join:
 			if t.On == nil {
@@ -176,6 +177,53 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 	}
 
 	return currentOp, nil
+}
+
+// takeBounds evaluates a take transform's bounds into a limit and offset. A
+// negative limit means unbounded. The bounds are validated here rather than at
+// resolve time so that a parameterized bound is checked once it is bound.
+func takeBounds(t *prql.Take, params []any) (limit, offset int64, err error) {
+	if t.Start != nil {
+		start, err := evalTakeBound(t.Start, params)
+		if err != nil {
+			return 0, 0, err
+		}
+		if start < 1 {
+			return 0, 0, fmt.Errorf("take range start must be >= 1, got %d", start)
+		}
+		offset = start - 1
+	}
+	if t.End == nil {
+		return -1, offset, nil // unbounded
+	}
+	end, err := evalTakeBound(t.End, params)
+	if err != nil {
+		return 0, 0, err
+	}
+	if t.Start == nil {
+		if end < 0 {
+			return 0, 0, fmt.Errorf("take count must be non-negative, got %d", end)
+		}
+		return end, offset, nil
+	}
+	start := offset + 1
+	if end < start {
+		return 0, 0, fmt.Errorf("take range end %d is before start %d", end, start)
+	}
+	return end - start + 1, offset, nil
+}
+
+// evalTakeBound evaluates a take bound expression to an integer.
+func evalTakeBound(expr prql.Expr, params []any) (int64, error) {
+	v, err := Eval(expr, &EvalContext{Params: params})
+	if err != nil {
+		return 0, err
+	}
+	n, ok := toInt64(v)
+	if !ok {
+		return 0, fmt.Errorf("take bound must be an integer, got %T", v)
+	}
+	return n, nil
 }
 
 // enumComparisonOps are the predicates whose operands can be rewritten from a

@@ -480,99 +480,71 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		)
 	}
 	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
-		t, err := takeRange(rng)
+		t, err := resolveTakeRange(rng)
 		if err != nil {
 			return nil, nil, err
 		}
 		return t, s, nil
 	}
-	n, err := intLiteral(call.Args[0].Value)
+	// `take n` selects the first n rows: an open start with n as the end.
+	end, err := resolveTakeBound(call.Args[0].Value)
 	if err != nil {
 		return nil, nil, err
 	}
-	if n < 0 {
-		return nil, nil, fmt.Errorf(
-			"%w: take count must be non-negative, got %d",
-			ErrInvalidArgument,
-			n,
-		)
-	}
-	return &ir.Take{Limit: n}, s, nil
+	return &ir.Take{End: end}, s, nil
 }
 
-// takeRange lowers a `take` range (`take start..end`) into an offset and a
-// limit. An open end yields Limit < 0 (unlimited).
-func takeRange(rng *ast.RangeExpr) (*ir.Take, error) {
-	start, hasStart, err := rangeBound(rng.Start)
-	if err != nil {
-		return nil, err
-	}
-	end, hasEnd, err := rangeBound(rng.End)
-	if err != nil {
-		return nil, err
-	}
-	if !hasStart && !hasEnd {
+// resolveTakeRange lowers a `take start..end` range into a Take transform. The
+// bounds are kept as expressions; the offset/limit arithmetic and the range
+// validation happen when the plan is built, so a parameterized bound can be
+// checked once it is bound.
+func resolveTakeRange(rng *ast.RangeExpr) (*ir.Take, error) {
+	if rng.Start == nil && rng.End == nil {
 		return nil, fmt.Errorf("%w: take range must have a start or an end", ErrInvalidArgument)
 	}
+	t := &ir.Take{}
+	if rng.Start != nil {
+		start, err := resolveTakeBound(rng.Start)
+		if err != nil {
+			return nil, err
+		}
+		t.Start = start
+	}
+	if rng.End != nil {
+		end, err := resolveTakeBound(rng.End)
+		if err != nil {
+			return nil, err
+		}
+		t.End = end
+	}
+	return t, nil
+}
 
-	offset := int64(0)
-	if hasStart {
-		if start < 1 {
+// resolveTakeBound resolves a `take` bound to an integer expression. A bound is
+// an integer literal or a parameter; it may not reference columns, because
+// `take` counts rows rather than reading them.
+func resolveTakeBound(e ast.Expr) (ir.Expr, error) {
+	switch ex := e.(type) {
+	case *ast.LiteralExpr:
+		lit, err := literal(ex)
+		if err != nil {
+			return nil, err
+		}
+		if l, ok := lit.(*ir.Literal); !ok || l.Type != ir.TypeInt {
 			return nil, fmt.Errorf(
-				"%w: take range start must be >= 1, got %d",
-				ErrInvalidArgument,
-				start,
+				"%w: take bound must be an integer literal or parameter",
+				ErrInvalidLiteral,
 			)
 		}
-		offset = start - 1
-	}
-	limit := int64(-1) // unlimited
-	if hasEnd {
-		if hasStart {
-			if end < start {
-				return nil, fmt.Errorf(
-					"%w: take range end %d is before start %d",
-					ErrInvalidArgument,
-					end,
-					start,
-				)
-			}
-			limit = end - start + 1
-		} else {
-			limit = end
-		}
-	}
-	return &ir.Take{Limit: limit, Offset: offset}, nil
-}
-
-// rangeBound reads an optional integer bound of a range.
-func rangeBound(e ast.Expr) (int64, bool, error) {
-	if e == nil {
-		return 0, false, nil
-	}
-	n, err := intLiteral(e)
-	if err != nil {
-		return 0, false, err
-	}
-	return n, true, nil
-}
-
-// intLiteral evaluates an expression that must be an integer literal.
-func intLiteral(e ast.Expr) (int64, error) {
-	lit, ok := e.(*ast.LiteralExpr)
-	if !ok || lit.Type != token.TokenNumber {
-		return 0, fmt.Errorf("%w: expected an integer literal", ErrInvalidLiteral)
-	}
-	clean := strings.ReplaceAll(lit.Value, "_", "")
-	n, err := strconv.ParseInt(clean, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf(
-			"%w: expected an integer literal, got %q",
+		return lit, nil
+	case *ast.ParamExpr:
+		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
+	default:
+		return nil, fmt.Errorf(
+			"%w: take bound must be an integer literal or parameter",
 			ErrInvalidLiteral,
-			lit.Value,
 		)
 	}
-	return n, nil
 }
 
 // assignmentsFromArgs extracts the assignments of a `select`/`derive` argument

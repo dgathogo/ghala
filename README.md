@@ -197,6 +197,9 @@ select { id, name, email, location.city }
 sort { id, -created_at }
 take 20
 
+# 1b. Pagination with bound parameters (LIMIT ? OFFSET ?)
+from users | sort { id } | take $1..$2
+
 # 2. Inline transforms with pipe operators
 from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 

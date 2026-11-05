@@ -188,8 +188,14 @@ func TestResolveSelectAndTake(t *testing.T) {
 	}
 
 	take, ok := p.Transforms[2].(*ir.Take)
-	if !ok || take.Limit != 5 {
-		t.Errorf("transform 2 = %#v, want Take{5}", p.Transforms[2])
+	if !ok {
+		t.Fatalf("transform 2 = %T, want *ir.Take", p.Transforms[2])
+	}
+	if take.Start != nil {
+		t.Errorf("take start = %#v, want an open start", take.Start)
+	}
+	if lit, ok := take.End.(*ir.Literal); !ok || lit.Value != int64(5) {
+		t.Errorf("take end = %#v, want literal 5", take.End)
 	}
 
 	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[1].Name != "name" {
@@ -683,15 +689,15 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 
 func TestResolveTakeRanges(t *testing.T) {
 	tests := []struct {
-		query  string
-		limit  int64
-		offset int64
+		query string
+		start any // nil for an open start
+		end   any // nil for an open end
 	}{
-		{"from users | take 10", 10, 0},
-		{"from users | take 101..110", 10, 100},
-		{"from users | take 5..", -1, 4},
-		{"from users | take ..10", 10, 0},
-		{"from users | take 1..1", 1, 0},
+		{"from users | take 10", nil, int64(10)},
+		{"from users | take 101..110", int64(101), int64(110)},
+		{"from users | take 5..", int64(5), nil},
+		{"from users | take ..10", nil, int64(10)},
+		{"from users | take 1..1", int64(1), int64(1)},
 	}
 	for _, tt := range tests {
 		p := resolve(t, tt.query)
@@ -699,20 +705,34 @@ func TestResolveTakeRanges(t *testing.T) {
 		if !ok {
 			t.Fatalf("%q: transform 0 = %T, want *ir.Take", tt.query, p.Transforms[0])
 		}
-		if take.Limit != tt.limit || take.Offset != tt.offset {
-			t.Errorf("%q: take = {limit %d, offset %d}, want {limit %d, offset %d}",
-				tt.query, take.Limit, take.Offset, tt.limit, tt.offset)
+		if got := takeBoundValue(t, take.Start); got != tt.start {
+			t.Errorf("%q: start = %v, want %v", tt.query, got, tt.start)
+		}
+		if got := takeBoundValue(t, take.End); got != tt.end {
+			t.Errorf("%q: end = %v, want %v", tt.query, got, tt.end)
 		}
 	}
+}
+
+// takeBoundValue returns a take bound's literal value, or nil for an open bound.
+func takeBoundValue(t *testing.T, e ir.Expr) any {
+	t.Helper()
+	if e == nil {
+		return nil
+	}
+	lit, ok := e.(*ir.Literal)
+	if !ok {
+		t.Fatalf("bound = %#v, want *ir.Literal", e)
+	}
+	return lit.Value
 }
 
 func TestResolveTakeErrors(t *testing.T) {
 	for _, query := range []string{
 		"from users | take",
 		"from users | take abc",
+		"from users | take 5.5",
 		"from users | take ..",
-		"from users | take 5..3",
-		"from users | take 0..5",
 	} {
 		stmt, err := parser.ParsePipeline(query)
 		if err != nil {

@@ -1,0 +1,1 @@
+from users | take $1..$2

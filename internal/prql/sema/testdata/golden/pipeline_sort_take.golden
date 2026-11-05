@@ -11,4 +11,6 @@ PipelineStmt
     Sort
       SortField desc=true
         ColumnRef index=0 name=id type=int path=[]
-    Take limit=10 offset=0
+    Take
+    End
+      Literal type=int value=10

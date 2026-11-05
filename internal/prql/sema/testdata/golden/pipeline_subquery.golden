@@ -9,7 +9,9 @@ PipelineStmt
         Column name=city type=text field_id=1
         Column name=zip type=int field_id=2
     Transforms
-      Take limit=1 offset=0
+      Take
+      End
+        Literal type=int value=1
   Columns
     Column name=id type=int field_id=0
   Transforms

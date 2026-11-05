@@ -141,9 +141,14 @@ type Derive struct{ Assignments []Assignment }
 // Sort orders rows by Fields.
 type Sort struct{ Fields []SortField }
 
-// Take limits the number of rows, skipping Offset. A negative Limit means no
-// limit (an open-ended take range).
-type Take struct{ Limit, Offset int64 }
+// Take selects the 1-based inclusive row range [Start, End]. A nil Start begins
+// at the first row; a nil End leaves the range open-ended. `take n` is the range
+// [1, n]. Bounds are integer expressions (literals or parameters) evaluated when
+// the plan is built, so a parameterized bound is supported.
+type Take struct {
+	Start Expr
+	End   Expr
+}
 
 // Join adds columns from another relation.
 type Join struct {

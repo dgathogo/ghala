@@ -287,7 +287,6 @@ func TestFromAlias(t *testing.T) {
 
 func TestTakeRange(t *testing.T) {
 	cat := newMockCatalog(t)
-	ctx := context.Background()
 
 	tests := []struct {
 		query string
@@ -299,21 +298,7 @@ func TestTakeRange(t *testing.T) {
 	}
 	for _, tt := range tests {
 		plan := mustPlan(t, tt.query, cat, nil, nil)
-		if err := plan.Init(ctx); err != nil {
-			t.Fatalf("%q: init error: %v", tt.query, err)
-		}
-		var names []string
-		for {
-			tuple, err := plan.Next(ctx)
-			if errors.Is(err, io.EOF) || tuple == nil {
-				break
-			}
-			if err != nil {
-				t.Fatalf("%q: next error: %v", tt.query, err)
-			}
-			names = append(names, tuple.Values[1].(string))
-		}
-		_ = plan.Close()
+		names := drainColumn(t, plan, 1)
 		if len(names) != len(tt.names) {
 			t.Fatalf("%q: got %v, want %v", tt.query, names, tt.names)
 		}
@@ -323,6 +308,67 @@ func TestTakeRange(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestTakeParameterized exercises `take` bounds bound at plan time. The bounds
+// are integer expressions evaluated when the plan is built, so pagination
+// (`LIMIT ? OFFSET ?`) works.
+func TestTakeParameterized(t *testing.T) {
+	cat := newMockCatalog(t)
+
+	tests := []struct {
+		query  string
+		params []any
+		names  []string
+	}{
+		{"from users | take $1", []any{int64(2)}, []string{"Alice", "Bob"}},
+		{"from users | take $1..$2", []any{int64(2), int64(3)}, []string{"Bob", "Charlie"}},
+		{"from users | take $1..", []any{int64(3)}, []string{"Charlie", "Diana"}},
+		{"from users | take ..$1", []any{int64(2)}, []string{"Alice", "Bob"}},
+	}
+	for _, tt := range tests {
+		plan := mustPlan(t, tt.query, cat, nil, tt.params)
+		names := drainColumn(t, plan, 1)
+		if len(names) != len(tt.names) {
+			t.Fatalf("%q: got %v, want %v", tt.query, names, tt.names)
+		}
+		for i := range names {
+			if names[i] != tt.names[i] {
+				t.Errorf("%q: row %d = %q, want %q", tt.query, i, names[i], tt.names[i])
+			}
+		}
+	}
+}
+
+// TestTakeBoundsErrors checks that take bounds are validated when the plan is
+// built, so a parameterized bound is checked once it is bound.
+func TestTakeBoundsErrors(t *testing.T) {
+	cat := newMockCatalog(t)
+	tests := []struct {
+		query  string
+		params []any
+	}{
+		{"from users | take 5..3", nil},
+		{"from users | take 0..5", nil},
+		{"from users | take $1..$2", []any{int64(5), int64(3)}},
+		{"from users | take $1", []any{int64(-1)}},
+	}
+	for _, tt := range tests {
+		if _, err := resolveAndBuild(tt.query, cat, nil, tt.params); err == nil {
+			t.Errorf("expected an error for %q with params %v", tt.query, tt.params)
+		}
+	}
+}
+
+// drainColumn runs a plan to completion and returns the values of one column.
+func drainColumn(t *testing.T, plan Operator, col int) []any {
+	t.Helper()
+	rows := drainPlan(t, plan)
+	out := make([]any, len(rows))
+	for i, r := range rows {
+		out[i] = r.Values[col]
+	}
+	return out
 }
 
 func TestExecutePipelineFull(t *testing.T) {

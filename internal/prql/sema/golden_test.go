@@ -247,7 +247,15 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		line("SortField desc=%t", n.Desc)
 		child(n.Expr)
 	case *ir.Take:
-		line("Take limit=%d offset=%d", n.Limit, n.Offset)
+		line("Take")
+		if n.Start != nil {
+			line("Start")
+			child(n.Start)
+		}
+		if n.End != nil {
+			line("End")
+			child(n.End)
+		}
 	case *ir.Join:
 		line("Join table=%s alias=%s side=%s", n.Table, n.Alias, n.Side)
 		child(n.On)
