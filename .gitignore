@@ -55,5 +55,5 @@ go.sum
 .gocache/
 profile-*/
 
-# Performance
-perf/
+# Local dev docs
+docs/
