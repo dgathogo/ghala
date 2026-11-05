@@ -22,6 +22,7 @@ type IndexScanOperator struct {
 	TargetVal any
 	table     table.View
 	colMeta   table.ColumnMeta
+	prefix    bool
 	matching  []*Tuple
 	cursor    int
 }
@@ -144,29 +145,24 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	if tree == nil {
 		return false, nil
 	}
+	servable, prefix := op.indexProbe()
+	if !servable {
+		return false, nil
+	}
+	op.prefix = prefix
 	key, usable := indexKeyForTarget(op.colMeta, op.TargetVal)
 	if !usable {
 		return false, nil
 	}
 
-	var rowIDs []page.RowID
-	var err error
-	switch op.Op {
-	case token.TokenEq:
-		rowIDs, err = tree.LookupAll(key)
-	case token.TokenGt:
-		rowIDs, err = tree.LookupRange(key, nil, false, false)
-	case token.TokenGte:
-		rowIDs, err = tree.LookupRange(key, nil, true, false)
-	case token.TokenLt:
-		rowIDs, err = tree.LookupRange(nil, key, false, false)
-	case token.TokenLte:
-		rowIDs, err = tree.LookupRange(nil, key, false, true)
-	}
+	low, high, lowIncl, highIncl := op.probeBounds(key)
+	rowIDs, err := tree.LookupRange(low, high, lowIncl, highIncl)
 	if err != nil {
 		return true, err
 	}
-	rowIDs, err = mergeStagedCandidates(op.table, op.IndexName, op.Op, key, rowIDs)
+	rowIDs, err = mergeStagedCandidates(
+		op.table, op.IndexName, low, high, lowIncl, highIncl, rowIDs,
+	)
 	if err != nil {
 		return true, err
 	}
@@ -196,6 +192,60 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// probeBounds returns the encoded-key range the predicate selects through the
+// index. A single-column index probes the exact key (equality) or a one-sided
+// range; a multi-column index probed on its leading column uses the
+// leading-component prefix. A nil bound is open; the incl flags set
+// inclusivity.
+func (op *IndexScanOperator) probeBounds(key []byte) (low, high []byte, lowIncl, highIncl bool) {
+	if op.prefix {
+		lo, hi := index.CompositePrefixBounds(key)
+		switch op.Op {
+		case token.TokenEq:
+			return lo, hi, true, false
+		case token.TokenGt:
+			return hi, nil, true, false
+		case token.TokenGte:
+			return lo, nil, true, false
+		case token.TokenLt:
+			return nil, lo, false, false
+		case token.TokenLte:
+			return nil, hi, false, false
+		}
+		return nil, nil, false, false
+	}
+	switch op.Op {
+	case token.TokenEq:
+		return key, key, true, true
+	case token.TokenGt:
+		return key, nil, false, false
+	case token.TokenGte:
+		return key, nil, true, false
+	case token.TokenLt:
+		return nil, key, false, false
+	case token.TokenLte:
+		return nil, key, false, true
+	}
+	return nil, nil, false, false
+}
+
+// indexProbe reports whether the operator's index can serve the predicate and,
+// if so, whether the probe is a leading-component prefix scan. A single-column
+// index serves a probe on its column; a multi-column index serves a probe on
+// its leading column only.
+func (op *IndexScanOperator) indexProbe() (servable, prefix bool) {
+	for _, idx := range op.table.Indexes() {
+		if idx.Name != op.IndexName {
+			continue
+		}
+		if len(idx.Columns) == 0 || !strings.EqualFold(idx.Columns[0], op.Ref.Name) {
+			return false, false
+		}
+		return true, len(idx.Columns) > 1
+	}
+	return false, false
+}
+
 // mergeStagedCandidates appends a workspace overlay's staged candidates to
 // the tree's row IDs, deduplicating by RowID: a patched row whose key did not
 // change is proposed by both the tree (committed key) and the overlay
@@ -204,28 +254,12 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 func mergeStagedCandidates(
 	v table.View,
 	indexName string,
-	op token.Type,
-	key []byte,
+	low, high []byte,
+	lowIncl, highIncl bool,
 	rowIDs []page.RowID,
 ) ([]page.RowID, error) {
 	ov, ok := v.(table.IndexOverlay)
 	if !ok {
-		return rowIDs, nil
-	}
-	var low, high []byte
-	var lowIncl, highIncl bool
-	switch op {
-	case token.TokenEq:
-		low, high, lowIncl, highIncl = key, key, true, true
-	case token.TokenGt:
-		low, high, lowIncl, highIncl = key, nil, false, false
-	case token.TokenGte:
-		low, high, lowIncl, highIncl = key, nil, true, false
-	case token.TokenLt:
-		low, high, lowIncl, highIncl = nil, key, false, false
-	case token.TokenLte:
-		low, high, lowIncl, highIncl = nil, key, false, true
-	default:
 		return rowIDs, nil
 	}
 	staged, err := ov.StagedIndexCandidates(indexName, low, high, lowIncl, highIncl)
@@ -285,16 +319,15 @@ func (op *IndexScanOperator) Schema() []string {
 	return op.table.Schema()
 }
 
-// FindMatchingIndex returns the metadata of a single-column index on the
-// named column. Multi-column indexes are not matched: their composite key
-// encoding cannot serve a single-column probe, so the planner falls back to a
-// scan for them.
+// FindMatchingIndex returns the metadata of an index whose leading column is
+// the named column. A single-column index serves an exact-key probe; a
+// multi-column index serves a leading-column prefix probe.
 func FindMatchingIndex(view table.View, column string) (table.IndexMeta, bool) {
 	if view == nil {
 		return table.IndexMeta{}, false
 	}
 	for _, idx := range view.Indexes() {
-		if len(idx.Columns) == 1 && strings.EqualFold(idx.Columns[0], column) {
+		if len(idx.Columns) > 0 && strings.EqualFold(idx.Columns[0], column) {
 			return idx, true
 		}
 	}

@@ -106,6 +106,43 @@ func TestEncodeCompositeIndexKey_OrderPreserving(t *testing.T) {
 	}
 }
 
+func TestCompositePrefixBounds(t *testing.T) {
+	text := KeyMeta{TypeID: encoding.TypeVarchar}
+	lead, _, err := EncodeIndexKey(text, "a")
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	lo, hi := CompositePrefixBounds(lead)
+	if !bytes.Equal(lo, []byte{'a', 0x00, 0x00}) {
+		t.Fatalf("lo = %X, want 61 00 00", lo)
+	}
+	if !bytes.Equal(hi, []byte{'a', 0x00, 0x01}) {
+		t.Fatalf("hi = %X, want 61 00 01", hi)
+	}
+
+	metas := []KeyMeta{text, text}
+	inRange := [][]any{{"a", "x"}, {"a", "y"}, {"a", ""}}
+	for _, tup := range inRange {
+		k, ok, err := EncodeCompositeIndexKey(metas, tup)
+		if err != nil || !ok {
+			t.Fatalf("encode %v: ok=%v err=%v", tup, ok, err)
+		}
+		if bytes.Compare(k, lo) < 0 || bytes.Compare(k, hi) >= 0 {
+			t.Fatalf("key %v = %X not in [%X, %X)", tup, k, lo, hi)
+		}
+	}
+	outOfRange := [][]any{{"", "x"}, {"a\x00", "x"}, {"aa", "x"}, {"b", "x"}}
+	for _, tup := range outOfRange {
+		k, ok, err := EncodeCompositeIndexKey(metas, tup)
+		if err != nil || !ok {
+			t.Fatalf("encode %v: ok=%v err=%v", tup, ok, err)
+		}
+		if bytes.Compare(k, lo) >= 0 && bytes.Compare(k, hi) < 0 {
+			t.Fatalf("key %v = %X unexpectedly in [%X, %X)", tup, k, lo, hi)
+		}
+	}
+}
+
 func TestEncodeCompositeIndexKey_NullExcludes(t *testing.T) {
 	text := KeyMeta{TypeID: encoding.TypeVarchar}
 	_, ok, err := EncodeCompositeIndexKey([]KeyMeta{text, text}, []any{"a", nil})

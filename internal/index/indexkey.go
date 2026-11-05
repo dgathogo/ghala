@@ -193,6 +193,20 @@ func EncodeCompositeIndexKey(metas []KeyMeta, vals []any) ([]byte, bool, error) 
 	return key, true, nil
 }
 
+// CompositePrefixBounds returns the half-open key range [lo, hi) covering
+// every composite key whose leading component encodes to lead (as produced by
+// EncodeIndexKey). lo is the escaped component followed by the terminator; hi
+// is lo with its final byte incremented, so the range selects exactly the keys
+// with that leading component. A leading-column equality probe uses [lo, hi);
+// the range operators use one side of it.
+func CompositePrefixBounds(lead []byte) (lo, hi []byte) {
+	lo = appendEscapedComponent(nil, lead)
+	hi = make([]byte, len(lo))
+	copy(hi, lo)
+	hi[len(hi)-1]++ // lo ends with the 0x00 0x00 terminator; bump to 0x00 0x01
+	return lo, hi
+}
+
 // appendEscapedComponent appends one encoded component to a composite key,
 // escaping 0x00 as 0x00 0xFF and terminating the component with 0x00 0x00.
 // The escaping keeps the concatenation order-preserving and unambiguous: a
