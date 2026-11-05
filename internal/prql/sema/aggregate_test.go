@@ -114,11 +114,42 @@ func TestResolveGroupAggregateAliasedKey(t *testing.T) {
 	}
 }
 
+func TestResolveAggregateFunctions(t *testing.T) {
+	tests := []struct {
+		query string
+		fn    string
+		typ   ir.Type
+	}{
+		{`from users | aggregate {v = sum id}`, "std.sum", ir.TypeInt},
+		{`from users | aggregate {v = min id}`, "std.min", ir.TypeInt},
+		{`from users | aggregate {v = max id}`, "std.max", ir.TypeInt},
+		{`from users | aggregate {v = average id}`, "std.average", ir.TypeFloat},
+		{`from users | aggregate {v = min name}`, "std.min", ir.TypeText},
+	}
+	for _, tt := range tests {
+		p := resolve(t, tt.query)
+		agg, ok := p.Transforms[0].(*ir.Aggregate)
+		if !ok {
+			t.Fatalf("%q: transform is %T, want *ir.Aggregate", tt.query, p.Transforms[0])
+		}
+		call, ok := agg.Assignments[0].Value.(*ir.Call)
+		if !ok {
+			t.Fatalf("%q: value is %T, want *ir.Call", tt.query, agg.Assignments[0].Value)
+		}
+		if call.Func != tt.fn {
+			t.Errorf("%q: func = %q, want %q", tt.query, call.Func, tt.fn)
+		}
+		if call.Type != tt.typ {
+			t.Errorf("%q: type = %v, want %v", tt.query, call.Type, tt.typ)
+		}
+	}
+}
+
 func TestResolveAggregateUnsupported(t *testing.T) {
 	for _, query := range []string{
-		`from users | aggregate {n = sum id}`,
-		`from users | aggregate {n = min id}`,
+		`from users | aggregate {n = stddev id}`,
 		`from users | aggregate {n = count_distinct id}`,
+		`from users | aggregate {n = all id}`,
 		`from users | aggregate {n = id}`,
 		`from users | group {id} (take 1)`,
 		`from users | group {id} (sort id)`,

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -92,8 +93,8 @@ func NewHashAggregateOperator(
 	}, nil
 }
 
-// aggregateSpecs compiles the aggregate assignments. Only `count` is supported
-// in this slice; anything else is refused.
+// aggregateSpecs compiles the aggregate assignments. `count`, `sum`, `min`,
+// `max`, and `average` are supported; anything else is refused.
 func aggregateSpecs(assigns []prql.Assignment) ([]aggSpec, error) {
 	specs := make([]aggSpec, len(assigns))
 	for i, a := range assigns {
@@ -116,11 +117,47 @@ func aggregateSpecs(assigns []prql.Assignment) ([]aggSpec, error) {
 				}
 			}
 			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &countAccumulator{} }}
+		case "std.sum":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &sumAccumulator{} }}
+		case "std.min":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &minMaxAccumulator{} }}
+		case "std.max":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &minMaxAccumulator{max: true} }}
+		case "std.average":
+			arg, err := singleAggregateArg(call)
+			if err != nil {
+				return nil, err
+			}
+			specs[i] = aggSpec{arg: arg, new: func() aggAccumulator { return &avgAccumulator{} }}
 		default:
 			return nil, fmt.Errorf("unsupported aggregate function %q", call.Func)
 		}
 	}
 	return specs, nil
+}
+
+// singleAggregateArg returns the sole argument expression of an aggregate call.
+func singleAggregateArg(call *prql.Call) (prql.Expr, error) {
+	if len(call.Args) != 1 {
+		return nil, fmt.Errorf(
+			"%s takes exactly one argument, got %d",
+			strings.TrimPrefix(call.Func, "std."),
+			len(call.Args),
+		)
+	}
+	return call.Args[0].Value, nil
 }
 
 // Init consumes the whole child relation and builds the groups.
@@ -263,6 +300,109 @@ func (a *countAccumulator) add(val any) error {
 }
 
 func (a *countAccumulator) result() any { return a.n }
+
+// sumAccumulator sums the non-null values it is fed. It stays integral while
+// every value is an integer and promotes to float on the first float, so an int
+// column sums to an int and a float column to a float. An empty (or all-null)
+// group yields NULL, matching SQL.
+type sumAccumulator struct {
+	iSum    int64
+	fSum    float64
+	seen    bool
+	isFloat bool
+}
+
+func (a *sumAccumulator) add(val any) error {
+	if isNullValue(val) {
+		return nil
+	}
+	if !a.isFloat {
+		if i, ok := toInt64(val); ok {
+			a.iSum += i
+			a.seen = true
+			return nil
+		}
+	}
+	f, ok := toFloat64(val)
+	if !ok {
+		return fmt.Errorf("sum: cannot add %T", val)
+	}
+	if !a.isFloat {
+		a.fSum = float64(a.iSum)
+		a.isFloat = true
+	}
+	a.fSum += f
+	a.seen = true
+	return nil
+}
+
+func (a *sumAccumulator) result() any {
+	if !a.seen {
+		return nil
+	}
+	if a.isFloat {
+		return a.fSum
+	}
+	return a.iSum
+}
+
+// minMaxAccumulator tracks the minimum (or maximum) of the non-null values it
+// is fed. An empty (or all-null) group yields NULL.
+type minMaxAccumulator struct {
+	best any
+	seen bool
+	max  bool
+}
+
+func (a *minMaxAccumulator) add(val any) error {
+	if isNullValue(val) {
+		return nil
+	}
+	if !a.seen {
+		a.best = val
+		a.seen = true
+		return nil
+	}
+	cmp := CompareValues(val, a.best)
+	if (a.max && cmp > 0) || (!a.max && cmp < 0) {
+		a.best = val
+	}
+	return nil
+}
+
+func (a *minMaxAccumulator) result() any {
+	if !a.seen {
+		return nil
+	}
+	return a.best
+}
+
+// avgAccumulator computes the mean of the non-null values it is fed. An empty
+// (or all-null) group yields NULL.
+type avgAccumulator struct {
+	sum   float64
+	count int64
+}
+
+func (a *avgAccumulator) add(val any) error {
+	if isNullValue(val) {
+		return nil
+	}
+	f, ok := toFloat64(val)
+	if !ok {
+		return fmt.Errorf("average: cannot average %T", val)
+	}
+	a.sum += f
+	a.count++
+	return nil
+}
+
+func (a *avgAccumulator) result() any {
+	if a.count == 0 {
+		return nil
+	}
+	return a.sum / float64(a.count)
+}
 
 // appendGroupKey appends a canonical, collision-free encoding of v to b, so two
 // rows group together exactly when their key values are equal. The encoding is

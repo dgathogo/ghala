@@ -848,8 +848,9 @@ func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
 	return nil, unimplemented("non-aggregate expression in `aggregate`")
 }
 
-// lowerAggregateCall lowers a recognized aggregate function call. Only `count`
-// is implemented in this slice; the rest are gated as unimplemented.
+// lowerAggregateCall lowers a recognized aggregate function call. `count`,
+// `sum`, `min`, `max`, and `average` are implemented; the rest are gated as
+// unimplemented.
 func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 	switch fn.Name {
 	case "std.count":
@@ -869,6 +870,31 @@ func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error)
 			out[i] = ir.CallArg{Name: a.Name, Value: r}
 		}
 		return &ir.Call{Func: fn.Name, Args: out, Type: ir.TypeInt}, nil
+	case "std.sum", "std.min", "std.max", "std.average":
+		if len(args) != 1 {
+			return nil, fmt.Errorf(
+				"%w: `%s` takes exactly one argument, got %d",
+				ErrInvalidArgument,
+				strings.TrimPrefix(fn.Name, "std."),
+				len(args),
+			)
+		}
+		arg, err := s.resolveExpr(args[0].Value)
+		if err != nil {
+			return nil, err
+		}
+		// `average` always yields a float; `sum` is an int only over an int
+		// argument and a float otherwise; `min`/`max` keep the argument's type.
+		typ := exprType(arg)
+		switch fn.Name {
+		case "std.average":
+			typ = ir.TypeFloat
+		case "std.sum":
+			if typ != ir.TypeInt {
+				typ = ir.TypeFloat
+			}
+		}
+		return &ir.Call{Func: fn.Name, Args: []ir.CallArg{{Value: arg}}, Type: typ}, nil
 	default:
 		return nil, unimplemented(fn.Name)
 	}

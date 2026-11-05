@@ -144,6 +144,107 @@ func TestAggregateNullGroupKey(t *testing.T) {
 	}
 }
 
+func TestAggregateFunctions(t *testing.T) {
+	cat := newMockCatalog(t)
+	// users ages: 30, 17, 25, 40 -> sum 112, min 17, max 40, average 28.
+	plan := mustPlan(
+		t,
+		`from users | aggregate {s = sum age, lo = min age, hi = max age, avg = average age}`,
+		cat,
+		nil,
+		nil,
+	)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(rows))
+	}
+	v := rows[0].Values
+	if v[0] != int64(112) {
+		t.Errorf("sum = %v, want 112", v[0])
+	}
+	if v[1] != int64(17) {
+		t.Errorf("min = %v, want 17", v[1])
+	}
+	if v[2] != int64(40) {
+		t.Errorf("max = %v, want 40", v[2])
+	}
+	if v[3] != 28.0 {
+		t.Errorf("average = %v, want 28", v[3])
+	}
+}
+
+func TestAggregateSumFloat(t *testing.T) {
+	cat := newMockCatalog(t)
+	// orders prices: 25.5, 10.0, 50.0 -> 85.5
+	plan := mustPlan(t, `from orders | aggregate {s = sum price}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 || rows[0].Values[0] != 85.5 {
+		t.Fatalf("got %v, want sum 85.5", rows)
+	}
+}
+
+func TestAggregateMinMaxText(t *testing.T) {
+	cat := newMockCatalog(t)
+	plan := mustPlan(t, `from users | aggregate {lo = min name, hi = max name}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 || rows[0].Values[0] != "Alice" || rows[0].Values[1] != "Diana" {
+		t.Fatalf("got %v, want [Alice Diana]", rows)
+	}
+}
+
+func TestAggregateGroupSum(t *testing.T) {
+	cat := newMockCatalog(t)
+	plan := mustPlan(t, `from users | group {status} (aggregate {s = sum age})`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	got := map[string]int64{}
+	for _, r := range rows {
+		got[r.Values[0].(string)] = r.Values[1].(int64)
+	}
+	// active: 30+25+40=95; inactive: 17.
+	want := map[string]int64{"active": 95, "inactive": 17}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("group %q sum = %d, want %d", k, got[k], v)
+		}
+	}
+}
+
+func TestAggregateEmptyFunctions(t *testing.T) {
+	cat := newAggProvider(t)
+	plan := mustPlan(
+		t,
+		`from empty | aggregate {s = sum id, lo = min id, hi = max id, avg = average id}`,
+		cat,
+		nil,
+		nil,
+	)
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(rows))
+	}
+	for i, v := range rows[0].Values {
+		if v != nil {
+			t.Errorf("column %d = %v, want NULL", i, v)
+		}
+	}
+}
+
+func TestAggregateNullHandling(t *testing.T) {
+	cat := newAggProvider(t)
+	// nullable: ids 1..5, tags a, null, a, null, b.
+	plan := mustPlan(t, `from nullable | aggregate {s = sum id, c = count tag}`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if rows[0].Values[0] != int64(15) {
+		t.Errorf("sum = %v, want 15", rows[0].Values[0])
+	}
+	if rows[0].Values[1] != int64(3) {
+		t.Errorf("count = %v, want 3", rows[0].Values[1])
+	}
+}
+
 func TestAggregateSchema(t *testing.T) {
 	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from users | group {status} (aggregate {n = count this})`, cat, nil, nil)

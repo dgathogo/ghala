@@ -738,7 +738,7 @@ func TestResolveUnknownFunction(t *testing.T) {
 func TestResolveUnimplementedTransforms(t *testing.T) {
 	for _, query := range []string{
 		`from users | group {id} (take 1)`,
-		`from users | aggregate {n = sum id}`,
+		`from users | aggregate {n = stddev id}`,
 		`from users | window (take 1)`,
 		`from users | append (from profiles)`,
 		`from users | remove (from profiles)`,
