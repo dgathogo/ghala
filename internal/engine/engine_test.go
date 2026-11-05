@@ -315,22 +315,22 @@ func TestEngineAdminAndStatements(t *testing.T) {
 
 	// PRQL begin / commit statements
 	var txPtr *Tx
-	_, err = db.ExecStatements(ctx, &txPtr, "create table test_tx { id = int }", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "create table test_tx { id = int }", nil)
 	if err != nil {
 		t.Fatalf("create table failed: %v", err)
 	}
-	_, err = db.ExecStatements(ctx, &txPtr, "begin", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "begin", nil)
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
 	if txPtr == nil {
 		t.Fatal("expected non-nil txPtr after begin")
 	}
-	_, err = db.ExecStatements(ctx, &txPtr, "insert test_tx [ { id: 42 } ]", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "insert test_tx [ { id: 42 } ]", nil)
 	if err != nil {
 		t.Fatalf("insert in tx failed: %v", err)
 	}
-	_, err = db.ExecStatements(ctx, &txPtr, "commit", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "commit", nil)
 	if err != nil {
 		t.Fatalf("commit failed: %v", err)
 	}
@@ -339,15 +339,15 @@ func TestEngineAdminAndStatements(t *testing.T) {
 	}
 
 	// PRQL begin / rollback statements
-	_, err = db.ExecStatements(ctx, &txPtr, "begin", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "begin", nil)
 	if err != nil {
 		t.Fatalf("begin failed: %v", err)
 	}
-	_, err = db.ExecStatements(ctx, &txPtr, "insert test_tx [ { id: 99 } ]", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "insert test_tx [ { id: 99 } ]", nil)
 	if err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
-	_, err = db.ExecStatements(ctx, &txPtr, "rollback", nil)
+	_, _, err = db.ExecStatements(ctx, &txPtr, "rollback", nil)
 	if err != nil {
 		t.Fatalf("rollback failed: %v", err)
 	}

@@ -29,6 +29,11 @@ type DMLExecutor struct {
 	// may be nil (leaf enum keys then fail loudly rather than silently
 	// mis-ordering).
 	Catalog *catalog.Catalog
+
+	// LastInsertID is the identity value of the last row inserted by the most
+	// recent Execute; zero when the statement inserted no identity row. It
+	// backs sql.Result.LastInsertId.
+	LastInsertID int64
 }
 
 // NewDMLExecutor creates a DMLExecutor.
@@ -161,6 +166,16 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		conflictTarget = stmt.Conflict.Target
 	}
 
+	// The identity column, if any, whose value the last inserted row reports.
+	aiIdx := -1
+	for i, meta := range view.ColumnMeta() {
+		if meta.IsAutoIncrement {
+			aiIdx = i
+			break
+		}
+	}
+	e.LastInsertID = 0
+
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(view.Schema()))
 		for j, expr := range row {
@@ -247,6 +262,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 
 		newRows = append(newRows, rowSlice)
+		if aiIdx >= 0 && aiIdx < len(rowSlice) {
+			if n, ok := rowSlice[aiIdx].(int64); ok {
+				e.LastInsertID = n
+			}
+		}
 	}
 
 	if _, _, _, err := view.InsertRows(newRows, e.Catalog); err != nil {

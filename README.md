@@ -266,7 +266,8 @@ create table users {
   created_at = timestamp
 }
 
-# Identity column: an insert that omits `id` gets the next value generated
+# Identity column: an insert that omits `id` gets the next value generated,
+# available to Go callers as sql.Result.LastInsertId()
 create table playlists {
   id = int primary_key autoincrement,
   name = text not_null

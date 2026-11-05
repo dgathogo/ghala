@@ -332,8 +332,10 @@ func (tx *Tx) Exec(ctx context.Context, query string, params ...any) (int64, err
 		// session behavior. Statements must never run inside a dead
 		// transaction, whose frames would never be committed.
 		var nilTx *Tx
-		return tx.db.ExecStatements(ctx, &nilTx, query, params)
+		affected, _, err := tx.db.ExecStatements(ctx, &nilTx, query, params)
+		return affected, err
 	}
 	current := tx
-	return tx.db.ExecStatements(ctx, &current, query, params)
+	affected, _, err := tx.db.ExecStatements(ctx, &current, query, params)
+	return affected, err
 }

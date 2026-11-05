@@ -72,7 +72,7 @@ func TestAdminSentinels_UnsupportedAdminStatement(t *testing.T) {
 	// The parser only emits the five known kinds; the coordinator's default
 	// case is defensive. Drive it directly with a hand-built statement.
 	bogus := &prql.AdminStmt{Kind: "bogus"}
-	if _, err := db.executeSingleStmt(nil, bogus, nil); !errors.Is(err, ErrUnsupportedAdminStmt) {
+	if _, err := db.executeSingleStmt(nil, bogus, nil, nil); !errors.Is(err, ErrUnsupportedAdminStmt) {
 		t.Fatalf("unsupported admin kind = %v, want ErrUnsupportedAdminStmt", err)
 	}
 }

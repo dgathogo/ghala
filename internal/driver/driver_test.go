@@ -711,9 +711,17 @@ func TestDriver_AutoIncrement(t *testing.T) {
 		`insert playlists [ { name: "first" } ]`,
 		`insert playlists [ { name: "second" } ]`,
 	}
-	for _, q := range inserts {
-		if _, err := db.Exec(q); err != nil {
+	for i, q := range inserts {
+		res, err := db.Exec(q)
+		if err != nil {
 			t.Fatalf("insert error: %v", err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			t.Fatalf("LastInsertId: %v", err)
+		}
+		if id != int64(i+1) {
+			t.Fatalf("LastInsertId = %d, want %d", id, i+1)
 		}
 	}
 
