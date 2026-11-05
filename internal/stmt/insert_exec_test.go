@@ -7,6 +7,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -330,6 +331,91 @@ func TestDMLExecute_InsertOnConflictDoUpdateBatch(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Values[1] != "second" {
 		t.Fatalf("rows = %v, want one row named second", rows)
+	}
+}
+
+// TestDMLExecute_InsertOnConflictUniqueIndex confirms that a conflict target on
+// a unique-index column resolves the collision: `do nothing` skips the row and
+// `do update` overwrites the colliding row.
+func TestDMLExecute_InsertOnConflictUniqueIndex(t *testing.T) {
+	cat := catalog.NewCatalog()
+	if _, err := cat.AddTable("users", 10, []catalog.ColumnDef{
+		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
+		{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
+		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+
+	tableData := newTestTable(t,
+		[]string{"id", "email", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "email", TypeID: encoding.TypeVarchar, IsNullable: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+
+	ddl := NewDDLExecutor(cat, nil, nil, 1)
+	ddl.Provider = provider
+
+	dml, ws := stagedDML(provider)
+	dml.Catalog = cat
+
+	seed := compileDML(t, provider, cat, `insert users [ { id = 1, email = "a@x", name = "old" } ]`)
+	if _, err := dml.Execute(seed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if err := ddl.Execute(compileDDL(t, cat, `create unique index idx_email on users { email }`)); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+
+	// do nothing: the colliding row is skipped.
+	dup := compileDML(t, provider, cat,
+		`insert users [ { id = 2, email = "a@x", name = "dup" } ] on conflict email do nothing`)
+	n, err := dml.Execute(dup)
+	if err != nil {
+		t.Fatalf("do nothing: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("affected = %d, want 0 (skipped)", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := tableData.RowCount(); got != 1 {
+		t.Fatalf("rows = %d, want 1", got)
+	}
+
+	// do update: the colliding row is overwritten.
+	upd := compileDML(t, provider, cat,
+		`insert users [ { id = 3, email = "a@x", name = "new" } ] on conflict email do update { name = excluded.name }`)
+	n, err = dml.Execute(upd)
+	if err != nil {
+		t.Fatalf("do update: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("affected = %d, want 1 (updated)", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	rows, err := table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Values[2] != "new" {
+		t.Fatalf("rows = %v, want one row named new", rows)
+	}
+
+	// Without a clause, the same collision violates.
+	plain := compileDML(t, provider, cat, `insert users [ { id: 4, email: "a@x" } ]`)
+	if _, err := dml.Execute(plain); !errors.Is(err, exec.ErrConstraintViolation) {
+		t.Fatalf("expected constraint violation, got %v", err)
 	}
 }
 

@@ -289,6 +289,9 @@ insert users [ { id = $1, name = "Alice" } ] on conflict do nothing
 # is evaluated over the existing row; `excluded.<col>` is the proposed row.
 insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name }
 
+# The conflict target may be a primary key or a single-column unique index.
+insert users [ { id = $1, email = "a@x" } ] on conflict email do nothing
+
 # Pipeline-driven Update
 from users | filter id == $1 | update { status = "inactive" }
 

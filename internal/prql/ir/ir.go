@@ -99,6 +99,10 @@ type Column struct {
 	// It is populated by the schema provider for top-level columns and is
 	// false for composite leaves.
 	PrimaryKey bool
+	// Unique reports whether the column carries a single-column unique index.
+	// Like PrimaryKey it is populated by the schema provider for top-level
+	// columns only.
+	Unique bool
 }
 
 // Pipeline is a resolved query pipeline. Exactly one of Source, Relation, or

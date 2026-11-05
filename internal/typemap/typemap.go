@@ -114,6 +114,13 @@ func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
 	if err != nil {
 		return nil, err
 	}
+	uniqueCols := make(map[string]bool)
+	for _, idx := range view.Indexes() {
+		if idx.IsUnique {
+			uniqueCols[strings.ToLower(idx.Column)] = true
+		}
+	}
+
 	cols := make([]prql.Column, len(view.Schema()))
 	for i, colName := range view.Schema() {
 		var typeID encoding.TypeID
@@ -124,6 +131,7 @@ func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
 		if i < len(view.ColumnMeta()) {
 			cols[i].PrimaryKey = view.ColumnMeta()[i].IsPrimary
 		}
+		cols[i].Unique = uniqueCols[strings.ToLower(colName)]
 	}
 	return cols, nil
 }

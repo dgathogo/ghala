@@ -227,6 +227,51 @@ func TestLowerInsert_OnConflictDoUpdate(t *testing.T) {
 	}
 }
 
+// TestLowerInsert_OnConflictUniqueTarget covers conflict targets on a
+// unique-index column: accepted, while a plain non-constraint column is not.
+func TestLowerInsert_OnConflictUniqueTarget(t *testing.T) {
+	provider := fakeProvider{
+		"users": {
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "email", Type: ir.TypeText, Unique: true},
+			{Name: "name", Type: ir.TypeText},
+		},
+	}
+	tests := []struct {
+		name    string
+		query   string
+		wantErr error
+	}{
+		{
+			name:  "unique index target",
+			query: `insert users [ { id = 1, email = "a@x" } ] on conflict email do nothing`,
+		},
+		{
+			name:    "non-constraint target",
+			query:   `insert users [ { id = 1, name = "a" } ] on conflict name do nothing`,
+			wantErr: ErrUnimplemented,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := parser.ParseStatement(tt.query)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			_, err = LowerStatement(stmt, provider)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LowerStatement err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LowerStatement: %v", err)
+			}
+		})
+	}
+}
+
 // TestLowerInsert_UnknownTable confirms that inserting into an unknown table returns an error.
 func TestLowerInsert_UnknownTable(t *testing.T) {
 	stmt, err := parser.ParseStatement(`insert non_existent_table [ { id = 1 } ]`)

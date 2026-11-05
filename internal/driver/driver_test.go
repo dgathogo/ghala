@@ -647,6 +647,50 @@ func TestDriver_InsertOnConflictDoUpdate(t *testing.T) {
 	}
 }
 
+// TestDriver_InsertOnConflictUniqueIndex exercises a conflict target on a
+// unique index end-to-end: the colliding row is updated via `excluded`.
+func TestDriver_InsertOnConflictUniqueIndex(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "upsert-unique.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table users { id = int primary_key, email = text, name = text }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	if _, err := db.Exec(`create unique index idx_email on users { email }`); err != nil {
+		t.Fatalf("create index error: %v", err)
+	}
+	if _, err := db.Exec(`insert users [ { id: 1, email: "a@x", name: "old" } ]`); err != nil {
+		t.Fatalf("seed insert error: %v", err)
+	}
+
+	res, err := db.Exec(
+		`insert users [ { id: 2, email: "a@x", name: "new" } ] on conflict email do update { name = excluded.name }`,
+	)
+	if err != nil {
+		t.Fatalf("upsert error: %v", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("RowsAffected: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RowsAffected = %d, want 1", n)
+	}
+
+	var name string
+	if err := db.QueryRow(`from users | filter email == "a@x" | select { name }`).Scan(&name); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	if name != "new" {
+		t.Fatalf("name = %q, want new", name)
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

@@ -1,6 +1,7 @@
 package stmt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -154,6 +156,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	var cellUpdates []table.CellUpdate
 	var updated int64
 
+	conflictTarget := ""
+	if stmt.Conflict != nil {
+		conflictTarget = stmt.Conflict.Target
+	}
+
 	for _, row := range stmt.Rows {
 		rowSlice := make([]any, len(view.Schema()))
 		for j, expr := range row {
@@ -200,7 +207,15 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			rowSlice[i] = convertedVal
 		}
 
-		conflict, err := e.findPrimaryKeyConflict(view, newRows, rowSlice)
+		// A plain insert only needs the primary-key check (unique indexes are
+		// enforced by InsertRows); a conflict clause widens it to the named
+		// constraint or, when bare, every uniqueness constraint.
+		var conflict *conflict
+		if stmt.Conflict != nil {
+			conflict, err = e.findConflict(view, newRows, rowSlice, conflictTarget)
+		} else {
+			conflict, err = e.findPrimaryKeyConflict(view, newRows, rowSlice)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -239,36 +254,112 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	return int64(len(newRows)) + updated, nil
 }
 
-// pkConflict describes a primary-key collision detected while staging an insert.
-type pkConflict struct {
+// conflict describes a uniqueness collision detected while staging an insert.
+type conflict struct {
 	// existingRowID is the RowID of the colliding committed/staged row; zero
 	// when the collision is with a prior row in the same batch.
 	existingRowID page.RowID
 	// batchIdx is the index into the pending batch of the colliding row, or -1
 	// when the collision is with an existing row.
 	batchIdx int
-	// colName and val identify the colliding key, for the error message.
-	colName string
-	val     any
+	// unique is true when the collision is on a unique index rather than the
+	// primary key; name is the column or index name, for the error message.
+	unique bool
+	name   string
+	val    any
 }
 
 // err reports the collision as a constraint violation, distinguishing a
 // collision with an existing row from one within the same insert batch.
-func (c *pkConflict) err() error {
+func (c *conflict) err() error {
+	if c.unique {
+		if c.batchIdx >= 0 {
+			return fmt.Errorf(
+				"%w: duplicate value %v for unique index %q in insert batch",
+				exec.ErrConstraintViolation,
+				c.val,
+				c.name,
+			)
+		}
+		return fmt.Errorf(
+			"%w: duplicate value %v for unique index %q",
+			exec.ErrConstraintViolation,
+			c.val,
+			c.name,
+		)
+	}
 	if c.batchIdx >= 0 {
 		return fmt.Errorf(
 			"%w: duplicate primary key value %v in insert batch for column %q",
 			exec.ErrConstraintViolation,
 			c.val,
-			c.colName,
+			c.name,
 		)
 	}
 	return fmt.Errorf(
 		"%w: duplicate primary key value %v for column %q",
 		exec.ErrConstraintViolation,
 		c.val,
-		c.colName,
+		c.name,
 	)
+}
+
+// findConflict reports the first uniqueness collision for the proposed row
+// against the constraint named by target — the primary key for a bare clause,
+// or the primary key / unique index the target column belongs to. It checks
+// committed/staged rows and then prior rows in the same batch, and returns nil
+// when the row is free to insert.
+func (e *DMLExecutor) findConflict(
+	view table.View,
+	newRows [][]any,
+	row []any,
+	target string,
+) (*conflict, error) {
+	if target != "" {
+		colIdx := -1
+		for i, col := range view.Schema() {
+			if strings.EqualFold(col, target) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx < 0 {
+			return nil, fmt.Errorf(
+				"%w: conflict target %q not found in table",
+				exec.ErrColumnNotFound,
+				target,
+			)
+		}
+		metas := view.ColumnMeta()
+		if colIdx < len(metas) && metas[colIdx].IsPrimary {
+			return e.findPrimaryKeyConflict(view, newRows, row)
+		}
+		for _, idx := range view.Indexes() {
+			if idx.IsUnique && strings.EqualFold(idx.Column, target) {
+				return e.findUniqueIndexConflict(view, newRows, row, idx)
+			}
+		}
+		return nil, fmt.Errorf(
+			"%w: conflict target %q is not a primary key or unique index",
+			exec.ErrConstraintViolation,
+			target,
+		)
+	}
+
+	// A bare clause covers any primary-key or unique-index collision.
+	if c, err := e.findPrimaryKeyConflict(view, newRows, row); err != nil || c != nil {
+		return c, err
+	}
+	for _, idx := range view.Indexes() {
+		if !idx.IsUnique {
+			continue
+		}
+		c, err := e.findUniqueIndexConflict(view, newRows, row, idx)
+		if err != nil || c != nil {
+			return c, err
+		}
+	}
+	return nil, nil
 }
 
 // findPrimaryKeyConflict reports the first primary-key collision for the
@@ -278,48 +369,116 @@ func (e *DMLExecutor) findPrimaryKeyConflict(
 	view table.View,
 	newRows [][]any,
 	row []any,
-) (*pkConflict, error) {
-	schema := view.Schema()
+) (*conflict, error) {
 	metas := view.ColumnMeta()
-	for i, colName := range schema {
+	for i, colName := range view.Schema() {
 		if i >= len(metas) || !metas[i].IsPrimary {
 			continue
 		}
 		val := row[i]
 
-		existing, err := view.Scan()
+		matchID, found, err := e.scanForKey(view, i, val)
 		if err != nil {
 			return nil, err
 		}
-		var matchID page.RowID
-		found := false
-		for {
-			er, rerr := existing.Next()
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			if rerr != nil {
-				_ = existing.Close()
-				return nil, rerr
-			}
-			if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
-				matchID = er.RowID
-				found = true
-				break
-			}
-		}
-		_ = existing.Close()
 		if found {
-			return &pkConflict{existingRowID: matchID, batchIdx: -1, colName: colName, val: val}, nil
+			return &conflict{existingRowID: matchID, batchIdx: -1, name: colName, val: val}, nil
 		}
 
 		for j, priorRow := range newRows {
 			if i < len(priorRow) && exec.CompareValues(priorRow[i], val) == 0 {
-				return &pkConflict{batchIdx: j, colName: colName, val: val}, nil
+				return &conflict{batchIdx: j, name: colName, val: val}, nil
 			}
 		}
 	}
 	return nil, nil
+}
+
+// findUniqueIndexConflict reports the first collision for the proposed row
+// against a single-column unique index, checking the index tree and then prior
+// rows in the same batch. A NULL key is excluded from the index and never
+// collides.
+func (e *DMLExecutor) findUniqueIndexConflict(
+	view table.View,
+	newRows [][]any,
+	row []any,
+	idx table.IndexMeta,
+) (*conflict, error) {
+	val, key, ok, err := e.indexKeyFor(view, row, idx.Column)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+
+	if tree := view.IndexTree(idx.Name); tree != nil {
+		ids, err := tree.LookupAll(key)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			return &conflict{
+				existingRowID: ids[0],
+				batchIdx:      -1,
+				unique:        true,
+				name:          idx.Name,
+				val:           val,
+			}, nil
+		}
+	}
+
+	for j, priorRow := range newRows {
+		_, priorKey, ok, err := e.indexKeyFor(view, priorRow, idx.Column)
+		if err != nil {
+			return nil, err
+		}
+		if ok && bytes.Equal(priorKey, key) {
+			return &conflict{batchIdx: j, unique: true, name: idx.Name, val: val}, nil
+		}
+	}
+	return nil, nil
+}
+
+// scanForKey scans the merged view for a row whose column i equals val,
+// returning the matching RowID.
+func (e *DMLExecutor) scanForKey(view table.View, i int, val any) (page.RowID, bool, error) {
+	iter, err := view.Scan()
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		er, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			return 0, false, nil
+		}
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
+			return er.RowID, true, nil
+		}
+	}
+}
+
+// indexKeyFor resolves and encodes the index key a single-column index sees for
+// the given row, returning the resolved value for error messages. ok is false
+// for a NULL key (excluded from the index).
+func (e *DMLExecutor) indexKeyFor(
+	view table.View,
+	row []any,
+	colPath string,
+) (val any, key []byte, ok bool, err error) {
+	val, meta, err := view.ResolveIndexedValue(row, colPath, e.Catalog)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	key, ok, err = index.EncodeIndexKey(meta.KeyMeta(), val)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return val, key, ok, nil
 }
 
 // applyConflictUpdate applies a `do update { … }` body to the row that
@@ -331,7 +490,7 @@ func (e *DMLExecutor) findPrimaryKeyConflict(
 func (e *DMLExecutor) applyConflictUpdate(
 	view table.View,
 	newRows [][]any,
-	conflict *pkConflict,
+	conflict *conflict,
 	proposed []any,
 	assignments []prql.Assignment,
 	params []any,

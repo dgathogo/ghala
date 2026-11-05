@@ -335,17 +335,17 @@ func hasColumn(cols []ir.Column, name string) bool {
 }
 
 // validateConflictTarget checks that an `on conflict <target>` clause names a
-// primary-key column of the target table. A bare `on conflict` (empty target)
-// is always valid. Conflict targets on a unique index are a later slice.
+// primary-key column or a unique-index column of the target table. A bare
+// `on conflict` (empty target) is always valid.
 func validateConflictTarget(target string, tableCols []ir.Column, tableName string) error {
 	if target == "" {
 		return nil
 	}
 	for idx := range tableCols {
 		if strings.EqualFold(tableCols[idx].Name, target) {
-			if !tableCols[idx].PrimaryKey {
+			if !tableCols[idx].PrimaryKey && !tableCols[idx].Unique {
 				return fmt.Errorf(
-					"%w: conflict target %q is not a primary key of table %q",
+					"%w: conflict target %q is not a primary key or unique index of table %q",
 					ErrUnimplemented,
 					target,
 					tableName,
