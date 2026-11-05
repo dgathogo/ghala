@@ -26,7 +26,7 @@ func (f fakeProvider) Enum(string) (ir.EnumType, bool) { return ir.EnumType{}, f
 func usersProvider() fakeProvider {
 	return fakeProvider{
 		"users": {
-			{Name: "id", Type: ir.TypeInt},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 			{Name: "name", Type: ir.TypeText},
 			{Name: "location", Type: ir.TypeComposite, Fields: []ir.Column{
 				{Name: "city", Type: ir.TypeText, FieldID: 1},

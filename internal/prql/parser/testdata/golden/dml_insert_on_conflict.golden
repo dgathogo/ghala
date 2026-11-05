@@ -1,0 +1,15 @@
+InsertStmt table=users
+Conflict target=
+  RowValue
+    Field name=id
+      LiteralExpr type=NUMBER value="1"
+    Field name=name
+      LiteralExpr type=STRING value="Jack"
+
+InsertStmt table=users
+Conflict target=id
+  RowValue
+    Field name=id
+      LiteralExpr type=NUMBER value="2"
+    Field name=name
+      LiteralExpr type=STRING value="Jill"

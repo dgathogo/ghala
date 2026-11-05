@@ -103,6 +103,110 @@ func TestDMLExecute_PositionalInsert(t *testing.T) {
 	}
 }
 
+// TestDMLExecute_InsertOnConflictDoNothing confirms that a row whose primary
+// key collides with an existing row is skipped when the statement carries
+// `on conflict … do nothing`, and that RowsAffected counts only inserted rows.
+func TestDMLExecute_InsertOnConflictDoNothing(t *testing.T) {
+	tableData := newSeededTable(t,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+		[][]any{{int64(1), "existing"}},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+	dml, ws := stagedDML(provider)
+
+	stmt := &prql.InsertStmt{
+		Table:               "users",
+		Columns:             []string{"id", "name"},
+		OnConflictDoNothing: true,
+		Rows: [][]prql.Expr{
+			{
+				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+				&prql.Literal{Value: "dup", Type: prql.TypeText},
+			},
+			{
+				&prql.Literal{Value: int64(2), Type: prql.TypeInt},
+				&prql.Literal{Value: "fresh", Type: prql.TypeText},
+			},
+		},
+	}
+
+	n, err := dml.Execute(stmt)
+	if err != nil {
+		t.Fatalf("dml.Execute: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("affected = %d, want 1 (the conflicting row is skipped)", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := tableData.RowCount(); got != 2 {
+		t.Fatalf("rows = %d, want 2", got)
+	}
+	rows, err := table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if rows[0].Values[1] != "existing" {
+		t.Errorf("row 0 name = %v, want existing (unchanged)", rows[0].Values[1])
+	}
+	if rows[1].Values[0] != int64(2) || rows[1].Values[1] != "fresh" {
+		t.Errorf("row 1 = %v, want {2, fresh}", rows[1].Values)
+	}
+}
+
+// TestDMLExecute_InsertOnConflictDoNothingBatch confirms that a duplicate
+// primary key within the same insert batch is skipped too.
+func TestDMLExecute_InsertOnConflictDoNothingBatch(t *testing.T) {
+	tableData := newTestTable(t,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+	)
+	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+	dml, ws := stagedDML(provider)
+
+	stmt := &prql.InsertStmt{
+		Table:               "users",
+		Columns:             []string{"id", "name"},
+		OnConflictDoNothing: true,
+		Rows: [][]prql.Expr{
+			{
+				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+				&prql.Literal{Value: "first", Type: prql.TypeText},
+			},
+			{
+				&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+				&prql.Literal{Value: "second", Type: prql.TypeText},
+			},
+		},
+	}
+
+	n, err := dml.Execute(stmt)
+	if err != nil {
+		t.Fatalf("dml.Execute: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("affected = %d, want 1", n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	rows, err := table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Values[1] != "first" {
+		t.Fatalf("rows = %v, want one row named first", rows)
+	}
+}
+
 // TestDMLExecute_UndeclaredCompositeLeafRejected confirms that if an undeclared
 // composite leaf reaches the executor, it returns ErrUnknownField rather than
 // silently swallowing it.

@@ -282,6 +282,9 @@ insert users [
   { id = $1, name = "Alice", role = UserRole.admin, location = $2 }
 ]
 
+# Insert, skipping rows that collide on the primary key
+insert users [ { id = $1, name = "Alice" } ] on conflict do nothing
+
 # Pipeline-driven Update
 from users | filter id == $1 | update { status = "inactive" }
 
@@ -325,8 +328,9 @@ do is as important as knowing what it does.
 The parser accepts the full PRQL grammar; the engine executes a subset. The
 following parse but are **not** executed, and are reported as unimplemented:
 
-* **Aggregations and grouping** — `group`, `aggregate`, and the aggregate
-  functions (`count`, `sum`, `average`, `min`, `max`, …).
+* **Some aggregate functions** — `all`, `any`, and `concat_array` are not
+  executed, and a `group` body must be an `aggregate` (a non-aggregate body is
+  reported as unimplemented).
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.

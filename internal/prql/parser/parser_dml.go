@@ -173,11 +173,58 @@ func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ',' or ']' in insert row list"}
 	}
 
+	conflict, err := p.parseConflictClause()
+	if err != nil {
+		return nil, err
+	}
+
 	return &ast.InsertStmt{
 		Table:    table,
 		Rows:     rows,
+		Conflict: conflict,
 		Position: startPos,
 	}, nil
+}
+
+// parseConflictClause parses an optional `on conflict [<target>] do nothing`
+// clause after an insert's row list. It returns nil when no `on` follows, so a
+// plain insert is unaffected. Only `do nothing` is accepted today; `do update`
+// is a later slice.
+func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
+	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
+		return nil, nil
+	}
+	pos := p.advance().Pos // consume 'on'
+
+	if !isIdentLike(p.cur()) || p.cur().Literal != "conflict" {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'conflict' after 'on'"}
+	}
+	p.advance() // consume 'conflict'
+
+	// Optional conflict target: a bare `on conflict` or `on conflict <col>`.
+	target := ""
+	if isIdentLike(p.cur()) && p.cur().Literal != "do" {
+		name, err := p.parseDottedIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		target = name
+	}
+
+	if !isIdentLike(p.cur()) || p.cur().Literal != "do" {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'do' in on conflict clause"}
+	}
+	p.advance() // consume 'do'
+
+	if !isIdentLike(p.cur()) || p.cur().Literal != "nothing" {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected 'nothing' after 'do' (only `on conflict … do nothing` is supported)",
+		}
+	}
+	p.advance() // consume 'nothing'
+
+	return &ast.ConflictClause{Target: target, Position: pos}, nil
 }
 
 func (p *Parser) parseRowValue() (ast.RowValue, error) {

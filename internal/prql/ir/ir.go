@@ -95,6 +95,10 @@ type Column struct {
 	Type    Type
 	FieldID int
 	Fields  []Column
+	// PrimaryKey reports whether the column is the table's primary key.
+	// It is populated by the schema provider for top-level columns and is
+	// false for composite leaves.
+	PrimaryKey bool
 }
 
 // Pipeline is a resolved query pipeline. Exactly one of Source, Relation, or
@@ -418,6 +422,13 @@ type InsertStmt struct {
 	Table   string
 	Columns []string
 	Rows    [][]Expr
+	// OnConflictDoNothing is true when the statement carries an
+	// `on conflict … do nothing` clause: a row whose primary key collides
+	// with an existing row is skipped rather than rejected.
+	OnConflictDoNothing bool
+	// ConflictTarget is the conflict-target column, or "" for a bare
+	// `on conflict` (any primary-key collision).
+	ConflictTarget string
 }
 
 func (*InsertStmt) statementNode() {}

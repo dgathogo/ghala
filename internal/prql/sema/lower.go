@@ -262,7 +262,41 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 		}
 		rows[i] = row
 	}
-	return &ir.InsertStmt{Table: st.Table, Columns: columns, Rows: rows}, nil
+
+	out := &ir.InsertStmt{Table: st.Table, Columns: columns, Rows: rows}
+	if st.Conflict != nil {
+		if tableCols != nil {
+			if err := validateConflictTarget(st.Conflict.Target, tableCols, st.Table); err != nil {
+				return nil, err
+			}
+		}
+		out.OnConflictDoNothing = true
+		out.ConflictTarget = st.Conflict.Target
+	}
+	return out, nil
+}
+
+// validateConflictTarget checks that an `on conflict <target>` clause names a
+// primary-key column of the target table. A bare `on conflict` (empty target)
+// is always valid. Conflict targets on a unique index are a later slice.
+func validateConflictTarget(target string, tableCols []ir.Column, tableName string) error {
+	if target == "" {
+		return nil
+	}
+	for idx := range tableCols {
+		if strings.EqualFold(tableCols[idx].Name, target) {
+			if !tableCols[idx].PrimaryKey {
+				return fmt.Errorf(
+					"%w: conflict target %q is not a primary key of table %q",
+					ErrUnimplemented,
+					target,
+					tableName,
+				)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: conflict target %q not found in table %q", ErrColumnNotFound, target, tableName)
 }
 
 // validateInsertField checks that an insert field name matches the table schema,

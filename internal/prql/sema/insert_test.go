@@ -109,6 +109,66 @@ func TestLowerInsert_CompositeValidation(t *testing.T) {
 	}
 }
 
+// TestLowerInsert_OnConflict covers the `on conflict … do nothing` clause:
+// lowering sets the flag and validates the conflict target against the schema.
+func TestLowerInsert_OnConflict(t *testing.T) {
+	tests := []struct {
+		name       string
+		query      string
+		wantErr    error
+		wantTarget string
+	}{
+		{
+			name:       "bare do nothing",
+			query:      `insert users [ { id = 1 } ] on conflict do nothing`,
+			wantTarget: "",
+		},
+		{
+			name:       "primary key target",
+			query:      `insert users [ { id = 1 } ] on conflict id do nothing`,
+			wantTarget: "id",
+		},
+		{
+			name:    "non-primary-key target",
+			query:   `insert users [ { id = 1 } ] on conflict name do nothing`,
+			wantErr: ErrUnimplemented,
+		},
+		{
+			name:    "unknown target",
+			query:   `insert users [ { id = 1 } ] on conflict bogus do nothing`,
+			wantErr: ErrColumnNotFound,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := parser.ParseStatement(tt.query)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			out, err := LowerStatement(stmt, usersProvider())
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LowerStatement err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LowerStatement: %v", err)
+			}
+			ins, ok := out.(*ir.InsertStmt)
+			if !ok {
+				t.Fatalf("statement = %T, want *ir.InsertStmt", out)
+			}
+			if !ins.OnConflictDoNothing {
+				t.Error("OnConflictDoNothing = false, want true")
+			}
+			if ins.ConflictTarget != tt.wantTarget {
+				t.Errorf("ConflictTarget = %q, want %q", ins.ConflictTarget, tt.wantTarget)
+			}
+		})
+	}
+}
+
 // TestLowerInsert_UnknownTable confirms that inserting into an unknown table returns an error.
 func TestLowerInsert_UnknownTable(t *testing.T) {
 	stmt, err := parser.ParseStatement(`insert non_existent_table [ { id = 1 } ]`)

@@ -105,6 +105,64 @@ func TestParseInsertTakesRelationLiteral(t *testing.T) {
 	}
 }
 
+// TestParseInsertOnConflictDoNothing covers the `on conflict [<target>] do
+// nothing` clause: a bare clause, a targeted clause, and the absence of a
+// clause on a plain insert.
+func TestParseInsertOnConflictDoNothing(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantTarget string
+	}{
+		{"bare", `insert users [ { id = 1 } ] on conflict do nothing`, ""},
+		{"targeted", `insert users [ { id = 1 } ] on conflict id do nothing`, "id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := ParseStatement(tt.input)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			ins, ok := stmt.(*ast.InsertStmt)
+			if !ok {
+				t.Fatalf("got %T, want *ast.InsertStmt", stmt)
+			}
+			if ins.Conflict == nil {
+				t.Fatal("expected a conflict clause, got nil")
+			}
+			if ins.Conflict.Target != tt.wantTarget {
+				t.Errorf("target = %q, want %q", ins.Conflict.Target, tt.wantTarget)
+			}
+		})
+	}
+
+	// A plain insert carries no conflict clause.
+	stmt, err := ParseStatement(`insert users [ { id = 1 } ]`)
+	if err != nil {
+		t.Fatalf("parse plain insert: %v", err)
+	}
+	if ins := stmt.(*ast.InsertStmt); ins.Conflict != nil {
+		t.Errorf("plain insert has conflict clause %#v, want nil", ins.Conflict)
+	}
+}
+
+// TestParseInsertOnConflictErrors covers malformed `on conflict` clauses,
+// including `do update`, which is a later slice and rejected today.
+func TestParseInsertOnConflictErrors(t *testing.T) {
+	inputs := []string{
+		`insert users [ { id = 1 } ] on`,
+		`insert users [ { id = 1 } ] on conflict`,
+		`insert users [ { id = 1 } ] on conflict id`,
+		`insert users [ { id = 1 } ] on conflict id do`,
+		`insert users [ { id = 1 } ] on conflict id do update { name = "x" }`,
+	}
+	for _, input := range inputs {
+		if _, err := ParseStatement(input); err == nil {
+			t.Errorf("expected error for %q, got nil", input)
+		}
+	}
+}
+
 func TestParseUpdatePipeline(t *testing.T) {
 	input := `from users | filter id == $1 | update { status: "inactive", updated_at: @2026-09-15 }`
 	stmt, err := ParseDML(input)

@@ -550,9 +550,21 @@ type RowValue struct {
 // list is a PRQL relation literal — an array of row tuples, the same shape
 // `from` accepts — so the rows are written exactly as they would be in
 // `from [ … ]`, and `insert` reads as "insert these rows".
+//
+// Conflict, when non-nil, is an `on conflict … do nothing` clause: a row that
+// would collide with an existing primary key is skipped instead of failing.
 type InsertStmt struct {
 	Table    string
 	Rows     []RowValue
+	Conflict *ConflictClause
+	Position token.Pos
+}
+
+// ConflictClause describes an `on conflict [<target>] do nothing` clause.
+// Target is the conflict-target column, or "" for a bare `on conflict` (any
+// primary-key collision).
+type ConflictClause struct {
+	Target   string
 	Position token.Pos
 }
 

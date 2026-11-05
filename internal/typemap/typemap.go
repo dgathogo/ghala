@@ -121,6 +121,9 @@ func (p *schemaProvider) Schema(name string) ([]prql.Column, error) {
 			typeID = view.ColumnMeta()[i].TypeID
 		}
 		cols[i] = irColumn(colName, typeID, 0, p.cat)
+		if i < len(view.ColumnMeta()) {
+			cols[i].PrimaryKey = view.ColumnMeta()[i].IsPrimary
+		}
 	}
 	return cols, nil
 }

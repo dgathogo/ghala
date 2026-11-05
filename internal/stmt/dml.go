@@ -184,6 +184,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 
 		// Enforce schema constraints and type validation if column metadata is configured
+		skip := false
 		for i, colName := range view.Schema() {
 			val := rowSlice[i]
 			var meta table.ColumnMeta
@@ -200,46 +201,69 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			rowSlice[i] = convertedVal
 			val = convertedVal
 
-			isPrimary := meta.IsPrimary
-			if isPrimary {
-				// Check against existing rows
-				existing, serr := view.Scan()
-				if serr != nil {
-					return 0, serr
-				}
-				for {
-					er, rerr := existing.Next()
-					if errors.Is(rerr, io.EOF) {
-						break
-					}
-					if rerr != nil {
-						_ = existing.Close()
-						return 0, rerr
-					}
-					if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
-						_ = existing.Close()
-						return 0, fmt.Errorf(
-							"%w: duplicate primary key value %v for column %q",
-							exec.ErrConstraintViolation,
-							val,
-							colName,
-						)
-					}
-				}
-				_ = existing.Close()
+			if !meta.IsPrimary {
+				continue
+			}
 
-				// Check against prior rows in this batch
+			// Check against existing rows
+			dupExisting := false
+			existing, serr := view.Scan()
+			if serr != nil {
+				return 0, serr
+			}
+			for {
+				er, rerr := existing.Next()
+				if errors.Is(rerr, io.EOF) {
+					break
+				}
+				if rerr != nil {
+					_ = existing.Close()
+					return 0, rerr
+				}
+				if i < len(er.Values) && exec.CompareValues(er.Values[i], val) == 0 {
+					dupExisting = true
+					break
+				}
+			}
+			_ = existing.Close()
+
+			// Check against prior rows in this batch
+			dupBatch := false
+			if !dupExisting {
 				for _, priorRow := range newRows {
 					if i < len(priorRow) && exec.CompareValues(priorRow[i], val) == 0 {
-						return 0, fmt.Errorf(
-							"%w: duplicate primary key value %v in insert batch for column %q",
-							exec.ErrConstraintViolation,
-							val,
-							colName,
-						)
+						dupBatch = true
+						break
 					}
 				}
 			}
+
+			if !dupExisting && !dupBatch {
+				continue
+			}
+			// `on conflict … do nothing` skips the colliding row instead of
+			// failing the statement; RowsAffected counts only inserted rows.
+			if stmt.OnConflictDoNothing {
+				skip = true
+				break
+			}
+			if dupExisting {
+				return 0, fmt.Errorf(
+					"%w: duplicate primary key value %v for column %q",
+					exec.ErrConstraintViolation,
+					val,
+					colName,
+				)
+			}
+			return 0, fmt.Errorf(
+				"%w: duplicate primary key value %v in insert batch for column %q",
+				exec.ErrConstraintViolation,
+				val,
+				colName,
+			)
+		}
+		if skip {
+			continue
 		}
 
 		newRows = append(newRows, rowSlice)

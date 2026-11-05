@@ -1,0 +1,2 @@
+insert users [ { id = 1, name = "Jack" } ] on conflict do nothing
+insert users [ { id = 2, name = "Jill" } ] on conflict id do nothing

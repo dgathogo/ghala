@@ -539,6 +539,72 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 	}
 }
 
+// TestDriver_InsertOnConflictDoNothing exercises `on conflict … do nothing`
+// end-to-end: a colliding row is skipped, a fresh row is inserted, and
+// RowsAffected counts only the inserted row.
+func TestDriver_InsertOnConflictDoNothing(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "upsert.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table stations { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	if _, err := db.Exec(`insert stations [ { id: 1, name: "first" } ]`); err != nil {
+		t.Fatalf("seed insert error: %v", err)
+	}
+
+	res, err := db.Exec(
+		`insert stations [ { id: 1, name: "dup" }, { id: 2, name: "second" } ] on conflict do nothing`,
+	)
+	if err != nil {
+		t.Fatalf("on conflict insert error: %v", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		t.Fatalf("RowsAffected: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("RowsAffected = %d, want 1", n)
+	}
+
+	rows, err := db.Query(`from stations | sort {id}`)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	type station struct {
+		id   int64
+		name string
+	}
+	var got []station
+	for rows.Next() {
+		var s station
+		if err := rows.Scan(&s.id, &s.name); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got = append(got, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows err: %v", err)
+	}
+
+	want := []station{{1, "first"}, {2, "second"}}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("row %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "admin.zdb")

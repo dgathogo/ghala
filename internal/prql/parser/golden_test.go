@@ -286,6 +286,9 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("DropEnumStmt name=%s", n.Name)
 	case *ast.InsertStmt:
 		line("InsertStmt table=%s", n.Table)
+		if n.Conflict != nil {
+			line("Conflict target=%s", n.Conflict.Target)
+		}
 		for _, r := range n.Rows {
 			child(r)
 		}
