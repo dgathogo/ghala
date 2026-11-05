@@ -1,6 +1,7 @@
 package stmt
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -104,6 +105,132 @@ func TestExecuteCreateIfNotExists(t *testing.T) {
 	dupIdx := compileDDL(t, cat, `create index idx_users_name on users { name }`)
 	if err := exec.Execute(dupIdx); err == nil {
 		t.Error("expected an error for a duplicate create index without if not exists")
+	}
+}
+
+func TestExecuteCreateTableForeignKey(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	if err := exec.Execute(compileDDL(t, cat, `create table playlists { id = int primary_key }`)); err != nil {
+		t.Fatalf("create playlists: %v", err)
+	}
+	if err := exec.Execute(compileDDL(t, cat, `create table playlist_items {
+		id = int primary_key,
+		playlist_id = int not_null references playlists(id) on delete cascade
+	}`)); err != nil {
+		t.Fatalf("create playlist_items: %v", err)
+	}
+
+	tbl, ok := cat.GetTableByName("playlist_items")
+	if !ok {
+		t.Fatal("playlist_items missing")
+	}
+	cols, _ := cat.GetColumnsByTableID(tbl.TableID)
+	fk := cols[1].ForeignKey
+	if fk == nil || fk.RefTable != "playlists" || fk.RefColumn != "id" || fk.OnDelete != catalog.DeleteCascade {
+		t.Fatalf("playlist_id foreign key = %+v", fk)
+	}
+
+	refs := cat.ForeignKeysReferencing("playlists")
+	if len(refs) != 1 || refs[0].ChildTable != "playlist_items" ||
+		refs[0].ChildColumn != "playlist_id" || refs[0].OnDelete != catalog.DeleteCascade {
+		t.Errorf("ForeignKeysReferencing = %+v", refs)
+	}
+}
+
+func TestExecuteCreateTableForeignKeyActions(t *testing.T) {
+	for _, tc := range []struct {
+		clause string
+		want   catalog.DeleteAction
+	}{
+		{"references p(id)", catalog.DeleteNoAction},
+		{"references p(id) on delete cascade", catalog.DeleteCascade},
+		{"references p(id) on delete restrict", catalog.DeleteRestrict},
+		{"references p(id) on delete set null", catalog.DeleteSetNull},
+		{"references p(id) on delete no action", catalog.DeleteNoAction},
+	} {
+		t.Run(tc.clause, func(t *testing.T) {
+			cat := catalog.NewCatalog()
+			exec := NewDDLExecutor(cat, nil, nil, 1)
+			if err := exec.Execute(compileDDL(t, cat, `create table p { id = int primary_key }`)); err != nil {
+				t.Fatalf("create p: %v", err)
+			}
+			create := `create table c { id = int primary_key, pid = int ` + tc.clause + ` }`
+			if err := exec.Execute(compileDDL(t, cat, create)); err != nil {
+				t.Fatalf("create c: %v", err)
+			}
+			tbl, _ := cat.GetTableByName("c")
+			cols, _ := cat.GetColumnsByTableID(tbl.TableID)
+			if got := cols[1].ForeignKey.OnDelete; got != tc.want {
+				t.Errorf("on_delete = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecuteCreateTableForeignKeySelfReference(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	if err := exec.Execute(compileDDL(t, cat, `create table nodes {
+		id = int primary_key,
+		parent_id = int references nodes(id) on delete cascade
+	}`)); err != nil {
+		t.Fatalf("create nodes: %v", err)
+	}
+	refs := cat.ForeignKeysReferencing("nodes")
+	if len(refs) != 1 || refs[0].ChildTable != "nodes" || refs[0].ChildColumn != "parent_id" {
+		t.Errorf("ForeignKeysReferencing = %+v", refs)
+	}
+}
+
+func TestExecuteCreateTableForeignKeyErrors(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	// The referenced table does not exist.
+	if err := exec.Execute(compileDDL(t, cat, `create table c { id = int references nope(id) }`)); err == nil {
+		t.Error("expected an error for a missing referenced table")
+	}
+
+	if err := exec.Execute(compileDDL(t, cat, `create table p { id = int primary_key }`)); err != nil {
+		t.Fatalf("create p: %v", err)
+	}
+	// The referenced column does not exist.
+	if err := exec.Execute(compileDDL(t, cat, `create table c { id = int references p(nope) }`)); err == nil {
+		t.Error("expected an error for a missing referenced column")
+	}
+}
+
+func TestExecuteDropReferencedTable(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	if err := exec.Execute(compileDDL(t, cat, `create table playlists { id = int primary_key }`)); err != nil {
+		t.Fatalf("create playlists: %v", err)
+	}
+	if err := exec.Execute(compileDDL(t, cat, `create table playlist_items {
+		id = int primary_key,
+		playlist_id = int references playlists(id)
+	}`)); err != nil {
+		t.Fatalf("create playlist_items: %v", err)
+	}
+
+	// Dropping the referenced parent is rejected.
+	if err := exec.Execute(compileDDL(t, cat, `drop table playlists`)); !errors.Is(err, catalog.ErrTableReferenced) {
+		t.Fatalf("drop playlists error = %v, want ErrTableReferenced", err)
+	}
+	if _, ok := cat.GetTableByName("playlists"); !ok {
+		t.Error("playlists was dropped despite the rejection")
+	}
+
+	// Dropping the child first, then the parent, succeeds.
+	if err := exec.Execute(compileDDL(t, cat, `drop table playlist_items`)); err != nil {
+		t.Fatalf("drop playlist_items: %v", err)
+	}
+	if err := exec.Execute(compileDDL(t, cat, `drop table playlists`)); err != nil {
+		t.Fatalf("drop playlists after child: %v", err)
 	}
 }
 

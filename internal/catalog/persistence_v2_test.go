@@ -260,6 +260,72 @@ func TestPersistenceV2_ColumnDefaults(t *testing.T) {
 	}
 }
 
+func TestPersistenceV2_ForeignKeys(t *testing.T) {
+	fm, _ := openV2TestDB(t)
+
+	c := NewCatalog()
+	if _, err := c.AddTable("playlists", 10, []ColumnDef{
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+	}); err != nil {
+		t.Fatalf("AddTable playlists: %v", err)
+	}
+	if _, err := c.AddTable("playlist_items", 11, []ColumnDef{
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+		{
+			Name: "playlist_id", TypeID: encoding.TypeInt,
+			ForeignKey: &ForeignKey{RefTable: "playlists", RefColumn: "id", OnDelete: DeleteCascade},
+		},
+		{
+			Name: "added_at", TypeID: encoding.TypeTimestampTZ,
+			Default:    ColumnDefault{Kind: DefaultNow},
+			ForeignKey: &ForeignKey{RefTable: "playlists", RefColumn: "id", OnDelete: DeleteSetNull},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable playlist_items: %v", err)
+	}
+	if err := c.Save(fm); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded, err := LoadCatalog(fm)
+	if err != nil {
+		t.Fatalf("LoadCatalog: %v", err)
+	}
+	tbl, ok := loaded.GetTableByName("playlist_items")
+	if !ok {
+		t.Fatal("playlist_items missing after reload")
+	}
+	cols, _ := loaded.GetColumnsByTableID(tbl.TableID)
+	if cols[0].ForeignKey != nil {
+		t.Errorf("id foreign key = %+v, want nil", cols[0].ForeignKey)
+	}
+	want := []*ForeignKey{
+		{RefTable: "playlists", RefColumn: "id", OnDelete: DeleteCascade},
+		{RefTable: "playlists", RefColumn: "id", OnDelete: DeleteSetNull},
+	}
+	for i, w := range want {
+		got := cols[i+1].ForeignKey
+		if got == nil || *got != *w {
+			t.Errorf("column %d foreign key = %+v, want %+v", i+1, got, w)
+		}
+	}
+	// The default and the foreign key coexist on one column row.
+	if cols[2].Default.Kind != DefaultNow {
+		t.Errorf("added_at default = %+v, want DefaultNow", cols[2].Default)
+	}
+
+	// The catalog reports the referencing foreign keys.
+	refs := loaded.ForeignKeysReferencing("playlists")
+	if len(refs) != 2 {
+		t.Fatalf("ForeignKeysReferencing = %d, want 2", len(refs))
+	}
+	for _, r := range refs {
+		if r.ChildTable != "playlist_items" || r.RefColumn != "id" {
+			t.Errorf("unexpected ref: %+v", r)
+		}
+	}
+}
+
 func TestPersistenceV2_TombstonesAndWatermark(t *testing.T) {
 	fm, _ := openV2TestDB(t)
 

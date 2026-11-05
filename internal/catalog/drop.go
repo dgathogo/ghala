@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 )
 
 // ReferencedRootPages returns the set of physical root pages currently
@@ -40,6 +41,24 @@ func (c *Catalog) DropTable(tableID uint32) error {
 	}
 	if tblIdx == -1 {
 		return ErrTableNotFound
+	}
+
+	// Reject the drop if another table's foreign key references this table. A
+	// self-reference is fine: the whole table (and its constraint) goes away.
+	name := c.arenaName(c.tables[tblIdx].NameOffset, c.tables[tblIdx].NameLen)
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk == nil || c.columns[i].TableID == tableID {
+			continue
+		}
+		if strings.EqualFold(fk.RefTable, name) {
+			return fmt.Errorf(
+				"%w: table %q referenced by a column of table %d",
+				ErrTableReferenced,
+				name,
+				c.columns[i].TableID,
+			)
+		}
 	}
 
 	// Remove table entry

@@ -162,6 +162,10 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		if n.Default != nil {
 			child(n.Default)
 		}
+		if n.References != nil {
+			line("References table=%s column=%s on_delete=%s",
+				n.References.Table, n.References.Column, n.References.OnDelete)
+		}
 	case *ir.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)

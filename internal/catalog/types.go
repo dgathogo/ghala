@@ -156,6 +156,10 @@ var (
 
 	// ErrRecursiveCompositeType indicates a cyclic composite type definition.
 	ErrRecursiveCompositeType = errors.New("recursive or cyclic composite type definition detected")
+
+	// ErrTableReferenced indicates a table cannot be dropped because a foreign
+	// key in another table references it.
+	ErrTableReferenced = errors.New("table is referenced by a foreign key")
 )
 
 // TableSchema defines a table's schema in memory using offsets into the string arena.
@@ -183,6 +187,7 @@ type ColumnSchema struct {
 	IsAutoIncrement bool            // Identity column: the engine generates its value
 	FieldOffset     uint16          // Byte offset in physical fixed tuple or slot index
 	Default         ColumnDefault   // Default value applied to an omitted column
+	ForeignKey      *ForeignKey     // Foreign-key constraint, or nil
 }
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
@@ -208,6 +213,29 @@ type ColumnDef struct {
 	IsUnique      bool
 	AutoIncrement bool
 	Default       ColumnDefault
+	ForeignKey    *ForeignKey
+}
+
+// DeleteAction is a foreign key's ON DELETE action.
+type DeleteAction uint8
+
+const (
+	// DeleteNoAction rejects a delete that would orphan a child row.
+	DeleteNoAction DeleteAction = iota
+	// DeleteCascade deletes child rows when the parent row is deleted.
+	DeleteCascade
+	// DeleteRestrict rejects a delete that would orphan a child row.
+	DeleteRestrict
+	// DeleteSetNull nulls the child's foreign-key column.
+	DeleteSetNull
+)
+
+// ForeignKey is a column-level foreign-key constraint: the column references
+// RefColumn of RefTable.
+type ForeignKey struct {
+	RefTable  string
+	RefColumn string
+	OnDelete  DeleteAction
 }
 
 // ColumnDefaultKind discriminates a column default.

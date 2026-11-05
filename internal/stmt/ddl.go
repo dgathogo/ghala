@@ -182,6 +182,10 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 		if err != nil {
 			return err
 		}
+		fk, err := e.resolveForeignKey(col.References, stmt.Name, stmt.Columns)
+		if err != nil {
+			return err
+		}
 		cols[i] = catalog.ColumnDef{
 			Name:          col.Name,
 			TypeID:        typeID,
@@ -189,6 +193,7 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			IsPrimary:     col.PrimaryKey,
 			AutoIncrement: col.AutoIncrement,
 			Default:       def,
+			ForeignKey:    fk,
 		}
 	}
 
@@ -243,6 +248,79 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 
 	_, err := e.Catalog.AddTable(stmt.Name, rootPageID, cols)
 	return err
+}
+
+// resolveForeignKey validates a column's `references` clause and converts it to
+// a catalog foreign key. The referenced table and column must already exist, or
+// the reference must be to the table being created (a self-reference).
+func (e *DDLExecutor) resolveForeignKey(
+	ref *prql.ForeignKey,
+	selfTable string,
+	selfCols []prql.ColumnDef,
+) (*catalog.ForeignKey, error) {
+	if ref == nil {
+		return nil, nil
+	}
+	if err := e.checkForeignKeyRef(ref, selfTable, selfCols); err != nil {
+		return nil, err
+	}
+	return &catalog.ForeignKey{
+		RefTable:  ref.Table,
+		RefColumn: ref.Column,
+		OnDelete:  deleteAction(ref.OnDelete),
+	}, nil
+}
+
+// checkForeignKeyRef validates that ref names an existing column: a column of
+// the table being created (a self-reference) or of an existing catalog table.
+func (e *DDLExecutor) checkForeignKeyRef(
+	ref *prql.ForeignKey,
+	selfTable string,
+	selfCols []prql.ColumnDef,
+) error {
+	if strings.EqualFold(ref.Table, selfTable) {
+		for i := range selfCols {
+			if strings.EqualFold(selfCols[i].Name, ref.Column) {
+				return nil
+			}
+		}
+		return fmt.Errorf(
+			"%w: referenced column %q in table %q",
+			exec.ErrColumnNotFound,
+			ref.Column,
+			ref.Table,
+		)
+	}
+	refTable, ok := e.Catalog.GetTableByName(ref.Table)
+	if !ok {
+		return fmt.Errorf("%w: referenced table %q", catalog.ErrTableNotFound, ref.Table)
+	}
+	cols, _ := e.Catalog.GetColumnsByTableID(refTable.TableID)
+	for i := range cols {
+		if strings.EqualFold(e.Catalog.ColumnName(&cols[i]), ref.Column) {
+			return nil
+		}
+	}
+	return fmt.Errorf(
+		"%w: referenced column %q in table %q",
+		exec.ErrColumnNotFound,
+		ref.Column,
+		ref.Table,
+	)
+}
+
+// deleteAction maps a parsed ON DELETE action to its catalog value.
+func deleteAction(s string) catalog.DeleteAction {
+	switch s {
+	case "cascade":
+		return catalog.DeleteCascade
+	case "restrict":
+		return catalog.DeleteRestrict
+	case "set null":
+		return catalog.DeleteSetNull
+	default:
+		return catalog.DeleteNoAction
+	}
 }
 
 func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {

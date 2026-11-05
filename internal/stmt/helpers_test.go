@@ -112,3 +112,15 @@ func stagedDML(p table.Provider) (*DMLExecutor, *table.Workspace) {
 	ws := table.NewWorkspace(nil)
 	return NewDMLExecutor(table.StagedProvider(p, ws)), ws
 }
+
+// stagedDMLWithCatalog is stagedDML with a catalog attached, so the executor
+// can resolve foreign keys for ON DELETE enforcement.
+func stagedDMLWithCatalog(
+	p table.Provider,
+	cat *catalog.Catalog,
+) (*DMLExecutor, *table.Workspace) {
+	ws := table.NewWorkspace(nil)
+	dml := NewDMLExecutor(table.StagedProvider(p, ws))
+	dml.Catalog = cat
+	return dml, ws
+}

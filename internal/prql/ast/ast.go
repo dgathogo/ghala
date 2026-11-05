@@ -480,6 +480,17 @@ type ColumnDef struct {
 	AutoIncrement bool
 	// Default is the `default <expr>` value, or nil when the column has none.
 	Default Expr
+	// References is the `references <table>(<col>)` constraint, or nil.
+	References *ForeignKey
+}
+
+// ForeignKey is a column-level `references <table>(<col>) [on delete <action>]`
+// constraint. OnDelete is the lowercased action ("", "cascade", "restrict",
+// "set null", or "no action"); empty means the default (no action).
+type ForeignKey struct {
+	Table    string
+	Column   string
+	OnDelete string
 }
 
 // CreateTableStmt represents `create table [if not exists] Name { col = type …, … }`.

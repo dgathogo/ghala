@@ -399,12 +399,69 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 				return ast.ColumnDef{}, err
 			}
 			col.Default = def
+		case "references":
+			p.advance() // consume 'references'
+			ref, err := p.parseForeignKeyRef()
+			if err != nil {
+				return ast.ColumnDef{}, err
+			}
+			col.References = ref
 		default:
 			return col, nil
 		}
 	}
 
 	return col, nil
+}
+
+// parseForeignKeyRef parses `references <table>(<col>) [on delete <action>]`.
+func (p *Parser) parseForeignKeyRef() (*ast.ForeignKey, error) {
+	table, err := p.parseDottedIdentifier()
+	if err != nil {
+		return nil, err
+	}
+	if p.cur().Type != token.TokenLParen {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '(' after the referenced table"}
+	}
+	p.advance() // consume '('
+	column, err := p.parseDottedIdentifier()
+	if err != nil {
+		return nil, err
+	}
+	if p.cur().Type != token.TokenRParen {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected ')' after the referenced column"}
+	}
+	p.advance() // consume ')'
+
+	fk := &ast.ForeignKey{Table: table, Column: column}
+	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
+		return fk, nil
+	}
+	p.advance() // consume 'on'
+	if !isIdentLike(p.cur()) || p.cur().Literal != "delete" {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'delete' after 'on'"}
+	}
+	p.advance() // consume 'delete'
+	action, err := p.parseIdentName("expected a delete action (cascade, restrict, set null, no action)")
+	if err != nil {
+		return nil, err
+	}
+	action = strings.ToLower(action)
+	// `set null` and `no action` are two words.
+	if action == "set" || action == "no" {
+		word, err := p.parseIdentName("expected the second word of the delete action")
+		if err != nil {
+			return nil, err
+		}
+		action += " " + strings.ToLower(word)
+	}
+	switch action {
+	case "cascade", "restrict", "set null", "no action":
+		fk.OnDelete = action
+		return fk, nil
+	default:
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("unknown delete action %q", action)}
+	}
 }
 
 func (p *Parser) parseCreateIndex(pos token.Pos) (*ast.CreateIndexStmt, error) {

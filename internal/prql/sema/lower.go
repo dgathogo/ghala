@@ -208,6 +208,14 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 				return nil, err
 			}
 		}
+		var ref *ir.ForeignKey
+		if c.References != nil {
+			ref = &ir.ForeignKey{
+				Table:    c.References.Table,
+				Column:   c.References.Column,
+				OnDelete: c.References.OnDelete,
+			}
+		}
 		cols[i] = ir.ColumnDef{
 			Name:          c.Name,
 			Type:          typ,
@@ -217,6 +225,7 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 			Unique:        c.Unique,
 			AutoIncrement: c.AutoIncrement,
 			Default:       def,
+			References:    ref,
 		}
 		byName[strings.ToLower(c.Name)] = i
 	}

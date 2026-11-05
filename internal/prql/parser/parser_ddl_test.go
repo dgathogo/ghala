@@ -201,6 +201,80 @@ func TestParseColumnDefault(t *testing.T) {
 	}
 }
 
+func TestParseForeignKey(t *testing.T) {
+	stmt, err := ParseDDL(`create table playlist_items {
+		playlist_id = int not_null references playlists(id) on delete cascade,
+		stationuuid = text not_null references stations(stationuuid) on delete cascade,
+		position = int not_null
+	}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	tbl, ok := stmt.(*ast.CreateTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.CreateTableStmt", stmt)
+	}
+	if tbl.Columns[0].References == nil {
+		t.Fatal("playlist_id has no references")
+	}
+	if got := *tbl.Columns[0].References; got.Table != "playlists" ||
+		got.Column != "id" || got.OnDelete != "cascade" {
+		t.Errorf("playlist_id references = %+v", got)
+	}
+	if got := *tbl.Columns[1].References; got.Table != "stations" ||
+		got.Column != "stationuuid" || got.OnDelete != "cascade" {
+		t.Errorf("stationuuid references = %+v", got)
+	}
+	if tbl.Columns[2].References != nil {
+		t.Errorf("position references = %+v, want nil", tbl.Columns[2].References)
+	}
+}
+
+func TestParseForeignKeyActions(t *testing.T) {
+	for _, tc := range []struct {
+		clause string
+		want   string
+	}{
+		{"references t(id)", ""},
+		{"references t(id) on delete cascade", "cascade"},
+		{"references t(id) on delete restrict", "restrict"},
+		{"references t(id) on delete set null", "set null"},
+		{"references t(id) on delete no action", "no action"},
+		{"references t(id) on delete CASCADE", "cascade"},
+	} {
+		t.Run(tc.clause, func(t *testing.T) {
+			stmt, err := ParseDDL("create table c { id = int " + tc.clause + " }")
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			tbl := stmt.(*ast.CreateTableStmt)
+			if tbl.Columns[0].References == nil {
+				t.Fatal("no references parsed")
+			}
+			if got := tbl.Columns[0].References.OnDelete; got != tc.want {
+				t.Errorf("on_delete = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseForeignKeyErrors(t *testing.T) {
+	for _, input := range []string{
+		`create table c { id = int references t }`,
+		`create table c { id = int references t(id }`,
+		`create table c { id = int references t(id) on }`,
+		`create table c { id = int references t(id) on delete }`,
+		`create table c { id = int references t(id) on delete explode }`,
+		`create table c { id = int references t(id) on delete set }`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseDDL(input); err == nil {
+				t.Fatalf("expected error for %q", input)
+			}
+		})
+	}
+}
+
 func TestParseIfNotExists(t *testing.T) {
 	table, err := ParseDDL(`create table if not exists users { id = int }`)
 	if err != nil {

@@ -307,6 +307,14 @@ create table favorites {
   reason = text default ''
 }
 
+# Foreign keys: a column may reference another table's column. `on delete`
+# actions are enforced on delete; dropping a referenced table is rejected.
+create table playlist_items {
+  id = int primary_key,
+  playlist_id = int not_null references playlists(id) on delete cascade,
+  position = int not_null
+}
+
 # Drops
 drop index idx_user_zip
 drop table users
@@ -387,8 +395,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **s-strings** — `s"…"` parse but are not executed.
 * **`alter table`** — schema changes are limited to `create`/`drop` of tables,
   indexes, enums, and composite types.
-* **Foreign keys / referential integrity** — constraints are limited to
-  `primary_key`, `unique`, and `not_null`.
+* **Foreign keys** — a column may declare `references <table>(<col>) [on delete
+  cascade | restrict | set null | no action]`. The engine enforces the action on
+  delete and rejects dropping a referenced table. `on update` actions and
+  table-level (multi-column) foreign keys are not supported.
 
 ### Concurrency
 

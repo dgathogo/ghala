@@ -30,6 +30,7 @@ type (
 type (
 	Pipeline   = ir.Pipeline
 	ColumnDef  = ir.ColumnDef
+	ForeignKey = ir.ForeignKey
 	TypeField  = ir.TypeField
 	EnumMember = ir.EnumMember
 	EnumType   = ir.EnumType

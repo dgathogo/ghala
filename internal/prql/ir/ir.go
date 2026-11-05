@@ -409,6 +409,16 @@ type ColumnDef struct {
 	// Default is the resolved `default <expr>` value, or nil when the column
 	// has none.
 	Default Expr
+	// References is the `references <table>(<col>)` constraint, or nil.
+	References *ForeignKey
+}
+
+// ForeignKey is a resolved column-level foreign-key constraint. OnDelete is the
+// lowercased action ("", "cascade", "restrict", "set null", or "no action").
+type ForeignKey struct {
+	Table    string
+	Column   string
+	OnDelete string
 }
 
 // CreateTableStmt is a resolved table declaration.

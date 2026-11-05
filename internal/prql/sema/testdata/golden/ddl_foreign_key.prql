@@ -1,0 +1,5 @@
+create table playlist_items {
+  playlist_id = int not_null references playlists(id) on delete cascade,
+  stationuuid = text not_null references stations(stationuuid) on delete cascade,
+  position = int not_null
+}

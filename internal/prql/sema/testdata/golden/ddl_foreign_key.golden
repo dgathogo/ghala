@@ -1,0 +1,6 @@
+CreateTableStmt name=playlist_items if_not_exists=false
+  ColumnDef name=playlist_id type=int type_name=int primary_key=false not_null=true unique=false autoincrement=false has_default=false
+  References table=playlists column=id on_delete=cascade
+  ColumnDef name=stationuuid type=text type_name=text primary_key=false not_null=true unique=false autoincrement=false has_default=false
+  References table=stations column=stationuuid on_delete=cascade
+  ColumnDef name=position type=int type_name=int primary_key=false not_null=true unique=false autoincrement=false has_default=false
