@@ -1,0 +1,63 @@
+package sema
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"github.com/dgathogo/zenithdb/internal/prql/parser"
+)
+
+// Contract: the text.* scalar functions lower to ir.Call with the right result
+// type, and reject a wrong argument count.
+
+func TestResolveTextFunctions(t *testing.T) {
+	cases := []struct {
+		query string
+		fn    string
+		typ   ir.Type
+	}{
+		{`from users | derive { x = text.lower name }`, "std.text.lower", ir.TypeText},
+		{`from users | derive { x = text.upper name }`, "std.text.upper", ir.TypeText},
+		{`from users | derive { x = text.length name }`, "std.text.length", ir.TypeInt},
+		{`from users | derive { x = text.contains name "a" }`, "std.text.contains", ir.TypeBool},
+		{`from users | derive { x = text.starts_with name "a" }`, "std.text.starts_with", ir.TypeBool},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fn, func(t *testing.T) {
+			p := resolve(t, tc.query)
+			d, ok := p.Transforms[0].(*ir.Derive)
+			if !ok {
+				t.Fatalf("transform = %T, want *ir.Derive", p.Transforms[0])
+			}
+			call, ok := d.Assignments[0].Value.(*ir.Call)
+			if !ok {
+				t.Fatalf("value = %T, want *ir.Call", d.Assignments[0].Value)
+			}
+			if call.Func != tc.fn {
+				t.Errorf("func = %q, want %q", call.Func, tc.fn)
+			}
+			if call.Type != tc.typ {
+				t.Errorf("type = %v, want %v", call.Type, tc.typ)
+			}
+		})
+	}
+}
+
+func TestResolveTextFunctionsArgCount(t *testing.T) {
+	cases := []string{
+		`from users | derive { x = text.lower name name }`,
+		`from users | derive { x = text.length name name }`,
+		`from users | derive { x = text.contains name }`,
+		`from users | derive { x = text.starts_with name "a" "b" }`,
+	}
+	for _, q := range cases {
+		stmt, err := parser.ParsePipeline(q)
+		if err != nil {
+			t.Fatalf("parse %q: %v", q, err)
+		}
+		if _, err := Resolve(stmt, usersProvider()); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%q: err = %v, want ErrInvalidArgument", q, err)
+		}
+	}
+}

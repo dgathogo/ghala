@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -197,9 +198,72 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 	switch c.Func {
 	case "std.in":
 		return evalIn(c, ctx)
+	case "std.text.lower":
+		return evalTextUnary(c, ctx, strings.ToLower)
+	case "std.text.upper":
+		return evalTextUnary(c, ctx, strings.ToUpper)
+	case "std.text.length":
+		return evalTextLength(c, ctx)
+	case "std.text.contains":
+		return evalTextPredicate(c, ctx, strings.Contains)
+	case "std.text.starts_with":
+		return evalTextPredicate(c, ctx, strings.HasPrefix)
 	default:
 		return nil, fmt.Errorf("unknown function %q", c.Func)
 	}
+}
+
+// evalTextArgs evaluates a text function's arguments and coerces each to a
+// string. null is true when any argument is NULL: the text functions are
+// null-propagating and yield NULL.
+func evalTextArgs(c *prql.Call, ctx *EvalContext, want int) (args []string, null bool, err error) {
+	if len(c.Args) != want {
+		return nil, false, fmt.Errorf("%s expects %d arguments, got %d", c.Func, want, len(c.Args))
+	}
+	args = make([]string, want)
+	for i, a := range c.Args {
+		v, err := Eval(a.Value, ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		if isNullValue(v) {
+			return nil, true, nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return nil, false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v)
+		}
+		args[i] = s
+	}
+	return args, false, nil
+}
+
+// evalTextUnary applies a one-argument string transform.
+func evalTextUnary(c *prql.Call, ctx *EvalContext, f func(string) string) (any, error) {
+	args, null, err := evalTextArgs(c, ctx, 1)
+	if err != nil || null {
+		return nil, err
+	}
+	return f(args[0]), nil
+}
+
+// evalTextLength returns the number of Unicode code points in its argument,
+// matching SQLite's `length()` on text.
+func evalTextLength(c *prql.Call, ctx *EvalContext) (any, error) {
+	args, null, err := evalTextArgs(c, ctx, 1)
+	if err != nil || null {
+		return nil, err
+	}
+	return int64(utf8.RuneCountInString(args[0])), nil
+}
+
+// evalTextPredicate applies a two-argument string predicate.
+func evalTextPredicate(c *prql.Call, ctx *EvalContext, f func(string, string) bool) (any, error) {
+	args, null, err := evalTextArgs(c, ctx, 2)
+	if err != nil || null {
+		return nil, err
+	}
+	return f(args[0], args[1]), nil
 }
 
 // evalIn implements PRQL's `in`: `in collection value` (the piped form

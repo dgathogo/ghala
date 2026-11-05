@@ -1042,15 +1042,39 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		// functions: its default reports the function unimplemented.
 		switch fn.Name {
 		case "std.in":
-			args := make([]ir.CallArg, len(ex.Args))
-			for i, a := range ex.Args {
-				r, err := s.resolveExpr(a.Value)
-				if err != nil {
-					return nil, err
-				}
-				args[i] = ir.CallArg{Name: a.Name, Value: r}
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
 			}
 			return &ir.Call{Func: fn.Name, Args: args}, nil
+		case "std.text.lower", "std.text.upper", "std.text.length":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 1 {
+				return nil, fmt.Errorf(
+					"%w: %s takes one argument, got %d",
+					ErrInvalidArgument, fn.Name, len(args),
+				)
+			}
+			typ := ir.TypeText
+			if fn.Name == "std.text.length" {
+				typ = ir.TypeInt
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: typ}, nil
+		case "std.text.contains", "std.text.starts_with":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 2 {
+				return nil, fmt.Errorf(
+					"%w: %s takes two arguments, got %d",
+					ErrInvalidArgument, fn.Name, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
 		default:
 			return nil, unimplemented(fn.Name)
 		}
@@ -1098,6 +1122,20 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	default:
 		return nil, unimplemented(describeExprNode(e))
 	}
+}
+
+// resolveCallArgs resolves a call's arguments in order, preserving named
+// arguments.
+func (s *scope) resolveCallArgs(ex *ast.CallExpr) ([]ir.CallArg, error) {
+	args := make([]ir.CallArg, len(ex.Args))
+	for i, a := range ex.Args {
+		r, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = ir.CallArg{Name: a.Name, Value: r}
+	}
+	return args, nil
 }
 
 // describeExprNode names an expression node for an unimplemented error.

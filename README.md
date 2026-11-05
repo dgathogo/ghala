@@ -358,7 +358,9 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
-* **The `math`, `text`, and `date` stdlib modules.**
+* **Most of the `math`, `text`, and `date` stdlib modules** — the engine
+  executes `text.lower`, `text.upper`, `text.length`, `text.contains`, and
+  `text.starts_with`; the rest are reported as unimplemented.
 * **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
   `into`, and `case` parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.
