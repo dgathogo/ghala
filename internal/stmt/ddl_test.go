@@ -203,6 +203,37 @@ func TestExecuteCreateTableForeignKeyErrors(t *testing.T) {
 	}
 }
 
+func TestExecuteAlterTableAddColumn(t *testing.T) {
+	cat := catalog.NewCatalog()
+	exec := NewDDLExecutor(cat, nil, nil, 1)
+
+	if err := exec.Execute(compileDDL(t, cat, `create table users { id = int primary_key, name = text }`)); err != nil {
+		t.Fatalf("create users: %v", err)
+	}
+	if err := exec.Execute(compileDDL(t, cat, `alter table users add age = int`)); err != nil {
+		t.Fatalf("alter add column: %v", err)
+	}
+
+	tbl, _ := cat.GetTableByName("users")
+	cols, _ := cat.GetColumnsByTableID(tbl.TableID)
+	if len(cols) != 3 || cat.ColumnName(&cols[2]) != "age" {
+		t.Fatalf("columns after alter = %+v", cols)
+	}
+
+	// A duplicate column name is rejected.
+	if err := exec.Execute(compileDDL(t, cat, `alter table users add age = int`)); err == nil {
+		t.Error("expected an error for a duplicate column")
+	}
+	// A missing table is rejected.
+	if err := exec.Execute(compileDDL(t, cat, `alter table nope add x = int`)); err == nil {
+		t.Error("expected an error for a missing table")
+	}
+	// Key/unique/identity columns cannot be added.
+	if err := exec.Execute(compileDDL(t, cat, `alter table users add pk = int primary_key`)); err == nil {
+		t.Error("expected an error for a primary_key column")
+	}
+}
+
 func TestExecuteDropReferencedTable(t *testing.T) {
 	cat := catalog.NewCatalog()
 	exec := NewDDLExecutor(cat, nil, nil, 1)

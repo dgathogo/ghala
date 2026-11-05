@@ -291,9 +291,11 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 	}
 
 	colCount := int(binary.LittleEndian.Uint16(src[1:3]))
-	if colCount != len(schema.Columns) {
+	if colCount > len(schema.Columns) {
 		return nil, nil, ErrSchemaMismatch
 	}
+	// A row written before a column was added has fewer physical columns than
+	// the current schema; the missing trailing columns read as NULL.
 
 	parentCount := int(src[3])
 	if parentCount != schema.ParentCount {
@@ -317,11 +319,13 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 		}
 	}
 
-	values = make([]any, colCount)
+	values = make([]any, len(schema.Columns))
 	off := headerSize
 
-	// Decode values in schema order
-	for i, expectedType := range schema.Columns {
+	// Decode the columns the row actually carries, in schema order. Any schema
+	// columns past colCount keep their zero value (nil).
+	for i := range colCount {
+		expectedType := schema.Columns[i]
 		// Check leaf null bit
 		if (src[4+i/8] & (1 << uint(i%8))) != 0 {
 			values[i] = nil

@@ -66,7 +66,7 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 	tok := p.cur()
 	if tok.Type == token.TokenKeyword {
 		switch tok.Literal {
-		case "create", "drop":
+		case "create", "drop", "alter":
 			return p.ParseDDL()
 		case "insert":
 			return p.parseInsert()

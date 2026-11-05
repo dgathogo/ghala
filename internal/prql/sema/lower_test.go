@@ -147,6 +147,22 @@ func TestLowerCreateTableDefault(t *testing.T) {
 	}
 }
 
+func TestLowerAlterTableAddColumn(t *testing.T) {
+	out, ok := lower(t, `alter table users add age = int not_null default 0`).(*ir.AlterTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.AlterTableStmt", out)
+	}
+	if out.Table != "users" || out.Add == nil {
+		t.Fatalf("alter = %+v", out)
+	}
+	if out.Add.Name != "age" || out.Add.Type != ir.TypeInt || !out.Add.NotNull {
+		t.Errorf("column = %+v", out.Add)
+	}
+	if lit, ok := out.Add.Default.(*ir.Literal); !ok || lit.Value != int64(0) {
+		t.Errorf("default = %#v, want 0", out.Add.Default)
+	}
+}
+
 // TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
 // constraint: it folds into the named columns and validates them.
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {

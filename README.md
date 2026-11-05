@@ -315,6 +315,10 @@ create table playlist_items {
   position = int not_null
 }
 
+# Schema evolution: append a column. Existing rows read NULL for it, so a
+# not_null column requires an empty table; a default applies to new inserts.
+alter table playlist_items add added_at = timestamp default date.now
+
 # Drops
 drop index idx_user_zip
 drop table users
@@ -393,8 +397,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
   `into`, and `case` parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.
-* **`alter table`** — schema changes are limited to `create`/`drop` of tables,
-  indexes, enums, and composite types.
+* **`alter table`** — only `add <col> = <type>` is supported, and only for a
+  plain (non-key, non-unique, non-identity) column. Existing rows read NULL for
+  the added column, so a `not_null` column requires an empty table. `drop
+  column`, `rename`, and other alterations are not supported.
 * **Foreign keys** — a column may declare `references <table>(<col>) [on delete
   cascade | restrict | set null | no action]`. The engine enforces the action on
   delete and rejects dropping a referenced table. `on update` actions and

@@ -41,6 +41,8 @@ func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, 
 		return lowerCreateTable(st)
 	case *ast.CreateIndexStmt:
 		return lowerCreateIndex(st)
+	case *ast.AlterTableStmt:
+		return lowerAlterTable(st)
 
 	case *ast.DropTableStmt:
 		return &ir.DropStmt{Kind: "table", Name: st.Name}, nil
@@ -189,44 +191,64 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 	return &ir.CreateEnumStmt{Name: st.Name, Members: members}, nil
 }
 
+// lowerColumnDef resolves one column definition: its type, default expression,
+// and foreign key. A default is a constant expression, resolved against no
+// columns so a column reference is rejected.
+func lowerColumnDef(c ast.ColumnDef) (ir.ColumnDef, ir.Type, error) {
+	typ, typeName, err := columnTypeName(c.Name, c.Type)
+	if err != nil {
+		return ir.ColumnDef{}, ir.TypeUnknown, err
+	}
+	var def ir.Expr
+	if c.Default != nil {
+		def, err = ResolveExpr(c.Default, nil)
+		if err != nil {
+			return ir.ColumnDef{}, ir.TypeUnknown, err
+		}
+	}
+	var ref *ir.ForeignKey
+	if c.References != nil {
+		ref = &ir.ForeignKey{
+			Table:    c.References.Table,
+			Column:   c.References.Column,
+			OnDelete: c.References.OnDelete,
+		}
+	}
+	return ir.ColumnDef{
+		Name:          c.Name,
+		Type:          typ,
+		TypeName:      typeName,
+		PrimaryKey:    c.PrimaryKey,
+		NotNull:       c.NotNull,
+		Unique:        c.Unique,
+		AutoIncrement: c.AutoIncrement,
+		Default:       def,
+		References:    ref,
+	}, typ, nil
+}
+
+func lowerAlterTable(st *ast.AlterTableStmt) (ir.Statement, error) {
+	if st.Add == nil {
+		return nil, fmt.Errorf("%w: alter table requires an action", ErrInvalidArgument)
+	}
+	col, _, err := lowerColumnDef(*st.Add)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.AlterTableStmt{Table: st.Table, Add: &col}, nil
+}
+
 func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 	cols := make([]ir.ColumnDef, len(st.Columns))
 	types := make([]ir.Type, len(st.Columns))
 	byName := make(map[string]int, len(st.Columns))
 	for i, c := range st.Columns {
-		typ, typeName, err := columnTypeName(c.Name, c.Type)
+		col, typ, err := lowerColumnDef(c)
 		if err != nil {
 			return nil, err
 		}
+		cols[i] = col
 		types[i] = typ
-		var def ir.Expr
-		if c.Default != nil {
-			// A default is a constant expression: resolve it against no columns,
-			// so a column reference is rejected.
-			def, err = ResolveExpr(c.Default, nil)
-			if err != nil {
-				return nil, err
-			}
-		}
-		var ref *ir.ForeignKey
-		if c.References != nil {
-			ref = &ir.ForeignKey{
-				Table:    c.References.Table,
-				Column:   c.References.Column,
-				OnDelete: c.References.OnDelete,
-			}
-		}
-		cols[i] = ir.ColumnDef{
-			Name:          c.Name,
-			Type:          typ,
-			TypeName:      typeName,
-			PrimaryKey:    c.PrimaryKey,
-			NotNull:       c.NotNull,
-			Unique:        c.Unique,
-			AutoIncrement: c.AutoIncrement,
-			Default:       def,
-			References:    ref,
-		}
 		byName[strings.ToLower(c.Name)] = i
 	}
 

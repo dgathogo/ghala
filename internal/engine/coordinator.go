@@ -289,7 +289,8 @@ func (db *Database) executeSingleStmt(
 		needsWriter := false
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
-			*prql.CreateIndexStmt, *prql.DropStmt, *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt,
+			*prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
 			needsWriter = true
 		}
 		if needsWriter {
@@ -311,7 +312,7 @@ func (db *Database) executeSingleStmt(
 	if currentTx == nil && releaseWriter != nil {
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
-			*prql.CreateIndexStmt, *prql.DropStmt:
+			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt:
 			release, gerr := db.gate.acquireWrite(db.busyTimeout)
 			if gerr != nil {
 				return 0, gerr
@@ -365,6 +366,42 @@ func (db *Database) executeSingleStmt(
 			return db.allocateUserPage(), nil
 		})
 		db.provider.addTable(s.Name, newTable)
+		return 0, nil
+
+	case *prql.AlterTableStmt:
+		db.mu.Lock()
+		defer db.mu.Unlock()
+
+		alterDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+		alterDDL.Provider = db.provider
+		alterDDL.NextPageID = db.allocateUserPage
+		if err := alterDDL.Execute(s); err != nil {
+			return 0, err
+		}
+		if db.fm != nil {
+			_ = db.cat.Save(db.fm)
+		}
+		// Reflect the new column in the live table so inserts and reads see it.
+		// Existing rows were written with the shorter schema and read NULL for
+		// the new column.
+		if tbl, ok := db.cat.GetTableByName(s.Table); ok {
+			cols, _ := db.cat.GetColumnsByTableID(tbl.TableID)
+			if len(cols) > 0 {
+				last := cols[len(cols)-1]
+				meta := table.MetaFromCatalog(
+					db.cat,
+					db.cat.ColumnName(&last),
+					last.TypeID,
+					last.IsNullable,
+					last.IsPrimary,
+					last.IsAutoIncrement,
+					last.Default,
+				)
+				if phys, perr := db.provider.GetPhysical(s.Table); perr == nil {
+					phys.AddColumn(meta)
+				}
+			}
+		}
 		return 0, nil
 
 	case *prql.CreateEnumStmt, *prql.CreateTypeStmt, *prql.CreateIndexStmt, *prql.DropStmt:

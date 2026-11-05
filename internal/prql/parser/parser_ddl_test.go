@@ -275,6 +275,40 @@ func TestParseForeignKeyErrors(t *testing.T) {
 	}
 }
 
+func TestParseAlterTableAddColumn(t *testing.T) {
+	stmt, err := ParseDDL(`alter table users add age = int not_null default 0`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alter, ok := stmt.(*ast.AlterTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.AlterTableStmt", stmt)
+	}
+	if alter.Table != "users" || alter.Add == nil {
+		t.Fatalf("alter = %+v", alter)
+	}
+	if alter.Add.Name != "age" || alter.Add.Type.String() != "int" ||
+		!alter.Add.NotNull || alter.Add.Default == nil {
+		t.Errorf("column = %+v", alter.Add)
+	}
+}
+
+func TestParseAlterTableErrors(t *testing.T) {
+	for _, input := range []string{
+		`alter table`,
+		`alter table users`,
+		`alter table users drop column x`,
+		`alter users add x = int`,
+		`alter table users add x`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseDDL(input); err == nil {
+				t.Fatalf("expected error for %q", input)
+			}
+		})
+	}
+}
+
 func TestParseIfNotExists(t *testing.T) {
 	table, err := ParseDDL(`create table if not exists users { id = int }`)
 	if err != nil {

@@ -17,6 +17,7 @@ type (
 	CreateTypeStmt  = ir.CreateTypeStmt
 	CreateEnumStmt  = ir.CreateEnumStmt
 	CreateTableStmt = ir.CreateTableStmt
+	AlterTableStmt  = ir.AlterTableStmt
 	CreateIndexStmt = ir.CreateIndexStmt
 	DropStmt        = ir.DropStmt
 	InsertStmt      = ir.InsertStmt

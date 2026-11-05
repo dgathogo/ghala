@@ -40,12 +40,46 @@ func (p *Parser) ParseDDL() (ast.Statement, error) {
 		return p.parseCreate()
 	case "drop":
 		return p.parseDrop()
+	case "alter":
+		return p.parseAlter()
 	default:
 		return nil, &ParseError{
 			Pos: tok.Pos,
-			Msg: fmt.Sprintf("expected 'create' or 'drop', got %q", tok.Literal),
+			Msg: fmt.Sprintf("expected 'create', 'drop', or 'alter', got %q", tok.Literal),
 		}
 	}
+}
+
+// parseAlter parses `alter table <name> add <col> = <type> [attrs]`.
+func (p *Parser) parseAlter() (ast.Statement, error) {
+	startPos := p.advance().Pos // consume 'alter'
+
+	if !isIdentLike(p.cur()) || p.cur().Literal != "table" {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected 'table' after 'alter'",
+		}
+	}
+	p.advance() // consume 'table'
+
+	tableName, err := p.parseIdentName("expected table name after 'alter table'")
+	if err != nil {
+		return nil, err
+	}
+
+	if !isIdentLike(p.cur()) || p.cur().Literal != "add" {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected 'add' after 'alter table <name>'",
+		}
+	}
+	p.advance() // consume 'add'
+
+	col, err := p.parseColumnDef()
+	if err != nil {
+		return nil, err
+	}
+	return &ast.AlterTableStmt{Table: tableName, Add: &col, Position: startPos}, nil
 }
 
 func (p *Parser) parseCreate() (ast.Statement, error) {

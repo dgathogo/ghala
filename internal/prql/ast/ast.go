@@ -493,6 +493,16 @@ type ForeignKey struct {
 	OnDelete string
 }
 
+// AlterTableStmt represents `alter table Name add col = type [attrs]`.
+type AlterTableStmt struct {
+	Table    string
+	Add      *ColumnDef
+	Position token.Pos
+}
+
+func (s *AlterTableStmt) Pos() token.Pos { return s.Position }
+func (s *AlterTableStmt) statementNode() {}
+
 // CreateTableStmt represents `create table [if not exists] Name { col = type …, … }`.
 type CreateTableStmt struct {
 	Name    string

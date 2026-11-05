@@ -266,6 +266,16 @@ func (t *Table) SetRootPageID(id uint32) { t.rootPageID = id }
 // virtual tables whose metadata is derived after the rows are known.
 func (t *Table) SetColumnMeta(meta []ColumnMeta) { t.columnMeta = meta }
 
+// AddColumn appends a column to the table's schema and metadata. Existing rows
+// were written with the shorter schema; the row decoder reads the missing
+// trailing columns as NULL.
+func (t *Table) AddColumn(meta ColumnMeta) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.schema = append(t.schema, meta.Name)
+	t.columnMeta = append(t.columnMeta, meta)
+}
+
 // HeapPageIDs returns a copy of the table's heap page chain in order.
 func (t *Table) HeapPageIDs() []page.ID {
 	return append([]page.ID(nil), t.heapPageIDs...)

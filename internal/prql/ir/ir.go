@@ -430,6 +430,14 @@ type CreateTableStmt struct {
 
 func (*CreateTableStmt) statementNode() {}
 
+// AlterTableStmt is a resolved schema change. Add is the column to append.
+type AlterTableStmt struct {
+	Table string
+	Add   *ColumnDef
+}
+
+func (*AlterTableStmt) statementNode() {}
+
 // CreateIndexStmt is a resolved index declaration.
 type CreateIndexStmt struct {
 	Name        string

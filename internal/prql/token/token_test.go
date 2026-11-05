@@ -89,6 +89,7 @@ func TestLookupKeyword(t *testing.T) {
 		"internal",
 		// DDL/DML/admin extensions.
 		"create",
+		"alter",
 		"drop",
 		"enum",
 		"type",

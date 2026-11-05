@@ -160,6 +160,10 @@ var (
 	// ErrTableReferenced indicates a table cannot be dropped because a foreign
 	// key in another table references it.
 	ErrTableReferenced = errors.New("table is referenced by a foreign key")
+
+	// ErrUnsupportedColumnType indicates a column type that cannot be used in
+	// this context (e.g. a composite column added by ALTER TABLE).
+	ErrUnsupportedColumnType = errors.New("unsupported column type")
 )
 
 // TableSchema defines a table's schema in memory using offsets into the string arena.

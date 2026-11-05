@@ -200,6 +200,7 @@ var keywords = map[string]bool{
 
 	// DDL statements
 	"create": true,
+	"alter":  true,
 	"enum":   true,
 	"type":   true,
 	"drop":   true,

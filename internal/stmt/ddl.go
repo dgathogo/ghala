@@ -69,6 +69,8 @@ func (e *DDLExecutor) Execute(stmt prql.Statement) error {
 		return e.executeCreateTable(s)
 	case *prql.CreateIndexStmt:
 		return e.executeCreateIndex(s)
+	case *prql.AlterTableStmt:
+		return e.executeAlterTable(s)
 	case *prql.DropStmt:
 		switch s.Kind {
 		case "table":
@@ -321,6 +323,71 @@ func deleteAction(s string) catalog.DeleteAction {
 	default:
 		return catalog.DeleteNoAction
 	}
+}
+
+// executeAlterTable applies `alter table <name> add <col> = <type> [attrs]`.
+// Only a plain (non-key, non-unique, non-identity) column can be added: existing
+// rows read NULL for it, so a not_null column requires an empty table.
+func (e *DDLExecutor) executeAlterTable(stmt *prql.AlterTableStmt) error {
+	tbl, ok := e.Catalog.GetTableByName(stmt.Table)
+	if !ok {
+		return fmt.Errorf("%w: %q", catalog.ErrTableNotFound, stmt.Table)
+	}
+	col := stmt.Add
+	if col == nil {
+		return fmt.Errorf("%w: alter table requires an action", exec.ErrInvalidOperation)
+	}
+	if col.PrimaryKey || col.Unique || col.AutoIncrement {
+		return fmt.Errorf(
+			"%w: cannot add a primary_key, unique, or autoincrement column",
+			exec.ErrInvalidOperation,
+		)
+	}
+	typeID, err := typemap.ToStorage(e.Catalog, col.Type, col.TypeName)
+	if err != nil {
+		return err
+	}
+	def, err := ColumnDefaultFromExpr(col.Default)
+	if err != nil {
+		return err
+	}
+	// The table exists, so a self-reference resolves through the catalog.
+	fk, err := e.resolveForeignKey(col.References, "", nil)
+	if err != nil {
+		return err
+	}
+	if col.NotNull && e.tableHasRows(stmt.Table) {
+		return fmt.Errorf(
+			"%w: cannot add a not_null column to a non-empty table",
+			exec.ErrInvalidOperation,
+		)
+	}
+	if err := e.Catalog.AddColumn(tbl.TableID, catalog.ColumnDef{
+		Name:       col.Name,
+		TypeID:     typeID,
+		IsNullable: !col.NotNull,
+		Default:    def,
+		ForeignKey: fk,
+	}); err != nil {
+		return err
+	}
+	if e.WALWriter != nil {
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysColumnsPageID)
+	}
+	return nil
+}
+
+// tableHasRows reports whether the named table has at least one committed row.
+// A nil provider (unit tests without storage) reports false.
+func (e *DDLExecutor) tableHasRows(name string) bool {
+	if e.Provider == nil {
+		return false
+	}
+	view, err := e.Provider.GetTable(name)
+	if err != nil {
+		return false
+	}
+	return view.RowCount() > 0
 }
 
 func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {

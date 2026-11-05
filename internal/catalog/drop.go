@@ -90,6 +90,10 @@ func (c *Catalog) DropTable(tableID uint32) error {
 		}
 	}
 	c.indexes = newIdx
+
+	// Removing the table's columns and leaves shifts the flat arrays, so every
+	// remaining table's bounds must be recomputed.
+	c.recomputeColumnBoundsLocked()
 	c.BumpEpochLocked()
 	return nil
 }

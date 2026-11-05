@@ -266,6 +266,39 @@ func TestRowV3_CorruptAndHostileInput(t *testing.T) {
 	}
 }
 
+// A row written before a column was added carries fewer physical columns than
+// the current schema; the missing trailing columns decode as NULL. A row with
+// more columns than the schema is still a mismatch.
+func TestRowV3_DecodeShorterThanSchema(t *testing.T) {
+	old := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar}}
+	buf := make([]byte, 128)
+	n, err := EncodeRow(buf, old, []any{int64(7), "x"}, nil)
+	if err != nil {
+		t.Fatalf("EncodeRow: %v", err)
+	}
+
+	grown := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean}}
+	vals, _, err := DecodeRow(buf[:n], grown)
+	if err != nil {
+		t.Fatalf("DecodeRow: %v", err)
+	}
+	if len(vals) != 3 {
+		t.Fatalf("decoded %d values, want 3", len(vals))
+	}
+	if vals[0] != int64(7) || vals[1] != "x" {
+		t.Errorf("leading values = %v, %v", vals[0], vals[1])
+	}
+	if vals[2] != nil {
+		t.Errorf("added column = %v, want nil", vals[2])
+	}
+
+	// More columns than the schema is still rejected.
+	shrunk := RowSchema{Columns: []TypeID{TypeInt}}
+	if _, _, err := DecodeRow(buf[:n], shrunk); !errors.Is(err, ErrSchemaMismatch) {
+		t.Errorf("row wider than schema: got %v, want ErrSchemaMismatch", err)
+	}
+}
+
 func TestRowV3_RowTooLargeLimit(t *testing.T) {
 	schema := RowSchema{
 		Columns: []TypeID{TypeVarchar},
