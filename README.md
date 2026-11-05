@@ -354,6 +354,10 @@ from stations | filter country == "US" | select { id, name } | insert favorites
 from src | insert dst on conflict do nothing
 ```
 
+Bulk writes are the fast path: a single multi-row `insert` (or upsert) indexes
+primary-key collisions once per statement, so a 10k-row batch runs at hundreds
+of thousands of rows per second.
+
 ### Administrative Statements
 
 ```prql

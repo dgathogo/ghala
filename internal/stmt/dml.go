@@ -187,6 +187,18 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 	}
 
+	// Primary-key collision detection is indexed once per statement: a bulk
+	// insert is O(rows) rather than O(rows²). A single-row insert skips the
+	// committed scan and falls back to a direct lookup.
+	batchSize := len(stmt.Rows)
+	if stmt.Source != nil {
+		batchSize = 2 // the source is drained below; assume a batch
+	}
+	pk, err := newPKIndex(view, batchSize > 1)
+	if err != nil {
+		return 0, err
+	}
+
 	// processRow fills defaults, validates, resolves conflicts, and stages one
 	// row. It is shared by the row-literal and pipeline-source paths.
 	processRow := func(rowSlice []any) error {
@@ -220,9 +232,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		var conflict *conflict
 		var err error
 		if stmt.Conflict != nil {
-			conflict, err = e.findConflict(view, newRows, rowSlice, conflictTarget)
+			conflict, err = e.findConflict(view, pk, newRows, rowSlice, conflictTarget)
 		} else {
-			conflict, err = e.findPrimaryKeyConflict(view, newRows, rowSlice)
+			conflict, err = pk.find(rowSlice)
 		}
 		if err != nil {
 			return err
@@ -249,6 +261,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		}
 
 		newRows = append(newRows, rowSlice)
+		pk.record(rowSlice, len(newRows)-1)
 		if aiIdx >= 0 && aiIdx < len(rowSlice) {
 			if n, ok := rowSlice[aiIdx].(int64); ok {
 				e.LastInsertID = n
@@ -481,6 +494,7 @@ func (c *conflict) err() error {
 // when the row is free to insert.
 func (e *DMLExecutor) findConflict(
 	view table.View,
+	pk *pkIndex,
 	newRows [][]any,
 	row []any,
 	target string,
@@ -502,7 +516,7 @@ func (e *DMLExecutor) findConflict(
 		}
 		metas := view.ColumnMeta()
 		if colIdx < len(metas) && metas[colIdx].IsPrimary {
-			return e.findPrimaryKeyConflict(view, newRows, row)
+			return pk.find(row)
 		}
 		for _, idx := range view.Indexes() {
 			if idx.IsUnique && len(idx.Columns) == 1 &&
@@ -518,7 +532,7 @@ func (e *DMLExecutor) findConflict(
 	}
 
 	// A bare clause covers any primary-key or unique-index collision.
-	if c, err := e.findPrimaryKeyConflict(view, newRows, row); err != nil || c != nil {
+	if c, err := pk.find(row); err != nil || c != nil {
 		return c, err
 	}
 	for _, idx := range view.Indexes() {
@@ -533,43 +547,105 @@ func (e *DMLExecutor) findConflict(
 	return nil, nil
 }
 
-// findPrimaryKeyConflict reports the first primary-key collision for the
-// proposed row, checking committed/staged rows and then prior rows in the same
-// batch. A composite key collides only when every primary-key column matches.
-// It returns nil when the row is free to insert.
-func (e *DMLExecutor) findPrimaryKeyConflict(
-	view table.View,
-	newRows [][]any,
-	row []any,
-) (*conflict, error) {
+// pkIndex accelerates primary-key collision checks for one insert statement.
+// Committed keys are indexed once (when the batch is large enough to amortize
+// the scan) and in-batch keys are tracked as rows are staged, so a bulk insert
+// is O(rows) rather than O(rows²).
+type pkIndex struct {
+	view      table.View
+	schema    []string
+	cols      []int
+	committed map[string]page.RowID // nil => look up committed rows by scan
+	batch     map[string]int        // key -> index in the staged batch
+}
+
+// newPKIndex builds the primary-key index for a view. buildCommitted controls
+// whether committed rows are scanned into a map; a single-row insert skips it
+// and falls back to a scan. It returns nil when the table has no primary key.
+func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
 	metas := view.ColumnMeta()
 	schema := view.Schema()
-	var pkIdx []int
+	var cols []int
 	for i := range schema {
 		if i < len(metas) && metas[i].IsPrimary {
-			pkIdx = append(pkIdx, i)
+			cols = append(cols, i)
 		}
 	}
-	if len(pkIdx) == 0 {
+	if len(cols) == 0 {
 		return nil, nil
 	}
-
-	name, val := describeKey(schema, row, pkIdx)
-
-	matchID, found, err := e.scanForKeys(view, pkIdx, row)
+	pk := &pkIndex{view: view, schema: schema, cols: cols, batch: make(map[string]int)}
+	if !buildCommitted {
+		return pk, nil
+	}
+	pk.committed = make(map[string]page.RowID)
+	iter, err := view.Scan()
 	if err != nil {
 		return nil, err
 	}
-	if found {
-		return &conflict{existingRowID: matchID, batchIdx: -1, name: name, val: val}, nil
+	defer func() { _ = iter.Close() }()
+	for {
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+		pk.committed[pkKeyString(row.Values, cols)] = row.RowID
 	}
+	return pk, nil
+}
 
-	for j, priorRow := range newRows {
-		if keysEqual(priorRow, row, pkIdx) {
-			return &conflict{batchIdx: j, name: name, val: val}, nil
+// find reports the first primary-key collision for row, or nil. A composite key
+// collides only when every primary-key column matches.
+func (pk *pkIndex) find(row []any) (*conflict, error) {
+	if pk == nil {
+		return nil, nil
+	}
+	name, val := describeKey(pk.schema, row, pk.cols)
+	key := pkKeyString(row, pk.cols)
+	if pk.committed != nil {
+		if id, ok := pk.committed[key]; ok {
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+		}
+	} else {
+		id, found, err := scanForKeys(pk.view, pk.cols, row)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
 	}
+	if j, ok := pk.batch[key]; ok {
+		return &conflict{batchIdx: j, name: name, val: val}, nil
+	}
 	return nil, nil
+}
+
+// record notes a staged row's key so a later duplicate in the same batch
+// collides.
+func (pk *pkIndex) record(row []any, batchIdx int) {
+	if pk == nil {
+		return
+	}
+	pk.batch[pkKeyString(row, pk.cols)] = batchIdx
+}
+
+// pkKeyString encodes a row's primary-key values as a map key. The values are
+// already normalized by ValidateAndConvertValue, so a type-tagged encoding is
+// unambiguous.
+func pkKeyString(row []any, cols []int) string {
+	var sb strings.Builder
+	for _, i := range cols {
+		var v any
+		if i < len(row) {
+			v = row[i]
+		}
+		fmt.Fprintf(&sb, "%T\x00%v\x00", v, v)
+	}
+	return sb.String()
 }
 
 // describeKey names the primary-key columns and formats the proposed row's key
@@ -609,7 +685,7 @@ func keysEqual(a, b []any, pkIdx []int) bool {
 
 // scanForKeys scans the merged view for a row whose pkIdx columns all equal the
 // proposed row's, returning the matching RowID.
-func (e *DMLExecutor) scanForKeys(view table.View, pkIdx []int, row []any) (page.RowID, bool, error) {
+func scanForKeys(view table.View, pkIdx []int, row []any) (page.RowID, bool, error) {
 	iter, err := view.Scan()
 	if err != nil {
 		return 0, false, err

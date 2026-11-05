@@ -1,6 +1,8 @@
 package stmt
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -170,6 +172,79 @@ func TestDMLDelete(t *testing.T) {
 	tblOrders, _ := cat.GetPhysical("orders")
 	if tblOrders.RowCount() != 0 {
 		t.Errorf("expected 0 rows in orders after delete all, got %d", tblOrders.RowCount())
+	}
+}
+
+// primaryKeyTable builds a table with an int primary key and a nullable name.
+func primaryKeyTable(tb testing.TB, rows [][]any) *MockTableProvider {
+	tb.Helper()
+	tbl := newSeededTable(
+		tb,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+		rows,
+	)
+	return &MockTableProvider{tables: map[string]*table.Table{"t": tbl}}
+}
+
+func TestDMLInsertBatchDuplicatePrimaryKey(t *testing.T) {
+	provider := primaryKeyTable(t, nil)
+	exec, ws := stagedDML(provider)
+
+	stmt := compileDML(t, provider, nil, `insert t [ { id = 1, name = "A" }, { id = 1, name = "B" } ]`)
+	if _, err := exec.Execute(stmt); err == nil {
+		t.Fatal("expected a duplicate primary-key error")
+	}
+	if !ws.Empty() {
+		t.Error("a rejected insert staged state")
+	}
+}
+
+func TestDMLInsertBatchConflictAgainstCommitted(t *testing.T) {
+	provider := primaryKeyTable(t, [][]any{{int64(1), "existing"}})
+	exec, ws := stagedDML(provider)
+
+	stmt := compileDML(t, provider, nil, `insert t [ { id = 2, name = "B" }, { id = 1, name = "A" } ]`)
+	if _, err := exec.Execute(stmt); err == nil {
+		t.Fatal("expected a primary-key conflict against the committed row")
+	}
+	if !ws.Empty() {
+		t.Error("a rejected insert staged state")
+	}
+}
+
+func TestDMLInsertLargeBatch(t *testing.T) {
+	provider := primaryKeyTable(t, nil)
+	exec, ws := stagedDML(provider)
+
+	const n = 500
+	var sb strings.Builder
+	sb.WriteString("insert t [")
+	for i := range n {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		fmt.Fprintf(&sb, `{ id = %d, name = "n%d" }`, i, i)
+	}
+	sb.WriteString("]")
+
+	stmt := compileDML(t, provider, nil, sb.String())
+	count, err := exec.Execute(stmt)
+	if err != nil {
+		t.Fatalf("bulk insert: %v", err)
+	}
+	if count != n {
+		t.Errorf("inserted %d rows, want %d", count, n)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	tbl, _ := provider.GetPhysical("t")
+	if tbl.RowCount() != n {
+		t.Errorf("table has %d rows, want %d", tbl.RowCount(), n)
 	}
 }
 
