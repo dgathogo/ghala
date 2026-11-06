@@ -1292,19 +1292,13 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 
 	case *ast.FStringExpr:
-		parts := make([]ir.FStringPart, len(ex.Parts))
-		for i, p := range ex.Parts {
-			if p.Expr == nil {
-				parts[i] = ir.FStringPart{Text: p.Text}
-				continue
-			}
-			r, err := s.resolveExpr(p.Expr)
-			if err != nil {
-				return nil, err
-			}
-			parts[i] = ir.FStringPart{Expr: r}
-		}
-		return &ir.FString{Parts: parts, Type: ir.TypeText}, nil
+		return s.resolveInterpolatedString(ex.Parts)
+
+	case *ast.SStringExpr:
+		// ZenithDB has no SQL surface, so an s-string cannot carry raw SQL the
+		// way PRQL's does. It lowers to the same interpolated-text value as an
+		// f-string, so `s"{name} is {id}"` still builds a string.
+		return s.resolveInterpolatedString(ex.Parts)
 
 	case *ast.ArrayExpr:
 		items := make([]ir.Expr, len(ex.Items))
@@ -1337,6 +1331,25 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	default:
 		return nil, unimplemented(describeExprNode(e))
 	}
+}
+
+// resolveInterpolatedString resolves the shared part model of f-strings and
+// s-strings into an ir.FString: literal text or an interpolated identifier
+// resolved against the current scope.
+func (s *scope) resolveInterpolatedString(raw []ast.FStringPart) (ir.Expr, error) {
+	parts := make([]ir.FStringPart, len(raw))
+	for i, p := range raw {
+		if p.Expr == nil {
+			parts[i] = ir.FStringPart{Text: p.Text}
+			continue
+		}
+		r, err := s.resolveExpr(p.Expr)
+		if err != nil {
+			return nil, err
+		}
+		parts[i] = ir.FStringPart{Expr: r}
+	}
+	return &ir.FString{Parts: parts, Type: ir.TypeText}, nil
 }
 
 // resolveDateDiffArgs resolves `date.diff unit start end`. PRQL writes the unit
@@ -1419,8 +1432,6 @@ func describeExprNode(e ast.Expr) string {
 	switch e.(type) {
 	case *ast.CaseExpr:
 		return "case expressions"
-	case *ast.SStringExpr:
-		return "s-strings"
 	case *ast.FuncExpr:
 		return "function definitions"
 	case *ast.IntoExpr:

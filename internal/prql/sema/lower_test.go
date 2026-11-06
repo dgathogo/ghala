@@ -301,7 +301,6 @@ func TestLowerStatementUnimplemented(t *testing.T) {
 		"import foo.bar",
 		"internal x = 1",
 		"from users | take 1 into y",
-		`from users | select { x = s"version()" }`,
 	} {
 		stmt, err := parser.ParseStatement(input)
 		if err != nil {
@@ -335,7 +334,6 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 func TestResolveExprUnimplementedNodes(t *testing.T) {
 	pos := token.Pos{Line: 1, Column: 1}
 	exprs := []ast.Expr{
-		&ast.SStringExpr{Position: pos},
 		&ast.FuncExpr{Position: pos},
 		&ast.IntoExpr{Position: pos},
 	}
