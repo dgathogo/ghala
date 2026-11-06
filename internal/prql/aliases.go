@@ -77,6 +77,7 @@ type (
 	Aggregate = ir.Aggregate
 	Group     = ir.Group
 	SetOp     = ir.SetOp
+	Window    = ir.Window
 )
 
 // IR abstract types and constants re-exported from ir.

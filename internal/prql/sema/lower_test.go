@@ -316,7 +316,7 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 	// Unimplemented transforms and functions wrap ErrUnimplemented.
 	for _, query := range []string{
 		`from users | aggregate {n = concat_array id}`,
-		`from users | derive { total = sum id }`,
+		`from users | derive { r = rank id }`,
 		`from users | derive { r = tuple_reverse name }`,
 	} {
 		stmt, err := parser.ParsePipeline(query)

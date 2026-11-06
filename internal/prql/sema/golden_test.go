@@ -256,6 +256,11 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		for _, a := range n.Assignments {
 			child(a)
 		}
+	case *ir.Window:
+		line("Window")
+		for _, a := range n.Assignments {
+			child(a)
+		}
 	case ir.Assignment:
 		line("Assignment name=%s", n.Name)
 		child(n.Value)

@@ -185,6 +185,14 @@ type SetOp struct {
 	ByName   bool
 }
 
+// Window computes window assignments over the whole input relation, in its
+// current order. Assignments are scalar expressions or window-function calls:
+// an aggregate broadcasts to every row, and the order-sensitive functions
+// (`row_number`, `first`, `last`, `lag`, `lead`) read the input in order, so a
+// preceding `sort` establishes the window order. Partitioning and frames are
+// not supported in this slice.
+type Window struct{ Assignments []Assignment }
+
 func (*Filter) transformNode()    {}
 func (*Select) transformNode()    {}
 func (*Derive) transformNode()    {}
@@ -194,6 +202,7 @@ func (*Join) transformNode()      {}
 func (*Aggregate) transformNode() {}
 func (*Group) transformNode()     {}
 func (*SetOp) transformNode()     {}
+func (*Window) transformNode()    {}
 
 // Assignment is a named expression in a derive.
 type Assignment struct {

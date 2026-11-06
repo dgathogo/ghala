@@ -472,6 +472,13 @@ func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	// PRQL interprets an aggregate used in `derive` as a window function, not an
+	// aggregation. A derive that contains one is lowered to ir.Window.
+	for _, a := range assigns {
+		if isWindowCall(a.Value) {
+			return s.resolveWindowDerive(assigns)
+		}
+	}
 	out := make([]ir.Assignment, len(assigns))
 	// The derive is a sequence of let-bindings over the frame: each assignment
 	// resolves against the frame as extended by the bindings before it, and
@@ -505,6 +512,111 @@ func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	}
 	next := &scope{provider: s.provider, env: s.env, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
 	return &ir.Derive{Assignments: out}, next, nil
+}
+
+// isWindowCall reports whether an expression is an aggregate/window function
+// call, which in `derive` position is a window computation.
+func isWindowCall(e ast.Expr) bool {
+	switch ex := e.(type) {
+	case *ast.CallExpr:
+		fn, ok := lookupFunc(ex.Func)
+		return ok && fn.Kind == FuncAggregate
+	case *ast.IdentExpr:
+		fn, ok := lookupFunc(ex.Name)
+		return ok && fn.Kind == FuncAggregate
+	}
+	return false
+}
+
+// resolveWindowDerive lowers a `derive` whose assignments include window
+// functions. Each assignment is resolved against the input columns — not the
+// frame the assignments extend — because the window operator evaluates every
+// assignment against the same buffered input row. The output frame is the input
+// frame with each assignment bound in place (by name) or appended.
+func (s *scope) resolveWindowDerive(assigns []ast.Assignment) (ir.Transform, *scope, error) {
+	out := make([]ir.Assignment, len(assigns))
+	cols := append([]ir.Column(nil), s.columns...)
+	for i, a := range assigns {
+		name := a.Name
+		if name == "" {
+			var err error
+			name, err = s.inferName(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		e, err := s.resolveWindowExpr(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		out[i] = ir.Assignment{Name: name, Value: e}
+		col := columnFor(e, name)
+		if idx := indexOfColumnFold(cols, name); idx >= 0 {
+			cols[idx] = col
+		} else {
+			cols = append(cols, col)
+		}
+	}
+	next := &scope{
+		provider:   s.provider,
+		env:        s.env,
+		columns:    cols,
+		source:     s.source,
+		sourceCols: s.sourceCols,
+	}
+	return &ir.Window{Assignments: out}, next, nil
+}
+
+// resolveWindowExpr lowers one window-position expression: an aggregate/window
+// call is lowered as a window function, anything else as an ordinary scalar
+// expression over the input columns.
+func (s *scope) resolveWindowExpr(e ast.Expr) (ir.Expr, error) {
+	switch ex := e.(type) {
+	case *ast.CallExpr:
+		if fn, ok := lookupFunc(ex.Func); ok && fn.Kind == FuncAggregate {
+			return s.lowerWindowCall(fn, ex.Args)
+		}
+	case *ast.IdentExpr:
+		if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
+			return s.lowerWindowCall(fn, nil)
+		}
+	}
+	return s.resolveExpr(e)
+}
+
+// lowerWindowCall lowers a window function call. The whole-relation aggregates
+// reuse the aggregate lowering; `row_number`, `first`, `last`, `lag`, and `lead`
+// are order-sensitive. `rank`, `rank_dense`, `all`, `any`, and `concat_array`
+// (and any partition/frame form) are gated as unimplemented.
+func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
+	switch fn.Name {
+	case "std.count", "std.sum", "std.min", "std.max", "std.average",
+		"std.count_distinct", "std.stddev":
+		return s.lowerAggregateCall(fn, args)
+	case "std.row_number":
+		if len(args) != 0 {
+			return nil, fmt.Errorf("%w: row_number takes no arguments, got %d", ErrInvalidArgument, len(args))
+		}
+		return &ir.Call{Func: fn.Name, Type: ir.TypeInt}, nil
+	case "std.first", "std.last", "std.lag", "std.lead":
+		if len(args) != 1 {
+			return nil, fmt.Errorf(
+				"%w: %s takes one argument, got %d",
+				ErrInvalidArgument, strings.TrimPrefix(fn.Name, "std."), len(args),
+			)
+		}
+		arg, err := s.resolveExpr(args[0].Value)
+		if err != nil {
+			return nil, err
+		}
+		return &ir.Call{
+			Func: fn.Name,
+			Args: []ir.CallArg{{Value: arg}},
+			Type: exprType(arg),
+		}, nil
+	default:
+		return nil, unimplemented("window function " + fn.Name)
+	}
 }
 
 func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {

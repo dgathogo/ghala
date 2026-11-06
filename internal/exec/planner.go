@@ -183,6 +183,16 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 				return nil, fmt.Errorf("unsupported group body %T", t.Body)
 			}
 
+		case *prql.Window:
+			if len(t.Assignments) == 0 {
+				return nil, errors.New("window transform requires at least one assignment")
+			}
+			win, err := NewWindowOperator(currentOp, t.Assignments, params)
+			if err != nil {
+				return nil, err
+			}
+			currentOp = win
+
 		case *prql.SetOp:
 			right, err := BuildPlan(t.Relation, provider, params)
 			if err != nil {

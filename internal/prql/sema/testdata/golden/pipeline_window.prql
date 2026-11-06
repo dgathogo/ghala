@@ -1,0 +1,1 @@
+from users | sort { id } | derive { rn = row_number, total = sum id }
