@@ -335,7 +335,6 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 func TestResolveExprUnimplementedNodes(t *testing.T) {
 	pos := token.Pos{Line: 1, Column: 1}
 	exprs := []ast.Expr{
-		&ast.CaseExpr{Position: pos},
 		&ast.SStringExpr{Position: pos},
 		&ast.FuncExpr{Position: pos},
 		&ast.IntoExpr{Position: pos},

@@ -231,6 +231,9 @@ from stations | derive { slug = name | text.lower | text.replace " " "-" }
 # 9. Date functions: the whole `date.*` module is available
 from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
 from events | derive { age_days = date.diff day created_at date.now }
+
+# 10. Case expressions: the first branch whose condition is true wins
+from users | derive { band = case [age < 18 => "minor", age < 65 => "adult", true => "senior"] }
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -432,8 +435,8 @@ following parse but are **not** executed, and are reported as unimplemented:
   (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)
   are reported as unimplemented. The `math`, `text`, and `date` modules are
   fully implemented.
-* **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
-  `into`, and `case` parse but are not executed.
+* **Declarations and bindings** — `let`, `func`, `module`, `import`, and `into`
+  parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.
 * **`alter table`** — only `add <col> = <type>` is supported, and only for a
   plain (non-key, non-unique, non-identity) column. Existing rows read NULL for

@@ -331,6 +331,19 @@ type EnumRef struct {
 	Type   Type
 }
 
+// Case is a `case [ cond => value, ... ]` expression: the first branch whose
+// condition is true wins; with no match the result is null.
+type Case struct {
+	Branches []CaseBranch
+	Type     Type
+}
+
+// CaseBranch is one `cond => value` arm of a case expression.
+type CaseBranch struct {
+	Condition Expr
+	Value     Expr
+}
+
 func (*ColumnRef) exprNode()   {}
 func (*ExcludedRef) exprNode() {}
 func (*Literal) exprNode()     {}
@@ -345,6 +358,7 @@ func (*Tuple) exprNode()       {}
 func (*Range) exprNode()       {}
 func (*RowRef) exprNode()      {}
 func (*EnumRef) exprNode()     {}
+func (*Case) exprNode()        {}
 
 // -------------------------------------------------------------------------
 // Statements

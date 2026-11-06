@@ -1222,6 +1222,9 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	case *ast.RangeExpr:
 		return s.resolveRange(ex)
 
+	case *ast.CaseExpr:
+		return s.resolveCase(ex)
+
 	default:
 		return nil, unimplemented(describeExprNode(e))
 	}
@@ -1334,6 +1337,31 @@ func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
 		return nil, err
 	}
 	return &ir.Binary{Op: token.TokenEq, Left: left, Right: right, Type: ir.TypeBool}, nil
+}
+
+// resolveCase lowers a `case [ cond => value, ... ]` expression. The first
+// branch whose condition is true wins; with no match the result is null.
+func (s *scope) resolveCase(ex *ast.CaseExpr) (ir.Expr, error) {
+	if len(ex.Branches) == 0 {
+		return nil, fmt.Errorf("%w: case requires at least one branch", ErrInvalidArgument)
+	}
+	branches := make([]ir.CaseBranch, len(ex.Branches))
+	var typ ir.Type
+	for i, b := range ex.Branches {
+		cond, err := s.resolveExpr(b.Condition)
+		if err != nil {
+			return nil, err
+		}
+		val, err := s.resolveExpr(b.Value)
+		if err != nil {
+			return nil, err
+		}
+		branches[i] = ir.CaseBranch{Condition: cond, Value: val}
+		if i == 0 {
+			typ = exprType(val)
+		}
+	}
+	return &ir.Case{Branches: branches, Type: typ}, nil
 }
 
 // resolveRange lowers a range literal `start..end`, resolving whichever bounds

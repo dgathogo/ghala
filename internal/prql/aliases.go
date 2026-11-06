@@ -60,6 +60,8 @@ type (
 	Range       = ir.Range
 	RowRef      = ir.RowRef
 	EnumRef     = ir.EnumRef
+	Case        = ir.Case
+	CaseBranch  = ir.CaseBranch
 )
 
 // IR transform types re-exported from ir.

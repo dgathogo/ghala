@@ -120,6 +120,9 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 	case *prql.Call:
 		return evalCall(e, ctx)
 
+	case *prql.Case:
+		return evalCase(e, ctx)
+
 	case *prql.Range:
 		return evalRange(e, ctx)
 
@@ -287,6 +290,21 @@ func evalPrqlVersion(c *prql.Call) (any, error) {
 		return nil, fmt.Errorf("prql.version takes no arguments, got %d", len(c.Args))
 	}
 	return prqlVersion, nil
+}
+
+// evalCase evaluates a `case [ cond => value, ... ]` expression: the first
+// branch whose condition is true wins; with no match the result is null.
+func evalCase(c *prql.Case, ctx *EvalContext) (any, error) {
+	for _, b := range c.Branches {
+		cond, err := Eval(b.Condition, ctx)
+		if err != nil {
+			return nil, err
+		}
+		if v, ok := cond.(bool); ok && v {
+			return Eval(b.Value, ctx)
+		}
+	}
+	return nil, nil
 }
 
 // evalDateNow returns the current instant. The value is a time.Time so the

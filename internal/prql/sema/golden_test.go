@@ -345,6 +345,13 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		line("RowRef which=%s offset=%d names=%v type=%s", n.Which, n.Offset, n.Names, n.Type)
 	case *ir.EnumRef:
 		line("EnumRef enum_id=%d member=%s index=%d type=%s", n.EnumID, n.Member, n.Index, n.Type)
+	case *ir.Case:
+		line("Case type=%s", n.Type)
+		for _, b := range n.Branches {
+			line("CaseBranch")
+			child(b.Condition)
+			child(b.Value)
+		}
 
 	default:
 		line("UNHANDLED %T", node)
