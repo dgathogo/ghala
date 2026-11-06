@@ -11,7 +11,120 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// Tests Nested Loop Joins: INNER JOIN and LEFT JOIN execution
+// Tests Nested Loop Joins: INNER, LEFT, RIGHT, FULL, and CROSS execution
+
+// collectJoin drains a join operator into copied value rows.
+func collectJoin(t *testing.T, op Operator) [][]any {
+	t.Helper()
+	ctx := context.Background()
+	if err := op.Init(ctx); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	defer func() { _ = op.Close() }()
+	var rows [][]any
+	for {
+		tup, err := op.Next(ctx)
+		if errors.Is(err, io.EOF) || tup == nil {
+			break
+		}
+		if err != nil {
+			t.Fatalf("next: %v", err)
+		}
+		rows = append(rows, append([]any(nil), tup.Values...))
+	}
+	return rows
+}
+
+// joinFixture builds a users/orders pair where order 9 has no matching user and
+// user 2 has no matching order, so every join side has an unmatched row.
+func joinFixture(t *testing.T) (*table.Table, *table.Table, prql.Expr) {
+	t.Helper()
+	users := table.NewVirtualTable(
+		[]string{"id", "name"},
+		[][]any{
+			{int64(1), "Alice"},
+			{int64(2), "Bob"},
+		},
+	)
+	orders := table.NewVirtualTable(
+		[]string{"user_id", "item"},
+		[][]any{
+			{int64(1), "book"},
+			{int64(9), "orphan"},
+		},
+	)
+	on := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "id"},
+		Right: &prql.ColumnRef{Index: 2, Name: "orders.user_id"},
+	}
+	return users, orders, on
+}
+
+func TestRightJoin(t *testing.T) {
+	users, orders, on := joinFixture(t)
+	op, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "right", nil,
+	)
+	if err != nil {
+		t.Fatalf("new join: %v", err)
+	}
+	rows := collectJoin(t, op)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2: %v", len(rows), rows)
+	}
+	// Every order appears; the orphan has NULL user columns.
+	if rows[0][0] != int64(1) || rows[0][3] != "book" {
+		t.Fatalf("row 0 = %v, want the matched pair", rows[0])
+	}
+	if rows[1][0] != nil || rows[1][1] != nil || rows[1][2] != int64(9) || rows[1][3] != "orphan" {
+		t.Fatalf("row 1 = %v, want the NULL-padded orphan", rows[1])
+	}
+}
+
+func TestFullJoin(t *testing.T) {
+	users, orders, on := joinFixture(t)
+	op, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "full", nil,
+	)
+	if err != nil {
+		t.Fatalf("new join: %v", err)
+	}
+	rows := collectJoin(t, op)
+	if len(rows) != 3 {
+		t.Fatalf("got %d rows, want 3: %v", len(rows), rows)
+	}
+	// (1, Alice, 1, book), (2, Bob, NULL, NULL), (NULL, NULL, 9, orphan).
+	if rows[0][0] != int64(1) || rows[0][3] != "book" {
+		t.Fatalf("row 0 = %v, want the matched pair", rows[0])
+	}
+	if rows[1][0] != int64(2) || rows[1][2] != nil || rows[1][3] != nil {
+		t.Fatalf("row 1 = %v, want Bob with NULL order columns", rows[1])
+	}
+	if rows[2][0] != nil || rows[2][2] != int64(9) || rows[2][3] != "orphan" {
+		t.Fatalf("row 2 = %v, want the NULL-padded orphan", rows[2])
+	}
+}
+
+// A blocking operator downstream of a join (here, sort) must see distinct rows:
+// the join allocates a fresh slice per output row rather than reusing one.
+func TestJoinThenSort(t *testing.T) {
+	cat := newMockCatalog(t)
+	plan := mustPlan(t, `from users | join orders (id == orders.user_id) | sort { id }`, cat, nil, nil)
+	rows := drainPlan(t, plan)
+	if len(rows) != 3 {
+		t.Fatalf("got %d rows, want 3", len(rows))
+	}
+	for i, r := range rows {
+		if r.Values[0] != int64(i+1) {
+			t.Fatalf("row %d id = %v, want %d", i, r.Values[0], i+1)
+		}
+	}
+}
 
 // A join condition is a column-vs-column comparison, so it uses SQL semantics:
 // a NULL key is unknown and does not match another NULL key.

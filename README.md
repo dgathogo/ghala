@@ -203,7 +203,8 @@ from users | sort { id } | take $1..$2
 # 2. Inline transforms with pipe operators
 from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
 
-# 3. Joins
+# 3. Joins — side:inner (default), left, right, or full; `join <table> true` is
+#    a cross join
 from users
 join side:left profiles (id == profiles.user_id)
 select { id, name, profiles.bio }
