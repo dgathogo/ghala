@@ -66,17 +66,10 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (
 	}
 
 	head, ok := calls[0].(*ast.CallExpr)
-	if !ok || !isSourceCall(head) {
+	if !ok || !isFromCall(head) {
 		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
-	var p *ir.Pipeline
-	var scope *scope
-	var err error
-	if isFromCall(head) {
-		p, scope, err = resolveFrom(head, provider, env)
-	} else {
-		p, scope, err = resolveExternalSource(head, provider, env)
-	}
+	p, scope, err := resolveFrom(head, provider, env)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +197,7 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 			describeExpr(e),
 		)
 	}
-	if isSourceCall(call) {
+	if isFromCall(call) {
 		return []ast.Expr{call}, nil
 	}
 	if len(call.Args) == 0 {
@@ -235,20 +228,6 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 func isFromCall(call *ast.CallExpr) bool {
 	fn, ok := lookupFunc(call.Func)
 	return ok && fn.Name == "std.from"
-}
-
-// isSourceCall reports whether call can head a pipeline: `from` or a relation
-// producer (`from_text`, `read_csv`, `read_json`).
-func isSourceCall(call *ast.CallExpr) bool {
-	fn, ok := lookupFunc(call.Func)
-	if !ok {
-		return false
-	}
-	switch fn.Name {
-	case "std.from", "std.from_text", "std.read_csv", "std.read_json":
-		return true
-	}
-	return false
 }
 
 // describeExpr returns a short human-readable description of an expression for

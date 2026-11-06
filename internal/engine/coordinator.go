@@ -50,12 +50,6 @@ func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) 
 		return nil, err
 	}
 
-	// A pipeline that reads a file at lowering time (`read_csv`) depends on data
-	// outside the query text and the catalog epoch, so it is never cached.
-	if p.ReadsFile {
-		return p, nil
-	}
-
 	db.stmtCacheMu.Lock()
 	evictStmtCacheLocked(&db.stmtCache)
 	db.stmtCache[query] = cachedPipeline{epoch: currentEpoch, pipeline: p}

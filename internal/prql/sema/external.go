@@ -9,47 +9,17 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
 )
 
-// resolveExternalSource lowers a pipeline whose head is a relation producer
-// other than `from`. Two CSV readers are supported:
-//
-//   - `from_text format:csv "<data>"` parses inline data at lowering time.
-//   - `read_csv "<path>"` reads the file at lowering time.
-//
-// Both share the csvread companion package, parse into an inline ir.Relation,
-// and are materialized by the existing values operator. `read_csv` is the only
-// construct where the front-end touches the filesystem; the pipeline it produces
-// is marked so the engine does not cache it (the file may change).
-func resolveExternalSource(
-	call *ast.CallExpr,
-	provider SchemaProvider,
-	env *Env,
-) (*ir.Pipeline, *scope, error) {
-	fn, ok := lookupFunc(call.Func)
-	if !ok {
-		return nil, nil, unknownFunc(call.Func)
-	}
-	switch fn.Name {
-	case "std.from_text":
-		return resolveFromText(call, provider, env)
-	case "std.read_csv":
-		return resolveReadCSV(call, provider, env)
-	case "std.read_json", "std.read_parquet":
-		return nil, nil, unimplemented(fn.Name + " (only from_text format:csv and read_csv are supported)")
-	default:
-		return nil, nil, unimplemented(fn.Name)
-	}
-}
-
-// csvSource is the parsed argument list of a `from_text`/`read_csv` call.
+// csvSource is the parsed argument list of an import's `from_csv`/`from_text`
+// source call.
 type csvSource struct {
-	text   string // inline data (from_text) or file path (read_csv)
+	text   string // file path (from_csv) or inline CSV document (from_text)
 	format string // from_text's `format` identifier; empty when not required
 	opts   csvread.Options
 }
 
-// parseCSVSource parses the shared arguments of the CSV readers: one positional
-// string (the data or path), an optional `sep` string, and an optional `header`
-// boolean. `from_text` also passes withFormat to accept `format`.
+// parseCSVSource parses the arguments of an import's CSV source: one positional
+// string (the path or document), an optional `sep` string, and an optional
+// `header` boolean. `from_text` also passes withFormat to accept `format`.
 func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
 	src := csvSource{}
 	haveText := false
@@ -160,81 +130,6 @@ func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
 		},
 		IfNotExists: st.IfNotExists,
 	}, nil
-}
-
-func resolveFromText(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pipeline, *scope, error) {
-	src, err := parseCSVSource(call, true)
-	if err != nil {
-		return nil, nil, fmt.Errorf("from_text: %w", err)
-	}
-	if src.format == "" {
-		return nil, nil, fmt.Errorf("%w: from_text requires `format`", ErrInvalidArgument)
-	}
-	if src.format != "csv" {
-		return nil, nil, fmt.Errorf(
-			"%w: from_text supports only format:csv, got %q", ErrInvalidArgument, src.format,
-		)
-	}
-	tab, err := csvread.Read(strings.NewReader(src.text), src.opts)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: from_text csv: %w", ErrExternalData, err)
-	}
-	p, s := csvPipeline(tab, provider, env, false)
-	return p, s, nil
-}
-
-func resolveReadCSV(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pipeline, *scope, error) {
-	src, err := parseCSVSource(call, false)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read_csv: %w", err)
-	}
-	tab, err := csvread.ReadFile(src.text, src.opts)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: read_csv %q: %w", ErrExternalData, src.text, err)
-	}
-	p, s := csvPipeline(tab, provider, env, true)
-	return p, s, nil
-}
-
-// csvPipeline maps a parsed CSV table to an inline relation pipeline. readsFile
-// marks a pipeline whose content depends on a file read, so the engine can avoid
-// caching it.
-func csvPipeline(
-	tab *csvread.Table,
-	provider SchemaProvider,
-	env *Env,
-	readsFile bool,
-) (*ir.Pipeline, *scope) {
-	rel := &ir.Relation{
-		Columns: make([]ir.Column, len(tab.Columns)),
-		Rows:    make([][]ir.Expr, len(tab.Rows)),
-	}
-	for i, c := range tab.Columns {
-		rel.Columns[i] = ir.Column{Name: c.Name, Type: csvKindType(c.Kind)}
-	}
-	for ri, row := range tab.Rows {
-		r := make([]ir.Expr, len(row))
-		for ci, v := range row {
-			r[ci] = &ir.Literal{Value: v, Type: rel.Columns[ci].Type}
-		}
-		rel.Rows[ri] = r
-	}
-	p := &ir.Pipeline{Relation: rel, Columns: rel.Columns, ReadsFile: readsFile}
-	return p, &scope{provider: provider, env: env, columns: rel.Columns}
-}
-
-// csvKindType maps an inferred CSV column type to the front-end type.
-func csvKindType(k csvread.Kind) ir.Type {
-	switch k {
-	case csvread.KindInt:
-		return ir.TypeInt
-	case csvread.KindFloat:
-		return ir.TypeFloat
-	case csvread.KindBool:
-		return ir.TypeBool
-	default:
-		return ir.TypeText
-	}
 }
 
 // stringValue decodes a string literal expression to its value.

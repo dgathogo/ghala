@@ -1,9 +1,9 @@
 // Package csvread parses a CSV document into a typed, in-memory table.
 //
-// It is a dependency-free leaf (standard library only) shared by the PRQL
-// front-end's `from_text format:csv` (inline data) and `read_csv` (file) readers.
-// It performs no name or type resolution beyond CSV type inference, so it is
-// reusable by any layer that can read bytes.
+// It is a dependency-free leaf (standard library only) used by the engine's
+// `create table … from_csv/from_text` import and by the front-end's argument
+// validation. It performs no name or type resolution beyond CSV type inference,
+// so it is reusable by any layer that can read bytes.
 package csvread
 
 import (

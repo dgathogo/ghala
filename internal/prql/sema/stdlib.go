@@ -5,8 +5,8 @@ type FuncKind uint8
 
 const (
 	// FuncTransform is a relation-valued function: a transform (`filter`,
-	// `select`, …) or a relation producer (`from`, `from_text`, `from_csv`,
-	// `read_csv`).
+	// `select`, …) or a relation producer (`from`). `from_text`/`from_csv` are
+	// the sources accepted by `create table … from_csv/from_text`.
 	FuncTransform FuncKind = iota
 	// FuncAggregate summarizes a column into a scalar, or — used outside
 	// `aggregate` — a window over the relation.
@@ -47,7 +47,7 @@ func buildStdlib() map[string]Func {
 	add(FuncTransform,
 		"from", "select", "filter", "derive", "sort", "take", "join",
 		"aggregate", "group", "window", "append", "remove", "intersect", "loop",
-		"from_text", "read_parquet", "read_csv", "read_json", "from_csv")
+		"from_text", "from_csv")
 
 	// Aggregate and window functions.
 	add(FuncAggregate,

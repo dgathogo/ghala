@@ -176,7 +176,7 @@ func readCSVTable(s *prql.ImportTableStmt) (*csvread.Table, error) {
 		tab, err = csvread.Read(strings.NewReader(s.Source.Text), opts)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("import %q: %w", s.Name, err)
+		return nil, fmt.Errorf("%w: import %q: %w", ErrImportSource, s.Name, err)
 	}
 	return tab, nil
 }

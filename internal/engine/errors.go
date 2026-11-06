@@ -77,4 +77,8 @@ var (
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.
 	ErrDatabaseLocked = storage.ErrDatabaseLocked
+
+	// ErrImportSource indicates a `create table … from_csv/from_text` import's
+	// CSV source could not be read or parsed.
+	ErrImportSource = errors.New("zenithdb: invalid import source")
 )

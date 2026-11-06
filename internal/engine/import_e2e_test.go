@@ -172,13 +172,14 @@ func TestImport_InvalidSourceLeavesNoTable(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	// Ragged rows are rejected by the CSV parser.
-	if _, err := db.Exec(ctx, `create table bad from_text format:csv "a,b\n1,2,3"`); err == nil {
-		t.Fatal("expected an error for a ragged CSV document")
+	_, err = db.Exec(ctx, `create table bad from_text format:csv "a,b\n1,2,3"`)
+	if !errors.Is(err, ErrImportSource) {
+		t.Fatalf("ragged CSV err = %v, want ErrImportSource", err)
 	}
 	// A missing file is rejected.
-	if _, err := db.Exec(ctx, `create table gone from_csv "`+
-		filepath.Join(t.TempDir(), "nope.csv")+`"`); err == nil {
-		t.Fatal("expected an error for a missing file")
+	_, err = db.Exec(ctx, `create table gone from_csv "`+filepath.Join(t.TempDir(), "nope.csv")+`"`)
+	if !errors.Is(err, ErrImportSource) {
+		t.Fatalf("missing file err = %v, want ErrImportSource", err)
 	}
 	// Neither failed import created a table.
 	if _, err := db.Query(ctx, `from bad`); err == nil {
