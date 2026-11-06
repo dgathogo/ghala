@@ -50,7 +50,7 @@ pinned by tests.
 * **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums, single-writer multi-reader concurrency gate, and two-pass crash recovery (Analysis + Redo).
 * **Buffer Pool Manager:** Disk-backed Clock eviction page frame pool with transaction pin awareness and durable-LSN flush gating.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
-* **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`).
+* **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`) and CSV bulk-load into a table (`create table … from_csv` / `from_text format:csv`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
 * **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
@@ -248,11 +248,11 @@ from users | filter age >= min_age
 #     whole relation in its current order (a preceding `sort` sets the order)
 from users | sort { id } | derive { rn = row_number, total = sum age }
 
-# 14. CSV readers: `from_text` reads inline data, `read_csv` reads a file.
-#     The first row is the header, types are inferred, and `sep:`/`header:`
-#     override the delimiter (default `,`) and the header row.
-from_text format:csv "id,name\n1,ada\n2,bob"
-read_csv "stations.csv" sep:";"
+# 14. Bulk-load CSV: `from_csv` reads a file, `from_text format:csv` reads inline
+#     data. The schema is inferred and `sep:`/`header:` override the delimiter
+#     (default `,`) and the header row. The table is then queried like any other.
+create table stations from_csv "stations.csv" sep:";"
+from stations | filter id > 1
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -359,6 +359,13 @@ create table playlist_items {
 # not_null column requires an empty table; a default applies to new inserts.
 alter table playlist_items add added_at = timestamp default date.now
 
+# CSV import: create a table whose schema is inferred from CSV data and load its
+# rows in one atomic statement. `from_csv` reads a file; `from_text format:csv`
+# reads an inline document. `sep:`/`header:` override the delimiter (default `,`)
+# and the header row. The loaded table is then queried like any other table.
+create table stations from_csv "stations.csv" sep:";"
+create table seed from_text format:csv "id,name\n1,ada\n2,bob"
+
 # Drops
 drop index idx_user_zip
 drop table users
@@ -454,11 +461,9 @@ following parse but are **not** executed, and are reported as unimplemented:
   (`rows:` / `range:` / `expanding:` / `rolling:`), partitioning (a `window`
   inside `group`), and `rank` / `rank_dense` are not executed.
 * **`loop`** — the recursive transform parses but is not executed.
-* **Reading external data** — `from_text format:csv "…"` reads inline CSV and
-  `read_csv "<path>"` reads a CSV file (a trusted, local-first escape hatch).
-  The first row is the header unless `header:false` (then columns are
-  `col_1, col_2, …`), `sep:` sets the delimiter, and types are inferred.
-  `from_text format:json`, `read_json`, and `read_parquet` are not executed.
+* **JSON readers** — `from_text format:json`, `read_json`, and `read_parquet`
+  are not executed. CSV ingestion is supported via `create table … from_csv` /
+  `from_text format:csv` (see the DDL section).
 * **A few scalar functions** — `as` and the `tuple.*` functions
   (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)
   are reported as unimplemented. The `math`, `text`, and `date` modules are

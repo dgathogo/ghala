@@ -40,3 +40,8 @@ staged-write model.
    trees, runs a startup checkpoint to capture the replayed state in the base
    file, then clears the log. The frame sequence continues from the checkpoint
    watermark, so page stamps stay comparable across sessions.
+6. **Atomic create-table-from-CSV** — `create table … from_csv/from_text` frames
+   the table's bootstrap page, its data pages, and the table's catalog pages under
+   one TxID, then writes a single Commit Mark. Recovery applies all of them
+   together or none, so a crash never leaves a table that exists without its rows
+   (or rows without their table).
