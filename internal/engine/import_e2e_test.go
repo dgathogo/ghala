@@ -163,6 +163,22 @@ func TestImport_ExistingTable(t *testing.T) {
 	}
 }
 
+func TestImport_HeaderOnlyCreatesEmptyTable(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "import.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if n := mustImport(t, ctx, db, `create table empty from_text format:csv "id,name"`); n != 0 {
+		t.Errorf("rows affected = %d, want 0", n)
+	}
+	if rows := importRows(t, ctx, db, `from empty`); len(rows) != 0 {
+		t.Errorf("rows = %v, want none", rows)
+	}
+}
+
 func TestImport_InvalidSourceLeavesNoTable(t *testing.T) {
 	ctx := context.Background()
 	db, err := Open(filepath.Join(t.TempDir(), "import.db"))
