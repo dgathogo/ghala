@@ -342,6 +342,12 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return s.resolveAggregate(call)
 	case "std.group":
 		return s.resolveGroup(call)
+	case "std.append":
+		return s.resolveAppend(call)
+	case "std.remove":
+		return s.resolveSetOp(call, "remove")
+	case "std.intersect":
+		return s.resolveSetOp(call, "intersect")
 	default:
 		return nil, nil, unimplemented(fn.Name)
 	}
@@ -818,6 +824,109 @@ func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	default:
 		return nil, nil, unimplemented("`group` body other than `aggregate` or `take`")
 	}
+}
+
+// resolveAppend lowers `append [by:{position|name}] rel`. The relation is a
+// table name, a relation literal, or a parenthesized pipeline.
+func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	by := "position"
+	var relArg *ast.CallArg
+	for i := range call.Args {
+		a := &call.Args[i]
+		switch {
+		case a.Name == "by":
+			id, ok := a.Value.(*ast.IdentExpr)
+			if !ok {
+				return nil, nil, fmt.Errorf(
+					"%w: append `by` must be an identifier",
+					ErrInvalidArgument,
+				)
+			}
+			by = id.Name
+		case a.Name != "":
+			return nil, nil, fmt.Errorf("%w: unknown append parameter %q", ErrInvalidArgument, a.Name)
+		case relArg == nil:
+			relArg = a
+		default:
+			return nil, nil, fmt.Errorf("%w: append takes one relation", ErrInvalidArgument)
+		}
+	}
+	if relArg == nil {
+		return nil, nil, fmt.Errorf("%w: append requires a relation", ErrInvalidArgument)
+	}
+	rel, cols, err := resolveRelationArg(*relArg, s.provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch by {
+	case "position":
+		if len(cols) != len(s.columns) {
+			return nil, nil, fmt.Errorf(
+				"%w: append by:position requires the same number of columns on both sides (%d vs %d)",
+				ErrInvalidArgument, len(s.columns), len(cols),
+			)
+		}
+		return &ir.SetOp{Kind: "append", Relation: rel}, s, nil
+	case "name":
+		merged := mergeColumns(s.columns, cols)
+		next := &scope{provider: s.provider, columns: merged, sourceCols: merged}
+		return &ir.SetOp{Kind: "append", Relation: rel, ByName: true}, next, nil
+	default:
+		return nil, nil, fmt.Errorf(
+			"%w: append `by` must be `position` or `name`, got %q",
+			ErrInvalidArgument, by,
+		)
+	}
+}
+
+// resolveSetOp lowers `remove rel` or `intersect rel`. The two sides must have
+// the same number of columns; the output keeps the left's schema.
+func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *scope, error) {
+	if len(call.Args) != 1 || call.Args[0].Name != "" {
+		return nil, nil, fmt.Errorf("%w: %s takes one relation", ErrInvalidArgument, kind)
+	}
+	rel, cols, err := resolveRelationArg(call.Args[0], s.provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(cols) != len(s.columns) {
+		return nil, nil, fmt.Errorf(
+			"%w: %s requires the same number of columns on both sides (%d vs %d)",
+			ErrInvalidArgument, kind, len(s.columns), len(cols),
+		)
+	}
+	return &ir.SetOp{Kind: kind, Relation: rel}, s, nil
+}
+
+// resolveRelationArg lowers a relation argument (a table name, a relation
+// literal, or a parenthesized pipeline) into an IR pipeline plus its columns.
+func resolveRelationArg(arg ast.CallArg, provider SchemaProvider) (*ir.Pipeline, []ir.Column, error) {
+	arg.Name = ""
+	p, scope, err := resolveFrom(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p, scope.columns, nil
+}
+
+// mergeColumns returns the union of two column lists, left-first, matching by
+// case-insensitive name.
+func mergeColumns(left, right []ir.Column) []ir.Column {
+	merged := make([]ir.Column, 0, len(left)+len(right))
+	seen := make(map[string]bool, len(left)+len(right))
+	add := func(cols []ir.Column) {
+		for _, c := range cols {
+			key := strings.ToLower(c.Name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, c)
+		}
+	}
+	add(left)
+	add(right)
+	return merged
 }
 
 // resolveAggregateExpr lowers an expression in aggregate position. Only an

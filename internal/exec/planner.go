@@ -183,6 +183,25 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 				return nil, fmt.Errorf("unsupported group body %T", t.Body)
 			}
 
+		case *prql.SetOp:
+			right, err := BuildPlan(t.Relation, provider, params)
+			if err != nil {
+				return nil, err
+			}
+			switch t.Kind {
+			case "append":
+				if t.ByName {
+					currentOp, right = alignByName(currentOp, right)
+				}
+				currentOp = NewAppendOperator(currentOp, right)
+			case "remove":
+				currentOp = NewSetOpOperator(currentOp, right, false)
+			case "intersect":
+				currentOp = NewSetOpOperator(currentOp, right, true)
+			default:
+				return nil, fmt.Errorf("unsupported set operation %q", t.Kind)
+			}
+
 		default:
 			return nil, fmt.Errorf("unsupported transform type %T", transform)
 		}

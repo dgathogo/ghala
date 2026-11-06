@@ -175,6 +175,16 @@ type Group struct {
 	Body Transform
 }
 
+// SetOp combines the current relation with another: `append` (union all),
+// `remove` (except all), or `intersect` (intersect all). Relation is the
+// right-hand pipeline. ByName is set for `append by:name`, which aligns the two
+// sides by column name rather than position.
+type SetOp struct {
+	Kind     string
+	Relation *Pipeline
+	ByName   bool
+}
+
 func (*Filter) transformNode()    {}
 func (*Select) transformNode()    {}
 func (*Derive) transformNode()    {}
@@ -183,6 +193,7 @@ func (*Take) transformNode()      {}
 func (*Join) transformNode()      {}
 func (*Aggregate) transformNode() {}
 func (*Group) transformNode()     {}
+func (*SetOp) transformNode()     {}
 
 // Assignment is a named expression in a derive.
 type Assignment struct {

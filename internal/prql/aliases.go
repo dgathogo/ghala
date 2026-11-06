@@ -75,6 +75,7 @@ type (
 	Join      = ir.Join
 	Aggregate = ir.Aggregate
 	Group     = ir.Group
+	SetOp     = ir.SetOp
 )
 
 // IR abstract types and constants re-exported from ir.

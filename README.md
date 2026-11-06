@@ -234,6 +234,11 @@ from events | derive { age_days = date.diff day created_at date.now }
 
 # 10. Case expressions: the first branch whose condition is true wins
 from users | derive { band = case [age < 18 => "minor", age < 65 => "adult", true => "senior"] }
+
+# 11. Set operations: `append` (union all), `remove` (except all), `intersect`
+from a | append b
+from a | remove b
+from a | intersect b
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -429,7 +434,7 @@ following parse but are **not** executed, and are reported as unimplemented:
   executed. A `group` body may be an `aggregate` or a `take` (the dedup /
   first-N-per-group idiom); any other body is reported as unimplemented.
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
-* **Set operations** — `append`, `remove`, `intersect`, `loop`.
+* **`loop`** — the recursive transform parses but is not executed.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
 * **A few scalar functions** — `as` and the `tuple.*` functions
   (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)

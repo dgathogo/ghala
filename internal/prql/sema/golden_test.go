@@ -278,6 +278,9 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		for _, c := range n.Columns {
 			child(c)
 		}
+	case *ir.SetOp:
+		line("SetOp kind=%s by_name=%t", n.Kind, n.ByName)
+		child(n.Relation)
 
 	// Expressions.
 	case *ir.ColumnRef:

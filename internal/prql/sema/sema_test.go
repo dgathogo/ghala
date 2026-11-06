@@ -759,9 +759,6 @@ func TestResolveUnimplementedTransforms(t *testing.T) {
 	for _, query := range []string{
 		`from users | aggregate {n = concat_array id}`,
 		`from users | window (take 1)`,
-		`from users | append (from profiles)`,
-		`from users | remove (from profiles)`,
-		`from users | intersect (from profiles)`,
 		`from users | loop (take 1)`,
 	} {
 		stmt, err := parser.ParsePipeline(query)
