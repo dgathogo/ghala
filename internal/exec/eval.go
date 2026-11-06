@@ -210,6 +210,44 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextPredicate(c, ctx, strings.HasPrefix)
 	case "std.date.now":
 		return evalDateNow(c)
+	case "std.math.abs":
+		return evalMathAbs(c, ctx)
+	case "std.math.floor":
+		return evalMathFloor(c, ctx)
+	case "std.math.ceil":
+		return evalMathCeil(c, ctx)
+	case "std.math.pi":
+		return evalMathPi(c)
+	case "std.math.pow":
+		return evalMathPow(c, ctx)
+	case "std.math.log":
+		return evalMathLog(c, ctx)
+	case "std.math.round":
+		return evalMathRound(c, ctx)
+	case "std.math.exp":
+		return evalMathUnary(c, ctx, math.Exp)
+	case "std.math.ln":
+		return evalMathUnary(c, ctx, math.Log)
+	case "std.math.log10":
+		return evalMathUnary(c, ctx, math.Log10)
+	case "std.math.sqrt":
+		return evalMathUnary(c, ctx, math.Sqrt)
+	case "std.math.degrees":
+		return evalMathUnary(c, ctx, func(x float64) float64 { return x * 180 / math.Pi })
+	case "std.math.radians":
+		return evalMathUnary(c, ctx, func(x float64) float64 { return x * math.Pi / 180 })
+	case "std.math.cos":
+		return evalMathUnary(c, ctx, math.Cos)
+	case "std.math.acos":
+		return evalMathUnary(c, ctx, math.Acos)
+	case "std.math.sin":
+		return evalMathUnary(c, ctx, math.Sin)
+	case "std.math.asin":
+		return evalMathUnary(c, ctx, math.Asin)
+	case "std.math.tan":
+		return evalMathUnary(c, ctx, math.Tan)
+	case "std.math.atan":
+		return evalMathUnary(c, ctx, math.Atan)
 	default:
 		return nil, fmt.Errorf("unknown function %q", c.Func)
 	}

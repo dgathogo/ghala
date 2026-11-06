@@ -1087,6 +1087,18 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Type: ir.TypeTimestamp}, nil
+		case "std.math.abs":
+			return s.resolveMathCall(ex, fn.Name, 1, ir.TypeUnknown)
+		case "std.math.floor", "std.math.ceil":
+			return s.resolveMathCall(ex, fn.Name, 1, ir.TypeInt)
+		case "std.math.pi":
+			return s.resolveMathCall(ex, fn.Name, 0, ir.TypeFloat)
+		case "std.math.round", "std.math.pow", "std.math.log":
+			return s.resolveMathCall(ex, fn.Name, 2, ir.TypeFloat)
+		case "std.math.exp", "std.math.ln", "std.math.log10", "std.math.sqrt",
+			"std.math.degrees", "std.math.radians", "std.math.cos", "std.math.acos",
+			"std.math.sin", "std.math.asin", "std.math.tan", "std.math.atan":
+			return s.resolveMathCall(ex, fn.Name, 1, ir.TypeFloat)
 		case "std.coalesce":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {
@@ -1157,6 +1169,26 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	default:
 		return nil, unimplemented(describeExprNode(e))
 	}
+}
+
+// resolveMathCall resolves a math function call, checking arity and assigning
+// the result type. A typ of TypeUnknown means "the argument's type", used by
+// `abs`, which preserves the argument's integer or float kind.
+func (s *scope) resolveMathCall(ex *ast.CallExpr, name string, arity int, typ ir.Type) (ir.Expr, error) {
+	args, err := s.resolveCallArgs(ex)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != arity {
+		return nil, fmt.Errorf(
+			"%w: %s takes %d argument(s), got %d",
+			ErrInvalidArgument, strings.TrimPrefix(name, "std."), arity, len(args),
+		)
+	}
+	if typ == ir.TypeUnknown && arity == 1 {
+		typ = exprType(args[0].Value)
+	}
+	return &ir.Call{Func: name, Args: args, Type: typ}, nil
 }
 
 // resolveCallArgs resolves a call's arguments in order, preserving named

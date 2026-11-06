@@ -917,7 +917,7 @@ func TestImplementedTransformsResolve(t *testing.T) {
 func TestResolveUnimplementedFunction(t *testing.T) {
 	for _, query := range []string{
 		`from users | derive { total = sum id }`,
-		`from users | derive { r = math.round 2 id }`,
+		`from users | derive { r = text.trim name }`,
 		`from users | derive { x = as int }`,
 	} {
 		stmt, err := parser.ParsePipeline(query)

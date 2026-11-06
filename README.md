@@ -218,6 +218,9 @@ from stations | sort { text.lower name } | select { name }
 #    first N rows of each partition. `take 1` over every column is DISTINCT.
 from events | group {tag} (take 1)
 from events | select {tag} | group {tag} (take 1)
+
+# 7. Math functions: the whole `math.*` module is available
+from readings | derive { magnitude = math.sqrt (x * x + y * y) }
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -415,9 +418,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
-* **Most of the `math`, `text`, and `date` stdlib modules** — the engine
-  executes `text.lower`, `text.upper`, `text.length`, `text.contains`,
-  `text.starts_with`, and `date.now`; the rest are reported as unimplemented.
+* **Some of the `text` and `date` stdlib modules** — the engine executes the
+  whole `math` module plus `text.lower`, `text.upper`, `text.length`,
+  `text.contains`, `text.starts_with`, and `date.now`; the remaining `text.*`
+  and `date.*` functions are reported as unimplemented.
 * **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
   `into`, and `case` parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.

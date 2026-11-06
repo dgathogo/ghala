@@ -100,4 +100,6 @@ func lookupFunc(name string) (Func, bool) {
 var nullaryFuncs = map[string]bool{
 	"date.now":     true,
 	"std.date.now": true,
+	"math.pi":      true,
+	"std.math.pi":  true,
 }
