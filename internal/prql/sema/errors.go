@@ -67,4 +67,8 @@ var (
 	// ErrNotQuery indicates a query script that is not a set of `let` bindings
 	// followed by a single pipeline.
 	ErrNotQuery = errors.New("sema: query may contain only `let` bindings and a final pipeline")
+
+	// ErrExternalData indicates a failure reading or parsing external data
+	// (`from_text` inline data or a `read_csv` file).
+	ErrExternalData = errors.New("sema: invalid external data")
 )

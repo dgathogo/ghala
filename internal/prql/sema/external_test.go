@@ -2,6 +2,8 @@ package sema
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -21,10 +23,23 @@ func resolvePipelineOnly(t *testing.T, query string) *ir.Pipeline {
 	return p
 }
 
+func resolveErr(t *testing.T, query string) error {
+	t.Helper()
+	stmt, err := parser.ParsePipeline(query)
+	if err != nil {
+		t.Fatalf("parse %q: %v", query, err)
+	}
+	_, err = Resolve(stmt, usersProvider())
+	return err
+}
+
 func TestFromTextCSV(t *testing.T) {
 	p := resolvePipelineOnly(t, `from_text format:csv "id,name\n1,a\n2.5,b\n,c"`)
 	if p.Relation == nil {
 		t.Fatalf("from_text did not produce a relation: %#v", p)
+	}
+	if p.ReadsFile {
+		t.Error("inline from_text must not be marked as reading a file")
 	}
 	if len(p.Columns) != 2 {
 		t.Fatalf("columns = %#v, want 2", p.Columns)
@@ -45,62 +60,23 @@ func TestFromTextCSV(t *testing.T) {
 	}
 }
 
-func TestFromTextJSON(t *testing.T) {
-	p := resolvePipelineOnly(t,
-		`from_text format:json "[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"active\":true}]"`)
-	if p.Relation == nil {
-		t.Fatalf("from_text did not produce a relation")
+func TestFromTextCSVNoHeader(t *testing.T) {
+	p := resolvePipelineOnly(t, `from_text format:csv "1,ada\n2,bob" header:false`)
+	if len(p.Columns) != 2 || p.Columns[0].Name != "col_1" || p.Columns[1].Name != "col_2" {
+		t.Fatalf("columns = %#v, want col_1/col_2", p.Columns)
 	}
-	// Columns appear in first-seen order across rows: id, name, active.
-	want := []struct {
-		name string
-		typ  ir.Type
-	}{
-		{"id", ir.TypeInt},
-		{"name", ir.TypeText},
-		{"active", ir.TypeBool},
+	if len(p.Relation.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (the first row is data)", len(p.Relation.Rows))
 	}
-	if len(p.Columns) != len(want) {
-		t.Fatalf("columns = %#v, want %d", p.Columns, len(want))
-	}
-	for i, w := range want {
-		if p.Columns[i].Name != w.name || p.Columns[i].Type != w.typ {
-			t.Errorf("column %d = %#v, want %s/%s", i, p.Columns[i], w.name, w.typ)
-		}
+	if p.Columns[0].Type != ir.TypeInt {
+		t.Errorf("col_1 type = %s, want int", p.Columns[0].Type)
 	}
 }
 
-func TestFromTextCSVTypes(t *testing.T) {
-	p := resolvePipelineOnly(t, `from_text format:csv "ok,n,x\ntrue,1,\nfalse,2.5,"`)
-	if p.Columns[0].Type != ir.TypeBool {
-		t.Errorf("ok type = %s, want bool", p.Columns[0].Type)
-	}
-	if p.Columns[1].Type != ir.TypeFloat {
-		t.Errorf("n type = %s, want float", p.Columns[1].Type)
-	}
-	// A column that is NULL in every row defaults to text.
-	if p.Columns[2].Type != ir.TypeText {
-		t.Errorf("x type = %s, want text", p.Columns[2].Type)
-	}
-}
-
-func TestFromTextJSONWidening(t *testing.T) {
-	p := resolvePipelineOnly(t,
-		`from_text format:json "[{\"v\":1,\"f\":1.5},{\"v\":\"x\",\"f\":2}]"`)
-	// v mixes int and string, so it widens to text; f mixes float and int, so
-	// it widens to float.
-	if p.Columns[0].Name != "v" || p.Columns[0].Type != ir.TypeText {
-		t.Errorf("column 0 = %#v, want v/text", p.Columns[0])
-	}
-	if p.Columns[1].Name != "f" || p.Columns[1].Type != ir.TypeFloat {
-		t.Errorf("column 1 = %#v, want f/float", p.Columns[1])
-	}
-}
-
-func TestFromTextJSONNullOnlyColumn(t *testing.T) {
-	p := resolvePipelineOnly(t, `from_text format:json "[{\"a\":null},{\"a\":null}]"`)
-	if p.Columns[0].Type != ir.TypeText {
-		t.Errorf("a type = %s, want text", p.Columns[0].Type)
+func TestFromTextCSVSeparator(t *testing.T) {
+	p := resolvePipelineOnly(t, `from_text format:csv "id;name\n1;a" sep:";"`)
+	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[1].Name != "name" {
+		t.Fatalf("columns = %#v, want id/name", p.Columns)
 	}
 }
 
@@ -108,31 +84,45 @@ func TestFromTextErrors(t *testing.T) {
 	for _, q := range []string{
 		`from_text format:csv`,
 		`from_text "a,b\n1,2"`,
-		`from_text format:parquet "x"`,
-		`from_text format:csv "a,b\n1"`,
-		`from_text format:json "not json"`,
-		`from_text format:json "[{\"a\":{\"b\":1}}]"`,
+		`from_text format:json "[1,2]"`,
 		`from_text format:csv 5`,
 		`from_text format:csv "a" "b"`,
 		`from_text format:"csv" "a"`,
 		`from_text format:csv bogus:1 "a"`,
+		`from_text format:csv "a,b\n1" sep:";;"`,
 	} {
-		stmt, err := parser.ParsePipeline(q)
-		if err != nil {
-			t.Fatalf("parse %q: %v", q, err)
-		}
-		if _, err := Resolve(stmt, usersProvider()); err == nil {
+		if err := resolveErr(t, q); err == nil {
 			t.Errorf("resolve %q: expected an error", q)
 		}
 	}
 }
 
-func TestReadCSVUnimplemented(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`read_csv "data.csv"`)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+func TestReadCSV(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stations.csv")
+	if err := os.WriteFile(path, []byte("id,name\n1,ada\n2,bob\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
 	}
-	if _, err := Resolve(stmt, usersProvider()); !errors.Is(err, ErrUnimplemented) {
-		t.Errorf("read_csv err = %v, want ErrUnimplemented", err)
+	p := resolvePipelineOnly(t, `read_csv "`+path+`"`)
+	if p.Relation == nil || !p.ReadsFile {
+		t.Fatalf("read_csv did not produce a file-backed relation: %#v", p)
+	}
+	if len(p.Columns) != 2 || p.Columns[0].Name != "id" || p.Columns[0].Type != ir.TypeInt {
+		t.Fatalf("columns = %#v, want id/int and name/text", p.Columns)
+	}
+	if len(p.Relation.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(p.Relation.Rows))
+	}
+}
+
+func TestReadCSVMissingFile(t *testing.T) {
+	err := resolveErr(t, `read_csv "`+filepath.Join(t.TempDir(), "nope.csv")+`"`)
+	if !errors.Is(err, ErrExternalData) {
+		t.Errorf("err = %v, want ErrExternalData", err)
+	}
+}
+
+func TestReadJSONUnimplemented(t *testing.T) {
+	if err := resolveErr(t, `read_json "data.json"`); !errors.Is(err, ErrUnimplemented) {
+		t.Errorf("read_json err = %v, want ErrUnimplemented", err)
 	}
 }

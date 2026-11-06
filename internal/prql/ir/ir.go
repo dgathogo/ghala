@@ -117,6 +117,10 @@ type Pipeline struct {
 	// Explain marks an `explain` pipeline: the engine returns the plan text
 	// instead of executing it.
 	Explain bool
+	// ReadsFile marks a pipeline whose content depends on a file read at
+	// lowering time (`read_csv`). The engine does not cache such a pipeline,
+	// since the file may change without the query text or catalog epoch doing so.
+	ReadsFile bool
 }
 
 // Relation is an inline relation literal: a fixed schema and a fixed set of

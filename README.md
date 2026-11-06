@@ -248,8 +248,11 @@ from users | filter age >= min_age
 #     whole relation in its current order (a preceding `sort` sets the order)
 from users | sort { id } | derive { rn = row_number, total = sum age }
 
-# 14. `from_text` reads inline CSV or JSON as a relation, inferring the columns
+# 14. CSV readers: `from_text` reads inline data, `read_csv` reads a file.
+#     The first row is the header, types are inferred, and `sep:`/`header:`
+#     override the delimiter (default `,`) and the header row.
 from_text format:csv "id,name\n1,ada\n2,bob"
+read_csv "stations.csv" sep:";"
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -451,10 +454,11 @@ following parse but are **not** executed, and are reported as unimplemented:
   (`rows:` / `range:` / `expanding:` / `rolling:`), partitioning (a `window`
   inside `group`), and `rank` / `rank_dense` are not executed.
 * **`loop`** — the recursive transform parses but is not executed.
-* **Reading external data** — `from_text format:csv "…"` and
-  `from_text format:json "…"` read inline data and infer the columns. The
-  file-based `read_csv`, `read_json`, and `read_parquet` are not executed: the
-  pure front-end does no I/O.
+* **Reading external data** — `from_text format:csv "…"` reads inline CSV and
+  `read_csv "<path>"` reads a CSV file (a trusted, local-first escape hatch).
+  The first row is the header unless `header:false` (then columns are
+  `col_1, col_2, …`), `sep:` sets the delimiter, and types are inferred.
+  `from_text format:json`, `read_json`, and `read_parquet` are not executed.
 * **A few scalar functions** — `as` and the `tuple.*` functions
   (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)
   are reported as unimplemented. The `math`, `text`, and `date` modules are

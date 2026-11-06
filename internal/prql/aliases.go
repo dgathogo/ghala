@@ -112,4 +112,5 @@ var (
 	ErrColumnNotFound        = sema.ErrColumnNotFound
 	ErrUnsupportedColumnType = sema.ErrUnsupportedColumnType
 	ErrNotQuery              = sema.ErrNotQuery
+	ErrExternalData          = sema.ErrExternalData
 )
