@@ -785,22 +785,39 @@ func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if !ok {
 		return nil, nil, unimplemented("`group` body")
 	}
-	if fn, ok := lookupFunc(bodyCall.Func); !ok || fn.Name != "std.aggregate" {
-		return nil, nil, unimplemented("`group` body other than `aggregate`")
+	fn, ok := lookupFunc(bodyCall.Func)
+	if !ok {
+		return nil, nil, unimplemented("`group` body")
 	}
-	body, bodyScope, err := s.resolveCall(bodyCall)
-	if err != nil {
-		return nil, nil, err
-	}
-	if _, ok := body.(*ir.Aggregate); !ok {
-		return nil, nil, unimplemented("`group` body other than `aggregate`")
-	}
+	switch fn.Name {
+	case "std.aggregate":
+		body, bodyScope, err := s.resolveCall(bodyCall)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, ok := body.(*ir.Aggregate); !ok {
+			return nil, nil, unimplemented("`group` body other than `aggregate`")
+		}
+		cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
+		cols = append(cols, keyCols...)
+		cols = append(cols, bodyScope.columns...)
+		next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
+		return &ir.Group{Keys: keys, Body: body}, next, nil
 
-	cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
-	cols = append(cols, keyCols...)
-	cols = append(cols, bodyScope.columns...)
-	next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
-	return &ir.Group{Keys: keys, Body: body}, next, nil
+	case "std.take":
+		// `group <keys> (take N)` keeps the first N rows of each partition in
+		// input order — the PRQL idiom for deduplication (`take 1`) and
+		// first-N-per-group. `take` does not project, so the output frame is the
+		// input frame unchanged.
+		body, _, err := s.resolveTake(bodyCall)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &ir.Group{Keys: keys, Body: body}, s, nil
+
+	default:
+		return nil, nil, unimplemented("`group` body other than `aggregate` or `take`")
+	}
 }
 
 // resolveAggregateExpr lowers an expression in aggregate position. Only an

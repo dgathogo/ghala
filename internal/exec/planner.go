@@ -158,18 +158,30 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			currentOp = aggOp
 
 		case *prql.Group:
-			agg, ok := t.Body.(*prql.Aggregate)
-			if !ok {
+			switch body := t.Body.(type) {
+			case *prql.Aggregate:
+				if len(body.Assignments) == 0 {
+					return nil, errors.New("aggregate transform requires at least one assignment")
+				}
+				aggOp, err := NewHashAggregateOperator(currentOp, t.Keys, body.Assignments, params)
+				if err != nil {
+					return nil, err
+				}
+				currentOp = aggOp
+
+			case *prql.Take:
+				// `group <keys> (take N)` retains the first N rows of each
+				// partition; the take bounds are evaluated here so a
+				// parameterized bound is checked once it is bound.
+				limit, offset, err := takeBounds(body, params)
+				if err != nil {
+					return nil, err
+				}
+				currentOp = NewGroupTakeOperator(currentOp, t.Keys, limit, offset, params)
+
+			default:
 				return nil, fmt.Errorf("unsupported group body %T", t.Body)
 			}
-			if len(agg.Assignments) == 0 {
-				return nil, errors.New("aggregate transform requires at least one assignment")
-			}
-			aggOp, err := NewHashAggregateOperator(currentOp, t.Keys, agg.Assignments, params)
-			if err != nil {
-				return nil, err
-			}
-			currentOp = aggOp
 
 		default:
 			return nil, fmt.Errorf("unsupported transform type %T", transform)

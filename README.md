@@ -213,6 +213,11 @@ from stations | filter (stationuuid | in $1)
 
 # 5. Case-insensitive ordering: sort on the lowered key
 from stations | sort { text.lower name } | select { name }
+
+# 6. Deduplication and first-N-per-group: `group <keys> (take N)` keeps the
+#    first N rows of each partition. `take 1` over every column is DISTINCT.
+from events | group {tag} (take 1)
+from events | select {tag} | group {tag} (take 1)
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -405,8 +410,8 @@ The parser accepts the full PRQL grammar; the engine executes a subset. The
 following parse but are **not** executed, and are reported as unimplemented:
 
 * **Some aggregate functions** — `all`, `any`, and `concat_array` are not
-  executed, and a `group` body must be an `aggregate` (a non-aggregate body is
-  reported as unimplemented).
+  executed. A `group` body may be an `aggregate` or a `take` (the dedup /
+  first-N-per-group idiom); any other body is reported as unimplemented.
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.

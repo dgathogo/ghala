@@ -147,13 +147,52 @@ func TestResolveAggregateFunctions(t *testing.T) {
 	}
 }
 
+func TestResolveGroupTake(t *testing.T) {
+	p := resolve(t, `from users | group {name} (take 1)`)
+	if len(p.Transforms) != 1 {
+		t.Fatalf("got %d transforms, want 1", len(p.Transforms))
+	}
+	g, ok := p.Transforms[0].(*ir.Group)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Group", p.Transforms[0])
+	}
+	if len(g.Keys) != 1 || g.Keys[0].Name != "name" {
+		t.Fatalf("keys = %v, want [name]", g.Keys)
+	}
+	tk, ok := g.Body.(*ir.Take)
+	if !ok {
+		t.Fatalf("body is %T, want *ir.Take", g.Body)
+	}
+	if tk.Start != nil || tk.End == nil {
+		t.Fatalf("take bounds = start %v end %v, want an open start and an end", tk.Start, tk.End)
+	}
+	// `take` does not project: the output frame is the input frame.
+	if len(p.Columns) != 3 {
+		t.Errorf("columns = %v, want the three input columns", p.Columns)
+	}
+}
+
+func TestResolveGroupTakeRange(t *testing.T) {
+	p := resolve(t, `from users | group {name} (take 2..3)`)
+	g, ok := p.Transforms[0].(*ir.Group)
+	if !ok {
+		t.Fatalf("transform is %T, want *ir.Group", p.Transforms[0])
+	}
+	tk, ok := g.Body.(*ir.Take)
+	if !ok {
+		t.Fatalf("body is %T, want *ir.Take", g.Body)
+	}
+	if tk.Start == nil || tk.End == nil {
+		t.Fatalf("take bounds = start %v end %v, want both set", tk.Start, tk.End)
+	}
+}
+
 func TestResolveAggregateUnsupported(t *testing.T) {
 	for _, query := range []string{
 		`from users | aggregate {n = all id}`,
 		`from users | aggregate {n = any id}`,
 		`from users | aggregate {n = concat_array id}`,
 		`from users | aggregate {n = id}`,
-		`from users | group {id} (take 1)`,
 		`from users | group {id} (sort id)`,
 		`from users | group {id} (filter id > 1)`,
 		`from users | group {id} (aggregate {n = count this} | sort {n})`,
