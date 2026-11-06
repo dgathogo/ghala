@@ -239,6 +239,17 @@ from users | derive { band = case [age < 18 => "minor", age < 65 => "adult", tru
 from a | append b
 from a | remove b
 from a | intersect b
+
+# 12. `let` binds a scalar or a relation into the script; later statements use it
+let min_age = 18
+from users | filter age >= min_age
+
+# 13. Window functions: an aggregate or window call in `derive` computes over the
+#     whole relation in its current order (a preceding `sort` sets the order)
+from users | sort { id } | derive { rn = row_number, total = sum age }
+
+# 14. `from_text` reads inline CSV or JSON as a relation, inferring the columns
+from_text format:csv "id,name\n1,ada\n2,bob"
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -433,16 +444,26 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Some aggregate functions** — `all`, `any`, and `concat_array` are not
   executed. A `group` body may be an `aggregate` or a `take` (the dedup /
   first-N-per-group idiom); any other body is reported as unimplemented.
-* **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
+* **Window functions** — an aggregate or window call in `derive` (PRQL's
+  *windowing by default*) computes over the whole relation in its current order:
+  the aggregates broadcast to every row, and `row_number`, `first`, `last`,
+  `lag`, and `lead` are supported. The `window` transform with frames
+  (`rows:` / `range:` / `expanding:` / `rolling:`), partitioning (a `window`
+  inside `group`), and `rank` / `rank_dense` are not executed.
 * **`loop`** — the recursive transform parses but is not executed.
-* **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
+* **Reading external data** — `from_text format:csv "…"` and
+  `from_text format:json "…"` read inline data and infer the columns. The
+  file-based `read_csv`, `read_json`, and `read_parquet` are not executed: the
+  pure front-end does no I/O.
 * **A few scalar functions** — `as` and the `tuple.*` functions
   (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)
   are reported as unimplemented. The `math`, `text`, and `date` modules are
   fully implemented.
-* **Declarations and bindings** — `let`, `func`, `module`, `import`, and `into`
-  parse but are not executed.
-* **s-strings** — `s"…"` parse but are not executed.
+* **Declarations and bindings** — `let` binds a scalar or a relation into the
+  script's compilation environment, usable by the statements that follow it.
+  `func`, `module`, `import`, and `into` parse but are not executed.
+* **s-strings** — ZenithDB has no SQL surface, so `s"…"` cannot carry raw SQL;
+  it lowers to the same interpolated-text value as an f-string.
 * **`alter table`** — only `add <col> = <type>` is supported, and only for a
   plain (non-key, non-unique, non-identity) column. Existing rows read NULL for
   the added column, so a `not_null` column requires an empty table. `drop
