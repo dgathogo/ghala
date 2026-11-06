@@ -56,6 +56,8 @@ func LowerStatementEnv(
 		return lowerCreateEnum(st)
 	case *ast.CreateTableStmt:
 		return lowerCreateTable(st)
+	case *ast.ImportTableStmt:
+		return lowerImportTable(st)
 	case *ast.CreateIndexStmt:
 		return lowerCreateIndex(st)
 	case *ast.AlterTableStmt:

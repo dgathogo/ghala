@@ -105,6 +105,63 @@ func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
 	return src, nil
 }
 
+// lowerImportTable lowers a `create table … from_csv/from_text` statement. The
+// front-end validates the source arguments only; the backend reads the source,
+// infers the schema, and loads the rows at execution time.
+func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
+	fn, ok := lookupFunc(st.Source.Func)
+	if !ok {
+		return nil, unknownFunc(st.Source.Func)
+	}
+	var fromFile bool
+	switch fn.Name {
+	case "std.from_csv":
+		fromFile = true
+	case "std.from_text":
+		fromFile = false
+	default:
+		return nil, fmt.Errorf(
+			"%w: expected a CSV source (from_csv or from_text), got %q",
+			ErrInvalidArgument,
+			st.Source.Func,
+		)
+	}
+
+	// from_text accepts (and requires) `format`; from_csv rejects it.
+	src, err := parseCSVSource(st.Source, !fromFile)
+	if err != nil {
+		return nil, err
+	}
+	if !fromFile {
+		if src.format == "" {
+			return nil, fmt.Errorf("%w: from_text requires `format`", ErrInvalidArgument)
+		}
+		if src.format != "csv" {
+			return nil, fmt.Errorf(
+				"%w: from_text supports only format:csv, got %q",
+				ErrInvalidArgument,
+				src.format,
+			)
+		}
+	}
+
+	sep := src.opts.Separator
+	if sep == 0 {
+		sep = ','
+	}
+
+	return &ir.ImportTableStmt{
+		Name: st.Name,
+		Source: ir.CSVSource{
+			FromFile:  fromFile,
+			Text:      src.text,
+			Separator: sep,
+			NoHeader:  src.opts.NoHeader,
+		},
+		IfNotExists: st.IfNotExists,
+	}, nil
+}
+
 func resolveFromText(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pipeline, *scope, error) {
 	src, err := parseCSVSource(call, true)
 	if err != nil {

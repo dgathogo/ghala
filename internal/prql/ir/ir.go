@@ -480,7 +480,7 @@ type CSVSource struct {
 	FromFile bool
 	// Text is the file path (FromFile) or the CSV document.
 	Text string
-	// Separator is the field delimiter; the default ',' is used when zero.
+	// Separator is the resolved field delimiter; it defaults to ','.
 	Separator rune
 	// NoHeader parses the first row as data, naming the columns col_1, col_2, ….
 	NoHeader bool
