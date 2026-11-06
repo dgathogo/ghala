@@ -256,7 +256,7 @@ func (db *Database) ExecStatements(
 func isDDLStatement(stmt prql.Statement) bool {
 	switch stmt.(type) {
 	case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
-		*prql.CreateIndexStmt, *prql.DropStmt:
+		*prql.CreateIndexStmt, *prql.DropStmt, *prql.ImportTableStmt:
 		return true
 	}
 	return false
@@ -332,7 +332,7 @@ func (db *Database) executeSingleStmt(
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
 			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt,
-			*prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+			*prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt, *prql.ImportTableStmt:
 			needsWriter = true
 		}
 		if needsWriter {
@@ -354,7 +354,7 @@ func (db *Database) executeSingleStmt(
 	if currentTx == nil && releaseWriter != nil {
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
-			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt:
+			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt, *prql.ImportTableStmt:
 			release, gerr := db.gate.acquireWrite(db.busyTimeout)
 			if gerr != nil {
 				return 0, gerr
@@ -633,6 +633,9 @@ func (db *Database) executeSingleStmt(
 		default:
 			return 0, ErrUnsupportedAdminStmt
 		}
+
+	case *prql.ImportTableStmt:
+		return db.executeImport(s, txID)
 
 	default:
 		return 0, errors.New("cannot execute query with Exec, use Query instead")
