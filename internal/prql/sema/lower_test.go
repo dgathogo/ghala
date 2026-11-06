@@ -295,7 +295,6 @@ func TestLowerStatementUnimplemented(t *testing.T) {
 	// Valid PRQL that ZenithDB cannot execute is reported as unimplemented, not
 	// as a syntax error.
 	for _, input := range []string{
-		"let x = 1",
 		"let f = x -> x",
 		"module m",
 		"import foo.bar",

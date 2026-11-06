@@ -61,6 +61,69 @@ insert users [ { id = 1, name = "Alice" } ]
 	}
 }
 
+// TestCompile_LetBindings confirms a `let` binding declared by one statement
+// resolves in the ones that follow, and that the binding itself is not returned
+// as an executable statement.
+func TestCompile_LetBindings(t *testing.T) {
+	stmts, err := prql.Compile(`
+let min_id = 1
+from users | filter id >= min_id
+`, seamSchema())
+	if err != nil {
+		t.Fatalf("Compile error: %v", err)
+	}
+	if len(stmts) != 1 {
+		t.Fatalf("got %d statements, want 1 (the let is compile-time only)", len(stmts))
+	}
+	ps, ok := stmts[0].(*prql.PipelineStmt)
+	if !ok {
+		t.Fatalf("statement 0 = %T, want *prql.PipelineStmt", stmts[0])
+	}
+	if _, ok := ps.Pipeline.Transforms[0].(*prql.Filter); !ok {
+		t.Fatalf("transform 0 = %T, want *prql.Filter", ps.Pipeline.Transforms[0])
+	}
+}
+
+// TestCompile_LetRelational confirms a relation binding is inlined by a later
+// `from`.
+func TestCompile_LetRelational(t *testing.T) {
+	stmts, err := prql.Compile(`
+let adults = (from users | filter id > 1)
+from adults | select { name }
+`, seamSchema())
+	if err != nil {
+		t.Fatalf("Compile error: %v", err)
+	}
+	ps, ok := stmts[0].(*prql.PipelineStmt)
+	if !ok || ps.Pipeline.Subquery == nil || ps.Pipeline.Subquery.Source != "users" {
+		t.Fatalf("from adults did not inline the bound pipeline: %#v", stmts[0])
+	}
+}
+
+// TestCompileQuery_Script confirms CompileQuery resolves a `let` script to its
+// final pipeline and rejects scripts that are not read queries.
+func TestCompileQuery_Script(t *testing.T) {
+	p, err := prql.CompileQuery(`
+let min_id = 1
+from users | filter id >= min_id
+`, seamSchema())
+	if err != nil {
+		t.Fatalf("CompileQuery error: %v", err)
+	}
+	if p.Source != "users" {
+		t.Fatalf("p.Source = %q, want users", p.Source)
+	}
+
+	// A statement that is not a `let` or a pipeline is not a query.
+	if _, err := prql.CompileQuery(`insert users [ { id = 1 } ]`, seamSchema()); !errors.Is(err, prql.ErrNotQuery) {
+		t.Errorf("CompileQuery(insert) err = %v, want ErrNotQuery", err)
+	}
+	// A script with no pipeline has no result.
+	if _, err := prql.CompileQuery(`let x = 1`, seamSchema()); !errors.Is(err, prql.ErrNotQuery) {
+		t.Errorf("CompileQuery(let only) err = %v, want ErrNotQuery", err)
+	}
+}
+
 // TestCompilePipeline_Resolves confirms that CompilePipeline resolves a single
 // pipeline query against the schema provider without exposing internal parser/ast types.
 func TestCompilePipeline_Resolves(t *testing.T) {

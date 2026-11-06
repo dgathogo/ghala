@@ -63,9 +63,12 @@ func TestGoldenIR(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse %s: %v", input, err)
 			}
+			// One environment across the script, so a `let` binding resolves in
+			// the statements that follow it.
+			env := NewEnv()
 			lowered := make([]ir.Statement, len(stmts))
 			for i, stmt := range stmts {
-				out, err := LowerStatement(stmt, goldenProvider())
+				out, err := LowerStatementEnv(stmt, goldenProvider(), env)
 				if err != nil {
 					t.Fatalf("lower %s: %v", input, err)
 				}
@@ -197,6 +200,8 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		child(n.Pipeline)
 	case *ir.AdminStmt:
 		line("AdminStmt kind=%s", n.Kind)
+	case *ir.LetStmt:
+		line("LetStmt name=%s relation=%t", n.Name, n.Relation)
 
 	// Pipeline structure.
 	case *ir.Pipeline:

@@ -33,13 +33,23 @@ type SchemaProvider interface {
 
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
 func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
+	return resolvePipeline(stmt, provider, NewEnv())
+}
+
+// resolvePipeline lowers a pipeline against env, so `let` bindings resolve in
+// its expressions and its source.
+func resolvePipeline(
+	stmt *ast.PipelineStmt,
+	provider SchemaProvider,
+	env *Env,
+) (*ir.Pipeline, error) {
 	if stmt == nil {
 		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPipeline)
 	}
 	if provider == nil {
 		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
 	}
-	p, err := resolvePipelineCalls(stmt.Calls, provider)
+	p, err := resolvePipelineCalls(stmt.Calls, provider, env)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +60,7 @@ func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, err
 // resolvePipelineCalls lowers a flat list of pipeline calls into an IR pipeline.
 // The first call must be `from`, which establishes the source relation; the rest
 // are transforms resolved by name.
-func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeline, error) {
+func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline, error) {
 	if len(calls) == 0 {
 		return nil, fmt.Errorf("%w: empty pipeline", ErrInvalidPipeline)
 	}
@@ -59,7 +69,7 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 	if !ok || !isFromCall(fromCall) {
 		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
-	p, scope, err := resolveFrom(fromCall, provider)
+	p, scope, err := resolveFrom(fromCall, provider, env)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +97,7 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider) (*ir.Pipeli
 
 // resolveFrom lowers a `from` call into the source of an IR pipeline: a table
 // (optionally aliased), an inline relation literal, or a subquery.
-func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *scope, error) {
+func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
 		return nil, nil, fmt.Errorf(
 			"%w: `from` takes one argument, got %d",
@@ -110,7 +120,7 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 
 	switch v := arg.Value.(type) {
 	case *ast.ArrayExpr:
-		rel, err := resolveRelation(v.Items)
+		rel, err := resolveRelation(v.Items, env)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -122,7 +132,7 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 		if err != nil {
 			return nil, nil, err
 		}
-		sub, err := resolvePipelineCalls(inner, provider)
+		sub, err := resolvePipelineCalls(inner, provider, env)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -130,6 +140,14 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 		cols = sub.Columns
 
 	case *ast.IdentExpr:
+		// A `let`-bound relation shadows a table of the same name: the local
+		// binding is inlined as a subquery.
+		if rel, ok := env.relation(v.Name); ok {
+			p.Subquery = rel
+			cols = rel.Columns
+			sourceName = v.Name
+			break
+		}
 		p.Source = v.Name
 		sourceName = v.Name
 
@@ -150,14 +168,20 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider) (*ir.Pipeline, *sc
 			return nil, nil, err
 		}
 		cols = c
-		// An alias (`from e = employees`) replaces the table name for qualified
-		// references; the planner still scans the real table.
-		if arg.Alias != "" {
-			sourceName = arg.Alias
-		}
+	}
+	// An alias (`from e = employees`) replaces the source name for qualified
+	// references; the planner still reads the real relation.
+	if arg.Alias != "" && sourceName != "" {
+		sourceName = arg.Alias
 	}
 
-	return p, &scope{provider: provider, columns: cols, source: sourceName, sourceCols: cols}, nil
+	return p, &scope{
+		provider:   provider,
+		columns:    cols,
+		source:     sourceName,
+		sourceCols: cols,
+		env:        env,
+	}, nil
 }
 
 // flattenPipelineExpr lowers a nested call chain — the result of parsing a
@@ -223,7 +247,7 @@ func describeExpr(e ast.Expr) string {
 // an ir.Relation. Rows must be tuples with the same named fields in the same
 // order; field values are resolved against an empty scope, so they may be
 // literals or parameters but not column references.
-func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
+func resolveRelation(rows []ast.Expr, env *Env) (*ir.Relation, error) {
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("%w: must have at least one row", ErrInvalidRelation)
 	}
@@ -239,7 +263,7 @@ func resolveRelation(rows []ast.Expr) (*ir.Relation, error) {
 		names[i] = f.Name
 	}
 
-	empty := &scope{}
+	empty := &scope{env: env}
 	out := &ir.Relation{Rows: make([][]ir.Expr, len(rows))}
 	for ri, rowExpr := range rows {
 		tup, ok := rowExpr.(*ast.TupleExpr)
@@ -299,6 +323,7 @@ func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
 // them.
 type scope struct {
 	provider   SchemaProvider
+	env        *Env        // `let` bindings visible at this point
 	columns    []ir.Column // visible schema for unqualified references
 	source     string      // name of the starting relation, for `users.id`
 	sourceCols []ir.Column // columns from the source relation
@@ -417,7 +442,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		names[i] = name
 		cols[i] = columnFor(e, name)
 	}
-	next := &scope{provider: s.provider, columns: cols, source: s.source, sourceCols: cols}
+	next := &scope{provider: s.provider, env: s.env, columns: cols, source: s.source, sourceCols: cols}
 	return &ir.Select{Fields: fields, Names: names}, next, nil
 }
 
@@ -457,7 +482,7 @@ func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) 
 			work.columns = append(work.columns, col)
 		}
 	}
-	next := &scope{provider: s.provider, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
+	next := &scope{provider: s.provider, env: s.env, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
 	return &ir.Derive{Assignments: out}, next, nil
 }
 
@@ -689,6 +714,7 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 	onScope := &scope{
 		provider:   s.provider,
+		env:        s.env,
 		columns:    combined,
 		source:     s.source,
 		sourceCols: s.sourceCols,
@@ -703,6 +729,7 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 
 	joined := &scope{
 		provider:   s.provider,
+		env:        s.env,
 		columns:    combined,
 		source:     s.source,
 		sourceCols: s.sourceCols,
@@ -745,7 +772,7 @@ func (s *scope) resolveAggregate(call *ast.CallExpr) (ir.Transform, *scope, erro
 		out[i] = ir.Assignment{Name: name, Value: val}
 		cols[i] = columnFor(val, name)
 	}
-	next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
+	next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
 	return &ir.Aggregate{Assignments: out}, next, nil
 }
 
@@ -807,7 +834,7 @@ func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
 		cols = append(cols, keyCols...)
 		cols = append(cols, bodyScope.columns...)
-		next := &scope{provider: s.provider, columns: cols, sourceCols: cols}
+		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
 		return &ir.Group{Keys: keys, Body: body}, next, nil
 
 	case "std.take":
@@ -854,7 +881,7 @@ func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if relArg == nil {
 		return nil, nil, fmt.Errorf("%w: append requires a relation", ErrInvalidArgument)
 	}
-	rel, cols, err := resolveRelationArg(*relArg, s.provider)
+	rel, cols, err := resolveRelationArg(*relArg, s.provider, s.env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -869,7 +896,7 @@ func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		return &ir.SetOp{Kind: "append", Relation: rel}, s, nil
 	case "name":
 		merged := mergeColumns(s.columns, cols)
-		next := &scope{provider: s.provider, columns: merged, sourceCols: merged}
+		next := &scope{provider: s.provider, env: s.env, columns: merged, sourceCols: merged}
 		return &ir.SetOp{Kind: "append", Relation: rel, ByName: true}, next, nil
 	default:
 		return nil, nil, fmt.Errorf(
@@ -885,7 +912,7 @@ func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *sc
 	if len(call.Args) != 1 || call.Args[0].Name != "" {
 		return nil, nil, fmt.Errorf("%w: %s takes one relation", ErrInvalidArgument, kind)
 	}
-	rel, cols, err := resolveRelationArg(call.Args[0], s.provider)
+	rel, cols, err := resolveRelationArg(call.Args[0], s.provider, s.env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -900,9 +927,9 @@ func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *sc
 
 // resolveRelationArg lowers a relation argument (a table name, a relation
 // literal, or a parenthesized pipeline) into an IR pipeline plus its columns.
-func resolveRelationArg(arg ast.CallArg, provider SchemaProvider) (*ir.Pipeline, []ir.Column, error) {
+func resolveRelationArg(arg ast.CallArg, provider SchemaProvider, env *Env) (*ir.Pipeline, []ir.Column, error) {
 	arg.Name = ""
-	p, scope, err := resolveFrom(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider)
+	p, scope, err := resolveFrom(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider, env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1044,6 +1071,7 @@ func (s *scope) resolveSelectExclude(excluded []string) (ir.Transform, *scope, e
 	}
 	next := &scope{
 		provider:   s.provider,
+		env:        s.env,
 		columns:    cols,
 		source:     s.source,
 		sourceCols: columnSetOf(cols, s.sourceCols),
@@ -1110,7 +1138,15 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
 
 	case *ast.IdentExpr:
-		return s.resolveColumn(ex.Name)
+		// A visible column shadows a `let` binding of the same name; only when
+		// no column matches does a bound scalar substitute.
+		if e, err := s.resolveColumn(ex.Name); err == nil {
+			return e, nil
+		} else if bound, ok := s.env.scalar(ex.Name); ok {
+			return bound, nil
+		} else {
+			return nil, err
+		}
 
 	case *ast.FieldAccessExpr:
 		if ref, ok, err := s.resolveEnumRef(ex); err != nil {

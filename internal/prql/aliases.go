@@ -25,6 +25,7 @@ type (
 	UpdateStmt      = ir.UpdateStmt
 	DeleteStmt      = ir.DeleteStmt
 	AdminStmt       = ir.AdminStmt
+	LetStmt         = ir.LetStmt
 )
 
 // IR structural and schema types re-exported from ir.
@@ -109,4 +110,5 @@ var (
 	ErrFieldNotFound         = sema.ErrFieldNotFound
 	ErrColumnNotFound        = sema.ErrColumnNotFound
 	ErrUnsupportedColumnType = sema.ErrUnsupportedColumnType
+	ErrNotQuery              = sema.ErrNotQuery
 )

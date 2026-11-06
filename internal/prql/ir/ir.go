@@ -532,3 +532,16 @@ func (*DeleteStmt) statementNode() {}
 type AdminStmt struct{ Kind string }
 
 func (*AdminStmt) statementNode() {}
+
+// LetStmt is a resolved `let` binding: a compile-time name for a scalar
+// expression or a relation. It is never executed — lowering records the binding
+// in the compilation environment — but it is returned so a caller driving
+// lowering statement-by-statement can recognize and skip it.
+type LetStmt struct {
+	Name string
+	// Relation reports whether the binding holds a relation (a pipeline/relation
+	// literal) rather than a scalar expression.
+	Relation bool
+}
+
+func (*LetStmt) statementNode() {}

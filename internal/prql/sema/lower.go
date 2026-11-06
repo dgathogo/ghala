@@ -21,17 +21,34 @@ func unknownFunc(name string) error {
 	return fmt.Errorf("%w: %q", ErrUnknownFunction, name)
 }
 
-// LowerStatement lowers a parsed statement into resolved IR. It is the backend
-// gate: the switch below is the single source of truth for what the engine can
-// execute, and every other statement is reported unimplemented.
+// LowerStatement lowers a parsed statement into resolved IR against a fresh
+// compilation environment. It is the backend gate: the switch below is the
+// single source of truth for what the engine can execute, and every other
+// statement is reported unimplemented.
 func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, error) {
+	return LowerStatementEnv(stmt, provider, NewEnv())
+}
+
+// LowerStatementEnv lowers a parsed statement against env, so `let` bindings
+// declared by earlier statements resolve. A nil env behaves as an empty one.
+func LowerStatementEnv(
+	stmt ast.Statement,
+	provider SchemaProvider,
+	env *Env,
+) (ir.Statement, error) {
+	if env == nil {
+		env = NewEnv()
+	}
 	switch st := stmt.(type) {
 	case *ast.PipelineStmt:
-		p, err := Resolve(st, provider)
+		p, err := resolvePipeline(st, provider, env)
 		if err != nil {
 			return nil, err
 		}
 		return &ir.PipelineStmt{Pipeline: p}, nil
+
+	case *ast.LetStmt:
+		return lowerLet(st, provider, env)
 
 	case *ast.CreateTypeStmt:
 		return lowerCreateType(st)
@@ -54,11 +71,11 @@ func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, 
 		return &ir.DropStmt{Kind: "enum", Name: st.Name}, nil
 
 	case *ast.InsertStmt:
-		return lowerInsert(st, provider)
+		return lowerInsert(st, provider, env)
 	case *ast.UpdateStmt:
-		return lowerUpdate(st, provider)
+		return lowerUpdate(st, provider, env)
 	case *ast.DeleteStmt:
-		return lowerDelete(st, provider)
+		return lowerDelete(st, provider, env)
 
 	case *ast.CheckpointStmt:
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
@@ -79,8 +96,6 @@ func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, 
 // describeStmt names a statement node for an unimplemented error.
 func describeStmt(stmt ast.Statement) string {
 	switch stmt.(type) {
-	case *ast.LetStmt:
-		return "let declarations"
 	case *ast.FuncStmt:
 		return "func declarations"
 	case *ast.ModuleStmt:
@@ -93,6 +108,68 @@ func describeStmt(stmt ast.Statement) string {
 		return "into bindings"
 	default:
 		return fmt.Sprintf("statement %T", stmt)
+	}
+}
+
+// lowerLet lowers a `let` binding into the compilation environment and returns a
+// marker statement. The value is either a relation — a `from` pipeline or a
+// relation literal — or a scalar expression resolved against an empty column set
+// (so it may reference earlier bindings, parameters, and enum members, but not
+// pipeline columns).
+func lowerLet(st *ast.LetStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+	p, ok, err := relationValue(st.Value, provider, env)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		env.bindRelation(st.Name, p)
+		return &ir.LetStmt{Name: st.Name, Relation: true}, nil
+	}
+
+	scalarScope := &scope{provider: provider, env: env}
+	v, err := scalarScope.resolveExpr(st.Value)
+	if err != nil {
+		return nil, err
+	}
+	env.bindScalar(st.Name, v)
+	return &ir.LetStmt{Name: st.Name}, nil
+}
+
+// relationValue reports whether a `let` value is a relation, returning its
+// resolved pipeline. A value is a relation when it is a `from`-rooted pipeline
+// or a relation literal (an array of tuples, not an array of scalars).
+func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline, bool, error) {
+	switch v := e.(type) {
+	case *ast.ArrayExpr:
+		if len(v.Items) == 0 {
+			return nil, false, nil
+		}
+		if _, isTuple := v.Items[0].(*ast.TupleExpr); !isTuple {
+			return nil, false, nil
+		}
+		rel, err := resolveRelation(v.Items, env)
+		if err != nil {
+			return nil, false, err
+		}
+		return &ir.Pipeline{Relation: rel, Columns: rel.Columns}, true, nil
+
+	case *ast.CallExpr:
+		// flattenPipelineExpr succeeds only for a `from`-rooted transform chain;
+		// any other call shape is a scalar expression, not a relation.
+		calls, err := flattenPipelineExpr(v)
+		if err == nil && len(calls) > 0 {
+			if head, ok := calls[0].(*ast.CallExpr); ok && isFromCall(head) {
+				p, err := resolvePipelineCalls(calls, provider, env)
+				if err != nil {
+					return nil, false, err
+				}
+				return p, true, nil
+			}
+		}
+		return nil, false, nil
+
+	default:
+		return nil, false, nil
 	}
 }
 
@@ -311,7 +388,7 @@ func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
 	}, nil
 }
 
-func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, error) {
+func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
 	var tableCols []ir.Column
 	if provider != nil {
 		var err error
@@ -321,12 +398,12 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider) (ir.Statement, err
 		}
 	}
 
-	s := &scope{provider: provider}
+	s := &scope{provider: provider, env: env}
 
 	// `from … | insert target`: the pipeline's output columns are the target
 	// columns, positionally.
 	if st.Source != nil {
-		src, err := resolvePipelineCalls(st.Source.Calls, provider)
+		src, err := resolvePipelineCalls(st.Source.Calls, provider, env)
 		if err != nil {
 			return nil, err
 		}
@@ -566,8 +643,8 @@ func validateInsertField(
 	return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, name, tableName)
 }
 
-func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider) (ir.Statement, error) {
-	p, err := Resolve(&st.Source, provider)
+func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+	p, err := resolvePipeline(&st.Source, provider, env)
 	if err != nil {
 		return nil, err
 	}
@@ -582,8 +659,8 @@ func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider) (ir.Statement, err
 	return &ir.UpdateStmt{Pipeline: p, Assignments: assigns}, nil
 }
 
-func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider) (ir.Statement, error) {
-	p, err := Resolve(&st.Source, provider)
+func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+	p, err := resolvePipeline(&st.Source, provider, env)
 	if err != nil {
 		return nil, err
 	}

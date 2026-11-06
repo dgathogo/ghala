@@ -63,4 +63,8 @@ var (
 	// encoding. The message names the supported alternative (a json column
 	// for arrays; a declared composite type for tuples).
 	ErrUnsupportedColumnType = errors.New("sema: unsupported column type")
+
+	// ErrNotQuery indicates a query script that is not a set of `let` bindings
+	// followed by a single pipeline.
+	ErrNotQuery = errors.New("sema: query may contain only `let` bindings and a final pipeline")
 )

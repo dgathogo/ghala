@@ -1,0 +1,23 @@
+LetStmt name=min_id relation=false
+
+LetStmt name=adults relation=true
+
+PipelineStmt
+  Pipeline source=""
+    Pipeline source="profiles"
+    Columns
+      Column name=user_id type=int field_id=0
+      Column name=bio type=text field_id=0
+    Transforms
+      Filter
+        Binary op=GT type=bool
+          ColumnRef index=0 name=user_id type=int path=[]
+          Literal type=int value=2
+  Columns
+    Column name=user_id type=int field_id=0
+    Column name=bio type=text field_id=0
+  Transforms
+    Filter
+      Binary op=GTE type=bool
+        ColumnRef index=0 name=user_id type=int path=[]
+        Literal type=int value=2

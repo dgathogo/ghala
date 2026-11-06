@@ -45,7 +45,7 @@ func (db *Database) compilePipelineCached(query string) (*prql.Pipeline, error) 
 		return c.pipeline, nil
 	}
 
-	p, err := prql.CompilePipeline(query, typemap.NewSchemaProvider(db.provider, db.cat))
+	p, err := prql.CompileQuery(query, typemap.NewSchemaProvider(db.provider, db.cat))
 	if err != nil {
 		return nil, err
 	}
@@ -218,15 +218,21 @@ func (db *Database) ExecStatements(
 	// executing it, so DDL from an earlier statement is visible to the schema
 	// resolution of a later one.
 	schema := typemap.NewSchemaProvider(db.provider, db.cat)
+	compiler := prql.NewCompiler()
 	var totalAffected int64
 	var lastInsertID int64
 	for _, stmt := range stmts {
 		if err := exec.CheckContext(ctx); err != nil {
 			return 0, 0, err
 		}
-		lowered, err := prql.Lower(stmt, schema)
+		lowered, err := compiler.Lower(stmt, schema)
 		if err != nil {
 			return 0, 0, err
+		}
+		// A `let` binds into the compiler's environment and produces no
+		// executable statement.
+		if _, ok := lowered.(*prql.LetStmt); ok {
+			continue
 		}
 		lastInsertID = 0
 		affected, err := db.executeSingleStmt(activeTx, lowered, params, &lastInsertID)

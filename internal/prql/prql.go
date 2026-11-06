@@ -16,6 +16,26 @@ import (
 // declared enum definitions for semantic resolution. Re-exported from sema.
 type SchemaProvider = sema.SchemaProvider
 
+// Env is a compilation environment carrying `let` bindings across the
+// statements of one script. Re-exported from sema.
+type Env = sema.Env
+
+// NewEnv returns a fresh compilation environment.
+func NewEnv() *Env { return sema.NewEnv() }
+
+// Compiler drives lowering of a multi-statement script against one shared
+// environment, so a `let` binding declared by an earlier statement resolves in
+// the statements that follow. Create one Compiler per script.
+type Compiler struct{ env *Env }
+
+// NewCompiler returns a compiler with a fresh environment.
+func NewCompiler() *Compiler { return &Compiler{env: NewEnv()} }
+
+// Lower lowers one parsed statement against the compiler's environment.
+func (c *Compiler) Lower(stmt ParsedStatement, schema SchemaProvider) (Statement, error) {
+	return sema.LowerStatementEnv(stmt.node, schema, c.env)
+}
+
 // ParsedStatement is an opaque parsed PRQL statement. It is the only handle the
 // backend holds between parsing and lowering; the underlying AST is private to
 // the front-end.
@@ -36,8 +56,10 @@ func ParseStatements(input string) ([]ParsedStatement, error) {
 	return out, nil
 }
 
-// Lower lowers one parsed statement into resolved IR against schema. It is the
-// capability gate: constructs the backend cannot execute are rejected here.
+// Lower lowers one parsed statement into resolved IR against schema and a fresh
+// environment. It is the capability gate: constructs the backend cannot execute
+// are rejected here. A script of several statements sharing `let` bindings must
+// instead be driven with a single Compiler.
 func Lower(stmt ParsedStatement, schema SchemaProvider) (Statement, error) {
 	return sema.LowerStatement(stmt.node, schema)
 }
@@ -51,13 +73,19 @@ func Compile(query string, schema SchemaProvider) ([]Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Statement, len(stmts))
-	for i, s := range stmts {
-		lowered, err := Lower(s, schema)
+	compiler := NewCompiler()
+	out := make([]Statement, 0, len(stmts))
+	for _, s := range stmts {
+		lowered, err := compiler.Lower(s, schema)
 		if err != nil {
 			return nil, err
 		}
-		out[i] = lowered
+		// A `let` is compile-time only: it binds into the environment and is not
+		// an executable statement.
+		if _, ok := lowered.(*LetStmt); ok {
+			continue
+		}
+		out = append(out, lowered)
 	}
 	return out, nil
 }
@@ -69,4 +97,35 @@ func CompilePipeline(query string, schema SchemaProvider) (*Pipeline, error) {
 		return nil, err
 	}
 	return sema.Resolve(stmt, schema)
+}
+
+// CompileQuery parses and resolves a read query into an executable pipeline. It
+// accepts either a single pipeline or a script of `let` bindings followed by one
+// pipeline: the bindings are compile-time, and the last pipeline is the result.
+// Any other statement is ErrNotQuery — a query is read-only.
+func CompileQuery(query string, schema SchemaProvider) (*Pipeline, error) {
+	stmts, err := ParseStatements(query)
+	if err != nil {
+		return nil, err
+	}
+	compiler := NewCompiler()
+	var result *Pipeline
+	for _, s := range stmts {
+		lowered, err := compiler.Lower(s, schema)
+		if err != nil {
+			return nil, err
+		}
+		switch v := lowered.(type) {
+		case *LetStmt:
+			// A compile-time binding; it produces no result.
+		case *PipelineStmt:
+			result = v.Pipeline
+		default:
+			return nil, ErrNotQuery
+		}
+	}
+	if result == nil {
+		return nil, ErrNotQuery
+	}
+	return result, nil
 }
