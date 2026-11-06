@@ -319,7 +319,7 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 	for _, query := range []string{
 		`from users | aggregate {n = concat_array id}`,
 		`from users | derive { total = sum id }`,
-		`from users | derive { r = text.trim name }`,
+		`from users | derive { r = date.to_text name }`,
 	} {
 		stmt, err := parser.ParsePipeline(query)
 		if err != nil {

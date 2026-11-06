@@ -221,6 +221,11 @@ from events | select {tag} | group {tag} (take 1)
 
 # 7. Math functions: the whole `math.*` module is available
 from readings | derive { magnitude = math.sqrt (x * x + y * y) }
+
+# 8. Text functions: the whole `text.*` module is available. Arguments are
+#    pattern-first, column-last, so the piped form reads naturally.
+from stations | filter (name | text.starts_with "jazz") | select { name }
+from stations | derive { slug = name | text.lower | text.replace " " "-" }
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -418,10 +423,9 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
-* **Some of the `text` and `date` stdlib modules** — the engine executes the
-  whole `math` module plus `text.lower`, `text.upper`, `text.length`,
-  `text.contains`, `text.starts_with`, and `date.now`; the remaining `text.*`
-  and `date.*` functions are reported as unimplemented.
+* **Some of the `date` stdlib module** — the engine executes the whole `math`
+  and `text` modules plus `date.now`; the remaining `date.*` functions
+  (`to_text`, `diff`, `trunc`) are reported as unimplemented.
 * **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
   `into`, and `case` parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.

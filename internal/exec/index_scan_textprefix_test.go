@@ -15,7 +15,7 @@ import (
 
 // Contract tests for text prefix scans through a single-column text index:
 //
-// - text.starts_with(col, prefix) resolves through the index by encoding a
+// - text.starts_with(prefix, col) resolves through the index by encoding a
 //   byte-prefix range, returning exactly the rows a full scan would.
 // - The planner selects the index for such a predicate.
 
@@ -118,7 +118,7 @@ func TestIndexScan_TextPrefix(t *testing.T) {
 func TestPlanner_TextPrefixScan(t *testing.T) {
 	tbl := buildTextIndexedTable(t)
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tbl}}
-	plan := mustPlan(t, `from users | filter (text.starts_with name "jazz")`, provider, nil, nil)
+	plan := mustPlan(t, `from users | filter (text.starts_with "jazz" name)`, provider, nil, nil)
 
 	scan := findIndexScan(plan)
 	if scan == nil {
@@ -147,7 +147,7 @@ func TestPlanner_TextPrefixNonIndexedScans(t *testing.T) {
 		},
 	)
 	provider := &MockTableProvider{tables: map[string]*table.Table{"users": tbl}}
-	plan := mustPlan(t, `from users | filter (text.starts_with nickname "jazz")`, provider, nil, nil)
+	plan := mustPlan(t, `from users | filter (text.starts_with "jazz" nickname)`, provider, nil, nil)
 
 	if scan := findIndexScan(plan); scan != nil {
 		t.Fatalf("non-indexed column pushed into index scan on %q", scan.IndexName)

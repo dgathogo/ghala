@@ -1046,7 +1046,8 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				return nil, err
 			}
 			return &ir.Call{Func: fn.Name, Args: args}, nil
-		case "std.text.lower", "std.text.upper", "std.text.length":
+		case "std.text.lower", "std.text.upper", "std.text.length",
+			"std.text.ltrim", "std.text.rtrim", "std.text.trim":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {
 				return nil, err
@@ -1062,7 +1063,7 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				typ = ir.TypeInt
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: typ}, nil
-		case "std.text.contains", "std.text.starts_with":
+		case "std.text.contains", "std.text.starts_with", "std.text.ends_with":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {
 				return nil, err
@@ -1074,6 +1075,18 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
+		case "std.text.replace", "std.text.extract":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 3 {
+				return nil, fmt.Errorf(
+					"%w: %s takes three arguments, got %d",
+					ErrInvalidArgument, fn.Name, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeText}, nil
 		case "std.date.now":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {

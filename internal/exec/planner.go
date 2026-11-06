@@ -362,14 +362,15 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 	return NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view), score, true
 }
 
-// indexableCall recognizes a `text.starts_with(col, prefix)` predicate whose
+// indexableCall recognizes a `text.starts_with(prefix, col)` predicate whose
 // column is a plain text column with a single-column index, producing a text
 // prefix scan. The prefix must be a non-empty constant (or a bound parameter).
 func indexableCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
 	if call.Func != "std.text.starts_with" || len(call.Args) != 2 {
 		return nil, 0, false
 	}
-	ref, ok := call.Args[0].Value.(*prql.ColumnRef)
+	// PRQL orders the arguments pattern-first, column-last.
+	ref, ok := call.Args[1].Value.(*prql.ColumnRef)
 	if !ok || len(ref.Path) != 0 {
 		return nil, 0, false
 	}
@@ -383,7 +384,7 @@ func indexableCall(source string, call *prql.Call, view table.View, params []any
 	if !found || len(idxMeta.Columns) != 1 {
 		return nil, 0, false
 	}
-	prefixVal, err := Eval(call.Args[1].Value, &EvalContext{Params: params})
+	prefixVal, err := Eval(call.Args[0].Value, &EvalContext{Params: params})
 	if err != nil {
 		return nil, 0, false
 	}

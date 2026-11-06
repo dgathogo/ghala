@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -208,6 +209,22 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextPredicate(c, ctx, strings.Contains)
 	case "std.text.starts_with":
 		return evalTextPredicate(c, ctx, strings.HasPrefix)
+	case "std.text.ends_with":
+		return evalTextPredicate(c, ctx, strings.HasSuffix)
+	case "std.text.ltrim":
+		return evalTextUnary(c, ctx, func(s string) string {
+			return strings.TrimLeftFunc(s, unicode.IsSpace)
+		})
+	case "std.text.rtrim":
+		return evalTextUnary(c, ctx, func(s string) string {
+			return strings.TrimRightFunc(s, unicode.IsSpace)
+		})
+	case "std.text.trim":
+		return evalTextUnary(c, ctx, strings.TrimSpace)
+	case "std.text.replace":
+		return evalTextReplace(c, ctx)
+	case "std.text.extract":
+		return evalTextExtract(c, ctx)
 	case "std.date.now":
 		return evalDateNow(c)
 	case "std.math.abs":
@@ -307,13 +324,74 @@ func evalTextLength(c *prql.Call, ctx *EvalContext) (any, error) {
 	return int64(utf8.RuneCountInString(args[0])), nil
 }
 
-// evalTextPredicate applies a two-argument string predicate.
-func evalTextPredicate(c *prql.Call, ctx *EvalContext, f func(string, string) bool) (any, error) {
+// evalTextPredicate applies a two-argument string predicate. PRQL orders the
+// arguments pattern-first, column-last (`text.contains sub col`), so the column
+// is args[1] and the pattern is args[0]; f is called as f(col, pattern).
+func evalTextPredicate(c *prql.Call, ctx *EvalContext, f func(col, pattern string) bool) (any, error) {
 	args, null, err := evalTextArgs(c, ctx, 2)
 	if err != nil || null {
 		return nil, err
 	}
-	return f(args[0], args[1]), nil
+	return f(args[1], args[0]), nil
+}
+
+// evalTextReplace implements `text.replace before after col`, replacing every
+// occurrence of before with after in col.
+func evalTextReplace(c *prql.Call, ctx *EvalContext) (any, error) {
+	args, null, err := evalTextArgs(c, ctx, 3)
+	if err != nil || null {
+		return nil, err
+	}
+	return strings.ReplaceAll(args[2], args[0], args[1]), nil
+}
+
+// evalTextExtract implements `text.extract idx len col`: the substring of col
+// starting at the 1-based rune index idx with length len runes. An index past
+// the end, or a non-positive length, yields the empty string.
+func evalTextExtract(c *prql.Call, ctx *EvalContext) (any, error) {
+	if len(c.Args) != 3 {
+		return nil, fmt.Errorf("text.extract expects 3 arguments, got %d", len(c.Args))
+	}
+	idxV, err := Eval(c.Args[0].Value, ctx)
+	if err != nil {
+		return nil, err
+	}
+	lenV, err := Eval(c.Args[1].Value, ctx)
+	if err != nil {
+		return nil, err
+	}
+	colV, err := Eval(c.Args[2].Value, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isNullValue(idxV) || isNullValue(lenV) || isNullValue(colV) {
+		return nil, nil
+	}
+	idx, ok := toInt64(idxV)
+	if !ok {
+		return nil, fmt.Errorf("text.extract expects an integer index, got %T", idxV)
+	}
+	length, ok := toInt64(lenV)
+	if !ok {
+		return nil, fmt.Errorf("text.extract expects an integer length, got %T", lenV)
+	}
+	col, ok := colV.(string)
+	if !ok {
+		return nil, fmt.Errorf("text.extract expects a text column, got %T", colV)
+	}
+	runes := []rune(col)
+	start := idx - 1
+	if start < 0 {
+		start = 0
+	}
+	if length <= 0 || start >= int64(len(runes)) {
+		return "", nil
+	}
+	end := start + length
+	if end > int64(len(runes)) {
+		end = int64(len(runes))
+	}
+	return string(runes[start:end]), nil
 }
 
 // evalIn implements PRQL's `in`: `in collection value` (the piped form

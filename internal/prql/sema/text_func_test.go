@@ -20,8 +20,14 @@ func TestResolveTextFunctions(t *testing.T) {
 		{`from users | derive { x = text.lower name }`, "std.text.lower", ir.TypeText},
 		{`from users | derive { x = text.upper name }`, "std.text.upper", ir.TypeText},
 		{`from users | derive { x = text.length name }`, "std.text.length", ir.TypeInt},
-		{`from users | derive { x = text.contains name "a" }`, "std.text.contains", ir.TypeBool},
-		{`from users | derive { x = text.starts_with name "a" }`, "std.text.starts_with", ir.TypeBool},
+		{`from users | derive { x = text.ltrim name }`, "std.text.ltrim", ir.TypeText},
+		{`from users | derive { x = text.rtrim name }`, "std.text.rtrim", ir.TypeText},
+		{`from users | derive { x = text.trim name }`, "std.text.trim", ir.TypeText},
+		{`from users | derive { x = text.contains "a" name }`, "std.text.contains", ir.TypeBool},
+		{`from users | derive { x = text.starts_with "a" name }`, "std.text.starts_with", ir.TypeBool},
+		{`from users | derive { x = text.ends_with "a" name }`, "std.text.ends_with", ir.TypeBool},
+		{`from users | derive { x = text.replace "a" "b" name }`, "std.text.replace", ir.TypeText},
+		{`from users | derive { x = text.extract 1 2 name }`, "std.text.extract", ir.TypeText},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fn, func(t *testing.T) {
@@ -48,8 +54,11 @@ func TestResolveTextFunctionsArgCount(t *testing.T) {
 	cases := []string{
 		`from users | derive { x = text.lower name name }`,
 		`from users | derive { x = text.length name name }`,
-		`from users | derive { x = text.contains name }`,
-		`from users | derive { x = text.starts_with name "a" "b" }`,
+		`from users | derive { x = text.trim name name }`,
+		`from users | derive { x = text.contains "a" }`,
+		`from users | derive { x = text.starts_with "a" name "b" }`,
+		`from users | derive { x = text.replace "a" name }`,
+		`from users | derive { x = text.extract 1 name }`,
 	}
 	for _, q := range cases {
 		stmt, err := parser.ParsePipeline(q)

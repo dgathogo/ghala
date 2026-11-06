@@ -30,8 +30,8 @@ func TestTextFunctions_E2E(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 
-	// A bare call predicate: text.starts_with(name, "Al") matches Alice only.
-	plan, err := db.Query(ctx, `from users | filter (text.starts_with name "Al") | select { id }`)
+	// A bare call predicate: text.starts_with("Al", name) matches Alice only.
+	plan, err := db.Query(ctx, `from users | filter (text.starts_with "Al" name) | select { id }`)
 	if err != nil {
 		t.Fatalf("starts_with query: %v", err)
 	}
@@ -60,12 +60,21 @@ func TestTextFunctions_E2E(t *testing.T) {
 	}
 
 	// text.contains as a predicate (case-sensitive: only "Alice" has "lic").
-	plan, err = db.Query(ctx, `from users | filter (text.contains name "lic") | select { id }`)
+	plan, err = db.Query(ctx, `from users | filter (text.contains "lic" name) | select { id }`)
 	if err != nil {
 		t.Fatalf("contains query: %v", err)
 	}
 	if ids := collectIDs(t, plan); len(ids) != 1 || ids[0] != 1 {
 		t.Fatalf("contains ids = %v, want [1]", ids)
+	}
+
+	// The piped form appends the column last, so it reads naturally.
+	plan, err = db.Query(ctx, `from users | filter (name | text.starts_with "Al") | select { id }`)
+	if err != nil {
+		t.Fatalf("piped starts_with query: %v", err)
+	}
+	if ids := collectIDs(t, plan); len(ids) != 1 || ids[0] != 1 {
+		t.Fatalf("piped starts_with ids = %v, want [1]", ids)
 	}
 }
 
@@ -93,7 +102,7 @@ func TestTextPrefixIndex_E2E(t *testing.T) {
 		t.Fatalf("create index: %v", err)
 	}
 
-	plan, err := db.Query(ctx, `from stations | filter (text.starts_with name "jazz") | select { id }`)
+	plan, err := db.Query(ctx, `from stations | filter (text.starts_with "jazz" name) | select { id }`)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
@@ -110,7 +119,7 @@ func TestTextPrefixIndex_E2E(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer func() { _ = db2.Close() }()
-	plan, err = db2.Query(ctx, `from stations | filter (text.starts_with name "blues") | select { id }`)
+	plan, err = db2.Query(ctx, `from stations | filter (text.starts_with "blues" name) | select { id }`)
 	if err != nil {
 		t.Fatalf("query after reopen: %v", err)
 	}
