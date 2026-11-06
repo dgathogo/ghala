@@ -348,6 +348,51 @@ func TestParseIfNotExists(t *testing.T) {
 	}
 }
 
+func TestParseImportTable(t *testing.T) {
+	stmt, err := ParseDDL(`create table stations from_csv "stations.csv"`)
+	if err != nil {
+		t.Fatalf("parse from_csv: %v", err)
+	}
+	imp, ok := stmt.(*ast.ImportTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.ImportTableStmt", stmt)
+	}
+	if imp.Name != "stations" || imp.IfNotExists {
+		t.Errorf("import = %+v, want name stations without if_not_exists", imp)
+	}
+	if imp.Source == nil || imp.Source.Func != "from_csv" || len(imp.Source.Args) != 1 {
+		t.Fatalf("source = %+v, want a single-argument from_csv call", imp.Source)
+	}
+
+	stmt, err = ParseDDL(
+		`create table if not exists events from_text format:csv "id,name" sep:";" header:false`,
+	)
+	if err != nil {
+		t.Fatalf("parse from_text: %v", err)
+	}
+	imp, ok = stmt.(*ast.ImportTableStmt)
+	if !ok || imp.Name != "events" || !imp.IfNotExists {
+		t.Fatalf("got %#v, want events with if_not_exists", stmt)
+	}
+	if imp.Source.Func != "from_text" || len(imp.Source.Args) != 4 {
+		t.Fatalf("source = %+v, want a four-argument from_text call", imp.Source)
+	}
+}
+
+func TestParseImportTableErrors(t *testing.T) {
+	for _, input := range []string{
+		`create table stations from_csv`,
+		`create table stations from_json "stations.json"`,
+		`create table stations from_csv "stations.csv" | sort { id }`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseDDL(input); err == nil {
+				t.Fatalf("expected error for %q", input)
+			}
+		})
+	}
+}
+
 func TestParseDrop(t *testing.T) {
 	// Drop table
 	stmt, err := ParseDDL("drop table users")

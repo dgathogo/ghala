@@ -17,6 +17,7 @@ type (
 	CreateTypeStmt  = ir.CreateTypeStmt
 	CreateEnumStmt  = ir.CreateEnumStmt
 	CreateTableStmt = ir.CreateTableStmt
+	ImportTableStmt = ir.ImportTableStmt
 	AlterTableStmt  = ir.AlterTableStmt
 	CreateIndexStmt = ir.CreateIndexStmt
 	DropStmt        = ir.DropStmt
@@ -32,6 +33,7 @@ type (
 type (
 	Pipeline   = ir.Pipeline
 	ColumnDef  = ir.ColumnDef
+	CSVSource  = ir.CSVSource
 	ForeignKey = ir.ForeignKey
 	TypeField  = ir.TypeField
 	EnumMember = ir.EnumMember

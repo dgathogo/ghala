@@ -1,0 +1,5 @@
+create table stations from_csv "stations.csv"
+create table if not exists events from_csv "events.tsv" sep:";" header:false
+create table seed from_text format:csv "id,name
+1,ada
+2,bob"

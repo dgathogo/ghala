@@ -79,6 +79,7 @@ func TestNodeInterfaces(t *testing.T) {
 		&CreateTypeStmt{},
 		&CreateEnumStmt{},
 		&CreateTableStmt{},
+		&ImportTableStmt{},
 		&CreateIndexStmt{},
 		&DropStmt{},
 		&InsertStmt{},

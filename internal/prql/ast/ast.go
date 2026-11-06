@@ -520,6 +520,21 @@ type CreateTableStmt struct {
 func (s *CreateTableStmt) Pos() token.Pos { return s.Position }
 func (s *CreateTableStmt) statementNode() {}
 
+// ImportTableStmt represents `create table [if not exists] Name from_csv "<path>"
+// [sep:…] [header:…]` or `… from_text format:csv "<data>" [sep:…] [header:…]`: a
+// create-table whose schema is inferred from a CSV source and whose rows are
+// loaded from it. Source is the parsed `from_csv`/`from_text` call. The
+// front-end performs no I/O; the backend reads the source at execution time.
+type ImportTableStmt struct {
+	Name        string
+	Source      *CallExpr
+	IfNotExists bool
+	Position    token.Pos
+}
+
+func (s *ImportTableStmt) Pos() token.Pos { return s.Position }
+func (s *ImportTableStmt) statementNode() {}
+
 // CreateIndexStmt represents `create [unique] index [if not exists] Name on Table { col1, col2 }`.
 type CreateIndexStmt struct {
 	Name    string

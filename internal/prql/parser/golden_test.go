@@ -281,6 +281,9 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			line("References table=%s column=%s on_delete=%s",
 				n.References.Table, n.References.Column, n.References.OnDelete)
 		}
+	case *ast.ImportTableStmt:
+		line("ImportTableStmt name=%s if_not_exists=%t", n.Name, n.IfNotExists)
+		child(n.Source)
 	case *ast.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
 			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)

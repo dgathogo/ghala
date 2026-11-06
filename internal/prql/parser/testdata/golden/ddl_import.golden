@@ -1,0 +1,20 @@
+ImportTableStmt name=stations if_not_exists=false
+  CallExpr func=from_csv
+    CallArg
+      LiteralExpr type=STRING value="stations.csv"
+
+ImportTableStmt name=events if_not_exists=true
+  CallExpr func=from_csv
+    CallArg
+      LiteralExpr type=STRING value="events.tsv"
+    CallArg name=sep
+      LiteralExpr type=STRING value=";"
+    CallArg name=header
+      LiteralExpr type=KEYWORD value="false"
+
+ImportTableStmt name=seed if_not_exists=false
+  CallExpr func=from_text
+    CallArg name=format
+      IdentExpr name=csv
+    CallArg
+      LiteralExpr type=STRING value="id,name\n1,ada\n2,bob"

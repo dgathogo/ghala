@@ -471,6 +471,33 @@ type CreateTableStmt struct {
 
 func (*CreateTableStmt) statementNode() {}
 
+// CSVSource is the external CSV input of an ImportTableStmt. The front-end
+// records the source; the backend reads and parses it, infers the schema, and
+// loads the rows at execution time.
+type CSVSource struct {
+	// FromFile is true for `from_csv "<path>"` (Text is a file path); false for
+	// `from_text format:csv "<data>"` (Text is the inline CSV document).
+	FromFile bool
+	// Text is the file path (FromFile) or the CSV document.
+	Text string
+	// Separator is the field delimiter; the default ',' is used when zero.
+	Separator rune
+	// NoHeader parses the first row as data, naming the columns col_1, col_2, ….
+	NoHeader bool
+}
+
+// ImportTableStmt is a resolved `create table … from_csv/from_text` statement:
+// the table's schema is inferred from the CSV source and the source's rows are
+// loaded. The front-end performs no I/O and no inference; the backend reads the
+// source, infers the schema, and loads the rows at execution time.
+type ImportTableStmt struct {
+	Name        string
+	Source      CSVSource
+	IfNotExists bool
+}
+
+func (*ImportTableStmt) statementNode() {}
+
 // AlterTableStmt is a resolved schema change. Add is the column to append.
 type AlterTableStmt struct {
 	Table string

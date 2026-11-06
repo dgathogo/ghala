@@ -257,15 +257,24 @@ func newTypeStmt(name string, typ ast.TypeExpr, create bool, pos token.Pos) *ast
 	return &ast.CreateTypeStmt{Name: name, Type: typ, Create: create, Position: pos}
 }
 
-func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
+func (p *Parser) parseCreateTable(pos token.Pos) (ast.Statement, error) {
 	ifNotExists := p.parseIfNotExists()
 	name, err := p.parseIdentName("expected table name")
 	if err != nil {
 		return nil, err
 	}
 
+	// A CSV source names the table's data instead of a column list:
+	// `create table t from_csv "<path>"` / `… from_text format:csv "<data>"`.
+	if isIdentLike(p.cur()) && (p.cur().Literal == "from_csv" || p.cur().Literal == "from_text") {
+		return p.parseImportTable(pos, name, ifNotExists)
+	}
+
 	if p.cur().Type != token.TokenLBrace {
-		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' after table name"}
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected '{' or a CSV source (from_csv/from_text) after table name",
+		}
 	}
 	p.advance() // consume '{'
 
@@ -313,6 +322,41 @@ func (p *Parser) parseCreateTable(pos token.Pos) (*ast.CreateTableStmt, error) {
 		Name:        name,
 		Columns:     columns,
 		PrimaryKey:  primaryKey,
+		IfNotExists: ifNotExists,
+		Position:    pos,
+	}, nil
+}
+
+// parseImportTable parses the CSV source of a `create table … from_csv` /
+// `… from_text format:csv` statement, with the source keyword on the current
+// token. The source is parsed as the same call expression the front-end
+// validates, so the argument grammar (a positional string plus `format:`,
+// `sep:`, and `header:`) is shared with that validation.
+func (p *Parser) parseImportTable(
+	pos token.Pos,
+	name string,
+	ifNotExists bool,
+) (*ast.ImportTableStmt, error) {
+	source, err := p.ParseExpression(precPipe)
+	if err != nil {
+		return nil, err
+	}
+	call, ok := source.(*ast.CallExpr)
+	if !ok {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected a CSV source: from_csv \"<path>\" or from_text format:csv \"<data>\"",
+		}
+	}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after the CSV source", p.cur().Literal),
+		}
+	}
+	return &ast.ImportTableStmt{
+		Name:        name,
+		Source:      call,
 		IfNotExists: ifNotExists,
 		Position:    pos,
 	}, nil
