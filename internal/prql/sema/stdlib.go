@@ -98,8 +98,10 @@ func lookupFunc(name string) (Func, bool) {
 // written bare (`date.now`), so the parser yields a field access rather than a
 // call; sema resolves the bare name as a zero-argument call.
 var nullaryFuncs = map[string]bool{
-	"date.now":     true,
-	"std.date.now": true,
-	"math.pi":      true,
-	"std.math.pi":  true,
+	"date.now":         true,
+	"std.date.now":     true,
+	"math.pi":          true,
+	"std.math.pi":      true,
+	"prql.version":     true,
+	"std.prql.version": true,
 }

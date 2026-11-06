@@ -1100,6 +1100,49 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Type: ir.TypeTimestamp}, nil
+		case "std.date.trunc":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 2 {
+				return nil, fmt.Errorf(
+					"%w: date.trunc takes two arguments, got %d",
+					ErrInvalidArgument, len(args),
+				)
+			}
+			// The result keeps the column's temporal type.
+			return &ir.Call{Func: fn.Name, Args: args, Type: exprType(args[1].Value)}, nil
+		case "std.date.diff":
+			args, err := s.resolveDateDiffArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeInt}, nil
+		case "std.date.to_text":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 2 {
+				return nil, fmt.Errorf(
+					"%w: date.to_text takes two arguments, got %d",
+					ErrInvalidArgument, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeText}, nil
+		case "std.prql.version":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 0 {
+				return nil, fmt.Errorf(
+					"%w: prql.version takes no arguments, got %d",
+					ErrInvalidArgument, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Type: ir.TypeText}, nil
 		case "std.math.abs":
 			return s.resolveMathCall(ex, fn.Name, 1, ir.TypeUnknown)
 		case "std.math.floor", "std.math.ceil":
@@ -1182,6 +1225,47 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	default:
 		return nil, unimplemented(describeExprNode(e))
 	}
+}
+
+// resolveDateDiffArgs resolves `date.diff unit start end`. PRQL writes the unit
+// as a bare keyword (`date.diff day start end`), so it is lowered to a text
+// literal rather than resolved as a column; a string literal is also accepted.
+func (s *scope) resolveDateDiffArgs(ex *ast.CallExpr) ([]ir.CallArg, error) {
+	if len(ex.Args) != 3 {
+		return nil, fmt.Errorf(
+			"%w: date.diff takes three arguments, got %d",
+			ErrInvalidArgument, len(ex.Args),
+		)
+	}
+	unit, err := dateDiffUnit(ex.Args[0].Value)
+	if err != nil {
+		return nil, err
+	}
+	start, err := s.resolveExpr(ex.Args[1].Value)
+	if err != nil {
+		return nil, err
+	}
+	end, err := s.resolveExpr(ex.Args[2].Value)
+	if err != nil {
+		return nil, err
+	}
+	return []ir.CallArg{{Value: unit}, {Value: start}, {Value: end}}, nil
+}
+
+// dateDiffUnit lowers the unit argument of `date.diff` to a text literal.
+func dateDiffUnit(e ast.Expr) (ir.Expr, error) {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return &ir.Literal{Value: ex.Name, Type: ir.TypeText}, nil
+	case *ast.LiteralExpr:
+		if ex.Type == token.TokenString {
+			return &ir.Literal{Value: ex.Value, Type: ir.TypeText}, nil
+		}
+	}
+	return nil, fmt.Errorf(
+		"%w: date.diff unit must be a bare keyword (e.g. `date.diff day start end`)",
+		ErrInvalidArgument,
+	)
 }
 
 // resolveMathCall resolves a math function call, checking arity and assigning

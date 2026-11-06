@@ -227,6 +227,14 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextExtract(c, ctx)
 	case "std.date.now":
 		return evalDateNow(c)
+	case "std.date.trunc":
+		return evalDateTrunc(c, ctx)
+	case "std.date.diff":
+		return evalDateDiff(c, ctx)
+	case "std.date.to_text":
+		return evalDateToText(c, ctx)
+	case "std.prql.version":
+		return evalPrqlVersion(c)
 	case "std.math.abs":
 		return evalMathAbs(c, ctx)
 	case "std.math.floor":
@@ -268,6 +276,17 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown function %q", c.Func)
 	}
+}
+
+// prqlVersion is the PRQL front-end version reported by `prql.version`.
+const prqlVersion = "0.13.0"
+
+// evalPrqlVersion returns the embedded PRQL front-end version.
+func evalPrqlVersion(c *prql.Call) (any, error) {
+	if len(c.Args) != 0 {
+		return nil, fmt.Errorf("prql.version takes no arguments, got %d", len(c.Args))
+	}
+	return prqlVersion, nil
 }
 
 // evalDateNow returns the current instant. The value is a time.Time so the

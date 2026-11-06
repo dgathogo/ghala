@@ -226,6 +226,10 @@ from readings | derive { magnitude = math.sqrt (x * x + y * y) }
 #    pattern-first, column-last, so the piped form reads naturally.
 from stations | filter (name | text.starts_with "jazz") | select { name }
 from stations | derive { slug = name | text.lower | text.replace " " "-" }
+
+# 9. Date functions: the whole `date.*` module is available
+from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
+from events | derive { age_days = date.diff day created_at date.now }
 ```
 
 ### Schema Introspection (`information_schema`)
@@ -423,9 +427,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 * **Window functions** — `window`, `lag`, `lead`, `rank`, `row_number`, ….
 * **Set operations** — `append`, `remove`, `intersect`, `loop`.
 * **Reading external data** — `from_text`, `read_csv`, `read_json`, `read_parquet`.
-* **Some of the `date` stdlib module** — the engine executes the whole `math`
-  and `text` modules plus `date.now`; the remaining `date.*` functions
-  (`to_text`, `diff`, `trunc`) are reported as unimplemented.
+* **A few scalar functions** — `as` and the `tuple.*` functions
+  (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`)
+  are reported as unimplemented. The `math`, `text`, and `date` modules are
+  fully implemented.
 * **Declarations and bindings** — `let`, `func`, `module`, `import`, `internal`,
   `into`, and `case` parse but are not executed.
 * **s-strings** — `s"…"` parse but are not executed.
