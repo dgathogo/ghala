@@ -158,7 +158,7 @@ func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline,
 		// any other call shape is a scalar expression, not a relation.
 		calls, err := flattenPipelineExpr(v)
 		if err == nil && len(calls) > 0 {
-			if head, ok := calls[0].(*ast.CallExpr); ok && isFromCall(head) {
+			if head, ok := calls[0].(*ast.CallExpr); ok && isSourceCall(head) {
 				p, err := resolvePipelineCalls(calls, provider, env)
 				if err != nil {
 					return nil, false, err
