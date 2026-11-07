@@ -3,6 +3,7 @@ package engine
 import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // engineDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.
@@ -32,10 +33,21 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 			tbl.ReadLock()
 			ids := append([]page.ID(nil), tbl.HeapPageIDs()...)
 			root := tbl.RootPageID()
+			// Index-tree pages live only in memory until a clean Close; a
+			// checkpoint must persist them too, or a crash loses the tree.
+			var indexIDs []page.ID
+			for _, idx := range tbl.Indexes() {
+				if tree := tbl.IndexTree(idx.Name); tree != nil {
+					for _, pid := range tree.PageIDs() {
+						indexIDs = append(indexIDs, page.ID(pid))
+					}
+				}
+			}
 			tbl.ReadUnlock()
 			if root > 0 {
 				pages = append(pages, ids...)
 				pages = append(pages, tbl.OverflowPageIDs()...)
+				pages = append(pages, indexIDs...)
 			}
 		}
 		s.provider.mu.RUnlock()
@@ -90,6 +102,28 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 				copy(dst, img)
 				return true
 			}
+			// Index-tree pages: encode from the in-memory tree.
+			if indexPageImage(tbl, id, dst) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// indexPageImage encodes the index-tree page id owned by tbl into dst. It
+// reports false when no tree on tbl owns id. The tree is read under the table's
+// read lock, matching how livePages and DirtyPages walk it.
+func indexPageImage(tbl *table.Table, id page.ID, dst []byte) bool {
+	tbl.ReadLock()
+	defer tbl.ReadUnlock()
+	for _, idx := range tbl.Indexes() {
+		tree := tbl.IndexTree(idx.Name)
+		if tree == nil {
+			continue
+		}
+		if tree.PageImage(uint32(id), dst) {
+			return true
 		}
 	}
 	return false

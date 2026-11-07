@@ -592,6 +592,14 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	}
 	e.AllocatedPages = append(e.AllocatedPages, tree.PageIDs()...)
 
+	// Frame the freshly built tree so a crash replays it into the base file.
+	// The frames precede the catalog frames and the commit mark appended by
+	// LogPagesDDL below, so recovery applies the tree and the catalog entry
+	// together or not at all.
+	if err := e.frameTreePages(tree); err != nil {
+		return err
+	}
+
 	if _, err := e.Catalog.AddIndex(
 		stmt.Name,
 		tbl.TableID,
@@ -620,6 +628,29 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	if e.WALWriter != nil {
 		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysIndexesPageID)
 	}
+	return nil
+}
+
+// frameTreePages appends a WAL page-write frame for every page of a freshly
+// built index tree and stamps the frame LSN into the page header. Index pages
+// live only in memory, so without these frames a crash before the next
+// checkpoint would lose the tree even though the catalog entry survived.
+func (e *DDLExecutor) frameTreePages(tree *index.Tree) error {
+	if e.WALWriter == nil {
+		return nil
+	}
+	for _, id := range tree.PageIDs() {
+		buf := make([]byte, page.PageSize)
+		if !tree.PageImage(id, buf) {
+			continue
+		}
+		lsn, err := e.WALWriter.AppendPageWrite(e.TxID, page.ID(id), buf)
+		if err != nil {
+			return err
+		}
+		tree.SetPageLSN(id, lsn)
+	}
+	tree.ClearDirty()
 	return nil
 }
 

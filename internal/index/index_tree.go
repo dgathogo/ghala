@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -44,6 +45,10 @@ type Tree struct {
 	root    *indexPage  // root interior above the parent level; nil until a parent splits
 	retired []indexPage // cleared interior pages kept for grafting by later splits
 	alloc   func() (uint32, error)
+	// dirty holds the IDs of pages whose image changed since the last
+	// ClearDirty. The commit path frames them so a crash replays the tree
+	// changes alongside the heap; without it the base-file tree goes stale.
+	dirty map[uint32]struct{}
 }
 
 type indexPage struct {
@@ -127,6 +132,38 @@ func (t *Tree) SetAllocator(alloc func() (uint32, error)) {
 	t.alloc = alloc
 }
 
+// markDirty records that a page's on-disk image changed. It is idempotent.
+func (t *Tree) markDirty(id uint32) {
+	if t.dirty == nil {
+		t.dirty = make(map[uint32]struct{})
+	}
+	t.dirty[id] = struct{}{}
+}
+
+// DirtyPageIDs returns the IDs of pages modified since the last ClearDirty, in
+// ascending order.
+func (t *Tree) DirtyPageIDs() []uint32 {
+	out := make([]uint32, 0, len(t.dirty))
+	for id := range t.dirty {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// ClearDirty forgets the dirty set after the pages have been framed.
+func (t *Tree) ClearDirty() {
+	t.dirty = nil
+}
+
+// SetPageLSN stamps the replay-barrier LSN into the tree page with the given
+// ID. The commit path calls it after framing the page.
+func (t *Tree) SetPageLSN(id, lsn uint32) {
+	if bp := t.Page(id); bp != nil {
+		bp.SetPageLSN(lsn)
+	}
+}
+
 // PageIDs returns every page ID in the tree — leaves, leaf-parents, root,
 // and retired interiors — so drop paths defer reclamation of the whole
 // structure to the orphan sweep.
@@ -196,6 +233,7 @@ func (t *Tree) Insert(key []byte, rowID page.RowID) error {
 			// Re-find the target: the key now belongs to the left or right half.
 			continue
 		}
+		t.markDirty(t.pages[idx].id)
 		return nil
 	}
 }
@@ -325,6 +363,12 @@ func (t *Tree) splitPage(idx int) error {
 	// left to right.
 	right.SetNextLeaf(left.NextLeaf())
 	left.SetNextLeaf(page.ID(newID))
+	// Both halves changed. The head leaf is marked too: a split may install or
+	// move the interior entry point its reserved field names, so its image must
+	// be framed for a reload to find the hierarchy.
+	t.markDirty(t.pages[idx].id)
+	t.markDirty(newID)
+	t.markDirty(t.pages[0].id)
 
 	if !reuse {
 		t.pages = append(t.pages, indexPage{})
@@ -370,6 +414,7 @@ func (t *Tree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace 
 		}
 		ip.firstLeaf = 0
 		t.parents = append(t.parents, ip)
+		t.markDirty(ip.id)
 		return nil
 	}
 
@@ -387,6 +432,7 @@ func (t *Tree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace 
 		}
 		_, err := parent.bp.InsertInteriorAt(slot, sep, page.ID(leafID))
 		if err == nil {
+			t.markDirty(parent.id)
 			return nil
 		}
 		if !errors.Is(err, page.ErrPageFull) {
@@ -434,6 +480,8 @@ func (t *Tree) splitParent(pi int) error {
 	if err != nil {
 		return err
 	}
+	t.markDirty(left.id)
+	t.markDirty(right.id)
 	// Left kept entries [0, mid); right's first leaf follows left's last
 	// covered leaf.
 	right.firstLeaf = left.firstLeaf + int(left.bp.Count()) + 1
@@ -459,12 +507,14 @@ func (t *Tree) splitParent(pi int) error {
 		}
 		rootIP.firstLeaf = 0
 		t.root = &rootIP
+		t.markDirty(rootIP.id)
 		return nil
 	}
 	// Root entry j binds parents[j]; the new parent sits at parents[pi+1].
 	if _, err := t.root.bp.InsertInteriorAt(uint16(pi+1), promoted, page.ID(right.id)); err != nil {
 		return fmt.Errorf("index root page full: %w", err)
 	}
+	t.markDirty(t.root.id)
 	return nil
 }
 
@@ -632,6 +682,7 @@ func (t *Tree) Delete(key []byte) error {
 		if err := p.DeleteLeaf(key); err != nil {
 			return err
 		}
+		t.markDirty(t.pages[i].id)
 		if p.Count() == 0 {
 			// This page just emptied: the run may continue on later pages.
 			continue
@@ -775,18 +826,21 @@ func (t *Tree) Clear() error {
 		if err := t.pages[i].bp.Clear(); err != nil {
 			return err
 		}
+		t.markDirty(t.pages[i].id)
 	}
 	if len(t.parents) > 0 {
 		for i := 1; i < len(t.parents); i++ {
 			if err := t.parents[i].bp.Clear(); err != nil {
 				return err
 			}
+			t.markDirty(t.parents[i].id)
 			t.retired = append(t.retired, t.parents[i])
 		}
 		if t.root != nil {
 			if err := t.root.bp.Clear(); err != nil {
 				return err
 			}
+			t.markDirty(t.root.id)
 			t.retired = append(t.retired, *t.root)
 			t.root = nil
 		}
@@ -794,22 +848,43 @@ func (t *Tree) Clear() error {
 		if err := t.parents[0].bp.Clear(); err != nil {
 			return err
 		}
+		t.markDirty(t.parents[0].id)
 		t.parents = t.parents[:1]
 	}
 	return nil
 }
 
-// Flush encodes and writes every page in the tree through the write callback.
-// The head leaf's reserved field is stamped with the interior entry point so
-// a reload can find the hierarchy; single-leaf trees keep it zero.
-func (t *Tree) Flush(write func(pageID uint32, buf []byte) error) error {
-	if len(t.parents) > 0 {
+// stampHeadLeaf records the interior entry point in the head leaf's reserved
+// field so a reload can find the hierarchy; single-leaf trees keep it zero. It
+// is idempotent and deterministic, so it is safe to call before every encode.
+func (t *Tree) stampHeadLeaf() {
+	if len(t.parents) > 0 && len(t.pages) > 0 {
 		entry := t.parents[0].id
 		if t.root != nil {
 			entry = t.root.id
 		}
 		t.pages[0].bp.SetReserved(entry)
 	}
+}
+
+// PageImage encodes the tree page with the given ID into dst (len >= PageSize),
+// stamping the head leaf's interior entry point exactly as Flush does. It
+// returns false if id is not a page of this tree. It backs the checkpoint dirty
+// source so index pages reach the base file without a clean close.
+func (t *Tree) PageImage(id uint32, dst []byte) bool {
+	t.stampHeadLeaf()
+	bp := t.Page(id)
+	if bp == nil {
+		return false
+	}
+	return bp.Encode(dst) == nil
+}
+
+// Flush encodes and writes every page in the tree through the write callback.
+// The head leaf's reserved field is stamped with the interior entry point so
+// a reload can find the hierarchy; single-leaf trees keep it zero.
+func (t *Tree) Flush(write func(pageID uint32, buf []byte) error) error {
+	t.stampHeadLeaf()
 	for _, ip := range t.pages {
 		buf := make([]byte, page.PageSize)
 		if err := ip.bp.Encode(buf); err != nil {

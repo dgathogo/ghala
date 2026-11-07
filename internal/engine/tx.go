@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
@@ -216,7 +217,9 @@ func revertApplied(db *Database, applied []table.AppliedTable) error {
 // frameApplied writes a WAL page-write frame for every page the apply touched
 // and stamps the returned LSN into the page header. The checkpointer uses the
 // stamped LSN as a replay barrier, so every framed page must carry the LSN of
-// its frame.
+// its frame. Index-tree pages are framed alongside the heap: they live only in
+// memory, so without a frame a crash would replay the heap but leave the
+// base-file tree stale.
 func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) error {
 	for _, at := range applied {
 		for _, id := range at.Touched {
@@ -232,6 +235,40 @@ func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) erro
 				return err
 			}
 		}
+		if err := frameIndexPages(w, txID, at.View); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// frameIndexPages frames every index-tree page the apply modified and stamps
+// the frame LSN into the page header, then clears the tree's dirty set. Index
+// pages are not in the buffer pool, so they are encoded from the in-memory
+// tree. The caller holds the reader gate and db.mu, so no writer can mutate a
+// tree concurrently.
+func frameIndexPages(w *wal.Writer, txID uint32, view table.View) error {
+	for _, idx := range view.Indexes() {
+		tree := view.IndexTree(idx.Name)
+		if tree == nil {
+			continue
+		}
+		dirty := tree.DirtyPageIDs()
+		if len(dirty) == 0 {
+			continue
+		}
+		for _, pid := range dirty {
+			buf := make([]byte, page.PageSize)
+			if !tree.PageImage(pid, buf) {
+				continue
+			}
+			lsn, err := w.AppendPageWrite(txID, page.ID(pid), buf)
+			if err != nil {
+				return err
+			}
+			tree.SetPageLSN(pid, lsn)
+		}
+		tree.ClearDirty()
 	}
 	return nil
 }
