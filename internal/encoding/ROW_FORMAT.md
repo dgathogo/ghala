@@ -49,8 +49,28 @@ Field encodings:
 * `DATE` (TypeID 12): 4 bytes Little-Endian int32 days since Unix epoch.
 * `TIME` (TypeID 13): 8 bytes Little-Endian int64 nanoseconds of the day [0, 86400e9).
 
+## 2.4 Overflow Rows (v4 slot header)
+
+A row whose encoded size exceeds `8100` bytes is not stored inline. The table
+layer splits the full v3 row payload across a chain of `PageTypeOverflow` pages
+and stores a 9-byte v4 header in the heap slot instead:
+
+```text
+┌──────────────┬───────────────────────┬──────────────────────────────┐
+│ Tag (1 byte) │ Total Length (uint32) │ First Overflow Page (uint32) │
+│ 0x04         │ LE                    │ LE                           │
+└──────────────┴───────────────────────┴──────────────────────────────┘
+```
+
+Each overflow page is a slotted page of type `PageTypeOverflow` whose slot 0
+holds a chunk (at most `MaxRowSize` bytes) and whose header `Next Page ID`
+points at the next chunk (0 terminates the chain). The table layer reassembles
+the full v3 payload before calling `DecodeRow`, so `internal/encoding` stays
+I/O-free. A chain whose reassembled length disagrees with `Total Length`, or
+that revisits a page, is rejected as `ErrCorruptedRow`.
+
 ## 3. Constraints & Validation Rules
 
-1. **Maximum Row Size**: Total row size (header + bitmap + payload) cannot exceed `8100` bytes. Encodes exceeding 8100 bytes return `ErrRowTooLarge`.
+1. **Maximum Row Size**: Total inline row size (header + bitmap + payload) cannot exceed `8100` bytes. Encodes exceeding 8100 bytes return `ErrRowTooLarge`; the table layer then uses `EncodeRowUnbounded` and splits the row across overflow pages (see 2.4).
 2. **Tag-Free Integrity**: Decoding consumes the exact payload length. Trailing bytes or unconsumed bytes return `ErrCorruptedRow`.
 3. **UTF-8 Enforcement**: All string payloads must be valid UTF-8. Non-UTF-8 bytes return `ErrCorruptedRow`.

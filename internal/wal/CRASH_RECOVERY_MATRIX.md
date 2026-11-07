@@ -45,3 +45,9 @@ staged-write model.
    one TxID, then writes a single Commit Mark. Recovery applies all of them
    together or none, so a crash never leaves a table that exists without its rows
    (or rows without their table).
+7. **Overflow chains are framed with their row** — a row too large for a heap
+   slot is split across `PageTypeOverflow` pages. The insert/update frames the
+   heap page and every overflow page it allocated under the same TxID, so replay
+   never restores a v4 slot header whose chain is missing. Overflow pages are
+   enumerated by `Table.OverflowPageIDs` for the orphan sweep, the checkpointer,
+   and the close-time flush, so a live chain is never reclaimed as an orphan.
