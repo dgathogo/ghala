@@ -68,6 +68,35 @@ func (r *orphanRegistry) Snapshot() []uint32 {
 	return out
 }
 
+// livePages returns every physical page a live table references: its heap
+// chain pages and its index-tree pages, plus the catalog's table/index roots.
+// The orphan sweep must never reclaim a page in this set. Root pages alone are
+// not enough: a multi-page heap or a split index tree has non-root pages that
+// the catalog does not name directly.
+func (db *Database) livePages() map[uint32]struct{} {
+	live := db.cat.ReferencedRootPages()
+	if db.provider == nil {
+		return live
+	}
+	db.provider.mu.RLock()
+	defer db.provider.mu.RUnlock()
+	for _, tbl := range db.provider.tables {
+		tbl.ReadLock()
+		for _, id := range tbl.HeapPageIDs() {
+			live[uint32(id)] = struct{}{}
+		}
+		for _, idx := range tbl.Indexes() {
+			if tree := tbl.IndexTree(idx.Name); tree != nil {
+				for _, id := range tree.PageIDs() {
+					live[id] = struct{}{}
+				}
+			}
+		}
+		tbl.ReadUnlock()
+	}
+	return live
+}
+
 // sweepCandidates filters out pages the catalog still references. The sweep
 // must never zero a live page; this is the belt to the rollback hooks'
 // suspenders.
@@ -120,7 +149,7 @@ func (db *Database) sweepOrphans() {
 	if len(orphans) == 0 {
 		return
 	}
-	candidates := sweepCandidates(orphans, db.cat.ReferencedRootPages())
+	candidates := sweepCandidates(orphans, db.livePages())
 	if len(candidates) == 0 {
 		return
 	}

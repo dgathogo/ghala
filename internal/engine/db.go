@@ -166,7 +166,10 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	if db.provider != nil {
 		db.provider.info.SetMetrics(metrics)
 	}
-	for _, pg := range rederiveOrphans(watermark, filePageCount, referenced) {
+	// Re-derive against the complete live-page set (heap chains and index-tree
+	// pages, not just catalog roots), so a live non-root page is never mistaken
+	// for an orphan and swept.
+	for _, pg := range rederiveOrphans(watermark, filePageCount, db.livePages()) {
 		db.orphans.Orphan(pg)
 	}
 	// Wire loaded tables and index trees to the engine's page allocator for
