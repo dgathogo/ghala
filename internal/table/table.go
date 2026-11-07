@@ -266,6 +266,21 @@ func (t *Table) SetRootPageID(id uint32) { t.rootPageID = id }
 // virtual tables whose metadata is derived after the rows are known.
 func (t *Table) SetColumnMeta(meta []ColumnMeta) { t.columnMeta = meta }
 
+// DropColumn removes a column from the table's schema and metadata by name. It
+// is used after a catalog drop; the caller must ensure no row still carries the
+// column's bytes (the engine restricts this to empty tables).
+func (t *Table) DropColumn(name string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, n := range t.schema {
+		if strings.EqualFold(n, name) {
+			t.schema = append(t.schema[:i], t.schema[i+1:]...)
+			t.columnMeta = append(t.columnMeta[:i], t.columnMeta[i+1:]...)
+			return
+		}
+	}
+}
+
 // AddColumn appends a column to the table's schema and metadata. Existing rows
 // were written with the shorter schema; the row decoder reads the missing
 // trailing columns as NULL.

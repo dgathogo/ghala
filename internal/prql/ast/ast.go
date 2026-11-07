@@ -498,8 +498,10 @@ type ForeignKey struct {
 
 // AlterTableStmt represents `alter table Name add col = type [attrs]`.
 type AlterTableStmt struct {
-	Table    string
-	Add      *ColumnDef
+	Table string
+	Add   *ColumnDef
+	// Drop names a column to drop; empty when the statement adds a column.
+	Drop     string
 	Position token.Pos
 }
 

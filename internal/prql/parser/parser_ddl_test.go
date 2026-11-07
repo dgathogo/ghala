@@ -297,7 +297,7 @@ func TestParseAlterTableErrors(t *testing.T) {
 	for _, input := range []string{
 		`alter table`,
 		`alter table users`,
-		`alter table users drop column x`,
+		`alter table users drop`,
 		`alter users add x = int`,
 		`alter table users add x`,
 	} {

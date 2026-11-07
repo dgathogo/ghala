@@ -333,6 +333,9 @@ func (e *DDLExecutor) executeAlterTable(stmt *prql.AlterTableStmt) error {
 	if !ok {
 		return fmt.Errorf("%w: %q", catalog.ErrTableNotFound, stmt.Table)
 	}
+	if stmt.Drop != "" {
+		return e.executeDropColumn(stmt.Table, tbl.TableID, stmt.Drop)
+	}
 	col := stmt.Add
 	if col == nil {
 		return fmt.Errorf("%w: alter table requires an action", exec.ErrInvalidOperation)
@@ -369,6 +372,25 @@ func (e *DDLExecutor) executeAlterTable(stmt *prql.AlterTableStmt) error {
 		Default:    def,
 		ForeignKey: fk,
 	}); err != nil {
+		return err
+	}
+	if e.WALWriter != nil {
+		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysColumnsPageID)
+	}
+	return nil
+}
+
+// executeDropColumn removes a column from an empty table. A non-empty table's
+// rows still carry the column's bytes, so dropping from it needs a row rewrite
+// (not yet implemented) and is rejected.
+func (e *DDLExecutor) executeDropColumn(table string, tableID uint32, name string) error {
+	if e.tableHasRows(table) {
+		return fmt.Errorf(
+			"%w: cannot drop a column from a non-empty table (row rewrite not yet supported)",
+			exec.ErrInvalidOperation,
+		)
+	}
+	if err := e.Catalog.DropColumn(tableID, name); err != nil {
 		return err
 	}
 	if e.WALWriter != nil {

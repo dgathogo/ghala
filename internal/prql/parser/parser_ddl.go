@@ -67,10 +67,22 @@ func (p *Parser) parseAlter() (ast.Statement, error) {
 		return nil, err
 	}
 
+	if isIdentLike(p.cur()) && p.cur().Literal == "drop" {
+		p.advance() // consume 'drop'
+		if isIdentLike(p.cur()) && p.cur().Literal == "column" {
+			p.advance() // consume the optional 'column'
+		}
+		name, err := p.parseIdentName("expected a column name after 'alter table <name> drop column'")
+		if err != nil {
+			return nil, err
+		}
+		return &ast.AlterTableStmt{Table: tableName, Drop: name, Position: startPos}, nil
+	}
+
 	if !isIdentLike(p.cur()) || p.cur().Literal != "add" {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
-			Msg: "expected 'add' after 'alter table <name>'",
+			Msg: "expected 'add' or 'drop' after 'alter table <name>'",
 		}
 	}
 	p.advance() // consume 'add'

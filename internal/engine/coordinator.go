@@ -417,6 +417,15 @@ func (db *Database) executeSingleStmt(
 		if db.fm != nil {
 			_ = db.cat.Save(db.fm)
 		}
+		// A dropped column is removed from the live table's schema and metadata.
+		// The table is empty (the executor rejects a non-empty drop), so no row
+		// still carries the column's bytes.
+		if s.Drop != "" {
+			if phys, perr := db.provider.GetPhysical(s.Table); perr == nil {
+				phys.DropColumn(s.Drop)
+			}
+			return 0, nil
+		}
 		// Reflect the new column in the live table so inserts and reads see it.
 		// Existing rows were written with the shorter schema and read NULL for
 		// the new column.

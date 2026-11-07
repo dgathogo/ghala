@@ -102,6 +102,87 @@ func (c *Catalog) AddColumn(tableID uint32, col ColumnDef) error {
 	return nil
 }
 
+// DropColumn removes a column from an existing table. It rejects system tables,
+// unknown columns, and columns that participate in a key, unique constraint,
+// identity, index, or foreign key. The column's physical leaves are removed too.
+// The caller must ensure no persisted row still carries the column's bytes; the
+// engine restricts this to empty tables until a row rewrite lands.
+func (c *Catalog) DropColumn(tableID uint32, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.IsSystemTable(tableID) {
+		return ErrSystemTableLocked
+	}
+	tbl := c.tableByIDLocked(tableID)
+	if tbl == nil {
+		return ErrTableNotFound
+	}
+
+	idx := -1
+	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+		if strings.EqualFold(c.columnNameLocked(&c.columns[i]), name) {
+			idx = int(i)
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("%w: %q", ErrColumnNotFound, name)
+	}
+	col := c.columns[idx]
+	if col.IsPrimary || col.IsUnique || col.IsAutoIncrement {
+		return fmt.Errorf("%w: %q is a key, unique, or identity column", ErrInvalidColumnDrop, name)
+	}
+	if _, isComposite := c.getCompositeTypeLocked(col.TypeID); isComposite {
+		return fmt.Errorf("%w: %q is a composite column", ErrInvalidColumnDrop, name)
+	}
+	if col.ForeignKey != nil {
+		return fmt.Errorf("%w: %q has a foreign key", ErrInvalidColumnDrop, name)
+	}
+	tableName := c.tableNameLocked(tableID)
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk == nil || !strings.EqualFold(fk.RefTable, tableName) {
+			continue
+		}
+		if strings.EqualFold(fk.RefColumn, name) {
+			return fmt.Errorf("%w: %q is referenced by a foreign key", ErrInvalidColumnDrop, name)
+		}
+	}
+	for i := range c.indexes {
+		idx := &c.indexes[i]
+		if idx.TableID != tableID {
+			continue
+		}
+		end := int64(idx.ColumnOffset) + int64(idx.ColumnLen)
+		if idx.ColumnLen == 0 || end > int64(len(c.arena)) {
+			continue
+		}
+		for _, ic := range strings.Split(string(c.arena[idx.ColumnOffset:end]), indexColumnSep) {
+			if strings.EqualFold(ic, name) {
+				return fmt.Errorf(
+					"%w: %q is part of index %q",
+					ErrInvalidColumnDrop, name, c.arenaName(idx.NameOffset, idx.NameLen),
+				)
+			}
+		}
+	}
+
+	// Remove the logical column from the flat array and its physical leaves.
+	c.columns = append(c.columns[:idx], c.columns[idx+1:]...)
+	kept := c.leaves[:0]
+	for _, l := range c.leaves {
+		if l.TableID == tableID && l.ParentColumnID == col.ColumnID {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	c.leaves = kept
+	c.recomputeColumnBoundsLocked()
+	c.BumpEpochLocked()
+	return nil
+}
+
 // recomputeColumnBoundsLocked rebuilds every table's ColumnStart/ColumnCount and
 // LeafStart/LeafCount from the flat arrays. The flat arrays are grouped by
 // table, so a single pass suffices. Callers hold c.mu.

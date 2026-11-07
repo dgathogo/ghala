@@ -507,6 +507,8 @@ func (*ImportTableStmt) statementNode() {}
 type AlterTableStmt struct {
 	Table string
 	Add   *ColumnDef
+	// Drop names a column to drop; empty when the statement adds a column.
+	Drop string
 }
 
 func (*AlterTableStmt) statementNode() {}

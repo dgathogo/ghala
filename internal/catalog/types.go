@@ -88,6 +88,10 @@ var (
 	// ErrColumnNotFound indicates a column does not exist in the table schema.
 	ErrColumnNotFound = errors.New("column not found in catalog")
 
+	// ErrInvalidColumnDrop indicates a column cannot be dropped because it is a
+	// key, unique, identity, composite, indexed, or foreign-key column.
+	ErrInvalidColumnDrop = errors.New("column cannot be dropped")
+
 	// ErrSystemTableLocked indicates an attempt was made to modify system catalog tables directly.
 	ErrSystemTableLocked = errors.New("system table cannot be modified directly")
 

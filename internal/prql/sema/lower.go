@@ -346,6 +346,9 @@ func lowerColumnDef(c ast.ColumnDef) (ir.ColumnDef, ir.Type, error) {
 }
 
 func lowerAlterTable(st *ast.AlterTableStmt) (ir.Statement, error) {
+	if st.Drop != "" {
+		return &ir.AlterTableStmt{Table: st.Table, Drop: st.Drop}, nil
+	}
 	if st.Add == nil {
 		return nil, fmt.Errorf("%w: alter table requires an action", ErrInvalidArgument)
 	}
