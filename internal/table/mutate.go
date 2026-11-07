@@ -34,6 +34,29 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 // ALTER TABLE DROP COLUMN performs: the rewrite encodes against the shorter
 // post-drop schema while the live table still carries the old one.
 func serializeRowWithMeta(meta []ColumnMeta, vals []any) ([]byte, error) {
+	return serializeRowWithMetaLimit(meta, vals, true)
+}
+
+// serializeRowWithMetaUnbounded encodes a row without the MaxRowSize limit, for
+// a row that will be split across overflow pages.
+func serializeRowWithMetaUnbounded(meta []ColumnMeta, vals []any) ([]byte, error) {
+	return serializeRowWithMetaLimit(meta, vals, false)
+}
+
+// serializeRowForStorage encodes a row for the heap, falling back to the
+// unbounded encoder when the row does not fit a page. The caller splits an
+// oversized payload into overflow pages. A row larger than PageSize fails the
+// bounded encoder with ErrBufferTooSmall before it can report ErrRowTooLarge,
+// so both are treated as "too large".
+func serializeRowForStorage(meta []ColumnMeta, vals []any) ([]byte, error) {
+	payload, err := serializeRowWithMeta(meta, vals)
+	if errors.Is(err, encoding.ErrRowTooLarge) || errors.Is(err, encoding.ErrBufferTooSmall) {
+		return serializeRowWithMetaUnbounded(meta, vals)
+	}
+	return payload, err
+}
+
+func serializeRowWithMetaLimit(meta []ColumnMeta, vals []any, bounded bool) ([]byte, error) {
 	// Preallocate exact physical capacity: composites expand to one leaf per
 	// declared field, scalars contribute one leaf each. SerializeRow runs per
 	// row on insert/update/delete, so per-row growth reallocations add up.
@@ -151,6 +174,9 @@ func serializeRowWithMeta(meta []ColumnMeta, vals []any) ([]byte, error) {
 	}
 
 	schema := encoding.RowSchema{Columns: colTypes, ParentCount: len(parentNulls)}
+	if !bounded {
+		return encoding.EncodeRowUnbounded(schema, encodedValues, parentNulls)
+	}
 	var buf [page.PageSize]byte
 	n, err := encoding.EncodeRow(buf[:], schema, encodedValues, parentNulls)
 	if err != nil {
@@ -235,6 +261,13 @@ func (t *Table) RewriteRows(dropIdx int) ([]page.ID, []RowUndo, error) {
 
 	ids := append([]page.ID(nil), t.heapPageIDs...)
 	var touched []page.ID
+	seen := make(map[page.ID]bool)
+	mark := func(id page.ID) {
+		if !seen[id] {
+			seen[id] = true
+			touched = append(touched, id)
+		}
+	}
 	var undo []RowUndo
 	for _, id := range ids {
 		f, err := t.pool.FetchPage(id)
@@ -265,21 +298,29 @@ func (t *Table) RewriteRows(dropIdx int) ([]page.ID, []RowUndo, error) {
 			newVals := make([]any, 0, len(oldVals)-1)
 			newVals = append(newVals, oldVals[:dropIdx]...)
 			newVals = append(newVals, oldVals[dropIdx+1:]...)
-			newPayload, err := serializeRowWithMeta(newMeta, newVals)
+			newPayload, err := serializeRowForStorage(newMeta, newVals)
 			if err != nil {
 				_ = t.pool.UnpinPage(id, false)
 				return nil, nil, err
 			}
+			slotPayload, overflowPages, serr := t.storePayload(newPayload)
+			if serr != nil {
+				_ = t.pool.UnpinPage(id, false)
+				return nil, nil, serr
+			}
 			prior := append([]byte(nil), payload...)
-			if err := sp.Update(slot, newPayload); err != nil {
+			if err := sp.Update(slot, slotPayload); err != nil {
 				_ = t.pool.UnpinPage(id, false)
 				return nil, nil, err
+			}
+			for _, oid := range overflowPages {
+				mark(oid)
 			}
 			undo = append(undo, RowUndo{RowID: page.NewRowID(id, slot), Payload: prior})
 			changed = true
 		}
 		if changed {
-			touched = append(touched, id)
+			mark(id)
 		}
 		if err := t.pool.UnpinPage(id, changed); err != nil {
 			return nil, nil, err
@@ -392,7 +433,7 @@ func insertRowsLocked(
 
 	payloads := make([][]byte, 0, len(rows))
 	for _, r := range rows {
-		payload, err := SerializeRow(tbl, r)
+		payload, err := serializeRowForStorage(tbl.columnMeta, r)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -486,7 +527,7 @@ func updateRowsLocked(
 			return nil, nil, err
 		}
 		newRow := applyCellUpdates(tbl.columnMeta, oldRow, grouped[rowID])
-		newPayload, err := SerializeRow(tbl, newRow)
+		newPayload, err := serializeRowForStorage(tbl.columnMeta, newRow)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -637,8 +678,18 @@ func updateRowsLocked(
 	// Third, update the heap slots and accumulate undo.
 	for _, pu := range prepared {
 		undo = append(undo, RowUndo{RowID: pu.rowID, Payload: pu.oldPayload})
-		if err := tbl.UpdateSlot(pu.rowID, pu.newPayload); err != nil {
+		slotPayload, overflowPages, serr := tbl.storePayload(pu.newPayload)
+		if serr != nil {
+			return touched, undo, serr
+		}
+		if err := tbl.UpdateSlot(pu.rowID, slotPayload); err != nil {
 			return touched, undo, err
+		}
+		for _, oid := range overflowPages {
+			if !seen[oid] {
+				seen[oid] = true
+				touched = append(touched, oid)
+			}
 		}
 		if !seen[pu.rowID.PageID()] {
 			seen[pu.rowID.PageID()] = true

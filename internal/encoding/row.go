@@ -50,8 +50,75 @@ type RowSchema struct {
 
 // EncodeRow serializes a row of values into dst according to the provided schema.
 // Schema ordering is strictly maintained with zero inline tags.
-// Returns the total number of bytes written, or an error.
+// Returns the total number of bytes written, or an error. A row larger than
+// MaxRowSize is rejected with ErrRowTooLarge; use EncodeRowUnbounded to build a
+// row that will be split across overflow pages.
 func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (int, error) {
+	n, err := encodeRow(dst, schema, values, parentNulls)
+	if err != nil {
+		return 0, err
+	}
+	if n > MaxRowSize {
+		return 0, ErrRowTooLarge
+	}
+	return n, nil
+}
+
+// EncodeRowUnbounded encodes a row without the MaxRowSize limit, allocating a
+// buffer sized to the row. The table layer uses it to build a row that will be
+// split across overflow pages.
+func EncodeRowUnbounded(schema RowSchema, values []any, parentNulls []bool) ([]byte, error) {
+	buf := make([]byte, encodedRowSize(schema, values))
+	n, err := encodeRow(buf, schema, values, parentNulls)
+	if err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+// encodedRowSize returns an upper bound on the encoded row size. A value whose
+// type does not match its column is sized conservatively; encodeRow still
+// rejects it with ErrTypeMismatch before writing.
+func encodedRowSize(schema RowSchema, values []any) int {
+	leafBytes := (len(schema.Columns) + 7) / 8
+	parentBytes := (schema.ParentCount + 7) / 8
+	size := 4 + leafBytes + parentBytes
+	for i, v := range values {
+		if v == nil {
+			continue
+		}
+		switch schema.Columns[i] {
+		case TypeInt:
+			size += IntSize
+		case TypeBoolean:
+			size += BooleanSize
+		case TypeDouble:
+			size += DoubleSize
+		case TypeUUID:
+			size += UUIDSize
+		case TypeTimestampTZ:
+			size += TimestampTZSize
+		case TypeDate:
+			size += DateSize
+		case TypeTime:
+			size += TimeOfDaySize
+		case TypeVarchar:
+			if s, ok := v.(string); ok {
+				size += 2 + len(s)
+			}
+		case TypeJSONB:
+			if b, ok := v.([]byte); ok {
+				size += 2 + len(b)
+			}
+		default:
+			size += EnumSize
+		}
+	}
+	return size
+}
+
+// encodeRow is EncodeRow without the MaxRowSize limit.
+func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (int, error) {
 	colCount := len(schema.Columns)
 	if len(values) != colCount {
 		return 0, fmt.Errorf(
@@ -272,9 +339,6 @@ func EncodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			off += EnumSize
 		}
 
-		if off > MaxRowSize {
-			return 0, ErrRowTooLarge
-		}
 	}
 
 	return off, nil

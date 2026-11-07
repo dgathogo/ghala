@@ -35,6 +35,7 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 			tbl.ReadUnlock()
 			if root > 0 {
 				pages = append(pages, ids...)
+				pages = append(pages, tbl.OverflowPageIDs()...)
 			}
 		}
 		s.provider.mu.RUnlock()
@@ -73,6 +74,14 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 				}
 			}
 			tbl.ReadUnlock()
+			if !match {
+				for _, oid := range tbl.OverflowPageIDs() {
+					if oid == id {
+						match = true
+						break
+					}
+				}
+			}
 			if match {
 				img, err := tbl.PageImage(id)
 				if err != nil {

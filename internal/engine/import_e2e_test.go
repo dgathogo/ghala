@@ -206,7 +206,7 @@ func TestImport_InvalidSourceLeavesNoTable(t *testing.T) {
 	}
 }
 
-func TestImport_TooLargeRowLeavesNoTable(t *testing.T) {
+func TestImport_LargeRowUsesOverflow(t *testing.T) {
 	ctx := context.Background()
 	db, err := Open(filepath.Join(t.TempDir(), "import.db"))
 	if err != nil {
@@ -214,14 +214,18 @@ func TestImport_TooLargeRowLeavesNoTable(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	// A cell past the page row cap fails the load after the table has been
-	// registered, exercising the rollback path.
+	// A cell past the page row cap is stored across overflow pages rather than
+	// failing the load.
 	big := strings.Repeat("x", 9000)
 	query := `create table big from_text format:csv "id,blob\n1,` + big + `"`
-	if _, err := db.Exec(ctx, query); err == nil {
-		t.Fatal("expected an error loading an oversized row")
+	if _, err := db.Exec(ctx, query); err != nil {
+		t.Fatalf("import large row: %v", err)
 	}
-	if _, err := db.Query(ctx, `from big`); err == nil {
-		t.Error("table `big` must not exist after a failed import")
+	rows := importRows(t, ctx, db, `from big`)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if got, ok := rows[0][1].(string); !ok || got != big {
+		t.Errorf("blob did not round-trip (len %d, want %d)", len(got), len(big))
 	}
 }

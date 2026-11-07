@@ -347,8 +347,12 @@ func (db *Database) Close() error {
 				}
 			}
 			tbl.ReadUnlock()
+			overflowIDs := tbl.OverflowPageIDs()
 			if db.pool != nil {
 				for _, id := range heapIDs {
+					_ = db.pool.FlushPage(id)
+				}
+				for _, id := range overflowIDs {
 					_ = db.pool.FlushPage(id)
 				}
 			}

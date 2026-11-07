@@ -15,6 +15,10 @@ const (
 	// PageTypeBTreeInterior identifies a B+Tree interior index page.
 	PageTypeBTreeInterior uint16 = 3
 
+	// PageTypeOverflow identifies an overflow page holding a chunk of a large
+	// row payload. Overflow pages chain through the header's Next Page ID.
+	PageTypeOverflow uint16 = 4
+
 	// SlottedHeaderSize is the fixed size in bytes of a slotted page header.
 	SlottedHeaderSize = 24
 
@@ -72,7 +76,7 @@ func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
 		return nil, ErrInvalidPageSize
 	}
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior {
+		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow {
 		return nil, ErrInvalidPageType
 	}
 
@@ -94,7 +98,7 @@ func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
 
 	pageType := sp.PageType()
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior {
+		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow {
 		return nil, ErrInvalidPageType
 	}
 

@@ -360,7 +360,11 @@ func rowSchemaFor(meta []ColumnMeta) encoding.RowSchema {
 // contributes NULL leaves plus a parent-null flag, so parent-NULL vs leaf-NULL
 // survives the round trip.
 func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any, error) {
-	leafValues, parentNulls, err := encoding.DecodeRow(payload, schema)
+	full, err := t.loadPayload(payload)
+	if err != nil {
+		return nil, err
+	}
+	leafValues, parentNulls, err := encoding.DecodeRow(full, schema)
 	if err != nil {
 		return nil, err
 	}

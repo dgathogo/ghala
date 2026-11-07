@@ -93,6 +93,11 @@ func (db *Database) livePages() map[uint32]struct{} {
 			}
 		}
 		tbl.ReadUnlock()
+		// Overflow chains back large rows; they are live even though they are
+		// not part of the heap chain.
+		for _, id := range tbl.OverflowPageIDs() {
+			live[uint32(id)] = struct{}{}
+		}
 	}
 	return live
 }

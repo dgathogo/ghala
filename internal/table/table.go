@@ -122,7 +122,12 @@ type Table struct {
 	indexes     []IndexMeta
 	rootPageID  uint32
 	heapPageIDs []page.ID
-	indexTrees  map[string]*index.Tree
+	// overflowPageIDs tracks the pages backing large rows' overflow chains. It is
+	// appended on allocation and rebuilt on restore; stale entries (from a
+	// deleted or rewritten row) are harmless — they are flushed and treated as
+	// live, so the space is reclaimed only by a future freelist.
+	overflowPageIDs []page.ID
+	indexTrees      map[string]*index.Tree
 
 	// virtual marks a synthetic, non-durable table (information_schema views and
 	// test fixtures) whose rows are held in virtualRows rather than the heap

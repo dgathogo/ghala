@@ -93,12 +93,22 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 		return nil, touched, err
 	}
 	for _, payload := range payloads {
+		// A payload too large for a slot is split into an overflow chain; the
+		// chain's pages are framed alongside the heap pages that reference them.
+		slotPayload, overflowPages, serr := t.storePayload(payload)
+		if serr != nil {
+			_ = t.pool.UnpinPage(lastID, false)
+			return nil, touched, serr
+		}
+		for _, oid := range overflowPages {
+			mark(oid)
+		}
 		sp, err := page.WrapSlottedPage(f.Data())
 		if err != nil {
 			_ = t.pool.UnpinPage(lastID, false)
 			return nil, touched, err
 		}
-		slot, err := sp.Insert(payload)
+		slot, err := sp.Insert(slotPayload)
 		if err != nil {
 			if !errors.Is(err, page.ErrPageFull) {
 				_ = t.pool.UnpinPage(lastID, false)
@@ -134,7 +144,7 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 				_ = t.pool.UnpinPage(lastID, false)
 				return nil, touched, err
 			}
-			slot, err = sp.Insert(payload)
+			slot, err = sp.Insert(slotPayload)
 			if err != nil {
 				_ = t.pool.UnpinPage(lastID, false)
 				return nil, touched, err
@@ -368,5 +378,6 @@ func (t *Table) RestoreChain(rootID uint32) ([]page.ID, int, error) {
 		id = next
 	}
 	t.heapPageIDs = ids
+	t.rebuildOverflowPageIDs()
 	return ids, corrupt, nil
 }
