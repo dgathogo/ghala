@@ -1,6 +1,9 @@
 package sema
 
-import "github.com/dgathogo/zenithdb/internal/prql/ir"
+import (
+	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/ir"
+)
 
 // Env is a compilation environment: the `let` bindings visible to the
 // statements lowered against it. A caller driving a multi-statement script
@@ -13,6 +16,15 @@ import "github.com/dgathogo/zenithdb/internal/prql/ir"
 type Env struct {
 	scalars   map[string]ir.Expr
 	relations map[string]*ir.Pipeline
+	funcs     map[string]*userFunc
+}
+
+// userFunc is a user-defined function binding. The body is kept unresolved so
+// its free identifiers bind against the caller's scope at each call site (PRQL
+// functions are macros with late binding, not closures).
+type userFunc struct {
+	params []string
+	body   ast.Expr
 }
 
 // NewEnv returns an empty compilation environment.
@@ -20,6 +32,7 @@ func NewEnv() *Env {
 	return &Env{
 		scalars:   make(map[string]ir.Expr),
 		relations: make(map[string]*ir.Pipeline),
+		funcs:     make(map[string]*userFunc),
 	}
 }
 
@@ -39,6 +52,20 @@ func (e *Env) relation(name string) (*ir.Pipeline, bool) {
 	}
 	v, ok := e.relations[name]
 	return v, ok
+}
+
+// lookupUserFunc returns the user-defined function bound to name, if any.
+func (e *Env) lookupUserFunc(name string) (*userFunc, bool) {
+	if e == nil {
+		return nil, false
+	}
+	v, ok := e.funcs[name]
+	return v, ok
+}
+
+// bindFunc records a user-defined function binding.
+func (e *Env) bindFunc(name string, f *userFunc) {
+	e.funcs[name] = f
 }
 
 // bindScalar records a scalar binding.

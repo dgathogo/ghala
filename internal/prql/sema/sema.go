@@ -335,6 +335,14 @@ type scope struct {
 	// `on conflict … do update` assignment: it names the proposed row's
 	// columns, resolved to an ExcludedRef rather than a ColumnRef.
 	excludedCols []ir.Column
+
+	// params binds a user-defined function's parameters to their argument
+	// expressions while its body is being inlined. A parameter shadows a column
+	// and a `let` scalar of the same name.
+	params map[string]ir.Expr
+	// activeFuncs is the stack of user functions currently being inlined, used
+	// to reject recursion.
+	activeFuncs []string
 }
 
 // resolveCall resolves a transform call against the current scope, returning the
@@ -1241,6 +1249,52 @@ func columnSetOf(cols, prev []ir.Column) []ir.Column {
 	return out
 }
 
+// inlineFunc resolves a call to a user-defined function by substituting its
+// arguments for its parameters and resolving the body in the caller's scope.
+// The body is resolved in a child scope that keeps the caller's columns (late
+// binding) and adds the parameter bindings, so a parameter shadows a column of
+// the same name.
+func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Expr, error) {
+	for _, active := range s.activeFuncs {
+		if active == name {
+			return nil, fmt.Errorf(
+				"%w: recursive function %q",
+				ErrInvalidArgument, name,
+			)
+		}
+	}
+	if len(call.Args) != len(uf.params) {
+		return nil, fmt.Errorf(
+			"%w: function %q expects %d arguments, got %d",
+			ErrInvalidArgument, name, len(uf.params), len(call.Args),
+		)
+	}
+	args := make([]ir.Expr, len(call.Args))
+	for i, a := range call.Args {
+		if a.Name != "" {
+			return nil, unimplemented("named function arguments")
+		}
+		v, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
+	}
+
+	params := make(map[string]ir.Expr, len(s.params)+len(uf.params))
+	for k, v := range s.params {
+		params[k] = v
+	}
+	for i, p := range uf.params {
+		params[p] = args[i]
+	}
+
+	child := *s
+	child.params = params
+	child.activeFuncs = append(append([]string(nil), s.activeFuncs...), name)
+	return child.resolveExpr(uf.body)
+}
+
 func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
 	case *ast.LiteralExpr:
@@ -1250,6 +1304,10 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
 
 	case *ast.IdentExpr:
+		// A function parameter shadows everything else while its body is inlined.
+		if v, ok := s.params[ex.Name]; ok {
+			return v, nil
+		}
 		// A visible column shadows a `let` binding of the same name; only when
 		// no column matches does a bound scalar substitute.
 		if e, err := s.resolveColumn(ex.Name); err == nil {
@@ -1287,6 +1345,11 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveBinary(ex)
 
 	case *ast.CallExpr:
+		// A user-defined function is inlined at its call site before stdlib
+		// resolution, so a user function may shadow a stdlib name.
+		if uf, ok := s.env.lookupUserFunc(ex.Func); ok {
+			return s.inlineFunc(ex.Func, uf, ex)
+		}
 		fn, ok := lookupFunc(ex.Func)
 		if !ok {
 			return nil, unknownFunc(ex.Func)

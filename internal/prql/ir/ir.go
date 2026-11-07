@@ -578,6 +578,9 @@ type LetStmt struct {
 	// Relation reports whether the binding holds a relation (a pipeline/relation
 	// literal) rather than a scalar expression.
 	Relation bool
+	// Func reports whether the binding holds a user-defined function. Like a
+	// scalar or relation binding it is compile-time only and never executed.
+	Func bool
 }
 
 func (*LetStmt) statementNode() {}

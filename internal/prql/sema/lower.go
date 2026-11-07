@@ -119,6 +119,10 @@ func describeStmt(stmt ast.Statement) string {
 // (so it may reference earlier bindings, parameters, and enum members, but not
 // pipeline columns).
 func lowerLet(st *ast.LetStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+	if fn, ok := st.Value.(*ast.FuncExpr); ok {
+		return lowerFuncLet(st.Name, fn, env)
+	}
+
 	p, ok, err := relationValue(st.Value, provider, env)
 	if err != nil {
 		return nil, err
@@ -135,6 +139,36 @@ func lowerLet(st *ast.LetStmt, provider SchemaProvider, env *Env) (ir.Statement,
 	}
 	env.bindScalar(st.Name, v)
 	return &ir.LetStmt{Name: st.Name}, nil
+}
+
+// lowerFuncLet binds a user-defined function. The body is stored unresolved so
+// its free identifiers resolve against the caller's scope at each call site.
+// The first slice supports positional parameters only: defaults, named
+// arguments, and recursion are rejected.
+func lowerFuncLet(name string, fn *ast.FuncExpr, env *Env) (ir.Statement, error) {
+	if _, ok := lookupFunc(name); ok {
+		return nil, fmt.Errorf(
+			"%w: function %q shadows a standard library function",
+			ErrInvalidArgument, name,
+		)
+	}
+	params := make([]string, len(fn.Params))
+	seen := make(map[string]struct{}, len(fn.Params))
+	for i, p := range fn.Params {
+		if p.Default != nil {
+			return nil, unimplemented("function parameter defaults")
+		}
+		if _, dup := seen[p.Name]; dup {
+			return nil, fmt.Errorf(
+				"%w: duplicate parameter %q in function %q",
+				ErrInvalidArgument, p.Name, name,
+			)
+		}
+		seen[p.Name] = struct{}{}
+		params[i] = p.Name
+	}
+	env.bindFunc(name, &userFunc{params: params, body: fn.Body})
+	return &ir.LetStmt{Name: name, Func: true}, nil
 }
 
 // relationValue reports whether a `let` value is a relation, returning its
