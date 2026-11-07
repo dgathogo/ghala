@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -12,20 +13,21 @@ import (
 
 // WindowOperator computes window assignments. The child is fully buffered, then
 // each assignment produces one value per row: a scalar value, an aggregate
-// broadcast to every row (or a running value when Expanding), or an
+// (broadcast over the whole partition, or computed over a frame), or an
 // order-sensitive function (`row_number`, `first`, `last`, `lag`, `lead`,
 // `rank`, `rank_dense`) evaluated in input order.
 //
 // Order-sensitive functions read the input in its current order, so a preceding
 // `sort` establishes the window order. When Keys is non-empty the input is
 // partitioned by the key values and every function is computed per partition;
-// output row order is preserved. `rank`/`rank_dense` rank against Order.
+// output row order is preserved. `rank`/`rank_dense` rank against Order. Frame,
+// when non-nil, selects the rows each aggregate sees per row.
 type WindowOperator struct {
 	Child       Operator
 	Keys        []prql.Assignment
 	Assignments []prql.Assignment
 	Order       []prql.SortField
-	Expanding   bool
+	Frame       *prql.WindowFrame
 	Params      []any
 
 	specs  []windowSpec
@@ -49,7 +51,7 @@ func NewWindowOperator(
 	child Operator,
 	keys, assigns []prql.Assignment,
 	order []prql.SortField,
-	expanding bool,
+	frame *prql.WindowFrame,
 	params []any,
 ) (*WindowOperator, error) {
 	specs, err := windowSpecs(assigns)
@@ -65,7 +67,7 @@ func NewWindowOperator(
 		Keys:        keys,
 		Assignments: assigns,
 		Order:       order,
-		Expanding:   expanding,
+		Frame:       frame,
 		Params:      params,
 		specs:       specs,
 		schema:      schema,
@@ -277,28 +279,42 @@ func (op *WindowOperator) compute(spec windowSpec, evalCtx *EvalContext) ([]any,
 
 	case "agg":
 		for _, part := range op.parts {
-			acc := spec.newAcc()
-			for _, rowIdx := range part {
-				val := any(noArg)
-				if spec.arg != nil {
-					evalCtx.Tuple = op.rows[rowIdx]
-					v, err := Eval(spec.arg, evalCtx)
-					if err != nil {
+			switch {
+			case op.Frame == nil:
+				// Whole-partition aggregate: one pass, broadcast to every row.
+				acc := spec.newAcc()
+				for _, rowIdx := range part {
+					if err := op.addAgg(spec, acc, rowIdx, evalCtx); err != nil {
 						return nil, err
 					}
-					val = v
 				}
-				if err := acc.add(val); err != nil {
-					return nil, err
-				}
-				if op.Expanding {
-					col[rowIdx] = acc.result()
-				}
-			}
-			if !op.Expanding {
 				result := acc.result()
 				for _, rowIdx := range part {
 					col[rowIdx] = result
+				}
+			case op.isExpanding():
+				// Running aggregate: one pass, snapshot after each row.
+				acc := spec.newAcc()
+				for _, rowIdx := range part {
+					if err := op.addAgg(spec, acc, rowIdx, evalCtx); err != nil {
+						return nil, err
+					}
+					col[rowIdx] = acc.result()
+				}
+			default:
+				// General frame: recompute over the frame for each row.
+				for pos, rowIdx := range part {
+					frameRows, err := op.frameIndices(part, pos, evalCtx)
+					if err != nil {
+						return nil, err
+					}
+					acc := spec.newAcc()
+					for _, fr := range frameRows {
+						if err := op.addAgg(spec, acc, fr, evalCtx); err != nil {
+							return nil, err
+						}
+					}
+					col[rowIdx] = acc.result()
 				}
 			}
 		}
@@ -333,6 +349,102 @@ func (op *WindowOperator) compute(spec windowSpec, evalCtx *EvalContext) ([]any,
 		}
 	}
 	return col, nil
+}
+
+// addAgg feeds one row's value into an aggregate accumulator.
+func (op *WindowOperator) addAgg(spec windowSpec, acc aggAccumulator, rowIdx int, evalCtx *EvalContext) error {
+	val := any(noArg)
+	if spec.arg != nil {
+		evalCtx.Tuple = op.rows[rowIdx]
+		v, err := Eval(spec.arg, evalCtx)
+		if err != nil {
+			return err
+		}
+		val = v
+	}
+	return acc.add(val)
+}
+
+// isExpanding reports whether the frame is `rows:..0`, the running aggregate
+// the incremental one-pass path serves.
+func (op *WindowOperator) isExpanding() bool {
+	f := op.Frame
+	return f != nil && f.Kind == prql.FrameRows && f.Start == nil && f.End != nil && *f.End == 0
+}
+
+// frameIndices returns the row indices the frame includes for the row at
+// position pos within part.
+func (op *WindowOperator) frameIndices(part []int, pos int, evalCtx *EvalContext) ([]int, error) {
+	f := op.Frame
+	switch f.Kind {
+	case prql.FrameRows:
+		lo, hi := 0, len(part)-1
+		if f.Start != nil {
+			lo = pos + int(*f.Start)
+		}
+		if f.End != nil {
+			hi = pos + int(*f.End)
+		}
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= len(part) {
+			hi = len(part) - 1
+		}
+		if lo > hi {
+			return nil, nil
+		}
+		return part[lo : hi+1], nil
+
+	case prql.FrameRange:
+		cur, err := op.orderValue(part[pos], evalCtx)
+		if err != nil {
+			return nil, err
+		}
+		loVal := math.Inf(-1)
+		if f.Start != nil {
+			loVal = cur + *f.Start
+		}
+		hiVal := math.Inf(1)
+		if f.End != nil {
+			hiVal = cur + *f.End
+		}
+		var out []int
+		for _, rowIdx := range part {
+			v, err := op.orderValue(rowIdx, evalCtx)
+			if err != nil {
+				return nil, err
+			}
+			if v >= loVal && v <= hiVal {
+				out = append(out, rowIdx)
+			}
+		}
+		return out, nil
+
+	default:
+		return nil, fmt.Errorf("unknown window frame kind %d", f.Kind)
+	}
+}
+
+// orderValue evaluates the single order field for a row as a float, for range
+// frame arithmetic.
+func (op *WindowOperator) orderValue(rowIdx int, evalCtx *EvalContext) (float64, error) {
+	if len(op.Order) != 1 {
+		return 0, fmt.Errorf("range frame requires exactly one order field, got %d", len(op.Order))
+	}
+	evalCtx.Tuple = op.rows[rowIdx]
+	v, err := Eval(op.Order[0].Expr, evalCtx)
+	if err != nil {
+		return 0, err
+	}
+	switch n := v.(type) {
+	case int64:
+		return float64(n), nil
+	case float64:
+		return n, nil
+	default:
+		return 0, fmt.Errorf("range frame requires a numeric order value, got %T", v)
+	}
 }
 
 // orderKey encodes the row's Order key values into a comparable byte string.

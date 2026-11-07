@@ -186,7 +186,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 					return nil, errors.New("window transform requires at least one assignment")
 				}
 				win, err := NewWindowOperator(
-					currentOp, t.Keys, body.Assignments, body.Order, body.Expanding, params,
+					currentOp, t.Keys, body.Assignments, body.Order, body.Frame, params,
 				)
 				if err != nil {
 					return nil, err
@@ -201,7 +201,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("window transform requires at least one assignment")
 			}
-			win, err := NewWindowOperator(currentOp, nil, t.Assignments, t.Order, t.Expanding, params)
+			win, err := NewWindowOperator(currentOp, nil, t.Assignments, t.Order, t.Frame, params)
 			if err != nil {
 				return nil, err
 			}

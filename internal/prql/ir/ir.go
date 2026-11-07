@@ -193,13 +193,33 @@ type SetOp struct {
 //
 // A Window wrapped in a Group body is computed per partition. Order is the
 // ordering `rank`/`rank_dense` rank against, populated from the immediately
-// preceding `sort`. Expanding requests a running frame: each aggregate is
-// evaluated over the rows from the start of the partition through the current
-// row rather than broadcast over the whole partition.
+// preceding `sort`. Frame selects the rows an aggregate sees for each row; a
+// nil Frame broadcasts the aggregate over the whole partition.
 type Window struct {
 	Assignments []Assignment
 	Order       []SortField
-	Expanding   bool
+	Frame       *WindowFrame
+}
+
+// WindowFrameKind selects how a window frame's bounds are interpreted.
+type WindowFrameKind uint8
+
+const (
+	// FrameRows bounds the frame by row offsets relative to the current row.
+	FrameRows WindowFrameKind = iota
+	// FrameRange bounds the frame by order-value offsets relative to the
+	// current row's order value.
+	FrameRange
+)
+
+// WindowFrame selects the rows an aggregate sees for each row. A nil Start is
+// unbounded preceding; a nil End is unbounded following. Bounds are inclusive.
+// `expanding:true` is FrameRows with a nil Start and End 0; `rolling:n` is
+// FrameRows with Start -(n-1) and End 0.
+type WindowFrame struct {
+	Kind  WindowFrameKind
+	Start *float64
+	End   *float64
 }
 
 func (*Filter) transformNode()    {}

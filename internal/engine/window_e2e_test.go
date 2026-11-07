@@ -9,6 +9,54 @@ import (
 // Contract: window functions in `derive` compute over the whole relation end to
 // end through the query path.
 
+// TestWindowFrames_E2E confirms `rolling:` and `range:` frames compute the
+// aggregate over the selected rows end to end.
+func TestWindowFrames_E2E(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "window_frames.zdb")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table scores { id = int primary_key, score = int }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert scores [
+		{ id: 1, score: 10 }, { id: 2, score: 20 },
+		{ id: 3, score: 20 }, { id: 4, score: 30 }
+	]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	// rolling:2 = rows:-1..0: current plus previous row.
+	got := letQueryIDs(t, ctx, db,
+		`from scores | sort { id } | window rolling:2 (derive { s = sum score }) | select { s }`)
+	if want := []int64{10, 30, 40, 50}; !equalInt64s(got, want) {
+		t.Errorf("rolling:2 = %v, want %v", got, want)
+	}
+
+	// range:-2..0 over the sorted score: rows within 2 of the current value.
+	got = letQueryIDs(t, ctx, db,
+		`from scores | sort { score } | window range:-2..0 (derive { s = sum score }) | select { s }`)
+	if want := []int64{10, 40, 40, 30}; !equalInt64s(got, want) {
+		t.Errorf("range:-2..0 = %v, want %v", got, want)
+	}
+}
+
+func equalInt64s(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestWindow_E2E(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "window.zdb")

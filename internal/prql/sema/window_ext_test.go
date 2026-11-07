@@ -74,7 +74,8 @@ func TestLowerRankWithoutSort(t *testing.T) {
 	}
 }
 
-// TestLowerWindowExpanding confirms `window expanding:true` sets Expanding.
+// TestLowerWindowExpanding confirms `window expanding:true` lowers to the
+// `rows:..0` frame.
 func TestLowerWindowExpanding(t *testing.T) {
 	out := lowerInEnv(t, NewEnv(), windowProvider(),
 		`from users | window expanding:true (derive { running = sum age })`)
@@ -86,19 +87,94 @@ func TestLowerWindowExpanding(t *testing.T) {
 	if !ok {
 		t.Fatalf("transform = %T, want *ir.Window", trs[0])
 	}
-	if !win.Expanding {
-		t.Errorf("window.Expanding = false, want true")
+	if win.Frame == nil || win.Frame.Kind != ir.FrameRows ||
+		win.Frame.Start != nil || win.Frame.End == nil || *win.Frame.End != 0 {
+		t.Errorf("window.Frame = %+v, want rows:..0", win.Frame)
 	}
 }
 
-// TestLowerWindowFrameGated confirms unsupported frames are unimplemented.
-func TestLowerWindowFrameGated(t *testing.T) {
+// TestLowerWindowRowsFrame confirms `rows:` lowers to a row-offset frame.
+func TestLowerWindowRowsFrame(t *testing.T) {
+	out := lowerInEnv(t, NewEnv(), windowProvider(),
+		`from users | window rows:-2..0 (derive { running = sum age })`)
+	win := onlyWindow(t, out)
+	if win.Frame == nil || win.Frame.Kind != ir.FrameRows {
+		t.Fatalf("frame = %+v, want a rows frame", win.Frame)
+	}
+	if win.Frame.Start == nil || *win.Frame.Start != -2 || win.Frame.End == nil || *win.Frame.End != 0 {
+		t.Errorf("frame bounds = %+v, want -2..0", win.Frame)
+	}
+}
+
+// TestLowerWindowRolling confirms `rolling:n` lowers to rows:-(n-1)..0.
+func TestLowerWindowRolling(t *testing.T) {
+	out := lowerInEnv(t, NewEnv(), windowProvider(),
+		`from users | window rolling:3 (derive { running = sum age })`)
+	win := onlyWindow(t, out)
+	if win.Frame == nil || win.Frame.Kind != ir.FrameRows {
+		t.Fatalf("frame = %+v, want a rows frame", win.Frame)
+	}
+	if win.Frame.Start == nil || *win.Frame.Start != -2 || win.Frame.End == nil || *win.Frame.End != 0 {
+		t.Errorf("frame bounds = %+v, want -2..0", win.Frame)
+	}
+}
+
+// TestLowerWindowRangeFrame confirms `range:` lowers to a value-offset frame and
+// requires exactly one preceding sort field.
+func TestLowerWindowRangeFrame(t *testing.T) {
+	out := lowerInEnv(t, NewEnv(), windowProvider(),
+		`from users | sort { age } | window range:-2..0 (derive { running = sum age })`)
+	trs := pipelineTransforms(t, out)
+	var win *ir.Window
+	for _, tr := range trs {
+		if w, ok := tr.(*ir.Window); ok {
+			win = w
+		}
+	}
+	if win == nil {
+		t.Fatal("no window transform")
+	}
+	if win.Frame == nil || win.Frame.Kind != ir.FrameRange {
+		t.Fatalf("frame = %+v, want a range frame", win.Frame)
+	}
+	if win.Frame.Start == nil || *win.Frame.Start != -2 || win.Frame.End == nil || *win.Frame.End != 0 {
+		t.Errorf("frame bounds = %+v, want -2..0", win.Frame)
+	}
+}
+
+func TestLowerWindowRangeRequiresSort(t *testing.T) {
 	stmt, err := parser.ParseStatement(
-		`from users | window rows:1 (derive { running = sum age })`)
+		`from users | window range:-2..0 (derive { running = sum age })`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := LowerStatement(stmt, windowProvider()); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("err = %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestLowerWindowUnknownFrame confirms an unknown frame is unimplemented.
+func TestLowerWindowUnknownFrame(t *testing.T) {
+	stmt, err := parser.ParseStatement(
+		`from users | window foo:1 (derive { running = sum age })`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	if _, err := LowerStatement(stmt, windowProvider()); !errors.Is(err, ErrUnimplemented) {
 		t.Errorf("err = %v, want ErrUnimplemented", err)
 	}
+}
+
+// onlyWindow returns the single window transform in a lowered pipeline.
+func onlyWindow(t *testing.T, out ir.Statement) *ir.Window {
+	t.Helper()
+	trs := pipelineTransforms(t, out)
+	if len(trs) != 1 {
+		t.Fatalf("transforms = %d, want 1", len(trs))
+	}
+	win, ok := trs[0].(*ir.Window)
+	if !ok {
+		t.Fatalf("transform = %T, want *ir.Window", trs[0])
+	}
+	return win
 }

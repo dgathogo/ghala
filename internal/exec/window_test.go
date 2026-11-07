@@ -119,7 +119,7 @@ func TestWindow_OperatorLifecycle(t *testing.T) {
 		nil,
 		[]prql.Assignment{{Name: "rn", Value: &prql.Call{Func: "std.row_number"}}},
 		nil,
-		false,
+		nil,
 		nil,
 	)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestWindow_CompileErrors(t *testing.T) {
 	for name, assigns := range cases {
 		t.Run(name, func(t *testing.T) {
 			scan := NewTableScanOperator("users", tbl)
-			if _, err := NewWindowOperator(scan, nil, assigns, nil, false, nil); err == nil {
+			if _, err := NewWindowOperator(scan, nil, assigns, nil, nil, nil); err == nil {
 				t.Error("expected an error")
 			}
 		})

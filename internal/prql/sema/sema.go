@@ -126,6 +126,12 @@ func attachWindowOrder(transforms []ir.Transform) error {
 	if windowNeedsOrder(win.Assignments) && len(win.Order) == 0 {
 		return fmt.Errorf("%w: rank requires a preceding `sort`", ErrInvalidArgument)
 	}
+	if win.Frame != nil && win.Frame.Kind == ir.FrameRange && len(win.Order) != 1 {
+		return fmt.Errorf(
+			"%w: a `range` window frame requires exactly one preceding `sort` field",
+			ErrInvalidArgument,
+		)
+	}
 	return nil
 }
 
@@ -662,12 +668,18 @@ func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 	}
 }
 
-// resolveWindow lowers the `window` transform. The first slice supports only
-// `window expanding:true (derive { … })`: a running (expanding) frame over the
-// input in its current order. Other frames (`rows:`, `range:`, `rolling:`) are
-// gated as unimplemented.
+// resolveWindow lowers the `window` transform. A frame (`rows:`, `range:`,
+// `rolling:`, or `expanding:`) selects the rows each aggregate sees; without a
+// frame the aggregate is broadcast over the whole partition.
 func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) {
-	expanding := false
+	var frame *ir.WindowFrame
+	setFrame := func(f *ir.WindowFrame) error {
+		if frame != nil {
+			return fmt.Errorf("%w: `window` takes one frame", ErrInvalidArgument)
+		}
+		frame = f
+		return nil
+	}
 	var bodyArg *ast.CallArg
 	for i := range call.Args {
 		a := &call.Args[i]
@@ -682,7 +694,47 @@ func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) 
 			if !ok || lit.Value != "true" {
 				return nil, nil, fmt.Errorf("%w: `window expanding:` takes true", ErrInvalidArgument)
 			}
-			expanding = true
+			zero := 0.0
+			if err := setFrame(&ir.WindowFrame{Kind: ir.FrameRows, End: &zero}); err != nil {
+				return nil, nil, err
+			}
+		case "rolling":
+			n, err := frameInt(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+			if n < 1 {
+				return nil, nil, fmt.Errorf("%w: `window rolling:` takes a positive integer", ErrInvalidArgument)
+			}
+			start := float64(-(n - 1))
+			zero := 0.0
+			if err := setFrame(&ir.WindowFrame{Kind: ir.FrameRows, Start: &start, End: &zero}); err != nil {
+				return nil, nil, err
+			}
+		case "rows", "range":
+			rng, ok := a.Value.(*ast.RangeExpr)
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: `window %s:` takes a range", ErrInvalidArgument, a.Name)
+			}
+			start, end, err := frameBounds(rng)
+			if err != nil {
+				return nil, nil, err
+			}
+			kind := ir.FrameRows
+			if a.Name == "range" {
+				kind = ir.FrameRange
+			}
+			if kind == ir.FrameRows {
+				if err := requireIntegral(start); err != nil {
+					return nil, nil, err
+				}
+				if err := requireIntegral(end); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := setFrame(&ir.WindowFrame{Kind: kind, Start: start, End: end}); err != nil {
+				return nil, nil, err
+			}
 		default:
 			return nil, nil, unimplemented("window frame " + a.Name)
 		}
@@ -706,8 +758,91 @@ func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if !ok {
 		return nil, nil, unimplemented("`window` body without a window function")
 	}
-	win.Expanding = expanding
+	win.Frame = frame
 	return win, bodyScope, nil
+}
+
+// frameInt resolves a single integer literal, used by `rolling:`.
+func frameInt(e ast.Expr) (int64, error) {
+	lit, ok := e.(*ast.LiteralExpr)
+	if !ok {
+		return 0, fmt.Errorf("%w: window frame bound must be an integer", ErrInvalidArgument)
+	}
+	v, err := literal(lit)
+	if err != nil {
+		return 0, err
+	}
+	l, ok := v.(*ir.Literal)
+	if !ok || l.Type != ir.TypeInt {
+		return 0, fmt.Errorf("%w: window frame bound must be an integer", ErrInvalidArgument)
+	}
+	n, _ := l.Value.(int64)
+	return n, nil
+}
+
+// frameBounds resolves a `rows:`/`range:` range literal to numeric offsets. A
+// nil bound is unbounded on that side.
+func frameBounds(rng *ast.RangeExpr) (*float64, *float64, error) {
+	start, err := frameBound(rng.Start)
+	if err != nil {
+		return nil, nil, err
+	}
+	end, err := frameBound(rng.End)
+	if err != nil {
+		return nil, nil, err
+	}
+	if start == nil && end == nil {
+		return nil, nil, fmt.Errorf("%w: window frame must have a start or an end", ErrInvalidArgument)
+	}
+	return start, end, nil
+}
+
+// frameBound resolves one numeric frame bound, accepting a leading unary minus.
+func frameBound(e ast.Expr) (*float64, error) {
+	if e == nil {
+		return nil, nil
+	}
+	neg := false
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.TokenMinus {
+		neg = true
+		e = u.Expr
+	}
+	lit, ok := e.(*ast.LiteralExpr)
+	if !ok {
+		return nil, fmt.Errorf("%w: window frame bound must be a number", ErrInvalidArgument)
+	}
+	v, err := literal(lit)
+	if err != nil {
+		return nil, err
+	}
+	l, ok := v.(*ir.Literal)
+	if !ok {
+		return nil, fmt.Errorf("%w: window frame bound must be a number", ErrInvalidArgument)
+	}
+	var f float64
+	switch n := l.Value.(type) {
+	case int64:
+		f = float64(n)
+	case float64:
+		f = n
+	default:
+		return nil, fmt.Errorf("%w: window frame bound must be a number", ErrInvalidArgument)
+	}
+	if neg {
+		f = -f
+	}
+	return &f, nil
+}
+
+// requireIntegral rejects a fractional `rows` frame bound.
+func requireIntegral(f *float64) error {
+	if f == nil {
+		return nil
+	}
+	if *f != float64(int64(*f)) {
+		return fmt.Errorf("%w: `rows` frame bounds must be integers", ErrInvalidArgument)
+	}
+	return nil
 }
 
 func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {

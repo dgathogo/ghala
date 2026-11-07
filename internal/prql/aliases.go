@@ -82,6 +82,17 @@ type (
 	Window    = ir.Window
 )
 
+// Window frame types re-exported from ir.
+type (
+	WindowFrame     = ir.WindowFrame
+	WindowFrameKind = ir.WindowFrameKind
+)
+
+const (
+	FrameRows  = ir.FrameRows
+	FrameRange = ir.FrameRange
+)
+
 // IR abstract types and constants re-exported from ir.
 type Type = ir.Type
 

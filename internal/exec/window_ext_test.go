@@ -102,6 +102,72 @@ func TestWindow_Rank(t *testing.T) {
 	}
 }
 
+// TestWindow_RowsFrame confirms a `rows:` frame selects a sliding row window.
+func TestWindow_RowsFrame(t *testing.T) {
+	cat := newTieProvider(t)
+	cases := []struct {
+		name  string
+		frame string
+		want  []int64
+	}{
+		// scores in id order: 10, 20, 20, 30.
+		{"preceding", "rows:-1..0", []int64{10, 30, 40, 50}},
+		{"following", "rows:0..1", []int64{30, 40, 50, 30}},
+		{"centered", "rows:-1..1", []int64{30, 50, 70, 50}},
+		{"rolling", "rolling:2", []int64{10, 30, 40, 50}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := mustPlan(
+				t,
+				`from scores | sort { id } | window `+tc.frame+` (derive { s = sum score })`,
+				cat, nil, nil,
+			)
+			rows := drainPlan(t, plan)
+			if len(rows) != 4 {
+				t.Fatalf("got %d rows, want 4", len(rows))
+			}
+			for i, r := range rows {
+				if r.Values[2] != tc.want[i] {
+					t.Errorf("row %d sum = %v, want %d", i, r.Values[2], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestWindow_RangeFrame confirms a `range:` frame selects rows by order value.
+func TestWindow_RangeFrame(t *testing.T) {
+	cat := newTieProvider(t)
+	cases := []struct {
+		name  string
+		frame string
+		want  []int64
+	}{
+		// sorted scores: 10, 20, 20, 30.
+		{"narrow", "range:-2..0", []int64{10, 40, 40, 30}},
+		{"wide", "range:-10..0", []int64{10, 50, 50, 70}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := mustPlan(
+				t,
+				`from scores | sort { score } | window `+tc.frame+` (derive { s = sum score })`,
+				cat, nil, nil,
+			)
+			rows := drainPlan(t, plan)
+			if len(rows) != 4 {
+				t.Fatalf("got %d rows, want 4", len(rows))
+			}
+			for i, r := range rows {
+				if r.Values[2] != tc.want[i] {
+					t.Errorf("row %d sum = %v, want %d", i, r.Values[2], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 // TestWindow_Expanding confirms `window expanding:true` produces a running
 // aggregate.
 func TestWindow_Expanding(t *testing.T) {
