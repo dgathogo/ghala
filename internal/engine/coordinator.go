@@ -250,7 +250,7 @@ func (db *Database) ExecStatements(
 func isDDLStatement(stmt prql.Statement) bool {
 	switch stmt.(type) {
 	case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
-		*prql.CreateIndexStmt, *prql.DropStmt, *prql.ImportTableStmt:
+		*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt, *prql.ImportTableStmt:
 		return true
 	}
 	return false
@@ -408,6 +408,10 @@ func (db *Database) executeSingleStmt(
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
+		if s.Drop != "" {
+			return db.executeAlterDropColumn(s, txID)
+		}
+
 		alterDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		alterDDL.Provider = db.provider
 		alterDDL.NextPageID = db.allocateUserPage
@@ -416,15 +420,6 @@ func (db *Database) executeSingleStmt(
 		}
 		if db.fm != nil {
 			_ = db.cat.Save(db.fm)
-		}
-		// A dropped column is removed from the live table's schema and metadata.
-		// The table is empty (the executor rejects a non-empty drop), so no row
-		// still carries the column's bytes.
-		if s.Drop != "" {
-			if phys, perr := db.provider.GetPhysical(s.Table); perr == nil {
-				phys.DropColumn(s.Drop)
-			}
-			return 0, nil
 		}
 		// Reflect the new column in the live table so inserts and reads see it.
 		// Existing rows were written with the shorter schema and read NULL for

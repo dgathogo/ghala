@@ -111,62 +111,11 @@ func (c *Catalog) DropColumn(tableID uint32, name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.IsSystemTable(tableID) {
-		return ErrSystemTableLocked
-	}
-	tbl := c.tableByIDLocked(tableID)
-	if tbl == nil {
-		return ErrTableNotFound
-	}
-
-	idx := -1
-	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
-		if strings.EqualFold(c.columnNameLocked(&c.columns[i]), name) {
-			idx = int(i)
-			break
-		}
-	}
-	if idx < 0 {
-		return fmt.Errorf("%w: %q", ErrColumnNotFound, name)
+	idx, err := c.validateDropColumnLocked(tableID, name)
+	if err != nil {
+		return err
 	}
 	col := c.columns[idx]
-	if col.IsPrimary || col.IsUnique || col.IsAutoIncrement {
-		return fmt.Errorf("%w: %q is a key, unique, or identity column", ErrInvalidColumnDrop, name)
-	}
-	if _, isComposite := c.getCompositeTypeLocked(col.TypeID); isComposite {
-		return fmt.Errorf("%w: %q is a composite column", ErrInvalidColumnDrop, name)
-	}
-	if col.ForeignKey != nil {
-		return fmt.Errorf("%w: %q has a foreign key", ErrInvalidColumnDrop, name)
-	}
-	tableName := c.tableNameLocked(tableID)
-	for i := range c.columns {
-		fk := c.columns[i].ForeignKey
-		if fk == nil || !strings.EqualFold(fk.RefTable, tableName) {
-			continue
-		}
-		if strings.EqualFold(fk.RefColumn, name) {
-			return fmt.Errorf("%w: %q is referenced by a foreign key", ErrInvalidColumnDrop, name)
-		}
-	}
-	for i := range c.indexes {
-		idx := &c.indexes[i]
-		if idx.TableID != tableID {
-			continue
-		}
-		end := int64(idx.ColumnOffset) + int64(idx.ColumnLen)
-		if idx.ColumnLen == 0 || end > int64(len(c.arena)) {
-			continue
-		}
-		for _, ic := range strings.Split(string(c.arena[idx.ColumnOffset:end]), indexColumnSep) {
-			if strings.EqualFold(ic, name) {
-				return fmt.Errorf(
-					"%w: %q is part of index %q",
-					ErrInvalidColumnDrop, name, c.arenaName(idx.NameOffset, idx.NameLen),
-				)
-			}
-		}
-	}
 
 	// Remove the logical column from the flat array and its physical leaves.
 	c.columns = append(c.columns[:idx], c.columns[idx+1:]...)
@@ -178,6 +127,104 @@ func (c *Catalog) DropColumn(tableID uint32, name string) error {
 		kept = append(kept, l)
 	}
 	c.leaves = kept
+	c.recomputeColumnBoundsLocked()
+	c.BumpEpochLocked()
+	return nil
+}
+
+// ValidateDropColumn reports whether the named column can be dropped and
+// returns its absolute index in the catalog's flat column array, without
+// mutating anything. The engine uses it to locate the column in the live
+// table's schema before rewriting rows.
+func (c *Catalog) ValidateDropColumn(tableID uint32, name string) (int, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.validateDropColumnLocked(tableID, name)
+}
+
+// validateDropColumnLocked performs DropColumn's checks and returns the column's
+// absolute index. Callers hold c.mu (read or write).
+func (c *Catalog) validateDropColumnLocked(tableID uint32, name string) (int, error) {
+	if c.IsSystemTable(tableID) {
+		return -1, ErrSystemTableLocked
+	}
+	tbl := c.tableByIDLocked(tableID)
+	if tbl == nil {
+		return -1, ErrTableNotFound
+	}
+
+	idx := -1
+	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+		if strings.EqualFold(c.columnNameLocked(&c.columns[i]), name) {
+			idx = int(i)
+			break
+		}
+	}
+	if idx < 0 {
+		return -1, fmt.Errorf("%w: %q", ErrColumnNotFound, name)
+	}
+	col := c.columns[idx]
+	if col.IsPrimary || col.IsUnique || col.IsAutoIncrement {
+		return -1, fmt.Errorf("%w: %q is a key, unique, or identity column", ErrInvalidColumnDrop, name)
+	}
+	if _, isComposite := c.getCompositeTypeLocked(col.TypeID); isComposite {
+		return -1, fmt.Errorf("%w: %q is a composite column", ErrInvalidColumnDrop, name)
+	}
+	if col.ForeignKey != nil {
+		return -1, fmt.Errorf("%w: %q has a foreign key", ErrInvalidColumnDrop, name)
+	}
+	tableName := c.tableNameLocked(tableID)
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk == nil || !strings.EqualFold(fk.RefTable, tableName) {
+			continue
+		}
+		if strings.EqualFold(fk.RefColumn, name) {
+			return -1, fmt.Errorf("%w: %q is referenced by a foreign key", ErrInvalidColumnDrop, name)
+		}
+	}
+	for i := range c.indexes {
+		ix := &c.indexes[i]
+		if ix.TableID != tableID {
+			continue
+		}
+		end := int64(ix.ColumnOffset) + int64(ix.ColumnLen)
+		if ix.ColumnLen == 0 || end > int64(len(c.arena)) {
+			continue
+		}
+		for _, ic := range strings.Split(string(c.arena[ix.ColumnOffset:end]), indexColumnSep) {
+			if strings.EqualFold(ic, name) {
+				return -1, fmt.Errorf(
+					"%w: %q is part of index %q",
+					ErrInvalidColumnDrop, name, c.arenaName(ix.NameOffset, ix.NameLen),
+				)
+			}
+		}
+	}
+	return idx, nil
+}
+
+// RestoreColumn re-inserts a previously dropped column at its original index in
+// the catalog's flat column array. It is the undo half of a failed DROP COLUMN:
+// AddColumn appends and renumbers, which would change the surviving columns'
+// order. Only scalar columns can be restored, matching DropColumn's rejection of
+// composite columns.
+func (c *Catalog) RestoreColumn(tableID uint32, idx int, col ColumnSchema) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.IsSystemTable(tableID) {
+		return ErrSystemTableLocked
+	}
+	if c.tableByIDLocked(tableID) == nil {
+		return ErrTableNotFound
+	}
+	if idx < 0 || idx > len(c.columns) {
+		return fmt.Errorf("%w: column index %d out of range", ErrInvalidColumnDrop, idx)
+	}
+	c.columns = append(c.columns, ColumnSchema{})
+	copy(c.columns[idx+1:], c.columns[idx:])
+	c.columns[idx] = col
 	c.recomputeColumnBoundsLocked()
 	c.BumpEpochLocked()
 	return nil

@@ -26,14 +26,22 @@ var ErrConstraintViolation = errors.New("zenithdb: constraint violation")
 // flag so parent-NULL vs leaf-NULL survives the round trip. Enum columns given
 // as strings are converted to declaration-order enum values.
 func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
+	return serializeRowWithMeta(tbl.columnMeta, vals)
+}
+
+// serializeRowWithMeta encodes vals against an explicit column-metadata slice.
+// It is the shared implementation behind SerializeRow and the row rewrite that
+// ALTER TABLE DROP COLUMN performs: the rewrite encodes against the shorter
+// post-drop schema while the live table still carries the old one.
+func serializeRowWithMeta(meta []ColumnMeta, vals []any) ([]byte, error) {
 	// Preallocate exact physical capacity: composites expand to one leaf per
 	// declared field, scalars contribute one leaf each. SerializeRow runs per
 	// row on insert/update/delete, so per-row growth reallocations add up.
 	leafCap := len(vals)
 	parentCap := 0
-	if len(tbl.columnMeta) == len(vals) {
+	if len(meta) == len(vals) {
 		leafCap = 0
-		for _, cm := range tbl.columnMeta {
+		for _, cm := range meta {
 			if len(cm.CompositeFields) > 0 {
 				leafCap += len(cm.CompositeFields)
 				parentCap++
@@ -49,12 +57,12 @@ func SerializeRow(tbl *Table, vals []any) ([]byte, error) {
 		parentNulls = make([]bool, 0, parentCap)
 	}
 
-	if len(tbl.columnMeta) == len(vals) {
+	if len(meta) == len(vals) {
 		for i, val := range vals {
-			if i >= len(tbl.columnMeta) {
+			if i >= len(meta) {
 				break
 			}
-			cm := tbl.columnMeta[i]
+			cm := meta[i]
 
 			// Composite columns flatten into one physical leaf per declared field,
 			// in declaration order. A NULL parent contributes NULL leaves plus a
@@ -195,6 +203,89 @@ func (t *Table) undoRowsLocked(entries []RowUndo) error {
 		}
 	}
 	return nil
+}
+
+// RewriteRows re-encodes every live row against the table's schema with the
+// column at dropIdx removed. It is the storage half of ALTER TABLE DROP COLUMN:
+// the live schema is left untouched so the caller can frame the rewritten pages
+// and only then drop the column from the table and catalog. Rows only shrink, so
+// each slot is updated in place and its RowID stays valid.
+//
+// It returns the heap pages it touched (for WAL framing) and undo entries that
+// restore the prior payloads, so a failed DDL can revert the rewrite. The write
+// lock is taken internally; callers never lock.
+func (t *Table) RewriteRows(dropIdx int) ([]page.ID, []RowUndo, error) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+
+	if t.virtual {
+		return nil, nil, errors.New("zenithdb: RewriteRows requires a physical table")
+	}
+	if t.pool == nil {
+		return nil, nil, ErrNoPool
+	}
+	if dropIdx < 0 || dropIdx >= len(t.columnMeta) {
+		return nil, nil, fmt.Errorf("zenithdb: column index %d out of range", dropIdx)
+	}
+
+	newMeta := make([]ColumnMeta, 0, len(t.columnMeta)-1)
+	newMeta = append(newMeta, t.columnMeta[:dropIdx]...)
+	newMeta = append(newMeta, t.columnMeta[dropIdx+1:]...)
+	oldSchema := t.rowSchema()
+
+	ids := append([]page.ID(nil), t.heapPageIDs...)
+	var touched []page.ID
+	var undo []RowUndo
+	for _, id := range ids {
+		f, err := t.pool.FetchPage(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		sp, err := page.WrapSlottedPage(f.Data())
+		if err != nil {
+			_ = t.pool.UnpinPage(id, false)
+			return nil, nil, err
+		}
+		count := sp.SlotCount()
+		changed := false
+		for slot := range count {
+			payload, err := sp.Get(slot)
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			if err != nil {
+				_ = t.pool.UnpinPage(id, false)
+				return nil, nil, err
+			}
+			oldVals, err := t.decodePayload(payload, oldSchema)
+			if err != nil {
+				_ = t.pool.UnpinPage(id, false)
+				return nil, nil, err
+			}
+			newVals := make([]any, 0, len(oldVals)-1)
+			newVals = append(newVals, oldVals[:dropIdx]...)
+			newVals = append(newVals, oldVals[dropIdx+1:]...)
+			newPayload, err := serializeRowWithMeta(newMeta, newVals)
+			if err != nil {
+				_ = t.pool.UnpinPage(id, false)
+				return nil, nil, err
+			}
+			prior := append([]byte(nil), payload...)
+			if err := sp.Update(slot, newPayload); err != nil {
+				_ = t.pool.UnpinPage(id, false)
+				return nil, nil, err
+			}
+			undo = append(undo, RowUndo{RowID: page.NewRowID(id, slot), Payload: prior})
+			changed = true
+		}
+		if changed {
+			touched = append(touched, id)
+		}
+		if err := t.pool.UnpinPage(id, changed); err != nil {
+			return nil, nil, err
+		}
+	}
+	return touched, undo, nil
 }
 
 // RebuildIndexes refills every live index tree from the table's current rows.

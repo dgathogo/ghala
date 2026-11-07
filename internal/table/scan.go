@@ -333,9 +333,16 @@ func (t *Table) DecodePayload(payload []byte) ([]any, error) {
 // rowSchema builds the flattened physical decode schema for the table: composite
 // columns expand into one leaf per declared field, mirroring the encoder.
 func (t *Table) rowSchema() encoding.RowSchema {
+	return rowSchemaFor(t.columnMeta)
+}
+
+// rowSchemaFor builds the flattened physical decode schema for an explicit
+// column-metadata slice, mirroring rowSchema. The row rewrite uses it to decode
+// against the pre-drop schema and encode against the post-drop schema.
+func rowSchemaFor(meta []ColumnMeta) encoding.RowSchema {
 	var leafTypes []encoding.TypeID
 	parentCount := 0
-	for _, cm := range t.columnMeta {
+	for _, cm := range meta {
 		if len(cm.CompositeFields) > 0 {
 			for _, f := range cm.CompositeFields {
 				leafTypes = append(leafTypes, f.TypeID)

@@ -380,9 +380,10 @@ func (e *DDLExecutor) executeAlterTable(stmt *prql.AlterTableStmt) error {
 	return nil
 }
 
-// executeDropColumn removes a column from an empty table. A non-empty table's
-// rows still carry the column's bytes, so dropping from it needs a row rewrite
-// (not yet implemented) and is rejected.
+// executeDropColumn removes a column from an empty table. The engine routes
+// ALTER TABLE DROP COLUMN through its own executor, which rewrites a populated
+// table's rows; this path stays as a guard for direct DDLExecutor use, where a
+// non-empty table's rows would still carry the column's bytes.
 func (e *DDLExecutor) executeDropColumn(table string, tableID uint32, name string) error {
 	if e.tableHasRows(table) {
 		return fmt.Errorf(

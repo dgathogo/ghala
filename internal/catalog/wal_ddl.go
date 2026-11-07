@@ -18,6 +18,23 @@ import (
 // All frames precede the commit mark, so recovery either applies the whole
 // statement or none of it.
 func (c *Catalog) LogPagesDDL(w *wal.Writer, io storage.IO, txID uint32, pageIDs ...uint32) error {
+	return c.LogPagesDDLWithCommit(w, io, txID, func(w *wal.Writer, txID uint32) error {
+		return w.Commit(txID)
+	}, pageIDs...)
+}
+
+// LogPagesDDLWithCommit is LogPagesDDL with an injectable commit step. The
+// engine uses it when a statement also frames data pages: those frames are
+// appended first, then this method appends the catalog frames, and the single
+// commit mark covers both. The injected commit is the engine's commitWAL hook,
+// so tests can exercise a failed commit.
+func (c *Catalog) LogPagesDDLWithCommit(
+	w *wal.Writer,
+	io storage.IO,
+	txID uint32,
+	commit func(*wal.Writer, uint32) error,
+	pageIDs ...uint32,
+) error {
 	pages, err := c.SerializePages()
 	if err != nil {
 		return err
@@ -32,7 +49,7 @@ func (c *Catalog) LogPagesDDL(w *wal.Writer, io storage.IO, txID uint32, pageIDs
 		p.SetPageLSN(lsn)
 	}
 
-	if err := w.Commit(txID); err != nil {
+	if err := commit(w, txID); err != nil {
 		return err
 	}
 
