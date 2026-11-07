@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -152,6 +153,51 @@ func TestCheckConstraint_MultipleChecksAreAnded(t *testing.T) {
 	} {
 		if _, err := db.Exec(ctx, stmt); !errors.Is(err, ErrConstraintViolation) {
 			t.Errorf("%s err = %v, want ErrConstraintViolation", stmt, err)
+		}
+	}
+}
+
+func TestCheckConstraint_ComplexBooleanLogic(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "check_bool.zdb")
+	ctx := context.Background()
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// A single check may carry arbitrary boolean logic: `&&` binds tighter
+	// than `||`, and parentheses override it.
+	if _, err := db.Exec(ctx, `create table t {
+		id = int primary_key,
+		age = int check (age > 18 && parent_agreement == true) || age > 21,
+		parent_agreement = bool
+	}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	cases := []struct {
+		id    int
+		age   int
+		agree bool
+		ok    bool
+	}{
+		{1, 20, true, true},   // 20 > 18 && agreed
+		{2, 20, false, false}, // neither branch
+		{3, 22, false, true},  // 22 > 21
+		{4, 17, true, false},  // too young
+	}
+	for _, tc := range cases {
+		stmt := fmt.Sprintf(
+			`insert t [ { id: %d, age: %d, parent_agreement: %t } ]`,
+			tc.id, tc.age, tc.agree,
+		)
+		err := func() error { _, e := db.Exec(ctx, stmt); return e }()
+		if tc.ok && err != nil {
+			t.Errorf("case %+v: unexpected error %v", tc, err)
+		}
+		if !tc.ok && !errors.Is(err, ErrConstraintViolation) {
+			t.Errorf("case %+v: err = %v, want ErrConstraintViolation", tc, err)
 		}
 	}
 }
