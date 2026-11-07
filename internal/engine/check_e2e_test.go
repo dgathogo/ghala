@@ -176,22 +176,32 @@ func TestCheckConstraint_ComplexBooleanLogic(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
+	// agree is nil for a NULL parent_agreement, exercising three-valued logic.
+	trueVal, falseVal := true, false
 	cases := []struct {
 		id    int
 		age   int
-		agree bool
+		agree *bool
 		ok    bool
 	}{
-		{1, 20, true, true},   // 20 > 18 && agreed
-		{2, 20, false, false}, // neither branch
-		{3, 22, false, true},  // 22 > 21
-		{4, 17, true, false},  // too young
+		{1, 20, &trueVal, true},   // 20 > 18 && agreed
+		{2, 20, &falseVal, false}, // neither branch
+		{3, 22, &falseVal, true},  // 22 > 21
+		{4, 17, &trueVal, false},  // too young
+		{5, 22, nil, true},        // unknown || true = true
+		{6, 20, nil, true},        // unknown || false = unknown -> passes
+		{7, 17, nil, false},       // false || false = false
 	}
 	for _, tc := range cases {
-		stmt := fmt.Sprintf(
-			`insert t [ { id: %d, age: %d, parent_agreement: %t } ]`,
-			tc.id, tc.age, tc.agree,
-		)
+		var stmt string
+		if tc.agree == nil {
+			stmt = fmt.Sprintf(`insert t [ { id: %d, age: %d } ]`, tc.id, tc.age)
+		} else {
+			stmt = fmt.Sprintf(
+				`insert t [ { id: %d, age: %d, parent_agreement: %t } ]`,
+				tc.id, tc.age, *tc.agree,
+			)
+		}
 		err := func() error { _, e := db.Exec(ctx, stmt); return e }()
 		if tc.ok && err != nil {
 			t.Errorf("case %+v: unexpected error %v", tc, err)

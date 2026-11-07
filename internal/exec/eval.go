@@ -569,6 +569,10 @@ func evalUnary(op token.Type, val any) (any, error) {
 			return nil, fmt.Errorf("cannot apply '-' to %T", val)
 		}
 	case token.TokenNot:
+		if val == nil {
+			// NOT unknown is unknown (SQL three-valued logic).
+			return nil, nil
+		}
 		b, ok := val.(bool)
 		if !ok {
 			return nil, fmt.Errorf("cannot apply 'not' to %T", val)
@@ -577,6 +581,48 @@ func evalUnary(op token.Type, val any) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown unary operator %v", op)
 	}
+}
+
+// evalAnd implements SQL three-valued AND: false dominates, true && unknown is
+// unknown, and unknown && unknown is unknown. A non-nil non-boolean operand is
+// a type error.
+func evalAnd(left, right any) (any, error) {
+	lb, lok := left.(bool)
+	rb, rok := right.(bool)
+	if left != nil && !lok {
+		return nil, fmt.Errorf("cannot evaluate 'and' on %T and %T", left, right)
+	}
+	if right != nil && !rok {
+		return nil, fmt.Errorf("cannot evaluate 'and' on %T and %T", left, right)
+	}
+	if (lok && !lb) || (rok && !rb) {
+		return false, nil
+	}
+	if lok && rok {
+		return true, nil
+	}
+	return nil, nil
+}
+
+// evalOr implements SQL three-valued OR: true dominates, false || unknown is
+// unknown, and unknown || unknown is unknown. A non-nil non-boolean operand is
+// a type error.
+func evalOr(left, right any) (any, error) {
+	lb, lok := left.(bool)
+	rb, rok := right.(bool)
+	if left != nil && !lok {
+		return nil, fmt.Errorf("cannot evaluate 'or' on %T and %T", left, right)
+	}
+	if right != nil && !rok {
+		return nil, fmt.Errorf("cannot evaluate 'or' on %T and %T", left, right)
+	}
+	if (lok && lb) || (rok && rb) {
+		return true, nil
+	}
+	if lok && rok {
+		return false, nil
+	}
+	return nil, nil
 }
 
 func evalBinary(op token.Type, left, right any) (any, error) {
@@ -661,19 +707,9 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 	case token.TokenGte:
 		return CompareValues(left, right) >= 0, nil
 	case token.TokenAnd:
-		lb, lok := left.(bool)
-		rb, rok := right.(bool)
-		if !lok || !rok {
-			return nil, fmt.Errorf("cannot evaluate 'and' on %T and %T", left, right)
-		}
-		return lb && rb, nil
+		return evalAnd(left, right)
 	case token.TokenOr:
-		lb, lok := left.(bool)
-		rb, rok := right.(bool)
-		if !lok || !rok {
-			return nil, fmt.Errorf("cannot evaluate 'or' on %T and %T", left, right)
-		}
-		return lb || rb, nil
+		return evalOr(left, right)
 	case token.TokenPlus:
 		return evalMath(
 			left,

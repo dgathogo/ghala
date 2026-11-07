@@ -52,10 +52,39 @@ func TestNullComparison_SQLSemantics(t *testing.T) {
 		t.Errorf("5 == 6 must be false, got %v err %v", got, err)
 	}
 
-	// Logical and arithmetic operators still reject a NULL operand.
-	if _, err := evalBinary(token.TokenAnd, nil, true); err == nil {
-		t.Error("and with a NULL operand must error")
+	// Logical operators use SQL three-valued logic: false dominates AND, true
+	// dominates OR, and the remaining NULL combinations stay unknown.
+	for _, tc := range []struct {
+		op    token.Type
+		left  any
+		right any
+		want  any
+	}{
+		{token.TokenAnd, nil, true, nil},
+		{token.TokenAnd, true, nil, nil},
+		{token.TokenAnd, nil, false, false},
+		{token.TokenAnd, false, nil, false},
+		{token.TokenAnd, nil, nil, nil},
+		{token.TokenOr, nil, true, true},
+		{token.TokenOr, true, nil, true},
+		{token.TokenOr, nil, false, nil},
+		{token.TokenOr, false, nil, nil},
+		{token.TokenOr, nil, nil, nil},
+	} {
+		got, err := evalBinary(tc.op, tc.left, tc.right)
+		if err != nil {
+			t.Errorf("%v(%v, %v) errored: %v", tc.op, tc.left, tc.right, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%v(%v, %v) = %v, want %v", tc.op, tc.left, tc.right, got, tc.want)
+		}
 	}
+	if got, err := evalUnary(token.TokenNot, nil); err != nil || got != nil {
+		t.Errorf("not unknown = %v (err %v), want unknown", got, err)
+	}
+
+	// Arithmetic still rejects a NULL operand.
 	if _, err := evalBinary(token.TokenPlus, nil, int64(1)); err == nil {
 		t.Error("math with a NULL operand must error")
 	}
