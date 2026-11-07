@@ -49,6 +49,17 @@ type Tx struct {
 	onRollback []func()
 	onCommit   []func()
 	closed     bool
+
+	// savepoints is the stack of named savepoints created by `savepoint <name>`
+	// in this transaction. Each captures the workspace's staged state so
+	// `rollback to <name>` can unwind to it. Guarded by mu.
+	savepoints []namedSavepoint
+}
+
+// namedSavepoint is a named snapshot of the transaction's staged workspace.
+type namedSavepoint struct {
+	name string
+	sp   table.WorkspaceSavepoint
 }
 
 // TxID returns the transaction ID.
@@ -68,6 +79,47 @@ func (tx *Tx) IsClosed() bool {
 	default:
 		return false
 	}
+}
+
+// Savepoint records a named savepoint capturing the transaction's staged state.
+// Reusing an active name is rejected.
+func (tx *Tx) Savepoint(name string) error {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.closed {
+		return ErrTxClosed
+	}
+	for _, s := range tx.savepoints {
+		if s.name == name {
+			return ErrSavepointExists
+		}
+	}
+	tx.savepoints = append(tx.savepoints, namedSavepoint{name: name, sp: tx.ws.Savepoint()})
+	return nil
+}
+
+// RollbackTo unwinds the transaction's staged changes to a named savepoint and
+// discards every savepoint created after it. The named savepoint itself stays
+// valid, so it can be rolled back to again.
+func (tx *Tx) RollbackTo(name string) error {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.closed {
+		return ErrTxClosed
+	}
+	idx := -1
+	for i := len(tx.savepoints) - 1; i >= 0; i-- {
+		if tx.savepoints[i].name == name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ErrSavepointNotFound
+	}
+	tx.ws.RollbackTo(tx.savepoints[idx].sp)
+	tx.savepoints = tx.savepoints[:idx+1]
+	return nil
 }
 
 // stagedProvider returns the table provider whose views overlay this
@@ -271,6 +323,7 @@ func (tx *Tx) rollbackLocked() {
 	// Discard the staged workspace: uncommitted changes never touched
 	// committed pages, so there is nothing to undo.
 	tx.ws.Reset()
+	tx.savepoints = nil
 
 	tx.db.activeTxs.Add(-1)
 	tx.db.metrics.DecActiveTx()

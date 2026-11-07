@@ -683,10 +683,21 @@ type CommitStmt struct {
 func (s *CommitStmt) Pos() token.Pos { return s.Position }
 func (s *CommitStmt) statementNode() {}
 
-// RollbackStmt represents `rollback`.
+// RollbackStmt represents `rollback` or `rollback to <name>`. To is empty for
+// a full rollback and names the savepoint for a partial one.
 type RollbackStmt struct {
+	To       string
 	Position token.Pos
 }
 
 func (s *RollbackStmt) Pos() token.Pos { return s.Position }
 func (s *RollbackStmt) statementNode() {}
+
+// SavepointStmt represents `savepoint <name>`.
+type SavepointStmt struct {
+	Name     string
+	Position token.Pos
+}
+
+func (s *SavepointStmt) Pos() token.Pos { return s.Position }
+func (s *SavepointStmt) statementNode() {}

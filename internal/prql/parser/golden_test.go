@@ -340,7 +340,13 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case *ast.CommitStmt:
 		line("CommitStmt")
 	case *ast.RollbackStmt:
-		line("RollbackStmt")
+		if n.To != "" {
+			line("RollbackStmt to=%s", n.To)
+		} else {
+			line("RollbackStmt")
+		}
+	case *ast.SavepointStmt:
+		line("SavepointStmt name=%s", n.Name)
 
 	default:
 		line("UNHANDLED %T", node)

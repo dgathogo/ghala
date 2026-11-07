@@ -215,6 +215,7 @@ var keywords = map[string]bool{
 	"begin":      true,
 	"commit":     true,
 	"rollback":   true,
+	"savepoint":  true,
 	"flush":      true,
 	"checkpoint": true,
 

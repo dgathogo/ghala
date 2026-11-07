@@ -624,6 +624,18 @@ func (db *Database) executeSingleStmt(
 			}
 			return 0, err
 
+		case "savepoint":
+			if currentTx == nil {
+				return 0, ErrNoTransaction
+			}
+			return 0, currentTx.Savepoint(s.Name)
+
+		case "rollback_to":
+			if currentTx == nil {
+				return 0, ErrNoTransaction
+			}
+			return 0, currentTx.RollbackTo(s.Name)
+
 		default:
 			return 0, ErrUnsupportedAdminStmt
 		}

@@ -565,7 +565,12 @@ func (*DeleteStmt) statementNode() {}
 
 // AdminStmt is a resolved administrative or transaction statement. Kind is one
 // of "checkpoint", "flush", "begin", "commit", or "rollback".
-type AdminStmt struct{ Kind string }
+// AdminStmt is a session/transaction control statement. Name carries the
+// savepoint name for the "savepoint" and "rollback_to" kinds.
+type AdminStmt struct {
+	Kind string
+	Name string
+}
 
 func (*AdminStmt) statementNode() {}
 

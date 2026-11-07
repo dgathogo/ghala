@@ -88,7 +88,12 @@ func LowerStatementEnv(
 	case *ast.CommitStmt:
 		return &ir.AdminStmt{Kind: "commit"}, nil
 	case *ast.RollbackStmt:
+		if st.To != "" {
+			return &ir.AdminStmt{Kind: "rollback_to", Name: st.To}, nil
+		}
 		return &ir.AdminStmt{Kind: "rollback"}, nil
+	case *ast.SavepointStmt:
+		return &ir.AdminStmt{Kind: "savepoint", Name: st.Name}, nil
 
 	default:
 		return nil, unimplemented(describeStmt(stmt))

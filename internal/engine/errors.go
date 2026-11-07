@@ -69,6 +69,14 @@ var (
 	// open transaction on the session.
 	ErrNoTransaction = errors.New("zenithdb: no active transaction")
 
+	// ErrSavepointNotFound indicates `rollback to <name>` named a savepoint that
+	// does not exist in the current transaction.
+	ErrSavepointNotFound = errors.New("zenithdb: savepoint not found")
+
+	// ErrSavepointExists indicates `savepoint <name>` reused a name already
+	// active in the current transaction.
+	ErrSavepointExists = errors.New("zenithdb: savepoint already exists")
+
 	// ErrUnsupportedAdminStmt indicates an unrecognized admin statement kind.
 	// The parser only emits the known kinds, so this guards the dispatch's
 	// default case.

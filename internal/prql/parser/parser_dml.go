@@ -96,7 +96,9 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 		case "commit":
 			return p.parseCommit(), nil
 		case "rollback":
-			return p.parseRollback(), nil
+			return p.parseRollback()
+		case "savepoint":
+			return p.parseSavepoint()
 		default:
 			return nil, &ParseError{
 				Pos: tok.Pos,
@@ -490,7 +492,28 @@ func (p *Parser) parseCommit() *ast.CommitStmt {
 	return &ast.CommitStmt{Position: pos}
 }
 
-func (p *Parser) parseRollback() *ast.RollbackStmt {
+func (p *Parser) parseRollback() (ast.Statement, error) {
 	pos := p.advance().Pos // consume 'rollback'
-	return &ast.RollbackStmt{Position: pos}
+	stmt := &ast.RollbackStmt{Position: pos}
+	// `rollback to <name>` unwinds to a named savepoint; a bare `rollback`
+	// discards the whole transaction.
+	if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "to" {
+		p.advance() // consume 'to'
+		name, err := p.parseIdentName("expected a savepoint name after 'rollback to'")
+		if err != nil {
+			return nil, err
+		}
+		stmt.To = name
+	}
+	return stmt, nil
+}
+
+// parseSavepoint parses `savepoint <name>`.
+func (p *Parser) parseSavepoint() (ast.Statement, error) {
+	pos := p.advance().Pos // consume 'savepoint'
+	name, err := p.parseIdentName("expected a savepoint name after 'savepoint'")
+	if err != nil {
+		return nil, err
+	}
+	return &ast.SavepointStmt{Name: name, Position: pos}, nil
 }

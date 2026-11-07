@@ -109,7 +109,7 @@ func startsStatement(tok token.Token) bool {
 		switch tok.Literal {
 		case "let", "module", "import", "internal", "type", "enum",
 			"create", "drop", "insert", "checkpoint", "flush",
-			"begin", "commit", "rollback":
+			"begin", "commit", "rollback", "savepoint":
 			return true
 		}
 		return false
