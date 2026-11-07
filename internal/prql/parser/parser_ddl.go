@@ -498,7 +498,8 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 			col.References = ref
 		case "check":
 			p.advance() // consume 'check'
-			start := int(p.cur().Pos.Offset)
+			pos := p.cur().Pos
+			start := int(pos.Offset)
 			// Parse at function-application precedence so the predicate stops
 			// before the next attribute (an identifier) or the column separator.
 			expr, err := p.ParseExpression(precFuncApply)
@@ -509,9 +510,24 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 			if p.cur().Type != token.TokenEOF {
 				end = int(p.cur().Pos.Offset)
 			}
-			col.Check = expr
+			text := ""
 			if start >= 0 && start <= end && end <= len(p.source) {
-				col.CheckText = strings.TrimSpace(p.source[start:end])
+				text = strings.TrimSpace(p.source[start:end])
+			}
+			if col.Check == nil {
+				col.Check = expr
+				col.CheckText = text
+			} else {
+				// Multiple checks on one column are ANDed, matching SQL's
+				// semantics: the row must satisfy every predicate. Parenthesize
+				// each side so a top-level `||` keeps its meaning.
+				col.Check = &ast.BinaryExpr{
+					Left:     col.Check,
+					Right:    expr,
+					Op:       token.TokenAnd,
+					Position: pos,
+				}
+				col.CheckText = "(" + col.CheckText + ") && (" + text + ")"
 			}
 		default:
 			return col, nil

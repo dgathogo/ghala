@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // Contract tests for a column-level `check <expr>` constraint: the predicate
@@ -30,6 +31,21 @@ func TestParseColumnCheck(t *testing.T) {
 	}
 	if got, want := tbl.Columns[1].CheckText, "name != ''"; got != want {
 		t.Errorf("name check text = %q, want %q", got, want)
+	}
+}
+
+func TestParseColumnMultipleChecks(t *testing.T) {
+	stmt, err := ParseDDL(`create table t { age = int check age >= 0 check age <= 150 }`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	tbl := stmt.(*ast.CreateTableStmt)
+	if got, want := tbl.Columns[0].CheckText, "(age >= 0) && (age <= 150)"; got != want {
+		t.Errorf("combined check text = %q, want %q", got, want)
+	}
+	bin, ok := tbl.Columns[0].Check.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.TokenAnd {
+		t.Fatalf("combined check = %T, want an && BinaryExpr", tbl.Columns[0].Check)
 	}
 }
 

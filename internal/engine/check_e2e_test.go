@@ -104,6 +104,58 @@ func TestCheckConstraint_NullPasses(t *testing.T) {
 	}
 }
 
+func TestCheckConstraint_NotNullRejectsNull(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "check_notnull.zdb")
+	ctx := context.Background()
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table t {
+		id = int primary_key,
+		age = int not_null check age >= 0
+	}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// not_null rejects NULL before the check is even evaluated.
+	if _, err := db.Exec(ctx, `insert t [ { id: 1 } ]`); !errors.Is(err, ErrConstraintViolation) {
+		t.Fatalf("null insert err = %v, want ErrConstraintViolation", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id: 2, age: 30 } ]`); err != nil {
+		t.Fatalf("valid insert: %v", err)
+	}
+}
+
+func TestCheckConstraint_MultipleChecksAreAnded(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "check_multi.zdb")
+	ctx := context.Background()
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table t {
+		id = int primary_key,
+		age = int check age >= 0 check age <= 150
+	}`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id: 1, age: 30 } ]`); err != nil {
+		t.Fatalf("valid insert: %v", err)
+	}
+	for _, stmt := range []string{
+		`insert t [ { id: 2, age: -1 } ]`,
+		`insert t [ { id: 3, age: 200 } ]`,
+	} {
+		if _, err := db.Exec(ctx, stmt); !errors.Is(err, ErrConstraintViolation) {
+			t.Errorf("%s err = %v, want ErrConstraintViolation", stmt, err)
+		}
+	}
+}
+
 func TestCheckConstraint_ReferencesOtherColumn(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "check_cross.zdb")
 	ctx := context.Background()
