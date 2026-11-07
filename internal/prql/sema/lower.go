@@ -342,6 +342,7 @@ func lowerColumnDef(c ast.ColumnDef) (ir.ColumnDef, ir.Type, error) {
 		AutoIncrement: c.AutoIncrement,
 		Default:       def,
 		References:    ref,
+		CheckText:     c.CheckText,
 	}, typ, nil
 }
 
@@ -411,6 +412,32 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 				"%w: autoincrement column %q must be an int",
 				ErrInvalidArgument,
 				cols[i].Name,
+			)
+		}
+	}
+
+	// Resolve every CHECK predicate against the table's columns so a bad
+	// predicate fails at DDL time, not on the first write. The predicate must
+	// be boolean (an unknown type is permissive).
+	checkCols := make([]ir.Column, len(cols))
+	for i := range cols {
+		checkCols[i] = ir.Column{Name: cols[i].Name, Type: types[i]}
+	}
+	for i := range cols {
+		if st.Columns[i].Check == nil {
+			continue
+		}
+		resolved, err := ResolveExpr(st.Columns[i].Check, checkCols)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"%w: check constraint on column %q: %w",
+				ErrInvalidArgument, cols[i].Name, err,
+			)
+		}
+		if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
+			return nil, fmt.Errorf(
+				"%w: check constraint on column %q must be boolean, got %s",
+				ErrInvalidArgument, cols[i].Name, t,
 			)
 		}
 	}

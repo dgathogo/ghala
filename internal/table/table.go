@@ -43,6 +43,9 @@ type ColumnMeta struct {
 	CompositeFields  []catalog.CompositeField
 	// Default is the value applied to this column when an insert omits it.
 	Default catalog.ColumnDefault
+	// Check is the source text of the column's CHECK predicate, or empty. The
+	// statement layer parses and evaluates it at write time.
+	Check string
 }
 
 // EnumValueOf maps a declared label to its 16-bit member value, matching the
@@ -66,6 +69,7 @@ func MetaFromCatalog(
 	typeID encoding.TypeID,
 	isNullable, isPrimary, isAutoIncrement bool,
 	defaultVal catalog.ColumnDefault,
+	check string,
 ) ColumnMeta {
 	var enumValues []string
 	var enumMemberValues []int16
@@ -92,6 +96,7 @@ func MetaFromCatalog(
 		EnumMemberValues: enumMemberValues,
 		CompositeFields:  compFields,
 		Default:          defaultVal,
+		Check:            check,
 	}
 }
 

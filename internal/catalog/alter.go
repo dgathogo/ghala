@@ -88,6 +88,7 @@ func (c *Catalog) AddColumn(tableID uint32, col ColumnDef) error {
 		FieldOffset:     fieldOffset,
 		Default:         col.Default,
 		ForeignKey:      col.ForeignKey,
+		Check:           col.Check,
 	}
 
 	// Insert at the end of the table's column range, keeping the flat array

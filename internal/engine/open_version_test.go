@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestOpen_RefusesForeignFileVersion(t *testing.T) {
 	}
 	// Loud: the operator must be able to tell which build wrote the file.
 	msg := err.Error()
-	if !strings.Contains(msg, "2") || !strings.Contains(msg, "6") {
+	if !strings.Contains(msg, "2") || !strings.Contains(msg, strconv.Itoa(int(storage.FileVersion))) {
 		t.Errorf("error message %q does not name both versions", msg)
 	}
 

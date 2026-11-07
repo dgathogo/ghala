@@ -54,15 +54,21 @@ type Parser struct {
 	tokens       []token.Token
 	pos          int
 	depth        int
+	source       string         // original input, for capturing source spans
 	params       map[string]int // named parameter -> positional index
 	nextParam    int
 	numericParam bool // a numeric id ($1) has been seen
 	namedParam   bool // a named id ($id) has been seen
 }
 
-// NewParser creates a Parser over the provided token slice.
 func NewParser(tokens []token.Token) *Parser {
 	return &Parser{tokens: tokens, pos: 0}
+}
+
+// newParser builds a parser that retains the source text, so constructs that
+// store their source verbatim (a column CHECK predicate) can slice it.
+func newParser(tokens []token.Token, source string) *Parser {
+	return &Parser{tokens: tokens, pos: 0, source: source}
 }
 
 func (p *Parser) cur() token.Token {
@@ -224,7 +230,7 @@ func ParseExpr(input string) (ast.Expr, error) {
 	if len(tokens) == 0 {
 		return nil, &ParseError{Pos: token.Pos{Line: 1, Column: 1}, Msg: "empty expression"}
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	p.resetParams()
 	expr, err := p.ParseExpression(precLowest)
 	if err != nil {

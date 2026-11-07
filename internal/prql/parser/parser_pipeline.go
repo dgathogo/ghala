@@ -15,7 +15,7 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	return p.ParsePipeline()
 }
 

@@ -196,6 +196,7 @@ type ColumnSchema struct {
 	FieldOffset     uint16          // Byte offset in physical fixed tuple or slot index
 	Default         ColumnDefault   // Default value applied to an omitted column
 	ForeignKey      *ForeignKey     // Foreign-key constraint, or nil
+	Check           string          // CHECK predicate source text, or empty
 }
 
 // IndexSchema defines secondary index metadata using offsets into the string arena.
@@ -222,6 +223,7 @@ type ColumnDef struct {
 	AutoIncrement bool
 	Default       ColumnDefault
 	ForeignKey    *ForeignKey
+	Check         string
 }
 
 // DeleteAction is a foreign key's ON DELETE action.

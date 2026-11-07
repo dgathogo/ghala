@@ -90,6 +90,16 @@ func Compile(query string, schema SchemaProvider) ([]Statement, error) {
 	return out, nil
 }
 
+// CompileExpr parses and resolves a standalone expression against cols. The
+// backend uses it to re-parse a stored CHECK predicate at write time.
+func CompileExpr(text string, cols []Column) (Expr, error) {
+	e, err := parser.ParseExpr(text)
+	if err != nil {
+		return nil, err
+	}
+	return sema.ResolveExpr(e, cols)
+}
+
 // CompilePipeline parses and resolves a single read query into an executable IR pipeline.
 func CompilePipeline(query string, schema SchemaProvider) (*Pipeline, error) {
 	stmt, err := parser.ParsePipeline(query)

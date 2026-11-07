@@ -485,6 +485,11 @@ type ColumnDef struct {
 	Default Expr
 	// References is the `references <table>(<col>)` constraint, or nil.
 	References *ForeignKey
+	// Check is the parsed `check <expr>` predicate, or nil when the column has
+	// none. CheckText is its source text, stored verbatim so the predicate can
+	// be re-parsed after a restart.
+	Check     Expr
+	CheckText string
 }
 
 // ForeignKey is a column-level `references <table>(<col>) [on delete <action>]`

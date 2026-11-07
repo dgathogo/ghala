@@ -127,7 +127,7 @@ func (db *Database) installImportedTable(name string, rootPageID uint32, tab *cs
 	for i, c := range tab.Columns {
 		names[i] = c.Name
 		metas[i] = table.MetaFromCatalog(
-			db.cat, c.Name, csvStorageType(c.Kind), true, false, false, catalog.ColumnDefault{},
+			db.cat, c.Name, csvStorageType(c.Kind), true, false, false, catalog.ColumnDefault{}, "",
 		)
 	}
 	newTable := table.NewTableWithMeta(names, metas)

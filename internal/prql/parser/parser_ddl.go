@@ -16,7 +16,7 @@ func ParseDDL(input string) (ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	return p.ParseDDL()
 }
 
@@ -496,6 +496,23 @@ func (p *Parser) parseColumnDef() (ast.ColumnDef, error) {
 				return ast.ColumnDef{}, err
 			}
 			col.References = ref
+		case "check":
+			p.advance() // consume 'check'
+			start := int(p.cur().Pos.Offset)
+			// Parse at function-application precedence so the predicate stops
+			// before the next attribute (an identifier) or the column separator.
+			expr, err := p.ParseExpression(precFuncApply)
+			if err != nil {
+				return ast.ColumnDef{}, err
+			}
+			end := len(p.source)
+			if p.cur().Type != token.TokenEOF {
+				end = int(p.cur().Pos.Offset)
+			}
+			col.Check = expr
+			if start >= 0 && start <= end && end <= len(p.source) {
+				col.CheckText = strings.TrimSpace(p.source[start:end])
+			}
 		default:
 			return col, nil
 		}

@@ -300,6 +300,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			FieldOffset:     parsed.fieldOffset,
 			Default:         parsed.def,
 			ForeignKey:      parsed.fk,
+			Check:           parsed.check,
 		})
 	}
 
@@ -590,6 +591,7 @@ const (
 	sysColFlagAutoIncrement byte = 1 << 3
 	sysColFlagHasDefault    byte = 1 << 4
 	sysColFlagHasForeignKey byte = 1 << 5
+	sysColFlagHasCheck      byte = 1 << 6
 
 	// Column default blob tags, appended after the column name when
 	// sysColFlagHasDefault is set.
@@ -620,6 +622,7 @@ type sysColumnRowV2 struct {
 	name            []byte
 	def             ColumnDefault
 	fk              *ForeignKey
+	check           string
 }
 
 // encodeSysColumnRowV2 serializes a logical column row. The column default, if
@@ -644,6 +647,9 @@ func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) ([]byte, er
 	if col.ForeignKey != nil {
 		flags |= sysColFlagHasForeignKey
 	}
+	if col.Check != "" {
+		flags |= sysColFlagHasCheck
+	}
 
 	buf := dst[:0]
 	buf = append(buf, sysRowTagV2, sysColKindLogical)
@@ -661,7 +667,12 @@ func encodeSysColumnRowV2(dst []byte, col ColumnSchema, name []byte) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	return appendForeignKey(buf, col.ForeignKey), nil
+	buf = appendForeignKey(buf, col.ForeignKey)
+	if col.Check != "" {
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(col.Check)))
+		buf = append(buf, col.Check...)
+	}
+	return buf, nil
 }
 
 // appendForeignKey appends a foreign-key blob to a sys_columns row.
@@ -676,36 +687,37 @@ func appendForeignKey(dst []byte, fk *ForeignKey) []byte {
 	return append(dst, fk.RefColumn...)
 }
 
-// decodeForeignKey parses a foreign-key blob appended to a sys_columns row.
-func decodeForeignKey(b []byte) (*ForeignKey, error) {
+// decodeForeignKey parses a foreign-key blob appended to a sys_columns row,
+// returning the constraint and the number of bytes it consumed.
+func decodeForeignKey(b []byte) (*ForeignKey, int, error) {
 	if len(b) < 1 {
-		return nil, ErrCorruptedCatalog
+		return nil, 0, ErrCorruptedCatalog
 	}
 	onDelete := DeleteAction(b[0])
 	if onDelete > DeleteSetNull {
-		return nil, ErrCorruptedCatalog
+		return nil, 0, ErrCorruptedCatalog
 	}
 	rest := b[1:]
 	if len(rest) < 2 {
-		return nil, ErrCorruptedCatalog
+		return nil, 0, ErrCorruptedCatalog
 	}
 	tableLen := int(binary.LittleEndian.Uint16(rest[0:2]))
 	rest = rest[2:]
 	if len(rest) < tableLen+2 {
-		return nil, ErrCorruptedCatalog
+		return nil, 0, ErrCorruptedCatalog
 	}
 	table := string(rest[:tableLen])
 	rest = rest[tableLen:]
 	colLen := int(binary.LittleEndian.Uint16(rest[0:2]))
 	rest = rest[2:]
 	if len(rest) < colLen {
-		return nil, ErrCorruptedCatalog
+		return nil, 0, ErrCorruptedCatalog
 	}
 	return &ForeignKey{
 		RefTable:  table,
 		RefColumn: string(rest[:colLen]),
 		OnDelete:  onDelete,
-	}, nil
+	}, 1 + 2 + tableLen + 2 + colLen, nil
 }
 
 // appendColumnDefault appends a column default blob to a sys_columns row.
@@ -840,11 +852,22 @@ func decodeSysColumnRowV2(row []byte) (sysColumnRowV2, error) {
 			rest = rest[n:]
 		}
 		if flags&sysColFlagHasForeignKey != 0 {
-			fk, err := decodeForeignKey(rest)
+			fk, n, err := decodeForeignKey(rest)
 			if err != nil {
 				return sysColumnRowV2{}, err
 			}
 			parsed.fk = fk
+			rest = rest[n:]
+		}
+		if flags&sysColFlagHasCheck != 0 {
+			if len(rest) < 4 {
+				return sysColumnRowV2{}, ErrCorruptedCatalog
+			}
+			n := uint64(binary.LittleEndian.Uint32(rest[0:4]))
+			if uint64(len(rest)) < 4+n {
+				return sysColumnRowV2{}, ErrCorruptedCatalog
+			}
+			parsed.check = string(rest[4 : 4+n])
 		}
 	}
 	return parsed, nil

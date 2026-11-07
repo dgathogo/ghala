@@ -7,6 +7,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/stmt"
 )
 
 // executeAlterDropColumn drops a column from a table, rewriting every live row
@@ -50,6 +51,11 @@ func (db *Database) executeAlterDropColumn(s *prql.AlterTableStmt, txID uint32) 
 	}
 	if liveIdx < 0 {
 		return 0, fmt.Errorf("%w: %q", catalog.ErrColumnNotFound, s.Drop)
+	}
+
+	// Reject a drop that would leave a CHECK predicate referencing the column.
+	if err := stmt.ValidateChecksAfterDrop(phys.ColumnMeta(), liveIdx, db.cat); err != nil {
+		return 0, err
 	}
 
 	touched, undo, err := phys.RewriteRows(liveIdx)

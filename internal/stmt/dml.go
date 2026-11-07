@@ -86,6 +86,11 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 		return 0, err
 	}
 
+	checks, err := compileChecks(view, e.Catalog)
+	if err != nil {
+		return 0, err
+	}
+
 	targets := make([]insertTarget, len(stmt.Columns))
 	for j, colName := range stmt.Columns {
 		// Direct column match first (handles bare columns as well as flattened names).
@@ -247,7 +252,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
 				n, cells, err := e.applyConflictUpdate(
-					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, params,
+					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, params, checks,
 				)
 				if err != nil {
 					return err
@@ -258,6 +263,12 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 			default:
 				return conflict.err()
 			}
+		}
+
+		// No conflict: the proposed row is written as-is, so its CHECK
+		// predicates are evaluated on the row about to be inserted.
+		if err := evalChecks(checks, rowSlice, params); err != nil {
+			return err
 		}
 
 		newRows = append(newRows, rowSlice)
@@ -794,6 +805,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 	proposed []any,
 	assignments []prql.Assignment,
 	params []any,
+	checks []checkPredicate,
 ) (int64, []table.CellUpdate, error) {
 	var existing []any
 	if conflict.batchIdx >= 0 {
@@ -814,6 +826,9 @@ func (e *DMLExecutor) applyConflictUpdate(
 
 	schema := view.Schema()
 	metas := view.ColumnMeta()
+	// resulting mirrors the row after the assignments, so CHECK predicates see
+	// the post-update values rather than the pre-update ones.
+	resulting := append([]any(nil), existing...)
 	var cells []table.CellUpdate
 	for _, assign := range assignments {
 		colIdx := -1
@@ -844,6 +859,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 		if err != nil {
 			return 0, nil, err
 		}
+		resulting[colIdx] = converted
 		if conflict.batchIdx >= 0 {
 			existing[colIdx] = converted
 		} else {
@@ -854,12 +870,20 @@ func (e *DMLExecutor) applyConflictUpdate(
 			})
 		}
 	}
+	if err := evalChecks(checks, resulting, params); err != nil {
+		return 0, nil, err
+	}
 	return 1, cells, nil
 }
 
 func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
 	view, err := e.Provider.GetTable(p.Source)
+	if err != nil {
+		return 0, err
+	}
+
+	checks, err := compileChecks(view, e.Catalog)
 	if err != nil {
 		return 0, err
 	}
@@ -903,6 +927,10 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		}
 
 		evalCtx.Tuple = tup
+		// resulting mirrors the row after the assignments, so CHECK predicates
+		// see the post-update values.
+		resulting := make([]any, len(view.Schema()))
+		copy(resulting, tup.Values)
 		for _, assign := range resolvedAssigns {
 			colIdx := -1
 			for i, col := range view.Schema() {
@@ -926,11 +954,15 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 				if err != nil {
 					return 0, err
 				}
+				resulting[colIdx] = convertedVal
 				cellUpdates = append(
 					cellUpdates,
 					table.CellUpdate{RowID: tup.RowID, ColIdx: colIdx, NewVal: convertedVal},
 				)
 			}
+		}
+		if err := evalChecks(checks, resulting, params); err != nil {
+			return 0, err
 		}
 		updated++
 	}

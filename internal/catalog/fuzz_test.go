@@ -166,6 +166,7 @@ func FuzzDeserializeCatalog(f *testing.F) {
 	_, _ = c.AddTable("users", 100, []ColumnDef{
 		{Name: "id", TypeID: encoding.TypeInt},
 		{Name: "name", TypeID: encoding.TypeVarchar},
+		{Name: "age", TypeID: encoding.TypeInt, Check: "age >= 0"},
 	})
 	_, _ = c.AddEnumType("UserRole", []string{"admin", "member"})
 	validPages, err := c.SerializePages()

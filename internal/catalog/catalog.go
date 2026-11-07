@@ -261,6 +261,7 @@ func (c *Catalog) addInternalTable(
 			FieldOffset:     fieldOffset,
 			Default:         col.Default,
 			ForeignKey:      col.ForeignKey,
+			Check:           col.Check,
 		})
 		fieldOffset += typeSize(col.TypeID)
 	}

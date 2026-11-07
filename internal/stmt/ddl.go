@@ -196,6 +196,7 @@ func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 			AutoIncrement: col.AutoIncrement,
 			Default:       def,
 			ForeignKey:    fk,
+			Check:         col.CheckText,
 		}
 	}
 
@@ -365,17 +366,43 @@ func (e *DDLExecutor) executeAlterTable(stmt *prql.AlterTableStmt) error {
 			exec.ErrInvalidOperation,
 		)
 	}
+	if err := e.validateCheck(tbl.TableID, col); err != nil {
+		return err
+	}
 	if err := e.Catalog.AddColumn(tbl.TableID, catalog.ColumnDef{
 		Name:       col.Name,
 		TypeID:     typeID,
 		IsNullable: !col.NotNull,
 		Default:    def,
 		ForeignKey: fk,
+		Check:      col.CheckText,
 	}); err != nil {
 		return err
 	}
 	if e.WALWriter != nil {
 		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysColumnsPageID)
+	}
+	return nil
+}
+
+// validateCheck parses and resolves a new column's CHECK predicate against the
+// table's existing columns plus the new column, so a bad predicate fails at DDL
+// time rather than on the first write. A column with no check is a no-op.
+func (e *DDLExecutor) validateCheck(tableID uint32, col *prql.ColumnDef) error {
+	if col.CheckText == "" {
+		return nil
+	}
+	cols, _ := e.Catalog.GetColumnsByTableID(tableID)
+	irCols := make([]prql.Column, 0, len(cols)+1)
+	for i := range cols {
+		irCols = append(irCols, prql.Column{
+			Name: e.Catalog.ColumnName(&cols[i]),
+			Type: typemap.ToIR(cols[i].TypeID, e.Catalog),
+		})
+	}
+	irCols = append(irCols, prql.Column{Name: col.Name, Type: col.Type})
+	if _, err := prql.CompileExpr(col.CheckText, irCols); err != nil {
+		return fmt.Errorf("check constraint on column %q: %w", col.Name, err)
 	}
 	return nil
 }

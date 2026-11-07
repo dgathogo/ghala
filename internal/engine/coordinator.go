@@ -391,6 +391,7 @@ func (db *Database) executeSingleStmt(
 				col.PrimaryKey,
 				col.AutoIncrement,
 				def,
+				col.CheckText,
 			)
 		}
 		newTable := table.NewTableWithMeta(cols, colMetas)
@@ -436,6 +437,7 @@ func (db *Database) executeSingleStmt(
 					last.IsPrimary,
 					last.IsAutoIncrement,
 					last.Default,
+					last.Check,
 				)
 				if phys, perr := db.provider.GetPhysical(s.Table); perr == nil {
 					phys.AddColumn(meta)

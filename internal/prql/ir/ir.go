@@ -457,6 +457,10 @@ type ColumnDef struct {
 	Default Expr
 	// References is the `references <table>(<col>)` constraint, or nil.
 	References *ForeignKey
+	// CheckText is the source text of the `check <expr>` predicate, or empty
+	// when the column has none. The backend stores it verbatim and re-parses it
+	// at write time.
+	CheckText string
 }
 
 // ForeignKey is a resolved column-level foreign-key constraint. OnDelete is the

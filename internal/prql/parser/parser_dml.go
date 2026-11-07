@@ -14,7 +14,7 @@ func ParseDML(input string) (ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	return p.ParseDML()
 }
 
@@ -24,7 +24,7 @@ func ParseStatement(input string) (ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	return p.ParseStatement()
 }
 
@@ -37,7 +37,7 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := NewParser(tokens)
+	p := newParser(tokens, input)
 	var stmts []ast.Statement
 	for {
 		p.skipSeparators()
