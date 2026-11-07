@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
@@ -228,5 +230,60 @@ func TestTruncationSkippedWhenReplayFails(t *testing.T) {
 	}
 	if got := walSize(t, dbPath); got != sizeBefore {
 		t.Fatalf("WAL size changed across the failed open: %d -> %d", sizeBefore, got)
+	}
+}
+
+// Contract: a corrupt index tree refuses the open instead of silently dropping
+// the index. An unenforced unique constraint is worse than a failed open.
+func TestRecovery_RefusesCorruptIndexTree(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "corrupt_idx.zdb")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key, v = int }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id: 1, v: 10 } ]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create index idx_v on t { v }`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+	idx, ok := db.cat.GetIndexByName("idx_v")
+	if !ok {
+		t.Fatal("index not in catalog")
+	}
+	rootID := idx.RootPageID
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Overwrite the index root page with a valid heap page stamped with the
+	// maximum LSN, so replay skips its WAL frame and LoadTree sees the wrong
+	// page type.
+	f, err := os.OpenFile(dbPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open base file: %v", err)
+	}
+	corrupt := page.NewSlottedPage(page.PageTypeHeap)
+	corrupt.SetPageLSN(^uint32(0))
+	off := int64(rootID) * int64(page.PageSize)
+	if _, err := f.WriteAt(corrupt.Data(), off); err != nil {
+		_ = f.Close()
+		t.Fatalf("corrupt index page: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close base file: %v", err)
+	}
+
+	_, err = Open(dbPath)
+	if err == nil {
+		t.Fatal("Open succeeded with a corrupt index tree")
+	}
+	if !strings.Contains(err.Error(), "restore index") || !strings.Contains(err.Error(), "idx_v") {
+		t.Fatalf("error does not name the corrupt index restore: %v", err)
 	}
 }

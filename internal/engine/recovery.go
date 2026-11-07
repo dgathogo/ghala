@@ -222,7 +222,9 @@ func startTxSessionIDOf(walData []byte) uint32 {
 // package's bootstrap API — the engine orchestrates (construct, set root,
 // restore, register indexes) and never wraps a slotted page itself. A chain
 // read or parse failure refuses the open: continuing would present a
-// truncated table whose next insert would orphan the unread pages.
+// truncated table whose next insert would orphan the unread pages. An index
+// tree that fails to load refuses the open too: silently dropping it would
+// leave unique constraints unenforced and queries scanning, hiding the damage.
 // Per-slot decode failures mark the slot dead and stay skip-and-count so one
 // corrupt row cannot keep the database closed.
 func restoreUserTables(
@@ -270,7 +272,9 @@ func restoreUserTables(
 		}
 
 		// Restore index trees by walking each chain from its head. The
-		// allocator is injected after the Database exists.
+		// allocator is injected after the Database exists. A corrupt or
+		// unreadable tree refuses the open rather than silently dropping the
+		// index: an unenforced unique constraint is worse than a failed open.
 		for _, catIdx := range cat.GetIndexesByTableID(tbl.TableID) {
 			if catIdx.RootPageID == 0 {
 				continue
@@ -280,7 +284,10 @@ func restoreUserTables(
 			}
 			tree, err := index.LoadTree(catIdx.RootPageID, readFn, nil)
 			if err != nil {
-				continue
+				return fmt.Errorf(
+					"restore index %q on table %q: %w",
+					cat.IndexName(&catIdx), tblName, err,
+				)
 			}
 			idxName := cat.IndexName(&catIdx)
 			userTbl.RegisterIndex(table.IndexMeta{
