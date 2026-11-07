@@ -10,38 +10,48 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
-// WindowOperator computes whole-relation window assignments. The child is fully
-// buffered, then each assignment produces one value per row: a scalar value, a
-// whole-relation aggregate broadcast to every row, or an order-sensitive
-// function (`row_number`, `first`, `last`, `lag`, `lead`) evaluated in input
-// order.
+// WindowOperator computes window assignments. The child is fully buffered, then
+// each assignment produces one value per row: a scalar value, an aggregate
+// broadcast to every row (or a running value when Expanding), or an
+// order-sensitive function (`row_number`, `first`, `last`, `lag`, `lead`,
+// `rank`, `rank_dense`) evaluated in input order.
 //
 // Order-sensitive functions read the input in its current order, so a preceding
-// `sort` establishes the window order. Partitioning (`group`-scoped windows) and
-// frames (`window rows:` / `range:`) are not supported in this slice; a caller
-// must gate them in sema.
+// `sort` establishes the window order. When Keys is non-empty the input is
+// partitioned by the key values and every function is computed per partition;
+// output row order is preserved. `rank`/`rank_dense` rank against Order.
 type WindowOperator struct {
 	Child       Operator
+	Keys        []prql.Assignment
 	Assignments []prql.Assignment
+	Order       []prql.SortField
+	Expanding   bool
 	Params      []any
 
 	specs  []windowSpec
 	schema []string
 	rows   []*Tuple
+	parts  [][]int // partitions: row indices in input order
 	cols   [][]any // cols[i] holds the per-row value of assignment i
 	cursor int
 }
 
 // windowSpec is one assignment's compiled plan.
 type windowSpec struct {
-	kind   string // "scalar", "agg", "row_number", "first", "last", "lag", "lead"
+	kind   string // "scalar", "agg", "row_number", "first", "last", "lag", "lead", "rank", "rank_dense"
 	arg    prql.Expr
 	newAcc func() aggAccumulator
 }
 
 // NewWindowOperator builds a window operator over child. It fails if an
 // assignment is not a supported scalar expression or window-function call.
-func NewWindowOperator(child Operator, assigns []prql.Assignment, params []any) (*WindowOperator, error) {
+func NewWindowOperator(
+	child Operator,
+	keys, assigns []prql.Assignment,
+	order []prql.SortField,
+	expanding bool,
+	params []any,
+) (*WindowOperator, error) {
 	specs, err := windowSpecs(assigns)
 	if err != nil {
 		return nil, err
@@ -52,7 +62,10 @@ func NewWindowOperator(child Operator, assigns []prql.Assignment, params []any) 
 	}
 	return &WindowOperator{
 		Child:       child,
+		Keys:        keys,
 		Assignments: assigns,
+		Order:       order,
+		Expanding:   expanding,
 		Params:      params,
 		specs:       specs,
 		schema:      schema,
@@ -128,6 +141,14 @@ func windowSpecs(assigns []prql.Assignment) ([]windowSpec, error) {
 				return nil, fmt.Errorf("row_number takes no arguments, got %d", len(call.Args))
 			}
 			specs[i] = windowSpec{kind: "row_number"}
+		case "std.rank", "std.rank_dense":
+			if len(call.Args) != 0 {
+				return nil, fmt.Errorf(
+					"%s takes no arguments, got %d",
+					strings.TrimPrefix(call.Func, "std."), len(call.Args),
+				)
+			}
+			specs[i] = windowSpec{kind: strings.TrimPrefix(call.Func, "std.")}
 		case "std.first", "std.last", "std.lag", "std.lead":
 			arg, err := singleAggregateArg(call)
 			if err != nil {
@@ -141,8 +162,8 @@ func windowSpecs(assigns []prql.Assignment) ([]windowSpec, error) {
 	return specs, nil
 }
 
-// Init consumes the whole child relation, then computes each assignment's
-// per-row values.
+// Init consumes the whole child relation, partitions it, then computes each
+// assignment's per-row values.
 func (op *WindowOperator) Init(ctx context.Context) error {
 	if err := CheckContext(ctx); err != nil {
 		return err
@@ -166,8 +187,14 @@ func (op *WindowOperator) Init(ctx context.Context) error {
 		op.rows = append(op.rows, tuple)
 	}
 
-	op.cols = make([][]any, len(op.specs))
 	evalCtx := EvalContext{Params: op.Params}
+	parts, err := op.partitions(&evalCtx)
+	if err != nil {
+		return err
+	}
+	op.parts = parts
+
+	op.cols = make([][]any, len(op.specs))
 	for i, spec := range op.specs {
 		col, err := op.compute(spec, &evalCtx)
 		if err != nil {
@@ -178,62 +205,148 @@ func (op *WindowOperator) Init(ctx context.Context) error {
 	return nil
 }
 
-// compute produces the per-row values of one assignment.
+// partitions groups row indices by the partition keys, preserving input order.
+// With no keys the whole relation is one partition.
+func (op *WindowOperator) partitions(evalCtx *EvalContext) ([][]int, error) {
+	if len(op.Keys) == 0 {
+		part := make([]int, len(op.rows))
+		for i := range part {
+			part[i] = i
+		}
+		return [][]int{part}, nil
+	}
+	index := make(map[string]int, len(op.rows))
+	var parts [][]int
+	var keyBuf []byte
+	for i, row := range op.rows {
+		keyBuf = keyBuf[:0]
+		for _, k := range op.Keys {
+			evalCtx.Tuple = row
+			v, err := Eval(k.Value, evalCtx)
+			if err != nil {
+				return nil, err
+			}
+			keyBuf = appendGroupKey(keyBuf, v)
+		}
+		key := string(keyBuf)
+		idx, ok := index[key]
+		if !ok {
+			idx = len(parts)
+			index[key] = idx
+			parts = append(parts, nil)
+		}
+		parts[idx] = append(parts[idx], i)
+	}
+	return parts, nil
+}
+
+// compute produces the per-row values of one assignment across all partitions.
 func (op *WindowOperator) compute(spec windowSpec, evalCtx *EvalContext) ([]any, error) {
 	col := make([]any, len(op.rows))
 	switch spec.kind {
 	case "scalar", "first", "last", "lag", "lead":
-		for i := range op.rows {
-			src := i
-			switch spec.kind {
-			case "first":
-				src = 0
-			case "last":
-				src = len(op.rows) - 1
-			case "lag":
-				src = i - 1
-			case "lead":
-				src = i + 1
-			}
-			if src < 0 || src >= len(op.rows) {
-				col[i] = nil // lag/lead at the edge, or an empty relation
-				continue
-			}
-			evalCtx.Tuple = op.rows[src]
-			v, err := Eval(spec.arg, evalCtx)
-			if err != nil {
-				return nil, err
-			}
-			col[i] = v
-		}
-
-	case "agg":
-		acc := spec.newAcc()
-		for i := range op.rows {
-			val := any(noArg)
-			if spec.arg != nil {
-				evalCtx.Tuple = op.rows[i]
+		for _, part := range op.parts {
+			for pos, rowIdx := range part {
+				src := rowIdx
+				switch spec.kind {
+				case "first":
+					src = part[0]
+				case "last":
+					src = part[len(part)-1]
+				case "lag":
+					if pos == 0 {
+						col[rowIdx] = nil
+						continue
+					}
+					src = part[pos-1]
+				case "lead":
+					if pos == len(part)-1 {
+						col[rowIdx] = nil
+						continue
+					}
+					src = part[pos+1]
+				}
+				evalCtx.Tuple = op.rows[src]
 				v, err := Eval(spec.arg, evalCtx)
 				if err != nil {
 					return nil, err
 				}
-				val = v
-			}
-			if err := acc.add(val); err != nil {
-				return nil, err
+				col[rowIdx] = v
 			}
 		}
-		result := acc.result()
-		for i := range col {
-			col[i] = result
+
+	case "agg":
+		for _, part := range op.parts {
+			acc := spec.newAcc()
+			for _, rowIdx := range part {
+				val := any(noArg)
+				if spec.arg != nil {
+					evalCtx.Tuple = op.rows[rowIdx]
+					v, err := Eval(spec.arg, evalCtx)
+					if err != nil {
+						return nil, err
+					}
+					val = v
+				}
+				if err := acc.add(val); err != nil {
+					return nil, err
+				}
+				if op.Expanding {
+					col[rowIdx] = acc.result()
+				}
+			}
+			if !op.Expanding {
+				result := acc.result()
+				for _, rowIdx := range part {
+					col[rowIdx] = result
+				}
+			}
 		}
 
 	case "row_number":
-		for i := range col {
-			col[i] = int64(i + 1)
+		for _, part := range op.parts {
+			for pos, rowIdx := range part {
+				col[rowIdx] = int64(pos + 1)
+			}
+		}
+
+	case "rank", "rank_dense":
+		for _, part := range op.parts {
+			var prev []byte
+			var rank, dense int64
+			for pos, rowIdx := range part {
+				key, err := op.orderKey(rowIdx, evalCtx)
+				if err != nil {
+					return nil, err
+				}
+				if pos == 0 || string(prev) != string(key) {
+					rank = int64(pos + 1)
+					dense++
+				}
+				if spec.kind == "rank" {
+					col[rowIdx] = rank
+				} else {
+					col[rowIdx] = dense
+				}
+				prev = key
+			}
 		}
 	}
 	return col, nil
+}
+
+// orderKey encodes the row's Order key values into a comparable byte string.
+func (op *WindowOperator) orderKey(rowIdx int, evalCtx *EvalContext) ([]byte, error) {
+	var b []byte
+	for _, sf := range op.Order {
+		evalCtx.Tuple = op.rows[rowIdx]
+		v, err := Eval(sf.Expr, evalCtx)
+		if err != nil {
+			return nil, err
+		}
+		b = appendGroupKey(b, v)
+	}
+	return b, nil
 }
 
 // Next emits the next buffered row with its window columns appended.
@@ -258,6 +371,7 @@ func (op *WindowOperator) Next(ctx context.Context) (*Tuple, error) {
 func (op *WindowOperator) Close() error {
 	op.rows = nil
 	op.cols = nil
+	op.parts = nil
 	return op.Child.Close()
 }
 

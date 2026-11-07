@@ -179,6 +179,20 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 				}
 				currentOp = NewGroupTakeOperator(currentOp, t.Keys, limit, offset, params)
 
+			case *prql.Window:
+				// `group <keys> (derive { … })` computes the window per
+				// partition, preserving input row order.
+				if len(body.Assignments) == 0 {
+					return nil, errors.New("window transform requires at least one assignment")
+				}
+				win, err := NewWindowOperator(
+					currentOp, t.Keys, body.Assignments, body.Order, body.Expanding, params,
+				)
+				if err != nil {
+					return nil, err
+				}
+				currentOp = win
+
 			default:
 				return nil, fmt.Errorf("unsupported group body %T", t.Body)
 			}
@@ -187,7 +201,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("window transform requires at least one assignment")
 			}
-			win, err := NewWindowOperator(currentOp, t.Assignments, params)
+			win, err := NewWindowOperator(currentOp, nil, t.Assignments, t.Order, t.Expanding, params)
 			if err != nil {
 				return nil, err
 			}

@@ -116,7 +116,10 @@ func TestWindow_OperatorLifecycle(t *testing.T) {
 	scan := NewTableScanOperator("users", tbl)
 	op, err := NewWindowOperator(
 		scan,
+		nil,
 		[]prql.Assignment{{Name: "rn", Value: &prql.Call{Func: "std.row_number"}}},
+		nil,
+		false,
 		nil,
 	)
 	if err != nil {
@@ -144,14 +147,14 @@ func TestWindow_CompileErrors(t *testing.T) {
 	rnWithArg := []prql.CallArg{{Value: col}}
 	twoArgs := []prql.CallArg{{Value: col}, {Value: col}}
 	cases := map[string][]prql.Assignment{
-		"unsupported function": {{Name: "x", Value: &prql.Call{Func: "std.rank"}}},
+		"unsupported function": {{Name: "x", Value: &prql.Call{Func: "std.concat_array"}}},
 		"row_number arity":     {{Name: "x", Value: &prql.Call{Func: "std.row_number", Args: rnWithArg}}},
 		"count arity":          {{Name: "x", Value: &prql.Call{Func: "std.count", Args: twoArgs}}},
 	}
 	for name, assigns := range cases {
 		t.Run(name, func(t *testing.T) {
 			scan := NewTableScanOperator("users", tbl)
-			if _, err := NewWindowOperator(scan, assigns, nil); err == nil {
+			if _, err := NewWindowOperator(scan, nil, assigns, nil, false, nil); err == nil {
 				t.Error("expected an error")
 			}
 		})

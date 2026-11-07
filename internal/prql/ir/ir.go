@@ -185,13 +185,22 @@ type SetOp struct {
 	ByName   bool
 }
 
-// Window computes window assignments over the whole input relation, in its
-// current order. Assignments are scalar expressions or window-function calls:
-// an aggregate broadcasts to every row, and the order-sensitive functions
-// (`row_number`, `first`, `last`, `lag`, `lead`) read the input in order, so a
-// preceding `sort` establishes the window order. Partitioning and frames are
-// not supported in this slice.
-type Window struct{ Assignments []Assignment }
+// Window computes window assignments over the input relation, in its current
+// order. Assignments are scalar expressions or window-function calls: an
+// aggregate broadcasts to every row, and the order-sensitive functions
+// (`row_number`, `first`, `last`, `lag`, `lead`, `rank`, `rank_dense`) read the
+// input in order, so a preceding `sort` establishes the window order.
+//
+// A Window wrapped in a Group body is computed per partition. Order is the
+// ordering `rank`/`rank_dense` rank against, populated from the immediately
+// preceding `sort`. Expanding requests a running frame: each aggregate is
+// evaluated over the rows from the start of the partition through the current
+// row rather than broadcast over the whole partition.
+type Window struct {
+	Assignments []Assignment
+	Order       []SortField
+	Expanding   bool
+}
 
 func (*Filter) transformNode()    {}
 func (*Select) transformNode()    {}

@@ -88,11 +88,57 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (
 			return nil, err
 		}
 		p.Transforms = append(p.Transforms, rt)
+		if err := attachWindowOrder(p.Transforms); err != nil {
+			return nil, err
+		}
 		scope = next
 	}
 
 	p.Columns = scope.columns
 	return p, nil
+}
+
+// attachWindowOrder copies the immediately preceding `sort`'s fields into the
+// window transform just appended, so `rank`/`rank_dense` rank against it. A
+// window that uses rank without a preceding sort is rejected: there is no
+// defined ordering to rank against.
+func attachWindowOrder(transforms []ir.Transform) error {
+	if len(transforms) == 0 {
+		return nil
+	}
+	var win *ir.Window
+	switch t := transforms[len(transforms)-1].(type) {
+	case *ir.Window:
+		win = t
+	case *ir.Group:
+		if w, ok := t.Body.(*ir.Window); ok {
+			win = w
+		}
+	}
+	if win == nil {
+		return nil
+	}
+	if len(transforms) >= 2 {
+		if sort, ok := transforms[len(transforms)-2].(*ir.Sort); ok {
+			win.Order = sort.Fields
+		}
+	}
+	if windowNeedsOrder(win.Assignments) && len(win.Order) == 0 {
+		return fmt.Errorf("%w: rank requires a preceding `sort`", ErrInvalidArgument)
+	}
+	return nil
+}
+
+// windowNeedsOrder reports whether any assignment is a rank/rank_dense call.
+func windowNeedsOrder(assigns []ir.Assignment) bool {
+	for _, a := range assigns {
+		if call, ok := a.Value.(*ir.Call); ok {
+			if call.Func == "std.rank" || call.Func == "std.rank_dense" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // resolveFrom lowers a `from` call into the source of an IR pipeline: a table
@@ -375,6 +421,8 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return s.resolveAggregate(call)
 	case "std.group":
 		return s.resolveGroup(call)
+	case "std.window":
+		return s.resolveWindow(call)
 	case "std.append":
 		return s.resolveAppend(call)
 	case "std.remove":
@@ -601,9 +649,65 @@ func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 			Args: []ir.CallArg{{Value: arg}},
 			Type: exprType(arg),
 		}, nil
+	case "std.rank", "std.rank_dense":
+		if len(args) != 0 {
+			return nil, fmt.Errorf(
+				"%w: %s takes no arguments, got %d",
+				ErrInvalidArgument, strings.TrimPrefix(fn.Name, "std."), len(args),
+			)
+		}
+		return &ir.Call{Func: fn.Name, Type: ir.TypeInt}, nil
 	default:
 		return nil, unimplemented("window function " + fn.Name)
 	}
+}
+
+// resolveWindow lowers the `window` transform. The first slice supports only
+// `window expanding:true (derive { … })`: a running (expanding) frame over the
+// input in its current order. Other frames (`rows:`, `range:`, `rolling:`) are
+// gated as unimplemented.
+func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	expanding := false
+	var bodyArg *ast.CallArg
+	for i := range call.Args {
+		a := &call.Args[i]
+		switch a.Name {
+		case "":
+			if bodyArg != nil {
+				return nil, nil, fmt.Errorf("%w: `window` takes one body", ErrInvalidArgument)
+			}
+			bodyArg = a
+		case "expanding":
+			lit, ok := a.Value.(*ast.LiteralExpr)
+			if !ok || lit.Value != "true" {
+				return nil, nil, fmt.Errorf("%w: `window expanding:` takes true", ErrInvalidArgument)
+			}
+			expanding = true
+		default:
+			return nil, nil, unimplemented("window frame " + a.Name)
+		}
+	}
+	if bodyArg == nil {
+		return nil, nil, fmt.Errorf("%w: `window` requires a body", ErrInvalidArgument)
+	}
+	bodyCall, ok := bodyArg.Value.(*ast.CallExpr)
+	if !ok {
+		return nil, nil, unimplemented("`window` body")
+	}
+	fn, ok := lookupFunc(bodyCall.Func)
+	if !ok || fn.Name != "std.derive" {
+		return nil, nil, unimplemented("`window` body other than `derive`")
+	}
+	body, bodyScope, err := s.resolveCall(bodyCall)
+	if err != nil {
+		return nil, nil, err
+	}
+	win, ok := body.(*ir.Window)
+	if !ok {
+		return nil, nil, unimplemented("`window` body without a window function")
+	}
+	win.Expanding = expanding
+	return win, bodyScope, nil
 }
 
 func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
@@ -968,8 +1072,29 @@ func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		}
 		return &ir.Group{Keys: keys, Body: body}, s, nil
 
+	case "std.derive":
+		// `group <keys> (derive { … })` computes a window per partition. The
+		// derive must contain a window function; a plain derive is not a
+		// partition-scoped operation.
+		body, bodyScope, err := s.resolveCall(bodyCall)
+		if err != nil {
+			return nil, nil, err
+		}
+		win, ok := body.(*ir.Window)
+		if !ok {
+			return nil, nil, unimplemented("`group` body other than `aggregate`, `take`, or a window `derive`")
+		}
+		next := &scope{
+			provider:   s.provider,
+			env:        s.env,
+			columns:    bodyScope.columns,
+			source:     s.source,
+			sourceCols: s.sourceCols,
+		}
+		return &ir.Group{Keys: keys, Body: win}, next, nil
+
 	default:
-		return nil, nil, unimplemented("`group` body other than `aggregate` or `take`")
+		return nil, nil, unimplemented("`group` body other than `aggregate`, `take`, or a window `derive`")
 	}
 }
 
