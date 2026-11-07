@@ -17,7 +17,7 @@ const indexColumnSep = "\x00"
 func (c *Catalog) AddIndex(
 	name string,
 	tableID, rootPageID uint32,
-	isUnique bool,
+	isUnique, isText bool,
 	columns []string,
 ) (*IndexSchema, error) {
 	c.mu.Lock()
@@ -57,6 +57,7 @@ func (c *Catalog) AddIndex(
 		ColumnLen:    uint16(len(colList)),
 		RootPageID:   rootPageID,
 		IsUnique:     isUnique,
+		IsText:       isText,
 	}
 	c.nextIndexID++
 	c.indexes = append(c.indexes, idx)

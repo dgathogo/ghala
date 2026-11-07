@@ -539,10 +539,12 @@ func (*AlterTableStmt) statementNode() {}
 
 // CreateIndexStmt is a resolved index declaration.
 type CreateIndexStmt struct {
-	Name        string
-	Table       string
-	Columns     []string
-	Unique      bool
+	Name    string
+	Table   string
+	Columns []string
+	Unique  bool
+	// Text marks a full-text (trigram) index over a single text column.
+	Text        bool
 	IfNotExists bool
 }
 

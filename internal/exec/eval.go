@@ -687,7 +687,8 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		token.TokenLt,
 		token.TokenLte,
 		token.TokenGt,
-		token.TokenGte:
+		token.TokenGte,
+		token.TokenTilde:
 		if left == nil || right == nil {
 			return nil, nil
 		}
@@ -775,6 +776,13 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 			return nil, fmt.Errorf("invalid regex %q: %w", rs, err)
 		}
 		return re.MatchString(ls), nil
+	case token.TokenTilde:
+		ls, lok := left.(string)
+		rs, rok := right.(string)
+		if !lok || !rok {
+			return nil, fmt.Errorf("cannot apply '~' to %T and %T", left, right)
+		}
+		return strings.Contains(strings.ToLower(ls), strings.ToLower(rs)), nil
 	default:
 		return nil, fmt.Errorf("unsupported binary operator %v", op)
 	}

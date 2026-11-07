@@ -330,9 +330,8 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			l.readRune()
 			return token.Token{Type: token.TokenRegex, Literal: "~=", Pos: startPos}, nil
 		}
-		ch := l.ch
 		l.readRune()
-		return token.Token{Type: token.TokenIllegal, Literal: string(ch), Pos: startPos}, nil
+		return token.Token{Type: token.TokenTilde, Literal: "~", Pos: startPos}, nil
 
 	case '%':
 		l.readRune()

@@ -287,6 +287,7 @@ func restoreUserTables(
 				Name:     idxName,
 				Columns:  cat.IndexColumns(&catIdx),
 				IsUnique: catIdx.IsUnique,
+				IsText:   catIdx.IsText,
 			}, tree)
 		}
 

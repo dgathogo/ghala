@@ -368,6 +368,18 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 		if rerr != nil {
 			return rerr
 		}
+		if idx.IsText {
+			keys, kerr := TextIndexKeysForRow(tbl, idx, row.Values, row.RowID)
+			if kerr != nil {
+				return kerr
+			}
+			for _, k := range keys {
+				if err := tree.Insert(k, row.RowID); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		key, ok, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
 		if kerr != nil || !ok {
 			continue
@@ -403,7 +415,7 @@ func insertRowsLocked(
 ) ([]page.RowID, []page.ID, []RowUndo, error) {
 	for _, r := range rows {
 		for _, idx := range tbl.indexes {
-			if !idx.IsUnique {
+			if !idx.IsUnique || idx.IsText {
 				continue
 			}
 			tree := tbl.indexTrees[idx.Name]
@@ -452,6 +464,18 @@ func insertRowsLocked(
 		for _, idx := range tbl.indexes {
 			tree := tbl.indexTrees[idx.Name]
 			if tree == nil {
+				continue
+			}
+			if idx.IsText {
+				keys, kerr := TextIndexKeysForRow(tbl, idx, row, rowIDs[i])
+				if kerr != nil {
+					return rowIDs, touched, undo, kerr
+				}
+				for _, k := range keys {
+					if err := tree.Insert(k, rowIDs[i]); err != nil {
+						return rowIDs, touched, undo, err
+					}
+				}
 				continue
 			}
 			key, ok, err := IndexKeyForRow(tbl, cat, idx, row)
@@ -507,11 +531,16 @@ func updateRowsLocked(
 		newKey []byte
 		newOK  bool
 	}
+	type textKeyPair struct {
+		oldKeys [][]byte
+		newKeys [][]byte
+	}
 	type preparedUpdate struct {
 		rowID      page.RowID
 		oldPayload []byte
 		newPayload []byte
 		keys       map[string]indexKeyInfo
+		textKeys   map[string]textKeyPair
 	}
 
 	prepared := make([]*preparedUpdate, 0, len(order))
@@ -533,12 +562,25 @@ func updateRowsLocked(
 		}
 
 		keys := make(map[string]indexKeyInfo, len(tbl.indexes))
+		textKeys := make(map[string]textKeyPair)
 		for _, idx := range tbl.indexes {
 			if !updateTouchesIndex(tbl, idx, grouped[rowID]) {
 				continue
 			}
 			tree := tbl.indexTrees[idx.Name]
 			if tree == nil {
+				continue
+			}
+			if idx.IsText {
+				oldKeys, kerr := TextIndexKeysForRow(tbl, idx, oldRow, rowID)
+				if kerr != nil {
+					return nil, nil, kerr
+				}
+				newKeys, kerr := TextIndexKeysForRow(tbl, idx, newRow, rowID)
+				if kerr != nil {
+					return nil, nil, kerr
+				}
+				textKeys[idx.Name] = textKeyPair{oldKeys: oldKeys, newKeys: newKeys}
 				continue
 			}
 			oldKey, oldOK, err := IndexKeyForRow(tbl, cat, idx, oldRow)
@@ -562,6 +604,7 @@ func updateRowsLocked(
 			oldPayload: oldPayload,
 			newPayload: newPayload,
 			keys:       keys,
+			textKeys:   textKeys,
 		}
 		prepared = append(prepared, pu)
 		prepByRow[rowID] = pu
@@ -669,6 +712,35 @@ func updateRowsLocked(
 			}
 			if !info.oldOK || !bytes.Equal(info.oldKey, info.newKey) {
 				if err := tree.Insert(info.newKey, pu.rowID); err != nil {
+					return touched, undo, err
+				}
+			}
+		}
+	}
+
+	// Text indexes hold one entry per (trigram, row) pair, so a row's keys are
+	// deleted and re-inserted wholesale; embedding the RowID in each key makes
+	// the delete surgical (it never touches another row's entries).
+	for _, idx := range tbl.indexes {
+		if !idx.IsText {
+			continue
+		}
+		tree := tbl.indexTrees[idx.Name]
+		if tree == nil {
+			continue
+		}
+		for _, pu := range prepared {
+			pair, touches := pu.textKeys[idx.Name]
+			if !touches {
+				continue
+			}
+			for _, k := range pair.oldKeys {
+				if err := tree.Delete(k); err != nil {
+					return touched, undo, err
+				}
+			}
+			for _, k := range pair.newKeys {
+				if err := tree.Insert(k, pu.rowID); err != nil {
 					return touched, undo, err
 				}
 			}

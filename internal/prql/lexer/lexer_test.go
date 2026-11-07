@@ -614,10 +614,10 @@ func TestLexerEdgeCases(t *testing.T) {
 		t.Errorf("expected token.TokenIllegal for '$', got %v, err: %v", toks, err)
 	}
 
-	// Unknown character (e.g. ~)
+	// A lone '~' is the text-match operator; '~=' is the regex operator.
 	toks, err = TokenizeAll("~")
-	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
-		t.Errorf("expected token.TokenIllegal for '~', got %v, err: %v", toks, err)
+	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenTilde {
+		t.Errorf("expected token.TokenTilde for '~', got %v, err: %v", toks, err)
 	}
 
 	// A lone '?' is illegal (only '??' is an operator).

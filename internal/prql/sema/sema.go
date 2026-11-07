@@ -2439,7 +2439,8 @@ func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 		token.TokenGte,
 		token.TokenAnd,
 		token.TokenOr,
-		token.TokenRegex:
+		token.TokenRegex,
+		token.TokenTilde:
 		return ir.TypeBool
 	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
 		token.TokenIntDiv, token.TokenPow, token.TokenCoalesce:

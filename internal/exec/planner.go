@@ -390,6 +390,9 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 	if !ok {
 		return nil, 0, false
 	}
+	if bin.Op == token.TokenTilde {
+		return textIndexConjunct(source, ref, bin.Right, view, params)
+	}
 	idxMeta, found := FindMatchingIndex(view, ref.Name)
 	if !found {
 		return nil, 0, false
@@ -403,6 +406,33 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 		score = 0
 	}
 	return NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view), score, true
+}
+
+// textIndexConjunct recognizes a `col ~ "needle"` predicate whose column has a
+// full-text index and whose needle is a constant (or bound parameter) of at
+// least 3 bytes. A shorter needle, a missing index, or a non-constant needle is
+// not indexable and falls back to the filter's own scan.
+func textIndexConjunct(
+	source string,
+	ref *prql.ColumnRef,
+	needleExpr prql.Expr,
+	view table.View,
+	params []any,
+) (Operator, int, bool) {
+	idxMeta, found := FindTextIndex(view, ref.Name)
+	if !found {
+		return nil, 0, false
+	}
+	val, err := Eval(needleExpr, &EvalContext{Params: params})
+	if err != nil {
+		return nil, 0, false
+	}
+	needle, ok := val.(string)
+	if !ok || len(needle) < 3 {
+		return nil, 0, false
+	}
+	op := NewTextScanOperator(source, idxMeta.Name, ref, strings.ToLower(needle), view)
+	return op, 1, true
 }
 
 // indexableCall recognizes a `text.starts_with(prefix, col)` predicate whose

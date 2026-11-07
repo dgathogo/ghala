@@ -211,6 +211,8 @@ type IndexSchema struct {
 	ColumnLen    uint16
 	RootPageID   uint32
 	IsUnique     bool
+	// IsText marks a full-text (trigram) index over a single text column.
+	IsText bool
 }
 
 // ColumnDef is used by callers to define new columns when creating a table.

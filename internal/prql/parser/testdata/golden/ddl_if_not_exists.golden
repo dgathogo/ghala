@@ -2,6 +2,6 @@ CreateTableStmt name=users primary_key= if_not_exists=true
   ColumnDef name=id type=int primary_key=true not_null=false unique=false autoincrement=false has_default=false
   ColumnDef name=name type=text primary_key=false not_null=false unique=false autoincrement=false has_default=false
 
-CreateIndexStmt name=idx_users_email table=users unique=false columns=email if_not_exists=true
+CreateIndexStmt name=idx_users_email table=users unique=false text=false columns=email if_not_exists=true
 
-CreateIndexStmt name=idx_users_name table=users unique=true columns=name if_not_exists=true
+CreateIndexStmt name=idx_users_name table=users unique=true text=false columns=name if_not_exists=true

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/index"
@@ -170,6 +171,11 @@ func (w *workspaceView) SetPageLSN(id page.ID, lsn uint32) error {
 // proposed. Candidate merging with tree lookups dedupes across physical IDs.
 type IndexOverlay interface {
 	StagedIndexCandidates(indexName string, low, high []byte, lowIncl, highIncl bool) ([]page.RowID, error)
+	// StagedTextCandidates returns the RowIDs of staged inserts and patched
+	// committed rows whose CURRENT text value contains needle (already
+	// lowercased), for the named full-text index. Rows the transaction deleted
+	// are never proposed.
+	StagedTextCandidates(indexName, needle string) ([]page.RowID, error)
 }
 
 // StagedIndexCandidates implements IndexOverlay for the workspace view.
@@ -219,6 +225,58 @@ func (w *workspaceView) StagedIndexCandidates(
 			return nil, err
 		}
 		if err := appendIfInRange(id, cur); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// StagedTextCandidates implements IndexOverlay for the workspace view: it
+// proposes staged inserts and patched committed rows whose current text value
+// contains needle, so a full-text scan sees the transaction's own writes.
+func (w *workspaceView) StagedTextCandidates(indexName, needle string) ([]page.RowID, error) {
+	var idx IndexMeta
+	found := false
+	for _, im := range w.tw.base.Indexes() {
+		if im.Name == indexName {
+			idx, found = im, true
+			break
+		}
+	}
+	if !found || !idx.IsText {
+		return nil, nil
+	}
+
+	var out []page.RowID
+	check := func(id page.RowID, row []any) error {
+		val, _, err := w.tw.base.ResolveIndexedValue(row, idx.Columns[0], nil)
+		if err != nil {
+			return err
+		}
+		s, ok := val.(string)
+		if ok && strings.Contains(strings.ToLower(s), needle) {
+			out = append(out, id)
+		}
+		return nil
+	}
+
+	for _, s := range w.tw.staged {
+		if s.dead {
+			continue
+		}
+		if err := check(s.rowID, s.vals); err != nil {
+			return nil, err
+		}
+	}
+	for id := range w.tw.patches {
+		if w.tw.hidden(id) {
+			continue
+		}
+		cur, err := w.tw.currentRow(id)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(id, cur); err != nil {
 			return nil, err
 		}
 	}

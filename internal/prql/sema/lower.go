@@ -457,6 +457,7 @@ func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
 		Table:       st.Table,
 		Columns:     st.Columns,
 		Unique:      st.Unique,
+		Text:        st.Text,
 		IfNotExists: st.IfNotExists,
 	}, nil
 }

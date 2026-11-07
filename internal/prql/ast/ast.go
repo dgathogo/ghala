@@ -542,12 +542,14 @@ type ImportTableStmt struct {
 func (s *ImportTableStmt) Pos() token.Pos { return s.Position }
 func (s *ImportTableStmt) statementNode() {}
 
-// CreateIndexStmt represents `create [unique] index [if not exists] Name on Table { col1, col2 }`.
+// CreateIndexStmt represents `create [unique] [text] index [if not exists] Name on Table { col1, col2 }`.
 type CreateIndexStmt struct {
 	Name    string
 	Table   string
 	Columns []string
 	Unique  bool
+	// Text marks a full-text (trigram) index over a single text column.
+	Text bool
 	// IfNotExists makes the statement a no-op when the index already exists.
 	IfNotExists bool
 	Position    token.Pos

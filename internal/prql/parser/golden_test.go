@@ -285,8 +285,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("ImportTableStmt name=%s if_not_exists=%t", n.Name, n.IfNotExists)
 		child(n.Source)
 	case *ast.CreateIndexStmt:
-		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
-			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)
+		line("CreateIndexStmt name=%s table=%s unique=%t text=%t columns=%s if_not_exists=%t",
+			n.Name, n.Table, n.Unique, n.Text, strings.Join(n.Columns, ","), n.IfNotExists)
 	case *ast.DropTableStmt:
 		line("DropTableStmt name=%s", n.Name)
 	case *ast.DropIndexStmt:

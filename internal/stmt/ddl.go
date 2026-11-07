@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -457,6 +458,30 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 	if len(stmt.Columns) == 0 {
 		return fmt.Errorf("%w: index %q names no columns", exec.ErrInvalidOperation, stmt.Name)
 	}
+	if stmt.Text {
+		if len(stmt.Columns) != 1 {
+			return fmt.Errorf(
+				"%w: text index %q must name exactly one column",
+				exec.ErrInvalidOperation,
+				stmt.Name,
+			)
+		}
+		if stmt.Unique {
+			return fmt.Errorf(
+				"%w: text index %q cannot be unique",
+				exec.ErrInvalidOperation,
+				stmt.Name,
+			)
+		}
+		if !e.textIndexColumnIsText(tbl.TableID, stmt.Columns[0]) {
+			return fmt.Errorf(
+				"%w: text index %q column %q is not a text column",
+				exec.ErrInvalidOperation,
+				stmt.Name,
+				stmt.Columns[0],
+			)
+		}
+	}
 
 	// Reject indexing a whole composite column; index a leaf path instead.
 	cols, _ := e.Catalog.GetColumnsByTableID(tbl.TableID)
@@ -504,7 +529,9 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		if err != nil || view == nil {
 			return fmt.Errorf("table %q not available for index build", stmt.Table)
 		}
-		idxMeta := table.IndexMeta{Name: stmt.Name, Columns: stmt.Columns, IsUnique: stmt.Unique}
+		idxMeta := table.IndexMeta{
+			Name: stmt.Name, Columns: stmt.Columns, IsUnique: stmt.Unique, IsText: stmt.Text,
+		}
 		iter, ierr := view.Scan()
 		if ierr != nil {
 			return ierr
@@ -517,6 +544,20 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 			if rerr != nil {
 				_ = iter.Close()
 				return rerr
+			}
+			if stmt.Text {
+				keys, kerr := table.TextIndexKeysForRow(view, idxMeta, row.Values, row.RowID)
+				if kerr != nil {
+					_ = iter.Close()
+					return fmt.Errorf("row %s: %w", row.RowID, kerr)
+				}
+				for _, k := range keys {
+					if ierr := tree.Insert(k, row.RowID); ierr != nil {
+						_ = iter.Close()
+						return fmt.Errorf("index build row %s: %w", row.RowID, ierr)
+					}
+				}
+				continue
 			}
 			key, ok, kerr := table.IndexKeyForRow(view, e.Catalog, idxMeta, row.Values)
 			if kerr != nil {
@@ -556,6 +597,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		tbl.TableID,
 		tree.HeadID(),
 		stmt.Unique,
+		stmt.Text,
 		stmt.Columns,
 	); err != nil {
 		return err
@@ -570,6 +612,7 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				Name:     stmt.Name,
 				Columns:  stmt.Columns,
 				IsUnique: stmt.Unique,
+				IsText:   stmt.Text,
 			}, tree)
 		}
 	}
@@ -578,6 +621,19 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysIndexesPageID)
 	}
 	return nil
+}
+
+// textIndexColumnIsText reports whether the named column of the table is a text
+// (varchar) column, the only kind a full-text index can serve.
+func (e *DDLExecutor) textIndexColumnIsText(tableID uint32, colName string) bool {
+	cols, _ := e.Catalog.GetColumnsByTableID(tableID)
+	for i := range cols {
+		col := cols[i]
+		if strings.EqualFold(e.Catalog.ColumnName(&col), colName) {
+			return col.TypeID == encoding.TypeVarchar
+		}
+	}
+	return false
 }
 
 func (e *DDLExecutor) executeDropTable(name string) error {

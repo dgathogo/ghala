@@ -118,7 +118,8 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		token.TokenLte,
 		token.TokenGt,
 		token.TokenGte,
-		token.TokenRegex:
+		token.TokenRegex,
+		token.TokenTilde:
 		return precCompare
 	case token.TokenPlus, token.TokenMinus:
 		return precAdditive

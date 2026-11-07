@@ -114,6 +114,20 @@ func (p *Parser) parseCreate() (ast.Statement, error) {
 		return p.parseCreateTable(startPos)
 	case "index":
 		return p.parseCreateIndex(startPos)
+	case "text":
+		if !isIdentLike(p.cur()) || p.cur().Literal != "index" {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected 'index' after 'text'",
+			}
+		}
+		p.advance() // consume 'index'
+		stmt, err := p.parseCreateIndex(startPos)
+		if err != nil {
+			return nil, err
+		}
+		stmt.Text = true
+		return stmt, nil
 	case "unique":
 		if !isIdentLike(p.cur()) || p.cur().Literal != "index" {
 			return nil, &ParseError{

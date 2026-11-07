@@ -24,7 +24,7 @@ func TestAddIndex_MultiColumnRoundTrip(t *testing.T) {
 		t.Fatalf("AddTable: %v", err)
 	}
 
-	idx, err := c.AddIndex("idx_pl_pos", tbl.TableID, 20, true, []string{"playlist_id", "position"})
+	idx, err := c.AddIndex("idx_pl_pos", tbl.TableID, 20, true, false, []string{"playlist_id", "position"})
 	if err != nil {
 		t.Fatalf("AddIndex: %v", err)
 	}
@@ -48,6 +48,32 @@ func TestAddIndex_MultiColumnRoundTrip(t *testing.T) {
 	assertColumns(t, loaded.IndexColumns(&idxes[0]), []string{"playlist_id", "position"})
 }
 
+func TestAddIndex_TextFlagRoundTrip(t *testing.T) {
+	c := NewCatalog()
+	tbl, err := c.AddTable("stations", 10, []ColumnDef{
+		{Name: "name", TypeID: encoding.TypeVarchar},
+	})
+	if err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	if _, err := c.AddIndex("idx_name", tbl.TableID, 20, false, true, []string{"name"}); err != nil {
+		t.Fatalf("AddIndex: %v", err)
+	}
+
+	pages, err := c.SerializePages()
+	if err != nil {
+		t.Fatalf("SerializePages: %v", err)
+	}
+	loaded, err := DeserializeCatalog(pages)
+	if err != nil {
+		t.Fatalf("DeserializeCatalog: %v", err)
+	}
+	idxes := loaded.GetIndexesByTableID(tbl.TableID)
+	if len(idxes) != 1 || !idxes[0].IsText {
+		t.Fatalf("IsText not preserved across round-trip: %#v", idxes)
+	}
+}
+
 func TestAddIndex_SingleColumn(t *testing.T) {
 	c := NewCatalog()
 	tbl, err := c.AddTable("users", 10, []ColumnDef{
@@ -56,7 +82,7 @@ func TestAddIndex_SingleColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddTable: %v", err)
 	}
-	idx, err := c.AddIndex("idx_email", tbl.TableID, 20, false, []string{"email"})
+	idx, err := c.AddIndex("idx_email", tbl.TableID, 20, false, false, []string{"email"})
 	if err != nil {
 		t.Fatalf("AddIndex: %v", err)
 	}
@@ -71,7 +97,7 @@ func TestAddIndex_RejectsEmptyColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddTable: %v", err)
 	}
-	if _, err := c.AddIndex("idx", tbl.TableID, 20, false, nil); !errors.Is(err, ErrEmptyIndexColumns) {
+	if _, err := c.AddIndex("idx", tbl.TableID, 20, false, false, nil); !errors.Is(err, ErrEmptyIndexColumns) {
 		t.Fatalf("expected ErrEmptyIndexColumns, got %v", err)
 	}
 }
@@ -84,7 +110,7 @@ func TestAddIndex_RejectsNULColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddTable: %v", err)
 	}
-	if _, err := c.AddIndex("idx", tbl.TableID, 20, false, []string{"a\x00b"}); !errors.Is(
+	if _, err := c.AddIndex("idx", tbl.TableID, 20, false, false, []string{"a\x00b"}); !errors.Is(
 		err,
 		ErrInvalidIndexColumn,
 	) {

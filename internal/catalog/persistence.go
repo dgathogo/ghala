@@ -89,7 +89,7 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		nameBytes := c.arena[idx.NameOffset : idx.NameOffset+uint32(idx.NameLen)]
 		colBytes := c.arena[idx.ColumnOffset : idx.ColumnOffset+uint32(idx.ColumnLen)]
 		rowBytes := encodeSysIndexesRow(
-			rowBuf[:], idx.IndexID, idx.TableID, nameBytes, idx.RootPageID, idx.IsUnique, colBytes,
+			rowBuf[:], idx.IndexID, idx.TableID, nameBytes, idx.RootPageID, idx.IsUnique, idx.IsText, colBytes,
 		)
 		if _, err := sysIndexesPage.Insert(rowBytes); err != nil {
 			return nil, err
@@ -352,7 +352,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			return nil, ErrCorruptedCatalog
 		}
 
-		indexID, tableID, idxNameBytes, rootPageID, isUnique, idxColBytes, err := decodeSysIndexesRow(
+		indexID, tableID, idxNameBytes, rootPageID, isUnique, isText, idxColBytes, err := decodeSysIndexesRow(
 			row,
 		)
 		if err != nil {
@@ -388,6 +388,7 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 			ColumnLen:    idxColLen,
 			RootPageID:   rootPageID,
 			IsUnique:     isUnique,
+			IsText:       isText,
 		})
 		if indexID >= cat.nextIndexID {
 			cat.nextIndexID = indexID + 1
@@ -1071,7 +1072,7 @@ func encodeSysIndexesRow(
 	indexID, tableID uint32,
 	name []byte,
 	rootPageID uint32,
-	isUnique bool,
+	isUnique, isText bool,
 	column []byte,
 ) []byte {
 	nameLen := len(name)
@@ -1085,7 +1086,13 @@ func encodeSysIndexesRow(
 	}
 
 	buf[0] = sysRowTagV2 // carries the indexed column path
-	buf[1] = 0x00
+	// buf[1] is a flags byte: bit 0 marks a full-text (trigram) index. Older
+	// rows wrote 0x00, so a plain index decodes as IsText=false.
+	if isText {
+		buf[1] = 0x01
+	} else {
+		buf[1] = 0x00
+	}
 	binary.LittleEndian.PutUint16(buf[2:4], uint16(nameLen))
 
 	binary.LittleEndian.PutUint64(buf[4:12], uint64(indexID))
@@ -1105,14 +1112,14 @@ func encodeSysIndexesRow(
 
 func decodeSysIndexesRow(
 	row []byte,
-) (indexID, tableID uint32, name []byte, rootPageID uint32, isUnique bool, column []byte, err error) {
+) (indexID, tableID uint32, name []byte, rootPageID uint32, isUnique, isText bool, column []byte, err error) {
 	if len(row) < 29 || row[0] != sysRowTagV2 {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, false, nil, ErrCorruptedCatalog
 	}
 
 	nameLen := int(binary.LittleEndian.Uint16(row[2:4]))
 	if len(row) < 29+nameLen {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, false, nil, ErrCorruptedCatalog
 	}
 
 	rawIndexID := binary.LittleEndian.Uint64(row[4:12])
@@ -1120,23 +1127,24 @@ func decodeSysIndexesRow(
 	rawRootPageID := binary.LittleEndian.Uint64(row[20:28])
 	if rawIndexID > math.MaxUint32 || rawTableID > math.MaxUint32 ||
 		rawRootPageID > math.MaxUint32 {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, false, nil, ErrCorruptedCatalog
 	}
 	indexID = uint32(rawIndexID)
 	tableID = uint32(rawTableID)
 	rootPageID = uint32(rawRootPageID)
 	isUnique = row[28] == 0x01
+	isText = row[1]&0x01 == 0x01
 
 	name = row[29 : 29+nameLen]
 	if len(row) < 31+nameLen {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, false, nil, ErrCorruptedCatalog
 	}
 	colLen := int(binary.LittleEndian.Uint16(row[29+nameLen : 31+nameLen]))
 	if len(row) < 31+nameLen+colLen {
-		return 0, 0, nil, 0, false, nil, ErrCorruptedCatalog
+		return 0, 0, nil, 0, false, false, nil, ErrCorruptedCatalog
 	}
 	column = row[31+nameLen : 31+nameLen+colLen]
-	return indexID, tableID, name, rootPageID, isUnique, column, nil
+	return indexID, tableID, name, rootPageID, isUnique, isText, column, nil
 }
 
 // splitNUL splits a combined string on the first NUL separator byte.

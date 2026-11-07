@@ -54,6 +54,7 @@ const (
 	TokenNot      // !
 	TokenCoalesce // ??
 	TokenRegex    // ~=
+	TokenTilde    // ~ (text substring match)
 	TokenArrow    // ->
 	TokenFatArrow // =>
 )
@@ -170,6 +171,8 @@ func (t Type) String() string {
 		return "COALESCE"
 	case TokenRegex:
 		return "REGEX"
+	case TokenTilde:
+		return "TILDE"
 	case TokenArrow:
 		return "ARROW"
 	case TokenFatArrow:
