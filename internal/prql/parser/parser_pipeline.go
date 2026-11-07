@@ -108,7 +108,7 @@ func startsStatement(tok token.Token) bool {
 	if tok.Type == token.TokenKeyword {
 		switch tok.Literal {
 		case "let", "module", "import", "internal", "type", "enum",
-			"create", "drop", "insert", "checkpoint", "flush",
+			"create", "drop", "insert", "checkpoint", "backup", "flush",
 			"begin", "commit", "rollback", "savepoint":
 			return true
 		}

@@ -605,6 +605,9 @@ func (*DeleteStmt) statementNode() {}
 type AdminStmt struct {
 	Kind string
 	Name string
+	// ParamIndex, when non-zero, names the 1-based bound parameter that supplies
+	// the statement's argument (the backup destination path).
+	ParamIndex int
 }
 
 func (*AdminStmt) statementNode() {}

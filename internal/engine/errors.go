@@ -89,4 +89,12 @@ var (
 	// ErrImportSource indicates a `create table … from_csv/from_text` import's
 	// CSV source could not be read or parsed.
 	ErrImportSource = errors.New("zenithdb: invalid import source")
+
+	// ErrBackupUnsupported indicates `backup to` was issued against an in-memory
+	// database, which has no base file to copy.
+	ErrBackupUnsupported = errors.New("zenithdb: backup requires a file-backed database")
+
+	// ErrInvalidBackupPath indicates a backup destination that is empty, cannot be
+	// resolved, or names the source database itself.
+	ErrInvalidBackupPath = errors.New("zenithdb: invalid backup path")
 )

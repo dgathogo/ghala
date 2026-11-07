@@ -410,10 +410,16 @@ of thousands of rows per second.
 ```prql
 checkpoint
 flush indexes
+backup to "snapshot.zdb"
 begin
 commit
 rollback
 ```
+
+`backup to <path>` writes a consistent snapshot: it freezes writers, checkpoints
+so every committed page is durable in the base file, then copies the base file.
+The destination opens as a normal database. It requires a file-backed database
+and must run outside a transaction.
 
 ### EXPLAIN
 

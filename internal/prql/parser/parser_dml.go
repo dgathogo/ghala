@@ -89,6 +89,8 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 			return p.parseFromStatement()
 		case "checkpoint":
 			return p.parseCheckpoint(), nil
+		case "backup":
+			return p.parseBackup()
 		case "flush":
 			return p.parseFlush(), nil
 		case "begin":
@@ -471,6 +473,36 @@ func (p *Parser) parseUpdateAssignment() (ast.Assignment, error) {
 func (p *Parser) parseCheckpoint() *ast.CheckpointStmt {
 	pos := p.advance().Pos // consume 'checkpoint'
 	return &ast.CheckpointStmt{Position: pos}
+}
+
+// parseBackup parses `backup to "<path>"`. The path must be a string literal so
+// it can carry separators and spaces.
+func (p *Parser) parseBackup() (ast.Statement, error) {
+	pos := p.advance().Pos // consume 'backup'
+	if !isIdentLike(p.cur()) || p.cur().Literal != "to" {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'to' after 'backup'"}
+	}
+	p.advance() // consume 'to'
+	switch p.cur().Type {
+	case token.TokenString:
+		path := p.advance().Literal
+		if path == "" {
+			return nil, &ParseError{Pos: pos, Msg: "backup path must not be empty"}
+		}
+		return &ast.BackupStmt{Path: path, Position: pos}, nil
+	case token.TokenParam:
+		tok := p.advance()
+		idx, err := p.paramIndex(tok.Literal)
+		if err != nil {
+			return nil, &ParseError{Pos: tok.Pos, Msg: err.Error()}
+		}
+		return &ast.BackupStmt{ParamIndex: idx, Position: pos}, nil
+	default:
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected a string path or parameter after 'backup to'",
+		}
+	}
 }
 
 func (p *Parser) parseFlush() *ast.FlushStmt {

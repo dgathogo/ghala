@@ -218,6 +218,7 @@ var keywords = map[string]bool{
 	"savepoint":  true,
 	"flush":      true,
 	"checkpoint": true,
+	"backup":     true,
 
 	// Logical & Literal constants
 	"true":  true,

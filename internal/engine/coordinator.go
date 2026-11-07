@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -574,6 +575,28 @@ func (db *Database) executeSingleStmt(
 			db.mu.Lock()
 			defer db.mu.Unlock()
 			return 0, db.forcedCheckpoint()
+
+		case "backup":
+			// A backup checkpoints and copies the base file, so it must run in
+			// autocommit: an open transaction holds the writer mutex and its
+			// staged changes are not part of committed state.
+			if currentTx != nil {
+				return 0, ErrTransactionActive
+			}
+			dest := s.Name
+			if s.ParamIndex > 0 {
+				if s.ParamIndex > len(params) {
+					return 0, fmt.Errorf("%w: backup path parameter $%d is not bound",
+						ErrInvalidBackupPath, s.ParamIndex)
+				}
+				p, ok := params[s.ParamIndex-1].(string)
+				if !ok {
+					return 0, fmt.Errorf("%w: backup path parameter $%d is %T, want string",
+						ErrInvalidBackupPath, s.ParamIndex, params[s.ParamIndex-1])
+				}
+				dest = p
+			}
+			return 0, db.backupTo(dest)
 
 		case "flush":
 			db.mu.Lock()

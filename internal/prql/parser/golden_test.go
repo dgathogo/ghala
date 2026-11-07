@@ -333,6 +333,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		child(&n.Source)
 	case *ast.CheckpointStmt:
 		line("CheckpointStmt")
+	case *ast.BackupStmt:
+		line("BackupStmt path=%s", n.Path)
 	case *ast.FlushStmt:
 		line("FlushStmt target=%s", n.Target)
 	case *ast.BeginStmt:

@@ -398,6 +398,19 @@ func TestParseAdminStatements(t *testing.T) {
 			},
 		},
 		{
+			name:  "backup to",
+			input: `backup to "snapshots/backup.zdb"`,
+			validate: func(t *testing.T, stmt ast.Statement) {
+				bk, ok := stmt.(*ast.BackupStmt)
+				if !ok {
+					t.Fatalf("expected *ast.BackupStmt, got %T", stmt)
+				}
+				if bk.Path != "snapshots/backup.zdb" {
+					t.Errorf("expected path 'snapshots/backup.zdb', got %q", bk.Path)
+				}
+			},
+		},
+		{
 			name:  "flush indexes",
 			input: "flush indexes",
 			validate: func(t *testing.T, stmt ast.Statement) {

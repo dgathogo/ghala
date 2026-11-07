@@ -665,6 +665,18 @@ type CheckpointStmt struct {
 func (s *CheckpointStmt) Pos() token.Pos { return s.Position }
 func (s *CheckpointStmt) statementNode() {}
 
+// BackupStmt represents `backup to "<path>"`: a consistent online snapshot of
+// the database written to Path. When ParamIndex is non-zero the path comes from
+// a bound parameter instead of a literal.
+type BackupStmt struct {
+	Path       string
+	ParamIndex int
+	Position   token.Pos
+}
+
+func (s *BackupStmt) Pos() token.Pos { return s.Position }
+func (s *BackupStmt) statementNode() {}
+
 // FlushStmt represents `flush indexes` or `flush`.
 type FlushStmt struct {
 	Target   string // "indexes" or ""
