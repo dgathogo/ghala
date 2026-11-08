@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -272,6 +274,102 @@ func BenchmarkEngine_SessionLifecycle(b *testing.B) {
 		_ = rows.Next(dest[:])
 		_ = rows.Close()
 		_ = sess.Close()
+	}
+}
+
+// BenchmarkEngine_Recovery measures opening a database whose WAL holds
+// committed frames — the startup redo path. Each iteration restores the base
+// and WAL images so recovery always replays the same frames.
+func BenchmarkEngine_Recovery(b *testing.B) {
+	dir := b.TempDir()
+	dbPath := filepath.Join(dir, "recovery.db")
+	walPath := dbPath + ".wal"
+
+	// Build a database with a WAL to replay: create a table and insert rows,
+	// then close. Close leaves the frames in the WAL; the next Open replays
+	// them and truncates the log.
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key, v = text }`); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 200 {
+		if _, err := db.Exec(ctx, fmt.Sprintf(`insert t [ { id: %d, v: "row-%d" } ]`, i, i)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		b.Fatal(err)
+	}
+
+	dbImage, err := os.ReadFile(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	walImage, err := os.ReadFile(walPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		if err := os.WriteFile(dbPath, dbImage, 0o600); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(walPath, walImage, 0o600); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+
+		recovered, err := Open(dbPath)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := recovered.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkEngine_Checkpoint measures a forced checkpoint after a committed
+// insert has dirtied a page. The insert is setup (excluded); the measured cost
+// is the checkpoint's page write-back, header persistence, WAL truncation, and
+// orphan sweep.
+func BenchmarkEngine_Checkpoint(b *testing.B) {
+	dir := b.TempDir()
+	dbPath := filepath.Join(dir, "checkpoint.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	}()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key }`); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		b.StopTimer()
+		// Dirty a page so the checkpoint has work to do.
+		if _, err := db.Exec(ctx, fmt.Sprintf(`insert t [ { id = %d } ]`, i)); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+
+		if err := db.forcedCheckpoint(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
