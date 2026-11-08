@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage/iotest"
 )
 
 // Fuzz targets for WAL frame decoding and replay analysis. Contracts:
@@ -80,6 +83,43 @@ func FuzzFrameDecode(f *testing.F) {
 		var again Frame
 		if err := again.Decode(reencoded); err != nil {
 			t.Fatalf("re-decode of re-encoded frame failed: %v", err)
+		}
+	})
+}
+
+// FuzzReplay drives the full two-pass recovery (AnalyzeWAL + Redo) over
+// arbitrary WAL byte streams and an in-memory storage.IO. Contracts: Replay
+// never panics, returns a non-negative count bounded by the frame count, and
+// only ever surfaces an injected write error.
+func FuzzReplay(f *testing.F) {
+	pagePayload := make([]byte, page.PageSize)
+	write := validFrame(f, 1, 7, FrameTypePageWrite, pagePayload)
+	commit := validFrame(f, 2, 7, FrameTypeCommitMark, nil)
+	uncommitted := validFrame(f, 3, 9, FrameTypePageWrite, pagePayload)
+
+	f.Add(bytes.Join([][]byte{write, commit}, nil), false)
+	f.Add(bytes.Join([][]byte{write, uncommitted}, nil), false) // no commit mark: discarded
+	f.Add(write, false)
+	f.Add(append(write, commit[:10]...), false) // torn trailing frame
+	f.Add([]byte{0x99, 0x99}, false)
+	f.Add([]byte(nil), false)
+	f.Add(bytes.Join([][]byte{write, commit}, nil), true) // write failure armed
+
+	f.Fuzz(func(t *testing.T, data []byte, failWrites bool) {
+		fio := iotest.NewFaultIO()
+		fio.FailAllWrites = failWrites
+
+		n, err := Replay(data, fio)
+		if err != nil && !errors.Is(err, iotest.ErrInjected) {
+			t.Fatalf("Replay unexpected error: %v", err)
+		}
+		if n < 0 {
+			t.Fatalf("Replay returned a negative count: %d", n)
+		}
+		// Each replayed page comes from a distinct page-write frame, so the count
+		// cannot exceed the number of whole frames the buffer can hold.
+		if n*WALFrameHeaderSize > len(data) {
+			t.Fatalf("replayed %d pages from %d bytes", n, len(data))
 		}
 	})
 }
