@@ -427,7 +427,6 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			)
 
 			b.ReportAllocs()
-			b.ResetTimer()
 
 			for b.Loop() {
 				if err := op.Init(ctx); err != nil {

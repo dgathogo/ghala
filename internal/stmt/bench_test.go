@@ -28,7 +28,6 @@ func BenchmarkExecuteCreateEnum(b *testing.B) {
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	i := 0
 	for b.Loop() {
@@ -56,7 +55,6 @@ func BenchmarkExecuteCreateTable(b *testing.B) {
 	exec := NewDDLExecutor(cat, nil, nil, 1)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	i := 0
 	for b.Loop() {
@@ -81,7 +79,6 @@ func BenchmarkDMLInsert(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	for b.Loop() {
 		// Reset the heap chain to its starting state so each iteration measures

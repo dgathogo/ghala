@@ -9,7 +9,6 @@ func BenchmarkRowID_Encode(b *testing.B) {
 	buf := make([]byte, RowIDSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := r.Encode(buf); err != nil {
 			b.Fatal(err)
@@ -24,7 +23,6 @@ func BenchmarkRowID_Decode(b *testing.B) {
 
 	var decoded RowID
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := decoded.Decode(buf); err != nil {
 			b.Fatal(err)
@@ -37,7 +35,6 @@ func BenchmarkRowID_EncodeBackPointer(b *testing.B) {
 	buf := make([]byte, BackPointerSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := r.EncodeBackPointer(buf); err != nil {
 			b.Fatal(err)
@@ -51,7 +48,6 @@ func BenchmarkRowID_DecodeBackPointer(b *testing.B) {
 	_ = r.EncodeBackPointer(buf)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := DecodeBackPointer(buf)
 		if err != nil {
@@ -67,7 +63,6 @@ func BenchmarkSlottedPage_InsertBatch(b *testing.B) {
 	buf := make([]byte, PageSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		sp, _ := InitSlottedPage(buf, PageTypeHeap)
 		for range 10 {
@@ -82,7 +77,6 @@ func BenchmarkSlottedPage_Get(b *testing.B) {
 	slot, _ := sp.Insert(payload)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := sp.Get(slot)
 		if err != nil {
@@ -96,7 +90,6 @@ func BenchmarkSlottedPage_Compact(b *testing.B) {
 	buf := make([]byte, PageSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		sp, _ := InitSlottedPage(buf, PageTypeHeap)
 		s0, _ := sp.Insert(payload)

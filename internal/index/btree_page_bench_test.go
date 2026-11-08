@@ -19,7 +19,6 @@ func BenchmarkBTreePage_LeafInsertBatch(b *testing.B) {
 	buf := make([]byte, page.PageSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		// Reuse a preallocated buffer rather than allocating a fresh page each
 		// iteration: per-iteration StopTimer/StartTimer (to exclude the
@@ -50,7 +49,6 @@ func BenchmarkBTreePage_LeafLookup(b *testing.B) {
 	target[3] = 50
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, _, err := bp.LookupLeaf(target)
 		if err != nil {
@@ -72,7 +70,6 @@ func BenchmarkBTreePage_Split(b *testing.B) {
 	rightBuf := make([]byte, page.PageSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		// See BenchmarkBTreePage_LeafInsertBatch: preallocated buffers avoid the
 		// per-iteration allocation and the expensive StopTimer that would

@@ -8,7 +8,6 @@ func BenchmarkEncode(b *testing.B) {
 	)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := Encode(raw)
 		if err != nil {
@@ -27,7 +26,6 @@ func BenchmarkToJSON(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := ToJSON(bin)
 		if err != nil {
@@ -46,7 +44,6 @@ func BenchmarkGet(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		val, err := Get(bin, "name")
 		if err != nil || len(val) == 0 {
@@ -63,7 +60,6 @@ func BenchmarkGetIndex(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		val, err := GetIndex(bin, 4)
 		if err != nil || len(val) == 0 {

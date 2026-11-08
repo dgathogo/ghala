@@ -15,7 +15,6 @@ func BenchmarkCatalog_GetTableByName(b *testing.B) {
 	c := NewCatalog()
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		tbl, ok := c.GetTableByName("sys_columns")
 		if !ok || tbl.TableID != SysColumnsTableID {
@@ -28,7 +27,6 @@ func BenchmarkCatalog_GetTableByID(b *testing.B) {
 	c := NewCatalog()
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		tbl, ok := c.GetTableByID(SysColumnsTableID)
 		if !ok || tbl.TableID != SysColumnsTableID {
@@ -41,7 +39,6 @@ func BenchmarkCatalog_GetColumnsByTableID(b *testing.B) {
 	c := NewCatalog()
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		cols, ok := c.GetColumnsByTableID(SysColumnsTableID)
 		if !ok || len(cols) != 6 {
@@ -55,7 +52,6 @@ func BenchmarkCatalog_TableName(b *testing.B) {
 	tbl, _ := c.GetTableByID(SysTablesTableID)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		name := c.TableName(tbl)
 		if len(name) == 0 {
@@ -66,7 +62,6 @@ func BenchmarkCatalog_TableName(b *testing.B) {
 
 func BenchmarkCatalog_NewCatalog(b *testing.B) {
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		c := NewCatalog()
 		if len(c.tables) != 5 {
@@ -92,7 +87,6 @@ func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		if i%batch == 0 {
@@ -122,7 +116,6 @@ func BenchmarkCompositeType_FlattenColumns(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		flattened, mappings, err := c.FlattenColumns(cols)
 		if err != nil || len(flattened) != 4 || len(mappings) != 1 {
@@ -142,7 +135,6 @@ func BenchmarkEnumType_AddEnumType(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		if i%batch == 0 {
@@ -163,7 +155,6 @@ func BenchmarkEnumType_EnumValueIndex(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		idx, err := c.EnumValueIndex(enum.TypeID, "pending")
 		if err != nil || idx != 2 {
@@ -180,7 +171,6 @@ func BenchmarkEnumType_EnumValueByIndex(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		val, err := c.EnumValueByIndex(enum.TypeID, 2)
 		if err != nil || val != "pending" {
@@ -200,7 +190,6 @@ func BenchmarkCatalog_SerializePages(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		pages, err := c.SerializePages()
 		if err != nil || len(pages) != 5 {
@@ -224,7 +213,6 @@ func BenchmarkCatalog_DeserializeCatalog(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		cat, err := DeserializeCatalog(pages)
 		if err != nil || len(cat.tables) == 0 {
@@ -251,7 +239,6 @@ func BenchmarkCatalog_SaveAndLoad(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := c.Save(fm); err != nil {
 			b.Fatal(err)
@@ -295,7 +282,6 @@ func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
 		if i%50 == 49 {
 			b.StopTimer()
@@ -346,7 +332,6 @@ func BenchmarkCatalogWAL_Replay(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		replayed, err := wal.Replay(walData, fm)
 		if err != nil || replayed == 0 {
@@ -377,7 +362,6 @@ func BenchmarkAddTableWithLeaves(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		if i%batch == 0 {
@@ -415,7 +399,6 @@ func BenchmarkGetLeavesByTableID(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		leaves, ok := c.GetLeavesByTableID(tbl.TableID)
 		if !ok || len(leaves) != 2 {

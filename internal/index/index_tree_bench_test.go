@@ -33,7 +33,6 @@ func BenchmarkEncodeDoubleKey(b *testing.B) {
 	val := 123.456
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_ = EncodeDoubleKey(val)
 	}
@@ -95,7 +94,6 @@ func BenchmarkIndexTree_InsertBatch(b *testing.B) {
 	keys := benchKeys(b, rows)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		var nextID uint32 = 2
 		alloc := func() (uint32, error) {
@@ -120,7 +118,6 @@ func BenchmarkIndexTree_LookupAll(b *testing.B) {
 	keys := benchKeys(b, rows)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		ids, err := tree.LookupAll(keys[i])
@@ -146,7 +143,6 @@ func BenchmarkIndexTree_LastAtOrBefore(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		k, found, err := tree.LastAtOrBefore(probe)
 		if err != nil {
@@ -163,7 +159,6 @@ func BenchmarkIndexTree_Flush(b *testing.B) {
 	tree := benchTree(b, rows)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := tree.Flush(func(_ uint32, buf []byte) error {
 			benchSinkBytes = buf
@@ -196,7 +191,6 @@ func BenchmarkIndexTree_LoadTree(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		loaded, err := LoadTree(tree.HeadID(), read, nil)
 		if err != nil {

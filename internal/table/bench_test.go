@@ -82,7 +82,6 @@ func BenchmarkInsertRows(b *testing.B) {
 
 			const batch = 100
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
 				b.StopTimer()
 				rows := make([][]any, 0, batch)
@@ -133,7 +132,6 @@ func BenchmarkUpdateRows(b *testing.B) {
 
 			const batch = 100
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
 				cells := make([]CellUpdate, 0, batch)
 				for j := range batch {
@@ -162,7 +160,6 @@ func BenchmarkDeleteRows(b *testing.B) {
 			cat := catalog.NewCatalog()
 
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
 				b.StopTimer()
 				tbl := benchTable(b)
@@ -190,7 +187,6 @@ func BenchmarkSerializeRow(b *testing.B) {
 	row := []any{int64(42), "benchmark@example.com"}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if _, err := SerializeRow(tbl, row); err != nil {
 			b.Fatal(err)
@@ -208,7 +204,6 @@ func BenchmarkScan(b *testing.B) {
 			seedRows(b, tbl, n)
 
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
 				iter, err := tbl.Scan()
 				if err != nil {

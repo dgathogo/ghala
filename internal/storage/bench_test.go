@@ -13,7 +13,6 @@ func BenchmarkHeader0_Encode(b *testing.B) {
 	buf := make([]byte, page.PageSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := h.Encode(buf); err != nil {
 			b.Fatal(err)
@@ -30,7 +29,6 @@ func BenchmarkHeader0_Decode(b *testing.B) {
 
 	var decoded Header0
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := decoded.Decode(buf); err != nil {
 			b.Fatal(err)
@@ -43,7 +41,6 @@ func BenchmarkHeader0_Decode(b *testing.B) {
 // benchmarks are internal/buffer/bench_test.go.)
 func BenchmarkPageBufferSyncPool(b *testing.B) {
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		buf := page.GetBuffer()
 		page.PutBuffer(buf)
@@ -64,7 +61,6 @@ func BenchmarkFilePageIO_WritePage(b *testing.B) {
 	defer page.PutBuffer(buf)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	i := 0
 	for b.Loop() {
@@ -99,7 +95,6 @@ func BenchmarkFilePageIO_ReadPage(b *testing.B) {
 	defer page.PutBuffer(readBuf)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	i := 0
 	for b.Loop() {

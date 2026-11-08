@@ -41,7 +41,6 @@ func BenchmarkEngine_QueryCacheHit(b *testing.B) {
 	}
 	_ = plan.Close()
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -87,7 +86,6 @@ func BenchmarkEngine_QueryCacheMiss(b *testing.B) {
 	// lex/parse/resolve cost every iteration.
 	const base = "from users | select { id, name } # "
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for i := 0; b.Loop(); i++ {
@@ -127,7 +125,6 @@ func BenchmarkEngine_ExecInsert(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -155,7 +152,6 @@ func BenchmarkEngine_QueryPipeline(b *testing.B) {
 	_, _ = db.Exec(ctx, "create table users { id = int, name = text }")
 	_, _ = db.Exec(ctx, `insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -192,7 +188,6 @@ func BenchmarkEngine_TxCommit(b *testing.B) {
 	ctx := context.Background()
 	_, _ = db.Exec(ctx, "create table ledger { id = int, val = text }")
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -226,7 +221,6 @@ func BenchmarkEngine_TxRollback(b *testing.B) {
 	ctx := context.Background()
 	_, _ = db.Exec(ctx, "create table ledger { id = int, val = text }")
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -261,7 +255,6 @@ func BenchmarkEngine_SessionLifecycle(b *testing.B) {
 	_, _ = db.Exec(ctx, "create table items { id = int }")
 	_, _ = db.Exec(ctx, "insert items [ { id: 1 } ]")
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -315,7 +308,6 @@ func BenchmarkEngine_Recovery(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		b.StopTimer()
 		if err := os.WriteFile(dbPath, dbImage, 0o600); err != nil {
@@ -358,7 +350,6 @@ func BenchmarkEngine_Checkpoint(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
 		b.StopTimer()
 		// Dirty a page so the checkpoint has work to do.
@@ -386,7 +377,6 @@ func BenchmarkEngine_MemoryMode(b *testing.B) {
 	ctx := context.Background()
 	_, _ = db.Exec(ctx, "create table fast { id = int, name = text }")
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	i := 0

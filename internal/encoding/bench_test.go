@@ -9,7 +9,6 @@ func BenchmarkEncodeInt(b *testing.B) {
 	val := int64(9876543210123456)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := EncodeInt(buf, val); err != nil {
 			b.Fatal(err)
@@ -22,7 +21,6 @@ func BenchmarkDecodeInt(b *testing.B) {
 	_ = EncodeInt(buf, 9876543210123456)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		v, err := DecodeInt(buf)
 		if err != nil || v != 9876543210123456 {
@@ -35,7 +33,6 @@ func BenchmarkEncodeBoolean(b *testing.B) {
 	buf := make([]byte, BooleanSize)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := EncodeBoolean(buf, true); err != nil {
 			b.Fatal(err)
@@ -48,7 +45,6 @@ func BenchmarkDecodeBoolean(b *testing.B) {
 	_ = EncodeBoolean(buf, true)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		v, err := DecodeBoolean(buf)
 		if err != nil || !v {
@@ -62,7 +58,6 @@ func BenchmarkEncodeDouble(b *testing.B) {
 	val := 3.141592653589793
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := EncodeDouble(buf, val); err != nil {
 			b.Fatal(err)
@@ -75,7 +70,6 @@ func BenchmarkDecodeDouble(b *testing.B) {
 	_ = EncodeDouble(buf, 3.141592653589793)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		v, err := DecodeDouble(buf)
 		if err != nil || v != 3.141592653589793 {
@@ -92,7 +86,6 @@ func BenchmarkEncodeUUID(b *testing.B) {
 	})
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := EncodeUUID(buf, uuid); err != nil {
 			b.Fatal(err)
@@ -109,7 +102,6 @@ func BenchmarkDecodeUUID(b *testing.B) {
 	_ = EncodeUUID(buf, uuid)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		v, err := DecodeUUID(buf)
 		if err != nil || v != uuid {
@@ -123,7 +115,6 @@ func BenchmarkEncodeTimestampTZ(b *testing.B) {
 	tz := TimestampTZ{Nanos: 1726000000123456789, OffsetMinutes: -240}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := EncodeTimestampTZ(buf, tz); err != nil {
 			b.Fatal(err)
@@ -137,7 +128,6 @@ func BenchmarkDecodeTimestampTZ(b *testing.B) {
 	_ = EncodeTimestampTZ(buf, tz)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		v, err := DecodeTimestampTZ(buf)
 		if err != nil || v != tz {
@@ -151,7 +141,6 @@ func BenchmarkEncodeJSONBColumn(b *testing.B) {
 	dst := make([]byte, 256)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := EncodeJSONBColumn(dst, raw)
 		if err != nil {
@@ -170,7 +159,6 @@ func BenchmarkDecodeJSONBColumn(b *testing.B) {
 	colData := dst[:n]
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		val, consumed, err := DecodeJSONBColumn(colData)
 		if err != nil || consumed != n || len(val) == 0 {
@@ -185,7 +173,6 @@ func BenchmarkEncodeVarchar(b *testing.B) {
 	buf := make([]byte, needed)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if _, err := EncodeVarchar(buf, s); err != nil {
 			b.Fatal(err)
@@ -200,7 +187,6 @@ func BenchmarkDecodeVarchar(b *testing.B) {
 	_, _ = EncodeVarchar(buf, s)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, _, err := DecodeVarchar(buf)
 		if err != nil {
@@ -216,7 +202,6 @@ func BenchmarkDecodeVarcharBytes(b *testing.B) {
 	_, _ = EncodeVarchar(buf, s)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, _, err := DecodeVarcharBytes(buf)
 		if err != nil {
@@ -233,7 +218,6 @@ func BenchmarkEncodeRow(b *testing.B) {
 	buf := make([]byte, 256)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, err := EncodeRow(buf, schema, values, nil)
 		if err != nil {
@@ -252,7 +236,6 @@ func BenchmarkDecodeRow(b *testing.B) {
 	rowBytes := buf[:n]
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_, _, err := DecodeRow(rowBytes, schema)
 		if err != nil {

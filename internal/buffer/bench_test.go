@@ -36,7 +36,6 @@ func BenchmarkPool_FetchHit(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		f, err := p.FetchPage(id)
 		if err != nil {
@@ -64,7 +63,6 @@ func BenchmarkPool_FetchMiss(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		id := page.ID(i % 64)
@@ -85,7 +83,6 @@ func BenchmarkPool_NewPage(b *testing.B) {
 
 	i := 0
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		id, f, err := p.NewPage()
 		if err != nil {
@@ -113,7 +110,6 @@ func BenchmarkPool_EvictDirty(b *testing.B) {
 
 	i := 0
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		// Capacity 2 with both frames released dirty: every NewPage evicts a
 		// dirty victim and writes it back.

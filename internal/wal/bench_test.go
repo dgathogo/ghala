@@ -15,7 +15,6 @@ func BenchmarkWALFrame_Encode(b *testing.B) {
 	buf := make([]byte, frame.TotalSize())
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := frame.Encode(buf, payload); err != nil {
 			b.Fatal(err)
@@ -31,7 +30,6 @@ func BenchmarkWALFrame_Decode(b *testing.B) {
 
 	var decoded Frame
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := decoded.Decode(buf); err != nil {
 			b.Fatal(err)
@@ -44,7 +42,6 @@ func BenchmarkWALFrame_EncodeCommitMark(b *testing.B) {
 	buf := make([]byte, frame.TotalSize())
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := frame.Encode(buf, nil); err != nil {
 			b.Fatal(err)
@@ -65,7 +62,6 @@ func BenchmarkWALWriter_AppendFrame(b *testing.B) {
 	frame := NewFrame(0, 1, 1, FrameTypePageWrite, len(payload))
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	i := 0
 	for b.Loop() {
 		if _, err := w.AppendFrame(frame, payload); err != nil {
@@ -94,7 +90,6 @@ func BenchmarkWALWriter_Commit(b *testing.B) {
 	defer w.Close()
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		if err := w.Commit(1); err != nil {
 			b.Fatal(err)
@@ -118,7 +113,6 @@ func BenchmarkWALRecovery_Analyze(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_ = AnalyzeWAL(buf)
 	}
@@ -129,7 +123,6 @@ func BenchmarkWALRecovery_ShouldReplay(b *testing.B) {
 	rec := recoveryWithCommittedTxID(10)
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_ = rec.ShouldReplay(frame, 50)
 	}
@@ -146,7 +139,6 @@ func BenchmarkCheckpointer_ShouldCheckpoint(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		_ = cp.ShouldCheckpoint()
 	}
@@ -161,7 +153,6 @@ func BenchmarkCheckpointer_MaybeCheckpointBelowThreshold(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		ran, err := cp.MaybeCheckpoint(false)
 		if err != nil || ran {
@@ -177,7 +168,6 @@ func BenchmarkCheckpointer_FullCheckpoint(b *testing.B) {
 	img[0] = 0xEE
 
 	b.ReportAllocs()
-	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
 		b.StopTimer()
 		// Each iteration needs a fresh dirty page (checkpoint clears the set)

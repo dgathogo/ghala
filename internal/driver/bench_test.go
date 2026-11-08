@@ -21,7 +21,6 @@ func BenchmarkDriverExec(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -45,7 +44,6 @@ func BenchmarkDriverQuery(b *testing.B) {
 	_, _ = db.Exec(`create table users { id = int, name = text }`)
 	_, _ = db.Exec(`insert users [ { id = 1, name = "Alice" } ]`)
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -86,7 +84,6 @@ func BenchmarkDriverScanStruct(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {

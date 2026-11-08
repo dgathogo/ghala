@@ -62,7 +62,6 @@ func BenchmarkEngine_BulkInsert(b *testing.B) {
 	const rows = 10_000
 	db, ctx := benchBulkDB(b)
 
-	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; b.Loop(); i++ {
 		// Build the statement outside the timed region: the caller supplies the
@@ -90,7 +89,6 @@ func BenchmarkEngine_BulkUpsert(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := db.Exec(ctx, stmt); err != nil {
