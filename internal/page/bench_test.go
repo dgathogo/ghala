@@ -60,7 +60,9 @@ func BenchmarkRowID_DecodeBackPointer(b *testing.B) {
 	}
 }
 
-func BenchmarkSlottedPage_Insert(b *testing.B) {
+// BenchmarkSlottedPage_InsertBatch measures a fresh page init plus ten inserts
+// per iteration, not a single insert.
+func BenchmarkSlottedPage_InsertBatch(b *testing.B) {
 	payload := []byte("zenithdb benchmark row payload of reasonable length")
 	buf := make([]byte, PageSize)
 

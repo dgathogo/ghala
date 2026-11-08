@@ -87,10 +87,10 @@ func BenchmarkIndexTree_LookupRange(b *testing.B) {
 	}
 }
 
-// BenchmarkIndexTree_Insert measures building a tree of rows entries from
+// BenchmarkIndexTree_InsertBatch measures building a tree of rows entries from
 // scratch, exercising leaf splits and interior growth. ns/op covers the whole
 // build; divide by rows for the amortized per-insert cost.
-func BenchmarkIndexTree_Insert(b *testing.B) {
+func BenchmarkIndexTree_InsertBatch(b *testing.B) {
 	const rows = 10_000
 	keys := benchKeys(b, rows)
 

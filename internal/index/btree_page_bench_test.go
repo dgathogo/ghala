@@ -7,7 +7,9 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
-func BenchmarkBTreePage_LeafInsert(b *testing.B) {
+// BenchmarkBTreePage_LeafInsertBatch measures inserting 100 keys into a fresh
+// leaf page per iteration, not a single insert.
+func BenchmarkBTreePage_LeafInsertBatch(b *testing.B) {
 	const numKeys = 100
 	keys := make([][]byte, numKeys)
 	for i := range numKeys {
@@ -72,7 +74,7 @@ func BenchmarkBTreePage_Split(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		// See BenchmarkBTreePage_LeafInsert: preallocated buffers avoid the
+		// See BenchmarkBTreePage_LeafInsertBatch: preallocated buffers avoid the
 		// per-iteration allocation and the expensive StopTimer that would
 		// otherwise be needed to exclude it.
 		sp, _ := page.InitSlottedPage(leftBuf, page.PageTypeBTreeLeaf)
