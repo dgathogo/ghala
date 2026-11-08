@@ -1,0 +1,442 @@
+package stmt
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
+)
+
+// conflict describes a uniqueness collision detected while staging an insert.
+type conflict struct {
+	// existingRowID is the RowID of the colliding committed/staged row; zero
+	// when the collision is with a prior row in the same batch.
+	existingRowID page.RowID
+	// batchIdx is the index into the pending batch of the colliding row, or -1
+	// when the collision is with an existing row.
+	batchIdx int
+	// unique is true when the collision is on a unique index rather than the
+	// primary key; name is the column or index name, for the error message.
+	unique bool
+	name   string
+	val    any
+}
+
+// err reports the collision as a constraint violation, distinguishing a
+// collision with an existing row from one within the same insert batch.
+func (c *conflict) err() error {
+	if c.unique {
+		if c.batchIdx >= 0 {
+			return fmt.Errorf(
+				"%w: duplicate value %v for unique index %q in insert batch",
+				exec.ErrConstraintViolation,
+				c.val,
+				c.name,
+			)
+		}
+		return fmt.Errorf(
+			"%w: duplicate value %v for unique index %q",
+			exec.ErrConstraintViolation,
+			c.val,
+			c.name,
+		)
+	}
+	if c.batchIdx >= 0 {
+		return fmt.Errorf(
+			"%w: duplicate primary key %v in insert batch for column(s) %q",
+			exec.ErrConstraintViolation,
+			c.val,
+			c.name,
+		)
+	}
+	return fmt.Errorf(
+		"%w: duplicate primary key %v for column(s) %q",
+		exec.ErrConstraintViolation,
+		c.val,
+		c.name,
+	)
+}
+
+// findConflict reports the first uniqueness collision for the proposed row
+// against the constraint named by target — the primary key for a bare clause,
+// or the primary key / unique index the target column belongs to. It checks
+// committed/staged rows and then prior rows in the same batch, and returns nil
+// when the row is free to insert.
+func (e *DMLExecutor) findConflict(
+	view table.View,
+	pk *pkIndex,
+	newRows [][]any,
+	row []any,
+	target string,
+) (*conflict, error) {
+	if target != "" {
+		colIdx := -1
+		for i, col := range view.Schema() {
+			if strings.EqualFold(col, target) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx < 0 {
+			return nil, fmt.Errorf(
+				"%w: conflict target %q not found in table",
+				exec.ErrColumnNotFound,
+				target,
+			)
+		}
+		metas := view.ColumnMeta()
+		if colIdx < len(metas) && metas[colIdx].IsPrimary {
+			return pk.find(row)
+		}
+		for _, idx := range view.Indexes() {
+			if idx.IsUnique && len(idx.Columns) == 1 &&
+				strings.EqualFold(idx.Columns[0], target) {
+				return e.findUniqueIndexConflict(view, newRows, row, idx)
+			}
+		}
+		return nil, fmt.Errorf(
+			"%w: conflict target %q is not a primary key or unique index",
+			exec.ErrConstraintViolation,
+			target,
+		)
+	}
+
+	// A bare clause covers any primary-key or unique-index collision.
+	if c, err := pk.find(row); err != nil || c != nil {
+		return c, err
+	}
+	for _, idx := range view.Indexes() {
+		if !idx.IsUnique {
+			continue
+		}
+		c, err := e.findUniqueIndexConflict(view, newRows, row, idx)
+		if err != nil || c != nil {
+			return c, err
+		}
+	}
+	return nil, nil
+}
+
+// pkIndex accelerates primary-key collision checks for one insert statement.
+// Committed keys are indexed once (when the batch is large enough to amortize
+// the scan) and in-batch keys are tracked as rows are staged, so a bulk insert
+// is O(rows) rather than O(rows²).
+type pkIndex struct {
+	view      table.View
+	schema    []string
+	cols      []int
+	committed map[string]page.RowID // nil => look up committed rows by scan
+	batch     map[string]int        // key -> index in the staged batch
+}
+
+// newPKIndex builds the primary-key index for a view. buildCommitted controls
+// whether committed rows are scanned into a map; a single-row insert skips it
+// and falls back to a scan. It returns nil when the table has no primary key.
+func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
+	metas := view.ColumnMeta()
+	schema := view.Schema()
+	var cols []int
+	for i := range schema {
+		if i < len(metas) && metas[i].IsPrimary {
+			cols = append(cols, i)
+		}
+	}
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	pk := &pkIndex{view: view, schema: schema, cols: cols, batch: make(map[string]int)}
+	if !buildCommitted {
+		return pk, nil
+	}
+	pk.committed = make(map[string]page.RowID)
+	iter, err := view.Scan()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+		pk.committed[pkKeyString(row.Values, cols)] = row.RowID
+	}
+	return pk, nil
+}
+
+// find reports the first primary-key collision for row, or nil. A composite key
+// collides only when every primary-key column matches.
+func (pk *pkIndex) find(row []any) (*conflict, error) {
+	if pk == nil {
+		return nil, nil
+	}
+	name, val := describeKey(pk.schema, row, pk.cols)
+	key := pkKeyString(row, pk.cols)
+	if pk.committed != nil {
+		if id, ok := pk.committed[key]; ok {
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+		}
+	} else {
+		id, found, err := scanForKeys(pk.view, pk.cols, row)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+		}
+	}
+	if j, ok := pk.batch[key]; ok {
+		return &conflict{batchIdx: j, name: name, val: val}, nil
+	}
+	return nil, nil
+}
+
+// record notes a staged row's key so a later duplicate in the same batch
+// collides.
+func (pk *pkIndex) record(row []any, batchIdx int) {
+	if pk == nil {
+		return
+	}
+	pk.batch[pkKeyString(row, pk.cols)] = batchIdx
+}
+
+// pkKeyString encodes a row's primary-key values as a map key. The values are
+// already normalized by ValidateAndConvertValue, so a type-tagged encoding is
+// unambiguous.
+func pkKeyString(row []any, cols []int) string {
+	var sb strings.Builder
+	for _, i := range cols {
+		var v any
+		if i < len(row) {
+			v = row[i]
+		}
+		fmt.Fprintf(&sb, "%T\x00%v\x00", v, v)
+	}
+	return sb.String()
+}
+
+// describeKey names the primary-key columns and formats the proposed row's key
+// for the constraint-violation message.
+func describeKey(schema []string, row []any, pkIdx []int) (string, any) {
+	if len(pkIdx) == 1 {
+		i := pkIdx[0]
+		var val any
+		if i < len(row) {
+			val = row[i]
+		}
+		return schema[i], val
+	}
+	names := make([]string, len(pkIdx))
+	parts := make([]string, len(pkIdx))
+	for k, i := range pkIdx {
+		names[k] = schema[i]
+		if i < len(row) {
+			parts[k] = fmt.Sprintf("%v", row[i])
+		}
+	}
+	return strings.Join(names, ", "), "(" + strings.Join(parts, ", ") + ")"
+}
+
+// keysEqual reports whether every pkIdx column of a and b compare equal.
+func keysEqual(a, b []any, pkIdx []int) bool {
+	for _, i := range pkIdx {
+		if i >= len(a) || i >= len(b) {
+			return false
+		}
+		if exec.CompareValues(a[i], b[i]) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// scanForKeys scans the merged view for a row whose pkIdx columns all equal the
+// proposed row's, returning the matching RowID.
+func scanForKeys(view table.View, pkIdx []int, row []any) (page.RowID, bool, error) {
+	iter, err := view.Scan()
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		er, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			return 0, false, nil
+		}
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if keysEqual(er.Values, row, pkIdx) {
+			return er.RowID, true, nil
+		}
+	}
+}
+
+// findUniqueIndexConflict reports the first collision for the proposed row
+// against a unique index, checking the index tree and then prior rows in the
+// same batch. A NULL key is excluded from the index and never collides.
+func (e *DMLExecutor) findUniqueIndexConflict(
+	view table.View,
+	newRows [][]any,
+	row []any,
+	idx table.IndexMeta,
+) (*conflict, error) {
+	key, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, row)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+
+	if tree := view.IndexTree(idx.Name); tree != nil {
+		ids, err := tree.LookupAll(key)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			return &conflict{
+				existingRowID: ids[0],
+				batchIdx:      -1,
+				unique:        true,
+				name:          idx.Name,
+				val:           e.indexConflictValue(view, row, idx),
+			}, nil
+		}
+	}
+
+	for j, priorRow := range newRows {
+		priorKey, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, priorRow)
+		if err != nil {
+			return nil, err
+		}
+		if ok && bytes.Equal(priorKey, key) {
+			return &conflict{
+				batchIdx: j,
+				unique:   true,
+				name:     idx.Name,
+				val:      e.indexConflictValue(view, row, idx),
+			}, nil
+		}
+	}
+	return nil, nil
+}
+
+// indexConflictValue resolves the indexed value(s) for a conflict error
+// message: the single value for a single-column index, or the tuple of values
+// for a multi-column index.
+func (e *DMLExecutor) indexConflictValue(
+	view table.View,
+	row []any,
+	idx table.IndexMeta,
+) any {
+	if len(idx.Columns) == 1 {
+		val, _, err := view.ResolveIndexedValue(row, idx.Columns[0], e.Catalog)
+		if err != nil {
+			return nil
+		}
+		return val
+	}
+	vals := make([]any, len(idx.Columns))
+	for i, colPath := range idx.Columns {
+		val, _, err := view.ResolveIndexedValue(row, colPath, e.Catalog)
+		if err != nil {
+			return nil
+		}
+		vals[i] = val
+	}
+	return vals
+}
+
+// applyConflictUpdate applies a `do update { … }` body to the row that
+// collided. A collision with a prior row in the same batch updates that pending
+// row in place; a collision with an existing row yields cell updates for its
+// RowID. Assignments are evaluated over the existing row, with `excluded.<col>`
+// referencing the proposed row. It returns the number of rows updated and any
+// cell updates.
+func (e *DMLExecutor) applyConflictUpdate(
+	view table.View,
+	newRows [][]any,
+	conflict *conflict,
+	proposed []any,
+	assignments []prql.Assignment,
+	params []any,
+	checks []checkPredicate,
+) (int64, []table.CellUpdate, error) {
+	var existing []any
+	if conflict.batchIdx >= 0 {
+		existing = newRows[conflict.batchIdx]
+	} else {
+		row, err := view.RowAt(conflict.existingRowID)
+		if err != nil {
+			return 0, nil, err
+		}
+		existing = row
+	}
+
+	evalCtx := &exec.EvalContext{
+		Tuple:    &exec.Tuple{RowID: conflict.existingRowID, Values: existing},
+		Excluded: &exec.Tuple{Values: proposed},
+		Params:   params,
+	}
+
+	schema := view.Schema()
+	metas := view.ColumnMeta()
+	// resulting mirrors the row after the assignments, so CHECK predicates see
+	// the post-update values rather than the pre-update ones.
+	resulting := append([]any(nil), existing...)
+	var cells []table.CellUpdate
+	for _, assign := range assignments {
+		colIdx := -1
+		for i, col := range schema {
+			if strings.EqualFold(col, assign.Name) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx < 0 {
+			return 0, nil, fmt.Errorf(
+				"%w: column %q not found in table",
+				exec.ErrColumnNotFound,
+				assign.Name,
+			)
+		}
+		newVal, err := exec.Eval(assign.Value, evalCtx)
+		if err != nil {
+			return 0, nil, err
+		}
+		var meta table.ColumnMeta
+		if colIdx < len(metas) {
+			meta = metas[colIdx]
+		} else {
+			meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
+		}
+		converted, err := ValidateAndConvertUpdateValue(meta, newVal)
+		if err != nil {
+			return 0, nil, err
+		}
+		resulting[colIdx] = converted
+		if conflict.batchIdx >= 0 {
+			existing[colIdx] = converted
+		} else {
+			cells = append(cells, table.CellUpdate{
+				RowID:  conflict.existingRowID,
+				ColIdx: colIdx,
+				NewVal: converted,
+			})
+		}
+	}
+	if err := evalChecks(checks, resulting, params); err != nil {
+		return 0, nil, err
+	}
+	return 1, cells, nil
+}
