@@ -7,6 +7,7 @@ func BenchmarkSnapshot(b *testing.B) {
 	c.OnPoolHit()
 	c.OnPageFlush()
 
+	b.ReportAllocs()
 	for b.Loop() {
 		_ = c.Snapshot()
 	}
