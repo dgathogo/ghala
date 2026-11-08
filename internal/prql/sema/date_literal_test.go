@@ -60,7 +60,10 @@ func TestDateLiteralClassificationRejectsGarbage(t *testing.T) {
 
 	// @not-a-date is rejected even earlier, by the lexer (letters are not
 	// date characters); these literals lex but fail classification.
-	for _, bad := range []string{"@2026-13-99", "@2026-99-99T99:99:99Z"} {
+	// @…+24:00 parses under Go's lenient RFC 3339 reader but names an offset
+	// outside the on-disk range (±23:59), so it is rejected here to match the
+	// backend's encodable-offset bound.
+	for _, bad := range []string{"@2026-13-99", "@2026-99-99T99:99:99Z", "@2026-09-15T12:00:00+24:00"} {
 		e, err := parser.ParseExpr(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)

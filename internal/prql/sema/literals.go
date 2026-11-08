@@ -31,8 +31,12 @@ func classifyDateLiteral(s string) (ir.Type, error) {
 	if _, err := time.Parse(dateOnlyLayout, s); err == nil {
 		return ir.TypeDate, nil
 	}
-	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return ir.TypeTimestamp, nil
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		// Mirror the backend's encodable-offset bound (encoding.ParseTimestampTZ):
+		// Go accepts ±24:00, but the on-disk timestamp holds at most ±23:59.
+		if _, off := t.Zone(); off >= -86340 && off <= 86340 {
+			return ir.TypeTimestamp, nil
+		}
 	}
 	for _, layout := range timeOfDayLayouts {
 		if _, err := time.Parse(layout, s); err == nil {
