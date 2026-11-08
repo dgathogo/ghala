@@ -554,7 +554,7 @@ The internal specifications live alongside the code:
 
 ## Development
 
-Requires Go 1.27+ and `golangci-lint` v2.13.2 (matching CI).
+Requires Go 1.27+ and `golangci-lint` v2.15.0 (matching CI).
 
 ```bash
 # Unit tests with the race detector and coverage
