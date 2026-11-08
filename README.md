@@ -577,6 +577,21 @@ golangci-lint run --timeout=5m
 CI enforces a minimum total coverage of **75%** and replays all committed fuzz
 corpora on every push and pull request.
 
+### Releases
+
+A release is a semver tag: the Go module proxy serves it, and the `release`
+workflow re-runs the full gate on the tagged commit (lint, race + coverage, fuzz
+replay) before publishing a GitHub release with generated notes.
+
+```bash
+# cut a release
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+ZenithDB is alpha: releases are `v0.x.y`, and the API and on-disk format may
+change between them.
+
 ---
 
 ## Contributing
