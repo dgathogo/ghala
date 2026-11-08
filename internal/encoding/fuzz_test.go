@@ -35,7 +35,14 @@ func sentinelErr(err error) bool {
 		errors.Is(err, ErrRowTooLarge) ||
 		errors.Is(err, ErrUnsupportedRowVersion) ||
 		errors.Is(err, ErrSchemaMismatch) ||
-		errors.Is(err, ErrTypeMismatch)
+		errors.Is(err, ErrTypeMismatch) ||
+		errors.Is(err, ErrInvalidBoolean) ||
+		errors.Is(err, ErrInvalidUUIDString) ||
+		errors.Is(err, ErrInvalidTimestampOffset) ||
+		errors.Is(err, ErrInvalidTimestampFormat) ||
+		errors.Is(err, ErrInvalidDateFormat) ||
+		errors.Is(err, ErrInvalidTimeOfDay) ||
+		errors.Is(err, ErrInvalidTimeOfDayFormat)
 }
 
 // FuzzVarchar exercises the var-length codecs on truncated and hostile
@@ -195,6 +202,159 @@ func FuzzRowV2RoundTrip(f *testing.F) {
 		}
 		if decoded[3] != strVal {
 			t.Errorf("strVal mismatch: got %v, want %v", decoded[3], strVal)
+		}
+	})
+}
+
+// FuzzScalarDecode exercises the fixed-size scalar decoders on truncated and
+// hostile buffers. Contracts: each returns a value or a sentinel error — never
+// panics — and a successful decode re-encodes to a value that decodes back
+// identically.
+func FuzzScalarDecode(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(make([]byte, 16))
+	f.Add([]byte{0x01})
+	f.Add([]byte{0x02})
+	f.Add([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
+	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if v, err := DecodeInt(data); !sentinelErr(err) {
+			t.Fatalf("DecodeInt unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, IntSize)
+			if e := EncodeInt(buf, v); e != nil {
+				t.Fatalf("EncodeInt: %v", e)
+			}
+			if got, _ := DecodeInt(buf); got != v {
+				t.Fatalf("int round trip: got %d want %d", got, v)
+			}
+		}
+
+		if v, err := DecodeBoolean(data); !sentinelErr(err) {
+			t.Fatalf("DecodeBoolean unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, BooleanSize)
+			if e := EncodeBoolean(buf, v); e != nil {
+				t.Fatalf("EncodeBoolean: %v", e)
+			}
+			if got, _ := DecodeBoolean(buf); got != v {
+				t.Fatalf("bool round trip: got %v want %v", got, v)
+			}
+		}
+
+		if v, err := DecodeDouble(data); !sentinelErr(err) {
+			t.Fatalf("DecodeDouble unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, DoubleSize)
+			if e := EncodeDouble(buf, v); e != nil {
+				t.Fatalf("EncodeDouble: %v", e)
+			}
+			if got, _ := DecodeDouble(buf); got != v && !(math.IsNaN(got) && math.IsNaN(v)) {
+				t.Fatalf("double round trip: got %v want %v", got, v)
+			}
+		}
+
+		if v, err := DecodeUUID(data); !sentinelErr(err) {
+			t.Fatalf("DecodeUUID unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, UUIDSize)
+			if e := EncodeUUID(buf, v); e != nil {
+				t.Fatalf("EncodeUUID: %v", e)
+			}
+			if got, _ := DecodeUUID(buf); got != v {
+				t.Fatalf("uuid round trip mismatch")
+			}
+		}
+
+		if v, err := DecodeTimestampTZ(data); !sentinelErr(err) {
+			t.Fatalf("DecodeTimestampTZ unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, TimestampTZSize)
+			if e := EncodeTimestampTZ(buf, v); e != nil {
+				t.Fatalf("EncodeTimestampTZ: %v", e)
+			}
+			if got, _ := DecodeTimestampTZ(buf); got != v {
+				t.Fatalf("timestamp round trip: got %v want %v", got, v)
+			}
+		}
+
+		if v, err := DecodeDate(data); !sentinelErr(err) {
+			t.Fatalf("DecodeDate unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, DateSize)
+			if e := EncodeDate(buf, v); e != nil {
+				t.Fatalf("EncodeDate: %v", e)
+			}
+			if got, _ := DecodeDate(buf); got != v {
+				t.Fatalf("date round trip: got %v want %v", got, v)
+			}
+		}
+
+		if v, err := DecodeTimeOfDay(data); !sentinelErr(err) {
+			t.Fatalf("DecodeTimeOfDay unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, TimeOfDaySize)
+			if e := EncodeTimeOfDay(buf, v); e != nil {
+				t.Fatalf("EncodeTimeOfDay: %v", e)
+			}
+			if got, _ := DecodeTimeOfDay(buf); got != v {
+				t.Fatalf("time round trip: got %v want %v", got, v)
+			}
+		}
+	})
+}
+
+// FuzzParseScalars exercises the string-literal parsers on arbitrary input.
+// Contracts: each returns a value or a sentinel error — never panics — and a
+// successful parse re-renders to a string that parses back to the same value.
+// The timestamp case also pins the encodable-offset invariant: a parsed value
+// must always be writable (EncodeTimestampTZ must accept it).
+func FuzzParseScalars(f *testing.F) {
+	f.Add("2026-09-15T12:00:00Z")
+	f.Add("2026-09-15")
+	f.Add("2026-09-15T12:00:00+02:00")
+	f.Add("12:00:00.5")
+	f.Add("12:00")
+	f.Add("00000000-0000-0000-0000-000000000000")
+	f.Add("")
+	f.Add("not-a-value")
+
+	f.Fuzz(func(t *testing.T, s string) {
+		if u, err := ParseUUID(s); !sentinelErr(err) {
+			t.Fatalf("ParseUUID unexpected error: %v", err)
+		} else if err == nil {
+			if u2, err2 := ParseUUID(u.String()); err2 != nil || u2 != u {
+				t.Fatalf("UUID round trip failed: %v (%v)", u2, err2)
+			}
+		}
+
+		if ts, err := ParseTimestampTZ(s); !sentinelErr(err) {
+			t.Fatalf("ParseTimestampTZ unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, TimestampTZSize)
+			if e := EncodeTimestampTZ(buf, ts); e != nil {
+				t.Fatalf("parsed timestamp %q is not encodable: %v", s, e)
+			}
+			if ts2, err2 := ParseTimestampTZ(ts.String()); err2 != nil || ts2 != ts {
+				t.Fatalf("timestamp round trip failed: %v (%v)", ts2, err2)
+			}
+		}
+
+		if d, err := ParseDate(s); !sentinelErr(err) {
+			t.Fatalf("ParseDate unexpected error: %v", err)
+		} else if err == nil {
+			if d2, err2 := ParseDate(d.String()); err2 != nil || d2 != d {
+				t.Fatalf("date round trip failed: %v (%v)", d2, err2)
+			}
+		}
+
+		if tod, err := ParseTimeOfDay(s); !sentinelErr(err) {
+			t.Fatalf("ParseTimeOfDay unexpected error: %v", err)
+		} else if err == nil {
+			if tod2, err2 := ParseTimeOfDay(tod.String()); err2 != nil || tod2 != tod {
+				t.Fatalf("time round trip failed: %v (%v)", tod2, err2)
+			}
 		}
 	})
 }
