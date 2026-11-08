@@ -80,3 +80,26 @@ jobs:
           # reintroduces, without paying nightly fuzz cost. Use scripts/fuzz.sh
           # locally to actually explore.
           go test -run='^Fuzz' ./...
+
+  bench-smoke:
+    name: Smoke-Test Benchmarks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Run every benchmark once
+        run: |
+          # Compiles and runs every benchmark exactly once (-benchtime=1x). This
+          # is not a performance gate: it catches benchmarks that no longer
+          # compile or that error at runtime (e.g. a query the front-end now
+          # rejects), which the coverage run never exercises because benchmarks
+          # are skipped without -bench. Regression tracking against a committed
+          # baseline is a separate, scheduled concern.
+          go test -run='^$' -bench=. -benchtime=1x ./...
