@@ -443,8 +443,6 @@ filter metric_name == "pages_read_total" || metric_name == "goroutines_active"
 select { metric_name, value, metric_type }
 ```
 
-*Note: For minimal production binary builds, compile with `-tags notelem` to replace all telemetry hooks with zero-cost, inlined no-op stubs.*
-
 ---
 
 ## Limitations & Caveats
@@ -455,7 +453,8 @@ do is as important as knowing what it does.
 ### Query Language
 
 The parser accepts the full PRQL grammar; the engine executes a subset. The
-following parse but are **not** executed, and are reported as unimplemented:
+following notes cover the remaining gaps and the caveats on partially-supported
+features:
 
 * **Some aggregate functions** — `all`, `any`, and `concat_array` are not
   executed. A `group` body may be an `aggregate` or a `take` (the dedup /
@@ -465,7 +464,7 @@ following parse but are **not** executed, and are reported as unimplemented:
   the aggregates broadcast to every row, and `row_number`, `first`, `last`,
   `lag`, and `lead` are supported. The `window` transform with frames
   (`rows:` / `range:` / `expanding:` / `rolling:`), partitioning (a `window`
-  inside `group`), and `rank` / `rank_dense` are not executed.
+  inside `group`), and `rank` / `rank_dense` are also executed.
 * **`loop`** — the recursive transform parses but is not executed.
 * **JSON readers** — `from_text format:json`, `read_json`, and `read_parquet`
   are not executed. CSV ingestion is supported via `create table … from_csv` /
@@ -475,14 +474,16 @@ following parse but are **not** executed, and are reported as unimplemented:
   are reported as unimplemented. The `math`, `text`, and `date` modules are
   fully implemented.
 * **Declarations and bindings** — `let` binds a scalar or a relation into the
-  script's compilation environment, usable by the statements that follow it.
-  `func`, `module`, `import`, and `into` parse but are not executed.
+  script's compilation environment, usable by the statements that follow it, and
+  `func` binds a user function whose calls are inlined at the call site.
+  `module`, `import`, and `into` parse but are not executed.
 * **s-strings** — ZenithDB has no SQL surface, so `s"…"` cannot carry raw SQL;
   it lowers to the same interpolated-text value as an f-string.
-* **`alter table`** — only `add <col> = <type>` is supported, and only for a
-  plain (non-key, non-unique, non-identity) column. Existing rows read NULL for
-  the added column, so a `not_null` column requires an empty table. `drop
-  column`, `rename`, and other alterations are not supported.
+* **`alter table`** — `add <col> = <type>` and `drop column <col>` are supported.
+  An added column must be plain (non-key, non-unique, non-identity); existing rows
+  read NULL for it, so a `not_null` column requires an empty table. A dropped
+  column must not be a key, unique, identity, composite, indexed, or foreign-key
+  column. `rename` and other alterations are not supported.
 * **Foreign keys** — a column may declare `references <table>(<col>) [on delete
   cascade | restrict | set null | no action]`. The engine enforces the action on
   delete and rejects dropping a referenced table. `on update` actions and
@@ -501,8 +502,10 @@ following parse but are **not** executed, and are reported as unimplemented:
 
 ### Storage Limits
 
-* **Row size:** a single encoded row must fit in **8100 bytes**; larger rows return
-  `ErrRowTooLarge`.
+* **Row size:** a single encoded row must fit in **8100 bytes** inline; a larger
+  row is split across overflow pages (see
+  [`internal/encoding/ROW_FORMAT.md`](internal/encoding/ROW_FORMAT.md) §2.4). An
+  indexed value that overflows is still rejected.
 * **File size:** the page count is a 32-bit value, capping a database file at
   roughly **32 TiB** (2³² × 8 KiB).
 
@@ -531,6 +534,9 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 * `zenith.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
 * `zenith.ErrDatabaseClosed`: Executing operations on a closed database instance.
 * `zenith.ErrDatabaseLocked`: Opening a database file that another process already holds open.
+* `zenith.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
+* `zenith.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
+* `zenith.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
 
 ---
 
