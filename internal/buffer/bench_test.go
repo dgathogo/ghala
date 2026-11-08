@@ -1,7 +1,6 @@
 package buffer
 
 import (
-	"sync/atomic"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -66,8 +65,10 @@ func BenchmarkPool_FetchMiss(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	i := 0
 	for b.Loop() {
-		id := page.ID(bLoopCounter() % 64)
+		id := page.ID(i % 64)
+		i++
 		if _, err := p.FetchPage(id); err != nil {
 			b.Fatal(err)
 		}
@@ -128,9 +129,3 @@ func BenchmarkPool_EvictDirty(b *testing.B) {
 	}
 	_ = i
 }
-
-// bLoopCounter is a trivial modulo source for the miss benchmark; a plain
-// counter avoids importing anything beyond the test's needs.
-var benchCounter atomic.Uint64
-
-func bLoopCounter() uint64 { return benchCounter.Add(1) }
