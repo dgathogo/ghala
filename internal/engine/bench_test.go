@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"sync/atomic"
+	"strconv"
 	"testing"
 )
 
@@ -77,19 +77,19 @@ func BenchmarkEngine_QueryCacheMiss(b *testing.B) {
 	_, _ = db.Exec(ctx, "create table users { id = int, name = text }")
 	_, _ = db.Exec(ctx, `insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`)
 
-	// Two alternating texts: each iteration misses (the other text was the
-	// last one compiled) and pays the full lex/parse/resolve cost.
-	queries := []string{
-		"from users | select { id, name }",
-		"from users | select { name, id }",
-	}
+	// The statement cache is keyed by exact query text and bounded at 512
+	// entries, so alternating a small set of texts would leave them all
+	// resident — a hit, not a miss. Use a unique text per iteration instead: the
+	// trailing comment is stripped by the lexer, so the compiled pipeline is
+	// identical while the cache key is not, forcing a miss and the full
+	// lex/parse/resolve cost every iteration.
+	const base = "from users | select { id, name } # "
 
 	b.ResetTimer()
 	b.ReportAllocs()
 
-	for b.Loop() {
-		q := queries[nextBenchLoopIndex()%2]
-		plan, err := db.Query(ctx, q)
+	for i := 0; b.Loop(); i++ {
+		plan, err := db.Query(ctx, base+strconv.Itoa(i))
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -105,11 +105,6 @@ func BenchmarkEngine_QueryCacheMiss(b *testing.B) {
 		_ = plan.Close()
 	}
 }
-
-// nextBenchLoopIndex alternates query texts in the miss benchmark.
-var benchLoopIndex atomic.Uint64
-
-func nextBenchLoopIndex() uint64 { return benchLoopIndex.Add(1) }
 
 func BenchmarkEngine_ExecInsert(b *testing.B) {
 	dir := b.TempDir()
