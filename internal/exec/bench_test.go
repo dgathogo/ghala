@@ -441,6 +441,11 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 				}
 				_ = op.Close()
 			}
+			// Throughput of rows returned, not rows scanned: the full-scan
+			// fallback processes every row but returns only the matching run, so
+			// its matched/sec is lower than the tree's at the same selectivity.
+			matched := rows * tc.selectivity / 100
+			b.ReportMetric(float64(matched*b.N)/b.Elapsed().Seconds(), "matched/sec")
 		})
 	}
 }

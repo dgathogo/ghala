@@ -103,9 +103,10 @@ func TestParseSeparator(t *testing.T) {
 }
 
 func BenchmarkRead(b *testing.B) {
+	const rows = 1000
 	var sb strings.Builder
 	sb.WriteString("id,name,score,active\n")
-	for range 1000 {
+	for range rows {
 		sb.WriteString("42,station-")
 		sb.WriteString(strings.Repeat("x", 20))
 		sb.WriteString(",3.14,true\n")
@@ -117,4 +118,5 @@ func BenchmarkRead(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.ReportMetric(float64(rows*b.N)/b.Elapsed().Seconds(), "rows/sec")
 }
