@@ -577,6 +577,32 @@ golangci-lint run --timeout=5m
 CI enforces a minimum total coverage of **75%** and replays all committed fuzz
 corpora on every push and pull request.
 
+### Benchmarking
+
+Benchmarks live in `*_bench_test.go` files and use `b.Loop()` with
+`b.ReportAllocs()`. CI smoke-tests every benchmark once (`-benchtime=1x`) to
+catch ones that stop compiling or error at runtime; it does not gate on
+performance, because benchmark numbers are machine-specific.
+
+For numbers worth acting on:
+
+```bash
+# Several samples of one package's benchmarks
+go test -run='^$' -bench=. -benchmem -count=10 ./internal/table/ > new.txt
+
+# Profile a package and open the CPU/memory dashboard
+./scripts/profile.sh table
+```
+
+- Use `-count=10` or more and compare two runs with `benchstat`; a single
+  `-count=1` run is too noisy to draw conclusions from.
+- Hold `GOMAXPROCS` fixed between the runs you compare, and run on an idle
+  machine.
+- `b.Loop()` resets the timer before the loop, so setup above the loop is not
+  measured; `b.ReportAllocs()` is still required for allocation stats.
+- `./scripts/profile.sh --count N` raises the sample count; `--trace` adds an
+  execution trace (off by default).
+
 ### Releases
 
 A release is a semver tag: the Go module proxy serves it, and the `release`
