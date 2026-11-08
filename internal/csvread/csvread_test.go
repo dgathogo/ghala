@@ -1,8 +1,6 @@
 package csvread
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,24 +85,6 @@ func TestRead_Errors(t *testing.T) {
 				t.Error("expected an error")
 			}
 		})
-	}
-}
-
-func TestReadFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "data.csv")
-	if err := os.WriteFile(path, []byte("id,name\n1,ada\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	tab, err := ReadFile(path, Options{})
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	if len(tab.Rows) != 1 || tab.Rows[0][1] != "ada" {
-		t.Errorf("table = %#v", tab)
-	}
-
-	if _, err := ReadFile(filepath.Join(t.TempDir(), "missing.csv"), Options{}); err == nil {
-		t.Error("expected an error for a missing file")
 	}
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -163,22 +164,28 @@ func importInsert(name string, tab *csvread.Table) *prql.InsertStmt {
 	return &prql.InsertStmt{Table: name, Columns: cols, Rows: rows}
 }
 
-// readCSVTable reads and parses the import's CSV source.
+// readCSVTable reads and parses the import's CSV source. The engine owns the
+// file I/O; csvread is a pure, I/O-free parser.
 func readCSVTable(s *prql.ImportTableStmt) (*csvread.Table, error) {
 	opts := csvread.Options{Separator: s.Source.Separator, NoHeader: s.Source.NoHeader}
-	var (
-		tab *csvread.Table
-		err error
-	)
-	if s.Source.FromFile {
-		tab, err = csvread.ReadFile(s.Source.Text, opts)
-	} else {
-		tab, err = csvread.Read(strings.NewReader(s.Source.Text), opts)
-	}
+	tab, err := readCSVSource(s.Source, opts)
 	if err != nil {
 		return nil, fmt.Errorf("%w: import %q: %w", ErrImportSource, s.Name, err)
 	}
 	return tab, nil
+}
+
+// readCSVSource parses a file-backed or inline CSV source.
+func readCSVSource(src prql.CSVSource, opts csvread.Options) (*csvread.Table, error) {
+	if !src.FromFile {
+		return csvread.Read(strings.NewReader(src.Text), opts)
+	}
+	f, err := os.Open(src.Text)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return csvread.Read(f, opts)
 }
 
 // csvStorageType maps an inferred CSV kind to its storage type.

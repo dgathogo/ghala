@@ -1,9 +1,11 @@
 // Package csvread parses a CSV document into a typed, in-memory table.
 //
-// It is a dependency-free leaf (standard library only) used by the engine's
-// `create table … from_csv/from_text` import and by the front-end's argument
-// validation. It performs no name or type resolution beyond CSV type inference,
-// so it is reusable by any layer that can read bytes.
+// It is a dependency-free, I/O-free leaf (standard library only) used by the
+// engine's `create table … from_csv/from_text` import and by the front-end's
+// argument validation. It reads from an io.Reader and performs no filesystem
+// access, so the front-end can depend on it without acquiring an I/O edge. It
+// performs no name or type resolution beyond CSV type inference, so it is
+// reusable by any layer that can read bytes.
 package csvread
 
 import (
@@ -11,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -101,16 +102,6 @@ func Read(r io.Reader, opts Options) (*Table, error) {
 		t.Rows[ri] = row
 	}
 	return t, nil
-}
-
-// ReadFile opens and parses the CSV file at path.
-func ReadFile(path string, opts Options) (*Table, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return Read(f, opts)
 }
 
 // autoNames returns col_1, col_2, … for a headerless document.
