@@ -97,3 +97,40 @@ func FuzzSlottedPage(f *testing.F) {
 		}
 	})
 }
+
+// FuzzRowIDDecode exercises the fixed-size RowID and back-pointer decoders on
+// truncated and arbitrary buffers. Contract: each returns a value or
+// ErrInvalidRowIDSize — never panics — and a successful decode re-encodes to a
+// value that decodes back identically.
+func FuzzRowIDDecode(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(make([]byte, RowIDSize))
+	f.Add(make([]byte, BackPointerSize))
+	f.Add([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if id, err := DecodeRowID(data); !sentinelPageErr(err) {
+			t.Fatalf("DecodeRowID unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, RowIDSize)
+			if e := id.Encode(buf); e != nil {
+				t.Fatalf("RowID.Encode: %v", e)
+			}
+			if got, _ := DecodeRowID(buf); got != id {
+				t.Fatalf("RowID round trip: got %v want %v", got, id)
+			}
+		}
+
+		if bp, err := DecodeBackPointer(data); !sentinelPageErr(err) {
+			t.Fatalf("DecodeBackPointer unexpected error: %v", err)
+		} else if err == nil {
+			buf := make([]byte, BackPointerSize)
+			if e := bp.EncodeBackPointer(buf); e != nil {
+				t.Fatalf("EncodeBackPointer: %v", e)
+			}
+			if got, _ := DecodeBackPointer(buf); got != bp {
+				t.Fatalf("back-pointer round trip: got %v want %v", got, bp)
+			}
+		}
+	})
+}
