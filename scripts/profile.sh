@@ -32,7 +32,10 @@ Options:
                       "base" or "base/test" (default: none).
   -b, --bench REGEX   Benchmark regexp to run (default: .).
   -d, --duration TIME Benchmark time per case, e.g. 5s or 100x (default: 5s).
+  -c, --count N       Run each benchmark N times (default: 1). Higher counts
+                      give more stable numbers at the cost of runtime.
   -a, --all           Profile every package that defines benchmarks.
+      --trace         Also collect an execution trace (large; off by default).
       --open          Open the dashboard when done (default).
       --no-open       Do not open the dashboard (alias: --headless).
   -h, --help          Show this help.
@@ -58,7 +61,9 @@ OUT_DIR=""
 SUFFIX=""
 BENCH="."
 DURATION="5s"
+COUNT="1"
 ALL="false"
+TRACE="false"
 OPEN_DASHBOARD="true"
 
 while [[ $# -gt 0 ]]; do
@@ -125,6 +130,26 @@ while [[ $# -gt 0 ]]; do
                 echo "Error: --duration requires a time argument" >&2
                 exit 1
             fi
+            shift
+            ;;
+        -c|--count)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: $1 requires a count argument" >&2
+                exit 1
+            fi
+            COUNT="$2"
+            shift 2
+            ;;
+        --count=*)
+            COUNT="${1#*=}"
+            if [[ -z "$COUNT" ]]; then
+                echo "Error: --count requires a count argument" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        --trace)
+            TRACE="true"
             shift
             ;;
         -a|--all|all)
@@ -239,16 +264,22 @@ run_profile() {
 
     echo
     echo "== [2/5] Running benchmarks & collecting profiles =="
+    # Trace collection is opt-in: the trace is large and slows the run, and is
+    # only useful for concurrency analysis.
+    local TRACE_FLAG=""
+    if [[ "$TRACE" == "true" ]]; then
+        TRACE_FLAG="-trace=$OUT/trace.out"
+    fi
     set +e
     go test "$PKG" \
         -run='^$' \
         -bench="$BENCH" \
         -benchtime="$DURATION" \
         -benchmem \
-        -count=1 \
+        -count="$COUNT" \
         -cpuprofile="$OUT/cpu.prof" \
         -memprofile="$OUT/memory.prof" \
-        -trace="$OUT/trace.out" \
+        $TRACE_FLAG \
         | tee "$OUT/benchmarks.txt"
     local BENCH_STATUS=$?
     set -e
@@ -333,6 +364,8 @@ echo "============================================================"
 echo "Packages:    ${NORMALIZED[*]}"
 echo "Benchmarks:  $BENCH"
 echo "Duration:    $DURATION"
+echo "Count:       $COUNT"
+echo "Trace:       $TRACE"
 echo "Output Dir:  $OUT_DIR"
 if [[ -n "$SUFFIX" ]]; then
     echo "Suffix:      $SUFFIX"
