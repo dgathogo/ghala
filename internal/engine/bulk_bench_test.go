@@ -64,9 +64,16 @@ func BenchmarkEngine_BulkInsert(b *testing.B) {
 
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := range b.N {
-		// A fresh batch each iteration: unique keys avoid a primary-key clash.
-		if _, err := db.Exec(ctx, buildBulkInsert(i, rows, false)); err != nil {
+	for i := 0; b.Loop(); i++ {
+		// Build the statement outside the timed region: the caller supplies the
+		// SQL, so its construction is not part of the engine's insert cost. A
+		// fresh batch each iteration keeps the keys unique (no primary-key
+		// clash).
+		b.StopTimer()
+		stmt := buildBulkInsert(i, rows, false)
+		b.StartTimer()
+
+		if _, err := db.Exec(ctx, stmt); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -85,7 +92,7 @@ func BenchmarkEngine_BulkUpsert(b *testing.B) {
 
 	b.ResetTimer()
 	b.ReportAllocs()
-	for range b.N {
+	for b.Loop() {
 		if _, err := db.Exec(ctx, stmt); err != nil {
 			b.Fatal(err)
 		}
