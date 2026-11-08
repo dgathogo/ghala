@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +184,64 @@ ok  	example	1.234s
 	}
 	if rows[2].NsPerOp != 10.5 || rows[2].BytesPerOp != 0 || rows[2].AllocsPerOp != 0 {
 		t.Errorf("BenchmarkFast = %+v", rows[2])
+	}
+}
+
+func TestCompareBenchmarks(t *testing.T) {
+	base := []benchmarkRow{
+		{Name: "BenchmarkFast-10", NsPerOp: 100},
+		{Name: "BenchmarkSlow-10", NsPerOp: 1000},
+		{Name: "BenchmarkOnlyBase-10", NsPerOp: 50},
+	}
+	next := []benchmarkRow{
+		{Name: "BenchmarkFast-10", NsPerOp: 120}, // +20% regression
+		{Name: "BenchmarkSlow-10", NsPerOp: 900}, // -10% improvement
+		{Name: "BenchmarkOnlyNew-10", NsPerOp: 10},
+	}
+
+	diffs := compareBenchmarks(base, next)
+	if len(diffs) != 2 {
+		t.Fatalf("diffs = %d, want 2 (only benchmarks present in both runs)", len(diffs))
+	}
+
+	// Sorted by absolute change: Fast (+20%) before Slow (-10%).
+	if diffs[0].Name != "BenchmarkFast-10" || !diffs[0].Regression || diffs[0].Improved {
+		t.Errorf("diffs[0] = %+v, want Fast flagged as a regression", diffs[0])
+	}
+	if math.Abs(diffs[0].DeltaPct-20) > 1e-9 {
+		t.Errorf("Fast delta = %v, want 20", diffs[0].DeltaPct)
+	}
+	if diffs[1].Name != "BenchmarkSlow-10" || diffs[1].Regression || !diffs[1].Improved {
+		t.Errorf("diffs[1] = %+v, want Slow flagged as an improvement", diffs[1])
+	}
+	if math.Abs(diffs[1].DeltaPct-(-10)) > 1e-9 {
+		t.Errorf("Slow delta = %v, want -10", diffs[1].DeltaPct)
+	}
+}
+
+// TestRenderDashboardComparison exercises the A/B view: two profile dirs, each
+// with a benchmarks.txt, rendered as a comparison table with a highlighted
+// regression.
+func TestRenderDashboardComparison(t *testing.T) {
+	baseDir := t.TempDir()
+	newDir := t.TempDir()
+	writeTestFile(t, filepath.Join(baseDir, "benchmarks.txt"), "BenchmarkFoo-10   1000   100.0 ns/op")
+	writeTestFile(t, filepath.Join(newDir, "benchmarks.txt"), "BenchmarkFoo-10   1000   150.0 ns/op")
+
+	cfg := serverConfig{profileDir: baseDir, compareDir: newDir}
+	rec := httptest.NewRecorder()
+	renderDashboard(rec, cfg)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	// The delta renders as "&#43;50.0%": html/template escapes the leading '+'.
+	// The bench-regress class already asserts the sign (a positive delta).
+	for _, want := range []string{"A/B Comparison", "report-comparison", "50.0%", "bench-regress"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("comparison body missing %q", want)
+		}
 	}
 }
 

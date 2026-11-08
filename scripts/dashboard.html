@@ -16,6 +16,7 @@
     --accent-flame: #f97316;
     --accent-green: #34d399;
     --accent-purple: #a855f7;
+    --accent-red: #f87171;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -260,6 +261,8 @@
     background: var(--bg-dark);
   }
   .bench-table td.bench-name { color: var(--accent-blue); }
+  .bench-table td.bench-regress { color: var(--accent-red); font-weight: 600; }
+  .bench-table td.bench-improve { color: var(--accent-green); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -337,7 +340,8 @@
   <div id="tab-reports" class="tab-content">
     <div class="reports-view">
       <div class="reports-sidebar">
-        <button class="report-nav-btn active" onclick="switchReport('benchmarks')">Benchmarks</button>
+        <button class="report-nav-btn {{if not .HasComparison}}active{{end}}" onclick="switchReport('benchmarks')">Benchmarks</button>
+        {{if .HasComparison}}<button class="report-nav-btn active" onclick="switchReport('comparison')">A/B Comparison</button>{{end}}
         <button class="report-nav-btn" onclick="switchReport('cpu-text')">Top CPU Functions</button>
         <button class="report-nav-btn" onclick="switchReport('alloc-space')">Allocated Space</button>
         <button class="report-nav-btn" onclick="switchReport('alloc-count')">Allocated Objects</button>
@@ -345,7 +349,7 @@
         <button class="report-nav-btn" onclick="switchReport('tests')">Test Output</button>
       </div>
       <div class="reports-body">
-        <div id="report-benchmarks" class="report-pane active">
+        <div id="report-benchmarks" class="report-pane {{if not .HasComparison}}active{{end}}">
           <table class="bench-table">
             <thead>
               <tr><th>Benchmark</th><th>ns/op</th><th>B/op</th><th>allocs/op</th></tr>
@@ -363,6 +367,25 @@
           </table>
           <pre class="code-block">{{.BenchText}}</pre>
         </div>
+        {{if .HasComparison}}
+        <div id="report-comparison" class="report-pane active">
+          <table class="bench-table">
+            <thead>
+              <tr><th>Benchmark</th><th>base ns/op</th><th>new ns/op</th><th>delta</th></tr>
+            </thead>
+            <tbody>
+              {{range .Comparison}}
+              <tr>
+                <td class="bench-name">{{.Name}}</td>
+                <td>{{printf "%.1f" .BaseNsPerOp}}</td>
+                <td>{{printf "%.1f" .NewNsPerOp}}</td>
+                <td class="{{if .Regression}}bench-regress{{else if .Improved}}bench-improve{{end}}">{{printf "%+.1f%%" .DeltaPct}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{end}}
         <div id="report-cpu-text" class="report-pane">
           <pre class="code-block">{{.CPUSummary}}</pre>
         </div>

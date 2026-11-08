@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"html/template"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -25,17 +26,20 @@ var dashboardHTML string
 var dashboardTmpl = template.Must(template.New("dashboard").Parse(dashboardHTML))
 
 type dashboardViewData struct {
-	DirName    string
-	CPUPort    int
-	MemPort    int
-	TracePort  int
-	BenchText  string
-	Benchmarks []benchmarkRow
-	CPUSummary string
-	AllocSpace string
-	AllocCount string
-	EscapeText string
-	TestsText  string
+	DirName       string
+	CPUPort       int
+	MemPort       int
+	TracePort     int
+	BenchText     string
+	Benchmarks    []benchmarkRow
+	Comparison    []benchmarkDiff
+	CompareName   string
+	HasComparison bool
+	CPUSummary    string
+	AllocSpace    string
+	AllocCount    string
+	EscapeText    string
+	TestsText     string
 }
 
 // benchmarkRow is one parsed line of `go test -bench` output.
@@ -44,6 +48,54 @@ type benchmarkRow struct {
 	NsPerOp     float64
 	BytesPerOp  float64
 	AllocsPerOp float64
+}
+
+// regressionThreshold is the percent ns/op change at which a comparison row is
+// highlighted as a regression or an improvement.
+const regressionThreshold = 5.0
+
+// benchmarkDiff is one benchmark's A/B comparison between two runs.
+type benchmarkDiff struct {
+	Name        string
+	BaseNsPerOp float64
+	NewNsPerOp  float64
+	DeltaPct    float64 // (new - base) / base * 100; 0 when base is 0
+	Regression  bool    // DeltaPct > regressionThreshold
+	Improved    bool    // DeltaPct < -regressionThreshold
+}
+
+// compareBenchmarks matches two parsed runs by benchmark name and returns the
+// per-benchmark ns/op deltas, sorted by absolute change (largest first) so the
+// biggest movers surface at the top. Benchmarks present in only one run are
+// skipped.
+func compareBenchmarks(base, next []benchmarkRow) []benchmarkDiff {
+	baseByName := make(map[string]benchmarkRow, len(base))
+	for _, r := range base {
+		baseByName[r.Name] = r
+	}
+	nextByName := make(map[string]benchmarkRow, len(next))
+	for _, r := range next {
+		nextByName[r.Name] = r
+	}
+
+	diffs := make([]benchmarkDiff, 0, len(baseByName))
+	for name, b := range baseByName {
+		n, ok := nextByName[name]
+		if !ok {
+			continue
+		}
+		d := benchmarkDiff{Name: name, BaseNsPerOp: b.NsPerOp, NewNsPerOp: n.NsPerOp}
+		if b.NsPerOp > 0 {
+			d.DeltaPct = (n.NsPerOp - b.NsPerOp) / b.NsPerOp * 100
+		}
+		d.Regression = d.DeltaPct > regressionThreshold
+		d.Improved = d.DeltaPct < -regressionThreshold
+		diffs = append(diffs, d)
+	}
+	sort.SliceStable(diffs, func(i, j int) bool {
+		return math.Abs(diffs[i].DeltaPct) > math.Abs(diffs[j].DeltaPct)
+	})
+	return diffs
 }
 
 // parseBenchmarks extracts the benchmark rows from `go test -bench` output and
@@ -80,6 +132,7 @@ func parseBenchmarks(text string) []benchmarkRow {
 
 type serverConfig struct {
 	profileDir string
+	compareDir string
 	mainPort   int
 	cpuPort    int
 	memPort    int
@@ -150,10 +203,13 @@ func openBrowser(url string) {
 }
 
 func main() {
-	var dir string
-	if len(os.Args) > 1 {
+	var dir, compareDir string
+	switch {
+	case len(os.Args) > 2:
+		dir, compareDir = os.Args[1], os.Args[2]
+	case len(os.Args) > 1:
 		dir = os.Args[1]
-	} else {
+	default:
 		dir = findLatestProfileDir()
 	}
 
@@ -164,6 +220,13 @@ func main() {
 
 	cfg := serverConfig{
 		profileDir: absDir,
+	}
+	if compareDir != "" {
+		absCompare, err := filepath.Abs(filepath.Clean(compareDir))
+		if err != nil {
+			absCompare = filepath.Clean(compareDir)
+		}
+		cfg.compareDir = absCompare
 	}
 
 	cpuProf := filepath.Join(absDir, "cpu.prof")
@@ -293,6 +356,12 @@ func renderDashboard(w http.ResponseWriter, cfg serverConfig) {
 		AllocCount: readFileSafe(filepath.Join(cfg.profileDir, "alloc-count.txt")),
 		EscapeText: readFileSafe(filepath.Join(cfg.profileDir, "escape-analysis.txt")),
 		TestsText:  readFileSafe(filepath.Join(cfg.profileDir, "tests.txt")),
+	}
+	if cfg.compareDir != "" {
+		newRows := parseBenchmarks(readFileSafe(filepath.Join(cfg.compareDir, "benchmarks.txt")))
+		data.Comparison = compareBenchmarks(data.Benchmarks, newRows)
+		data.CompareName = filepath.Base(cfg.compareDir)
+		data.HasComparison = true
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
