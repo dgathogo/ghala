@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 func TestOperatorsLifecycle(t *testing.T) {
@@ -245,5 +248,68 @@ func TestSortOperator_SchwartzianTransform(t *testing.T) {
 
 	if age0 != 40 || age1 != 30 || age2 != 25 || age3 != 17 {
 		t.Fatalf("results not properly sorted descending: %d, %d, %d, %d", age0, age1, age2, age3)
+	}
+}
+
+// TestSortOperator_TieBreakAndStability pins the two properties the flat-key
+// sort transform must preserve: a secondary field breaks ties on the primary
+// field, and with no tie-break the sort is stable (equal rows keep their input
+// order).
+func TestSortOperator_TieBreakAndStability(t *testing.T) {
+	tbl := newSeededTable(t,
+		[]string{"id", "tag"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
+		},
+		[][]any{
+			{int64(3), "b"},
+			{int64(1), "a"},
+			{int64(2), "a"},
+			{int64(4), "c"},
+		},
+	)
+	ctx := context.Background()
+
+	sorted := func(fields []prql.SortField) [][2]any {
+		op := NewSortOperator(NewTableScanOperator("t", tbl), fields)
+		if err := op.Init(ctx); err != nil {
+			t.Fatalf("init: %v", err)
+		}
+		var got [][2]any
+		for {
+			tup, err := op.Next(ctx)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("next: %v", err)
+			}
+			got = append(got, [2]any{tup.Values[0], tup.Values[1]})
+		}
+		return got
+	}
+
+	// tag ASC, id DESC: the secondary key breaks the "a" tie (ids 2 then 1).
+	got := sorted([]prql.SortField{
+		{Expr: &prql.ColumnRef{Index: 1, Name: "tag"}, Desc: false},
+		{Expr: &prql.ColumnRef{Index: 0, Name: "id"}, Desc: true},
+	})
+	want := [][2]any{
+		{int64(2), "a"}, {int64(1), "a"}, {int64(3), "b"}, {int64(4), "c"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tag ASC, id DESC: got %v, want %v", got, want)
+	}
+
+	// tag ASC only: the "a" tie keeps stable (input) order, ids 1 then 2.
+	got = sorted([]prql.SortField{
+		{Expr: &prql.ColumnRef{Index: 1, Name: "tag"}, Desc: false},
+	})
+	want = [][2]any{
+		{int64(1), "a"}, {int64(2), "a"}, {int64(3), "b"}, {int64(4), "c"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tag ASC (stable): got %v, want %v", got, want)
 	}
 }

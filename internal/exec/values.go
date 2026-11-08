@@ -11,10 +11,11 @@ import (
 // (`from [{a=1}, {a=2}]`). Each row's expressions are evaluated as the row is
 // produced, so parameters are bound at execution time.
 type ValuesOperator struct {
-	names  []string
-	rows   [][]prql.Expr
-	params []any
-	idx    int
+	names   []string
+	rows    [][]prql.Expr
+	params  []any
+	evalCtx EvalContext
+	idx     int
 }
 
 // NewValuesOperator creates a ValuesOperator over a relation literal.
@@ -23,12 +24,18 @@ func NewValuesOperator(columns []prql.Column, rows [][]prql.Expr, params []any) 
 	for i, c := range columns {
 		names[i] = c.Name
 	}
-	return &ValuesOperator{names: names, rows: rows, params: params}
+	return &ValuesOperator{
+		names:   names,
+		rows:    rows,
+		params:  params,
+		evalCtx: EvalContext{Params: params},
+	}
 }
 
 // Init resets the operator to the first row.
 func (o *ValuesOperator) Init(ctx context.Context) error {
 	o.idx = 0
+	o.evalCtx = EvalContext{Params: o.params}
 	return nil
 }
 
@@ -44,7 +51,7 @@ func (o *ValuesOperator) Next(ctx context.Context) (*Tuple, error) {
 	o.idx++
 	vals := make([]any, len(row))
 	for i, e := range row {
-		v, err := Eval(e, &EvalContext{Params: o.params})
+		v, err := Eval(e, &o.evalCtx)
 		if err != nil {
 			return nil, err
 		}

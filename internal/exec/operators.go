@@ -221,7 +221,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	if err := op.Child.Init(ctx); err != nil {
 		return err
 	}
-	op.tuples = nil
+	op.tuples = op.tuples[:0]
 	op.cursor = 0
 
 	for {
@@ -238,25 +238,33 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		op.tuples = append(op.tuples, tuple)
 	}
 
-	evalCtx := &EvalContext{}
+	if len(op.tuples) == 0 {
+		return nil
+	}
 
-	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals instead of O(N log N))
+	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals
+	// instead of O(N log N)). Tuple i's keys occupy keys[i*nf:(i+1)*nf] of one
+	// flat backing array, so the transform allocates a single slice rather than
+	// one short slice per tuple.
 	type sortedItem struct {
 		tuple *Tuple
-		keys  []any
+		keys  []any // view into the flat key array below
 	}
+	nf := len(op.Fields)
+	keys := make([]any, len(op.tuples)*nf)
+	evalCtx := &EvalContext{}
 	items := make([]sortedItem, len(op.tuples))
 	for idx, tup := range op.tuples {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		evalCtx.Tuple = tup
-		keys := make([]any, len(op.Fields))
+		off := idx * nf
 		for fIdx, sf := range op.Fields {
 			val, _ := Eval(sf.Expr, evalCtx)
-			keys[fIdx] = val
+			keys[off+fIdx] = val
 		}
-		items[idx] = sortedItem{tuple: tup, keys: keys}
+		items[idx] = sortedItem{tuple: tup, keys: keys[off : off+nf]}
 	}
 
 	sort.SliceStable(items, func(i, j int) bool {

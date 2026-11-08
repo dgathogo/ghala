@@ -58,7 +58,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if err := CheckContext(ctx); err != nil {
 		return err
 	}
-	op.matching = nil
+	op.matching = op.matching[:0]
 	op.cursor = 0
 	if op.table == nil {
 		return nil
