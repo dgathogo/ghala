@@ -449,3 +449,116 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 		})
 	}
 }
+
+// benchOpTable builds a table with n rows of (id int, tag text) for the
+// operator benchmarks — the shape the planner feeds the operators.
+func benchOpTable(b *testing.B, n int) *table.Table {
+	b.Helper()
+	data := make([][]any, n)
+	for i := range data {
+		data[i] = []any{int64(i), "tag-" + strconv.Itoa(i%50)}
+	}
+	return newSeededTable(b,
+		[]string{"id", "tag"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
+		},
+		data,
+	)
+}
+
+// BenchmarkEvalExpr isolates the expression evaluator on a representative
+// predicate (a column/literal comparison) against a bound tuple. Filter,
+// project, and sort keys all route through Eval.
+func BenchmarkEvalExpr(b *testing.B) {
+	expr := &prql.Binary{
+		Op:    token.TokenGte,
+		Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
+		Right: &prql.Literal{Value: int64(18), Type: prql.TypeInt},
+	}
+	ctx := &EvalContext{Tuple: &Tuple{Values: []any{int64(42), "tag-7"}}}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		v, err := Eval(expr, ctx)
+		if err != nil || v == nil {
+			b.Fatalf("Eval: v=%v err=%v", v, err)
+		}
+	}
+}
+
+// BenchmarkFilterOperator measures a full pass of the filter operator over a
+// 10k-row table, evaluating the predicate per row.
+func BenchmarkFilterOperator(b *testing.B) {
+	tbl := benchOpTable(b, 10_000)
+	pred := &prql.Binary{
+		Op:    token.TokenGte,
+		Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
+		Right: &prql.Literal{Value: int64(5_000), Type: prql.TypeInt},
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		op := NewFilterOperator(NewTableScanOperator("events", tbl), pred, nil)
+		if err := op.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := op.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = op.Close()
+	}
+}
+
+// BenchmarkSortOperator measures sorting a 10k-row table by one key, including
+// the materialize-then-sort pass.
+func BenchmarkSortOperator(b *testing.B) {
+	tbl := benchOpTable(b, 10_000)
+	fields := []prql.SortField{
+		{Expr: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}, Desc: true},
+	}
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		op := NewSortOperator(NewTableScanOperator("events", tbl), fields)
+		if err := op.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := op.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = op.Close()
+	}
+}
+
+// BenchmarkLimitOperator measures take/limit over a 10k-row table: the operator
+// stops after the limit, so this is the cost of the first N rows plus the
+// short-circuit.
+func BenchmarkLimitOperator(b *testing.B) {
+	tbl := benchOpTable(b, 10_000)
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		op := NewLimitOperator(NewTableScanOperator("events", tbl), 10, 0)
+		if err := op.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := op.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = op.Close()
+	}
+}
