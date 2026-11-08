@@ -80,6 +80,13 @@ func readFileSafe(path string) string {
 	return string(b)
 }
 
+// fileNonEmpty reports whether path exists and is a non-empty file.
+func fileNonEmpty(path string) bool {
+	//nolint:gosec // path is a local profile directory chosen by the operator, not untrusted input
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() > 0
+}
+
 func openBrowser(url string) {
 	time.Sleep(300 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -120,15 +127,9 @@ func main() {
 	memProf := filepath.Join(absDir, "memory.prof")
 	traceOut := filepath.Join(absDir, "trace.out")
 
-	if fi, err := os.Stat(filepath.Clean(cpuProf)); err == nil && fi.Size() > 0 {
-		cfg.hasCPU = true
-	}
-	if fi, err := os.Stat(filepath.Clean(memProf)); err == nil && fi.Size() > 0 {
-		cfg.hasMem = true
-	}
-	if fi, err := os.Stat(filepath.Clean(traceOut)); err == nil && fi.Size() > 0 {
-		cfg.hasTrace = true
-	}
+	cfg.hasCPU = fileNonEmpty(cpuProf)
+	cfg.hasMem = fileNonEmpty(memProf)
+	cfg.hasTrace = fileNonEmpty(traceOut)
 
 	// Allocate ports
 	cfg.mainPort = getFreePort(8080)
