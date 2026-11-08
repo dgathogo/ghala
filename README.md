@@ -599,6 +599,9 @@ a **local** regression gate — run it on the machine that produced the baseline
 
 # Profile a package and open the CPU/memory dashboard
 ./scripts/profile.sh table
+
+# A/B-compare two profiled runs in the dashboard (base vs new)
+go run scripts/dashboard.go perf/run/catalog/base perf/run/catalog/new
 ```
 
 - The gate uses `benchstat` (pinned as a `go.mod` tool) and needs `-count=10`
