@@ -76,6 +76,12 @@ linters:
               desc: "the language front-end must not depend on the backend"
             - pkg: github.com/dgathogo/zenithdb/internal/driver
               desc: "the language front-end must not depend on the backend"
+        frontend-io-free:
+          files:
+            - "**/internal/prql/**"
+          deny:
+            - pkg: os
+              desc: "the language front-end must not perform filesystem I/O"
         backend-seam:
           files:
             - "**/internal/exec/**"
@@ -131,13 +137,15 @@ linters:
       - common-false-positives # Filters known false-positive edge cases across tools
     warn-unused: true
     rules:
-      # Ignore security and unused param checks in tests
+      # Tests are white-box: they may read golden files / temp dirs and reach
+      # into internals, so the security and import-boundary linters are relaxed.
       - path: _test\.go
         linters:
           - gosec
           - errcheck
           - unparam
           - noctx
+          - depguard
 
       # Ignore long-line checks on generated code
       - path: \.pb\.go$
