@@ -1,7 +1,9 @@
 package table
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
@@ -193,5 +195,37 @@ func BenchmarkSerializeRow(b *testing.B) {
 		if _, err := SerializeRow(tbl, row); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkScan measures the read path: a full heap-chain scan through the
+// View seam, decoding every row from its pinned page frame. Two live-row counts
+// separate per-page overhead (1k) from heap-chain traversal (100k).
+func BenchmarkScan(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			seedRows(b, tbl, n)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				iter, err := tbl.Scan()
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					_, err := iter.Next()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				_ = iter.Close()
+			}
+			b.ReportMetric(float64(n*b.N)/b.Elapsed().Seconds(), "rows/sec")
+		})
 	}
 }
