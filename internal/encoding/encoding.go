@@ -182,7 +182,15 @@ const dateOnlyLayout = "2006-01-02"
 // the literal's own; Nanos is always the UTC instant.
 func ParseTimestampTZ(s string) (TimestampTZ, error) {
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return TimestampTZFromTime(t), nil
+		ts := TimestampTZFromTime(t)
+		// Go's RFC 3339 parser accepts offsets up to ±24:00, but the on-disk
+		// encoding only holds ±23:59. Reject the out-of-range offset here so a
+		// parsed value is always encodable (EncodeTimestampTZ would otherwise
+		// fail later, at write time).
+		if ts.OffsetMinutes < -1439 || ts.OffsetMinutes > 1439 {
+			return TimestampTZ{}, ErrInvalidTimestampFormat
+		}
+		return ts, nil
 	}
 	if t, err := time.Parse(dateOnlyLayout, s); err == nil {
 		return TimestampTZFromTime(t), nil

@@ -292,6 +292,32 @@ func TestPrimitiveEncoding_TimestampTZValidation(t *testing.T) {
 	}
 }
 
+// A timestamp literal whose offset is outside the encodable range (±23:59) is
+// rejected at parse time, so a parsed value is always writable. Go's RFC 3339
+// reader accepts ±24:00; the on-disk encoding does not.
+func TestPrimitiveEncoding_ParseTimestampTZRejectsOutOfRangeOffset(t *testing.T) {
+	for _, s := range []string{
+		"2026-09-15T12:00:00+24:00",
+		"2026-09-15T12:00:00-24:00",
+	} {
+		if _, err := ParseTimestampTZ(s); !errors.Is(err, ErrInvalidTimestampFormat) {
+			t.Errorf("ParseTimestampTZ(%q) = %v, want ErrInvalidTimestampFormat", s, err)
+		}
+	}
+
+	// The boundary offset is accepted and encodable.
+	ts, err := ParseTimestampTZ("2026-09-15T12:00:00+23:59")
+	if err != nil {
+		t.Fatalf("ParseTimestampTZ(+23:59): %v", err)
+	}
+	if ts.OffsetMinutes != 1439 {
+		t.Errorf("OffsetMinutes = %d, want 1439", ts.OffsetMinutes)
+	}
+	if err := EncodeTimestampTZ(make([]byte, TimestampTZSize), ts); err != nil {
+		t.Errorf("EncodeTimestampTZ(boundary): %v", err)
+	}
+}
+
 func TestPrimitiveEncoding_TimestampTZTimeConversion(t *testing.T) {
 	loc := time.FixedZone("EDT", -4*3600)
 	now := time.Date(2026, 9, 14, 12, 34, 56, 789123456, loc)
