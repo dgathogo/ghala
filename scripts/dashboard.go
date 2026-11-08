@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -28,11 +30,52 @@ type dashboardViewData struct {
 	MemPort    int
 	TracePort  int
 	BenchText  string
+	Benchmarks []benchmarkRow
 	CPUSummary string
 	AllocSpace string
 	AllocCount string
 	EscapeText string
 	TestsText  string
+}
+
+// benchmarkRow is one parsed line of `go test -bench` output.
+type benchmarkRow struct {
+	Name        string
+	NsPerOp     float64
+	BytesPerOp  float64
+	AllocsPerOp float64
+}
+
+// parseBenchmarks extracts the benchmark rows from `go test -bench` output and
+// sorts them slowest-first, so the most expensive benchmarks surface at the top
+// of the dashboard. Non-result lines (goos:, PASS, ok) and custom metrics (e.g.
+// rows/sec) are ignored.
+func parseBenchmarks(text string) []benchmarkRow {
+	var rows []benchmarkRow
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !strings.HasPrefix(fields[0], "Benchmark") {
+			continue
+		}
+		row := benchmarkRow{Name: fields[0]}
+		for i := 1; i < len(fields); i++ {
+			v, err := strconv.ParseFloat(fields[i-1], 64)
+			if err != nil {
+				continue
+			}
+			switch fields[i] {
+			case "ns/op":
+				row.NsPerOp = v
+			case "B/op":
+				row.BytesPerOp = v
+			case "allocs/op":
+				row.AllocsPerOp = v
+			}
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].NsPerOp > rows[j].NsPerOp })
+	return rows
 }
 
 type serverConfig struct {
@@ -237,12 +280,14 @@ func main() {
 }
 
 func renderDashboard(w http.ResponseWriter, cfg serverConfig) {
+	benchText := readFileSafe(filepath.Join(cfg.profileDir, "benchmarks.txt"))
 	data := dashboardViewData{
 		DirName:    filepath.Base(cfg.profileDir),
 		CPUPort:    cfg.cpuPort,
 		MemPort:    cfg.memPort,
 		TracePort:  cfg.tracePort,
-		BenchText:  readFileSafe(filepath.Join(cfg.profileDir, "benchmarks.txt")),
+		BenchText:  benchText,
+		Benchmarks: parseBenchmarks(benchText),
 		CPUSummary: readFileSafe(filepath.Join(cfg.profileDir, "cpu.txt")),
 		AllocSpace: readFileSafe(filepath.Join(cfg.profileDir, "alloc-space.txt")),
 		AllocCount: readFileSafe(filepath.Join(cfg.profileDir, "alloc-count.txt")),

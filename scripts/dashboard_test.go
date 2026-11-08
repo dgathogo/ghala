@@ -62,6 +62,8 @@ func TestRenderDashboardSmoke(t *testing.T) {
 		{"cpu flamegraph url", fmt.Sprintf("http://127.0.0.1:%d/ui/flamegraph", cfg.cpuPort)},
 		{"memory flamegraph url", fmt.Sprintf("http://127.0.0.1:%d/ui/flamegraph", cfg.memPort)},
 		{"trace url", fmt.Sprintf("http://127.0.0.1:%d", cfg.tracePort)},
+		{"bench table", `<table class="bench-table">`},
+		{"parsed ns/op", "1024.0"},
 	}
 	for name, content := range reports {
 		checks = append(checks, struct {
@@ -147,6 +149,40 @@ func TestFindLatestProfileDir(t *testing.T) {
 
 	if got := findLatestProfileDir(); got != newer {
 		t.Errorf("findLatestProfileDir() = %q, want newest %q", got, newer)
+	}
+}
+
+func TestParseBenchmarks(t *testing.T) {
+	text := `goos: darwin
+goarch: arm64
+pkg: example
+BenchmarkFast-10    1000000    10.5 ns/op    0 B/op    0 allocs/op
+BenchmarkSlow-10        1000   250.0 ns/op   64 B/op    2 allocs/op
+BenchmarkBulk-10           3  21700320 ns/op  460839 rows/sec  37800909 B/op  439938 allocs/op
+PASS
+ok  	example	1.234s
+`
+	rows := parseBenchmarks(text)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+
+	// Sorted slowest-first.
+	wantOrder := []string{"BenchmarkBulk-10", "BenchmarkSlow-10", "BenchmarkFast-10"}
+	for i, want := range wantOrder {
+		if rows[i].Name != want {
+			t.Errorf("rows[%d].Name = %q, want %q", i, rows[i].Name, want)
+		}
+	}
+
+	if rows[0].NsPerOp != 21700320 || rows[0].BytesPerOp != 37800909 || rows[0].AllocsPerOp != 439938 {
+		t.Errorf("BenchmarkBulk = %+v", rows[0])
+	}
+	if rows[1].NsPerOp != 250.0 || rows[1].BytesPerOp != 64 || rows[1].AllocsPerOp != 2 {
+		t.Errorf("BenchmarkSlow = %+v", rows[1])
+	}
+	if rows[2].NsPerOp != 10.5 || rows[2].BytesPerOp != 0 || rows[2].AllocsPerOp != 0 {
+		t.Errorf("BenchmarkFast = %+v", rows[2])
 	}
 }
 

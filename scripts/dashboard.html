@@ -238,6 +238,28 @@
   }
   .report-pane { display: none; }
   .report-pane.active { display: block; }
+  /* Parsed benchmark table */
+  .bench-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    margin-bottom: 16px;
+  }
+  .bench-table th, .bench-table td {
+    text-align: right;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .bench-table th:first-child, .bench-table td:first-child { text-align: left; }
+  .bench-table th {
+    color: var(--text-muted);
+    font-weight: 600;
+    position: sticky;
+    top: 0;
+    background: var(--bg-dark);
+  }
+  .bench-table td.bench-name { color: var(--accent-blue); }
 </style>
 </head>
 <body>
@@ -324,6 +346,21 @@
       </div>
       <div class="reports-body">
         <div id="report-benchmarks" class="report-pane active">
+          <table class="bench-table">
+            <thead>
+              <tr><th>Benchmark</th><th>ns/op</th><th>B/op</th><th>allocs/op</th></tr>
+            </thead>
+            <tbody>
+              {{range .Benchmarks}}
+              <tr>
+                <td class="bench-name">{{.Name}}</td>
+                <td>{{printf "%.1f" .NsPerOp}}</td>
+                <td>{{printf "%.0f" .BytesPerOp}}</td>
+                <td>{{printf "%.0f" .AllocsPerOp}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
           <pre class="code-block">{{.BenchText}}</pre>
         </div>
         <div id="report-cpu-text" class="report-pane">
