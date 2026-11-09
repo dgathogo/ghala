@@ -19,14 +19,18 @@ set -euo pipefail
 #   -p, --packages PKGS   Packages to benchmark (default: ./...)
 #       --threshold PCT   Exit non-zero if any benchmark regresses by more than
 #                         PCT% (default: off; print the comparison only)
-#       --update          Regenerate the baseline from this run instead of comparing
+#       --update          Merge this run into the baseline instead of comparing
 #   -h, --help            Show this help
+#
+# The comparison is scoped to the packages being run, and --update merges only
+# those packages' blocks into the baseline, so a single-package pass yields a
+# one-package diff instead of rewriting every package's numbers.
 #
 # Examples:
 #   ./scripts/bench.sh                       # compare the whole suite to the baseline
 #   ./scripts/bench.sh -p ./internal/table/  # compare one package
 #   ./scripts/bench.sh --threshold 10        # fail on a >10% regression
-#   ./scripts/bench.sh --update              # regenerate benchmarks/baseline.txt
+#   ./scripts/bench.sh --update -p ./internal/table/  # update one package's baseline
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -41,7 +45,61 @@ THRESHOLD=""
 UPDATE="false"
 
 usage() {
-    sed -n '3,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 && !/^#/ { exit }' "${BASH_SOURCE[0]}"
+}
+
+# merge_baseline NEW BASELINE
+#   Print BASELINE with the per-package blocks that also appear in NEW replaced
+#   by NEW's blocks. A block is delimited by its trailing "ok  <importpath>
+#   <time>" line, whose import path is the block key; the rest of BASELINE is
+#   preserved verbatim, in its original order.
+merge_baseline() {
+    awk '
+        FNR == NR {
+            if ($0 ~ /^ok[ \t]/) {
+                newblock[$2] = buf $0 "\n"
+                order[++n] = $2
+                buf = ""
+            } else {
+                buf = buf $0 "\n"
+            }
+            next
+        }
+        FNR == 1 { buf = "" }
+        {
+            if ($0 ~ /^ok[ \t]/) {
+                if ($2 in newblock) {
+                    printf "%s", newblock[$2]
+                    seen[$2] = 1
+                } else {
+                    printf "%s", buf $0 "\n"
+                }
+                buf = ""
+            } else {
+                buf = buf $0 "\n"
+            }
+        }
+        END {
+            if (buf != "") printf "%s", buf
+            for (i = 1; i <= n; i++) {
+                if (!(order[i] in seen)) printf "%s", newblock[order[i]]
+            }
+        }
+    ' "$1" "$2"
+}
+
+# pkg_filter
+#   Print a benchstat -filter query matching exactly the packages in $PACKAGES,
+#   so a subset run does not print every benchmark in the baseline.
+pkg_filter() {
+    local paths q p
+    paths="$(go list -f '{{.ImportPath}}' $PACKAGES 2>/dev/null || true)"
+    q=""
+    while IFS= read -r p; do
+        [[ -z "$p" ]] && continue
+        if [[ -z "$q" ]]; then q="pkg:$p"; else q="$q OR pkg:$p"; fi
+    done <<< "$paths"
+    printf '%s' "$q"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -87,7 +145,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$UPDATE" == "true" ]]; then
-    OUT="$BASELINE"
+    OUT="${OUT:-perf/bench-update-$(date +%Y%m%d-%H%M%S).txt}"
 else
     OUT="${OUT:-perf/bench-$(date +%Y%m%d-%H%M%S).txt}"
 fi
@@ -113,8 +171,17 @@ fi
 echo "Wrote $OUT"
 
 if [[ "$UPDATE" == "true" ]]; then
+    if [[ ! -f "$BASELINE" ]]; then
+        cp "$OUT" "$BASELINE"
+        echo
+        echo "Baseline created: $BASELINE"
+        exit 0
+    fi
+    merged="$(mktemp)"
+    merge_baseline "$OUT" "$BASELINE" > "$merged"
+    mv "$merged" "$BASELINE"
     echo
-    echo "Baseline updated: $OUT"
+    echo "Baseline updated (merged $PACKAGES): $BASELINE"
     exit 0
 fi
 
@@ -124,16 +191,27 @@ if [[ ! -f "$BASELINE" ]]; then
     exit 1
 fi
 
+FILTER="$(pkg_filter)"
+
 echo
 echo "== benchstat: $BASELINE vs $OUT =="
-go tool benchstat "$BASELINE" "$OUT"
+if [[ -n "$FILTER" ]]; then
+    go tool benchstat -filter "$FILTER" "$BASELINE" "$OUT"
+else
+    go tool benchstat "$BASELINE" "$OUT"
+fi
 
 if [[ -n "$THRESHOLD" ]]; then
     echo
     echo "== Regressions over ${THRESHOLD}% =="
     # benchstat's CSV "vs base" column shows a signed percent only for a
     # statistically significant change; "~" means none was detected.
-    regressions="$(go tool benchstat -format csv "$BASELINE" "$OUT" 2>/dev/null | awk -F, -v thresh="$THRESHOLD" '
+    if [[ -n "$FILTER" ]]; then
+        csv="$(go tool benchstat -filter "$FILTER" -format csv "$BASELINE" "$OUT" 2>/dev/null)"
+    else
+        csv="$(go tool benchstat -format csv "$BASELINE" "$OUT" 2>/dev/null)"
+    fi
+    regressions="$(printf '%s\n' "$csv" | awk -F, -v thresh="$THRESHOLD" '
         $6 ~ /^\+[0-9.]+%$/ {
             pct = $6
             sub(/%$/, "", pct)
