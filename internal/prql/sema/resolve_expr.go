@@ -766,7 +766,12 @@ func dottedPath(fa *ast.FieldAccessExpr) string {
 	if n == 1 {
 		return buf[0]
 	}
+	total := n - 1 // separators
+	for i := range n {
+		total += len(buf[i])
+	}
 	var b strings.Builder
+	b.Grow(total)
 	for i := n - 1; i >= 0; i-- {
 		if i != n-1 {
 			b.WriteByte('.')
@@ -792,7 +797,12 @@ func dottedPathDeep(fa *ast.FieldAccessExpr) string {
 			cur = nil
 		}
 	}
+	total := len(parts) - 1 // separators
+	for _, p := range parts {
+		total += len(p)
+	}
 	var b strings.Builder
+	b.Grow(total)
 	for i := len(parts) - 1; i >= 0; i-- {
 		if i != len(parts)-1 {
 			b.WriteByte('.')
