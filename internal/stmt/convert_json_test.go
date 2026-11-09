@@ -33,9 +33,12 @@ func TestValidateAndConvertValue_JSONColumn(t *testing.T) {
 			{Name: "arr", Value: []any{int64(1), "two"}},
 		}}, nil},
 		{"invalid JSON text is loud", `{"k":`, exec.ErrTypeMismatch},
+		{"duplicate keys are loud", `{"k": 1, "k": 2}`, exec.ErrTypeMismatch},
+		{"invalid UTF-8 text is loud", "\"\xff\xfe\"", exec.ErrTypeMismatch},
 		{"int is not json", int64(1), exec.ErrTypeMismatch},
 		{"bool is not json", true, exec.ErrTypeMismatch},
 		{"unmarshalable map value is loud", map[string]any{"k": make(chan int)}, exec.ErrTypeMismatch},
+		{"invalid UTF-8 map value is loud", map[string]any{"k": "\xff"}, exec.ErrTypeMismatch},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

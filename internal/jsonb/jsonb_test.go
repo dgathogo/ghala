@@ -46,6 +46,8 @@ func TestJSONB_Validate(t *testing.T) {
 		"[1, 2,]",
 		`"unterminated`,
 		"undefined",
+		`{"a": 1, "a": 2}`, // duplicate keys (strict RFC 7493)
+		"\"\xff\xfe\"",     // invalid UTF-8 (strict RFC 7493)
 	}
 
 	for _, s := range invalid {
@@ -71,6 +73,9 @@ func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 		`{} garbage`,
 		"123 456",
 		`{"a": 1} trailing`,
+		// Strict RFC 7493 parsing rejects duplicate keys and invalid UTF-8.
+		`{"a": 1, "a": 2}`,
+		"\"\xff\xfe\"",
 	}
 
 	for _, s := range invalid {
@@ -92,6 +97,39 @@ func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 		if _, err := Encode([]byte(s)); err != nil {
 			t.Errorf("Encode(%q) unexpectedly failed: %v", s, err)
 		}
+	}
+}
+
+// TestJSONB_EncodeStrictInputs pins the encoder's strict RFC 7493 parsing:
+// two inputs that the historical (lenient) encoder accepted are now rejected,
+// because neither can be represented faithfully in the binary payload.
+//
+//   - duplicate object keys have no single value to store;
+//   - invalid UTF-8 cannot be rendered back to JSON (ToJSON rejects it).
+//
+// Validate must agree with Encode on both.
+func TestJSONB_EncodeStrictInputs(t *testing.T) {
+	invalidUTF8 := append([]byte(`{"k":"`), 0xff, 0xfe)
+	invalidUTF8 = append(invalidUTF8, '"', '}')
+
+	tests := []struct {
+		name string
+		raw  []byte
+	}{
+		{"duplicate keys", []byte(`{"a": 1, "b": 2, "a": 3}`)},
+		{"duplicate keys nested", []byte(`{"o": {"x": 1, "x": 2}}`)},
+		{"invalid UTF-8 value", invalidUTF8},
+		{"invalid UTF-8 key", []byte("{\"\xff\": 1}")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Encode(tc.raw); !errors.Is(err, ErrInvalidJSON) {
+				t.Errorf("Encode(%q) expected ErrInvalidJSON, got %v", tc.raw, err)
+			}
+			if err := Validate(tc.raw); !errors.Is(err, ErrInvalidJSON) {
+				t.Errorf("Validate(%q) expected ErrInvalidJSON, got %v", tc.raw, err)
+			}
+		})
 	}
 }
 
@@ -155,7 +193,6 @@ func TestJSONB_RoundTripContainers(t *testing.T) {
 		{"empty object", "{}", "{}"},
 		{"single key object", `{"key": "value"}`, `{"key": "value"}`},
 		{"sorted keys", `{"z": 1, "a": 2, "m": 3}`, `{"a": 2, "m": 3, "z": 1}`},
-		{"deduplicated keys", `{"a": 1, "b": 2, "a": 3}`, `{"a": 3, "b": 2}`},
 		{
 			"complex nested",
 			`{"users": [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}], "active": true}`,

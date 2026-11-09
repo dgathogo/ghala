@@ -3,8 +3,9 @@ package jsonb
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -73,7 +74,7 @@ func Validate(rawJSON []byte) error {
 	if len(trimmed) == 0 {
 		return ErrInvalidJSON
 	}
-	if !json.Valid(trimmed) {
+	if !jsontext.Value(trimmed).IsValid() {
 		return ErrInvalidJSON
 	}
 	return nil
@@ -85,27 +86,29 @@ func IsNull(bin []byte) bool {
 	return len(bin) > 0 && bin[0] == byte(TypeNull)
 }
 
-// Encode validates raw JSON, deduplicates object keys, sorts keys lexicographically,
-// and produces a binary JSONB representation.
+// Encode validates raw JSON, sorts object keys lexicographically, and produces
+// a binary JSONB representation.
 //
-// Encoding is single-pass: values are read directly from the json.Decoder token
-// stream and appended into one output buffer, avoiding the intermediate
-// map[string]any / []any unmarshal and a separate json.Valid pre-parse.
+// Encoding is single-pass: values are read directly from the jsontext.Decoder
+// token stream and appended into one output buffer, avoiding the intermediate
+// map[string]any / []any unmarshal and a separate validity pre-parse.
+//
+// Parsing is strict (RFC 7493): duplicate object keys and invalid UTF-8 within
+// strings are rejected as ErrInvalidJSON.
 func Encode(rawJSON []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		return nil, ErrInvalidJSON
 	}
 
-	decoder := json.NewDecoder(bytes.NewReader(rawJSON))
-	decoder.UseNumber()
+	decoder := jsontext.NewDecoder(bytes.NewReader(rawJSON))
 
 	buf, err := appendStreamValue(make([]byte, 0, 128), decoder)
 	if err != nil {
 		return nil, err
 	}
 	// Reject any trailing content after the single top-level JSON value
-	// (equivalent to the json.Valid pre-check, without a second full parse).
-	if decoder.More() {
+	// (equivalent to a validity pre-check, without a second full parse).
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
 		return nil, ErrInvalidJSON
 	}
 	return buf, nil
@@ -118,8 +121,8 @@ type kvPair struct {
 }
 
 // appendStreamValue encodes the next value from the decoder stream into dst.
-func appendStreamValue(dst []byte, dec *json.Decoder) ([]byte, error) {
-	tok, err := dec.Token()
+func appendStreamValue(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
+	tok, err := dec.ReadToken()
 	if err != nil {
 		return nil, ErrInvalidJSON
 	}
@@ -127,40 +130,32 @@ func appendStreamValue(dst []byte, dec *json.Decoder) ([]byte, error) {
 }
 
 // appendTokenValue encodes one scalar or container value into dst.
-func appendTokenValue(dst []byte, dec *json.Decoder, tok json.Token) ([]byte, error) {
-	switch t := tok.(type) {
-	case json.Delim:
-		switch t {
-		case '{':
-			return appendStreamObject(dst, dec)
-		case '[':
-			return appendStreamArray(dst, dec)
-		default:
-			return nil, ErrInvalidJSON
-		}
-	case string:
-		if len(t) > math.MaxUint16 {
+func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token) ([]byte, error) {
+	switch tok.Kind() {
+	case jsontext.KindBeginObject:
+		return appendStreamObject(dst, dec)
+	case jsontext.KindBeginArray:
+		return appendStreamArray(dst, dec)
+	case jsontext.KindString:
+		s := tok.String()
+		if len(s) > math.MaxUint16 {
 			return nil, ErrVarLengthTooLarge
 		}
 		dst = append(dst, byte(TypeString))
-		dst = binary.LittleEndian.AppendUint16(dst, uint16(len(t)))
-		return append(dst, t...), nil
-	case json.Number:
-		f, err := t.Float64()
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(len(s)))
+		return append(dst, s...), nil
+	case jsontext.KindNumber:
+		f, err := tok.Float()
 		if err != nil {
 			return nil, ErrInvalidJSON
 		}
 		dst = append(dst, byte(TypeNumber))
 		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(f)), nil
-	case float64:
-		dst = append(dst, byte(TypeNumber))
-		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(t)), nil
-	case bool:
-		if t {
-			return append(dst, byte(TypeTrue)), nil
-		}
+	case jsontext.KindTrue:
+		return append(dst, byte(TypeTrue)), nil
+	case jsontext.KindFalse:
 		return append(dst, byte(TypeFalse)), nil
-	case nil:
+	case jsontext.KindNull:
 		return append(dst, byte(TypeNull)), nil
 	default:
 		return nil, ErrInvalidJSON
@@ -169,18 +164,18 @@ func appendTokenValue(dst []byte, dec *json.Decoder, tok json.Token) ([]byte, er
 
 // appendStreamObject reads object members from the decoder stream, encoding each
 // value into the tail of dst, then assembles the sorted-key JSONB object layout.
-func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
+func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 	base := len(dst)
 	var pairs []kvPair
-	for dec.More() {
-		keyTok, err := dec.Token()
+	for dec.PeekKind() != jsontext.KindEndObject {
+		keyTok, err := dec.ReadToken()
 		if err != nil {
 			return nil, ErrInvalidJSON
 		}
-		key, ok := keyTok.(string)
-		if !ok {
+		if keyTok.Kind() != jsontext.KindString {
 			return nil, ErrInvalidJSON
 		}
+		key := keyTok.String()
 		start := len(dst)
 		dst, err = appendStreamValue(dst, dec)
 		if err != nil {
@@ -188,7 +183,7 @@ func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
 		}
 		pairs = append(pairs, kvPair{key: key, start: start, end: len(dst)})
 	}
-	if _, err := dec.Token(); err != nil { // consume '}'
+	if _, err := dec.ReadToken(); err != nil { // consume '}'
 		return nil, ErrInvalidJSON
 	}
 
@@ -197,23 +192,13 @@ func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
 		return nil, ErrVarLengthTooLarge
 	}
 
-	// Sort member indices by key (stable), keeping the last occurrence of
-	// duplicate keys to match map-dedup semantics.
-	idx := make([]int, numPairs)
-	for i := range idx {
-		idx[i] = i
+	// Sort member indices by key so the directory is ordered for binary search.
+	// Duplicate keys are rejected during decoding, so every key is unique here.
+	kept := make([]int, numPairs)
+	for i := range kept {
+		kept[i] = i
 	}
-	sort.SliceStable(idx, func(a, b int) bool { return pairs[idx[a]].key < pairs[idx[b]].key })
-
-	kept := idx[:0:0]
-	for r := 0; r < numPairs; {
-		e := r
-		for e+1 < numPairs && pairs[idx[e+1]].key == pairs[idx[r]].key {
-			e++
-		}
-		kept = append(kept, idx[e])
-		r = e + 1
-	}
+	sort.SliceStable(kept, func(a, b int) bool { return pairs[kept[a]].key < pairs[kept[b]].key })
 
 	dirSize := len(kept) * 8
 	payloadStart := 5 + dirSize
@@ -266,11 +251,11 @@ func appendStreamObject(dst []byte, dec *json.Decoder) ([]byte, error) {
 
 // appendStreamArray reads array elements from the decoder stream, encoding each
 // into the tail of dst, then assembles the JSONB array layout.
-func appendStreamArray(dst []byte, dec *json.Decoder) ([]byte, error) {
+func appendStreamArray(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 	base := len(dst)
 	type elemRef struct{ start, end int }
 	var elems []elemRef
-	for dec.More() {
+	for dec.PeekKind() != jsontext.KindEndArray {
 		start := len(dst)
 		var err error
 		dst, err = appendStreamValue(dst, dec)
@@ -279,7 +264,7 @@ func appendStreamArray(dst []byte, dec *json.Decoder) ([]byte, error) {
 		}
 		elems = append(elems, elemRef{start: start, end: len(dst)})
 	}
-	if _, err := dec.Token(); err != nil { // consume ']'
+	if _, err := dec.ReadToken(); err != nil { // consume ']'
 		return nil, ErrInvalidJSON
 	}
 
