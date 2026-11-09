@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -216,8 +218,7 @@ func (t *Table) UndoRows(entries []RowUndo) error {
 // undoRowsLocked is UndoRows without acquiring the table lock; the caller must
 // hold the table write lock.
 func (t *Table) undoRowsLocked(entries []RowUndo) error {
-	for i := len(entries) - 1; i >= 0; i-- {
-		e := entries[i]
+	for _, e := range slices.Backward(entries) {
 		if e.Inserted {
 			if err := t.DeleteSlot(e.RowID); err != nil {
 				return err
@@ -797,9 +798,7 @@ func applyCellUpdates(meta []ColumnMeta, row []any, cells []CellUpdate) []any {
 				for _, f := range targetMeta.CompositeFields {
 					merged.Fields[f.ID] = oldComp.Fields[f.ID]
 				}
-				for fid, v := range newComp.Fields {
-					merged.Fields[fid] = v
-				}
+				maps.Copy(merged.Fields, newComp.Fields)
 				newRow[cu.ColIdx] = merged
 				continue
 			}

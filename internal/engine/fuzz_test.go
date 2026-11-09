@@ -41,10 +41,7 @@ func FuzzRecoverDatabase(f *testing.F) {
 	f.Add([]byte(nil), walImage)
 	f.Add([]byte(nil), []byte(nil))
 	// A handful of byte-flipped variants of the image, paired with the valid WAL.
-	step := len(dbImage) / 20
-	if step < 1 {
-		step = 1
-	}
+	step := max(len(dbImage)/20, 1)
 	for i := 0; i < len(dbImage); i += step {
 		corrupt := append([]byte(nil), dbImage...)
 		corrupt[i] ^= 0xFF

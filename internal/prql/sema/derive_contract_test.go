@@ -16,6 +16,7 @@ package sema
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ir"
@@ -38,8 +39,8 @@ func resolveDerivePipeline(t *testing.T, query string) *ir.Pipeline {
 // lastSelect returns the pipeline's final Select transform.
 func lastSelect(t *testing.T, p *ir.Pipeline) *ir.Select {
 	t.Helper()
-	for i := len(p.Transforms) - 1; i >= 0; i-- {
-		if sel, ok := p.Transforms[i].(*ir.Select); ok {
+	for _, v := range slices.Backward(p.Transforms) {
+		if sel, ok := v.(*ir.Select); ok {
 			return sel
 		}
 	}

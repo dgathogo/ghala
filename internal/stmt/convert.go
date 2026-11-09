@@ -3,6 +3,7 @@ package stmt
 import (
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,13 +117,7 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			}
 			// The value must be a declared member value: label and value both
 			// identify exactly one member per the catalog's conflict rules.
-			declared := false
-			for _, mv := range meta.EnumMemberValues {
-				if mv == v.Value {
-					declared = true
-					break
-				}
-			}
+			declared := slices.Contains(meta.EnumMemberValues, v.Value)
 			if !declared {
 				return nil, fmt.Errorf(
 					"%w: value %d is not a declared member of enum column %q",

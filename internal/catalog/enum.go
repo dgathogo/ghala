@@ -207,10 +207,7 @@ func (c *Catalog) EnumValueByIndex(typeID, index encoding.TypeID) (string, error
 // (SysEnumsPageID). Layout: 4B header + 16B fixed (type_id 8B, member value 8B,
 // bit-extended from int16) + var payload (type_name\0member_name).
 func encodeSysEnumsRow(dst []byte, typeID, memberValue uint16, typeName, memberName string) []byte {
-	combinedLen := len(typeName) + 1 + len(memberName)
-	if combinedLen > math.MaxUint16 {
-		combinedLen = math.MaxUint16
-	}
+	combinedLen := min(len(typeName)+1+len(memberName), math.MaxUint16)
 	rowLen := 4 + 16 + combinedLen
 	buf := dst
 	if len(buf) < rowLen {

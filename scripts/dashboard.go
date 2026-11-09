@@ -104,7 +104,7 @@ func compareBenchmarks(base, next []benchmarkRow) []benchmarkDiff {
 // rows/sec) are ignored.
 func parseBenchmarks(text string) []benchmarkRow {
 	var rows []benchmarkRow
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || !strings.HasPrefix(fields[0], "Benchmark") {
 			continue

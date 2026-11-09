@@ -43,7 +43,7 @@ func ParseDSN(dsn string) (*Config, error) {
 	if query == "" {
 		return nil, ErrUnsupportedDSNOption
 	}
-	for _, param := range strings.Split(query, "&") {
+	for param := range strings.SplitSeq(query, "&") {
 		key, value, ok := strings.Cut(param, "=")
 		if !ok || key == "" || value == "" {
 			return nil, ErrUnsupportedDSNOption

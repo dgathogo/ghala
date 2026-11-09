@@ -193,7 +193,7 @@ func (c *Catalog) validateDropColumnLocked(tableID uint32, name string) (int, er
 		if ix.ColumnLen == 0 || end > int64(len(c.arena)) {
 			continue
 		}
-		for _, ic := range strings.Split(string(c.arena[ix.ColumnOffset:end]), indexColumnSep) {
+		for ic := range strings.SplitSeq(string(c.arena[ix.ColumnOffset:end]), indexColumnSep) {
 			if strings.EqualFold(ic, name) {
 				return -1, fmt.Errorf(
 					"%w: %q is part of index %q",

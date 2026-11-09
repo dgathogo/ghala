@@ -18,6 +18,7 @@ linters:
     # Modern Go & Performance
     - copyloopvar
     - intrange
+    - modernize
     - perfsprint
     - usestdlibvars
 

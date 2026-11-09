@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -146,9 +147,7 @@ func (ws *Workspace) Savepoint() WorkspaceSavepoint {
 		for id, cells := range tw.patches {
 			tsp.patches[id] = append([]CellUpdate(nil), cells...)
 		}
-		for id, s := range tw.tentative {
-			tsp.tentative[id] = s
-		}
+		maps.Copy(tsp.tentative, tw.tentative)
 		for _, s := range tw.staged {
 			tsp.stagedVals[s] = append([]any(nil), s.vals...)
 			tsp.stagedDead[s] = s.dead
@@ -672,7 +671,7 @@ func (tw *tableWorkspace) apply(cat *catalog.Catalog) ([]page.ID, error) {
 		for id := range tw.deleted {
 			ids = append(ids, id)
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		slices.Sort(ids)
 		t, u, err := tw.base.DeleteRows(ids, cat)
 		touched = append(touched, t...)
 		tw.undoOfApply = append(tw.undoOfApply, u...)
@@ -685,7 +684,7 @@ func (tw *tableWorkspace) apply(cat *catalog.Catalog) ([]page.ID, error) {
 		for id := range tw.patches {
 			ids = append(ids, id)
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		slices.Sort(ids)
 		var cells []CellUpdate
 		for _, id := range ids {
 			cells = append(cells, tw.patches[id]...)

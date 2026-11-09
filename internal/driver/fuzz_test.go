@@ -94,11 +94,11 @@ func FuzzScanStructPlan(f *testing.F) {
 		f.Add(s)
 	}
 
-	typ := reflect.TypeOf(fuzzScanTarget{})
+	typ := reflect.TypeFor[fuzzScanTarget]()
 
 	f.Fuzz(func(t *testing.T, raw string) {
 		// Columns are NUL-separated so the fuzzer can drive multi-column lists.
-		for _, col := range strings.Split(raw, "\x00") {
+		for col := range strings.SplitSeq(raw, "\x00") {
 			chain, found := findFieldIndexPath(typ, col)
 			if !found {
 				if chain != nil {

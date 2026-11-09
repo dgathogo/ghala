@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -64,7 +64,7 @@ func (r *orphanRegistry) Snapshot() []uint32 {
 	for id := range r.orphans {
 		out = append(out, id)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 

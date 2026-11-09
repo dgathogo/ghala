@@ -121,9 +121,7 @@ func TestCollector_ConcurrentRecordingIsExact(t *testing.T) {
 	c := NewCollector()
 	var wg sync.WaitGroup
 	for range goroutines {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range iterations {
 				c.OnPoolHit()
 				c.RecordWALFrameWritten()
@@ -131,7 +129,7 @@ func TestCollector_ConcurrentRecordingIsExact(t *testing.T) {
 				c.IncActiveTx()
 				c.DecActiveTx()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

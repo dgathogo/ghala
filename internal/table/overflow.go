@@ -44,10 +44,7 @@ func (t *Table) writeOverflow(payload []byte) ([]byte, []page.ID, error) {
 	var first, prev page.ID
 	for off := 0; off < len(payload); {
 		// A slot rejects a payload above MaxRowSize, so that is the chunk cap.
-		end := off + page.MaxRowSize
-		if end > len(payload) {
-			end = len(payload)
-		}
+		end := min(off+page.MaxRowSize, len(payload))
 		chunk := payload[off:end]
 
 		rawID, err := t.heapAlloc()

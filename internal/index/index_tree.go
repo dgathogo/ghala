@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -147,7 +147,7 @@ func (t *Tree) DirtyPageIDs() []uint32 {
 	for id := range t.dirty {
 		out = append(out, id)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 

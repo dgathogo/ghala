@@ -109,8 +109,8 @@ func (tx *Tx) RollbackTo(name string) error {
 		return ErrTxClosed
 	}
 	idx := -1
-	for i := len(tx.savepoints) - 1; i >= 0; i-- {
-		if tx.savepoints[i].name == name {
+	for i, v := range slices.Backward(tx.savepoints) {
+		if v.name == name {
 			idx = i
 			break
 		}

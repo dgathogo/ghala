@@ -175,7 +175,7 @@ func normalizeMap(rv reflect.Value) (map[string]any, error) {
 	iter := rv.MapRange()
 	for iter.Next() {
 		k := iter.Key()
-		strKey, ok := k.Interface().(string)
+		strKey, ok := reflect.TypeAssert[string](k)
 		if !ok {
 			return nil, fmt.Errorf("composite map keys must be string, got %T", k.Interface())
 		}

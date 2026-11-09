@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/token"
@@ -159,11 +160,11 @@ func (e *FieldAccessExpr) DottedName() string {
 		}
 	}
 	var b strings.Builder
-	for i := len(parts) - 1; i >= 0; i-- {
+	for i, part := range slices.Backward(parts) {
 		if i != len(parts)-1 {
 			b.WriteByte('.')
 		}
-		b.WriteString(parts[i])
+		b.WriteString(part)
 	}
 	return b.String()
 }

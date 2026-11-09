@@ -99,7 +99,7 @@ func TestReplacer_ClockEvictionOrder(t *testing.T) {
 		}
 	}
 
-	for want := FrameID(0); want < 3; want++ {
+	for want := range FrameID(3) {
 		victim, err := r.Evict()
 		if err != nil {
 			t.Fatalf("evict %d: %v", want, err)

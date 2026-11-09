@@ -4,6 +4,7 @@ package iotest
 
 import (
 	"errors"
+	"maps"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -167,8 +168,6 @@ func (f *FaultIO) WrittenPages() map[uint32]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make(map[uint32]int, len(f.writtenPages))
-	for id, n := range f.writtenPages {
-		out[id] = n
-	}
+	maps.Copy(out, f.writtenPages)
 	return out
 }

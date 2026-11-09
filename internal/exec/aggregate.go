@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -529,7 +529,7 @@ func appendCompositeKey(b []byte, rec *composite.Record) []byte {
 	for id := range rec.Fields {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	for _, id := range ids {
 		b = appendKeyUint64(b, uint64(id))
 		b = appendGroupKey(b, rec.Fields[id])

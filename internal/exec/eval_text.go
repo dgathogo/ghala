@@ -108,16 +108,10 @@ func evalTextExtract(c *prql.Call, ctx *EvalContext) (any, error) {
 		return nil, fmt.Errorf("text.extract expects a text column, got %T", colV)
 	}
 	runes := []rune(col)
-	start := idx - 1
-	if start < 0 {
-		start = 0
-	}
+	start := max(idx-1, 0)
 	if length <= 0 || start >= int64(len(runes)) {
 		return "", nil
 	}
-	end := start + length
-	if end > int64(len(runes)) {
-		end = int64(len(runes))
-	}
+	end := min(start+length, int64(len(runes)))
 	return string(runes[start:end]), nil
 }

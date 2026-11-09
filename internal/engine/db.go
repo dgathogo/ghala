@@ -124,10 +124,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// are registered so the next checkpoint sweep reclaims them; the sweep is
 	// idempotent, so a page swept before the crash is simply not re-derived.
 	referenced := cat.ReferencedRootPages()
-	watermark := durableWatermark
-	if watermark < firstRootPageID {
-		watermark = firstRootPageID
-	}
+	watermark := max(durableWatermark, firstRootPageID)
 	for pg := range referenced {
 		if pg >= watermark && pg < ^uint32(0) {
 			watermark = pg + 1
@@ -403,10 +400,7 @@ func (db *Database) allocateUserPage() uint32 {
 	db.pageMu.Lock()
 	defer db.pageMu.Unlock()
 
-	id := db.nextUserPageID
-	if id < firstRootPageID {
-		id = firstRootPageID
-	}
+	id := max(db.nextUserPageID, firstRootPageID)
 	db.nextUserPageID = id + 1
 
 	if db.header != nil && db.header.NextUserPageID < db.nextUserPageID {

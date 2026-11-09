@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"slices"
+
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -78,20 +80,11 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 		defer s.provider.mu.RUnlock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
-			match := false
-			for _, hid := range tbl.HeapPageIDs() {
-				if hid == id {
-					match = true
-					break
-				}
-			}
+			match := slices.Contains(tbl.HeapPageIDs(), id)
 			tbl.ReadUnlock()
 			if !match {
-				for _, oid := range tbl.OverflowPageIDs() {
-					if oid == id {
-						match = true
-						break
-					}
+				if slices.Contains(tbl.OverflowPageIDs(), id) {
+					match = true
 				}
 			}
 			if match {

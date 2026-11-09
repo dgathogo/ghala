@@ -2,7 +2,9 @@ package sema
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,13 +19,11 @@ import (
 // binding) and adds the parameter bindings, so a parameter shadows a column of
 // the same name.
 func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Expr, error) {
-	for _, active := range s.activeFuncs {
-		if active == name {
-			return nil, fmt.Errorf(
-				"%w: recursive function %q",
-				ErrInvalidArgument, name,
-			)
-		}
+	if slices.Contains(s.activeFuncs, name) {
+		return nil, fmt.Errorf(
+			"%w: recursive function %q",
+			ErrInvalidArgument, name,
+		)
 	}
 	if len(call.Args) != len(uf.params) {
 		return nil, fmt.Errorf(
@@ -44,9 +44,7 @@ func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Ex
 	}
 
 	params := make(map[string]ir.Expr, len(s.params)+len(uf.params))
-	for k, v := range s.params {
-		params[k] = v
-	}
+	maps.Copy(params, s.params)
 	for i, p := range uf.params {
 		params[p] = args[i]
 	}
@@ -803,11 +801,11 @@ func dottedPathDeep(fa *ast.FieldAccessExpr) string {
 	}
 	var b strings.Builder
 	b.Grow(total)
-	for i := len(parts) - 1; i >= 0; i-- {
+	for i, part := range slices.Backward(parts) {
 		if i != len(parts)-1 {
 			b.WriteByte('.')
 		}
-		b.WriteString(parts[i])
+		b.WriteString(part)
 	}
 	return b.String()
 }
