@@ -226,38 +226,38 @@ goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/composite
 cpu: Apple M4
-BenchmarkFlatten-10     	 1955365	        58.42 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2534877	        47.19 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2554306	        46.64 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2583496	        46.32 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2606178	        46.33 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2607493	        46.27 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2590850	        46.41 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2580526	        46.67 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2575675	        46.82 ns/op	      48 B/op	       1 allocs/op
-BenchmarkFlatten-10     	 2548629	        46.60 ns/op	      48 B/op	       1 allocs/op
-BenchmarkAssemble-10    	  802362	       147.8 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  762590	       148.0 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  836990	       147.5 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  858241	       147.8 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  858778	       148.0 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  753393	       147.5 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  866634	       147.6 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  850686	       146.9 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  864397	       147.9 ns/op	     560 B/op	       6 allocs/op
-BenchmarkAssemble-10    	  789992	       147.7 ns/op	     560 B/op	       6 allocs/op
-BenchmarkToMap-10       	  301462	       392.7 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  313827	       391.1 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  316437	       390.7 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  314850	       390.7 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  314040	       389.5 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  318801	       389.8 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  314481	       392.2 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  317547	       390.9 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  313124	       392.5 ns/op	     704 B/op	       8 allocs/op
-BenchmarkToMap-10       	  318140	       388.5 ns/op	     704 B/op	       8 allocs/op
+BenchmarkFlatten-10     	 1904517	        55.69 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2575219	        46.69 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2580337	        46.56 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2570847	        46.67 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2541728	        47.06 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2522409	        47.01 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2567445	        46.51 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2577324	        46.57 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2586466	        46.45 ns/op	      48 B/op	       1 allocs/op
+BenchmarkFlatten-10     	 2559418	        46.88 ns/op	      48 B/op	       1 allocs/op
+BenchmarkAssemble-10    	  815563	       145.7 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  865488	       145.5 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  858778	       145.7 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  857269	       145.1 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  867678	       146.0 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  870694	       145.2 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  835363	       145.6 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  780678	       146.2 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  853712	       145.4 ns/op	     560 B/op	       6 allocs/op
+BenchmarkAssemble-10    	  865150	       145.4 ns/op	     560 B/op	       6 allocs/op
+BenchmarkToMap-10       	  407874	       303.5 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  405422	       304.3 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  404232	       303.2 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  411246	       300.7 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  413115	       303.1 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  407602	       304.0 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  410893	       303.5 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  409893	       302.9 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  409824	       302.2 ns/op	     688 B/op	       6 allocs/op
+BenchmarkToMap-10       	  408759	       303.2 ns/op	     688 B/op	       6 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/composite	3.953s
+ok  	github.com/dgathogo/zenithdb/internal/composite	3.874s
 goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/csvread

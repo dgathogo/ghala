@@ -111,11 +111,16 @@ func (cv *Record) ToMap(schema *catalog.CompositeTypeSchema) map[string]any {
 	}
 
 	for fid, val := range cv.Fields {
-		name := fmt.Sprintf("field_%d", fid)
+		// Resolve the field name from the schema; only fall back to the synthetic
+		// "field_<id>" name (an allocation) when the schema has no entry.
+		name, named := "", false
 		if fieldMap != nil {
 			if fDef, ok := fieldMap[fid]; ok {
-				name = fDef.Name
+				name, named = fDef.Name, true
 			}
+		}
+		if !named {
+			name = fmt.Sprintf("field_%d", fid)
 		}
 		if nested, ok := val.(*Record); ok {
 			out[name] = nested.ToMap(nil)
