@@ -235,9 +235,13 @@ func BenchmarkDecodeRow(b *testing.B) {
 	n, _ := EncodeRow(buf, schema, values, nil)
 	rowBytes := buf[:n]
 
+	// Measure the reusable path the scan cursor uses: one values slice, threaded
+	// back in on every row, instead of a fresh slice per DecodeRow call.
+	var dst []any
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _, err := DecodeRow(rowBytes, schema)
+		var err error
+		dst, _, err = DecodeRowInto(dst, rowBytes, schema)
 		if err != nil {
 			b.Fatal(err)
 		}

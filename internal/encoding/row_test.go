@@ -311,3 +311,90 @@ func TestRowV3_RowTooLargeLimit(t *testing.T) {
 		t.Errorf("expected ErrRowTooLarge, got %v", err)
 	}
 }
+
+// TestDecodeRowInto pins the reusable-decode contract: a caller-supplied buffer
+// with capacity is reused (the result aliases it), re-decoding into it clears
+// stale slots, and a too-small buffer is grown.
+func TestDecodeRowInto(t *testing.T) {
+	schema := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean, TypeInt}}
+	values := []any{int64(1), "Alice in Wonderland", true, int64(95110)}
+	buf := make([]byte, 256)
+	n, err := EncodeRow(buf, schema, values, nil)
+	if err != nil {
+		t.Fatalf("EncodeRow: %v", err)
+	}
+	rowBytes := buf[:n]
+
+	// A buffer with capacity is reused: the result aliases it.
+	dst := make([]any, 0, len(schema.Columns))
+	got, _, err := DecodeRowInto(dst, rowBytes, schema)
+	if err != nil {
+		t.Fatalf("DecodeRowInto: %v", err)
+	}
+	if len(got) != len(schema.Columns) {
+		t.Fatalf("decoded %d values, want %d", len(got), len(schema.Columns))
+	}
+	if &got[0] != &dst[:len(schema.Columns)][0] {
+		t.Errorf("DecodeRowInto did not reuse the caller's buffer")
+	}
+
+	// Re-decoding into the same buffer yields the same values (stale slots are
+	// cleared, not carried over).
+	again, _, err := DecodeRowInto(got, rowBytes, schema)
+	if err != nil {
+		t.Fatalf("DecodeRowInto(reuse): %v", err)
+	}
+	for i := range got {
+		if again[i] != got[i] {
+			t.Errorf("value %d = %v, want %v", i, again[i], got[i])
+		}
+	}
+
+	// A nil buffer is grown to the schema width and matches a fresh decode.
+	grown, _, err := DecodeRowInto(nil, rowBytes, schema)
+	if err != nil {
+		t.Fatalf("DecodeRowInto(nil): %v", err)
+	}
+	for i := range got {
+		if grown[i] != got[i] {
+			t.Errorf("value %d = %v, want %v", i, grown[i], got[i])
+		}
+	}
+}
+
+// TestEncodeRowUnbounded pins the overflow-row encoder: it sizes a buffer to the
+// row, round-trips through DecodeRow, and is not subject to the MaxRowSize limit
+// that EncodeRow enforces.
+func TestEncodeRowUnbounded(t *testing.T) {
+	schema := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean}}
+	values := []any{int64(42), "hello", true}
+
+	row, err := EncodeRowUnbounded(schema, values, nil)
+	if err != nil {
+		t.Fatalf("EncodeRowUnbounded: %v", err)
+	}
+	got, _, err := DecodeRow(row, schema)
+	if err != nil {
+		t.Fatalf("DecodeRow: %v", err)
+	}
+	for i := range values {
+		if got[i] != values[i] {
+			t.Errorf("value %d = %v, want %v", i, got[i], values[i])
+		}
+	}
+
+	// A row larger than MaxRowSize is accepted (unbounded), unlike EncodeRow.
+	big := string(bytes.Repeat([]byte("x"), MaxRowSize+100))
+	bigSchema := RowSchema{Columns: []TypeID{TypeVarchar}}
+	row, err = EncodeRowUnbounded(bigSchema, []any{big}, nil)
+	if err != nil {
+		t.Fatalf("EncodeRowUnbounded(big): %v", err)
+	}
+	got, _, err = DecodeRow(row, bigSchema)
+	if err != nil {
+		t.Fatalf("DecodeRow(big): %v", err)
+	}
+	if got[0] != big {
+		t.Errorf("big round-trip mismatch: got %T, want a %d-byte string", got[0], len(big))
+	}
+}

@@ -347,6 +347,14 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 // DecodeRow deserializes a row binary payload into values and parent-null flags according to schema.
 // Rejects unexpected trailing bytes, corrupt fields, or header mismatches.
 func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, err error) {
+	return DecodeRowInto(nil, src, schema)
+}
+
+// DecodeRowInto is DecodeRow with a caller-supplied destination for the decoded
+// values. dst is resized to len(schema.Columns), reusing its backing array when
+// it has the capacity, so a hot caller can decode row after row without
+// allocating a fresh values slice. The returned slice aliases dst.
+func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, parentNulls []bool, err error) {
 	if len(src) < 4 {
 		return nil, nil, ErrCorruptedRow
 	}
@@ -383,7 +391,12 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 		}
 	}
 
-	values = make([]any, len(schema.Columns))
+	if cap(dst) >= len(schema.Columns) {
+		values = dst[:len(schema.Columns)]
+		clear(values)
+	} else {
+		values = make([]any, len(schema.Columns))
+	}
 	off := headerSize
 
 	// Decode the columns the row actually carries, in schema order. Any schema

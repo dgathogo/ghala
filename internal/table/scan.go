@@ -91,6 +91,7 @@ type Cursor struct {
 	sp       *page.SlottedPage // wrapped over the pinned frame's bytes
 	release  func()            // releases the scan's read lock; nil when lockHeld
 	released sync.Once
+	leafBuf  []any // reused leaf-value slice for decodePayload (one per cursor)
 }
 
 // NewCursor returns a cursor over the table's heap chain. The cursor holds
@@ -182,11 +183,15 @@ func (c *Cursor) Next() (Row, error) {
 			}
 			return Row{}, err
 		}
-		vals, err := c.tbl.decodePayload(payload, c.schema)
+		leafValues, parentNulls, err := c.tbl.decodeLeaves(c.leafBuf, payload, c.schema)
 		if err != nil {
 			return Row{}, err
 		}
-		return Row{RowID: page.NewRowID(c.pageID, slot), Values: vals}, nil
+		c.leafBuf = leafValues
+		return Row{
+			RowID:  page.NewRowID(c.pageID, slot),
+			Values: c.tbl.assembleRow(leafValues, parentNulls),
+		}, nil
 	}
 }
 
@@ -360,14 +365,28 @@ func rowSchemaFor(meta []ColumnMeta) encoding.RowSchema {
 // contributes NULL leaves plus a parent-null flag, so parent-NULL vs leaf-NULL
 // survives the round trip.
 func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any, error) {
+	leafValues, parentNulls, err := t.decodeLeaves(nil, payload, schema)
+	if err != nil {
+		return nil, err
+	}
+	return t.assembleRow(leafValues, parentNulls), nil
+}
+
+// decodeLeaves decodes the physical leaves of a row payload, reusing leafBuf for
+// the intermediate leaf-value slice when it has capacity. A hot caller (the scan
+// cursor) threads the returned slice back in on the next row, so a scan does not
+// allocate one values slice per row.
+func (t *Table) decodeLeaves(leafBuf []any, payload []byte, schema encoding.RowSchema) ([]any, []bool, error) {
 	full, err := t.loadPayload(payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	leafValues, parentNulls, err := encoding.DecodeRow(full, schema)
-	if err != nil {
-		return nil, err
-	}
+	return encoding.DecodeRowInto(leafBuf, full, schema)
+}
+
+// assembleRow maps decoded physical leaves back to logical columns, reassembling
+// composite leaves into composite.Record values.
+func (t *Table) assembleRow(leafValues []any, parentNulls []bool) []any {
 	row := make([]any, len(t.columnMeta))
 	leafIdx := 0
 	parentIdx := 0
@@ -399,5 +418,5 @@ func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any,
 		row[i] = leafValues[leafIdx]
 		leafIdx++
 	}
-	return row, nil
+	return row
 }
