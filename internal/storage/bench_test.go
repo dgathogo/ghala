@@ -69,6 +69,7 @@ func BenchmarkFilePageIO_WritePage(b *testing.B) {
 		}
 		i++
 	}
+	b.ReportMetric(float64(page.PageSize*b.N)/b.Elapsed().Seconds()/(1024*1024), "MB/s")
 }
 
 func BenchmarkFilePageIO_ReadPage(b *testing.B) {
@@ -103,4 +104,5 @@ func BenchmarkFilePageIO_ReadPage(b *testing.B) {
 		}
 		i++
 	}
+	b.ReportMetric(float64(page.PageSize*b.N)/b.Elapsed().Seconds()/(1024*1024), "MB/s")
 }

@@ -19,6 +19,13 @@ set -euo pipefail
 #   -p, --packages PKGS   Packages to benchmark (default: ./...)
 #       --threshold PCT   Exit non-zero if any benchmark regresses by more than
 #                         PCT% (default: off; print the comparison only)
+#       --cpu LIST        GOMAXPROCS values to run each benchmark under, e.g.
+#                         "1,2,4,8" (Go's -cpu flag). Diagnostic for scaling and
+#                         lock contention: each benchmark runs once per value,
+#                         with a -<n> suffix. Contention only shows for parallel
+#                         (b.RunParallel) benchmarks. When set, the run prints a
+#                         scaling table instead of the baseline comparison,
+#                         unless --update is also given.
 #       --update          Merge this run into the baseline instead of comparing
 #   -h, --help            Show this help
 #
@@ -31,6 +38,7 @@ set -euo pipefail
 #   ./scripts/bench.sh -p ./internal/table/  # compare one package
 #   ./scripts/bench.sh --threshold 10        # fail on a >10% regression
 #   ./scripts/bench.sh --update -p ./internal/table/  # update one package's baseline
+#   ./scripts/bench.sh --cpu 1,2,4,8 -p ./internal/buffer/  # scaling / contention
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -42,10 +50,14 @@ COUNT="10"
 BENCHTIME="100ms"
 PACKAGES="./..."
 THRESHOLD=""
+CPU=""
 UPDATE="false"
 
 usage() {
-    awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 && !/^#/ { exit }' "${BASH_SOURCE[0]}"
+    awk 'NR <= 2 { next }
+         /^#/ { started = 1; sub(/^# ?/, ""); print; next }
+         started { exit }
+         { next }' "${BASH_SOURCE[0]}"
 }
 
 # merge_baseline NEW BASELINE
@@ -102,6 +114,46 @@ pkg_filter() {
     printf '%s' "$q"
 }
 
+# print_scaling OUT
+#   For a -cpu run, print each benchmark's ns/op at every GOMAXPROCS value as a
+#   table. A column that grows with core count is a contention signal, but only
+#   for parallel (b.RunParallel) benchmarks; a single-goroutine benchmark mostly
+#   reflects runtime/GC effects. Go omits the -<n> suffix when n == 1, so a bare
+#   name means GOMAXPROCS=1.
+print_scaling() {
+    awk -v cpus="$CPU" '
+        BEGIN {
+            nc = split(cpus, cpulist, ",")
+            for (i = 1; i <= nc; i++) want[cpulist[i]] = 1
+        }
+        /^Benchmark/ {
+            name = $1
+            cpu = ""; base = name
+            if (match(name, /-[0-9]+$/)) {
+                cand = substr(name, RSTART + 1)
+                if (cand in want) { cpu = cand; base = substr(name, 1, RSTART - 1) }
+            }
+            if (cpu == "") cpu = "1"
+            if (!(base in first)) { first[base] = 1; order[++nb] = base }
+            val[base, cpu] = $3
+        }
+        END {
+            printf "%-52s", "benchmark (ns/op)"
+            for (i = 1; i <= nc; i++) printf "%14s", "cpu=" cpulist[i]
+            printf "\n"
+            for (i = 1; i <= nb; i++) {
+                b = order[i]
+                printf "%-52s", b
+                for (j = 1; j <= nc; j++) {
+                    c = cpulist[j]
+                    printf "%14s", ((b, c) in val) ? val[b, c] : "-"
+                }
+                printf "\n"
+            }
+        }
+    ' "$1"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -b|--baseline)
@@ -134,6 +186,11 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --threshold=*) THRESHOLD="${1#*=}"; shift ;;
+        --cpu)
+            CPU="${2:?--cpu requires a list}"
+            shift 2
+            ;;
+        --cpu=*) CPU="${1#*=}"; shift ;;
         --update) UPDATE="true"; shift ;;
         -h|--help) usage; exit 0 ;;
         *)
@@ -157,13 +214,17 @@ echo "============================================================"
 echo "Packages:   $PACKAGES"
 echo "Samples:    $COUNT"
 echo "Benchtime:  $BENCHTIME"
+[[ -n "$CPU" ]] && echo "GOMAXPROCS: $CPU"
 echo "Output:     $OUT"
 [[ "$UPDATE" == "false" ]] && echo "Baseline:   $BASELINE"
 echo "============================================================"
 echo
 
+CPU_FLAG=""
+[[ -n "$CPU" ]] && CPU_FLAG="-cpu=$CPU"
+
 echo "== Running benchmarks =="
-if ! go test -run='^$' -bench=. -benchmem -count="$COUNT" -benchtime="$BENCHTIME" $PACKAGES > "$OUT" 2>&1; then
+if ! go test -run='^$' -bench=. -benchmem -count="$COUNT" -benchtime="$BENCHTIME" $CPU_FLAG $PACKAGES > "$OUT" 2>&1; then
     echo "Error: benchmark run failed. Tail of $OUT:" >&2
     tail -n 20 "$OUT" >&2
     exit 1
@@ -189,6 +250,16 @@ if [[ ! -f "$BASELINE" ]]; then
     echo "Error: baseline not found: $BASELINE" >&2
     echo "Generate one with: ./scripts/bench.sh --update" >&2
     exit 1
+fi
+
+# A -cpu run produces -<n> benchmark variants that a default baseline does not
+# contain, so a benchstat comparison would be all noise. Print the scaling table
+# instead (unless --update was given, which merges the variants into the baseline).
+if [[ -n "$CPU" ]]; then
+    echo
+    echo "== Scaling: ns/op by GOMAXPROCS =="
+    print_scaling "$OUT"
+    exit 0
 fi
 
 FILTER="$(pkg_filter)"

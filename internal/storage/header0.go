@@ -70,10 +70,14 @@ func NewDefaultHeader0() Header0 {
 	return h
 }
 
+// zeroChecksumBytes is the four zero bytes that stand in for the Header0 checksum
+// field (bytes 20-23) when a stored checksum is verified. It is package-level so
+// the slice passed to crc32 does not escape to the heap.
 var zeroChecksumBytes [4]byte
 
 // computeHeader0Checksum computes the CRC32-IEEE checksum over the 64-byte Header0
 // treating bytes 20-23 as zero without mutating the buffer or allocating memory.
+// It is the decode-side path: the stored checksum occupies those bytes.
 func computeHeader0Checksum(buf []byte) uint32 {
 	crc := crc32.ChecksumIEEE(buf[0:20])
 	crc = crc32.Update(crc, crc32.IEEETable, zeroChecksumBytes[:])
@@ -114,8 +118,10 @@ func (h *Header0) Encode(buf []byte) error {
 	// Bytes 36–63: Reserved padding
 	copy(buf[36:64], h.Reserved[:])
 
-	// Compute CRC32-IEEE checksum over 64 bytes with 20-23 zeroed
-	crc := computeHeader0Checksum(buf)
+	// Compute CRC32-IEEE checksum over 64 bytes with 20-23 zeroed. The CRC field is
+	// already zero, so the whole header is checksummed in a single call rather than
+	// one call per region (each crc32 call pays an init check).
+	crc := crc32.ChecksumIEEE(buf[:Header0Size])
 	binary.LittleEndian.PutUint32(buf[20:24], crc)
 	h.Checksum = crc
 

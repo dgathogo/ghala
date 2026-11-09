@@ -78,6 +78,7 @@ func BenchmarkWALWriter_AppendFrame(b *testing.B) {
 			b.StartTimer()
 		}
 	}
+	b.ReportMetric(float64(frame.TotalSize()*b.N)/b.Elapsed().Seconds()/(1024*1024), "MB/s")
 }
 
 func BenchmarkWALWriter_Commit(b *testing.B) {
@@ -95,6 +96,7 @@ func BenchmarkWALWriter_Commit(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "commits/sec")
 }
 
 func BenchmarkWALRecovery_Analyze(b *testing.B) {

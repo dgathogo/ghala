@@ -37,6 +37,9 @@ var (
 	ErrChecksumMismatch = errors.New("checksum mismatch")
 )
 
+// zeroCRCBytes is the four zero bytes that stand in for the CRC field (bytes
+// 16-19) when a stored checksum is verified. It is package-level so the slice
+// passed to crc32 does not escape to the heap.
 var zeroCRCBytes [4]byte
 
 // Frame represents a WAL frame header of WALFrameHeaderSize bytes.
@@ -114,18 +117,6 @@ func (f *Frame) IsCommitMark() bool { return f.frameType == FrameTypeCommitMark 
 // IsAbortMark reports whether the frame is an Abort Mark.
 func (f *Frame) IsAbortMark() bool { return f.frameType == FrameTypeAbortMark }
 
-// computeChecksum computes the CRC32-IEEE checksum over the WALFrameHeaderSize header (with bytes 16-19
-// zeroed) plus the payload, without mutating the buffer or allocating memory.
-func computeWALFrameChecksum(buf, payload []byte) uint32 {
-	crc := crc32.ChecksumIEEE(buf[0:16])
-	crc = crc32.Update(crc, crc32.IEEETable, zeroCRCBytes[:])
-	crc = crc32.Update(crc, crc32.IEEETable, buf[20:24])
-	if len(payload) > 0 {
-		crc = crc32.Update(crc, crc32.IEEETable, payload)
-	}
-	return crc
-}
-
 // Encode serializes the WALFrameHeaderSize header and payload into buf, computing the CRC32-IEEE checksum
 // over the header (with bytes 16-19 zeroed) plus the payload.
 func (f *Frame) Encode(buf, payload []byte) error {
@@ -145,7 +136,10 @@ func (f *Frame) Encode(buf, payload []byte) error {
 		copy(buf[WALFrameHeaderSize:WALFrameHeaderSize+len(payload)], payload)
 	}
 
-	crc := computeWALFrameChecksum(buf, payload)
+	// The CRC field (bytes 16-19) is zeroed above, so the header and the payload
+	// that follows it are contiguous: checksum the whole frame in a single call
+	// rather than one call per region (each crc32 call pays an init check).
+	crc := crc32.ChecksumIEEE(buf[:WALFrameHeaderSize+len(payload)])
 	binary.LittleEndian.PutUint32(buf[16:20], crc)
 	f.checksum = crc
 
@@ -179,10 +173,15 @@ func (f *Frame) Decode(buf []byte) error {
 	f.checksum = binary.LittleEndian.Uint32(buf[16:20])
 	f.reserved = binary.LittleEndian.Uint32(buf[20:24])
 
-	// Verify checksum over header (with bytes 16-19 zeroed) + payload
-	payload := buf[WALFrameHeaderSize : WALFrameHeaderSize+int(f.payloadLength)]
-	computed := computeWALFrameChecksum(buf, payload)
-	if computed != f.checksum {
+	// Verify checksum over the header (with the CRC field at bytes 16-19 treated
+	// as zero) plus the payload. The stored checksum occupies the CRC field, so it
+	// is skipped; bytes 20-23 (reserved) and the payload are contiguous and are
+	// checksummed in one call.
+	end := WALFrameHeaderSize + int(f.payloadLength)
+	crc := crc32.ChecksumIEEE(buf[0:16])
+	crc = crc32.Update(crc, crc32.IEEETable, zeroCRCBytes[:])
+	crc = crc32.Update(crc, crc32.IEEETable, buf[20:end])
+	if crc != f.checksum {
 		return ErrChecksumMismatch
 	}
 

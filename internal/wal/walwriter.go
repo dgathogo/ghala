@@ -199,9 +199,8 @@ func encodeMarkerFrame(buf []byte, lsn, txID uint32, frameType uint16) {
 	binary.LittleEndian.PutUint32(buf[16:20], 0) // CRC zeroed during calculation
 	binary.LittleEndian.PutUint32(buf[20:24], 0) // reserved
 
-	crc := crc32.ChecksumIEEE(buf[0:16])
-	crc = crc32.Update(crc, crc32.IEEETable, zeroCRCBytes[:])
-	crc = crc32.Update(crc, crc32.IEEETable, buf[20:24])
+	// The CRC field is zeroed above, so the 24-byte header is checksummed in one call.
+	crc := crc32.ChecksumIEEE(buf[:WALFrameHeaderSize])
 	binary.LittleEndian.PutUint32(buf[16:20], crc)
 }
 

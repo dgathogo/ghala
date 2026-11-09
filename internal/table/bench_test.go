@@ -116,6 +116,7 @@ func BenchmarkInsertRows(b *testing.B) {
 				}
 				b.StartTimer()
 			}
+			b.ReportMetric(float64(batch*b.N)/b.Elapsed().Seconds(), "rows/sec")
 		})
 	}
 }
@@ -148,6 +149,7 @@ func BenchmarkUpdateRows(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			b.ReportMetric(float64(batch*b.N)/b.Elapsed().Seconds(), "rows/sec")
 		})
 	}
 }
@@ -176,6 +178,7 @@ func BenchmarkDeleteRows(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			b.ReportMetric(float64((n/10)*b.N)/b.Elapsed().Seconds(), "rows/sec")
 		})
 	}
 }
