@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,13 +95,19 @@ func IsNull(bin []byte) bool {
 // map[string]any / []any unmarshal and a separate validity pre-parse.
 //
 // Parsing is strict (RFC 7493): duplicate object keys and invalid UTF-8 within
-// strings are rejected as ErrInvalidJSON.
+// strings are rejected as ErrInvalidJSON. Duplicate keys are detected here (by
+// scanning the sorted key directory) rather than by the decoder: the decoder's
+// own duplicate-name tracking allocates a name set per object, which dominated
+// this hot path. Invalid UTF-8 is still rejected by the decoder.
 func Encode(rawJSON []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		return nil, ErrInvalidJSON
 	}
 
-	decoder := jsontext.NewDecoder(bytes.NewReader(rawJSON))
+	decoder := jsontext.NewDecoder(
+		bytes.NewReader(rawJSON),
+		jsontext.AllowDuplicateNames(true),
+	)
 
 	buf, err := appendStreamValue(make([]byte, 0, 128), decoder)
 	if err != nil {
@@ -166,7 +173,10 @@ func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token) ([]
 // value into the tail of dst, then assembles the sorted-key JSONB object layout.
 func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 	base := len(dst)
-	var pairs []kvPair
+	// Most objects are small; back the member list with a stack array so the
+	// common case does not grow a heap slice one element at a time.
+	var small [8]kvPair
+	pairs := small[:0]
 	for dec.PeekKind() != jsontext.KindEndObject {
 		keyTok, err := dec.ReadToken()
 		if err != nil {
@@ -192,19 +202,20 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 		return nil, ErrVarLengthTooLarge
 	}
 
-	// Sort member indices by key so the directory is ordered for binary search.
-	// Duplicate keys are rejected during decoding, so every key is unique here.
-	kept := make([]int, numPairs)
-	for i := range kept {
-		kept[i] = i
+	// Sort members by key so the directory is ordered for binary search, then
+	// reject duplicates (strict RFC 7493) by scanning the now-adjacent keys.
+	slices.SortFunc(pairs, func(a, b kvPair) int { return strings.Compare(a.key, b.key) })
+	for i := 1; i < numPairs; i++ {
+		if pairs[i].key == pairs[i-1].key {
+			return nil, ErrInvalidJSON
+		}
 	}
-	sort.SliceStable(kept, func(a, b int) bool { return pairs[kept[a]].key < pairs[kept[b]].key })
 
-	dirSize := len(kept) * 8
+	dirSize := numPairs * 8
 	payloadStart := 5 + dirSize
 	total := payloadStart
-	for _, pi := range kept {
-		p := &pairs[pi]
+	for i := range pairs {
+		p := &pairs[i]
 		if len(p.key) > math.MaxUint16 {
 			return nil, ErrVarLengthTooLarge
 		}
@@ -218,9 +229,9 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 	out = append(out, dst[:base]...)
 	out = append(out, byte(TypeObject))
 	out = binary.LittleEndian.AppendUint16(out, uint16(total))
-	out = binary.LittleEndian.AppendUint16(out, uint16(len(kept)))
+	out = binary.LittleEndian.AppendUint16(out, uint16(numPairs))
 	dirStart := len(out)
-	for range kept {
+	for range pairs {
 		out = binary.LittleEndian.AppendUint16(out, 0)
 		out = binary.LittleEndian.AppendUint16(out, 0)
 		out = binary.LittleEndian.AppendUint16(out, 0)
@@ -228,8 +239,8 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 	}
 
 	offset := payloadStart
-	for slot, pi := range kept {
-		p := &pairs[pi]
+	for slot := range pairs {
+		p := &pairs[slot]
 		keyOff := offset
 		keyLen := len(p.key)
 		out = append(out, p.key...)

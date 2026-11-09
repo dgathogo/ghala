@@ -950,48 +950,48 @@ goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/jsonb
 cpu: Apple M4
-BenchmarkEncode-10      	  114536	      1037 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  122348	       989.9 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  121363	       994.5 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  119935	       992.1 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  119180	       996.3 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  119949	       997.5 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  120273	       994.9 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  121684	       994.4 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  120460	       995.0 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkEncode-10      	  120414	       995.2 ns/op	    2176 B/op	      47 allocs/op
-BenchmarkToJSON-10      	  411657	       299.6 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  402172	       302.7 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  413512	       302.1 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  412802	       302.2 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  418585	       302.0 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  412992	       301.5 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  412194	       301.7 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  413608	       301.8 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  413038	       301.2 ns/op	     360 B/op	       6 allocs/op
-BenchmarkToJSON-10      	  412772	       301.4 ns/op	     360 B/op	       6 allocs/op
-BenchmarkGet-10         	 6908859	        18.37 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6441583	        18.60 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6430335	        18.61 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6541351	        18.83 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6727257	        18.11 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6758484	        18.25 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6441252	        18.44 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6593934	        18.23 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6549159	        18.26 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGet-10         	 6500688	        18.38 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52472389	         2.279 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52611387	         2.255 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52860524	         2.252 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	53795592	         2.252 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52697056	         2.252 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	53088535	         2.251 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	53500778	         2.251 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52755948	         2.251 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	53794579	         2.255 ns/op	       0 B/op	       0 allocs/op
-BenchmarkGetIndex-10    	52805280	         2.252 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEncode-10      	  147939	       681.0 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  177220	       672.2 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  179030	       667.0 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  181261	       665.4 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  177222	       666.8 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  181200	       665.2 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  178041	       666.5 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  181580	       666.5 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  180987	       664.9 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkEncode-10      	  181676	       664.1 ns/op	    1160 B/op	      19 allocs/op
+BenchmarkToJSON-10      	  427838	       285.6 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  447524	       280.7 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  453600	       283.9 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  441927	       284.0 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  437935	       283.4 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  442953	       284.4 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  437164	       282.7 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  451459	       283.1 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  438222	       283.6 ns/op	     360 B/op	       6 allocs/op
+BenchmarkToJSON-10      	  439834	       283.8 ns/op	     360 B/op	       6 allocs/op
+BenchmarkGet-10         	 7259070	        16.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7247926	        16.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 6973770	        17.58 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7260864	        16.94 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7109179	        16.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7091254	        16.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7243369	        16.68 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7117120	        16.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7262292	        16.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGet-10         	 7260882	        16.76 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56064940	         2.139 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56552635	         2.140 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56069316	         2.139 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56518249	         2.138 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56107538	         2.139 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56290669	         2.140 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	54421767	         2.142 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	55792336	         2.138 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	56221467	         2.137 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetIndex-10    	55831273	         2.140 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/jsonb	5.237s
+ok  	github.com/dgathogo/zenithdb/internal/jsonb	5.136s
 goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/page
