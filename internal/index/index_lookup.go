@@ -65,7 +65,13 @@ func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 		start--
 	}
 
+	// With an open upper bound the walk covers every page from start to the end,
+	// so size the result to those pages' entries up front and skip append's
+	// repeated doubling — the dominant allocation in a wide range scan.
 	var out []page.RowID
+	if hi == nil && start < len(t.pages) {
+		out = make([]page.RowID, 0, (len(t.pages)-start)*int(t.pages[start].bp.Count()))
+	}
 	for i := start; i < len(t.pages); i++ {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
