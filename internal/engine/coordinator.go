@@ -405,7 +405,15 @@ func (db *Database) executeSingleStmt(
 				return 0, werr
 			}
 			releaseWriter = release
-			defer releaseWriter()
+			// The DML autocommit path releases the writer lock explicitly before
+			// the commit barrier (so concurrent commits can batch it) and nils
+			// releaseWriter; the guard keeps the deferred release from firing
+			// twice.
+			defer func() {
+				if releaseWriter != nil {
+					releaseWriter()
+				}
+			}()
 		}
 	}
 
@@ -609,10 +617,11 @@ func (db *Database) executeSingleStmt(
 			return 0, gerr
 			// The workspace is discarded on return; nothing was applied.
 		}
+		var markLSN uint32
+		framed := false
 		func() {
 			defer release()
 			var applied []table.AppliedTable
-			framed := false
 			db.mu.Lock()
 			applied, aerr := ws.Apply()
 			if aerr != nil {
@@ -636,7 +645,9 @@ func (db *Database) executeSingleStmt(
 			// A statement that framed no page changed nothing: skip the commit
 			// mark and its barrier, matching SQLite's no-op detection.
 			if db.walWriter != nil && framed {
-				if cerr := commitWAL(db.walWriter, txID); cerr != nil {
+				var cerr error
+				markLSN, cerr = writeCommitMark(db.walWriter, txID)
+				if cerr != nil {
 					rerr := revertApplied(db, applied)
 					err = errors.Join(cerr, rerr)
 					return
@@ -650,7 +661,22 @@ func (db *Database) executeSingleStmt(
 			return 0, err
 		}
 
+		// Checkpoint while the writer lock is still held: the checkpoint reads
+		// page images and must not race a concurrent apply.
 		db.maybeCheckpointSweep(false)
+
+		// Release the writer lock before the barrier so concurrent commits can
+		// batch it: the commit mark is written, so the statement's outcome is
+		// decided and only its durability is pending.
+		if releaseWriter != nil {
+			releaseWriter()
+			releaseWriter = nil
+		}
+		if framed && db.commitBarrierEnabled() {
+			if derr := db.commitGroup.waitDurable(db.walWriter, markLSN); derr != nil {
+				return 0, derr
+			}
+		}
 		return res, nil
 
 	case *prql.AdminStmt:

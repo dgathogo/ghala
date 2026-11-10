@@ -33,7 +33,8 @@ var ErrWALClosed = errors.New("WAL writer is closed")
 type WriterHooks struct {
 	// FrameAppended fires after one frame is successfully appended.
 	FrameAppended func()
-	// Committed fires after a commit mark is written and fsynced.
+	// Committed fires after a commit mark is written (whether or not a barrier
+	// is configured), so it counts committed transactions rather than barriers.
 	Committed func()
 	// Aborted fires after an abort mark is written.
 	Aborted func()
@@ -126,6 +127,14 @@ func (w *Writer) SetCommitSync(fn func(*os.File) error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.commitSync = fn
+}
+
+// HasCommitBarrier reports whether a commit barrier is configured. It is false
+// under deferred durability, where there is no barrier to apply or batch.
+func (w *Writer) HasCommitBarrier() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.commitSync != nil
 }
 
 // LSN returns the current frame sequence number (number of frames appended).
@@ -249,6 +258,9 @@ func (w *Writer) WriteCommitMark(txID uint32) (uint32, error) {
 	}
 
 	w.offset += int64(WALFrameHeaderSize)
+	if w.hooks.Committed != nil {
+		w.hooks.Committed()
+	}
 	return w.lsn, nil
 }
 
@@ -257,40 +269,44 @@ func (w *Writer) WriteCommitMark(txID uint32) (uint32, error) {
 // durable. With no barrier configured the mark is written but not flushed, so
 // durability is deferred to the next Sync (a checkpoint).
 func (w *Writer) Commit(txID uint32) error {
-	lsn, err := w.WriteCommitMark(txID)
-	if err != nil {
+	if _, err := w.WriteCommitMark(txID); err != nil {
 		return err
 	}
-	if err := w.ApplyCommitBarrier(lsn); err != nil {
-		return err
-	}
-	if w.hooks.Committed != nil {
-		w.hooks.Committed()
-	}
-	return nil
+	return w.ApplyCommitBarrier()
 }
 
 // ApplyCommitBarrier flushes the WAL with the configured commit barrier so that
-// every frame up to lsn is durable. A nil barrier is a no-op: the frames reach
-// the OS but are not flushed, and durability is established by the next Sync.
-// It is exported so a group commit can make several marks durable with one
-// barrier.
-func (w *Writer) ApplyCommitBarrier(lsn uint32) error {
+// every frame written so far is durable. A nil barrier is a no-op: the frames
+// reach the OS but are not flushed, and durability is established by the next
+// Sync. It is exported so a group commit can make several marks durable with
+// one barrier.
+//
+// The fsync runs without w.mu so concurrent commits keep writing marks while it
+// is in flight; those marks are not covered by this barrier and batch into the
+// next one. The durable watermark advances only to the LSN captured before the
+// flush, so a mark written during the flush is never reported durable early.
+func (w *Writer) ApplyCommitBarrier() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	if w.closed {
+		w.mu.Unlock()
 		return ErrWALClosed
 	}
-	if w.commitSync == nil {
+	fn := w.commitSync
+	target := w.lsn
+	w.mu.Unlock()
+
+	if fn == nil {
 		return nil
 	}
-	if err := w.commitSync(w.file); err != nil {
+	if err := fn(w.file); err != nil {
 		return fmt.Errorf("sync WAL on commit: %w", err)
 	}
-	// The barrier flushes the whole file, so every frame written so far — not
-	// just lsn — is now durable.
-	w.durable = w.lsn
+
+	w.mu.Lock()
+	if target > w.durable {
+		w.durable = target
+	}
+	w.mu.Unlock()
 	return nil
 }
 
@@ -408,19 +424,27 @@ func (w *Writer) ContinueFrom(watermark uint32) uint32 {
 	return w.lsn
 }
 
-// Sync flushes all buffered WAL writes to durable storage.
+// Sync flushes all buffered WAL writes to durable storage. Like
+// ApplyCommitBarrier it runs the fsync without w.mu, so a concurrent commit can
+// keep writing marks while the checkpoint flushes the log.
 func (w *Writer) Sync() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	if w.closed {
+		w.mu.Unlock()
 		return ErrWALClosed
 	}
+	target := w.lsn
+	w.mu.Unlock()
 
 	if err := storage.SyncFile(w.file); err != nil {
 		return fmt.Errorf("fsync WAL: %w", err)
 	}
-	w.durable = w.lsn
+
+	w.mu.Lock()
+	if target > w.durable {
+		w.durable = target
+	}
+	w.mu.Unlock()
 	return nil
 }
 

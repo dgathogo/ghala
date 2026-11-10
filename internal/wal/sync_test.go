@@ -113,7 +113,7 @@ func TestWriter_WriteCommitMarkNoBarrier(t *testing.T) {
 		t.Errorf("durable watermark = %d, want 0 before the barrier", w.DurableLSN())
 	}
 
-	if err := w.ApplyCommitBarrier(lsn); err != nil {
+	if err := w.ApplyCommitBarrier(); err != nil {
 		t.Fatalf("ApplyCommitBarrier: %v", err)
 	}
 	if calls != 1 {

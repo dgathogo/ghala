@@ -148,6 +148,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		busyTimeout:    busyTimeoutOrDefault(opts),
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
 		durability:     opts.Durability,
+		commitGroup:    newCommitGroup(),
 	}
 	// Wire the per-database collector to the engine's observable seams: the
 	// WAL writer (frames, commit and abort marks), the write gate (busy
@@ -252,6 +253,10 @@ type Database struct {
 	// durability is the commit barrier every commit applies to the WAL.
 	durability Durability
 
+	// commitGroup batches the WAL commit barrier across concurrent commits so
+	// N concurrent small commits pay one barrier instead of N.
+	commitGroup *commitGroup
+
 	// header points at the Page 0 header whose NextUserPageID watermark the
 	// checkpointer persists at every checkpoint. nil for :memory: databases.
 	header *storage.Header0
@@ -290,6 +295,12 @@ func (db *Database) pageIO() storage.IO {
 		return nil
 	}
 	return db.fm
+}
+
+// commitBarrierEnabled reports whether commits apply a WAL barrier. Under
+// deferred durability there is no barrier to apply or batch.
+func (db *Database) commitBarrierEnabled() bool {
+	return db.walWriter != nil && db.durability != DurabilityProcessCrash
 }
 
 // IsClosed reports whether the database instance is closed.

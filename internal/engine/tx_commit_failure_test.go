@@ -72,10 +72,10 @@ func TestTx_CommitFailure_EndsTransactionRolledBack(t *testing.T) {
 		t.Fatalf("insert in tx: %v", err)
 	}
 
-	orig := commitWAL
-	commitWAL = func(*wal.Writer, uint32) error { return errInjectedCommitFailure }
+	orig := writeCommitMark
+	writeCommitMark = func(*wal.Writer, uint32) (uint32, error) { return 0, errInjectedCommitFailure }
 	commitErr := tx.Commit()
-	commitWAL = orig
+	writeCommitMark = orig
 
 	if !errors.Is(commitErr, errInjectedCommitFailure) {
 		t.Fatalf("Commit error = %v, want the injected commit failure", commitErr)
@@ -137,10 +137,10 @@ func TestTx_CommitFailure_DDLImplicitCommitHeals(t *testing.T) {
 
 	// DDL auto-commits the open transaction first; that commit fails, so the
 	// DDL never runs and the error propagates.
-	orig := commitWAL
-	commitWAL = func(*wal.Writer, uint32) error { return errInjectedCommitFailure }
+	orig := writeCommitMark
+	writeCommitMark = func(*wal.Writer, uint32) (uint32, error) { return 0, errInjectedCommitFailure }
 	_, ddlErr := tx.Exec(ctx, "create table b { id = int }")
-	commitWAL = orig
+	writeCommitMark = orig
 
 	if !errors.Is(ddlErr, errInjectedCommitFailure) {
 		t.Fatalf("DDL with failing implicit commit = %v, want the injected commit failure", ddlErr)
@@ -180,15 +180,15 @@ func TestTx_CommitMarkPersistedDespiteError_Characterization(t *testing.T) {
 		t.Fatalf("insert in tx: %v", err)
 	}
 
-	orig := commitWAL
-	commitWAL = func(w *wal.Writer, txID uint32) error {
+	orig := writeCommitMark
+	writeCommitMark = func(w *wal.Writer, txID uint32) (uint32, error) {
 		// The commit mark reaches the log (its own fsync succeeds here) while
 		// the caller is still told the commit failed, as with an fsync fault.
-		_ = w.Commit(txID)
-		return errInjectedCommitFailure
+		lsn, _ := w.WriteCommitMark(txID)
+		return lsn, errInjectedCommitFailure
 	}
 	_ = tx.Commit()
-	commitWAL = orig
+	writeCommitMark = orig
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

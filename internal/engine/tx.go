@@ -13,8 +13,18 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// commitWAL is the transaction commit entry point. A package-level variable
-// so tests can inject commit failures.
+// writeCommitMark writes a transaction's commit mark and returns its LSN. It is
+// a package-level variable so tests can inject mark-write failures. The barrier
+// that makes the mark durable is applied separately, so concurrent commits can
+// batch it (see commitGroup).
+var writeCommitMark = func(w *wal.Writer, txID uint32) (uint32, error) {
+	return w.WriteCommitMark(txID)
+}
+
+// commitWAL writes a commit mark and applies the configured barrier in one step.
+// It is the DDL commit entry point: DDL is rare and not batched, so it commits
+// synchronously rather than through the commit group. A package-level variable
+// so tests can inject DDL commit failures.
 var commitWAL = func(w *wal.Writer, txID uint32) error {
 	return w.Commit(txID)
 }
@@ -130,22 +140,24 @@ func (tx *Tx) stagedProvider() table.Provider {
 	return table.StagedProvider(tx.db.provider, tx.ws)
 }
 
-// commitApply applies the staged workspace and terminates the WAL. The reader
-// gate is held for the apply burst only; the writer-serialization mutex is
-// already held for the transaction's duration.
+// commitApply applies the staged workspace, frames the touched pages, and
+// writes the commit mark. It returns the mark's LSN and whether any page was
+// framed; the caller applies the durability barrier after releasing the writer
+// lock. The reader gate is held for the apply burst only; the
+// writer-serialization mutex is already held for the transaction's duration.
 //
 // If any step fails, the already-applied pages are reverted from the undo
 // entries the apply produced, and the error is returned: the caller ends the
 // transaction as a rollback. A crash mid-apply loses nothing — the framed
 // pages carry no commit mark, so recovery ignores them, and the durable-LSN
 // tripwire keeps them out of the base file.
-func (tx *Tx) commitApply() error {
+func (tx *Tx) commitApply() (uint32, bool, error) {
 	var applied []table.AppliedTable
 	framed := false
 	if !tx.ws.Empty() {
 		release, err := tx.db.gate.acquireWrite(tx.db.busyTimeout)
 		if err != nil {
-			return err
+			return 0, false, err
 		}
 		defer release()
 
@@ -155,14 +167,14 @@ func (tx *Tx) commitApply() error {
 		if err != nil {
 			rerr := revertApplied(db, applied)
 			db.mu.Unlock()
-			return errors.Join(err, rerr)
+			return 0, false, errors.Join(err, rerr)
 		}
 		if db.walWriter != nil {
 			framed, err = frameApplied(db.walWriter, tx.txID, applied)
 			if err != nil {
 				rerr := revertApplied(db, applied)
 				db.mu.Unlock()
-				return errors.Join(err, rerr)
+				return 0, false, errors.Join(err, rerr)
 			}
 		}
 		db.mu.Unlock()
@@ -172,18 +184,18 @@ func (tx *Tx) commitApply() error {
 	// commit mark to make durable, so skip the mark and its barrier. This
 	// matches SQLite's no-op detection and keeps an idempotent upsert from
 	// paying a write.
-	if tx.db.walWriter != nil && framed {
-		// A commit mark that fails after the apply reverts the applied pages:
-		// the workspace is being discarded either way, and the pages must
-		// match the committed state the surviving transaction history
-		// describes. applied is empty when nothing was staged, so this is a
-		// no-op for a mark-only failure.
-		if err := commitWAL(tx.db.walWriter, tx.txID); err != nil {
-			rerr := revertApplied(tx.db, applied)
-			return errors.Join(err, rerr)
-		}
+	if tx.db.walWriter == nil || !framed {
+		return 0, false, nil
 	}
-	return nil
+	// A mark-write failure reverts the applied pages: the workspace is being
+	// discarded either way, and the pages must match the committed state the
+	// surviving transaction history describes.
+	lsn, err := writeCommitMark(tx.db.walWriter, tx.txID)
+	if err != nil {
+		rerr := revertApplied(tx.db, applied)
+		return 0, false, errors.Join(err, rerr)
+	}
+	return lsn, true, nil
 }
 
 // revertApplied replays the undo entries a failed apply produced, in reverse,
@@ -309,7 +321,8 @@ func (tx *Tx) Commit() error {
 	// decided — rollbackLocked closes it on the failure path.
 	tx.invalidatePlans()
 
-	if err := tx.commitApply(); err != nil {
+	markLSN, framed, err := tx.commitApply()
+	if err != nil {
 		// The commit did not complete, so the transaction cannot survive:
 		// end it as a rollback rather than leaving the writer slot held and
 		// the transaction unclosable. When Commit returns, the transaction is
@@ -320,6 +333,21 @@ func (tx *Tx) Commit() error {
 	tx.closed = true
 	close(tx.done)
 
+	tx.db.activeTxs.Add(-1)
+	tx.db.metrics.DecActiveTx()
+
+	// Checkpoint while the writer lock is still held: the checkpoint reads page
+	// images and must not race a concurrent apply. This is also what lets a
+	// workload of explicit transactions advance the WAL past the passive
+	// threshold and, under deferred durability, flush the log so the pool can
+	// evict committed pages.
+	tx.db.maybeCheckpointSweep(false)
+
+	// Release the writer lock before the barrier so concurrent commits can
+	// batch it: the commit mark is written, so the transaction's outcome is
+	// decided and only its durability is pending.
+	tx.releaseWriterLocked()
+
 	// Post-commit hooks run only after the commit mark is durable. A crash
 	// between the mark and the hooks is safe: recovery replays the committed
 	// frames and re-derives any state the hooks would have recorded.
@@ -329,11 +357,8 @@ func (tx *Tx) Commit() error {
 	tx.onCommit = nil
 	tx.onRollback = nil
 
-	tx.db.activeTxs.Add(-1)
-	tx.db.metrics.DecActiveTx()
-	if tx.holdsWriter {
-		tx.db.writerMu.Unlock()
-		tx.holdsWriter = false
+	if framed && tx.db.commitBarrierEnabled() {
+		return tx.db.commitGroup.waitDurable(tx.db.walWriter, markLSN)
 	}
 	return nil
 }
@@ -378,6 +403,12 @@ func (tx *Tx) rollbackLocked() {
 
 	tx.db.activeTxs.Add(-1)
 	tx.db.metrics.DecActiveTx()
+	tx.releaseWriterLocked()
+}
+
+// releaseWriterLocked releases the writer-serialization mutex if this
+// transaction holds it. The caller holds tx.mu.
+func (tx *Tx) releaseWriterLocked() {
 	if tx.holdsWriter {
 		tx.db.writerMu.Unlock()
 		tx.holdsWriter = false
