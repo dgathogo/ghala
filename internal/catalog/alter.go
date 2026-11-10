@@ -158,6 +158,146 @@ func (c *Catalog) RenameTable(tableID uint32, newName string) error {
 	return nil
 }
 
+// RenameColumn renames a column and updates every catalog reference to it: the
+// index column lists that name it, the RefColumn of any foreign key that
+// references it, and — via rewriteCheck — the stored CHECK predicate text of
+// every column in the table. rewriteCheck may be nil, in which case CHECK text
+// is left unchanged. It rejects system tables, an unknown column, and a name
+// already in use. A rename to the same (case-folded) name is a no-op.
+func (c *Catalog) RenameColumn(
+	tableID uint32,
+	name, newName string,
+	rewriteCheck func(text string) (string, error),
+) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.IsSystemTable(tableID) {
+		return ErrSystemTableLocked
+	}
+	tbl := c.tableByIDLocked(tableID)
+	if tbl == nil {
+		return ErrTableNotFound
+	}
+	colIdx := -1
+	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+		if strings.EqualFold(c.columnNameLocked(&c.columns[i]), name) {
+			colIdx = int(i)
+			break
+		}
+	}
+	if colIdx < 0 {
+		return fmt.Errorf("%w: %q", ErrColumnNotFound, name)
+	}
+	oldName := c.columnNameLocked(&c.columns[colIdx])
+	if strings.EqualFold(oldName, newName) {
+		return nil
+	}
+	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+		if int(i) == colIdx {
+			continue
+		}
+		if strings.EqualFold(c.columnNameLocked(&c.columns[i]), newName) {
+			return fmt.Errorf("%w: %q", ErrDuplicateColumnName, newName)
+		}
+	}
+
+	// Rewrite CHECK predicates that reference the old name first, so a rewrite
+	// failure leaves the catalog untouched.
+	checks := make([]string, tbl.ColumnCount)
+	if rewriteCheck != nil {
+		for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+			if c.columns[i].Check == "" {
+				continue
+			}
+			r, err := rewriteCheck(c.columns[i].Check)
+			if err != nil {
+				return err
+			}
+			checks[i-tbl.ColumnStart] = r
+		}
+	}
+
+	// Stage the new index column lists. Appending to the arena is harmless even
+	// if a later step fails: the unreferenced bytes are dropped on reload.
+	type idxRewrite struct {
+		idx    int
+		offset uint32
+		length uint16
+	}
+	var idxRewrites []idxRewrite
+	for i := range c.indexes {
+		ix := &c.indexes[i]
+		if ix.TableID != tableID || ix.ColumnLen == 0 {
+			continue
+		}
+		end := int64(ix.ColumnOffset) + int64(ix.ColumnLen)
+		if end > int64(len(c.arena)) {
+			continue
+		}
+		parts := strings.Split(string(c.arena[ix.ColumnOffset:end]), indexColumnSep)
+		changed := false
+		for j, p := range parts {
+			if strings.EqualFold(p, oldName) {
+				parts[j] = strings.ToLower(newName)
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		newCols := strings.Join(parts, indexColumnSep)
+		colOffset, err := safeUint32(len(c.arena))
+		if err != nil {
+			return err
+		}
+		colLen, err := safeUint16(len(newCols))
+		if err != nil {
+			return err
+		}
+		c.arena = append(c.arena, newCols...)
+		idxRewrites = append(idxRewrites, idxRewrite{idx: i, offset: colOffset, length: colLen})
+	}
+
+	nameOffset, err := safeUint32(len(c.arena))
+	if err != nil {
+		return err
+	}
+	nameLen, err := safeUint16(len(newName))
+	if err != nil {
+		return err
+	}
+	c.arena = append(c.arena, newName...)
+
+	// Apply the staged changes.
+	for i := tbl.ColumnStart; i < tbl.ColumnStart+tbl.ColumnCount; i++ {
+		if checks[i-tbl.ColumnStart] != "" {
+			c.columns[i].Check = checks[i-tbl.ColumnStart]
+		}
+	}
+	for _, r := range idxRewrites {
+		c.indexes[r.idx].ColumnOffset = r.offset
+		c.indexes[r.idx].ColumnLen = r.length
+	}
+	c.columns[colIdx].NameOffset = nameOffset
+	c.columns[colIdx].NameLen = nameLen
+
+	// Foreign keys that referenced the old column name follow the rename.
+	tableName := c.arenaName(tbl.NameOffset, tbl.NameLen)
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk == nil || !strings.EqualFold(fk.RefTable, tableName) ||
+			!strings.EqualFold(fk.RefColumn, oldName) {
+			continue
+		}
+		clone := *fk
+		clone.RefColumn = newName
+		c.columns[i].ForeignKey = &clone
+	}
+	c.BumpEpochLocked()
+	return nil
+}
+
 // DropColumn removes a column from an existing table. It rejects system tables,
 // unknown columns, and columns that participate in a key, unique constraint,
 // identity, index, or foreign key. The column's physical leaves are removed too.

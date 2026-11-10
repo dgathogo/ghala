@@ -479,7 +479,10 @@ func (db *Database) executeSingleStmt(
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		if s.Rename != nil && s.Rename.Column == "" {
+		if s.Rename != nil {
+			if s.Rename.Column != "" {
+				return db.executeAlterRenameColumn(s, txID)
+			}
 			return db.executeAlterRenameTable(s, txID)
 		}
 		if s.Drop != "" {

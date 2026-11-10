@@ -304,6 +304,30 @@ func (t *Table) AddColumn(meta ColumnMeta) {
 	t.columnMeta = append(t.columnMeta, meta)
 }
 
+// RenameColumn renames a column in the live schema and in every index's column
+// list, keeping positions and metadata. It is a no-op when the column is not
+// found. The caller must ensure no concurrent reader holds the schema.
+func (t *Table) RenameColumn(name, newName string) {
+	t.WriteLock()
+	defer t.WriteUnlock()
+	for i, n := range t.schema {
+		if strings.EqualFold(n, name) {
+			t.schema[i] = newName
+			if i < len(t.columnMeta) {
+				t.columnMeta[i].Name = newName
+			}
+			break
+		}
+	}
+	for i := range t.indexes {
+		for j, c := range t.indexes[i].Columns {
+			if strings.EqualFold(c, name) {
+				t.indexes[i].Columns[j] = newName
+			}
+		}
+	}
+}
+
 // HeapPageIDs returns a copy of the table's heap page chain in order.
 func (t *Table) HeapPageIDs() []page.ID {
 	return append([]page.ID(nil), t.heapPageIDs...)
