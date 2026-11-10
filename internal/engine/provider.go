@@ -62,3 +62,16 @@ func (p *sharedTableProvider) addTable(name string, tbl *table.Table) {
 	defer p.mu.Unlock()
 	p.tables[name] = tbl
 }
+
+// renameTable re-keys a registered table from oldName to newName. It is a no-op
+// when oldName is not registered.
+func (p *sharedTableProvider) renameTable(oldName, newName string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tbl, ok := p.tables[oldName]
+	if !ok {
+		return
+	}
+	delete(p.tables, oldName)
+	p.tables[newName] = tbl
+}

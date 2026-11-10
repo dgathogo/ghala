@@ -103,6 +103,61 @@ func (c *Catalog) AddColumn(tableID uint32, col ColumnDef) error {
 	return nil
 }
 
+// RenameTable renames a table and updates every catalog reference to it: the
+// RefTable of any column whose foreign key references it. It rejects system
+// tables, an unknown table, and a name already in use. A rename to the same
+// (case-folded) name is a no-op.
+func (c *Catalog) RenameTable(tableID uint32, newName string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.IsSystemTable(tableID) {
+		return ErrSystemTableLocked
+	}
+	tbl := c.tableByIDLocked(tableID)
+	if tbl == nil {
+		return ErrTableNotFound
+	}
+	oldName := c.arenaName(tbl.NameOffset, tbl.NameLen)
+	if strings.EqualFold(oldName, newName) {
+		return nil
+	}
+	for i := range c.tables {
+		if c.tables[i].TableID == tableID {
+			continue
+		}
+		if strings.EqualFold(c.arenaName(c.tables[i].NameOffset, c.tables[i].NameLen), newName) {
+			return ErrTableAlreadyExists
+		}
+	}
+
+	nameOffset, err := safeUint32(len(c.arena))
+	if err != nil {
+		return err
+	}
+	nameLen, err := safeUint16(len(newName))
+	if err != nil {
+		return err
+	}
+	c.arena = append(c.arena, newName...)
+	tbl.NameOffset = nameOffset
+	tbl.NameLen = nameLen
+
+	// Foreign keys that referenced the old name follow the rename. The FK is
+	// cloned so a caller holding the original pointer is not mutated.
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk == nil || !strings.EqualFold(fk.RefTable, oldName) {
+			continue
+		}
+		clone := *fk
+		clone.RefTable = newName
+		c.columns[i].ForeignKey = &clone
+	}
+	c.BumpEpochLocked()
+	return nil
+}
+
 // DropColumn removes a column from an existing table. It rejects system tables,
 // unknown columns, and columns that participate in a key, unique constraint,
 // identity, index, or foreign key. The column's physical leaves are removed too.
