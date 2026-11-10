@@ -41,6 +41,9 @@ type NestedLoopJoinOperator struct {
 	// it is reused across combinations. A matching row is snapshotted into a
 	// fresh slice so a downstream blocking operator may retain it.
 	evalBuf []any
+	// combined is the reusable tuple header wrapping evalBuf, so building a
+	// combination allocates only the snapshot the caller retains.
+	combined Tuple
 
 	// Reusable evaluation context to reduce allocations.
 	evalCtx *EvalContext
@@ -231,8 +234,8 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 
 // combine builds one output row into the reusable evaluation buffer: the outer
 // values followed by the inner values, with NULLs for a missing side. The
-// returned tuple aliases the buffer, so it must be snapshotted before it is
-// handed to a caller.
+// returned tuple aliases the buffer and the reusable header, so it must be
+// snapshotted before it is handed to a caller.
 func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	outerLen := len(op.Outer.Schema())
 	innerLen := len(op.Inner.Schema())
@@ -256,7 +259,9 @@ func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	if outer != nil {
 		rowID = outer.RowID
 	}
-	return &Tuple{RowID: rowID, Values: vals}
+	op.combined.RowID = rowID
+	op.combined.Values = vals
+	return &op.combined
 }
 
 // snapshot copies a combined tuple into a fresh slice, so the caller owns it
@@ -272,6 +277,7 @@ func (op *NestedLoopJoinOperator) Close() error {
 	op.matchedInner = nil
 	op.currentOuter = nil
 	op.evalBuf = nil
+	op.combined = Tuple{}
 	_ = op.Outer.Close()
 	_ = op.Inner.Close()
 	return nil
