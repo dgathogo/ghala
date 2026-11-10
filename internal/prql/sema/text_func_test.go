@@ -28,6 +28,7 @@ func TestResolveTextFunctions(t *testing.T) {
 		{`from users | derive { x = text.ends_with "a" name }`, "std.text.ends_with", ir.TypeBool},
 		{`from users | derive { x = text.replace "a" "b" name }`, "std.text.replace", ir.TypeText},
 		{`from users | derive { x = text.extract 1 2 name }`, "std.text.extract", ir.TypeText},
+		{`from users | derive { x = text.search "a" }`, "std.text.search", ir.TypeBool},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fn, func(t *testing.T) {
@@ -59,6 +60,7 @@ func TestResolveTextFunctionsArgCount(t *testing.T) {
 		`from users | derive { x = text.starts_with "a" name "b" }`,
 		`from users | derive { x = text.replace "a" name }`,
 		`from users | derive { x = text.extract 1 name }`,
+		`from users | derive { x = text.search "a" "b" }`,
 	}
 	for _, q := range cases {
 		stmt, err := parser.ParsePipeline(q)

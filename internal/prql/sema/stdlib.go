@@ -77,7 +77,7 @@ func buildStdlib() map[string]Func {
 	add(FuncScalar,
 		"text.lower", "text.upper", "text.ltrim", "text.rtrim", "text.trim",
 		"text.length", "text.extract", "text.replace", "text.starts_with",
-		"text.contains", "text.ends_with")
+		"text.contains", "text.ends_with", "text.search")
 
 	// date module.
 	add(FuncScalar, "date.now", "date.to_text", "date.diff", "date.trunc")

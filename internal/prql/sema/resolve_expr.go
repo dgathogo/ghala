@@ -155,6 +155,18 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
+		case "std.text.search":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 1 {
+				return nil, fmt.Errorf(
+					"%w: %s takes one argument, got %d",
+					ErrInvalidArgument, fn.Name, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
 		case "std.text.replace", "std.text.extract":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {
