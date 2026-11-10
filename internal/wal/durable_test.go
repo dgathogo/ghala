@@ -1,14 +1,16 @@
 package wal
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
 
 // Contract tests for durable-LSN tracking:
 //
-// - DurableLSN reports the highest LSN known to be fsynced. Appending frames
-//   never advances it; Sync and Commit do, because both fsync the file.
+// - DurableLSN reports the highest LSN known to be durable. Appending frames
+//   never advances it; Sync always does, and Commit does when a commit barrier
+//   is configured (with no barrier, durability is deferred to the next Sync).
 // - A writer reopened over an existing WAL reports the recovered maximum LSN
 //   as durable: the previous session fsynced every frame it left behind (torn
 //   tails are truncated at open), so the surviving frames are durable.
@@ -19,6 +21,9 @@ func TestWriter_DurableLSNAdvancesOnlyOnSync(t *testing.T) {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	defer func() { _ = w.Close() }()
+
+	// Configure a commit barrier so Commit is expected to advance the watermark.
+	w.SetCommitSync(func(*os.File) error { return nil })
 
 	if got := w.DurableLSN(); got != 0 {
 		t.Fatalf("fresh writer DurableLSN = %d, want 0", got)

@@ -680,10 +680,16 @@ func (db *Database) executeSingleStmt(
 		case "flush":
 			db.mu.Lock()
 			defer db.mu.Unlock()
-			// Flush writes every dirty page whose WAL frame is durable and
-			// fsyncs the base file, without truncating the log (that is
-			// checkpoint's job). Pages an open transaction holds back are
-			// skipped by the durability tripwire and counted as refusals.
+			// Make the WAL durable first: the tripwire admits only pages whose
+			// WAL frame is durable, and under deferred durability the last
+			// commit did not flush the log. Flush writes every dirty page whose
+			// WAL frame is durable and fsyncs the base file, without truncating
+			// the log (that is checkpoint's job).
+			if db.walWriter != nil {
+				if err := db.walWriter.Sync(); err != nil {
+					return 0, err
+				}
+			}
 			if db.pool != nil {
 				if err := db.pool.FlushAllDurable(); err != nil {
 					return 0, err

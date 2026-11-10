@@ -29,6 +29,11 @@ type Options struct {
 	// StagedRowLimit caps the rows one transaction may stage. Zero selects
 	// the default.
 	StagedRowLimit int
+
+	// Durability selects how strongly a commit is persisted before it returns.
+	// The zero value is DurabilityProcessCrash (no commit barrier; durability
+	// is deferred to the next checkpoint).
+	Durability Durability
 }
 
 // acquireWriter takes the writer-serialization mutex, bounding the wait by

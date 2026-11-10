@@ -147,6 +147,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		stmtListCache:  make(map[string]cachedStatements, 64),
 		busyTimeout:    busyTimeoutOrDefault(opts),
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
+		durability:     opts.Durability,
 	}
 	// Wire the per-database collector to the engine's observable seams: the
 	// WAL writer (frames, commit and abort marks), the write gate (busy
@@ -157,6 +158,9 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 			Committed:     metrics.RecordTxCommitted,
 			Aborted:       metrics.RecordTxAborted,
 		})
+		// The durability mode decides the barrier every commit applies to the
+		// WAL. A nil barrier (the default) defers durability to the checkpoint.
+		walWriter.SetCommitSync(commitSyncFor(db.durability))
 	}
 	metrics.RecordWALFrameReplayed(replayedFrames)
 	db.gate.onBusy = metrics.RecordGateBusy
@@ -244,6 +248,9 @@ type Database struct {
 
 	// stagedRowLimit caps the rows one transaction may stage.
 	stagedRowLimit int
+
+	// durability is the commit barrier every commit applies to the WAL.
+	durability Durability
 
 	// header points at the Page 0 header whose NextUserPageID watermark the
 	// checkpointer persists at every checkpoint. nil for :memory: databases.

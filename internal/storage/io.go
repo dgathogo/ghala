@@ -29,10 +29,18 @@ var (
 	ErrDatabaseLocked = errors.New("database is locked by another process")
 )
 
-// SyncFile fsyncs a file handle. It is a package-level variable so tests that do
-// not exercise durability (e.g. recovery fuzzing) can substitute a no-op and
-// avoid fsync cost. Production always uses the real os.File.Sync.
+// SyncFile flushes a file handle to physical media. It is a package-level
+// variable so tests that do not exercise durability (e.g. recovery fuzzing) can
+// substitute a no-op and avoid fsync cost. Production always uses the real
+// os.File.Sync, which on macOS is the F_FULLFSYNC barrier.
 var SyncFile = func(f *os.File) error { return f.Sync() }
+
+// SyncFileData flushes a file handle to the operating system's write cache
+// without the physical-media barrier SyncFile applies on macOS. It is the
+// barrier a commit uses when it must survive an OS crash but not power loss.
+// Like SyncFile it is a package-level variable so tests can substitute a no-op.
+// On platforms where fsync already reaches media it is equivalent to SyncFile.
+var SyncFileData = func(f *os.File) error { return fsyncData(f) }
 
 // SafePageCount converts a byte file size to a 32-bit page count safely without integer overflow.
 func SafePageCount(size int64) (page.ID, error) {

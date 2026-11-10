@@ -153,6 +153,15 @@ func (c *Checkpointer) MaybeCheckpoint(force bool) (bool, error) {
 // checkpointLocked flushes all dirty pages, fsyncs the main file, and persists
 // Header0.CheckpointLSN = current WAL LSN. The caller must hold c.mu.
 func (c *Checkpointer) checkpointLocked() error {
+	// Make the WAL durable before any page reaches the base file: a page image
+	// must never be persisted ahead of the log record that justifies it. In
+	// deferred-durability mode this is the only barrier between commits; in the
+	// synced modes the last commit already flushed the log, so this is a cheap
+	// redundant sync.
+	if err := c.w.Sync(); err != nil {
+		return err
+	}
+
 	ids := c.dirty.DirtyPages()
 
 	// Flush dirty page images first; header persistence is the commit point.

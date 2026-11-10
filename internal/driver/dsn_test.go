@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
 // Contract tests for the DSN parser. A ZenithDB DSN is a filesystem path or
@@ -100,6 +102,41 @@ func TestParseDSN_BusyTimeout(t *testing.T) {
 				t.Errorf("BusyTimeout = %v, want %v", cfg.BusyTimeout, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseDSN_Durability(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+		want engine.Durability
+	}{
+		{name: "process-crash", dsn: "data.zdb?durability=process-crash", want: engine.DurabilityProcessCrash},
+		{name: "os-crash", dsn: "data.zdb?durability=os-crash", want: engine.DurabilityOSCrash},
+		{name: "power-loss", dsn: "data.zdb?durability=power-loss", want: engine.DurabilityPowerLoss},
+		{name: "omitted means zero", dsn: "data.zdb", want: engine.DurabilityProcessCrash},
+		{
+			name: "combined with busy_timeout",
+			dsn:  "data.zdb?busy_timeout=1s&durability=power-loss",
+			want: engine.DurabilityPowerLoss,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseDSN(tt.dsn)
+			if err != nil {
+				t.Fatalf("ParseDSN(%q) returned error: %v", tt.dsn, err)
+			}
+			if cfg.Durability != tt.want {
+				t.Errorf("Durability = %v, want %v", cfg.Durability, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseDSN_InvalidDurability(t *testing.T) {
+	if _, err := ParseDSN("data.zdb?durability=full"); !errors.Is(err, ErrUnsupportedDSNOption) {
+		t.Fatalf("invalid durability error = %v, want %v", err, ErrUnsupportedDSNOption)
 	}
 }
 

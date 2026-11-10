@@ -21,10 +21,12 @@ func withoutSync(t *testing.T) {
 	t.Cleanup(func() { storage.SyncFile = orig })
 }
 
-// TestCommitFsyncsWAL pins the durability guarantee: committing a transaction
-// fsyncs the WAL, so a committed transaction cannot be lost on power failure
-// even though its commit mark was written. It counts syncs on the WAL file
-// specifically, so a sync of the main database file does not satisfy it.
+// TestCommitFsyncsWAL pins the durability guarantee for the power-loss mode:
+// committing a transaction fsyncs the WAL, so a committed transaction cannot be
+// lost on power failure even though its commit mark was written. It counts
+// syncs on the WAL file specifically, so a sync of the main database file does
+// not satisfy it. The default mode (DurabilityProcessCrash) defers the barrier
+// to the checkpoint; TestDurability_CommitBarrier covers that.
 func TestCommitFsyncsWAL(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "commit_sync.zdb")
@@ -39,11 +41,11 @@ func TestCommitFsyncsWAL(t *testing.T) {
 	}
 	t.Cleanup(func() { storage.SyncFile = orig })
 
-	db, err := Open(dbPath)
+	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityPowerLoss})
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer RemoveForTest(dbPath)
 
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, "create table t { id = int }"); err != nil {

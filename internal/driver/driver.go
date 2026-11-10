@@ -22,7 +22,10 @@ func (d *Driver) Open(name string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	db, err := engine.GetOrCreateWithOptions(cfg.Path, engine.Options{BusyTimeout: cfg.BusyTimeout})
+	db, err := engine.GetOrCreateWithOptions(cfg.Path, engine.Options{
+		BusyTimeout: cfg.BusyTimeout,
+		Durability:  cfg.Durability,
+	})
 	if err != nil {
 		return nil, err
 	}

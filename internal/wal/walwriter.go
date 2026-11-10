@@ -41,7 +41,7 @@ type WriterHooks struct {
 
 // Writer appends WAL frames to a companion `<dbname>.wal` file and enforces the
 // durability guarantee: a transaction is committed if and only if a Commit Mark (FrameTypeCommitMark)
-// frame is written and flushed with fsync.
+// frame is written and flushed with the configured commit barrier.
 type Writer struct {
 	mu      sync.Mutex
 	file    *os.File
@@ -50,6 +50,12 @@ type Writer struct {
 	offset  int64
 	closed  bool
 	hooks   WriterHooks
+
+	// commitSync is the barrier Commit applies to make a commit mark durable.
+	// nil defers durability to the next Sync (a checkpoint): the mark reaches
+	// the OS but is not flushed, so the commit survives a process crash but not
+	// an OS crash or power loss.
+	commitSync func(*os.File) error
 }
 
 // OpenWriter opens or creates a WAL file for append-only frame writes.
@@ -96,8 +102,10 @@ func OpenWriter(path string) (*Writer, error) {
 		w.offset = fi.Size()
 	}
 	w.lsn = rec.MaxLSN()
-	// Every frame surviving the open was fsynced by the previous session (torn
-	// tails are truncated above), so the recovered maximum is durable.
+	// The recovered maximum is treated as durable: the frames are on disk and
+	// the startup checkpoint flushes the log before any page can be written
+	// back, so seeding the watermark here is safe even under deferred
+	// durability.
 	w.durable = w.lsn
 
 	return w, nil
@@ -109,6 +117,15 @@ func (w *Writer) SetHooks(hooks WriterHooks) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.hooks = hooks
+}
+
+// SetCommitSync installs the durability barrier Commit applies to the WAL. A
+// nil function defers durability to the next Sync (a checkpoint). It must be
+// called before the writer is used.
+func (w *Writer) SetCommitSync(fn func(*os.File) error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.commitSync = fn
 }
 
 // LSN returns the current frame sequence number (number of frames appended).
@@ -204,14 +221,16 @@ func encodeMarkerFrame(buf []byte, lsn, txID uint32, frameType uint16) {
 	binary.LittleEndian.PutUint32(buf[16:20], crc)
 }
 
-// Commit writes a Commit Mark (FrameTypeCommitMark) frame for the given transaction and fsyncs the
-// WAL file to make the commit durable.
-func (w *Writer) Commit(txID uint32) error {
+// WriteCommitMark appends a Commit Mark (FrameTypeCommitMark) frame for txID and
+// returns its LSN. It does not apply a durability barrier: the caller decides
+// when the mark becomes durable — Commit applies the configured barrier, and a
+// group commit batches one barrier across several marks.
+func (w *Writer) WriteCommitMark(txID uint32) (uint32, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.closed {
-		return ErrWALClosed
+		return 0, ErrWALClosed
 	}
 
 	w.lsn++
@@ -223,23 +242,55 @@ func (w *Writer) Commit(txID uint32) error {
 
 	n, err := w.file.WriteAt(buf[:WALFrameHeaderSize], w.offset)
 	if err != nil {
-		return fmt.Errorf("write commit mark: %w", err)
+		return 0, fmt.Errorf("write commit mark: %w", err)
 	}
 	if n < WALFrameHeaderSize {
-		return fmt.Errorf("short commit mark write: %d of %d bytes", n, WALFrameHeaderSize)
+		return 0, fmt.Errorf("short commit mark write: %d of %d bytes", n, WALFrameHeaderSize)
 	}
 
 	w.offset += int64(WALFrameHeaderSize)
+	return w.lsn, nil
+}
 
-	// fsync makes the commit durable
-	if err := storage.SyncFile(w.file); err != nil {
-		return fmt.Errorf("fsync WAL on commit: %w", err)
+// Commit writes a Commit Mark (FrameTypeCommitMark) frame for the given
+// transaction and applies the configured commit barrier, making the commit
+// durable. With no barrier configured the mark is written but not flushed, so
+// durability is deferred to the next Sync (a checkpoint).
+func (w *Writer) Commit(txID uint32) error {
+	lsn, err := w.WriteCommitMark(txID)
+	if err != nil {
+		return err
 	}
-	w.durable = w.lsn
-
+	if err := w.ApplyCommitBarrier(lsn); err != nil {
+		return err
+	}
 	if w.hooks.Committed != nil {
 		w.hooks.Committed()
 	}
+	return nil
+}
+
+// ApplyCommitBarrier flushes the WAL with the configured commit barrier so that
+// every frame up to lsn is durable. A nil barrier is a no-op: the frames reach
+// the OS but are not flushed, and durability is established by the next Sync.
+// It is exported so a group commit can make several marks durable with one
+// barrier.
+func (w *Writer) ApplyCommitBarrier(lsn uint32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return ErrWALClosed
+	}
+	if w.commitSync == nil {
+		return nil
+	}
+	if err := w.commitSync(w.file); err != nil {
+		return fmt.Errorf("sync WAL on commit: %w", err)
+	}
+	// The barrier flushes the whole file, so every frame written so far — not
+	// just lsn — is now durable.
+	w.durable = w.lsn
 	return nil
 }
 
