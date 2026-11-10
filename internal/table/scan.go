@@ -369,6 +369,11 @@ func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any,
 	if err != nil {
 		return nil, err
 	}
+	// With no composite columns the logical row is exactly the decoded leaf
+	// slice, so return it directly instead of copying it into a fresh row.
+	if schema.ParentCount == 0 {
+		return leafValues, nil
+	}
 	return t.assembleRow(leafValues, parentNulls), nil
 }
 

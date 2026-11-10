@@ -1492,98 +1492,98 @@ goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/table
 cpu: Apple M4
-BenchmarkInsertRows/rows=1000-10         	    1497	     79269 ns/op	   1261525 rows/sec	   17563 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1509	     79496 ns/op	   1257924 rows/sec	   17551 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1564	     79357 ns/op	   1260123 rows/sec	   17537 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1497	     79562 ns/op	   1256874 rows/sec	   17599 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1528	     79781 ns/op	   1253429 rows/sec	   17594 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1539	     79706 ns/op	   1254606 rows/sec	   17555 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1514	     79943 ns/op	   1250883 rows/sec	   17554 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1537	     80280 ns/op	   1245636 rows/sec	   17598 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1533	     80174 ns/op	   1247290 rows/sec	   17569 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=1000-10         	    1544	     80040 ns/op	   1249368 rows/sec	   17592 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1286	     94388 ns/op	   1059452 rows/sec	   17166 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1278	     94862 ns/op	   1054164 rows/sec	   17198 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1270	     94529 ns/op	   1057876 rows/sec	   17169 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1273	     94758 ns/op	   1055315 rows/sec	   17176 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1279	     94766 ns/op	   1055228 rows/sec	   17178 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1274	     94833 ns/op	   1054489 rows/sec	   17179 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1245	     95557 ns/op	   1046501 rows/sec	   17150 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1263	     95227 ns/op	   1050119 rows/sec	   17223 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1273	     95310 ns/op	   1049205 rows/sec	   17196 B/op	     407 allocs/op
-BenchmarkInsertRows/rows=100000-10       	    1266	     94459 ns/op	   1058658 rows/sec	   17174 B/op	     407 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6591	     17395 ns/op	   5748732 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    7105	     17343 ns/op	   5766055 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6825	     17327 ns/op	   5771379 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6800	     17225 ns/op	   5805546 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6868	     17289 ns/op	   5783995 rows/sec	   32425 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6892	     17195 ns/op	   5815514 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6782	     17190 ns/op	   5817491 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    7140	     17236 ns/op	   5801688 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6688	     17241 ns/op	   5800166 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=1000-10         	    6648	     17329 ns/op	   5770527 rows/sec	   32426 B/op	     463 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1191	     93897 ns/op	   1064997 rows/sec	  144887 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1190	     94674 ns/op	   1056254 rows/sec	  144885 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1206	     93707 ns/op	   1067157 rows/sec	  144883 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1158	     95588 ns/op	   1046151 rows/sec	  144892 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1201	     94223 ns/op	   1061315 rows/sec	  144884 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1183	     95128 ns/op	   1051218 rows/sec	  144889 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1167	     95497 ns/op	   1047151 rows/sec	  144890 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1135	     95127 ns/op	   1051230 rows/sec	  144898 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1195	     94851 ns/op	   1054290 rows/sec	  144885 B/op	    2313 allocs/op
-BenchmarkUpdateRows/rows=100000-10       	    1209	     94987 ns/op	   1052771 rows/sec	  144884 B/op	    2313 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     670	    178487 ns/op	    560265 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     672	    179022 ns/op	    558592 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     669	    178955 ns/op	    558798 rows/sec	   91564 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     673	    178772 ns/op	    559372 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     669	    178777 ns/op	    559356 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     670	    178647 ns/op	    559763 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     670	    179062 ns/op	    558465 rows/sec	   91552 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     670	    178963 ns/op	    558775 rows/sec	   91540 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     667	    179947 ns/op	    555719 rows/sec	   91528 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=1000-10         	     664	    178981 ns/op	    558717 rows/sec	   91528 B/op	    4587 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23430675 ns/op	    426791 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23528400 ns/op	    425018 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23562067 ns/op	    424411 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23517408 ns/op	    425217 rows/sec	 9876777 B/op	  480684 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23583975 ns/op	    424017 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23567533 ns/op	    424313 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23540892 ns/op	    424793 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23498208 ns/op	    425564 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23514175 ns/op	    425275 rows/sec	 9874286 B/op	  480683 allocs/op
-BenchmarkDeleteRows/rows=100000-10       	       5	  23547934 ns/op	    424666 rows/sec	 9872648 B/op	  480683 allocs/op
-BenchmarkSerializeRow-10                 	  746790	       161.2 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  812158	       160.1 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  796701	       161.8 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  726062	       163.1 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  771062	       159.8 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  762025	       161.6 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  770238	       161.1 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  792622	       160.7 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  798070	       160.3 ns/op	      48 B/op	       1 allocs/op
-BenchmarkSerializeRow-10                 	  788780	       162.9 ns/op	      48 B/op	       1 allocs/op
-BenchmarkScan/rows=1000-10               	    2296	     51575 ns/op	  19389265 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2342	     51629 ns/op	  19368791 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2286	     51285 ns/op	  19498950 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2319	     51582 ns/op	  19386782 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2331	     51513 ns/op	  19412570 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2277	     51264 ns/op	  19506985 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2272	     51511 ns/op	  19413362 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2323	     51371 ns/op	  19466073 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2334	     51430 ns/op	  19443883 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=1000-10               	    2252	     51953 ns/op	  19248028 rows/sec	   70280 B/op	    3753 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5443669 ns/op	  18369964 rows/sec	 7234890 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5425046 ns/op	  18433024 rows/sec	 7234880 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      19	   5416296 ns/op	  18462802 rows/sec	 7236298 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5427644 ns/op	  18424201 rows/sec	 7234882 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5432117 ns/op	  18409030 rows/sec	 7234876 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5400665 ns/op	  18516240 rows/sec	 7234874 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5459706 ns/op	  18316004 rows/sec	 7234878 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5431327 ns/op	  18411706 rows/sec	 7234880 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      19	   5456513 ns/op	  18326722 rows/sec	 7236297 B/op	  400096 allocs/op
-BenchmarkScan/rows=100000-10             	      20	   5424317 ns/op	  18435502 rows/sec	 7234882 B/op	  400096 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1550	     79019 ns/op	   1265516 rows/sec	   17564 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1501	     79469 ns/op	   1258360 rows/sec	   17597 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1484	     79511 ns/op	   1257687 rows/sec	   17590 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1377	     80500 ns/op	   1242233 rows/sec	   17625 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1522	     79751 ns/op	   1253899 rows/sec	   17584 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1476	     79690 ns/op	   1254868 rows/sec	   17647 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1486	     79948 ns/op	   1250815 rows/sec	   17570 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1530	     79982 ns/op	   1250276 rows/sec	   17575 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1534	     79567 ns/op	   1256810 rows/sec	   17620 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=1000-10         	    1524	     79545 ns/op	   1257150 rows/sec	   17573 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1323	     90480 ns/op	   1105217 rows/sec	   17171 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1315	     94571 ns/op	   1057408 rows/sec	   17203 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1224	     92658 ns/op	   1079243 rows/sec	   17182 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1270	     95269 ns/op	   1049655 rows/sec	   17143 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1297	     92406 ns/op	   1082185 rows/sec	   17169 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1334	     94066 ns/op	   1063082 rows/sec	   17165 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1316	     95354 ns/op	   1048724 rows/sec	   17184 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1275	     91141 ns/op	   1097206 rows/sec	   17166 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1300	     99762 ns/op	   1002382 rows/sec	   17180 B/op	     407 allocs/op
+BenchmarkInsertRows/rows=100000-10       	    1183	    100019 ns/op	    999812 rows/sec	   17196 B/op	     407 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6144	     19653 ns/op	   5088266 rows/sec	   31337 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    5061	     20353 ns/op	   4913227 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6331	     19914 ns/op	   5021566 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6439	     20147 ns/op	   4963567 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6314	     19791 ns/op	   5052787 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6213	     20009 ns/op	   4997744 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6320	     19540 ns/op	   5117777 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6246	     19717 ns/op	   5071821 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6440	     19739 ns/op	   5066210 rows/sec	   31337 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=1000-10         	    6541	     19673 ns/op	   5083192 rows/sec	   31338 B/op	     434 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1144	     97380 ns/op	   1026905 rows/sec	  133727 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1166	     98567 ns/op	   1014542 rows/sec	  133720 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1159	     99979 ns/op	   1000206 rows/sec	  133723 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1158	     99995 ns/op	   1000051 rows/sec	  133722 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1216	     99140 ns/op	   1008678 rows/sec	  133713 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1184	     97406 ns/op	   1026631 rows/sec	  133717 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1135	     99404 ns/op	   1005993 rows/sec	  133729 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1077	     99680 ns/op	   1003213 rows/sec	  133741 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1048	    101930 ns/op	    981063 rows/sec	  133749 B/op	    2014 allocs/op
+BenchmarkUpdateRows/rows=100000-10       	    1135	     97693 ns/op	   1023614 rows/sec	  133727 B/op	    2014 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     633	    190393 ns/op	    525229 rows/sec	   91761 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     634	    189816 ns/op	    526825 rows/sec	   91721 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     628	    192681 ns/op	    518992 rows/sec	   91854 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     632	    191250 ns/op	    522877 rows/sec	   91800 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     609	    190468 ns/op	    525023 rows/sec	   91756 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     627	    190808 ns/op	    524088 rows/sec	   91802 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     615	    189954 ns/op	    526443 rows/sec	   91674 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     631	    189254 ns/op	    528390 rows/sec	   91709 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     622	    189599 ns/op	    527429 rows/sec	   91791 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=1000-10         	     652	    187870 ns/op	    532283 rows/sec	   91816 B/op	    4587 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25156042 ns/op	    397519 rows/sec	 9880208 B/op	  480685 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       5	  24546058 ns/op	    407397 rows/sec	 9874286 B/op	  480683 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25032552 ns/op	    399480 rows/sec	 9872648 B/op	  480683 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25404260 ns/op	    393635 rows/sec	 9874696 B/op	  480683 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25134573 ns/op	    397858 rows/sec	 9872648 B/op	  480683 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       5	  24927133 ns/op	    401169 rows/sec	 9872648 B/op	  480683 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25051240 ns/op	    399182 rows/sec	 9879500 B/op	  480684 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       5	  24960225 ns/op	    400637 rows/sec	 9886894 B/op	  480686 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  26460812 ns/op	    377917 rows/sec	 9877098 B/op	  480684 allocs/op
+BenchmarkDeleteRows/rows=100000-10       	       4	  25321729 ns/op	    394918 rows/sec	 9872648 B/op	  480683 allocs/op
+BenchmarkSerializeRow-10                 	  741063	       177.3 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  791968	       179.2 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  708520	       178.3 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  684866	       180.6 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  729594	       178.2 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  711901	       179.7 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  763479	       178.2 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  703743	       175.0 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  711795	       176.1 ns/op	      48 B/op	       1 allocs/op
+BenchmarkSerializeRow-10                 	  669036	       181.7 ns/op	      48 B/op	       1 allocs/op
+BenchmarkScan/rows=1000-10               	    1953	     57059 ns/op	  17525781 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    1807	     58343 ns/op	  17140066 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2161	     57865 ns/op	  17281496 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2077	     58083 ns/op	  17216738 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2178	     58928 ns/op	  16969875 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2212	     57533 ns/op	  17381374 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    1887	     59198 ns/op	  16892513 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    1940	     58701 ns/op	  17035445 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2150	     57778 ns/op	  17307636 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=1000-10               	    2173	     57947 ns/op	  17257023 rows/sec	   70280 B/op	    3753 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5951270 ns/op	  16803137 rows/sec	 7236300 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5983910 ns/op	  16711481 rows/sec	 7236295 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5936980 ns/op	  16843580 rows/sec	 7236309 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   6004088 ns/op	  16655320 rows/sec	 7236304 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5892379 ns/op	  16971073 rows/sec	 7236318 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   6095572 ns/op	  16405350 rows/sec	 7236304 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   6014254 ns/op	  16627165 rows/sec	 7236307 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      18	   5991095 ns/op	  16691440 rows/sec	 7237877 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5925757 ns/op	  16875482 rows/sec	 7236298 B/op	  400096 allocs/op
+BenchmarkScan/rows=100000-10             	      19	   5934555 ns/op	  16850464 rows/sec	 7236310 B/op	  400096 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/table	425.063s
+ok  	github.com/dgathogo/zenithdb/internal/table	430.336s
 goos: darwin
 goarch: arm64
 pkg: github.com/dgathogo/zenithdb/internal/telemetry

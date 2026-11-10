@@ -547,6 +547,9 @@ func updateRowsLocked(
 	prepared := make([]*preparedUpdate, 0, len(order))
 	prepByRow := make(map[page.RowID]*preparedUpdate, len(order))
 
+	// newRowBuf is reused across rows: each row's mutated copy is consumed
+	// (serialized and indexed) before the next row is decoded.
+	var newRowBuf []any
 	for _, rowID := range order {
 		oldPayload, err := tbl.ReadSlot(rowID)
 		if err != nil {
@@ -556,14 +559,17 @@ func updateRowsLocked(
 		if err != nil {
 			return nil, nil, err
 		}
-		newRow := applyCellUpdates(tbl.columnMeta, oldRow, grouped[rowID])
+		newRow := applyCellUpdatesInto(newRowBuf, tbl.columnMeta, oldRow, grouped[rowID])
+		newRowBuf = newRow
 		newPayload, err := serializeRowForStorage(tbl.columnMeta, newRow)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		keys := make(map[string]indexKeyInfo, len(tbl.indexes))
-		textKeys := make(map[string]textKeyPair)
+		// textKeys is allocated lazily: most tables have no text index, so the
+		// per-row map would otherwise be an empty allocation on every update.
+		var textKeys map[string]textKeyPair
 		for _, idx := range tbl.indexes {
 			if !updateTouchesIndex(tbl, idx, grouped[rowID]) {
 				continue
@@ -580,6 +586,9 @@ func updateRowsLocked(
 				newKeys, kerr := TextIndexKeysForRow(tbl, idx, newRow, rowID)
 				if kerr != nil {
 					return nil, nil, kerr
+				}
+				if textKeys == nil {
+					textKeys = make(map[string]textKeyPair)
 				}
 				textKeys[idx.Name] = textKeyPair{oldKeys: oldKeys, newKeys: newKeys}
 				continue
@@ -777,7 +786,13 @@ func updateRowsLocked(
 // order. A partial composite update preserves the leaves not named in the
 // assignment by merging them over the prior record.
 func applyCellUpdates(meta []ColumnMeta, row []any, cells []CellUpdate) []any {
-	newRow := append([]any(nil), row...)
+	return applyCellUpdatesInto(nil, meta, row, cells)
+}
+
+// applyCellUpdatesInto is applyCellUpdates writing into dst when it has
+// capacity, so a caller that updates many rows in a batch can reuse one buffer.
+func applyCellUpdatesInto(dst []any, meta []ColumnMeta, row []any, cells []CellUpdate) []any {
+	newRow := append(dst[:0], row...)
 	for _, cu := range cells {
 		if cu.ColIdx < 0 || cu.ColIdx >= len(newRow) {
 			continue
