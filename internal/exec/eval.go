@@ -223,6 +223,8 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextReplace(c, ctx)
 	case "std.text.extract":
 		return evalTextExtract(c, ctx)
+	case "std.text.search":
+		return evalTextSearch(c, ctx)
 	case "std.date.now":
 		return evalDateNow(c)
 	case "std.date.trunc":

@@ -105,6 +105,14 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 			)
 			cost = EstimateScanCost(rows, true)
 			curr = nil
+		case *TextSearchOperator:
+			if op.IndexName != "" {
+				scanType = fmt.Sprintf("TextSearch(%s.%s)", op.TableName, op.IndexName)
+			} else {
+				scanType = fmt.Sprintf("TextSearch(%s)", op.TableName)
+			}
+			cost = EstimateScanCost(rows, true)
+			curr = nil
 		case *TableScanOperator:
 			scanType = fmt.Sprintf("SeqScan(%s)", op.TableName)
 			curr = nil

@@ -439,6 +439,9 @@ func textIndexConjunct(
 // column is a plain text column with a single-column index, producing a text
 // prefix scan. The prefix must be a non-empty constant (or a bound parameter).
 func indexableCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
+	if call.Func == "std.text.search" {
+		return textSearchCall(source, call, view, params)
+	}
 	if call.Func != "std.text.starts_with" || len(call.Args) != 2 {
 		return nil, 0, false
 	}
@@ -468,6 +471,71 @@ func indexableCall(source string, call *prql.Call, view table.View, params []any
 	op := NewIndexScanOperator(source, idxMeta.Name, ref, token.TokenEq, nil, view)
 	op.TextPrefix = &prefix
 	return op, 1, true
+}
+
+// textSearchCall recognizes a `text.search "needle"` predicate: it matches a row
+// when any text column contains the needle. The planner resolves it through a
+// text index that covers every text column of the relation; otherwise the
+// operator scans. The needle must be a constant (or bound parameter).
+func textSearchCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
+	if len(call.Args) != 1 {
+		return nil, 0, false
+	}
+	val, err := Eval(call.Args[0].Value, &EvalContext{Params: params})
+	if err != nil {
+		return nil, 0, false
+	}
+	needle, ok := val.(string)
+	if !ok {
+		return nil, 0, false
+	}
+	op := NewTextSearchOperator(source, coveringTextIndex(view), strings.ToLower(needle), view)
+	return op, 1, true
+}
+
+// coveringTextIndex returns the name of a full-text index that indexes every
+// text (varchar) column of the relation, or "" when none does. A partial index
+// cannot serve a cross-column search: it would miss the uncovered columns.
+func coveringTextIndex(view table.View) string {
+	textCols := textColumnNames(view)
+	if len(textCols) == 0 {
+		return ""
+	}
+	for _, idx := range view.Indexes() {
+		if idx.IsText && coversColumns(idx.Columns, textCols) {
+			return idx.Name
+		}
+	}
+	return ""
+}
+
+// textColumnNames returns the names of the relation's top-level text columns.
+func textColumnNames(view table.View) []string {
+	var names []string
+	for _, cm := range view.ColumnMeta() {
+		if cm.TypeID == encoding.TypeVarchar {
+			names = append(names, cm.Name)
+		}
+	}
+	return names
+}
+
+// coversColumns reports whether cols contains every name in want
+// (case-insensitively).
+func coversColumns(cols, want []string) bool {
+	for _, w := range want {
+		found := false
+		for _, c := range cols {
+			if strings.EqualFold(c, w) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // flattenAnd splits a conjunction chain into its conjuncts; any other

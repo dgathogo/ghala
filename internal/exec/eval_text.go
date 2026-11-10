@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -71,6 +72,26 @@ func evalTextReplace(c *prql.Call, ctx *EvalContext) (any, error) {
 		return nil, err
 	}
 	return strings.ReplaceAll(args[2], args[0], args[1]), nil
+}
+
+// evalTextSearch implements `text.search "needle"`: true when any text column of
+// the current row contains the needle, case-insensitively. Only varchar columns
+// decode to a Go string, so a string-valued cell identifies a text column.
+func evalTextSearch(c *prql.Call, ctx *EvalContext) (any, error) {
+	args, null, err := evalTextArgs(c, ctx, 1)
+	if err != nil || null {
+		return nil, err
+	}
+	if ctx.Tuple == nil {
+		return nil, errors.New("text.search requires an active row")
+	}
+	needle := strings.ToLower(args[0])
+	for _, v := range ctx.Tuple.Values {
+		if s, ok := v.(string); ok && strings.Contains(strings.ToLower(s), needle) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // evalTextExtract implements `text.extract idx len col`: the substring of col
