@@ -74,7 +74,7 @@ func (db *Database) executeImport(s *prql.ImportTableStmt, txID uint32) (int64, 
 		return 0, err
 	}
 	if db.walWriter != nil {
-		if err := frameApplied(db.walWriter, txID, applied); err != nil {
+		if _, err := frameApplied(db.walWriter, txID, applied); err != nil {
 			_ = revertApplied(db, applied)
 			undo()
 			return 0, err

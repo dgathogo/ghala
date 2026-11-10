@@ -141,6 +141,7 @@ func (tx *Tx) stagedProvider() table.Provider {
 // tripwire keeps them out of the base file.
 func (tx *Tx) commitApply() error {
 	var applied []table.AppliedTable
+	framed := false
 	if !tx.ws.Empty() {
 		release, err := tx.db.gate.acquireWrite(tx.db.busyTimeout)
 		if err != nil {
@@ -157,7 +158,8 @@ func (tx *Tx) commitApply() error {
 			return errors.Join(err, rerr)
 		}
 		if db.walWriter != nil {
-			if err := frameApplied(db.walWriter, tx.txID, applied); err != nil {
+			framed, err = frameApplied(db.walWriter, tx.txID, applied)
+			if err != nil {
 				rerr := revertApplied(db, applied)
 				db.mu.Unlock()
 				return errors.Join(err, rerr)
@@ -165,7 +167,12 @@ func (tx *Tx) commitApply() error {
 		}
 		db.mu.Unlock()
 	}
-	if tx.db.walWriter != nil {
+	// A transaction that framed no page changed nothing (an empty workspace, or
+	// an apply whose mutations were all no-ops): there is no page image for a
+	// commit mark to make durable, so skip the mark and its barrier. This
+	// matches SQLite's no-op detection and keeps an idempotent upsert from
+	// paying a write.
+	if tx.db.walWriter != nil && framed {
 		// A commit mark that fails after the apply reverts the applied pages:
 		// the workspace is being discarded either way, and the pages must
 		// match the committed state the surviving transaction history
@@ -215,31 +222,36 @@ func revertApplied(db *Database, applied []table.AppliedTable) error {
 }
 
 // frameApplied writes a WAL page-write frame for every page the apply touched
-// and stamps the returned LSN into the page header. The checkpointer uses the
-// stamped LSN as a replay barrier, so every framed page must carry the LSN of
-// its frame. Index-tree pages are framed alongside the heap: they live only in
-// memory, so without a frame a crash would replay the heap but leave the
-// base-file tree stale.
-func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) error {
+// and stamps the returned LSN into the page header. It reports whether it wrote
+// any frame, so a commit whose apply touched nothing can skip its commit mark.
+// The checkpointer uses the stamped LSN as a replay barrier, so every framed
+// page must carry the LSN of its frame. Index-tree pages are framed alongside
+// the heap: they live only in memory, so without a frame a crash would replay
+// the heap but leave the base-file tree stale.
+func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) (bool, error) {
+	framed := false
 	for _, at := range applied {
 		for _, id := range at.Touched {
 			img, err := at.View.PageImage(id)
 			if err != nil {
-				return err
+				return framed, err
 			}
 			lsn, err := w.AppendPageWrite(txID, id, img)
 			if err != nil {
-				return err
+				return framed, err
 			}
 			if err := at.View.SetPageLSN(id, lsn); err != nil {
-				return err
+				return framed, err
 			}
+			framed = true
 		}
-		if err := frameIndexPages(w, txID, at.View); err != nil {
-			return err
+		idxFramed, err := frameIndexPages(w, txID, at.View)
+		if err != nil {
+			return framed, err
 		}
+		framed = framed || idxFramed
 	}
-	return nil
+	return framed, nil
 }
 
 // frameIndexPages frames every index-tree page the apply modified and stamps
@@ -247,7 +259,8 @@ func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) erro
 // pages are not in the buffer pool, so they are encoded from the in-memory
 // tree. The caller holds the reader gate and db.mu, so no writer can mutate a
 // tree concurrently.
-func frameIndexPages(w *wal.Writer, txID uint32, view table.View) error {
+func frameIndexPages(w *wal.Writer, txID uint32, view table.View) (bool, error) {
+	framed := false
 	for _, idx := range view.Indexes() {
 		tree := view.IndexTree(idx.Name)
 		if tree == nil {
@@ -264,13 +277,14 @@ func frameIndexPages(w *wal.Writer, txID uint32, view table.View) error {
 			}
 			lsn, err := w.AppendPageWrite(txID, page.ID(pid), buf)
 			if err != nil {
-				return err
+				return framed, err
 			}
 			tree.SetPageLSN(pid, lsn)
+			framed = true
 		}
 		tree.ClearDirty()
 	}
-	return nil
+	return framed, nil
 }
 
 // Commit commits the transaction: the staged workspace is applied to the

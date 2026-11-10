@@ -565,6 +565,15 @@ func updateRowsLocked(
 		if err != nil {
 			return nil, nil, err
 		}
+		// A no-op update — the new row encodes identically to the old — changes
+		// nothing: skip it so the page is not dirtied and the commit can skip
+		// its WAL frame and barrier. This matches SQLite's no-op detection and
+		// keeps an idempotent upsert from paying a write. The comparison is
+		// conservative for overflow rows, whose slot payload is a header rather
+		// than the row bytes, so those are never mistaken for a no-op.
+		if bytes.Equal(oldPayload, newPayload) {
+			continue
+		}
 
 		keys := make(map[string]indexKeyInfo, len(tbl.indexes))
 		// textKeys is allocated lazily: most tables have no text index, so the

@@ -612,6 +612,7 @@ func (db *Database) executeSingleStmt(
 		func() {
 			defer release()
 			var applied []table.AppliedTable
+			framed := false
 			db.mu.Lock()
 			applied, aerr := ws.Apply()
 			if aerr != nil {
@@ -621,7 +622,9 @@ func (db *Database) executeSingleStmt(
 				return
 			}
 			if db.walWriter != nil {
-				if ferr := frameApplied(db.walWriter, txID, applied); ferr != nil {
+				var ferr error
+				framed, ferr = frameApplied(db.walWriter, txID, applied)
+				if ferr != nil {
 					rerr := revertApplied(db, applied)
 					db.mu.Unlock()
 					err = errors.Join(ferr, rerr)
@@ -630,7 +633,9 @@ func (db *Database) executeSingleStmt(
 			}
 			db.mu.Unlock()
 
-			if db.walWriter != nil {
+			// A statement that framed no page changed nothing: skip the commit
+			// mark and its barrier, matching SQLite's no-op detection.
+			if db.walWriter != nil && framed {
 				if cerr := commitWAL(db.walWriter, txID); cerr != nil {
 					rerr := revertApplied(db, applied)
 					err = errors.Join(cerr, rerr)
