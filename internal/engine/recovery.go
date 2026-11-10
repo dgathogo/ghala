@@ -160,7 +160,7 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 	var checkpointer *wal.Checkpointer
 	var headerRef *storage.Header0
 	durableWatermark := h0.NextUserPageID
-	dirtySrc := &engineDirtySource{cat: cat, provider: provider}
+	dirtySrc := &engineDirtySource{cat: cat, provider: provider, pool: pool}
 	cp, err := wal.NewCheckpointer(w, fm, dirtySrc, &h0)
 	if err == nil {
 		cp.SetRetentionSource(dirtySrc)

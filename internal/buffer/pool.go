@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -115,6 +116,38 @@ func (p *Pool) SetDurableLSNProvider(fn func() uint32) {
 // Capacity returns the fixed number of frames in the pool.
 func (p *Pool) Capacity() int {
 	return len(p.frames)
+}
+
+// DirtyPageIDs returns the IDs of every dirty resident frame, in ascending
+// order. It is the set a checkpoint must persist to the base file: a page that
+// is not dirty already matches storage, so rewriting it would be wasted I/O.
+func (p *Pool) DirtyPageIDs() []page.ID {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	ids := make([]page.ID, 0, len(p.pageTable))
+	for id, fid := range p.pageTable {
+		if p.frames[fid].IsDirty() {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// MarkClean clears the dirty flag on the named resident frames. A checkpoint
+// calls it after writing their images to the base file, so the pool no longer
+// needs to write them back and its dirty set shrinks to the pages changed since
+// the checkpoint. IDs that are not resident are ignored.
+func (p *Pool) MarkClean(ids []page.ID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, id := range ids {
+		if fid, ok := p.pageTable[id]; ok {
+			p.frames[fid].SetDirty(false)
+		}
+	}
 }
 
 // ResidentCount returns the number of pages currently cached in the pool.

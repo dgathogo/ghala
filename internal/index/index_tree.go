@@ -49,6 +49,12 @@ type Tree struct {
 	// ClearDirty. The commit path frames them so a crash replays the tree
 	// changes alongside the heap; without it the base-file tree goes stale.
 	dirty map[uint32]struct{}
+	// checkpointDirty holds the IDs of pages whose image changed since the last
+	// ClearCheckpointDirty. Index pages live only in memory, so a checkpoint
+	// must write every page changed since the previous checkpoint to the base
+	// file; the framing set above is cleared on every commit and cannot serve
+	// that purpose.
+	checkpointDirty map[uint32]struct{}
 }
 
 type indexPage struct {
@@ -138,22 +144,44 @@ func (t *Tree) markDirty(id uint32) {
 		t.dirty = make(map[uint32]struct{})
 	}
 	t.dirty[id] = struct{}{}
+	if t.checkpointDirty == nil {
+		t.checkpointDirty = make(map[uint32]struct{})
+	}
+	t.checkpointDirty[id] = struct{}{}
 }
 
 // DirtyPageIDs returns the IDs of pages modified since the last ClearDirty, in
 // ascending order.
 func (t *Tree) DirtyPageIDs() []uint32 {
-	out := make([]uint32, 0, len(t.dirty))
-	for id := range t.dirty {
-		out = append(out, id)
-	}
-	slices.Sort(out)
-	return out
+	return sortedIDs(t.dirty)
 }
 
 // ClearDirty forgets the dirty set after the pages have been framed.
 func (t *Tree) ClearDirty() {
 	t.dirty = nil
+}
+
+// CheckpointDirtyPageIDs returns the IDs of pages modified since the last
+// ClearCheckpointDirty, in ascending order. The checkpoint writes exactly this
+// set to the base file.
+func (t *Tree) CheckpointDirtyPageIDs() []uint32 {
+	return sortedIDs(t.checkpointDirty)
+}
+
+// ClearCheckpointDirty forgets the checkpoint dirty set after the pages have
+// been written to the base file.
+func (t *Tree) ClearCheckpointDirty() {
+	t.checkpointDirty = nil
+}
+
+// sortedIDs returns the keys of ids in ascending order.
+func sortedIDs(ids map[uint32]struct{}) []uint32 {
+	out := make([]uint32, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // SetPageLSN stamps the replay-barrier LSN into the tree page with the given

@@ -446,6 +446,58 @@ func TestPool_FlushAllPropagatesWALRefusal(t *testing.T) {
 	}
 }
 
+func TestPool_DirtyPageIDsReportsOnlyDirtyFrames(t *testing.T) {
+	p, _ := newTestPool(t, 4)
+
+	// Page A: dirty. Page B: clean.
+	idA, _, err := p.NewPage()
+	if err != nil {
+		t.Fatalf("new page A: %v", err)
+	}
+	if err := p.UnpinPage(idA, true); err != nil {
+		t.Fatalf("unpin A: %v", err)
+	}
+	seedPage(t, p.io, 4, 0x22)
+	if _, err := p.FetchPage(4); err != nil {
+		t.Fatalf("fetch B: %v", err)
+	}
+	if err := p.UnpinPage(4, false); err != nil {
+		t.Fatalf("unpin B: %v", err)
+	}
+
+	ids := p.DirtyPageIDs()
+	if len(ids) != 1 || ids[0] != idA {
+		t.Fatalf("DirtyPageIDs = %v, want [%d]", ids, idA)
+	}
+}
+
+func TestPool_MarkCleanClearsDirtyFlags(t *testing.T) {
+	p, _ := newTestPool(t, 4)
+
+	idA, fA, err := p.NewPage()
+	if err != nil {
+		t.Fatalf("new page A: %v", err)
+	}
+	if err := p.UnpinPage(idA, true); err != nil {
+		t.Fatalf("unpin A: %v", err)
+	}
+
+	// Marking an unknown ID clean is a no-op; the resident dirty frame stays
+	// dirty.
+	p.MarkClean([]page.ID{idA + 100})
+	if !fA.IsDirty() {
+		t.Fatal("MarkClean of an unknown id cleared a resident frame")
+	}
+
+	p.MarkClean([]page.ID{idA})
+	if fA.IsDirty() {
+		t.Fatal("MarkClean left the frame dirty")
+	}
+	if got := p.DirtyPageIDs(); len(got) != 0 {
+		t.Fatalf("DirtyPageIDs after MarkClean = %v, want empty", got)
+	}
+}
+
 func TestPool_DeletePageDropsResidentFrame(t *testing.T) {
 	p, _ := newTestPool(t, 2)
 	seedPage(t, p.io, 1, 0x77)

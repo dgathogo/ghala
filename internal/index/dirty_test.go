@@ -58,6 +58,63 @@ func TestIndexTree_DirtyPageIDsCoverEveryChangedPage(t *testing.T) {
 	}
 }
 
+// Contract: CheckpointDirtyPageIDs reports every page whose encoded image
+// changed since the last ClearCheckpointDirty, independently of the framing set
+// that ClearDirty resets. The checkpoint writes exactly this set to the base
+// file; because index pages live only in memory, a page that changed and was
+// framed but then dropped from the checkpoint set would never reach the base
+// file.
+func TestIndexTree_CheckpointDirtyOutlivesClearDirty(t *testing.T) {
+	var nextID uint32 = 100
+	tree := newTestIndexTree(t, &nextID)
+
+	capacity := leafCapacity(t)
+	for i := range capacity * 2 {
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+
+	before := snapshotTree(t, tree)
+	tree.ClearDirty()
+	tree.ClearCheckpointDirty()
+
+	for i := capacity * 2; i < capacity*3; i++ {
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+
+	// The commit path frames and clears the framing set; the checkpoint set must
+	// survive so the checkpoint still writes the changed pages.
+	tree.ClearDirty()
+
+	after := snapshotTree(t, tree)
+	checkpointDirty := make(map[uint32]struct{})
+	for _, id := range tree.CheckpointDirtyPageIDs() {
+		checkpointDirty[id] = struct{}{}
+	}
+	for id, img := range after {
+		prev, existed := before[id]
+		if existed && bytes.Equal(prev, img) {
+			continue
+		}
+		if _, ok := checkpointDirty[id]; !ok {
+			t.Errorf("page %d changed but is not checkpoint-dirty", id)
+		}
+	}
+	if len(checkpointDirty) == 0 {
+		t.Fatal("checkpoint dirty set is empty after mutations")
+	}
+
+	tree.ClearCheckpointDirty()
+	if got := tree.CheckpointDirtyPageIDs(); len(got) != 0 {
+		t.Fatalf("CheckpointDirtyPageIDs after clear = %v, want empty", got)
+	}
+}
+
 // snapshotTree encodes every page of the tree, stamping the head leaf the same
 // way the framing path does.
 func snapshotTree(t *testing.T, tree *Tree) map[uint32][]byte {
