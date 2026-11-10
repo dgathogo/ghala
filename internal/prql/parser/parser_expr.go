@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
@@ -224,10 +223,11 @@ func (p *Parser) resetParams() {
 
 // ParseExpr parses a PRQL expression string into an ast.Expr AST node.
 func ParseExpr(input string) (ast.Expr, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	if len(tokens) == 0 {
 		return nil, &ParseError{Pos: token.Pos{Line: 1, Column: 1}, Msg: "empty expression"}
 	}

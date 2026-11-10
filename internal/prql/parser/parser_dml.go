@@ -4,26 +4,27 @@ import (
 	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // ParseDML parses an insert, update, or delete statement string.
 func ParseDML(input string) (ast.Statement, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
 	return p.ParseDML()
 }
 
 // ParseStatement is the top-level parser for any PRQL statement (Pipeline, DDL, DML).
 func ParseStatement(input string) (ast.Statement, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
 	return p.ParseStatement()
 }
@@ -33,10 +34,11 @@ func ParseStatement(input string) (ast.Statement, error) {
 // nil error with zero statements; any non-separator token is either parsed
 // into a statement or reported as an error — tokens are never silently dropped.
 func ParseStatements(input string) ([]ast.Statement, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
 	var stmts []ast.Statement
 	for {

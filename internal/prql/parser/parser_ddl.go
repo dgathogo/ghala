@@ -6,16 +6,16 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // ParseDDL parses a DDL statement string into a ast.Statement AST node.
 func ParseDDL(input string) (ast.Statement, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
 	return p.ParseDDL()
 }

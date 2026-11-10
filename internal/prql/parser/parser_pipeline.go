@@ -5,16 +5,16 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // ParsePipeline parses a PRQL pipeline query into a ast.PipelineStmt AST node.
 func ParsePipeline(input string) (*ast.PipelineStmt, error) {
-	tokens, err := lexer.TokenizeAll(input)
+	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
 		return nil, err
 	}
+	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
 	return p.ParsePipeline()
 }

@@ -713,13 +713,29 @@ func isDateChar(ch rune) bool {
 
 // TokenizeAll is a helper that returns all non-EOF tokens or the first encountered error.
 func TokenizeAll(input string) ([]token.Token, error) {
+	return TokenizeInto(nil, input)
+}
+
+// TokenizeInto appends the non-EOF tokens of input to dst and returns the
+// result, or the first encountered error. It reuses dst's backing array when it
+// has capacity, so a caller that parses repeatedly (for example a parser
+// holding a pooled buffer) avoids re-allocating the token slice on every call.
+// The returned slice aliases dst and is only valid until the next call that
+// reuses the same buffer.
+func TokenizeInto(dst []token.Token, input string) ([]token.Token, error) {
 	l := NewLexer(input)
 	if l.tooLarge {
 		return nil, ErrInputTooLarge
 	}
-	// Capacity hint: real-world queries average one token per ~3 input bytes.
-	// Preallocating avoids repeated slice-growth copies during scanning.
-	tokens := make([]token.Token, 0, 16+len(input)/3)
+	// Capacity hint: tokens average ~4 input bytes (identifiers 3-5, operators
+	// 1-2, plus separating whitespace), so len/4 covers realistic queries with
+	// no slice growth; the +14 covers short, delimiter-dense inputs such as
+	// tuple/array literals. Preallocating avoids repeated slice-growth copies
+	// during scanning.
+	dst = dst[:0]
+	if cap(dst) < len(input)/4+14 {
+		dst = make([]token.Token, 0, len(input)/4+14)
+	}
 	for {
 		tok, err := l.NextToken()
 		if err != nil {
@@ -728,7 +744,7 @@ func TokenizeAll(input string) ([]token.Token, error) {
 		if tok.Type == token.TokenEOF {
 			break
 		}
-		tokens = append(tokens, tok)
+		dst = append(dst, tok)
 	}
-	return tokens, nil
+	return dst, nil
 }

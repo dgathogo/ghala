@@ -57,3 +57,32 @@ create table Users {
 		}
 	}
 }
+
+// BenchmarkTokenizeAll covers the entry point the parser uses, which the
+// NextToken-drain benchmarks above do not: it allocates the token slice.
+func BenchmarkTokenizeAll(b *testing.B) {
+	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := TokenizeAll(input); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkTokenizeInto covers the pooled-buffer path the parser uses, where
+// the token slice is reused across calls.
+func BenchmarkTokenizeInto(b *testing.B) {
+	input := `from users | filter status == "active" | select { id, name, location.city } | take 10`
+	var buf []token.Token
+	b.ReportAllocs()
+
+	for b.Loop() {
+		var err error
+		buf, err = TokenizeInto(buf, input)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
