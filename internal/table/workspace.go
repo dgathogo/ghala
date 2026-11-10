@@ -455,6 +455,56 @@ func (tw *tableWorkspace) rebuildUniqueKeys() error {
 	return nil
 }
 
+// removeUniqueKeys drops the given row's entries from the unique-key index.
+// self is the row's own identity, so a key held by another row is left alone.
+func (tw *tableWorkspace) removeUniqueKeys(row []any, self page.RowID) error {
+	for _, idx := range tw.base.Indexes() {
+		if !idx.IsUnique {
+			continue
+		}
+		k, ok, err := tw.keyFor(idx, row)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if id, found := tw.uniqueKeys[idx.Name][string(k)]; found && id == self {
+			delete(tw.uniqueKeys[idx.Name], string(k))
+		}
+	}
+	return nil
+}
+
+// addUniqueKeys records the given row's entries in the unique-key index,
+// returning an error when another staged or patched row already holds a key.
+func (tw *tableWorkspace) addUniqueKeys(row []any, self page.RowID) error {
+	for _, idx := range tw.base.Indexes() {
+		if !idx.IsUnique {
+			continue
+		}
+		k, ok, err := tw.keyFor(idx, row)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if tw.uniqueKeys[idx.Name] == nil {
+			tw.uniqueKeys[idx.Name] = make(map[string]page.RowID)
+		}
+		if prevID, exists := tw.uniqueKeys[idx.Name][string(k)]; exists && prevID != self {
+			return fmt.Errorf(
+				"%w: duplicate value for unique index %q",
+				ErrConstraintViolation,
+				idx.Name,
+			)
+		}
+		tw.uniqueKeys[idx.Name][string(k)] = self
+	}
+	return nil
+}
+
 // rebuildDerivedKeys re-indexes the staged inserts and patched committed rows
 // for every unique index and for the primary key. It is called after a delete
 // and after a rollback; an update refreshes only the rows it touched.
@@ -637,6 +687,11 @@ func (ws *Workspace) nextTentativeID() page.RowID {
 // order. All candidate updates are applied first so that unique constraints
 // are validated against the complete final batch state (supporting shifts
 // and swaps); on any validation error the caller rolls back the workspace.
+//
+// The unique-key index is refreshed incrementally — the updated rows' current
+// keys are dropped, then their new keys are recorded — so a transaction of N
+// update statements is O(N) rather than rebuilding the index from every
+// patched row each statement.
 func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 	order := make([]page.RowID, 0, len(cells))
 	grouped := make(map[page.RowID][]CellUpdate, len(cells))
@@ -679,7 +734,28 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		}
 	}
 
-	// Phase 2: apply candidate updates into the workspace.
+	// Phase 2: drop the updated rows' current keys, then apply the candidate
+	// updates. Dropping before applying lets a batch shift or swap keys.
+	for _, rowID := range order {
+		if rowID.Flags() != 0 {
+			if err := tw.removeUniqueKeys(tw.tentative[rowID].vals, rowID); err != nil {
+				return err
+			}
+			continue
+		}
+		// A committed row's key enters the index on its first patch, so only a
+		// row already patched has an entry to drop.
+		if _, had := tw.patches[rowID]; !had {
+			continue
+		}
+		cur, err := tw.currentRow(rowID)
+		if err != nil {
+			return err
+		}
+		if err := tw.removeUniqueKeys(cur, rowID); err != nil {
+			return err
+		}
+	}
 	for _, rowID := range order {
 		group := grouped[rowID]
 		if rowID.Flags() != 0 {
@@ -693,13 +769,8 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		}
 	}
 
-	// Rebuild and validate intra-workspace unique keys across the merged batch.
-	if err := tw.rebuildUniqueKeys(); err != nil {
-		return err
-	}
-
-	// Phase 3: validate unique constraints against the committed tree, and
-	// refresh the primary-key index for the updated rows.
+	// Phase 3: record the updated rows' new keys, validate them against the
+	// committed tree, and refresh the primary-key index.
 	for _, rowID := range order {
 		var row []any
 		var err error
@@ -710,6 +781,9 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 			if err != nil {
 				return err
 			}
+		}
+		if err := tw.addUniqueKeys(row, rowID); err != nil {
+			return err
 		}
 		if err := tw.checkUnique(row, rowID); err != nil {
 			return err

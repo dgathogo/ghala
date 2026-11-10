@@ -125,6 +125,38 @@ func BenchmarkDMLInsertManyStatements(b *testing.B) {
 	}
 }
 
+// BenchmarkDMLUpsertManyStatements measures a transaction of many single-row
+// upserts (on conflict do update) into one workspace. The primary-key and
+// unique-key indexes must be refreshed for the rows each statement touched,
+// not rebuilt from every patched row, or the cost grows O(N²).
+func BenchmarkDMLUpsertManyStatements(b *testing.B) {
+	const statements = 1000
+	seed := make([][]any, statements)
+	for i := range statements {
+		seed[i] = []any{int64(i), fmt.Sprintf("n%d", i)}
+	}
+	provider := primaryKeyTable(b, seed)
+
+	stmts := make([]prql.Statement, statements)
+	for i := range statements {
+		stmts[i] = compileDML(b, provider, nil, fmt.Sprintf(
+			`insert t [ { id = %d, name = "u%d" } ] on conflict id do update { name = excluded.name }`,
+			i, i,
+		))
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ws := table.NewWorkspace(nil)
+		exec := NewDMLExecutor(table.StagedProvider(provider, ws))
+		for _, s := range stmts {
+			if _, err := exec.Execute(s); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
 func BenchmarkDMLUpdate(b *testing.B) {
 	cat := setupDMLCatalog(b)
 	stmt := compileDML(b, cat, nil, `from users | filter id == 1 | update { status = "inactive" }`)
