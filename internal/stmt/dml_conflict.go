@@ -123,21 +123,31 @@ func (e *DMLExecutor) findConflict(
 	return nil, nil
 }
 
+// primaryKeyLookup is implemented by views that maintain a merged-state
+// primary-key index (the workspace view), so a transaction of N insert
+// statements does not rescan the accumulated staged rows.
+type primaryKeyLookup interface {
+	LookupPrimaryKey(row []any) (page.RowID, bool, error)
+}
+
 // pkIndex accelerates primary-key collision checks for one insert statement.
-// Committed keys are indexed once (when the batch is large enough to amortize
-// the scan) and in-batch keys are tracked as rows are staged, so a bulk insert
-// is O(rows) rather than O(rows²).
+// The rows visible before the statement are indexed once — by the workspace
+// when it maintains a merged-state index, or by a scan otherwise — and in-batch
+// keys are tracked as rows are staged, so a bulk insert is O(rows) rather than
+// O(rows²).
 type pkIndex struct {
 	view      table.View
 	schema    []string
 	cols      []int
-	committed map[string]page.RowID // nil => look up committed rows by scan
+	lookup    primaryKeyLookup      // merged-state index (workspace view)
+	committed map[string]page.RowID // fallback: committed keys by scan
 	batch     map[string]int        // key -> index in the staged batch
 }
 
 // newPKIndex builds the primary-key index for a view. buildCommitted controls
-// whether committed rows are scanned into a map; a single-row insert skips it
-// and falls back to a scan. It returns nil when the table has no primary key.
+// whether committed rows are scanned into a map when the view does not maintain
+// its own index; a single-row insert skips it and falls back to a scan. It
+// returns nil when the table has no primary key.
 func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
 	metas := view.ColumnMeta()
 	schema := view.Schema()
@@ -151,6 +161,10 @@ func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
 		return nil, nil
 	}
 	pk := &pkIndex{view: view, schema: schema, cols: cols, batch: make(map[string]int)}
+	if lk, ok := view.(primaryKeyLookup); ok {
+		pk.lookup = lk
+		return pk, nil
+	}
 	if !buildCommitted {
 		return pk, nil
 	}
@@ -168,7 +182,7 @@ func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
 		if rerr != nil {
 			return nil, rerr
 		}
-		pk.committed[pkKeyString(row.Values, cols)] = row.RowID
+		pk.committed[table.PrimaryKeyKey(row.Values, cols)] = row.RowID
 	}
 	return pk, nil
 }
@@ -180,12 +194,21 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 		return nil, nil
 	}
 	name, val := describeKey(pk.schema, row, pk.cols)
-	key := pkKeyString(row, pk.cols)
-	if pk.committed != nil {
+	key := table.PrimaryKeyKey(row, pk.cols)
+	switch {
+	case pk.lookup != nil:
+		id, ok, err := pk.lookup.LookupPrimaryKey(row)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+		}
+	case pk.committed != nil:
 		if id, ok := pk.committed[key]; ok {
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
-	} else {
+	default:
 		id, found, err := scanForKeys(pk.view, pk.cols, row)
 		if err != nil {
 			return nil, err
@@ -206,22 +229,7 @@ func (pk *pkIndex) record(row []any, batchIdx int) {
 	if pk == nil {
 		return
 	}
-	pk.batch[pkKeyString(row, pk.cols)] = batchIdx
-}
-
-// pkKeyString encodes a row's primary-key values as a map key. The values are
-// already normalized by ValidateAndConvertValue, so a type-tagged encoding is
-// unambiguous.
-func pkKeyString(row []any, cols []int) string {
-	var sb strings.Builder
-	for _, i := range cols {
-		var v any
-		if i < len(row) {
-			v = row[i]
-		}
-		fmt.Fprintf(&sb, "%T\x00%v\x00", v, v)
-	}
-	return sb.String()
+	pk.batch[table.PrimaryKeyKey(row, pk.cols)] = batchIdx
 }
 
 // describeKey names the primary-key columns and formats the proposed row's key

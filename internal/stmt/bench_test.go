@@ -99,6 +99,32 @@ func BenchmarkDMLInsert(b *testing.B) {
 	}
 }
 
+// BenchmarkDMLInsertManyStatements measures a transaction of many single-row
+// insert statements into one workspace. The primary-key index must be
+// maintained across statements rather than rebuilt per statement, or the cost
+// grows O(N²) in the number of statements.
+func BenchmarkDMLInsertManyStatements(b *testing.B) {
+	const statements = 1000
+	provider := primaryKeyTable(b, nil)
+
+	stmts := make([]prql.Statement, statements)
+	for i := range statements {
+		stmts[i] = compileDML(b, provider, nil,
+			fmt.Sprintf(`insert t [ { id = %d, name = "n%d" } ]`, i, i))
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ws := table.NewWorkspace(nil)
+		exec := NewDMLExecutor(table.StagedProvider(provider, ws))
+		for _, s := range stmts {
+			if _, err := exec.Execute(s); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
 func BenchmarkDMLUpdate(b *testing.B) {
 	cat := setupDMLCatalog(b)
 	stmt := compileDML(b, cat, nil, `from users | filter id == 1 | update { status = "inactive" }`)

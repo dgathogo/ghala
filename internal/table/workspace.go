@@ -189,10 +189,10 @@ func (ws *Workspace) RollbackTo(sp WorkspaceSavepoint) {
 	}
 	ws.undo = ws.undo[:sp.undoLen]
 
-	// The unique-key index is derived state; rebuild it from the restored
-	// staged rows rather than tracking it in the undo log.
+	// The unique-key and primary-key indexes are derived state; rebuild them
+	// from the restored staged rows rather than tracking them in the undo log.
 	for _, tw := range ws.tables {
-		_ = tw.rebuildUniqueKeys() // restoring known-valid state from savepoint
+		_ = tw.rebuildDerivedKeys() // restoring known-valid state from savepoint
 	}
 }
 
@@ -254,6 +254,7 @@ func (ws *Workspace) ViewFor(name string, base View) View {
 			patches:    make(map[page.RowID][]CellUpdate),
 			tentative:  make(map[page.RowID]*stagedInsert),
 			uniqueKeys: make(map[string]map[string]page.RowID),
+			pkCols:     primaryKeyCols(base.ColumnMeta()),
 		}
 		tw.initUniqueKeys()
 		ws.tables[name] = tw
@@ -344,6 +345,17 @@ type tableWorkspace struct {
 	// detection during staging.
 	uniqueKeys map[string]map[string]page.RowID
 
+	// pkCols are the primary-key column indices, derived once from the base
+	// metadata (empty when the table has no primary key).
+	pkCols []int
+	// pkCommitted indexes the committed rows' primary keys, built once on the
+	// first lookup. pkKeys indexes this transaction's staged inserts and
+	// patched committed rows, maintained incrementally. Together they answer
+	// LookupPrimaryKey in O(1) without rescanning the accumulated staged rows,
+	// which would make a transaction of N insert statements O(N²).
+	pkCommitted map[string]page.RowID
+	pkKeys      map[string]page.RowID
+
 	// undoOfApply collects the undo entries the apply produced, so a failed
 	// commit can revert the applied pages.
 	undoOfApply []RowUndo
@@ -362,6 +374,8 @@ func (tw *tableWorkspace) clear() {
 	tw.tentative = make(map[page.RowID]*stagedInsert)
 	tw.liveStaged = 0
 	tw.undoOfApply = nil
+	tw.pkCommitted = nil
+	tw.pkKeys = nil
 	tw.initUniqueKeys()
 }
 
@@ -437,6 +451,19 @@ func (tw *tableWorkspace) rebuildUniqueKeys() error {
 				tw.uniqueKeys[idx.Name][string(k)] = id
 			}
 		}
+	}
+	return nil
+}
+
+// rebuildDerivedKeys re-indexes the staged inserts and patched committed rows
+// for every unique index and for the primary key. It is called after a delete
+// and after a rollback; an update refreshes only the rows it touched.
+func (tw *tableWorkspace) rebuildDerivedKeys() error {
+	if err := tw.rebuildUniqueKeys(); err != nil {
+		return err
+	}
+	if tw.pkCommitted != nil {
+		return tw.rebuildPKKeys()
 	}
 	return nil
 }
@@ -590,6 +617,9 @@ func (ws *Workspace) stageInsert(tw *tableWorkspace, vals []any) (page.RowID, er
 			}
 		}
 	}
+	if tw.pkKeys != nil {
+		tw.pkKeys[PrimaryKeyKey(vals, tw.pkCols)] = id
+	}
 	return id, nil
 }
 
@@ -633,6 +663,22 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		}
 	}
 
+	// A patch that leaves the primary key unchanged keeps the row's existing
+	// index entry, so only a patch that touches a primary-key column needs the
+	// primary-key index rebuilt.
+	pkTouched := false
+	for _, rowID := range order {
+		for _, cu := range grouped[rowID] {
+			if slices.Contains(tw.pkCols, cu.ColIdx) {
+				pkTouched = true
+				break
+			}
+		}
+		if pkTouched {
+			break
+		}
+	}
+
 	// Phase 2: apply candidate updates into the workspace.
 	for _, rowID := range order {
 		group := grouped[rowID]
@@ -652,7 +698,8 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		return err
 	}
 
-	// Phase 3: validate unique constraints against the committed tree.
+	// Phase 3: validate unique constraints against the committed tree, and
+	// refresh the primary-key index for the updated rows.
 	for _, rowID := range order {
 		var row []any
 		var err error
@@ -667,6 +714,12 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		if err := tw.checkUnique(row, rowID); err != nil {
 			return err
 		}
+		if tw.pkKeys != nil && !pkTouched {
+			tw.pkKeys[PrimaryKeyKey(row, tw.pkCols)] = rowID
+		}
+	}
+	if tw.pkKeys != nil && pkTouched {
+		return tw.rebuildPKKeys()
 	}
 	return nil
 }
@@ -698,7 +751,7 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 		tw.deleted[id] = struct{}{}
 		delete(tw.patches, id)
 	}
-	return tw.rebuildUniqueKeys()
+	return tw.rebuildDerivedKeys()
 }
 
 // stageDeleteAll stages the removal of every row: the whole committed state

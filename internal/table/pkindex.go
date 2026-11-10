@@ -1,0 +1,162 @@
+package table
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+)
+
+// PrimaryKeyKey encodes a row's primary-key values (at the given column
+// indices) as a map key. The values are normalized by the statement executor,
+// so a type-tagged encoding is unambiguous. A single-column key is the value's
+// own encoding, which is injective on its own.
+func PrimaryKeyKey(row []any, cols []int) string {
+	if len(cols) == 1 {
+		if s, ok := valueAt(row, cols[0]).(string); ok {
+			return s
+		}
+	}
+	var sb strings.Builder
+	for _, i := range cols {
+		appendKeyValue(&sb, valueAt(row, i))
+	}
+	return sb.String()
+}
+
+// valueAt returns row[i], or nil when the row is shorter than the column index.
+func valueAt(row []any, i int) any {
+	if i < len(row) {
+		return row[i]
+	}
+	return nil
+}
+
+// appendKeyValue writes a type-tagged, length-delimited encoding of v, so a
+// composite key cannot be confused by a value that contains the delimiter.
+func appendKeyValue(sb *strings.Builder, v any) {
+	switch x := v.(type) {
+	case nil:
+		sb.WriteByte('n')
+	case int64:
+		sb.WriteByte('i')
+		sb.WriteString(strconv.FormatInt(x, 10))
+	case float64:
+		sb.WriteByte('f')
+		sb.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
+	case bool:
+		sb.WriteByte('b')
+		if x {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+	case string:
+		sb.WriteByte('s')
+		sb.WriteString(strconv.Itoa(len(x)))
+		sb.WriteByte(':')
+		sb.WriteString(x)
+	case []byte:
+		sb.WriteByte('x')
+		sb.WriteString(strconv.Itoa(len(x)))
+		sb.WriteByte(':')
+		sb.Write(x)
+	default:
+		// Rare key types (temporal, UUID, composite) keep the original
+		// type-and-value encoding; the type tag keeps it unambiguous.
+		sb.WriteByte('?')
+		fmt.Fprintf(sb, "%T\x00%v", v, v)
+	}
+	sb.WriteByte(0)
+}
+
+// primaryKeyCols returns the indices of the primary-key columns.
+func primaryKeyCols(metas []ColumnMeta) []int {
+	var cols []int
+	for i := range metas {
+		if metas[i].IsPrimary {
+			cols = append(cols, i)
+		}
+	}
+	return cols
+}
+
+// LookupPrimaryKey returns the RowID of the merged row whose primary-key
+// columns equal row's values, and whether such a row exists. The first call
+// indexes the committed rows once; later calls are O(1), so a transaction of N
+// insert statements does not rescan the accumulated staged rows.
+func (w *workspaceView) LookupPrimaryKey(row []any) (page.RowID, bool, error) {
+	return w.tw.lookupPrimaryKey(row)
+}
+
+func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) {
+	if len(tw.pkCols) == 0 {
+		return 0, false, nil
+	}
+	if err := tw.ensurePKIndex(); err != nil {
+		return 0, false, err
+	}
+	key := PrimaryKeyKey(row, tw.pkCols)
+	if id, ok := tw.pkKeys[key]; ok {
+		return id, true, nil
+	}
+	// A committed row the transaction patched carries its new key in pkKeys, so
+	// its stale committed key is skipped here; a hidden row is deleted.
+	if id, ok := tw.pkCommitted[key]; ok && !tw.hidden(id) {
+		if _, patched := tw.patches[id]; !patched {
+			return id, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// ensurePKIndex builds the committed primary-key index once and the staged
+// index from the current staged state.
+func (tw *tableWorkspace) ensurePKIndex() error {
+	if tw.pkCommitted != nil {
+		return nil
+	}
+	tw.pkCommitted = make(map[string]page.RowID)
+	iter, err := tw.base.Scan()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		r, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+		tw.pkCommitted[PrimaryKeyKey(r.Values, tw.pkCols)] = r.RowID
+	}
+	return tw.rebuildPKKeys()
+}
+
+// rebuildPKKeys re-indexes the staged inserts and patched committed rows by
+// their current primary-key values.
+func (tw *tableWorkspace) rebuildPKKeys() error {
+	tw.pkKeys = make(map[string]page.RowID)
+	for _, s := range tw.staged {
+		if s.dead {
+			continue
+		}
+		tw.pkKeys[PrimaryKeyKey(s.vals, tw.pkCols)] = s.rowID
+	}
+	for id := range tw.patches {
+		if tw.hidden(id) {
+			continue
+		}
+		cur, err := tw.currentRow(id)
+		if err != nil {
+			return err
+		}
+		tw.pkKeys[PrimaryKeyKey(cur, tw.pkCols)] = id
+	}
+	return nil
+}
