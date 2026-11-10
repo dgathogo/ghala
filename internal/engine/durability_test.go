@@ -37,6 +37,24 @@ func countWALSyncs(t *testing.T) (full, data *atomic.Int64) {
 	return full, data
 }
 
+// TestDurability_String pins the mode names, which match the DSN values.
+func TestDurability_String(t *testing.T) {
+	tests := []struct {
+		d    Durability
+		want string
+	}{
+		{DurabilityProcessCrash, "process-crash"},
+		{DurabilityOSCrash, "os-crash"},
+		{DurabilityPowerLoss, "power-loss"},
+		{Durability(99), "process-crash"},
+	}
+	for _, tt := range tests {
+		if got := tt.d.String(); got != tt.want {
+			t.Errorf("Durability(%d).String() = %q, want %q", tt.d, got, tt.want)
+		}
+	}
+}
+
 // TestDurability_CommitBarrier pins which barrier a commit applies for each
 // mode: none (deferred), the data barrier, or the full barrier.
 func TestDurability_CommitBarrier(t *testing.T) {
