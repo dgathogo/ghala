@@ -247,3 +247,59 @@ func BenchmarkDecodeRow(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkDecodeRowProjected measures the projection pushdown path: a wide row
+// whose unselected columns are walked but not materialized, so a query that
+// reads one column does not pay to decode the rest. BenchmarkDecodeRowWide is
+// its full-decode counterpart over the same schema.
+func BenchmarkDecodeRowProjected(b *testing.B) {
+	schema, rowBytes := wideRowFixture(b)
+	project := make([]bool, len(schema.Columns))
+	project[0] = true
+
+	var dst []any
+	b.ReportAllocs()
+	for b.Loop() {
+		var err error
+		dst, _, err = DecodeRowIntoProjected(dst, rowBytes, schema, project)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkDecodeRowWide decodes every column of the wide fixture, the cost a
+// full scan pays for the same row BenchmarkDecodeRowProjected reads one column
+// of.
+func BenchmarkDecodeRowWide(b *testing.B) {
+	schema, rowBytes := wideRowFixture(b)
+
+	var dst []any
+	b.ReportAllocs()
+	for b.Loop() {
+		var err error
+		dst, _, err = DecodeRowInto(dst, rowBytes, schema)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// wideRowFixture builds a 17-column all-text row, the shape of a wide catalog
+// row, and returns its schema and encoded bytes.
+func wideRowFixture(b *testing.B) (RowSchema, []byte) {
+	b.Helper()
+	cols := make([]TypeID, 17)
+	values := make([]any, 17)
+	for i := range cols {
+		cols[i] = TypeVarchar
+		values[i] = "value-0000-00"
+	}
+	schema := RowSchema{Columns: cols}
+	buf := make([]byte, 512)
+	n, err := EncodeRow(buf, schema, values, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return schema, buf[:n]
+}

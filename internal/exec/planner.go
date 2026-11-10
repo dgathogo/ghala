@@ -39,7 +39,9 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			return nil, err
 		}
 		view = v
-		currentOp = NewTableScanOperator(p.Source, view)
+		scan := NewTableScanOperator(p.Source, view)
+		scan.Project = scanProjection(p, view.Schema())
+		currentOp = scan
 	}
 
 	// Rules-based optimization: check for index scan candidates in filter.
@@ -734,5 +736,279 @@ func maxColumnRefIndex(e prql.Expr) int {
 		return max(maxColumnRefIndex(ex.Start), maxColumnRefIndex(ex.End))
 	default:
 		return -1
+	}
+}
+
+// frameCol is one position of the pipeline frame during projection analysis:
+// the column's name and the base-table column it reads (-1 when the position is
+// a computed value rather than a pass-through of a base column).
+type frameCol struct {
+	name string
+	base int
+}
+
+// scanProjection returns the set of base-table columns a pipeline reads, so the
+// scan decodes only those and leaves the rest nil. It returns nil — meaning
+// "decode everything" — when the projection cannot be proven safe: a join or a
+// set operation introduces columns from another relation, so the base frame no
+// longer accounts for every column reference.
+//
+// The analysis tracks the pipeline frame as a lineage: each position records the
+// base-table column it reads, or -1 for a computed value. A column is projected
+// when an expression reads it or when it survives to the output frame. The
+// lineage is conservative — a value it cannot trace to a single base column is
+// treated as computed — so the projection is always a superset of the columns
+// actually read.
+func scanProjection(p *prql.Pipeline, schema []string) []bool {
+	if p.Source == "" || len(schema) == 0 {
+		return nil
+	}
+	frame := make([]frameCol, len(schema))
+	for i, name := range schema {
+		frame[i] = frameCol{name: name, base: i}
+	}
+	used := make([]bool, len(schema))
+	mark := func(i int) {
+		if i >= 0 && i < len(used) {
+			used[i] = true
+		}
+	}
+	// A `text.search` call reads every text column of the relation implicitly,
+	// so the projection cannot account for its reads; fall back to a full scan.
+	bail := false
+	// markExpr marks the base columns an expression reads, resolving each
+	// reference through the current frame.
+	markExpr := func(e prql.Expr) {
+		collectRefs(e, func(idx int) {
+			if idx >= 0 && idx < len(frame) {
+				mark(frame[idx].base)
+			}
+		})
+		if containsTextSearch(e) {
+			bail = true
+		}
+	}
+
+	for _, t := range p.Transforms {
+		switch tr := t.(type) {
+		case *prql.Join, *prql.SetOp:
+			return nil
+		case *prql.Filter:
+			markExpr(tr.Predicate)
+		case *prql.Select:
+			next := make([]frameCol, len(tr.Fields))
+			for i, f := range tr.Fields {
+				markExpr(f)
+				name := ""
+				if i < len(tr.Names) {
+					name = tr.Names[i]
+				}
+				next[i] = frameCol{name: name, base: lineage(f, frame)}
+			}
+			frame = next
+		case *prql.Derive:
+			for _, a := range tr.Assignments {
+				markExpr(a.Value)
+				frame = bindFrame(frame, a.Name, lineage(a.Value, frame))
+			}
+		case *prql.Sort:
+			for _, f := range tr.Fields {
+				markExpr(f.Expr)
+			}
+		case *prql.Take:
+			markExpr(tr.Start)
+			markExpr(tr.End)
+		case *prql.Aggregate:
+			for _, a := range tr.Assignments {
+				markExpr(a.Value)
+			}
+			frame = computedFrame(tr.Assignments)
+		case *prql.Group:
+			frame = groupFrame(tr, frame, markExpr)
+		case *prql.Window:
+			for _, a := range tr.Assignments {
+				markExpr(a.Value)
+			}
+			for _, f := range tr.Order {
+				markExpr(f.Expr)
+			}
+			frame = append(frame, computedFrame(tr.Assignments)...)
+		}
+	}
+	if bail {
+		return nil
+	}
+
+	// Every column that survives to the output frame must be decoded.
+	for _, fc := range frame {
+		mark(fc.base)
+	}
+	return used
+}
+
+// groupFrame marks a group's key and body expressions and returns the frame the
+// group produces: an aggregate or window body replaces the frame with the keys
+// followed by the body's assignments, while a take body keeps the input frame.
+func groupFrame(g *prql.Group, frame []frameCol, markExpr func(prql.Expr)) []frameCol {
+	keys := make([]frameCol, 0, len(g.Keys))
+	for _, k := range g.Keys {
+		markExpr(k.Value)
+		keys = append(keys, frameCol{name: k.Name, base: lineage(k.Value, frame)})
+	}
+	switch body := g.Body.(type) {
+	case *prql.Aggregate:
+		for _, a := range body.Assignments {
+			markExpr(a.Value)
+		}
+		return append(keys, computedFrame(body.Assignments)...)
+	case *prql.Window:
+		for _, a := range body.Assignments {
+			markExpr(a.Value)
+		}
+		for _, f := range body.Order {
+			markExpr(f.Expr)
+		}
+		// A grouped window keeps the input frame and appends its assignments
+		// (WindowOperator's schema is the child's columns plus the assignments).
+		return append(frame, computedFrame(body.Assignments)...)
+	case *prql.Take:
+		markExpr(body.Start)
+		markExpr(body.End)
+		// `group <keys> (take N)` retains the first N rows of each partition,
+		// preserving the input frame.
+		return frame
+	default:
+		return frame
+	}
+}
+
+// containsTextSearch reports whether the expression contains a `text.search`
+// call, which reads every text column of the relation implicitly.
+func containsTextSearch(e prql.Expr) bool {
+	found := false
+	walkCalls(e, func(c *prql.Call) {
+		if c.Func == "std.text.search" {
+			found = true
+		}
+	})
+	return found
+}
+
+// walkCalls visits every function call in the expression.
+func walkCalls(e prql.Expr, visit func(*prql.Call)) {
+	switch ex := e.(type) {
+	case nil:
+		return
+	case *prql.Call:
+		visit(ex)
+		for _, a := range ex.Args {
+			walkCalls(a.Value, visit)
+		}
+	case *prql.Unary:
+		walkCalls(ex.Expr, visit)
+	case *prql.Binary:
+		walkCalls(ex.Left, visit)
+		walkCalls(ex.Right, visit)
+	case *prql.IsNull:
+		walkCalls(ex.Expr, visit)
+	case *prql.FString:
+		for _, part := range ex.Parts {
+			walkCalls(part.Expr, visit)
+		}
+	case *prql.Array:
+		for _, item := range ex.Items {
+			walkCalls(item, visit)
+		}
+	case *prql.Tuple:
+		for _, f := range ex.Fields {
+			walkCalls(f.Value, visit)
+		}
+	case *prql.Range:
+		walkCalls(ex.Start, visit)
+		walkCalls(ex.End, visit)
+	case *prql.Case:
+		for _, b := range ex.Branches {
+			walkCalls(b.Condition, visit)
+			walkCalls(b.Value, visit)
+		}
+	}
+}
+
+// lineage returns the base-table column a projection expression reads, or -1
+// when the expression is not a bare column reference.
+func lineage(e prql.Expr, frame []frameCol) int {
+	ref, ok := e.(*prql.ColumnRef)
+	if !ok || ref.Index < 0 || ref.Index >= len(frame) {
+		return -1
+	}
+	return frame[ref.Index].base
+}
+
+// bindFrame re-binds the frame position named name to base, or appends it,
+// mirroring the planner's name-based derive binding.
+func bindFrame(frame []frameCol, name string, base int) []frameCol {
+	for i := range frame {
+		if strings.EqualFold(frame[i].name, name) {
+			frame[i] = frameCol{name: name, base: base}
+			return frame
+		}
+	}
+	return append(frame, frameCol{name: name, base: base})
+}
+
+// computedFrame returns the frame columns an aggregate or window appends: one
+// computed position per assignment.
+func computedFrame(assigns []prql.Assignment) []frameCol {
+	out := make([]frameCol, len(assigns))
+	for i, a := range assigns {
+		out[i] = frameCol{name: a.Name, base: -1}
+	}
+	return out
+}
+
+// collectRefs visits every column reference in the expression, reporting each
+// reference's frame index. A whole-row reference reports the contiguous run of
+// positions it names.
+func collectRefs(e prql.Expr, visit func(int)) {
+	switch ex := e.(type) {
+	case nil:
+		return
+	case *prql.ColumnRef:
+		visit(ex.Index)
+	case *prql.RowRef:
+		for i := range ex.Names {
+			visit(ex.Offset + i)
+		}
+	case *prql.Unary:
+		collectRefs(ex.Expr, visit)
+	case *prql.Binary:
+		collectRefs(ex.Left, visit)
+		collectRefs(ex.Right, visit)
+	case *prql.IsNull:
+		collectRefs(ex.Expr, visit)
+	case *prql.Call:
+		for _, a := range ex.Args {
+			collectRefs(a.Value, visit)
+		}
+	case *prql.FString:
+		for _, part := range ex.Parts {
+			collectRefs(part.Expr, visit)
+		}
+	case *prql.Array:
+		for _, item := range ex.Items {
+			collectRefs(item, visit)
+		}
+	case *prql.Tuple:
+		for _, f := range ex.Fields {
+			collectRefs(f.Value, visit)
+		}
+	case *prql.Range:
+		collectRefs(ex.Start, visit)
+		collectRefs(ex.End, visit)
+	case *prql.Case:
+		for _, b := range ex.Branches {
+			collectRefs(b.Condition, visit)
+			collectRefs(b.Value, visit)
+		}
 	}
 }

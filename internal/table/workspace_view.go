@@ -43,14 +43,27 @@ func (w *workspaceView) IndexTree(name string) *index.Tree { return w.tw.base.In
 // rows in physical order (with staged patches applied, staged deletes
 // removed), then staged inserts in stage order.
 func (w *workspaceView) Scan() (RowIterator, error) {
-	base, err := w.tw.base.Scan()
+	return w.ScanProjected(nil)
+}
+
+// ScanProjected is Scan with projection pushdown: the merged rows decode only
+// the selected columns, and the staged rows are projected to match. A projection
+// the base table cannot apply (a nil or mismatched projection, or a table with
+// composite columns) is dropped, so the staged rows are never projected while
+// the committed rows decode every column.
+func (w *workspaceView) ScanProjected(project []bool) (RowIterator, error) {
+	if !projectable(project, w.tw.base.ColumnMeta()) {
+		project = nil
+	}
+	base, err := w.tw.base.ScanProjected(project)
 	if err != nil {
 		return nil, err
 	}
 	return &mergedIterator{
-		base: base,
-		tw:   w.tw,
-		meta: w.tw.base.ColumnMeta(),
+		base:    base,
+		tw:      w.tw,
+		meta:    w.tw.base.ColumnMeta(),
+		project: project,
 	}, nil
 }
 
@@ -315,6 +328,7 @@ type mergedIterator struct {
 	base      RowIterator
 	tw        *tableWorkspace
 	meta      []ColumnMeta
+	project   []bool
 	baseDone  bool
 	stagedIdx int
 }
@@ -349,9 +363,24 @@ func (it *mergedIterator) Next() (Row, error) {
 		// The copy is deliberate: s.vals is handed to Apply verbatim at commit,
 		// so a caller retaining or mutating the returned row would corrupt the
 		// staged state. Revisit only with profile evidence.
-		return Row{RowID: s.rowID, Values: append([]any(nil), s.vals...)}, nil
+		return Row{RowID: s.rowID, Values: projectRow(append([]any(nil), s.vals...), it.project)}, nil
 	}
 	return Row{}, io.EOF
+}
+
+// projectRow nils the columns a projection does not select, so a projected
+// scan's staged rows match its committed rows. A nil project leaves the row
+// unchanged.
+func projectRow(row []any, project []bool) []any {
+	if project == nil {
+		return row
+	}
+	for i := range row {
+		if i < len(project) && !project[i] {
+			row[i] = nil
+		}
+	}
+	return row
 }
 
 // Close releases the base iterator (and with it the base scan's read lock).

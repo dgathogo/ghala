@@ -12,9 +12,11 @@ import (
 
 // TableScanOperator sequentially scans rows from a table. Physical tables are
 // scanned through their heap chain in the buffer pool; virtual tables iterate
-// their in-memory rows.
+// their in-memory rows. Project, when set, is a projection pushdown: the scan
+// decodes only the selected columns and leaves the rest nil.
 type TableScanOperator struct {
 	TableName string
+	Project   []bool
 	table     table.View
 	iter      table.RowIterator
 }
@@ -38,7 +40,7 @@ func (op *TableScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
-	iter, err := op.table.Scan()
+	iter, err := op.table.ScanProjected(op.Project)
 	if err != nil {
 		return err
 	}

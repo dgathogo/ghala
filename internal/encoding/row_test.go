@@ -3,6 +3,7 @@ package encoding
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -391,6 +392,93 @@ func TestDecodeRowInto(t *testing.T) {
 			t.Errorf("value %d = %v, want %v", i, grown[i], got[i])
 		}
 	}
+}
+
+// TestDecodeRowIntoProjected pins the projection contract: only the selected
+// columns are materialized, every other column is nil, and the full row is still
+// walked so trailing-byte and truncation corruption is still detected.
+func TestDecodeRowIntoProjected(t *testing.T) {
+	schema := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar, TypeBoolean, TypeInt, TypeBlob}}
+	values := []any{int64(1), "Alice in Wonderland", true, int64(95110), []byte{0xde, 0xad}}
+	buf := make([]byte, 256)
+	n, err := EncodeRow(buf, schema, values, nil)
+	if err != nil {
+		t.Fatalf("EncodeRow: %v", err)
+	}
+	rowBytes := buf[:n]
+
+	t.Run("subset", func(t *testing.T) {
+		got, _, err := DecodeRowIntoProjected(nil, rowBytes, schema, []bool{false, true, false, false, true})
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected: %v", err)
+		}
+		if len(got) != len(schema.Columns) {
+			t.Fatalf("decoded %d values, want %d", len(got), len(schema.Columns))
+		}
+		if got[0] != nil || got[2] != nil || got[3] != nil {
+			t.Errorf("unprojected columns not nil: %v", got)
+		}
+		if got[1] != "Alice in Wonderland" {
+			t.Errorf("col 1 = %v, want the string", got[1])
+		}
+		if b, ok := got[4].([]byte); !ok || !bytes.Equal(b, []byte{0xde, 0xad}) {
+			t.Errorf("col 4 = %v, want the blob", got[4])
+		}
+	})
+
+	t.Run("none", func(t *testing.T) {
+		got, _, err := DecodeRowIntoProjected(nil, rowBytes, schema, make([]bool, len(schema.Columns)))
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected: %v", err)
+		}
+		for i, v := range got {
+			if v != nil {
+				t.Errorf("col %d = %v, want nil", i, v)
+			}
+		}
+	})
+
+	t.Run("all", func(t *testing.T) {
+		got, _, err := DecodeRowIntoProjected(nil, rowBytes, schema, []bool{true, true, true, true, true})
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected: %v", err)
+		}
+		want, _, _ := DecodeRowInto(nil, rowBytes, schema)
+		for i := range want {
+			if !reflect.DeepEqual(got[i], want[i]) {
+				t.Errorf("col %d = %v, want %v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("nil project decodes all", func(t *testing.T) {
+		got, _, err := DecodeRowIntoProjected(nil, rowBytes, schema, nil)
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected: %v", err)
+		}
+		if got[1] != "Alice in Wonderland" {
+			t.Errorf("col 1 = %v, want the string", got[1])
+		}
+	})
+
+	t.Run("trailing bytes still detected", func(t *testing.T) {
+		torn := append(append([]byte(nil), rowBytes...), 0x00)
+		_, _, err := DecodeRowIntoProjected(nil, torn, schema, []bool{false, true, false, false, false})
+		if !errors.Is(err, ErrCorruptedRow) {
+			t.Errorf("expected ErrCorruptedRow, got %v", err)
+		}
+	})
+
+	t.Run("truncated skipped column still detected", func(t *testing.T) {
+		// Project only column 0; the truncated blob is skipped, and the skip
+		// path must still bounds-check it.
+		_, _, err := DecodeRowIntoProjected(
+			nil, rowBytes[:len(rowBytes)-1], schema, []bool{true, false, false, false, false},
+		)
+		if !errors.Is(err, ErrCorruptedRow) {
+			t.Errorf("expected ErrCorruptedRow, got %v", err)
+		}
+	})
 }
 
 // TestEncodeRowUnbounded pins the overflow-row encoder: it sizes a buffer to the

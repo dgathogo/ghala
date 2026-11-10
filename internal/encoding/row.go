@@ -375,6 +375,35 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 // it has the capacity, so a hot caller can decode row after row without
 // allocating a fresh values slice. The returned slice aliases dst.
 func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, parentNulls []bool, err error) {
+	return decodeRowInto(dst, src, schema, nil)
+}
+
+// DecodeRowIntoProjected is DecodeRowInto restricted to a projection: only the
+// columns whose project[i] is true are materialized, and every other column is
+// left nil. The whole row is still walked, so the trailing-bytes check and the
+// bounds checks hold exactly as in a full decode; only the materialization of
+// unselected values is skipped. A nil project decodes every column.
+//
+// project must have len == len(schema.Columns). The skip path bounds-checks an
+// unselected value but does not validate its contents (a boolean byte or a
+// UTF-8 string), since the value is never materialized.
+func DecodeRowIntoProjected(
+	dst []any,
+	src []byte,
+	schema RowSchema,
+	project []bool,
+) (values []any, parentNulls []bool, err error) {
+	return decodeRowInto(dst, src, schema, project)
+}
+
+// decodeRowInto is the shared body of DecodeRowInto and DecodeRowIntoProjected.
+// A nil project decodes every column.
+func decodeRowInto(
+	dst []any,
+	src []byte,
+	schema RowSchema,
+	project []bool,
+) (values []any, parentNulls []bool, err error) {
 	if len(src) < 4 {
 		return nil, nil, ErrCorruptedRow
 	}
@@ -431,6 +460,17 @@ func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, paren
 
 		if off >= len(src) {
 			return nil, nil, ErrCorruptedRow
+		}
+
+		// An unselected column is walked, not materialized: advance past its
+		// encoded bytes so the trailing-bytes check still holds.
+		if project != nil && i < len(project) && !project[i] {
+			next, err := skipValue(src, off, expectedType)
+			if err != nil {
+				return nil, nil, err
+			}
+			off = next
+			continue
 		}
 
 		switch expectedType {
@@ -573,6 +613,64 @@ func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, paren
 	}
 
 	return values, parentNulls, nil
+}
+
+// skipValue advances off past the encoded value of the given type without
+// materializing it, bounds-checking exactly as the decode path does. It backs
+// the projected decode: an unselected column is walked, not decoded.
+func skipValue(src []byte, off int, t TypeID) (int, error) {
+	switch t {
+	case TypeInt:
+		if len(src)-off < IntSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + IntSize, nil
+	case TypeBoolean:
+		if len(src)-off < BooleanSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + BooleanSize, nil
+	case TypeDouble:
+		if len(src)-off < DoubleSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + DoubleSize, nil
+	case TypeUUID:
+		if len(src)-off < UUIDSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + UUIDSize, nil
+	case TypeTimestampTZ:
+		if len(src)-off < TimestampTZSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + TimestampTZSize, nil
+	case TypeDate:
+		if len(src)-off < DateSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + DateSize, nil
+	case TypeTime:
+		if len(src)-off < TimeOfDaySize {
+			return 0, ErrCorruptedRow
+		}
+		return off + TimeOfDaySize, nil
+	case TypeVarchar, TypeBlob, TypeJSONB:
+		if len(src)-off < 2 {
+			return 0, ErrCorruptedRow
+		}
+		length := int(binary.LittleEndian.Uint16(src[off : off+2]))
+		if len(src)-off < 2+length {
+			return 0, ErrCorruptedRow
+		}
+		return off + 2 + length, nil
+	default:
+		// Enum column: two bytes carrying the declared member value.
+		if len(src)-off < EnumSize {
+			return 0, ErrCorruptedRow
+		}
+		return off + EnumSize, nil
+	}
 }
 
 func toInt64(v any) (int64, bool) {

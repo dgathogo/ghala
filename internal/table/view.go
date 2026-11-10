@@ -36,6 +36,12 @@ type View interface {
 
 	// Scan returns an iterator over the table's rows in physical order.
 	Scan() (RowIterator, error)
+	// ScanProjected is Scan with projection pushdown: the iterator decodes only
+	// the columns selected by project (len == len(ColumnMeta)), leaving every
+	// other column nil. A nil project, a length mismatch, or a table whose
+	// logical columns do not map one-to-one to physical leaves falls back to a
+	// full Scan.
+	ScanProjected(project []bool) (RowIterator, error)
 	// RowAt decodes the row at the given physical RowID.
 	RowAt(id page.RowID) ([]any, error)
 	// RowCount returns the number of live rows.

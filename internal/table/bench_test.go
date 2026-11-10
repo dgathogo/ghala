@@ -228,6 +228,38 @@ func BenchmarkScan(b *testing.B) {
 	}
 }
 
+// BenchmarkScanProjected measures the projection-pushdown read path: the same
+// heap-chain scan, decoding only the selected column. The gap against
+// BenchmarkScan is the cost of decoding the unselected columns.
+func BenchmarkScanProjected(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			seedRows(b, tbl, n)
+			project := []bool{true, false}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				iter, err := tbl.ScanProjected(project)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					_, err := iter.Next()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				_ = iter.Close()
+			}
+			b.ReportMetric(float64(n*b.N)/b.Elapsed().Seconds(), "rows/sec")
+		})
+	}
+}
+
 // BenchmarkWorkspace_UpdateStatements measures a transaction of many single-row
 // update statements into one workspace. The unique-key index must be refreshed
 // for the rows each statement touched, not rebuilt from every patched row, or

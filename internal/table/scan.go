@@ -38,7 +38,41 @@ func (t *Table) Scan() (RowIterator, error) {
 	if t.virtual {
 		return &sliceIterator{rows: t.virtualRows}, nil
 	}
-	return t.newCursorWithReadLock()
+	return t.newCursorProjected(nil)
+}
+
+// ScanProjected returns an iterator over the table's rows that decodes only the
+// columns selected by project (len == len(ColumnMeta)); every unselected column
+// is nil. It is Scan with projection pushdown: a query that reads a few columns
+// of a wide row avoids decoding the rest. A nil project, a length mismatch, a
+// virtual table, or a table with composite columns (whose logical columns do not
+// map one-to-one to physical leaves) falls back to a full Scan.
+func (t *Table) ScanProjected(project []bool) (RowIterator, error) {
+	if !projectable(project, t.columnMeta) {
+		return t.Scan()
+	}
+	if t.virtual {
+		return &sliceIterator{rows: t.virtualRows}, nil
+	}
+	return t.newCursorProjected(project)
+}
+
+// projectable reports whether a projection can be applied to a table with the
+// given column metadata: it must be non-nil, match the column count, and the
+// table must have no composite columns, whose logical columns do not map
+// one-to-one to physical leaves. It is the single decision the physical scan and
+// the workspace view share, so a projected merged scan never projects its staged
+// rows while its base rows decode every column.
+func projectable(project []bool, meta []ColumnMeta) bool {
+	if project == nil || len(project) != len(meta) {
+		return false
+	}
+	for _, cm := range meta {
+		if len(cm.CompositeFields) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // scanLocked is Scan without acquiring the table lock; the caller must hold the
@@ -91,7 +125,8 @@ type Cursor struct {
 	sp       *page.SlottedPage // wrapped over the pinned frame's bytes
 	release  func()            // releases the scan's read lock; nil when lockHeld
 	released sync.Once
-	leafBuf  []any // reused leaf-value slice for decodePayload (one per cursor)
+	leafBuf  []any  // reused leaf-value slice for decodePayload (one per cursor)
+	project  []bool // columns to decode; nil decodes every column
 }
 
 // NewCursor returns a cursor over the table's heap chain. The cursor holds
@@ -107,11 +142,18 @@ func (t *Table) NewCursor() (*Cursor, error) {
 // newCursorWithReadLock acquires the table read lock and returns a cursor that
 // owns it: the lock is released when the cursor is exhausted or closed.
 func (t *Table) newCursorWithReadLock() (*Cursor, error) {
+	return t.newCursorProjected(nil)
+}
+
+// newCursorProjected is newCursorWithReadLock with a column projection: the
+// cursor decodes only the selected columns. A nil project decodes every column.
+func (t *Table) newCursorProjected(project []bool) (*Cursor, error) {
 	if t.pool == nil {
 		return nil, ErrNoPool
 	}
 	t.ReadLock()
 	cur := t.newCursorLocked()
+	cur.project = project
 	cur.release = t.ReadUnlock
 	return cur, nil
 }
@@ -183,7 +225,7 @@ func (c *Cursor) Next() (Row, error) {
 			}
 			return Row{}, err
 		}
-		leafValues, parentNulls, err := c.tbl.decodeLeaves(c.leafBuf, payload, c.schema)
+		leafValues, parentNulls, err := c.tbl.decodeLeavesProjected(c.leafBuf, payload, c.schema, c.project)
 		if err != nil {
 			return Row{}, err
 		}
@@ -382,11 +424,23 @@ func (t *Table) decodePayload(payload []byte, schema encoding.RowSchema) ([]any,
 // cursor) threads the returned slice back in on the next row, so a scan does not
 // allocate one values slice per row.
 func (t *Table) decodeLeaves(leafBuf []any, payload []byte, schema encoding.RowSchema) ([]any, []bool, error) {
+	return t.decodeLeavesProjected(leafBuf, payload, schema, nil)
+}
+
+// decodeLeavesProjected is decodeLeaves restricted to a projection: only the
+// selected columns are materialized, the rest are nil. A nil project decodes
+// every column.
+func (t *Table) decodeLeavesProjected(
+	leafBuf []any,
+	payload []byte,
+	schema encoding.RowSchema,
+	project []bool,
+) ([]any, []bool, error) {
 	full, err := t.loadPayload(payload)
 	if err != nil {
 		return nil, nil, err
 	}
-	return encoding.DecodeRowInto(leafBuf, full, schema)
+	return encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
 }
 
 // assembleRow maps decoded physical leaves back to logical columns, reassembling
