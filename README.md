@@ -52,7 +52,7 @@ pinned by tests.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`) and CSV bulk-load into a table (`create table … from_csv` / `from_text format:csv`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
-* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe.
+* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
 
 ---
@@ -341,6 +341,11 @@ create index idx_user_zip on users { location.zip }
 
 # Multi-column index (composite key); `unique` enforces the tuple
 create unique index idx_playlist_pos on playlist_items { playlist_id, position }
+
+# Full-text (trigram) index: `col ~ "needle"` resolves through it
+# case-insensitively (substring, not token). A text index may span several text
+# columns; `~` on any of them uses the same index.
+create text index idx_stations_text on stations { name, genre }
 
 # Idempotent DDL: `if not exists` makes a re-run a no-op
 create table if not exists stations { id = int primary_key, name = text }
