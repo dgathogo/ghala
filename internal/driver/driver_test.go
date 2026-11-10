@@ -763,6 +763,15 @@ func TestDriver_Returning(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
+
+	// Exec on a returning statement executes it and discards the rows.
+	res, err := db.Exec(`insert users [ { id: 4, name: "d" } ] returning { id }`)
+	if err != nil {
+		t.Fatalf("exec returning error: %v", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("exec returning RowsAffected = %d, want 1", n)
+	}
 }
 
 // scanIDName drains a two-column (id, name) result set.
