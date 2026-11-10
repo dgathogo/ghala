@@ -235,6 +235,10 @@ from stations | derive { slug = name | text.lower | text.replace " " "-" }
 from stations | filter (text.search "jazz") | select { id, name }
 from stations | filter ((text.search "jazz") && country == "US") | select { id }
 
+#    A hand-written `col ~ n or col ~ n` disjunction over the same needle
+#    collapses into one cross-column search when a text index covers the columns.
+from stations | filter (name ~ "jazz" || genre ~ "jazz") | select { id }
+
 # 9. Date functions: the whole `date.*` module is available
 from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
 from events | derive { age_days = date.diff day created_at date.now }
