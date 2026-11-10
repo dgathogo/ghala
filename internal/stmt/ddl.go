@@ -459,13 +459,6 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return fmt.Errorf("%w: index %q names no columns", exec.ErrInvalidOperation, stmt.Name)
 	}
 	if stmt.Text {
-		if len(stmt.Columns) != 1 {
-			return fmt.Errorf(
-				"%w: text index %q must name exactly one column",
-				exec.ErrInvalidOperation,
-				stmt.Name,
-			)
-		}
 		if stmt.Unique {
 			return fmt.Errorf(
 				"%w: text index %q cannot be unique",
@@ -473,13 +466,26 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				stmt.Name,
 			)
 		}
-		if !e.textIndexColumnIsText(tbl.TableID, stmt.Columns[0]) {
+		// The key layout tags each trigram with its column's ordinal in a single
+		// byte, so the column list must fit.
+		if len(stmt.Columns) > maxTextIndexColumns {
 			return fmt.Errorf(
-				"%w: text index %q column %q is not a text column",
+				"%w: text index %q names %d columns, the maximum is %d",
 				exec.ErrInvalidOperation,
 				stmt.Name,
-				stmt.Columns[0],
+				len(stmt.Columns),
+				maxTextIndexColumns,
 			)
+		}
+		for _, col := range stmt.Columns {
+			if !e.textIndexColumnIsText(tbl.TableID, col) {
+				return fmt.Errorf(
+					"%w: text index %q column %q is not a text column",
+					exec.ErrInvalidOperation,
+					stmt.Name,
+					col,
+				)
+			}
 		}
 	}
 
@@ -653,6 +659,10 @@ func (e *DDLExecutor) frameTreePages(tree *index.Tree) error {
 	tree.ClearDirty()
 	return nil
 }
+
+// maxTextIndexColumns bounds a full-text index's column list: the trigram key
+// tags each entry with its column's ordinal in a single byte.
+const maxTextIndexColumns = 255
 
 // textIndexColumnIsText reports whether the named column of the table is a text
 // (varchar) column, the only kind a full-text index can serve.

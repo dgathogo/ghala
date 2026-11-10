@@ -147,8 +147,9 @@ func TestTextIndex_RejectsInvalid(t *testing.T) {
 	if _, err := db.Exec(ctx, `create table t { id = int, body = text, n = int }`); err != nil {
 		t.Fatalf("create: %v", err)
 	}
+	// A non-text column in the list is rejected, even alongside a text column.
 	if _, err := db.Exec(ctx, `create text index idx_multi on t { body, n }`); err == nil {
-		t.Fatal("text index over two columns was accepted")
+		t.Fatal("text index over a non-text column was accepted")
 	}
 	if _, err := db.Exec(ctx, `create text index idx_int on t { n }`); err == nil {
 		t.Fatal("text index over an int column was accepted")
@@ -156,6 +157,77 @@ func TestTextIndex_RejectsInvalid(t *testing.T) {
 	if _, err := db.Exec(ctx, `create unique text index idx_u on t { body }`); err == nil {
 		t.Fatal("unique text index was accepted")
 	}
+}
+
+// Contract: a multi-column text index serves `~` on any of its columns, and a
+// query on one column never matches a sibling column's text.
+func TestTextIndex_MultiColumn_E2E(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "multitext.zdb"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table stations { id = int primary_key, name = text, genre = text }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert stations [
+		{ id: 1, name: "Jazz FM", genre: "news" },
+		{ id: 2, name: "Rock Radio", genre: "smooth jazz" },
+		{ id: 3, name: "Talk Radio", genre: "jazz and blues" }
+	]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create text index idx_text on stations { name, genre }`); err != nil {
+		t.Fatalf("create text index: %v", err)
+	}
+
+	// The planner resolves `~` on either column through the same index.
+	plan := explainText(t, ctx, db, `explain from stations | filter genre ~ "jazz"`)
+	if !strings.Contains(plan, "TextScan") {
+		t.Fatalf("explain did not use the text index:\n%s", plan)
+	}
+
+	// name ~ "jazz" matches only row 1 (its name); rows 2 and 3 have jazz in genre.
+	assertIDs(t, ctx, db, `from stations | filter name ~ "jazz" | sort { id } | select { id }`,
+		[]int64{1})
+	assertIDs(t, ctx, db, `from stations | filter genre ~ "jazz" | sort { id } | select { id }`,
+		[]int64{2, 3})
+	// A needle in neither column matches nothing.
+	assertIDs(t, ctx, db, `from stations | filter name ~ "blues" | sort { id } | select { id }`, nil)
+}
+
+// Contract: a value predicate on a text-indexed column must not be routed to
+// the trigram index (whose keys are trigrams, not values); it resolves through
+// a scan and returns the right rows.
+func TestTextIndex_ValuePredicateNotRoutedToTextIndex(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "valuepred.zdb"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table stations { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert stations [ { id: 1, name: "Jazz FM" }, { id: 2, name: "Rock" } ]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create text index idx_name on stations { name }`); err != nil {
+		t.Fatalf("create text index: %v", err)
+	}
+
+	// The plan must not route an equality predicate to the trigram index.
+	plan := explainText(t, ctx, db, `explain from stations | filter name == "Jazz FM"`)
+	if strings.Contains(plan, "idx_name") {
+		t.Fatalf("value predicate routed to the text index:\n%s", plan)
+	}
+	assertIDs(t, ctx, db, `from stations | filter name == "Jazz FM" | sort { id } | select { id }`,
+		[]int64{1})
+	assertIDs(t, ctx, db, `from stations | filter name == "Rock" | sort { id } | select { id }`,
+		[]int64{2})
 }
 
 func explainText(t *testing.T, ctx context.Context, db *Database, query string) string {
