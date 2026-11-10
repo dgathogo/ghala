@@ -11,32 +11,42 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-// TextSearchOperator resolves a `text.search "needle"` predicate: it matches a
-// row when any text column contains the needle, case-insensitively (substring).
-// When a full-text index covers every text column of the relation, the operator
-// unions the per-column candidate sets and re-verifies each candidate; otherwise
-// it scans. The result is identical either way.
+// TextSearchOperator resolves a cross-column substring search: it matches a row
+// when any of the named columns contains the needle, case-insensitively. It
+// backs both `text.search "needle"` (every text column) and a collapsed
+// `c1 ~ n or c2 ~ n or …` disjunction (the disjunction's columns). When a
+// full-text index covers the columns, the operator unions their per-column
+// candidate sets and re-verifies each candidate; otherwise it scans. The result
+// is identical either way.
 type TextSearchOperator struct {
 	TableName string
-	// IndexName is the covering full-text index, or "" to scan.
+	// IndexName is a full-text index covering Columns, or "" to scan.
 	IndexName string
+	// Columns are the searched columns: a row matches when any contains the
+	// needle.
+	Columns []string
 	// Needle is the lowercased substring to match.
 	Needle string
 	table  table.View
 
+	colIdx   []int
 	matching []*Tuple
 	cursor   int
 }
 
-// NewTextSearchOperator creates a TextSearchOperator for a lowercased needle.
-// indexName is the covering full-text index, or "" to scan.
+// NewTextSearchOperator creates a TextSearchOperator for a lowercased needle
+// over the named columns. indexName is a full-text index covering them, or ""
+// to scan.
 func NewTextSearchOperator(
-	tableName, indexName, needle string,
+	tableName, indexName string,
+	columns []string,
+	needle string,
 	tbl table.View,
 ) *TextSearchOperator {
 	return &TextSearchOperator{
 		TableName: tableName,
 		IndexName: indexName,
+		Columns:   columns,
 		Needle:    needle,
 		table:     tbl,
 	}
@@ -51,6 +61,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
+	op.colIdx = op.resolveColumns()
 
 	trigrams := table.TextTrigrams(op.Needle)
 	if op.IndexName == "" || len(trigrams) == 0 {
@@ -62,10 +73,14 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 		return op.scanFallback(ctx)
 	}
 
-	// Union the per-column candidate sets: a row is a candidate when any indexed
+	// Union the per-column candidate sets: a row is a candidate when any searched
 	// column contains every needle trigram.
 	candidates := make(map[page.RowID]struct{})
-	for ordinal := range idx.Columns {
+	for _, col := range op.Columns {
+		ordinal, ok := indexOrdinal(idx.Columns, col)
+		if !ok {
+			continue
+		}
 		colSet, err := op.columnCandidates(tree, ordinal, trigrams)
 		if err != nil {
 			return err
@@ -77,7 +92,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
 	if ov, ok := op.table.(table.IndexOverlay); ok {
-		for _, col := range idx.Columns {
+		for _, col := range op.Columns {
 			staged, err := ov.StagedTextCandidates(op.IndexName, col, op.Needle)
 			if err != nil {
 				return err
@@ -166,16 +181,34 @@ func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
 	return nil
 }
 
-// verify reports whether any text column of the tuple contains the needle,
+// verify reports whether any searched column of the tuple contains the needle,
 // case-insensitively. Only varchar columns decode to a Go string, so a
 // string-valued cell identifies a text column.
 func (op *TextSearchOperator) verify(tup *Tuple) bool {
-	for _, v := range tup.Values {
-		if s, ok := v.(string); ok && strings.Contains(strings.ToLower(s), op.Needle) {
+	for _, i := range op.colIdx {
+		if i < 0 || i >= len(tup.Values) {
+			continue
+		}
+		if s, ok := tup.Values[i].(string); ok && strings.Contains(strings.ToLower(s), op.Needle) {
 			return true
 		}
 	}
 	return false
+}
+
+// resolveColumns maps the searched column names to their positions in a row.
+func (op *TextSearchOperator) resolveColumns() []int {
+	schema := op.table.Schema()
+	idx := make([]int, 0, len(op.Columns))
+	for _, name := range op.Columns {
+		for i, s := range schema {
+			if strings.EqualFold(s, name) {
+				idx = append(idx, i)
+				break
+			}
+		}
+	}
+	return idx
 }
 
 func (op *TextSearchOperator) Next(ctx context.Context) (*Tuple, error) {
@@ -210,4 +243,14 @@ func findIndexMeta(view table.View, name string) (table.IndexMeta, bool) {
 		}
 	}
 	return table.IndexMeta{}, false
+}
+
+// indexOrdinal returns the position of column within an index's column list.
+func indexOrdinal(columns []string, column string) (int, bool) {
+	for i, c := range columns {
+		if strings.EqualFold(c, column) {
+			return i, true
+		}
+	}
+	return 0, false
 }

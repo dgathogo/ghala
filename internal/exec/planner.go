@@ -386,6 +386,9 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 	if !ok {
 		return nil, 0, false
 	}
+	if bin.Op == token.TokenOr {
+		return textSearchDisjunction(source, bin, view, params)
+	}
 	ref, ok := bin.Left.(*prql.ColumnRef)
 	if !ok {
 		return nil, 0, false
@@ -489,20 +492,64 @@ func textSearchCall(source string, call *prql.Call, view table.View, params []an
 	if !ok {
 		return nil, 0, false
 	}
-	op := NewTextSearchOperator(source, coveringTextIndex(view), strings.ToLower(needle), view)
+	cols := textColumnNames(view)
+	op := NewTextSearchOperator(source, coveringTextIndexFor(view, cols), cols, strings.ToLower(needle), view)
 	return op, 1, true
 }
 
-// coveringTextIndex returns the name of a full-text index that indexes every
-// text (varchar) column of the relation, or "" when none does. A partial index
-// cannot serve a cross-column search: it would miss the uncovered columns.
-func coveringTextIndex(view table.View) string {
-	textCols := textColumnNames(view)
-	if len(textCols) == 0 {
+// textSearchDisjunction recognizes a `c1 ~ n or c2 ~ n or …` disjunction whose
+// disjuncts all test the same constant needle against a column, and collapses it
+// into one cross-column text search when a full-text index covers every column.
+// A disjunction with any other shape, a differing needle, or no covering index
+// is left to the filter's scan.
+func textSearchDisjunction(source string, e prql.Expr, view table.View, params []any) (Operator, int, bool) {
+	disjuncts := flattenOr(e)
+	if len(disjuncts) < 2 {
+		return nil, 0, false
+	}
+	cols := make([]string, 0, len(disjuncts))
+	needle := ""
+	for i, d := range disjuncts {
+		bin, ok := d.(*prql.Binary)
+		if !ok || bin.Op != token.TokenTilde {
+			return nil, 0, false
+		}
+		ref, ok := bin.Left.(*prql.ColumnRef)
+		if !ok || len(ref.Path) != 0 {
+			return nil, 0, false
+		}
+		val, err := Eval(bin.Right, &EvalContext{Params: params})
+		if err != nil {
+			return nil, 0, false
+		}
+		s, ok := val.(string)
+		if !ok {
+			return nil, 0, false
+		}
+		if i == 0 {
+			needle = strings.ToLower(s)
+		} else if strings.ToLower(s) != needle {
+			return nil, 0, false
+		}
+		cols = append(cols, ref.Name)
+	}
+	indexName := coveringTextIndexFor(view, cols)
+	if indexName == "" {
+		return nil, 0, false
+	}
+	op := NewTextSearchOperator(source, indexName, cols, needle, view)
+	return op, 1, true
+}
+
+// coveringTextIndexFor returns the name of a full-text index that indexes every
+// column in cols, or "" when none does. A partial index cannot serve the search:
+// it would miss the uncovered columns.
+func coveringTextIndexFor(view table.View, cols []string) string {
+	if len(cols) == 0 {
 		return ""
 	}
 	for _, idx := range view.Indexes() {
-		if idx.IsText && coversColumns(idx.Columns, textCols) {
+		if idx.IsText && coversColumns(idx.Columns, cols) {
 			return idx.Name
 		}
 	}
@@ -543,6 +590,15 @@ func coversColumns(cols, want []string) bool {
 func flattenAnd(e prql.Expr) []prql.Expr {
 	if bin, ok := e.(*prql.Binary); ok && bin.Op == token.TokenAnd {
 		return append(flattenAnd(bin.Left), flattenAnd(bin.Right)...)
+	}
+	return []prql.Expr{e}
+}
+
+// flattenOr splits a disjunction chain into its disjuncts; any other expression
+// is a single disjunct.
+func flattenOr(e prql.Expr) []prql.Expr {
+	if bin, ok := e.(*prql.Binary); ok && bin.Op == token.TokenOr {
+		return append(flattenOr(bin.Left), flattenOr(bin.Right)...)
 	}
 	return []prql.Expr{e}
 }
