@@ -62,6 +62,20 @@ func NewReplacer(capacity int) *Replacer {
 	}
 }
 
+// Grow increases the replacer's capacity by n frames. The new frames start
+// untracked, so they are not eviction candidates until Register is called for
+// them. It is how the pool expands to hold a transaction's working set when
+// that set exceeds the pool's initial capacity. A non-positive n is a no-op.
+func (r *Replacer) Grow(n int) {
+	if n <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.states = append(r.states, make([]replacerState, n)...)
+	r.tracked = append(r.tracked, make([]bool, n)...)
+}
+
 // Register adds a frame to the eviction pool. The frame starts unpinned with
 // its reference bit set, so it will not be the immediate victim of the next
 // eviction attempt. Registering an already-tracked frame returns

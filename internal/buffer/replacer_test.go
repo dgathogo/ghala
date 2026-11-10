@@ -46,6 +46,38 @@ func TestReplacer_RegisterRejectsOutOfRangeFrameID(t *testing.T) {
 	}
 }
 
+// TestReplacer_Grow covers the pool's growth path: after Grow, frame IDs beyond
+// the original capacity are valid and evictable, and a non-positive Grow is a
+// no-op.
+func TestReplacer_Grow(t *testing.T) {
+	r := NewReplacer(2)
+	r.Grow(0)
+	r.Grow(-1)
+	if err := r.Register(2); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("register frame 2 before Grow: got %v, want ErrInvalidFrame", err)
+	}
+
+	r.Grow(2)
+	if err := r.Register(2); err != nil {
+		t.Fatalf("register frame 2 after Grow: %v", err)
+	}
+	if err := r.Register(3); err != nil {
+		t.Fatalf("register frame 3 after Grow: %v", err)
+	}
+	if got := r.Size(); got != 2 {
+		t.Fatalf("size after Grow and register = %d, want 2", got)
+	}
+
+	// A grown frame is a normal eviction candidate.
+	victim, err := r.Evict()
+	if err != nil {
+		t.Fatalf("evict after Grow: %v", err)
+	}
+	if victim != 2 && victim != 3 {
+		t.Fatalf("evicted frame %d, want a grown frame (2 or 3)", victim)
+	}
+}
+
 func TestReplacer_RemoveDropsFrameRegardlessOfPin(t *testing.T) {
 	r := NewReplacer(2)
 	if err := r.Register(0); err != nil {

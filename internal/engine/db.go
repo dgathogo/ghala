@@ -40,9 +40,24 @@ func stagedRowLimitOrDefault(opts Options) int {
 	return opts.StagedRowLimit
 }
 
+// maxBufferPoolFramesOrDefault resolves the configured buffer-pool growth cap,
+// falling back to the default when unset or non-positive.
+func maxBufferPoolFramesOrDefault(opts Options) int {
+	if opts.MaxBufferPoolFrames <= 0 {
+		return defaultMaxBufferPoolFrames
+	}
+	return opts.MaxBufferPoolFrames
+}
+
 // defaultBufferPoolFrames is the number of page frames in each database's
 // buffer pool (8 MiB at 8 KiB per page).
 const defaultBufferPoolFrames = 1024
+
+// defaultMaxBufferPoolFrames is the maximum number of page frames a database's
+// buffer pool may grow to (128 MiB at 8 KiB per page). The pool starts at
+// defaultBufferPoolFrames and grows only when a single transaction's working set
+// exceeds it, so the cap bounds memory without limiting ordinary workloads.
+const defaultMaxBufferPoolFrames = 16384
 
 // Open opens or creates a database at cleanPath.
 func Open(cleanPath string) (*Database, error) {
@@ -118,6 +133,11 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		pool = memPool
 	}
 	pool.SetObserver(metrics)
+	// Let the pool grow to hold a single transaction's working set. The pool is
+	// the only home for a transaction's modified pages until a checkpoint writes
+	// them to the base file, so a working set larger than the initial capacity
+	// would otherwise abort the apply.
+	pool.SetMaxFrames(maxBufferPoolFramesOrDefault(opts))
 
 	// Derive the durable page watermark and re-derive orphans left unswept by
 	// a crash. Pages below the watermark that the catalog no longer references

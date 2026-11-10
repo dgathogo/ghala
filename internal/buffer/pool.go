@@ -44,14 +44,22 @@ type Observer interface {
 	OnFlushRefusal()
 }
 
-// Pool is a fixed-capacity buffer pool caching page-sized frames over a
-// storage.IO backend. It is the single owner of frame pin counts and dirty
-// state; all operations are serialized by an internal mutex.
+// Pool is a buffer pool caching page-sized frames over a storage.IO backend. It
+// is the single owner of frame pin counts and dirty state; all operations are
+// serialized by an internal mutex.
 //
 // Eviction follows the clock-sweep policy implemented by Replacer: only
 // unpinned frames are candidates, and a dirty victim is written back to storage
 // before its frame is reused. A dirty frame is never written while its LSN
 // exceeds the durable WAL LSN (see SetDurableLSNProvider).
+//
+// The pool starts at a fixed capacity but may grow up to a configured maximum
+// (see SetMaxFrames). Growth is what lets a single transaction whose working set
+// exceeds the initial capacity complete: the pool is the only home for a
+// transaction's modified pages until a checkpoint writes them to the base file,
+// so a working set larger than the pool cannot be evicted and would otherwise
+// abort the apply. The memory a grown pool holds is bounded by the transaction's
+// working set, which the staged-row limit already bounds.
 type Pool struct {
 	mu         sync.Mutex
 	frames     []*Frame
@@ -60,6 +68,7 @@ type Pool struct {
 	io         storage.IO
 	freeFrames []FrameID
 	nextPage   page.ID
+	maxFrames  int
 	durableLSN func() uint32
 	obs        Observer
 }
@@ -113,8 +122,23 @@ func (p *Pool) SetDurableLSNProvider(fn func() uint32) {
 	p.durableLSN = fn
 }
 
-// Capacity returns the fixed number of frames in the pool.
+// SetMaxFrames sets the maximum number of frames the pool may grow to. When the
+// pool cannot evict a frame and its size is below the maximum, acquireFrame
+// allocates a fresh frame instead of failing. A maximum at or below the current
+// size (the default zero) disables growth: the pool stays at its initial
+// capacity and reports ErrNoVictim/ErrWALNotDurable when it cannot evict.
+func (p *Pool) SetMaxFrames(max int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.maxFrames = max
+}
+
+// Capacity returns the number of frames the pool currently holds. It starts at
+// the capacity passed to NewPool and grows toward the maximum set by
+// SetMaxFrames.
 func (p *Pool) Capacity() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return len(p.frames)
 }
 
@@ -373,8 +397,11 @@ func (p *Pool) DeletePage(id page.ID) error {
 //
 // Eviction skips frames it cannot write back — a dirty frame whose WAL record
 // is not yet durable — so a pool full of undurable pages still yields a clean
-// victim instead of failing. Only when every candidate is pinned or undurable
-// does it fail, reporting ErrWALNotDurable when the tripwire was the reason and
+// victim instead of failing. When no frame can be evicted and the pool is below
+// its maximum size, it grows by one frame rather than failing: the pool is the
+// only home for a transaction's modified pages, so a working set larger than
+// the pool must be accommodated. Only when growth is disabled or exhausted does
+// it fail, reporting ErrWALNotDurable when the tripwire was the reason and
 // ErrNoVictim otherwise.
 func (p *Pool) acquireFrame() (FrameID, error) {
 	if n := len(p.freeFrames); n > 0 {
@@ -402,9 +429,15 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 		return false
 	})
 	if err != nil {
-		// No reusable frame. When the tripwire held frames back, report the
-		// refusal and surface it as the durability sentinel rather than the
-		// generic "no victim".
+		// No reusable frame. Grow the pool if it is below its maximum, so a
+		// transaction whose working set exceeds the initial capacity can still
+		// complete.
+		if fid, ok := p.grow(); ok {
+			return fid, nil
+		}
+		// Growth is disabled or exhausted. When the tripwire held frames back,
+		// report the refusal and surface it as the durability sentinel rather
+		// than the generic "no victim".
 		if errors.Is(err, ErrNoVictim) && skipped {
 			if p.obs != nil {
 				p.obs.OnFlushRefusal()
@@ -431,6 +464,21 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 		p.obs.OnPageEvict()
 	}
 	return victim, nil
+}
+
+// grow allocates a fresh frame when the pool is below its maximum size. It
+// reports false when growth is disabled or the pool is already at its maximum,
+// leaving the caller to report the eviction failure. The new frame is untracked
+// by the replacer, matching acquireFrame's contract; the caller registers it.
+// The caller holds p.mu.
+func (p *Pool) grow() (FrameID, bool) {
+	if p.maxFrames <= len(p.frames) {
+		return 0, false
+	}
+	fid := FrameID(len(p.frames))
+	p.frames = append(p.frames, NewFrame())
+	p.replacer.Grow(1)
+	return fid, true
 }
 
 // evictable reports whether a frame may be reused: a clean frame always, a

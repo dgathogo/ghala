@@ -30,6 +30,11 @@ type Options struct {
 	// the default.
 	StagedRowLimit int
 
+	// MaxBufferPoolFrames caps how far the buffer pool may grow beyond its
+	// initial capacity to hold a single transaction's working set. Zero selects
+	// the default.
+	MaxBufferPoolFrames int
+
 	// Durability selects how strongly a commit is persisted before it returns.
 	// The zero value is DurabilityProcessCrash (no commit barrier; durability
 	// is deferred to the next checkpoint).

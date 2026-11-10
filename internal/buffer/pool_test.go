@@ -363,6 +363,75 @@ func TestPool_Capacity(t *testing.T) {
 	}
 }
 
+// TestPool_GrowsToMaxFrames covers a pool whose working set exceeds its initial
+// capacity: with a growth cap set, acquireFrame allocates fresh frames instead
+// of failing, and stops at the cap. Without a cap the pool stays fixed and
+// reports the eviction failure, which the other tests cover.
+func TestPool_GrowsToMaxFrames(t *testing.T) {
+	p, _ := newTestPool(t, 2)
+	// Every dirty frame is undurable, so no frame can be evicted.
+	p.SetDurableLSNProvider(func() uint32 { return 0 })
+	p.SetMaxFrames(4)
+
+	fill := func() {
+		t.Helper()
+		id, f, err := p.NewPage()
+		if err != nil {
+			t.Fatalf("NewPage: %v", err)
+		}
+		f.SetLSN(1) // stamped, but beyond the durable LSN of 0
+		if err := p.UnpinPage(id, true); err != nil {
+			t.Fatalf("UnpinPage: %v", err)
+		}
+	}
+
+	// Fill the initial capacity; the pool must not grow yet.
+	fill()
+	fill()
+	if got := p.Capacity(); got != 2 {
+		t.Fatalf("capacity after filling initial frames = %d, want 2", got)
+	}
+
+	// The next two allocations cannot evict and must grow the pool to the cap.
+	fill()
+	fill()
+	if got := p.Capacity(); got != 4 {
+		t.Fatalf("capacity after growth = %d, want 4", got)
+	}
+
+	// At the cap, a further allocation cannot evict and must fail with the
+	// durability sentinel rather than growing past the maximum.
+	if _, _, err := p.NewPage(); !errors.Is(err, ErrWALNotDurable) {
+		t.Fatalf("NewPage at growth cap = %v, want ErrWALNotDurable", err)
+	}
+	if got := p.Capacity(); got != 4 {
+		t.Fatalf("capacity past the cap = %d, want 4", got)
+	}
+}
+
+// TestPool_GrowthDisabledByDefault pins that a pool without a growth cap stays
+// at its initial capacity and reports the eviction failure.
+func TestPool_GrowthDisabledByDefault(t *testing.T) {
+	p, _ := newTestPool(t, 1)
+	p.SetDurableLSNProvider(func() uint32 { return 0 })
+
+	id, f, err := p.NewPage()
+	if err != nil {
+		t.Fatalf("NewPage: %v", err)
+	}
+	f.SetLSN(1)
+	if err := p.UnpinPage(id, true); err != nil {
+		t.Fatalf("UnpinPage: %v", err)
+	}
+
+	if _, _, err := p.NewPage(); !errors.Is(err, ErrWALNotDurable) {
+		t.Fatalf("NewPage without growth = %v, want ErrWALNotDurable", err)
+	}
+	if got := p.Capacity(); got != 1 {
+		t.Fatalf("capacity = %d, want 1", got)
+	}
+}
+
 func TestPool_EvictionBlockedByWALInvariant(t *testing.T) {
 	p, _ := newTestPool(t, 1)
 	id0, f0, err := p.NewPage()
