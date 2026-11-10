@@ -252,6 +252,36 @@ func BenchmarkWorkspace_UpdateStatements(b *testing.B) {
 	}
 }
 
+// BenchmarkWorkspace_DeleteStatements measures a transaction of many single-row
+// delete statements into one workspace over a table whose rows all carry a
+// staged patch. The key indexes must be refreshed for the rows each statement
+// deleted, not rebuilt from every patched row, or the cost grows O(N²).
+func BenchmarkWorkspace_DeleteStatements(b *testing.B) {
+	const statements = 1000
+	tbl := benchTable(b)
+	rowIDs := seedRows(b, tbl, statements)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ws := NewWorkspace(nil)
+		view := ws.ViewFor("t", tbl)
+		// Patch every row so each carries a staged patch to rebuild from.
+		cells := make([]CellUpdate, 0, statements)
+		for i, id := range rowIDs {
+			cells = append(cells, CellUpdate{RowID: id, ColIdx: 1, NewVal: fmt.Sprintf("w%06d@x", i)})
+		}
+		if _, _, err := view.UpdateRows(cells, nil); err != nil {
+			b.Fatal(err)
+		}
+		for _, id := range rowIDs {
+			if _, _, err := view.DeleteRows([]page.RowID{id}, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// BenchmarkWorkspace_Savepoint measures capturing a savepoint over a workspace
 // holding n staged rows. It must be O(1) and allocation-free: the savepoint
 // records only the mutation-log length, so its cost does not grow with the
 // staged state. Before the undo log it deep-copied the whole state, making a

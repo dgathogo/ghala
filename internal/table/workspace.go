@@ -505,9 +505,25 @@ func (tw *tableWorkspace) addUniqueKeys(row []any, self page.RowID) error {
 	return nil
 }
 
+// dropKeys removes the given row's entries from the unique-key and primary-key
+// indexes. self is the row's own identity, so a key held by another row is left
+// alone.
+func (tw *tableWorkspace) dropKeys(row []any, self page.RowID) error {
+	if err := tw.removeUniqueKeys(row, self); err != nil {
+		return err
+	}
+	if tw.pkKeys != nil {
+		key := PrimaryKeyKey(row, tw.pkCols)
+		if id, ok := tw.pkKeys[key]; ok && id == self {
+			delete(tw.pkKeys, key)
+		}
+	}
+	return nil
+}
+
 // rebuildDerivedKeys re-indexes the staged inserts and patched committed rows
-// for every unique index and for the primary key. It is called after a delete
-// and after a rollback; an update refreshes only the rows it touched.
+// for every unique index and for the primary key. It is called after a
+// rollback; updates and deletes refresh only the rows they touched.
 func (tw *tableWorkspace) rebuildDerivedKeys() error {
 	if err := tw.rebuildUniqueKeys(); err != nil {
 		return err
@@ -799,13 +815,19 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 }
 
 // stageDelete stages row removals. Deleting a staged row drops it; deleting a
-// committed row hides it and drops any patch accumulated for it.
+// committed row hides it and drops any patch accumulated for it. The key
+// indexes are refreshed incrementally — only the deleted rows' entries are
+// dropped — so a transaction of N delete statements is O(N) rather than
+// rebuilding the indexes from every staged and patched row each statement.
 func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error {
 	for _, id := range rowIDs {
 		if id.Flags() != 0 {
 			s, ok := tw.tentative[id]
 			if !ok {
 				return fmt.Errorf("staged delete of unknown staged row %v", id)
+			}
+			if err := tw.dropKeys(s.vals, id); err != nil {
+				return err
 			}
 			ws.undo = append(ws.undo, undoRecord{kind: undoSetDead, tw: tw, id: id, s: s})
 			s.dead = true
@@ -820,12 +842,22 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 		if tw.hidden(id) {
 			continue
 		}
+		// Only a patched row has an entry in the key indexes to drop.
+		if _, patched := tw.patches[id]; patched {
+			cur, err := tw.currentRow(id)
+			if err != nil {
+				return err
+			}
+			if err := tw.dropKeys(cur, id); err != nil {
+				return err
+			}
+		}
 		old, had := tw.patches[id]
 		ws.undo = append(ws.undo, undoRecord{kind: undoSetDeleted, tw: tw, id: id, cells: old, had: had})
 		tw.deleted[id] = struct{}{}
 		delete(tw.patches, id)
 	}
-	return tw.rebuildDerivedKeys()
+	return nil
 }
 
 // stageDeleteAll stages the removal of every row: the whole committed state
