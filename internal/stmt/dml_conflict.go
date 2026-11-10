@@ -363,8 +363,9 @@ func (e *DMLExecutor) indexConflictValue(
 // RowID. Assignments are evaluated over the existing row, with `excluded.<col>`
 // referencing the proposed row. When where is non-nil it is the clause's guard:
 // the update is applied only when it evaluates true (a false or NULL guard skips
-// the row, matching SQL WHERE semantics). It returns the number of rows updated
-// and any cell updates.
+// the row, matching SQL WHERE semantics). It returns the number of rows updated,
+// any cell updates, and the resulting row (nil when the guard skipped the
+// update) so a `returning` clause can project it.
 func (e *DMLExecutor) applyConflictUpdate(
 	view table.View,
 	newRows [][]any,
@@ -374,14 +375,14 @@ func (e *DMLExecutor) applyConflictUpdate(
 	where prql.Expr,
 	params []any,
 	checks []checkPredicate,
-) (int64, []table.CellUpdate, error) {
+) (int64, []table.CellUpdate, []any, error) {
 	var existing []any
 	if conflict.batchIdx >= 0 {
 		existing = newRows[conflict.batchIdx]
 	} else {
 		row, err := view.RowAt(conflict.existingRowID)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		existing = row
 	}
@@ -397,20 +398,20 @@ func (e *DMLExecutor) applyConflictUpdate(
 	if where != nil {
 		v, err := exec.Eval(where, evalCtx)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		if v == nil {
-			return 0, nil, nil
+			return 0, nil, nil, nil
 		}
 		ok, isBool := v.(bool)
 		if !isBool {
-			return 0, nil, fmt.Errorf(
+			return 0, nil, nil, fmt.Errorf(
 				"%w: on conflict where did not evaluate to a boolean",
 				exec.ErrInvalidOperation,
 			)
 		}
 		if !ok {
-			return 0, nil, nil
+			return 0, nil, nil, nil
 		}
 	}
 
@@ -429,7 +430,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 			}
 		}
 		if colIdx < 0 {
-			return 0, nil, fmt.Errorf(
+			return 0, nil, nil, fmt.Errorf(
 				"%w: column %q not found in table",
 				exec.ErrColumnNotFound,
 				assign.Name,
@@ -437,7 +438,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 		}
 		newVal, err := exec.Eval(assign.Value, evalCtx)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		var meta table.ColumnMeta
 		if colIdx < len(metas) {
@@ -447,7 +448,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 		}
 		converted, err := ValidateAndConvertUpdateValue(meta, newVal)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		resulting[colIdx] = converted
 		if conflict.batchIdx >= 0 {
@@ -461,7 +462,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 		}
 	}
 	if err := evalChecks(checks, resulting, params); err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	return 1, cells, nil
+	return 1, cells, resulting, nil
 }

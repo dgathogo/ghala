@@ -45,6 +45,8 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 	defer func() { _ = plan.Close() }()
 
 	evalCtx := &exec.EvalContext{Params: params}
+	ret := newReturning(stmt.Returning, params)
+	defer ret.publish(e)
 
 	var cellUpdates []table.CellUpdate
 	var updated int64
@@ -98,6 +100,9 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 			}
 		}
 		if err := evalChecks(checks, resulting, params); err != nil {
+			return 0, err
+		}
+		if err := ret.add(resulting); err != nil {
 			return 0, err
 		}
 		updated++

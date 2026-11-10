@@ -185,6 +185,66 @@ func explainOperator(
 	return op, nil
 }
 
+// queryReturning executes a single DML statement that carries a `returning`
+// clause and returns a plan over the affected rows. handled is false when the
+// query is not such a statement, so the caller falls back to the pipeline path.
+func (db *Database) queryReturning(
+	ctx context.Context,
+	query string,
+	params []any,
+	activeTx **Tx,
+) (exec.Operator, bool, error) {
+	if db.IsClosed() {
+		return nil, false, ErrDatabaseClosed
+	}
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, false, err
+	}
+	stmts, err := db.parseStatementsCached(query)
+	if err != nil {
+		// Not a statement list the DML path handles; fall through so the
+		// pipeline path reports the parse error.
+		return nil, false, nil //nolint:nilerr // handled=false defers the error
+	}
+	if len(stmts) != 1 || !stmts[0].ReturnsRows() {
+		return nil, false, nil
+	}
+
+	lowered, err := prql.NewCompiler().Lower(stmts[0], typemap.NewSchemaProvider(db.provider, db.cat))
+	if err != nil {
+		return nil, true, err
+	}
+
+	var ret dmlReturning
+	if _, err := db.executeSingleStmt(activeTx, lowered, params, nil, &ret); err != nil {
+		return nil, true, err
+	}
+	op, err := returningOperator(ret.columns, ret.rows)
+	return op, true, err
+}
+
+// returningOperator builds a one-shot plan over the rows a DML `returning`
+// clause produced. The rows are already evaluated, so each value is wrapped in
+// a literal the values operator yields verbatim.
+func returningOperator(columns []string, rows [][]any) (exec.Operator, error) {
+	cols := make([]prql.Column, len(columns))
+	for i, c := range columns {
+		cols[i] = prql.Column{Name: c}
+	}
+	exprRows := make([][]prql.Expr, len(rows))
+	for i, r := range rows {
+		exprRows[i] = make([]prql.Expr, len(r))
+		for j, v := range r {
+			exprRows[i][j] = &prql.Literal{Value: v}
+		}
+	}
+	op := exec.NewValuesOperator(cols, exprRows, nil)
+	if err := op.Init(context.Background()); err != nil {
+		return nil, err
+	}
+	return op, nil
+}
+
 // Exec executes one or more PRQL statements outside an explicit transaction.
 func (db *Database) Exec(ctx context.Context, query string, params ...any) (int64, error) {
 	if db.IsClosed() {
@@ -236,7 +296,7 @@ func (db *Database) ExecStatements(
 			continue
 		}
 		lastInsertID = 0
-		affected, err := db.executeSingleStmt(activeTx, lowered, params, &lastInsertID)
+		affected, err := db.executeSingleStmt(activeTx, lowered, params, &lastInsertID, nil)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -268,11 +328,20 @@ func (db *Database) newDMLExecutor(provider table.Provider) *stmt.DMLExecutor {
 	return dml
 }
 
+// dmlReturning carries the projected rows of a DML statement's `returning`
+// clause out of executeSingleStmt for the query path. A nil pointer means the
+// caller does not want the rows (the Exec path).
+type dmlReturning struct {
+	columns []string
+	rows    [][]any
+}
+
 func (db *Database) executeSingleStmt(
 	activeTx **Tx,
 	st prql.Statement,
 	params []any,
 	lastInsertID *int64,
+	ret *dmlReturning,
 ) (int64, error) {
 	txID := db.nextTxID.Add(1)
 	var currentTx *Tx
@@ -513,6 +582,10 @@ func (db *Database) executeSingleStmt(
 		}
 		if lastInsertID != nil {
 			*lastInsertID = dml.LastInsertID
+		}
+		if ret != nil {
+			ret.columns = dml.ReturningColumns
+			ret.rows = dml.ReturningRows
 		}
 		// A failed statement leaves the workspace untouched (nothing was
 		// applied), so discarding it is the whole rollback.

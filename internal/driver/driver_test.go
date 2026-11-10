@@ -703,6 +703,87 @@ func TestDriver_InsertOnConflictDoUpdateWhere(t *testing.T) {
 	}
 }
 
+// TestDriver_Returning exercises `insert/update/delete … returning { … }`
+// end-to-end through database/sql: the affected rows come back as a result set.
+func TestDriver_Returning(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "returning.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table users { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	// insert … returning
+	rows, err := db.Query(`insert users [ { id: 1, name: "a" }, { id: 2, name: "b" } ] returning { id, name }`)
+	if err != nil {
+		t.Fatalf("insert returning error: %v", err)
+	}
+	if got := scanIDName(t, rows); len(got) != 2 || got[0] != [2]any{int64(1), "a"} ||
+		got[1] != [2]any{int64(2), "b"} {
+		t.Fatalf("insert returning = %v, want [[1 a] [2 b]]", got)
+	}
+
+	// update … returning, with an expression projection
+	rows, err = db.Query(
+		`from users | filter id == 1 | update { name = "z" } returning { id, upper = text.upper(name) }`,
+	)
+	if err != nil {
+		t.Fatalf("update returning error: %v", err)
+	}
+	if got := scanIDName(t, rows); len(got) != 1 || got[0] != [2]any{int64(1), "Z"} {
+		t.Fatalf("update returning = %v, want [[1 Z]]", got)
+	}
+
+	// delete … returning
+	rows, err = db.Query(`from users | filter id == 2 | delete returning { id, name }`)
+	if err != nil {
+		t.Fatalf("delete returning error: %v", err)
+	}
+	if got := scanIDName(t, rows); len(got) != 1 || got[0] != [2]any{int64(2), "b"} {
+		t.Fatalf("delete returning = %v, want [[2 b]]", got)
+	}
+
+	// Inside a transaction, the staged rows are returned.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	rows, err = tx.Query(`insert users [ { id: 3, name: "c" } ] returning { id, name }`)
+	if err != nil {
+		t.Fatalf("tx insert returning error: %v", err)
+	}
+	if got := scanIDName(t, rows); len(got) != 1 || got[0] != [2]any{int64(3), "c"} {
+		t.Fatalf("tx insert returning = %v, want [[3 c]]", got)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// scanIDName drains a two-column (id, name) result set.
+func scanIDName(t *testing.T, rows *sql.Rows) [][2]any {
+	t.Helper()
+	defer func() { _ = rows.Close() }()
+	var out [][2]any
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, [2]any{id, name})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows err: %v", err)
+	}
+	return out
+}
+
 // TestDriver_BlobColumn exercises a blob column end-to-end: arbitrary binary
 // bytes (not valid UTF-8) round-trip through a bound []byte parameter and scan
 // back into a []byte destination.

@@ -143,6 +143,15 @@ func (s *Session) Query(
 	activeTx := s.activeTx
 	s.mu.Unlock()
 
+	// A DML statement with a `returning` clause yields rows: execute it and
+	// return the affected rows instead of a pipeline plan.
+	if plan, handled, err := s.db.queryReturning(ctx, query, params, &activeTx); handled {
+		if err != nil {
+			return nil, err
+		}
+		return NewRowsWithContext(ctx, plan), nil
+	}
+
 	var provider table.Provider = s.db.provider
 	if activeTx != nil {
 		provider = activeTx.stagedProvider()

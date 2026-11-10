@@ -32,6 +32,12 @@ type DMLExecutor struct {
 	// recent Execute; zero when the statement inserted no identity row. It
 	// backs sql.Result.LastInsertId.
 	LastInsertID int64
+
+	// ReturningColumns and ReturningRows carry the rows projected by a DML
+	// statement's `returning` clause, in statement order. They are nil when the
+	// statement has no returning clause.
+	ReturningColumns []string
+	ReturningRows    [][]any
 }
 
 // NewDMLExecutor creates a DMLExecutor.
@@ -58,6 +64,9 @@ func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error)
 	if e.Provider == nil {
 		return 0, errors.New("cannot execute DML without table provider")
 	}
+
+	e.ReturningColumns = nil
+	e.ReturningRows = nil
 
 	switch s := stmt.(type) {
 	case *prql.InsertStmt:
@@ -160,6 +169,8 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	evalCtx := &exec.EvalContext{Params: params}
+	ret := newReturning(stmt.Returning, params)
+	defer ret.publish(e)
 	var newRows [][]any
 	var cellUpdates []table.CellUpdate
 	var updated int64
@@ -249,7 +260,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				// failing the statement; RowsAffected counts only inserted rows.
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
-				n, cells, err := e.applyConflictUpdate(
+				n, cells, resulting, err := e.applyConflictUpdate(
 					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
 				)
 				if err != nil {
@@ -257,6 +268,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				}
 				updated += n
 				cellUpdates = append(cellUpdates, cells...)
+				if err := ret.add(resulting); err != nil {
+					return err
+				}
 				return nil
 			default:
 				return conflict.err()
@@ -271,6 +285,9 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 
 		newRows = append(newRows, rowSlice)
 		pk.record(rowSlice, len(newRows)-1)
+		if err := ret.add(rowSlice); err != nil {
+			return err
+		}
 		if aiIdx >= 0 && aiIdx < len(rowSlice) {
 			if n, ok := rowSlice[aiIdx].(int64); ok {
 				e.LastInsertID = n

@@ -22,9 +22,12 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	}
 
 	refs := e.foreignKeysReferencing(p.Source)
+	ret := newReturning(stmt.Returning, params)
+	defer ret.publish(e)
 
-	// Unconditional delete with nothing referencing the table: fast path.
-	if len(p.Transforms) == 0 && len(refs) == 0 {
+	// Unconditional delete with nothing referencing the table: fast path. A
+	// returning clause needs the row values, so it takes the collecting path.
+	if len(p.Transforms) == 0 && len(refs) == 0 && ret == nil {
 		deleted := int64(view.RowCount())
 		if _, _, err := view.DeleteAll(); err != nil {
 			return 0, err
@@ -49,6 +52,11 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 
 	if err := e.cascadeAndDelete(view, p.Source, rowIDs, rows); err != nil {
 		return 0, err
+	}
+	for _, row := range rows {
+		if err := ret.add(row); err != nil {
+			return 0, err
+		}
 	}
 	return int64(len(rowIDs)), nil
 }

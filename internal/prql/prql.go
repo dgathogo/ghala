@@ -41,6 +41,21 @@ func (c *Compiler) Lower(stmt ParsedStatement, schema SchemaProvider) (Statement
 // the front-end.
 type ParsedStatement struct{ node ast.Statement }
 
+// ReturnsRows reports whether the parsed statement is a DML statement carrying a
+// `returning` clause, which produces a result set rather than only an
+// affected-row count.
+func (s ParsedStatement) ReturnsRows() bool {
+	switch st := s.node.(type) {
+	case *ast.InsertStmt:
+		return len(st.Returning) > 0
+	case *ast.UpdateStmt:
+		return len(st.Returning) > 0
+	case *ast.DeleteStmt:
+		return len(st.Returning) > 0
+	}
+	return false
+}
+
 // ParseStatements splits raw PRQL text into opaque parsed statements. The
 // backend drives lowering one statement at a time so that DDL executed by an
 // earlier statement is visible to the schema resolution of a later one.
