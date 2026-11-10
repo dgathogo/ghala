@@ -118,6 +118,19 @@ func (r *Replacer) Unpin(id FrameID) error {
 // frame examined with its reference bit set has the bit cleared instead. If no
 // victim can be found after two full sweeps, ErrNoVictim is returned.
 func (r *Replacer) Evict() (FrameID, error) {
+	return r.EvictWhere(nil)
+}
+
+// EvictWhere is Evict restricted to frames for which ok reports true. A frame
+// that fails ok is skipped like a pinned frame: it is never chosen, and its
+// reference bit is left untouched. A nil ok admits every frame, making it
+// equivalent to Evict. It lets the pool pass over a dirty frame whose WAL
+// record is not yet durable and reuse a clean one instead of failing the
+// eviction outright.
+//
+// ok is invoked while the replacer's lock is held, so it must not call back
+// into the replacer.
+func (r *Replacer) EvictWhere(ok func(FrameID) bool) (FrameID, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -128,6 +141,9 @@ func (r *Replacer) Evict() (FrameID, error) {
 		for step := range FrameID(len(r.states)) {
 			id := (r.hand + step) % capacity
 			if !r.tracked[id] || r.states[id].pinned > 0 {
+				continue
+			}
+			if ok != nil && !ok(id) {
 				continue
 			}
 			if r.states[id].referenced {

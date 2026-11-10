@@ -195,6 +195,37 @@ func TestReplacer_PinUnknownFrameRejected(t *testing.T) {
 	}
 }
 
+// TestReplacer_EvictWhereSkipsExcludedFrames covers the predicate form used by
+// the pool: frames that fail the predicate are passed over like pinned frames,
+// so a later eligible frame is chosen instead.
+func TestReplacer_EvictWhereSkipsExcludedFrames(t *testing.T) {
+	r := NewReplacer(3)
+	for id := range FrameID(3) {
+		if err := r.Register(id); err != nil {
+			t.Fatalf("register %d: %v", id, err)
+		}
+	}
+
+	// Exclude frames 0 and 1: the sweep must land on frame 2.
+	victim, err := r.EvictWhere(func(id FrameID) bool { return id == 2 })
+	if err != nil {
+		t.Fatalf("evict where: %v", err)
+	}
+	if victim != 2 {
+		t.Fatalf("victim = %d, want 2", victim)
+	}
+
+	// Every remaining frame is excluded: no victim.
+	if _, err := r.EvictWhere(func(FrameID) bool { return false }); !errors.Is(err, ErrNoVictim) {
+		t.Fatalf("evict where all excluded: got %v, want ErrNoVictim", err)
+	}
+
+	// A nil predicate admits every frame.
+	if _, err := r.EvictWhere(nil); err != nil {
+		t.Fatalf("evict where nil predicate: %v", err)
+	}
+}
+
 func TestReplacer_ReferenceBitGrantsSecondChance(t *testing.T) {
 	// A frame re-referenced after the hand has passed it survives the next
 	// eviction, while its unreferenced neighbor is taken instead.

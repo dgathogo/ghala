@@ -388,6 +388,50 @@ func TestPool_EvictionBlockedByWALInvariant(t *testing.T) {
 	}
 }
 
+// TestPool_EvictionSkipsUndurableDirtyFrame covers the pool-full case: when the
+// clock hand reaches a dirty frame whose WAL record is not durable, the pool
+// must pass over it and reuse a clean frame rather than fail the fetch. Without
+// the skip, a pool that fills with committed-but-undurable pages (deferred
+// durability between checkpoints) cannot serve a new page even though clean
+// frames are available.
+func TestPool_EvictionSkipsUndurableDirtyFrame(t *testing.T) {
+	p, _ := newTestPool(t, 2)
+
+	// Frame A: dirty and undurable (LSN 10 > durable 5).
+	idA, fA, err := p.NewPage()
+	if err != nil {
+		t.Fatalf("new page A: %v", err)
+	}
+	fA.SetLSN(10)
+	if err := p.UnpinPage(idA, true); err != nil {
+		t.Fatalf("unpin A: %v", err)
+	}
+
+	// Frame B: clean.
+	seedPage(t, p.io, 4, 0x22)
+	if _, err := p.FetchPage(4); err != nil {
+		t.Fatalf("fetch B: %v", err)
+	}
+	if err := p.UnpinPage(4, false); err != nil {
+		t.Fatalf("unpin B: %v", err)
+	}
+
+	p.SetDurableLSNProvider(func() uint32 { return 5 })
+
+	// Fetching a third page must evict the clean frame B, leaving the
+	// undurable dirty frame A resident.
+	seedPage(t, p.io, 5, 0x33)
+	if _, err := p.FetchPage(5); err != nil {
+		t.Fatalf("fetch C: %v", err)
+	}
+	if err := p.UnpinPage(5, false); err != nil {
+		t.Fatalf("unpin C: %v", err)
+	}
+	if fA.PageID() != idA || !fA.IsDirty() {
+		t.Fatal("undurable dirty frame was evicted or cleaned")
+	}
+}
+
 func TestPool_FlushAllPropagatesWALRefusal(t *testing.T) {
 	p, _ := newTestPool(t, 2)
 	_, f, err := p.NewPage()

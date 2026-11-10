@@ -337,6 +337,12 @@ func (p *Pool) DeletePage(id page.ID) error {
 // acquireFrame returns a frame that is untracked by the replacer and ready to
 // be filled. It prefers never-used frames, then evicts an unpinned frame,
 // writing a dirty victim back to storage first. The caller holds p.mu.
+//
+// Eviction skips frames it cannot write back — a dirty frame whose WAL record
+// is not yet durable — so a pool full of undurable pages still yields a clean
+// victim instead of failing. Only when every candidate is pinned or undurable
+// does it fail, reporting ErrWALNotDurable when the tripwire was the reason and
+// ErrNoVictim otherwise.
 func (p *Pool) acquireFrame() (FrameID, error) {
 	if n := len(p.freeFrames); n > 0 {
 		fid := p.freeFrames[n-1]
@@ -347,22 +353,44 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 		return fid, nil
 	}
 
-	victim, err := p.replacer.Evict()
+	durable, hasDurable := uint32(0), p.durableLSN != nil
+	if hasDurable {
+		durable = p.durableLSN()
+	}
+	// skipped records that the sweep passed over at least one dirty frame the
+	// tripwire held back, so the refusal is observable even though the pool
+	// found another victim.
+	skipped := false
+	victim, err := p.replacer.EvictWhere(func(fid FrameID) bool {
+		if p.evictable(p.frames[fid], durable, hasDurable) {
+			return true
+		}
+		skipped = true
+		return false
+	})
 	if err != nil {
+		// No reusable frame. When the tripwire held frames back, report the
+		// refusal and surface it as the durability sentinel rather than the
+		// generic "no victim".
+		if errors.Is(err, ErrNoVictim) && skipped {
+			if p.obs != nil {
+				p.obs.OnFlushRefusal()
+			}
+			return 0, ErrWALNotDurable
+		}
 		return 0, err
 	}
+	if skipped && p.obs != nil {
+		p.obs.OnFlushRefusal()
+	}
 	f := p.frames[victim]
-	if f.IsDirty() {
-		if err := p.flushFrame(f); err != nil {
-			// The victim could not be written back; restore its eviction
-			// eligibility and leave it resident. Registering a frame the
-			// replacer just released cannot fail for a valid frame, but if
-			// it does the original flush error is still reported.
-			if regErr := p.replacer.Register(victim); regErr != nil {
-				return 0, errors.Join(err, regErr)
-			}
-			return 0, err
+	if err := p.flushFrame(f); err != nil {
+		// The predicate admitted the frame, so a refusal here is a real I/O
+		// error; restore its eviction eligibility and leave it resident.
+		if regErr := p.replacer.Register(victim); regErr != nil {
+			return 0, errors.Join(err, regErr)
 		}
+		return 0, err
 	}
 	delete(p.pageTable, f.PageID())
 	f.Reset()
@@ -370,6 +398,20 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 		p.obs.OnPageEvict()
 	}
 	return victim, nil
+}
+
+// evictable reports whether a frame may be reused: a clean frame always, a
+// dirty frame only when its WAL record is durable. A dirty frame with LSN 0 was
+// never framed, and one whose LSN exceeds the durable watermark has a frame the
+// log has not yet flushed; writing either to the base file would violate the
+// write-ahead invariant. With no durable-LSN provider the tripwire is disabled
+// and every frame is evictable.
+func (p *Pool) evictable(f *Frame, durable uint32, hasDurable bool) bool {
+	if !f.IsDirty() || !hasDurable {
+		return true
+	}
+	lsn := f.LSN()
+	return lsn != 0 && lsn <= durable
 }
 
 // flushFrame writes a dirty frame to storage and clears its dirty flag. The
