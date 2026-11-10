@@ -162,6 +162,10 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		// The durability mode decides the barrier every commit applies to the
 		// WAL. A nil barrier (the default) defers durability to the checkpoint.
 		walWriter.SetCommitSync(commitSyncFor(db.durability))
+		// Seed the group's watermark from the recovered writer so the first
+		// commit does not re-flush frames the previous session already made
+		// durable.
+		db.commitGroup.durable = walWriter.DurableLSN()
 	}
 	metrics.RecordWALFrameReplayed(replayedFrames)
 	db.gate.onBusy = metrics.RecordGateBusy

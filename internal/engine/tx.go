@@ -300,12 +300,16 @@ func frameIndexPages(w *wal.Writer, txID uint32, view table.View) (bool, error) 
 }
 
 // Commit commits the transaction: the staged workspace is applied to the
-// committed tables under the reader gate, the touched pages are framed, and
-// the commit mark is made durable. If any step fails, the transaction ends as
-// a rollback — the applied pages are reverted, the staged work is discarded,
-// the writer slot is released, and further use reports ErrTxClosed. If the
-// commit mark nonetheless reached the log, recovery replays the transaction's
-// frames — the commit mark, not the abort mark, decides durability.
+// committed tables under the reader gate, the touched pages are framed, and the
+// commit mark is written. The writer lock is then released and the durability
+// barrier applied, batched with concurrent commits. A failure before the mark
+// is written ends the transaction as a rollback — the applied pages are
+// reverted, the staged work is discarded, the writer slot is released, and
+// further use reports ErrTxClosed. A barrier failure is reported after the lock
+// is released, so the transaction stays applied: its mark is written, so
+// recovery would replay it. If the commit mark reached the log, recovery
+// replays the transaction's frames — the commit mark, not the abort mark,
+// decides durability.
 func (tx *Tx) Commit() error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
