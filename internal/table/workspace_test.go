@@ -604,6 +604,18 @@ func TestWorkspace_StagedRowLimit(t *testing.T) {
 	}
 }
 
+// The default staged-row limit is sized so a bulk sync of ~1M rows fits in one
+// transaction. It is a memory bound (staged rows live in the Go heap, no
+// spill), so it is pinned here to make a change deliberate.
+func TestDefaultStagedRowLimit(t *testing.T) {
+	if DefaultStagedRowLimit != 1_000_000 {
+		t.Fatalf("DefaultStagedRowLimit = %d, want 1_000_000", DefaultStagedRowLimit)
+	}
+	if ws := NewWorkspace(nil); ws.limit != DefaultStagedRowLimit {
+		t.Fatalf("NewWorkspace limit = %d, want %d", ws.limit, DefaultStagedRowLimit)
+	}
+}
+
 func TestWorkspace_Empty(t *testing.T) {
 	_, ws, view := newWorkspaceFixture(t)
 	if !ws.Empty() {

@@ -19,8 +19,12 @@ import (
 var ErrWorkspaceFull = errors.New("zenithdb: staged workspace limit exceeded")
 
 // DefaultStagedRowLimit is the default cap on the number of live staged rows
-// one workspace holds across all tables.
-const DefaultStagedRowLimit = 100_000
+// one workspace holds across all tables. Staged rows live in the Go heap with
+// no spill, so the cap is a memory bound: at a few hundred bytes per row, a
+// million rows is on the order of a few hundred MB. It is sized so a bulk sync
+// of ~1M rows fits in one transaction; raise it per database with
+// engine.Options.StagedRowLimit.
+const DefaultStagedRowLimit = 1_000_000
 
 // tentativeFlag marks a RowID as staged. Physical RowIDs always carry zero
 // flags, so a nonzero flag space can never collide with a committed row.
