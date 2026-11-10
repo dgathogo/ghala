@@ -186,11 +186,17 @@ func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 		return nil, err
 	}
 
+	returning, err := p.parseReturningClause()
+	if err != nil {
+		return nil, err
+	}
+
 	return &ast.InsertStmt{
-		Table:    table,
-		Rows:     rows,
-		Conflict: conflict,
-		Position: startPos,
+		Table:     table,
+		Rows:      rows,
+		Conflict:  conflict,
+		Returning: returning,
+		Position:  startPos,
 	}, nil
 }
 
@@ -259,6 +265,36 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 			Msg: fmt.Sprintf("expected 'nothing' or 'update' after 'do', got %q", action),
 		}
 	}
+}
+
+// parseReturningClause parses an optional `returning { … }` clause after a DML
+// statement. Each item is a bare column (`id`) or an aliased expression
+// (`upper = text.upper(name)`). It returns nil when no `returning` follows.
+func (p *Parser) parseReturningClause() ([]ast.Assignment, error) {
+	if !isIdentLike(p.cur()) || p.cur().Literal != "returning" {
+		return nil, nil
+	}
+	p.advance() // consume 'returning'
+
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' after 'returning'"}
+	}
+	expr, err := p.parseTupleLiteral()
+	if err != nil {
+		return nil, err
+	}
+	tup, ok := expr.(*ast.TupleExpr)
+	if !ok {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected a tuple after 'returning'"}
+	}
+	if len(tup.Fields) == 0 {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "returning requires at least one column"}
+	}
+	out := make([]ast.Assignment, len(tup.Fields))
+	for i, f := range tup.Fields {
+		out[i] = ast.Assignment(f)
+	}
+	return out, nil
 }
 
 func (p *Parser) parseRowValue() (ast.RowValue, error) {
@@ -358,6 +394,10 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
+		returning, err := p.parseReturningClause()
+		if err != nil {
+			return nil, err
+		}
 		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
@@ -367,12 +407,17 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		return &ast.UpdateStmt{
 			Source:      *pipe,
 			Assignments: assignments,
+			Returning:   returning,
 			Position:    updatePos,
 		}, nil
 	}
 
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "delete" {
 		deletePos := p.advance().Pos // consume 'delete'
+		returning, err := p.parseReturningClause()
+		if err != nil {
+			return nil, err
+		}
 		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
@@ -380,8 +425,9 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 			}
 		}
 		return &ast.DeleteStmt{
-			Source:   *pipe,
-			Position: deletePos,
+			Source:    *pipe,
+			Returning: returning,
+			Position:  deletePos,
 		}, nil
 	}
 
@@ -396,6 +442,10 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
+		returning, err := p.parseReturningClause()
+		if err != nil {
+			return nil, err
+		}
 		if !p.atStatementEnd() {
 			return nil, &ParseError{
 				Pos: p.cur().Pos,
@@ -403,10 +453,11 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 			}
 		}
 		return &ast.InsertStmt{
-			Table:    table,
-			Source:   pipe,
-			Conflict: conflict,
-			Position: insertPos,
+			Table:     table,
+			Source:    pipe,
+			Conflict:  conflict,
+			Returning: returning,
+			Position:  insertPos,
 		}, nil
 	}
 

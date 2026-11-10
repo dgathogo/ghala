@@ -618,7 +618,9 @@ type InsertStmt struct {
 	// or nil for a row-literal insert.
 	Source   *PipelineStmt
 	Conflict *ConflictClause
-	Position token.Pos
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
+	Position  token.Pos
 }
 
 // ConflictClause describes an `on conflict [<target>] do nothing|update` clause.
@@ -642,7 +644,9 @@ func (s *InsertStmt) statementNode() {}
 type UpdateStmt struct {
 	Source      PipelineStmt
 	Assignments []Assignment
-	Position    token.Pos
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
+	Position  token.Pos
 }
 
 func (s *UpdateStmt) Pos() token.Pos { return s.Position }
@@ -651,8 +655,10 @@ func (s *UpdateStmt) statementNode() {}
 // DeleteStmt represents a pipeline-driven delete:
 // `from Table | filter <expr> | delete`
 type DeleteStmt struct {
-	Source   PipelineStmt
-	Position token.Pos
+	Source PipelineStmt
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
+	Position  token.Pos
 }
 
 func (s *DeleteStmt) Pos() token.Pos { return s.Position }

@@ -1,0 +1,3 @@
+insert users [ { id = 1, name = "Jack" } ] returning { id, name }
+from users | filter id == 1 | update { name = "Jill" } returning { id, name }
+from users | filter id == 1 | delete returning { id }

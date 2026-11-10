@@ -489,6 +489,11 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Stat
 		if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 			return nil, err
 		}
+		ret, err := lowerReturning(st.Returning, tableCols, provider, env)
+		if err != nil {
+			return nil, err
+		}
+		out.Returning = ret
 		return out, nil
 	}
 
@@ -531,6 +536,11 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Stat
 	if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 		return nil, err
 	}
+	ret, err := lowerReturning(st.Returning, tableCols, provider, env)
+	if err != nil {
+		return nil, err
+	}
+	out.Returning = ret
 	return out, nil
 }
 
@@ -761,7 +771,11 @@ func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider, env *Env) (ir.Stat
 		}
 		assigns[i] = ir.Assignment{Name: a.Name, Value: v}
 	}
-	return &ir.UpdateStmt{Pipeline: p, Assignments: assigns}, nil
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.UpdateStmt{Pipeline: p, Assignments: assigns, Returning: ret}, nil
 }
 
 func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
@@ -769,5 +783,40 @@ func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider, env *Env) (ir.Stat
 	if err != nil {
 		return nil, err
 	}
-	return &ir.DeleteStmt{Pipeline: p}, nil
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.DeleteStmt{Pipeline: p, Returning: ret}, nil
+}
+
+// lowerReturning resolves a DML statement's `returning` projection against the
+// affected row's columns. A bare field infers its name from the value; an
+// unknown column is rejected.
+func lowerReturning(
+	assigns []ast.Assignment,
+	cols []ir.Column,
+	provider SchemaProvider,
+	env *Env,
+) ([]ir.Assignment, error) {
+	if len(assigns) == 0 {
+		return nil, nil
+	}
+	s := &scope{provider: provider, env: env, columns: cols}
+	out := make([]ir.Assignment, len(assigns))
+	for i, a := range assigns {
+		e, err := s.resolveExpr(a.Value)
+		if err != nil {
+			return nil, err
+		}
+		name := a.Name
+		if name == "" {
+			name, err = s.inferName(a.Value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out[i] = ir.Assignment{Name: name, Value: e}
+	}
+	return out, nil
 }

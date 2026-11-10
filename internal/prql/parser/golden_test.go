@@ -310,6 +310,12 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		for _, r := range n.Rows {
 			child(r)
 		}
+		if len(n.Returning) > 0 {
+			line("Returning")
+			for _, a := range n.Returning {
+				child(a)
+			}
+		}
 	case ast.RowValue:
 		line("RowValue")
 		keys := make([]string, 0, len(n.Fields))
@@ -329,12 +335,24 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		for _, a := range n.Assignments {
 			child(a)
 		}
+		if len(n.Returning) > 0 {
+			line("Returning")
+			for _, a := range n.Returning {
+				child(a)
+			}
+		}
 	case ast.Assignment:
 		line("Assignment name=%s", n.Name)
 		child(n.Value)
 	case *ast.DeleteStmt:
 		line("DeleteStmt")
 		child(&n.Source)
+		if len(n.Returning) > 0 {
+			line("Returning")
+			for _, a := range n.Returning {
+				child(a)
+			}
+		}
 	case *ast.CheckpointStmt:
 		line("CheckpointStmt")
 	case *ast.BackupStmt:

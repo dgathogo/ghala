@@ -577,6 +577,8 @@ type InsertStmt struct {
 	// columns and Rows is nil.
 	Source   *Pipeline
 	Conflict *ConflictClause
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
 }
 
 // ConflictClause is a resolved `on conflict …` clause. Target is the
@@ -598,12 +600,18 @@ func (*InsertStmt) statementNode() {}
 type UpdateStmt struct {
 	Pipeline    *Pipeline
 	Assignments []Assignment
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
 }
 
 func (*UpdateStmt) statementNode() {}
 
 // DeleteStmt is a resolved pipeline-driven delete.
-type DeleteStmt struct{ Pipeline *Pipeline }
+type DeleteStmt struct {
+	Pipeline *Pipeline
+	// Returning, when non-empty, projects the affected rows into a result set.
+	Returning []Assignment
+}
 
 func (*DeleteStmt) statementNode() {}
 

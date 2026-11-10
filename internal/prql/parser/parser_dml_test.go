@@ -250,6 +250,89 @@ func TestParseInsertOnConflictErrors(t *testing.T) {
 	}
 }
 
+// TestParseReturning covers the optional `returning { … }` clause on insert,
+// update, and delete: bare columns and aliased expressions, and the absence of
+// the clause.
+func TestParseReturning(t *testing.T) {
+	t.Run("insert bare and aliased", func(t *testing.T) {
+		stmt, err := ParseStatement(
+			`insert users [ { id = 1, name = "a" } ] returning { id, upper = text.upper(name) }`,
+		)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		ins, ok := stmt.(*ast.InsertStmt)
+		if !ok {
+			t.Fatalf("got %T, want *ast.InsertStmt", stmt)
+		}
+		if len(ins.Returning) != 2 {
+			t.Fatalf("returning = %#v, want 2", ins.Returning)
+		}
+		if ins.Returning[0].Name != "" {
+			t.Errorf("returning[0].Name = %q, want empty (bare)", ins.Returning[0].Name)
+		}
+		if ins.Returning[1].Name != "upper" {
+			t.Errorf("returning[1].Name = %q, want upper", ins.Returning[1].Name)
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		stmt, err := ParseStatement(
+			`from users | filter id == 1 | update { name = "b" } returning { id, name }`,
+		)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		upd, ok := stmt.(*ast.UpdateStmt)
+		if !ok {
+			t.Fatalf("got %T, want *ast.UpdateStmt", stmt)
+		}
+		if len(upd.Returning) != 2 {
+			t.Fatalf("returning = %#v, want 2", upd.Returning)
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		stmt, err := ParseStatement(`from users | filter id == 1 | delete returning { id }`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		del, ok := stmt.(*ast.DeleteStmt)
+		if !ok {
+			t.Fatalf("got %T, want *ast.DeleteStmt", stmt)
+		}
+		if len(del.Returning) != 1 {
+			t.Fatalf("returning = %#v, want 1", del.Returning)
+		}
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		stmt, err := ParseStatement(`insert users [ { id = 1 } ]`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if ins := stmt.(*ast.InsertStmt); ins.Returning != nil {
+			t.Errorf("returning = %#v, want nil", ins.Returning)
+		}
+	})
+}
+
+// TestParseReturningErrors covers malformed `returning` clauses.
+func TestParseReturningErrors(t *testing.T) {
+	inputs := []string{
+		`insert users [ { id = 1 } ] returning`,
+		`insert users [ { id = 1 } ] returning {`,
+		`insert users [ { id = 1 } ] returning { }`,
+		`insert users [ { id = 1 } ] returning { id`,
+		`from users | delete returning`,
+	}
+	for _, input := range inputs {
+		if _, err := ParseStatement(input); err == nil {
+			t.Errorf("expected error for %q, got nil", input)
+		}
+	}
+}
+
 func TestParseUpdatePipeline(t *testing.T) {
 	input := `from users | filter id == $1 | update { status: "inactive", updated_at: @2026-09-15 }`
 	stmt, err := ParseDML(input)
