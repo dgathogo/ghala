@@ -604,6 +604,140 @@ func TestWorkspace_StagedRowLimit(t *testing.T) {
 	}
 }
 
+// assertMergedRows drains a view and checks its rows by the (id, email) pair
+// the workspace fixture uses.
+func assertMergedRows(t *testing.T, v View, want map[string]int64) {
+	t.Helper()
+	rows, err := collectViewRows(t, v)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %d, want %d (%v)", len(rows), len(want), want)
+	}
+	for _, r := range rows {
+		email, _ := r.Values[1].(string)
+		id, _ := r.Values[0].(int64)
+		if want[email] != id {
+			t.Fatalf("row %q id = %d, want %d", email, id, want[email])
+		}
+	}
+}
+
+// TestWorkspace_SavepointRollback covers the undo-log savepoint: RollbackTo
+// reverses every staging operation made since the savepoint — inserts, patches
+// on committed rows, in-place updates of staged rows, deletes of both — while
+// keeping earlier work.
+func TestWorkspace_SavepointRollback(t *testing.T) {
+	_, ws, view := newWorkspaceFixture(t)
+
+	if _, _, _, err := view.InsertRows([][]any{{int64(3), "c@x"}}, nil); err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+	sp := ws.Savepoint()
+
+	if _, _, _, err := view.InsertRows([][]any{{int64(4), "d@x"}}, nil); err != nil {
+		t.Fatalf("staged insert after savepoint: %v", err)
+	}
+	rows, err := collectViewRows(t, view)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	var id1, id4 page.RowID
+	for _, r := range rows {
+		switch r.Values[1] {
+		case "a@x":
+			id1 = r.RowID
+		case "d@x":
+			id4 = r.RowID
+		}
+	}
+	// Patch a committed row and update a staged row in one call.
+	if _, _, err := view.UpdateRows([]CellUpdate{
+		{RowID: id1, ColIdx: 0, NewVal: int64(100)},
+		{RowID: id4, ColIdx: 0, NewVal: int64(400)},
+	}, nil); err != nil {
+		t.Fatalf("staged update: %v", err)
+	}
+	// Delete the patched committed row and the updated staged row.
+	if _, _, err := view.DeleteRows([]page.RowID{id1, id4}, nil); err != nil {
+		t.Fatalf("staged delete: %v", err)
+	}
+
+	ws.RollbackTo(sp)
+
+	assertMergedRows(t, view, map[string]int64{"a@x": 1, "b@x": 2, "c@x": 3})
+}
+
+// TestWorkspace_SavepointRollbackDeleteAll covers undoing a delete-all: the
+// committed rows and the staged state before it must be restored.
+func TestWorkspace_SavepointRollbackDeleteAll(t *testing.T) {
+	_, ws, view := newWorkspaceFixture(t)
+
+	if _, _, _, err := view.InsertRows([][]any{{int64(3), "c@x"}}, nil); err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+	sp := ws.Savepoint()
+
+	if _, _, err := view.DeleteAll(); err != nil {
+		t.Fatalf("delete all: %v", err)
+	}
+	if _, _, _, err := view.InsertRows([][]any{{int64(5), "e@x"}}, nil); err != nil {
+		t.Fatalf("staged insert after delete-all: %v", err)
+	}
+
+	ws.RollbackTo(sp)
+
+	assertMergedRows(t, view, map[string]int64{"a@x": 1, "b@x": 2, "c@x": 3})
+}
+
+// TestWorkspace_SavepointNested covers nested savepoints: rolling back to an
+// inner savepoint keeps the outer one's work, and the outer savepoint stays
+// usable afterwards.
+func TestWorkspace_SavepointNested(t *testing.T) {
+	_, ws, view := newWorkspaceFixture(t)
+
+	sp1 := ws.Savepoint()
+	if _, _, _, err := view.InsertRows([][]any{{int64(3), "c@x"}}, nil); err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+	sp2 := ws.Savepoint()
+	if _, _, _, err := view.InsertRows([][]any{{int64(4), "d@x"}}, nil); err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+
+	ws.RollbackTo(sp2)
+	assertMergedRows(t, view, map[string]int64{"a@x": 1, "b@x": 2, "c@x": 3})
+
+	ws.RollbackTo(sp1)
+	assertMergedRows(t, view, map[string]int64{"a@x": 1, "b@x": 2})
+}
+
+// TestWorkspace_SavepointRollbackTableRegistration covers undoing a table
+// registration: a table first seen after the savepoint is dropped from the
+// workspace and its apply order.
+func TestWorkspace_SavepointRollbackTableRegistration(t *testing.T) {
+	base, ws, _ := newWorkspaceFixture(t)
+
+	sp := ws.Savepoint()
+	view2 := ws.ViewFor("t2", base)
+	if _, _, _, err := view2.InsertRows([][]any{{int64(9), "z@x"}}, nil); err != nil {
+		t.Fatalf("staged insert into t2: %v", err)
+	}
+
+	ws.RollbackTo(sp)
+
+	if len(ws.tables) != 1 {
+		t.Fatalf("tables after rollback = %d, want 1", len(ws.tables))
+	}
+	if len(ws.order) != 1 {
+		t.Fatalf("order after rollback = %d, want 1", len(ws.order))
+	}
+	if _, ok := ws.tables["t2"]; ok {
+		t.Fatal("t2 still registered after rollback")
+	}
+}
+
 // The default staged-row limit is sized so a bulk sync of a large catalog fits
 // in one transaction. It is a memory bound (staged rows live in the Go heap, no
 // spill), so it is pinned here to make a change deliberate.

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -60,6 +59,13 @@ type Workspace struct {
 
 	stagedRows    int // live staged rows across all tables
 	nextTentative uint64
+
+	// undo is the mutation log a savepoint rewinds. Every staging mutation
+	// appends the record that reverses it, so Savepoint is O(1) (it records the
+	// log length) and RollbackTo replays only the mutations made since. Without
+	// it, a savepoint had to deep-copy the whole staged state, making a
+	// transaction of N rows O(N²) because a savepoint is taken per statement.
+	undo []undoRecord
 }
 
 // NewWorkspace creates an empty workspace with the default staged-row limit.
@@ -103,92 +109,134 @@ func (ws *Workspace) Reset() {
 		tw.clear()
 	}
 	ws.stagedRows = 0
+	ws.undo = ws.undo[:0]
 }
 
-// tableWorkspaceSavepoint snapshots one table's staged state.
-type tableWorkspaceSavepoint struct {
-	deleteAll  bool
-	deleted    map[page.RowID]struct{}
-	patches    map[page.RowID][]CellUpdate
-	staged     []*stagedInsert
-	stagedVals map[*stagedInsert][]any
-	stagedDead map[*stagedInsert]bool
-	tentative  map[page.RowID]*stagedInsert
-	liveStaged int
+// undoKind identifies the workspace mutation an undo record reverses.
+type undoKind uint8
+
+const (
+	// undoRegisterTable reverses ViewFor registering a new table.
+	undoRegisterTable undoKind = iota
+	// undoInsert reverses a staged insert.
+	undoInsert
+	// undoSetVals reverses an in-place update of a staged insert's values.
+	undoSetVals
+	// undoSetDead reverses marking a staged insert dead and unlinking it.
+	undoSetDead
+	// undoSetPatch reverses setting a committed row's patch list.
+	undoSetPatch
+	// undoSetDeleted reverses hiding a committed row (and dropping its patch).
+	undoSetDeleted
+	// undoDeleteAll reverses clearing a table's staged state for a delete-all.
+	undoDeleteAll
+)
+
+// undoRecord reverses one workspace mutation. Records are appended in mutation
+// order and replayed in reverse by RollbackTo, so a savepoint costs O(1): it
+// records only the log length.
+type undoRecord struct {
+	kind  undoKind
+	tw    *tableWorkspace
+	name  string        // undoRegisterTable
+	id    page.RowID    // undoInsert, undoSetDead, undoSetPatch, undoSetDeleted
+	s     *stagedInsert // undoSetVals, undoSetDead
+	vals  []any         // undoSetVals: the values to restore
+	cells []CellUpdate  // undoSetPatch, undoSetDeleted: the patch list to restore
+	had   bool          // undoSetPatch, undoSetDeleted: the patch key existed
+	snap  *tableSnapshot
+	live  int // undoDeleteAll: liveStaged before the clear
 }
 
-// WorkspaceSavepoint captures the staged state of a workspace so that a
+// tableSnapshot captures a table's staged maps and slice so undoDeleteAll can
+// restore them. clear replaces the maps and slice rather than mutating them, so
+// the snapshot holds the previous references and costs O(1).
+type tableSnapshot struct {
+	staged    []*stagedInsert
+	tentative map[page.RowID]*stagedInsert
+	deleted   map[page.RowID]struct{}
+	patches   map[page.RowID][]CellUpdate
+}
+
+// snapshot captures the table's staged containers by reference for undoDeleteAll.
+func (tw *tableWorkspace) snapshot() *tableSnapshot {
+	return &tableSnapshot{
+		staged:    tw.staged,
+		tentative: tw.tentative,
+		deleted:   tw.deleted,
+		patches:   tw.patches,
+	}
+}
+
+// WorkspaceSavepoint marks a point in the workspace's mutation log so a
 // statement or sub-batch can be rolled back without discarding earlier work.
+// It is O(1) to capture: the mutations themselves carry their undo.
 type WorkspaceSavepoint struct {
-	tables        map[string]tableWorkspaceSavepoint
-	orderLen      int
-	stagedRows    int
-	nextTentative uint64
+	undoLen int
 }
 
-// Savepoint captures the current staged state across all tables.
+// Savepoint captures the current mutation-log position.
 func (ws *Workspace) Savepoint() WorkspaceSavepoint {
-	sp := WorkspaceSavepoint{
-		tables:        make(map[string]tableWorkspaceSavepoint, len(ws.tables)),
-		orderLen:      len(ws.order),
-		stagedRows:    ws.stagedRows,
-		nextTentative: ws.nextTentative,
-	}
-	for name, tw := range ws.tables {
-		tsp := tableWorkspaceSavepoint{
-			deleteAll:  tw.deleteAll,
-			deleted:    make(map[page.RowID]struct{}, len(tw.deleted)),
-			patches:    make(map[page.RowID][]CellUpdate, len(tw.patches)),
-			staged:     append([]*stagedInsert(nil), tw.staged...),
-			stagedVals: make(map[*stagedInsert][]any, len(tw.staged)),
-			stagedDead: make(map[*stagedInsert]bool, len(tw.staged)),
-			tentative:  make(map[page.RowID]*stagedInsert, len(tw.tentative)),
-			liveStaged: tw.liveStaged,
-		}
-		for id := range tw.deleted {
-			tsp.deleted[id] = struct{}{}
-		}
-		for id, cells := range tw.patches {
-			tsp.patches[id] = append([]CellUpdate(nil), cells...)
-		}
-		maps.Copy(tsp.tentative, tw.tentative)
-		for _, s := range tw.staged {
-			tsp.stagedVals[s] = append([]any(nil), s.vals...)
-			tsp.stagedDead[s] = s.dead
-		}
-		sp.tables[name] = tsp
-	}
-	return sp
+	return WorkspaceSavepoint{undoLen: len(ws.undo)}
 }
 
-// RollbackTo restores the workspace to a previously captured savepoint.
+// RollbackTo rewinds the workspace to a previously captured savepoint by
+// replaying the mutations made since, in reverse. It is O(mutations since the
+// savepoint), not O(staged state).
 func (ws *Workspace) RollbackTo(sp WorkspaceSavepoint) {
-	ws.stagedRows = sp.stagedRows
-	ws.nextTentative = sp.nextTentative
-	ws.order = ws.order[:sp.orderLen]
-
-	for name := range ws.tables {
-		if _, ok := sp.tables[name]; !ok {
-			delete(ws.tables, name)
-		}
+	for i := len(ws.undo) - 1; i >= sp.undoLen; i-- {
+		ws.undo[i].revert(ws)
 	}
+	ws.undo = ws.undo[:sp.undoLen]
 
-	for name, tsp := range sp.tables {
-		tw, ok := ws.tables[name]
-		if !ok {
-			continue
-		}
-		tw.deleteAll = tsp.deleteAll
-		tw.liveStaged = tsp.liveStaged
-		tw.deleted = tsp.deleted
-		tw.patches = tsp.patches
-		tw.staged = tsp.staged
-		tw.tentative = tsp.tentative
-		for s, vals := range tsp.stagedVals {
-			s.vals = vals
-			s.dead = tsp.stagedDead[s]
-		}
+	// The unique-key index is derived state; rebuild it from the restored
+	// staged rows rather than tracking it in the undo log.
+	for _, tw := range ws.tables {
 		_ = tw.rebuildUniqueKeys() // restoring known-valid state from savepoint
+	}
+}
+
+// revert reverses the mutation this record describes. The caller replays records
+// newest-first, so each record sees the state left by the mutations after it.
+func (r *undoRecord) revert(ws *Workspace) {
+	switch r.kind {
+	case undoRegisterTable:
+		delete(ws.tables, r.name)
+		ws.order = ws.order[:len(ws.order)-1]
+	case undoInsert:
+		r.tw.staged = r.tw.staged[:len(r.tw.staged)-1]
+		delete(r.tw.tentative, r.id)
+		r.tw.liveStaged--
+		ws.stagedRows--
+		ws.nextTentative--
+	case undoSetVals:
+		r.s.vals = r.vals
+	case undoSetDead:
+		r.s.dead = false
+		r.tw.tentative[r.id] = r.s
+		r.tw.liveStaged++
+		ws.stagedRows++
+	case undoSetPatch:
+		if r.had {
+			r.tw.patches[r.id] = r.cells
+		} else {
+			delete(r.tw.patches, r.id)
+		}
+	case undoSetDeleted:
+		delete(r.tw.deleted, r.id)
+		if r.had {
+			r.tw.patches[r.id] = r.cells
+		} else {
+			delete(r.tw.patches, r.id)
+		}
+	case undoDeleteAll:
+		r.tw.staged = r.snap.staged
+		r.tw.tentative = r.snap.tentative
+		r.tw.deleted = r.snap.deleted
+		r.tw.patches = r.snap.patches
+		r.tw.liveStaged = r.live
+		r.tw.deleteAll = false
+		ws.stagedRows += r.live
 	}
 }
 
@@ -210,6 +258,7 @@ func (ws *Workspace) ViewFor(name string, base View) View {
 		tw.initUniqueKeys()
 		ws.tables[name] = tw
 		ws.order = append(ws.order, name)
+		ws.undo = append(ws.undo, undoRecord{kind: undoRegisterTable, name: name})
 	}
 	return &workspaceView{ws: ws, tw: tw}
 }
@@ -525,6 +574,7 @@ func (ws *Workspace) stageInsert(tw *tableWorkspace, vals []any) (page.RowID, er
 	tw.tentative[id] = s
 	tw.liveStaged++
 	ws.stagedRows++
+	ws.undo = append(ws.undo, undoRecord{kind: undoInsert, tw: tw, id: id})
 
 	if tw.uniqueKeys != nil {
 		for _, idx := range tw.base.Indexes() {
@@ -588,8 +638,11 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		group := grouped[rowID]
 		if rowID.Flags() != 0 {
 			s := tw.tentative[rowID]
+			ws.undo = append(ws.undo, undoRecord{kind: undoSetVals, s: s, vals: s.vals})
 			s.vals = applyCellUpdates(tw.base.ColumnMeta(), s.vals, group)
 		} else {
+			old, had := tw.patches[rowID]
+			ws.undo = append(ws.undo, undoRecord{kind: undoSetPatch, tw: tw, id: rowID, cells: old, had: had})
 			tw.patches[rowID] = append(tw.patches[rowID], group...)
 		}
 	}
@@ -627,6 +680,7 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 			if !ok {
 				return fmt.Errorf("staged delete of unknown staged row %v", id)
 			}
+			ws.undo = append(ws.undo, undoRecord{kind: undoSetDead, tw: tw, id: id, s: s})
 			s.dead = true
 			delete(tw.tentative, id)
 			tw.liveStaged--
@@ -639,6 +693,8 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 		if tw.hidden(id) {
 			continue
 		}
+		old, had := tw.patches[id]
+		ws.undo = append(ws.undo, undoRecord{kind: undoSetDeleted, tw: tw, id: id, cells: old, had: had})
 		tw.deleted[id] = struct{}{}
 		delete(tw.patches, id)
 	}
@@ -649,6 +705,7 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 // becomes invisible and all previously staged state for the table is dropped,
 // because rows staged before the delete-all were deleted by it.
 func (ws *Workspace) stageDeleteAll(tw *tableWorkspace) {
+	ws.undo = append(ws.undo, undoRecord{kind: undoDeleteAll, tw: tw, snap: tw.snapshot(), live: tw.liveStaged})
 	ws.stagedRows -= tw.liveStaged
 	tw.clear()
 	tw.deleteAll = true

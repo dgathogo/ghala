@@ -227,3 +227,30 @@ func BenchmarkScan(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkWorkspace_Savepoint measures capturing a savepoint over a workspace
+// holding n staged rows. It must be O(1) and allocation-free: the savepoint
+// records only the mutation-log length, so its cost does not grow with the
+// staged state. Before the undo log it deep-copied the whole state, making a
+// transaction of N rows O(N²) because a savepoint is taken per statement.
+func BenchmarkWorkspace_Savepoint(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("staged=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			ws := NewWorkspace(nil)
+			view := ws.ViewFor("t", tbl)
+			rows := make([][]any, 0, n)
+			for i := range n {
+				rows = append(rows, []any{int64(i), fmt.Sprintf("u%d@x", i)})
+			}
+			if _, _, _, err := view.InsertRows(rows, nil); err != nil {
+				b.Fatalf("stage: %v", err)
+			}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = ws.Savepoint()
+			}
+		})
+	}
+}
