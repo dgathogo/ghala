@@ -366,6 +366,11 @@ create table playlist_items {
 # not_null column requires an empty table; a default applies to new inserts.
 alter table playlist_items add added_at = timestamp default date.now
 
+# Rename a table or a column. A column rename also updates index column lists,
+# foreign-key references, and CHECK predicate text.
+alter table playlist_items rename to tracks
+alter table tracks rename column added_at to created_at
+
 # CSV import: create a table whose schema is inferred from CSV data and load its
 # rows in one atomic statement. `from_csv` reads a file; `from_text format:csv`
 # reads an inline document. `sep:`/`header:` override the delimiter (default `,`)
@@ -498,11 +503,13 @@ features:
   `module`, `import`, and `into` parse but are not executed.
 * **s-strings** — ZenithDB has no SQL surface, so `s"…"` cannot carry raw SQL;
   it lowers to the same interpolated-text value as an f-string.
-* **`alter table`** — `add <col> = <type>` and `drop column <col>` are supported.
-  An added column must be plain (non-key, non-unique, non-identity); existing rows
-  read NULL for it, so a `not_null` column requires an empty table. A dropped
-  column must not be a key, unique, identity, composite, indexed, or foreign-key
-  column. `rename` and other alterations are not supported.
+* **`alter table`** — `add <col> = <type>`, `drop column <col>`, `rename to
+  <new>` (table), and `rename column <c> to <new>` are supported. An added column
+  must be plain (non-key, non-unique, non-identity); existing rows read NULL for
+  it, so a `not_null` column requires an empty table. A dropped column must not be
+  a key, unique, identity, composite, indexed, or foreign-key column. A column
+  rename updates index column lists, foreign-key references, and CHECK predicate
+  text; a table rename updates foreign-key references to it.
 * **Foreign keys** — a column may declare `references <table>(<col>) [on delete
   cascade | restrict | set null | no action]`. The engine enforces the action on
   delete and rejects dropping a referenced table. `on update` actions and
