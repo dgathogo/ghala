@@ -531,12 +531,21 @@ type ImportTableStmt struct {
 
 func (*ImportTableStmt) statementNode() {}
 
+// RenameAction is a resolved `alter table … rename` action: a table rename
+// (Column == "") or a column rename.
+type RenameAction struct {
+	Column string
+	To     string
+}
+
 // AlterTableStmt is a resolved schema change. Add is the column to append.
 type AlterTableStmt struct {
 	Table string
 	Add   *ColumnDef
 	// Drop names a column to drop; empty when the statement adds a column.
 	Drop string
+	// Rename, when non-nil, is a table or column rename.
+	Rename *RenameAction
 }
 
 func (*AlterTableStmt) statementNode() {}

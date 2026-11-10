@@ -163,6 +163,20 @@ func TestLowerAlterTableAddColumn(t *testing.T) {
 	}
 }
 
+// TestLowerAlterRename covers lowering `alter table … rename` for both a table
+// and a column.
+func TestLowerAlterRename(t *testing.T) {
+	table := lower(t, `alter table users rename to people`).(*ir.AlterTableStmt)
+	if table.Rename == nil || table.Rename.Column != "" || table.Rename.To != "people" {
+		t.Errorf("table rename = %+v, want a table rename to people", table.Rename)
+	}
+
+	col := lower(t, `alter table users rename column age to years`).(*ir.AlterTableStmt)
+	if col.Rename == nil || col.Rename.Column != "age" || col.Rename.To != "years" {
+		t.Errorf("column rename = %+v, want age -> years", col.Rename)
+	}
+}
+
 // TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
 // constraint: it folds into the named columns and validates them.
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {

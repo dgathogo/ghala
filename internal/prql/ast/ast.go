@@ -502,12 +502,25 @@ type ForeignKey struct {
 	OnDelete string
 }
 
-// AlterTableStmt represents `alter table Name add col = type [attrs]`.
+// RenameAction is an `alter table … rename` action: a table rename (Column ==
+// "") or a column rename.
+type RenameAction struct {
+	// Column is the column to rename, or "" for a table rename.
+	Column string
+	// To is the new name.
+	To string
+}
+
+// AlterTableStmt represents `alter table Name add col = type [attrs]`,
+// `alter table Name drop column col`, or `alter table Name rename …`.
 type AlterTableStmt struct {
 	Table string
 	Add   *ColumnDef
 	// Drop names a column to drop; empty when the statement adds a column.
-	Drop     string
+	Drop string
+	// Rename, when non-nil, is a `rename to <new>` (table) or
+	// `rename column <c> to <new>` (column) action.
+	Rename   *RenameAction
 	Position token.Pos
 }
 

@@ -323,6 +323,65 @@ func TestParseAlterTableErrors(t *testing.T) {
 	}
 }
 
+// TestParseAlterRename covers `alter table <t> rename to <new>` (table) and
+// `alter table <t> rename [column] <c> to <new>` (column).
+func TestParseAlterRename(t *testing.T) {
+	t.Run("table", func(t *testing.T) {
+		stmt, err := ParseDDL(`alter table users rename to people`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		alter, ok := stmt.(*ast.AlterTableStmt)
+		if !ok {
+			t.Fatalf("got %T, want *ast.AlterTableStmt", stmt)
+		}
+		if alter.Table != "users" || alter.Rename == nil {
+			t.Fatalf("alter = %+v", alter)
+		}
+		if alter.Rename.Column != "" || alter.Rename.To != "people" {
+			t.Errorf("rename = %+v, want a table rename to people", alter.Rename)
+		}
+	})
+
+	t.Run("column with keyword", func(t *testing.T) {
+		stmt, err := ParseDDL(`alter table users rename column age to years`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		alter := stmt.(*ast.AlterTableStmt)
+		if alter.Rename == nil || alter.Rename.Column != "age" || alter.Rename.To != "years" {
+			t.Errorf("rename = %+v, want age -> years", alter.Rename)
+		}
+	})
+
+	t.Run("column without keyword", func(t *testing.T) {
+		stmt, err := ParseDDL(`alter table users rename age to years`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		alter := stmt.(*ast.AlterTableStmt)
+		if alter.Rename == nil || alter.Rename.Column != "age" || alter.Rename.To != "years" {
+			t.Errorf("rename = %+v, want age -> years", alter.Rename)
+		}
+	})
+}
+
+// TestParseAlterRenameErrors covers malformed `rename` clauses.
+func TestParseAlterRenameErrors(t *testing.T) {
+	for _, input := range []string{
+		`alter table users rename`,
+		`alter table users rename column age`,
+		`alter table users rename column age to`,
+		`alter table users rename to`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseDDL(input); err == nil {
+				t.Fatalf("expected error for %q", input)
+			}
+		})
+	}
+}
+
 func TestParseIfNotExists(t *testing.T) {
 	table, err := ParseDDL(`create table if not exists users { id = int }`)
 	if err != nil {

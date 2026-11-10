@@ -79,10 +79,51 @@ func (p *Parser) parseAlter() (ast.Statement, error) {
 		return &ast.AlterTableStmt{Table: tableName, Drop: name, Position: startPos}, nil
 	}
 
+	if isIdentLike(p.cur()) && p.cur().Literal == "rename" {
+		p.advance() // consume 'rename'
+		// `rename to <new>` renames the table. A plain `to` (not a quoted
+		// identifier) is the table-rename form; anything else names a column.
+		if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "to" {
+			p.advance() // consume 'to'
+			newName, err := p.parseIdentName("expected a new table name after 'rename to'")
+			if err != nil {
+				return nil, err
+			}
+			return &ast.AlterTableStmt{
+				Table:    tableName,
+				Rename:   &ast.RenameAction{To: newName},
+				Position: startPos,
+			}, nil
+		}
+		if isIdentLike(p.cur()) && p.cur().Literal == "column" {
+			p.advance() // consume the optional 'column'
+		}
+		col, err := p.parseIdentName("expected a column name after 'rename column'")
+		if err != nil {
+			return nil, err
+		}
+		if p.cur().Type != token.TokenIdentifier || p.cur().Literal != "to" {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected 'to' after the column name in 'rename column'",
+			}
+		}
+		p.advance() // consume 'to'
+		newName, err := p.parseIdentName("expected a new column name after 'to'")
+		if err != nil {
+			return nil, err
+		}
+		return &ast.AlterTableStmt{
+			Table:    tableName,
+			Rename:   &ast.RenameAction{Column: col, To: newName},
+			Position: startPos,
+		}, nil
+	}
+
 	if !isIdentLike(p.cur()) || p.cur().Literal != "add" {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
-			Msg: "expected 'add' or 'drop' after 'alter table <name>'",
+			Msg: "expected 'add', 'drop', or 'rename' after 'alter table <name>'",
 		}
 	}
 	p.advance() // consume 'add'
