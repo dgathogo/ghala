@@ -31,6 +31,7 @@ pinned by tests.
   - [Requirements](#requirements)
   - [Installation](#installation)
   - [Connection String](#connection-string)
+  - [Configuration](#configuration)
   - [Usage Example](#usage-example)
 - [PRQL & Extended Language Surface](#prql--extended-language-surface)
 - [Observability & Diagnostics](#observability--diagnostics)
@@ -83,6 +84,50 @@ The DSN is a filesystem path, or `:memory:` for a transient in-memory database:
 
 Within a single process, multiple `sql.Open` calls for the same absolute path
 share one underlying engine instance.
+
+Options are appended to the DSN as a query string (see
+[Configuration](#configuration)):
+
+```
+./data.zdb?busy_timeout=2s&durability=power-loss
+```
+
+### Configuration
+
+Open-time options are passed as DSN query parameters. An unknown or malformed
+option is rejected at open rather than silently ignored.
+
+| Option | Values | Default | Meaning |
+|:---|:---|:---|:---|
+| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long a writer waits for the write gate before failing with `zenith.ErrDatabaseBusy`. |
+| `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | How strongly a commit is persisted before it returns. |
+
+```go
+// Defaults: fastest, durability deferred to the next checkpoint.
+db, _ := zenith.Open("./data.zdb")
+
+// Survive power loss at the cost of an fsync per commit.
+db, _ := zenith.Open("./data.zdb?durability=power-loss&busy_timeout=2s")
+```
+
+#### Durability modes
+
+`durability` trades write latency for how much a committed transaction can
+survive, and is the single biggest lever on small-write throughput: the default
+applies no barrier per commit, while `power-loss` flushes the WAL to physical
+media on every commit.
+
+| Mode | Commit barrier | A committed transaction survives |
+|:---|:---|:---|
+| `process-crash` (default) | none — durability deferred to the next checkpoint | a crash of this process |
+| `os-crash` | `fsync` to the OS write cache | an OS crash |
+| `power-loss` | flush to physical media (`F_FULLFSYNC` on macOS) | power loss |
+
+Under `process-crash`, a committed transaction is durable once a checkpoint has
+run; a power loss before then can lose recent commits, though the database stays
+consistent. This matches SQLite's `synchronous=NORMAL` in WAL mode. Choose
+`power-loss` when a lost commit is unacceptable; it matches SQLite's
+`synchronous=FULL` with `fullfsync=ON`.
 
 ### Usage Example
 
@@ -534,7 +579,7 @@ features:
 ### Concurrency
 
 * **Single writer.** All DDL, DML, and administrative mutations are serialized
-  behind a database-level write gate (`writeMu`) with configurable `busy_timeout`.
+  behind a database-level writer mutex (`writerMu`) with configurable `busy_timeout`.
 * **Concurrent readers.** Reads take a shared database gate and stream directly
   from pinned buffer-pool pages.
 * **Single process.** The engine takes an exclusive OS-level file lock on open, so
@@ -553,8 +598,12 @@ features:
 
 ### Durability
 
-* Durability is provided by the WAL and `fsync`. In-memory databases (`:memory:`)
-  are transient by definition and are not recovered on restart.
+* Durability is provided by the WAL. The per-commit barrier is configurable via
+  the `durability` DSN option (see [Configuration](#configuration)): the default
+  (`process-crash`) defers the barrier to the next checkpoint, while
+  `power-loss` flushes every commit to physical media.
+* In-memory databases (`:memory:`) are transient by definition and are not
+  recovered on restart.
 
 ---
 
