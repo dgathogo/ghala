@@ -411,6 +411,13 @@ from users | filter id == $1 | delete
 # by name. A conflict clause is supported here too.
 from stations | filter country == "US" | select { id, name } | insert favorites
 from src | insert dst on conflict do nothing
+
+# RETURNING: a DML statement may project the affected rows into a result set.
+# Read it with db.Query (Exec executes and discards the rows). The projection
+# may be bare columns or expressions over the affected row.
+insert users [ { id = $1, name = "Alice" } ] returning { id, name }
+from users | filter id == $1 | update { status = "inactive" } returning { id, status }
+from users | filter id == $1 | delete returning { id }
 ```
 
 Bulk writes are the fast path: a single multi-row `insert` (or upsert) indexes
