@@ -116,6 +116,9 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 		case *TableScanOperator:
 			scanType = fmt.Sprintf("SeqScan(%s)", op.TableName)
 			curr = nil
+		case *RowCountOperator:
+			scanType = fmt.Sprintf("RowCount(%s)", op.TableName)
+			curr = nil
 		case *ValuesOperator:
 			scanType = "Values"
 			curr = nil

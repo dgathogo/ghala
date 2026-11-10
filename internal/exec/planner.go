@@ -153,6 +153,10 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("aggregate transform requires at least one assignment")
 			}
+			if op, ok := countAllRowsOperator(currentOp, t.Assignments); ok {
+				currentOp = op
+				break
+			}
 			aggOp, err := NewHashAggregateOperator(currentOp, nil, t.Assignments, params)
 			if err != nil {
 				return nil, err
@@ -1010,5 +1014,44 @@ func collectRefs(e prql.Expr, visit func(int)) {
 			collectRefs(b.Condition, visit)
 			collectRefs(b.Value, visit)
 		}
+	}
+}
+
+// countAllRowsOperator returns a RowCountOperator when the aggregate is an
+// ungrouped count of every row over a bare table scan: the count is the view's
+// live-row count, so the scan need not materialize a row. It reports false for
+// any other aggregate, leaving the hash aggregate to run.
+func countAllRowsOperator(child Operator, assigns []prql.Assignment) (Operator, bool) {
+	scan, ok := child.(*TableScanOperator)
+	if !ok || scan.table == nil {
+		return nil, false
+	}
+	names := make([]string, len(assigns))
+	for i, a := range assigns {
+		if !isCountAllRows(a.Value) {
+			return nil, false
+		}
+		names[i] = a.Name
+	}
+	return NewRowCountOperator(scan.TableName, scan.table, names), true
+}
+
+// isCountAllRows reports whether the expression is a `count` that counts every
+// row: `count` with no argument, or `count this` (a whole-row reference, which
+// is never null). A `count expr` counts only the rows where expr is non-null, so
+// it is not the row count.
+func isCountAllRows(e prql.Expr) bool {
+	call, ok := e.(*prql.Call)
+	if !ok || call.Func != "std.count" {
+		return false
+	}
+	switch len(call.Args) {
+	case 0:
+		return true
+	case 1:
+		_, isRow := call.Args[0].Value.(*prql.RowRef)
+		return isRow
+	default:
+		return false
 	}
 }

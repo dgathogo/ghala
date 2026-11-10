@@ -34,7 +34,11 @@ func benchWideTable(b *testing.B, rows int) *table.Table {
 	return newSeededTable(b, names, meta, data)
 }
 
-func BenchmarkScanWideCount(b *testing.B) {
+// BenchmarkCountWideTable measures an ungrouped `count` over a wide table. The
+// planner routes it to the RowCountOperator fast path, so the cost is the view's
+// live-row count, not a scan: it is the read-path counterpart to
+// BenchmarkScanWideCountDistinct, which must decode the column it counts.
+func BenchmarkCountWideTable(b *testing.B) {
 	tbl := benchWideTable(b, 70000)
 	provider := &MockTableProvider{tables: map[string]*table.Table{"stations": tbl}}
 	p := mustResolve(b, `from stations | aggregate {n = count}`, provider, nil)
@@ -59,6 +63,9 @@ func BenchmarkScanWideCount(b *testing.B) {
 	}
 }
 
+// BenchmarkScanWideCountDistinct measures a `count_distinct` over a wide table:
+// the projection pushdown decodes only the counted column, but the scan still
+// walks every row.
 func BenchmarkScanWideCountDistinct(b *testing.B) {
 	tbl := benchWideTable(b, 70000)
 	provider := &MockTableProvider{tables: map[string]*table.Table{"stations": tbl}}
