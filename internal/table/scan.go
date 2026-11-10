@@ -225,13 +225,24 @@ func (c *Cursor) Next() (Row, error) {
 			}
 			return Row{}, err
 		}
+		rowID := page.NewRowID(c.pageID, slot)
+		// With no composite columns the decoded leaves are the logical row, so
+		// decode straight into the row's own slice instead of copying through
+		// the reusable leaf buffer.
+		if c.schema.ParentCount == 0 {
+			values, _, err := c.tbl.decodeLeavesProjected(nil, payload, c.schema, c.project)
+			if err != nil {
+				return Row{}, err
+			}
+			return Row{RowID: rowID, Values: values}, nil
+		}
 		leafValues, parentNulls, err := c.tbl.decodeLeavesProjected(c.leafBuf, payload, c.schema, c.project)
 		if err != nil {
 			return Row{}, err
 		}
 		c.leafBuf = leafValues
 		return Row{
-			RowID:  page.NewRowID(c.pageID, slot),
+			RowID:  rowID,
 			Values: c.tbl.assembleRow(leafValues, parentNulls),
 		}, nil
 	}
