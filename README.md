@@ -52,7 +52,7 @@ pinned by tests.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`) and CSV bulk-load into a table (`create table … from_csv` / `from_text format:csv`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
-* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search.
+* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search, and `text.search "needle"` searches every text column at once.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
 
 ---
@@ -227,6 +227,13 @@ from readings | derive { magnitude = math.sqrt (x * x + y * y) }
 #    pattern-first, column-last, so the piped form reads naturally.
 from stations | filter (name | text.starts_with "jazz") | select { name }
 from stations | derive { slug = name | text.lower | text.replace " " "-" }
+
+#    `text.search` matches a row when ANY text column contains the needle
+#    (case-insensitive substring), resolved through a full-text index covering
+#    every text column. Parenthesize the call before combining it with a
+#    predicate: function application binds loosest in PRQL.
+from stations | filter (text.search "jazz") | select { id, name }
+from stations | filter ((text.search "jazz") && country == "US") | select { id }
 
 # 9. Date functions: the whole `date.*` module is available
 from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
