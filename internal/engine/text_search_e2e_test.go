@@ -77,6 +77,39 @@ func TestTextSearch_E2E(t *testing.T) {
 		[]int64{1})
 }
 
+// Contract: a hand-written `a ~ x or b ~ x` disjunction collapses into one
+// cross-column text search.
+func TestTextSearch_DisjunctionCollapse_E2E(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "orcollapse.zdb"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(ctx, `create table stations { id = int primary_key, name = text, genre = text }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert stations [
+		{ id: 1, name: "Jazz FM", genre: "news" },
+		{ id: 2, name: "Rock Radio", genre: "smooth jazz" },
+		{ id: 3, name: "Talk Radio", genre: "jazz and blues" }
+	]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, err := db.Exec(ctx, `create text index idx_text on stations { name, genre }`); err != nil {
+		t.Fatalf("create text index: %v", err)
+	}
+
+	plan := explainText(t, ctx, db, `explain from stations | filter (name ~ "jazz" || genre ~ "jazz")`)
+	if !strings.Contains(plan, "TextSearch") {
+		t.Fatalf("explain did not collapse the disjunction:\n%s", plan)
+	}
+	assertIDs(t, ctx, db,
+		`from stations | filter (name ~ "jazz" || genre ~ "jazz") | sort { id } | select { id }`,
+		[]int64{1, 2, 3})
+}
+
 // Contract: a query inside a transaction sees the transaction's own staged
 // writes through text.search (the workspace overlay proposes them).
 func TestTextSearch_TransactionOverlay(t *testing.T) {
