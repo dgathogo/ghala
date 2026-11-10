@@ -45,6 +45,8 @@ const (
 	TypeTuple
 	// TypeRange is a range value (`start..end`).
 	TypeRange
+	// TypeBlob is a variable-length binary payload (arbitrary bytes).
+	TypeBlob
 )
 
 // String returns a human-readable name for the type.
@@ -80,6 +82,8 @@ func (t Type) String() string {
 		return "tuple"
 	case TypeRange:
 		return "range"
+	case TypeBlob:
+		return "blob"
 	default:
 		return "unknown"
 	}

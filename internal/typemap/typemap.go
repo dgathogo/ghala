@@ -33,6 +33,8 @@ func ToStorage(cat *catalog.Catalog, t prql.Type, typeName string) (encoding.Typ
 		return encoding.TypeDouble, nil
 	case prql.TypeText:
 		return encoding.TypeVarchar, nil
+	case prql.TypeBlob:
+		return encoding.TypeBlob, nil
 	case prql.TypeBool:
 		return encoding.TypeBoolean, nil
 	case prql.TypeUUID:
@@ -73,6 +75,8 @@ func ToIR(id encoding.TypeID, cat *catalog.Catalog) prql.Type {
 		return prql.TypeFloat
 	case encoding.TypeVarchar:
 		return prql.TypeText
+	case encoding.TypeBlob:
+		return prql.TypeBlob
 	case encoding.TypeBoolean:
 		return prql.TypeBool
 	case encoding.TypeUUID:

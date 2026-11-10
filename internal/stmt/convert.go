@@ -214,6 +214,22 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 			)
 		}
 
+	case encoding.TypeBlob:
+		switch v := val.(type) {
+		case []byte:
+			return v, nil
+		case string:
+			// A string bound to a blob column stores its raw bytes.
+			return []byte(v), nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected blob, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
+		}
+
 	case encoding.TypeUUID:
 		if u, ok := val.(encoding.UUID); ok {
 			return u, nil

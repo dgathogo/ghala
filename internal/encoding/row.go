@@ -106,6 +106,10 @@ func encodedRowSize(schema RowSchema, values []any) int {
 			if s, ok := v.(string); ok {
 				size += 2 + len(s)
 			}
+		case TypeBlob:
+			if b, ok := v.([]byte); ok {
+				size += 2 + len(b)
+			}
 		case TypeJSONB:
 			if b, ok := v.([]byte); ok {
 				size += 2 + len(b)
@@ -296,6 +300,22 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 				return 0, err
 			}
 			off += n
+
+		case TypeBlob:
+			val, ok := v.([]byte)
+			if !ok {
+				return 0, fmt.Errorf("%w: column %d expected []byte, got %T", ErrTypeMismatch, i, v)
+			}
+			if len(val) > 65535 {
+				return 0, ErrVarLengthTooLarge
+			}
+			needed := 2 + len(val)
+			if len(dst)-off < needed {
+				return 0, ErrBufferTooSmall
+			}
+			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(len(val)))
+			copy(dst[off+2:off+needed], val)
+			off += needed
 
 		case TypeJSONB:
 			val, ok := v.([]byte)
@@ -504,6 +524,19 @@ func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, paren
 				return nil, nil, ErrCorruptedRow
 			}
 			values[i] = string(payload)
+			off += 2 + length
+
+		case TypeBlob:
+			if len(src)-off < 2 {
+				return nil, nil, ErrCorruptedRow
+			}
+			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
+			if len(src)-off < 2+length {
+				return nil, nil, ErrCorruptedRow
+			}
+			payload := make([]byte, length)
+			copy(payload, src[off+2:off+2+length])
+			values[i] = payload
 			off += 2 + length
 
 		case TypeJSONB:

@@ -14,6 +14,37 @@ import (
 //   - Detection of truncated, malformed, or hostile row bytes.
 //   - Enforcing the MaxRowSize row boundary limit.
 
+// TestRowV3_BlobRoundTrip pins the blob column encoding: arbitrary bytes
+// (including non-UTF-8) round-trip unchanged, and a NULL blob is owned by the
+// null bitmap.
+func TestRowV3_BlobRoundTrip(t *testing.T) {
+	schema := RowSchema{Columns: []TypeID{TypeInt, TypeBlob, TypeBlob}, ParentCount: 0}
+
+	// A payload that is not valid UTF-8, so a text column could not hold it.
+	raw := []byte{0x00, 0xff, 0xfe, 0x80, 0x01, 0x7f}
+	values := []any{int64(7), raw, nil}
+
+	buf := make([]byte, 256)
+	n, err := EncodeRow(buf, schema, values, nil)
+	if err != nil {
+		t.Fatalf("EncodeRow: %v", err)
+	}
+	decoded, _, err := DecodeRow(buf[:n], schema)
+	if err != nil {
+		t.Fatalf("DecodeRow: %v", err)
+	}
+	if decoded[0] != int64(7) {
+		t.Errorf("int = %v, want 7", decoded[0])
+	}
+	got, ok := decoded[1].([]byte)
+	if !ok || !bytes.Equal(got, raw) {
+		t.Errorf("blob = %v, want %v", decoded[1], raw)
+	}
+	if decoded[2] != nil {
+		t.Errorf("null blob = %v, want nil", decoded[2])
+	}
+}
+
 func TestRowV3_RoundTripAllTypes(t *testing.T) {
 	schema := RowSchema{
 		Columns: []TypeID{

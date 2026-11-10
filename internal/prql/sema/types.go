@@ -41,6 +41,7 @@ func buildTypeRegistry() map[string]ir.Type {
 	// separate front-end name.
 	add(ir.TypeUUID, "uuid")
 	add(ir.TypeJSON, "json")
+	add(ir.TypeBlob, "blob")
 
 	return m
 }

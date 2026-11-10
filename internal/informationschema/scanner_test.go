@@ -211,6 +211,7 @@ func TestTypeIDToString(t *testing.T) {
 		{encoding.TypeInt, "INT"},
 		{encoding.TypeDouble, "DOUBLE"},
 		{encoding.TypeVarchar, "VARCHAR"},
+		{encoding.TypeBlob, "BLOB"},
 		{encoding.TypeBoolean, "BOOLEAN"},
 		{encoding.TypeUUID, "UUID"},
 		{encoding.TypeTimestampTZ, "TIMESTAMP"},

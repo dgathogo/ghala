@@ -329,6 +329,13 @@ create table station_tags {
   primary key {stationuuid, tag}
 }
 
+# Binary data: a `blob` column stores arbitrary bytes (not UTF-8-validated),
+# bound from a Go []byte parameter and scanned back into a []byte destination.
+create table files {
+  id = int primary_key,
+  data = blob
+}
+
 # Secondary Index
 create index idx_user_zip on users { location.zip }
 

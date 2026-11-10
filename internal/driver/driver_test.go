@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -699,6 +700,37 @@ func TestDriver_InsertOnConflictDoUpdateWhere(t *testing.T) {
 	}
 	if value != "dark" {
 		t.Fatalf("value = %q, want dark", value)
+	}
+}
+
+// TestDriver_BlobColumn exercises a blob column end-to-end: arbitrary binary
+// bytes (not valid UTF-8) round-trip through a bound []byte parameter and scan
+// back into a []byte destination.
+func TestDriver_BlobColumn(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "blob.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table files { id = int primary_key, data = blob }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+
+	// A payload that is not valid UTF-8, so a text column could not hold it.
+	raw := []byte{0x00, 0xff, 0xfe, 0x80, 0x01, 0x7f}
+	if _, err := db.Exec(`insert files [ { id: $1, data: $2 } ]`, int64(1), raw); err != nil {
+		t.Fatalf("insert error: %v", err)
+	}
+
+	var got []byte
+	if err := db.QueryRow(`from files | filter id == $1 | select { data }`, int64(1)).Scan(&got); err != nil {
+		t.Fatalf("scan error: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("blob = %x, want %x", got, raw)
 	}
 }
 

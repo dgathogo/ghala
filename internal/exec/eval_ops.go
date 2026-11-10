@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -489,6 +490,14 @@ func CompareValues(left, right any) int {
 	rs, rok := right.(string)
 	if lok && rok {
 		return strings.Compare(ls, rs)
+	}
+
+	// Try byte-slice comparison (blob and jsonb values). Bytewise order is the
+	// blob's natural order; it is also a stable, total order for jsonb payloads.
+	lby, lok := left.([]byte)
+	rby, rok := right.([]byte)
+	if lok && rok {
+		return bytes.Compare(lby, rby)
 	}
 
 	// Try bool comparison

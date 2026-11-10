@@ -27,6 +27,7 @@ func TestLookupType(t *testing.T) {
 		{"range", ir.TypeRange},
 		{"uuid", ir.TypeUUID},
 		{"json", ir.TypeJSON},
+		{"blob", ir.TypeBlob},
 		{"INT", ir.TypeInt}, // names are case-insensitive
 	}
 	for _, tt := range tests {
@@ -36,7 +37,7 @@ func TestLookupType(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"nope", "decimal", "blob", ""} {
+	for _, name := range []string{"nope", "decimal", ""} {
 		if got, ok := lookupType(name); ok {
 			t.Errorf("lookupType(%q) = (%v, true), want unknown", name, got)
 		}

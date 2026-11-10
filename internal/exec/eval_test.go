@@ -384,3 +384,17 @@ func TestEvalNewOperators(t *testing.T) {
 		t.Errorf("coalesce non-null composite: got %v err %v, want the composite", got, err)
 	}
 }
+
+// TestCompareValues_Blob pins bytewise blob ordering: equal bytes compare
+// equal, a shorter prefix sorts first, and a differing byte decides the order.
+func TestCompareValues_Blob(t *testing.T) {
+	if CompareValues([]byte{1, 2, 3}, []byte{1, 2, 3}) != 0 {
+		t.Error("equal blobs must compare equal")
+	}
+	if CompareValues([]byte{1, 2}, []byte{1, 2, 3}) != -1 {
+		t.Error("a shorter blob must compare less")
+	}
+	if CompareValues([]byte{1, 3}, []byte{1, 2, 9}) != 1 {
+		t.Error("a larger byte must compare greater")
+	}
+}

@@ -374,6 +374,8 @@ func typeIDToString(typeID encoding.TypeID) string {
 		return "DOUBLE"
 	case encoding.TypeVarchar:
 		return "VARCHAR"
+	case encoding.TypeBlob:
+		return "BLOB"
 	case encoding.TypeBoolean:
 		return "BOOLEAN"
 	case encoding.TypeUUID:

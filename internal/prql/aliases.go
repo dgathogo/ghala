@@ -111,6 +111,7 @@ const (
 	TypeNull      = ir.TypeNull
 	TypeUUID      = ir.TypeUUID
 	TypeJSON      = ir.TypeJSON
+	TypeBlob      = ir.TypeBlob
 	TypeEnum      = ir.TypeEnum
 	TypeComposite = ir.TypeComposite
 )

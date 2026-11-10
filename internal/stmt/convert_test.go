@@ -78,6 +78,22 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			wantErr: exec.ErrTypeMismatch,
 		},
 		{
+			name: "blob: bytes",
+			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
+			val:  []byte{0x00, 0xff},
+		},
+		{
+			name: "blob: string",
+			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
+			val:  "raw",
+		},
+		{
+			name:    "blob: invalid",
+			meta:    table.ColumnMeta{Name: "c", TypeID: encoding.TypeBlob},
+			val:     123,
+			wantErr: exec.ErrTypeMismatch,
+		},
+		{
 			name: "uuid: uuid",
 			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
 			val:  encoding.UUID{0x01},

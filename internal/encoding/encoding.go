@@ -29,6 +29,11 @@ const (
 	// IntSize epoch nanos + 2B minute offset).
 	TypeTimestampTZ TypeID = 5
 
+	// TypeBlob represents a variable-length binary payload (2B length prefix +
+	// raw bytes). Unlike TypeVarchar it is not UTF-8-validated, so it holds
+	// arbitrary binary data.
+	TypeBlob TypeID = 6
+
 	// TypeVarchar represents a variable-length UTF-8 string (2B length prefix + bytes).
 	TypeVarchar TypeID = 7
 
