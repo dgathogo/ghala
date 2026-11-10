@@ -22,8 +22,9 @@ type IndexMeta struct {
 	Name     string
 	Columns  []string
 	IsUnique bool
-	// IsText marks a full-text (trigram) index over a single text column. Its
-	// tree holds one entry per (trigram, row) pair rather than one key per row.
+	// IsText marks a full-text (trigram) index over one or more text columns.
+	// Its tree holds one entry per (column ordinal, trigram, row) triple rather
+	// than one key per row.
 	IsText bool
 }
 

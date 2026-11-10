@@ -419,7 +419,7 @@ func textIndexConjunct(
 	view table.View,
 	params []any,
 ) (Operator, int, bool) {
-	idxMeta, found := FindTextIndex(view, ref.Name)
+	idxMeta, ordinal, found := FindTextIndex(view, ref.Name)
 	if !found {
 		return nil, 0, false
 	}
@@ -431,7 +431,7 @@ func textIndexConjunct(
 	if !ok || len(needle) < 3 {
 		return nil, 0, false
 	}
-	op := NewTextScanOperator(source, idxMeta.Name, ref, strings.ToLower(needle), view)
+	op := NewTextScanOperator(source, idxMeta.Name, ref, strings.ToLower(needle), ordinal, view)
 	return op, 1, true
 }
 

@@ -373,14 +373,19 @@ func (op *IndexScanOperator) Schema() []string {
 	return op.table.Schema()
 }
 
-// FindMatchingIndex returns the metadata of an index whose leading column is
-// the named column. A single-column index serves an exact-key probe; a
-// multi-column index serves a leading-column prefix probe.
+// FindMatchingIndex returns the metadata of a value index whose leading column
+// is the named column. A single-column index serves an exact-key probe; a
+// multi-column index serves a leading-column prefix probe. A full-text
+// (trigram) index is skipped: its keys are trigrams, not values, so it cannot
+// serve a value predicate (that is FindTextIndex's job).
 func FindMatchingIndex(view table.View, column string) (table.IndexMeta, bool) {
 	if view == nil {
 		return table.IndexMeta{}, false
 	}
 	for _, idx := range view.Indexes() {
+		if idx.IsText {
+			continue
+		}
 		if len(idx.Columns) > 0 && strings.EqualFold(idx.Columns[0], column) {
 			return idx, true
 		}

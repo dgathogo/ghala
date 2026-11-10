@@ -20,6 +20,9 @@ type TextScanOperator struct {
 	TableName string
 	IndexName string
 	Ref       *prql.ColumnRef
+	// ColOrdinal is the position of Ref's column within the index's column
+	// list; it scopes the trigram lookup to that column.
+	ColOrdinal int
 	// Needle is the lowercased substring to match.
 	Needle string
 	table  table.View
@@ -29,19 +32,21 @@ type TextScanOperator struct {
 }
 
 // NewTextScanOperator creates a TextScanOperator for a resolved column
-// reference and a lowercased needle.
+// reference, its ordinal within the index, and a lowercased needle.
 func NewTextScanOperator(
 	tableName, indexName string,
 	ref *prql.ColumnRef,
 	needle string,
+	colOrdinal int,
 	tbl table.View,
 ) *TextScanOperator {
 	return &TextScanOperator{
-		TableName: tableName,
-		IndexName: indexName,
-		Ref:       ref,
-		Needle:    needle,
-		table:     tbl,
+		TableName:  tableName,
+		IndexName:  indexName,
+		Ref:        ref,
+		ColOrdinal: colOrdinal,
+		Needle:     needle,
+		table:      tbl,
 	}
 }
 
@@ -61,9 +66,14 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 		return op.scanFallback(ctx)
 	}
 
+	// Scope every trigram probe to this column's ordinal, so a query on one
+	// column never matches another indexed column's trigrams.
+	prefix := []byte{byte(op.ColOrdinal)}
 	candidates := make(map[page.RowID]struct{})
 	for i, t := range trigrams {
-		lo := t[:]
+		lo := make([]byte, 0, len(prefix)+len(t))
+		lo = append(lo, prefix...)
+		lo = append(lo, t[:]...)
 		hi := prefixUpperBound(lo)
 		ids, err := tree.LookupRange(lo, hi, true, false)
 		if err != nil {
@@ -85,7 +95,7 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
 	if ov, ok := op.table.(table.IndexOverlay); ok {
-		staged, err := ov.StagedTextCandidates(op.IndexName, op.Needle)
+		staged, err := ov.StagedTextCandidates(op.IndexName, op.Ref.Name, op.Needle)
 		if err != nil {
 			return err
 		}
@@ -187,16 +197,22 @@ func (op *TextScanOperator) Schema() []string {
 	return op.table.Schema()
 }
 
-// FindTextIndex returns the metadata of a full-text index whose single indexed
-// column is the named column.
-func FindTextIndex(view table.View, column string) (table.IndexMeta, bool) {
+// FindTextIndex returns the metadata of a full-text index that indexes the
+// named column, together with the column's ordinal within that index. A
+// multi-column text index matches any of its columns.
+func FindTextIndex(view table.View, column string) (table.IndexMeta, int, bool) {
 	if view == nil {
-		return table.IndexMeta{}, false
+		return table.IndexMeta{}, 0, false
 	}
 	for _, idx := range view.Indexes() {
-		if idx.IsText && len(idx.Columns) == 1 && strings.EqualFold(idx.Columns[0], column) {
-			return idx, true
+		if !idx.IsText {
+			continue
+		}
+		for ordinal, col := range idx.Columns {
+			if strings.EqualFold(col, column) {
+				return idx, ordinal, true
+			}
 		}
 	}
-	return table.IndexMeta{}, false
+	return table.IndexMeta{}, 0, false
 }

@@ -172,10 +172,10 @@ func (w *workspaceView) SetPageLSN(id page.ID, lsn uint32) error {
 type IndexOverlay interface {
 	StagedIndexCandidates(indexName string, low, high []byte, lowIncl, highIncl bool) ([]page.RowID, error)
 	// StagedTextCandidates returns the RowIDs of staged inserts and patched
-	// committed rows whose CURRENT text value contains needle (already
-	// lowercased), for the named full-text index. Rows the transaction deleted
-	// are never proposed.
-	StagedTextCandidates(indexName, needle string) ([]page.RowID, error)
+	// committed rows whose CURRENT value in the named column contains needle
+	// (already lowercased), for the named full-text index. Rows the transaction
+	// deleted are never proposed.
+	StagedTextCandidates(indexName, column, needle string) ([]page.RowID, error)
 }
 
 // StagedIndexCandidates implements IndexOverlay for the workspace view.
@@ -232,9 +232,10 @@ func (w *workspaceView) StagedIndexCandidates(
 }
 
 // StagedTextCandidates implements IndexOverlay for the workspace view: it
-// proposes staged inserts and patched committed rows whose current text value
-// contains needle, so a full-text scan sees the transaction's own writes.
-func (w *workspaceView) StagedTextCandidates(indexName, needle string) ([]page.RowID, error) {
+// proposes staged inserts and patched committed rows whose current value in
+// column contains needle, so a full-text scan sees the transaction's own
+// writes.
+func (w *workspaceView) StagedTextCandidates(indexName, column, needle string) ([]page.RowID, error) {
 	var idx IndexMeta
 	found := false
 	for _, im := range w.tw.base.Indexes() {
@@ -249,7 +250,7 @@ func (w *workspaceView) StagedTextCandidates(indexName, needle string) ([]page.R
 
 	var out []page.RowID
 	check := func(id page.RowID, row []any) error {
-		val, _, err := w.tw.base.ResolveIndexedValue(row, idx.Columns[0], nil)
+		val, _, err := w.tw.base.ResolveIndexedValue(row, column, nil)
 		if err != nil {
 			return err
 		}

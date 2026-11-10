@@ -177,6 +177,20 @@ func TestParseCreateTextIndex(t *testing.T) {
 	}
 }
 
+func TestParseCreateTextIndexMultiColumn(t *testing.T) {
+	stmt, err := ParseDDL(`create text index idx_text on stations { name, genre }`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	idx, ok := stmt.(*ast.CreateIndexStmt)
+	if !ok || !idx.Text || idx.Unique || idx.Name != "idx_text" || idx.Table != "stations" {
+		t.Fatalf("expected a multi-column text index on stations, got %#v", stmt)
+	}
+	if len(idx.Columns) != 2 || idx.Columns[0] != "name" || idx.Columns[1] != "genre" {
+		t.Fatalf("columns = %v, want [name genre]", idx.Columns)
+	}
+}
+
 func TestParseColumnDefault(t *testing.T) {
 	stmt, err := ParseDDL(`create table favorites {
 		stationuuid = text primary_key,

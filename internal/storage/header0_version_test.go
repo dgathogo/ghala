@@ -22,11 +22,11 @@ import (
 
 func TestHeader0_FileVersionTracksPhysicalFormat(t *testing.T) {
 	// The file version advances whenever the physical layout or the base type
-	// set changes. It last advanced when the blob base type was introduced: an
-	// older build cannot interpret a blob column's catalog entry, so it must
-	// refuse the file rather than misread it.
-	if FileVersion != 10 {
-		t.Fatalf("FileVersion = %d, want 10", FileVersion)
+	// set changes. It last advanced when the full-text index key layout gained a
+	// column-ordinal prefix: an older build would misread a text index's keys, so
+	// it must refuse the file rather than serve wrong matches.
+	if FileVersion != 11 {
+		t.Fatalf("FileVersion = %d, want 11", FileVersion)
 	}
 }
 
@@ -53,7 +53,7 @@ func TestHeader0_DecodeRefusesForeignVersionsLoudly(t *testing.T) {
 		{"three releases back", 3},
 		{"two releases back", 4},
 		{"older", 1},
-		{"previous release", 9},
+		{"previous release", 10},
 		{"newer build", FileVersion + 1},
 		{"zero", 0},
 	} {
