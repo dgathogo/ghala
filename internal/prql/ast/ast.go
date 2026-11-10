@@ -624,11 +624,13 @@ type InsertStmt struct {
 // ConflictClause describes an `on conflict [<target>] do nothing|update` clause.
 // Target is the conflict-target column, or "" for a bare `on conflict` (any
 // primary-key collision). Action is "nothing" or "update"; Assignments holds
-// the `do update { … }` body.
+// the `do update { … }` body. Where, when non-nil, is the optional guard on a
+// `do update` clause: the update is applied only when it evaluates true.
 type ConflictClause struct {
 	Target      string
 	Action      string
 	Assignments []Assignment
+	Where       Expr
 	Position    token.Pos
 }
 

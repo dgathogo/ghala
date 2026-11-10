@@ -24,3 +24,19 @@ Conflict target=key action=update
       LiteralExpr type=STRING value="k"
     Field name=value
       LiteralExpr type=STRING value="v"
+
+InsertStmt table=settings
+Conflict target=key action=update
+  Assignment name=value
+    FieldAccessExpr field=value
+      IdentExpr name=excluded
+ConflictWhere
+  BinaryExpr op=NEQ
+    IdentExpr name=value
+    FieldAccessExpr field=value
+      IdentExpr name=excluded
+  RowValue
+    Field name=key
+      LiteralExpr type=STRING value="k2"
+    Field name=value
+      LiteralExpr type=STRING value="v2"

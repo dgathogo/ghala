@@ -361,14 +361,17 @@ func (e *DMLExecutor) indexConflictValue(
 // collided. A collision with a prior row in the same batch updates that pending
 // row in place; a collision with an existing row yields cell updates for its
 // RowID. Assignments are evaluated over the existing row, with `excluded.<col>`
-// referencing the proposed row. It returns the number of rows updated and any
-// cell updates.
+// referencing the proposed row. When where is non-nil it is the clause's guard:
+// the update is applied only when it evaluates true (a false or NULL guard skips
+// the row, matching SQL WHERE semantics). It returns the number of rows updated
+// and any cell updates.
 func (e *DMLExecutor) applyConflictUpdate(
 	view table.View,
 	newRows [][]any,
 	conflict *conflict,
 	proposed []any,
 	assignments []prql.Assignment,
+	where prql.Expr,
 	params []any,
 	checks []checkPredicate,
 ) (int64, []table.CellUpdate, error) {
@@ -387,6 +390,28 @@ func (e *DMLExecutor) applyConflictUpdate(
 		Tuple:    &exec.Tuple{RowID: conflict.existingRowID, Values: existing},
 		Excluded: &exec.Tuple{Values: proposed},
 		Params:   params,
+	}
+
+	// The guard gates the whole update: a false or NULL result leaves the
+	// existing row untouched and does not count as an affected row.
+	if where != nil {
+		v, err := exec.Eval(where, evalCtx)
+		if err != nil {
+			return 0, nil, err
+		}
+		if v == nil {
+			return 0, nil, nil
+		}
+		ok, isBool := v.(bool)
+		if !isBool {
+			return 0, nil, fmt.Errorf(
+				"%w: on conflict where did not evaluate to a boolean",
+				exec.ErrInvalidOperation,
+			)
+		}
+		if !ok {
+			return 0, nil, nil
+		}
 	}
 
 	schema := view.Schema()

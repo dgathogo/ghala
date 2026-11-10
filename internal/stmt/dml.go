@@ -250,7 +250,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
 				n, cells, err := e.applyConflictUpdate(
-					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, params, checks,
+					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
 				)
 				if err != nil {
 					return err

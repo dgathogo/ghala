@@ -9,6 +9,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -274,6 +275,90 @@ func TestDMLExecute_InsertOnConflictDoUpdate(t *testing.T) {
 			}
 			if rows[0].Values[1] != tt.want {
 				t.Errorf("name = %v, want %q", rows[0].Values[1], tt.want)
+			}
+		})
+	}
+}
+
+// TestDMLExecute_InsertOnConflictDoUpdateWhere confirms that the optional
+// `where` guard on a `do update` clause gates the update: a true predicate
+// applies it, a false one skips the row (no error, no update).
+func TestDMLExecute_InsertOnConflictDoUpdateWhere(t *testing.T) {
+	tests := []struct {
+		name     string
+		guard    prql.Expr
+		wantName string
+		wantAff  int64
+	}{
+		{
+			name: "true guard applies the update",
+			guard: &prql.Binary{
+				Op:    token.TokenEq,
+				Left:  &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+				Right: &prql.Literal{Value: "old", Type: prql.TypeText},
+				Type:  prql.TypeBool,
+			},
+			wantName: "new",
+			wantAff:  1,
+		},
+		{
+			name: "false guard skips the update",
+			guard: &prql.Binary{
+				Op:    token.TokenEq,
+				Left:  &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+				Right: &prql.Literal{Value: "nomatch", Type: prql.TypeText},
+				Type:  prql.TypeBool,
+			},
+			wantName: "old",
+			wantAff:  0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tableData := newSeededTable(t,
+				[]string{"id", "name"},
+				[]table.ColumnMeta{
+					{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+					{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: true},
+				},
+				[][]any{{int64(1), "old"}},
+			)
+			provider := &MockTableProvider{tables: map[string]*table.Table{"users": tableData}}
+			dml, ws := stagedDML(provider)
+
+			stmt := &prql.InsertStmt{
+				Table:   "users",
+				Columns: []string{"id", "name"},
+				Conflict: &prql.ConflictClause{
+					Assignments: []prql.Assignment{
+						{Name: "name", Value: &prql.ExcludedRef{Index: 1, Name: "excluded.name", Type: prql.TypeText}},
+					},
+					Where: tt.guard,
+				},
+				Rows: [][]prql.Expr{
+					{
+						&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+						&prql.Literal{Value: "new", Type: prql.TypeText},
+					},
+				},
+			}
+
+			n, err := dml.Execute(stmt)
+			if err != nil {
+				t.Fatalf("dml.Execute: %v", err)
+			}
+			if n != tt.wantAff {
+				t.Fatalf("affected = %d, want %d", n, tt.wantAff)
+			}
+			if _, err := ws.Apply(); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			rows, err := table.ScanAll(tableData)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if len(rows) != 1 || rows[0].Values[1] != tt.wantName {
+				t.Fatalf("rows = %v, want one row named %q", rows, tt.wantName)
 			}
 		})
 	}

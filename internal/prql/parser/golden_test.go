@@ -302,6 +302,10 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			for _, a := range n.Conflict.Assignments {
 				child(a)
 			}
+			if n.Conflict.Where != nil {
+				line("ConflictWhere")
+				child(n.Conflict.Where)
+			}
 		}
 		for _, r := range n.Rows {
 			child(r)

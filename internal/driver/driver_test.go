@@ -647,6 +647,61 @@ func TestDriver_InsertOnConflictDoUpdate(t *testing.T) {
 	}
 }
 
+// TestDriver_InsertOnConflictDoUpdateWhere exercises the `where` guard on a
+// `do update` clause end-to-end: a true guard applies the update, a false one
+// leaves the row untouched and reports zero affected rows.
+func TestDriver_InsertOnConflictDoUpdateWhere(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "upsert-where.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open error: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table settings { key = text primary_key, value = text }`); err != nil {
+		t.Fatalf("create table error: %v", err)
+	}
+	if _, err := db.Exec(`insert settings [ { key: "theme", value: "light" } ]`); err != nil {
+		t.Fatalf("seed insert error: %v", err)
+	}
+
+	// The guard is false, so the update is skipped and nothing is affected.
+	res, err := db.Exec(
+		`insert settings [ { key: "theme", value: "dark" } ] on conflict key do update { value = excluded.value } where value == "other"`,
+	)
+	if err != nil {
+		t.Fatalf("upsert error: %v", err)
+	}
+	if n, _ := res.RowsAffected(); n != 0 {
+		t.Fatalf("RowsAffected = %d, want 0 (guard false)", n)
+	}
+	var value string
+	if err := db.QueryRow(`from settings | filter key == "theme" | select { value }`).Scan(&value); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	if value != "light" {
+		t.Fatalf("value = %q, want light (unchanged)", value)
+	}
+
+	// A true guard applies the update.
+	res, err = db.Exec(
+		`insert settings [ { key: "theme", value: "dark" } ] on conflict key do update { value = excluded.value } where value == "light"`,
+	)
+	if err != nil {
+		t.Fatalf("upsert error: %v", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("RowsAffected = %d, want 1 (guard true)", n)
+	}
+	if err := db.QueryRow(`from settings | filter key == "theme" | select { value }`).Scan(&value); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	if value != "dark" {
+		t.Fatalf("value = %q, want dark", value)
+	}
+}
+
 // TestDriver_InsertOnConflictUniqueIndex exercises a conflict target on a
 // unique index end-to-end: the colliding row is updated via `excluded`.
 func TestDriver_InsertOnConflictUniqueIndex(t *testing.T) {

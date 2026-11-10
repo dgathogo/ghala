@@ -386,6 +386,11 @@ insert users [ { id = $1, name = "Alice" } ] on conflict do nothing
 # is evaluated over the existing row; `excluded.<col>` is the proposed row.
 insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name }
 
+# Upsert with a guard: the update applies only when the predicate holds over the
+# existing row (with `excluded.<col>` available). A false or NULL guard skips the
+# row without error.
+insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name } where name != excluded.name
+
 # The conflict target may be a primary key or a single-column unique index.
 insert users [ { id = $1, email = "a@x" } ] on conflict email do nothing
 

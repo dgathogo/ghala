@@ -202,6 +202,36 @@ func TestParseInsertOnConflictDoUpdate(t *testing.T) {
 	}
 }
 
+// TestParseInsertOnConflictDoUpdateWhere covers the optional `where` guard on a
+// `do update` clause: it parses into Conflict.Where, and a `do update` without
+// one leaves it nil.
+func TestParseInsertOnConflictDoUpdateWhere(t *testing.T) {
+	stmt, err := ParseStatement(
+		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value } where value != excluded.value`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ins, ok := stmt.(*ast.InsertStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ast.InsertStmt", stmt)
+	}
+	if ins.Conflict == nil || ins.Conflict.Where == nil {
+		t.Fatalf("Conflict = %#v, want a where predicate", ins.Conflict)
+	}
+
+	// A `do update` without a where leaves it nil.
+	plain, err := ParseStatement(
+		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value }`,
+	)
+	if err != nil {
+		t.Fatalf("parse plain: %v", err)
+	}
+	if w := plain.(*ast.InsertStmt).Conflict.Where; w != nil {
+		t.Errorf("Conflict.Where = %v, want nil", w)
+	}
+}
+
 // TestParseInsertOnConflictErrors covers malformed `on conflict` clauses.
 func TestParseInsertOnConflictErrors(t *testing.T) {
 	inputs := []string{
@@ -211,6 +241,7 @@ func TestParseInsertOnConflictErrors(t *testing.T) {
 		`insert users [ { id = 1 } ] on conflict id do`,
 		`insert users [ { id = 1 } ] on conflict id do bogus`,
 		`insert users [ { id = 1 } ] on conflict id do update`,
+		`insert users [ { id = 1 } ] on conflict id do update { id = 1 } where`,
 	}
 	for _, input := range inputs {
 		if _, err := ParseStatement(input); err == nil {

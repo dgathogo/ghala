@@ -236,10 +236,21 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Optional `where <expr>` guard: the update applies only when the
+		// predicate holds over the existing row (with `excluded` available).
+		var where ast.Expr
+		if isIdentLike(p.cur()) && p.cur().Literal == "where" {
+			p.advance() // consume 'where'
+			where, err = p.ParseExpression(precLowest)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return &ast.ConflictClause{
 			Target:      target,
 			Action:      "update",
 			Assignments: assignments,
+			Where:       where,
 			Position:    pos,
 		}, nil
 	default:

@@ -560,6 +560,13 @@ func lowerInsertConflict(
 			return err
 		}
 		clause.Assignments = assignments
+		if st.Conflict.Where != nil {
+			where, err := s.lowerConflictWhere(st.Conflict.Where, tableCols, st.Table)
+			if err != nil {
+				return err
+			}
+			clause.Where = where
+		}
 	default:
 		return fmt.Errorf(
 			"%w: unknown on conflict action %q",
@@ -601,6 +608,30 @@ func (s *scope) lowerConflictAssignments(
 		out = append(out, ir.Assignment{Name: a.Name, Value: v})
 	}
 	return out, nil
+}
+
+// lowerConflictWhere resolves the optional `where` guard on a `do update`
+// clause. It is resolved in the same context as the assignments — the existing
+// row, with `excluded.<col>` enabled — and must be boolean.
+func (s *scope) lowerConflictWhere(
+	where ast.Expr,
+	tableCols []ir.Column,
+	tableName string,
+) (ir.Expr, error) {
+	s.columns = tableCols
+	s.source = tableName
+	s.excludedCols = tableCols
+	resolved, err := s.resolveExpr(where)
+	if err != nil {
+		return nil, err
+	}
+	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
+		return nil, fmt.Errorf(
+			"%w: on conflict where must be boolean, got %s",
+			ErrInvalidArgument, t,
+		)
+	}
+	return resolved, nil
 }
 
 // hasColumn reports whether name matches a top-level column (case-insensitively).

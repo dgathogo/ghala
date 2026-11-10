@@ -227,6 +227,62 @@ func TestLowerInsert_OnConflictDoUpdate(t *testing.T) {
 	}
 }
 
+// TestLowerInsert_OnConflictDoUpdateWhere covers the optional `where` guard on
+// a `do update` clause: it lowers into Conflict.Where, must be boolean, and may
+// reference `excluded.<col>`.
+func TestLowerInsert_OnConflictDoUpdateWhere(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		wantErr   error
+		wantWhere bool
+	}{
+		{
+			name:      "boolean guard",
+			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where name != excluded.name`,
+			wantWhere: true,
+		},
+		{
+			name:      "excluded in guard",
+			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where excluded.name == "b"`,
+			wantWhere: true,
+		},
+		{
+			name:    "non-boolean guard",
+			query:   `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where name`,
+			wantErr: ErrInvalidArgument,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, err := parser.ParseStatement(tt.query)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			out, err := LowerStatement(stmt, usersProvider())
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("LowerStatement err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LowerStatement: %v", err)
+			}
+			ins, ok := out.(*ir.InsertStmt)
+			if !ok {
+				t.Fatalf("statement = %T, want *ir.InsertStmt", out)
+			}
+			if ins.Conflict == nil {
+				t.Fatal("Conflict is nil")
+			}
+			if got := ins.Conflict.Where != nil; got != tt.wantWhere {
+				t.Errorf("Conflict.Where present = %t, want %t", got, tt.wantWhere)
+			}
+		})
+	}
+}
+
 // TestLowerInsert_OnConflictUniqueTarget covers conflict targets on a
 // unique-index column: accepted, while a plain non-constraint column is not.
 func TestLowerInsert_OnConflictUniqueTarget(t *testing.T) {

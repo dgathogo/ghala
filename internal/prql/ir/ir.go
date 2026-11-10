@@ -578,11 +578,14 @@ type InsertStmt struct {
 // ConflictClause is a resolved `on conflict …` clause. Target is the
 // conflict-target column, or "" for a bare `on conflict` (any primary-key
 // collision). DoNothing is true for `do nothing`; otherwise the clause is
-// `do update` and Assignments holds its body.
+// `do update` and Assignments holds its body. Where, when non-nil, is the
+// optional guard: the update is applied only when it evaluates true over the
+// existing row (with `excluded.<col>` referencing the proposed row).
 type ConflictClause struct {
 	Target      string
 	DoNothing   bool
 	Assignments []Assignment
+	Where       Expr
 }
 
 func (*InsertStmt) statementNode() {}
