@@ -429,30 +429,46 @@ func (e *DMLExecutor) fillAutoIncrement(view table.View, newRows [][]any, row []
 	return nil
 }
 
+// autoIncrementView is implemented by views that report the highest identity
+// value of a column across their merged state (the workspace view), so the next
+// identity value is max+1 without rescanning the merged rows per insert.
+type autoIncrementView interface {
+	MaxAutoIncrement(colIdx int) (int64, error)
+}
+
 // nextAutoIncrement returns one past the maximum value of column i across the
-// merged view and the pending batch.
+// merged view and the pending batch. A view that maintains an identity counter
+// answers the merged maximum in O(1); otherwise the view is scanned.
 func (e *DMLExecutor) nextAutoIncrement(view table.View, newRows [][]any, i int) (int64, error) {
 	var max int64
-	iter, err := view.Scan()
-	if err != nil {
-		return 0, err
-	}
-	for {
-		er, rerr := iter.Next()
-		if errors.Is(rerr, io.EOF) {
-			break
+	if av, ok := view.(autoIncrementView); ok {
+		m, err := av.MaxAutoIncrement(i)
+		if err != nil {
+			return 0, err
 		}
-		if rerr != nil {
-			_ = iter.Close()
-			return 0, rerr
+		max = m
+	} else {
+		iter, err := view.Scan()
+		if err != nil {
+			return 0, err
 		}
-		if i < len(er.Values) {
-			if n, ok := er.Values[i].(int64); ok && n > max {
-				max = n
+		for {
+			er, rerr := iter.Next()
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				_ = iter.Close()
+				return 0, rerr
+			}
+			if i < len(er.Values) {
+				if n, ok := er.Values[i].(int64); ok && n > max {
+					max = n
+				}
 			}
 		}
+		_ = iter.Close()
 	}
-	_ = iter.Close()
 	for _, priorRow := range newRows {
 		if i < len(priorRow) {
 			if n, ok := priorRow[i].(int64); ok && n > max {
