@@ -62,74 +62,18 @@ func ExplainPlan(p *prql.Pipeline, provider table.Provider, params []any) (strin
 	var sb strings.Builder
 	sb.WriteString("Physical Execution Plan:\n")
 
-	scanType := "SeqScan"
-	cost := EstimateScanCost(rows, false)
-
-	// Check if leaf is IndexScanOperator
-	curr := plan
-	for curr != nil {
-		switch op := curr.(type) {
-		case *ProjectOperator:
-			fmt.Fprintf(&sb, "  -> Projection: %s\n", strings.Join(op.Schema(), ", "))
-			curr = op.Child
-		case *FilterOperator:
-			sb.WriteString("  -> Filter\n")
-			curr = op.Child
-		case *SortOperator:
-			sb.WriteString("  -> Sort\n")
-			curr = op.Child
-		case *LimitOperator:
-			fmt.Fprintf(&sb, "  -> Limit (%d, offset %d)\n", op.Limit, op.Offset)
-			curr = op.Child
-		case *NestedLoopJoinOperator:
-			fmt.Fprintf(&sb, "  -> NestedLoopJoin (%s) on %s\n", op.Side, op.InnerTable)
-			curr = op.Outer
-		case *HashAggregateOperator:
-			fmt.Fprintf(&sb, "  -> HashAggregate (%s)\n", strings.Join(op.Schema(), ", "))
-			curr = op.Child
-		case *IndexScanOperator:
-			scanType = fmt.Sprintf(
-				"IndexScan(%s.%s on %s)",
-				op.TableName,
-				op.IndexName,
-				op.Ref.Name,
-			)
-			cost = EstimateScanCost(rows, true)
-			curr = nil
-		case *TextScanOperator:
-			scanType = fmt.Sprintf(
-				"TextScan(%s.%s on %s)",
-				op.TableName,
-				op.IndexName,
-				op.Ref.Name,
-			)
-			cost = EstimateScanCost(rows, true)
-			curr = nil
-		case *TextSearchOperator:
-			if op.IndexName != "" {
-				scanType = fmt.Sprintf("TextSearch(%s.%s)", op.TableName, op.IndexName)
-			} else {
-				scanType = fmt.Sprintf("TextSearch(%s)", op.TableName)
-			}
-			cost = EstimateScanCost(rows, true)
-			curr = nil
-		case *TableScanOperator:
-			scanType = fmt.Sprintf("SeqScan(%s)", op.TableName)
-			curr = nil
-		case *RowCountOperator:
-			scanType = fmt.Sprintf("RowCount(%s)", op.TableName)
-			curr = nil
-		case *ValuesOperator:
-			scanType = "Values"
-			curr = nil
-		case *MaterializeOperator:
-			scanType = "Subquery"
-			curr = op.child
-		default:
-			curr = nil
+	// Walk the left-deep plan spine, printing each operator's label. The leaf —
+	// the scan the plan reads through — carries the estimated cost.
+	for curr := plan; curr != nil; {
+		label := describeOperator(curr)
+		child := firstChild(curr)
+		if child == nil {
+			cost := EstimateScanCost(rows, isIndexScanOperator(curr))
+			fmt.Fprintf(&sb, "  -> %s [Est. Cost: %.2f]\n", label, cost)
+			break
 		}
+		fmt.Fprintf(&sb, "  -> %s\n", label)
+		curr = child
 	}
-
-	fmt.Fprintf(&sb, "  -> %s [Est. Cost: %.2f]\n", scanType, cost)
 	return sb.String(), nil
 }
