@@ -135,11 +135,15 @@ func (db *Database) query(
 	}
 
 	// `explain` returns the plan text as a one-column result instead of
-	// executing the pipeline.
+	// executing the pipeline. `explain analyze` executes it first and annotates
+	// the plan with per-operator actual rows and wall time.
 	if p.Explain {
 		if holdGate {
 			release := db.gate.acquireRead()
 			defer release()
+		}
+		if p.Analyze {
+			return explainAnalyzeOperator(ctx, p, provider, params)
 		}
 		return explainOperator(p, provider, params)
 	}
@@ -176,6 +180,26 @@ func explainOperator(
 	if err != nil {
 		return nil, err
 	}
+	return planTextOperator(text)
+}
+
+// explainAnalyzeOperator executes p and builds a one-column, one-row operator
+// carrying the plan text annotated with per-operator actual rows and wall time.
+func explainAnalyzeOperator(
+	ctx context.Context,
+	p *prql.Pipeline,
+	provider table.Provider,
+	params []any,
+) (exec.Operator, error) {
+	text, err := exec.ExplainAnalyze(ctx, p, provider, params)
+	if err != nil {
+		return nil, err
+	}
+	return planTextOperator(text)
+}
+
+// planTextOperator wraps plan text as a one-column, one-row result.
+func planTextOperator(text string) (exec.Operator, error) {
 	cols := []prql.Column{{Name: "plan"}}
 	rows := [][]prql.Expr{{&prql.Literal{Value: text, Type: prql.TypeText}}}
 	op := exec.NewValuesOperator(cols, rows, nil)
