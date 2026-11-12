@@ -178,3 +178,24 @@ func TestPrimaryKeyIndexDropTable(t *testing.T) {
 		t.Fatalf("recreate table: %v", err)
 	}
 }
+
+// TestPrimaryKeyIndexNameNotReservedForUserIndex pins that the reserved-name
+// check is scoped to the implicit index: a user index that shares the name on a
+// table without a primary key can still be dropped.
+func TestPrimaryKeyIndexNameNotReservedForUserIndex(t *testing.T) {
+	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "pk.zdb"))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table t { a = text, b = text }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`create index pk_t on t { a }`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+	if _, err := db.Exec(`drop index pk_t`); err != nil {
+		t.Fatalf("drop user index pk_t: %v", err)
+	}
+}
