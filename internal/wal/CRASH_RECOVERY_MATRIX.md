@@ -3,8 +3,8 @@
 How each storage component behaves across the transaction lifecycle and a crash.
 Recovery is WAL **redo-only**: `wal.AnalyzeWAL` (Pass 1) collects the committed
 transaction IDs, then `wal.Redo` (Pass 2) replays committed Page Write frames;
-uncommitted transactions are discarded. See `docs/ARCHITECTURE.md` for the
-staged-write model.
+uncommitted transactions are discarded; staged writes become visible only on
+commit.
 
 ---
 
