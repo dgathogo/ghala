@@ -700,6 +700,32 @@ func (e *DDLExecutor) executeDropTable(name string) error {
 	return nil
 }
 
+// isPrimaryKeyIndex reports whether idx is the implicit primary-key index of
+// tableName: the reserved name and exactly the table's primary-key columns. A
+// user index that merely shares the reserved name is not rejected.
+func (e *DDLExecutor) isPrimaryKeyIndex(idx *catalog.IndexSchema, tableName string) bool {
+	if !strings.EqualFold(e.Catalog.IndexName(idx), PrimaryKeyIndexName(tableName)) {
+		return false
+	}
+	cols, _ := e.Catalog.GetColumnsByTableID(idx.TableID)
+	var pk []string
+	for i := range cols {
+		if cols[i].IsPrimary {
+			pk = append(pk, e.Catalog.ColumnName(&cols[i]))
+		}
+	}
+	idxCols := e.Catalog.IndexColumns(idx)
+	if len(pk) == 0 || len(pk) != len(idxCols) {
+		return false
+	}
+	for i := range pk {
+		if !strings.EqualFold(pk[i], idxCols[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *DDLExecutor) executeDropIndex(name string) error {
 	idx, ok := e.Catalog.GetIndexByName(name)
 	if !ok {
@@ -709,7 +735,7 @@ func (e *DDLExecutor) executeDropIndex(name string) error {
 	if tbl, ok := e.Catalog.GetTableByID(idx.TableID); ok {
 		tableName = e.Catalog.TableName(tbl)
 	}
-	if tableName != "" && strings.EqualFold(name, PrimaryKeyIndexName(tableName)) {
+	if tableName != "" && e.isPrimaryKeyIndex(idx, tableName) {
 		return fmt.Errorf(
 			"%w: cannot drop the primary-key index %q",
 			exec.ErrInvalidOperation,
