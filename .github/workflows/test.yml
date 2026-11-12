@@ -103,3 +103,27 @@ jobs:
           # are skipped without -bench. Regression tracking against a committed
           # baseline is a separate, scheduled concern.
           go test -run='^$' -bench=. -benchtime=1x ./...
+
+  e2e-smoke:
+    name: Smoke-Test End-to-End Benchmarks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Build and differential-check the e2e suite
+        working-directory: benchmarks/e2e
+        run: |
+          # The e2e suite is a separate module (it depends on modernc.org/sqlite,
+          # which must not enter the engine's dependency graph), so the root
+          # `go test ./...` does not see it. This is not a performance gate: it
+          # catches a harness that no longer compiles, or a query the front-end
+          # now rejects, via the differential check against SQLite.
+          go build ./...
+          go run . -n 1000 -iters 3 -warmup 1 -verify -out -
