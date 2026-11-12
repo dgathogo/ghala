@@ -133,6 +133,12 @@ type Table struct {
 	overflowPageIDs []page.ID
 	indexTrees      map[string]*index.Tree
 
+	// autoIncMax caches the highest value seen for each identity column, seeded
+	// lazily from the heap and advanced on insert, so the next identity value is
+	// max+1 without rescanning the table. Identity values are never reused, so a
+	// delete does not lower it.
+	autoIncMax map[int]int64
+
 	// virtual marks a synthetic, non-durable table (information_schema views and
 	// test fixtures) whose rows are held in virtualRows rather than the heap
 	// chain. Physical tables leave virtual false and store rows in heap pages.

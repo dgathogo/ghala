@@ -101,6 +101,13 @@ func (w *workspaceView) RowCount() int {
 	return w.tw.base.RowCount() - len(w.tw.deleted) + w.tw.liveStaged
 }
 
+// MaxAutoIncrement returns the highest identity value of the column at colIdx
+// across the merged state, so the statement executor assigns the next identity
+// value without rescanning the merged rows per insert.
+func (w *workspaceView) MaxAutoIncrement(colIdx int) (int64, error) {
+	return w.tw.maxAutoIncrement(colIdx)
+}
+
 // ResolveIndexedValue resolves the value and leaf metadata an index on colPath
 // sees for the given row values, against the committed schema.
 func (w *workspaceView) ResolveIndexedValue(

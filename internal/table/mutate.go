@@ -491,7 +491,83 @@ func insertRowsLocked(
 			}
 		}
 	}
+	tbl.noteAutoIncrementLocked(rows)
 	return rowIDs, touched, undo, nil
+}
+
+// maxAutoIncrement returns the highest value of the identity column at colIdx
+// across the committed rows, seeding the cache with one scan on first use. The
+// fast path reads the cache under the read lock; seeding takes the write lock,
+// which scanLocked requires and which makes the cache write exclusive.
+//
+//nolint:unparam // colIdx is the identity column index; the linter cannot see the cross-package caller.
+func (t *Table) maxAutoIncrement(colIdx int) (int64, error) {
+	t.ReadLock()
+	if v, ok := t.autoIncMax[colIdx]; ok {
+		t.ReadUnlock()
+		return v, nil
+	}
+	t.ReadUnlock()
+
+	t.WriteLock()
+	defer t.WriteUnlock()
+	if v, ok := t.autoIncMax[colIdx]; ok {
+		return v, nil
+	}
+	var max int64
+	iter, err := t.scanLocked()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		row, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return 0, rerr
+		}
+		if colIdx < len(row.Values) {
+			if n, ok := row.Values[colIdx].(int64); ok && n > max {
+				max = n
+			}
+		}
+	}
+	if t.autoIncMax == nil {
+		t.autoIncMax = make(map[int]int64)
+	}
+	t.autoIncMax[colIdx] = max
+	return max, nil
+}
+
+// noteAutoIncrementLocked advances the identity cache from inserted rows. The
+// caller holds the table write lock.
+func (t *Table) noteAutoIncrementLocked(rows [][]any) {
+	for _, row := range rows {
+		t.noteAutoIncrementRowLocked(row)
+	}
+}
+
+// noteAutoIncrementRowLocked advances the identity cache from one row's values.
+// The cache only ever grows: identity values are never reused, so a delete or a
+// lower explicit value does not lower it. The caller holds the table write lock.
+func (t *Table) noteAutoIncrementRowLocked(row []any) {
+	for i, meta := range t.columnMeta {
+		if !meta.IsAutoIncrement || i >= len(row) {
+			continue
+		}
+		n, ok := row[i].(int64)
+		if !ok {
+			continue
+		}
+		if cur, ok := t.autoIncMax[i]; !ok || n > cur {
+			if t.autoIncMax == nil {
+				t.autoIncMax = make(map[int]int64)
+			}
+			t.autoIncMax[i] = n
+		}
+	}
 }
 
 // UpdateRows applies cell updates to the rows identified by their physical
@@ -574,6 +650,10 @@ func updateRowsLocked(
 		if bytes.Equal(oldPayload, newPayload) {
 			continue
 		}
+
+		// An update that raises an identity column's value advances the cache, so
+		// the next generated identity does not collide with it.
+		tbl.noteAutoIncrementRowLocked(newRow)
 
 		keys := make(map[string]indexKeyInfo, len(tbl.indexes))
 		// textKeys is allocated lazily: most tables have no text index, so the

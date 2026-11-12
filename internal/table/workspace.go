@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -248,13 +249,14 @@ func (ws *Workspace) ViewFor(name string, base View) View {
 	tw, ok := ws.tables[name]
 	if !ok {
 		tw = &tableWorkspace{
-			base:       base,
-			cat:        ws.cat,
-			deleted:    make(map[page.RowID]struct{}),
-			patches:    make(map[page.RowID][]CellUpdate),
-			tentative:  make(map[page.RowID]*stagedInsert),
-			uniqueKeys: make(map[string]map[string]page.RowID),
-			pkCols:     primaryKeyCols(base.ColumnMeta()),
+			base:        base,
+			cat:         ws.cat,
+			deleted:     make(map[page.RowID]struct{}),
+			patches:     make(map[page.RowID][]CellUpdate),
+			tentative:   make(map[page.RowID]*stagedInsert),
+			uniqueKeys:  make(map[string]map[string]page.RowID),
+			pkCols:      primaryKeyCols(base.ColumnMeta()),
+			autoIncCols: autoIncrementCols(base.ColumnMeta()),
 		}
 		tw.initUniqueKeys()
 		ws.tables[name] = tw
@@ -348,6 +350,9 @@ type tableWorkspace struct {
 	// pkCols are the primary-key column indices, derived once from the base
 	// metadata (empty when the table has no primary key).
 	pkCols []int
+	// autoIncCols are the identity column indices, derived once from the base
+	// metadata (empty when the table has no identity column).
+	autoIncCols []int
 	// pkCommitted indexes the committed rows' primary keys, built once on the
 	// first lookup. pkKeys indexes this transaction's staged inserts and
 	// patched committed rows, maintained incrementally. Together they answer
@@ -355,6 +360,13 @@ type tableWorkspace struct {
 	// which would make a transaction of N insert statements O(N²).
 	pkCommitted map[string]page.RowID
 	pkKeys      map[string]page.RowID
+
+	// autoIncMax caches the highest identity value seen per column, and
+	// autoIncSeeded marks columns whose cache has been seeded from the base
+	// table. Together they make an omitted identity value max+1 without
+	// rescanning the merged view per row.
+	autoIncMax    map[int]int64
+	autoIncSeeded map[int]bool
 
 	// undoOfApply collects the undo entries the apply produced, so a failed
 	// commit can revert the applied pages.
@@ -376,6 +388,8 @@ func (tw *tableWorkspace) clear() {
 	tw.undoOfApply = nil
 	tw.pkCommitted = nil
 	tw.pkKeys = nil
+	tw.autoIncMax = nil
+	tw.autoIncSeeded = nil
 	tw.initUniqueKeys()
 }
 
@@ -386,6 +400,102 @@ func (tw *tableWorkspace) initUniqueKeys() {
 			continue
 		}
 		tw.uniqueKeys[idx.Name] = make(map[string]page.RowID)
+	}
+}
+
+// autoIncrementCols returns the indices of the identity columns.
+func autoIncrementCols(metas []ColumnMeta) []int {
+	var cols []int
+	for i := range metas {
+		if metas[i].IsAutoIncrement {
+			cols = append(cols, i)
+		}
+	}
+	return cols
+}
+
+// autoIncrementSource is implemented by views that cache the highest identity
+// value per column (the physical table), so seeding a workspace's identity
+// counter does not rescan the committed rows.
+type autoIncrementSource interface {
+	maxAutoIncrement(colIdx int) (int64, error)
+}
+
+// maxAutoIncrement returns the highest identity value of the column at colIdx
+// across the merged view: the committed maximum (seeded once from the base
+// table) raised by this transaction's staged inserts and patched rows. The
+// cache is advanced on insert and on an update that touches the identity
+// column, so a transaction of N insert statements is O(N) rather than
+// rescanning the merged view per row. Identity values are never reused, so a
+// delete does not lower it.
+func (tw *tableWorkspace) maxAutoIncrement(colIdx int) (int64, error) {
+	if !tw.autoIncSeeded[colIdx] {
+		base, err := tw.baseAutoIncrement(colIdx)
+		if err != nil {
+			return 0, err
+		}
+		if tw.autoIncMax == nil {
+			tw.autoIncMax = make(map[int]int64)
+		}
+		if base > tw.autoIncMax[colIdx] {
+			tw.autoIncMax[colIdx] = base
+		}
+		if tw.autoIncSeeded == nil {
+			tw.autoIncSeeded = make(map[int]bool)
+		}
+		tw.autoIncSeeded[colIdx] = true
+	}
+	return tw.autoIncMax[colIdx], nil
+}
+
+// baseAutoIncrement returns the highest identity value of colIdx among the
+// committed rows, using the base table's cache when available and scanning the
+// base view once otherwise.
+func (tw *tableWorkspace) baseAutoIncrement(colIdx int) (int64, error) {
+	if src, ok := tw.base.(autoIncrementSource); ok {
+		return src.maxAutoIncrement(colIdx)
+	}
+	var max int64
+	iter, err := tw.base.Scan()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		r, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return 0, rerr
+		}
+		if colIdx < len(r.Values) {
+			if n, ok := r.Values[colIdx].(int64); ok && n > max {
+				max = n
+			}
+		}
+	}
+	return max, nil
+}
+
+// noteAutoIncrement advances the identity cache from a staged row's values. The
+// cache only ever grows, so a delete or a lower explicit value does not lower
+// it.
+func (tw *tableWorkspace) noteAutoIncrement(vals []any) {
+	for _, i := range tw.autoIncCols {
+		if i >= len(vals) {
+			continue
+		}
+		n, ok := vals[i].(int64)
+		if !ok {
+			continue
+		}
+		if tw.autoIncMax == nil {
+			tw.autoIncMax = make(map[int]int64)
+		}
+		if cur, ok := tw.autoIncMax[i]; !ok || n > cur {
+			tw.autoIncMax[i] = n
+		}
 	}
 }
 
@@ -686,6 +796,7 @@ func (ws *Workspace) stageInsert(tw *tableWorkspace, vals []any) (page.RowID, er
 	if tw.pkKeys != nil {
 		tw.pkKeys[PrimaryKeyKey(vals, tw.pkCols)] = id
 	}
+	tw.noteAutoIncrement(vals)
 	return id, nil
 }
 
@@ -804,6 +915,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		if err := tw.checkUnique(row, rowID); err != nil {
 			return err
 		}
+		tw.noteAutoIncrement(row)
 		if tw.pkKeys != nil && !pkTouched {
 			tw.pkKeys[PrimaryKeyKey(row, tw.pkCols)] = rowID
 		}
