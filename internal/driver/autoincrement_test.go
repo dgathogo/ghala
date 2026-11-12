@@ -156,6 +156,53 @@ func TestAutoIncrementNonFirstColumn(t *testing.T) {
 	}
 }
 
+// TestAutoIncrementRestoredOnRollback pins that a rolled-back statement does not
+// leave the counter advanced: a batch that stages some rows and then fails must
+// restore the identity counter, so the next generated value is not skipped.
+func TestAutoIncrementRestoredOnRollback(t *testing.T) {
+	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`create table t { id = int primary_key autoincrement, email = text not_null }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`create unique index idx_email on t { email }`); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`insert t [ { email: "a@x" } ]`); err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+
+	// The second row collides with the first, so the statement is rolled back
+	// after staging the first row (which advanced the counter).
+	if _, err := tx.Exec(`insert t [ { email: "b@x" }, { email: "a@x" } ]`); err == nil {
+		t.Fatal("expected a unique-index violation")
+	}
+
+	res, err := tx.Exec(`insert t [ { email: "c@x" } ]`)
+	if err != nil {
+		t.Fatalf("insert after rollback: %v", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("LastInsertId: %v", err)
+	}
+	if id != 2 {
+		t.Fatalf("id after rollback = %d, want 2 (counter restored)", id)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
 // TestAutoIncrementExplicitWithinTransaction pins that an explicit value staged
 // earlier in the same transaction advances the counter for a later generated
 // value.
