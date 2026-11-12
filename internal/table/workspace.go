@@ -190,10 +190,11 @@ func (ws *Workspace) RollbackTo(sp WorkspaceSavepoint) {
 	}
 	ws.undo = ws.undo[:sp.undoLen]
 
-	// The unique-key and primary-key indexes are derived state; rebuild them
-	// from the restored staged rows rather than tracking them in the undo log.
+	// The unique-key and primary-key indexes and the identity counter are
+	// derived state; rebuild them from the restored staged rows rather than
+	// tracking them in the undo log.
 	for _, tw := range ws.tables {
-		_ = tw.rebuildDerivedKeys() // restoring known-valid state from savepoint
+		_ = tw.rebuildDerivedState() // restoring known-valid state from savepoint
 	}
 }
 
@@ -631,15 +632,48 @@ func (tw *tableWorkspace) dropKeys(row []any, self page.RowID) error {
 	return nil
 }
 
-// rebuildDerivedKeys re-indexes the staged inserts and patched committed rows
-// for every unique index and for the primary key. It is called after a
-// rollback; updates and deletes refresh only the rows they touched.
-func (tw *tableWorkspace) rebuildDerivedKeys() error {
+// rebuildDerivedState recomputes the derived indexes and the identity counter
+// from the restored staged inserts and patched committed rows. It is called
+// after a rollback; updates and deletes refresh only the state they touched.
+func (tw *tableWorkspace) rebuildDerivedState() error {
 	if err := tw.rebuildUniqueKeys(); err != nil {
+		return err
+	}
+	if err := tw.rebuildAutoIncrement(); err != nil {
 		return err
 	}
 	if tw.pkCommitted != nil {
 		return tw.rebuildPKKeys()
+	}
+	return nil
+}
+
+// rebuildAutoIncrement recomputes the identity counter from the committed
+// maximum and the current staged inserts and patched rows, so a rolled-back
+// insert or update does not leave the counter advanced.
+func (tw *tableWorkspace) rebuildAutoIncrement() error {
+	tw.autoIncMax = nil
+	tw.autoIncSeeded = nil
+	for _, colIdx := range tw.autoIncCols {
+		if _, err := tw.maxAutoIncrement(colIdx); err != nil {
+			return err
+		}
+	}
+	for _, s := range tw.staged {
+		if s.dead {
+			continue
+		}
+		tw.noteAutoIncrement(s.vals)
+	}
+	for id := range tw.patches {
+		if tw.hidden(id) {
+			continue
+		}
+		cur, err := tw.currentRow(id)
+		if err != nil {
+			return err
+		}
+		tw.noteAutoIncrement(cur)
 	}
 	return nil
 }
