@@ -341,6 +341,18 @@ func isDDLStatement(stmt prql.Statement) bool {
 	return false
 }
 
+// primaryKeyColumns returns the names of a new table's primary-key columns, in
+// declaration order. It returns nil when the table declares no primary key.
+func primaryKeyColumns(cols []prql.ColumnDef) []string {
+	var out []string
+	for _, c := range cols {
+		if c.PrimaryKey {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // newDMLExecutor builds the mutation executor for one statement — the single
 // construction path for DML. The provider decides the durability mode: a
 // staged provider stages the statement's changes into the workspace for
@@ -464,13 +476,17 @@ func (db *Database) executeSingleStmt(
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
+		_, existed := db.cat.GetTableByName(s.Name)
 		dll := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
 		dll.NextPageID = db.allocateUserPage
 		if err := dll.Execute(s); err != nil {
 			return 0, err
 		}
-		if db.fm != nil {
-			_ = db.cat.Save(db.fm)
+		// `create table if not exists` on a live table is a no-op: the runtime
+		// table and its indexes are already registered, so rebuilding would drop
+		// them (and re-creating the primary-key index would collide).
+		if existed {
+			return 0, nil
 		}
 
 		cols := make([]string, len(s.Columns))
@@ -505,6 +521,28 @@ func (db *Database) executeSingleStmt(
 			return db.allocateUserPage(), nil
 		})
 		db.provider.addTable(s.Name, newTable)
+
+		// Build the implicit primary-key index so `filter pk == $1` is an index
+		// lookup rather than a full scan. The table is empty here, so the build is
+		// trivial; later writes maintain the tree. The index is non-unique: the
+		// primary key's uniqueness is enforced by the workspace's key map, and a
+		// unique index here would re-check every insert against the tree.
+		if pkCols := primaryKeyColumns(s.Columns); len(pkCols) > 0 {
+			idxDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+			idxDDL.Provider = db.provider
+			idxDDL.NextPageID = db.allocateUserPage
+			if err := idxDDL.Execute(&prql.CreateIndexStmt{
+				Name:    stmt.PrimaryKeyIndexName(s.Name),
+				Table:   s.Name,
+				Columns: pkCols,
+			}); err != nil {
+				return 0, err
+			}
+		}
+
+		if db.fm != nil {
+			_ = db.cat.Save(db.fm)
+		}
 		return 0, nil
 
 	case *prql.AlterTableStmt:
