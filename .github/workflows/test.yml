@@ -124,6 +124,7 @@ jobs:
           # which must not enter the engine's dependency graph), so the root
           # `go test ./...` does not see it. This is not a performance gate: it
           # catches a harness that no longer compiles, or a query the front-end
-          # now rejects, via the differential check against SQLite.
+          # now rejects, via the differential check against SQLite. -explain also
+          # exercises `explain analyze` end to end.
           go build ./...
-          go run . -n 1000 -iters 3 -warmup 1 -verify -out -
+          go run . -n 1000 -iters 3 -warmup 1 -verify -explain -out -
