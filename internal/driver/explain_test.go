@@ -19,10 +19,12 @@ func TestExplainEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	if _, err := db.Exec(`create table users { id = int primary_key, name = text }`); err != nil {
+	if _, err := db.Exec(`create table users { id = int primary_key, name = text, age = int }`); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	if _, err := db.Exec(`insert users [ { id: 1, name: "Alice" }, { id: 2, name: "Bob" } ]`); err != nil {
+	if _, err := db.Exec(
+		`insert users [ { id: 1, name: "Alice", age: 30 }, { id: 2, name: "Bob", age: 40 } ]`,
+	); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	if _, err := db.Exec(`create index idx_users_name on users { name }`); err != nil {
@@ -40,9 +42,10 @@ func TestExplainEndToEnd(t *testing.T) {
 		t.Errorf("plan should use idx_users_name: %q", plan)
 	}
 
-	// A sequential scan is reported when no index applies.
+	// A sequential scan is reported when no index applies. `age` is neither the
+	// primary key nor indexed.
 	var seqPlan string
-	if err := db.QueryRow(`explain from users | filter id == 1`).Scan(&seqPlan); err != nil {
+	if err := db.QueryRow(`explain from users | filter age == 30`).Scan(&seqPlan); err != nil {
 		t.Fatalf("explain seq: %v", err)
 	}
 	if !strings.Contains(seqPlan, "SeqScan") {
