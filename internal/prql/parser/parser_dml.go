@@ -352,16 +352,23 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 // parseFromStatement parses a pipeline that may end in a DML transform
 // (`update`/`delete`). It returns an UpdateStmt/DeleteStmt in that case, and the
 // plain pipeline otherwise.
-// parseExplainStatement parses `explain <pipeline>`: it consumes the keyword and
-// marks the following pipeline statement as an explain.
+// parseExplainStatement parses `explain [analyze] <pipeline>`: it consumes the
+// keyword (and the optional `analyze` modifier) and marks the following pipeline
+// statement as an explain.
 func (p *Parser) parseExplainStatement() (ast.Statement, error) {
 	p.advance() // consume 'explain'
+	analyze := false
+	if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "analyze" {
+		p.advance()
+		analyze = true
+	}
 	stmt, err := p.parseFromStatement()
 	if err != nil {
 		return nil, err
 	}
 	if ps, ok := stmt.(*ast.PipelineStmt); ok {
 		ps.Explain = true
+		ps.Analyze = analyze
 	}
 	return stmt, nil
 }

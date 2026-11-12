@@ -121,6 +121,10 @@ type Pipeline struct {
 	// Explain marks an `explain` pipeline: the engine returns the plan text
 	// instead of executing it.
 	Explain bool
+	// Analyze marks an `explain analyze` pipeline: the engine executes it and
+	// returns the plan text annotated with per-operator actual rows and wall
+	// time. It is only meaningful when Explain is also set.
+	Analyze bool
 }
 
 // Relation is an inline relation literal: a fixed schema and a fixed set of

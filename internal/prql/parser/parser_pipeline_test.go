@@ -62,13 +62,24 @@ func TestParseExplain(t *testing.T) {
 	if !stmt.Explain {
 		t.Error("Explain not set for an explain pipeline")
 	}
+	if stmt.Analyze {
+		t.Error("Analyze set without the modifier")
+	}
+
+	analyze, err := ParsePipeline(`explain analyze from users | filter id == 1`)
+	if err != nil {
+		t.Fatalf("parse analyze: %v", err)
+	}
+	if !analyze.Explain || !analyze.Analyze {
+		t.Errorf("explain analyze: Explain=%v Analyze=%v, want both true", analyze.Explain, analyze.Analyze)
+	}
 
 	plain, err := ParsePipeline(`from users | filter id == 1`)
 	if err != nil {
 		t.Fatalf("parse plain: %v", err)
 	}
-	if plain.Explain {
-		t.Error("Explain set without the prefix")
+	if plain.Explain || plain.Analyze {
+		t.Errorf("Explain/Analyze set without the prefix: %v/%v", plain.Explain, plain.Analyze)
 	}
 }
 

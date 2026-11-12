@@ -24,12 +24,13 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.resetParams()
 	p.skipSeparators()
 	p.skipPrqlHeader()
-	explain := p.consumeExplain()
+	explain, analyze := p.consumeExplain()
 	stmt, err := p.parsePipeline(token.TokenEOF, false)
 	if err != nil {
 		return nil, err
 	}
 	stmt.Explain = explain
+	stmt.Analyze = analyze
 	if p.atInto() {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
@@ -48,14 +49,21 @@ func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	return stmt, nil
 }
 
-// consumeExplain consumes a leading `explain` keyword, reporting whether one was
-// present. The pipeline that follows is parsed normally.
-func (p *Parser) consumeExplain() bool {
-	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "explain" {
-		p.advance()
-		return true
+// consumeExplain consumes a leading `explain` keyword and an optional `analyze`
+// modifier, reporting whether each was present. The pipeline that follows is
+// parsed normally. `analyze` is a plain identifier, so it is only treated as the
+// modifier when it immediately follows `explain`; a pipeline cannot start with a
+// bare identifier, so this is unambiguous.
+func (p *Parser) consumeExplain() (explain, analyze bool) {
+	if p.cur().Type != token.TokenKeyword || p.cur().Literal != "explain" {
+		return false, false
 	}
-	return false
+	p.advance()
+	if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "analyze" {
+		p.advance()
+		analyze = true
+	}
+	return true, analyze
 }
 
 // parsePipeline parses a pipeline: a sequence of expressions separated by pipes

@@ -353,6 +353,10 @@ type PipelineStmt struct {
 	// Explain marks an `explain <pipeline>` statement: the engine returns the
 	// plan text instead of executing the pipeline.
 	Explain bool
+	// Analyze marks an `explain analyze <pipeline>` statement: the engine runs
+	// the pipeline and returns the plan text annotated with per-operator actual
+	// rows and wall time. It is only meaningful when Explain is also set.
+	Analyze bool
 }
 
 func (s *PipelineStmt) Pos() token.Pos { return s.Position }

@@ -52,6 +52,7 @@ func resolvePipeline(
 		return nil, err
 	}
 	p.Explain = stmt.Explain
+	p.Analyze = stmt.Analyze
 	return p, nil
 }
 
