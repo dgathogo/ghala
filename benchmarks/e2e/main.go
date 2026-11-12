@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"time"
 
@@ -52,6 +53,10 @@ func main() {
 		"zenith commit durability: process-crash, os-crash, power-loss")
 	sqliteSync := flag.String("sqlite-sync", "NORMAL", "sqlite synchronous pragma: NORMAL or FULL")
 	verify := flag.Bool("verify", false, "differential-check each case's result against SQLite")
+	explain := flag.Bool("explain", false,
+		"print each read case's plan (zenith: explain analyze; sqlite: EXPLAIN QUERY PLAN)")
+	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
+	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "", "results file path (default: ../data/<machine>.json; '-' prints only)")
 	flag.Parse()
 
@@ -107,6 +112,15 @@ func main() {
 		}
 	}
 
+	if *explain {
+		printPlans(ctx, cases, dbs, engines)
+	}
+
+	stopCPU, err := startCPUProfile(*cpuprofile)
+	if err != nil {
+		log.Fatalf("cpuprofile: %v", err)
+	}
+
 	byEngine := make(map[string]map[string]stats, len(engines))
 	for _, e := range engines {
 		byEngine[e] = make(map[string]stats, len(cases))
@@ -115,6 +129,11 @@ func main() {
 		for _, e := range engines {
 			byEngine[e][c.name] = measure(ctx, dbs[e], e, c, *iters, *warmup, *concurrency)
 		}
+	}
+
+	stopCPU()
+	if err := writeHeapProfile(*memprofile); err != nil {
+		log.Fatalf("memprofile: %v", err)
 	}
 
 	printTables(cases, byEngine, engines)
@@ -496,6 +515,86 @@ func kindTitle(k kind) string {
 	default:
 		return "Aggregates & joins"
 	}
+}
+
+// printPlans runs each read case's plan query and prints the result. On zenith
+// this is `explain analyze`, which executes the pipeline and reports per-operator
+// actual rows and wall time; on sqlite it is `EXPLAIN QUERY PLAN`.
+func printPlans(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, engines []string) {
+	fmt.Printf("\n=== plans ===\n")
+	for _, c := range cases {
+		if c.explain == nil {
+			continue
+		}
+		for _, e := range engines {
+			query, args := c.explain(e)
+			fmt.Printf("\n--- %s [%s] ---\n", c.name, e)
+			rows, err := dbs[e].QueryContext(ctx, query, args...)
+			if err != nil {
+				fmt.Printf("ERROR: %v\n", err)
+				continue
+			}
+			cols, err := rows.Columns()
+			if err != nil {
+				_ = rows.Close()
+				fmt.Printf("ERROR: %v\n", err)
+				continue
+			}
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			for rows.Next() {
+				if err := rows.Scan(ptrs...); err != nil {
+					break
+				}
+				parts := make([]string, len(vals))
+				for i, v := range vals {
+					parts[i] = fmt.Sprintf("%v", v)
+				}
+				fmt.Println(strings.Join(parts, "\t"))
+			}
+			if err := rows.Err(); err != nil {
+				fmt.Printf("ERROR: %v\n", err)
+			}
+			_ = rows.Close()
+		}
+	}
+}
+
+// startCPUProfile begins CPU profiling to path, returning a stop function. An
+// empty path is a no-op.
+func startCPUProfile(path string) (func(), error) {
+	if path == "" {
+		return func() {}, nil
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := pprof.StartCPUProfile(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		pprof.StopCPUProfile()
+		_ = f.Close()
+	}, nil
+}
+
+// writeHeapProfile writes a heap profile to path. An empty path is a no-op.
+func writeHeapProfile(path string) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	runtime.GC()
+	return pprof.WriteHeapProfile(f)
 }
 
 // dur renders a duration in the most readable unit.

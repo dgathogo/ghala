@@ -27,6 +27,11 @@ func drainQuery(
 		return err
 	}
 	defer func() { _ = rows.Close() }()
+	return drainRows(rows)
+}
+
+// drainRows scans every row of an open result set and discards it.
+func drainRows(rows *sql.Rows) error {
 	cols, err := rows.Columns()
 	if err != nil {
 		return err

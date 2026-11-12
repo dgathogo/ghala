@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 )
 
 // kind groups a case by the shape of the work it exercises: point lookups and
@@ -45,9 +46,23 @@ type benchCase struct {
 	// run executes the case once. i is the iteration index, so a case can vary
 	// its parameter and avoid measuring one cached lookup.
 	run func(ctx context.Context, db *sql.DB, engine string, i int) error
+	// explain, when non-nil, returns the engine's plan query and its arguments
+	// for the -explain report. Only read cases define it: `explain analyze`
+	// applies to pipelines, not to DML statements.
+	explain func(engine string) (string, []any)
 	// verify, when non-nil, returns a canonical rendering of the case's result
 	// for the differential check against SQLite.
 	verify func(ctx context.Context, db *sql.DB, engine string) (string, error)
+}
+
+// explainQuery returns the engine's plan query for a read case: `explain
+// analyze` on zenith, which executes the pipeline and reports per-operator
+// actuals, and `EXPLAIN QUERY PLAN` on sqlite.
+func explainQuery(engine, sqliteSQL, zenithSQL string) string {
+	if engine == "zenith" {
+		return "explain analyze " + zenithSQL
+	}
+	return "EXPLAIN QUERY PLAN " + sqliteSQL
 }
 
 // workload builds the query catalog over the loaded dataset.
@@ -56,45 +71,107 @@ func workload(stations []station) []benchCase {
 	uuidAt := func(i int) string { return stations[i%n].UUID }
 	countryAt := func(i int) string { return stations[i%n].Country }
 
+	// Read queries, shared by the measurement and the -explain report so the two
+	// cannot drift.
+	const (
+		pkSQLite    = `SELECT stationuuid, name FROM stations WHERE stationuuid = ?`
+		pkZenith    = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
+		uniqSQLite  = `SELECT stationuuid FROM history WHERE stationuuid = ?`
+		uniqZenith  = `from history | filter stationuuid == $1 | select { stationuuid }`
+		rangeSQLite = `SELECT stationuuid FROM stations WHERE country = ? LIMIT 20`
+		rangeZenith = `from stations | filter country == $1 | select { stationuuid } | take 20`
+		smallSQLite = `SELECT * FROM stations LIMIT 1000`
+		smallZenith = `from stations | take 1000`
+		wideSQLite  = `SELECT * FROM stations`
+		wideZenith  = `from stations`
+		projSQLite  = `SELECT name FROM stations LIMIT 1000`
+		projZenith  = `from stations | select { name } | take 1000`
+		filtSQLite  = `SELECT stationuuid FROM stations WHERE clickcount > 9900`
+		filtZenith  = `from stations | filter clickcount > 9900 | select { stationuuid }`
+		facetSQLite = `SELECT tag, COUNT(*) FROM station_tags GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT 200`
+		facetZenith = `from station_tags | group {tag} (aggregate {n = count}) | sort {-n, tag} | take 200`
+		distSQLite  = `SELECT COUNT(DISTINCT stationuuid) FROM stations`
+		distZenith  = `from stations | aggregate {n = count_distinct stationuuid}`
+		joinSQLite  = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid`
+		joinZenith  = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+	)
+
+	// prepared holds one prepared statement per engine for prepared_repeat, so
+	// the statement is prepared once and executed across iterations.
+	var (
+		prepMu    sync.Mutex
+		prepStmts = map[string]*sql.Stmt{}
+	)
+	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string) (*sql.Stmt, error) {
+		prepMu.Lock()
+		defer prepMu.Unlock()
+		if s, ok := prepStmts[engine]; ok {
+			return s, nil
+		}
+		s, err := db.PrepareContext(ctx, pick(engine, sqliteSQL, zenithSQL))
+		if err != nil {
+			return nil, err
+		}
+		prepStmts[engine] = s
+		return s, nil
+	}
+
 	return []benchCase{
 		// --- Lookups & writes: the primary gate -----------------------------
 		{
 			name: "pk_point", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT stationuuid, name FROM stations WHERE stationuuid = ?`,
-					`from stations | filter stationuuid == $1 | select { stationuuid, name }`,
-					uuidAt(i))
+				return drainQuery(ctx, db, engine, pkSQLite, pkZenith, uuidAt(i))
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, pkSQLite, pkZenith), []any{stations[0].UUID}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid, name FROM stations WHERE stationuuid = ?`,
-					`from stations | filter stationuuid == $1 | select { stationuuid, name }`,
-					stations[0].UUID)
+				return canonicalQuery(ctx, db, engine, pkSQLite, pkZenith, stations[0].UUID)
 			},
 		},
 		{
 			name: "unique_point", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT stationuuid FROM history WHERE stationuuid = ?`,
-					`from history | filter stationuuid == $1 | select { stationuuid }`,
-					uuidAt(i))
+				return drainQuery(ctx, db, engine, uniqSQLite, uniqZenith, uuidAt(i))
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, uniqSQLite, uniqZenith), []any{stations[0].UUID}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid FROM history WHERE stationuuid = ?`,
-					`from history | filter stationuuid == $1 | select { stationuuid }`,
-					stations[0].UUID)
+				return canonicalQuery(ctx, db, engine, uniqSQLite, uniqZenith, stations[0].UUID)
+			},
+		},
+		{
+			// prepared_repeat executes one prepared statement across iterations,
+			// the shape a real caller uses (prepare once, bind many).
+			name: "prepared_repeat", kind: kLookup,
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				stmt, err := prepareOnce(ctx, db, engine, pkSQLite, pkZenith)
+				if err != nil {
+					return err
+				}
+				rows, err := stmt.QueryContext(ctx, uuidAt(i))
+				if err != nil {
+					return err
+				}
+				defer func() { _ = rows.Close() }()
+				return drainRows(rows)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, pkSQLite, pkZenith), []any{stations[0].UUID}
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				return canonicalQuery(ctx, db, engine, pkSQLite, pkZenith, stations[0].UUID)
 			},
 		},
 		{
 			name: "index_range", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT stationuuid FROM stations WHERE country = ? LIMIT 20`,
-					`from stations | filter country == $1 | select { stationuuid } | take 20`,
-					countryAt(i))
+				return drainQuery(ctx, db, engine, rangeSQLite, rangeZenith, countryAt(i))
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, rangeSQLite, rangeZenith), []any{stations[0].Country}
 			},
 			// verify orders explicitly: LIMIT/take without an order is
 			// non-deterministic, so the two engines would return different
@@ -195,9 +272,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "scan_small", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT * FROM stations LIMIT 1000`,
-					`from stations | take 1000`)
+				return drainQuery(ctx, db, engine, smallSQLite, smallZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, smallSQLite, smallZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -208,16 +286,19 @@ func workload(stations []station) []benchCase {
 		{
 			name: "scan_wide", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT * FROM stations`, `from stations`)
+				return drainQuery(ctx, db, engine, wideSQLite, wideZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, wideSQLite, wideZenith), nil
 			},
 		},
 		{
 			name: "scan_projected", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT name FROM stations LIMIT 1000`,
-					`from stations | select { name } | take 1000`)
+				return drainQuery(ctx, db, engine, projSQLite, projZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, projSQLite, projZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -228,14 +309,13 @@ func workload(stations []station) []benchCase {
 		{
 			name: "filter_selective", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT stationuuid FROM stations WHERE clickcount > 9900`,
-					`from stations | filter clickcount > 9900 | select { stationuuid }`)
+				return drainQuery(ctx, db, engine, filtSQLite, filtZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, filtSQLite, filtZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid FROM stations WHERE clickcount > 9900`,
-					`from stations | filter clickcount > 9900 | select { stationuuid }`)
+				return canonicalQuery(ctx, db, engine, filtSQLite, filtZenith)
 			},
 		},
 
@@ -243,9 +323,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "facet_tags", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT tag, COUNT(*) FROM station_tags GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT 200`,
-					`from station_tags | group {tag} (aggregate {n = count}) | sort {-n, tag} | take 200`)
+				return drainQuery(ctx, db, engine, facetSQLite, facetZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, facetSQLite, facetZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -256,27 +337,22 @@ func workload(stations []station) []benchCase {
 		{
 			name: "count_distinct_pk", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
-					`SELECT COUNT(DISTINCT stationuuid) FROM stations`,
-					`from stations | aggregate {n = count_distinct stationuuid}`)
+				return drainQuery(ctx, db, engine, distSQLite, distZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, distSQLite, distZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine,
-					`SELECT COUNT(DISTINCT stationuuid) FROM stations`,
-					`from stations | aggregate {n = count_distinct stationuuid}`)
+				return canonicalQuery(ctx, db, engine, distSQLite, distZenith)
 			},
 		},
 		{
 			name: "hash_join", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(
-					ctx,
-					db,
-					engine,
-					`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s
-					 JOIN station_tags t ON s.stationuuid = t.stationuuid`,
-					`from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`,
-				)
+				return drainQuery(ctx, db, engine, joinSQLite, joinZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, joinSQLite, joinZenith), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(
