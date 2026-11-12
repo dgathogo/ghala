@@ -168,6 +168,15 @@ func ColumnDefaultFromExpr(expr prql.Expr) (catalog.ColumnDefault, error) {
 	}
 }
 
+// PrimaryKeyIndexName returns the reserved name of the implicit index that
+// backs a table's primary key. create table builds it so `filter pk == $1` is an
+// index lookup rather than a full scan. The name is derived from the table, so
+// recovery and DDL recognize the index without a catalog flag.
+func PrimaryKeyIndexName(table string) string {
+	return "pk_" + strings.ToLower(table)
+}
+
+// executeCreateTable creates a table from a `create table` statement.
 func (e *DDLExecutor) executeCreateTable(stmt *prql.CreateTableStmt) error {
 	if stmt.IfNotExists {
 		if _, ok := e.Catalog.GetTableByName(stmt.Name); ok {
@@ -699,6 +708,13 @@ func (e *DDLExecutor) executeDropIndex(name string) error {
 	tableName := ""
 	if tbl, ok := e.Catalog.GetTableByID(idx.TableID); ok {
 		tableName = e.Catalog.TableName(tbl)
+	}
+	if tableName != "" && strings.EqualFold(name, PrimaryKeyIndexName(tableName)) {
+		return fmt.Errorf(
+			"%w: cannot drop the primary-key index %q",
+			exec.ErrInvalidOperation,
+			name,
+		)
 	}
 	root := idx.RootPageID
 
