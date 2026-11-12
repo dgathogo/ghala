@@ -9,10 +9,23 @@ The `Benchmark*` functions under `internal/*` do two jobs:
   slice was 68% of its allocated bytes, and so on.
 - **Regression guard** — a per-package baseline, compared with `scripts/bench.sh`.
 
-The end-to-end suite (`benchmarks/e2e`) measures the whole query path. It is
-**additive, not a replacement**: it cannot attribute a cost to a layer, and the
-micro-benchmarks cannot tell you whether a user-visible query got faster. Both are
-needed.
+## Where they sit now
+
+The **end-to-end suite (`benchmarks/e2e`) is the primary tool.** It measures the
+whole query path a caller pays for, differential-checks every query against
+SQLite, and now carries the two things that make it self-sufficient for finding
+hotspots:
+
+- **`-explain`** runs `explain analyze` on each read case, which executes the
+  pipeline and reports per-operator actual rows and wall time — so a slow case is
+  attributed to an operator without leaving the suite.
+- **`-cpuprofile` / `-memprofile`** profile the measurement loop itself, so the
+  hotspots are the ones the suite actually exercises.
+
+Start there. Reach for a micro-benchmark only when the question is *which layer*
+inside an operator owns a cost — the e2e suite cannot answer that, and the
+micro-benchmarks cannot tell you whether a user-visible query got faster. The
+micro-benchmarks are the layer-level fallback, not the first stop.
 
 ## Inventory
 

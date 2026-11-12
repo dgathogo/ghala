@@ -16,6 +16,7 @@ cd benchmarks/e2e
 go run . -n 10000                 # both engines, writes benchmarks/data/<machine>.json
 go run . -engine zenith -n 70000  # one engine, the full catalog
 go run . -verify                  # differential-check every query against SQLite
+go run . -explain                 # print each read case's plan
 go run . -out -                   # print only, write no file
 ```
 
@@ -31,18 +32,35 @@ go run . -out -                   # print only, write no file
 | `-durability` | `process-crash` | ZenithDB commit durability: `process-crash`, `os-crash`, `power-loss` |
 | `-sqlite-sync` | `NORMAL` | SQLite `synchronous` pragma: `NORMAL` or `FULL` |
 | `-verify` | `false` | differential-check each case's result against SQLite |
+| `-explain` | `false` | print each read case's plan before measuring |
+| `-cpuprofile` | `""` | write a CPU profile of the measurement loop to this file |
+| `-memprofile` | `""` | write a heap profile after the measurement loop to this file |
 | `-out` | `../data/<machine>.json` | results file; `-` prints only |
 
 `-durability` and `-sqlite-sync` exist so the two engines can be compared at the
 same guarantee. The defaults are the fastest mode of each: ZenithDB
 `process-crash` (WAL written, not fsynced) and SQLite `NORMAL` in WAL mode.
 
+### Plans and profiling
+
+`-explain` prints each read case's plan: on ZenithDB it runs `explain analyze`,
+which executes the pipeline and reports per-operator actual rows and wall time
+(`rows=`, `time=` inclusive, `self=` exclusive); on SQLite it runs
+`EXPLAIN QUERY PLAN`. It is the fastest way to see *where* a case spends its
+time, and it runs before the measurement loop so one invocation gives both.
+
+`-cpuprofile` and `-memprofile` profile the measurement loop itself, so the
+hotspots are the ones the suite actually exercises. Read them with
+`go tool pprof -top <file>`; the read path is allocation-bound, so
+`-memprofile` (and `-alloc_space`) is usually the more informative of the two.
+
 ## The workload
 
 Cases are grouped by the shape of the work they exercise.
 
 **Lookups & writes — the primary gate.** Point lookups, small range scans,
-single-row writes, and commit.
+single-row writes, and commit. `prepared_repeat` executes one prepared statement
+across iterations, the shape a real caller uses (prepare once, bind many).
 
 **Scans & projections — the allocation target.** Full and projected scans, and a
 selective filter. These are where per-row allocation dominates.
