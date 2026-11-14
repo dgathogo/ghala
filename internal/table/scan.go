@@ -3,6 +3,7 @@ package table
 import (
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -21,8 +22,17 @@ type Row struct {
 	Values []any
 }
 
+// Clone returns a copy of the row that the caller owns. A RowIterator hands out
+// borrowed rows — a row returned by Next is valid only until the next Next call
+// — so a caller that retains a row must Clone it.
+func (r Row) Clone() Row {
+	return Row{RowID: r.RowID, Values: slices.Clone(r.Values)}
+}
+
 // RowIterator yields decoded rows in physical order. Next returns io.EOF once
-// the source is exhausted; Close releases any held resources.
+// the source is exhausted; Close releases any held resources. The returned
+// Row's Values slice is owned by the iterator and is only valid until the next
+// Next call; a caller that retains it must copy it.
 type RowIterator interface {
 	Next() (Row, error)
 	Close() error
@@ -126,6 +136,7 @@ type Cursor struct {
 	release  func()            // releases the scan's read lock; nil when lockHeld
 	released sync.Once
 	leafBuf  []any  // reused leaf-value slice for decodePayload (one per cursor)
+	rowBuf   []any  // reused logical-row slice for a non-composite table (one per cursor)
 	project  []bool // columns to decode; nil decodes every column
 }
 
@@ -227,13 +238,15 @@ func (c *Cursor) Next() (Row, error) {
 		}
 		rowID := page.NewRowID(c.pageID, slot)
 		// With no composite columns the decoded leaves are the logical row, so
-		// decode straight into the row's own slice instead of copying through
-		// the reusable leaf buffer.
+		// decode straight into the cursor's reusable row buffer instead of
+		// allocating a fresh slice per row. The buffer is borrowed: it is valid
+		// only until the next Next call.
 		if c.schema.ParentCount == 0 {
-			values, _, err := c.tbl.decodeLeavesProjected(nil, payload, c.schema, c.project)
+			values, _, err := c.tbl.decodeLeavesProjected(c.rowBuf, payload, c.schema, c.project)
 			if err != nil {
 				return Row{}, err
 			}
+			c.rowBuf = values
 			return Row{RowID: rowID, Values: values}, nil
 		}
 		leafValues, parentNulls, err := c.tbl.decodeLeavesProjected(c.leafBuf, payload, c.schema, c.project)
@@ -296,7 +309,7 @@ func ScanAll(t *Table) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, r)
+		rows = append(rows, r.Clone())
 	}
 }
 

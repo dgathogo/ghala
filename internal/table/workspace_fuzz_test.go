@@ -410,7 +410,7 @@ func verifyMergedState(t *testing.T, base *Table, view View, m *fuzzModel) {
 		if err != nil {
 			t.Fatalf("scan next: %v", err)
 		}
-		gotRows = append(gotRows, modelRow{id: r.RowID, vals: r.Values})
+		gotRows = append(gotRows, modelRow{id: r.RowID, vals: r.Clone().Values})
 	}
 	_ = iter.Close()
 

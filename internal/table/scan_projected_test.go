@@ -57,7 +57,7 @@ func drainProjected(t *testing.T, iter RowIterator) [][]any {
 		if err != nil {
 			t.Fatalf("Next: %v", err)
 		}
-		out = append(out, row.Values)
+		out = append(out, row.Clone().Values)
 	}
 }
 

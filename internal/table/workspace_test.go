@@ -63,7 +63,7 @@ func collectViewRows(t *testing.T, v View) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, r)
+		rows = append(rows, r.Clone())
 	}
 }
 
