@@ -29,13 +29,13 @@ micro-benchmarks are the layer-level fallback, not the first stop.
 
 ## Inventory
 
-168 `Benchmark*` functions across 25 files in 20 packages.
+170 `Benchmark*` functions across 25 files in 20 packages.
 
 | Package | Benches | On the critical path? | Verdict |
 |:---|--:|:---|:---|
 | `internal/encoding` | 19 | yes — the row codec, the read-path floor | keep |
 | `internal/prql/parser` | 18 | yes — every statement parses | keep |
-| `internal/exec` | 23 | yes — the operators | keep |
+| `internal/exec` | 25 | yes — the operators | keep |
 | `internal/catalog` | 17 | lookups yes; load/save/DDL are one-shot | keep lookups; trim the rest |
 | `internal/engine` | 13 | per-statement/commit yes; recovery/checkpoint one-shot | keep |
 | `internal/index` | 10 | yes — B-tree lookups | keep |

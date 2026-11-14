@@ -164,9 +164,46 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 	}
 }
 
-func BenchmarkNestedLoopJoinInner(b *testing.B) {
-	cat := newMockCatalog(b)
-	input := `from users | join orders (id == orders.user_id) | select { id, name, orders.price }`
+// newJoinBenchCatalog builds a users/orders pair large enough that a join's cost
+// is dominated by the scan and match rather than fixed setup: on a tiny fixture a
+// hash join's table build looks like pure overhead, which misattributes the cost.
+func newJoinBenchCatalog(b *testing.B, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	users := make([][]any, nUsers)
+	for i := range users {
+		users[i] = []any{int64(i), "user-" + strconv.Itoa(i) + "-suffix"}
+	}
+	orders := make([][]any, nOrders)
+	for i := range orders {
+		orders[i] = []any{int64(i), int64(i % nUsers), float64(i) + 0.5}
+	}
+	return &MockTableProvider{tables: map[string]*table.Table{
+		"users": newSeededTable(b,
+			[]string{"id", "name"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "name", TypeID: encoding.TypeVarchar},
+			},
+			users,
+		),
+		"orders": newSeededTable(b,
+			[]string{"id", "user_id", "price"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "price", TypeID: encoding.TypeDouble},
+			},
+			orders,
+		),
+	}}
+}
+
+// benchJoin drains one join pipeline end to end for b iterations. The planner
+// builds a hash join for an equi-join and the nested-loop join otherwise, so the
+// two operators are benchmarked with the condition that selects each.
+func benchJoin(b *testing.B, input string) {
+	b.Helper()
+	cat := newJoinBenchCatalog(b, 128, 2048)
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
@@ -190,30 +227,20 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	}
 }
 
+func BenchmarkHashJoinInner(b *testing.B) {
+	benchJoin(b, `from users | join orders (id == orders.user_id) | select { id, name, orders.price }`)
+}
+
+func BenchmarkHashJoinLeft(b *testing.B) {
+	benchJoin(b, `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`)
+}
+
+func BenchmarkNestedLoopJoinInner(b *testing.B) {
+	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
+}
+
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
-	cat := newMockCatalog(b)
-	input := `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`
-	p := mustResolve(b, input, cat, nil)
-	ctx := context.Background()
-
-	b.ReportAllocs()
-
-	for b.Loop() {
-		plan, err := BuildPlan(p, cat, nil)
-		if err != nil {
-			b.Fatal(err)
-		}
-		if err := plan.Init(ctx); err != nil {
-			b.Fatal(err)
-		}
-		for {
-			tup, err := plan.Next(ctx)
-			if err != nil || tup == nil {
-				break
-			}
-		}
-		_ = plan.Close()
-	}
+	benchJoin(b, `from users | join side:left orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
 
 // newAggBenchTable builds a table with many rows and a modest number of

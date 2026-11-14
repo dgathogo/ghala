@@ -140,7 +140,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if t.Alias != "" {
 				prefix = t.Alias
 			}
-			joinOp, err := NewNestedLoopJoinOperator(
+			joinOp, err := buildJoinOperator(
 				currentOp,
 				innerScan,
 				prefix,

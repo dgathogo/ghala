@@ -49,7 +49,7 @@ func TestExplainAnalyzeJoinShowsBothSides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExplainAnalyze: %v", err)
 	}
-	if !strings.Contains(text, "NestedLoopJoin") {
+	if !strings.Contains(text, "HashJoin") {
 		t.Errorf("missing join node:\n%s", text)
 	}
 	if !strings.Contains(text, "SeqScan(users)") {
@@ -59,7 +59,7 @@ func TestExplainAnalyzeJoinShowsBothSides(t *testing.T) {
 		t.Errorf("missing inner scan:\n%s", text)
 	}
 	// users(4) x orders(3) on id == user_id matches 3 rows.
-	if !strings.Contains(text, "NestedLoopJoin (inner) on orders  (rows=3") {
+	if !strings.Contains(text, "HashJoin (inner) on orders  (rows=3") {
 		t.Errorf("join row count missing:\n%s", text)
 	}
 }

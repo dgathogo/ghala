@@ -237,14 +237,27 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 // returned tuple aliases the buffer and the reusable header, so it must be
 // snapshotted before it is handed to a caller.
 func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
-	outerLen := len(op.Outer.Schema())
-	innerLen := len(op.Inner.Schema())
-	total := outerLen + innerLen
+	return combineJoinRows(
+		&op.evalBuf,
+		&op.combined,
+		outer,
+		inner,
+		len(op.Outer.Schema()),
+		len(op.Inner.Schema()),
+	)
+}
 
-	if cap(op.evalBuf) < total {
-		op.evalBuf = make([]any, total)
+// combineJoinRows writes the outer values followed by the inner values into buf,
+// NULL-filling whichever side is nil, and returns hdr aliasing the buffer's
+// slice. It is shared by the nested-loop and hash joins so both produce the same
+// combined row. The result is reused across calls, so a caller that retains it
+// must snapshot it first.
+func combineJoinRows(buf *[]any, hdr, outer, inner *Tuple, outerLen, innerLen int) *Tuple {
+	total := outerLen + innerLen
+	if cap(*buf) < total {
+		*buf = make([]any, total)
 	}
-	vals := op.evalBuf[:total]
+	vals := (*buf)[:total]
 	for i := range vals {
 		vals[i] = nil
 	}
@@ -259,9 +272,9 @@ func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	if outer != nil {
 		rowID = outer.RowID
 	}
-	op.combined.RowID = rowID
-	op.combined.Values = vals
-	return &op.combined
+	hdr.RowID = rowID
+	hdr.Values = vals
+	return hdr
 }
 
 // snapshot copies a combined tuple into a fresh slice, so the caller owns it
