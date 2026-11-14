@@ -153,7 +153,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if len(t.Assignments) == 0 {
 				return nil, errors.New("aggregate transform requires at least one assignment")
 			}
-			if op, ok := countAllRowsOperator(currentOp, t.Assignments); ok {
+			if op, ok := rowCountOperator(currentOp, t.Assignments); ok {
 				currentOp = op
 				break
 			}
@@ -1017,18 +1017,18 @@ func collectRefs(e prql.Expr, visit func(int)) {
 	}
 }
 
-// countAllRowsOperator returns a RowCountOperator when the aggregate is an
-// ungrouped count of every row over a bare table scan: the count is the view's
-// live-row count, so the scan need not materialize a row. It reports false for
-// any other aggregate, leaving the hash aggregate to run.
-func countAllRowsOperator(child Operator, assigns []prql.Assignment) (Operator, bool) {
+// rowCountOperator returns a RowCountOperator when the aggregate is an ungrouped
+// count of every row over a bare table scan: the count is the view's live-row
+// count, so the scan need not materialize a row. It reports false for any other
+// aggregate, leaving the hash aggregate to run.
+func rowCountOperator(child Operator, assigns []prql.Assignment) (Operator, bool) {
 	scan, ok := child.(*TableScanOperator)
 	if !ok || scan.table == nil {
 		return nil, false
 	}
 	names := make([]string, len(assigns))
 	for i, a := range assigns {
-		if !isCountAllRows(a.Value) {
+		if !isRowCountExpr(scan.table, a.Value) {
 			return nil, false
 		}
 		names[i] = a.Name
@@ -1036,22 +1036,77 @@ func countAllRowsOperator(child Operator, assigns []prql.Assignment) (Operator, 
 	return NewRowCountOperator(scan.TableName, scan.table, names), true
 }
 
-// isCountAllRows reports whether the expression is a `count` that counts every
-// row: `count` with no argument, or `count this` (a whole-row reference, which
-// is never null). A `count expr` counts only the rows where expr is non-null, so
-// it is not the row count.
-func isCountAllRows(e prql.Expr) bool {
+// isRowCountExpr reports whether the expression evaluates to the number of rows:
+// `count` with no argument or `count this` (a whole-row reference, which is
+// never null), or `count_distinct c` where c is a unique, non-null column (so
+// every row contributes a distinct value). A `count expr` counts only the rows
+// where expr is non-null, and a `count_distinct` over a non-unique or nullable
+// column is not the row count, so neither qualifies.
+func isRowCountExpr(view table.View, e prql.Expr) bool {
 	call, ok := e.(*prql.Call)
-	if !ok || call.Func != "std.count" {
+	if !ok {
 		return false
 	}
-	switch len(call.Args) {
-	case 0:
-		return true
-	case 1:
-		_, isRow := call.Args[0].Value.(*prql.RowRef)
-		return isRow
+	switch call.Func {
+	case "std.count":
+		switch len(call.Args) {
+		case 0:
+			return true
+		case 1:
+			_, isRow := call.Args[0].Value.(*prql.RowRef)
+			return isRow
+		default:
+			return false
+		}
+	case "std.count_distinct":
+		if len(call.Args) != 1 {
+			return false
+		}
+		ref, ok := call.Args[0].Value.(*prql.ColumnRef)
+		if !ok || len(ref.Path) != 0 {
+			return false
+		}
+		return uniqueNonNullColumn(view, ref.Name)
 	default:
 		return false
 	}
+}
+
+// uniqueNonNullColumn reports whether the named column holds a distinct,
+// non-null value in every row: it is the sole primary-key column or the sole
+// column of a unique index, and it is not nullable. Then `count_distinct` over
+// it equals the row count.
+func uniqueNonNullColumn(view table.View, column string) bool {
+	schema := view.Schema()
+	metas := view.ColumnMeta()
+	idx := -1
+	for i, name := range schema {
+		if strings.EqualFold(name, column) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || idx >= len(metas) || metas[idx].IsNullable {
+		return false
+	}
+	// A single-column primary key. A composite primary key is unique only as a
+	// whole, so one of its columns is not.
+	if metas[idx].IsPrimary {
+		n := 0
+		for i := range metas {
+			if metas[i].IsPrimary {
+				n++
+			}
+		}
+		if n == 1 {
+			return true
+		}
+	}
+	// A single-column unique index.
+	for _, im := range view.Indexes() {
+		if im.IsUnique && !im.IsText && len(im.Columns) == 1 && strings.EqualFold(im.Columns[0], column) {
+			return true
+		}
+	}
+	return false
 }
