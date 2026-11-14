@@ -165,6 +165,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		metrics:        metrics,
 		stmtCache:      make(map[string]cachedPipeline, 64),
 		stmtListCache:  make(map[string]cachedStatements, 64),
+		loweredCache:   make(map[string]cachedLowered, 64),
 		busyTimeout:    busyTimeoutOrDefault(opts),
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
 		durability:     opts.Durability,
@@ -308,6 +309,13 @@ type Database struct {
 	// stmtListCache mirrors stmtCache for ExecStatements inputs (DML, DDL,
 	// and admin statement lists), caching parsed statements per epoch.
 	stmtListCache map[string]cachedStatements
+
+	// loweredCache caches the lowered statements for ExecStatements inputs,
+	// keyed by query text, so a repeated DML statement skips semantic lowering
+	// (schema resolution, expression resolution, and the fresh compilation
+	// environment). Each entry records the catalog epoch it was lowered against
+	// and is served only while that epoch matches.
+	loweredCache map[string]cachedLowered
 }
 
 // pageIO exposes the database's page I/O as a storage.IO interface, preserving a
