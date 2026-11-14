@@ -231,15 +231,30 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		}
 
 	case encoding.TypeUUID:
-		if u, ok := val.(encoding.UUID); ok {
+		switch v := val.(type) {
+		case encoding.UUID:
+			return v, nil
+		case [16]byte:
+			return encoding.UUID(v), nil
+		case string:
+			u, err := encoding.ParseUUID(v)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"%w: column %q expected UUID, got %q",
+					exec.ErrTypeMismatch,
+					meta.Name,
+					v,
+				)
+			}
 			return u, nil
+		default:
+			return nil, fmt.Errorf(
+				"%w: column %q expected UUID, got %T",
+				exec.ErrTypeMismatch,
+				meta.Name,
+				val,
+			)
 		}
-		return nil, fmt.Errorf(
-			"%w: column %q expected UUID, got %T",
-			exec.ErrTypeMismatch,
-			meta.Name,
-			val,
-		)
 	case encoding.TypeTimestampTZ:
 		switch v := val.(type) {
 		case encoding.TimestampTZ:

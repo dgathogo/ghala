@@ -11,6 +11,34 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
+func TestValidateAndConvertValue_UUIDForms(t *testing.T) {
+	meta := table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID}
+	want, err := encoding.ParseUUID("018f2b3c-4d5e-7f00-8000-000000000001")
+	if err != nil {
+		t.Fatalf("ParseUUID: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		val  any
+	}{
+		{"canonical string", "018f2b3c-4d5e-7f00-8000-000000000001"},
+		{"raw [16]byte", [16]byte(want)},
+		{"encoding.UUID", want},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateAndConvertValue(meta, tc.val)
+			if err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			if got != want {
+				t.Fatalf("converted = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -97,6 +125,16 @@ func TestValidateAndConvertValue_AllTypes(t *testing.T) {
 			name: "uuid: uuid",
 			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
 			val:  encoding.UUID{0x01},
+		},
+		{
+			name: "uuid: canonical string",
+			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
+			val:  "018f2b3c-4d5e-7f00-8000-000000000001",
+		},
+		{
+			name: "uuid: raw [16]byte",
+			meta: table.ColumnMeta{Name: "c", TypeID: encoding.TypeUUID},
+			val:  [16]byte{0x01},
 		},
 		{
 			name:    "uuid: invalid",
