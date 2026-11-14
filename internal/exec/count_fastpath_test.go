@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -137,5 +138,152 @@ func TestCountFastPath_Explain(t *testing.T) {
 	}
 	if !strings.Contains(text, "RowCount(users)") {
 		t.Errorf("explain text = %q, want it to name RowCount(users)", text)
+	}
+}
+
+// newCountDistinctCatalog builds a table with a primary key, a unique index, a
+// non-unique column, and a nullable unique column, for the count_distinct fast
+// path tests.
+func newCountDistinctCatalog(tb testing.TB) *MockTableProvider {
+	tb.Helper()
+	users := newSeededTable(tb,
+		[]string{"id", "email", "status", "nickname", "age"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "email", TypeID: encoding.TypeVarchar},
+			{Name: "status", TypeID: encoding.TypeVarchar},
+			{Name: "nickname", TypeID: encoding.TypeVarchar, IsNullable: true},
+			{Name: "age", TypeID: encoding.TypeInt},
+		},
+		[][]any{
+			{int64(1), "a@x", "active", "al", int64(30)},
+			{int64(2), "b@x", "inactive", "bob", int64(17)},
+			{int64(3), "c@x", "active", "chuck", int64(25)},
+			{int64(4), "d@x", "active", nil, int64(40)},
+		},
+	)
+	users.RegisterIndex(
+		table.IndexMeta{Name: "idx_users_email", Columns: []string{"email"}, IsUnique: true},
+		nil,
+	)
+	users.RegisterIndex(
+		table.IndexMeta{Name: "idx_users_nickname", Columns: []string{"nickname"}, IsUnique: true},
+		nil,
+	)
+	// pairs has a composite primary key: neither column is unique on its own.
+	pairs := newSeededTable(tb,
+		[]string{"a", "b"},
+		[]table.ColumnMeta{
+			{Name: "a", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "b", TypeID: encoding.TypeInt, IsPrimary: true},
+		},
+		[][]any{
+			{int64(1), int64(1)},
+			{int64(1), int64(2)},
+			{int64(2), int64(1)},
+		},
+	)
+	return &MockTableProvider{tables: map[string]*table.Table{"users": users, "pairs": pairs}}
+}
+
+// TestCountDistinctFastPath pins the `count_distinct` fast path: over a unique,
+// non-null column it is the row count, answered without scanning; over a
+// non-unique or nullable column it keeps the hash aggregate.
+func TestCountDistinctFastPath(t *testing.T) {
+	cat := newCountDistinctCatalog(t)
+
+	cases := []struct {
+		name     string
+		query    string
+		wantFast bool
+		want     int64 // the single count column's value; -1 to skip
+	}{
+		{
+			name:     "primary key",
+			query:    `from users | aggregate { n = count_distinct id }`,
+			wantFast: true,
+			want:     4,
+		},
+		{
+			name:     "unique index",
+			query:    `from users | aggregate { n = count_distinct email }`,
+			wantFast: true,
+			want:     4,
+		},
+		{
+			name:     "non-unique column keeps the hash aggregate",
+			query:    `from users | aggregate { n = count_distinct status }`,
+			wantFast: false,
+			want:     2,
+		},
+		{
+			name:     "nullable unique column keeps the hash aggregate",
+			query:    `from users | aggregate { n = count_distinct nickname }`,
+			wantFast: false,
+			want:     3,
+		},
+		{
+			name:     "filtered count_distinct keeps the hash aggregate",
+			query:    `from users | filter age > 18 | aggregate { n = count_distinct id }`,
+			wantFast: false,
+			want:     3,
+		},
+		{
+			name:     "count_distinct with another aggregate keeps the hash aggregate",
+			query:    `from users | aggregate { n = count_distinct id, s = sum age }`,
+			wantFast: false,
+			want:     -1,
+		},
+		{
+			name:     "composite primary-key column keeps the hash aggregate",
+			query:    `from pairs | aggregate { n = count_distinct a }`,
+			wantFast: false,
+			want:     2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := mustPlan(t, tc.query, cat, nil, nil)
+			_, fast := plan.(*RowCountOperator)
+			if fast != tc.wantFast {
+				t.Errorf("fast path = %v, want %v (plan %T)", fast, tc.wantFast, plan)
+			}
+
+			rows := drainPlan(t, plan)
+			if len(rows) != 1 {
+				t.Fatalf("rows = %d, want 1: %v", len(rows), rows)
+			}
+			if tc.want >= 0 && rows[0].Values[0] != tc.want {
+				t.Errorf("count = %v, want %d", rows[0].Values[0], tc.want)
+			}
+		})
+	}
+}
+
+// TestCountDistinctFastPath_WorkspaceView pins that the fast path reads the
+// merged live-row count of a workspace view, so a transaction's staged insert is
+// counted without materializing a row.
+func TestCountDistinctFastPath_WorkspaceView(t *testing.T) {
+	cat := newCountDistinctCatalog(t)
+	tbl := cat.tables["users"]
+	ws := table.NewWorkspace(nil)
+	view := ws.ViewFor("users", tbl)
+	if _, _, _, err := view.InsertRows(
+		[][]any{{int64(5), "e@x", "active", "eve", int64(22)}}, nil,
+	); err != nil {
+		t.Fatalf("stage insert: %v", err)
+	}
+
+	plan := mustPlan(
+		t, `from users | aggregate { n = count_distinct id }`,
+		fixedProvider{view: view, base: tbl}, nil, nil,
+	)
+	if _, ok := plan.(*RowCountOperator); !ok {
+		t.Fatalf("plan = %T, want *RowCountOperator", plan)
+	}
+	rows := drainPlan(t, plan)
+	if len(rows) != 1 || rows[0].Values[0] != int64(5) {
+		t.Fatalf("rows = %v, want one row with count 5", rows)
 	}
 }
