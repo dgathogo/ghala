@@ -93,6 +93,34 @@ func (w *workspaceView) RowAt(id page.RowID) ([]any, error) {
 	return row, nil
 }
 
+// RowAtProjected decodes the merged row at the given RowID, materializing only
+// the selected columns. A projection the view cannot apply falls back to RowAt.
+func (w *workspaceView) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
+	if !projectable(project, w.tw.base.ColumnMeta()) {
+		return w.RowAt(id)
+	}
+	if id.Flags() != 0 {
+		s, ok := w.tw.tentative[id]
+		if !ok || s.dead {
+			return nil, page.ErrSlotDeleted
+		}
+		// Copy first: projectRow nils columns in place and s.vals is handed to
+		// Apply verbatim at commit.
+		return projectRow(append([]any(nil), s.vals...), project), nil
+	}
+	if w.tw.hidden(id) {
+		return nil, page.ErrSlotDeleted
+	}
+	row, err := w.tw.base.RowAtProjected(id, project)
+	if err != nil {
+		return nil, err
+	}
+	if cells, ok := w.tw.patches[id]; ok {
+		row = applyCellUpdates(w.tw.base.ColumnMeta(), row, cells)
+	}
+	return row, nil
+}
+
 // RowCount returns the number of rows in the merged state.
 func (w *workspaceView) RowCount() int {
 	if w.tw.deleteAll {

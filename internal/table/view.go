@@ -44,6 +44,11 @@ type View interface {
 	ScanProjected(project []bool) (RowIterator, error)
 	// RowAt decodes the row at the given physical RowID.
 	RowAt(id page.RowID) ([]any, error)
+	// RowAtProjected decodes the row at the given physical RowID, decoding only
+	// the columns selected by project (len == len(ColumnMeta)); unselected
+	// columns are nil. A nil project, a length mismatch, or a table with
+	// composite columns falls back to RowAt.
+	RowAtProjected(id page.RowID, project []bool) ([]any, error)
 	// RowCount returns the number of live rows.
 	RowCount() int
 	// ResolveIndexedValue resolves the value and leaf metadata an index on

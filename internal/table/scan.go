@@ -362,6 +362,68 @@ func (t *Table) RowAt(id page.RowID) ([]any, error) {
 	return t.rowAtLocked(id)
 }
 
+// RowAtProjected decodes the row at the given physical RowID, decoding only the
+// columns selected by project (len == len(ColumnMeta)); unselected columns are
+// nil. A nil project, a length mismatch, or a table with composite columns falls
+// back to RowAt. The read lock is taken internally; callers never lock.
+func (t *Table) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
+	if !projectable(project, t.columnMeta) {
+		return t.RowAt(id)
+	}
+	t.ReadLock()
+	defer t.ReadUnlock()
+	return t.rowAtProjectedLocked(id, project)
+}
+
+// rowAtProjectedLocked is RowAtProjected without acquiring the table lock; the
+// caller must hold at least a read lock.
+func (t *Table) rowAtProjectedLocked(id page.RowID, project []bool) ([]any, error) {
+	if t.virtual {
+		slot := int(id.SlotIndex())
+		if slot < 1 || slot > len(t.virtualRows) {
+			return nil, page.ErrInvalidSlotIndex
+		}
+		// Virtual rows are already in memory; the scan does not project them
+		// either, so return the row as-is.
+		return t.virtualRows[slot-1], nil
+	}
+	if t.pool == nil {
+		return nil, ErrNoPool
+	}
+	pageID := id.PageID()
+	slot := id.SlotIndex()
+	f, err := t.pool.FetchPage(pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
+
+	sp, err := page.WrapSlottedPage(f.Data())
+	if err != nil {
+		return nil, err
+	}
+	payload, err := sp.Get(slot)
+	if err != nil {
+		return nil, err
+	}
+	return t.decodePayloadProjected(payload, t.rowSchema(), project)
+}
+
+// decodePayloadProjected decodes a physical row payload into logical column
+// values, materializing only the selected columns. projectable guarantees no
+// composite columns, so the decoded leaves are the logical row.
+func (t *Table) decodePayloadProjected(
+	payload []byte,
+	schema encoding.RowSchema,
+	project []bool,
+) ([]any, error) {
+	values, _, err := t.decodeLeavesProjected(nil, payload, schema, project)
+	if err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
 // rowAtLocked is RowAt without acquiring the table lock; the caller must hold
 // at least a read lock.
 func (t *Table) rowAtLocked(id page.RowID) ([]any, error) {
