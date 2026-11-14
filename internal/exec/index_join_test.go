@@ -39,8 +39,8 @@ func joinTables(t *testing.T, indexInner bool) (*table.Table, *table.Table) {
 
 // registerIndex builds a non-unique single-column index over tbl's colIdx from
 // its current rows, the way a create-table/DDL path would.
-func registerIndex(t *testing.T, tbl *table.Table, colIdx int, name string) {
-	t.Helper()
+func registerIndex(tb testing.TB, tbl *table.Table, colIdx int, name string) {
+	tb.Helper()
 	var nextID uint32 = 500
 	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
@@ -48,19 +48,19 @@ func registerIndex(t *testing.T, tbl *table.Table, colIdx int, name string) {
 	})
 	rows, err := table.ScanAll(tbl)
 	if err != nil {
-		t.Fatalf("scan: %v", err)
+		tb.Fatalf("scan: %v", err)
 	}
 	meta := tbl.ColumnMeta()[colIdx]
 	for _, row := range rows {
 		key, ok, err := index.EncodeIndexKey(meta.KeyMeta(), row.Values[colIdx])
 		if err != nil {
-			t.Fatalf("encode: %v", err)
+			tb.Fatalf("encode: %v", err)
 		}
 		if !ok {
 			continue
 		}
 		if err := tree.Insert(key, row.RowID); err != nil {
-			t.Fatalf("insert: %v", err)
+			tb.Fatalf("insert: %v", err)
 		}
 	}
 	tbl.RegisterIndex(table.IndexMeta{Name: name, Columns: []string{tbl.Schema()[colIdx]}}, tree)
@@ -262,6 +262,24 @@ func TestIndexJoin_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
 		if r[3] != nil {
 			t.Fatalf("unselected inner column decoded: %v", r)
 		}
+	}
+}
+
+// Contract: the index-join benchmark fixture routes to the index join through the
+// real planner, so BenchmarkIndexJoinInner measures the probe path rather than an
+// accidental hash build.
+func TestIndexJoinBenchFixture_UsesIndexJoin(t *testing.T) {
+	cat := newIndexedJoinBenchCatalog(t, 128, 2048)
+	plan := mustPlan(t,
+		`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+		cat, nil, nil)
+
+	proj, ok := plan.(*ProjectOperator)
+	if !ok {
+		t.Fatalf("plan root = %T, want *ProjectOperator", plan)
+	}
+	if _, ok := proj.Child.(*IndexJoinOperator); !ok {
+		t.Fatalf("benched join = %T, want *IndexJoinOperator", proj.Child)
 	}
 }
 

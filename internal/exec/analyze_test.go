@@ -71,6 +71,20 @@ func TestExplainAnalyzeNilPipeline(t *testing.T) {
 	}
 }
 
+// TestDescribeOperatorLabels_IndexJoin pins the index join label, which the shared
+// label table renders from the operator's inner table and probed index name.
+func TestDescribeOperatorLabels_IndexJoin(t *testing.T) {
+	users, orders := joinTables(t, true)
+	op := newIndexJoin(t,
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", joinOnID(2), "inner",
+	)
+	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user"; got != want {
+		t.Errorf("describeOperator = %q, want %q", got, want)
+	}
+}
+
 // TestDescribeOperatorLabels pins the shared label table so the cost-only and
 // analyze renderers cannot drift apart.
 func TestDescribeOperatorLabels(t *testing.T) {

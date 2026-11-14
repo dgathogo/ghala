@@ -167,7 +167,7 @@ func BenchmarkInfoSchemaTelemetry(b *testing.B) {
 // newJoinBenchCatalog builds a users/orders pair large enough that a join's cost
 // is dominated by the scan and match rather than fixed setup: on a tiny fixture a
 // hash join's table build looks like pure overhead, which misattributes the cost.
-func newJoinBenchCatalog(b *testing.B, nUsers, nOrders int) *MockTableProvider {
+func newJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
 	b.Helper()
 	users := make([][]any, nUsers)
 	for i := range users {
@@ -203,7 +203,13 @@ func newJoinBenchCatalog(b *testing.B, nUsers, nOrders int) *MockTableProvider {
 // two operators are benchmarked with the condition that selects each.
 func benchJoin(b *testing.B, input string) {
 	b.Helper()
-	cat := newJoinBenchCatalog(b, 128, 2048)
+	benchJoinCatalog(b, newJoinBenchCatalog(b, 128, 2048), input)
+}
+
+// benchJoinCatalog is benchJoin over a caller-built catalog, so a variant can
+// register an index (index join) or shrink the fixture (cross join).
+func benchJoinCatalog(b *testing.B, cat *MockTableProvider, input string) {
+	b.Helper()
 	p := mustResolve(b, input, cat, nil)
 	ctx := context.Background()
 
@@ -227,6 +233,15 @@ func benchJoin(b *testing.B, input string) {
 	}
 }
 
+// newIndexedJoinBenchCatalog is newJoinBenchCatalog with orders.user_id indexed,
+// so the equi-join has an index for the inner scan to probe.
+func newIndexedJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	cat := newJoinBenchCatalog(b, nUsers, nOrders)
+	registerIndex(b, cat.tables["orders"], 1, "idx_orders_user")
+	return cat
+}
+
 func BenchmarkHashJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id == orders.user_id) | select { id, name, orders.price }`)
 }
@@ -235,12 +250,32 @@ func BenchmarkHashJoinLeft(b *testing.B) {
 	benchJoin(b, `from users | join side:left orders (id == orders.user_id) | select { id, name, orders.price }`)
 }
 
+// BenchmarkIndexJoinInner hashes the same equi-join as BenchmarkHashJoinInner but
+// with an index on the inner key, so the planner probes instead of building.
+func BenchmarkIndexJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newIndexedJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+	)
+}
+
 func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
 
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	benchJoin(b, `from users | join side:left orders (id < orders.user_id) | select { id, name, orders.price }`)
+}
+
+// BenchmarkCrossJoinInner drains a `true`-condition join: every outer row pairs
+// with every inner row, so the cost is the full outer×inner product with no
+// predicate evaluation. The fixture is smaller than the equi-join's because the
+// output is the whole product.
+func BenchmarkCrossJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newJoinBenchCatalog(b, 64, 256),
+		`from users | join orders true | select { id, name, orders.price }`,
+	)
 }
 
 // newAggBenchTable builds a table with many rows and a modest number of
