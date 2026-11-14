@@ -389,7 +389,9 @@ func (e *DMLExecutor) drainSource(p *prql.Pipeline, params []any) ([][]any, erro
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, tup.Values)
+		// The plan hands out borrowed tuples, so copy the values: the source rows
+		// outlive the plan and are staged verbatim.
+		rows = append(rows, append([]any(nil), tup.Values...))
 	}
 	return rows, nil
 }

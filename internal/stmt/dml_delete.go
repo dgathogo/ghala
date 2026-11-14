@@ -79,7 +79,7 @@ func (e *DMLExecutor) allRows(view table.View) ([]page.RowID, [][]any, error) {
 			return nil, nil, rerr
 		}
 		rowIDs = append(rowIDs, row.RowID)
-		rows = append(rows, row.Values)
+		rows = append(rows, row.Clone().Values)
 	}
 	return rowIDs, rows, nil
 }
@@ -111,7 +111,7 @@ func (e *DMLExecutor) planRows(p *prql.Pipeline, params []any) ([]page.RowID, []
 			continue
 		}
 		rowIDs = append(rowIDs, tup.RowID)
-		rows = append(rows, tup.Values)
+		rows = append(rows, tup.Clone().Values)
 	}
 	return rowIDs, rows, nil
 }
@@ -233,7 +233,7 @@ func (e *DMLExecutor) matchingRows(
 		}
 		if containsValue(values, row.Values[colIdx]) {
 			rowIDs = append(rowIDs, row.RowID)
-			rows = append(rows, row.Values)
+			rows = append(rows, row.Clone().Values)
 		}
 	}
 	return rowIDs, rows, nil
