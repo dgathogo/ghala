@@ -109,6 +109,12 @@ func (r *Rows) Next(dest []driver.Value) error {
 			dest[i] = tod.String()
 			continue
 		}
+		// A UUID materializes as its raw 16 bytes, so it scans into a []byte (or a
+		// uuid.UUID) destination.
+		if u, ok := val.(encoding.UUID); ok {
+			dest[i] = u[:]
+			continue
+		}
 		// A stored json column is a binary JSONB payload; it materializes as
 		// JSON text (scannable into a string destination). The column's
 		// declared type decides: []byte in a blob column stays raw bytes.
