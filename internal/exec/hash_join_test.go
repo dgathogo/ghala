@@ -370,6 +370,18 @@ func TestEquiJoinKeys(t *testing.T) {
 			t.Fatalf("= %v, %v, %v; want one key {0 0} and no residual", keys, residual, ok)
 		}
 	})
+	t.Run("captures the resolved column types", func(t *testing.T) {
+		typed := func(idx int, typ prql.Type) *prql.ColumnRef {
+			return &prql.ColumnRef{Index: idx, Name: "c", Type: typ}
+		}
+		keys, _, ok := equiJoinKeys(eq(typed(0, prql.TypeText), typed(2, prql.TypeInt)), outerWidth, innerWidth)
+		if !ok || len(keys) != 1 {
+			t.Fatalf("keys = %v, ok = %v; want one key", keys, ok)
+		}
+		if keys[0].outerType != prql.TypeText || keys[0].innerType != prql.TypeInt {
+			t.Fatalf("types = (%s, %s), want (text, int)", keys[0].outerType, keys[0].innerType)
+		}
+	})
 	t.Run("inner left, outer right swaps sides", func(t *testing.T) {
 		keys, _, ok := equiJoinKeys(eq(ref(3), ref(1)), outerWidth, innerWidth)
 		if !ok || len(keys) != 1 || keys[0] != (joinKey{outerIdx: 1, innerIdx: 1}) {
@@ -383,7 +395,8 @@ func TestEquiJoinKeys(t *testing.T) {
 			&prql.Binary{Op: token.TokenGt, Left: ref(2), Right: &prql.Literal{Value: int64(5)}},
 		)
 		keys, residual, ok := equiJoinKeys(expr, outerWidth, innerWidth)
-		if !ok || len(keys) != 2 || keys[0] != (joinKey{0, 0}) || keys[1] != (joinKey{1, 1}) {
+		if !ok || len(keys) != 2 || keys[0] != (joinKey{outerIdx: 0, innerIdx: 0}) ||
+			keys[1] != (joinKey{outerIdx: 1, innerIdx: 1}) {
 			t.Fatalf("keys = %v, ok = %v; want [{0 0} {1 1}]", keys, ok)
 		}
 		if residual == nil {

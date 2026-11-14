@@ -13,10 +13,14 @@ import (
 )
 
 // joinKey pairs an outer key column with the inner key column it must equal.
-// outerIdx indexes the outer tuple; innerIdx indexes the inner tuple.
+// outerIdx indexes the outer tuple; innerIdx indexes the inner tuple. The types
+// are the resolved column types, used to decide whether an index probe can encode
+// the outer value faithfully (see sameKeyType).
 type joinKey struct {
-	outerIdx int
-	innerIdx int
+	outerIdx  int
+	innerIdx  int
+	outerType prql.Type
+	innerType prql.Type
 }
 
 // HashJoinOperator evaluates an equi-join by building a hash table over one side's
@@ -430,7 +434,12 @@ func equiJoinKeys(
 			rest = append(rest, c)
 			continue
 		}
-		keys = append(keys, joinKey{outerIdx: outerRef.Index, innerIdx: innerRef.Index - outerWidth})
+		keys = append(keys, joinKey{
+			outerIdx:  outerRef.Index,
+			innerIdx:  innerRef.Index - outerWidth,
+			outerType: outerRef.Type,
+			innerType: innerRef.Type,
+		})
 	}
 	if len(keys) == 0 {
 		return nil, nil, false

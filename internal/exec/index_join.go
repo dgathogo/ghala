@@ -133,6 +133,12 @@ func NewIndexJoinOperator(
 				indexName, i, idxMeta.Columns[i], innerSchema[k.innerIdx],
 			)
 		}
+		if !sameKeyType(k.outerType, k.innerType) {
+			return nil, fmt.Errorf(
+				"index join key %d has mismatched types (%s vs %s)",
+				i, k.outerType, k.innerType,
+			)
+		}
 	}
 	// The keys cover every index column exactly when their count matches, so the
 	// probe is an exact composite key; otherwise it is a leading-prefix range.
@@ -264,7 +270,10 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 		}
 		op.probeVals[i] = val
 	}
-	low, high, highIncl, ok := op.probeBounds()
+	low, high, highIncl, ok, err := op.probeBounds()
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return nil
 	}
@@ -289,23 +298,28 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 
 // probeBounds returns the encoded-key range an equality probe on the inner key
 // columns selects. An exact key is its own inclusive bound; a leading prefix on a
-// multi-column index is a half-open range. ok is false when a key value has no
-// encoding for its column — a value the index cannot hold, so no row it could
-// match; the probe then yields no candidates, mirroring the index scan's
-// fallback.
-func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool) {
+// multi-column index is a half-open range. ok is false when a key value is NULL
+// (excluded from the index by contract); an error is returned when a value has no
+// encoding for its column, which the same-type eligibility rule makes a bug.
+func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool, err error) {
 	if op.exactKey {
-		key, encOK, err := index.EncodeCompositeIndexKey(op.keyMetas, op.probeVals)
-		if err != nil || !encOK {
-			return nil, nil, false, false
+		key, encOK, encErr := index.EncodeCompositeIndexKey(op.keyMetas, op.probeVals)
+		if encErr != nil {
+			return nil, nil, false, false, encErr
 		}
-		return key, key, true, true
+		if !encOK {
+			return nil, nil, false, false, nil
+		}
+		return key, key, true, true, nil
 	}
-	lo, hi, encOK, err := index.CompositePrefixBoundsValues(op.keyMetas, op.probeVals)
-	if err != nil || !encOK {
-		return nil, nil, false, false
+	lo, hi, encOK, encErr := index.CompositePrefixBoundsValues(op.keyMetas, op.probeVals)
+	if encErr != nil {
+		return nil, nil, false, false, encErr
 	}
-	return lo, hi, false, true
+	if !encOK {
+		return nil, nil, false, false, nil
+	}
+	return lo, hi, false, true, nil
 }
 
 // combine builds one output row into the reusable buffer: the outer values
@@ -366,6 +380,16 @@ func indexJoinCandidate(
 	indexName, probe, ok := matchCompositeIndex(scan.table, keys)
 	if !ok {
 		return indexJoinPlan{}, false
+	}
+	// The index stores keys encoded by the inner column's declared type, so the
+	// probe is faithful only when both sides share a known type. A cross-type
+	// equality (int vs float, text vs timestamp) can compare equal under
+	// CompareValues' coercion while encoding to different keys, which would
+	// silently drop matches; those joins keep the hash join.
+	for _, k := range probe {
+		if !sameKeyType(k.outerType, k.innerType) {
+			return indexJoinPlan{}, false
+		}
 	}
 	// The key columns must survive the inner scan's projection so each candidate
 	// can be re-verified; the planner marks them, since the condition reads them.
@@ -460,4 +484,14 @@ func findIndex(view table.View, name string) (table.IndexMeta, bool) {
 		}
 	}
 	return table.IndexMeta{}, false
+}
+
+// sameKeyType reports whether an index probe can encode the outer key value with
+// the inner column's key type without changing its equality class. The index
+// stores keys encoded by the inner column's declared type, so the probe is
+// faithful only when both sides share a known type. A cross-type equality (int vs
+// float, text vs timestamp) can compare equal under CompareValues' coercion while
+// encoding to different keys, so it must not use the index join.
+func sameKeyType(outer, inner prql.Type) bool {
+	return outer != prql.TypeUnknown && outer == inner
 }
