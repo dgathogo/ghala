@@ -65,8 +65,13 @@ across iterations, the shape a real caller uses (prepare once, bind many).
 **Scans & projections — the allocation target.** Full and projected scans, and a
 selective filter. These are where per-row allocation dominates.
 
-**Aggregates & joins.** Group-by, count-distinct, and a join, measured so the
-work on the other two groups does not regress them.
+**Aggregates & joins.** Group-by, count-distinct, and the join shapes, measured
+so the work on the other two groups does not regress them. `hash_join` is the
+probe-heavy equi-join; `join_left` and `join_compound` add the NULL-extension and
+residual paths (both route through the index nested-loop join on the
+`station_tags` primary key); and `join_multi_column`, `join_range`, and
+`join_cross` cover the multi-column-key, range, and `true`-condition shapes,
+which fall back to the hash or nested-loop join.
 
 ## Differential correctness
 
@@ -93,5 +98,11 @@ comparison is only meaningful between runs on the same machine.
   across iterations. `insert_one` and `commit_latency` clear once, before the loop.
 - **`hash_join`** joins 50 stations against `station_tags`; the `run` query takes
   an unordered 50, the `verify` query orders them.
+- **Join cases** (`hash_join`, `join_left`, `join_compound`, `join_multi_column`,
+  `join_range`, `join_cross`) bound the outer side with an unordered
+  `LIMIT`/`take` in the `run` query and an ordered one in the `verify` query, so
+  the differential check compares the same rows. `join_left`'s residual matches
+  only some outer rows, so its count is the outer size — it exercises the
+  NULL-extension path.
 - The suite loads `stations`, `station_tags`, `station_languages`, and a bounded
   `history` (5,000 rows) so the unique-index point lookup has content.

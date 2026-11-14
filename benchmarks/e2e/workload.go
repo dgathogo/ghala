@@ -94,6 +94,20 @@ func workload(stations []station) []benchCase {
 		distZenith  = `from stations | aggregate {n = count_distinct stationuuid}`
 		joinSQLite  = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid`
 		joinZenith  = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+
+		// Join-shape coverage (J7). join_left forces the NULL-extension path: the
+		// residual `tag == 'jazz'` matches only some of the 50 outer stations, and a
+		// left join must still emit one row for each, so the count is always 50.
+		leftSQLite     = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
+		leftZenith     = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		compoundSQLite = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
+		compoundZenith = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		multiSQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
+		multiZenith    = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
+		rngJoinSQLite  = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
+		rngJoinZenith  = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
+		crossSQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
+		crossZenith    = `from stations | take 4 | join other=stations true | aggregate {n = count}`
 	)
 
 	// prepared holds one prepared statement per engine for prepared_repeat, so
@@ -364,6 +378,51 @@ func workload(stations []station) []benchCase {
 					`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`,
 				)
 			},
+		},
+		joinShape(
+			"join_left", leftSQLite, leftZenith,
+			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
+			`from stations | sort {stationuuid} | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_compound", compoundSQLite, compoundZenith,
+			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
+			`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_multi_column", multiSQLite, multiZenith,
+			`SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags ORDER BY stationuuid, tag LIMIT 200) t1
+			 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`,
+			`from station_tags | sort {stationuuid, tag} | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_range", rngJoinSQLite, rngJoinZenith,
+			`SELECT COUNT(*) FROM (SELECT votes FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.votes < t.votes`,
+			`from stations | sort {stationuuid} | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_cross", crossSQLite, crossZenith,
+			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 4) s CROSS JOIN stations t`,
+			`from stations | sort {stationuuid} | take 4 | join other=stations true | aggregate {n = count}`,
+		),
+	}
+}
+
+// joinShape builds a measured join case from its run pair and its verify pair. The
+// verify pair orders the outer side where the run pair does not: an unordered
+// LIMIT/take makes the two engines pick different subsets, which would fail the
+// differential check even when both joins are correct.
+func joinShape(name, runSQLite, runZenith, verifySQLite, verifyZenith string) benchCase {
+	return benchCase{
+		name: name, kind: kAggregate,
+		run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+			return drainQuery(ctx, db, engine, runSQLite, runZenith)
+		},
+		explain: func(engine string) (string, []any) {
+			return explainQuery(engine, runSQLite, runZenith), nil
+		},
+		verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+			return canonicalQuery(ctx, db, engine, verifySQLite, verifyZenith)
 		},
 	}
 }
