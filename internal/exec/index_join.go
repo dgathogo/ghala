@@ -29,6 +29,10 @@ const indexJoinRatio = 10
 // The inner key column must be the leading column of an index on the inner view.
 // The operator re-verifies each candidate's key value, because a composite
 // leading-component probe and the workspace overlay can both over-return.
+//
+// The inner view's projection comes from the Inner scan's Project, so a candidate
+// decodes only the columns the join condition and its consumers read; the key
+// column is always among them, since the condition reads it.
 type IndexJoinOperator struct {
 	Outer      Operator
 	Inner      *TableScanOperator
@@ -44,6 +48,9 @@ type IndexJoinOperator struct {
 	compositePrefix bool
 	residual        prql.Expr
 	params          []any
+	// project is the inner view's column projection, wired from the inner scan;
+	// nil means decode every column.
+	project []bool
 
 	outerWidth int
 	innerWidth int
@@ -124,6 +131,7 @@ func NewIndexJoinOperator(
 		compositePrefix: len(idxMeta.Columns) > 1,
 		residual:        residual,
 		params:          params,
+		project:         inner.Project,
 		outerWidth:      len(outerSchema),
 		innerWidth:      len(innerSchema),
 	}, nil
@@ -170,7 +178,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			rowID := op.candidates[op.cursor]
 			op.cursor++
 
-			values, err := op.view.RowAtProjected(rowID, nil)
+			values, err := op.view.RowAtProjected(rowID, op.project)
 			if err != nil {
 				continue // stale entry; the tree and heap are kept in sync by DML
 			}

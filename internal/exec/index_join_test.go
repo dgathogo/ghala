@@ -243,6 +243,28 @@ func orderRows(n int) [][]any {
 	return rows
 }
 
+// Contract: the index join decodes only the projected inner columns, keeping the
+// join key so it can re-verify every candidate the index over-returns.
+func TestIndexJoin_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
+	users, orders := joinTables(t, true)
+	inner := NewTableScanOperator("orders", orders)
+	inner.Project = []bool{true, false} // user_id (the key) selected, item projected out
+
+	op := newIndexJoin(t, NewTableScanOperator("users", users), inner, "orders", joinOnID(2), "inner")
+	rows := collectJoin(t, op)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3: %v", len(rows), rows)
+	}
+	for _, r := range rows {
+		if r[2] == nil {
+			t.Fatalf("join key column was projected out: %v", r)
+		}
+		if r[3] != nil {
+			t.Fatalf("unselected inner column decoded: %v", r)
+		}
+	}
+}
+
 // Contract: estimateRows gives an exact count for a leaf scan and a values
 // relation, bounds a `take`, and passes a filter's child count through as an
 // upper bound.

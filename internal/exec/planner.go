@@ -24,7 +24,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 
 	var currentOp Operator
 	var view table.View
-	var project []bool
+	var projections planProjections
 	switch {
 	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
@@ -40,9 +40,9 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			return nil, err
 		}
 		view = v
-		project = scanProjection(p, view.Schema())
+		projections = scanProjections(p, view.Schema())
 		scan := NewTableScanOperator(p.Source, view)
-		scan.Project = project
+		scan.Project = projections.base
 		currentOp = scan
 	}
 
@@ -60,7 +60,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			continue
 		}
 		pushed, residual, found := matchIndexConjunct(
-			p.Source, ft.Predicate, view, params, project,
+			p.Source, ft.Predicate, view, params, projections.base,
 		)
 		if !found {
 			continue
@@ -136,6 +136,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 				return nil, err
 			}
 			innerScan := NewTableScanOperator(t.Table, innerView)
+			innerScan.Project = projections.innerProjection(t.Table)
 			prefix := t.Table
 			if t.Alias != "" {
 				prefix = t.Alias
@@ -761,49 +762,74 @@ func maxColumnRefIndex(e prql.Expr) int {
 	}
 }
 
-// frameCol is one position of the pipeline frame during projection analysis:
-// the column's name and the base-table column it reads (-1 when the position is
-// a computed value rather than a pass-through of a base column).
+// frameCol is one position of the pipeline frame during projection analysis: the
+// column's name and the relation column it reads — the source relation's name and
+// the column's index within that relation's schema. A computed value (not a
+// pass-through of a relation column) carries a negative index.
 type frameCol struct {
-	name string
-	base int
+	name   string
+	source string
+	index  int
 }
 
-// scanProjection returns the set of base-table columns a pipeline reads, so the
-// scan decodes only those and leaves the rest nil. It returns nil — meaning
-// "decode everything" — when the projection cannot be proven safe: a join or a
-// set operation introduces columns from another relation, so the base frame no
-// longer accounts for every column reference.
+// planProjections is the column projection a pipeline reads per relation: base is
+// the source table's projection and inners maps each joined relation's name to its
+// projection. A nil slice means "decode every column".
+type planProjections struct {
+	base   []bool
+	inners map[string][]bool
+}
+
+// innerProjection returns the projection for the joined relation named name, or
+// nil for "decode every column".
+func (pp planProjections) innerProjection(name string) []bool {
+	return pp.inners[name]
+}
+
+// scanProjections returns the set of columns each relation's scan must decode, so
+// a scan decodes only the columns the pipeline reads and leaves the rest nil. base
+// is the source table's projection and inners holds one projection per joined
+// relation. A nil projection — meaning "decode everything" — is returned when the
+// analysis cannot prove a narrower set safe: no source table (a relation literal),
+// a set operation (which introduces rows from another relation), or a
+// `text.search` (which reads every text column implicitly).
 //
 // The analysis tracks the pipeline frame as a lineage: each position records the
-// base-table column it reads, or -1 for a computed value. A column is projected
-// when an expression reads it or when it survives to the output frame. The
-// lineage is conservative — a value it cannot trace to a single base column is
-// treated as computed — so the projection is always a superset of the columns
-// actually read.
-func scanProjection(p *prql.Pipeline, schema []string) []bool {
+// relation column it reads — the relation's name and the column's index within it
+// — or a negative index for a computed value. A join appends the joined relation's
+// columns to the frame, in the resolver's prefixed order and tagged with the
+// joined relation's name, so the join condition and the transforms after it
+// resolve against the same frame the executor sees. A column is projected when an
+// expression reads it or when it survives to the output frame. The lineage is
+// conservative — a value it cannot trace to a single relation column is treated as
+// computed — so a projection is always a superset of the columns actually read. A
+// self-join (a relation joined to itself) keys both sides under one name, so both
+// read the union; that is a superset, hence still safe.
+func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 	if p.Source == "" || len(schema) == 0 {
-		return nil
+		return planProjections{}
 	}
 	frame := make([]frameCol, len(schema))
 	for i, name := range schema {
-		frame[i] = frameCol{name: name, base: i}
+		frame[i] = frameCol{name: name, source: p.Source, index: i}
 	}
-	used := make([]bool, len(schema))
-	mark := func(i int) {
-		if i >= 0 && i < len(used) {
-			used[i] = true
+	used := map[string][]bool{p.Source: make([]bool, len(schema))}
+	mark := func(source string, index int) {
+		cols, known := used[source]
+		if known && index >= 0 && index < len(cols) {
+			cols[index] = true
 		}
 	}
 	// A `text.search` call reads every text column of the relation implicitly,
 	// so the projection cannot account for its reads; fall back to a full scan.
 	bail := false
-	// markExpr marks the base columns an expression reads, resolving each
+	// markExpr marks the relation columns an expression reads, resolving each
 	// reference through the current frame.
 	markExpr := func(e prql.Expr) {
 		collectRefs(e, func(idx int) {
 			if idx >= 0 && idx < len(frame) {
-				mark(frame[idx].base)
+				fc := frame[idx]
+				mark(fc.source, fc.index)
 			}
 		})
 		if containsTextSearch(e) {
@@ -811,27 +837,39 @@ func scanProjection(p *prql.Pipeline, schema []string) []bool {
 		}
 	}
 
+	var joined []string
 	for _, t := range p.Transforms {
 		switch tr := t.(type) {
-		case *prql.Join, *prql.SetOp:
-			return nil
+		case *prql.SetOp:
+			return planProjections{}
+		case *prql.Join:
+			if _, seen := used[tr.Table]; !seen {
+				used[tr.Table] = make([]bool, len(tr.Columns))
+			}
+			// The condition is resolved against the outer columns followed by the
+			// joined relation's columns, so extend the frame before marking it.
+			frame = append(frame, innerFrameCols(tr)...)
+			markExpr(tr.On)
+			joined = append(joined, tr.Table)
 		case *prql.Filter:
 			markExpr(tr.Predicate)
 		case *prql.Select:
 			next := make([]frameCol, len(tr.Fields))
 			for i, f := range tr.Fields {
 				markExpr(f)
+				src, idx := lineage(f, frame)
 				name := ""
 				if i < len(tr.Names) {
 					name = tr.Names[i]
 				}
-				next[i] = frameCol{name: name, base: lineage(f, frame)}
+				next[i] = frameCol{name: name, source: src, index: idx}
 			}
 			frame = next
 		case *prql.Derive:
 			for _, a := range tr.Assignments {
 				markExpr(a.Value)
-				frame = bindFrame(frame, a.Name, lineage(a.Value, frame))
+				src, idx := lineage(a.Value, frame)
+				frame = bindFrame(frame, a.Name, src, idx)
 			}
 		case *prql.Sort:
 			for _, f := range tr.Fields {
@@ -858,14 +896,31 @@ func scanProjection(p *prql.Pipeline, schema []string) []bool {
 		}
 	}
 	if bail {
-		return nil
+		return planProjections{}
 	}
 
 	// Every column that survives to the output frame must be decoded.
 	for _, fc := range frame {
-		mark(fc.base)
+		mark(fc.source, fc.index)
 	}
-	return used
+
+	inners := make(map[string][]bool, len(joined))
+	for _, name := range joined {
+		inners[name] = used[name]
+	}
+	return planProjections{base: used[p.Source], inners: inners}
+}
+
+// innerFrameCols returns the frame positions a join appends: one per joined
+// relation column, tagged with the joined relation's name and the column's index
+// within it, in the resolver's prefixed order. used[tr.Table] is sized by the same
+// columns, so a marked index is a valid column of the joined relation.
+func innerFrameCols(tr *prql.Join) []frameCol {
+	out := make([]frameCol, len(tr.Columns))
+	for i, c := range tr.Columns {
+		out[i] = frameCol{name: c.Name, source: tr.Table, index: i}
+	}
+	return out
 }
 
 // groupFrame marks a group's key and body expressions and returns the frame the
@@ -875,7 +930,8 @@ func groupFrame(g *prql.Group, frame []frameCol, markExpr func(prql.Expr)) []fra
 	keys := make([]frameCol, 0, len(g.Keys))
 	for _, k := range g.Keys {
 		markExpr(k.Value)
-		keys = append(keys, frameCol{name: k.Name, base: lineage(k.Value, frame)})
+		src, idx := lineage(k.Value, frame)
+		keys = append(keys, frameCol{name: k.Name, source: src, index: idx})
 	}
 	switch body := g.Body.(type) {
 	case *prql.Aggregate:
@@ -956,26 +1012,29 @@ func walkCalls(e prql.Expr, visit func(*prql.Call)) {
 	}
 }
 
-// lineage returns the base-table column a projection expression reads, or -1
-// when the expression is not a bare column reference.
-func lineage(e prql.Expr, frame []frameCol) int {
+// lineage returns the relation column a projection expression reads — the
+// relation's name and the column's index within it — or ("", -1) when the
+// expression is not a bare column reference.
+func lineage(e prql.Expr, frame []frameCol) (string, int) {
 	ref, ok := e.(*prql.ColumnRef)
 	if !ok || ref.Index < 0 || ref.Index >= len(frame) {
-		return -1
+		return "", -1
 	}
-	return frame[ref.Index].base
+	fc := frame[ref.Index]
+	return fc.source, fc.index
 }
 
-// bindFrame re-binds the frame position named name to base, or appends it,
-// mirroring the planner's name-based derive binding.
-func bindFrame(frame []frameCol, name string, base int) []frameCol {
+// bindFrame re-binds the frame position named name to the relation column
+// (source, index), or appends it, mirroring the planner's name-based derive
+// binding.
+func bindFrame(frame []frameCol, name, source string, index int) []frameCol {
 	for i := range frame {
 		if strings.EqualFold(frame[i].name, name) {
-			frame[i] = frameCol{name: name, base: base}
+			frame[i] = frameCol{name: name, source: source, index: index}
 			return frame
 		}
 	}
-	return append(frame, frameCol{name: name, base: base})
+	return append(frame, frameCol{name: name, source: source, index: index})
 }
 
 // computedFrame returns the frame columns an aggregate or window appends: one
@@ -983,7 +1042,7 @@ func bindFrame(frame []frameCol, name string, base int) []frameCol {
 func computedFrame(assigns []prql.Assignment) []frameCol {
 	out := make([]frameCol, len(assigns))
 	for i, a := range assigns {
-		out[i] = frameCol{name: a.Name, base: -1}
+		out[i] = frameCol{name: a.Name, index: -1}
 	}
 	return out
 }
