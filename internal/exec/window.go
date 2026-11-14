@@ -186,7 +186,7 @@ func (op *WindowOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		op.rows = append(op.rows, tuple)
+		op.rows = append(op.rows, tuple.Clone())
 	}
 
 	evalCtx := EvalContext{Params: op.Params}

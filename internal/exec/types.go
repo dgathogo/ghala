@@ -37,6 +37,16 @@ type Tuple struct {
 	Values []any
 }
 
+// Clone returns a copy of the tuple that the caller owns. The operator tree
+// hands out borrowed tuples — a tuple returned by Next is valid only until the
+// next Next call — so a blocking operator that retains a tuple across calls
+// must Clone it first.
+func (t *Tuple) Clone() *Tuple {
+	vals := make([]any, len(t.Values))
+	copy(vals, t.Values)
+	return &Tuple{RowID: t.RowID, Values: vals}
+}
+
 // TupleValue is a first-class tuple value produced by a tuple literal. Fields
 // are ordered; Name is empty for a positional field.
 type TupleValue struct {
@@ -78,7 +88,9 @@ type Operator interface {
 	// Init initializes or resets the operator.
 	Init(ctx context.Context) error
 
-	// Next returns the next tuple, or io.EOF when exhausted.
+	// Next returns the next tuple, or io.EOF when exhausted. The returned tuple
+	// is owned by the operator and is only valid until the next Next call; a
+	// caller that retains it across calls must Clone it.
 	Next(ctx context.Context) (*Tuple, error)
 
 	// Close releases any resources held by the operator.

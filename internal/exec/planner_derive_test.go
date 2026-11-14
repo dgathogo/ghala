@@ -33,7 +33,7 @@ func drainPlan(t *testing.T, plan Operator) []*Tuple {
 		if err != nil {
 			t.Fatalf("plan next: %v", err)
 		}
-		rows = append(rows, tuple)
+		rows = append(rows, tuple.Clone())
 	}
 	return rows
 }

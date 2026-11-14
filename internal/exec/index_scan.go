@@ -98,7 +98,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 			continue
 		}
 		if op.matches(val) {
-			op.matching = append(op.matching, tup)
+			op.matching = append(op.matching, tup.Clone())
 		}
 	}
 

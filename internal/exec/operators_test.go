@@ -53,7 +53,7 @@ func TestOperatorsLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("limit next error: %v", err)
 		}
-		limitRows = append(limitRows, tup)
+		limitRows = append(limitRows, tup.Clone())
 	}
 	// Skipped 1 (Alice), took 2 (Bob, Charlie)
 	if len(limitRows) != 2 {

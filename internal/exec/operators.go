@@ -19,6 +19,7 @@ type TableScanOperator struct {
 	Project   []bool
 	table     table.View
 	iter      table.RowIterator
+	tuple     Tuple
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
@@ -59,7 +60,11 @@ func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Tuple{RowID: row.RowID, Values: row.Values}, nil
+	// The cursor's row buffer is borrowed; wrap it in the operator's reusable
+	// tuple rather than allocating a fresh Tuple per row.
+	op.tuple.RowID = row.RowID
+	op.tuple.Values = row.Values
+	return &op.tuple, nil
 }
 
 func (op *TableScanOperator) Close() error {
@@ -141,6 +146,8 @@ type ProjectOperator struct {
 	schema      []string
 	Params      []any
 	evalCtx     EvalContext
+	outValues   []any
+	outTuple    Tuple
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
@@ -177,7 +184,10 @@ func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
 
 	op.evalCtx.Tuple = tuple
 
-	outValues := make([]any, len(op.Projections))
+	if cap(op.outValues) < len(op.Projections) {
+		op.outValues = make([]any, len(op.Projections))
+	}
+	outValues := op.outValues[:len(op.Projections)]
 	for i, expr := range op.Projections {
 		val, err := Eval(expr, &op.evalCtx)
 		if err != nil {
@@ -186,10 +196,9 @@ func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
 		outValues[i] = val
 	}
 
-	return &Tuple{
-		RowID:  tuple.RowID,
-		Values: outValues,
-	}, nil
+	op.outTuple.RowID = tuple.RowID
+	op.outTuple.Values = outValues
+	return &op.outTuple, nil
 }
 
 func (op *ProjectOperator) Close() error {
@@ -237,7 +246,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		op.tuples = append(op.tuples, tuple)
+		op.tuples = append(op.tuples, tuple.Clone())
 	}
 
 	if len(op.tuples) == 0 {

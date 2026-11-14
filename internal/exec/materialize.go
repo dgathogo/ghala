@@ -40,7 +40,7 @@ func (o *MaterializeOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			o.rows = append(o.rows, tup)
+			o.rows = append(o.rows, tup.Clone())
 		}
 		o.done = true
 	}

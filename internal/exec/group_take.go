@@ -130,7 +130,7 @@ func (op *GroupTakeOperator) accumulate(tuple *Tuple) error {
 	}
 
 	if op.inWindow(g.seen) {
-		g.rows = append(g.rows, tuple)
+		g.rows = append(g.rows, tuple.Clone())
 	}
 	g.seen++
 	return nil

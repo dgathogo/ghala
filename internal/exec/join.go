@@ -147,7 +147,7 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		op.innerTuples = append(op.innerTuples, tuple)
+		op.innerTuples = append(op.innerTuples, tuple.Clone())
 	}
 
 	// Track which inner tuples matched, so a right or full join can emit the
@@ -190,7 +190,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			op.currentOuter = outerTup
+			op.currentOuter = outerTup.Clone()
 			op.innerCursor = 0
 			op.matchedCurrentOuter = false
 		}

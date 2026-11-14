@@ -175,7 +175,7 @@ func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
 		}
 		tup := &Tuple{RowID: row.RowID, Values: row.Values}
 		if op.verify(tup) {
-			op.matching = append(op.matching, tup)
+			op.matching = append(op.matching, tup.Clone())
 		}
 	}
 	return nil
