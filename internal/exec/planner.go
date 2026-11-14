@@ -24,6 +24,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 
 	var currentOp Operator
 	var view table.View
+	var project []bool
 	switch {
 	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
@@ -39,8 +40,9 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			return nil, err
 		}
 		view = v
+		project = scanProjection(p, view.Schema())
 		scan := NewTableScanOperator(p.Source, view)
-		scan.Project = scanProjection(p, view.Schema())
+		scan.Project = project
 		currentOp = scan
 	}
 
@@ -57,7 +59,9 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 		if !ok {
 			continue
 		}
-		pushed, residual, found := matchIndexConjunct(p.Source, ft.Predicate, view, params)
+		pushed, residual, found := matchIndexConjunct(
+			p.Source, ft.Predicate, view, params, project,
+		)
 		if !found {
 			continue
 		}
@@ -363,14 +367,20 @@ func enumLiteralSide(side, other prql.Expr, metas []table.ColumnMeta) prql.Expr 
 // before matching, then flattened into conjuncts; a disjunction is atomic and
 // never indexable. Among indexable conjuncts, equality is preferred over a
 // range; ties keep the first.
-func matchIndexConjunct(source string, predicate prql.Expr, view table.View, params []any) (Operator, prql.Expr, bool) {
+func matchIndexConjunct(
+	source string,
+	predicate prql.Expr,
+	view table.View,
+	params []any,
+	project []bool,
+) (Operator, prql.Expr, bool) {
 	rewritten := rewriteEnumLiterals(predicate, view.ColumnMeta())
 	conjuncts := flattenAnd(rewritten)
 	bestOp := Operator(nil)
 	bestScore := 2
 	bestIdx := -1
 	for i, c := range conjuncts {
-		op, score, ok := indexableConjunct(source, c, view, params)
+		op, score, ok := indexableConjunct(source, c, view, params, project)
 		if ok && score < bestScore {
 			bestOp, bestScore, bestIdx = op, score, i
 		}
@@ -384,7 +394,13 @@ func matchIndexConjunct(source string, predicate prql.Expr, view table.View, par
 // indexableConjunct reports whether one conjunct can resolve through an
 // index: a comparison whose left side is a column with a matching index and
 // whose right side evaluates to a target value. Equality scores 0, a range 1.
-func indexableConjunct(source string, e prql.Expr, view table.View, params []any) (Operator, int, bool) {
+func indexableConjunct(
+	source string,
+	e prql.Expr,
+	view table.View,
+	params []any,
+	project []bool,
+) (Operator, int, bool) {
 	if call, ok := e.(*prql.Call); ok {
 		return indexableCall(source, call, view, params)
 	}
@@ -414,7 +430,9 @@ func indexableConjunct(source string, e prql.Expr, view table.View, params []any
 	if bin.Op == token.TokenEq {
 		score = 0
 	}
-	return NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view), score, true
+	op := NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view)
+	op.Project = project
+	return op, score, true
 }
 
 // textIndexConjunct recognizes a `col ~ "needle"` predicate whose column has a

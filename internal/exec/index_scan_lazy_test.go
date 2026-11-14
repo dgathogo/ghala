@@ -26,6 +26,58 @@ func (v *countingView) RowAt(id page.RowID) ([]any, error) {
 	return v.View.RowAt(id)
 }
 
+func (v *countingView) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
+	v.rowAtCalls++
+	return v.View.RowAtProjected(id, project)
+}
+
+// Contract: an index scan decodes only the columns its projection selects. The
+// indexed column stays selected because the scan re-verifies the predicate
+// against it; every other unselected column is nil.
+func TestIndexScan_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
+	tbl := newTestTable(t,
+		[]string{"n", "pad1", "pad2"},
+		[]table.ColumnMeta{
+			{Name: "n", TypeID: encoding.TypeInt},
+			{Name: "pad1", TypeID: encoding.TypeVarchar},
+			{Name: "pad2", TypeID: encoding.TypeVarchar},
+		},
+	)
+	var nextID uint32 = 200
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_n", Columns: []string{"n"}, IsUnique: false},
+		index.NewTree(nextID, func() (uint32, error) {
+			nextID++
+			return nextID, nil
+		}),
+	)
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(7), "a", "b"}}, nil); err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+
+	op := NewIndexScanOperator(
+		"t", "idx_n",
+		&prql.ColumnRef{Index: 0, Name: "n", Type: prql.TypeInt},
+		token.TokenEq, int64(7), tbl,
+	)
+	op.Project = []bool{true, false, false}
+	if err := op.Init(context.Background()); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer func() { _ = op.Close() }()
+
+	tup, err := op.Next(context.Background())
+	if err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	if got := tup.Values[0]; got != int64(7) {
+		t.Fatalf("selected column = %v, want 7", got)
+	}
+	if tup.Values[1] != nil || tup.Values[2] != nil {
+		t.Fatalf("unselected columns decoded: %v", tup.Values)
+	}
+}
+
 // Contract: an index scan is lazy. Init resolves the candidate RowIDs through
 // the tree but decodes no rows; Next decodes one row per call. A limit above
 // the operator therefore stops the scan after the rows it consumes, instead of

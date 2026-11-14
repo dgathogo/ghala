@@ -27,7 +27,11 @@ type IndexScanOperator struct {
 	// TextPrefix, when set, switches the operator to a text prefix scan: it
 	// matches rows whose indexed text starts with *TextPrefix. Op and TargetVal
 	// are then unused.
-	TextPrefix      *string
+	TextPrefix *string
+	// Project, when non-nil, selects the columns the scan decodes; unselected
+	// columns are nil. It is the same projection the table scan pushes, so a
+	// select over an indexed filter decodes only the columns it reads.
+	Project         []bool
 	table           table.View
 	colMeta         table.ColumnMeta
 	compositePrefix bool
@@ -83,7 +87,9 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		return nil
 	}
 
-	iter, err := op.table.Scan()
+	// ScanProjected falls back to a full scan when the projection cannot be
+	// applied (nil, length mismatch, or composite columns).
+	iter, err := op.table.ScanProjected(op.Project)
 	if err != nil {
 		return err
 	}
@@ -349,7 +355,7 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, rerr := op.table.RowAt(rowID)
+		row, rerr := op.table.RowAtProjected(rowID, op.Project)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
