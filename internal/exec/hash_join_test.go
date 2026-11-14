@@ -38,6 +38,27 @@ func hashJoinFixture(t *testing.T) (*table.Table, *table.Table, prql.Expr) {
 	return users, orders, on
 }
 
+// hashJoinFrom builds a hash join for an already-resolved condition, deriving its
+// keys and residual the way the planner does.
+func hashJoinFrom(
+	t *testing.T,
+	outer, inner Operator,
+	innerTable string,
+	on prql.Expr,
+	side string,
+) *HashJoinOperator {
+	t.Helper()
+	keys, residual, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
+	if !ok {
+		t.Fatalf("condition is not hashable: %v", on)
+	}
+	op, err := NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, nil)
+	if err != nil {
+		t.Fatalf("hash join: %v", err)
+	}
+	return op
+}
+
 // Contract: the planner builds a hash join for an equi-join between an outer and
 // an inner column. A non-equi condition keeps the nested-loop join.
 func TestBuildJoinOperator_EquiJoinUsesHashJoin(t *testing.T) {
@@ -73,6 +94,51 @@ func TestBuildJoinOperator_EquiJoinUsesHashJoin(t *testing.T) {
 	}
 }
 
+// Contract: a compound condition hashes on its cross-side equality conjuncts and
+// keeps the rest as residual; a disjunction is not hashable.
+func TestBuildJoinOperator_CompoundUsesHashJoin(t *testing.T) {
+	users, orders, on := hashJoinFixture(t)
+	// (id == orders.user_id) && (name == orders.item)
+	compound := &prql.Binary{
+		Op:   token.TokenAnd,
+		Left: on,
+		Right: &prql.Binary{
+			Op:    token.TokenEq,
+			Left:  &prql.ColumnRef{Index: 3, Name: "orders.item", Type: prql.TypeText},
+			Right: &prql.Literal{Value: "A", Type: prql.TypeText},
+		},
+	}
+	op, err := buildJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", compound, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join: %v", err)
+	}
+	hash, ok := op.(*HashJoinOperator)
+	if !ok {
+		t.Fatalf("compound equi-join built %T, want *HashJoinOperator", op)
+	}
+	if len(hash.keys) != 1 || hash.residual == nil {
+		t.Fatalf("keys = %v, residual = %v; want one key and a residual", hash.keys, hash.residual)
+	}
+
+	// A disjunction has no cross-side equality to hash on.
+	disjunction := &prql.Binary{Op: token.TokenOr, Left: on, Right: on}
+	op, err = buildJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", disjunction, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join: %v", err)
+	}
+	if _, ok := op.(*NestedLoopJoinOperator); !ok {
+		t.Fatalf("disjunction built %T, want *NestedLoopJoinOperator", op)
+	}
+}
+
 // Contract: the hash join returns the same rows as the nested-loop join for
 // every join side. The comparison is order-insensitive: neither join promises an
 // order without a sort.
@@ -91,35 +157,35 @@ func TestHashJoin_MatchesNestedLoop(t *testing.T) {
 			want := collectJoin(t, nested)
 
 			users2, orders2, on2 := hashJoinFixture(t)
-			hash, err := NewHashJoinOperator(
+			hash := hashJoinFrom(t,
 				NewTableScanOperator("users", users2),
 				NewTableScanOperator("orders", orders2),
-				"orders", on2,
-				&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-				&prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
-				side, nil,
+				"orders", on2, side,
 			)
-			if err != nil {
-				t.Fatalf("hash join: %v", err)
-			}
 			got := collectJoin(t, hash)
 
-			if len(got) != len(want) {
-				t.Fatalf("%s: hash join returned %d rows, nested loop %d: %v vs %v",
-					side, len(got), len(want), got, want)
-			}
-			seen := make(map[string]int, len(want))
-			for _, r := range want {
-				seen[renderRow(r)]++
-			}
-			for _, r := range got {
-				k := renderRow(r)
-				if seen[k] == 0 {
-					t.Fatalf("%s: hash join produced %v, not in the nested-loop result", side, r)
-				}
-				seen[k]--
-			}
+			assertSameJoin(t, side, got, want)
 		})
+	}
+}
+
+// assertSameJoin compares two join results as multisets of rendered rows.
+func assertSameJoin(t *testing.T, label string, got, want [][]any) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: hash join returned %d rows, nested loop %d: %v vs %v",
+			label, len(got), len(want), got, want)
+	}
+	seen := make(map[string]int, len(want))
+	for _, r := range want {
+		seen[renderRow(r)]++
+	}
+	for _, r := range got {
+		k := renderRow(r)
+		if seen[k] == 0 {
+			t.Fatalf("%s: hash join produced %v, not in the nested-loop result", label, r)
+		}
+		seen[k]--
 	}
 }
 
@@ -146,17 +212,11 @@ func TestHashJoin_NullKeysDoNotMatch(t *testing.T) {
 		Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
 		Right: &prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
 	}
-	op, err := NewHashJoinOperator(
+	op := hashJoinFrom(t,
 		NewTableScanOperator("users", users),
 		NewTableScanOperator("orders", orders),
-		"orders", on,
-		&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-		&prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
-		"inner", nil,
+		"orders", on, "inner",
 	)
-	if err != nil {
-		t.Fatalf("hash join: %v", err)
-	}
 	rows := collectJoin(t, op)
 	if len(rows) != 1 || rows[0][0] != int64(1) || rows[0][3] != "book" {
 		t.Fatalf("expected only the 1/book pair, got %v", rows)
@@ -170,17 +230,11 @@ func TestHashJoin_NullKeysDoNotMatch(t *testing.T) {
 func TestHashJoin_ProbesInnerOnce(t *testing.T) {
 	users, orders, on := hashJoinFixture(t)
 	inner := &countingOperator{Operator: NewTableScanOperator("orders", orders)}
-	op, err := NewHashJoinOperator(
+	op := hashJoinFrom(t,
 		NewTableScanOperator("users", users),
 		inner,
-		"orders", on,
-		&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-		&prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
-		"inner", nil,
+		"orders", on, "inner",
 	)
-	if err != nil {
-		t.Fatalf("hash join: %v", err)
-	}
 	_ = collectJoin(t, op)
 	// 2 inner rows plus the EOF probe.
 	if inner.nexts != 3 {
@@ -248,6 +302,29 @@ func TestAppendJoinKey(t *testing.T) {
 	}
 }
 
+// Contract: a multi-column key is the unambiguous concatenation of its columns'
+// encodings, so a boundary shift between columns does not collide.
+func TestAppendJoinKeys(t *testing.T) {
+	keys := []joinKey{{outerIdx: 0, innerIdx: 0}, {outerIdx: 1, innerIdx: 1}}
+
+	encode := func(a, b any) ([]byte, bool) {
+		return appendJoinKeys(nil, []any{a, b}, keys, false)
+	}
+
+	ab, ok := encode(int64(1), "x")
+	if !ok {
+		t.Fatal("non-null values reported a NULL key")
+	}
+	// A different split of the same-looking pieces must not collide.
+	if other, _ := encode(int64(1), "xy"); bytes.Equal(ab, other) {
+		t.Error("(1, x) and (1, xy) collided")
+	}
+
+	if _, ok := encode(int64(1), nil); ok {
+		t.Error("a NULL column reported a usable key")
+	}
+}
+
 // Contract: integralKey collapses an integer-valued float within int64 range and
 // refuses a fractional value or one outside the range.
 func TestIntegralKey(t *testing.T) {
@@ -271,39 +348,58 @@ func TestIntegralKey(t *testing.T) {
 	}
 }
 
-// Contract: equiJoinKeys recognizes a single equality that crosses one outer and
-// one inner column, and refuses anything else — a non-equality, an operand that
-// is not a scalar column, both columns on one side, or an out-of-range index.
+// Contract: equiJoinKeys splits a condition into its cross-side equality keys and
+// the residual conjuncts. It accepts any conjunction of comparisons, refuses
+// conditions with no cross-side equality (both sides on one relation, a
+// non-equality, a non-column operand, a composite path, an out-of-range index),
+// and never hashes a disjunction.
 func TestEquiJoinKeys(t *testing.T) {
 	const outerWidth, innerWidth = 2, 2
 	ref := func(idx int) *prql.ColumnRef { return &prql.ColumnRef{Index: idx, Name: "c"} }
 	eq := func(l, r prql.Expr) prql.Expr {
 		return &prql.Binary{Op: token.TokenEq, Left: l, Right: r}
 	}
+	and := func(l, r prql.Expr) prql.Expr {
+		return &prql.Binary{Op: token.TokenAnd, Left: l, Right: r}
+	}
 
 	t.Run("outer left, inner right", func(t *testing.T) {
-		o, i, ok := equiJoinKeys(eq(ref(0), ref(2)), outerWidth, innerWidth)
-		if !ok || o.Index != 0 || i.Index != 2 {
-			t.Fatalf("= %v, %v, %v; want outer 0 and inner 2", o, i, ok)
+		keys, residual, ok := equiJoinKeys(eq(ref(0), ref(2)), outerWidth, innerWidth)
+		if !ok || residual != nil || len(keys) != 1 || keys[0] != (joinKey{outerIdx: 0, innerIdx: 0}) {
+			t.Fatalf("= %v, %v, %v; want one key {0 0} and no residual", keys, residual, ok)
 		}
 	})
 	t.Run("inner left, outer right swaps sides", func(t *testing.T) {
-		o, i, ok := equiJoinKeys(eq(ref(3), ref(1)), outerWidth, innerWidth)
-		if !ok || o.Index != 1 || i.Index != 3 {
-			t.Fatalf("= %v, %v, %v; want outer 1 and inner 3", o, i, ok)
+		keys, _, ok := equiJoinKeys(eq(ref(3), ref(1)), outerWidth, innerWidth)
+		if !ok || len(keys) != 1 || keys[0] != (joinKey{outerIdx: 1, innerIdx: 1}) {
+			t.Fatalf("= %v, %v; want one key {1 1}", keys, ok)
 		}
 	})
-	t.Run("both outer", func(t *testing.T) {
+	t.Run("compound keeps keys and residual", func(t *testing.T) {
+		// (c0 == c2) && (c1 == c3) && (c2 > 5)
+		expr := and(
+			and(eq(ref(0), ref(2)), eq(ref(1), ref(3))),
+			&prql.Binary{Op: token.TokenGt, Left: ref(2), Right: &prql.Literal{Value: int64(5)}},
+		)
+		keys, residual, ok := equiJoinKeys(expr, outerWidth, innerWidth)
+		if !ok || len(keys) != 2 || keys[0] != (joinKey{0, 0}) || keys[1] != (joinKey{1, 1}) {
+			t.Fatalf("keys = %v, ok = %v; want [{0 0} {1 1}]", keys, ok)
+		}
+		if residual == nil {
+			t.Fatal("residual = nil, want the range conjunct")
+		}
+	})
+	t.Run("both outer is not a key", func(t *testing.T) {
 		if _, _, ok := equiJoinKeys(eq(ref(0), ref(1)), outerWidth, innerWidth); ok {
 			t.Fatal("ok = true, want false")
 		}
 	})
-	t.Run("both inner", func(t *testing.T) {
+	t.Run("both inner is not a key", func(t *testing.T) {
 		if _, _, ok := equiJoinKeys(eq(ref(2), ref(3)), outerWidth, innerWidth); ok {
 			t.Fatal("ok = true, want false")
 		}
 	})
-	t.Run("non-equality", func(t *testing.T) {
+	t.Run("non-equality is not a key", func(t *testing.T) {
 		expr := &prql.Binary{Op: token.TokenLt, Left: ref(0), Right: ref(2)}
 		if _, _, ok := equiJoinKeys(expr, outerWidth, innerWidth); ok {
 			t.Fatal("ok = true, want false")
@@ -326,45 +422,48 @@ func TestEquiJoinKeys(t *testing.T) {
 			t.Fatal("ok = true, want false")
 		}
 	})
+	t.Run("disjunction is not a key", func(t *testing.T) {
+		expr := &prql.Binary{Op: token.TokenOr, Left: eq(ref(0), ref(2)), Right: eq(ref(1), ref(3))}
+		if _, _, ok := equiJoinKeys(expr, outerWidth, innerWidth); ok {
+			t.Fatal("ok = true, want false")
+		}
+	})
 }
 
-// Contract: the constructor refuses a missing side, condition, or key, an
-// unsupported side, and a key that does not name a column on its side.
+// Contract: the constructor refuses a missing side, an empty key set, an
+// unsupported side, and a key index that does not name a column on its side.
 func TestNewHashJoinOperator_Validation(t *testing.T) {
 	scan := func() Operator {
 		return NewTableScanOperator("users",
 			table.NewVirtualTable([]string{"id"}, [][]any{{int64(1)}}))
 	}
-	key := func(idx int) *prql.ColumnRef { return &prql.ColumnRef{Index: idx, Name: "id"} }
-	on := &prql.Binary{Op: token.TokenEq, Left: key(0), Right: key(1)}
+	key := []joinKey{{outerIdx: 0, innerIdx: 0}}
 
 	cases := []struct {
 		name  string
 		build func() (*HashJoinOperator, error)
 	}{
 		{"nil outer", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(nil, scan(), "orders", on, key(0), key(1), "inner", nil)
+			return NewHashJoinOperator(nil, scan(), "orders", key, nil, "inner", nil)
 		}},
 		{"nil inner", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), nil, "orders", on, key(0), key(1), "inner", nil)
+			return NewHashJoinOperator(scan(), nil, "orders", key, nil, "inner", nil)
 		}},
-		{"nil condition", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", nil, key(0), key(1), "inner", nil)
-		}},
-		{"nil outer key", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", on, nil, key(1), "inner", nil)
-		}},
-		{"nil inner key", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", on, key(0), nil, "inner", nil)
+		{"no keys", func() (*HashJoinOperator, error) {
+			return NewHashJoinOperator(scan(), scan(), "orders", nil, nil, "inner", nil)
 		}},
 		{"unsupported side", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", on, key(0), key(1), "sideways", nil)
+			return NewHashJoinOperator(scan(), scan(), "orders", key, nil, "sideways", nil)
 		}},
 		{"outer key out of range", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", on, key(5), key(1), "inner", nil)
+			return NewHashJoinOperator(
+				scan(), scan(), "orders", []joinKey{{outerIdx: 5, innerIdx: 0}}, nil, "inner", nil,
+			)
 		}},
 		{"inner key out of range", func() (*HashJoinOperator, error) {
-			return NewHashJoinOperator(scan(), scan(), "orders", on, key(0), key(9), "inner", nil)
+			return NewHashJoinOperator(
+				scan(), scan(), "orders", []joinKey{{outerIdx: 0, innerIdx: 9}}, nil, "inner", nil,
+			)
 		}},
 	}
 	for _, tc := range cases {
@@ -409,25 +508,121 @@ func TestHashJoin_MatchesNestedLoop_NumericCoercion(t *testing.T) {
 	want := collectJoin(t, nested)
 
 	users2, orders2, on2 := fixture()
-	hash, err := NewHashJoinOperator(
+	hash := hashJoinFrom(t,
 		NewTableScanOperator("users", users2),
 		NewTableScanOperator("orders", orders2),
-		"orders", on2,
-		&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-		&prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeFloat},
-		"inner", nil,
+		"orders", on2, "inner",
 	)
-	if err != nil {
-		t.Fatalf("hash join: %v", err)
-	}
 	got := collectJoin(t, hash)
 
-	if len(got) != len(want) {
-		t.Fatalf("hash join returned %d rows, nested loop %d: %v vs %v", len(got), len(want), got, want)
-	}
-	for i := range want {
-		if renderRow(got[i]) != renderRow(want[i]) {
-			t.Fatalf("row %d = %v, want %v", i, got[i], want[i])
+	assertSameJoin(t, "inner", got, want)
+}
+
+// Contract: a compound condition returns the same rows as the nested-loop join —
+// the equality part hashes and the rest filters per candidate.
+func TestHashJoin_CompoundConditionMatchesNestedLoop(t *testing.T) {
+	// (id == orders.user_id) && (name != orders.item): the equality hashes and the
+	// inequality is a per-candidate residual referencing both sides.
+	fixture := func() (*table.Table, *table.Table, prql.Expr) {
+		users := table.NewVirtualTable(
+			[]string{"id", "name"},
+			[][]any{{int64(1), "A"}, {int64(2), "B"}, {int64(3), "C"}},
+		)
+		orders := table.NewVirtualTable(
+			[]string{"user_id", "item"},
+			[][]any{{int64(1), "A"}, {int64(1), "X"}, {int64(2), "B"}},
+		)
+		on := &prql.Binary{
+			Op: token.TokenAnd,
+			Left: &prql.Binary{
+				Op:    token.TokenEq,
+				Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
+				Right: &prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
+			},
+			Right: &prql.Binary{
+				Op:    token.TokenNeq,
+				Left:  &prql.ColumnRef{Index: 3, Name: "orders.item", Type: prql.TypeText},
+				Right: &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+			},
 		}
+		return users, orders, on
 	}
+
+	users, orders, on := fixture()
+	nested, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("nested join: %v", err)
+	}
+	want := collectJoin(t, nested)
+	if len(want) != 1 {
+		t.Fatalf("nested loop matched %d rows, want 1: %v", len(want), want)
+	}
+
+	users2, orders2, on2 := fixture()
+	hash := hashJoinFrom(t,
+		NewTableScanOperator("users", users2),
+		NewTableScanOperator("orders", orders2),
+		"orders", on2, "inner",
+	)
+	got := collectJoin(t, hash)
+
+	assertSameJoin(t, "inner", got, want)
+}
+
+// Contract: a multi-column key matches on every key column, exactly as the
+// nested-loop join's conjunction does.
+func TestHashJoin_MultiColumnKeyMatchesNestedLoop(t *testing.T) {
+	// Frame: [a1, a2, name, orders.b1, orders.b2, item] (indices 0..5).
+	fixture := func() (*table.Table, *table.Table, prql.Expr) {
+		users := table.NewVirtualTable(
+			[]string{"a1", "a2", "name"},
+			[][]any{{int64(1), int64(1), "x"}, {int64(1), int64(2), "y"}, {int64(2), int64(1), "z"}},
+		)
+		orders := table.NewVirtualTable(
+			[]string{"b1", "b2", "item"},
+			[][]any{{int64(1), int64(1), "m"}, {int64(1), int64(3), "n"}, {int64(2), int64(1), "o"}},
+		)
+		on := &prql.Binary{
+			Op: token.TokenAnd,
+			Left: &prql.Binary{
+				Op:    token.TokenEq,
+				Left:  &prql.ColumnRef{Index: 0, Name: "a1", Type: prql.TypeInt},
+				Right: &prql.ColumnRef{Index: 3, Name: "orders.b1", Type: prql.TypeInt},
+			},
+			Right: &prql.Binary{
+				Op:    token.TokenEq,
+				Left:  &prql.ColumnRef{Index: 1, Name: "a2", Type: prql.TypeInt},
+				Right: &prql.ColumnRef{Index: 4, Name: "orders.b2", Type: prql.TypeInt},
+			},
+		}
+		return users, orders, on
+	}
+
+	users, orders, on := fixture()
+	nested, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("nested join: %v", err)
+	}
+	want := collectJoin(t, nested)
+	if len(want) != 2 {
+		t.Fatalf("nested loop matched %d rows, want 2: %v", len(want), want)
+	}
+
+	users2, orders2, on2 := fixture()
+	hash := hashJoinFrom(t,
+		NewTableScanOperator("users", users2),
+		NewTableScanOperator("orders", orders2),
+		"orders", on2, "inner",
+	)
+	got := collectJoin(t, hash)
+
+	assertSameJoin(t, "inner", got, want)
 }

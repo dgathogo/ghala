@@ -12,29 +12,37 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// HashJoinOperator evaluates an equi-join by building a hash table over the
-// inner side's key column and probing it once per outer row, so an inner table
-// of N rows is walked once rather than once per outer row. It supports the same
-// join sides as NestedLoopJoinOperator and mirrors its output and NULL
-// semantics: the combined row is the outer values followed by the inner values,
-// and a NULL key never matches.
+// joinKey pairs an outer key column with the inner key column it must equal.
+// outerIdx indexes the outer tuple; innerIdx indexes the inner tuple.
+type joinKey struct {
+	outerIdx int
+	innerIdx int
+}
+
+// HashJoinOperator evaluates an equi-join by building a hash table over the inner
+// side's key columns and probing it once per outer row, so an inner table of N
+// rows is walked once rather than once per outer row. It supports the same join
+// sides as NestedLoopJoinOperator and mirrors its output and NULL semantics: the
+// combined row is the outer values followed by the inner values, and a NULL key
+// never matches.
 //
-// It is valid only when the condition is a single equality between one outer and
-// one inner column; buildJoinOperator constructs it only then, and it keys on
-// those two columns directly instead of re-evaluating the condition per pair.
+// The key is one or more cross-side equalities. Any other conjunct of the
+// condition — a range, a same-side equality, a comparison against a constant — is
+// evaluated as a residual per candidate pair, so a compound condition still
+// hashes on its equality part instead of degrading to a nested loop.
 type HashJoinOperator struct {
 	Outer      Operator
 	Inner      Operator
 	InnerTable string
-	On         prql.Expr
 	Side       string
 	Params     []any
 	schema     []string
 
-	// outerKeyIdx and innerKeyIdx are the key columns' positions within the
-	// outer and inner tuples respectively.
-	outerKeyIdx int
-	innerKeyIdx int
+	// keys are the cross-side equalities the hash table is built on; residual is
+	// the rest of the condition (nil when the condition is exactly the keys),
+	// evaluated per candidate pair.
+	keys     []joinKey
+	residual prql.Expr
 
 	// buckets maps a join key to the indices of the inner tuples carrying it. A
 	// NULL-keyed inner row is stored in innerTuples (so a right or full join can
@@ -61,29 +69,27 @@ type HashJoinOperator struct {
 	// pairs; a result is snapshotted before it is handed to the caller.
 	evalBuf  []any
 	combined Tuple
+	// evalCtx evaluates the residual against a combined row.
+	evalCtx EvalContext
 }
 
-// NewHashJoinOperator creates a HashJoinOperator over the given equi-join keys.
-// outerKey indexes the outer tuple, while innerKey.Index is in the join frame's
-// coordinates — the outer columns are a prefix, so the inner column's local
-// position is innerKey.Index minus the outer width.
+// NewHashJoinOperator creates a HashJoinOperator over the given cross-side
+// equality keys, applying residual (which may be nil) to each candidate pair.
+// The key indices index the outer and inner tuples respectively.
 func NewHashJoinOperator(
 	outer Operator,
 	inner Operator,
 	innerTable string,
-	on prql.Expr,
-	outerKey, innerKey *prql.ColumnRef,
+	keys []joinKey,
+	residual prql.Expr,
 	side string,
 	params []any,
 ) (*HashJoinOperator, error) {
 	if outer == nil || inner == nil {
 		return nil, errors.New("join requires both outer and inner operators")
 	}
-	if on == nil {
-		return nil, errors.New("join requires 'on' condition expression")
-	}
-	if outerKey == nil || innerKey == nil {
-		return nil, errors.New("hash join requires both join keys")
+	if len(keys) == 0 {
+		return nil, errors.New("hash join requires at least one key")
 	}
 	normalizedSide := strings.ToLower(side)
 	if normalizedSide == "" {
@@ -98,19 +104,20 @@ func NewHashJoinOperator(
 		)
 	}
 
-	outerSchema := outer.Schema()
-	innerSchema := inner.Schema()
-	innerKeyIdx := innerKey.Index - len(outerSchema)
-	if outerKey.Index < 0 || outerKey.Index >= len(outerSchema) {
-		return nil, fmt.Errorf("hash join outer key %q is not an outer column", outerKey.Name)
-	}
-	if innerKeyIdx < 0 || innerKeyIdx >= len(innerSchema) {
-		return nil, fmt.Errorf("hash join inner key %q is not an inner column", innerKey.Name)
+	outerLen := len(outer.Schema())
+	innerLen := len(inner.Schema())
+	for _, k := range keys {
+		if k.outerIdx < 0 || k.outerIdx >= outerLen {
+			return nil, fmt.Errorf("hash join outer key index %d is out of range", k.outerIdx)
+		}
+		if k.innerIdx < 0 || k.innerIdx >= innerLen {
+			return nil, fmt.Errorf("hash join inner key index %d is out of range", k.innerIdx)
+		}
 	}
 
-	combinedSchema := make([]string, 0, len(outerSchema)+len(innerSchema))
-	combinedSchema = append(combinedSchema, outerSchema...)
-	for _, col := range innerSchema {
+	combinedSchema := make([]string, 0, outerLen+innerLen)
+	combinedSchema = append(combinedSchema, outer.Schema()...)
+	for _, col := range inner.Schema() {
 		if strings.Contains(col, ".") {
 			combinedSchema = append(combinedSchema, col)
 		} else {
@@ -119,15 +126,14 @@ func NewHashJoinOperator(
 	}
 
 	return &HashJoinOperator{
-		Outer:       outer,
-		Inner:       inner,
-		InnerTable:  innerTable,
-		On:          on,
-		Side:        normalizedSide,
-		Params:      params,
-		schema:      combinedSchema,
-		outerKeyIdx: outerKey.Index,
-		innerKeyIdx: innerKeyIdx,
+		Outer:      outer,
+		Inner:      inner,
+		InnerTable: innerTable,
+		Side:       normalizedSide,
+		Params:     params,
+		schema:     combinedSchema,
+		keys:       keys,
+		residual:   residual,
 	}, nil
 }
 
@@ -142,6 +148,7 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		return err
 	}
 
+	op.evalCtx = EvalContext{Params: op.Params}
 	op.innerTuples = op.innerTuples[:0]
 	op.buckets = make(map[string][]int)
 	op.currentOuter = nil
@@ -166,13 +173,13 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		cloned := tuple.Clone()
 		idx := len(op.innerTuples)
 		op.innerTuples = append(op.innerTuples, cloned)
-		key := cloned.Values[op.innerKeyIdx]
-		if isNullValue(key) {
+		var ok bool
+		keyBuf, ok = appendJoinKeys(keyBuf[:0], cloned.Values, op.keys, true)
+		if !ok {
 			continue
 		}
-		keyBuf = appendJoinKey(keyBuf[:0], key)
-		k := string(keyBuf)
-		op.buckets[k] = append(op.buckets[k], idx)
+		key := string(keyBuf)
+		op.buckets[key] = append(op.buckets[key], idx)
 	}
 	op.matchedInner = make([]bool, len(op.innerTuples))
 	return nil
@@ -214,12 +221,12 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.currentOuter = outerTup.Clone()
 			op.matchedCurrentOuter = false
 			op.bucketCursor = 0
-			key := op.currentOuter.Values[op.outerKeyIdx]
-			if isNullValue(key) {
+			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentOuter.Values, op.keys, false)
+			op.keyBuf = key
+			if !ok {
 				op.currentBucket = nil
 			} else {
-				op.keyBuf = appendJoinKey(op.keyBuf[:0], key)
-				op.currentBucket = op.buckets[string(op.keyBuf)]
+				op.currentBucket = op.buckets[string(key)]
 			}
 		}
 
@@ -229,9 +236,20 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 			i := op.currentBucket[op.bucketCursor]
 			op.bucketCursor++
+			combined := op.combine(op.currentOuter, op.innerTuples[i])
+			if op.residual != nil {
+				op.evalCtx.Tuple = combined
+				res, err := Eval(op.residual, &op.evalCtx)
+				if err != nil {
+					return nil, err
+				}
+				if b, isBool := res.(bool); !isBool || !b {
+					continue
+				}
+			}
 			op.matchedCurrentOuter = true
 			op.matchedInner[i] = true
-			return snapshot(op.combine(op.currentOuter, op.innerTuples[i])), nil
+			return snapshot(combined), nil
 		}
 
 		// No (further) inner match for this outer tuple.
@@ -277,10 +295,11 @@ func (op *HashJoinOperator) Schema() []string {
 	return op.schema
 }
 
-// buildJoinOperator builds the join operator for a condition: a hash join when
-// the condition is a single equi-join between one outer and one inner column,
-// and the nested-loop join otherwise (a range condition, a cross join, or a
-// condition that does not relate one outer column to one inner column). Both
+// buildJoinOperator builds the join operator for a condition. It is the single
+// place the strategy is chosen: a hash join when the condition has at least one
+// cross-side equality (hashing on those keys and evaluating the rest per
+// candidate), and the nested-loop join otherwise (no cross-side equality, a
+// cross join, or a condition that is not a conjunction of comparisons). Both
 // produce the same rows and schema.
 func buildJoinOperator(
 	outer, inner Operator,
@@ -289,25 +308,47 @@ func buildJoinOperator(
 	side string,
 	params []any,
 ) (Operator, error) {
-	outerKey, innerKey, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
+	keys, residual, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
 	if ok {
-		return NewHashJoinOperator(outer, inner, innerTable, on, outerKey, innerKey, side, params)
+		return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)
 	}
 	return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
 }
 
-// equiJoinKeys reports the outer and inner key columns of a single equality
-// between one outer column and one inner column. outerWidth is the number of
-// columns on the outer side: the join condition is resolved against the frame of
-// outer columns followed by inner columns, so a column reference below
-// outerWidth is an outer column and one at or above it is an inner column. A
-// non-equality, or an equality that does not cross the two sides, is not a
-// hash-join key.
+// equiJoinKeys splits a join condition into its cross-side equality keys and the
+// remaining conjuncts. The condition is flattened on `and`; every conjunct that
+// is an equality between one outer and one inner column becomes a key, and every
+// other conjunct becomes residual. ok is false when there is no cross-side
+// equality, in which case the caller keeps the nested-loop join. outerWidth is
+// the number of outer columns: the condition is resolved against the frame of
+// outer columns followed by inner columns, so an index below outerWidth is an
+// outer column and one at or above it (within innerWidth) is an inner column.
 func equiJoinKeys(
 	on prql.Expr,
 	outerWidth, innerWidth int,
+) (keys []joinKey, residual prql.Expr, ok bool) {
+	var rest []prql.Expr
+	for _, c := range flattenAnd(on) {
+		outerRef, innerRef, isKey := crossSideEquality(c, outerWidth, innerWidth)
+		if !isKey {
+			rest = append(rest, c)
+			continue
+		}
+		keys = append(keys, joinKey{outerIdx: outerRef.Index, innerIdx: innerRef.Index - outerWidth})
+	}
+	if len(keys) == 0 {
+		return nil, nil, false
+	}
+	return keys, andAll(rest), true
+}
+
+// crossSideEquality reports whether e is an equality between one outer and one
+// inner scalar column, returning the outer and inner references.
+func crossSideEquality(
+	e prql.Expr,
+	outerWidth, innerWidth int,
 ) (outer, inner *prql.ColumnRef, ok bool) {
-	bin, isBinary := on.(*prql.Binary)
+	bin, isBinary := e.(*prql.Binary)
 	if !isBinary || bin.Op != token.TokenEq {
 		return nil, nil, false
 	}
@@ -347,11 +388,44 @@ func isInnerColumn(idx, outerWidth, innerWidth int) bool {
 	return local >= 0 && local < innerWidth
 }
 
+// andAll conjoins conjuncts with `and`, or returns nil for none.
+func andAll(conjuncts []prql.Expr) prql.Expr {
+	var pred prql.Expr
+	for _, c := range conjuncts {
+		if pred == nil {
+			pred = c
+			continue
+		}
+		pred = &prql.Binary{Op: token.TokenAnd, Left: pred, Right: c}
+	}
+	return pred
+}
+
+// appendJoinKeys appends the canonical encoding of the key columns to b and
+// reports whether every key value is non-NULL. A NULL key never matches, so the
+// caller skips the row (build side) or probes nothing (probe side). inner
+// selects which side of each joinKey to encode.
+func appendJoinKeys(b []byte, values []any, keys []joinKey, inner bool) ([]byte, bool) {
+	for _, k := range keys {
+		idx := k.outerIdx
+		if inner {
+			idx = k.innerIdx
+		}
+		v := values[idx]
+		if isNullValue(v) {
+			return b, false
+		}
+		b = appendJoinKey(b, v)
+	}
+	return b, true
+}
+
 // appendJoinKey appends a canonical key for a join-column value. It extends
 // appendGroupKey so numeric values that compare equal also key equal: an int 1
 // and a float 1.0 hash to the same bucket, matching the CompareValues equality
 // the nested-loop join uses. A NULL is never keyed by callers, since it never
-// matches.
+// matches. Successive calls concatenate unambiguously, so a multi-column key is
+// the concatenation of its columns' encodings.
 func appendJoinKey(b []byte, v any) []byte {
 	switch val := v.(type) {
 	case float64:
