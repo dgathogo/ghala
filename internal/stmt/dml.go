@@ -29,8 +29,9 @@ type DMLExecutor struct {
 	Catalog *catalog.Catalog
 
 	// LastInsertID is the identity value of the last row inserted by the most
-	// recent Execute; zero when the statement inserted no identity row. It
-	// backs sql.Result.LastInsertId.
+	// recent Execute; zero when the statement inserted no identity row. It backs
+	// sql.Result.LastInsertId and never carries the physical rowid, so a table
+	// with a caller-supplied primary key reports zero.
 	LastInsertID int64
 
 	// ReturningColumns and ReturningRows carry the rows projected by a DML

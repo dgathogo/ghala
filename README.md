@@ -372,7 +372,9 @@ create table users {
 }
 
 # Identity column: an insert that omits `id` gets the next value generated,
-# available to Go callers as sql.Result.LastInsertId()
+# available to Go callers as sql.Result.LastInsertId(). A plain `primary_key`
+# without `autoincrement` is a uniqueness constraint only — the insert must
+# supply the value (or the column's default applies).
 create table playlists {
   id = int primary_key autoincrement,
   name = text not_null
@@ -390,6 +392,13 @@ create table station_tags {
 create table files {
   id = int primary_key,
   data = blob
+}
+
+# UUID: a `uuid` column stores a 16-byte RFC 4122 value. Bind it as a canonical
+# 36-character string or a raw [16]byte; it scans back as its raw 16 bytes.
+create table sessions {
+  id = uuid primary_key,
+  user_id = int not_null
 }
 
 # Secondary Index
@@ -575,6 +584,19 @@ features:
   cascade | restrict | set null | no action]`. The engine enforces the action on
   delete and rejects dropping a referenced table. `on update` actions and
   table-level (multi-column) foreign keys are not supported.
+
+### Identity & `LastInsertId`
+
+* **`autoincrement` is opt-in.** A plain `primary_key` is a uniqueness constraint,
+  not an identity: an insert must supply the value (or the column's `default`
+  applies). Only `id = int primary_key autoincrement` generates a value for an
+  omitted column.
+* **`LastInsertId` returns the generated identity, or `0`.** `sql.Result.LastInsertId`
+  reports the value generated for an `autoincrement` column by the most recent
+  insert, and `0` when the statement inserted no identity row. It never returns
+  the physical rowid, so a table with a caller-supplied (or non-integer) primary
+  key reports `0` — matching MySQL and SQL Server. To read back a primary key,
+  use a `returning` clause (`insert … returning { id }`).
 
 ### Concurrency
 
