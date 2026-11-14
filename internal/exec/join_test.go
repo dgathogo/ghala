@@ -313,6 +313,22 @@ func TestCrossJoin(t *testing.T) {
 	}
 }
 
+// Contract: a cross join (a `true` condition) has no predicate, so the operator
+// stores a nil On and the row loop skips per-pair expression evaluation. It is a
+// nested-loop join with nothing to test; only the label distinguishes it.
+func TestCrossJoin_HasNoPredicate(t *testing.T) {
+	cat := newMockCatalog(t)
+	plan := mustPlan(t, `from users | join orders true`, cat, nil, nil)
+
+	join, ok := plan.(*NestedLoopJoinOperator)
+	if !ok {
+		t.Fatalf("cross join built %T, want *NestedLoopJoinOperator", plan)
+	}
+	if join.On != nil {
+		t.Fatalf("cross join On = %v, want nil (no per-pair predicate)", join.On)
+	}
+}
+
 func TestJoinAlias(t *testing.T) {
 	cat := newMockCatalog(t)
 	plan := mustPlan(

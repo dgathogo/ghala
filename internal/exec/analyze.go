@@ -214,6 +214,11 @@ func describeOperator(op Operator) string {
 	case *LimitOperator:
 		return fmt.Sprintf("Limit (%d, offset %d)", o.Limit, o.Offset)
 	case *NestedLoopJoinOperator:
+		// A `true` condition is a cross join: the operator has no predicate, so
+		// the row loop evaluates nothing per pair.
+		if o.On == nil {
+			return fmt.Sprintf("CrossJoin (%s) on %s", o.Side, o.InnerTable)
+		}
 		return fmt.Sprintf("NestedLoopJoin (%s) on %s", o.Side, o.InnerTable)
 	case *HashJoinOperator:
 		return fmt.Sprintf("HashJoin (%s) on %s", o.Side, o.InnerTable)

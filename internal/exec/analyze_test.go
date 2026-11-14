@@ -85,6 +85,9 @@ func TestDescribeOperatorLabels(t *testing.T) {
 		{`from users | sort { id }`, "Sort"},
 		{`from users | take 2`, "Limit (2, offset 0)"},
 		{`from users | aggregate { n = count }`, "RowCount(users)"},
+		{`from users | join orders true`, "CrossJoin (inner) on orders"},
+		{`from users | join side:left orders true`, "CrossJoin (left) on orders"},
+		{`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders"},
 	}
 	for _, tc := range cases {
 		plan := mustPlan(t, tc.query, cat, nil, nil)
