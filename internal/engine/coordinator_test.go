@@ -105,6 +105,51 @@ func TestCoordinator_CacheEntriesSurviveDDLAndRetireByEpoch(t *testing.T) {
 	}
 }
 
+// TestCoordinator_LoweredCacheRetiresByEpoch pins that a lowered statement is
+// cached per (query text, catalog epoch) and is not served after a DDL change:
+// the same text re-lowers against the new catalog.
+func TestCoordinator_LoweredCacheRetiresByEpoch(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `create table users { id = int primary_key, name = text not_null }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	ins := `insert users [ { id = $1, name = $2 } ]`
+	if _, err := db.Exec(ctx, ins, 1, "a"); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	epoch := db.catalogEpoch()
+	if _, ok := db.loweredStatements(ins, epoch); !ok {
+		t.Fatal("lowered statement not cached")
+	}
+
+	// DDL advances the epoch; the cached entry must no longer be served.
+	if _, err := db.Exec(ctx, `alter table users add age = int`); err != nil {
+		t.Fatalf("alter: %v", err)
+	}
+	if db.catalogEpoch() == epoch {
+		t.Fatal("expected epoch advance after DDL")
+	}
+	if _, ok := db.loweredStatements(ins, db.catalogEpoch()); ok {
+		t.Fatal("stale lowered statement served after DDL")
+	}
+
+	// Re-executing the same text re-lowers against the new catalog and caches
+	// the fresh lowering.
+	if _, err := db.Exec(ctx, ins, 2, "b"); err != nil {
+		t.Fatalf("insert after DDL: %v", err)
+	}
+	if _, ok := db.loweredStatements(ins, db.catalogEpoch()); !ok {
+		t.Fatal("re-lowered statement not cached")
+	}
+}
+
 func TestCoordinator_MissingTableIsStructuredSentinel(t *testing.T) {
 	db, err := Open(":memory:")
 	if err != nil {
