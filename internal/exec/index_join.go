@@ -26,13 +26,16 @@ const indexJoinRatio = 10
 // rows the outer side matches. It supports INNER and LEFT joins; a RIGHT or FULL
 // join needs the whole inner set and stays on the hash path.
 //
-// The inner key column must be the leading column of an index on the inner view.
-// The operator re-verifies each candidate's key value, because a composite
-// leading-component probe and the workspace overlay can both over-return.
+// The join's inner key columns must be the leading columns of an index on the
+// inner view, in order. A single key probes an exact single-column key; several
+// keys probe the leading prefix of a multi-column index, or its exact composite
+// key when the keys cover every index column. The operator re-verifies every
+// candidate against the full key, because a leading-prefix probe and the
+// workspace overlay can both over-return.
 //
 // The inner view's projection comes from the Inner scan's Project, so a candidate
-// decodes only the columns the join condition and its consumers read; the key
-// column is always among them, since the condition reads it.
+// decodes only the columns the join condition and its consumers read; every key
+// column is among them, since the condition reads it.
 type IndexJoinOperator struct {
 	Outer      Operator
 	Inner      *TableScanOperator
@@ -40,14 +43,18 @@ type IndexJoinOperator struct {
 	Side       string
 	schema     []string
 
-	view            table.View
-	indexName       string
-	colMeta         table.ColumnMeta
-	outerKeyIdx     int
-	innerKeyIdx     int
-	compositePrefix bool
-	residual        prql.Expr
-	params          []any
+	view      table.View
+	indexName string
+	// keys are the probe keys in the index's leading-column order: keys[i]'s
+	// inner column is the index's i-th column.
+	keys []joinKey
+	// keyMetas[i] types the encoding of keys[i]'s inner column.
+	keyMetas []index.KeyMeta
+	// exactKey is true when keys cover every index column, so the probe is an
+	// exact composite key rather than a leading-prefix range.
+	exactKey bool
+	residual prql.Expr
+	params   []any
 	// project is the inner view's column projection, wired from the inner scan;
 	// nil means decode every column.
 	project []bool
@@ -60,25 +67,31 @@ type IndexJoinOperator struct {
 	cursor       int
 	matched      bool
 
-	evalBuf  []any
-	combined Tuple
-	evalCtx  EvalContext
+	probeVals []any
+	evalBuf   []any
+	combined  Tuple
+	evalCtx   EvalContext
 }
 
-// NewIndexJoinOperator creates an IndexJoinOperator over a single outer/inner key
-// pair. The inner view must have an index whose leading column is the inner key
-// column.
+// NewIndexJoinOperator creates an IndexJoinOperator over the given probe keys,
+// which must already be ordered so that keys[i]'s inner column is the index's
+// i-th column. indexName must be an index on the inner view whose leading columns
+// are those inner key columns.
 func NewIndexJoinOperator(
 	outer Operator,
 	inner *TableScanOperator,
 	innerTable string,
-	outerKeyIdx, innerKeyIdx int,
+	indexName string,
+	keys []joinKey,
 	residual prql.Expr,
 	side string,
 	params []any,
 ) (*IndexJoinOperator, error) {
 	if outer == nil || inner == nil || inner.table == nil {
 		return nil, errors.New("index join requires both operators over a table")
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("index join requires at least one key")
 	}
 	normalizedSide := strings.ToLower(side)
 	if normalizedSide == "" {
@@ -92,20 +105,38 @@ func NewIndexJoinOperator(
 
 	outerSchema := outer.Schema()
 	innerSchema := inner.table.Schema()
-	if outerKeyIdx < 0 || outerKeyIdx >= len(outerSchema) {
-		return nil, fmt.Errorf("index join outer key index %d is out of range", outerKeyIdx)
-	}
-	if innerKeyIdx < 0 || innerKeyIdx >= len(innerSchema) {
-		return nil, fmt.Errorf("index join inner key index %d is out of range", innerKeyIdx)
-	}
 	meta := inner.table.ColumnMeta()
-	if innerKeyIdx >= len(meta) {
-		return nil, fmt.Errorf("index join inner key index %d has no column metadata", innerKeyIdx)
+	keyMetas := make([]index.KeyMeta, len(keys))
+	for i, k := range keys {
+		if k.outerIdx < 0 || k.outerIdx >= len(outerSchema) {
+			return nil, fmt.Errorf("index join outer key index %d is out of range", k.outerIdx)
+		}
+		if k.innerIdx < 0 || k.innerIdx >= len(innerSchema) {
+			return nil, fmt.Errorf("index join inner key index %d is out of range", k.innerIdx)
+		}
+		if k.innerIdx >= len(meta) {
+			return nil, fmt.Errorf("index join inner key index %d has no column metadata", k.innerIdx)
+		}
+		keyMetas[i] = meta[k.innerIdx].KeyMeta()
 	}
-	idxMeta, found := FindMatchingIndex(inner.table, innerSchema[innerKeyIdx])
+	idxMeta, found := findIndex(inner.table, indexName)
 	if !found {
-		return nil, fmt.Errorf("index join has no index on inner column %q", innerSchema[innerKeyIdx])
+		return nil, fmt.Errorf("index join has no index %q on the inner view", indexName)
 	}
+	if len(idxMeta.Columns) < len(keys) {
+		return nil, fmt.Errorf("index join index %q has fewer columns than the key", indexName)
+	}
+	for i, k := range keys {
+		if !strings.EqualFold(innerSchema[k.innerIdx], idxMeta.Columns[i]) {
+			return nil, fmt.Errorf(
+				"index join index %q column %d (%q) is not inner key column %q",
+				indexName, i, idxMeta.Columns[i], innerSchema[k.innerIdx],
+			)
+		}
+	}
+	// The keys cover every index column exactly when their count matches, so the
+	// probe is an exact composite key; otherwise it is a leading-prefix range.
+	exactKey := len(keys) == len(idxMeta.Columns)
 
 	combined := make([]string, 0, len(outerSchema)+len(innerSchema))
 	combined = append(combined, outerSchema...)
@@ -118,22 +149,22 @@ func NewIndexJoinOperator(
 	}
 
 	return &IndexJoinOperator{
-		Outer:           outer,
-		Inner:           inner,
-		InnerTable:      innerTable,
-		Side:            normalizedSide,
-		schema:          combined,
-		view:            inner.table,
-		indexName:       idxMeta.Name,
-		colMeta:         meta[innerKeyIdx],
-		outerKeyIdx:     outerKeyIdx,
-		innerKeyIdx:     innerKeyIdx,
-		compositePrefix: len(idxMeta.Columns) > 1,
-		residual:        residual,
-		params:          params,
-		project:         inner.Project,
-		outerWidth:      len(outerSchema),
-		innerWidth:      len(innerSchema),
+		Outer:      outer,
+		Inner:      inner,
+		InnerTable: innerTable,
+		Side:       normalizedSide,
+		schema:     combined,
+		view:       inner.table,
+		indexName:  indexName,
+		keys:       keys,
+		keyMetas:   keyMetas,
+		exactKey:   exactKey,
+		residual:   residual,
+		params:     params,
+		project:    inner.Project,
+		outerWidth: len(outerSchema),
+		innerWidth: len(innerSchema),
+		probeVals:  make([]any, len(keys)),
 	}, nil
 }
 
@@ -182,9 +213,17 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				continue // stale entry; the tree and heap are kept in sync by DML
 			}
-			// The index can over-return: a composite leading-component probe
-			// widens the range, and a staged overlay row's key may have moved.
-			if !valuesEqual(values[op.innerKeyIdx], op.currentOuter.Values[op.outerKeyIdx]) {
+			// The index can over-return: a composite leading-prefix probe widens
+			// the range, and a staged overlay row's key may have moved. Re-verify
+			// every key column, not just the leading one.
+			keyMatches := true
+			for _, k := range op.keys {
+				if !valuesEqual(values[k.innerIdx], op.currentOuter.Values[k.outerIdx]) {
+					keyMatches = false
+					break
+				}
+			}
+			if !keyMatches {
 				continue
 			}
 
@@ -214,14 +253,18 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 }
 
 // probe resolves the candidate RowIDs for the current outer row's key through the
-// inner index. A NULL key or an unencodable value yields no candidates.
+// inner index. A NULL in any key column or an unencodable value yields no
+// candidates.
 func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	op.candidates = op.candidates[:0]
-	val := op.currentOuter.Values[op.outerKeyIdx]
-	if isNullValue(val) {
-		return nil
+	for i, k := range op.keys {
+		val := op.currentOuter.Values[k.outerIdx]
+		if isNullValue(val) {
+			return nil
+		}
+		op.probeVals[i] = val
 	}
-	key, ok := indexKeyForTarget(op.colMeta, val)
+	low, high, highIncl, ok := op.probeBounds()
 	if !ok {
 		return nil
 	}
@@ -229,7 +272,6 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if tree == nil {
 		return nil
 	}
-	low, high, highIncl := op.probeBounds(key)
 	rowIDs, err := tree.LookupRange(low, high, true, highIncl)
 	if err != nil {
 		return err
@@ -246,15 +288,24 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 }
 
 // probeBounds returns the encoded-key range an equality probe on the inner key
-// selects. The lower bound is always inclusive; the upper bound is inclusive for
-// an exact key on a single-column index and exclusive for a leading-component
-// prefix on a composite index.
-func (op *IndexJoinOperator) probeBounds(key []byte) (low, high []byte, highIncl bool) {
-	if op.compositePrefix {
-		lo, hi := index.CompositePrefixBounds(key)
-		return lo, hi, false
+// columns selects. An exact key is its own inclusive bound; a leading prefix on a
+// multi-column index is a half-open range. ok is false when a key value has no
+// encoding for its column — a value the index cannot hold, so no row it could
+// match; the probe then yields no candidates, mirroring the index scan's
+// fallback.
+func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool) {
+	if op.exactKey {
+		key, encOK, err := index.EncodeCompositeIndexKey(op.keyMetas, op.probeVals)
+		if err != nil || !encOK {
+			return nil, nil, false, false
+		}
+		return key, key, true, true
 	}
-	return key, key, true
+	lo, hi, encOK, err := index.CompositePrefixBoundsValues(op.keyMetas, op.probeVals)
+	if err != nil || !encOK {
+		return nil, nil, false, false
+	}
+	return lo, hi, false, true
 }
 
 // combine builds one output row into the reusable buffer: the outer values
@@ -267,6 +318,7 @@ func (op *IndexJoinOperator) combine(outer, inner *Tuple) *Tuple {
 func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
+	op.probeVals = nil
 	op.evalBuf = nil
 	op.combined = Tuple{}
 	return op.Outer.Close()
@@ -276,40 +328,136 @@ func (op *IndexJoinOperator) Schema() []string {
 	return op.schema
 }
 
+// indexJoinPlan is the chosen index nested-loop join: the inner scan, the index
+// to probe, and the probe keys reordered to the index's leading columns.
+type indexJoinPlan struct {
+	inner     *TableScanOperator
+	indexName string
+	keys      []joinKey
+}
+
 // indexJoinCandidate reports whether an index nested-loop join applies and is
-// expected to beat a hash join: a single cross-side equality, an inner plain scan
-// whose key column is the leading column of an index, an inner or left side, and
-// an outer row estimate small enough that one index probe per outer row costs
-// less than building a hash table over the inner relation. It returns the inner
-// scan and the key's index within it.
+// expected to beat a hash join: a conjunction of cross-side equalities whose
+// inner columns are the leading columns of one index on the inner view, an inner
+// or left side, an inner plain scan, and an outer row estimate small enough that
+// one index probe per outer row costs less than building a hash table over the
+// inner relation.
 func indexJoinCandidate(
 	outer, inner Operator,
 	keys []joinKey,
 	side string,
-) (innerScan *TableScanOperator, keyIdx int, ok bool) {
-	if len(keys) != 1 {
-		return nil, 0, false
+) (indexJoinPlan, bool) {
+	if len(keys) == 0 {
+		return indexJoinPlan{}, false
 	}
 	switch strings.ToLower(side) {
 	case "", "inner", "left":
 	default:
-		return nil, 0, false
+		return indexJoinPlan{}, false
 	}
 	scan, isScan := inner.(*TableScanOperator)
 	if !isScan || scan.table == nil {
-		return nil, 0, false
-	}
-	keyIdx = keys[0].innerIdx
-	schema := scan.table.Schema()
-	if keyIdx < 0 || keyIdx >= len(schema) {
-		return nil, 0, false
-	}
-	if _, found := FindMatchingIndex(scan.table, schema[keyIdx]); !found {
-		return nil, 0, false
+		return indexJoinPlan{}, false
 	}
 	outerRows, bounded := estimateRows(outer)
 	if !bounded || outerRows*indexJoinRatio > scan.table.RowCount() {
-		return nil, 0, false
+		return indexJoinPlan{}, false
 	}
-	return scan, keyIdx, true
+	indexName, probe, ok := matchCompositeIndex(scan.table, keys)
+	if !ok {
+		return indexJoinPlan{}, false
+	}
+	// The key columns must survive the inner scan's projection so each candidate
+	// can be re-verified; the planner marks them, since the condition reads them.
+	if !projectionCoversKeys(scan.Project, probe) {
+		return indexJoinPlan{}, false
+	}
+	return indexJoinPlan{inner: scan, indexName: indexName, keys: probe}, true
+}
+
+// matchCompositeIndex finds a value index whose leading columns, in order, are
+// the join's inner key columns, and returns the keys reordered to that order. It
+// prefers an index the keys cover exactly — a single composite-key lookup — over
+// one they only prefix. ok is false when no single index's leading columns
+// contain every key.
+func matchCompositeIndex(view table.View, keys []joinKey) (name string, probe []joinKey, ok bool) {
+	if view == nil {
+		return "", nil, false
+	}
+	schema := view.Schema()
+	var (
+		bestName  string
+		bestProbe []joinKey
+		found     bool
+	)
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) < len(keys) {
+			continue
+		}
+		ordered, orderedOK := orderKeysForIndex(keys, schema, idx.Columns)
+		if !orderedOK {
+			continue
+		}
+		if len(keys) == len(idx.Columns) {
+			return idx.Name, ordered, true
+		}
+		if !found {
+			bestName, bestProbe, found = idx.Name, ordered, true
+		}
+	}
+	return bestName, bestProbe, found
+}
+
+// orderKeysForIndex reorders keys so that keys[i]'s inner column is cols[i], for
+// the first len(keys) index columns. ok is false when a key has no match among
+// those leading columns or two keys would claim the same one.
+func orderKeysForIndex(keys []joinKey, schema, cols []string) ([]joinKey, bool) {
+	probe := make([]joinKey, len(keys))
+	used := make([]bool, len(keys))
+	for i := range keys {
+		found := -1
+		for j := range keys {
+			if used[j] {
+				continue
+			}
+			inner := keys[j].innerIdx
+			if inner < 0 || inner >= len(schema) {
+				continue
+			}
+			if strings.EqualFold(schema[inner], cols[i]) {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			return nil, false
+		}
+		used[found] = true
+		probe[i] = keys[found]
+	}
+	return probe, true
+}
+
+// projectionCoversKeys reports whether the inner scan's projection keeps every
+// key column. A nil projection decodes every column, so it covers everything.
+func projectionCoversKeys(project []bool, keys []joinKey) bool {
+	if project == nil {
+		return true
+	}
+	for _, k := range keys {
+		if k.innerIdx < 0 || k.innerIdx >= len(project) || !project[k.innerIdx] {
+			return false
+		}
+	}
+	return true
+}
+
+// findIndex returns the metadata of the value index named name, or ok=false.
+func findIndex(view table.View, name string) (table.IndexMeta, bool) {
+	for _, idx := range view.Indexes() {
+		if idx.Name == name {
+			return idx, true
+		}
+	}
+	return table.IndexMeta{}, false
 }

@@ -403,9 +403,9 @@ func buildJoinOperator(
 	if !ok {
 		return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
 	}
-	if innerScan, keyIdx, ok := indexJoinCandidate(outer, inner, keys, side); ok {
+	if plan, ok := indexJoinCandidate(outer, inner, keys, side); ok {
 		return NewIndexJoinOperator(
-			outer, innerScan, innerTable, keys[0].outerIdx, keyIdx, residual, side, params,
+			outer, plan.inner, innerTable, plan.indexName, plan.keys, residual, side, params,
 		)
 	}
 	return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)

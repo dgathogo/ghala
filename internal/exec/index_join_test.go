@@ -76,7 +76,8 @@ func joinOnID(outerWidth int) prql.Expr {
 	}
 }
 
-// newIndexJoin builds an index join directly from a single-key condition.
+// newIndexJoin builds an index join directly from an equi-join condition, using
+// the same index matching the dispatcher uses.
 func newIndexJoin(
 	t *testing.T,
 	outer Operator,
@@ -87,12 +88,14 @@ func newIndexJoin(
 ) *IndexJoinOperator {
 	t.Helper()
 	keys, residual, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
-	if !ok || len(keys) != 1 {
-		t.Fatalf("condition is not a single-key equi-join: %v", on)
+	if !ok {
+		t.Fatalf("condition is not an equi-join: %v", on)
 	}
-	op, err := NewIndexJoinOperator(
-		outer, inner, innerTable, keys[0].outerIdx, keys[0].innerIdx, residual, side, nil,
-	)
+	indexName, probe, found := matchCompositeIndex(inner.table, keys)
+	if !found {
+		t.Fatalf("no index serves the join keys: %v", keys)
+	}
+	op, err := NewIndexJoinOperator(outer, inner, innerTable, indexName, probe, residual, side, nil)
 	if err != nil {
 		t.Fatalf("index join: %v", err)
 	}

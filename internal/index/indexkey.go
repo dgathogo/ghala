@@ -215,6 +215,41 @@ func CompositePrefixBounds(lead []byte) (lo, hi []byte) {
 	return lo, hi
 }
 
+// CompositePrefixBoundsValues returns the half-open key range [lo, hi) covering
+// every composite key whose leading components encode to values under metas. It
+// is CompositePrefixBounds generalised to any number of leading components: each
+// component is encoded with EncodeIndexKey and escaped/terminated exactly as
+// EncodeCompositeIndexKey writes it, and hi is that prefix with its final
+// terminator byte incremented. ok is false when any component is NULL, which
+// excludes the row from the index by contract.
+func CompositePrefixBoundsValues(
+	metas []KeyMeta,
+	values []any,
+) (lo, hi []byte, ok bool, err error) {
+	if len(metas) == 0 || len(metas) != len(values) {
+		return nil, nil, false, fmt.Errorf(
+			"%w: %d key metas for %d values",
+			ErrUnsupportedIndexType,
+			len(metas),
+			len(values),
+		)
+	}
+	for i := range metas {
+		part, partOK, encErr := EncodeIndexKey(metas[i], values[i])
+		if encErr != nil {
+			return nil, nil, false, encErr
+		}
+		if !partOK {
+			return nil, nil, false, nil
+		}
+		lo = appendEscapedComponent(lo, part)
+	}
+	hi = make([]byte, len(lo))
+	copy(hi, lo)
+	hi[len(hi)-1]++ // lo ends with the 0x00 0x00 terminator; bump to 0x00 0x01
+	return lo, hi, true, nil
+}
+
 // appendEscapedComponent appends one encoded component to a composite key,
 // escaping 0x00 as 0x00 0xFF and terminating the component with 0x00 0x00.
 // The escaping keeps the concatenation order-preserving and unambiguous: a
