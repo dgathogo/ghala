@@ -56,3 +56,36 @@ func TestDriver_UUIDRoundTrip(t *testing.T) {
 		t.Fatal("insert of a malformed UUID string succeeded, want a type mismatch")
 	}
 }
+
+// Contract: two uuid columns in one row scan back independently. The driver
+// materializes each uuid into a buffer slot keyed by column, so a second uuid
+// column must not overwrite the first.
+func TestDriver_UUIDTwoColumns(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := sql.Open("zenith", filepath.Join(tmpDir, "uuid2.zdb"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`create table t { a = uuid primary_key, b = uuid not_null }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	a := [16]byte{0xaa, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}
+	b := [16]byte{0xbb, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f}
+	if _, err := db.Exec(`insert t [ { a = $1, b = $2 } ]`, a, b); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	var gotA, gotB []byte
+	if err := db.QueryRow(`from t | select { a, b }`).Scan(&gotA, &gotB); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if !bytes.Equal(gotA, a[:]) {
+		t.Errorf("a = %x, want %x", gotA, a[:])
+	}
+	if !bytes.Equal(gotB, b[:]) {
+		t.Errorf("b = %x, want %x", gotB, b[:])
+	}
+}
