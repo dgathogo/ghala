@@ -279,6 +279,16 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		}
 	}
 
+	// The operands must be in the same type family. sema enforces this for the
+	// query language; this is the runtime safety net for a value it cannot type,
+	// such as a bound parameter whose value does not match its declared type.
+	switch op {
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		if !sameValueFamily(left, right) {
+			return nil, fmt.Errorf("%w: cannot compare %T with %T", ErrTypeMismatch, left, right)
+		}
+	}
+
 	switch op {
 	case token.TokenEq:
 		return CompareValues(left, right) == 0, nil
@@ -371,6 +381,48 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported binary operator %v", op)
 	}
+}
+
+// valueFamily groups runtime values by the type family a comparison is defined
+// within. int and float are one numeric family; every other family is a single
+// runtime type. A composite or container is handled before a scalar comparison
+// reaches this, so it falls into familyOther.
+type valueFamily int
+
+const (
+	familyOther valueFamily = iota
+	familyNumeric
+	familyText
+	familyBool
+	familyBytes
+	familyTemporal
+	familyEnum
+)
+
+// familyOf returns the comparison family of a runtime value.
+func familyOf(v any) valueFamily {
+	switch v.(type) {
+	case int64, int, int32, float64, float32:
+		return familyNumeric
+	case string:
+		return familyText
+	case bool:
+		return familyBool
+	case []byte:
+		return familyBytes
+	case encoding.TimestampTZ, encoding.Date, encoding.TimeOfDay, time.Time:
+		return familyTemporal
+	case encoding.EnumValue:
+		return familyEnum
+	default:
+		return familyOther
+	}
+}
+
+// sameValueFamily reports whether two non-null values may be compared: they must
+// be in the same type family.
+func sameValueFamily(a, b any) bool {
+	return familyOf(a) == familyOf(b)
 }
 
 // isNullValue reports whether v is SQL NULL: a nil value or a null composite.

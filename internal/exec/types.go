@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -16,8 +17,11 @@ var ErrConstraintViolation = table.ErrConstraintViolation
 // ErrInvalidOperation indicates an unsupported operation (e.g. whole-composite index).
 var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
 
-// ErrTypeMismatch indicates incompatible types in expressions or DML.
-var ErrTypeMismatch = errors.New("zenithdb: type mismatch")
+// ErrTypeMismatch indicates incompatible types in expressions, comparisons, or
+// DML. It is owned by the front-end (sema), which rejects a cross-family
+// comparison at plan time, and re-exported here so the executor's runtime type
+// errors and the plan-time comparison error share one sentinel identity.
+var ErrTypeMismatch = prql.ErrTypeMismatch
 
 // ErrInvalidEnumLabel indicates a label that does not belong to the declared enum.
 var ErrInvalidEnumLabel = errors.New("zenithdb: invalid enum label")

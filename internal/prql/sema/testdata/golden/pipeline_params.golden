@@ -11,4 +11,4 @@ PipelineStmt
     Filter
       Binary op=EQ type=bool
         ColumnRef index=0 name=id type=int path=[]
-        Param name=id index=1 type=unknown
+        Param name=id index=1 type=int

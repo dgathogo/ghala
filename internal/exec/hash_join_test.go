@@ -259,11 +259,11 @@ func renderRow(vals []any) string {
 	return fmt.Sprint(vals)
 }
 
-// Contract: join keys are canonical, so values that compare equal key equal. An
+// Contract: group keys are canonical, so values that compare equal key equal. An
 // int and an integral float share a key, matching CompareValues; a fractional
 // float, a string, and a bool never collide.
-func TestAppendJoinKey(t *testing.T) {
-	key := func(v any) []byte { return appendJoinKey(nil, v) }
+func TestAppendGroupKeyNumericEquality(t *testing.T) {
+	key := func(v any) []byte { return appendGroupKey(nil, v) }
 
 	equal := []struct {
 		name string

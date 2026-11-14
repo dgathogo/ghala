@@ -59,9 +59,12 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 		if !ok {
 			continue
 		}
-		pushed, residual, found := matchIndexConjunct(
+		pushed, residual, found, err := matchIndexConjunct(
 			p.Source, ft.Predicate, view, params, projections.base,
 		)
+		if err != nil {
+			return nil, err
+		}
 		if !found {
 			continue
 		}
@@ -91,7 +94,11 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			}
 			pred := t.Predicate
 			if idx != matchedFilterIdx && view != nil {
-				pred = rewriteEnumLiterals(t.Predicate, view.ColumnMeta())
+				var err error
+				pred, err = rewriteEnumLiterals(t.Predicate, view.ColumnMeta())
+				if err != nil {
+					return nil, err
+				}
 			}
 			currentOp = NewFilterOperator(currentOp, pred, params)
 
@@ -308,58 +315,70 @@ var enumComparisonOps = map[token.Type]bool{
 // declared member value. Rows store declared values, so a bare string literal
 // in a predicate would compare type-incompatible values and match nothing.
 // The rewrite is plan-local: it allocates new expression nodes and never
-// mutates the cached, shared IR pipeline. Labels that are not declared
-// members are left untouched (the predicate simply matches nothing), and
-// composition operators recurse so conjunctions and disjunctions rewrite too.
-func rewriteEnumLiterals(e prql.Expr, metas []table.ColumnMeta) prql.Expr {
+// mutates the cached, shared IR pipeline. A label that is not a declared member
+// is an error (a typo should not silently match nothing), and composition
+// operators recurse so conjunctions and disjunctions rewrite too.
+func rewriteEnumLiterals(e prql.Expr, metas []table.ColumnMeta) (prql.Expr, error) {
 	bin, ok := e.(*prql.Binary)
 	if !ok {
-		return e
+		return e, nil
 	}
 	if enumComparisonOps[bin.Op] {
-		return &prql.Binary{
-			Op:    bin.Op,
-			Left:  enumLiteralSide(bin.Left, bin.Right, metas),
-			Right: enumLiteralSide(bin.Right, bin.Left, metas),
+		left, err := enumLiteralSide(bin.Left, bin.Right, metas)
+		if err != nil {
+			return nil, err
 		}
+		right, err := enumLiteralSide(bin.Right, bin.Left, metas)
+		if err != nil {
+			return nil, err
+		}
+		return &prql.Binary{Op: bin.Op, Left: left, Right: right}, nil
 	}
 	// Compositions: rewrite the nested comparisons.
-	return &prql.Binary{
-		Op:    bin.Op,
-		Left:  rewriteEnumLiterals(bin.Left, metas),
-		Right: rewriteEnumLiterals(bin.Right, metas),
+	left, err := rewriteEnumLiterals(bin.Left, metas)
+	if err != nil {
+		return nil, err
 	}
+	right, err := rewriteEnumLiterals(bin.Right, metas)
+	if err != nil {
+		return nil, err
+	}
+	return &prql.Binary{Op: bin.Op, Left: left, Right: right}, nil
 }
 
 // enumLiteralSide rewrites one side of a comparison when the OTHER side is an
-// enum column and this side is a declared label.
-func enumLiteralSide(side, other prql.Expr, metas []table.ColumnMeta) prql.Expr {
+// enum column and this side is a declared label. A label that is not a declared
+// member is an error.
+func enumLiteralSide(side, other prql.Expr, metas []table.ColumnMeta) (prql.Expr, error) {
 	lit, ok := side.(*prql.Literal)
 	if !ok {
-		return side
+		return side, nil
 	}
 	ref, ok := other.(*prql.ColumnRef)
 	if !ok || ref.Index < 0 || ref.Index >= len(metas) {
-		return side
+		return side, nil
 	}
 	meta := metas[ref.Index]
 	if meta.Name != ref.Name || len(meta.EnumMemberValues) == 0 {
-		return side
+		return side, nil
 	}
 	label, ok := lit.Value.(string)
 	if !ok {
-		return side
+		return side, nil
 	}
 	memberValue, found := meta.EnumValueOf(label)
 	if !found {
-		return side
+		return nil, fmt.Errorf(
+			"%w: %q is not a member of enum column %q",
+			ErrInvalidEnumLabel, label, meta.Name,
+		)
 	}
 	return &prql.EnumRef{
 		EnumID: int(meta.TypeID),
 		Member: label,
 		Value:  memberValue,
 		Type:   prql.TypeEnum,
-	}
+	}, nil
 }
 
 // matchIndexConjunct finds the best indexable conjunct of a filter predicate
@@ -374,8 +393,11 @@ func matchIndexConjunct(
 	view table.View,
 	params []any,
 	project []bool,
-) (Operator, prql.Expr, bool) {
-	rewritten := rewriteEnumLiterals(predicate, view.ColumnMeta())
+) (Operator, prql.Expr, bool, error) {
+	rewritten, err := rewriteEnumLiterals(predicate, view.ColumnMeta())
+	if err != nil {
+		return nil, nil, false, err
+	}
 	conjuncts := flattenAnd(rewritten)
 	bestOp := Operator(nil)
 	bestScore := 2
@@ -387,9 +409,9 @@ func matchIndexConjunct(
 		}
 	}
 	if bestOp == nil {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
-	return bestOp, recombineAndWithout(conjuncts, bestIdx), true
+	return bestOp, recombineAndWithout(conjuncts, bestIdx), true, nil
 }
 
 // indexableConjunct reports whether one conjunct can resolve through an

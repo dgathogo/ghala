@@ -585,6 +585,29 @@ features:
   delete and rejects dropping a referenced table. `on update` actions and
   table-level (multi-column) foreign keys are not supported.
 
+### Comparison & Type Rules
+
+A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) is defined only within a **type
+family**:
+
+* **Numeric** — `int` and `float` are one family, so `1 == 1.0` is true.
+* **Everything else** — a value compares only with the same type (`text` with
+  `text`, `timestamp` with `timestamp`, `bool` with `bool`, and so on).
+
+A comparison across families — `int == text`, or `timestamp == date` between two
+columns — is a **plan-time error** (`ErrTypeMismatch`), not a silent coercion and
+not a no-match. A **literal or parameter** is coerced to the other operand's type
+when the coercion is well defined, so `filter at == "2026-09-15T12:00:00Z"` (a
+text literal against a `timestamp` column) and `filter level == "gold"` (a text
+label against an `enum` column) both work; a label that is not a declared enum
+member is an error (`ErrInvalidEnumLabel`).
+
+`NULL` comparisons follow SQL three-valued logic: the result is unknown, never a
+type error.
+
+The same equality governs grouping and joins: an `int` `1` and a `float` `1.0`
+share a group key and a join key, matching `==`.
+
 ### Identity & `LastInsertId`
 
 * **`autoincrement` is opt-in.** A plain `primary_key` is a uniqueness constraint,
@@ -637,7 +660,7 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 * `zenith.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
 * `zenith.ErrTableNotFound`: Reference to an undefined table.
 * `zenith.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
-* `zenith.ErrTypeMismatch`: Incompatible data type passed during evaluation or assignment.
+* `zenith.ErrTypeMismatch`: Incompatible data type in an expression, comparison, or assignment.
 * `zenith.ErrUnknownType`: Reference to an undeclared type or enum in a schema definition.
 * `zenith.ErrInvalidEnumLabel`: Assigning or comparing a string label not present in the declared enum.
 * `zenith.ErrTypeInUse`: Attempting to drop an enum or composite type that is still referenced by a table or composite field.

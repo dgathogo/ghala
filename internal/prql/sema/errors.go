@@ -43,6 +43,16 @@ var (
 	// ErrInvalidLiteral indicates a literal that could not be decoded.
 	ErrInvalidLiteral = errors.New("sema: invalid literal")
 
+	// ErrTypeMismatch indicates a comparison between values of different type
+	// families. int and float are one numeric family; every other type is its own
+	// family. A literal or parameter is coerced to the other operand's type when
+	// the coercion is well defined (a text literal to a temporal column, a date
+	// literal to a timestamp); anything else is rejected here rather than
+	// silently coerced or dropped at run time. It is the same sentinel the
+	// executor raises for a runtime type mismatch, so callers classify both with
+	// one errors.Is check.
+	ErrTypeMismatch = errors.New("type mismatch")
+
 	// ErrColumnNotFound indicates a reference to a column that does not exist.
 	ErrColumnNotFound = errors.New("sema: column not found")
 

@@ -520,6 +520,10 @@ func (s *scope) resolveBinary(ex *ast.BinaryExpr) (ir.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	left, right, err = coerceComparison(ex.Op, left, right)
+	if err != nil {
+		return nil, err
+	}
 	return &ir.Binary{
 		Op:    ex.Op,
 		Left:  left,
@@ -974,6 +978,119 @@ func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 	default:
 		return ir.TypeUnknown
 	}
+}
+
+// isComparisonOp reports whether op is a comparison whose operands must share a
+// type family.
+func isComparisonOp(op token.Type) bool {
+	switch op {
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		return true
+	default:
+		return false
+	}
+}
+
+// coerceComparison enforces the comparison type rule: the two operands must be in
+// the same type family. int and float are one numeric family; every other type is
+// its own family. A literal or parameter operand is first coerced to the other
+// operand's type when the coercion is well defined (a text literal to a temporal
+// column, a date literal to a timestamp), so `ts == "2026-09-15"` keeps working
+// while `text_col == ts_col` is rejected. A cross-family comparison is an error.
+func coerceComparison(op token.Type, left, right ir.Expr) (ir.Expr, ir.Expr, error) {
+	if !isComparisonOp(op) {
+		return left, right, nil
+	}
+	lt, rt := exprType(left), exprType(right)
+	if isCoercibleOperand(left) && rt != ir.TypeUnknown {
+		if c, ok := coerceOperand(left, rt); ok {
+			left, lt = c, rt
+		}
+	}
+	if isCoercibleOperand(right) && lt != ir.TypeUnknown {
+		if c, ok := coerceOperand(right, lt); ok {
+			right, rt = c, lt
+		}
+	}
+	if !sameTypeFamily(lt, rt) {
+		return nil, nil, fmt.Errorf("%w: cannot compare %s with %s", ErrTypeMismatch, lt, rt)
+	}
+	return left, right, nil
+}
+
+// isCoercibleOperand reports whether e is a literal or parameter, the operands
+// that may be retyped to match the other side of a comparison.
+func isCoercibleOperand(e ir.Expr) bool {
+	switch e.(type) {
+	case *ir.Literal, *ir.Param:
+		return true
+	default:
+		return false
+	}
+}
+
+// coerceOperand retypes a literal or parameter to the target type when the
+// coercion is well defined, returning the retyped expression. An operand whose
+// type is not yet known (a bare parameter) takes the target type. The value is
+// left as written; the executor parses a temporal value from its string form.
+func coerceOperand(e ir.Expr, to ir.Type) (ir.Expr, bool) {
+	from := exprType(e)
+	if from == to {
+		return e, true
+	}
+	if from != ir.TypeUnknown && !coercibleType(from, to) {
+		return nil, false
+	}
+	switch v := e.(type) {
+	case *ir.Literal:
+		lit := *v
+		lit.Type = to
+		return &lit, true
+	case *ir.Param:
+		p := *v
+		p.Type = to
+		return &p, true
+	default:
+		return nil, false
+	}
+}
+
+// coercibleType reports whether a value of type from can be coerced to type to
+// for a comparison. Only well-defined widenings are allowed: a text value to a
+// temporal type (parsed at evaluation), a date to a timestamp or back, and a text
+// label to an enum column (resolved to the declared member at plan build time).
+func coercibleType(from, to ir.Type) bool {
+	switch to {
+	case ir.TypeTimestamp:
+		return from == ir.TypeText || from == ir.TypeDate
+	case ir.TypeDate:
+		return from == ir.TypeText || from == ir.TypeTimestamp
+	case ir.TypeTime:
+		return from == ir.TypeText
+	case ir.TypeEnum:
+		return from == ir.TypeText
+	default:
+		return false
+	}
+}
+
+// sameTypeFamily reports whether two types may be compared. int and float are one
+// numeric family; every other type is its own family. An unknown or null type is
+// allowed through: null comparisons are unknown (SQL semantics), not a type
+// error, and an unresolved type is deferred to run time.
+func sameTypeFamily(a, b ir.Type) bool {
+	if a == ir.TypeUnknown || b == ir.TypeUnknown || a == ir.TypeNull || b == ir.TypeNull {
+		return true
+	}
+	if isNumericType(a) && isNumericType(b) {
+		return true
+	}
+	return a == b
+}
+
+// isNumericType reports whether t is an integer or floating-point type.
+func isNumericType(t ir.Type) bool {
+	return t == ir.TypeInt || t == ir.TypeFloat
 }
 
 func columnFor(e ir.Expr, name string) ir.Column {

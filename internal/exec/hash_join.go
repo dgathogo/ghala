@@ -520,29 +520,9 @@ func appendJoinKeys(b []byte, values []any, keys []joinKey, inner bool) ([]byte,
 		if isNullValue(v) {
 			return b, false
 		}
-		b = appendJoinKey(b, v)
+		b = appendGroupKey(b, v)
 	}
 	return b, true
-}
-
-// appendJoinKey appends a canonical key for a join-column value. It extends
-// appendGroupKey so numeric values that compare equal also key equal: an int 1
-// and a float 1.0 hash to the same bucket, matching the CompareValues equality
-// the nested-loop join uses. A NULL is never keyed by callers, since it never
-// matches. Successive calls concatenate unambiguously, so a multi-column key is
-// the concatenation of its columns' encodings.
-func appendJoinKey(b []byte, v any) []byte {
-	switch val := v.(type) {
-	case float64:
-		if key, ok := integralKey(val); ok {
-			return appendGroupKey(b, key)
-		}
-	case float32:
-		if key, ok := integralKey(float64(val)); ok {
-			return appendGroupKey(b, key)
-		}
-	}
-	return appendGroupKey(b, v)
 }
 
 // integralKey reports whether f is an integer-valued float that fits in an

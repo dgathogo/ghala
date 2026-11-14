@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
@@ -326,15 +327,21 @@ func TestAggregateSchema(t *testing.T) {
 	}
 }
 
+// Contract: group keys distinguish different types (an int 1 and a text "1" never
+// collide) but collapse numeric values that compare equal (an int 1 and a float
+// 1.0 share a key), matching CompareValues.
 func TestAppendGroupKeyDistinguishesTypes(t *testing.T) {
-	keys := []any{int64(1), "1", float64(1), true, nil, []byte("1")}
+	distinct := []any{int64(1), "1", true, nil, []byte("1")}
 	seen := map[string]int{}
-	for i, k := range keys {
+	for i, k := range distinct {
 		s := string(appendGroupKey(nil, k))
 		if prev, ok := seen[s]; ok {
 			t.Errorf("key %d (%v) collides with key %d", i, k, prev)
 		}
 		seen[s] = i
+	}
+	if !bytes.Equal(appendGroupKey(nil, int64(1)), appendGroupKey(nil, float64(1))) {
+		t.Error("int 1 and float 1.0 must share a group key")
 	}
 }
 

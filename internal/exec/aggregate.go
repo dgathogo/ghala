@@ -474,7 +474,9 @@ func (a *stddevAccumulator) result() any {
 
 // appendGroupKey appends a canonical, collision-free encoding of v to b, so two
 // rows group together exactly when their key values are equal. The encoding is
-// type-tagged, so an int 1 and a text "1" never collide.
+// type-tagged, so an int 1 and a text "1" never collide, but numeric values that
+// compare equal share a key: an int 1 and a float 1.0 encode identically, matching
+// CompareValues.
 func appendGroupKey(b []byte, v any) []byte {
 	if isNullValue(v) {
 		return append(b, 'n')
@@ -487,8 +489,14 @@ func appendGroupKey(b []byte, v any) []byte {
 	case int32:
 		return appendKeyUint64(append(b, 'i'), uint64(val))
 	case float64:
+		if key, ok := integralKey(val); ok {
+			return appendKeyUint64(append(b, 'i'), uint64(key))
+		}
 		return appendKeyUint64(append(b, 'f'), math.Float64bits(val))
 	case float32:
+		if key, ok := integralKey(float64(val)); ok {
+			return appendKeyUint64(append(b, 'i'), uint64(key))
+		}
 		return appendKeyUint64(append(b, 'f'), math.Float64bits(float64(val)))
 	case string:
 		b = appendKeyUint64(append(b, 's'), uint64(len(val)))

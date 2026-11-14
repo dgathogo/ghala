@@ -43,33 +43,7 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		}, ctx.Excluded)
 
 	case *prql.Literal:
-		switch e.Type {
-		case prql.TypeTimestamp:
-			if s, ok := e.Value.(string); ok {
-				ts, err := encoding.ParseTimestampTZ(s)
-				if err != nil {
-					return nil, fmt.Errorf("timestamp literal %q: %w", s, err)
-				}
-				return ts, nil
-			}
-		case prql.TypeDate:
-			if s, ok := e.Value.(string); ok {
-				d, err := encoding.ParseDate(s)
-				if err != nil {
-					return nil, fmt.Errorf("date literal %q: %w", s, err)
-				}
-				return d, nil
-			}
-		case prql.TypeTime:
-			if s, ok := e.Value.(string); ok {
-				tod, err := encoding.ParseTimeOfDay(s)
-				if err != nil {
-					return nil, fmt.Errorf("time literal %q: %w", s, err)
-				}
-				return tod, nil
-			}
-		}
-		return e.Value, nil
+		return coerceTemporalValue(e.Type, e.Value)
 
 	case *prql.EnumRef:
 		return encoding.EnumValue{TypeID: encoding.TypeID(e.EnumID), Value: e.Value}, nil
@@ -82,7 +56,7 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 				len(ctx.Params),
 			)
 		}
-		return ctx.Params[e.Index-1], nil
+		return coerceTemporalValue(e.Type, ctx.Params[e.Index-1])
 
 	case *prql.IsNull:
 		val, err := Eval(e.Expr, ctx)
@@ -151,6 +125,38 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 
 	default:
 		return nil, fmt.Errorf("unsupported expression type %T", expr)
+	}
+}
+
+// coerceTemporalValue parses a string value into the temporal type typ, so a
+// string literal or parameter compared to a temporal column becomes the right
+// value. A non-string value, or a non-temporal type, is returned unchanged.
+func coerceTemporalValue(typ prql.Type, value any) (any, error) {
+	s, ok := value.(string)
+	if !ok {
+		return value, nil
+	}
+	switch typ {
+	case prql.TypeTimestamp:
+		ts, err := encoding.ParseTimestampTZ(s)
+		if err != nil {
+			return nil, fmt.Errorf("timestamp value %q: %w", s, err)
+		}
+		return ts, nil
+	case prql.TypeDate:
+		d, err := encoding.ParseDate(s)
+		if err != nil {
+			return nil, fmt.Errorf("date value %q: %w", s, err)
+		}
+		return d, nil
+	case prql.TypeTime:
+		tod, err := encoding.ParseTimeOfDay(s)
+		if err != nil {
+			return nil, fmt.Errorf("time value %q: %w", s, err)
+		}
+		return tod, nil
+	default:
+		return value, nil
 	}
 }
 
