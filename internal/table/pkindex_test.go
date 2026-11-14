@@ -8,6 +8,25 @@ import (
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
+// allocSink keeps the compiler from eliding the key computation in the
+// allocation test below.
+var allocSink string
+
+// TestPrimaryKeyKeySingleIntAllocs pins the single-column integer fast path. A
+// single int64 key is the hot path for an autoincrement primary key, so it must
+// not go through the strings.Builder: it allocates at most the one string the
+// map key requires.
+func TestPrimaryKeyKeySingleIntAllocs(t *testing.T) {
+	row := []any{int64(1) << 40}
+	cols := []int{0}
+	allocs := testing.AllocsPerRun(1000, func() {
+		allocSink = PrimaryKeyKey(row, cols)
+	})
+	if allocs > 1 {
+		t.Fatalf("single int64 key allocates %.1f times, want <= 1", allocs)
+	}
+}
+
 func TestPrimaryKeyKey(t *testing.T) {
 	// A single-column string key is the value itself.
 	if got := PrimaryKeyKey([]any{"abc"}, []int{0}); got != "abc" {

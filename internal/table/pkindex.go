@@ -1,9 +1,11 @@
 package table
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -12,11 +14,12 @@ import (
 
 // PrimaryKeyKey encodes a row's primary-key values (at the given column
 // indices) as a map key. The values are normalized by the statement executor,
-// so a type-tagged encoding is unambiguous. A single-column key is the value's
-// own encoding, which is injective on its own.
+// so a type-tagged encoding is unambiguous. A single-column key is encoded
+// directly, without a strings.Builder: it is the hot path for an autoincrement
+// primary key, where the key is built once per row per lookup.
 func PrimaryKeyKey(row []any, cols []int) string {
 	if len(cols) == 1 {
-		if s, ok := valueAt(row, cols[0]).(string); ok {
+		if s, ok := singleKey(valueAt(row, cols[0])); ok {
 			return s
 		}
 	}
@@ -25,6 +28,33 @@ func PrimaryKeyKey(row []any, cols []int) string {
 		appendKeyValue(&sb, valueAt(row, i))
 	}
 	return sb.String()
+}
+
+// singleKey encodes a single-column key without a strings.Builder, returning
+// ok=false for types that need the general encoder. The tags match
+// appendKeyValue's, so a value is distinct from every other type's value. The
+// fixed-width scalar encodings are injective, which is all a map key needs.
+func singleKey(v any) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case int64:
+		var buf [9]byte
+		buf[0] = 'i'
+		binary.BigEndian.PutUint64(buf[1:], uint64(x))
+		return string(buf[:]), true
+	case float64:
+		var buf [9]byte
+		buf[0] = 'f'
+		binary.BigEndian.PutUint64(buf[1:], math.Float64bits(x))
+		return string(buf[:]), true
+	case bool:
+		if x {
+			return "b1\x00", true
+		}
+		return "b0\x00", true
+	}
+	return "", false
 }
 
 // valueAt returns row[i], or nil when the row is shorter than the column index.
