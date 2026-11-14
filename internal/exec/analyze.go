@@ -121,6 +121,10 @@ func instrument(op Operator, prof *profiler) (Operator, *analyzeNode) {
 	case *HashJoinOperator:
 		o.Outer = wrap(o.Outer)
 		o.Inner = wrap(o.Inner)
+	case *IndexJoinOperator:
+		// The inner side is probed through its index, not streamed, so only the
+		// outer spine is instrumented.
+		o.Outer = wrap(o.Outer)
 	case *AppendOperator:
 		o.Left = wrap(o.Left)
 		o.Right = wrap(o.Right)
@@ -213,6 +217,8 @@ func describeOperator(op Operator) string {
 		return fmt.Sprintf("NestedLoopJoin (%s) on %s", o.Side, o.InnerTable)
 	case *HashJoinOperator:
 		return fmt.Sprintf("HashJoin (%s) on %s", o.Side, o.InnerTable)
+	case *IndexJoinOperator:
+		return fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
 	case *HashAggregateOperator:
 		return fmt.Sprintf("HashAggregate (%s)", strings.Join(o.Schema(), ", "))
 	case *IndexScanOperator:
@@ -291,6 +297,8 @@ func firstChild(op Operator) Operator {
 	case *NestedLoopJoinOperator:
 		return o.Outer
 	case *HashJoinOperator:
+		return o.Outer
+	case *IndexJoinOperator:
 		return o.Outer
 	case *AppendOperator:
 		return o.Left

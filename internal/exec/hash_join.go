@@ -309,10 +309,15 @@ func buildJoinOperator(
 	params []any,
 ) (Operator, error) {
 	keys, residual, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
-	if ok {
-		return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)
+	if !ok {
+		return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
 	}
-	return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
+	if innerScan, keyIdx, ok := indexJoinCandidate(outer, inner, keys, side); ok {
+		return NewIndexJoinOperator(
+			outer, innerScan, innerTable, keys[0].outerIdx, keyIdx, residual, side, params,
+		)
+	}
+	return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)
 }
 
 // equiJoinKeys splits a join condition into its cross-side equality keys and the
