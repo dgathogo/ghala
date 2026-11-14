@@ -53,7 +53,7 @@ func overlayScanRows(t *testing.T, v table.View, target any) [][]any {
 		if err != nil {
 			t.Fatalf("next: %v", err)
 		}
-		out = append(out, tup.Values)
+		out = append(out, tup.Clone().Values)
 	}
 	return out
 }

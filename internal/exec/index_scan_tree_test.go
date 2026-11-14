@@ -102,7 +102,7 @@ func indexScanRows(t *testing.T, tbl *table.Table, query string, target any) [][
 		if err != nil {
 			t.Fatalf("Next failed: %v", err)
 		}
-		out = append(out, tup.Values)
+		out = append(out, tup.Clone().Values)
 	}
 	_ = query
 	return out
@@ -373,16 +373,22 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 				tc.op, int64(30), tbl,
 			)
 			op.resolveMeta()
-			handled, err := op.tryTreeLookup(context.Background())
+			handled, err := op.tryTreeLookup()
 			if err != nil {
 				t.Fatalf("tryTreeLookup failed: %v", err)
 			}
 			if !handled {
 				t.Fatalf("%s on an indexed column fell back to the full scan", tc.name)
 			}
-			got := make([]int64, 0, len(op.matching))
-			for _, tup := range op.matching {
-				got = append(got, tup.Values[0].(int64))
+			// The tree proposes candidates; the operator decodes them lazily.
+			// Decode here so the test can compare the matching set.
+			got := make([]int64, 0, len(op.rowIDs))
+			for _, rowID := range op.rowIDs {
+				row, rerr := tbl.RowAt(rowID)
+				if rerr != nil {
+					t.Fatalf("RowAt failed: %v", rerr)
+				}
+				got = append(got, row[0].(int64))
 			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("%s returned %v, want %v", tc.name, got, tc.want)
@@ -403,7 +409,7 @@ func TestIndexScan_RangeOpsResolveThroughTree(t *testing.T) {
 			tok, int64(30), tbl,
 		)
 		op.resolveMeta()
-		handled, err := op.tryTreeLookup(context.Background())
+		handled, err := op.tryTreeLookup()
 		if err != nil {
 			t.Fatalf("tryTreeLookup failed: %v", err)
 		}

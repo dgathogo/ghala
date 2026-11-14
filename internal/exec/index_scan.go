@@ -31,8 +31,16 @@ type IndexScanOperator struct {
 	table           table.View
 	colMeta         table.ColumnMeta
 	compositePrefix bool
-	matching        []*Tuple
-	cursor          int
+
+	// rowIDs is the candidate set the index tree proposed. It is resolved in
+	// Init and decoded lazily in Next, so a limit above the operator stops the
+	// scan after the rows it consumes.
+	rowIDs []page.RowID
+	// iter is the fallback full-scan iterator, used when the tree cannot serve
+	// the predicate. It is opened in Init and drained lazily in Next.
+	iter   table.RowIterator
+	cursor int
+	tuple  Tuple
 }
 
 // NewIndexScanOperator creates an IndexScanOperator for a resolved column
@@ -58,8 +66,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if err := CheckContext(ctx); err != nil {
 		return err
 	}
-	op.matching = op.matching[:0]
-	op.cursor = 0
+	op.reset()
 	if op.table == nil {
 		return nil
 	}
@@ -68,7 +75,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	// Fast path: equality and range predicates are resolved through the live
 	// index tree. Anything the tree cannot serve (other operators, missing
 	// tree, unencodable target) falls through to the full scan below.
-	handled, err := op.tryTreeLookup(ctx)
+	handled, err := op.tryTreeLookup()
 	if err != nil {
 		return err
 	}
@@ -80,29 +87,19 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = iter.Close() }()
-	for {
-		if err := CheckContext(ctx); err != nil {
-			return err
-		}
-		row, rerr := iter.Next()
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
-		tup := &Tuple{RowID: row.RowID, Values: row.Values}
-		val, rerr := resolveColumnRef(op.Ref, tup)
-		if rerr != nil {
-			continue
-		}
-		if op.matches(val) {
-			op.matching = append(op.matching, tup.Clone())
-		}
-	}
-
+	op.iter = iter
 	return nil
+}
+
+// reset releases the fallback iterator and clears the candidate set, so Init
+// can be called again on the same operator.
+func (op *IndexScanOperator) reset() {
+	if op.iter != nil {
+		_ = op.iter.Close()
+		op.iter = nil
+	}
+	op.rowIDs = op.rowIDs[:0]
+	op.cursor = 0
 }
 
 // matches reports whether a candidate value satisfies the operator's
@@ -154,7 +151,7 @@ func (op *IndexScanOperator) resolveMeta() {
 // re-verified with the same predicate evaluation the scan applies, so results
 // are identical even when key encoding collapses distinct values (decimals
 // differing only in scale, timestamps differing only in offset).
-func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
+func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 	if op.TextPrefix == nil {
 		switch op.Op {
 		case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
@@ -198,25 +195,8 @@ func (op *IndexScanOperator) tryTreeLookup(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	for _, rowID := range rowIDs {
-		if err := CheckContext(ctx); err != nil {
-			return true, err
-		}
-		row, rerr := op.table.RowAt(rowID)
-		if rerr != nil {
-			continue // stale entry; DML maintenance keeps these in sync
-		}
-		tup := &Tuple{RowID: rowID, Values: row}
-		val, verr := resolveColumnRef(op.Ref, tup)
-		if verr != nil {
-			continue
-		}
-		if op.matches(val) {
-			// The tuple is materialized only for candidates that pass
-			// verification; rejected candidates allocate nothing.
-			op.matching = append(op.matching, tup)
-		}
-	}
+	// Store the candidates; Next decodes and verifies one row at a time.
+	op.rowIDs = rowIDs
 	return true, nil
 }
 
@@ -353,16 +333,69 @@ func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
-	if op.cursor >= len(op.matching) {
-		return nil, io.EOF
+	if op.iter != nil {
+		return op.nextFromScan(ctx)
 	}
-	t := op.matching[op.cursor]
-	op.cursor++
-	return t, nil
+	return op.nextFromRowIDs(ctx)
+}
+
+// nextFromRowIDs decodes candidates from the index tree one at a time. A stale
+// entry (a row the tree still points at but the heap no longer serves) and a
+// candidate the predicate rejects are skipped without being returned.
+func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error) {
+	for op.cursor < len(op.rowIDs) {
+		if err := CheckContext(ctx); err != nil {
+			return nil, err
+		}
+		rowID := op.rowIDs[op.cursor]
+		op.cursor++
+		row, rerr := op.table.RowAt(rowID)
+		if rerr != nil {
+			continue // stale entry; DML maintenance keeps these in sync
+		}
+		op.tuple.RowID = rowID
+		op.tuple.Values = row
+		val, verr := resolveColumnRef(op.Ref, &op.tuple)
+		if verr != nil {
+			continue
+		}
+		if op.matches(val) {
+			return &op.tuple, nil
+		}
+	}
+	return nil, io.EOF
+}
+
+// nextFromScan drains the fallback full scan one row at a time.
+func (op *IndexScanOperator) nextFromScan(ctx context.Context) (*Tuple, error) {
+	for {
+		if err := CheckContext(ctx); err != nil {
+			return nil, err
+		}
+		row, rerr := op.iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			_ = op.iter.Close()
+			op.iter = nil
+			return nil, io.EOF
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+		op.tuple.RowID = row.RowID
+		op.tuple.Values = row.Values
+		val, verr := resolveColumnRef(op.Ref, &op.tuple)
+		if verr != nil {
+			continue
+		}
+		if op.matches(val) {
+			return &op.tuple, nil
+		}
+	}
 }
 
 func (op *IndexScanOperator) Close() error {
-	op.matching = nil
+	op.reset()
+	op.rowIDs = nil
 	return nil
 }
 
