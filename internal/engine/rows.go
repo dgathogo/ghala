@@ -12,6 +12,9 @@ import (
 	"github.com/dgathogo/zenithdb/internal/jsonb"
 )
 
+// uuidLen is the width of a raw UUID in bytes.
+const uuidLen = 16
+
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.
 type Rows struct {
 	ctx    context.Context
@@ -20,7 +23,12 @@ type Rows struct {
 	// jsonbCols[i] is true when output column i carries a binary JSONB
 	// payload (a json column); those values materialize as JSON text.
 	jsonbCols map[int]bool
-	closed    bool
+	// uuidBuf backs the raw 16-byte slices returned for uuid columns, one slot
+	// per output column. It is reused across rows: database/sql copies the bytes
+	// into the scan destination, so the buffer need not outlive the call. Reusing
+	// it keeps materializing a uuid from allocating per row.
+	uuidBuf []byte
+	closed  bool
 }
 
 // NewRowsWithContext wraps a Volcano operator plan into driver.Rows with context tracking.
@@ -112,7 +120,7 @@ func (r *Rows) Next(dest []driver.Value) error {
 		// A UUID materializes as its raw 16 bytes, so it scans into a []byte (or a
 		// uuid.UUID) destination.
 		if u, ok := val.(encoding.UUID); ok {
-			dest[i] = u[:]
+			dest[i] = r.uuidBytes(i, u)
 			continue
 		}
 		// A stored json column is a binary JSONB payload; it materializes as
@@ -135,4 +143,17 @@ func (r *Rows) Next(dest []driver.Value) error {
 // are a binary JSONB payload.
 func (r *Rows) isJSONBColumn(i int) bool {
 	return r.jsonbCols[i]
+}
+
+// uuidBytes returns the raw 16 bytes of u in a buffer owned by r and reused
+// across rows. Each output column gets its own slot, so two uuid columns in one
+// row do not alias. database/sql copies the bytes into the scan destination, so
+// the buffer does not need to outlive the call.
+func (r *Rows) uuidBytes(col int, u encoding.UUID) []byte {
+	if len(r.uuidBuf) < (col+1)*uuidLen {
+		r.uuidBuf = make([]byte, (col+1)*uuidLen)
+	}
+	b := r.uuidBuf[col*uuidLen : (col+1)*uuidLen]
+	copy(b, u[:])
+	return b
 }
