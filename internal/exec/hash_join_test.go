@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -571,6 +572,151 @@ func TestHashJoin_CompoundConditionMatchesNestedLoop(t *testing.T) {
 	got := collectJoin(t, hash)
 
 	assertSameJoin(t, "inner", got, want)
+}
+
+// Contract: the hash join returns the same rows as the nested-loop join for every
+// side, whichever input it hashes. The comparison is order-insensitive because
+// nothing promises an order without a sort.
+func TestHashJoin_BuildSideMatchesNestedLoop(t *testing.T) {
+	for _, side := range []string{"inner", "left", "right", "full"} {
+		for _, buildOuter := range []bool{false, true} {
+			t.Run(side+"/build-outer="+strconv.FormatBool(buildOuter), func(t *testing.T) {
+				users, orders, on := hashJoinFixture(t)
+				nested, err := NewNestedLoopJoinOperator(
+					NewTableScanOperator("users", users),
+					NewTableScanOperator("orders", orders),
+					"orders", on, side, nil,
+				)
+				if err != nil {
+					t.Fatalf("nested join: %v", err)
+				}
+				want := collectJoin(t, nested)
+
+				users2, orders2, on2 := hashJoinFixture(t)
+				hash := hashJoinFrom(t,
+					NewTableScanOperator("users", users2),
+					NewTableScanOperator("orders", orders2),
+					"orders", on2, side,
+				)
+				hash.buildIsOuter = buildOuter
+				got := collectJoin(t, hash)
+
+				assertSameJoin(t, side, got, want)
+			})
+		}
+	}
+}
+
+// Contract: the hash join hashes the estimated-smaller input, so a small outer
+// probing a large inner does not hash the large side. A tie or an unknown
+// estimate keeps the historical inner build, so the choice is a pure
+// optimization.
+func TestHashJoin_BuildsSmallerSide(t *testing.T) {
+	small := buildSideScan("small", 1)
+	big := buildSideScan("big", 50)
+	key := []joinKey{{outerIdx: 0, innerIdx: 0}}
+
+	// Small outer, big inner: hash the outer.
+	op, err := NewHashJoinOperator(small, big, "big", key, nil, "inner", nil)
+	if err != nil {
+		t.Fatalf("hash join: %v", err)
+	}
+	if !op.buildIsOuter {
+		t.Error("small outer probing big inner: want the outer hashed")
+	}
+
+	// Big outer, small inner: hash the inner (the default).
+	op, err = NewHashJoinOperator(buildSideScan("big", 50), buildSideScan("small", 1), "small", key, nil, "inner", nil)
+	if err != nil {
+		t.Fatalf("hash join: %v", err)
+	}
+	if op.buildIsOuter {
+		t.Error("big outer with small inner: want the inner hashed")
+	}
+
+	// A tie keeps the inner build.
+	op, err = NewHashJoinOperator(buildSideScan("a", 4), buildSideScan("b", 4), "b", key, nil, "inner", nil)
+	if err != nil {
+		t.Fatalf("hash join: %v", err)
+	}
+	if op.buildIsOuter {
+		t.Error("equal-size inputs: want the inner hashed")
+	}
+
+	// An unknown estimate keeps the inner build.
+	unknown := &countingOperator{Operator: buildSideScan("u", 9)}
+	op, err = NewHashJoinOperator(unknown, small, "small", key, nil, "inner", nil)
+	if err != nil {
+		t.Fatalf("hash join: %v", err)
+	}
+	if op.buildIsOuter {
+		t.Error("unknown outer estimate: want the inner hashed")
+	}
+}
+
+// Contract: with the key columns at different local indices on each side, the build
+// and probe paths read the correct column, so a swapped build side cannot hash the
+// wrong key. Results must match the nested loop for every side and build side.
+func TestHashJoin_BuildSideReadsCorrectKeyColumn(t *testing.T) {
+	// users[name, id] joined to orders[user_id, item] on id == orders.user_id:
+	// the key is local index 1 on the outer and local index 0 on the inner, so the
+	// two sides read different columns.
+	fixture := func() (*table.Table, *table.Table, prql.Expr) {
+		users := table.NewVirtualTable(
+			[]string{"name", "id"},
+			[][]any{{"Alice", int64(1)}, {"Bob", int64(2)}, {"Cara", int64(3)}},
+		)
+		orders := table.NewVirtualTable(
+			[]string{"user_id", "item"},
+			[][]any{{int64(1), "book"}, {int64(2), "cup"}, {int64(9), "orphan"}},
+		)
+		on := &prql.Binary{
+			Op:    token.TokenEq,
+			Left:  &prql.ColumnRef{Index: 1, Name: "id", Type: prql.TypeInt},
+			Right: &prql.ColumnRef{Index: 2, Name: "orders.user_id", Type: prql.TypeInt},
+		}
+		return users, orders, on
+	}
+	for _, side := range []string{"inner", "left", "right", "full"} {
+		for _, buildOuter := range []bool{false, true} {
+			t.Run(side+"/build-outer="+strconv.FormatBool(buildOuter), func(t *testing.T) {
+				users, orders, on := fixture()
+				nested, err := NewNestedLoopJoinOperator(
+					NewTableScanOperator("users", users),
+					NewTableScanOperator("orders", orders),
+					"orders", on, side, nil,
+				)
+				if err != nil {
+					t.Fatalf("nested join: %v", err)
+				}
+				want := collectJoin(t, nested)
+				if len(want) == 0 {
+					t.Fatal("fixture produced no rows")
+				}
+
+				users2, orders2, on2 := fixture()
+				hash := hashJoinFrom(t,
+					NewTableScanOperator("users", users2),
+					NewTableScanOperator("orders", orders2),
+					"orders", on2, side,
+				)
+				hash.buildIsOuter = buildOuter
+				got := collectJoin(t, hash)
+
+				assertSameJoin(t, side, got, want)
+			})
+		}
+	}
+}
+
+// buildSideScan builds a single-column scan over n rows, for the build-side cost
+// decision.
+func buildSideScan(name string, n int) *TableScanOperator {
+	data := make([][]any, n)
+	for i := range data {
+		data[i] = []any{int64(i)}
+	}
+	return NewTableScanOperator(name, table.NewVirtualTable([]string{"id"}, data))
 }
 
 // Contract: a multi-column key matches on every key column, exactly as the

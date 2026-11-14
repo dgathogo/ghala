@@ -221,7 +221,11 @@ func describeOperator(op Operator) string {
 		}
 		return fmt.Sprintf("NestedLoopJoin (%s) on %s", o.Side, o.InnerTable)
 	case *HashJoinOperator:
-		return fmt.Sprintf("HashJoin (%s) on %s", o.Side, o.InnerTable)
+		label := fmt.Sprintf("HashJoin (%s) on %s", o.Side, o.InnerTable)
+		if o.buildIsOuter {
+			label += " [build outer]"
+		}
+		return label
 	case *IndexJoinOperator:
 		return fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
 	case *HashAggregateOperator:

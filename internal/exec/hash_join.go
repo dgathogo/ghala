@@ -19,12 +19,15 @@ type joinKey struct {
 	innerIdx int
 }
 
-// HashJoinOperator evaluates an equi-join by building a hash table over the inner
-// side's key columns and probing it once per outer row, so an inner table of N
-// rows is walked once rather than once per outer row. It supports the same join
-// sides as NestedLoopJoinOperator and mirrors its output and NULL semantics: the
-// combined row is the outer values followed by the inner values, and a NULL key
-// never matches.
+// HashJoinOperator evaluates an equi-join by building a hash table over one side's
+// key columns and probing it once per row of the other, so a table of N rows is
+// walked once rather than once per pair. It hashes whichever input estimateRows
+// reports smaller — the inner on a tie or an unknown estimate — and streams the
+// other as the probe, so a small outer probing a large inner does not hash the
+// large side. It supports the same join sides as NestedLoopJoinOperator and
+// mirrors its output and NULL semantics: the combined row is the outer values
+// followed by the inner values whichever side was hashed, and a NULL key never
+// matches.
 //
 // The key is one or more cross-side equalities. Any other conjunct of the
 // condition — a range, a same-side equality, a comparison against a constant — is
@@ -44,25 +47,34 @@ type HashJoinOperator struct {
 	keys     []joinKey
 	residual prql.Expr
 
-	// buckets maps a join key to the indices of the inner tuples carrying it. A
-	// NULL-keyed inner row is stored in innerTuples (so a right or full join can
-	// emit it) but never bucketed, since a NULL key never matches.
+	// buildIsOuter selects which input is consumed into the hash table. It is
+	// false (build the inner) unless estimateRows says the outer is smaller, so a
+	// small outer probing a large inner does not hash the large side; the other
+	// input streams as the probe. Either way the output row is [outer..., inner...].
+	buildIsOuter bool
+
+	// buckets maps a join key to the indices of the build tuples carrying it. A
+	// NULL-keyed build row is stored in buildTuples (so a left, right, or full
+	// join can emit it) but never bucketed, since a NULL key never matches.
 	buckets map[string][]int
 
-	innerTuples  []*Tuple
-	matchedInner []bool
+	// buildTuples caches the build side's rows; matchedBuild marks the ones a
+	// probe row matched, so a preserved build side can emit its unmatched rows.
+	buildTuples  []*Tuple
+	matchedBuild []bool
 
-	currentOuter        *Tuple
+	currentProbe        *Tuple
 	currentBucket       []int
 	bucketCursor        int
-	matchedCurrentOuter bool
+	matchedCurrentProbe bool
 
-	// emittingUnmatchedInner is set once the outer side is exhausted for a right
-	// or full join; unmatchedCursor then walks the cached inner tuples.
-	emittingUnmatchedInner bool
+	// emittingUnmatchedBuild is set once the probe side is exhausted when the
+	// build side is preserved (a left or full build on the outer, a right or full
+	// build on the inner); unmatchedCursor then walks the cached build tuples.
+	emittingUnmatchedBuild bool
 	unmatchedCursor        int
 
-	// keyBuf backs the probe key encoding; it is reused across outer rows.
+	// keyBuf backs the probe key encoding; it is reused across probe rows.
 	keyBuf []byte
 
 	// evalBuf and combined back the combined output row, reused across emitted
@@ -74,8 +86,9 @@ type HashJoinOperator struct {
 }
 
 // NewHashJoinOperator creates a HashJoinOperator over the given cross-side
-// equality keys, applying residual (which may be nil) to each candidate pair.
-// The key indices index the outer and inner tuples respectively.
+// equality keys, applying residual (which may be nil) to each candidate pair. The
+// key indices index the outer and inner tuples respectively; the hash is built on
+// whichever side estimateRows reports smaller (see chooseBuildSide).
 func NewHashJoinOperator(
 	outer Operator,
 	inner Operator,
@@ -126,20 +139,21 @@ func NewHashJoinOperator(
 	}
 
 	return &HashJoinOperator{
-		Outer:      outer,
-		Inner:      inner,
-		InnerTable: innerTable,
-		Side:       normalizedSide,
-		Params:     params,
-		schema:     combinedSchema,
-		keys:       keys,
-		residual:   residual,
+		Outer:        outer,
+		Inner:        inner,
+		InnerTable:   innerTable,
+		Side:         normalizedSide,
+		Params:       params,
+		schema:       combinedSchema,
+		keys:         keys,
+		residual:     residual,
+		buildIsOuter: chooseBuildSide(outer, inner),
 	}, nil
 }
 
-// Init consumes the whole inner relation into the hash table. Every inner tuple
-// is retained (a right or full join emits the unmatched ones) but only the
-// non-NULL keys are bucketed.
+// Init consumes the chosen build side into the hash table and leaves the other
+// side to stream as the probe. Every build tuple is retained (a preserved build
+// side emits the unmatched ones) but only the non-NULL keys are bucketed.
 func (op *HashJoinOperator) Init(ctx context.Context) error {
 	if err := op.Outer.Init(ctx); err != nil {
 		return err
@@ -149,21 +163,22 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	}
 
 	op.evalCtx = EvalContext{Params: op.Params}
-	op.innerTuples = op.innerTuples[:0]
+	op.buildTuples = op.buildTuples[:0]
 	op.buckets = make(map[string][]int)
-	op.currentOuter = nil
+	op.currentProbe = nil
 	op.currentBucket = nil
 	op.bucketCursor = 0
-	op.matchedCurrentOuter = false
-	op.emittingUnmatchedInner = false
+	op.matchedCurrentProbe = false
+	op.emittingUnmatchedBuild = false
 	op.unmatchedCursor = 0
 
 	var keyBuf []byte
+	build := op.buildSide()
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
-		tuple, err := op.Inner.Next(ctx)
+		tuple, err := build.Next(ctx)
 		if errors.Is(err, io.EOF) || tuple == nil {
 			break
 		}
@@ -171,17 +186,17 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 			return err
 		}
 		cloned := tuple.Clone()
-		idx := len(op.innerTuples)
-		op.innerTuples = append(op.innerTuples, cloned)
+		idx := len(op.buildTuples)
+		op.buildTuples = append(op.buildTuples, cloned)
 		var ok bool
-		keyBuf, ok = appendJoinKeys(keyBuf[:0], cloned.Values, op.keys, true)
+		keyBuf, ok = appendJoinKeys(keyBuf[:0], cloned.Values, op.keys, !op.buildIsOuter)
 		if !ok {
 			continue
 		}
 		key := string(keyBuf)
 		op.buckets[key] = append(op.buckets[key], idx)
 	}
-	op.matchedInner = make([]bool, len(op.innerTuples))
+	op.matchedBuild = make([]bool, len(op.buildTuples))
 	return nil
 }
 
@@ -191,25 +206,25 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			return nil, err
 		}
 
-		// Phase 2 (right/full): emit unmatched inner rows once the outer side
-		// is exhausted.
-		if op.emittingUnmatchedInner {
-			for op.unmatchedCursor < len(op.innerTuples) {
+		// Phase 2: emit the preserved build side's unmatched rows once the probe
+		// side is exhausted.
+		if op.emittingUnmatchedBuild {
+			for op.unmatchedCursor < len(op.buildTuples) {
 				i := op.unmatchedCursor
 				op.unmatchedCursor++
-				if !op.matchedInner[i] {
-					return snapshot(op.combine(nil, op.innerTuples[i])), nil
+				if !op.matchedBuild[i] {
+					return snapshot(op.combineUnmatchedBuild(op.buildTuples[i])), nil
 				}
 			}
 			return nil, io.EOF
 		}
 
-		// Phase 1: outer-driven.
-		if op.currentOuter == nil {
-			outerTup, err := op.Outer.Next(ctx)
+		// Phase 1: probe-driven.
+		if op.currentProbe == nil {
+			probeTup, err := op.probeSide().Next(ctx)
 			if errors.Is(err, io.EOF) {
-				if op.Side == "right" || op.Side == "full" {
-					op.emittingUnmatchedInner = true
+				if op.buildPreserved() {
+					op.emittingUnmatchedBuild = true
 					op.unmatchedCursor = 0
 					continue
 				}
@@ -218,10 +233,10 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			op.currentOuter = outerTup.Clone()
-			op.matchedCurrentOuter = false
+			op.currentProbe = probeTup.Clone()
+			op.matchedCurrentProbe = false
 			op.bucketCursor = 0
-			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentOuter.Values, op.keys, false)
+			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentProbe.Values, op.keys, op.buildIsOuter)
 			op.keyBuf = key
 			if !ok {
 				op.currentBucket = nil
@@ -236,7 +251,7 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 			i := op.currentBucket[op.bucketCursor]
 			op.bucketCursor++
-			combined := op.combine(op.currentOuter, op.innerTuples[i])
+			combined := op.combinePair(op.currentProbe, op.buildTuples[i])
 			if op.residual != nil {
 				op.evalCtx.Tuple = combined
 				res, err := Eval(op.residual, &op.evalCtx)
@@ -247,20 +262,96 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 					continue
 				}
 			}
-			op.matchedCurrentOuter = true
-			op.matchedInner[i] = true
+			op.matchedCurrentProbe = true
+			op.matchedBuild[i] = true
 			return snapshot(combined), nil
 		}
 
-		// No (further) inner match for this outer tuple.
-		if (op.Side == "left" || op.Side == "full") && !op.matchedCurrentOuter {
-			combined := op.combine(op.currentOuter, nil)
-			op.currentOuter = nil
+		// No (further) build match for this probe tuple.
+		if op.probePreserved() && !op.matchedCurrentProbe {
+			combined := op.combineUnmatchedProbe(op.currentProbe)
+			op.currentProbe = nil
 			return snapshot(combined), nil
 		}
 
-		op.currentOuter = nil
+		op.currentProbe = nil
 	}
+}
+
+// buildSide and probeSide name the two inputs by role: the hash table is built
+// from buildSide and probed by probeSide.
+func (op *HashJoinOperator) buildSide() Operator {
+	if op.buildIsOuter {
+		return op.Outer
+	}
+	return op.Inner
+}
+
+func (op *HashJoinOperator) probeSide() Operator {
+	if op.buildIsOuter {
+		return op.Inner
+	}
+	return op.Outer
+}
+
+// buildPreserved reports whether the join emits the build side's unmatched rows,
+// which is when the build side is a preserved side: the outer side of a left or
+// full join, or the inner side of a right or full join.
+func (op *HashJoinOperator) buildPreserved() bool {
+	if op.buildIsOuter {
+		return op.Side == "left" || op.Side == "full"
+	}
+	return op.Side == "right" || op.Side == "full"
+}
+
+// probePreserved reports whether the join emits the probe side's unmatched rows.
+func (op *HashJoinOperator) probePreserved() bool {
+	if op.buildIsOuter {
+		return op.Side == "right" || op.Side == "full"
+	}
+	return op.Side == "left" || op.Side == "full"
+}
+
+// combinePair builds one [outer..., inner...] row from a probe and a matched
+// build tuple, mapping each to its logical side.
+func (op *HashJoinOperator) combinePair(probe, build *Tuple) *Tuple {
+	if op.buildIsOuter {
+		return op.combine(build, probe)
+	}
+	return op.combine(probe, build)
+}
+
+// combineUnmatchedProbe NULL-extends a probe tuple with no match (the build side
+// is absent).
+func (op *HashJoinOperator) combineUnmatchedProbe(probe *Tuple) *Tuple {
+	if op.buildIsOuter {
+		return op.combine(nil, probe)
+	}
+	return op.combine(probe, nil)
+}
+
+// combineUnmatchedBuild NULL-extends an unmatched build tuple (the probe side is
+// absent).
+func (op *HashJoinOperator) combineUnmatchedBuild(build *Tuple) *Tuple {
+	if op.buildIsOuter {
+		return op.combine(build, nil)
+	}
+	return op.combine(nil, build)
+}
+
+// chooseBuildSide reports whether a hash join should build its table on the outer
+// input. Hashing the estimated-smaller input keeps the build — a clone and a
+// bucket insert per row — proportional to the smaller side, so a small outer
+// probing a large inner does not hash the large side. A tie or an unknown
+// estimate keeps the historical inner build, so the choice is a pure
+// optimization.
+func chooseBuildSide(outer, inner Operator) bool {
+	outerRows, outerOK := estimateRows(outer)
+	innerRows, innerOK := estimateRows(inner)
+	if !outerOK || !innerOK {
+		return false
+	}
+	return outerRows < innerRows
 }
 
 // combine builds one output row into the reusable buffer: the outer values
@@ -278,10 +369,10 @@ func (op *HashJoinOperator) combine(outer, inner *Tuple) *Tuple {
 }
 
 func (op *HashJoinOperator) Close() error {
-	op.innerTuples = nil
-	op.matchedInner = nil
+	op.buildTuples = nil
+	op.matchedBuild = nil
 	op.buckets = nil
-	op.currentOuter = nil
+	op.currentProbe = nil
 	op.currentBucket = nil
 	op.keyBuf = nil
 	op.evalBuf = nil

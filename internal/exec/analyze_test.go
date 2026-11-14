@@ -88,6 +88,7 @@ func TestDescribeOperatorLabels(t *testing.T) {
 		{`from users | join orders true`, "CrossJoin (inner) on orders"},
 		{`from users | join side:left orders true`, "CrossJoin (left) on orders"},
 		{`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders"},
+		{`from orders | join users (user_id == users.id)`, "HashJoin (inner) on users [build outer]"},
 	}
 	for _, tc := range cases {
 		plan := mustPlan(t, tc.query, cat, nil, nil)
