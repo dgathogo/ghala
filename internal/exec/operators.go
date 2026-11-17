@@ -20,6 +20,7 @@ type TableScanOperator struct {
 	table     table.View
 	iter      table.RowIterator
 	tuple     Tuple
+	batch     Batch
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
@@ -65,6 +66,42 @@ func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	op.tuple.RowID = row.RowID
 	op.tuple.Values = row.Values
 	return &op.tuple, nil
+}
+
+// BatchesPage reports whether the scan batches a whole page at once. It is false
+// when the underlying iterator yields one row per call (a merged workspace view
+// or a composite-column table), so a batch consumer can skip the batch path when
+// it would only add overhead.
+func (op *TableScanOperator) BatchesPage() bool {
+	if bi, ok := op.iter.(table.BatchRowIterator); ok {
+		return bi.BatchesPage()
+	}
+	return false
+}
+
+// NextBatch returns the scan's next page of rows as a batch. A physical table
+// batches a whole heap page; a virtual table yields its remaining rows in one
+// batch. An iterator that cannot batch (a transaction's merged view) yields one
+// row per batch, so the scan is always a BatchOperator.
+func (op *TableScanOperator) NextBatch(ctx context.Context) (*Batch, error) {
+	if err := CheckContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.iter == nil {
+		return nil, io.EOF
+	}
+	if bi, ok := op.iter.(table.BatchRowIterator); ok {
+		return bi.NextBatch()
+	}
+	row, err := op.iter.Next()
+	if err != nil {
+		return nil, err
+	}
+	op.tuple.RowID = row.RowID
+	op.tuple.Values = row.Values
+	op.batch.RowIDs = append(op.batch.RowIDs[:0], row.RowID)
+	op.batch.Rows = append(op.batch.Rows[:0], row.Values)
+	return &op.batch, nil
 }
 
 func (op *TableScanOperator) Close() error {

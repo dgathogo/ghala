@@ -104,6 +104,21 @@ type Operator interface {
 	Schema() []string
 }
 
+// Batch is a reusable group of rows handed between operators. The backing
+// arrays are reused across calls; an operator that retains a row must copy it.
+// It is the scan's table.Batch — the type is owned below exec so the scan can
+// produce it — aliased here so the operator seam reads naturally.
+type Batch = table.Batch
+
+// BatchOperator is implemented by operators that can produce a batch of rows at
+// once. Operators that do not implement it are adapted by draining Next (see
+// AsBatch), so the plan keeps working through the seam. The returned batch is
+// borrowed — it is valid only until the next call.
+type BatchOperator interface {
+	Operator
+	NextBatch(ctx context.Context) (*Batch, error)
+}
+
 func CheckContext(ctx context.Context) error {
 	if ctx == nil {
 		return nil
