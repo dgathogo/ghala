@@ -260,6 +260,38 @@ func BenchmarkScanProjected(b *testing.B) {
 	}
 }
 
+// BenchmarkScanBatch measures the batch-transport read path: the same heap-chain
+// scan, drained one page at a time through NextBatch. The gap against
+// BenchmarkScan is the per-row call overhead the batch amortizes across a page.
+func BenchmarkScanBatch(b *testing.B) {
+	for _, n := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			tbl := benchTable(b)
+			seedRows(b, tbl, n)
+
+			b.ReportAllocs()
+			for b.Loop() {
+				iter, err := tbl.Scan()
+				if err != nil {
+					b.Fatal(err)
+				}
+				bi := iter.(BatchRowIterator)
+				for {
+					_, err := bi.NextBatch()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				_ = iter.Close()
+			}
+			b.ReportMetric(float64(n*b.N)/b.Elapsed().Seconds(), "rows/sec")
+		})
+	}
+}
+
 // BenchmarkWorkspace_UpdateStatements measures a transaction of many single-row
 // update statements into one workspace. The unique-key index must be refreshed
 // for the rows each statement touched, not rebuilt from every patched row, or

@@ -366,6 +366,7 @@ type mergedIterator struct {
 	project   []bool
 	baseDone  bool
 	stagedIdx int
+	batch     Batch
 }
 
 // Next returns the next merged row, or io.EOF when both sources are drained.
@@ -420,3 +421,22 @@ func projectRow(row []any, project []bool) []any {
 
 // Close releases the base iterator (and with it the base scan's read lock).
 func (it *mergedIterator) Close() error { return it.base.Close() }
+
+// BatchesPage reports that the merged view yields one row per batch: it
+// interleaves committed and staged rows and patches committed rows in place, so
+// it does not decode into a flat page batch.
+func (it *mergedIterator) BatchesPage() bool { return false }
+
+// NextBatch yields one merged row per batch. The merged view interleaves
+// committed and staged rows and patches committed rows in place, so it does not
+// decode into a flat page batch; it is a BatchRowIterator so a batch consumer
+// reads it without an adapter. A batched merged scan is a follow-up.
+func (it *mergedIterator) NextBatch() (*Batch, error) {
+	r, err := it.Next()
+	if err != nil {
+		return nil, err
+	}
+	it.batch.RowIDs = append(it.batch.RowIDs[:0], r.RowID)
+	it.batch.Rows = append(it.batch.Rows[:0], r.Values)
+	return &it.batch, nil
+}

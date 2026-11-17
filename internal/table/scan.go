@@ -38,6 +38,21 @@ type RowIterator interface {
 	Close() error
 }
 
+// BatchRowIterator is a RowIterator that can also yield a whole page's rows at
+// once. The heap page is the natural batch unit: the decode loop already walks
+// one page at a time, so a batch consumer pays one call per page instead of one
+// per row. The returned batch is owned by the iterator and is valid only until
+// the next call; a consumer that retains a row must copy it.
+type BatchRowIterator interface {
+	RowIterator
+	NextBatch() (*Batch, error)
+	// BatchesPage reports whether NextBatch yields a whole page at once. A
+	// composite-column table or a merged workspace view yields one row per call
+	// and reports false, so a batch consumer can skip the batch path when it
+	// would only add overhead.
+	BatchesPage() bool
+}
+
 // Scan returns an iterator over the table's rows. Physical tables iterate their
 // heap chain through the buffer pool, holding the table read lock for the
 // scan's lifetime and reading each page in place from its pinned frame; the
@@ -96,8 +111,9 @@ func (t *Table) scanLocked() (RowIterator, error) {
 
 // sliceIterator iterates the in-memory rows of a virtual table.
 type sliceIterator struct {
-	rows [][]any
-	idx  int
+	rows  [][]any
+	idx   int
+	batch Batch
 }
 
 // Next returns the next virtual row, or io.EOF when exhausted. Virtual rows
@@ -110,6 +126,28 @@ func (s *sliceIterator) Next() (Row, error) {
 	s.idx++
 	return Row{RowID: page.NewRowID(0, uint16(s.idx)), Values: row}, nil
 }
+
+// NextBatch returns the remaining virtual rows as one batch, or io.EOF when the
+// iterator is exhausted. Virtual rows are immutable once built, so the batch
+// references them directly rather than copying.
+func (s *sliceIterator) NextBatch() (*Batch, error) {
+	if s.idx >= len(s.rows) {
+		return nil, io.EOF
+	}
+	s.batch.RowIDs = s.batch.RowIDs[:0]
+	s.batch.Rows = s.batch.Rows[:0]
+	for s.idx < len(s.rows) {
+		row := s.rows[s.idx]
+		s.idx++
+		s.batch.RowIDs = append(s.batch.RowIDs, page.NewRowID(0, uint16(s.idx)))
+		s.batch.Rows = append(s.batch.Rows, row)
+	}
+	return &s.batch, nil
+}
+
+// BatchesPage reports that a virtual scan batches all its remaining rows in one
+// call.
+func (s *sliceIterator) BatchesPage() bool { return true }
 
 // Close releases the iterator; virtual iterators hold no resources.
 func (s *sliceIterator) Close() error { return nil }
@@ -138,6 +176,14 @@ type Cursor struct {
 	leafBuf  []any  // reused leaf-value slice for decodePayload (one per cursor)
 	rowBuf   []any  // reused logical-row slice for a non-composite table (one per cursor)
 	project  []bool // columns to decode; nil decodes every column
+
+	// Batch transport: ncols is the flattened physical column count, flat is the
+	// reusable backing array for a page's decoded rows, and batch wraps them.
+	// NextBatch lays row i at flat[i*ncols:(i+1)*ncols], so a whole page costs one
+	// allocation instead of one per row.
+	ncols int
+	flat  []any
+	batch Batch
 }
 
 // NewCursor returns a cursor over the table's heap chain. The cursor holds
@@ -173,7 +219,8 @@ func (t *Table) newCursorProjected(project []bool) (*Cursor, error) {
 // lock and arranges for its release.
 func (t *Table) newCursorLocked() *Cursor {
 	ids := append([]page.ID(nil), t.heapPageIDs...)
-	return &Cursor{tbl: t, ids: ids, schema: t.rowSchema()}
+	schema := t.rowSchema()
+	return &Cursor{tbl: t, ids: ids, schema: schema, ncols: len(schema.Columns)}
 }
 
 // newCursorWriteLocked is newCursorLocked for a caller that already holds the
@@ -259,6 +306,107 @@ func (c *Cursor) Next() (Row, error) {
 			Values: c.tbl.assembleRow(leafValues, parentNulls),
 		}, nil
 	}
+}
+
+// BatchesPage reports whether NextBatch yields a whole page at once. A table
+// with composite columns reassembles each row into a fresh record, so it yields
+// one row per call and reports false.
+func (c *Cursor) BatchesPage() bool { return c.schema.ParentCount == 0 }
+
+// NextBatch decodes the current heap page's remaining live rows into one
+// reusable batch and returns it, or io.EOF when the chain is exhausted. It is
+// the batch-transport counterpart to Next: a consumer that drains a scan in
+// batches pays one call per page instead of one per row. The returned batch is
+// borrowed — it is valid only until the next NextBatch call.
+//
+// A table with composite columns reassembles each row into freshly allocated
+// records, which do not fit the flat batch buffer, so those scans yield one row
+// per batch (still a BatchRowIterator, just not batched).
+func (c *Cursor) NextBatch() (*Batch, error) {
+	if c.schema.ParentCount != 0 {
+		row, err := c.Next()
+		if err != nil {
+			return nil, err
+		}
+		c.batch.RowIDs = append(c.batch.RowIDs[:0], row.RowID)
+		c.batch.Rows = append(c.batch.Rows[:0], row.Values)
+		return &c.batch, nil
+	}
+	for {
+		if !c.loaded {
+			c.releasePage()
+			if c.idx >= len(c.ids) {
+				c.releaseReadLock()
+				return nil, io.EOF
+			}
+			id := c.ids[c.idx]
+			c.idx++
+			if err := c.loadPage(id); err != nil {
+				return nil, err
+			}
+		}
+		if c.slot >= c.count {
+			c.loaded = false
+			continue
+		}
+		if err := c.decodeBatch(); err != nil {
+			return nil, err
+		}
+		if len(c.batch.RowIDs) == 0 {
+			// Every remaining slot on the page was dead; advance to the next page.
+			c.loaded = false
+			continue
+		}
+		return &c.batch, nil
+	}
+}
+
+// decodeBatch decodes the current page's remaining live slots into the cursor's
+// reusable batch. The rows are laid out in one flat backing array — row i at
+// flat[i*ncols:(i+1)*ncols] — sized once for the whole page, so a page costs one
+// allocation, not one per row. The batch's RowIDs and Rows slices are reused
+// across pages.
+func (c *Cursor) decodeBatch() error {
+	c.batch.RowIDs = c.batch.RowIDs[:0]
+	c.batch.Rows = c.batch.Rows[:0]
+	// The page's slot count is an upper bound on its live rows, so size the flat
+	// buffer once for the whole page instead of growing it per row.
+	c.ensureFlat(int(c.count))
+	for c.slot < c.count {
+		slot := c.slot
+		c.slot++
+		payload, err := c.sp.Get(slot)
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) {
+				continue
+			}
+			return err
+		}
+		i := len(c.batch.RowIDs)
+		// Cap each row at ncols so the rows do not share spare capacity: a
+		// consumer that appends to a borrowed row reallocates instead of silently
+		// writing into the next row's slot in the flat buffer.
+		row := c.flat[i*c.ncols : (i+1)*c.ncols : (i+1)*c.ncols]
+		values, _, err := c.tbl.decodeLeavesProjected(row, payload, c.schema, c.project)
+		if err != nil {
+			return err
+		}
+		c.batch.RowIDs = append(c.batch.RowIDs, page.NewRowID(c.pageID, slot))
+		c.batch.Rows = append(c.batch.Rows, values)
+	}
+	return nil
+}
+
+// ensureFlat grows the cursor's flat batch buffer to hold at least rows rows of
+// ncols values, reusing its backing array when it is large enough. It is called
+// once per page, so a scan of same-sized pages allocates the buffer once.
+func (c *Cursor) ensureFlat(rows int) {
+	need := rows * c.ncols
+	if cap(c.flat) >= need {
+		c.flat = c.flat[:need]
+		return
+	}
+	c.flat = make([]any, need)
 }
 
 // loadPage pins the page's frame and wraps it in place; the frame stays pinned
