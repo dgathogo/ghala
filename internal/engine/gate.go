@@ -112,6 +112,7 @@ func (g *writeGate) acquireRead() (release func()) {
 // contract.
 type gatedPlan struct {
 	exec.Operator
+	batch   exec.BatchOperator
 	once    sync.Once
 	release func()
 }
@@ -128,6 +129,27 @@ func (g *gatedPlan) Next(ctx context.Context) (*exec.Tuple, error) {
 		g.once.Do(g.release)
 	}
 	return tup, err
+}
+
+// NextBatch delegates to the wrapped plan as a batch source, releasing the read
+// gate once the stream is exhausted. The batch source is the wrapped plan when
+// it batches natively, or an adapter that drains it one row at a time.
+func (g *gatedPlan) NextBatch(ctx context.Context) (*exec.Batch, error) {
+	batch, err := g.batch.NextBatch(ctx)
+	if errors.Is(err, io.EOF) {
+		g.once.Do(g.release)
+	}
+	return batch, err
+}
+
+// nativeBatch reports the operator a batch consumer should drain, or nil when
+// the wrapped plan does not batch natively. It returns the gated wrapper itself,
+// so the read gate keeps its release-on-exhaustion semantics.
+func (g *gatedPlan) nativeBatch() exec.BatchOperator {
+	if !exec.BatchesPage(g.Operator) {
+		return nil
+	}
+	return g
 }
 
 // Close delegates to the wrapped plan and releases the read gate exactly once.

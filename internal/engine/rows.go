@@ -17,9 +17,15 @@ const uuidLen = 16
 
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.
 type Rows struct {
-	ctx    context.Context
-	plan   exec.Operator
-	schema []string
+	ctx  context.Context
+	plan exec.Operator
+	// batcher drains the plan in batches when it can and in rows otherwise, so
+	// the driver pays one NextBatch call per page instead of one Next call per
+	// row. batch holds the batch being consumed and batchPos the next row in it.
+	batcher  exec.BatchOperator
+	batch    *exec.Batch
+	batchPos int
+	schema   []string
 	// jsonbCols[i] is true when output column i carries a binary JSONB
 	// payload (a json column); those values materialize as JSON text.
 	jsonbCols map[int]bool
@@ -36,10 +42,31 @@ func NewRowsWithContext(ctx context.Context, plan exec.Operator) *Rows {
 	return &Rows{
 		ctx:       ctx,
 		plan:      plan,
+		batcher:   batchSource(plan),
 		schema:    plan.Schema(),
 		jsonbCols: exec.JSONBColumns(plan),
 		closed:    false,
 	}
+}
+
+// nativeBatchSource is implemented by plan wrappers that can report whether the
+// plan they wrap batches natively.
+type nativeBatchSource interface {
+	nativeBatch() exec.BatchOperator
+}
+
+// batchSource returns the operator Rows should drain in batches, or nil to drain
+// row by row. The batch path only pays off when the plan produces a whole page
+// at once: an operator that merely adapts Next into one-row batches is no faster
+// than draining Next directly, so it is not selected.
+func batchSource(plan exec.Operator) exec.BatchOperator {
+	if nb, ok := plan.(nativeBatchSource); ok {
+		return nb.nativeBatch()
+	}
+	if exec.BatchesPage(plan) {
+		return plan.(exec.BatchOperator)
+	}
+	return nil
 }
 
 // Columns returns the ordered column names produced by the query plan.
@@ -72,12 +99,7 @@ func (r *Rows) Next(dest []driver.Value) error {
 		return err
 	}
 
-	callCtx := context.Background()
-	if r.ctx != nil {
-		callCtx = r.ctx
-	}
-
-	tuple, err := r.plan.Next(callCtx)
+	values, err := r.nextValues()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			_ = r.Close()
@@ -85,13 +107,9 @@ func (r *Rows) Next(dest []driver.Value) error {
 		}
 		return err
 	}
-	if tuple == nil {
-		_ = r.Close()
-		return io.EOF
-	}
 
-	for i := 0; i < len(dest) && i < len(tuple.Values); i++ {
-		val := tuple.Values[i]
+	for i := 0; i < len(dest) && i < len(values); i++ {
+		val := values[i]
 		if cv, ok := val.(*composite.Record); ok {
 			if cv == nil || cv.Null {
 				dest[i] = nil
@@ -136,6 +154,44 @@ func (r *Rows) Next(dest []driver.Value) error {
 	}
 
 	return nil
+}
+
+// nextValues returns the next row's values, draining the plan in batches when it
+// produces a whole page at once and one row at a time otherwise. A batch of N
+// rows replaces N Next calls with one, amortizing the per-row call overhead
+// across a page. The values slice is borrowed and is valid only until the next
+// Next call.
+func (r *Rows) nextValues() ([]any, error) {
+	callCtx := context.Background()
+	if r.ctx != nil {
+		callCtx = r.ctx
+	}
+	if r.batcher == nil {
+		tuple, err := r.plan.Next(callCtx)
+		if err != nil {
+			return nil, err
+		}
+		if tuple == nil {
+			return nil, io.EOF
+		}
+		return tuple.Values, nil
+	}
+	for {
+		if r.batch != nil && r.batchPos < len(r.batch.Rows) {
+			values := r.batch.Rows[r.batchPos]
+			r.batchPos++
+			return values, nil
+		}
+		batch, err := r.batcher.NextBatch(callCtx)
+		if err != nil {
+			return nil, err
+		}
+		if batch == nil || len(batch.Rows) == 0 {
+			return nil, io.EOF
+		}
+		r.batch = batch
+		r.batchPos = 0
+	}
 }
 
 // isJSONBColumn reports whether output column i's declared storage type is

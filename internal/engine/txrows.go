@@ -23,9 +23,10 @@ import (
 // table cannot deadlock against itself.
 type txBoundPlan struct {
 	exec.Operator
-	tx   *Tx
-	once sync.Once
-	err  error // the underlying plan's Close error, captured at termination
+	batch exec.BatchOperator
+	tx    *Tx
+	once  sync.Once
+	err   error // the underlying plan's Close error, captured at termination
 
 	// invalidated marks the stream as closed by invalidation or termination;
 	// Next must fail once it is set, because a closed underlying plan would
@@ -40,7 +41,7 @@ func (t *txBoundPlan) UnwrapOperator() exec.Operator { return t.Operator }
 // bindPlan wraps op in a plan bound to the transaction and registers it as an
 // open read stream.
 func (tx *Tx) bindPlan(op exec.Operator) *txBoundPlan {
-	p := &txBoundPlan{Operator: op, tx: tx}
+	p := &txBoundPlan{Operator: op, batch: exec.AsBatch(op), tx: tx}
 	tx.plansMu.Lock()
 	if tx.openPlans == nil {
 		tx.openPlans = make(map[*txBoundPlan]struct{})
@@ -120,6 +121,30 @@ func (p *txBoundPlan) Next(ctx context.Context) (*exec.Tuple, error) {
 		p.terminate()
 	}
 	return tup, err
+}
+
+// NextBatch delegates to the wrapped plan as a batch source, applying the same
+// invalidation and termination semantics as Next.
+func (p *txBoundPlan) NextBatch(ctx context.Context) (*exec.Batch, error) {
+	if p.invalidated.Load() || p.terminated() {
+		p.terminate()
+		return nil, ErrRowsInvalidated
+	}
+	batch, err := p.batch.NextBatch(ctx)
+	if errors.Is(err, io.EOF) {
+		p.terminate()
+	}
+	return batch, err
+}
+
+// nativeBatch reports the operator a batch consumer should drain, or nil when
+// the wrapped plan does not batch natively. It returns the bound wrapper itself,
+// so invalidation and termination keep their semantics.
+func (p *txBoundPlan) nativeBatch() exec.BatchOperator {
+	if !exec.BatchesPage(p.Operator) {
+		return nil
+	}
+	return p
 }
 
 // Close terminates the stream and returns the underlying plan's Close error.

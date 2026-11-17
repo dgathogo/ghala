@@ -190,7 +190,7 @@ func (db *Database) query(
 			release()
 			return nil, err
 		}
-		return &gatedPlan{Operator: plan, release: release}, nil
+		return &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}, nil
 	}
 
 	if err := plan.Init(ctx); err != nil {
