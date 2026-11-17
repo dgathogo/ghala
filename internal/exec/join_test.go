@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -111,7 +113,7 @@ func TestFullJoin(t *testing.T) {
 }
 
 // A blocking operator downstream of a join (here, sort) must see distinct rows:
-// the join allocates a fresh slice per output row rather than reusing one.
+// the join hands out a borrowed combined row, so the sort copies on retain.
 func TestJoinThenSort(t *testing.T) {
 	cat := newMockCatalog(t)
 	plan := mustPlan(t, `from users | join orders (id == orders.user_id) | sort { id }`, cat, nil, nil)
@@ -362,5 +364,92 @@ func TestJoinAlias(t *testing.T) {
 	}
 	if results[3].Values[0] != int64(4) || results[3].Values[1] != nil {
 		t.Errorf("result 3 (Diana) mismatch: %v", results[3].Values)
+	}
+}
+
+// TestCrossJoinFlatCacheMultiPage pins the join's flat inner cache over an inner
+// table that spans several heap pages. The scan reuses one row buffer, so the
+// join must copy each inner row into the cache as it drains; otherwise every
+// cached row would alias the last one read. It also exercises the exact-row-count
+// pre-size (a table scan's count is known without scanning).
+func TestCrossJoinFlatCacheMultiPage(t *testing.T) {
+	const n = 400
+	users := newSeededTable(t,
+		[]string{"id"},
+		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt}},
+		[][]any{{int64(1)}},
+	)
+	orderRows := make([][]any, n)
+	for i := range orderRows {
+		orderRows[i] = []any{int64(i), "item-" + strconv.Itoa(i)}
+	}
+	orders := newSeededTable(t,
+		[]string{"n", "item"},
+		[]table.ColumnMeta{
+			{Name: "n", TypeID: encoding.TypeInt},
+			{Name: "item", TypeID: encoding.TypeVarchar},
+		},
+		orderRows,
+	)
+	if got := orders.HeapPageCount(); got < 2 {
+		t.Fatalf("inner spans %d heap page(s), want >= 2 to exercise the cache", got)
+	}
+
+	op, err := NewNestedLoopJoinOperator(
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", &prql.Literal{Value: true}, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("new join: %v", err)
+	}
+	rows := collectJoin(t, op)
+	if len(rows) != n {
+		t.Fatalf("rows = %d, want %d", len(rows), n)
+	}
+	// Combined tuple: [users.id, orders.n, orders.item]; every cached row must be
+	// its own values, in inner-scan order.
+	for i, r := range rows {
+		if r[0] != int64(1) || r[1] != int64(i) || r[2] != "item-"+strconv.Itoa(i) {
+			t.Fatalf("row %d = %v, want [1 %d item-%d]", i, r, i, i)
+		}
+	}
+}
+
+// TestExactRowCount pins the sizing companion to estimateRows: a leaf whose size
+// is known without scanning (a table or values scan, and a `take` over one) has an
+// exact count, while a shape that would need a scan reports none, so a join cache
+// is never pre-sized from a loose bound.
+func TestExactRowCount(t *testing.T) {
+	tbl := newSeededTable(t,
+		[]string{"id"},
+		[]table.ColumnMeta{{Name: "id", TypeID: encoding.TypeInt}},
+		[][]any{{int64(1)}, {int64(2)}, {int64(3)}},
+	)
+	scan := NewTableScanOperator("t", tbl)
+	values := &ValuesOperator{rows: [][]prql.Expr{
+		{&prql.Literal{Value: int64(1)}},
+		{&prql.Literal{Value: int64(2)}},
+	}}
+
+	tests := []struct {
+		name   string
+		op     Operator
+		want   int
+		wantOK bool
+	}{
+		{"table scan", scan, 3, true},
+		{"values literal", values, 2, true},
+		{"take over a table scan", NewLimitOperator(scan, 2, 0), 2, true},
+		{"project needs a scan", NewProjectOperator(scan, nil, nil, nil), 0, false},
+		{"nil table scan", NewTableScanOperator("t", nil), 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := exactRowCount(tt.op)
+			if got != tt.want || ok != tt.wantOK {
+				t.Fatalf("exactRowCount = (%d, %v), want (%d, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
 	}
 }

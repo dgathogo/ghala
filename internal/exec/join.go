@@ -25,7 +25,13 @@ type NestedLoopJoinOperator struct {
 	Params []any
 	schema []string
 
-	innerTuples  []*Tuple
+	// innerRows holds one header per cached inner row and innerFlat is their flat
+	// backing store — row i occupies innerFlat[i*width:(i+1)*width] — so the cache
+	// costs one amortized allocation rather than a slice per row. The inner
+	// iterator is drained once and never advanced again, so its borrowed rows
+	// would otherwise be overwritten.
+	innerRows    []Tuple
+	innerFlat    []any
 	matchedInner []bool
 
 	currentOuter        *Tuple
@@ -37,12 +43,12 @@ type NestedLoopJoinOperator struct {
 	emittingUnmatchedInner bool
 	unmatchedCursor        int
 
-	// evalBuf backs the combined tuple the join condition is evaluated against;
-	// it is reused across combinations. A matching row is snapshotted into a
-	// fresh slice so a downstream blocking operator may retain it.
+	// evalBuf backs the combined tuple the join hands out; it is reused across
+	// combinations, so the returned tuple is borrowed. A consumer that retains a
+	// row must Clone it, exactly as the scan's borrowed tuples require.
 	evalBuf []any
-	// combined is the reusable tuple header wrapping evalBuf, so building a
-	// combination allocates only the snapshot the caller retains.
+	// combined is the reusable tuple header wrapping evalBuf, so handing out a
+	// combination allocates nothing.
 	combined Tuple
 
 	// Reusable evaluation context to reduce allocations.
@@ -128,14 +134,25 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 		return err
 	}
 
-	op.innerTuples = nil
+	op.innerRows = op.innerRows[:0]
+	op.innerFlat = op.innerFlat[:0]
 	op.currentOuter = nil
 	op.innerCursor = 0
 	op.matchedCurrentOuter = false
 	op.emittingUnmatchedInner = false
 	op.unmatchedCursor = 0
 
-	// Cache all inner tuples.
+	// Cache the inner rows in one flat buffer, so the whole cache costs one
+	// amortized allocation instead of a []any and a *Tuple per row. A leaf scan's
+	// exact row count sizes the buffer up front so it never grows; otherwise it
+	// grows by append.
+	width := len(op.Inner.Schema())
+	op.innerRows = op.innerRows[:0]
+	op.innerFlat = op.innerFlat[:0]
+	if n, ok := exactRowCount(op.Inner); ok && n > 0 {
+		op.innerRows = make([]Tuple, 0, n)
+		op.innerFlat = make([]any, 0, n*width)
+	}
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
@@ -147,12 +164,18 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		op.innerTuples = append(op.innerTuples, tuple.Clone())
+		op.innerRows = append(op.innerRows, Tuple{RowID: tuple.RowID})
+		op.innerFlat = append(op.innerFlat, tuple.Values...)
+	}
+	// Point each header at its slice of the finished buffer; done after the drain
+	// because appending may have moved it.
+	for i := range op.innerRows {
+		op.innerRows[i].Values = op.innerFlat[i*width : (i+1)*width]
 	}
 
-	// Track which inner tuples matched, so a right or full join can emit the
+	// Track which inner rows matched, so a right or full join can emit the
 	// unmatched ones once the outer side is exhausted.
-	op.matchedInner = make([]bool, len(op.innerTuples))
+	op.matchedInner = reuseBools(op.matchedInner, len(op.innerRows))
 
 	return nil
 }
@@ -166,11 +189,11 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		// Phase 2 (right/full): emit unmatched inner rows once the outer side
 		// is exhausted.
 		if op.emittingUnmatchedInner {
-			for op.unmatchedCursor < len(op.innerTuples) {
+			for op.unmatchedCursor < len(op.innerRows) {
 				i := op.unmatchedCursor
 				op.unmatchedCursor++
 				if !op.matchedInner[i] {
-					return snapshot(op.combine(nil, op.innerTuples[i])), nil
+					return op.combine(nil, &op.innerRows[i]), nil
 				}
 			}
 			return nil, io.EOF
@@ -190,17 +213,19 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			op.currentOuter = outerTup.Clone()
+			// The outer iterator is not advanced while this row drives the inner
+			// loop, so its borrowed tuple stays valid and need not be copied.
+			op.currentOuter = outerTup
 			op.innerCursor = 0
 			op.matchedCurrentOuter = false
 		}
 
-		for op.innerCursor < len(op.innerTuples) {
+		for op.innerCursor < len(op.innerRows) {
 			if err := CheckContext(ctx); err != nil {
 				return nil, err
 			}
 			i := op.innerCursor
-			innerTup := op.innerTuples[i]
+			innerTup := &op.innerRows[i]
 			op.innerCursor++
 
 			combined := op.combine(op.currentOuter, innerTup)
@@ -217,7 +242,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if matched {
 				op.matchedCurrentOuter = true
 				op.matchedInner[i] = true
-				return snapshot(combined), nil
+				return combined, nil
 			}
 		}
 
@@ -225,7 +250,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		if (op.Side == "left" || op.Side == "full") && !op.matchedCurrentOuter {
 			combined := op.combine(op.currentOuter, nil)
 			op.currentOuter = nil
-			return snapshot(combined), nil
+			return combined, nil
 		}
 
 		op.currentOuter = nil
@@ -234,8 +259,9 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 
 // combine builds one output row into the reusable evaluation buffer: the outer
 // values followed by the inner values, with NULLs for a missing side. The
-// returned tuple aliases the buffer and the reusable header, so it must be
-// snapshotted before it is handed to a caller.
+// returned tuple aliases the buffer and the reusable header, so it is borrowed:
+// it is valid only until the next call, and a consumer that retains it must
+// Clone it.
 func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	return combineJoinRows(
 		&op.evalBuf,
@@ -247,11 +273,22 @@ func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	)
 }
 
+// reuseBools returns a zeroed bool slice of length n, reusing buf's backing array
+// when it is large enough so a repeated Init does not reallocate.
+func reuseBools(buf []bool, n int) []bool {
+	if cap(buf) < n {
+		return make([]bool, n)
+	}
+	buf = buf[:n]
+	clear(buf)
+	return buf
+}
+
 // combineJoinRows writes the outer values followed by the inner values into buf,
 // NULL-filling whichever side is nil, and returns hdr aliasing the buffer's
-// slice. It is shared by the nested-loop and hash joins so both produce the same
-// combined row. The result is reused across calls, so a caller that retains it
-// must snapshot it first.
+// slice. It is shared by the nested-loop, hash, and index joins so all three
+// produce the same combined row. The result is reused across calls, so a caller
+// that retains it must Clone it first.
 func combineJoinRows(buf *[]any, hdr, outer, inner *Tuple, outerLen, innerLen int) *Tuple {
 	total := outerLen + innerLen
 	if cap(*buf) < total {
@@ -277,16 +314,9 @@ func combineJoinRows(buf *[]any, hdr, outer, inner *Tuple, outerLen, innerLen in
 	return hdr
 }
 
-// snapshot copies a combined tuple into a fresh slice, so the caller owns it
-// and a downstream blocking operator (such as sort) may retain it.
-func snapshot(t *Tuple) *Tuple {
-	vals := make([]any, len(t.Values))
-	copy(vals, t.Values)
-	return &Tuple{RowID: t.RowID, Values: vals}
-}
-
 func (op *NestedLoopJoinOperator) Close() error {
-	op.innerTuples = nil
+	op.innerRows = nil
+	op.innerFlat = nil
 	op.matchedInner = nil
 	op.currentOuter = nil
 	op.evalBuf = nil

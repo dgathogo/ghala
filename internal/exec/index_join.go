@@ -200,7 +200,9 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			op.currentOuter = outerTup.Clone()
+			// The outer iterator is not advanced while this row drives the probe, so
+			// its borrowed tuple stays valid and need not be copied.
+			op.currentOuter = outerTup
 			op.matched = false
 			op.cursor = 0
 			if err := op.probe(ctx); err != nil {
@@ -245,14 +247,14 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				}
 			}
 			op.matched = true
-			return snapshot(combined), nil
+			return combined, nil
 		}
 
 		// No (further) inner match for this outer tuple.
 		if op.Side == "left" && !op.matched {
 			combined := op.combine(op.currentOuter, nil)
 			op.currentOuter = nil
-			return snapshot(combined), nil
+			return combined, nil
 		}
 		op.currentOuter = nil
 	}
@@ -323,8 +325,9 @@ func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool,
 }
 
 // combine builds one output row into the reusable buffer: the outer values
-// followed by the inner values, with NULLs for a missing inner side. The result
-// must be snapshotted before it is handed to a caller.
+// followed by the inner values, with NULLs for a missing inner side. The
+// returned tuple is borrowed: it is valid only until the next call, and a
+// consumer that retains it must Clone it.
 func (op *IndexJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	return combineJoinRows(&op.evalBuf, &op.combined, outer, inner, op.outerWidth, op.innerWidth)
 }

@@ -58,13 +58,17 @@ type HashJoinOperator struct {
 	buildIsOuter bool
 
 	// buckets maps a join key to the indices of the build tuples carrying it. A
-	// NULL-keyed build row is stored in buildTuples (so a left, right, or full
+	// NULL-keyed build row is stored in buildRows (so a left, right, or full
 	// join can emit it) but never bucketed, since a NULL key never matches.
 	buckets map[string][]int
 
-	// buildTuples caches the build side's rows; matchedBuild marks the ones a
-	// probe row matched, so a preserved build side can emit its unmatched rows.
-	buildTuples  []*Tuple
+	// buildRows holds one header per cached build row and buildFlat is their flat
+	// backing store — row i occupies buildFlat[i*width:(i+1)*width] — so the cache
+	// costs one amortized allocation rather than a slice per row. matchedBuild
+	// marks the rows a probe row matched, so a preserved build side can emit the
+	// unmatched ones.
+	buildRows    []Tuple
+	buildFlat    []any
 	matchedBuild []bool
 
 	currentProbe        *Tuple
@@ -82,7 +86,8 @@ type HashJoinOperator struct {
 	keyBuf []byte
 
 	// evalBuf and combined back the combined output row, reused across emitted
-	// pairs; a result is snapshotted before it is handed to the caller.
+	// pairs, so the handed-out row is borrowed: a consumer that retains it must
+	// Clone it.
 	evalBuf  []any
 	combined Tuple
 	// evalCtx evaluates the residual against a combined row.
@@ -167,7 +172,8 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	}
 
 	op.evalCtx = EvalContext{Params: op.Params}
-	op.buildTuples = op.buildTuples[:0]
+	op.buildRows = op.buildRows[:0]
+	op.buildFlat = op.buildFlat[:0]
 	op.buckets = make(map[string][]int)
 	op.currentProbe = nil
 	op.currentBucket = nil
@@ -178,6 +184,13 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 
 	var keyBuf []byte
 	build := op.buildSide()
+	// A leaf scan's exact row count sizes the flat cache up front so it never
+	// grows; otherwise it grows by append.
+	width := len(build.Schema())
+	if n, ok := exactRowCount(build); ok && n > 0 {
+		op.buildRows = make([]Tuple, 0, n)
+		op.buildFlat = make([]any, 0, n*width)
+	}
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
@@ -189,18 +202,23 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		cloned := tuple.Clone()
-		idx := len(op.buildTuples)
-		op.buildTuples = append(op.buildTuples, cloned)
+		idx := len(op.buildRows)
+		op.buildRows = append(op.buildRows, Tuple{RowID: tuple.RowID})
+		op.buildFlat = append(op.buildFlat, tuple.Values...)
 		var ok bool
-		keyBuf, ok = appendJoinKeys(keyBuf[:0], cloned.Values, op.keys, !op.buildIsOuter)
+		keyBuf, ok = appendJoinKeys(keyBuf[:0], tuple.Values, op.keys, !op.buildIsOuter)
 		if !ok {
 			continue
 		}
 		key := string(keyBuf)
 		op.buckets[key] = append(op.buckets[key], idx)
 	}
-	op.matchedBuild = make([]bool, len(op.buildTuples))
+	// Point each header at its slice of the finished buffer; done after the drain
+	// because appending may have moved it.
+	for i := range op.buildRows {
+		op.buildRows[i].Values = op.buildFlat[i*width : (i+1)*width]
+	}
+	op.matchedBuild = reuseBools(op.matchedBuild, len(op.buildRows))
 	return nil
 }
 
@@ -213,11 +231,11 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		// Phase 2: emit the preserved build side's unmatched rows once the probe
 		// side is exhausted.
 		if op.emittingUnmatchedBuild {
-			for op.unmatchedCursor < len(op.buildTuples) {
+			for op.unmatchedCursor < len(op.buildRows) {
 				i := op.unmatchedCursor
 				op.unmatchedCursor++
 				if !op.matchedBuild[i] {
-					return snapshot(op.combineUnmatchedBuild(op.buildTuples[i])), nil
+					return op.combineUnmatchedBuild(&op.buildRows[i]), nil
 				}
 			}
 			return nil, io.EOF
@@ -237,7 +255,9 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if err != nil {
 				return nil, err
 			}
-			op.currentProbe = probeTup.Clone()
+			// The probe side is not advanced while this row drives the bucket walk,
+			// so its borrowed tuple stays valid and need not be copied.
+			op.currentProbe = probeTup
 			op.matchedCurrentProbe = false
 			op.bucketCursor = 0
 			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentProbe.Values, op.keys, op.buildIsOuter)
@@ -255,7 +275,7 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 			i := op.currentBucket[op.bucketCursor]
 			op.bucketCursor++
-			combined := op.combinePair(op.currentProbe, op.buildTuples[i])
+			combined := op.combinePair(op.currentProbe, &op.buildRows[i])
 			if op.residual != nil {
 				op.evalCtx.Tuple = combined
 				res, err := Eval(op.residual, &op.evalCtx)
@@ -268,14 +288,14 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 			op.matchedCurrentProbe = true
 			op.matchedBuild[i] = true
-			return snapshot(combined), nil
+			return combined, nil
 		}
 
 		// No (further) build match for this probe tuple.
 		if op.probePreserved() && !op.matchedCurrentProbe {
 			combined := op.combineUnmatchedProbe(op.currentProbe)
 			op.currentProbe = nil
-			return snapshot(combined), nil
+			return combined, nil
 		}
 
 		op.currentProbe = nil
@@ -359,8 +379,9 @@ func chooseBuildSide(outer, inner Operator) bool {
 }
 
 // combine builds one output row into the reusable buffer: the outer values
-// followed by the inner values, with NULLs for a missing side. The result must
-// be snapshotted before it is handed to a caller.
+// followed by the inner values, with NULLs for a missing side. The returned
+// tuple is borrowed: it is valid only until the next call, and a consumer that
+// retains it must Clone it.
 func (op *HashJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	return combineJoinRows(
 		&op.evalBuf,
@@ -373,7 +394,8 @@ func (op *HashJoinOperator) combine(outer, inner *Tuple) *Tuple {
 }
 
 func (op *HashJoinOperator) Close() error {
-	op.buildTuples = nil
+	op.buildRows = nil
+	op.buildFlat = nil
 	op.matchedBuild = nil
 	op.buckets = nil
 	op.currentProbe = nil

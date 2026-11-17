@@ -73,6 +73,35 @@ func estimateRows(op Operator) (int, bool) {
 	}
 }
 
+// exactRowCount reports op's output row count when it can be known exactly
+// without scanning — a leaf whose size is materialized (a table or values scan)
+// or a `take` over one. It is the sizing companion to estimateRows: a join cache
+// pre-sized from an exact count allocates once and never grows, whereas sizing
+// from estimateRows could over-allocate badly when the inner is a selective
+// filter (whose bound is its child's row count, not its own output).
+func exactRowCount(op Operator) (int, bool) {
+	switch o := op.(type) {
+	case *TableScanOperator:
+		if o.table == nil {
+			return 0, false
+		}
+		return o.table.RowCount(), true
+	case *ValuesOperator:
+		return len(o.rows), true
+	case *LimitOperator:
+		rows, ok := exactRowCount(o.Child)
+		if !ok {
+			return 0, false
+		}
+		if o.Limit >= 0 {
+			rows = min(rows, int(o.Offset+o.Limit))
+		}
+		return rows, true
+	default:
+		return 0, false
+	}
+}
+
 // estimateJoinRows bounds a join's output by the product of its inputs' bounds —
 // a join can emit no more than the cross product (excluding an outer join's
 // NULL-extended rows, which are already within the outer or inner bound).
