@@ -68,6 +68,9 @@ type IndexJoinOperator struct {
 	matched      bool
 
 	probeVals []any
+	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
+	// that returns many candidates allocates one slice, not one per candidate.
+	decodeBuf []any
 	evalBuf   []any
 	combined  Tuple
 	evalCtx   EvalContext
@@ -217,10 +220,11 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			rowID := op.candidates[op.cursor]
 			op.cursor++
 
-			values, err := op.view.RowAtProjected(rowID, op.project)
+			values, err := op.view.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
 			if err != nil {
 				continue // stale entry; the tree and heap are kept in sync by DML
 			}
+			op.decodeBuf = values
 			// The index can over-return: a composite leading-prefix probe widens
 			// the range, and a staged overlay row's key may have moved. Re-verify
 			// every key column, not just the leading one.
@@ -336,6 +340,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
 	op.probeVals = nil
+	op.decodeBuf = nil
 	op.evalBuf = nil
 	op.combined = Tuple{}
 	return op.Outer.Close()
