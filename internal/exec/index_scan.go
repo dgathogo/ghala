@@ -45,6 +45,10 @@ type IndexScanOperator struct {
 	iter   table.RowIterator
 	cursor int
 	tuple  Tuple
+	// decodeBuf is the reusable buffer a candidate row decodes into, so a scan
+	// over many candidates allocates one slice, not one per row. The rows it
+	// backs are borrowed: valid only until the next Next call.
+	decodeBuf []any
 }
 
 // NewIndexScanOperator creates an IndexScanOperator for a resolved column
@@ -191,7 +195,7 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 	}
 
 	low, high, lowIncl, highIncl := op.probeBounds(key)
-	rowIDs, err := tree.LookupRange(low, high, lowIncl, highIncl)
+	rowIDs, err := tree.LookupRangeInto(op.rowIDs[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return true, err
 	}
@@ -355,10 +359,11 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, rerr := op.table.RowAtProjected(rowID, op.Project)
+		row, rerr := op.table.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
+		op.decodeBuf = row
 		op.tuple.RowID = rowID
 		op.tuple.Values = row
 		val, verr := resolveColumnRef(op.Ref, &op.tuple)
@@ -402,6 +407,7 @@ func (op *IndexScanOperator) nextFromScan(ctx context.Context) (*Tuple, error) {
 func (op *IndexScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
+	op.decodeBuf = nil
 	return nil
 }
 

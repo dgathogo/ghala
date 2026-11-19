@@ -31,6 +31,26 @@ func (v *countingView) RowAtProjected(id page.RowID, project []bool) ([]any, err
 	return v.View.RowAtProjected(id, project)
 }
 
+func (v *countingView) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+	v.rowAtCalls++
+	return v.View.RowAtProjectedInto(dst, id, project)
+}
+
+// bufReuseView records the slice each buffer-reusing decode returns, so a test
+// can pin that the index scan decodes successive rows into one reused buffer
+// instead of allocating a slice per row. It overrides only RowAtProjectedInto;
+// a scan that still calls RowAtProjected leaves outs empty.
+type bufReuseView struct {
+	table.View
+	outs [][]any
+}
+
+func (v *bufReuseView) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+	out, err := v.View.RowAtProjectedInto(dst, id, project)
+	v.outs = append(v.outs, out)
+	return out, err
+}
+
 // Contract: an index scan decodes only the columns its projection selects. The
 // indexed column stays selected because the scan re-verifies the predicate
 // against it; every other unselected column is nil.
@@ -75,6 +95,62 @@ func TestIndexScan_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
 	}
 	if tup.Values[1] != nil || tup.Values[2] != nil {
 		t.Fatalf("unselected columns decoded: %v", tup.Values)
+	}
+}
+
+// Contract: the index scan decodes each candidate into one reused buffer, so a
+// scan over N rows allocates one decode slice, not N. The rows it hands out are
+// borrowed, exactly as the fallback scan's rows are.
+func TestIndexScan_ReusesDecodeBuffer(t *testing.T) {
+	const rows = 50
+	tbl := newTestTable(t,
+		[]string{"n"},
+		[]table.ColumnMeta{{Name: "n", TypeID: encoding.TypeInt}},
+	)
+	var nextID uint32 = 100
+	tbl.RegisterIndex(
+		table.IndexMeta{Name: "idx_n", Columns: []string{"n"}, IsUnique: false},
+		index.NewTree(nextID, func() (uint32, error) {
+			nextID++
+			return nextID, nil
+		}),
+	)
+	seed := make([][]any, rows)
+	for i := range seed {
+		seed[i] = []any{int64(1)}
+	}
+	if _, _, _, err := tbl.InsertRows(seed, nil); err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+
+	view := &bufReuseView{View: tbl}
+	op := NewIndexScanOperator(
+		"t", "idx_n",
+		&prql.ColumnRef{Index: 0, Name: "n", Type: prql.TypeInt},
+		token.TokenEq, int64(1), view,
+	)
+	op.Project = []bool{true}
+	if err := op.Init(context.Background()); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer func() { _ = op.Close() }()
+
+	for {
+		_, err := op.Next(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next failed: %v", err)
+		}
+	}
+	if len(view.outs) != rows {
+		t.Fatalf("decoded %d rows, want %d", len(view.outs), rows)
+	}
+	for i := 1; i < len(view.outs); i++ {
+		if &view.outs[i][0] != &view.outs[i-1][0] {
+			t.Fatalf("row %d decoded into a fresh buffer; the scan must reuse one", i)
+		}
 	}
 }
 
