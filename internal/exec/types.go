@@ -123,8 +123,14 @@ func CheckContext(ctx context.Context) error {
 	if ctx == nil {
 		return nil
 	}
+	// A context whose Done channel is nil is never canceled, so skip the select
+	// (which the runtime compiles to a non-blocking receive) on the hot path.
+	done := ctx.Done()
+	if done == nil {
+		return nil
+	}
 	select {
-	case <-ctx.Done():
+	case <-done:
 		return ctx.Err()
 	default:
 		return nil
