@@ -88,18 +88,32 @@ func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
 	return sp, nil
 }
 
-// WrapSlottedPage validates and wraps an existing PageSize-byte buffer as a SlottedPage with zero allocations.
+// WrapSlottedPage validates and wraps an existing PageSize-byte buffer as a
+// SlottedPage. The wrapper is returned by pointer, so it is heap-allocated; a
+// caller that wraps a page and discards the wrapper (a row decode) can use
+// WrapSlottedPageValue to keep it on the stack instead.
 func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
+	sp, err := WrapSlottedPageValue(buf)
+	if err != nil {
+		return nil, err
+	}
+	return &sp, nil
+}
+
+// WrapSlottedPageValue is WrapSlottedPage returning the wrapper by value, so a
+// caller that does not let it escape avoids the heap allocation the pointer form
+// pays on every call. It validates the buffer exactly as WrapSlottedPage does.
+func WrapSlottedPageValue(buf []byte) (SlottedPage, error) {
 	if len(buf) < PageSize {
-		return nil, ErrInvalidPageSize
+		return SlottedPage{}, ErrInvalidPageSize
 	}
 
-	sp := &SlottedPage{data: buf[:PageSize]}
+	sp := SlottedPage{data: buf[:PageSize]}
 
 	pageType := sp.PageType()
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
 		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow {
-		return nil, ErrInvalidPageType
+		return SlottedPage{}, ErrInvalidPageType
 	}
 
 	slotCount := sp.SlotCount()
@@ -107,7 +121,7 @@ func WrapSlottedPage(buf []byte) (*SlottedPage, error) {
 
 	slotDirEnd := uint16(SlottedHeaderSize) + slotCount*uint16(SlotSize)
 	if slotDirEnd > freeSpacePtr || freeSpacePtr > PageSize {
-		return nil, ErrCorruptedPage
+		return SlottedPage{}, ErrCorruptedPage
 	}
 
 	return sp, nil

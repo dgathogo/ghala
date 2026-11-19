@@ -448,6 +448,40 @@ func TestSlottedPage_ValidationErrors(t *testing.T) {
 	})
 }
 
+// TestWrapSlottedPageValue_MatchesPointerForm pins that the value-returning
+// wrapper validates a buffer exactly as the pointer form does, so a caller can
+// use it on the hot decode path without changing behavior.
+func TestWrapSlottedPageValue_MatchesPointerForm(t *testing.T) {
+	valid := make([]byte, PageSize)
+	if _, err := InitSlottedPage(valid, PageTypeHeap); err != nil {
+		t.Fatalf("InitSlottedPage: %v", err)
+	}
+	if _, err := WrapSlottedPageValue(valid); err != nil {
+		t.Fatalf("valid page: WrapSlottedPageValue: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		buf  []byte
+		want error
+	}{
+		{"short buffer", make([]byte, PageSize-1), ErrInvalidPageSize},
+		{"invalid page type", make([]byte, PageSize), ErrInvalidPageType},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ptrErr := WrapSlottedPage(tc.buf)
+			_, valErr := WrapSlottedPageValue(tc.buf)
+			if !errors.Is(ptrErr, tc.want) {
+				t.Fatalf("WrapSlottedPage err = %v, want %v", ptrErr, tc.want)
+			}
+			if !errors.Is(valErr, tc.want) {
+				t.Fatalf("WrapSlottedPageValue err = %v, want %v", valErr, tc.want)
+			}
+		})
+	}
+}
+
 func TestSlottedPage_EncodeDecode(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
 	_, _ = sp.Insert([]byte("item 1"))
