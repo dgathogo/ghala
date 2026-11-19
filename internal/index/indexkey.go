@@ -40,111 +40,118 @@ var ErrUnsupportedIndexType = errors.New("unsupported index key type")
 //   - jsonb:      raw bytes
 //   - blob:       raw bytes
 func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
+	return EncodeIndexKeyInto(nil, meta, val)
+}
+
+// EncodeIndexKeyInto is EncodeIndexKey appending the encoded key to dst, so a
+// caller that encodes many keys reuses one buffer instead of allocating per key.
+// The returned slice may alias dst; the caller must not retain it past the next
+// call. A NULL value returns dst unchanged with ok=false.
+func EncodeIndexKeyInto(dst []byte, meta KeyMeta, val any) ([]byte, bool, error) {
 	if val == nil {
-		return nil, false, nil
+		return dst, false, nil
 	}
 
 	switch meta.TypeID {
 	case encoding.TypeInt:
 		n, ok := toInt64(val)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: int key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: int key from %T", ErrUnsupportedIndexType, val)
 		}
-		key := make([]byte, 8)
-		EncodeInt64KeyBytes(key, n)
-		return key, true, nil
+		return appendInt64Key(dst, n), true, nil
 
 	case encoding.TypeDouble:
 		f, ok := toFloat64(val)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: double key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: double key from %T", ErrUnsupportedIndexType, val)
 		}
-		key := make([]byte, 8)
-		if err := EncodeDoubleKeyBytes(key, f); err != nil {
-			return nil, false, err
+		start := len(dst)
+		dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
+		if err := EncodeDoubleKeyBytes(dst[start:], f); err != nil {
+			return dst[:start], false, err
 		}
-		return key, true, nil
+		return dst, true, nil
 
 	case encoding.TypeVarchar:
 		s, ok := val.(string)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: varchar key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: varchar key from %T", ErrUnsupportedIndexType, val)
 		}
-		return []byte(s), true, nil
+		return append(dst, s...), true, nil
 
 	case encoding.TypeBoolean:
 		b, ok := val.(bool)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: bool key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: bool key from %T", ErrUnsupportedIndexType, val)
 		}
 		if b {
-			return []byte{0x01}, true, nil
+			return append(dst, 0x01), true, nil
 		}
-		return []byte{0x00}, true, nil
+		return append(dst, 0x00), true, nil
 
 	case encoding.TypeUUID:
 		u, ok := val.(encoding.UUID)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: uuid key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: uuid key from %T", ErrUnsupportedIndexType, val)
 		}
-		return append([]byte(nil), u[:]...), true, nil
+		return append(dst, u[:]...), true, nil
 
 	case encoding.TypeTimestampTZ:
 		ts, ok := asTimestampKey(val)
 		if !ok {
-			return nil, false, fmt.Errorf(
+			return dst, false, fmt.Errorf(
 				"%w: timestamp key from %T",
 				ErrUnsupportedIndexType,
 				val,
 			)
 		}
-		key := make([]byte, 8)
-		EncodeInt64KeyBytes(key, ts.Nanos)
-		return key, true, nil
+		return appendInt64Key(dst, ts.Nanos), true, nil
 
 	case encoding.TypeDate:
 		d, ok := asDateKey(val)
 		if !ok {
-			return nil, false, fmt.Errorf(
+			return dst, false, fmt.Errorf(
 				"%w: date key from %T",
 				ErrUnsupportedIndexType,
 				val,
 			)
 		}
-		key := make([]byte, 4)
-		if err := EncodeDateKeyBytes(key, d.Days); err != nil {
-			return nil, false, err
+		start := len(dst)
+		dst = append(dst, 0, 0, 0, 0)
+		if err := EncodeDateKeyBytes(dst[start:], d.Days); err != nil {
+			return dst[:start], false, err
 		}
-		return key, true, nil
+		return dst, true, nil
 
 	case encoding.TypeTime:
 		tod, ok := asTimeOfDayKey(val)
 		if !ok {
-			return nil, false, fmt.Errorf(
+			return dst, false, fmt.Errorf(
 				"%w: time key from %T",
 				ErrUnsupportedIndexType,
 				val,
 			)
 		}
-		key := make([]byte, 8)
-		if err := EncodeTimeOfDayKeyBytes(key, tod.Nanos); err != nil {
-			return nil, false, err
+		start := len(dst)
+		dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
+		if err := EncodeTimeOfDayKeyBytes(dst[start:], tod.Nanos); err != nil {
+			return dst[:start], false, err
 		}
-		return key, true, nil
+		return dst, true, nil
 
 	case encoding.TypeJSONB:
 		b, ok := val.([]byte)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: jsonb key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: jsonb key from %T", ErrUnsupportedIndexType, val)
 		}
-		return append([]byte(nil), b...), true, nil
+		return append(dst, b...), true, nil
 
 	case encoding.TypeBlob:
 		b, ok := val.([]byte)
 		if !ok {
-			return nil, false, fmt.Errorf("%w: blob key from %T", ErrUnsupportedIndexType, val)
+			return dst, false, fmt.Errorf("%w: blob key from %T", ErrUnsupportedIndexType, val)
 		}
-		return append([]byte(nil), b...), true, nil
+		return append(dst, b...), true, nil
 
 	default:
 		// Enum columns: user TypeID at or above encoding.FirstUserTypeID; the
@@ -153,16 +160,25 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 		if meta.TypeID >= encoding.FirstUserTypeID {
 			ev, ok := val.(encoding.EnumValue)
 			if !ok {
-				return nil, false, fmt.Errorf("%w: enum key from %T", ErrUnsupportedIndexType, val)
+				return dst, false, fmt.Errorf("%w: enum key from %T", ErrUnsupportedIndexType, val)
 			}
-			key := make([]byte, 2)
-			if err := EncodeEnumKeyBytes(key, ev.Value); err != nil {
-				return nil, false, err
+			start := len(dst)
+			dst = append(dst, 0, 0)
+			if err := EncodeEnumKeyBytes(dst[start:], ev.Value); err != nil {
+				return dst[:start], false, err
 			}
-			return key, true, nil
+			return dst, true, nil
 		}
-		return nil, false, fmt.Errorf("%w: TypeID %d", ErrUnsupportedIndexType, meta.TypeID)
+		return dst, false, fmt.Errorf("%w: TypeID %d", ErrUnsupportedIndexType, meta.TypeID)
 	}
+}
+
+// appendInt64Key appends an 8-byte sign-flipped big-endian int key to dst.
+func appendInt64Key(dst []byte, n int64) []byte {
+	start := len(dst)
+	dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
+	EncodeInt64KeyBytes(dst[start:], n)
+	return dst
 }
 
 // EncodeCompositeIndexKey encodes a tuple of validated values into one
@@ -176,8 +192,15 @@ func EncodeIndexKey(meta KeyMeta, val any) ([]byte, bool, error) {
 // delegates to EncodeIndexKey so single-column indexes keep their exact
 // existing encoding.
 func EncodeCompositeIndexKey(metas []KeyMeta, vals []any) ([]byte, bool, error) {
+	return EncodeCompositeIndexKeyInto(nil, metas, vals)
+}
+
+// EncodeCompositeIndexKeyInto is EncodeCompositeIndexKey appending the encoded
+// key to dst, so a caller that encodes many keys reuses one buffer. The returned
+// slice may alias dst; the caller must not retain it past the next call.
+func EncodeCompositeIndexKeyInto(dst []byte, metas []KeyMeta, vals []any) ([]byte, bool, error) {
 	if len(metas) == 0 || len(metas) != len(vals) {
-		return nil, false, fmt.Errorf(
+		return dst, false, fmt.Errorf(
 			"%w: %d key metas for %d values",
 			ErrUnsupportedIndexType,
 			len(metas),
@@ -185,20 +208,21 @@ func EncodeCompositeIndexKey(metas []KeyMeta, vals []any) ([]byte, bool, error) 
 		)
 	}
 	if len(metas) == 1 {
-		return EncodeIndexKey(metas[0], vals[0])
+		return EncodeIndexKeyInto(dst, metas[0], vals[0])
 	}
-	var key []byte
+	var scratch []byte
 	for i := range metas {
-		part, ok, err := EncodeIndexKey(metas[i], vals[i])
+		part, ok, err := EncodeIndexKeyInto(scratch[:0], metas[i], vals[i])
 		if err != nil {
-			return nil, false, err
+			return dst, false, err
 		}
 		if !ok {
-			return nil, false, nil
+			return dst, false, nil
 		}
-		key = appendEscapedComponent(key, part)
+		scratch = part
+		dst = appendEscapedComponent(dst, part)
 	}
-	return key, true, nil
+	return dst, true, nil
 }
 
 // CompositePrefixBounds returns the half-open key range [lo, hi) covering
@@ -226,26 +250,40 @@ func CompositePrefixBoundsValues(
 	metas []KeyMeta,
 	values []any,
 ) (lo, hi []byte, ok bool, err error) {
+	return CompositePrefixBoundsValuesInto(nil, nil, metas, values)
+}
+
+// CompositePrefixBoundsValuesInto is CompositePrefixBoundsValues writing lo into
+// loDst and hi into hiDst, so a caller that probes repeatedly reuses two
+// buffers. The returned slices may alias the destinations; the caller must not
+// retain them past the next call.
+func CompositePrefixBoundsValuesInto(
+	loDst, hiDst []byte,
+	metas []KeyMeta,
+	values []any,
+) (lo, hi []byte, ok bool, err error) {
 	if len(metas) == 0 || len(metas) != len(values) {
-		return nil, nil, false, fmt.Errorf(
+		return loDst, hiDst, false, fmt.Errorf(
 			"%w: %d key metas for %d values",
 			ErrUnsupportedIndexType,
 			len(metas),
 			len(values),
 		)
 	}
+	lo = loDst[:0]
+	var scratch []byte
 	for i := range metas {
-		part, partOK, encErr := EncodeIndexKey(metas[i], values[i])
+		part, partOK, encErr := EncodeIndexKeyInto(scratch[:0], metas[i], values[i])
 		if encErr != nil {
-			return nil, nil, false, encErr
+			return lo, hiDst, false, encErr
 		}
 		if !partOK {
-			return nil, nil, false, nil
+			return lo, hiDst, false, nil
 		}
+		scratch = part
 		lo = appendEscapedComponent(lo, part)
 	}
-	hi = make([]byte, len(lo))
-	copy(hi, lo)
+	hi = append(hiDst[:0], lo...)
 	hi[len(hi)-1]++ // lo ends with the 0x00 0x00 terminator; bump to 0x00 0x01
 	return lo, hi, true, nil
 }

@@ -26,6 +26,12 @@ func (t *Tree) LookupAll(key []byte) ([]page.RowID, error) {
 // exact marks the single-key degenerate range where the descent target is
 // provably the last leaf that can match, allowing an early forward-stop.
 func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	return t.lookupRangeInto(nil, lo, hi, inclLo, inclHi)
+}
+
+// lookupRangeInto is lookupRange appending to dst, so a caller that probes the
+// same index repeatedly reuses one slice instead of allocating per probe.
+func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
 	start := 0
 	descended := false
@@ -68,9 +74,12 @@ func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 	// With an open upper bound the walk covers every page from start to the end,
 	// so size the result to those pages' entries up front and skip append's
 	// repeated doubling — the dominant allocation in a wide range scan.
-	var out []page.RowID
+	out := dst[:0]
 	if hi == nil && start < len(t.pages) {
-		out = make([]page.RowID, 0, (len(t.pages)-start)*int(t.pages[start].bp.Count()))
+		need := (len(t.pages) - start) * int(t.pages[start].bp.Count())
+		if cap(out) < need {
+			out = make([]page.RowID, 0, need)
+		}
 	}
 	for i := start; i < len(t.pages); i++ {
 		p := t.pages[i].bp
@@ -129,7 +138,14 @@ func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 // hi, bounds inclusive per the flags, in key order. A nil bound is open on
 // that side.
 func (t *Tree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
-	return t.lookupRange(lo, hi, inclLo, inclHi)
+	return t.lookupRangeInto(nil, lo, hi, inclLo, inclHi)
+}
+
+// LookupRangeInto is LookupRange appending to dst, so a caller that probes the
+// same index repeatedly reuses one slice instead of allocating per probe. The
+// returned slice may alias dst; the caller must not retain it past the next call.
+func (t *Tree) LookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	return t.lookupRangeInto(dst, lo, hi, inclLo, inclHi)
 }
 
 // Delete removes one entry per page matching the key. Absent keys are a
