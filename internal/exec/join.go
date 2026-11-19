@@ -25,6 +25,11 @@ type NestedLoopJoinOperator struct {
 	Params []any
 	schema []string
 
+	// outerWidth and innerWidth are the two sides' column counts, cached so
+	// combine does not walk the operator chain for Schema() on every row.
+	outerWidth int
+	innerWidth int
+
 	// innerRows holds one header per cached inner row and innerFlat is their flat
 	// backing store — row i occupies innerFlat[i*width:(i+1)*width] — so the cache
 	// costs one amortized allocation rather than a slice per row. The inner
@@ -109,6 +114,8 @@ func NewNestedLoopJoinOperator(
 		Side:         normalizedSide,
 		Params:       params,
 		schema:       combinedSchema,
+		outerWidth:   len(outerSchema),
+		innerWidth:   len(innerSchema),
 		currentOuter: nil,
 		innerCursor:  0,
 		evalCtx:      &EvalContext{Params: params},
@@ -268,8 +275,8 @@ func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
 		&op.combined,
 		outer,
 		inner,
-		len(op.Outer.Schema()),
-		len(op.Inner.Schema()),
+		op.outerWidth,
+		op.innerWidth,
 	)
 }
 
@@ -295,15 +302,19 @@ func combineJoinRows(buf *[]any, hdr, outer, inner *Tuple, outerLen, innerLen in
 		*buf = make([]any, total)
 	}
 	vals := (*buf)[:total]
-	for i := range vals {
-		vals[i] = nil
-	}
+	// Each present side's copy overwrites its own slots, so only the slots a side
+	// leaves untouched need clearing. A full-width present side — the common case
+	// — leaves none, so the buffer is not rewritten wholesale per row.
+	outerN := 0
 	if outer != nil {
-		copy(vals[:outerLen], outer.Values)
+		outerN = copy(vals[:outerLen], outer.Values)
 	}
+	clear(vals[outerN:outerLen])
+	innerN := 0
 	if inner != nil {
-		copy(vals[outerLen:], inner.Values)
+		innerN = copy(vals[outerLen:], inner.Values)
 	}
+	clear(vals[outerLen+innerN:])
 
 	rowID := page.RowID(0)
 	if outer != nil {

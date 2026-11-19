@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -12,6 +13,33 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
+
+// Contract: combineJoinRows NULL-fills the absent side and never leaks a value
+// from a previous combination into the current row. The clear-skip optimization
+// relies on it: a present side overwrites its own slots, so only the slots a
+// side leaves untouched are cleared.
+func TestCombineJoinRows_NullFillsWithoutStaleLeak(t *testing.T) {
+	outer := &Tuple{RowID: 1, Values: []any{int64(10), int64(11)}}
+	inner := &Tuple{RowID: 2, Values: []any{int64(20)}}
+
+	var buf []any
+	var hdr Tuple
+
+	got := combineJoinRows(&buf, &hdr, outer, inner, 2, 1)
+	if want := []any{int64(10), int64(11), int64(20)}; !reflect.DeepEqual(got.Values, want) {
+		t.Fatalf("both present = %v, want %v", got.Values, want)
+	}
+	// Outer absent: its slots must be nil, not the previous 10, 11.
+	got = combineJoinRows(&buf, &hdr, nil, inner, 2, 1)
+	if want := []any{nil, nil, int64(20)}; !reflect.DeepEqual(got.Values, want) {
+		t.Fatalf("outer absent = %v, want %v (stale leak?)", got.Values, want)
+	}
+	// Inner absent: its slot must be nil, not the previous 20.
+	got = combineJoinRows(&buf, &hdr, outer, nil, 2, 1)
+	if want := []any{int64(10), int64(11), nil}; !reflect.DeepEqual(got.Values, want) {
+		t.Fatalf("inner absent = %v, want %v (stale leak?)", got.Values, want)
+	}
+}
 
 // Tests Nested Loop Joins: INNER, LEFT, RIGHT, FULL, and CROSS execution
 

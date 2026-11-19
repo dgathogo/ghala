@@ -45,6 +45,11 @@ type HashJoinOperator struct {
 	Params     []any
 	schema     []string
 
+	// outerWidth and innerWidth are the two sides' column counts, cached so
+	// combine does not walk the operator chain for Schema() on every row.
+	outerWidth int
+	innerWidth int
+
 	// keys are the cross-side equalities the hash table is built on; residual is
 	// the rest of the condition (nil when the condition is exactly the keys),
 	// evaluated per candidate pair.
@@ -154,6 +159,8 @@ func NewHashJoinOperator(
 		Side:         normalizedSide,
 		Params:       params,
 		schema:       combinedSchema,
+		outerWidth:   outerLen,
+		innerWidth:   innerLen,
 		keys:         keys,
 		residual:     residual,
 		buildIsOuter: chooseBuildSide(outer, inner),
@@ -388,8 +395,8 @@ func (op *HashJoinOperator) combine(outer, inner *Tuple) *Tuple {
 		&op.combined,
 		outer,
 		inner,
-		len(op.Outer.Schema()),
-		len(op.Inner.Schema()),
+		op.outerWidth,
+		op.innerWidth,
 	)
 }
 
