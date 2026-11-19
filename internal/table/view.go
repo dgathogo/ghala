@@ -49,6 +49,11 @@ type View interface {
 	// columns are nil. A nil project, a length mismatch, or a table with
 	// composite columns falls back to RowAt.
 	RowAtProjected(id page.RowID, project []bool) ([]any, error)
+	// RowAtProjectedInto is RowAtProjected decoding into dst when it has capacity,
+	// so a caller that decodes many rows (an index probe) reuses one buffer
+	// instead of allocating a slice per row. The returned slice may alias dst;
+	// the caller must not retain it past the next call. A nil dst allocates.
+	RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error)
 	// RowCount returns the number of live rows.
 	RowCount() int
 	// ResolveIndexedValue resolves the value and leaf metadata an index on

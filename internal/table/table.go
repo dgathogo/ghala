@@ -120,12 +120,16 @@ func (c ColumnMeta) KeyMeta() index.KeyMeta {
 // methods, so no code outside this package can poke table state around the
 // single data path (View) or the sanctioned physical machinery.
 type Table struct {
-	mu          *sync.RWMutex
-	schema      []string
-	columnMeta  []ColumnMeta
-	indexes     []IndexMeta
-	rootPageID  uint32
-	heapPageIDs []page.ID
+	mu         *sync.RWMutex
+	schema     []string
+	columnMeta []ColumnMeta
+	// rowSchemaCache is the flattened physical decode schema derived from
+	// columnMeta. It is rebuilt whenever columnMeta changes, so rowSchema() reads
+	// a precomputed value instead of rebuilding the schema on every row decode.
+	rowSchemaCache encoding.RowSchema
+	indexes        []IndexMeta
+	rootPageID     uint32
+	heapPageIDs    []page.ID
 	// overflowPageIDs tracks the pages backing large rows' overflow chains. It is
 	// appended on allocation and rebuilt on restore; stale entries (from a
 	// deleted or rewritten row) are harmless — they are flushed and treated as
@@ -160,12 +164,14 @@ func NewTable(schema []string) *Table {
 
 // NewTableWithMeta creates an initialized Table instance with column metadata.
 func NewTableWithMeta(schema []string, meta []ColumnMeta) *Table {
-	return &Table{
+	t := &Table{
 		mu:         new(sync.RWMutex),
 		schema:     schema,
 		columnMeta: meta,
 		indexTrees: make(map[string]*index.Tree),
 	}
+	t.rebuildRowSchema()
+	return t
 }
 
 // NewVirtualTable creates a synthetic, non-durable table whose rows are held in
@@ -284,7 +290,10 @@ func (t *Table) SetRootPageID(id uint32) { t.rootPageID = id }
 
 // SetColumnMeta replaces the table's column metadata, used when constructing
 // virtual tables whose metadata is derived after the rows are known.
-func (t *Table) SetColumnMeta(meta []ColumnMeta) { t.columnMeta = meta }
+func (t *Table) SetColumnMeta(meta []ColumnMeta) {
+	t.columnMeta = meta
+	t.rebuildRowSchema()
+}
 
 // DropColumn removes a column from the table's schema and metadata by name. It
 // is used after a catalog drop; the caller must ensure no row still carries the
@@ -296,6 +305,7 @@ func (t *Table) DropColumn(name string) {
 		if strings.EqualFold(n, name) {
 			t.schema = append(t.schema[:i], t.schema[i+1:]...)
 			t.columnMeta = append(t.columnMeta[:i], t.columnMeta[i+1:]...)
+			t.rebuildRowSchema()
 			return
 		}
 	}
@@ -309,6 +319,7 @@ func (t *Table) AddColumn(meta ColumnMeta) {
 	defer t.mu.Unlock()
 	t.schema = append(t.schema, meta.Name)
 	t.columnMeta = append(t.columnMeta, meta)
+	t.rebuildRowSchema()
 }
 
 // RenameColumn renames a column in the live schema and in every index's column
@@ -323,6 +334,7 @@ func (t *Table) RenameColumn(name, newName string) {
 			if i < len(t.columnMeta) {
 				t.columnMeta[i].Name = newName
 			}
+			t.rebuildRowSchema()
 			break
 		}
 	}

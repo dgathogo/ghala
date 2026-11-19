@@ -96,8 +96,20 @@ func (w *workspaceView) RowAt(id page.RowID) ([]any, error) {
 // RowAtProjected decodes the merged row at the given RowID, materializing only
 // the selected columns. A projection the view cannot apply falls back to RowAt.
 func (w *workspaceView) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
+	return w.RowAtProjectedInto(nil, id, project)
+}
+
+// RowAtProjectedInto is RowAtProjected decoding into dst when it has capacity, so
+// a caller that decodes many rows (an index probe) reuses one buffer instead of
+// allocating a slice per row. The returned slice may alias dst; the caller must
+// not retain it past the next call. A nil dst allocates.
+func (w *workspaceView) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
 	if !projectable(project, w.tw.base.ColumnMeta()) {
-		return w.RowAt(id)
+		row, err := w.RowAt(id)
+		if err != nil {
+			return nil, err
+		}
+		return append(dst[:0], row...), nil
 	}
 	if id.Flags() != 0 {
 		s, ok := w.tw.tentative[id]
@@ -106,17 +118,17 @@ func (w *workspaceView) RowAtProjected(id page.RowID, project []bool) ([]any, er
 		}
 		// Copy first: projectRow nils columns in place and s.vals is handed to
 		// Apply verbatim at commit.
-		return projectRow(append([]any(nil), s.vals...), project), nil
+		return projectRow(append(dst[:0], s.vals...), project), nil
 	}
 	if w.tw.hidden(id) {
 		return nil, page.ErrSlotDeleted
 	}
-	row, err := w.tw.base.RowAtProjected(id, project)
+	row, err := w.tw.base.RowAtProjectedInto(dst, id, project)
 	if err != nil {
 		return nil, err
 	}
 	if cells, ok := w.tw.patches[id]; ok {
-		row = applyCellUpdates(w.tw.base.ColumnMeta(), row, cells)
+		row = applyCellUpdatesInto(dst, w.tw.base.ColumnMeta(), row, cells)
 	}
 	return row, nil
 }

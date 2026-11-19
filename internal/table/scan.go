@@ -515,17 +515,29 @@ func (t *Table) RowAt(id page.RowID) ([]any, error) {
 // nil. A nil project, a length mismatch, or a table with composite columns falls
 // back to RowAt. The read lock is taken internally; callers never lock.
 func (t *Table) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
+	return t.RowAtProjectedInto(nil, id, project)
+}
+
+// RowAtProjectedInto is RowAtProjected decoding into dst when it has capacity, so
+// a caller that decodes many rows (an index probe) reuses one buffer instead of
+// allocating a slice per row. The returned slice may alias dst; the caller must
+// not retain it past the next call. A nil dst allocates.
+func (t *Table) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
 	if !projectable(project, t.columnMeta) {
-		return t.RowAt(id)
+		row, err := t.RowAt(id)
+		if err != nil {
+			return nil, err
+		}
+		return append(dst[:0], row...), nil
 	}
 	t.ReadLock()
 	defer t.ReadUnlock()
-	return t.rowAtProjectedLocked(id, project)
+	return t.rowAtProjectedLockedInto(dst, id, project)
 }
 
-// rowAtProjectedLocked is RowAtProjected without acquiring the table lock; the
-// caller must hold at least a read lock.
-func (t *Table) rowAtProjectedLocked(id page.RowID, project []bool) ([]any, error) {
+// rowAtProjectedLockedInto is RowAtProjectedInto without acquiring the table
+// lock; the caller must hold at least a read lock.
+func (t *Table) rowAtProjectedLockedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
 	if t.virtual {
 		slot := int(id.SlotIndex())
 		if slot < 1 || slot > len(t.virtualRows) {
@@ -546,7 +558,7 @@ func (t *Table) rowAtProjectedLocked(id page.RowID, project []bool) ([]any, erro
 	}
 	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
 
-	sp, err := page.WrapSlottedPage(f.Data())
+	sp, err := page.WrapSlottedPageValue(f.Data())
 	if err != nil {
 		return nil, err
 	}
@@ -554,18 +566,20 @@ func (t *Table) rowAtProjectedLocked(id page.RowID, project []bool) ([]any, erro
 	if err != nil {
 		return nil, err
 	}
-	return t.decodePayloadProjected(payload, t.rowSchema(), project)
+	return t.decodePayloadProjectedInto(dst, payload, t.rowSchema(), project)
 }
 
-// decodePayloadProjected decodes a physical row payload into logical column
-// values, materializing only the selected columns. projectable guarantees no
-// composite columns, so the decoded leaves are the logical row.
-func (t *Table) decodePayloadProjected(
+// decodePayloadProjectedInto decodes a physical row payload into logical column
+// values, materializing only the selected columns and reusing dst when it has
+// capacity. projectable guarantees no composite columns, so the decoded leaves
+// are the logical row.
+func (t *Table) decodePayloadProjectedInto(
+	dst []any,
 	payload []byte,
 	schema encoding.RowSchema,
 	project []bool,
 ) ([]any, error) {
-	values, _, err := t.decodeLeavesProjected(nil, payload, schema, project)
+	values, _, err := t.decodeLeavesProjected(dst, payload, schema, project)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +607,7 @@ func (t *Table) rowAtLocked(id page.RowID) ([]any, error) {
 	}
 	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
 
-	sp, err := page.WrapSlottedPage(f.Data())
+	sp, err := page.WrapSlottedPageValue(f.Data())
 	if err != nil {
 		return nil, err
 	}
@@ -611,10 +625,17 @@ func (t *Table) DecodePayload(payload []byte) ([]any, error) {
 	return t.decodePayload(payload, t.rowSchema())
 }
 
-// rowSchema builds the flattened physical decode schema for the table: composite
-// columns expand into one leaf per declared field, mirroring the encoder.
+// rowSchema returns the table's flattened physical decode schema. It reads the
+// value cached at construction and on every columnMeta mutation, so a row decode
+// does not rebuild the schema.
 func (t *Table) rowSchema() encoding.RowSchema {
-	return rowSchemaFor(t.columnMeta)
+	return t.rowSchemaCache
+}
+
+// rebuildRowSchema recomputes the cached decode schema from columnMeta. Every
+// mutation of columnMeta must call it so rowSchema() stays in sync.
+func (t *Table) rebuildRowSchema() {
+	t.rowSchemaCache = rowSchemaFor(t.columnMeta)
 }
 
 // rowSchemaFor builds the flattened physical decode schema for an explicit
