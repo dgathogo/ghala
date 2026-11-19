@@ -487,6 +487,11 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 				&prql.ColumnRef{Index: 0, Name: "age", Type: prql.TypeInt},
 				token.TokenGt, threshold, tbl,
 			)
+			// The planner always pushes a projection onto an index scan, so the
+			// scan decodes only the columns the pipeline reads. Mirror that here:
+			// the indexed column stays selected because the scan re-verifies the
+			// predicate against it.
+			op.Project = []bool{true}
 
 			b.ReportAllocs()
 
