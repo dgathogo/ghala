@@ -68,6 +68,10 @@ type IndexJoinOperator struct {
 	matched      bool
 
 	probeVals []any
+	// keyBuf and hiBuf back the encoded probe bounds, reused across probes so a
+	// probe allocates no key bytes.
+	keyBuf []byte
+	hiBuf  []byte
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
 	decodeBuf []any
@@ -287,7 +291,7 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if tree == nil {
 		return nil
 	}
-	rowIDs, err := tree.LookupRange(low, high, true, highIncl)
+	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, true, highIncl)
 	if err != nil {
 		return err
 	}
@@ -309,22 +313,27 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 // encoding for its column, which the same-type eligibility rule makes a bug.
 func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool, err error) {
 	if op.exactKey {
-		key, encOK, encErr := index.EncodeCompositeIndexKey(op.keyMetas, op.probeVals)
+		key, encOK, encErr := index.EncodeCompositeIndexKeyInto(op.keyBuf[:0], op.keyMetas, op.probeVals)
 		if encErr != nil {
 			return nil, nil, false, false, encErr
 		}
 		if !encOK {
 			return nil, nil, false, false, nil
 		}
+		op.keyBuf = key
 		return key, key, true, true, nil
 	}
-	lo, hi, encOK, encErr := index.CompositePrefixBoundsValues(op.keyMetas, op.probeVals)
+	lo, hi, encOK, encErr := index.CompositePrefixBoundsValuesInto(
+		op.keyBuf[:0], op.hiBuf[:0], op.keyMetas, op.probeVals,
+	)
 	if encErr != nil {
 		return nil, nil, false, false, encErr
 	}
 	if !encOK {
 		return nil, nil, false, false, nil
 	}
+	op.keyBuf = lo
+	op.hiBuf = hi
 	return lo, hi, false, true, nil
 }
 
@@ -340,6 +349,8 @@ func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
 	op.probeVals = nil
+	op.keyBuf = nil
+	op.hiBuf = nil
 	op.decodeBuf = nil
 	op.evalBuf = nil
 	op.combined = Tuple{}
