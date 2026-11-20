@@ -112,8 +112,10 @@ func (g *writeGate) acquireRead() (release func()) {
 // contract.
 type gatedPlan struct {
 	exec.Operator
-	batch   exec.BatchOperator
-	once    sync.Once
+	batch exec.BatchOperator
+	once  sync.Once
+	// release drops everything the query holds — the read gate and every table
+	// read session — exactly once, from exhaustion or Close.
 	release func()
 	// recycle, when set, returns the built plan to the plan cache. It runs once,
 	// on Close, after the gate is released.

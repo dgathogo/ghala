@@ -15,8 +15,12 @@ type RowCountOperator struct {
 	TableName string
 	// Names are the output column names, one per count assignment.
 	Names []string
-	table table.View
-	done  bool
+	// Sessions, when set, is the query's read-session set; the count reads through
+	// the table's shared read session rather than locking.
+	Sessions *table.SessionSet
+	table    table.View
+	bound    table.View
+	done     bool
 }
 
 // NewRowCountOperator creates a RowCountOperator over the given view.
@@ -29,6 +33,10 @@ func (op *RowCountOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.done = false
+	op.bound = op.table
+	if op.Sessions != nil {
+		op.bound = op.Sessions.Bind(op.table)
+	}
 	return nil
 }
 
@@ -43,8 +51,8 @@ func (op *RowCountOperator) Next(ctx context.Context) (*Tuple, error) {
 	}
 	op.done = true
 	n := int64(0)
-	if op.table != nil {
-		n = int64(op.table.RowCount())
+	if op.bound != nil {
+		n = int64(op.bound.RowCount())
 	}
 	values := make([]any, len(op.Names))
 	for i := range values {
@@ -53,7 +61,10 @@ func (op *RowCountOperator) Next(ctx context.Context) (*Tuple, error) {
 	return &Tuple{Values: values}, nil
 }
 
-func (op *RowCountOperator) Close() error { return nil }
+func (op *RowCountOperator) Close() error {
+	op.bound = nil
+	return nil
+}
 
 // Schema returns the count column names.
 func (op *RowCountOperator) Schema() []string { return op.Names }

@@ -43,7 +43,16 @@ type IndexJoinOperator struct {
 	Side       string
 	schema     []string
 
-	view      table.View
+	// Sessions, when set, is the query's read-session set: the probe reads the
+	// inner view through its shared read session, so the scan that streams the
+	// outer side and the probe of a self-join hold one read lock between them and
+	// the probe never re-enters the table's read lock.
+	Sessions *table.SessionSet
+
+	view table.View
+	// probeView is view read through the read session (Sessions.Bind(view)) when
+	// a session set is present, else view itself.
+	probeView table.View
 	indexName string
 	// keys are the probe keys in the index's leading-column order: keys[i]'s
 	// inner column is the index's i-th column.
@@ -168,6 +177,7 @@ func NewIndexJoinOperator(
 		Side:       normalizedSide,
 		schema:     combined,
 		view:       inner.table,
+		probeView:  inner.table,
 		indexName:  indexName,
 		keys:       keys,
 		keyMetas:   keyMetas,
@@ -186,6 +196,10 @@ func (op *IndexJoinOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.params}
+	op.probeView = op.view
+	if op.Sessions != nil {
+		op.probeView = op.Sessions.Bind(op.view)
+	}
 	op.currentOuter = nil
 	op.candidates = op.candidates[:0]
 	op.cursor = 0
@@ -224,7 +238,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			rowID := op.candidates[op.cursor]
 			op.cursor++
 
-			values, err := op.view.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
+			values, err := op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
 			if err != nil {
 				continue // stale entry; the tree and heap are kept in sync by DML
 			}
@@ -287,7 +301,7 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	tree := op.view.IndexTree(op.indexName)
+	tree := op.probeView.IndexTree(op.indexName)
 	if tree == nil {
 		return nil
 	}
@@ -348,6 +362,7 @@ func (op *IndexJoinOperator) combine(outer, inner *Tuple) *Tuple {
 func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
+	op.probeView = nil
 	op.probeVals = nil
 	op.keyBuf = nil
 	op.hiBuf = nil

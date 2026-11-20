@@ -17,10 +17,14 @@ import (
 type TableScanOperator struct {
 	TableName string
 	Project   []bool
-	table     table.View
-	iter      table.RowIterator
-	tuple     Tuple
-	batch     Batch
+	// Sessions, when set, is the query's read-session set: the scan reads through
+	// its table's shared read session instead of taking its own per-scan lock, so
+	// a self-join's scan and index probe hold one lock between them.
+	Sessions *table.SessionSet
+	table    table.View
+	iter     table.RowIterator
+	tuple    Tuple
+	batch    Batch
 }
 
 // NewTableScanOperator creates a TableScanOperator for the specified table.
@@ -42,12 +46,21 @@ func (op *TableScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
-	iter, err := op.table.ScanProjected(op.Project)
+	iter, err := op.src().ScanProjected(op.Project)
 	if err != nil {
 		return err
 	}
 	op.iter = iter
 	return nil
+}
+
+// src returns the view the scan reads: the session-bound view when the query
+// carries a read-session set, else the view itself.
+func (op *TableScanOperator) src() table.View {
+	if op.Sessions != nil {
+		return op.Sessions.Bind(op.table)
+	}
+	return op.table
 }
 
 func (op *TableScanOperator) Next(ctx context.Context) (*Tuple, error) {

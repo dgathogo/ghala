@@ -223,6 +223,19 @@ func (t *Table) newCursorLocked() *Cursor {
 	return &Cursor{tbl: t, ids: ids, schema: schema, ncols: len(schema.Columns)}
 }
 
+// newCursorReadLocked builds a cursor that neither acquires nor releases the
+// table read lock: the caller holds it for the scan's lifetime (a query's read
+// session), so no per-scan lock is taken and no nested read lock can re-enter.
+func (t *Table) newCursorReadLocked(project []bool) (*Cursor, error) {
+	if t.pool == nil {
+		return nil, ErrNoPool
+	}
+	cur := t.newCursorLocked()
+	cur.project = project
+	cur.lockHeld = true
+	return cur, nil
+}
+
 // newCursorWriteLocked is newCursorLocked for a caller that already holds the
 // table write lock: the cursor neither acquires nor releases the read lock.
 func (t *Table) newCursorWriteLocked() (*Cursor, error) {

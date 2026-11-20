@@ -15,6 +15,20 @@ import (
 // pipeline. Name resolution has already happened in sema, so the planner only
 // maps resolved transforms onto operators.
 func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operator, error) {
+	return BuildPlanWithSessions(p, provider, params, nil)
+}
+
+// BuildPlanWithSessions builds p's operator tree, wiring sessions — the query's
+// shared read-session set — into every operator that reads a table, so those
+// operators take one read lock per table for the whole query instead of locking
+// per read (see table.SessionSet). A nil set leaves every operator locking as
+// before.
+func BuildPlanWithSessions(
+	p *prql.Pipeline,
+	provider table.Provider,
+	params []any,
+	sessions *table.SessionSet,
+) (Operator, error) {
 	if p == nil {
 		return nil, errors.New("cannot build plan from nil pipeline")
 	}
@@ -29,7 +43,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 	case p.Relation != nil:
 		currentOp = NewValuesOperator(p.Relation.Columns, p.Relation.Rows, params)
 	case p.Subquery != nil:
-		inner, err := BuildPlan(p.Subquery, provider, params)
+		inner, err := BuildPlanWithSessions(p.Subquery, provider, params, sessions)
 		if err != nil {
 			return nil, err
 		}
@@ -43,6 +57,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 		projections = scanProjections(p, view.Schema())
 		scan := NewTableScanOperator(p.Source, view)
 		scan.Project = projections.base
+		scan.Sessions = sessions
 		currentOp = scan
 	}
 
@@ -76,6 +91,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 
 	if indexOp != nil {
 		currentOp = indexOp
+		applySessions(indexOp, sessions)
 	}
 
 	for idx, transform := range p.Transforms {
@@ -144,6 +160,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			}
 			innerScan := NewTableScanOperator(t.Table, innerView)
 			innerScan.Project = projections.innerProjection(t.Table)
+			innerScan.Sessions = sessions
 			prefix := t.Table
 			if t.Alias != "" {
 				prefix = t.Alias
@@ -159,6 +176,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			if err != nil {
 				return nil, err
 			}
+			applySessions(joinOp, sessions)
 			currentOp = joinOp
 
 		case *prql.Aggregate:
@@ -166,6 +184,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 				return nil, errors.New("aggregate transform requires at least one assignment")
 			}
 			if op, ok := rowCountOperator(currentOp, t.Assignments); ok {
+				applySessions(op, sessions)
 				currentOp = op
 				break
 			}
@@ -226,7 +245,7 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 			currentOp = win
 
 		case *prql.SetOp:
-			right, err := BuildPlan(t.Relation, provider, params)
+			right, err := BuildPlanWithSessions(t.Relation, provider, params, sessions)
 			if err != nil {
 				return nil, err
 			}
@@ -250,6 +269,30 @@ func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operato
 	}
 
 	return currentOp, nil
+}
+
+// applySessions wires a query's read-session set into an operator that reads a
+// table, so the operator shares that table's one read lock. Operators that read
+// only through children (filters, projections, joins that stream) are left as
+// they are; their children are wired where they are built.
+func applySessions(op Operator, sessions *table.SessionSet) {
+	if op == nil || sessions == nil {
+		return
+	}
+	switch o := op.(type) {
+	case *TableScanOperator:
+		o.Sessions = sessions
+	case *IndexScanOperator:
+		o.Sessions = sessions
+	case *TextScanOperator:
+		o.Sessions = sessions
+	case *TextSearchOperator:
+		o.Sessions = sessions
+	case *RowCountOperator:
+		o.Sessions = sessions
+	case *IndexJoinOperator:
+		o.Sessions = sessions
+	}
 }
 
 // takeBounds evaluates a take transform's bounds into a limit and offset. A

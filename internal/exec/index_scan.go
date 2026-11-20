@@ -31,8 +31,12 @@ type IndexScanOperator struct {
 	// Project, when non-nil, selects the columns the scan decodes; unselected
 	// columns are nil. It is the same projection the table scan pushes, so a
 	// select over an indexed filter decodes only the columns it reads.
-	Project         []bool
+	Project []bool
+	// Sessions, when set, is the query's read-session set; the scan resolves rows
+	// through its table's shared read session rather than locking per read.
+	Sessions        *table.SessionSet
 	table           table.View
+	bound           table.View
 	colMeta         table.ColumnMeta
 	compositePrefix bool
 
@@ -78,6 +82,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
+	op.bound = op.session()
 	op.resolveMeta()
 
 	// Fast path: equality and range predicates are resolved through the live
@@ -93,12 +98,21 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 
 	// ScanProjected falls back to a full scan when the projection cannot be
 	// applied (nil, length mismatch, or composite columns).
-	iter, err := op.table.ScanProjected(op.Project)
+	iter, err := op.bound.ScanProjected(op.Project)
 	if err != nil {
 		return err
 	}
 	op.iter = iter
 	return nil
+}
+
+// session returns the view the operator reads rows through: the session-bound
+// view when the query carries a read-session set, else the view itself.
+func (op *IndexScanOperator) session() table.View {
+	if op.Sessions != nil {
+		return op.Sessions.Bind(op.table)
+	}
+	return op.table
 }
 
 // reset releases the fallback iterator and clears the candidate set, so Init
@@ -359,7 +373,7 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, rerr := op.table.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
+		row, rerr := op.bound.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
@@ -408,6 +422,7 @@ func (op *IndexScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
 	op.decodeBuf = nil
+	op.bound = nil
 	return nil
 }
 

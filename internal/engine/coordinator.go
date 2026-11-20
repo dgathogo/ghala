@@ -187,13 +187,17 @@ func (db *Database) query(
 	if holdGate {
 		cacheable := db.planCacheable(p)
 		epoch := db.catalogEpoch()
-		var plan exec.Operator
-		reused := false
+		var (
+			plan   exec.Operator
+			sess   *table.SessionSet
+			reused bool
+		)
 		if cacheable {
-			plan, reused = db.planCache.take(query, epoch, params)
+			plan, sess, reused = db.planCache.take(query, epoch, params)
 		}
 		if !reused {
-			built, err := exec.BuildPlan(p, provider, params)
+			sess = newSessionSetIfNeeded(p)
+			built, err := exec.BuildPlanWithSessions(p, provider, params, sess)
 			if err != nil {
 				return nil, err
 			}
@@ -202,23 +206,132 @@ func (db *Database) query(
 		release := db.gate.acquireRead()
 		if err := plan.Init(ctx); err != nil {
 			release()
+			if sess != nil {
+				sess.Close()
+			}
 			return nil, err
 		}
-		gp := &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}
+		// The plan's release drops the read gate and (when a query reads one table
+		// twice) every shared read session, exactly once, on exhaustion or Close.
+		gateRelease := release
+		if sess != nil {
+			release = func() {
+				gateRelease()
+				sess.Close()
+			}
+		}
+		gp := &gatedPlan{
+			Operator: plan,
+			batch:    exec.AsBatch(plan),
+			release:  release,
+		}
 		if cacheable {
-			gp.recycle = func() { db.planCache.put(query, epoch, params, plan) }
+			gp.recycle = func() { db.planCache.put(query, epoch, params, plan, sess) }
 		}
 		return gp, nil
 	}
 
-	plan, err := exec.BuildPlan(p, provider, params)
+	// The transaction path holds no read gate (staging never mutates committed
+	// pages), but a query that reads one table twice still shares one read session
+	// per table across its operators, so a self-join inside a transaction does not
+	// re-enter a table's read lock. The transaction serializes writers with its
+	// writer mutex and closes open streams before any apply, so the session locks
+	// release before a mutation runs.
+	sess := newSessionSetIfNeeded(p)
+	plan, err := exec.BuildPlanWithSessions(p, provider, params, sess)
 	if err != nil {
 		return nil, err
 	}
 	if err := plan.Init(ctx); err != nil {
+		if sess != nil {
+			sess.Close()
+		}
 		return nil, err
 	}
-	return plan, nil
+	release := func() {}
+	if sess != nil {
+		release = func() { sess.Close() }
+	}
+	return &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}, nil
+}
+
+// newSessionSetIfNeeded returns a read-session set only for a pipeline that
+// reads one table through more than one scan — a self-join or a re-reading set
+// operation. Those are the only shapes where a query holds a table's read lock
+// more than once and so can re-enter it; every other shape keeps its per-scan
+// locks and pays nothing for sessions.
+func newSessionSetIfNeeded(p *prql.Pipeline) *table.SessionSet {
+	if pipelineReadsSameTableTwice(p) {
+		return table.NewSessionSet()
+	}
+	return nil
+}
+
+// pipelineReadsSameTableTwice reports whether p scans any one table through more
+// than one source: its own source, a join's table, a subquery's sources, or a
+// set operation's relation.
+func pipelineReadsSameTableTwice(p *prql.Pipeline) bool {
+	if p == nil {
+		return false
+	}
+	// A pipeline that reads only one source cannot read a table twice; skip the
+	// duplicate check's allocation on the common single-table read.
+	if sourceCount(p) < 2 {
+		return false
+	}
+	seen := make(map[string]struct{})
+	var walk func(*prql.Pipeline) bool
+	walk = func(pl *prql.Pipeline) bool {
+		if pl == nil {
+			return false
+		}
+		if pl.Source != "" {
+			if _, dup := seen[pl.Source]; dup {
+				return true
+			}
+			seen[pl.Source] = struct{}{}
+		}
+		if pl.Subquery != nil && walk(pl.Subquery) {
+			return true
+		}
+		for _, t := range pl.Transforms {
+			switch tr := t.(type) {
+			case *prql.Join:
+				if _, dup := seen[tr.Table]; dup {
+					return true
+				}
+				seen[tr.Table] = struct{}{}
+			case *prql.SetOp:
+				if tr.Relation != nil && walk(tr.Relation) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(p)
+}
+
+// sourceCount counts the table reads in p (its source, join tables, subquery
+// sources, and set-operation relations) without allocating.
+func sourceCount(p *prql.Pipeline) int {
+	if p == nil {
+		return 0
+	}
+	n := 0
+	if p.Source != "" {
+		n++
+	}
+	n += sourceCount(p.Subquery)
+	for _, t := range p.Transforms {
+		switch tr := t.(type) {
+		case *prql.Join:
+			n++
+		case *prql.SetOp:
+			n += sourceCount(tr.Relation)
+		}
+	}
+	return n
 }
 
 // explainOperator builds a one-column, one-row operator carrying the textual

@@ -27,7 +27,11 @@ type TextSearchOperator struct {
 	Columns []string
 	// Needle is the lowercased substring to match.
 	Needle string
-	table  table.View
+	// Sessions, when set, is the query's read-session set; the operator resolves
+	// rows through its table's shared read session rather than locking per read.
+	Sessions *table.SessionSet
+	table    table.View
+	bound    table.View
 
 	colIdx   []int
 	matching []*Tuple
@@ -61,6 +65,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
+	op.bound = op.session()
 	op.colIdx = op.resolveColumns()
 
 	trigrams := table.TextTrigrams(op.Needle)
@@ -107,7 +112,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
-		row, rerr := op.table.RowAt(id)
+		row, rerr := op.bound.RowAt(id)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync
 		}
@@ -157,7 +162,7 @@ func (op *TextSearchOperator) columnCandidates(
 // scanFallback walks the whole table, applying the same substring test. It is
 // the correctness path when no covering index can serve the needle.
 func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
-	iter, err := op.table.Scan()
+	iter, err := op.bound.Scan()
 	if err != nil {
 		return err
 	}
@@ -225,7 +230,17 @@ func (op *TextSearchOperator) Next(ctx context.Context) (*Tuple, error) {
 
 func (op *TextSearchOperator) Close() error {
 	op.matching = nil
+	op.bound = nil
 	return nil
+}
+
+// session returns the view the operator reads rows through: the session-bound
+// view when the query carries a read-session set, else the view itself.
+func (op *TextSearchOperator) session() table.View {
+	if op.Sessions != nil {
+		return op.Sessions.Bind(op.table)
+	}
+	return op.table
 }
 
 func (op *TextSearchOperator) Schema() []string {

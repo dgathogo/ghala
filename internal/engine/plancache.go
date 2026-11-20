@@ -6,6 +6,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // planCacheBound caps the number of distinct reusable plans so unbounded query
@@ -71,27 +72,31 @@ type planCache struct {
 type planEntry struct {
 	params []any
 	plan   exec.Operator
+	// sessions is the read-session set bound into the plan's operators. It is
+	// idle (empty) between executions and re-armed by the plan's Init, so a
+	// reused plan holds no read lock while idle.
+	sessions *table.SessionSet
 }
 
 // take returns the idle plan cached for (text, epoch) when its bound parameters
 // equal params, removing it from the cache so the caller owns it until it calls
 // put. ok is false when no matching plan is cached.
-func (c *planCache) take(text string, epoch uint64, params []any) (exec.Operator, bool) {
+func (c *planCache) take(text string, epoch uint64, params []any) (exec.Operator, *table.SessionSet, bool) {
 	key := planCacheKey{text: text, epoch: epoch}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[key]
 	if e == nil || !reflect.DeepEqual(e.params, params) {
-		return nil, false
+		return nil, nil, false
 	}
 	delete(c.entries, key)
-	return e.plan, true
+	return e.plan, e.sessions, true
 }
 
 // put returns a plan taken for (text, epoch) to the cache. When the key already
 // holds a plan it is kept (a concurrent take raced ahead), and the surplus plan
 // is dropped rather than displacing the live one.
-func (c *planCache) put(text string, epoch uint64, params []any, plan exec.Operator) {
+func (c *planCache) put(text string, epoch uint64, params []any, plan exec.Operator, sessions *table.SessionSet) {
 	if plan == nil {
 		return
 	}
@@ -107,5 +112,5 @@ func (c *planCache) put(text string, epoch uint64, params []any, plan exec.Opera
 			break
 		}
 	}
-	c.entries[key] = &planEntry{params: params, plan: plan}
+	c.entries[key] = &planEntry{params: params, plan: plan, sessions: sessions}
 }

@@ -23,34 +23,34 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 	a := &fakeOp{id: 1}
 
 	// A miss before anything is cached.
-	if _, ok := c.take("q", 1, nil); ok {
+	if _, _, ok := c.take("q", 1, nil); ok {
 		t.Fatal("take on an empty cache returned ok")
 	}
 
-	c.put("q", 1, nil, a)
-	got, ok := c.take("q", 1, nil)
+	c.put("q", 1, nil, a, nil)
+	got, _, ok := c.take("q", 1, nil)
 	if !ok || got != exec.Operator(a) {
 		t.Fatalf("take after put = (%v, %v), want the cached plan", got, ok)
 	}
 	// take removes the entry, so a second take misses (one execution at a time).
-	if _, ok := c.take("q", 1, nil); ok {
+	if _, _, ok := c.take("q", 1, nil); ok {
 		t.Fatal("take returned the same plan twice without an intervening put")
 	}
 
 	// A different epoch (DDL) and different parameters are misses.
-	c.put("q", 1, nil, a)
-	if _, ok := c.take("q", 2, nil); ok {
+	c.put("q", 1, nil, a, nil)
+	if _, _, ok := c.take("q", 2, nil); ok {
 		t.Fatal("take matched across an epoch change")
 	}
-	if _, ok := c.take("q", 1, []any{int64(1)}); ok {
+	if _, _, ok := c.take("q", 1, []any{int64(1)}); ok {
 		t.Fatal("take matched a different parameter binding")
 	}
 
 	// A put for a key that already holds a plan keeps the incumbent.
-	c.put("q", 1, nil, a)
+	c.put("q", 1, nil, a, nil)
 	b := &fakeOp{id: 2}
-	c.put("q", 1, nil, b)
-	if got, _ := c.take("q", 1, nil); got != exec.Operator(a) {
+	c.put("q", 1, nil, b, nil)
+	if got, _, _ := c.take("q", 1, nil); got != exec.Operator(a) {
 		t.Fatalf("surplus put displaced the incumbent: got %v, want the first plan", got)
 	}
 }
@@ -58,12 +58,12 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 func TestPlanCache_BoundEvicts(t *testing.T) {
 	c := &planCache{entries: make(map[planCacheKey]*planEntry)}
 	for i := range planCacheBound {
-		c.put("q", uint64(i), nil, &fakeOp{id: i})
+		c.put("q", uint64(i), nil, &fakeOp{id: i}, nil)
 	}
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache grew past its bound: %d", len(c.entries))
 	}
-	c.put("q", planCacheBound, nil, &fakeOp{id: planCacheBound})
+	c.put("q", planCacheBound, nil, &fakeOp{id: planCacheBound}, nil)
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache exceeded its bound after eviction: %d", len(c.entries))
 	}
