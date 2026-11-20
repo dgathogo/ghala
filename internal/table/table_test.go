@@ -62,6 +62,94 @@ func TestColumnMeta_KeyMeta(t *testing.T) {
 	}
 }
 
+func TestIndexMeta_KeyUnique(t *testing.T) {
+	singlePK := []ColumnMeta{{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true}}
+	compositePK := []ColumnMeta{
+		{Name: "user_id", TypeID: encoding.TypeInt, IsPrimary: true},
+		{Name: "region", TypeID: encoding.TypeVarchar, IsPrimary: true},
+		{Name: "note", TypeID: encoding.TypeVarchar},
+	}
+	noPK := []ColumnMeta{
+		{Name: "email", TypeID: encoding.TypeVarchar},
+		{Name: "age", TypeID: encoding.TypeInt},
+	}
+
+	cases := []struct {
+		name string
+		idx  IndexMeta
+		cols []ColumnMeta
+		want bool
+	}{
+		{
+			"tree-enforced unique index",
+			IndexMeta{Name: "u", Columns: []string{"email"}, IsUnique: true},
+			noPK, true,
+		},
+		{
+			"implicit pk index matches single-column pk",
+			IndexMeta{Name: "pk_t", Columns: []string{"id"}},
+			singlePK, true,
+		},
+		{
+			"implicit pk index matches composite pk",
+			IndexMeta{Name: "pk_t", Columns: []string{"user_id", "region"}},
+			compositePK, true,
+		},
+		{
+			"pk columns in a different order",
+			IndexMeta{Name: "pk_t", Columns: []string{"region", "user_id"}},
+			compositePK, true,
+		},
+		{
+			"pk column name case-folded",
+			IndexMeta{Name: "pk_t", Columns: []string{"ID"}},
+			singlePK, true,
+		},
+		{
+			"proper prefix of a composite pk",
+			IndexMeta{Name: "i", Columns: []string{"user_id"}},
+			compositePK, false,
+		},
+		{
+			"superset of a composite pk",
+			IndexMeta{Name: "i", Columns: []string{"user_id", "region", "note"}},
+			compositePK, false,
+		},
+		{
+			"pk arity but a non-key column",
+			IndexMeta{Name: "i", Columns: []string{"user_id", "note"}},
+			compositePK, false,
+		},
+		{
+			"plain non-unique index",
+			IndexMeta{Name: "i", Columns: []string{"age"}},
+			noPK, false,
+		},
+		{
+			"table without a primary key",
+			IndexMeta{Name: "i", Columns: []string{"email"}},
+			noPK, false,
+		},
+		{
+			"text index is never a unique key",
+			IndexMeta{Name: "i", Columns: []string{"id"}, IsText: true},
+			singlePK, false,
+		},
+		{
+			"index without columns",
+			IndexMeta{Name: "i"},
+			singlePK, false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.idx.KeyUnique(tc.cols); got != tc.want {
+				t.Fatalf("KeyUnique() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHeapChain_AllocatorErrorPropagates(t *testing.T) {
 	payload := make([]byte, 64)
 	capacity := heapChainCapacity(t, payload)

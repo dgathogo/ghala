@@ -19,13 +19,51 @@ import (
 // lists the indexed column or dotted leaf paths in key order; a single-column
 // index has one entry.
 type IndexMeta struct {
-	Name     string
-	Columns  []string
+	Name    string
+	Columns []string
+	// IsUnique marks a tree-enforced unique index: the write path re-checks the
+	// tree so a duplicate key is rejected. It does not cover the implicit
+	// primary-key index, which is built non-unique (its uniqueness is enforced by
+	// the primary-key path). For the planner's "at most one row per full key"
+	// question use KeyUnique, which also covers the primary key.
 	IsUnique bool
 	// IsText marks a full-text (trigram) index over one or more text columns.
 	// Its tree holds one entry per (column ordinal, trigram, row) triple rather
 	// than one key per row.
 	IsText bool
+}
+
+// KeyUnique reports whether the index's full key is distinct across rows, so a
+// full-key lookup yields at most one row. It is true for a tree-enforced unique
+// index and for an index whose columns are exactly the table's primary-key
+// columns: the primary-key path enforces that uniqueness even though the
+// implicit primary-key index is built non-unique (see IsUnique). A full-text
+// index, an index without columns, and a proper prefix or superset of the
+// primary key are not unique. cols is the table's column metadata.
+func (m IndexMeta) KeyUnique(cols []ColumnMeta) bool {
+	if m.IsText || len(m.Columns) == 0 {
+		return false
+	}
+	if m.IsUnique {
+		return true
+	}
+	pk := primaryKeyCols(cols)
+	if len(pk) == 0 || len(pk) != len(m.Columns) {
+		return false
+	}
+	for _, c := range m.Columns {
+		matched := false
+		for _, i := range pk {
+			if strings.EqualFold(cols[i].Name, c) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // ColumnMeta describes nullability and constraint metadata for a table column.
