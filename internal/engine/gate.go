@@ -115,6 +115,10 @@ type gatedPlan struct {
 	batch   exec.BatchOperator
 	once    sync.Once
 	release func()
+	// recycle, when set, returns the built plan to the plan cache. It runs once,
+	// on Close, after the gate is released.
+	recycle     func()
+	recycleOnce sync.Once
 }
 
 // UnwrapOperator exposes the wrapped plan for structural inspection (the
@@ -152,9 +156,13 @@ func (g *gatedPlan) nativeBatch() exec.BatchOperator {
 	return g
 }
 
-// Close delegates to the wrapped plan and releases the read gate exactly once.
+// Close delegates to the wrapped plan and releases the read gate exactly once,
+// then returns the built plan to the cache (when caching is enabled).
 func (g *gatedPlan) Close() error {
 	err := g.Operator.Close()
 	g.once.Do(g.release)
+	if g.recycle != nil {
+		g.recycleOnce.Do(g.recycle)
+	}
 	return err
 }

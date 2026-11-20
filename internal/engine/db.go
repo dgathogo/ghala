@@ -166,6 +166,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		stmtCache:      make(map[string]cachedPipeline, 64),
 		stmtListCache:  make(map[string]cachedStatements, 64),
 		loweredCache:   make(map[string]cachedLowered, 64),
+		planCache:      planCache{entries: make(map[planCacheKey]*planEntry, 64)},
 		busyTimeout:    busyTimeoutOrDefault(opts),
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
 		durability:     opts.Durability,
@@ -316,6 +317,13 @@ type Database struct {
 	// environment). Each entry records the catalog epoch it was lowered against
 	// and is served only while that epoch matches.
 	loweredCache map[string]cachedLowered
+
+	// planCache reuses built physical plans (operator trees) for repeated
+	// executions of the same query text within one catalog epoch, so a re-run —
+	// the dominant OLTP pattern — does not repeat BuildPlan's planning and
+	// operator allocation. Entries match on the bound parameters and are retired
+	// by DDL. It applies only to the commit-snapshot read path.
+	planCache planCache
 }
 
 // pageIO exposes the database's page I/O as a storage.IO interface, preserving a

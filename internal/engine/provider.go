@@ -63,6 +63,17 @@ func (p *sharedTableProvider) addTable(name string, tbl *table.Table) {
 	p.tables[name] = tbl
 }
 
+// stableTable reports whether name is a user table registered on the provider.
+// A table not registered here (an information_schema view or a catalog-only
+// table) is rendered fresh on every GetTable, so a plan that scans one must not
+// be cached: the cached view would be a stale snapshot.
+func (p *sharedTableProvider) stableTable(name string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.tables[name]
+	return ok
+}
+
 // renameTable re-keys a registered table from oldName to newName. It is a no-op
 // when oldName is not registered.
 func (p *sharedTableProvider) renameTable(oldName, newName string) {

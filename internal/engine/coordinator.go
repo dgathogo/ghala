@@ -179,24 +179,45 @@ func (db *Database) query(
 		return explainOperator(p, provider, params)
 	}
 
-	plan, err := exec.BuildPlan(p, provider, params)
-	if err != nil {
-		return nil, err
-	}
-
+	// The commit-snapshot read path reuses a cached physical plan: a repeated
+	// query (the dominant OLTP pattern) skips BuildPlan's planning and operator
+	// allocation. A transaction's staged view has a per-transaction provider and
+	// is never cached. Reuse is keyed by (text, epoch) and matched on parameters,
+	// and the cache is a pure optimization — a miss just builds fresh.
 	if holdGate {
+		cacheable := db.planCacheable(p)
+		epoch := db.catalogEpoch()
+		var plan exec.Operator
+		reused := false
+		if cacheable {
+			plan, reused = db.planCache.take(query, epoch, params)
+		}
+		if !reused {
+			built, err := exec.BuildPlan(p, provider, params)
+			if err != nil {
+				return nil, err
+			}
+			plan = built
+		}
 		release := db.gate.acquireRead()
 		if err := plan.Init(ctx); err != nil {
 			release()
 			return nil, err
 		}
-		return &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}, nil
+		gp := &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}
+		if cacheable {
+			gp.recycle = func() { db.planCache.put(query, epoch, params, plan) }
+		}
+		return gp, nil
 	}
 
+	plan, err := exec.BuildPlan(p, provider, params)
+	if err != nil {
+		return nil, err
+	}
 	if err := plan.Init(ctx); err != nil {
 		return nil, err
 	}
-
 	return plan, nil
 }
 
