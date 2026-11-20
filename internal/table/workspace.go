@@ -372,6 +372,13 @@ type tableWorkspace struct {
 	// undoOfApply collects the undo entries the apply produced, so a failed
 	// commit can revert the applied pages.
 	undoOfApply []RowUndo
+
+	// stagedOverlay caches, per index name, the encoded key of every live staged
+	// insert and patched committed row, so StagedIndexCandidates does not
+	// re-encode the whole staged set on every probe — which would make an index
+	// join inside a transaction O(outerRows × stagedRows). It is built lazily per
+	// index and dropped on any staging change.
+	stagedOverlay map[string]map[string][]page.RowID
 }
 
 func (tw *tableWorkspace) hasState() bool {
@@ -391,6 +398,7 @@ func (tw *tableWorkspace) clear() {
 	tw.pkKeys = nil
 	tw.autoIncMax = nil
 	tw.autoIncSeeded = nil
+	tw.stagedOverlay = nil
 	tw.initUniqueKeys()
 }
 
@@ -636,6 +644,7 @@ func (tw *tableWorkspace) dropKeys(row []any, self page.RowID) error {
 // from the restored staged inserts and patched committed rows. It is called
 // after a rollback; updates and deletes refresh only the state they touched.
 func (tw *tableWorkspace) rebuildDerivedState() error {
+	tw.stagedOverlay = nil
 	if err := tw.rebuildUniqueKeys(); err != nil {
 		return err
 	}
@@ -704,6 +713,69 @@ func (tw *tableWorkspace) currentRow(id page.RowID) ([]any, error) {
 // ok is false for NULL values, which indexes exclude by contract.
 func (tw *tableWorkspace) keyFor(idx IndexMeta, row []any) ([]byte, bool, error) {
 	return IndexKeyForRow(tw.base, tw.cat, idx, row)
+}
+
+// invalidateOverlay drops the cached staged index overlay. Every operation that
+// changes staged rows, patches, or deletions must call it.
+func (tw *tableWorkspace) invalidateOverlay() {
+	tw.stagedOverlay = nil
+}
+
+// overlayFor returns the cached key→rowIDs overlay for the named value index,
+// building it from the live staged inserts and patched committed rows on first
+// use. A nil map means the table has no such index. The returned map is shared
+// and must not be mutated by the caller.
+func (tw *tableWorkspace) overlayFor(indexName string) (map[string][]page.RowID, error) {
+	if m, ok := tw.stagedOverlay[indexName]; ok {
+		return m, nil
+	}
+	var idx IndexMeta
+	found := false
+	for _, im := range tw.base.Indexes() {
+		if im.Name == indexName {
+			idx, found = im, true
+			break
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	m := make(map[string][]page.RowID)
+	add := func(id page.RowID, row []any) error {
+		k, ok, err := tw.keyFor(idx, row)
+		if err != nil {
+			return err
+		}
+		if ok {
+			m[string(k)] = append(m[string(k)], id)
+		}
+		return nil
+	}
+	for _, s := range tw.staged {
+		if s.dead {
+			continue
+		}
+		if err := add(s.rowID, s.vals); err != nil {
+			return nil, err
+		}
+	}
+	for id := range tw.patches {
+		if tw.hidden(id) {
+			continue
+		}
+		cur, err := tw.currentRow(id)
+		if err != nil {
+			return nil, err
+		}
+		if err := add(id, cur); err != nil {
+			return nil, err
+		}
+	}
+	if tw.stagedOverlay == nil {
+		tw.stagedOverlay = make(map[string]map[string][]page.RowID)
+	}
+	tw.stagedOverlay[indexName] = m
+	return m, nil
 }
 
 // uniqueViolation reports whether any live row in the merged state already
@@ -799,6 +871,7 @@ func (tw *tableWorkspace) checkUnique(row []any, self page.RowID) error {
 
 // stageInsert stages one row and returns its tentative identity.
 func (ws *Workspace) stageInsert(tw *tableWorkspace, vals []any) (page.RowID, error) {
+	tw.invalidateOverlay()
 	if ws.stagedRows >= ws.limit {
 		return 0, ErrWorkspaceFull
 	}
@@ -854,6 +927,7 @@ func (ws *Workspace) nextTentativeID() page.RowID {
 // update statements is O(N) rather than rebuilding the index from every
 // patched row each statement.
 func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
+	tw.invalidateOverlay()
 	order := make([]page.RowID, 0, len(cells))
 	grouped := make(map[page.RowID][]CellUpdate, len(cells))
 	for _, cu := range cells {
@@ -966,6 +1040,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 // dropped — so a transaction of N delete statements is O(N) rather than
 // rebuilding the indexes from every staged and patched row each statement.
 func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error {
+	tw.invalidateOverlay()
 	for _, id := range rowIDs {
 		if id.Flags() != 0 {
 			s, ok := tw.tentative[id]

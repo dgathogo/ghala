@@ -238,54 +238,32 @@ type IndexOverlay interface {
 	StagedTextCandidates(indexName, column, needle string) ([]page.RowID, error)
 }
 
-// StagedIndexCandidates implements IndexOverlay for the workspace view.
+// StagedIndexCandidates implements IndexOverlay for the workspace view. It
+// serves the candidates from a per-index overlay of the staged inserts and
+// patched committed rows (built once per staging change, not per probe), so an
+// index join inside a write transaction does not re-encode the whole staged set
+// on every outer row.
 func (w *workspaceView) StagedIndexCandidates(
 	indexName string,
 	low, high []byte,
 	lowIncl, highIncl bool,
 ) ([]page.RowID, error) {
-	var idx IndexMeta
-	found := false
-	for _, im := range w.tw.base.Indexes() {
-		if im.Name == indexName {
-			idx, found = im, true
-			break
-		}
+	m, err := w.tw.overlayFor(indexName)
+	if err != nil || m == nil {
+		return nil, err
 	}
-	if !found {
+	// Fast path: an exact-key probe (low == high, both inclusive) is a direct
+	// lookup. The index join's equality probe is this shape.
+	if low != nil && high != nil && bytes.Equal(low, high) && lowIncl && highIncl {
+		if ids := m[string(low)]; len(ids) > 0 {
+			return append([]page.RowID(nil), ids...), nil
+		}
 		return nil, nil
 	}
-
 	var out []page.RowID
-	appendIfInRange := func(id page.RowID, row []any) error {
-		k, ok, err := w.tw.keyFor(idx, row)
-		if err != nil {
-			return err
-		}
-		if ok && keyInRange(k, low, high, lowIncl, highIncl) {
-			out = append(out, id)
-		}
-		return nil
-	}
-
-	for _, s := range w.tw.staged {
-		if s.dead {
-			continue
-		}
-		if err := appendIfInRange(s.rowID, s.vals); err != nil {
-			return nil, err
-		}
-	}
-	for id := range w.tw.patches {
-		if w.tw.hidden(id) {
-			continue
-		}
-		cur, err := w.tw.currentRow(id)
-		if err != nil {
-			return nil, err
-		}
-		if err := appendIfInRange(id, cur); err != nil {
-			return nil, err
+	for k, ids := range m {
+		if keyInRange([]byte(k), low, high, lowIncl, highIncl) {
+			out = append(out, ids...)
 		}
 	}
 	return out, nil
