@@ -431,9 +431,10 @@ func (op *HashJoinOperator) Schema() []string {
 // buildJoinOperator builds the join operator for a condition. It is the single
 // place the strategy is chosen: a hash join when the condition has at least one
 // cross-side equality (hashing on those keys and evaluating the rest per
-// candidate), and the nested-loop join otherwise (no cross-side equality, a
-// cross join, or a condition that is not a conjunction of comparisons). Both
-// produce the same rows and schema.
+// candidate), an index join when an inner index serves the equality keys or a
+// single cross-side range, and the nested-loop join otherwise (no cross-side
+// equality or range, a cross join, or a condition that is not a conjunction of
+// comparisons). All produce the same rows and schema.
 func buildJoinOperator(
 	outer, inner Operator,
 	innerTable string,
@@ -441,16 +442,27 @@ func buildJoinOperator(
 	side string,
 	params []any,
 ) (Operator, error) {
-	keys, residual, ok := equiJoinKeys(on, len(outer.Schema()), len(inner.Schema()))
-	if !ok {
-		return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
+	outerWidth := len(outer.Schema())
+	innerWidth := len(inner.Schema())
+	keys, residual, ok := equiJoinKeys(on, outerWidth, innerWidth)
+	if ok {
+		if plan, ok := indexJoinCandidate(outer, inner, keys, side); ok {
+			return NewIndexJoinOperator(
+				outer, plan.inner, innerTable, plan.indexName, plan.keys, residual, side, params,
+			)
+		}
+		return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)
 	}
-	if plan, ok := indexJoinCandidate(outer, inner, keys, side); ok {
-		return NewIndexJoinOperator(
-			outer, plan.inner, innerTable, plan.indexName, plan.keys, residual, side, params,
-		)
+	// No cross-side equality: a single cross-side range can still probe an inner
+	// index, so a non-equi join over an indexed inner is not O(outer×inner).
+	if key, op, residual, ok := rangeJoinKey(on, outerWidth, innerWidth); ok {
+		if plan, ok := rangeJoinCandidate(outer, inner, key, side); ok {
+			return NewRangeIndexJoinOperator(
+				outer, plan.inner, innerTable, plan.indexName, plan.keys[0], op, residual, side, params,
+			)
+		}
 	}
-	return NewHashJoinOperator(outer, inner, innerTable, keys, residual, side, params)
+	return NewNestedLoopJoinOperator(outer, inner, innerTable, on, side, params)
 }
 
 // equiJoinKeys splits a join condition into its cross-side equality keys and the

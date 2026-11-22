@@ -232,9 +232,17 @@ func EncodeCompositeIndexKeyInto(dst []byte, metas []KeyMeta, vals []any) ([]byt
 // with that leading component. A leading-column equality probe uses [lo, hi);
 // the range operators use one side of it.
 func CompositePrefixBounds(lead []byte) (lo, hi []byte) {
-	lo = appendEscapedComponent(nil, lead)
-	hi = make([]byte, len(lo))
-	copy(hi, lo)
+	return CompositePrefixBoundsInto(nil, nil, lead)
+}
+
+// CompositePrefixBoundsInto is CompositePrefixBounds writing lo into loDst and
+// hi into hiDst, so a caller that probes repeatedly (an index nested-loop join's
+// range probe) reuses two buffers instead of allocating per probe. The returned
+// slices may alias the destinations; the caller must not retain them past the
+// next call.
+func CompositePrefixBoundsInto(loDst, hiDst, lead []byte) (lo, hi []byte) {
+	lo = appendEscapedComponent(loDst[:0], lead)
+	hi = append(hiDst[:0], lo...)
 	hi[len(hi)-1]++ // lo ends with the 0x00 0x00 terminator; bump to 0x00 0x01
 	return lo, hi
 }

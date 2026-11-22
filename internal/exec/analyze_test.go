@@ -160,6 +160,12 @@ func TestPlanShape_Regression(t *testing.T) {
 			"IndexJoin (inner) on orders.idx_orders_user",
 		},
 		{
+			"range index join",
+			func(tb testing.TB) *MockTableProvider { return newIndexedJoinBenchCatalog(tb, 128, 2048) },
+			`from users | join orders (id < orders.user_id)`,
+			"IndexJoin (inner) on orders.idx_orders_user [range]",
+		},
+		{
 			"nested loop join", newMockCatalog,
 			`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders",
 		},

@@ -261,7 +261,11 @@ func describeOperator(op Operator) string {
 		}
 		return label
 	case *IndexJoinOperator:
-		return fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
+		label := fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
+		if o.rangeKey != nil {
+			label += " [range]"
+		}
+		return label
 	case *HashAggregateOperator:
 		return fmt.Sprintf("HashAggregate (%s)", strings.Join(o.Schema(), ", "))
 	case *IndexScanOperator:

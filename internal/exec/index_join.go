@@ -10,6 +10,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -62,8 +63,18 @@ type IndexJoinOperator struct {
 	// exactKey is true when keys cover every index column, so the probe is an
 	// exact composite key rather than a leading-prefix range.
 	exactKey bool
-	residual prql.Expr
-	params   []any
+	// rangeKey, when non-nil, makes the operator a range probe: a single
+	// cross-side comparison (rangeOp) between rangeKey's outer and inner columns,
+	// with the inner column the index's leading column. keys is empty then, and
+	// exactKey is false.
+	rangeKey *joinKey
+	rangeOp  token.Type
+	// indexColumnCount is the probed index's column count, so a range probe on a
+	// composite index's leading column uses the escaped prefix bounds rather than
+	// the raw single-column key.
+	indexColumnCount int
+	residual         prql.Expr
+	params           []any
 	// project is the inner view's column projection, wired from the inner scan;
 	// nil means decode every column.
 	project []bool
@@ -82,10 +93,11 @@ type IndexJoinOperator struct {
 	candidatesDecoded int64
 
 	probeVals []any
-	// keyBuf and hiBuf back the encoded probe bounds, reused across probes so a
-	// probe allocates no key bytes.
-	keyBuf []byte
-	hiBuf  []byte
+	// keyBuf, prefixBuf, and hiBuf back the encoded probe bounds, reused across
+	// probes so a probe allocates no key bytes.
+	keyBuf    []byte
+	prefixBuf []byte
+	hiBuf     []byte
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
 	decodeBuf []any
@@ -104,6 +116,47 @@ func NewIndexJoinOperator(
 	innerTable string,
 	indexName string,
 	keys []joinKey,
+	residual prql.Expr,
+	side string,
+	params []any,
+) (*IndexJoinOperator, error) {
+	return newIndexJoinOperator(outer, inner, innerTable, indexName, keys, 0, residual, side, params)
+}
+
+// NewRangeIndexJoinOperator creates an IndexJoinOperator over a single cross-side
+// range predicate: key pairs the outer column with the inner column, and op is
+// the comparison such that `outer OP inner`. indexName must be an index on the
+// inner view whose leading column is key's inner column. The probe brackets the
+// key range the comparison selects and re-verifies every candidate.
+func NewRangeIndexJoinOperator(
+	outer Operator,
+	inner *TableScanOperator,
+	innerTable string,
+	indexName string,
+	key joinKey,
+	op token.Type,
+	residual prql.Expr,
+	side string,
+	params []any,
+) (*IndexJoinOperator, error) {
+	switch op {
+	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+	default:
+		return nil, fmt.Errorf("range index join requires a range operator, got %v", op)
+	}
+	return newIndexJoinOperator(outer, inner, innerTable, indexName, []joinKey{key}, op, residual, side, params)
+}
+
+// newIndexJoinOperator is the shared constructor for the equality and range index
+// joins. rangeOp is 0 for an equality probe; a non-zero rangeOp makes keys[0] a
+// range key.
+func newIndexJoinOperator(
+	outer Operator,
+	inner *TableScanOperator,
+	innerTable string,
+	indexName string,
+	keys []joinKey,
+	rangeOp token.Type,
 	residual prql.Expr,
 	side string,
 	params []any,
@@ -162,8 +215,14 @@ func NewIndexJoinOperator(
 		}
 	}
 	// The keys cover every index column exactly when their count matches, so the
-	// probe is an exact composite key; otherwise it is a leading-prefix range.
-	exactKey := len(keys) == len(idxMeta.Columns)
+	// probe is an exact composite key; otherwise it is a leading-prefix range. A
+	// range probe is never an exact key.
+	exactKey := rangeOp == 0 && len(keys) == len(idxMeta.Columns)
+	var rangeKey *joinKey
+	if rangeOp != 0 {
+		k := keys[0]
+		rangeKey = &k
+	}
 
 	combined := make([]string, 0, len(outerSchema)+len(innerSchema))
 	combined = append(combined, outerSchema...)
@@ -176,23 +235,26 @@ func NewIndexJoinOperator(
 	}
 
 	return &IndexJoinOperator{
-		Outer:      outer,
-		Inner:      inner,
-		InnerTable: innerTable,
-		Side:       normalizedSide,
-		schema:     combined,
-		view:       inner.table,
-		probeView:  inner.table,
-		indexName:  indexName,
-		keys:       keys,
-		keyMetas:   keyMetas,
-		exactKey:   exactKey,
-		residual:   residual,
-		params:     params,
-		project:    inner.Project,
-		outerWidth: len(outerSchema),
-		innerWidth: len(innerSchema),
-		probeVals:  make([]any, len(keys)),
+		Outer:            outer,
+		Inner:            inner,
+		InnerTable:       innerTable,
+		Side:             normalizedSide,
+		schema:           combined,
+		view:             inner.table,
+		probeView:        inner.table,
+		indexName:        indexName,
+		keys:             keys,
+		keyMetas:         keyMetas,
+		exactKey:         exactKey,
+		rangeKey:         rangeKey,
+		rangeOp:          rangeOp,
+		indexColumnCount: len(idxMeta.Columns),
+		residual:         residual,
+		params:           params,
+		project:          inner.Project,
+		outerWidth:       len(outerSchema),
+		innerWidth:       len(innerSchema),
+		probeVals:        make([]any, len(keys)),
 	}, nil
 }
 
@@ -257,17 +319,26 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.decodeBuf = values
 			op.candidatesDecoded++
 			// The index can over-return: a composite leading-prefix probe widens
-			// the range, and a staged overlay row's key may have moved. Re-verify
-			// every key column, not just the leading one.
-			keyMatches := true
-			for _, k := range op.keys {
-				if !valuesEqual(values[k.innerIdx], op.currentOuter.Values[k.outerIdx]) {
-					keyMatches = false
-					break
+			// the range, a range probe brackets a wider key range, and a staged
+			// overlay row's key may have moved. Re-verify the candidate.
+			if op.rangeKey != nil {
+				iv := values[op.rangeKey.innerIdx]
+				if isNullValue(iv) || !rangeMatches(op.rangeOp, CompareValues(
+					op.currentOuter.Values[op.rangeKey.outerIdx], iv,
+				)) {
+					continue
 				}
-			}
-			if !keyMatches {
-				continue
+			} else {
+				keyMatches := true
+				for _, k := range op.keys {
+					if !valuesEqual(values[k.innerIdx], op.currentOuter.Values[k.outerIdx]) {
+						keyMatches = false
+						break
+					}
+				}
+				if !keyMatches {
+					continue
+				}
 			}
 
 			combined := op.combine(op.currentOuter, &Tuple{RowID: rowID, Values: values})
@@ -301,6 +372,9 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	op.probes++
 	op.candidates = op.candidates[:0]
+	if op.rangeKey != nil {
+		return op.probeRange(ctx)
+	}
 	for i, k := range op.keys {
 		val := op.currentOuter.Values[k.outerIdx]
 		if isNullValue(val) {
@@ -332,6 +406,90 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	}
 	op.candidates = rowIDs
 	return nil
+}
+
+// probeRange resolves the candidate RowIDs for the current outer row's range
+// predicate through the inner index. A NULL outer value or an unencodable value
+// yields no candidates.
+func (op *IndexJoinOperator) probeRange(ctx context.Context) error {
+	val := op.currentOuter.Values[op.rangeKey.outerIdx]
+	if isNullValue(val) {
+		return nil
+	}
+	key, ok, err := index.EncodeIndexKeyInto(op.keyBuf[:0], op.keyMetas[0], val)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	op.keyBuf = key
+	low, high, lowIncl, highIncl := op.rangeProbeBounds(key)
+	tree := op.probeView.IndexTree(op.indexName)
+	if tree == nil {
+		return nil
+	}
+	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, lowIncl, highIncl)
+	if err != nil {
+		return err
+	}
+	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs)
+	if err != nil {
+		return err
+	}
+	if err := CheckContext(ctx); err != nil {
+		return err
+	}
+	op.candidates = rowIDs
+	return nil
+}
+
+// rangeProbeBounds returns the encoded-key range a range probe on the inner key
+// column selects. A single-column index probes the raw key; a composite index
+// probes the escaped leading-component prefix, so the bounds bracket every key
+// whose leading component satisfies the comparison.
+func (op *IndexJoinOperator) rangeProbeBounds(key []byte) (low, high []byte, lowIncl, highIncl bool) {
+	if op.indexColumnCount > 1 {
+		lo, hi := index.CompositePrefixBoundsInto(op.prefixBuf[:0], op.hiBuf[:0], key)
+		op.prefixBuf, op.hiBuf = lo, hi
+		switch op.rangeOp {
+		case token.TokenLt:
+			return hi, nil, true, false
+		case token.TokenLte:
+			return lo, nil, true, false
+		case token.TokenGt:
+			return nil, lo, false, false
+		case token.TokenGte:
+			return nil, hi, false, false
+		}
+		return nil, nil, false, false
+	}
+	switch op.rangeOp {
+	case token.TokenLt:
+		return key, nil, false, false
+	case token.TokenLte:
+		return key, nil, true, false
+	case token.TokenGt:
+		return nil, key, false, false
+	case token.TokenGte:
+		return nil, key, false, true
+	}
+	return nil, nil, false, false
+}
+
+// rangeMatches reports whether a comparison result satisfies a range operator.
+func rangeMatches(op token.Type, cmp int) bool {
+	switch op {
+	case token.TokenLt:
+		return cmp < 0
+	case token.TokenLte:
+		return cmp <= 0
+	case token.TokenGt:
+		return cmp > 0
+	case token.TokenGte:
+		return cmp >= 0
+	}
+	return false
 }
 
 // probeBounds returns the encoded-key range an equality probe on the inner key
@@ -379,6 +537,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.probeView = nil
 	op.probeVals = nil
 	op.keyBuf = nil
+	op.prefixBuf = nil
 	op.hiBuf = nil
 	op.decodeBuf = nil
 	op.evalBuf = nil
@@ -445,6 +604,133 @@ func indexJoinCandidate(
 		return indexJoinPlan{}, false
 	}
 	return indexJoinPlan{inner: scan, indexName: indexName, keys: probe}, true
+}
+
+// rangeJoinCandidate reports whether a range index nested-loop join applies and
+// is expected to beat a nested loop: a single cross-side range whose inner column
+// is the leading column of one index on the inner view, an inner or left side, an
+// inner plain scan, and an outer row estimate small enough that one index probe
+// per outer row costs less than scanning the inner per outer row. The guard is
+// the equality index join's, so a range probe never scans the inner per outer row
+// for an outer that is not small relative to it.
+//
+// The guard is necessary but not sufficient: a range probe decodes every
+// candidate, and a decode costs more than the nested loop's per-pair evaluation,
+// so a *wide* range (one matching most of the inner) is a constant-factor loss
+// even though it is not asymptotically worse. Without a selectivity estimate
+// (Phase 5) the planner cannot tell a selective range from a wide one, so the
+// ratio guard admits both; a selective range — the OLTP shape — wins by the
+// index descent, and a wide one is bounded by the nested loop's own O(outer×inner)
+// work. Phase 5's per-index distinct-key counts are what make the choice exact.
+func rangeJoinCandidate(
+	outer, inner Operator,
+	key joinKey,
+	side string,
+) (indexJoinPlan, bool) {
+	switch strings.ToLower(side) {
+	case "", "inner", "left":
+	default:
+		return indexJoinPlan{}, false
+	}
+	scan, isScan := inner.(*TableScanOperator)
+	if !isScan || scan.table == nil {
+		return indexJoinPlan{}, false
+	}
+	outerRows, bounded := estimateRows(outer)
+	if !bounded || outerRows*indexJoinRatio > scan.table.RowCount() {
+		return indexJoinPlan{}, false
+	}
+	indexName, probe, ok := matchCompositeIndex(scan.table, []joinKey{key})
+	if !ok {
+		return indexJoinPlan{}, false
+	}
+	if !sameKeyType(key.outerType, key.innerType) {
+		return indexJoinPlan{}, false
+	}
+	if !projectionCoversKeys(scan.Project, probe) {
+		return indexJoinPlan{}, false
+	}
+	return indexJoinPlan{inner: scan, indexName: indexName, keys: probe}, true
+}
+
+// rangeJoinKey splits a join condition into a single cross-side range predicate
+// and the remaining conjuncts. ok is false when the condition has no cross-side
+// range or more than one, in which case the caller keeps the nested-loop join:
+// the index serves one range, so a second would have to be re-verified per
+// candidate and the choice of which to probe is not decidable without statistics.
+func rangeJoinKey(
+	on prql.Expr,
+	outerWidth, innerWidth int,
+) (key joinKey, op token.Type, residual prql.Expr, ok bool) {
+	var rest []prql.Expr
+	for _, c := range flattenAnd(on) {
+		k, o, isRange := crossSideRange(c, outerWidth, innerWidth)
+		if !isRange {
+			rest = append(rest, c)
+			continue
+		}
+		if ok {
+			return joinKey{}, 0, nil, false
+		}
+		key, op, ok = k, o, true
+	}
+	if !ok {
+		return joinKey{}, 0, nil, false
+	}
+	return key, op, andAll(rest), true
+}
+
+// crossSideRange reports whether e is a range comparison between one outer and
+// one inner scalar column, returning the key and the operator such that
+// `outer OP inner`.
+func crossSideRange(e prql.Expr, outerWidth, innerWidth int) (key joinKey, op token.Type, ok bool) {
+	bin, isBinary := e.(*prql.Binary)
+	if !isBinary {
+		return joinKey{}, 0, false
+	}
+	switch bin.Op {
+	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+	default:
+		return joinKey{}, 0, false
+	}
+	left, leftOK := columnRefKey(bin.Left)
+	right, rightOK := columnRefKey(bin.Right)
+	if !leftOK || !rightOK {
+		return joinKey{}, 0, false
+	}
+	switch {
+	case isOuterColumn(left.Index, outerWidth) && isInnerColumn(right.Index, outerWidth, innerWidth):
+		return joinKey{
+			outerIdx:  left.Index,
+			innerIdx:  right.Index - outerWidth,
+			outerType: left.Type,
+			innerType: right.Type,
+		}, bin.Op, true
+	case isOuterColumn(right.Index, outerWidth) && isInnerColumn(left.Index, outerWidth, innerWidth):
+		return joinKey{
+			outerIdx:  right.Index,
+			innerIdx:  left.Index - outerWidth,
+			outerType: right.Type,
+			innerType: left.Type,
+		}, flipRangeOp(bin.Op), true
+	default:
+		return joinKey{}, 0, false
+	}
+}
+
+// flipRangeOp mirrors a range operator so `a OP b` becomes `b OP' a`.
+func flipRangeOp(op token.Type) token.Type {
+	switch op {
+	case token.TokenLt:
+		return token.TokenGt
+	case token.TokenLte:
+		return token.TokenGte
+	case token.TokenGt:
+		return token.TokenLt
+	case token.TokenGte:
+		return token.TokenLte
+	}
+	return op
 }
 
 // matchCompositeIndex finds a value index whose leading columns, in order, are

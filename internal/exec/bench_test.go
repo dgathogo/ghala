@@ -282,6 +282,55 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
 
+// BenchmarkRangeIndexJoinInner runs a range join over an indexed inner where the
+// outer's key values sit near the top of the inner's key range, so the range
+// selects a small fraction of the inner: the shape a range index join wins, and
+// the indexed counterpart to BenchmarkNestedLoopJoinInner's unindexed full scan.
+func BenchmarkRangeIndexJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newSelectiveRangeJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id < orders.user_id) | select { id, name, orders.price }`,
+	)
+}
+
+// newSelectiveRangeJoinBenchCatalog builds a users/orders pair where the outer's
+// key values sit near the top of the inner's key range, so `id < orders.user_id`
+// selects a small fraction of the inner. It is the range join's win shape: the
+// probe returns few candidates, so the join is O(outer·log inner + matches)
+// rather than O(outer×inner).
+func newSelectiveRangeJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	users := make([][]any, nUsers)
+	for i := range users {
+		users[i] = []any{int64(nOrders - nUsers + i), "user-" + strconv.Itoa(i) + "-suffix"}
+	}
+	orders := make([][]any, nOrders)
+	for i := range orders {
+		orders[i] = []any{int64(i), int64(i), float64(i) + 0.5}
+	}
+	cat := &MockTableProvider{tables: map[string]*table.Table{
+		"users": newSeededTable(b,
+			[]string{"id", "name"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "name", TypeID: encoding.TypeVarchar},
+			},
+			users,
+		),
+		"orders": newSeededTable(b,
+			[]string{"id", "user_id", "price"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "price", TypeID: encoding.TypeDouble},
+			},
+			orders,
+		),
+	}}
+	registerIndex(b, cat.tables["orders"], 1, "idx_orders_user")
+	return cat
+}
+
 func BenchmarkNestedLoopJoinLeft(b *testing.B) {
 	benchJoin(b, `from users | join side:left orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
