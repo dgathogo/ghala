@@ -73,8 +73,15 @@ type IndexJoinOperator struct {
 	// composite index's leading column uses the escaped prefix bounds rather than
 	// the raw single-column key.
 	indexColumnCount int
-	residual         prql.Expr
-	params           []any
+	// uniqueKey is true when the equality keys cover a unique index, so the probe
+	// yields at most one row: the join skips the dedup map and, over a committed
+	// view, the per-candidate re-verification. It is the FK -> PK shape.
+	uniqueKey bool
+	// hasOverlay is set at Init when the inner view is a workspace overlay, whose
+	// staged rows can move a key, so a unique probe still re-verifies.
+	hasOverlay bool
+	residual   prql.Expr
+	params     []any
 	// project is the inner view's column projection, wired from the inner scan;
 	// nil means decode every column.
 	project []bool
@@ -218,6 +225,9 @@ func newIndexJoinOperator(
 	// probe is an exact composite key; otherwise it is a leading-prefix range. A
 	// range probe is never an exact key.
 	exactKey := rangeOp == 0 && len(keys) == len(idxMeta.Columns)
+	// A unique index's full key is distinct across rows, so an exact probe on it
+	// yields at most one row.
+	uniqueKey := exactKey && idxMeta.KeyUnique(meta)
 	var rangeKey *joinKey
 	if rangeOp != 0 {
 		k := keys[0]
@@ -246,6 +256,7 @@ func newIndexJoinOperator(
 		keys:             keys,
 		keyMetas:         keyMetas,
 		exactKey:         exactKey,
+		uniqueKey:        uniqueKey,
 		rangeKey:         rangeKey,
 		rangeOp:          rangeOp,
 		indexColumnCount: len(idxMeta.Columns),
@@ -267,6 +278,7 @@ func (op *IndexJoinOperator) Init(ctx context.Context) error {
 	if op.Sessions != nil {
 		op.probeView = op.Sessions.Bind(op.view)
 	}
+	_, op.hasOverlay = op.view.(table.IndexOverlay)
 	// Close nils the reusable probe buffer; restore it so a re-Init after Close
 	// (the plan cache re-Inits a cached plan on every execution) can probe again.
 	if len(op.probeVals) != len(op.keys) {
@@ -320,24 +332,28 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.candidatesDecoded++
 			// The index can over-return: a composite leading-prefix probe widens
 			// the range, a range probe brackets a wider key range, and a staged
-			// overlay row's key may have moved. Re-verify the candidate.
-			if op.rangeKey != nil {
-				iv := values[op.rangeKey.innerIdx]
-				if isNullValue(iv) || !rangeMatches(op.rangeOp, CompareValues(
-					op.currentOuter.Values[op.rangeKey.outerIdx], iv,
-				)) {
-					continue
-				}
-			} else {
-				keyMatches := true
-				for _, k := range op.keys {
-					if !valuesEqual(values[k.innerIdx], op.currentOuter.Values[k.outerIdx]) {
-						keyMatches = false
-						break
+			// overlay row's key may have moved. Re-verify the candidate, unless a
+			// unique exact-key probe over a committed view is authoritative — the
+			// tree holds at most one row for the key and is in sync with the heap.
+			if op.needsReverify() {
+				if op.rangeKey != nil {
+					iv := values[op.rangeKey.innerIdx]
+					if isNullValue(iv) || !rangeMatches(op.rangeOp, CompareValues(
+						op.currentOuter.Values[op.rangeKey.outerIdx], iv,
+					)) {
+						continue
 					}
-				}
-				if !keyMatches {
-					continue
+				} else {
+					keyMatches := true
+					for _, k := range op.keys {
+						if !valuesEqual(values[k.innerIdx], op.currentOuter.Values[k.outerIdx]) {
+							keyMatches = false
+							break
+						}
+					}
+					if !keyMatches {
+						continue
+					}
 				}
 			}
 
@@ -397,7 +413,7 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, true, highIncl, rowIDs)
+	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, true, highIncl, rowIDs, op.uniqueKey)
 	if err != nil {
 		return err
 	}
@@ -433,7 +449,7 @@ func (op *IndexJoinOperator) probeRange(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs)
+	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs, false)
 	if err != nil {
 		return err
 	}
@@ -490,6 +506,17 @@ func rangeMatches(op token.Type, cmp int) bool {
 		return cmp >= 0
 	}
 	return false
+}
+
+// needsReverify reports whether a decoded candidate must be re-checked against
+// the probe. A unique exact-key probe over a committed view is authoritative —
+// the tree holds at most one row for the key and is in sync with the heap — so
+// it needs none; every other probe can over-return.
+func (op *IndexJoinOperator) needsReverify() bool {
+	if op.rangeKey != nil {
+		return true
+	}
+	return !op.uniqueKey || op.hasOverlay
 }
 
 // probeBounds returns the encoded-key range an equality probe on the inner key

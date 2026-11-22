@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/index"
@@ -221,7 +222,7 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 		return true, err
 	}
 	rowIDs, err = mergeStagedCandidates(
-		op.table, op.IndexName, low, high, lowIncl, highIncl, rowIDs,
+		op.table, op.IndexName, low, high, lowIncl, highIncl, rowIDs, false,
 	)
 	if err != nil {
 		return true, err
@@ -315,13 +316,16 @@ func (op *IndexScanOperator) indexProbe() (servable, prefix bool) {
 // the tree's row IDs, deduplicating by RowID: a patched row whose key did not
 // change is proposed by both the tree (committed key) and the overlay
 // (current key). Every candidate — tree or staged — is re-verified against
-// the predicate by the caller, so the merge only widens the candidate set.
+// the predicate by the caller, so the merge only widens the candidate set. When
+// unique is set the caller's probe yields at most one tree row and one staged
+// row, so a linear scan replaces the dedup map.
 func mergeStagedCandidates(
 	v table.View,
 	indexName string,
 	low, high []byte,
 	lowIncl, highIncl bool,
 	rowIDs []page.RowID,
+	unique bool,
 ) ([]page.RowID, error) {
 	ov, ok := v.(table.IndexOverlay)
 	if !ok {
@@ -332,6 +336,14 @@ func mergeStagedCandidates(
 		return nil, err
 	}
 	if len(staged) == 0 {
+		return rowIDs, nil
+	}
+	if unique {
+		for _, id := range staged {
+			if !slices.Contains(rowIDs, id) {
+				rowIDs = append(rowIDs, id)
+			}
+		}
 		return rowIDs, nil
 	}
 	seen := make(map[page.RowID]struct{}, len(rowIDs)+len(staged))

@@ -278,6 +278,117 @@ func BenchmarkIndexJoinInner(b *testing.B) {
 	)
 }
 
+// BenchmarkUniqueKeyJoinInner runs the FK -> PK shape: a small orders outer
+// probing the users primary key once per row. The probe covers a unique index, so
+// it is a point lookup that skips the dedup map and the re-verification.
+func BenchmarkUniqueKeyJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newUniqueJoinBenchCatalog(b, 2048, 128, true),
+		`from orders | join users (orders.user_id == users.id) | select { orders.id, users.name }`,
+	)
+}
+
+// BenchmarkNonUniqueKeyJoinInner runs the same FK -> PK shape over a non-unique
+// index, so the probe keeps the re-verification; the pair isolates the unique
+// point probe's win.
+func BenchmarkNonUniqueKeyJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newUniqueJoinBenchCatalog(b, 2048, 128, false),
+		`from orders | join users (orders.user_id == users.id) | select { orders.id, users.name }`,
+	)
+}
+
+// BenchmarkUniqueKeyJoinInTransaction runs the FK -> PK shape inside a write
+// transaction with a staged row, so the probe merges the workspace overlay. The
+// unique probe skips the per-probe dedup map the general path allocates.
+func BenchmarkUniqueKeyJoinInTransaction(b *testing.B) {
+	users := newSeededTable(b,
+		[]string{"id", "name"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar},
+		},
+		uniqueUserRows(2048),
+	)
+	registerIndex(b, users, 0, "idx_users_id")
+	orders := newSeededTable(b,
+		[]string{"user_id", "item"},
+		[]table.ColumnMeta{
+			{Name: "user_id", TypeID: encoding.TypeInt},
+			{Name: "item", TypeID: encoding.TypeVarchar},
+		},
+		rangeOrderRows(128),
+	)
+	ws := table.NewWorkspace(nil)
+	view := ws.ViewFor("users", users)
+	if _, _, _, err := view.InsertRows([][]any{{int64(9000), "staged"}}, nil); err != nil {
+		b.Fatal(err)
+	}
+	on := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "user_id", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 2, Name: "users.id", Type: prql.TypeInt},
+	}
+	op, err := buildJoinOperator(
+		NewTableScanOperator("orders", orders),
+		NewTableScanOperator("users", view),
+		"users", on, "inner", nil,
+	)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := op.Init(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for {
+			tup, err := op.Next(ctx)
+			if err != nil || tup == nil {
+				break
+			}
+		}
+		_ = op.Close()
+	}
+}
+
+// newUniqueJoinBenchCatalog builds a users/orders pair with an index on users.id,
+// marked primary when unique, so an equi-join from orders to users is the
+// FK -> PK shape.
+func newUniqueJoinBenchCatalog(b testing.TB, nUsers, nOrders int, unique bool) *MockTableProvider {
+	b.Helper()
+	users := make([][]any, nUsers)
+	for i := range users {
+		users[i] = []any{int64(i), "user-" + strconv.Itoa(i) + "-suffix"}
+	}
+	orders := make([][]any, nOrders)
+	for i := range orders {
+		orders[i] = []any{int64(i), int64(i % nUsers), float64(i) + 0.5}
+	}
+	cat := &MockTableProvider{tables: map[string]*table.Table{
+		"users": newSeededTable(b,
+			[]string{"id", "name"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt, IsPrimary: unique},
+				{Name: "name", TypeID: encoding.TypeVarchar},
+			},
+			users,
+		),
+		"orders": newSeededTable(b,
+			[]string{"id", "user_id", "price"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "price", TypeID: encoding.TypeDouble},
+			},
+			orders,
+		),
+	}}
+	registerIndex(b, cat.tables["users"], 0, "idx_users_id")
+	return cat
+}
+
 func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
