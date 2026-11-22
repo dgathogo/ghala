@@ -182,16 +182,26 @@ func appendInt64Key(dst []byte, n int64) []byte {
 	return dst
 }
 
+// nullComponentSentinel encodes a NULL component in a composite key. It is
+// 0x00 0x01, which no escaped component can contain: escaping turns a 0x00 byte
+// into 0x00 0xFF and terminates each component with 0x00 0x00, so 0x00 0x01 is
+// free. A NULL component therefore sorts between the empty string (0x00 0x00)
+// and any non-empty value, and the row stays indexed under its leading columns.
+var nullComponentSentinel = []byte{0x00, 0x01}
+
 // EncodeCompositeIndexKey encodes a tuple of validated values into one
 // order-preserving key for a multi-column index. Each component is encoded
 // with EncodeIndexKey, then escaped and terminated so the concatenation is
 // unambiguous even for variable-length components: every 0x00 byte in a
 // component is escaped to 0x00 0xFF, and each component is terminated by
-// 0x00 0x00 (FoundationDB's tuple encoding). A component that is NULL excludes
-// the whole row from the index, matching the single-column contract: the
-// second return is false and no key is produced. A single-component tuple
-// delegates to EncodeIndexKey so single-column indexes keep their exact
-// existing encoding.
+// 0x00 0x00 (FoundationDB's tuple encoding). A single-component tuple delegates
+// to EncodeIndexKey so single-column indexes keep their exact existing encoding.
+//
+// A NULL component is encoded as nullComponentSentinel so the row is still
+// indexed under its leading columns — a leading-prefix probe must find a row
+// whose trailing indexed column is NULL. ok reports that no component is NULL,
+// so a probe or uniqueness check (which must treat a NULL key as matching
+// nothing) skips it; the key is produced regardless.
 func EncodeCompositeIndexKey(metas []KeyMeta, vals []any) ([]byte, bool, error) {
 	return EncodeCompositeIndexKeyInto(nil, metas, vals)
 }
@@ -212,18 +222,21 @@ func EncodeCompositeIndexKeyInto(dst []byte, metas []KeyMeta, vals []any) ([]byt
 		return EncodeIndexKeyInto(dst, metas[0], vals[0])
 	}
 	var scratch []byte
+	allNonNull := true
 	for i := range metas {
 		part, ok, err := EncodeIndexKeyInto(scratch[:0], metas[i], vals[i])
 		if err != nil {
 			return dst, false, err
 		}
 		if !ok {
-			return dst, false, nil
+			dst = append(dst, nullComponentSentinel...)
+			allNonNull = false
+			continue
 		}
 		scratch = part
 		dst = appendEscapedComponent(dst, part)
 	}
-	return dst, true, nil
+	return dst, allNonNull, nil
 }
 
 // CompositePrefixBounds returns the half-open key range [lo, hi) covering
@@ -391,12 +404,16 @@ func DecodeCompositeComponentsInto(
 	}
 	dst = dst[:0]
 	for i := range metas {
-		comp, rest, ok := nextComponent(scratch[:0], key)
+		comp, rest, isNull, ok := nextComponent(scratch[:0], key)
 		if !ok {
 			return dst, scratch, ErrInvalidKeySize
 		}
 		scratch = comp
 		key = rest
+		if isNull {
+			dst = append(dst, nil)
+			continue
+		}
 		val, err := DecodeIndexKey(metas[i], comp)
 		if err != nil {
 			return dst, scratch, err
@@ -410,10 +427,12 @@ func DecodeCompositeComponentsInto(
 }
 
 // nextComponent unescapes the next component from key into scratch, returning
-// the unescaped bytes and the remaining key. ok is false when key holds no
+// the unescaped bytes and the remaining key. isNull reports a NULL-component
+// sentinel (0x00 0x01), for which comp is empty. ok is false when key holds no
 // complete component: it ends before a terminator, or carries a 0x00 byte that
-// is neither an escaped NUL (0x00 0xFF) nor a terminator (0x00 0x00).
-func nextComponent(scratch, key []byte) (comp, rest []byte, ok bool) {
+// is neither an escaped NUL (0x00 0xFF), a terminator (0x00 0x00), nor the
+// sentinel (0x00 0x01).
+func nextComponent(scratch, key []byte) (comp, rest []byte, isNull, ok bool) {
 	for i := 0; i < len(key); i++ {
 		b := key[i]
 		if b != 0x00 {
@@ -421,19 +440,21 @@ func nextComponent(scratch, key []byte) (comp, rest []byte, ok bool) {
 			continue
 		}
 		if i+1 >= len(key) {
-			return nil, nil, false
+			return nil, nil, false, false
 		}
 		switch key[i+1] {
 		case 0xFF:
 			scratch = append(scratch, 0x00)
 			i++
 		case 0x00:
-			return scratch, key[i+2:], true
+			return scratch, key[i+2:], false, true
+		case 0x01:
+			return scratch[:0], key[i+2:], true, true
 		default:
-			return nil, nil, false
+			return nil, nil, false, false
 		}
 	}
-	return nil, nil, false
+	return nil, nil, false, false
 }
 
 // appendEscapedComponent appends one encoded component to a composite key,

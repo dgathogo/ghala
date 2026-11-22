@@ -25,8 +25,12 @@ func (t *Table) ResolveIndexedValue(
 // IndexKeyForRow encodes the key an index sees for the given row values. A
 // single-column index uses the column's typed encoding directly; a
 // multi-column index uses the composite (escaped, terminated) encoding. ok is
-// false when any indexed component is NULL, which excludes the row from the
-// index by contract.
+// false when any indexed component is NULL. A single-column NULL produces no
+// key (nil); a composite NULL produces a key with a NULL-component sentinel, so
+// the row is still indexed under its leading columns and a leading-prefix probe
+// finds it. Callers that build the index insert the key when it is non-nil;
+// callers that probe or enforce uniqueness skip it when ok is false, since a
+// NULL key matches nothing.
 func IndexKeyForRow(
 	v View,
 	cat *catalog.Catalog,

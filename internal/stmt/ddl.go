@@ -579,10 +579,12 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				_ = iter.Close()
 				return fmt.Errorf("row %s: %w", row.RowID, kerr)
 			}
-			if !ok {
-				continue // NULL keys are excluded by index semantics
+			if key == nil {
+				continue // a single-column NULL key is not indexed
 			}
-			if stmt.Unique {
+			// A composite key with a NULL component is indexed under its leading
+			// columns but never enforces uniqueness: a NULL key matches nothing.
+			if stmt.Unique && ok {
 				ids, lerr := tree.LookupAll(key)
 				if lerr != nil {
 					_ = iter.Close()

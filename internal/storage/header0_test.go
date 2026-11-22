@@ -25,8 +25,8 @@ func TestHeader0Constants(t *testing.T) {
 		t.Fatalf("expected MagicString length to be 16, got %d", len(MagicString))
 	}
 
-	if FileVersion != 11 {
-		t.Fatalf("expected FileVersion to be 11, got %d", FileVersion)
+	if FileVersion != 12 {
+		t.Fatalf("expected FileVersion to be 12, got %d", FileVersion)
 	}
 }
 

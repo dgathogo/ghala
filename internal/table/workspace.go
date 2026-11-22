@@ -742,11 +742,11 @@ func (tw *tableWorkspace) overlayFor(indexName string) (map[string][]page.RowID,
 	}
 	m := make(map[string][]page.RowID)
 	add := func(id page.RowID, row []any) error {
-		k, ok, err := tw.keyFor(idx, row)
+		k, _, err := tw.keyFor(idx, row)
 		if err != nil {
 			return err
 		}
-		if ok {
+		if k != nil {
 			m[string(k)] = append(m[string(k)], id)
 		}
 		return nil

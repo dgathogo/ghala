@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -307,6 +308,15 @@ func newIndexJoinOperator(
 				trailingPos = append(trailingPos, j-len(keys))
 			}
 		}
+	}
+	// The key encoding normalizes -0.0 to +0.0, so a value a key-covered probe
+	// reads from the outer tuple or the leaf key could differ from the base row's
+	// stored sign; keep the base decode when a projected column is a float.
+	if keyCovered && anyFloat(keyMetas) {
+		keyCovered = false
+	}
+	if keyCoveredPrefix && (anyFloat(keyMetas) || anyFloat(trailingMetas)) {
+		keyCoveredPrefix = false
 	}
 	var rangeKey *joinKey
 	if rangeOp != 0 {
@@ -1214,6 +1224,19 @@ func indexOfColumn(schema []string, name string) int {
 		}
 	}
 	return -1
+}
+
+// anyFloat reports whether any of metas is a floating-point column. The key
+// encoding normalizes -0.0 to +0.0, so a value read from the outer tuple or the
+// leaf key could differ from the base row's stored sign; a key-covered probe
+// keeps the base decode when a projected column is a float.
+func anyFloat(metas []index.KeyMeta) bool {
+	for _, m := range metas {
+		if m.TypeID == encoding.TypeDouble {
+			return true
+		}
+	}
+	return false
 }
 
 // findIndex returns the metadata of the value index named name, or ok=false.

@@ -84,11 +84,11 @@ func registerCompositeIndex(
 		for i, ci := range colIdxs {
 			vals[i] = row.Values[ci]
 		}
-		key, ok, err := index.EncodeCompositeIndexKey(metas, vals)
+		key, _, err := index.EncodeCompositeIndexKey(metas, vals)
 		if err != nil {
 			tb.Fatalf("encode: %v", err)
 		}
-		if !ok {
+		if key == nil {
 			continue
 		}
 		if err := tree.Insert(key, row.RowID); err != nil {

@@ -381,8 +381,8 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 			}
 			continue
 		}
-		key, ok, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
-		if kerr != nil || !ok {
+		key, _, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
+		if kerr != nil || key == nil {
 			continue
 		}
 		if err := tree.Insert(key, row.RowID); err != nil {
@@ -479,11 +479,11 @@ func insertRowsLocked(
 				}
 				continue
 			}
-			key, ok, err := IndexKeyForRow(tbl, cat, idx, row)
+			key, _, err := IndexKeyForRow(tbl, cat, idx, row)
 			if err != nil {
 				return rowIDs, touched, undo, err
 			}
-			if !ok {
+			if key == nil {
 				continue
 			}
 			if err := tree.Insert(key, rowIDs[i]); err != nil {
@@ -787,10 +787,10 @@ func updateRowsLocked(
 		}
 		for _, pu := range prepared {
 			info, touches := pu.keys[idx.Name]
-			if !touches || !info.oldOK {
+			if !touches || info.oldKey == nil {
 				continue
 			}
-			if !info.newOK || !bytes.Equal(info.oldKey, info.newKey) {
+			if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
 				if err := tree.Delete(info.oldKey); err != nil {
 					return touched, undo, err
 				}
@@ -806,10 +806,10 @@ func updateRowsLocked(
 		}
 		for _, pu := range prepared {
 			info, touches := pu.keys[idx.Name]
-			if !touches || !info.newOK {
+			if !touches || info.newKey == nil {
 				continue
 			}
-			if !info.oldOK || !bytes.Equal(info.oldKey, info.newKey) {
+			if info.oldKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
 				if err := tree.Insert(info.newKey, pu.rowID); err != nil {
 					return touched, undo, err
 				}

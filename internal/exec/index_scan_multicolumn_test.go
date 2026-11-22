@@ -35,7 +35,7 @@ func buildMultiColumnIndexedTable(t *testing.T) *table.Table {
 			{int64(1), int64(1)},
 			{int64(2), int64(0)},
 			{int64(3), int64(5)},
-			{nil, int64(0)}, // NULL leading column: excluded from the index
+			{nil, int64(0)}, // NULL leading column: indexed, matched by no non-NULL probe
 		},
 	)
 
@@ -50,11 +50,11 @@ func buildMultiColumnIndexedTable(t *testing.T) *table.Table {
 		t.Fatalf("scan failed: %v", err)
 	}
 	for _, row := range rows {
-		key, ok, kerr := table.IndexKeyForRow(tbl, nil, meta, row.Values)
+		key, _, kerr := table.IndexKeyForRow(tbl, nil, meta, row.Values)
 		if kerr != nil {
 			t.Fatalf("encode failed: %v", kerr)
 		}
-		if !ok {
+		if key == nil {
 			continue
 		}
 		if err := tree.Insert(key, row.RowID); err != nil {
