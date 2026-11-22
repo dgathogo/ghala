@@ -41,6 +41,30 @@ type IndexScanOperator struct {
 	colMeta         table.ColumnMeta
 	compositePrefix bool
 
+	// keyCovered is true when the projection selects only columns of the probed
+	// index whose key encoding preserves the stored value, so a candidate's
+	// projected values are read from the index key and no base row is decoded. It
+	// requires a value predicate the tree serves, a full-width projection, and no
+	// workspace overlay (whose staged rows can move a key).
+	keyCovered bool
+	// indexMetas types the probed index's columns in index order; schemaWidth is
+	// the table's column count, the width of a decoded row.
+	indexMetas  []index.KeyMeta
+	schemaWidth int
+	// coveredCols is the schema position of each projected index column, and
+	// coveredComp its position among the index's columns.
+	coveredCols []int
+	coveredComp []int
+	// entries is the key-carrying candidate set a key-covered probe resolves in
+	// Init; each key aliases the tree's page buffers and is valid until the tree is
+	// next modified.
+	entries []index.KeyEntry
+	// coveredVals backs a key-covered candidate's row values; compScratch and
+	// keyScratch back the composite key decode, all reused across candidates.
+	coveredVals []any
+	compScratch []any
+	keyScratch  []byte
+
 	// probes and candidatesDecoded are the explain-analyze counters.
 	probes            int64
 	candidatesDecoded int64
@@ -89,6 +113,7 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 	}
 	op.bound = op.session()
 	op.resolveMeta()
+	op.schemaWidth = len(op.table.Schema())
 
 	// Fast path: equality and range predicates are resolved through the live
 	// index tree. Anything the tree cannot serve (other operators, missing
@@ -128,9 +153,14 @@ func (op *IndexScanOperator) reset() {
 		op.iter = nil
 	}
 	op.rowIDs = op.rowIDs[:0]
+	op.entries = op.entries[:0]
 	op.cursor = 0
 	op.probes = 0
 	op.candidatesDecoded = 0
+	op.keyCovered = false
+	op.coveredCols = op.coveredCols[:0]
+	op.coveredComp = op.coveredComp[:0]
+	op.indexMetas = op.indexMetas[:0]
 }
 
 // matches reports whether a candidate value satisfies the operator's
@@ -194,7 +224,7 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 	if tree == nil {
 		return false, nil
 	}
-	servable, compositePrefix := op.indexProbe()
+	idxMeta, servable, compositePrefix := op.indexProbe()
 	if !servable {
 		return false, nil
 	}
@@ -217,6 +247,17 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 
 	low, high, lowIncl, highIncl := op.probeBounds(key)
 	op.probes++
+	// A key-covered probe reads each candidate's projected values from its leaf
+	// key, so it collects the keys alongside the RowIDs and decodes no base row.
+	op.resolveKeyCovered(idxMeta)
+	if op.keyCovered {
+		entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, lowIncl, highIncl)
+		if err != nil {
+			return true, err
+		}
+		op.entries = entries
+		return true, nil
+	}
 	rowIDs, err := tree.LookupRangeInto(op.rowIDs[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return true, err
@@ -299,17 +340,77 @@ func prefixUpperBound(prefix []byte) []byte {
 // if so, whether the probe is a leading-component prefix scan. A single-column
 // index serves a probe on its column; a multi-column index serves a probe on
 // its leading column only.
-func (op *IndexScanOperator) indexProbe() (servable, prefix bool) {
+func (op *IndexScanOperator) indexProbe() (meta table.IndexMeta, servable, prefix bool) {
 	for _, idx := range op.table.Indexes() {
 		if idx.Name != op.IndexName {
 			continue
 		}
 		if len(idx.Columns) == 0 || !strings.EqualFold(idx.Columns[0], op.Ref.Name) {
-			return false, false
+			return table.IndexMeta{}, false, false
 		}
-		return true, len(idx.Columns) > 1
+		return idx, true, len(idx.Columns) > 1
 	}
-	return false, false
+	return table.IndexMeta{}, false, false
+}
+
+// resolveKeyCovered sets keyCovered and fills the covered-column maps when the
+// scan can read a candidate's projected values from the index key instead of a
+// base row: the projection is full-width and selects only index columns whose key
+// encoding preserves the stored value, the predicate column is projected (so the
+// re-verification reads the value the key fills), the reference is not a dotted
+// path, and the view is not a workspace overlay (whose staged rows can move a
+// key). A text-prefix scan reads trigram keys, not values, so it is never
+// key-covered.
+func (op *IndexScanOperator) resolveKeyCovered(idxMeta table.IndexMeta) {
+	op.keyCovered = false
+	op.coveredCols = op.coveredCols[:0]
+	op.coveredComp = op.coveredComp[:0]
+	op.indexMetas = op.indexMetas[:0]
+
+	if op.TextPrefix != nil || len(op.Ref.Path) > 0 {
+		return
+	}
+	if _, isOverlay := op.table.(table.IndexOverlay); isOverlay {
+		return
+	}
+	schema := op.table.Schema()
+	meta := op.table.ColumnMeta()
+	if op.Project == nil || len(op.Project) != len(schema) {
+		return
+	}
+	// Every projected column must be a column of the probed index.
+	for i, selected := range op.Project {
+		if selected && indexOfColumn(idxMeta.Columns, schema[i]) < 0 {
+			return
+		}
+	}
+	// The predicate column must be projected so the re-verification reads it.
+	if op.Ref.Index < 0 || op.Ref.Index >= len(op.Project) || !op.Project[op.Ref.Index] {
+		return
+	}
+	// indexProbe matched the leading index column to the reference by name;
+	// require the resolved position to agree, so the value the key fills is the
+	// value the re-verification reads.
+	if indexOfColumn(schema, idxMeta.Columns[0]) != op.Ref.Index {
+		return
+	}
+	for comp, name := range idxMeta.Columns {
+		pos := indexOfColumn(schema, name)
+		if pos < 0 || pos >= len(meta) {
+			return
+		}
+		op.indexMetas = append(op.indexMetas, meta[pos].KeyMeta())
+		if op.Project[pos] {
+			op.coveredCols = append(op.coveredCols, pos)
+			op.coveredComp = append(op.coveredComp, comp)
+		}
+	}
+	for _, col := range op.coveredCols {
+		if !keyCoveredValueSafeType(meta[col].TypeID) {
+			return
+		}
+	}
+	op.keyCovered = true
 }
 
 // mergeStagedCandidates appends a workspace overlay's staged candidates to
@@ -379,7 +480,73 @@ func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if op.iter != nil {
 		return op.nextFromScan(ctx)
 	}
+	if op.keyCovered {
+		return op.nextFromEntries(ctx)
+	}
 	return op.nextFromRowIDs(ctx)
+}
+
+// nextFromEntries returns candidates a key-covered probe collected, building each
+// row's projected values from the leaf key rather than decoding its base row. A
+// candidate the predicate rejects is skipped, so results are identical to the
+// base-decode path even when the key encoding collapses distinct values.
+func (op *IndexScanOperator) nextFromEntries(ctx context.Context) (*Tuple, error) {
+	for op.cursor < len(op.entries) {
+		if err := CheckContext(ctx); err != nil {
+			return nil, err
+		}
+		e := op.entries[op.cursor]
+		op.cursor++
+		vals, derr := op.coveredValues(e.Key)
+		if derr != nil {
+			return nil, derr
+		}
+		op.tuple.RowID = e.RowID
+		op.tuple.Values = vals
+		val, verr := resolveColumnRef(op.Ref, &op.tuple)
+		if verr != nil {
+			continue
+		}
+		if op.matches(val) {
+			return &op.tuple, nil
+		}
+	}
+	return nil, io.EOF
+}
+
+// coveredValues builds one key-covered candidate's row values: the projected
+// index columns are decoded from the leaf key, and every other column is nil (the
+// projection selects only index columns). A single-column index stores the raw
+// key; a composite index stores the escaped, terminated components. The returned
+// slice is reused across candidates, so a caller that retains it must copy it.
+func (op *IndexScanOperator) coveredValues(key []byte) ([]any, error) {
+	if cap(op.coveredVals) < op.schemaWidth {
+		op.coveredVals = make([]any, op.schemaWidth)
+	}
+	vals := op.coveredVals[:op.schemaWidth]
+	clear(vals)
+	if op.compositePrefix {
+		comps, scratch, err := index.DecodeCompositeComponentsInto(
+			op.compScratch, op.indexMetas, key, op.keyScratch,
+		)
+		if err != nil {
+			return nil, err
+		}
+		op.compScratch = comps
+		op.keyScratch = scratch
+		for j, col := range op.coveredCols {
+			vals[col] = comps[op.coveredComp[j]]
+		}
+		return vals, nil
+	}
+	v, err := index.DecodeIndexKey(op.indexMetas[0], key)
+	if err != nil {
+		return nil, err
+	}
+	for _, col := range op.coveredCols {
+		vals[col] = v
+	}
+	return vals, nil
 }
 
 // nextFromRowIDs decodes candidates from the index tree one at a time. A stale
@@ -442,7 +609,16 @@ func (op *IndexScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
 	op.decodeBuf = nil
+	op.coveredVals = nil
+	op.compScratch = nil
+	op.keyScratch = nil
+	op.coveredCols = nil
+	op.coveredComp = nil
+	op.indexMetas = nil
 	op.bound = nil
+	// entries is left truncated, not released: a key-covered probe resolves its
+	// whole candidate set in Init, so a plan that re-Inits after Close reuses the
+	// backing array instead of re-growing it.
 	return nil
 }
 

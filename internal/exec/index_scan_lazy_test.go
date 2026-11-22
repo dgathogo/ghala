@@ -80,7 +80,7 @@ func TestIndexScan_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
 		&prql.ColumnRef{Index: 0, Name: "n", Type: prql.TypeInt},
 		token.TokenEq, int64(7), tbl,
 	)
-	op.Project = []bool{true, false, false}
+	op.Project = []bool{true, true, false} // n (indexed) and pad1; pad2 stays nil
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -93,19 +93,27 @@ func TestIndexScan_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
 	if got := tup.Values[0]; got != int64(7) {
 		t.Fatalf("selected column = %v, want 7", got)
 	}
-	if tup.Values[1] != nil || tup.Values[2] != nil {
-		t.Fatalf("unselected columns decoded: %v", tup.Values)
+	if got := tup.Values[1]; got != "a" {
+		t.Fatalf("selected column = %v, want a", got)
+	}
+	if tup.Values[2] != nil {
+		t.Fatalf("unselected column decoded: %v", tup.Values)
 	}
 }
 
 // Contract: the index scan decodes each candidate into one reused buffer, so a
 // scan over N rows allocates one decode slice, not N. The rows it hands out are
-// borrowed, exactly as the fallback scan's rows are.
+// borrowed, exactly as the fallback scan's rows are. The projection selects a
+// non-indexed column, so the scan takes the base-decode path (a key-covered
+// projection decodes no base row at all).
 func TestIndexScan_ReusesDecodeBuffer(t *testing.T) {
 	const rows = 50
 	tbl := newTestTable(t,
-		[]string{"n"},
-		[]table.ColumnMeta{{Name: "n", TypeID: encoding.TypeInt}},
+		[]string{"n", "pad"},
+		[]table.ColumnMeta{
+			{Name: "n", TypeID: encoding.TypeInt},
+			{Name: "pad", TypeID: encoding.TypeVarchar},
+		},
 	)
 	var nextID uint32 = 100
 	tbl.RegisterIndex(
@@ -117,7 +125,7 @@ func TestIndexScan_ReusesDecodeBuffer(t *testing.T) {
 	)
 	seed := make([][]any, rows)
 	for i := range seed {
-		seed[i] = []any{int64(1)}
+		seed[i] = []any{int64(1), "p"}
 	}
 	if _, _, _, err := tbl.InsertRows(seed, nil); err != nil {
 		t.Fatalf("seed rows: %v", err)
@@ -129,7 +137,7 @@ func TestIndexScan_ReusesDecodeBuffer(t *testing.T) {
 		&prql.ColumnRef{Index: 0, Name: "n", Type: prql.TypeInt},
 		token.TokenEq, int64(1), view,
 	)
-	op.Project = []bool{true}
+	op.Project = []bool{true, true}
 	if err := op.Init(context.Background()); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}

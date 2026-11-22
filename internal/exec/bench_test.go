@@ -836,7 +836,8 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			// The planner always pushes a projection onto an index scan, so the
 			// scan decodes only the columns the pipeline reads. Mirror that here:
 			// the indexed column stays selected because the scan re-verifies the
-			// predicate against it.
+			// predicate against it. A projection selecting only the indexed column
+			// is key-covered, so the tree path decodes no base row.
 			op.Project = []bool{true}
 
 			b.ReportAllocs()
@@ -860,6 +861,82 @@ func BenchmarkIndexRangeScan(b *testing.B) {
 			b.ReportMetric(float64(matched*b.N)/b.Elapsed().Seconds(), "matched/sec")
 		})
 	}
+}
+
+// BenchmarkIndexScanKeyCovered isolates the key-covered index scan's win: the
+// same probe over the same table, once with a projection selecting only the
+// indexed column (the key-covered path, no base decode) and once with a
+// projection that also selects a non-indexed column (the base-decode path). The
+// table carries a text column so the decoded case pays a real payload read.
+func BenchmarkIndexScanKeyCovered(b *testing.B) {
+	const rows = 50_000
+	ctx := context.Background()
+	probes := []struct {
+		name   string
+		op     token.Type
+		target any
+	}{
+		{"eq", token.TokenEq, int64(1_000_000)},
+		{"range", token.TokenGt, int64(1_000_098)},
+	}
+	for _, p := range probes {
+		for _, covered := range []bool{true, false} {
+			name := p.name + "_decoded"
+			if covered {
+				name = p.name + "_covered"
+			}
+			b.Run(name, func(b *testing.B) {
+				tbl := benchKeyCoveredScanTable(b, rows)
+				op := NewIndexScanOperator(
+					"t", "idx_k",
+					&prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeInt},
+					p.op, p.target, tbl,
+				)
+				if covered {
+					op.Project = []bool{true, false} // k only: key-covered
+				} else {
+					op.Project = []bool{true, true} // k + pad: base decode
+				}
+
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := op.Init(ctx); err != nil {
+						b.Fatal(err)
+					}
+					for {
+						tup, err := op.Next(ctx)
+						if err != nil || tup == nil {
+							break
+						}
+					}
+					_ = op.Close()
+				}
+			})
+		}
+	}
+}
+
+// benchKeyCoveredScanTable builds t(k int, pad text) with an index on k: a probe
+// on k selects a run of rows, and a projection that includes pad forces a base
+// decode. The key values are large so that boxing each decoded int64 into the
+// []any row is measured in both paths (Go's small-int cache would otherwise hide
+// the row-materialization floor).
+func benchKeyCoveredScanTable(b *testing.B, rows int) *table.Table {
+	b.Helper()
+	data := make([][]any, rows)
+	for i := range data {
+		data[i] = []any{int64(i%100) + 1_000_000, "pad-" + strconv.Itoa(i)}
+	}
+	tbl := newSeededTable(b,
+		[]string{"k", "pad"},
+		[]table.ColumnMeta{
+			{Name: "k", TypeID: encoding.TypeInt},
+			{Name: "pad", TypeID: encoding.TypeVarchar},
+		},
+		data,
+	)
+	registerIndex(b, tbl, 0, "idx_k")
+	return tbl
 }
 
 // benchOpTable builds a table with n rows of (id int, tag text) for the

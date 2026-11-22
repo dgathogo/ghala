@@ -309,13 +309,14 @@ func newIndexJoinOperator(
 			}
 		}
 	}
-	// The key encoding normalizes -0.0 to +0.0, so a value a key-covered probe
-	// reads from the outer tuple or the leaf key could differ from the base row's
-	// stored sign; keep the base decode when a projected column is a float.
-	if keyCovered && anyFloat(keyMetas) {
+	// A key encoding can normalize a value (a double's -0.0 to +0.0, a
+	// timestamptz's dropped UTC offset), so a key-covered probe that reads a value
+	// from the outer tuple or the leaf key could differ from the base row's stored
+	// value; keep the base decode when any such column is involved.
+	if keyCovered && !keyCoveredValueSafe(keyMetas) {
 		keyCovered = false
 	}
-	if keyCoveredPrefix && (anyFloat(keyMetas) || anyFloat(trailingMetas)) {
+	if keyCoveredPrefix && (!keyCoveredValueSafe(keyMetas) || !keyCoveredValueSafe(trailingMetas)) {
 		keyCoveredPrefix = false
 	}
 	var rangeKey *joinKey
@@ -1226,17 +1227,24 @@ func indexOfColumn(schema []string, name string) int {
 	return -1
 }
 
-// anyFloat reports whether any of metas is a floating-point column. The key
-// encoding normalizes -0.0 to +0.0, so a value read from the outer tuple or the
-// leaf key could differ from the base row's stored sign; a key-covered probe
-// keeps the base decode when a projected column is a float.
-func anyFloat(metas []index.KeyMeta) bool {
+// keyCoveredValueSafe reports whether every column in metas has a key encoding
+// that preserves the stored value, so a key-covered probe that reads a value from
+// the outer tuple or the leaf key returns the base row's value. The double key
+// normalizes -0.0 to +0.0 and the timestamptz key drops the UTC offset (the
+// offset is not part of key identity), so neither is value-safe.
+func keyCoveredValueSafe(metas []index.KeyMeta) bool {
 	for _, m := range metas {
-		if m.TypeID == encoding.TypeDouble {
-			return true
+		if !keyCoveredValueSafeType(m.TypeID) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// keyCoveredValueSafeType reports whether a column of type id has a key encoding
+// that preserves the stored value.
+func keyCoveredValueSafeType(id encoding.TypeID) bool {
+	return id != encoding.TypeDouble && id != encoding.TypeTimestampTZ
 }
 
 // findIndex returns the metadata of the value index named name, or ok=false.
