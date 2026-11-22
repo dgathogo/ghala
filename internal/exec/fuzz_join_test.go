@@ -257,7 +257,8 @@ func FuzzJoinStrategies(f *testing.F) {
 		fam := fuzzFamilies[r.intn(len(fuzzFamilies))]
 		outerTbl := fuzzTable(t, fam, r, 1+r.intn(3))
 		innerTbl := fuzzTable(t, fam, r, 1+r.intn(3))
-		for _, c := range fuzzPredicates(fam) {
+		preds := fuzzPredicates(fam)
+		for _, c := range preds {
 			runJoinCase(t, outerTbl, innerTbl, c)
 		}
 
@@ -267,7 +268,7 @@ func FuzzJoinStrategies(f *testing.F) {
 		bigInner := fuzzTable(t, fam, r, 24)
 		registerIndex(t, bigInner, 0, "idx_k")
 		smallOuter := fuzzTable(t, fam, r, 1+r.intn(2))
-		eq := fuzzPredicates(fam)[0]
+		eq := preds[0]
 		for _, side := range []string{"inner", "left"} {
 			got := runJoinCase(t, smallOuter, bigInner, joinCase{name: "eq_indexed", on: eq.on, side: side})
 			if _, ok := got.(*IndexJoinOperator); !ok {
@@ -295,6 +296,26 @@ func FuzzJoinStrategies(f *testing.F) {
 			)
 			if _, ok := got.(*IndexJoinOperator); !ok {
 				t.Fatalf("prefix_indexed/%s built %T, want *IndexJoinOperator", side, got)
+			}
+		}
+
+		// Trailing-range variant: an equality on the leading column plus a range on
+		// the trailing column narrows the probe to the range's matches, so it must
+		// still match the nested loop across key families.
+		var compound prql.Expr
+		for _, c := range preds {
+			if c.name == "compound" {
+				compound = c.on
+				break
+			}
+		}
+		for _, side := range []string{"inner", "left"} {
+			got := runJoinCaseProjected(
+				t, compOuter, compInner,
+				joinCase{name: "trailing_range_indexed", on: compound, side: side}, project,
+			)
+			if _, ok := got.(*IndexJoinOperator); !ok {
+				t.Fatalf("trailing_range_indexed/%s built %T, want *IndexJoinOperator", side, got)
 			}
 		}
 	})

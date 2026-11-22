@@ -105,6 +105,23 @@ type IndexJoinOperator struct {
 	// nil means decode every column.
 	project []bool
 
+	// tailKey, when non-nil, narrows a leading-prefix probe by a range on the
+	// index's next column: the equality keys fix the escaped prefix and the tail
+	// comparison bounds the next component, so a selective range decodes only its
+	// matches instead of every row for the equality prefix. tailOp is the
+	// comparison such that `outer OP inner`, as crossSideRange returns it.
+	tailKey *joinKey
+	tailOp  token.Type
+	// tailMetas and tailVals are the equality key metas/values with the tail
+	// column appended, so the probe encodes the exact (prefix, tail) key that
+	// bounds the range. tailVals is reused across probes.
+	tailMetas []index.KeyMeta
+	tailVals  []any
+	// prefixLen is the byte length of the equality prefix's escaped encoding, so a
+	// key-covered prefix probe slices the trailing components from the leaf key even
+	// when the probe's lower bound is the tail key.
+	prefixLen int
+
 	outerWidth int
 	innerWidth int
 
@@ -124,6 +141,9 @@ type IndexJoinOperator struct {
 	keyBuf    []byte
 	prefixBuf []byte
 	hiBuf     []byte
+	// tailBuf backs a trailing-range probe's encoded tail bound, reused across
+	// probes.
+	tailBuf []byte
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
 	decodeBuf []any
@@ -293,6 +313,26 @@ func newIndexJoinOperator(
 		k := keys[0]
 		rangeKey = &k
 	}
+	// A leading-prefix equality probe narrows by a range on the index's next
+	// column when the residual carries one, so a selective range decodes only its
+	// matches. The tail column is the index column at len(keys), after the equality
+	// prefix; a non-null outer tail value bounds the next component.
+	var (
+		tailKey   *joinKey
+		tailOp    token.Type
+		tailMetas []index.KeyMeta
+		tailVals  []any
+	)
+	if !exactKey && rangeOp == 0 {
+		if k, o, col, found := trailingRangeKey(
+			residual, len(keys), idxMeta.Columns, innerSchema, len(outerSchema), len(innerSchema),
+		); found && sameKeyType(k.outerType, k.innerType) {
+			tailKey = &k
+			tailOp = o
+			tailMetas = append(append([]index.KeyMeta(nil), keyMetas...), meta[col].KeyMeta())
+			tailVals = make([]any, len(keys)+1)
+		}
+	}
 
 	combined := make([]string, 0, len(outerSchema)+len(innerSchema))
 	combined = append(combined, outerSchema...)
@@ -322,6 +362,10 @@ func newIndexJoinOperator(
 		trailingCols:     trailingCols,
 		trailingPos:      trailingPos,
 		trailingMetas:    trailingMetas,
+		tailKey:          tailKey,
+		tailOp:           tailOp,
+		tailMetas:        tailMetas,
+		tailVals:         tailVals,
 		rangeKey:         rangeKey,
 		rangeOp:          rangeOp,
 		indexColumnCount: len(idxMeta.Columns),
@@ -476,7 +520,7 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 		}
 		op.probeVals[i] = val
 	}
-	low, high, highIncl, ok, err := op.probeBounds()
+	low, high, lowIncl, highIncl, ok, err := op.probeBounds()
 	if err != nil {
 		return err
 	}
@@ -488,13 +532,13 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 		return nil
 	}
 	if op.keyCoveredPrefix && !op.hasOverlay {
-		return op.probeKeyCoveredPrefix(ctx, tree, low, high, highIncl)
+		return op.probeKeyCoveredPrefix(ctx, tree, low, high, lowIncl, highIncl)
 	}
-	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, true, highIncl)
+	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return err
 	}
-	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, true, highIncl, rowIDs, op.uniqueKey)
+	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs, op.uniqueKey)
 	if err != nil {
 		return err
 	}
@@ -515,12 +559,12 @@ func (op *IndexJoinOperator) probeKeyCoveredPrefix(
 	ctx context.Context,
 	tree *index.Tree,
 	low, high []byte,
-	highIncl bool,
+	lowIncl, highIncl bool,
 ) error {
 	if len(op.trailingCols) == 0 {
 		// The projection selects only the prefix columns, so the inner values are
 		// entirely the outer key values; no key bytes are needed.
-		rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, true, highIncl)
+		rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, lowIncl, highIncl)
 		if err != nil {
 			return err
 		}
@@ -530,7 +574,7 @@ func (op *IndexJoinOperator) probeKeyCoveredPrefix(
 		op.candidates = rowIDs
 		return nil
 	}
-	entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, true, highIncl)
+	entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return err
 	}
@@ -538,9 +582,11 @@ func (op *IndexJoinOperator) probeKeyCoveredPrefix(
 	if err := CheckContext(ctx); err != nil {
 		return err
 	}
-	// The key's leading components are exactly the prefix bounds low, so the
-	// trailing components start at len(low).
-	prefixLen := len(low)
+	// The equality prefix is exactly the probe's leading components, so the
+	// trailing components start at its encoded length; the lower bound may be the
+	// tail key when the range excludes the equality value, so prefixLen is stored
+	// rather than taken from low.
+	prefixLen := op.prefixLen
 	need := len(entries) * len(op.trailingCols)
 	if cap(op.trailingBuf) < need {
 		op.trailingBuf = make([]any, need)
@@ -665,33 +711,87 @@ func (op *IndexJoinOperator) needsReverify() bool {
 
 // probeBounds returns the encoded-key range an equality probe on the inner key
 // columns selects. An exact key is its own inclusive bound; a leading prefix on a
-// multi-column index is a half-open range. ok is false when a key value is NULL
-// (excluded from the index by contract); an error is returned when a value has no
-// encoding for its column, which the same-type eligibility rule makes a bug.
-func (op *IndexJoinOperator) probeBounds() (low, high []byte, highIncl, ok bool, err error) {
+// multi-column index is a half-open range, narrowed by a trailing range when one
+// applies. ok is false when a key value is NULL (excluded from the index by
+// contract); an error is returned when a value has no encoding for its column,
+// which the same-type eligibility rule makes a bug.
+func (op *IndexJoinOperator) probeBounds() (low, high []byte, lowIncl, highIncl, ok bool, err error) {
+	if op.tailKey != nil {
+		return op.tailProbeBounds()
+	}
 	if op.exactKey {
 		key, encOK, encErr := index.EncodeCompositeIndexKeyInto(op.keyBuf[:0], op.keyMetas, op.probeVals)
 		if encErr != nil {
-			return nil, nil, false, false, encErr
+			return nil, nil, false, false, false, encErr
 		}
 		if !encOK {
-			return nil, nil, false, false, nil
+			return nil, nil, false, false, false, nil
 		}
 		op.keyBuf = key
-		return key, key, true, true, nil
+		return key, key, true, true, true, nil
 	}
 	lo, hi, encOK, encErr := index.CompositePrefixBoundsValuesInto(
 		op.keyBuf[:0], op.hiBuf[:0], op.keyMetas, op.probeVals,
 	)
 	if encErr != nil {
-		return nil, nil, false, false, encErr
+		return nil, nil, false, false, false, encErr
 	}
 	if !encOK {
-		return nil, nil, false, false, nil
+		return nil, nil, false, false, false, nil
 	}
 	op.keyBuf = lo
 	op.hiBuf = hi
-	return lo, hi, false, true, nil
+	op.prefixLen = len(lo)
+	return lo, hi, true, false, true, nil
+}
+
+// tailProbeBounds returns the encoded-key range an equality-plus-tail-range probe
+// selects: the equality keys fix the escaped prefix, and the tail range bounds the
+// next component. tailOp is `outer OP inner`, so the inner tail is on the mirror
+// side: `outer < inner` opens the range above the exact (prefix, tail) key, and
+// `outer > inner` closes it below. ok is false when the outer tail value is NULL
+// (`x OP b` is unknown) or has no encoding.
+func (op *IndexJoinOperator) tailProbeBounds() (low, high []byte, lowIncl, highIncl, ok bool, err error) {
+	tailVal := op.currentOuter.Values[op.tailKey.outerIdx]
+	if isNullValue(tailVal) {
+		return nil, nil, false, false, false, nil
+	}
+	copy(op.tailVals, op.probeVals)
+	op.tailVals[len(op.keys)] = tailVal
+	tail, encOK, encErr := index.EncodeCompositeIndexKeyInto(op.tailBuf[:0], op.tailMetas, op.tailVals)
+	if encErr != nil {
+		return nil, nil, false, false, false, encErr
+	}
+	if !encOK {
+		return nil, nil, false, false, false, nil
+	}
+	op.tailBuf = tail
+	lo, hi, encOK, encErr := index.CompositePrefixBoundsValuesInto(
+		op.keyBuf[:0], op.hiBuf[:0], op.keyMetas, op.probeVals,
+	)
+	if encErr != nil {
+		return nil, nil, false, false, false, encErr
+	}
+	if !encOK {
+		return nil, nil, false, false, false, nil
+	}
+	op.keyBuf = lo
+	op.hiBuf = hi
+	op.prefixLen = len(lo)
+	switch op.tailOp {
+	case token.TokenLt:
+		// outer < inner: the inner tail is greater than the outer value, bounded
+		// above by the equality prefix so other prefixes are excluded.
+		return tail, hi, false, false, true, nil
+	case token.TokenLte:
+		return tail, hi, true, false, true, nil
+	case token.TokenGt:
+		// outer > inner: the inner tail is less than the outer value.
+		return lo, tail, true, false, true, nil
+	case token.TokenGte:
+		return lo, tail, true, true, true, nil
+	}
+	return nil, nil, false, false, false, nil
 }
 
 // combine builds one output row into the reusable buffer: the outer values
@@ -748,6 +848,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.keyBuf = nil
 	op.prefixBuf = nil
 	op.hiBuf = nil
+	op.tailBuf = nil
 	op.decodeBuf = nil
 	op.keyCoveredBuf = nil
 	op.trailingBuf = nil
@@ -945,6 +1046,42 @@ func flipRangeOp(op token.Type) token.Type {
 		return token.TokenLte
 	}
 	return op
+}
+
+// trailingRangeKey extracts a single cross-side range on the index's next column
+// from an equality join's residual, so the probe narrows to the range instead of
+// returning every row for the equality prefix and filtering the range per
+// candidate. keyCount is the number of equality keys, so the next column is
+// idxColumns[keyCount]; col is that column's index in innerSchema. ok is false
+// when there is no such range, or more than one, in which case the range stays in
+// the residual and is re-verified per candidate.
+func trailingRangeKey(
+	residual prql.Expr,
+	keyCount int,
+	idxColumns, innerSchema []string,
+	outerWidth, innerWidth int,
+) (key joinKey, op token.Type, col int, ok bool) {
+	if residual == nil || keyCount >= len(idxColumns) {
+		return joinKey{}, 0, -1, false
+	}
+	col = indexOfColumn(innerSchema, idxColumns[keyCount])
+	if col < 0 {
+		return joinKey{}, 0, -1, false
+	}
+	for _, c := range flattenAnd(residual) {
+		k, o, isRange := crossSideRange(c, outerWidth, innerWidth)
+		if !isRange || k.innerIdx != col {
+			continue
+		}
+		if ok {
+			return joinKey{}, 0, -1, false // more than one range on the tail
+		}
+		key, op, ok = k, o, true
+	}
+	if !ok {
+		return joinKey{}, 0, -1, false
+	}
+	return key, op, col, true
 }
 
 // matchCompositeIndex finds a value index whose leading columns, in order, are

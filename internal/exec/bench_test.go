@@ -391,6 +391,63 @@ func newRegionJoinTables(b testing.TB, nUsers, nOrders int) *MockTableProvider {
 	}}
 }
 
+// BenchmarkTrailingRangeJoinInner runs an equality on a composite index's leading
+// column plus a selective range on its trailing column. The leading-prefix probe
+// returns every row for the leading value and the residual filters the range, so
+// the probe decodes many candidates to keep few; a composite range probe would
+// fetch only the range's matches.
+func BenchmarkTrailingRangeJoinInner(b *testing.B) {
+	benchJoinCatalog(
+		b,
+		newTrailingRangeBenchCatalog(b, 64, 4096),
+		`from users | join orders (id == orders.user_id && orders.price > min_price) | select { id, orders.user_id, orders.price }`,
+	)
+}
+
+// newTrailingRangeBenchCatalog builds users(id, min_price)/orders(user_id, price)
+// with a composite index on orders {user_id, price}. Each user has 64 orders with
+// distinct prices and min_price sits so `price > min_price` keeps one of them, so
+// an equality-plus-range probe over the composite index would fetch one candidate
+// while the leading-prefix probe fetches all 64.
+func newTrailingRangeBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	perUser := nOrders / nUsers
+	users := make([][]any, nUsers)
+	for i := range users {
+		users[i] = []any{int64(i), float64(i) + float64(perUser*(perUser-2))}
+	}
+	orders := make([][]any, nOrders)
+	for i := range orders {
+		orders[i] = []any{int64(i % nUsers), float64(i)}
+	}
+	cat := &MockTableProvider{tables: map[string]*table.Table{
+		"users": newSeededTable(b,
+			[]string{"id", "min_price"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "min_price", TypeID: encoding.TypeDouble},
+			},
+			users,
+		),
+		"orders": newSeededTable(b,
+			[]string{"user_id", "price"},
+			[]table.ColumnMeta{
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "price", TypeID: encoding.TypeDouble},
+			},
+			orders,
+		),
+	}}
+	registerCompositeIndex(
+		b,
+		cat.tables["orders"],
+		[]int{0, 1},
+		[]string{"user_id", "price"},
+		"idx_orders_user_price",
+	)
+	return cat
+}
+
 // BenchmarkNonUniqueKeyJoinInner runs the same FK -> PK shape over a non-unique
 // index, so the probe keeps the re-verification; the pair isolates the unique
 // point probe's win.
