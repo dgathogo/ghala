@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+// TestEncodeDoubleKey_NegativeZero pins that -0.0 and +0.0 encode to one key:
+// they compare equal, so an index probe for one must find rows stored under the
+// other.
+func TestEncodeDoubleKey_NegativeZero(t *testing.T) {
+	neg := EncodeDoubleKey(math.Copysign(0, -1))
+	pos := EncodeDoubleKey(0)
+	if neg != pos {
+		t.Fatalf("-0.0 encoded = %016X, +0.0 = %016X; they must be equal", neg, pos)
+	}
+}
+
 func TestEncodeDoubleKey_Ordering(t *testing.T) {
 	// Memcomparable encoding must preserve float64 ordering via bytes.Compare
 	values := []float64{

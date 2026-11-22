@@ -23,9 +23,16 @@ var ErrInvalidKeySize = errors.New("key buffer is smaller than required encoding
 //   - Positive floats: flip the sign bit (val ^ (1 << 63)).
 //   - Negative floats: flip all bits (^val).
 //   - NaN: encoded as 0xFFFFFFFFFFFFFFFF (greater than all non-NaN values).
+//
+// -0.0 is normalized to +0.0: the two compare equal (CompareValues returns 0),
+// so they must encode to one key, or an index probe for one would miss rows
+// stored under the other.
 func EncodeDoubleKey(val float64) uint64 {
 	if math.IsNaN(val) {
 		return 0xFFFFFFFFFFFFFFFF
+	}
+	if val == 0 {
+		val = 0 // normalize -0.0 to +0.0
 	}
 	bits := math.Float64bits(val)
 	if bits&(1<<63) != 0 {

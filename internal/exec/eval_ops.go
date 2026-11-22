@@ -502,6 +502,29 @@ func toFloat64(v any) (float64, bool) {
 	}
 }
 
+// compareFloats orders two floats with NaN as the greatest value and equal to
+// itself. A plain `a < b`/`a > b` pair returns 0 for NaN against any float (both
+// comparisons are false), which would make NaN equal to every float — breaking
+// the hash join's bit-pattern key, which matches NaN only to NaN, and leaving
+// sorts and groups non-total.
+func compareFloats(a, b float64) int {
+	aNaN, bNaN := math.IsNaN(a), math.IsNaN(b)
+	switch {
+	case aNaN && bNaN:
+		return 0
+	case aNaN:
+		return 1
+	case bNaN:
+		return -1
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func CompareValues(left, right any) int {
 	if left == nil && right == nil {
 		return 0
@@ -528,12 +551,7 @@ func CompareValues(left, right any) int {
 	// Try float comparison
 	if lf, lok := toFloat64(left); lok {
 		if rf, rok := toFloat64(right); rok {
-			if lf < rf {
-				return -1
-			} else if lf > rf {
-				return 1
-			}
-			return 0
+			return compareFloats(lf, rf)
 		}
 	}
 
