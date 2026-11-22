@@ -81,6 +81,20 @@ type IndexJoinOperator struct {
 	// scan's projection selects only key columns, so a candidate's inner values are
 	// the outer key values and no base row need be decoded.
 	keyCovered bool
+	// keyCoveredPrefix is true when the probe is a leading prefix of a composite
+	// index and the inner scan's projection selects only index columns, so a
+	// candidate's inner values come from the outer key values and the index key
+	// bytes: the prefix columns from the outer, the trailing index columns from the
+	// leaf key. No base row need be decoded.
+	keyCoveredPrefix bool
+	// trailingCols is the inner column index of each projected index column beyond
+	// the probe prefix, and trailingPos its position among the key's trailing
+	// components. Both are empty when the projection selects only the prefix.
+	trailingCols []int
+	trailingPos  []int
+	// trailingMetas types the key's trailing components, one per index column
+	// beyond the prefix, so a candidate's trailing columns decode from the key.
+	trailingMetas []index.KeyMeta
 	// hasOverlay is set at Init when the inner view is a workspace overlay, whose
 	// staged rows can move a key, so a unique probe still re-verifies and a
 	// key-covered probe still decodes.
@@ -116,9 +130,20 @@ type IndexJoinOperator struct {
 	// keyCoveredBuf backs a key-covered candidate's inner values, built from the
 	// outer key values without a base decode; it is reused across candidates.
 	keyCoveredBuf []any
-	evalBuf       []any
-	combined      Tuple
-	evalCtx       EvalContext
+	// trailingBuf backs a key-covered-prefix candidate's trailing index column
+	// values, decoded from the leaf key; it is reused across candidates.
+	trailingBuf []any
+	// trailingScratch is the reusable destination for one candidate's decoded
+	// trailing components, and trailingKeyScratch the reusable unescape buffer the
+	// decoder grows across candidates.
+	trailingScratch    []any
+	trailingKeyScratch []byte
+	// entries is the reusable key-carrying probe result for a key-covered prefix
+	// probe.
+	entries  []index.KeyEntry
+	evalBuf  []any
+	combined Tuple
+	evalCtx  EvalContext
 }
 
 // NewIndexJoinOperator creates an IndexJoinOperator over the given probe keys,
@@ -239,6 +264,30 @@ func newIndexJoinOperator(
 	// An exact key whose projection selects only key columns needs no base decode:
 	// the inner key columns are the outer key values the probe already holds.
 	keyCovered := exactKey && projectionKeyCovered(inner.Project, keys)
+	// A leading-prefix probe whose projection selects only index columns needs no
+	// base decode either: the prefix columns are the outer key values, and the
+	// trailing index columns are read from the leaf key.
+	keyCoveredPrefix := !exactKey && rangeOp == 0 &&
+		projectionIndexCovered(inner.Project, idxMeta.Columns, innerSchema)
+	var (
+		trailingCols  []int
+		trailingPos   []int
+		trailingMetas []index.KeyMeta
+	)
+	if keyCoveredPrefix {
+		for j := len(keys); j < len(idxMeta.Columns); j++ {
+			col := indexOfColumn(innerSchema, idxMeta.Columns[j])
+			if col < 0 || col >= len(meta) {
+				keyCoveredPrefix = false
+				break
+			}
+			trailingMetas = append(trailingMetas, meta[col].KeyMeta())
+			if col < len(inner.Project) && inner.Project[col] {
+				trailingCols = append(trailingCols, col)
+				trailingPos = append(trailingPos, j-len(keys))
+			}
+		}
+	}
 	var rangeKey *joinKey
 	if rangeOp != 0 {
 		k := keys[0]
@@ -269,6 +318,10 @@ func newIndexJoinOperator(
 		exactKey:         exactKey,
 		uniqueKey:        uniqueKey,
 		keyCovered:       keyCovered,
+		keyCoveredPrefix: keyCoveredPrefix,
+		trailingCols:     trailingCols,
+		trailingPos:      trailingPos,
+		trailingMetas:    trailingMetas,
 		rangeKey:         rangeKey,
 		rangeOp:          rangeOp,
 		indexColumnCount: len(idxMeta.Columns),
@@ -337,11 +390,16 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.cursor++
 
 			var values []any
-			if op.keyCovered && !op.hasOverlay {
+			switch {
+			case op.keyCovered && !op.hasOverlay:
 				// Every projected inner column is a key column, so the inner values
 				// are the outer key values; no base row need be fetched.
 				values = op.keyCoveredValues(op.currentOuter)
-			} else {
+			case op.keyCoveredPrefix && !op.hasOverlay:
+				// The prefix columns are the outer key values and the trailing index
+				// columns were read from the leaf key; no base row need be fetched.
+				values = op.keyCoveredPrefixValues(op.currentOuter, op.cursor-1)
+			default:
 				var derr error
 				values, derr = op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
 				if derr != nil {
@@ -429,6 +487,9 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if tree == nil {
 		return nil
 	}
+	if op.keyCoveredPrefix && !op.hasOverlay {
+		return op.probeKeyCoveredPrefix(ctx, tree, low, high, highIncl)
+	}
 	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, true, highIncl)
 	if err != nil {
 		return err
@@ -441,6 +502,69 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 		return err
 	}
 	op.candidates = rowIDs
+	return nil
+}
+
+// probeKeyCoveredPrefix resolves the candidates for a leading-prefix probe whose
+// projection selects only index columns, reading each candidate's trailing index
+// columns from the leaf key so no base row is decoded. The prefix columns are the
+// outer key values the probe already holds. The probe is over a committed view
+// (a workspace overlay disables the key-covered path), so the tree's candidates
+// need no staged merge.
+func (op *IndexJoinOperator) probeKeyCoveredPrefix(
+	ctx context.Context,
+	tree *index.Tree,
+	low, high []byte,
+	highIncl bool,
+) error {
+	if len(op.trailingCols) == 0 {
+		// The projection selects only the prefix columns, so the inner values are
+		// entirely the outer key values; no key bytes are needed.
+		rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, true, highIncl)
+		if err != nil {
+			return err
+		}
+		if err := CheckContext(ctx); err != nil {
+			return err
+		}
+		op.candidates = rowIDs
+		return nil
+	}
+	entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, true, highIncl)
+	if err != nil {
+		return err
+	}
+	op.entries = entries
+	if err := CheckContext(ctx); err != nil {
+		return err
+	}
+	// The key's leading components are exactly the prefix bounds low, so the
+	// trailing components start at len(low).
+	prefixLen := len(low)
+	need := len(entries) * len(op.trailingCols)
+	if cap(op.trailingBuf) < need {
+		op.trailingBuf = make([]any, need)
+	}
+	op.trailingBuf = op.trailingBuf[:need]
+	op.candidates = op.candidates[:0]
+	for i, e := range entries {
+		if len(e.Key) < prefixLen {
+			return fmt.Errorf("index join: key %d is shorter than the probe prefix", i)
+		}
+		vals, scratch, derr := index.DecodeCompositeComponentsInto(
+			op.trailingScratch, op.trailingMetas, e.Key[prefixLen:], op.trailingKeyScratch,
+		)
+		if derr != nil {
+			return derr
+		}
+		op.trailingScratch = vals
+		op.trailingKeyScratch = scratch
+		base := i * len(op.trailingCols)
+		for j, pos := range op.trailingPos {
+			op.trailingBuf[base+j] = vals[pos]
+		}
+		op.candidates = append(op.candidates, e.RowID)
+	}
 	return nil
 }
 
@@ -595,6 +719,27 @@ func (op *IndexJoinOperator) keyCoveredValues(outer *Tuple) []any {
 	return vals
 }
 
+// keyCoveredPrefixValues builds a key-covered-prefix candidate's inner values:
+// the prefix columns take the outer key values the probe already holds, and the
+// projected trailing index columns take the values decoded from the leaf key.
+// The returned slice is reused across candidates, so a caller that retains it
+// must copy it.
+func (op *IndexJoinOperator) keyCoveredPrefixValues(outer *Tuple, cand int) []any {
+	if cap(op.keyCoveredBuf) < op.innerWidth {
+		op.keyCoveredBuf = make([]any, op.innerWidth)
+	}
+	vals := op.keyCoveredBuf[:op.innerWidth]
+	clear(vals)
+	for _, k := range op.keys {
+		vals[k.innerIdx] = outer.Values[k.outerIdx]
+	}
+	base := cand * len(op.trailingCols)
+	for j, col := range op.trailingCols {
+		vals[col] = op.trailingBuf[base+j]
+	}
+	return vals
+}
+
 func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
@@ -605,6 +750,10 @@ func (op *IndexJoinOperator) Close() error {
 	op.hiBuf = nil
 	op.decodeBuf = nil
 	op.keyCoveredBuf = nil
+	op.trailingBuf = nil
+	op.trailingScratch = nil
+	op.trailingKeyScratch = nil
+	op.entries = nil
 	op.evalBuf = nil
 	op.combined = Tuple{}
 	return op.Outer.Close()
@@ -899,6 +1048,35 @@ func projectionKeyCovered(project []bool, keys []joinKey) bool {
 		}
 	}
 	return true
+}
+
+// projectionIndexCovered reports whether the inner scan's projection selects
+// only columns of the probed index, so a candidate's inner values can be built
+// from the outer key values and the index key bytes without a base-row decode.
+// A nil projection decodes every column, so it is not index-covered.
+func projectionIndexCovered(project []bool, indexCols, schema []string) bool {
+	if project == nil {
+		return false
+	}
+	for i, selected := range project {
+		if !selected {
+			continue
+		}
+		if i >= len(schema) || indexOfColumn(indexCols, schema[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// indexOfColumn returns the index of name in schema, case-insensitively, or -1.
+func indexOfColumn(schema []string, name string) int {
+	for i, col := range schema {
+		if strings.EqualFold(col, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 // findIndex returns the metadata of the value index named name, or ok=false.

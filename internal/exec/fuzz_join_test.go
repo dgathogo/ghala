@@ -36,17 +36,34 @@ type joinCase struct {
 // strategy.
 func runJoinCase(t *testing.T, outerTbl, innerTbl *table.Table, c joinCase) Operator {
 	t.Helper()
+	return runJoinCaseProjected(t, outerTbl, innerTbl, c, nil)
+}
+
+// runJoinCaseProjected is runJoinCase with the inner scan's projection set, so a
+// key-covered probe — which depends on the projection selecting only index
+// columns — is exercised against the nested-loop reference.
+func runJoinCaseProjected(
+	t *testing.T,
+	outerTbl, innerTbl *table.Table,
+	c joinCase,
+	project []bool,
+) Operator {
+	t.Helper()
+	refInner := NewTableScanOperator("inner", innerTbl)
+	refInner.Project = project
 	ref, err := NewNestedLoopJoinOperator(
 		NewTableScanOperator("outer", outerTbl),
-		NewTableScanOperator("inner", innerTbl),
+		refInner,
 		"inner", c.on, c.side, nil,
 	)
 	if err != nil {
 		t.Fatalf("%s/%s: reference: %v", c.name, c.side, err)
 	}
+	gotInner := NewTableScanOperator("inner", innerTbl)
+	gotInner.Project = project
 	got, err := buildJoinOperator(
 		NewTableScanOperator("outer", outerTbl),
-		NewTableScanOperator("inner", innerTbl),
+		gotInner,
 		"inner", c.on, c.side, nil,
 	)
 	if err != nil {
@@ -261,6 +278,23 @@ func FuzzJoinStrategies(f *testing.F) {
 			got := runJoinCase(t, smallOuter, bigInner, joinCase{name: "eq_indexed", on: eq.on, side: side})
 			if _, ok := got.(*IndexJoinOperator); ok {
 				t.Fatalf("eq_indexed/%s used the index join; it supports inner/left only", side)
+			}
+		}
+
+		// Composite-index variant: a leading-prefix probe whose projection selects
+		// only index columns reads the trailing column from the leaf key, so it
+		// must still match the nested loop.
+		compInner := fuzzTable(t, fam, r, 24)
+		registerCompositeIndex(t, compInner, []int{0, 1}, []string{"k", "v"}, "idx_kv")
+		compOuter := fuzzTable(t, fam, r, 1+r.intn(2))
+		project := []bool{true, true}
+		for _, side := range []string{"inner", "left"} {
+			got := runJoinCaseProjected(
+				t, compOuter, compInner,
+				joinCase{name: "prefix_indexed", on: eq.on, side: side}, project,
+			)
+			if _, ok := got.(*IndexJoinOperator); !ok {
+				t.Fatalf("prefix_indexed/%s built %T, want *IndexJoinOperator", side, got)
 			}
 		}
 	})

@@ -292,7 +292,8 @@ func BenchmarkUniqueKeyJoinInner(b *testing.B) {
 // selects only the key columns, so the probe fills them from the outer key values
 // and decodes no base row.
 func BenchmarkKeyCoveredJoinInner(b *testing.B) {
-	benchJoinCatalog(b,
+	benchJoinCatalog(
+		b,
 		newCompositeJoinBenchCatalog(b, 128, 2048),
 		`from users | join orders (id == orders.user_id && region == orders.region) | select { id, region, orders.user_id, orders.region }`,
 	)
@@ -302,9 +303,31 @@ func BenchmarkKeyCoveredJoinInner(b *testing.B) {
 // a non-key inner column, so the probe decodes the base row; the pair isolates
 // the key-covered probe's win.
 func BenchmarkCompositeJoinInner(b *testing.B) {
-	benchJoinCatalog(b,
+	benchJoinCatalog(
+		b,
 		newCompositeJoinBenchCatalog(b, 128, 2048),
 		`from users | join orders (id == orders.user_id && region == orders.region) | select { id, region, orders.price }`,
+	)
+}
+
+// BenchmarkKeyCoveredPrefixJoinInner runs a leading-prefix equi-join whose
+// projection selects only index columns, so the probe reads the trailing index
+// column from the leaf key and decodes no base row.
+func BenchmarkKeyCoveredPrefixJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newCompositeJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id == orders.user_id) | select { id, orders.user_id, orders.region }`,
+	)
+}
+
+// BenchmarkPrefixJoinInner runs the same single-key equi-join and projection as
+// BenchmarkKeyCoveredPrefixJoinInner but indexes the inner on the key column
+// alone, so the probe reads region from the base row; the pair isolates where
+// region comes from — heap vs leaf key.
+func BenchmarkPrefixJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newSingleKeyJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id == orders.user_id) | select { id, orders.user_id, orders.region }`,
 	)
 }
 
@@ -312,6 +335,31 @@ func BenchmarkCompositeJoinInner(b *testing.B) {
 // price) pair with a composite index on orders {user_id, region}, so a
 // multi-column equi-join probes the composite key.
 func newCompositeJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	cat := newRegionJoinTables(b, nUsers, nOrders)
+	registerCompositeIndex(
+		b,
+		cat.tables["orders"],
+		[]int{0, 1},
+		[]string{"user_id", "region"},
+		"idx_orders_user_region",
+	)
+	return cat
+}
+
+// newSingleKeyJoinBenchCatalog is newCompositeJoinBenchCatalog with orders indexed
+// on user_id alone, so a single-key equi-join whose projection also reads region
+// decodes region from the base row instead of the leaf key.
+func newSingleKeyJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	cat := newRegionJoinTables(b, nUsers, nOrders)
+	registerIndex(b, cat.tables["orders"], 0, "idx_orders_user")
+	return cat
+}
+
+// newRegionJoinTables builds the users(id, region)/orders(user_id, region, price)
+// tables without an index, so a caller can register the index shape it probes.
+func newRegionJoinTables(b testing.TB, nUsers, nOrders int) *MockTableProvider {
 	b.Helper()
 	regions := []string{"us", "eu", "ap"}
 	users := make([][]any, nUsers)
@@ -322,7 +370,7 @@ func newCompositeJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableP
 	for i := range orders {
 		orders[i] = []any{int64(i % nUsers), regions[i%len(regions)], float64(i) + 0.5}
 	}
-	cat := &MockTableProvider{tables: map[string]*table.Table{
+	return &MockTableProvider{tables: map[string]*table.Table{
 		"users": newSeededTable(b,
 			[]string{"id", "region"},
 			[]table.ColumnMeta{
@@ -341,8 +389,6 @@ func newCompositeJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableP
 			orders,
 		),
 	}}
-	registerCompositeIndex(b, cat.tables["orders"], []int{0, 1}, []string{"user_id", "region"}, "idx_orders_user_region")
-	return cat
 }
 
 // BenchmarkNonUniqueKeyJoinInner runs the same FK -> PK shape over a non-unique

@@ -12,6 +12,13 @@ func (t *Tree) LookupAll(key []byte) ([]page.RowID, error) {
 	return t.lookupRange(key, key, true, true)
 }
 
+// KeyEntry pairs a leaf entry's key bytes with its RowID. The key aliases the
+// tree's page buffer and is valid only until the tree is next modified.
+type KeyEntry struct {
+	Key   []byte
+	RowID page.RowID
+}
+
 // LookupRange returns the RowIDs of every entry whose key lies between lo and
 // hi, bounds inclusive per inclLo/inclHi, in key order. The start leaf is
 // resolved through the interior (or a linear scan on single-leaf trees),
@@ -146,6 +153,106 @@ func (t *Tree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 // returned slice may alias dst; the caller must not retain it past the next call.
 func (t *Tree) LookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	return t.lookupRangeInto(dst, lo, hi, inclLo, inclHi)
+}
+
+// LookupRangeEntriesInto is LookupRangeInto returning each entry's key alongside
+// its RowID, so a caller that needs the key — a key-covered probe reading a
+// trailing index column — does not re-descend. The keys alias the tree's page
+// buffers and are valid only until the tree is next modified. It walks the tree
+// exactly as LookupRangeInto does; the two are kept separate so the RowID-only
+// hot path pays no per-entry indirection.
+func (t *Tree) LookupRangeEntriesInto(
+	dst []KeyEntry,
+	lo, hi []byte,
+	inclLo, inclHi bool,
+) ([]KeyEntry, error) {
+	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
+	start := 0
+	descended := false
+	if lo != nil && len(t.parents) > 0 {
+		idx, err := t.descendLeaf(lo)
+		if err != nil {
+			return nil, err
+		}
+		start = idx
+		descended = true
+	}
+
+	for start > 0 && lo != nil {
+		prev := t.pages[start-1].bp
+		if prev.Count() == 0 {
+			start--
+			continue
+		}
+		lastKey, _, err := prev.GetLeaf(prev.Count() - 1)
+		if err != nil {
+			return nil, err
+		}
+		contributes := bytes.Compare(lastKey, lo) >= 0 && (inclLo || bytes.Compare(lastKey, lo) > 0)
+		if descended {
+			if !contributes {
+				break
+			}
+		} else if !bytes.Equal(lastKey, lo) {
+			break
+		}
+		start--
+	}
+
+	out := dst[:0]
+	if hi == nil && start < len(t.pages) {
+		need := (len(t.pages) - start) * int(t.pages[start].bp.Count())
+		if cap(out) < need {
+			out = make([]KeyEntry, 0, need)
+		}
+	}
+	for i := start; i < len(t.pages); i++ {
+		p := t.pages[i].bp
+		if p.Count() == 0 {
+			continue // a hole: matching keys may resume on later pages
+		}
+		lastKey, _, err := p.GetLeaf(p.Count() - 1)
+		if err != nil {
+			return nil, err
+		}
+
+		lo0, hi0 := 0, int(p.Count())
+		if lo != nil {
+			for lo0 < hi0 {
+				mid := int(uint(lo0+hi0) >> 1)
+				k, _, err := p.GetLeaf(uint16(mid))
+				if err != nil {
+					return nil, err
+				}
+				cmp := bytes.Compare(k, lo)
+				if cmp < 0 || (!inclLo && cmp == 0) {
+					lo0 = mid + 1
+				} else {
+					hi0 = mid
+				}
+			}
+		}
+		for j := lo0; j < int(p.Count()); j++ {
+			k, rid, err := p.GetLeaf(uint16(j))
+			if err != nil {
+				return nil, err
+			}
+			if hi != nil {
+				cmp := bytes.Compare(k, hi)
+				if cmp > 0 || (!inclHi && cmp == 0) {
+					break
+				}
+			}
+			out = append(out, KeyEntry{Key: k, RowID: rid})
+		}
+		if hi != nil && (bytes.Compare(lastKey, hi) > 0 || (bytes.Equal(lastKey, hi) && !inclHi)) {
+			break
+		}
+		if descended && exact && bytes.Compare(lastKey, hi) < 0 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // Delete removes one entry per page matching the key. Absent keys are a

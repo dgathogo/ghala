@@ -4,6 +4,7 @@
 package index
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -294,6 +295,145 @@ func CompositePrefixBoundsValuesInto(
 	hi = append(hiDst[:0], lo...)
 	hi[len(hi)-1]++ // lo ends with the 0x00 0x00 terminator; bump to 0x00 0x01
 	return lo, hi, true, nil
+}
+
+// DecodeIndexKey decodes a value of meta's type from a single-column index key,
+// where the whole key is the value. It reverses EncodeIndexKey. It treats key as
+// hostile: a key shorter than the type's fixed encoding returns ErrInvalidKeySize,
+// and a type with no key encoding returns ErrUnsupportedIndexType.
+func DecodeIndexKey(meta KeyMeta, key []byte) (any, error) {
+	switch meta.TypeID {
+	case encoding.TypeInt:
+		if len(key) < 8 {
+			return nil, ErrInvalidKeySize
+		}
+		return int64(binary.BigEndian.Uint64(key[:8]) ^ (1 << 63)), nil
+
+	case encoding.TypeDouble:
+		if len(key) < 8 {
+			return nil, ErrInvalidKeySize
+		}
+		return DecodeDoubleKey(binary.BigEndian.Uint64(key[:8])), nil
+
+	case encoding.TypeVarchar:
+		return string(key), nil
+
+	case encoding.TypeBoolean:
+		if len(key) < 1 {
+			return nil, ErrInvalidKeySize
+		}
+		return key[0] != 0, nil
+
+	case encoding.TypeUUID:
+		if len(key) < 16 {
+			return nil, ErrInvalidKeySize
+		}
+		var u encoding.UUID
+		copy(u[:], key[:16])
+		return u, nil
+
+	case encoding.TypeTimestampTZ:
+		if len(key) < 8 {
+			return nil, ErrInvalidKeySize
+		}
+		return encoding.TimestampTZ{Nanos: int64(binary.BigEndian.Uint64(key[:8]) ^ (1 << 63))}, nil
+
+	case encoding.TypeDate:
+		if len(key) < 4 {
+			return nil, ErrInvalidKeySize
+		}
+		return encoding.Date{Days: int32(binary.BigEndian.Uint32(key[:4]) ^ 0x80000000)}, nil
+
+	case encoding.TypeTime:
+		if len(key) < 8 {
+			return nil, ErrInvalidKeySize
+		}
+		return encoding.TimeOfDay{Nanos: int64(binary.BigEndian.Uint64(key[:8]) ^ (1 << 63))}, nil
+
+	case encoding.TypeJSONB, encoding.TypeBlob:
+		out := make([]byte, len(key))
+		copy(out, key)
+		return out, nil
+
+	default:
+		// Enum columns: the declared 16-bit member value, sign-flipped so byte
+		// order preserves numeric order, mirroring the int64 encoding.
+		if meta.TypeID >= encoding.FirstUserTypeID {
+			if len(key) < 2 {
+				return nil, ErrInvalidKeySize
+			}
+			return encoding.EnumValue{
+				TypeID: meta.TypeID,
+				Value:  int16(binary.BigEndian.Uint16(key[:2]) ^ 0x8000),
+			}, nil
+		}
+		return nil, fmt.Errorf("%w: TypeID %d", ErrUnsupportedIndexType, meta.TypeID)
+	}
+}
+
+// DecodeCompositeComponentsInto decodes the escaped, terminated components of a
+// composite index key into dst, one value per meta. It reverses the encoding
+// appendEscapedComponent writes: each component is unescaped (0x00 0xFF -> 0x00)
+// and terminated by 0x00 0x00, then decoded by its column type. It is the
+// trailing-column decoder for a leading-prefix probe, where the key's leading
+// components are already known from the probe. scratch backs the unescaping; a
+// caller that decodes repeatedly passes a reused buffer and keeps the returned
+// one, so a probe allocates no scratch per candidate. It treats key as hostile:
+// a truncated component, a bad escape, a missing terminator, or trailing bytes
+// after the last component returns ErrInvalidKeySize.
+func DecodeCompositeComponentsInto(
+	dst []any,
+	metas []KeyMeta,
+	key, scratch []byte,
+) ([]any, []byte, error) {
+	if len(metas) == 0 {
+		return dst, scratch, fmt.Errorf("%w: no key metas", ErrUnsupportedIndexType)
+	}
+	dst = dst[:0]
+	for i := range metas {
+		comp, rest, ok := nextComponent(scratch[:0], key)
+		if !ok {
+			return dst, scratch, ErrInvalidKeySize
+		}
+		scratch = comp
+		key = rest
+		val, err := DecodeIndexKey(metas[i], comp)
+		if err != nil {
+			return dst, scratch, err
+		}
+		dst = append(dst, val)
+	}
+	if len(key) != 0 {
+		return dst, scratch, ErrInvalidKeySize
+	}
+	return dst, scratch, nil
+}
+
+// nextComponent unescapes the next component from key into scratch, returning
+// the unescaped bytes and the remaining key. ok is false when key holds no
+// complete component: it ends before a terminator, or carries a 0x00 byte that
+// is neither an escaped NUL (0x00 0xFF) nor a terminator (0x00 0x00).
+func nextComponent(scratch, key []byte) (comp, rest []byte, ok bool) {
+	for i := 0; i < len(key); i++ {
+		b := key[i]
+		if b != 0x00 {
+			scratch = append(scratch, b)
+			continue
+		}
+		if i+1 >= len(key) {
+			return nil, nil, false
+		}
+		switch key[i+1] {
+		case 0xFF:
+			scratch = append(scratch, 0x00)
+			i++
+		case 0x00:
+			return scratch, key[i+2:], true
+		default:
+			return nil, nil, false
+		}
+	}
+	return nil, nil, false
 }
 
 // appendEscapedComponent appends one encoded component to a composite key,
