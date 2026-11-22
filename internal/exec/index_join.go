@@ -200,6 +200,11 @@ func (op *IndexJoinOperator) Init(ctx context.Context) error {
 	if op.Sessions != nil {
 		op.probeView = op.Sessions.Bind(op.view)
 	}
+	// Close nils the reusable probe buffer; restore it so a re-Init after Close
+	// (the plan cache re-Inits a cached plan on every execution) can probe again.
+	if len(op.probeVals) != len(op.keys) {
+		op.probeVals = make([]any, len(op.keys))
+	}
 	op.currentOuter = nil
 	op.candidates = op.candidates[:0]
 	op.cursor = 0

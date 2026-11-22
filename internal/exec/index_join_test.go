@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -100,6 +101,26 @@ func newIndexJoin(
 		t.Fatalf("index join: %v", err)
 	}
 	return op
+}
+
+// TestIndexJoin_ReInitAfterClose pins the operator's re-Init contract: a plan is
+// re-Init'd after Close on every execution (the plan cache does exactly this),
+// so a second run must reproduce the first. Close must not leave a reusable
+// buffer that the next Init does not restore.
+func TestIndexJoin_ReInitAfterClose(t *testing.T) {
+	users, orders := joinTables(t, true)
+	on := joinOnID(2)
+	op := newIndexJoin(t,
+		NewTableScanOperator("users", users),
+		NewTableScanOperator("orders", orders),
+		"orders", on, "inner",
+	)
+
+	first := collectJoin(t, op)
+	second := collectJoin(t, op)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("second run = %v, want %v", second, first)
+	}
 }
 
 // Contract: the index join returns the same rows as the nested-loop join for the

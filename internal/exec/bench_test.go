@@ -207,19 +207,21 @@ func benchJoin(b *testing.B, input string) {
 }
 
 // benchJoinCatalog is benchJoin over a caller-built catalog, so a variant can
-// register an index (index join) or shrink the fixture (cross join).
+// register an index (index join) or shrink the fixture (cross join). The plan is
+// built once and re-Init'd per iteration, so the numbers are execution-only;
+// plan-build is measured separately by BenchmarkBuildPlanJoin.
 func benchJoinCatalog(b *testing.B, cat *MockTableProvider, input string) {
 	b.Helper()
 	p := mustResolve(b, input, cat, nil)
+	plan, err := BuildPlan(p, cat, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
 	ctx := context.Background()
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		plan, err := BuildPlan(p, cat, nil)
-		if err != nil {
-			b.Fatal(err)
-		}
 		if err := plan.Init(ctx); err != nil {
 			b.Fatal(err)
 		}
@@ -230,6 +232,23 @@ func benchJoinCatalog(b *testing.B, cat *MockTableProvider, input string) {
 			}
 		}
 		_ = plan.Close()
+	}
+}
+
+// BenchmarkBuildPlanJoin measures building a join plan, separate from executing
+// it, so the join execution benchmarks below are not contaminated by planning.
+func BenchmarkBuildPlanJoin(b *testing.B) {
+	cat := newIndexedJoinBenchCatalog(b, 128, 2048)
+	p := mustResolve(b,
+		`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+		cat, nil)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := BuildPlan(p, cat, nil); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
