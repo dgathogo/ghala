@@ -288,6 +288,63 @@ func BenchmarkUniqueKeyJoinInner(b *testing.B) {
 	)
 }
 
+// BenchmarkKeyCoveredJoinInner runs a composite-key equi-join whose projection
+// selects only the key columns, so the probe fills them from the outer key values
+// and decodes no base row.
+func BenchmarkKeyCoveredJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newCompositeJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id == orders.user_id && region == orders.region) | select { id, region, orders.user_id, orders.region }`,
+	)
+}
+
+// BenchmarkCompositeJoinInner runs the same composite-key equi-join but projects
+// a non-key inner column, so the probe decodes the base row; the pair isolates
+// the key-covered probe's win.
+func BenchmarkCompositeJoinInner(b *testing.B) {
+	benchJoinCatalog(b,
+		newCompositeJoinBenchCatalog(b, 128, 2048),
+		`from users | join orders (id == orders.user_id && region == orders.region) | select { id, region, orders.price }`,
+	)
+}
+
+// newCompositeJoinBenchCatalog builds a users(id, region)/orders(user_id, region,
+// price) pair with a composite index on orders {user_id, region}, so a
+// multi-column equi-join probes the composite key.
+func newCompositeJoinBenchCatalog(b testing.TB, nUsers, nOrders int) *MockTableProvider {
+	b.Helper()
+	regions := []string{"us", "eu", "ap"}
+	users := make([][]any, nUsers)
+	for i := range users {
+		users[i] = []any{int64(i), regions[i%len(regions)]}
+	}
+	orders := make([][]any, nOrders)
+	for i := range orders {
+		orders[i] = []any{int64(i % nUsers), regions[i%len(regions)], float64(i) + 0.5}
+	}
+	cat := &MockTableProvider{tables: map[string]*table.Table{
+		"users": newSeededTable(b,
+			[]string{"id", "region"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "region", TypeID: encoding.TypeVarchar},
+			},
+			users,
+		),
+		"orders": newSeededTable(b,
+			[]string{"user_id", "region", "price"},
+			[]table.ColumnMeta{
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "region", TypeID: encoding.TypeVarchar},
+				{Name: "price", TypeID: encoding.TypeDouble},
+			},
+			orders,
+		),
+	}}
+	registerCompositeIndex(b, cat.tables["orders"], []int{0, 1}, []string{"user_id", "region"}, "idx_orders_user_region")
+	return cat
+}
+
 // BenchmarkNonUniqueKeyJoinInner runs the same FK -> PK shape over a non-unique
 // index, so the probe keeps the re-verification; the pair isolates the unique
 // point probe's win.

@@ -77,8 +77,13 @@ type IndexJoinOperator struct {
 	// yields at most one row: the join skips the dedup map and, over a committed
 	// view, the per-candidate re-verification. It is the FK -> PK shape.
 	uniqueKey bool
+	// keyCovered is true when the probe is an exact composite key and the inner
+	// scan's projection selects only key columns, so a candidate's inner values are
+	// the outer key values and no base row need be decoded.
+	keyCovered bool
 	// hasOverlay is set at Init when the inner view is a workspace overlay, whose
-	// staged rows can move a key, so a unique probe still re-verifies.
+	// staged rows can move a key, so a unique probe still re-verifies and a
+	// key-covered probe still decodes.
 	hasOverlay bool
 	residual   prql.Expr
 	params     []any
@@ -108,9 +113,12 @@ type IndexJoinOperator struct {
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
 	decodeBuf []any
-	evalBuf   []any
-	combined  Tuple
-	evalCtx   EvalContext
+	// keyCoveredBuf backs a key-covered candidate's inner values, built from the
+	// outer key values without a base decode; it is reused across candidates.
+	keyCoveredBuf []any
+	evalBuf       []any
+	combined      Tuple
+	evalCtx       EvalContext
 }
 
 // NewIndexJoinOperator creates an IndexJoinOperator over the given probe keys,
@@ -228,6 +236,9 @@ func newIndexJoinOperator(
 	// A unique index's full key is distinct across rows, so an exact probe on it
 	// yields at most one row.
 	uniqueKey := exactKey && idxMeta.KeyUnique(meta)
+	// An exact key whose projection selects only key columns needs no base decode:
+	// the inner key columns are the outer key values the probe already holds.
+	keyCovered := exactKey && projectionKeyCovered(inner.Project, keys)
 	var rangeKey *joinKey
 	if rangeOp != 0 {
 		k := keys[0]
@@ -257,6 +268,7 @@ func newIndexJoinOperator(
 		keyMetas:         keyMetas,
 		exactKey:         exactKey,
 		uniqueKey:        uniqueKey,
+		keyCovered:       keyCovered,
 		rangeKey:         rangeKey,
 		rangeOp:          rangeOp,
 		indexColumnCount: len(idxMeta.Columns),
@@ -324,12 +336,20 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			rowID := op.candidates[op.cursor]
 			op.cursor++
 
-			values, err := op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
-			if err != nil {
-				continue // stale entry; the tree and heap are kept in sync by DML
+			var values []any
+			if op.keyCovered && !op.hasOverlay {
+				// Every projected inner column is a key column, so the inner values
+				// are the outer key values; no base row need be fetched.
+				values = op.keyCoveredValues(op.currentOuter)
+			} else {
+				var derr error
+				values, derr = op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
+				if derr != nil {
+					continue // stale entry; the tree and heap are kept in sync by DML
+				}
+				op.decodeBuf = values
+				op.candidatesDecoded++
 			}
-			op.decodeBuf = values
-			op.candidatesDecoded++
 			// The index can over-return: a composite leading-prefix probe widens
 			// the range, a range probe brackets a wider key range, and a staged
 			// overlay row's key may have moved. Re-verify the candidate, unless a
@@ -558,6 +578,23 @@ func (op *IndexJoinOperator) combine(outer, inner *Tuple) *Tuple {
 	return combineJoinRows(&op.evalBuf, &op.combined, outer, inner, op.outerWidth, op.innerWidth)
 }
 
+// keyCoveredValues builds a key-covered candidate's inner values from the outer
+// key values: each key column takes the outer value the probe already holds, and
+// every other column is nil (the projection selects only key columns). The
+// returned slice is reused across candidates, so a caller that retains it must
+// copy it.
+func (op *IndexJoinOperator) keyCoveredValues(outer *Tuple) []any {
+	if cap(op.keyCoveredBuf) < op.innerWidth {
+		op.keyCoveredBuf = make([]any, op.innerWidth)
+	}
+	vals := op.keyCoveredBuf[:op.innerWidth]
+	clear(vals)
+	for _, k := range op.keys {
+		vals[k.innerIdx] = outer.Values[k.outerIdx]
+	}
+	return vals
+}
+
 func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
 	op.candidates = nil
@@ -567,6 +604,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.prefixBuf = nil
 	op.hiBuf = nil
 	op.decodeBuf = nil
+	op.keyCoveredBuf = nil
 	op.evalBuf = nil
 	op.combined = Tuple{}
 	return op.Outer.Close()
@@ -831,6 +869,32 @@ func projectionCoversKeys(project []bool, keys []joinKey) bool {
 	}
 	for _, k := range keys {
 		if k.innerIdx < 0 || k.innerIdx >= len(project) || !project[k.innerIdx] {
+			return false
+		}
+	}
+	return true
+}
+
+// projectionKeyCovered reports whether the inner scan's projection selects only
+// key columns, so a candidate's inner values are the outer key values and no base
+// row need be decoded. A nil projection decodes every column, so it is not
+// key-covered.
+func projectionKeyCovered(project []bool, keys []joinKey) bool {
+	if project == nil {
+		return false
+	}
+	for i, selected := range project {
+		if !selected {
+			continue
+		}
+		isKey := false
+		for _, k := range keys {
+			if k.innerIdx == i {
+				isKey = true
+				break
+			}
+		}
+		if !isKey {
 			return false
 		}
 	}
