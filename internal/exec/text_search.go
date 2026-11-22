@@ -36,6 +36,8 @@ type TextSearchOperator struct {
 	colIdx   []int
 	matching []*Tuple
 	cursor   int
+	// candidatesDecoded is the explain-analyze counter.
+	candidatesDecoded int64
 }
 
 // NewTextSearchOperator creates a TextSearchOperator for a lowercased needle
@@ -62,6 +64,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 	}
 	op.matching = nil
 	op.cursor = 0
+	op.candidatesDecoded = 0
 	if op.table == nil {
 		return nil
 	}
@@ -112,6 +115,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
+		op.candidatesDecoded++
 		row, rerr := op.bound.RowAt(id)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync

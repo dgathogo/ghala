@@ -40,6 +40,10 @@ type IndexScanOperator struct {
 	colMeta         table.ColumnMeta
 	compositePrefix bool
 
+	// probes and candidatesDecoded are the explain-analyze counters.
+	probes            int64
+	candidatesDecoded int64
+
 	// rowIDs is the candidate set the index tree proposed. It is resolved in
 	// Init and decoded lazily in Next, so a limit above the operator stops the
 	// scan after the rows it consumes.
@@ -124,6 +128,8 @@ func (op *IndexScanOperator) reset() {
 	}
 	op.rowIDs = op.rowIDs[:0]
 	op.cursor = 0
+	op.probes = 0
+	op.candidatesDecoded = 0
 }
 
 // matches reports whether a candidate value satisfies the operator's
@@ -209,6 +215,7 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 	}
 
 	low, high, lowIncl, highIncl := op.probeBounds(key)
+	op.probes++
 	rowIDs, err := tree.LookupRangeInto(op.rowIDs[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return true, err
@@ -378,6 +385,7 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 			continue // stale entry; DML maintenance keeps these in sync
 		}
 		op.decodeBuf = row
+		op.candidatesDecoded++
 		op.tuple.RowID = rowID
 		op.tuple.Values = row
 		val, verr := resolveColumnRef(op.Ref, &op.tuple)

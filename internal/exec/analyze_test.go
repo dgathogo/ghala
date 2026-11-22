@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // TestExplainAnalyzeReportsActualRows pins that `explain analyze` executes the
@@ -21,8 +23,8 @@ func TestExplainAnalyzeReportsActualRows(t *testing.T) {
 		t.Errorf("missing analyze header:\n%s", text)
 	}
 	// The scan emits all 4 rows; the filter keeps the 3 active ones; the
-	// projection emits 3.
-	if !strings.Contains(text, "SeqScan(users)  (rows=4") {
+	// projection emits 3. The scan also carries the planner's estimate.
+	if !strings.Contains(text, "SeqScan(users)  (est=4 rows=4") {
 		t.Errorf("scan row count missing:\n%s", text)
 	}
 	if !strings.Contains(text, "Filter  (rows=3") {
@@ -58,9 +60,56 @@ func TestExplainAnalyzeJoinShowsBothSides(t *testing.T) {
 	if !strings.Contains(text, "SeqScan(orders)") {
 		t.Errorf("missing inner scan:\n%s", text)
 	}
-	// users(4) x orders(3) on id == user_id matches 3 rows.
-	if !strings.Contains(text, "HashJoin (inner) on orders  (rows=3") {
+	// users(4) x orders(3) on id == user_id matches 3 rows; the hash join
+	// reports its build and probe row counts.
+	if !strings.Contains(text, "HashJoin (inner) on orders  (build=3 probe=4 rows=3") {
 		t.Errorf("join row count missing:\n%s", text)
+	}
+}
+
+// TestExplainAnalyze_JoinCounters pins that each join label carries its
+// execution counters: the index join's probes and candidates, the nested loop's
+// evaluated pairs, and the hash join's build and probe rows.
+func TestExplainAnalyze_JoinCounters(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		cat   table.Provider
+		query string
+		want  []string
+	}{
+		{
+			"index join",
+			newIndexedJoinBenchCatalog(t, 128, 2048),
+			`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+			[]string{"IndexJoin", "probes=", "candidates="},
+		},
+		{
+			"nested loop",
+			newMockCatalog(t),
+			`from users | join orders (id < orders.user_id)`,
+			[]string{"NestedLoopJoin", "pairs="},
+		},
+		{
+			"hash join",
+			newMockCatalog(t),
+			`from users | join orders (id == orders.user_id)`,
+			[]string{"HashJoin", "build=", "probe="},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustResolve(t, tc.query, tc.cat, nil)
+			text, err := ExplainAnalyze(ctx, p, tc.cat, nil)
+			if err != nil {
+				t.Fatalf("ExplainAnalyze: %v", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("analyze output missing %q:\n%s", want, text)
+				}
+			}
+		})
 	}
 }
 
@@ -82,6 +131,54 @@ func TestDescribeOperatorLabels_IndexJoin(t *testing.T) {
 	)
 	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user"; got != want {
 		t.Errorf("describeOperator = %q, want %q", got, want)
+	}
+}
+
+// TestPlanShape_Regression pins the operator the planner chooses for each
+// representative query shape, so a planner change that silently swaps a
+// strategy (an index join for a hash join, a scan for a probe) is caught.
+func TestPlanShape_Regression(t *testing.T) {
+	cases := []struct {
+		name  string
+		cat   func(testing.TB) *MockTableProvider
+		query string
+		want  string
+	}{
+		{"seq scan", newMockCatalog, `from users`, "SeqScan(users)"},
+		{
+			"index scan", newMockCatalogWithIndexes,
+			`from users | filter id == 2`, "IndexScan(users.idx_users_id on id)",
+		},
+		{
+			"hash join", newMockCatalog,
+			`from users | join orders (id == orders.user_id)`, "HashJoin (inner) on orders",
+		},
+		{
+			"index join",
+			func(tb testing.TB) *MockTableProvider { return newIndexedJoinBenchCatalog(tb, 128, 2048) },
+			`from users | join orders (id == orders.user_id)`,
+			"IndexJoin (inner) on orders.idx_orders_user",
+		},
+		{
+			"nested loop join", newMockCatalog,
+			`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders",
+		},
+		{
+			"cross join", newMockCatalog,
+			`from users | join orders true`, "CrossJoin (inner) on orders",
+		},
+		{
+			"row count", newMockCatalog,
+			`from users | aggregate { n = count }`, "RowCount(users)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := mustPlan(t, tc.query, tc.cat(t), nil, nil)
+			if got := describeOperator(plan); got != tc.want {
+				t.Errorf("plan shape for %q = %q, want %q", tc.query, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -33,6 +33,8 @@ type TextScanOperator struct {
 
 	matching []*Tuple
 	cursor   int
+	// candidatesDecoded is the explain-analyze counter.
+	candidatesDecoded int64
 }
 
 // NewTextScanOperator creates a TextScanOperator for a resolved column
@@ -60,6 +62,7 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 	}
 	op.matching = nil
 	op.cursor = 0
+	op.candidatesDecoded = 0
 	if op.table == nil {
 		return nil
 	}
@@ -113,6 +116,7 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
+		op.candidatesDecoded++
 		row, rerr := op.bound.RowAt(id)
 		if rerr != nil {
 			continue // stale entry; DML maintenance keeps these in sync

@@ -76,6 +76,11 @@ type IndexJoinOperator struct {
 	cursor       int
 	matched      bool
 
+	// probes and candidatesDecoded are the explain-analyze counters: one probe
+	// per outer row, one decode per candidate row.
+	probes            int64
+	candidatesDecoded int64
+
 	probeVals []any
 	// keyBuf and hiBuf back the encoded probe bounds, reused across probes so a
 	// probe allocates no key bytes.
@@ -209,6 +214,8 @@ func (op *IndexJoinOperator) Init(ctx context.Context) error {
 	op.candidates = op.candidates[:0]
 	op.cursor = 0
 	op.matched = false
+	op.probes = 0
+	op.candidatesDecoded = 0
 	return nil
 }
 
@@ -248,6 +255,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				continue // stale entry; the tree and heap are kept in sync by DML
 			}
 			op.decodeBuf = values
+			op.candidatesDecoded++
 			// The index can over-return: a composite leading-prefix probe widens
 			// the range, and a staged overlay row's key may have moved. Re-verify
 			// every key column, not just the leading one.
@@ -291,6 +299,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 // inner index. A NULL in any key column or an unencodable value yields no
 // candidates.
 func (op *IndexJoinOperator) probe(ctx context.Context) error {
+	op.probes++
 	op.candidates = op.candidates[:0]
 	for i, k := range op.keys {
 		val := op.currentOuter.Values[k.outerIdx]

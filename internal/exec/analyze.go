@@ -25,10 +25,11 @@ type nodeStat struct {
 // inclusive is the total wall time attributed to the operator and its subtree.
 func (s *nodeStat) inclusive() time.Duration { return s.initTime + s.nextTime }
 
-// analyzeNode is one node of the rendered analyze tree: the operator's label,
-// its measured stat, and its children in the plan.
+// analyzeNode is one node of the rendered analyze tree: the operator (whose
+// label, estimate, and counters are read at render time, after execution), its
+// measured stat, and its children in the plan.
 type analyzeNode struct {
-	label    string
+	op       Operator
 	stat     *nodeStat
 	children []*analyzeNode
 }
@@ -90,7 +91,7 @@ func instrument(op Operator, prof *profiler) (Operator, *analyzeNode) {
 	if op == nil {
 		return nil, nil
 	}
-	node := &analyzeNode{label: describeOperator(op), stat: prof.statFor(op)}
+	node := &analyzeNode{op: op, stat: prof.statFor(op)}
 	wrap := func(child Operator) Operator {
 		wrapped, childNode := instrument(child, prof)
 		if childNode != nil {
@@ -178,8 +179,8 @@ func ExplainAnalyze(
 }
 
 // renderAnalyze writes one line per operator, depth-first from the root, with
-// the operator's actual rows, inclusive time, and self time (inclusive minus
-// the children's inclusive time).
+// the operator's estimated rows, execution counters, actual rows, inclusive
+// time, and self time (inclusive minus the children's inclusive time).
 func renderAnalyze(sb *strings.Builder, n *analyzeNode, depth int) {
 	if n == nil {
 		return
@@ -192,13 +193,46 @@ func renderAnalyze(sb *strings.Builder, n *analyzeNode, depth int) {
 		self = 0
 	}
 	fmt.Fprintf(
-		sb, "%s-> %s  (rows=%d time=%s self=%s)\n",
-		strings.Repeat("  ", depth+1), n.label, n.stat.rows,
-		fmtDur(n.stat.inclusive()), fmtDur(self),
+		sb, "%s-> %s  (%srows=%d time=%s self=%s)\n",
+		strings.Repeat("  ", depth+1), describeOperator(n.op), formatCounters(n.op),
+		n.stat.rows, fmtDur(n.stat.inclusive()), fmtDur(self),
 	)
 	for _, c := range n.children {
 		renderAnalyze(sb, c, depth+1)
 	}
+}
+
+// formatCounters renders an operator's estimated rows and execution counters
+// for the analyze output, or "" when it reports neither. The estimate is the
+// planner's build-time bound; the counters are the operator's measured work, so
+// a plan's shape and its cost are visible together.
+func formatCounters(op Operator) string {
+	var parts []string
+	if est, ok := estimateRows(op); ok {
+		parts = append(parts, fmt.Sprintf("est=%d", est))
+	}
+	if c, ok := op.(counterOperator); ok {
+		cc := c.Counters()
+		if cc.IndexProbes > 0 {
+			parts = append(parts, fmt.Sprintf("probes=%d", cc.IndexProbes))
+		}
+		if cc.CandidatesDecoded > 0 {
+			parts = append(parts, fmt.Sprintf("candidates=%d", cc.CandidatesDecoded))
+		}
+		if cc.PairsEvaluated > 0 {
+			parts = append(parts, fmt.Sprintf("pairs=%d", cc.PairsEvaluated))
+		}
+		if cc.BuildRows > 0 {
+			parts = append(parts, fmt.Sprintf("build=%d", cc.BuildRows))
+		}
+		if cc.ProbeRows > 0 {
+			parts = append(parts, fmt.Sprintf("probe=%d", cc.ProbeRows))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " ") + " "
 }
 
 // describeOperator returns the human-readable label for one operator, shared by

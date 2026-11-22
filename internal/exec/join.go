@@ -43,6 +43,10 @@ type NestedLoopJoinOperator struct {
 	innerCursor         int
 	matchedCurrentOuter bool
 
+	// pairsEvaluated is the explain-analyze counter: one increment per inner
+	// iteration the predicate is evaluated on.
+	pairsEvaluated int64
+
 	// emittingUnmatchedInner is set once the outer side is exhausted for a
 	// right or full join; unmatchedCursor then walks the cached inner tuples.
 	emittingUnmatchedInner bool
@@ -148,6 +152,7 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 	op.matchedCurrentOuter = false
 	op.emittingUnmatchedInner = false
 	op.unmatchedCursor = 0
+	op.pairsEvaluated = 0
 
 	// Cache the inner rows in one flat buffer, so the whole cache costs one
 	// amortized allocation instead of a []any and a *Tuple per row. A leaf scan's
@@ -234,6 +239,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			i := op.innerCursor
 			innerTup := &op.innerRows[i]
 			op.innerCursor++
+			op.pairsEvaluated++
 
 			combined := op.combine(op.currentOuter, innerTup)
 			matched := true

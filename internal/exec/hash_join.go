@@ -81,6 +81,12 @@ type HashJoinOperator struct {
 	bucketCursor        int
 	matchedCurrentProbe bool
 
+	// probeRows is the explain-analyze counter: one increment per probe-side row.
+	probeRows int64
+	// buildRowCount is the explain-analyze counter: the build side's row count,
+	// captured at Init because Close nils the build buffer.
+	buildRowCount int64
+
 	// emittingUnmatchedBuild is set once the probe side is exhausted when the
 	// build side is preserved (a left or full build on the outer, a right or full
 	// build on the inner); unmatchedCursor then walks the cached build tuples.
@@ -188,6 +194,7 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	op.matchedCurrentProbe = false
 	op.emittingUnmatchedBuild = false
 	op.unmatchedCursor = 0
+	op.probeRows = 0
 
 	var keyBuf []byte
 	build := op.buildSide()
@@ -226,6 +233,7 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		op.buildRows[i].Values = op.buildFlat[i*width : (i+1)*width]
 	}
 	op.matchedBuild = reuseBools(op.matchedBuild, len(op.buildRows))
+	op.buildRowCount = int64(len(op.buildRows))
 	return nil
 }
 
@@ -265,6 +273,7 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			// The probe side is not advanced while this row drives the bucket walk,
 			// so its borrowed tuple stays valid and need not be copied.
 			op.currentProbe = probeTup
+			op.probeRows++
 			op.matchedCurrentProbe = false
 			op.bucketCursor = 0
 			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentProbe.Values, op.keys, op.buildIsOuter)
