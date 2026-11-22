@@ -14,11 +14,15 @@ import (
 
 // EvalContext provides execution context for evaluating resolved IR expressions.
 // Excluded, when set, is the proposed row an `on conflict … do update`
-// assignment's `excluded.<col>` references resolve against.
+// assignment's `excluded.<col>` references resolve against. FrameOffset shifts
+// every column reference's index down by that many positions, so an expression
+// resolved against a wider frame (a join condition over `[outer..., inner...]`)
+// can be evaluated against one side's narrower tuple.
 type EvalContext struct {
-	Tuple    *Tuple
-	Excluded *Tuple
-	Params   []any
+	Tuple       *Tuple
+	Excluded    *Tuple
+	Params      []any
+	FrameOffset int
 }
 
 // Eval evaluates a resolved IR expression in the given context.
@@ -29,7 +33,7 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 
 	switch e := expr.(type) {
 	case *prql.ColumnRef:
-		return resolveColumnRef(e, ctx.Tuple)
+		return resolveColumnRefAt(e, ctx.Tuple, ctx.FrameOffset)
 
 	case *prql.ExcludedRef:
 		if ctx.Excluded == nil {
@@ -187,7 +191,7 @@ func evalRowRef(r *prql.RowRef, ctx *EvalContext) (any, error) {
 	}
 	fields := make([]TupleFieldValue, len(r.Names))
 	for i, name := range r.Names {
-		idx := r.Offset + i
+		idx := r.Offset + i - ctx.FrameOffset
 		var v any
 		if idx >= 0 && idx < len(ctx.Tuple.Values) {
 			v = ctx.Tuple.Values[idx]

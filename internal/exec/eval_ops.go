@@ -125,13 +125,21 @@ func valuesEqual(a, b any) bool {
 // Index, then a path of durable field IDs into nested composite values. A NULL
 // parent or a missing leaf yields nil.
 func resolveColumnRef(ref *prql.ColumnRef, tup *Tuple) (any, error) {
+	return resolveColumnRefAt(ref, tup, 0)
+}
+
+// resolveColumnRefAt is resolveColumnRef with a frame offset: the reference's
+// index is read relative to offset, so an expression resolved against a wider
+// frame can be evaluated against one side's narrower tuple.
+func resolveColumnRefAt(ref *prql.ColumnRef, tup *Tuple, offset int) (any, error) {
 	if tup == nil {
 		return nil, errors.New("cannot evaluate a column reference without an active tuple")
 	}
-	if ref.Index < 0 || ref.Index >= len(tup.Values) {
+	idx := ref.Index - offset
+	if idx < 0 || idx >= len(tup.Values) {
 		return nil, nil
 	}
-	val := tup.Values[ref.Index]
+	val := tup.Values[idx]
 	for _, fid := range ref.Path {
 		cv, ok := val.(*composite.Record)
 		if !ok || cv == nil || cv.Null {

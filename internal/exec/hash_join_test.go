@@ -307,9 +307,14 @@ func TestAppendGroupKeyNumericEquality(t *testing.T) {
 // encodings, so a boundary shift between columns does not collide.
 func TestAppendJoinKeys(t *testing.T) {
 	keys := []joinKey{{outerIdx: 0, innerIdx: 0}, {outerIdx: 1, innerIdx: 1}}
+	op := &HashJoinOperator{keys: keys}
 
 	encode := func(a, b any) ([]byte, bool) {
-		return appendJoinKeys(nil, []any{a, b}, keys, false)
+		buf, ok, err := op.appendJoinKeys(nil, &Tuple{Values: []any{a, b}}, false)
+		if err != nil {
+			t.Fatalf("appendJoinKeys: %v", err)
+		}
+		return buf, ok
 	}
 
 	ab, ok := encode(int64(1), "x")
@@ -425,10 +430,11 @@ func TestEquiJoinKeys(t *testing.T) {
 			t.Fatal("ok = true, want false")
 		}
 	})
-	t.Run("composite path operand", func(t *testing.T) {
+	t.Run("composite path operand is a computed key", func(t *testing.T) {
 		path := &prql.ColumnRef{Index: 0, Path: []int{1}, Name: "c"}
-		if _, _, ok := equiJoinKeys(eq(path, ref(2)), outerWidth, innerWidth); ok {
-			t.Fatal("ok = true, want false")
+		keys, _, ok := equiJoinKeys(eq(path, ref(2)), outerWidth, innerWidth)
+		if !ok || len(keys) != 1 || keys[0].outerExpr == nil {
+			t.Fatalf("keys = %v, ok = %v; want one computed key", keys, ok)
 		}
 	})
 	t.Run("out-of-range inner index", func(t *testing.T) {

@@ -12,15 +12,20 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// joinKey pairs an outer key column with the inner key column it must equal.
-// outerIdx indexes the outer tuple; innerIdx indexes the inner tuple. The types
-// are the resolved column types, used to decide whether an index probe can encode
-// the outer value faithfully (see sameKeyType).
+// joinKey pairs an outer key with the inner key it must equal. A bare column key
+// uses outerIdx/innerIdx (innerIdx indexes the inner tuple; outerIdx the outer
+// tuple). A computed key — an expression rather than a pathless column, such as
+// `this.a + 1` — sets outerExpr/innerExpr instead, evaluated against the outer
+// and inner tuples respectively. The types are the resolved key types, used to
+// decide whether an index probe can encode the outer value faithfully (see
+// sameKeyType); a computed key is never index-probed.
 type joinKey struct {
 	outerIdx  int
 	innerIdx  int
 	outerType prql.Type
 	innerType prql.Type
+	outerExpr prql.Expr
+	innerExpr prql.Expr
 }
 
 // HashJoinOperator evaluates an equi-join by building a hash table over one side's
@@ -96,6 +101,11 @@ type HashJoinOperator struct {
 	// keyBuf backs the probe key encoding; it is reused across probe rows.
 	keyBuf []byte
 
+	// keyCtx evaluates a computed key expression against one side's tuple, with
+	// FrameOffset set to the outer width for the inner side so a reference into
+	// the combined frame resolves against the inner tuple.
+	keyCtx EvalContext
+
 	// evalBuf and combined back the combined output row, reused across emitted
 	// pairs, so the handed-out row is borrowed: a consumer that retains it must
 	// Clone it.
@@ -140,10 +150,10 @@ func NewHashJoinOperator(
 	outerLen := len(outer.Schema())
 	innerLen := len(inner.Schema())
 	for _, k := range keys {
-		if k.outerIdx < 0 || k.outerIdx >= outerLen {
+		if k.outerExpr == nil && (k.outerIdx < 0 || k.outerIdx >= outerLen) {
 			return nil, fmt.Errorf("hash join outer key index %d is out of range", k.outerIdx)
 		}
-		if k.innerIdx < 0 || k.innerIdx >= innerLen {
+		if k.innerExpr == nil && (k.innerIdx < 0 || k.innerIdx >= innerLen) {
 			return nil, fmt.Errorf("hash join inner key index %d is out of range", k.innerIdx)
 		}
 	}
@@ -185,6 +195,7 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	}
 
 	op.evalCtx = EvalContext{Params: op.Params}
+	op.keyCtx = EvalContext{Params: op.Params}
 	op.buildRows = op.buildRows[:0]
 	op.buildFlat = op.buildFlat[:0]
 	op.buckets = make(map[string][]int)
@@ -219,8 +230,10 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		idx := len(op.buildRows)
 		op.buildRows = append(op.buildRows, Tuple{RowID: tuple.RowID})
 		op.buildFlat = append(op.buildFlat, tuple.Values...)
-		var ok bool
-		keyBuf, ok = appendJoinKeys(keyBuf[:0], tuple.Values, op.keys, !op.buildIsOuter)
+		keyBuf, ok, kerr := op.appendJoinKeys(keyBuf[:0], tuple, !op.buildIsOuter)
+		if kerr != nil {
+			return kerr
+		}
 		if !ok {
 			continue
 		}
@@ -276,7 +289,10 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.probeRows++
 			op.matchedCurrentProbe = false
 			op.bucketCursor = 0
-			key, ok := appendJoinKeys(op.keyBuf[:0], op.currentProbe.Values, op.keys, op.buildIsOuter)
+			key, ok, kerr := op.appendJoinKeys(op.keyBuf[:0], op.currentProbe, op.buildIsOuter)
+			if kerr != nil {
+				return nil, kerr
+			}
 			op.keyBuf = key
 			if !ok {
 				op.currentBucket = nil
@@ -467,29 +483,27 @@ func buildJoinOperator(
 
 // equiJoinKeys splits a join condition into its cross-side equality keys and the
 // remaining conjuncts. The condition is flattened on `and`; every conjunct that
-// is an equality between one outer and one inner column becomes a key, and every
-// other conjunct becomes residual. ok is false when there is no cross-side
-// equality, in which case the caller keeps the nested-loop join. outerWidth is
-// the number of outer columns: the condition is resolved against the frame of
-// outer columns followed by inner columns, so an index below outerWidth is an
-// outer column and one at or above it (within innerWidth) is an inner column.
+// is an equality between one outer-only and one inner-only expression becomes a
+// key, and every other conjunct becomes residual. A side may be a bare column or
+// a computed expression (`this.a + 1`), so an expression equi-join hashes on the
+// evaluated expression instead of degrading to a nested loop. ok is false when
+// there is no cross-side equality, in which case the caller keeps the nested-loop
+// join. outerWidth is the number of outer columns: the condition is resolved
+// against the frame of outer columns followed by inner columns, so an index below
+// outerWidth is an outer column and one at or above it (within innerWidth) is an
+// inner column.
 func equiJoinKeys(
 	on prql.Expr,
 	outerWidth, innerWidth int,
 ) (keys []joinKey, residual prql.Expr, ok bool) {
 	var rest []prql.Expr
 	for _, c := range flattenAnd(on) {
-		outerRef, innerRef, isKey := crossSideEquality(c, outerWidth, innerWidth)
+		outer, inner, isKey := crossSideEquality(c, outerWidth, innerWidth)
 		if !isKey {
 			rest = append(rest, c)
 			continue
 		}
-		keys = append(keys, joinKey{
-			outerIdx:  outerRef.Index,
-			innerIdx:  innerRef.Index - outerWidth,
-			outerType: outerRef.Type,
-			innerType: innerRef.Type,
-		})
+		keys = append(keys, newJoinKey(outer, inner, outerWidth))
 	}
 	if len(keys) == 0 {
 		return nil, nil, false
@@ -497,30 +511,83 @@ func equiJoinKeys(
 	return keys, andAll(rest), true
 }
 
-// crossSideEquality reports whether e is an equality between one outer and one
-// inner scalar column, returning the outer and inner references.
+// newJoinKey builds a joinKey from the outer and inner key expressions. A bare
+// pathless column uses its frame index; any other expression is evaluated against
+// its side's tuple, and its index is left unset so no index probe claims it.
+func newJoinKey(outer, inner prql.Expr, outerWidth int) joinKey {
+	k := joinKey{outerIdx: -1, innerIdx: -1}
+	if ref, ok := columnRefKey(outer); ok {
+		k.outerIdx = ref.Index
+		k.outerType = ref.Type
+	} else {
+		k.outerExpr = outer
+	}
+	if ref, ok := columnRefKey(inner); ok {
+		k.innerIdx = ref.Index - outerWidth
+		k.innerType = ref.Type
+	} else {
+		k.innerExpr = inner
+	}
+	return k
+}
+
+// crossSideEquality reports whether e is an equality between one outer-only and
+// one inner-only expression, returning the outer and inner expressions. A side
+// may be a bare column or a computed expression; an expression that references
+// both sides (or a column outside the frame) is not a key.
 func crossSideEquality(
 	e prql.Expr,
 	outerWidth, innerWidth int,
-) (outer, inner *prql.ColumnRef, ok bool) {
+) (outer, inner prql.Expr, ok bool) {
 	bin, isBinary := e.(*prql.Binary)
 	if !isBinary || bin.Op != token.TokenEq {
 		return nil, nil, false
 	}
-	left, leftOK := columnRefKey(bin.Left)
-	right, rightOK := columnRefKey(bin.Right)
-	if !leftOK || !rightOK {
-		return nil, nil, false
-	}
 	switch {
-	case isOuterColumn(left.Index, outerWidth) && isInnerColumn(right.Index, outerWidth, innerWidth):
-		return left, right, true
-	case isOuterColumn(right.Index, outerWidth) && isInnerColumn(left.Index, outerWidth, innerWidth):
-		return right, left, true
+	case exprSide(bin.Left, outerWidth, innerWidth) == sideOuter &&
+		exprSide(bin.Right, outerWidth, innerWidth) == sideInner:
+		return bin.Left, bin.Right, true
+	case exprSide(bin.Right, outerWidth, innerWidth) == sideOuter &&
+		exprSide(bin.Left, outerWidth, innerWidth) == sideInner:
+		return bin.Right, bin.Left, true
 	default:
 		return nil, nil, false
 	}
 }
+
+// exprSide classifies an expression by the frame columns it references: only
+// outer columns, only inner columns, or neither/both. A constant expression
+// references neither side and is not a key.
+func exprSide(e prql.Expr, outerWidth, innerWidth int) int {
+	outer, inner := false, false
+	collectRefs(e, func(idx int) {
+		switch {
+		case isOuterColumn(idx, outerWidth):
+			outer = true
+		case isInnerColumn(idx, outerWidth, innerWidth):
+			inner = true
+		default:
+			// A reference outside the frame disqualifies the side.
+			outer, inner = true, true
+		}
+	})
+	switch {
+	case outer && !inner:
+		return sideOuter
+	case inner && !outer:
+		return sideInner
+	default:
+		return sideNone
+	}
+}
+
+// The three sides an expression can reference: only outer columns, only inner
+// columns, or neither/both.
+const (
+	sideNone  = 0
+	sideOuter = -1
+	sideInner = 1
+)
 
 // columnRefKey returns a scalar column reference usable as a join key: a
 // ColumnRef with no composite path.
@@ -556,23 +623,43 @@ func andAll(conjuncts []prql.Expr) prql.Expr {
 	return pred
 }
 
-// appendJoinKeys appends the canonical encoding of the key columns to b and
+// appendJoinKeys appends the canonical encoding of the key values to b and
 // reports whether every key value is non-NULL. A NULL key never matches, so the
-// caller skips the row (build side) or probes nothing (probe side). inner
-// selects which side of each joinKey to encode.
-func appendJoinKeys(b []byte, values []any, keys []joinKey, inner bool) ([]byte, bool) {
-	for _, k := range keys {
-		idx := k.outerIdx
-		if inner {
-			idx = k.innerIdx
+// caller skips the row (build side) or probes nothing (probe side). inner selects
+// which side of each joinKey to encode; a computed key's expression is evaluated
+// against tup, with the inner side's frame offset set so a reference into the
+// combined frame resolves against the inner tuple.
+func (op *HashJoinOperator) appendJoinKeys(b []byte, tup *Tuple, inner bool) ([]byte, bool, error) {
+	for _, k := range op.keys {
+		v, err := op.joinKeyValue(k, tup, inner)
+		if err != nil {
+			return b, false, err
 		}
-		v := values[idx]
 		if isNullValue(v) {
-			return b, false
+			return b, false, nil
 		}
 		b = appendGroupKey(b, v)
 	}
-	return b, true
+	return b, true, nil
+}
+
+// joinKeyValue resolves one key's value against a tuple: a bare column reads its
+// index, a computed key evaluates its expression against the tuple.
+func (op *HashJoinOperator) joinKeyValue(k joinKey, tup *Tuple, inner bool) (any, error) {
+	if inner {
+		if k.innerExpr != nil {
+			op.keyCtx.Tuple = tup
+			op.keyCtx.FrameOffset = op.outerWidth
+			return Eval(k.innerExpr, &op.keyCtx)
+		}
+		return tup.Values[k.innerIdx], nil
+	}
+	if k.outerExpr != nil {
+		op.keyCtx.Tuple = tup
+		op.keyCtx.FrameOffset = 0
+		return Eval(k.outerExpr, &op.keyCtx)
+	}
+	return tup.Values[k.outerIdx], nil
 }
 
 // integralKey reports whether f is an integer-valued float that fits in an

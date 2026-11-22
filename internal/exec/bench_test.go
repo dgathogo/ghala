@@ -393,6 +393,13 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
 
+// BenchmarkComputedKeyJoinInner runs an equi-join whose outer key is an
+// expression (`id + 1`), so the join hashes on the evaluated expression instead
+// of degrading to the nested loop.
+func BenchmarkComputedKeyJoinInner(b *testing.B) {
+	benchJoin(b, `from users | join orders (id + 1 == orders.user_id) | select { id, name, orders.price }`)
+}
+
 // BenchmarkRangeIndexJoinInner runs a range join over an indexed inner where the
 // outer's key values sit near the top of the inner's key range, so the range
 // selects a small fraction of the inner: the shape a range index join wins, and
