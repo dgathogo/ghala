@@ -185,6 +185,90 @@ func TestEstimateFilterRowsNeverExceedsChild(t *testing.T) {
 	}
 }
 
+// TestEstimateJoinRowsDivisor pins the join cardinality estimate: when both
+// sides' key columns are indexed, the product is divided by the larger distinct
+// count; otherwise the product (the safe upper bound) stands.
+func TestEstimateJoinRowsDivisor(t *testing.T) {
+	// a.k is unique (1000 distinct), b.k has 100 distinct: the divisor is 1000,
+	// so the estimate is 1000*100/1000 = 100.
+	a := filterFixture(t, 1000, 1000, "nonunique")
+	b := filterFixture(t, 100, 100, "nonunique")
+	keys := []joinKey{{outerIdx: 0, innerIdx: 0, outerType: prql.TypeInt, innerType: prql.TypeInt}}
+
+	got, ok := estimateJoinRows(NewTableScanOperator("a", a), NewTableScanOperator("b", b), keys)
+	if !ok {
+		t.Fatal("estimateJoinRows reported no bound")
+	}
+	if got != 100 {
+		t.Errorf("estimateJoinRows = %d, want 100", got)
+	}
+
+	// With no keys the product stands.
+	got, ok = estimateJoinRows(NewTableScanOperator("a", a), NewTableScanOperator("b", b), nil)
+	if !ok {
+		t.Fatal("estimateJoinRows reported no bound")
+	}
+	if got != 100000 {
+		t.Errorf("estimateJoinRows (no keys) = %d, want 100000", got)
+	}
+
+	// An unindexed key column leaves the product.
+	unindexed := filterFixture(t, 100, 100, "")
+	got, ok = estimateJoinRows(NewTableScanOperator("a", a), NewTableScanOperator("b", unindexed), keys)
+	if !ok {
+		t.Fatal("estimateJoinRows reported no bound")
+	}
+	if got != 100000 {
+		t.Errorf("estimateJoinRows (unindexed inner) = %d, want 100000", got)
+	}
+}
+
+// TestJoinStrategyLaterEdgeProbesIndex pins T5.3's gate: a 2-way join whose later
+// edge should index-probe chooses the index join, because the first join's
+// output estimate is sharpened by the distinct-key divisor rather than left as
+// the full product.
+func TestJoinStrategyLaterEdgeProbesIndex(t *testing.T) {
+	// a.k unique (1000 distinct), b.k unique (100 distinct), c.j indexed (2000
+	// rows). Join1 (a⋈b) estimates 1000*100/1000 = 100 rows; Join2 (Join1⋈c) then
+	// prices the index probe at 100*(log2 2000 + 1) ≈ 1200, below the hash build
+	// of 2000+100+100 = 2200.
+	a := filterFixture(t, 1000, 1000, "nonunique")
+	b := filterFixture(t, 100, 100, "nonunique")
+	c := filterFixture(t, 2000, 2000, "nonunique")
+
+	// Join1 frame is [a.k, a.v, b.k, b.v]: a.k == b.k is index 0 == index 2.
+	on1 := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 2, Name: "k", Type: prql.TypeInt},
+	}
+	join1, err := buildJoinOperator(
+		NewTableScanOperator("a", a), NewTableScanOperator("b", b), "b", on1, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join1: %v", err)
+	}
+	if got, _ := estimateRows(join1); got != 100 {
+		t.Fatalf("join1 estimate = %d, want 100", got)
+	}
+
+	// Join2 frame is [a.k, a.v, b.k, b.v, c.k, c.v]: a.v == c.k is index 1 == 4.
+	on2 := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 4, Name: "k", Type: prql.TypeInt},
+	}
+	join2, err := buildJoinOperator(
+		join1, NewTableScanOperator("c", c), "c", on2, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join2: %v", err)
+	}
+	if got := joinOperatorKind(join2); got != "index" {
+		t.Errorf("later edge chose %s, want index", got)
+	}
+}
+
 // TestEstimateFilterRowsOverNonScan pins that a filter over a child with no
 // table view (a values operator) keeps the child's bound.
 func TestEstimateFilterRowsOverNonScan(t *testing.T) {

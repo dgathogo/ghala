@@ -77,11 +77,11 @@ func estimateRows(op Operator) (int, bool) {
 		right, rightOK := estimateRows(o.Right)
 		return cappedAdd(left, right), leftOK && rightOK
 	case *HashJoinOperator:
-		return estimateJoinRows(o.Outer, o.Inner)
+		return estimateJoinRows(o.Outer, o.Inner, o.keys)
 	case *NestedLoopJoinOperator:
-		return estimateJoinRows(o.Outer, o.Inner)
+		return estimateJoinRows(o.Outer, o.Inner, nil)
 	case *IndexJoinOperator:
-		return estimateJoinRows(o.Outer, o.Inner)
+		return estimateJoinRows(o.Outer, o.Inner, o.keys)
 	default:
 		return 0, false
 	}
@@ -267,16 +267,74 @@ func exactRowCount(op Operator) (int, bool) {
 	}
 }
 
-// estimateJoinRows bounds a join's output by the product of its inputs' bounds —
-// a join can emit no more than the cross product (excluding an outer join's
-// NULL-extended rows, which are already within the outer or inner bound).
-func estimateJoinRows(outer, inner Operator) (int, bool) {
+// estimateJoinRows estimates a join's output. It is the product of its inputs'
+// bounds — a join can emit no more than the cross product — divided by the
+// distinct-key divisor when both sides' equality keys are indexed (T5.3). The
+// divisor is what makes a multi-way join's later edges reachable by the index
+// path: without it every edge after the first sees the full product and falls to
+// the hash join. An outer join's NULL-extended rows are already within the outer
+// or inner bound, so the product remains a valid upper bound.
+func estimateJoinRows(outer, inner Operator, keys []joinKey) (int, bool) {
 	outerRows, outerOK := estimateRows(outer)
 	innerRows, innerOK := estimateRows(inner)
 	if !outerOK || !innerOK {
 		return 0, false
 	}
-	return cappedMul(outerRows, innerRows), true
+	product := cappedMul(outerRows, innerRows)
+	if product == 0 {
+		return 0, true
+	}
+	if div, ok := joinKeyDivisor(outer, inner, keys); ok && div > 1 {
+		return max(1, product/div), true
+	}
+	return product, true
+}
+
+// joinKeyDivisor returns the divisor that sharpens a join's output estimate: the
+// product over the equality keys of max(distinctOuter, distinctInner), for every
+// key whose two columns are each served by a single-column index. ok is false
+// when no key qualifies, so the caller keeps the product — the safe upper bound.
+func joinKeyDivisor(outer, inner Operator, keys []joinKey) (int, bool) {
+	div := 1
+	any := false
+	for _, k := range keys {
+		if k.outerIdx < 0 || k.innerIdx < 0 {
+			continue
+		}
+		od, ok := columnDistinct(outer, k.outerIdx)
+		if !ok {
+			continue
+		}
+		id, ok := columnDistinct(inner, k.innerIdx)
+		if !ok {
+			continue
+		}
+		if d := max(od, id); d > 1 {
+			div = cappedMul(div, d)
+			any = true
+		}
+	}
+	return div, any
+}
+
+// columnDistinct returns the number of distinct values of op's output column at
+// frame index colIdx, when op is a scan of a table with a single-column index on
+// that column. ok is false for any other operator or column, so the divisor is
+// applied only where the count is exact.
+func columnDistinct(op Operator, colIdx int) (int, bool) {
+	view := scanView(op)
+	if view == nil {
+		return 0, false
+	}
+	schema := view.Schema()
+	if colIdx < 0 || colIdx >= len(schema) {
+		return 0, false
+	}
+	idx, ok := singleColumnIndex(view, schema[colIdx])
+	if !ok {
+		return 0, false
+	}
+	return indexDistinctKeys(view, idx.Name)
 }
 
 // cappedMul multiplies two row bounds, saturating rather than overflowing.
