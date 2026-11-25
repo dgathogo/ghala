@@ -17,6 +17,7 @@ import (
 // at the next open. Rebuild paths use Clear to refill the existing structure
 // without leaking pages.
 func (t *Tree) Clear() error {
+	t.invalidateDistinct()
 	for i := range t.pages {
 		if err := t.pages[i].bp.Clear(); err != nil {
 			return err

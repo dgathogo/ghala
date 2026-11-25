@@ -55,6 +55,14 @@ type Tree struct {
 	// file; the framing set above is cleared on every commit and cannot serve
 	// that purpose.
 	checkpointDirty map[uint32]struct{}
+
+	// distinctKeys caches the number of distinct keys in the leaf chain and
+	// distinctValid marks the cache live. DistinctKeys computes it lazily by
+	// walking the chain (keys are sorted, so equal keys are adjacent) and any
+	// mutation invalidates it, so a plan that reads it pays the walk once per
+	// write rather than once per read.
+	distinctKeys  int
+	distinctValid bool
 }
 
 type indexPage struct {
@@ -244,8 +252,49 @@ func (t *Tree) Count() int {
 	return total
 }
 
+// DistinctKeys returns the number of distinct keys in the tree and whether the
+// count could be produced. Keys are stored sorted, so equal keys are adjacent
+// and the count is the number of runs across the leaf chain. It is the equality
+// selectivity denominator the planner reads (rowCount / distinctKeys), so it is
+// exact — no histogram, no sampling. The count is computed lazily on first use
+// and cached until the next mutation; the walk is allocation-free. ok is false
+// only if a leaf page fails to yield an entry, which the caller treats as an
+// unknown cardinality rather than a wrong (smaller) count.
+func (t *Tree) DistinctKeys() (int, bool) {
+	if t.distinctValid {
+		return t.distinctKeys, true
+	}
+	count := 0
+	var prev []byte
+	havePrev := false
+	for i := range t.pages {
+		p := t.pages[i].bp
+		n := int(p.Count())
+		for j := range n {
+			k, _, err := p.GetLeaf(uint16(j))
+			if err != nil {
+				return 0, false
+			}
+			if !havePrev || !bytes.Equal(k, prev) {
+				count++
+				prev = k
+				havePrev = true
+			}
+		}
+	}
+	t.distinctKeys = count
+	t.distinctValid = true
+	return count, true
+}
+
+// invalidateDistinct drops the cached distinct-key count after a mutation.
+func (t *Tree) invalidateDistinct() {
+	t.distinctValid = false
+}
+
 // Insert adds a key→RowID entry, splitting the target leaf when it is full.
 func (t *Tree) Insert(key []byte, rowID page.RowID) error {
+	t.invalidateDistinct()
 	for {
 		idx, err := t.findTargetPage(key)
 		if err != nil {

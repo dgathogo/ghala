@@ -260,6 +260,7 @@ func (t *Tree) LookupRangeEntriesInto(
 // deletion of a specific duplicate is not supported — the delete path
 // rebuilds trees instead.
 func (t *Tree) Delete(key []byte) error {
+	t.invalidateDistinct()
 	start := 0
 	descended := false
 	if len(t.parents) > 0 {
