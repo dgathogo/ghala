@@ -158,6 +158,25 @@ func BuildPlanWithSessions(
 			if t.On == nil {
 				return nil, errors.New("join transform missing a condition")
 			}
+			// T5.4: reorder a run of consecutive inner joins when a cheaper
+			// left-deep order exists. The reordered tree projects its frame back to
+			// the written column order, so the transforms after the run are
+			// unaffected; the run's transforms are marked consumed.
+			if isInnerJoinSide(t.Side) {
+				reordered, runLen, ok, err := reorderInnerJoinRun(
+					currentOp, p.Transforms[idx:], provider, projections, sessions, params,
+				)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					currentOp = reordered
+					for j := idx; j < idx+runLen; j++ {
+						consumed[j] = true
+					}
+					break
+				}
+			}
 			// T5.6: push a run of filters that reference only the outer side below
 			// the join, so the join's outer estimate is the filtered one and its
 			// strategy sharpens. An outer column keeps its frame position in
