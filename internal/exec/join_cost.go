@@ -95,6 +95,12 @@ func (c joinCosts) cost(s joinStrategy) float64 {
 // is false for an equi-join, where a hash join dominates a nested loop
 // asymptotically (O(inner+outer) vs O(outer×inner)), so the nested cost is not a
 // candidate there.
+//
+// The tie-break is fixed and total, so the choice is deterministic for a given
+// estimate — the stability policy T5.5 requires of the statistics layer. The
+// planner keeps the written join order (it does not reorder), and the plan cache
+// re-plans only on a schema change (epoch), so a repeated query reuses its plan
+// and its strategy rather than re-deciding on a drifting estimate.
 func (c joinCosts) cheapest(hasHash, hasIndex, hasNested bool) joinStrategy {
 	best := joinStrategyNested
 	bestCost := math.Inf(1)
