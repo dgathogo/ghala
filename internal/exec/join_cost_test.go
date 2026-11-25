@@ -280,6 +280,59 @@ func TestJoinStrategySelection(t *testing.T) {
 	}
 }
 
+// TestJoinStrategyFilteredOuterProbesIndex pins T5.2's gate: a selective filter
+// over a large outer, joined to a large indexed inner, must choose the index
+// probe. The filter's estimate (one row for a unique-index equality) is what
+// makes the probe cheapest; the unsharpened bound — the outer's full row count —
+// would hash instead.
+func TestJoinStrategyFilteredOuterProbesIndex(t *testing.T) {
+	outer := filterFixture(t, 1000, 1000, "unique")
+	innerRows := make([][]any, 2000)
+	for i := range innerRows {
+		innerRows[i] = []any{int64(i)}
+	}
+	inner := newSeededTable(t,
+		[]string{"user_id"},
+		[]table.ColumnMeta{{Name: "user_id", TypeID: encoding.TypeInt}},
+		innerRows,
+	)
+	registerIndex(t, inner, 0, "idx_user")
+
+	// The frame is [outer.k, outer.v, inner.user_id]: the outer is two columns
+	// wide, so the inner key sits at index 2.
+	on := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 2, Name: "user_id", Type: prql.TypeInt},
+	}
+
+	filteredOuter := NewFilterOperator(
+		NewTableScanOperator("outer", outer), eqLit(0, "k", int64(5)), nil,
+	)
+	op, err := buildJoinOperator(
+		filteredOuter, NewTableScanOperator("inner", inner), "inner", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join: %v", err)
+	}
+	if got := joinOperatorKind(op); got != "index" {
+		t.Errorf("filtered outer chose %s, want index", got)
+	}
+
+	// Without the filter the outer's bound is its full row count, so the hash
+	// build is cheaper and the index probe is not chosen.
+	plain, err := buildJoinOperator(
+		NewTableScanOperator("outer", outer), NewTableScanOperator("inner", inner),
+		"inner", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join: %v", err)
+	}
+	if got := joinOperatorKind(plain); got != "hash" {
+		t.Errorf("unfiltered outer chose %s, want hash", got)
+	}
+}
+
 // TestJoinLabelShowsCost pins that a join's label carries the chosen strategy's
 // estimated cost, so `explain` and `explain analyze` agree on why it was chosen.
 func TestJoinLabelShowsCost(t *testing.T) {

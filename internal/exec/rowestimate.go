@@ -1,6 +1,20 @@
 package exec
 
-import "math"
+import (
+	"math"
+	"strings"
+
+	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"github.com/dgathogo/zenithdb/internal/table"
+)
+
+// defaultRangeSelectivity is the fraction of rows a range predicate is assumed
+// to pass when its column is indexed. The engine keeps no histogram, so it
+// cannot price a range from the data; it uses the classic one-third default.
+// The index's presence is what makes the range cheaper than a scan, not the
+// fraction's precision.
+const defaultRangeSelectivity = 1.0 / 3.0
 
 // estimateRows returns an upper bound on the number of rows op will emit, and
 // whether such a bound is known. It is a plan-time, shape-based estimate: the
@@ -42,7 +56,7 @@ func estimateRows(op Operator) (int, bool) {
 		}
 		return rows, true
 	case *FilterOperator:
-		return estimateRows(o.Child)
+		return estimateFilterRows(o.Child, o.Predicate)
 	case *ProjectOperator:
 		return estimateRows(o.Child)
 	case *SortOperator:
@@ -70,6 +84,157 @@ func estimateRows(op Operator) (int, bool) {
 		return estimateJoinRows(o.Outer, o.Inner)
 	default:
 		return 0, false
+	}
+}
+
+// estimateFilterRows bounds a filter's output by its child's bound reduced by
+// the selectivity of the predicate's indexed conjuncts (T5.2). A conjunct with
+// no usable index leaves the bound unchanged, so the estimate never exceeds the
+// child's — an unknown predicate is pessimistic, never optimistic.
+func estimateFilterRows(child Operator, pred prql.Expr) (int, bool) {
+	rows, ok := estimateRows(child)
+	if !ok {
+		return 0, false
+	}
+	view := scanView(child)
+	if view == nil || pred == nil {
+		return rows, true
+	}
+	for _, c := range flattenAnd(pred) {
+		rows = applyConjunct(rows, c, view)
+	}
+	return rows, true
+}
+
+// applyConjunct reduces an estimated row count by one predicate conjunct's
+// selectivity against the filtered table. An equality on a unique index yields
+// one row; an equality on a non-unique index yields rowCount/distinctKeys; a
+// range on an indexed column yields a fixed fraction. Any other conjunct — an
+// unindexed column, a non-literal comparison, a disjunction — leaves the count
+// unchanged.
+func applyConjunct(rows int, c prql.Expr, view table.View) int {
+	if rows <= 0 {
+		return rows
+	}
+	if col, ok := equalityColumn(c); ok {
+		if idx, ok := singleColumnIndex(view, col); ok {
+			if idx.KeyUnique(view.ColumnMeta()) {
+				return 1
+			}
+			if distinct, ok := indexDistinctKeys(view, idx.Name); ok && distinct > 0 {
+				return max(1, (rows+distinct-1)/distinct)
+			}
+		}
+		return rows
+	}
+	if col, ok := rangeColumn(c); ok {
+		if _, ok := leadingColumnIndex(view, col); ok {
+			return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity)))
+		}
+	}
+	return rows
+}
+
+// equalityColumn returns the bare column name of a `col == literal` (or
+// `literal == col`) conjunct, or ok=false for any other shape.
+func equalityColumn(e prql.Expr) (string, bool) {
+	bin, ok := e.(*prql.Binary)
+	if !ok || bin.Op != token.TokenEq {
+		return "", false
+	}
+	if name, ok := literalColumn(bin.Left, bin.Right); ok {
+		return name, true
+	}
+	return literalColumn(bin.Right, bin.Left)
+}
+
+// rangeColumn returns the bare column name of a `col <op> literal` (or the
+// flipped form) conjunct, or ok=false for any other shape.
+func rangeColumn(e prql.Expr) (string, bool) {
+	bin, ok := e.(*prql.Binary)
+	if !ok || !isRangeOp(bin.Op) {
+		return "", false
+	}
+	if name, ok := literalColumn(bin.Left, bin.Right); ok {
+		return name, true
+	}
+	return literalColumn(bin.Right, bin.Left)
+}
+
+// literalColumn returns the name of a bare column compared against a literal.
+func literalColumn(col, lit prql.Expr) (string, bool) {
+	ref, ok := col.(*prql.ColumnRef)
+	if !ok || len(ref.Path) != 0 {
+		return "", false
+	}
+	if _, ok := lit.(*prql.Literal); !ok {
+		return "", false
+	}
+	return ref.Name, true
+}
+
+// isRangeOp reports whether op is one of the four range comparisons.
+func isRangeOp(op token.Type) bool {
+	switch op {
+	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		return true
+	default:
+		return false
+	}
+}
+
+// singleColumnIndex returns the table's non-text single-column index on col, if
+// any. Its distinct-key count is exactly the column's distinct-value count, so
+// it is the faithful denominator for an equality selectivity.
+func singleColumnIndex(view table.View, col string) (table.IndexMeta, bool) {
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) != 1 {
+			continue
+		}
+		if strings.EqualFold(idx.Columns[0], col) {
+			return idx, true
+		}
+	}
+	return table.IndexMeta{}, false
+}
+
+// leadingColumnIndex returns the table's non-text index whose leading column is
+// col, if any. A range on the leading column is served by the index, so its
+// presence is what makes the range cheaper than a scan.
+func leadingColumnIndex(view table.View, col string) (table.IndexMeta, bool) {
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) == 0 {
+			continue
+		}
+		if strings.EqualFold(idx.Columns[0], col) {
+			return idx, true
+		}
+	}
+	return table.IndexMeta{}, false
+}
+
+// indexDistinctKeys returns the named index's distinct-key count, or ok=false
+// when the index has no live tree (a declared-but-unloaded index, or a view
+// whose tree is unavailable).
+func indexDistinctKeys(view table.View, name string) (int, bool) {
+	tree := view.IndexTree(name)
+	if tree == nil {
+		return 0, false
+	}
+	return tree.DistinctKeys()
+}
+
+// scanView returns the table a scan operator reads, or nil for an operator that
+// is not a table scan. It is the view a filter's selectivity is estimated
+// against.
+func scanView(op Operator) table.View {
+	switch o := op.(type) {
+	case *TableScanOperator:
+		return o.table
+	case *IndexScanOperator:
+		return o.table
+	default:
+		return nil
 	}
 }
 
