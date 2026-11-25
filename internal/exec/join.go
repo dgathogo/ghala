@@ -39,6 +39,13 @@ type NestedLoopJoinOperator struct {
 	outerWidth int
 	innerWidth int
 
+	// preserveOuter and preserveInner report whether the join emits the outer's or
+	// the inner's unmatched rows (a left/full or right/full join). When false, the
+	// corresponding matched-flag bookkeeping is skipped entirely, so an inner join
+	// neither allocates nor writes the flags it never reads.
+	preserveOuter bool
+	preserveInner bool
+
 	// innerRows holds one header per cached inner row and innerFlat is their flat
 	// backing store — row i occupies innerFlat[i*width:(i+1)*width] — so the cache
 	// costs one amortized allocation rather than a slice per row. The inner
@@ -124,20 +131,22 @@ func NewNestedLoopJoinOperator(
 	fast, residual := compileJoinPredicate(on, len(outerSchema), len(innerSchema), params)
 
 	return &NestedLoopJoinOperator{
-		Outer:        outer,
-		Inner:        inner,
-		InnerTable:   innerTable,
-		On:           on,
-		Side:         normalizedSide,
-		Params:       params,
-		schema:       combinedSchema,
-		fast:         fast,
-		residual:     residual,
-		outerWidth:   len(outerSchema),
-		innerWidth:   len(innerSchema),
-		currentOuter: nil,
-		innerCursor:  0,
-		evalCtx:      &EvalContext{Params: params},
+		Outer:         outer,
+		Inner:         inner,
+		InnerTable:    innerTable,
+		On:            on,
+		Side:          normalizedSide,
+		Params:        params,
+		schema:        combinedSchema,
+		fast:          fast,
+		residual:      residual,
+		outerWidth:    len(outerSchema),
+		innerWidth:    len(innerSchema),
+		preserveOuter: normalizedSide == "left" || normalizedSide == "full",
+		preserveInner: normalizedSide == "right" || normalizedSide == "full",
+		currentOuter:  nil,
+		innerCursor:   0,
+		evalCtx:       &EvalContext{Params: params},
 	}, nil
 }
 
@@ -202,13 +211,25 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 	}
 
 	// Track which inner rows matched, so a right or full join can emit the
-	// unmatched ones once the outer side is exhausted.
-	op.matchedInner = reuseBools(op.matchedInner, len(op.innerRows))
+	// unmatched ones once the outer side is exhausted. Only a preserved inner side
+	// reads the flags, so an inner or left join neither allocates nor writes them.
+	if op.preserveInner {
+		op.matchedInner = reuseBools(op.matchedInner, len(op.innerRows))
+	} else {
+		op.matchedInner = nil
+	}
 
 	return nil
 }
 
 func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
+	// preserveInner and matchedInner are immutable for the duration of the walk;
+	// hoist them into locals so the match path does not reload them from the struct
+	// after every call (the compiler cannot prove a method call does not mutate
+	// them). A nil matchedInner means the inner side is not preserved, so the write
+	// is skipped.
+	preserveInner := op.preserveInner
+	matchedInner := op.matchedInner
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return nil, err
@@ -231,7 +252,7 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		if op.currentOuter == nil {
 			outerTup, err := op.Outer.Next(ctx)
 			if errors.Is(err, io.EOF) {
-				if op.Side == "right" || op.Side == "full" {
+				if preserveInner {
 					op.emittingUnmatchedInner = true
 					op.unmatchedCursor = 0
 					continue
@@ -275,12 +296,14 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				}
 			}
 			op.matchedCurrentOuter = true
-			op.matchedInner[i] = true
+			if matchedInner != nil {
+				matchedInner[i] = true
+			}
 			return combined, nil
 		}
 
 		// Inner exhausted for this outer tuple.
-		if (op.Side == "left" || op.Side == "full") && !op.matchedCurrentOuter {
+		if op.preserveOuter && !op.matchedCurrentOuter {
 			combined := op.combine(op.currentOuter, nil)
 			op.currentOuter = nil
 			return combined, nil

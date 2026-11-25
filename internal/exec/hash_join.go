@@ -67,6 +67,12 @@ type HashJoinOperator struct {
 	// input streams as the probe. Either way the output row is [outer..., inner...].
 	buildIsOuter bool
 
+	// preserveBuild and preserveProbe report whether the join emits the build's or
+	// the probe's unmatched rows; when false the corresponding matched-flag
+	// bookkeeping is skipped, so an inner join neither allocates nor writes it.
+	preserveBuild bool
+	preserveProbe bool
+
 	// buckets maps a join key to the indices of the build tuples carrying it. A
 	// NULL-keyed build row is stored in buildRows (so a left, right, or full
 	// join can emit it) but never bucketed, since a NULL key never matches.
@@ -194,6 +200,11 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		return err
 	}
 
+	// buildIsOuter is final by Init (a caller may set it after construction), so
+	// the preserved-side flags are computed here rather than in the constructor.
+	op.preserveBuild = op.buildPreserved()
+	op.preserveProbe = op.probePreserved()
+
 	op.evalCtx = EvalContext{Params: op.Params}
 	op.keyCtx = EvalContext{Params: op.Params}
 	op.buildRows = op.buildRows[:0]
@@ -245,7 +256,13 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	for i := range op.buildRows {
 		op.buildRows[i].Values = op.buildFlat[i*width : (i+1)*width]
 	}
-	op.matchedBuild = reuseBools(op.matchedBuild, len(op.buildRows))
+	// Only a preserved build side reads the matched flags, so an inner or left
+	// join neither allocates nor writes them.
+	if op.preserveBuild {
+		op.matchedBuild = reuseBools(op.matchedBuild, len(op.buildRows))
+	} else {
+		op.matchedBuild = nil
+	}
 	op.buildRowCount = int64(len(op.buildRows))
 	return nil
 }
@@ -273,7 +290,7 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 		if op.currentProbe == nil {
 			probeTup, err := op.probeSide().Next(ctx)
 			if errors.Is(err, io.EOF) {
-				if op.buildPreserved() {
+				if op.preserveBuild {
 					op.emittingUnmatchedBuild = true
 					op.unmatchedCursor = 0
 					continue
@@ -319,12 +336,14 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				}
 			}
 			op.matchedCurrentProbe = true
-			op.matchedBuild[i] = true
+			if op.preserveBuild {
+				op.matchedBuild[i] = true
+			}
 			return combined, nil
 		}
 
 		// No (further) build match for this probe tuple.
-		if op.probePreserved() && !op.matchedCurrentProbe {
+		if op.preserveProbe && !op.matchedCurrentProbe {
 			combined := op.combineUnmatchedProbe(op.currentProbe)
 			op.currentProbe = nil
 			return combined, nil
