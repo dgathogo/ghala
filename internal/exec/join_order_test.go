@@ -166,3 +166,19 @@ func TestJoinOrderStopsAtOuterJoin(t *testing.T) {
 		t.Fatalf("join order = %v, want [orders items]", got)
 	}
 }
+
+// TestJoinOrderRespectsConditionDependencies pins that a relation whose condition
+// references an earlier joined relation is not moved ahead of it: the second
+// join's condition reads orders, so items cannot be joined before orders even
+// though it is smaller.
+func TestJoinOrderRespectsConditionDependencies(t *testing.T) {
+	cat := newJoinOrderCatalog(t, 100, 1000, 5)
+	plan := mustPlan(
+		t,
+		`from users | join orders (id == orders.user_id) | join items (orders.user_id == items.user_id)`,
+		cat, nil, nil,
+	)
+	if got := joinOrderTables(plan); !slices.Equal(got, []string{"orders", "items"}) {
+		t.Fatalf("join order = %v, want [orders items]", got)
+	}
+}
