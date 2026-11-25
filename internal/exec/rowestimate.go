@@ -116,61 +116,79 @@ func applyConjunct(rows int, c prql.Expr, view table.View) int {
 	if rows <= 0 {
 		return rows
 	}
-	if col, ok := equalityColumn(c); ok {
-		if idx, ok := singleColumnIndex(view, col); ok {
-			if idx.KeyUnique(view.ColumnMeta()) {
-				return 1
-			}
-			if distinct, ok := indexDistinctKeys(view, idx.Name); ok && distinct > 0 {
-				return max(1, (rows+distinct-1)/distinct)
+	if idx, ok := equalityColumn(c); ok {
+		if col, ok := frameColumn(view, idx); ok {
+			if index, ok := singleColumnIndex(view, col); ok {
+				if index.KeyUnique(view.ColumnMeta()) {
+					return 1
+				}
+				if distinct, ok := indexDistinctKeys(view, index.Name); ok && distinct > 0 {
+					return max(1, (rows+distinct-1)/distinct)
+				}
 			}
 		}
 		return rows
 	}
-	if col, ok := rangeColumn(c); ok {
-		if _, ok := leadingColumnIndex(view, col); ok {
-			return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity)))
+	if idx, ok := rangeColumn(c); ok {
+		if col, ok := frameColumn(view, idx); ok {
+			if _, ok := leadingColumnIndex(view, col); ok {
+				return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity)))
+			}
 		}
 	}
 	return rows
 }
 
-// equalityColumn returns the bare column name of a `col == literal` (or
-// `literal == col`) conjunct, or ok=false for any other shape.
-func equalityColumn(e prql.Expr) (string, bool) {
+// frameColumn returns the table column name at frame index idx, or ok=false
+// when idx is outside the view's schema. A filter over a scan has the table's
+// columns as its frame, so the frame index is the column index; the name is
+// taken from the schema rather than the reference, whose Name may be qualified
+// (`users.id`) where the index column is bare (`id`).
+func frameColumn(view table.View, idx int) (string, bool) {
+	schema := view.Schema()
+	if idx < 0 || idx >= len(schema) {
+		return "", false
+	}
+	return schema[idx], true
+}
+
+// equalityColumn returns the frame index of the bare column in a `col ==
+// literal` (or `literal == col`) conjunct, or ok=false for any other shape.
+func equalityColumn(e prql.Expr) (int, bool) {
 	bin, ok := e.(*prql.Binary)
 	if !ok || bin.Op != token.TokenEq {
-		return "", false
+		return 0, false
 	}
-	if name, ok := literalColumn(bin.Left, bin.Right); ok {
-		return name, true
+	if idx, ok := literalColumn(bin.Left, bin.Right); ok {
+		return idx, true
 	}
 	return literalColumn(bin.Right, bin.Left)
 }
 
-// rangeColumn returns the bare column name of a `col <op> literal` (or the
-// flipped form) conjunct, or ok=false for any other shape.
-func rangeColumn(e prql.Expr) (string, bool) {
+// rangeColumn returns the frame index of the bare column in a `col <op> literal`
+// (or the flipped form) conjunct, or ok=false for any other shape.
+func rangeColumn(e prql.Expr) (int, bool) {
 	bin, ok := e.(*prql.Binary)
 	if !ok || !isRangeOp(bin.Op) {
-		return "", false
+		return 0, false
 	}
-	if name, ok := literalColumn(bin.Left, bin.Right); ok {
-		return name, true
+	if idx, ok := literalColumn(bin.Left, bin.Right); ok {
+		return idx, true
 	}
 	return literalColumn(bin.Right, bin.Left)
 }
 
-// literalColumn returns the name of a bare column compared against a literal.
-func literalColumn(col, lit prql.Expr) (string, bool) {
+// literalColumn returns the frame index of a bare column compared against a
+// literal.
+func literalColumn(col, lit prql.Expr) (int, bool) {
 	ref, ok := col.(*prql.ColumnRef)
 	if !ok || len(ref.Path) != 0 {
-		return "", false
+		return 0, false
 	}
 	if _, ok := lit.(*prql.Literal); !ok {
-		return "", false
+		return 0, false
 	}
-	return ref.Name, true
+	return ref.Index, true
 }
 
 // isRangeOp reports whether op is one of the four range comparisons.

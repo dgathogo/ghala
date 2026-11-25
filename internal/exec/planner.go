@@ -94,7 +94,11 @@ func BuildPlanWithSessions(
 		applySessions(indexOp, sessions)
 	}
 
+	consumed := make(map[int]bool)
 	for idx, transform := range p.Transforms {
+		if consumed[idx] {
+			continue
+		}
 		switch t := transform.(type) {
 		case *prql.Filter:
 			if t.Predicate == nil {
@@ -153,6 +157,33 @@ func BuildPlanWithSessions(
 		case *prql.Join:
 			if t.On == nil {
 				return nil, errors.New("join transform missing a condition")
+			}
+			// T5.6: push a run of filters that reference only the outer side below
+			// the join, so the join's outer estimate is the filtered one and its
+			// strategy sharpens. An outer column keeps its frame position in
+			// [outer..., inner...], so the predicate's indices are unchanged by the
+			// move. The matched index-scan filter is left to its own handling.
+			if canPushOuterFilter(t.Side) {
+				outerWidth := len(currentOp.Schema())
+				for j := idx + 1; j < len(p.Transforms); j++ {
+					if j == matchedFilterIdx {
+						break
+					}
+					ft, ok := p.Transforms[j].(*prql.Filter)
+					if !ok || ft.Predicate == nil || !refsOnlyOuter(ft.Predicate, outerWidth) {
+						break
+					}
+					pred := ft.Predicate
+					if view != nil {
+						var err error
+						pred, err = rewriteEnumLiterals(pred, view.ColumnMeta())
+						if err != nil {
+							return nil, err
+						}
+					}
+					currentOp = NewFilterOperator(currentOp, pred, params)
+					consumed[j] = true
+				}
 			}
 			innerView, err := provider.GetTable(t.Table)
 			if err != nil {
@@ -293,6 +324,32 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 	case *IndexJoinOperator:
 		o.Sessions = sessions
 	}
+}
+
+// canPushOuterFilter reports whether a filter on the outer side of a join may be
+// pushed below it. The outer is the preserved side of an inner or left join, so
+// removing outer rows before the join cannot change the result; a right or full
+// join preserves the inner, so an outer-side filter must stay above it.
+func canPushOuterFilter(side string) bool {
+	switch strings.ToLower(side) {
+	case "", "inner", "left":
+		return true
+	default:
+		return false
+	}
+}
+
+// refsOnlyOuter reports whether every column reference in pred names an outer
+// column of a join whose outer side is outerWidth columns wide. A predicate with
+// no references (a constant) qualifies vacuously.
+func refsOnlyOuter(pred prql.Expr, outerWidth int) bool {
+	only := true
+	collectRefs(pred, func(idx int) {
+		if idx < 0 || idx >= outerWidth {
+			only = false
+		}
+	})
+	return only
 }
 
 // takeBounds evaluates a take transform's bounds into a limit and offset. A
