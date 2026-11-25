@@ -471,7 +471,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			if op.needsReverify() {
 				if op.rangeKey != nil {
 					iv := values[op.rangeKey.innerIdx]
-					if isNullValue(iv) || !rangeMatches(op.rangeOp, CompareValues(
+					if isNullValue(iv) || !compareMatches(op.rangeOp, CompareValues(
 						op.currentOuter.Values[op.rangeKey.outerIdx], iv,
 					)) {
 						continue
@@ -692,21 +692,6 @@ func (op *IndexJoinOperator) rangeProbeBounds(key []byte) (low, high []byte, low
 		return nil, key, false, true
 	}
 	return nil, nil, false, false
-}
-
-// rangeMatches reports whether a comparison result satisfies a range operator.
-func rangeMatches(op token.Type, cmp int) bool {
-	switch op {
-	case token.TokenLt:
-		return cmp < 0
-	case token.TokenLte:
-		return cmp <= 0
-	case token.TokenGt:
-		return cmp > 0
-	case token.TokenGte:
-		return cmp >= 0
-	}
-	return false
 }
 
 // needsReverify reports whether a decoded candidate must be re-checked against

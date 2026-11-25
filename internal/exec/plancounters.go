@@ -13,6 +13,9 @@ type OpCounters struct {
 	CandidatesDecoded int64
 	// PairsEvaluated is the number of join pairs the predicate was evaluated on.
 	PairsEvaluated int64
+	// CombinesEvaluated is the number of combined rows a nested-loop join
+	// materialized; with the fast predicate it equals the output row count.
+	CombinesEvaluated int64
 	// BuildRows is the number of rows the hash join built its table from.
 	BuildRows int64
 	// ProbeRows is the number of rows the hash join probed with.
@@ -34,9 +37,9 @@ func (op *IndexScanOperator) Counters() OpCounters {
 	return OpCounters{IndexProbes: op.probes, CandidatesDecoded: op.candidatesDecoded}
 }
 
-// Counters reports the nested-loop join's evaluated pairs.
+// Counters reports the nested-loop join's evaluated pairs and materialized rows.
 func (op *NestedLoopJoinOperator) Counters() OpCounters {
-	return OpCounters{PairsEvaluated: op.pairsEvaluated}
+	return OpCounters{PairsEvaluated: op.pairsEvaluated, CombinesEvaluated: op.combines}
 }
 
 // Counters reports the hash join's build and probe rows.

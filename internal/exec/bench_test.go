@@ -553,6 +553,51 @@ func BenchmarkNestedLoopJoinInner(b *testing.B) {
 	benchJoin(b, `from users | join orders (id < orders.user_id) | select { id, name, orders.price }`)
 }
 
+// BenchmarkNestedLoopJoinFastPredicate isolates the pair-resolved predicate: the
+// same range join over the same tables, once with the compiled fast conjuncts and
+// once forced onto the eval-on-combined-row path.
+func BenchmarkNestedLoopJoinFastPredicate(b *testing.B) {
+	ctx := context.Background()
+	for _, fast := range []bool{true, false} {
+		name := "eval"
+		if fast {
+			name = "fast"
+		}
+		b.Run(name, func(b *testing.B) {
+			cat := newJoinBenchCatalog(b, 128, 2048)
+			p := mustResolve(b,
+				`from users | join orders (id < orders.user_id) | select { id, name, orders.price }`,
+				cat, nil)
+			plan, err := BuildPlan(p, cat, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			join := findNestedLoop(plan)
+			if join == nil {
+				b.Fatalf("plan has no nested loop: %T", plan)
+			}
+			if !fast {
+				join.fast = nil
+				join.residual = join.On
+			}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := plan.Init(ctx); err != nil {
+					b.Fatal(err)
+				}
+				for {
+					tup, err := plan.Next(ctx)
+					if err != nil || tup == nil {
+						break
+					}
+				}
+				_ = plan.Close()
+			}
+		})
+	}
+}
+
 // BenchmarkComputedKeyJoinInner runs an equi-join whose outer key is an
 // expression (`id + 1`), so the join hashes on the evaluated expression instead
 // of degrading to the nested loop.

@@ -59,6 +59,10 @@ func runJoinCaseProjected(
 	if err != nil {
 		t.Fatalf("%s/%s: reference: %v", c.name, c.side, err)
 	}
+	// The reference is the eval-on-combined-row path, so the fuzzer validates the
+	// nested loop's fast predicate against it rather than against itself.
+	ref.fast = nil
+	ref.residual = ref.On
 	gotInner := NewTableScanOperator("inner", innerTbl)
 	gotInner.Project = project
 	got, err := buildJoinOperator(
@@ -233,6 +237,10 @@ func fuzzPredicates(fam fuzzFamily) []joinCase {
 		{"cross", &prql.Literal{Value: true}},
 		{"same_side", bin(token.TokenEq, ok, ov)},
 		{"const", bin(token.TokenEq, ok, &prql.Literal{Value: fam.lit})},
+		// A non-simple conjunct (an is-null test) stays in the residual, so the
+		// nested loop evaluates the equality fast and the residual on the combined
+		// row.
+		{"mixed", bin(token.TokenAnd, bin(token.TokenEq, ok, ik), &prql.IsNull{Expr: ov})},
 	}
 	var cases []joinCase
 	for _, p := range preds {

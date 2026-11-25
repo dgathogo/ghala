@@ -222,6 +222,9 @@ func formatCounters(op Operator) string {
 		if cc.PairsEvaluated > 0 {
 			parts = append(parts, fmt.Sprintf("pairs=%d", cc.PairsEvaluated))
 		}
+		if cc.CombinesEvaluated > 0 {
+			parts = append(parts, fmt.Sprintf("combines=%d", cc.CombinesEvaluated))
+		}
 		if cc.BuildRows > 0 {
 			parts = append(parts, fmt.Sprintf("build=%d", cc.BuildRows))
 		}

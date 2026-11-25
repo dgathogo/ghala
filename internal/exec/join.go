@@ -25,6 +25,15 @@ type NestedLoopJoinOperator struct {
 	Params []any
 	schema []string
 
+	// fast holds the condition's simple conjuncts, resolved once at construction
+	// into (side, index) accessors and constants, so a pair is evaluated against
+	// the two tuples via CompareValues before the combined row is materialized.
+	// residual is the conjunction of the conjuncts the fast path cannot evaluate (a
+	// computed or container operand), evaluated on the combined row; it is the
+	// whole condition when no conjunct is simple.
+	fast     []joinConjunct
+	residual prql.Expr
+
 	// outerWidth and innerWidth are the two sides' column counts, cached so
 	// combine does not walk the operator chain for Schema() on every row.
 	outerWidth int
@@ -44,8 +53,10 @@ type NestedLoopJoinOperator struct {
 	matchedCurrentOuter bool
 
 	// pairsEvaluated is the explain-analyze counter: one increment per inner
-	// iteration the predicate is evaluated on.
+	// iteration the predicate is evaluated on. combines counts the combined rows
+	// materialized, so a plan shows how many pairs survived the fast predicate.
 	pairsEvaluated int64
+	combines       int64
 
 	// emittingUnmatchedInner is set once the outer side is exhausted for a
 	// right or full join; unmatchedCursor then walks the cached inner tuples.
@@ -110,6 +121,8 @@ func NewNestedLoopJoinOperator(
 		}
 	}
 
+	fast, residual := compileJoinPredicate(on, len(outerSchema), len(innerSchema), params)
+
 	return &NestedLoopJoinOperator{
 		Outer:        outer,
 		Inner:        inner,
@@ -118,6 +131,8 @@ func NewNestedLoopJoinOperator(
 		Side:         normalizedSide,
 		Params:       params,
 		schema:       combinedSchema,
+		fast:         fast,
+		residual:     residual,
 		outerWidth:   len(outerSchema),
 		innerWidth:   len(innerSchema),
 		currentOuter: nil,
@@ -153,6 +168,7 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 	op.emittingUnmatchedInner = false
 	op.unmatchedCursor = 0
 	op.pairsEvaluated = 0
+	op.combines = 0
 
 	// Cache the inner rows in one flat buffer, so the whole cache costs one
 	// amortized allocation instead of a []any and a *Tuple per row. A leaf scan's
@@ -241,22 +257,26 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.innerCursor++
 			op.pairsEvaluated++
 
+			// Evaluate the simple conjuncts against the two tuples before
+			// materializing the combined row, so a rejected pair costs no combine.
+			if !op.fastMatch(op.currentOuter, innerTup) {
+				continue
+			}
 			combined := op.combine(op.currentOuter, innerTup)
-			matched := true
-			if op.On != nil {
+			if op.residual != nil {
 				op.evalCtx.Tuple = combined
-				res, err := Eval(op.On, op.evalCtx)
+				res, err := Eval(op.residual, op.evalCtx)
 				if err != nil {
 					return nil, err
 				}
 				b, ok := res.(bool)
-				matched = ok && b
+				if !ok || !b {
+					continue
+				}
 			}
-			if matched {
-				op.matchedCurrentOuter = true
-				op.matchedInner[i] = true
-				return combined, nil
-			}
+			op.matchedCurrentOuter = true
+			op.matchedInner[i] = true
+			return combined, nil
 		}
 
 		// Inner exhausted for this outer tuple.
@@ -270,12 +290,23 @@ func (op *NestedLoopJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 	}
 }
 
+// fastMatch reports whether the pair satisfies every compiled conjunct.
+func (op *NestedLoopJoinOperator) fastMatch(outer, inner *Tuple) bool {
+	for i := range op.fast {
+		if !op.fast[i].match(outer, inner) {
+			return false
+		}
+	}
+	return true
+}
+
 // combine builds one output row into the reusable evaluation buffer: the outer
 // values followed by the inner values, with NULLs for a missing side. The
 // returned tuple aliases the buffer and the reusable header, so it is borrowed:
 // it is valid only until the next call, and a consumer that retains it must
 // Clone it.
 func (op *NestedLoopJoinOperator) combine(outer, inner *Tuple) *Tuple {
+	op.combines++
 	return combineJoinRows(
 		&op.evalBuf,
 		&op.combined,
