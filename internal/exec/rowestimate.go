@@ -16,12 +16,14 @@ import (
 // fraction's precision.
 const defaultRangeSelectivity = 1.0 / 3.0
 
-// estimateRows returns an upper bound on the number of rows op will emit, and
-// whether such a bound is known. It is a plan-time, shape-based estimate: the
-// engine keeps no statistics, so a leaf scan's bound is its exact live-row count
-// and a `take`'s is its `offset+limit`, while a filter or sort passes its child's
-// count through (selectivity is unknown). Above a leaf the number is therefore an
-// upper bound, never an under-estimate — the safe direction for a cost decision.
+// estimateRows estimates the number of rows op will emit, and whether such a
+// bound is known. It is a plan-time, shape-based estimate: a leaf scan's bound is
+// its exact live-row count and a `take`'s is its `offset+limit`. A filter reduces
+// its child's bound by the indexed conjuncts' selectivity (T5.2), and a join
+// divides the product of its inputs by the distinct-key divisor when both sides'
+// equality keys are indexed (T5.3); every other operator passes its child's count
+// through. An operator the estimate cannot sharpen keeps its child's count, so an
+// unknown predicate stays pessimistic rather than optimistic.
 //
 // A false ok means no bound could be produced (an operator this does not model);
 // a caller that needs a cost decision must treat it as "could be any size".
