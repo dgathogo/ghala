@@ -33,6 +33,12 @@ type View interface {
 	Indexes() []IndexMeta
 	// IndexTree returns the live tree for the named index, or nil.
 	IndexTree(name string) *index.Tree
+	// DistinctKeys returns the number of distinct keys in the named index's tree,
+	// or ok=false when the index has no live tree. It takes the table's read
+	// lock, so a plan-time estimate reads a stable tree rather than racing a
+	// concurrent writer's index maintenance (IndexTree is read at execution,
+	// under the read gate, and takes no lock of its own).
+	DistinctKeys(name string) (int, bool)
 
 	// Scan returns an iterator over the table's rows in physical order.
 	Scan() (RowIterator, error)

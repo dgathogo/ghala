@@ -268,6 +268,20 @@ func (t *Table) Indexes() []IndexMeta { return t.indexes }
 // IndexTree returns the live tree for the named index, or nil.
 func (t *Table) IndexTree(name string) *index.Tree { return t.indexTrees[name] }
 
+// DistinctKeys returns the number of distinct keys in the named index's tree,
+// or ok=false when the index has no live tree. It takes the table's read lock,
+// so a plan-time estimate reads a stable tree rather than racing a concurrent
+// writer's index maintenance.
+func (t *Table) DistinctKeys(name string) (int, bool) {
+	t.ReadLock()
+	defer t.ReadUnlock()
+	tree := t.indexTrees[name]
+	if tree == nil {
+		return 0, false
+	}
+	return tree.DistinctKeys()
+}
+
 // RegisterIndex installs an index's metadata and live tree on the table,
 // replacing any prior registration under the same name. A nil tree registers
 // the index as declared-but-not-loaded (tree lookups then fall back to scans).

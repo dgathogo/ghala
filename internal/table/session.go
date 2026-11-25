@@ -122,6 +122,7 @@ type viewReader interface {
 	rowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error)
 	rowCount() int
 	indexTree(name string) *index.Tree
+	distinctKeys(name string) (int, bool)
 }
 
 // newSessionReader acquires v's read lock and returns a reader that assumes the
@@ -173,6 +174,8 @@ func (s *sessionView) RowCount() int { return s.reader.rowCount() }
 
 func (s *sessionView) IndexTree(name string) *index.Tree { return s.reader.indexTree(name) }
 
+func (s *sessionView) DistinctKeys(name string) (int, bool) { return s.reader.distinctKeys(name) }
+
 // tableReader reads a committed table with its read lock already held.
 type tableReader struct {
 	t *Table
@@ -202,6 +205,14 @@ func (r *tableReader) rowAtProjectedInto(dst []any, id page.RowID, project []boo
 func (r *tableReader) rowCount() int { return r.t.rowCountLocked() }
 
 func (r *tableReader) indexTree(name string) *index.Tree { return r.t.indexTrees[name] }
+
+func (r *tableReader) distinctKeys(name string) (int, bool) {
+	tree := r.t.indexTrees[name]
+	if tree == nil {
+		return 0, false
+	}
+	return tree.DistinctKeys()
+}
 
 // workspaceReader reads a workspace view with the base table's read lock already
 // held: it mirrors workspaceView's read methods, but decodes committed rows
@@ -292,3 +303,11 @@ func (r *workspaceReader) rowCount() int {
 }
 
 func (r *workspaceReader) indexTree(name string) *index.Tree { return r.w.tw.base.IndexTree(name) }
+
+func (r *workspaceReader) distinctKeys(name string) (int, bool) {
+	tree := r.w.tw.base.IndexTree(name)
+	if tree == nil {
+		return 0, false
+	}
+	return tree.DistinctKeys()
+}

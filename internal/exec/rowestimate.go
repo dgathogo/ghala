@@ -235,13 +235,10 @@ func leadingColumnIndex(view table.View, col string) (table.IndexMeta, bool) {
 
 // indexDistinctKeys returns the named index's distinct-key count, or ok=false
 // when the index has no live tree (a declared-but-unloaded index, or a view
-// whose tree is unavailable).
+// whose tree is unavailable). The read goes through the view's locking accessor,
+// so a plan-time estimate does not race a concurrent writer's index maintenance.
 func indexDistinctKeys(view table.View, name string) (int, bool) {
-	tree := view.IndexTree(name)
-	if tree == nil {
-		return 0, false
-	}
-	return tree.DistinctKeys()
+	return view.DistinctKeys(name)
 }
 
 // scanView returns the table a scan operator reads, or nil for an operator that

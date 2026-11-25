@@ -39,6 +39,12 @@ func (w *workspaceView) Indexes() []IndexMeta { return w.tw.base.Indexes() }
 // Staged index state is overlaid separately (StagedIndexCandidates).
 func (w *workspaceView) IndexTree(name string) *index.Tree { return w.tw.base.IndexTree(name) }
 
+// DistinctKeys returns the number of distinct keys in the named index's tree,
+// read through the base table's read lock.
+func (w *workspaceView) DistinctKeys(name string) (int, bool) {
+	return w.tw.base.DistinctKeys(name)
+}
+
 // Scan returns an iterator over the merged committed + staged rows: committed
 // rows in physical order (with staged patches applied, staged deletes
 // removed), then staged inserts in stage order.
