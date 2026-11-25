@@ -129,7 +129,7 @@ func TestDescribeOperatorLabels_IndexJoin(t *testing.T) {
 		NewTableScanOperator("orders", orders),
 		"orders", joinOnID(2), "inner",
 	)
-	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user"; got != want {
+	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user [cost=9]"; got != want {
 		t.Errorf("describeOperator = %q, want %q", got, want)
 	}
 }
@@ -151,27 +151,27 @@ func TestPlanShape_Regression(t *testing.T) {
 		},
 		{
 			"hash join", newMockCatalog,
-			`from users | join orders (id == orders.user_id)`, "HashJoin (inner) on orders",
+			`from users | join orders (id == orders.user_id)`, "HashJoin (inner) on orders [cost=11]",
 		},
 		{
 			"index join",
 			func(tb testing.TB) *MockTableProvider { return newIndexedJoinBenchCatalog(tb, 128, 2048) },
 			`from users | join orders (id == orders.user_id)`,
-			"IndexJoin (inner) on orders.idx_orders_user",
+			"IndexJoin (inner) on orders.idx_orders_user [cost=1536]",
 		},
 		{
 			"range index join",
 			func(tb testing.TB) *MockTableProvider { return newIndexedJoinBenchCatalog(tb, 128, 2048) },
 			`from users | join orders (id < orders.user_id)`,
-			"IndexJoin (inner) on orders.idx_orders_user [range]",
+			"IndexJoin (inner) on orders.idx_orders_user [range] [cost=1536]",
 		},
 		{
 			"nested loop join", newMockCatalog,
-			`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders",
+			`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders [cost=12]",
 		},
 		{
 			"cross join", newMockCatalog,
-			`from users | join orders true`, "CrossJoin (inner) on orders",
+			`from users | join orders true`, "CrossJoin (inner) on orders [cost=12]",
 		},
 		{
 			"row count", newMockCatalog,
@@ -202,10 +202,10 @@ func TestDescribeOperatorLabels(t *testing.T) {
 		{`from users | sort { id }`, "Sort"},
 		{`from users | take 2`, "Limit (2, offset 0)"},
 		{`from users | aggregate { n = count }`, "RowCount(users)"},
-		{`from users | join orders true`, "CrossJoin (inner) on orders"},
-		{`from users | join side:left orders true`, "CrossJoin (left) on orders"},
-		{`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders"},
-		{`from orders | join users (user_id == users.id)`, "HashJoin (inner) on users [build outer]"},
+		{`from users | join orders true`, "CrossJoin (inner) on orders [cost=12]"},
+		{`from users | join side:left orders true`, "CrossJoin (left) on orders [cost=12]"},
+		{`from users | join orders (id < orders.user_id)`, "NestedLoopJoin (inner) on orders [cost=12]"},
+		{`from orders | join users (user_id == users.id)`, "HashJoin (inner) on users [build outer] [cost=10]"},
 	}
 	for _, tc := range cases {
 		plan := mustPlan(t, tc.query, cat, nil, nil)

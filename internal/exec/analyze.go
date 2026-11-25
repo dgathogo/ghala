@@ -254,21 +254,21 @@ func describeOperator(op Operator) string {
 		// A `true` condition is a cross join: the operator has no predicate, so
 		// the row loop evaluates nothing per pair.
 		if o.On == nil {
-			return fmt.Sprintf("CrossJoin (%s) on %s", o.Side, o.InnerTable)
+			return fmt.Sprintf("CrossJoin (%s) on %s%s", o.Side, o.InnerTable, joinCostLabel(o))
 		}
-		return fmt.Sprintf("NestedLoopJoin (%s) on %s", o.Side, o.InnerTable)
+		return fmt.Sprintf("NestedLoopJoin (%s) on %s%s", o.Side, o.InnerTable, joinCostLabel(o))
 	case *HashJoinOperator:
 		label := fmt.Sprintf("HashJoin (%s) on %s", o.Side, o.InnerTable)
 		if o.buildIsOuter {
 			label += " [build outer]"
 		}
-		return label
+		return label + joinCostLabel(o)
 	case *IndexJoinOperator:
 		label := fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
 		if o.rangeKey != nil {
 			label += " [range]"
 		}
-		return label
+		return label + joinCostLabel(o)
 	case *HashAggregateOperator:
 		return fmt.Sprintf("HashAggregate (%s)", strings.Join(o.Schema(), ", "))
 	case *IndexScanOperator:
@@ -302,6 +302,34 @@ func describeOperator(op Operator) string {
 	default:
 		return fmt.Sprintf("%T", op)
 	}
+}
+
+// joinCostLabel renders the estimated cost of the strategy a join operator
+// implements, so `explain` and `explain analyze` agree on why it was chosen. It
+// returns "" when the inputs' cardinalities are unknown.
+func joinCostLabel(op Operator) string {
+	var outer, inner Operator
+	var keys int
+	var hasIndex bool
+	var strategy joinStrategy
+	switch o := op.(type) {
+	case *HashJoinOperator:
+		outer, inner, keys, strategy = o.Outer, o.Inner, len(o.keys), joinStrategyHash
+	case *IndexJoinOperator:
+		outer, inner, keys, strategy = o.Outer, o.Inner, len(o.keys), joinStrategyIndex
+		hasIndex = true
+	case *NestedLoopJoinOperator:
+		outer, inner, strategy = o.Outer, o.Inner, joinStrategyNested
+	default:
+		return ""
+	}
+	outerRows, outerOK := estimateRows(outer)
+	innerRows, innerOK := estimateRows(inner)
+	if !outerOK || !innerOK {
+		return ""
+	}
+	costs := estimateJoinCosts(outerRows, innerRows, keys, hasIndex)
+	return fmt.Sprintf(" [cost=%.0f]", costs.cost(strategy))
 }
 
 // refName returns a column reference's name, or "" when the reference is absent.

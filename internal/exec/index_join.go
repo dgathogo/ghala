@@ -868,14 +868,14 @@ type indexJoinPlan struct {
 	keys      []joinKey
 }
 
-// indexJoinCandidate reports whether an index nested-loop join applies and is
-// expected to beat a hash join: a conjunction of cross-side equalities whose
-// inner columns are the leading columns of one index on the inner view, an inner
-// or left side, an inner plain scan, and an outer row estimate small enough that
-// one index probe per outer row costs less than building a hash table over the
-// inner relation.
+// indexJoinCandidate reports whether an index nested-loop join applies: a
+// conjunction of cross-side equalities whose inner columns are the leading
+// columns of one index on the inner view, an inner or left side, and an inner
+// plain scan. It reports structural feasibility only; the caller prices the probe
+// against the hash build the equi-join would otherwise use (T4.1), so a large
+// outer probing a small indexed inner hashes instead.
 func indexJoinCandidate(
-	outer, inner Operator,
+	inner Operator,
 	keys []joinKey,
 	side string,
 ) (indexJoinPlan, bool) {
@@ -889,10 +889,6 @@ func indexJoinCandidate(
 	}
 	scan, isScan := inner.(*TableScanOperator)
 	if !isScan || scan.table == nil {
-		return indexJoinPlan{}, false
-	}
-	outerRows, bounded := estimateRows(outer)
-	if !bounded || outerRows*indexJoinRatio > scan.table.RowCount() {
 		return indexJoinPlan{}, false
 	}
 	indexName, probe, ok := matchCompositeIndex(scan.table, keys)
@@ -917,13 +913,12 @@ func indexJoinCandidate(
 	return indexJoinPlan{inner: scan, indexName: indexName, keys: probe}, true
 }
 
-// rangeJoinCandidate reports whether a range index nested-loop join applies and
-// is expected to beat a nested loop: a single cross-side range whose inner column
-// is the leading column of one index on the inner view, an inner or left side, an
-// inner plain scan, and an outer row estimate small enough that one index probe
-// per outer row costs less than scanning the inner per outer row. The guard is
-// the equality index join's, so a range probe never scans the inner per outer row
-// for an outer that is not small relative to it.
+// rangeJoinCandidate reports whether a range index nested-loop join applies: a
+// single cross-side range whose inner column is the leading column of one index
+// on the inner view, an inner or left side, an inner plain scan, and an outer row
+// estimate small enough that one index probe per outer row is worth it. The
+// caller prices the probe against the nested loop (T4.1); the ratio guard below
+// bounds the outer so a range probe never scans the inner per outer row.
 //
 // The guard is necessary but not sufficient: a range probe decodes every
 // candidate, and a decode costs more than the nested loop's per-pair evaluation,

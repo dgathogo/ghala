@@ -319,7 +319,7 @@ func TestBuildJoinOperator_CompositeNoIndexStaysHash(t *testing.T) {
 // Contract: when the inner scan's projection drops a key column the index join is
 // not chosen, because a candidate could not be re-verified.
 func TestIndexJoinCandidate_ProjectionDropsKeyFallsBack(t *testing.T) {
-	users, orders := compositeJoinTables(t, true)
+	_, orders := compositeJoinTables(t, true)
 	inner := NewTableScanOperator("orders", orders)
 	inner.Project = []bool{true, false, true} // region (a key column) dropped
 
@@ -327,7 +327,7 @@ func TestIndexJoinCandidate_ProjectionDropsKeyFallsBack(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture condition is not an equi-join")
 	}
-	if _, ok := indexJoinCandidate(NewTableScanOperator("users", users), inner, keys, "inner"); ok {
+	if _, ok := indexJoinCandidate(inner, keys, "inner"); ok {
 		t.Fatal("candidate accepted a projection that omits a key column")
 	}
 }

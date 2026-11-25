@@ -470,6 +470,10 @@ func (op *HashJoinOperator) Schema() []string {
 // single cross-side range, and the nested-loop join otherwise (no cross-side
 // equality or range, a cross join, or a condition that is not a conjunction of
 // comparisons). All produce the same rows and schema.
+//
+// The index join is chosen only when the cost model prices its probe below the
+// alternative — a hash build for an equi-join, the nested loop for a range — so a
+// large outer probing a small indexed inner hashes instead of probing.
 func buildJoinOperator(
 	outer, inner Operator,
 	innerTable string,
@@ -481,7 +485,8 @@ func buildJoinOperator(
 	innerWidth := len(inner.Schema())
 	keys, residual, ok := equiJoinKeys(on, outerWidth, innerWidth)
 	if ok {
-		if plan, ok := indexJoinCandidate(outer, inner, keys, side); ok {
+		if plan, indexOK := indexJoinCandidate(inner, keys, side); indexOK &&
+			chooseJoinStrategy(outer, inner, len(keys), true, true, false) == joinStrategyIndex {
 			return NewIndexJoinOperator(
 				outer, plan.inner, innerTable, plan.indexName, plan.keys, residual, side, params,
 			)
@@ -491,7 +496,8 @@ func buildJoinOperator(
 	// No cross-side equality: a single cross-side range can still probe an inner
 	// index, so a non-equi join over an indexed inner is not O(outer×inner).
 	if key, op, residual, ok := rangeJoinKey(on, outerWidth, innerWidth); ok {
-		if plan, ok := rangeJoinCandidate(outer, inner, key, side); ok {
+		if plan, indexOK := rangeJoinCandidate(outer, inner, key, side); indexOK &&
+			chooseJoinStrategy(outer, inner, 1, false, true, true) == joinStrategyIndex {
 			return NewRangeIndexJoinOperator(
 				outer, plan.inner, innerTable, plan.indexName, plan.keys[0], op, residual, side, params,
 			)
