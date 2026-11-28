@@ -57,8 +57,11 @@ func TestEngine_SingleTransactionExceedingPoolCapacity(t *testing.T) {
 		t.Fatalf("commit (pool resident=%d): %v", db.pool.ResidentCount(), err)
 	}
 
-	if got := db.pool.Capacity(); got <= defaultBufferPoolFrames {
-		t.Fatalf("pool capacity = %d, want growth beyond %d", got, defaultBufferPoolFrames)
+	if got := db.pool.PeakCapacity(); got <= defaultBufferPoolFrames {
+		t.Fatalf("pool peak capacity = %d, want growth beyond %d", got, defaultBufferPoolFrames)
+	}
+	if got := db.pool.Capacity(); got != defaultBufferPoolFrames {
+		t.Fatalf("pool capacity after checkpoint = %d, want shrink back to %d", got, defaultBufferPoolFrames)
 	}
 
 	plan, err := db.Query(ctx, `from t | aggregate { n = count }`)

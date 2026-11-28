@@ -241,11 +241,20 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		db.provider.mu.RUnlock()
 	}
 	// Durability tripwire: the pool must never write a page image whose WAL
-	// frame is not yet fsynced. With the gate active, a flush or eviction of an
-	// undurable page fails loudly instead of silently persisting uncommitted
-	// rows.
+	// frame is not yet fsynced. During an online backup, the durable watermark
+	// is additionally clamped to the backup snapshot LSN so post-snapshot
+	// mutations stay in the WAL/pool and never overwrite the base file while it
+	// is being copied.
 	if pool != nil && walWriter != nil {
-		pool.SetDurableLSNProvider(walWriter.DurableLSN)
+		pool.SetDurableLSNProvider(func() uint64 {
+			d := walWriter.DurableLSN()
+			if db.activeBackups.Load() > 0 {
+				if freeze := db.backupFreezeLSN.Load(); freeze < d {
+					return freeze
+				}
+			}
+			return d
+		})
 	}
 	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
@@ -317,6 +326,12 @@ type Database struct {
 
 	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
 	orphans *orphanRegistry
+
+	// Online backup snapshot freeze state: while activeBackups > 0, checkpoints
+	// are deferred and pool write-backs are clamped to backupFreezeLSN so the
+	// base file stays immutable during io.CopyN while writers keep committing.
+	activeBackups   atomic.Int32
+	backupFreezeLSN atomic.Uint64
 
 	// metrics is this database's collector. Each open database owns an
 	// independent set of counters; there is no process-global telemetry state.

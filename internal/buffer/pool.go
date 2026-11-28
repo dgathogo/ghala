@@ -72,6 +72,8 @@ type Pool struct {
 	io         storage.IO
 	freeFrames []FrameID
 	nextPage   page.ID
+	baseFrames int
+	peakFrames int
 	maxFrames  int
 	durableLSN func() uint64
 	obs        Observer
@@ -100,6 +102,8 @@ func NewPool(io storage.IO, capacity int) (*Pool, error) {
 		io:         io,
 		freeFrames: make([]FrameID, 0, capacity),
 		nextPage:   count,
+		baseFrames: capacity,
+		peakFrames: capacity,
 	}
 	for i := range p.frames {
 		p.frames[i] = NewFrame()
@@ -138,12 +142,20 @@ func (p *Pool) SetMaxFrames(max int) {
 }
 
 // Capacity returns the number of frames the pool currently holds. It starts at
-// the capacity passed to NewPool and grows toward the maximum set by
-// SetMaxFrames.
+// the capacity passed to NewPool, grows toward the maximum set by SetMaxFrames
+// under pressure, and shrinks back toward base capacity once dirty frames are
+// checkpointed clean.
 func (p *Pool) Capacity() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.frames)
+}
+
+// PeakCapacity returns the highest frame capacity the pool has reached.
+func (p *Pool) PeakCapacity() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.peakFrames
 }
 
 // DirtyPageIDs returns the IDs of every dirty resident frame, in ascending
@@ -176,6 +188,7 @@ func (p *Pool) MarkClean(ids []page.ID) {
 			p.frames[fid].SetDirty(false)
 		}
 	}
+	p.shrinkLocked()
 }
 
 // MarkCleanUpTo clears the dirty flag on the named resident frames whose LSN
@@ -193,6 +206,50 @@ func (p *Pool) MarkCleanUpTo(ids []page.ID, maxLSN uint64) {
 			}
 		}
 	}
+	p.shrinkLocked()
+}
+
+// Shrink releases excess clean, unpinned frames beyond the pool's base capacity
+// and returns the number of frames reclaimed.
+func (p *Pool) Shrink() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.shrinkLocked()
+}
+
+func (p *Pool) shrinkLocked() int {
+	if len(p.frames) <= p.baseFrames {
+		return 0
+	}
+	reclaimed := 0
+	for len(p.frames) > p.baseFrames {
+		last := FrameID(len(p.frames) - 1)
+		f := p.frames[last]
+		if f.loading || f.IsPinned() || f.IsDirty() {
+			break
+		}
+		if fid, ok := p.pageTable[f.PageID()]; ok && fid == last {
+			if err := p.replacer.Remove(last); err != nil {
+				break
+			}
+			delete(p.pageTable, f.PageID())
+			f.Reset()
+		} else {
+			// Frame is on the freeFrames list; remove it.
+			for i, ff := range p.freeFrames {
+				if ff == last {
+					p.freeFrames[i] = p.freeFrames[len(p.freeFrames)-1]
+					p.freeFrames = p.freeFrames[:len(p.freeFrames)-1]
+					break
+				}
+			}
+		}
+		p.frames[last] = nil
+		p.frames = p.frames[:last]
+		p.replacer.Shrink(len(p.frames))
+		reclaimed++
+	}
+	return reclaimed
 }
 
 // ResidentCount returns the number of pages currently cached in the pool.
@@ -216,50 +273,76 @@ func (p *Pool) PinCount(id page.ID) (int, error) {
 }
 
 // FetchPage returns the frame caching id, reading it from storage if it is not
-// already resident. The returned frame is pinned; the caller must release it
-// with UnpinPage. If every frame is pinned and id is not resident, ErrNoVictim
-// is returned.
+// already resident. Disk I/O runs without holding Pool.mu so concurrent pool
+// hits and fetches of other pages proceed without blocking on storage latency.
+// The returned frame is pinned; the caller must release it with UnpinPage.
 func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if fid, ok := p.pageTable[id]; ok {
-		f := p.frames[fid]
-		f.Pin()
-		p.replacer.Pin(fid)
-		if p.obs != nil {
-			p.obs.OnPoolHit()
+	for {
+		p.mu.Lock()
+		if fid, ok := p.pageTable[id]; ok {
+			f := p.frames[fid]
+			if f.loading {
+				done := f.loadDone
+				p.mu.Unlock()
+				<-done
+				continue
+			}
+			f.Pin()
+			p.replacer.Pin(fid)
+			if p.obs != nil {
+				p.obs.OnPoolHit()
+			}
+			p.mu.Unlock()
+			return f, nil
 		}
-		return f, nil
-	}
-	if p.obs != nil {
-		p.obs.OnPoolMiss()
-	}
+		if p.obs != nil {
+			p.obs.OnPoolMiss()
+		}
 
-	fid, err := p.acquireFrame()
-	if err != nil {
-		return nil, err
-	}
-	f := p.frames[fid]
-	if err := p.io.ReadPage(id, f.Data()); err != nil {
-		p.freeFrames = append(p.freeFrames, fid)
-		return nil, err
-	}
-	if sp, wrapErr := page.WrapSlottedPageValue(f.Data()); wrapErr == nil {
-		if err := sp.VerifyChecksum(); err != nil {
-			p.freeFrames = append(p.freeFrames, fid)
+		fid, err := p.acquireFrame()
+		if err != nil {
+			p.mu.Unlock()
 			return nil, err
 		}
+		f := p.frames[fid]
+		done := make(chan struct{})
+		f.SetPageID(id)
+		f.loading = true
+		f.loadDone = done
+		f.Pin()
+		p.pageTable[id] = fid
+		p.mu.Unlock()
+
+		// Perform storage read and CRC32 verification outside Pool.mu.
+		readErr := p.io.ReadPage(id, f.Data())
+		if readErr == nil {
+			if sp, wrapErr := page.WrapSlottedPageValue(f.Data()); wrapErr == nil {
+				readErr = sp.VerifyChecksum()
+			}
+		}
+
+		p.mu.Lock()
+		f.loading = false
+		f.loadDone = nil
+		close(done)
+		if readErr != nil {
+			delete(p.pageTable, id)
+			f.Reset()
+			p.freeFrames = append(p.freeFrames, fid)
+			p.mu.Unlock()
+			return nil, readErr
+		}
+		if regErr := p.replacer.Register(fid); regErr != nil {
+			delete(p.pageTable, id)
+			f.Reset()
+			p.freeFrames = append(p.freeFrames, fid)
+			p.mu.Unlock()
+			return nil, regErr
+		}
+		p.replacer.Pin(fid)
+		p.mu.Unlock()
+		return f, nil
 	}
-	f.SetPageID(id)
-	if err := p.replacer.Register(fid); err != nil {
-		p.freeFrames = append(p.freeFrames, fid)
-		return nil, err
-	}
-	p.replacer.Pin(fid)
-	f.Pin()
-	p.pageTable[id] = fid
-	return f, nil
 }
 
 // UnpinPage releases one pin on the frame caching id, marking it dirty if
@@ -508,6 +591,9 @@ func (p *Pool) grow() (FrameID, bool) {
 	fid := FrameID(len(p.frames))
 	p.frames = append(p.frames, NewFrame())
 	p.replacer.Grow(1)
+	if len(p.frames) > p.peakFrames {
+		p.peakFrames = len(p.frames)
+	}
 	return fid, true
 }
 

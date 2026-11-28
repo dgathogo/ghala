@@ -18,11 +18,10 @@ func (db *Database) maybeCheckpointSweep(force bool) {
 	if db.checkpointer == nil {
 		return
 	}
-	if db.activeTxs.Load() > 0 {
-		// An open transaction's changes are staged in its workspace, not in
-		// pool pages, but the skip also keeps a checkpoint from racing the
-		// commit's apply burst. Skip; the next sweep after the transaction
-		// closes runs instead.
+	if db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
+		// An open transaction's changes are staged in its workspace, and an
+		// active online backup requires the base file to stay frozen at the
+		// backup snapshot LSN. Skip; the next sweep after they close runs.
 		return
 	}
 	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {

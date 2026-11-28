@@ -76,6 +76,24 @@ func (r *Replacer) Grow(n int) {
 	r.tracked = append(r.tracked, make([]bool, n)...)
 }
 
+// Shrink reduces the replacer's capacity to newCap frames. The caller must have
+// removed all frames with ID >= newCap beforehand.
+func (r *Replacer) Shrink(newCap int) {
+	if newCap < 1 {
+		newCap = 1
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if newCap >= len(r.states) {
+		return
+	}
+	r.states = r.states[:newCap]
+	r.tracked = r.tracked[:newCap]
+	if int(r.hand) >= newCap {
+		r.hand = 0
+	}
+}
+
 // Register adds a frame to the eviction pool. The frame starts unpinned with
 // its reference bit set, so it will not be the immediate victim of the next
 // eviction attempt. Registering an already-tracked frame returns

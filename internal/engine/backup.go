@@ -7,16 +7,14 @@ import (
 	"path/filepath"
 )
 
-// backupTo writes a consistent snapshot of the database to dest. It freezes
-// writers, runs a forced checkpoint so every committed page is durable in the
-// base file, then copies the base file. The WAL is not copied: after the
-// checkpoint the base file alone reconstructs the committed state, and the
-// copied Page 0 carries the checkpoint LSN, so opening the backup replays
-// nothing.
+// backupTo writes a consistent online snapshot of the database to dest without
+// blocking writers across the file copy.
 //
-// The writer mutex is held across the checkpoint and the copy, so no statement
-// can mutate committed pages between them. Readers are unaffected: they read
-// pinned pool pages, not the base file.
+// It acquires writerMu only long enough to run a forced checkpoint, open the
+// base file, record its snapshot size, and arm the base-file freeze watermark
+// (activeBackups + backupFreezeLSN). It then releases writerMu immediately so
+// concurrent writers keep committing to the WAL and buffer pool while io.CopyN
+// streams the immutable snapshot to dest.
 func (db *Database) backupTo(dest string) error {
 	if db.path == ":memory:" || db.fm == nil {
 		return ErrBackupUnsupported
@@ -36,39 +34,58 @@ func (db *Database) backupTo(dest string) error {
 	if err != nil {
 		return err
 	}
-	defer release()
 
-	// The checkpoint runs under db.mu (as the admin `checkpoint` does), but the
-	// copy does not: holding the writer mutex already freezes the base file, and
-	// keeping db.mu free lets readers' IsClosed checks proceed during a large
-	// copy.
 	db.mu.Lock()
 	if db.closed {
 		db.mu.Unlock()
+		release()
 		return ErrDatabaseClosed
 	}
-	err = db.forcedCheckpoint()
-	db.mu.Unlock()
-	if err != nil {
+	if err := db.forcedCheckpoint(); err != nil {
+		db.mu.Unlock()
+		release()
 		return err
 	}
-	return copyFile(db.path, absDest)
+	in, err := os.Open(db.path)
+	if err != nil {
+		db.mu.Unlock()
+		release()
+		return err
+	}
+	fi, err := in.Stat()
+	if err != nil {
+		_ = in.Close()
+		db.mu.Unlock()
+		release()
+		return err
+	}
+	snapSize := fi.Size()
+	var snapLSN uint64
+	if db.walWriter != nil {
+		snapLSN = db.walWriter.LSN()
+	}
+	if db.activeBackups.Add(1) == 1 {
+		db.backupFreezeLSN.Store(snapLSN)
+	}
+	db.mu.Unlock()
+
+	// Release writerMu before copying so writers do not block on I/O.
+	release()
+	defer func() {
+		db.activeBackups.Add(-1)
+		_ = in.Close()
+	}()
+
+	return copySnapshot(in, snapSize, absDest)
 }
 
-// copyFile copies src to dst, truncating dst, and fsyncs the result so the
-// backup is durable before the statement returns.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-
+// copySnapshot streams exactly size bytes from in to dst and fsyncs the result.
+func copySnapshot(in *os.File, size int64, dst string) error {
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.CopyN(out, in, size); err != nil {
 		_ = out.Close()
 		return err
 	}

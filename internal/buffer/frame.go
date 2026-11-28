@@ -20,6 +20,8 @@ type Frame struct {
 	pinCount int
 	dirty    bool
 	lsn      uint64
+	loading  bool
+	loadDone chan struct{}
 }
 
 // RLock acquires a shared read latch on the frame's data.
