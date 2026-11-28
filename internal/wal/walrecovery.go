@@ -3,6 +3,7 @@ package wal
 import (
 	"errors"
 	"fmt"
+	stdIO "io"
 	"os"
 	"slices"
 
@@ -177,10 +178,12 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 			pageID := frame.PageID()
 			var diskLSN uint32
 
-			if err := io.ReadPage(pageID, buf[:]); err == nil {
+			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
 				if curSP, wrapErr := page.WrapSlottedPage(buf[:]); wrapErr == nil {
 					diskLSN = curSP.PageLSN()
 				}
+			} else if !errors.Is(rerr, storage.ErrShortRead) && !errors.Is(rerr, stdIO.EOF) {
+				return replayedCount, rerr
 			}
 
 			if r.ShouldReplay(&frame, diskLSN) {

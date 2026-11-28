@@ -162,6 +162,9 @@ func (c *Checkpointer) checkpointLocked() error {
 		return err
 	}
 
+	// Sample the checkpoint LSN before collecting dirty pages so no WAL record
+	// appended after DirtyPages() is ever claimed as checkpointed.
+	newCheckpointLSN := c.w.LSN()
 	ids := c.dirty.DirtyPages()
 
 	// Flush dirty page images first; header persistence is the commit point.
@@ -184,23 +187,26 @@ func (c *Checkpointer) checkpointLocked() error {
 		return err
 	}
 
-	// Advance and persist the checkpoint LSN (commit point of the checkpoint).
-	newCheckpointLSN := c.w.LSN()
-	c.header.CheckpointLSN = newCheckpointLSN
-	c.checkpoint = newCheckpointLSN
-
+	// Persist the advanced checkpoint LSN on Page 0 and fsync before updating
+	// in-memory state or clearing the dirty set.
+	nextHeader := *c.header
+	nextHeader.CheckpointLSN = newCheckpointLSN
 	headerBuf := make([]byte, page.PageSize)
-	if err := c.header.Encode(headerBuf); err != nil {
+	if err := nextHeader.Encode(headerBuf); err != nil {
 		return err
 	}
 	if err := c.io.WritePage(0, headerBuf); err != nil {
 		return err
 	}
+	if err := c.io.Sync(); err != nil {
+		return err
+	}
 
-	// Clear dirty set only after the checkpoint LSN is durably recorded.
+	c.header.CheckpointLSN = newCheckpointLSN
+	c.checkpoint = newCheckpointLSN
 	c.dirty.Clear(ids)
 
-	return c.io.Sync()
+	return nil
 }
 
 // CheckpointLSN returns the last checkpointed WAL frame sequence number.

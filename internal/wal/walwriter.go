@@ -370,10 +370,11 @@ func (w *Writer) Truncate(offset int64) error {
 	}
 
 	buf := make([]byte, offset)
-	if _, err := w.file.ReadAt(buf, 0); err == nil {
-		rec := AnalyzeWAL(buf)
-		w.lsn = rec.MaxLSN()
+	if _, err := w.file.ReadAt(buf, 0); err != nil {
+		return err
 	}
+	rec := AnalyzeWAL(buf)
+	w.lsn = rec.MaxLSN()
 	w.durable = w.lsn
 
 	return nil
