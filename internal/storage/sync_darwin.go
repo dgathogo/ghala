@@ -4,6 +4,7 @@ package storage
 
 import (
 	"os"
+	"runtime"
 	"syscall"
 )
 
@@ -12,5 +13,7 @@ import (
 // cache may still lose the data on power failure. os.File.Sync (SyncFile) is
 // the stronger F_FULLFSYNC barrier.
 func fsyncData(f *os.File) error {
-	return syscall.Fsync(int(f.Fd()))
+	err := syscall.Fsync(int(f.Fd()))
+	runtime.KeepAlive(f)
+	return err
 }

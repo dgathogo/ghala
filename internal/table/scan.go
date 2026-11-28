@@ -491,6 +491,9 @@ func (t *Table) rowCountLocked() int {
 	if t.pool == nil {
 		return 0
 	}
+	if t.rowCountValid.Load() {
+		return int(t.rowCountCached.Load())
+	}
 	ids := append([]page.ID(nil), t.heapPageIDs...)
 
 	total := 0
@@ -512,6 +515,8 @@ func (t *Table) rowCountLocked() int {
 		}
 		_ = t.pool.UnpinPage(id, false)
 	}
+	t.rowCountCached.Store(int64(total))
+	t.rowCountValid.Store(true)
 	return total
 }
 

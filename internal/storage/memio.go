@@ -72,6 +72,7 @@ func (m *MemIO) Truncate(pageCount page.ID) error {
 		return ErrFileClosed
 	}
 	if int(pageCount) < len(m.pages) {
+		clear(m.pages[pageCount:])
 		m.pages = m.pages[:pageCount]
 	}
 	return nil

@@ -189,10 +189,17 @@ func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, 
 	if tree == nil {
 		return 0, false, false, nil
 	}
-	// If the workspace already has staged/patched rows, build pkKeys on demand
-	// via ensurePKIndex so multi-statement transactions stay O(1).
+	// Check staged/patched rows in O(1) via pkKeys without scanning tw.base,
+	// then probe the committed PK B+tree in O(log N).
 	if len(tw.staged) > 0 || len(tw.patches) > 0 {
-		return 0, false, false, nil
+		if tw.pkKeys == nil {
+			if err := tw.rebuildPKKeys(); err != nil {
+				return 0, false, true, err
+			}
+		}
+		if id, ok := tw.pkKeys[PrimaryKeyKey(row, tw.pkCols)]; ok {
+			return id, true, true, nil
+		}
 	}
 	if tw.deleteAll {
 		return 0, false, true, nil
@@ -207,7 +214,9 @@ func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, 
 	}
 	for _, id := range ids {
 		if !tw.hidden(id) {
-			return id, true, true, nil
+			if _, patched := tw.patches[id]; !patched {
+				return id, true, true, nil
+			}
 		}
 	}
 	return 0, false, true, nil

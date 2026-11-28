@@ -70,6 +70,7 @@ func (t *Table) ensureRoot() error {
 // touched: its image changed even though no payload landed on it, and a missing
 // frame would make replay restore a chain truncated before the overflow.
 func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, error) {
+	t.rowCountValid.Store(false)
 	if t.pool == nil {
 		return nil, nil, ErrNoPool
 	}
@@ -208,6 +209,7 @@ func (t *Table) UpdateSlot(id page.RowID, payload []byte) error {
 // RestoreSlot writes a prior payload back into the slot at the given RowID,
 // reviving a slot marked dead by a delete. It is used by transaction undo.
 func (t *Table) RestoreSlot(id page.RowID, payload []byte) error {
+	t.rowCountValid.Store(false)
 	if t.pool == nil {
 		return ErrNoPool
 	}
@@ -230,6 +232,7 @@ func (t *Table) RestoreSlot(id page.RowID, payload []byte) error {
 // DeleteSlot marks the slot at the given RowID dead. The slot index is
 // preserved, so the RowID is not reused.
 func (t *Table) DeleteSlot(id page.RowID) error {
+	t.rowCountValid.Store(false)
 	if t.pool == nil {
 		return ErrNoPool
 	}
@@ -253,6 +256,7 @@ func (t *Table) DeleteSlot(id page.RowID) error {
 // is exposed so benchmarks and tests can return the chain to a steady state;
 // production code appends through AppendPayloads.
 func (t *Table) ResetHeap() error {
+	t.rowCountValid.Store(false)
 	if len(t.heapPageIDs) == 0 {
 		return nil
 	}
@@ -335,6 +339,7 @@ func (t *Table) PageImage(id page.ID) ([]byte, error) {
 // is fatal because continuing would present a truncated table. Startup
 // recovery calls this instead of wrapping slotted pages itself.
 func (t *Table) RestoreChain(rootID uint32) ([]page.ID, int, error) {
+	t.rowCountValid.Store(false)
 	if t.pool == nil {
 		return nil, 0, ErrNoPool
 	}

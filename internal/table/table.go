@@ -7,6 +7,7 @@ package table
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -173,6 +174,8 @@ type Table struct {
 	// deleted or rewritten row) are harmless — they are flushed and treated as
 	// live, so the space is reclaimed only by a future freelist.
 	overflowPageIDs []page.ID
+	rowCountValid   atomic.Bool
+	rowCountCached  atomic.Int64
 	indexTrees      map[string]*index.Tree
 
 	// autoIncMax caches the highest value seen for each identity column, seeded

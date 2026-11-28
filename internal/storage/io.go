@@ -180,10 +180,11 @@ func (fm *FileManager) Truncate(pageCount page.ID) error {
 	return nil
 }
 
-// Sync flushes all buffered file writes to durable storage.
+// Sync flushes all buffered file writes to durable storage. Holds RLock so
+// concurrent ReadPage calls are not blocked by fsync while Close still waits.
 func (fm *FileManager) Sync() error {
-	fm.mu.Lock()
-	defer fm.mu.Unlock()
+	fm.mu.RLock()
+	defer fm.mu.RUnlock()
 
 	if fm.closed {
 		return ErrFileClosed
