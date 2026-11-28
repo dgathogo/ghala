@@ -51,6 +51,8 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 	defer ret.publish(e)
 
 	var cellUpdates []table.CellUpdate
+	var oldRows [][]any
+	var newRows [][]any
 	var updated int64
 
 	for {
@@ -104,12 +106,20 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 		if err := evalChecks(checks, resulting, params); err != nil {
 			return 0, err
 		}
+		oldRows = append(oldRows, append([]any(nil), tup.Values...))
+		newRows = append(newRows, resulting)
 		if err := ret.add(resulting); err != nil {
 			return 0, err
 		}
 		updated++
 	}
 
+	if err := e.validateChildForeignKeys(p.Source, newRows, nil); err != nil {
+		return 0, err
+	}
+	if err := e.validateParentForeignKeysOnUpdate(view, p.Source, oldRows, newRows); err != nil {
+		return 0, err
+	}
 	if _, _, err := view.UpdateRows(cellUpdates, e.Catalog); err != nil {
 		return 0, err
 	}

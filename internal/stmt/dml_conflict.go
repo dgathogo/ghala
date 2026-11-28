@@ -71,7 +71,7 @@ func (c *conflict) err() error {
 func (e *DMLExecutor) findConflict(
 	view table.View,
 	pk *pkIndex,
-	newRows [][]any,
+	uniqueBatch map[string]map[string]int,
 	row []any,
 	target string,
 ) (*conflict, error) {
@@ -97,7 +97,7 @@ func (e *DMLExecutor) findConflict(
 		for _, idx := range view.Indexes() {
 			if idx.IsUnique && len(idx.Columns) == 1 &&
 				strings.EqualFold(idx.Columns[0], target) {
-				return e.findUniqueIndexConflict(view, newRows, row, idx)
+				return e.findUniqueIndexConflict(view, uniqueBatch, row, idx)
 			}
 		}
 		return nil, fmt.Errorf(
@@ -115,7 +115,7 @@ func (e *DMLExecutor) findConflict(
 		if !idx.IsUnique {
 			continue
 		}
-		c, err := e.findUniqueIndexConflict(view, newRows, row, idx)
+		c, err := e.findUniqueIndexConflict(view, uniqueBatch, row, idx)
 		if err != nil || c != nil {
 			return c, err
 		}
@@ -292,9 +292,93 @@ func scanForKeys(view table.View, pkIdx []int, row []any) (page.RowID, bool, err
 // findUniqueIndexConflict reports the first collision for the proposed row
 // against a unique index, checking the index tree and then prior rows in the
 // same batch. A NULL key is excluded from the index and never collides.
+// updateBatch moves a batch row's key in pk.batch after an in-place
+// ON CONFLICT DO UPDATE modifies a primary-key column.
+func (pk *pkIndex) updateBatch(batchIdx int, oldRow, newRow []any) {
+	if pk == nil {
+		return
+	}
+	oldKey := table.PrimaryKeyKey(oldRow, pk.cols)
+	newKey := table.PrimaryKeyKey(newRow, pk.cols)
+	if oldKey == newKey {
+		return
+	}
+	if cur, ok := pk.batch[oldKey]; ok && cur == batchIdx {
+		delete(pk.batch, oldKey)
+	}
+	pk.batch[newKey] = batchIdx
+}
+
+// recordUniqueBatch records all unique-index keys for row at batchIdx.
+func (e *DMLExecutor) recordUniqueBatch(
+	view table.View,
+	uniqueBatch map[string]map[string]int,
+	row []any,
+	batchIdx int,
+) error {
+	for _, idx := range view.Indexes() {
+		if !idx.IsUnique || idx.IsText {
+			continue
+		}
+		key, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, row)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		m := uniqueBatch[idx.Name]
+		if m == nil {
+			m = make(map[string]int)
+			uniqueBatch[idx.Name] = m
+		}
+		m[string(key)] = batchIdx
+	}
+	return nil
+}
+
+// updateUniqueBatch moves unique-index keys for batchIdx after an in-place update.
+func (e *DMLExecutor) updateUniqueBatch(
+	view table.View,
+	uniqueBatch map[string]map[string]int,
+	oldRow, newRow []any,
+	batchIdx int,
+) error {
+	for _, idx := range view.Indexes() {
+		if !idx.IsUnique || idx.IsText {
+			continue
+		}
+		oldKey, oldOK, err := table.IndexKeyForRow(view, e.Catalog, idx, oldRow)
+		if err != nil {
+			return err
+		}
+		newKey, newOK, err := table.IndexKeyForRow(view, e.Catalog, idx, newRow)
+		if err != nil {
+			return err
+		}
+		if oldOK && newOK && bytes.Equal(oldKey, newKey) {
+			continue
+		}
+		m := uniqueBatch[idx.Name]
+		if oldOK && m != nil {
+			if cur, ok := m[string(oldKey)]; ok && cur == batchIdx {
+				delete(m, string(oldKey))
+			}
+		}
+		if newOK {
+			if m == nil {
+				m = make(map[string]int)
+				uniqueBatch[idx.Name] = m
+			}
+			m[string(newKey)] = batchIdx
+		}
+	}
+	return nil
+}
+
 func (e *DMLExecutor) findUniqueIndexConflict(
 	view table.View,
-	newRows [][]any,
+	uniqueBatch map[string]map[string]int,
 	row []any,
 	idx table.IndexMeta,
 ) (*conflict, error) {
@@ -349,12 +433,8 @@ func (e *DMLExecutor) findUniqueIndexConflict(
 		}
 	}
 
-	for j, priorRow := range newRows {
-		priorKey, ok, err := table.IndexKeyForRow(view, e.Catalog, idx, priorRow)
-		if err != nil {
-			return nil, err
-		}
-		if ok && bytes.Equal(priorKey, key) {
+	if m := uniqueBatch[idx.Name]; m != nil {
+		if j, exists := m[string(key)]; exists {
 			return &conflict{
 				batchIdx: j,
 				unique:   true,
@@ -403,6 +483,9 @@ func (e *DMLExecutor) indexConflictValue(
 // update) so a `returning` clause can project it.
 func (e *DMLExecutor) applyConflictUpdate(
 	view table.View,
+	pk *pkIndex,
+	uniqueBatch map[string]map[string]int,
+	pendingUpdated map[page.RowID][]any,
 	newRows [][]any,
 	conflict *conflict,
 	proposed []any,
@@ -414,6 +497,8 @@ func (e *DMLExecutor) applyConflictUpdate(
 	var existing []any
 	if conflict.batchIdx >= 0 {
 		existing = newRows[conflict.batchIdx]
+	} else if prev, ok := pendingUpdated[conflict.existingRowID]; ok {
+		existing = prev
 	} else {
 		row, err := view.RowAt(conflict.existingRowID)
 		if err != nil {
@@ -454,6 +539,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 	metas := view.ColumnMeta()
 	// resulting mirrors the row after the assignments, so CHECK predicates see
 	// the post-update values rather than the pre-update ones.
+	oldBatchCopy := append([]any(nil), existing...)
 	resulting := append([]any(nil), existing...)
 	var cells []table.CellUpdate
 	for _, assign := range assignments {
@@ -486,9 +572,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 			return 0, nil, nil, err
 		}
 		resulting[colIdx] = converted
-		if conflict.batchIdx >= 0 {
-			existing[colIdx] = converted
-		} else {
+		if conflict.batchIdx < 0 {
 			cells = append(cells, table.CellUpdate{
 				RowID:  conflict.existingRowID,
 				ColIdx: colIdx,
@@ -498,6 +582,15 @@ func (e *DMLExecutor) applyConflictUpdate(
 	}
 	if err := evalChecks(checks, resulting, params); err != nil {
 		return 0, nil, nil, err
+	}
+	if conflict.batchIdx >= 0 {
+		copy(existing, resulting)
+		pk.updateBatch(conflict.batchIdx, oldBatchCopy, existing)
+		if err := e.updateUniqueBatch(view, uniqueBatch, oldBatchCopy, existing, conflict.batchIdx); err != nil {
+			return 0, nil, nil, err
+		}
+	} else {
+		pendingUpdated[conflict.existingRowID] = resulting
 	}
 	return 1, cells, resulting, nil
 }

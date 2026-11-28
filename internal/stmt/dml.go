@@ -11,6 +11,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -184,6 +185,8 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 	var newRows [][]any
 	var cellUpdates []table.CellUpdate
 	var updated int64
+	uniqueBatch := make(map[string]map[string]int)
+	pendingUpdated := make(map[page.RowID][]any)
 
 	conflictTarget := ""
 	if stmt.Conflict != nil {
@@ -256,7 +259,7 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 		var conflict *conflict
 		var err error
 		if stmt.Conflict != nil {
-			conflict, err = e.findConflict(view, pk, newRows, rowSlice, conflictTarget)
+			conflict, err = e.findConflict(view, pk, uniqueBatch, rowSlice, conflictTarget)
 		} else {
 			conflict, err = pk.find(rowSlice)
 		}
@@ -271,7 +274,8 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
 				n, cells, resulting, err := e.applyConflictUpdate(
-					view, newRows, conflict, rowSlice, stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
+					view, pk, uniqueBatch, pendingUpdated, newRows, conflict, rowSlice,
+					stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
 				)
 				if err != nil {
 					return err
@@ -295,6 +299,11 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 
 		newRows = append(newRows, rowSlice)
 		pk.record(rowSlice, len(newRows)-1)
+		if stmt.Conflict != nil {
+			if err := e.recordUniqueBatch(view, uniqueBatch, rowSlice, len(newRows)-1); err != nil {
+				return err
+			}
+		}
 		if err := ret.add(rowSlice); err != nil {
 			return err
 		}
@@ -342,11 +351,26 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 		}
 	}
 
-	if _, _, _, err := view.InsertRows(newRows, e.Catalog); err != nil {
+	fkRows := newRows
+	if len(pendingUpdated) > 0 {
+		fkRows = make([][]any, 0, len(newRows)+len(pendingUpdated))
+		fkRows = append(fkRows, newRows...)
+		for _, r := range pendingUpdated {
+			fkRows = append(fkRows, r)
+		}
+	}
+	if err := e.validateChildForeignKeys(stmt.Table, fkRows, newRows); err != nil {
 		return 0, err
 	}
+	// Apply conflict updates before inserts so an update that vacates a unique
+	// key frees it for a later inserted row in the same batch.
 	if len(cellUpdates) > 0 {
 		if _, _, err := view.UpdateRows(cellUpdates, e.Catalog); err != nil {
+			return 0, err
+		}
+	}
+	if len(newRows) > 0 {
+		if _, _, _, err := view.InsertRows(newRows, e.Catalog); err != nil {
 			return 0, err
 		}
 	}

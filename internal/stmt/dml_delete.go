@@ -253,7 +253,7 @@ func (e *DMLExecutor) countChildren(tableName, columnName string, values []any) 
 }
 
 // setNullChildren nulls the columnName of the rows of tableName whose value is
-// in values.
+// in values, validating NOT NULL and CHECK constraints before updating.
 func (e *DMLExecutor) setNullChildren(tableName, columnName string, values []any) error {
 	view, err := e.Provider.GetTable(tableName)
 	if err != nil {
@@ -263,12 +263,32 @@ func (e *DMLExecutor) setNullChildren(tableName, columnName string, values []any
 	if err != nil {
 		return err
 	}
-	rowIDs, _, err := e.matchingRows(view, columnName, values)
+	rowIDs, rows, err := e.matchingRows(view, columnName, values)
 	if err != nil {
 		return err
 	}
 	if len(rowIDs) == 0 {
 		return nil
+	}
+	metas := view.ColumnMeta()
+	if colIdx < len(metas) && !metas[colIdx].IsNullable {
+		return fmt.Errorf(
+			"%w: column %q in %q is NOT NULL; ON DELETE SET NULL failed",
+			exec.ErrConstraintViolation, columnName, tableName,
+		)
+	}
+	checks, err := compileChecks(view, e.Catalog)
+	if err != nil {
+		return err
+	}
+	if len(checks) > 0 {
+		for _, r := range rows {
+			resulting := append([]any(nil), r...)
+			resulting[colIdx] = nil
+			if err := evalChecks(checks, resulting, nil); err != nil {
+				return err
+			}
+		}
 	}
 	updates := make([]table.CellUpdate, len(rowIDs))
 	for i, id := range rowIDs {
