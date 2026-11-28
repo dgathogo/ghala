@@ -12,6 +12,14 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
+// DefaultHashJoinBuildLimit caps the number of build-side rows a hash join
+// materializes in memory when HashJoinOperator.MaxBuildRows is zero.
+const DefaultHashJoinBuildLimit = 1_000_000
+
+// ErrHashJoinMemoryLimit is returned by HashJoinOperator.Init when the build
+// side exceeds the configured row limit.
+var ErrHashJoinMemoryLimit = errors.New("zenithdb: hash join build side exceeds row limit")
+
 // joinKey pairs an outer key with the inner key it must equal. A bare column key
 // uses outerIdx/innerIdx (innerIdx indexes the inner tuple; outerIdx the outer
 // tuple). A computed key — an expression rather than a pathless column, such as
@@ -43,12 +51,13 @@ type joinKey struct {
 // evaluated as a residual per candidate pair, so a compound condition still
 // hashes on its equality part instead of degrading to a nested loop.
 type HashJoinOperator struct {
-	Outer      Operator
-	Inner      Operator
-	InnerTable string
-	Side       string
-	Params     []any
-	schema     []string
+	Outer        Operator
+	Inner        Operator
+	InnerTable   string
+	Side         string
+	Params       []any
+	MaxBuildRows int
+	schema       []string
 
 	// outerWidth and innerWidth are the two sides' column counts, cached so
 	// combine does not walk the operator chain for Schema() on every row.
@@ -218,17 +227,22 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	op.probeRows = 0
 
 	build := op.buildSide()
+	limit := op.MaxBuildRows
+	if limit <= 0 {
+		limit = DefaultHashJoinBuildLimit
+	}
 	// A leaf scan's exact row count sizes the flat cache up front so it never
-	// grows; otherwise it grows by append.
+	// grows; cap at limit so an oversized scan does not over-allocate before the
+	// guard rejects it.
 	width := len(build.Schema())
 	expectedRows := 0
 	if n, ok := exactRowCount(build); ok && n > 0 {
-		expectedRows = n
-		if cap(op.buildRows) < n {
-			op.buildRows = make([]Tuple, 0, n)
+		expectedRows = min(n, limit)
+		if cap(op.buildRows) < expectedRows {
+			op.buildRows = make([]Tuple, 0, expectedRows)
 		}
-		if cap(op.buildFlat) < n*width {
-			op.buildFlat = make([]any, 0, n*width)
+		if cap(op.buildFlat) < expectedRows*width {
+			op.buildFlat = make([]any, 0, expectedRows*width)
 		}
 	}
 	op.table.reset(expectedRows)
@@ -242,6 +256,9 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		}
 		if err != nil {
 			return err
+		}
+		if len(op.buildRows) >= limit {
+			return fmt.Errorf("%w (%d rows)", ErrHashJoinMemoryLimit, limit)
 		}
 		op.buildRows = append(op.buildRows, Tuple{RowID: tuple.RowID})
 		op.buildFlat = append(op.buildFlat, tuple.Values...)

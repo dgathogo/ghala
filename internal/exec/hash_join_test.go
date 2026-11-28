@@ -3,6 +3,7 @@ package exec
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -790,4 +791,37 @@ func TestHashJoin_MultiColumnKeyMatchesNestedLoop(t *testing.T) {
 	got := collectJoin(t, hash)
 
 	assertSameJoin(t, "inner", got, want)
+}
+
+// Contract: a hash join rejects a build side that exceeds MaxBuildRows with
+// ErrHashJoinMemoryLimit rather than growing unboundedly, while a build side
+// at the exact limit succeeds.
+func TestHashJoin_BuildRowLimit(t *testing.T) {
+	ctx := context.Background()
+	on := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 1, Name: "orders.id", Type: prql.TypeInt},
+	}
+
+	t.Run("exceeds limit", func(t *testing.T) {
+		op := hashJoinFrom(t, buildSideScan("users", 10), buildSideScan("orders", 10), "orders", on, "inner")
+		op.MaxBuildRows = 5
+		defer func() { _ = op.Close() }()
+
+		err := op.Init(ctx)
+		if !errors.Is(err, ErrHashJoinMemoryLimit) {
+			t.Fatalf("Init err = %v, want ErrHashJoinMemoryLimit", err)
+		}
+	})
+
+	t.Run("at exact limit", func(t *testing.T) {
+		op := hashJoinFrom(t, buildSideScan("users", 5), buildSideScan("orders", 5), "orders", on, "inner")
+		op.MaxBuildRows = 5
+
+		got := collectJoin(t, op)
+		if len(got) != 5 {
+			t.Fatalf("got %d rows, want 5", len(got))
+		}
+	})
 }
