@@ -185,7 +185,7 @@ func TestPlanner_IndexPushdown_SecondFilterTransformUnaffected(t *testing.T) {
 	}
 }
 
-// Contract (R1.4): index-scan filter hoisting must stop at pipeline barriers
+// Contract: index-scan filter hoisting must stop at pipeline barriers
 // (take, derive, select, right/full join, etc.) whose semantics change row
 // membership or column bindings.
 func TestPlanner_IndexPushdown_DoesNotCrossBarriers(t *testing.T) {

@@ -327,7 +327,7 @@ func FuzzJoinStrategies(f *testing.F) {
 			}
 		}
 
-		// Three-column composite trailing-range variant (R1.3): covers all four
+		// Three-column composite trailing-range variant: covers all four
 		// range operators on the middle column when leaf keys carry a 3rd column.
 		threeRows := make([][]any, 24)
 		for i := range threeRows {

@@ -158,7 +158,7 @@ func (db *Database) query(
 	}
 
 	// Acquire the shared read gate before compilation, plan-cache lookup, and
-	// plan building (R1.5). DDL holds the exclusive gate while mutating catalog
+	// plan building. DDL holds the exclusive gate while mutating catalog
 	// and table metadata (Indexes, ColumnMeta, Schema) and advancing the epoch;
 	// holding the shared gate from compile through Init guarantees a consistent
 	// epoch, race-free metadata reads, and no stale plan-cache poisoning.

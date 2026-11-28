@@ -176,7 +176,7 @@ func TestSessionSet_BoundReadDoesNotRelock(t *testing.T) {
 	}
 }
 
-// TestSessionSet_BoundWorkspaceImplementsIndexOverlay pins R1.2: binding a
+// TestSessionSet_BoundWorkspaceImplementsIndexOverlay pins that binding a
 // workspace view preserves table.IndexOverlay (so staged inserts and patched
 // rows remain visible through the session-bound view), while binding a
 // committed *Table does not expose IndexOverlay.

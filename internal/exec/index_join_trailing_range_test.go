@@ -226,7 +226,7 @@ func trailingRangeOrderRows(n int) [][]any {
 	return rows
 }
 
-// Contract (R1.3): a trailing-range probe on a 3+-column composite index
+// Contract: a trailing-range probe on a 3+-column composite index
 // (user_id, price, seq) must match the nested loop for every range operator,
 // including `orders.price <= min_price` (tailOp == TokenGte) where leaf keys
 // carry trailing components beyond (user_id, price).

@@ -341,7 +341,7 @@ func TestPlanCache_ConcurrentExecutions(t *testing.T) {
 	wg.Wait()
 }
 
-// TestPlanCache_ConcurrentWithDDL pins R1.5: query compilation, plan-cache
+// TestPlanCache_ConcurrentWithDDL pins that query compilation, plan-cache
 // lookup, and plan building run under the shared read gate, so concurrent DDL
 // (creating/dropping indexes) neither races table metadata reads nor poisons
 // the plan cache with a stale epoch. Run under -race.
