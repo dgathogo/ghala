@@ -32,8 +32,8 @@ func TestVarEncoding_VarcharRoundTrip(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			needed := VarcharEncodedSize(tc.val)
-			if needed != 2+len(tc.val) {
-				t.Fatalf("VarcharEncodedSize = %d, expected %d", needed, 2+len(tc.val))
+			if needed != 4+len(tc.val) {
+				t.Fatalf("VarcharEncodedSize = %d, expected %d", needed, 4+len(tc.val))
 			}
 
 			buf := make([]byte, needed)
@@ -73,15 +73,15 @@ func TestVarEncoding_VarcharRoundTrip(t *testing.T) {
 }
 
 func TestVarEncoding_VarcharValidation(t *testing.T) {
-	// String exceeding MaxUint16
-	tooLong := strings.Repeat("a", math.MaxUint16+1)
-	buf := make([]byte, len(tooLong)+2)
+	// String exceeding MaxVarLength
+	tooLong := strings.Repeat("a", MaxVarLength+1)
+	buf := make([]byte, 16)
 	if _, err := EncodeVarchar(buf, tooLong); !errors.Is(err, ErrVarLengthTooLarge) {
 		t.Errorf("expected ErrVarLengthTooLarge, got %v", err)
 	}
 
-	// Invalid UTF-8 sequence
-	invalidUTF8 := []byte{0x03, 0x00, 0xFF, 0xFE, 0xFD}
+	// Invalid UTF-8 sequence (4-byte uint32 LE length = 3)
+	invalidUTF8 := []byte{0x03, 0x00, 0x00, 0x00, 0xFF, 0xFE, 0xFD}
 	if _, _, err := DecodeVarchar(invalidUTF8); !errors.Is(err, ErrInvalidUTF8) {
 		t.Errorf("expected ErrInvalidUTF8, got %v", err)
 	}
@@ -100,7 +100,7 @@ func TestVarEncoding_VarcharValidation(t *testing.T) {
 func TestVarEncoding_TruncatedBuffers(t *testing.T) {
 	t.Run("Varchar Undersized Destination", func(t *testing.T) {
 		val := "zenith"
-		needed := VarcharEncodedSize(val) // 2 + 6 = 8
+		needed := VarcharEncodedSize(val) // 4 + 6 = 10
 		for i := range needed {
 			buf := make([]byte, i)
 			if _, err := EncodeVarchar(buf, val); !errors.Is(err, ErrBufferTooSmall) {
@@ -110,8 +110,8 @@ func TestVarEncoding_TruncatedBuffers(t *testing.T) {
 	})
 
 	t.Run("Varchar Torn Input Buffer", func(t *testing.T) {
-		// Valid buffer has prefix 6, then 6 bytes: [0x06, 0x00, 'z', 'e', 'n', 'i', 't', 'h']
-		full := make([]byte, 8)
+		// Valid buffer has 4-byte prefix 6, then 6 bytes
+		full := make([]byte, VarcharEncodedSize("zenith"))
 		_, _ = EncodeVarchar(full, "zenith")
 
 		// Truncated input buffers with cap == len

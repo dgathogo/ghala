@@ -132,7 +132,7 @@ func TestTimeOfDayRowEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeRow: %v", err)
 	}
-	const wantLen = 5 + 8 // 4-byte header + 1 bitmap byte + 8-byte time
+	const wantLen = 5 + 4 + 8 // 4-byte header + 1 bitmap byte + 4-byte offset table + 8-byte time
 	if n != wantLen {
 		t.Fatalf("encoded length = %d, want %d", n, wantLen)
 	}
@@ -152,7 +152,7 @@ func TestTimeOfDayRowEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeRow(null): %v", err)
 	}
-	if n != 5 {
-		t.Fatalf("null row length = %d, want 5", n)
+	if n != 9 {
+		t.Fatalf("null row length = %d, want 9", n)
 	}
 }

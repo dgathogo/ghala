@@ -360,11 +360,11 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 	// 2. Self-referential array: element offset 0 points at the container's own
 	// header, which would recurse infinitely in the render path.
 	hostileArr := []byte{
-		0x05,       // TypeArray
-		0x30, 0x00, // totalLen = 48
-		0x05, 0x00, // elemCount = 5
-		0x00, 0x00, 0x00, 0x00, // elem[0]: off 0, len 0  (header overlap)
-		0x00, 0x00, 0x1f, 0x00, // elem[1]: off 0, len 31 (header overlap, cycle)
+		0x05,                   // TypeArray
+		0x40, 0x00, 0x00, 0x00, // totalLen = 64
+		0x02, 0x00, 0x00, 0x00, // elemCount = 2
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // elem[0]: off 0, len 0 (header overlap)
+		0x00, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, // elem[1]: off 0, len 31 (header overlap, cycle)
 	}
 	hostileArr = append(hostileArr, make([]byte, 40)...)
 	if _, err := ToJSON(hostileArr); !errors.Is(err, ErrInvalidJSONB) {
@@ -373,14 +373,56 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 
 	// Self-referential object: key/value offsets into the header.
 	hostileObj := []byte{
-		0x06,       // TypeObject
-		0x18, 0x00, // totalLen = 24
-		0x01, 0x00, // numPairs = 1
-		0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, // key off 0, val off 0 (header overlap)
+		0x06,                   // TypeObject
+		0x28, 0x00, 0x00, 0x00, // totalLen = 40
+		0x01, 0x00, 0x00, 0x00, // numPairs = 1
+		0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // key off 0, len 1
+		0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, // val off 0, len 2
 	}
 	hostileObj = append(hostileObj, make([]byte, 16)...)
 	if _, err := ToJSON(hostileObj); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB for self-referential object, got %v", err)
+	}
+
+	// 3. 64-bit integer precision preservation beyond float64's 2^53 boundary.
+	for _, raw := range []string{
+		`9007199254740993`,
+		`9223372036854775807`,
+		`-9223372036854775808`,
+	} {
+		bin, err := Encode([]byte(raw))
+		if err != nil {
+			t.Fatalf("Encode(%s): %v", raw, err)
+		}
+		if Type(bin[0]) != TypeInt64 {
+			t.Fatalf("Encode(%s) tag = %v, want TypeInt64", raw, Type(bin[0]))
+		}
+		got, err := ToJSON(bin)
+		if err != nil {
+			t.Fatalf("ToJSON(%s): %v", raw, err)
+		}
+		if string(got) != raw {
+			t.Fatalf("ToJSON(%s) = %q, want %q", raw, got, raw)
+		}
+	}
+
+	// 4. Payload exceeding legacy 64 KiB uint16 limit round-trips cleanly.
+	bigStr := strings.Repeat("z", 70000)
+	bigJSON := `{"big": "` + bigStr + `"}`
+	bigBin, err := Encode([]byte(bigJSON))
+	if err != nil {
+		t.Fatalf("Encode >64KiB JSONB: %v", err)
+	}
+	gotVal, err := Get(bigBin, "big")
+	if err != nil {
+		t.Fatalf("Get(>64KiB): %v", err)
+	}
+	renderedBig, err := ToJSON(gotVal)
+	if err != nil {
+		t.Fatalf("ToJSON(>64KiB): %v", err)
+	}
+	if string(renderedBig) != `"`+bigStr+`"` {
+		t.Fatalf("rendered >64KiB string length = %d, want %d", len(renderedBig), len(bigStr)+2)
 	}
 
 	// Accessors must also reject header-overlapping offsets.

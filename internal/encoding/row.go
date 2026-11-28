@@ -81,11 +81,12 @@ func EncodeRowUnbounded(schema RowSchema, values []any, parentNulls []bool) ([]b
 // type does not match its column is sized conservatively; encodeRow still
 // rejects it with ErrTypeMismatch before writing.
 func encodedRowSize(schema RowSchema, values []any) int {
-	leafBytes := (len(schema.Columns) + 7) / 8
+	colCount := len(schema.Columns)
+	leafBytes := (colCount + 7) / 8
 	parentBytes := (schema.ParentCount + 7) / 8
-	size := 4 + leafBytes + parentBytes
+	size := 4 + leafBytes + parentBytes + colCount*4
 	for i, v := range values {
-		if i >= len(schema.Columns) {
+		if i >= colCount {
 			break
 		}
 		if v == nil {
@@ -108,15 +109,15 @@ func encodedRowSize(schema RowSchema, values []any) int {
 			size += TimeOfDaySize
 		case TypeVarchar:
 			if s, ok := v.(string); ok {
-				size += 2 + len(s)
+				size += 4 + len(s)
 			}
 		case TypeBlob:
 			if b, ok := v.([]byte); ok {
-				size += 2 + len(b)
+				size += 4 + len(b)
 			}
 		case TypeJSONB:
 			if b, ok := v.([]byte); ok {
-				size += 2 + len(b)
+				size += 4 + len(b)
 			}
 		default:
 			size += EnumSize
@@ -158,7 +159,8 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 	leafBytes := (colCount + 7) / 8
 	parentBytes := (schema.ParentCount + 7) / 8
 	bitmapSize := leafBytes + parentBytes
-	headerSize := 4 + bitmapSize
+	offTableStart := 4 + bitmapSize
+	headerSize := offTableStart + colCount*4
 
 	if len(dst) < headerSize {
 		return 0, ErrBufferTooSmall
@@ -168,7 +170,7 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 	binary.LittleEndian.PutUint16(dst[1:3], uint16(colCount))
 	dst[3] = byte(schema.ParentCount)
 
-	// Clear null bitmap bytes
+	// Clear null bitmap and column offset table bytes
 	clear(dst[4:headerSize])
 
 	// Populate leaf null bits
@@ -187,11 +189,13 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 
 	off := headerSize
 
-	// Encode non-null values sequentially in schema order
+	// Encode non-null values sequentially in schema order, recording each
+	// column's byte offset in the offset table for O(1) projected access.
 	for i, v := range values {
 		if v == nil {
 			continue
 		}
+		binary.LittleEndian.PutUint32(dst[offTableStart+i*4:offTableStart+i*4+4], uint32(off))
 
 		typeID := schema.Columns[i]
 		switch typeID {
@@ -320,15 +324,15 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			if !ok {
 				return 0, fmt.Errorf("%w: column %d expected []byte, got %T", ErrTypeMismatch, i, v)
 			}
-			if len(val) > 65535 {
+			if len(val) > MaxVarLength {
 				return 0, ErrVarLengthTooLarge
 			}
-			needed := 2 + len(val)
+			needed := 4 + len(val)
 			if len(dst)-off < needed {
 				return 0, ErrBufferTooSmall
 			}
-			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(len(val)))
-			copy(dst[off+2:off+needed], val)
+			binary.LittleEndian.PutUint32(dst[off:off+4], uint32(len(val)))
+			copy(dst[off+4:off+needed], val)
 			off += needed
 
 		case TypeJSONB:
@@ -336,15 +340,15 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			if !ok {
 				return 0, fmt.Errorf("%w: column %d expected []byte, got %T", ErrTypeMismatch, i, v)
 			}
-			if len(val) > 65535 {
+			if len(val) > MaxVarLength {
 				return 0, ErrVarLengthTooLarge
 			}
-			needed := 2 + len(val)
+			needed := 4 + len(val)
 			if len(dst)-off < needed {
 				return 0, ErrBufferTooSmall
 			}
-			binary.LittleEndian.PutUint16(dst[off:off+2], uint16(len(val)))
-			copy(dst[off+2:off+needed], val)
+			binary.LittleEndian.PutUint32(dst[off:off+4], uint32(len(val)))
+			copy(dst[off+4:off+needed], val)
 			off += needed
 
 		default:
@@ -440,7 +444,8 @@ func decodeRowInto(
 	leafBytes := (colCount + 7) / 8
 	parentBytes := (parentCount + 7) / 8
 	bitmapSize := leafBytes + parentBytes
-	headerSize := 4 + bitmapSize
+	offTableStart := 4 + bitmapSize
+	headerSize := offTableStart + colCount*4
 
 	if len(src) < headerSize {
 		return nil, nil, ErrCorruptedRow
@@ -460,6 +465,31 @@ func decodeRowInto(
 	} else {
 		values = make([]any, len(schema.Columns))
 	}
+
+	// Projected decode uses the column offset table for O(1) random access
+	// without walking unselected columns.
+	if project != nil {
+		for i := range colCount {
+			if i >= len(project) || !project[i] {
+				continue
+			}
+			if (src[4+i/8] & (1 << uint(i%8))) != 0 {
+				values[i] = nil
+				continue
+			}
+			colOff := int(binary.LittleEndian.Uint32(src[offTableStart+i*4 : offTableStart+i*4+4]))
+			if colOff < headerSize || colOff >= len(src) {
+				return nil, nil, ErrCorruptedRow
+			}
+			val, _, derr := decodeColumnValue(src, colOff, schema.Columns[i])
+			if derr != nil {
+				return nil, nil, derr
+			}
+			values[i] = val
+		}
+		return values, parentNulls, nil
+	}
+
 	off := headerSize
 
 	// Decode the columns the row actually carries, in schema order. Any schema
@@ -475,150 +505,12 @@ func decodeRowInto(
 		if off >= len(src) {
 			return nil, nil, ErrCorruptedRow
 		}
-
-		// An unselected column is walked, not materialized: advance past its
-		// encoded bytes so the trailing-bytes check still holds.
-		if project != nil && i < len(project) && !project[i] {
-			next, err := skipValue(src, off, expectedType)
-			if err != nil {
-				return nil, nil, err
-			}
-			off = next
-			continue
+		val, nextOff, derr := decodeColumnValue(src, off, expectedType)
+		if derr != nil {
+			return nil, nil, derr
 		}
-
-		switch expectedType {
-		case TypeInt:
-			if len(src)-off < IntSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val := int64(binary.LittleEndian.Uint64(src[off : off+IntSize]))
-			values[i] = val
-			off += IntSize
-
-		case TypeBoolean:
-			if len(src)-off < BooleanSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			switch src[off] {
-			case 0x01:
-				values[i] = true
-			case 0x00:
-				values[i] = false
-			default:
-				return nil, nil, ErrCorruptedRow
-			}
-			off += BooleanSize
-
-		case TypeDouble:
-			if len(src)-off < DoubleSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeDouble(src[off : off+DoubleSize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += DoubleSize
-
-		case TypeUUID:
-			if len(src)-off < UUIDSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeUUID(src[off : off+UUIDSize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += UUIDSize
-
-		case TypeTimestampTZ:
-			if len(src)-off < TimestampTZSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeTimestampTZ(src[off : off+TimestampTZSize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += TimestampTZSize
-
-		case TypeDate:
-			if len(src)-off < DateSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeDate(src[off : off+DateSize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += DateSize
-
-		case TypeTime:
-			if len(src)-off < TimeOfDaySize {
-				return nil, nil, ErrCorruptedRow
-			}
-			val, err := DecodeTimeOfDay(src[off : off+TimeOfDaySize])
-			if err != nil {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = val
-			off += TimeOfDaySize
-
-		case TypeVarchar:
-			if len(src)-off < 2 {
-				return nil, nil, ErrCorruptedRow
-			}
-			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
-			if len(src)-off < 2+length {
-				return nil, nil, ErrCorruptedRow
-			}
-			payload := src[off+2 : off+2+length]
-			if !utf8.Valid(payload) {
-				return nil, nil, ErrCorruptedRow
-			}
-			values[i] = string(payload)
-			off += 2 + length
-
-		case TypeBlob:
-			if len(src)-off < 2 {
-				return nil, nil, ErrCorruptedRow
-			}
-			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
-			if len(src)-off < 2+length {
-				return nil, nil, ErrCorruptedRow
-			}
-			payload := make([]byte, length)
-			copy(payload, src[off+2:off+2+length])
-			values[i] = payload
-			off += 2 + length
-
-		case TypeJSONB:
-			if len(src)-off < 2 {
-				return nil, nil, ErrCorruptedRow
-			}
-			length := int(binary.LittleEndian.Uint16(src[off : off+2]))
-			if len(src)-off < 2+length {
-				return nil, nil, ErrCorruptedRow
-			}
-			payload := make([]byte, length)
-			copy(payload, src[off+2:off+2+length])
-			values[i] = payload
-			off += 2 + length
-
-		default:
-			// Enum column: two bytes carrying the declared member value. The
-			// schema TypeID is authoritative; no in-payload type tag is stored.
-			if len(src)-off < EnumSize {
-				return nil, nil, ErrCorruptedRow
-			}
-			raw := binary.LittleEndian.Uint16(src[off : off+2])
-			values[i] = EnumValue{
-				TypeID: expectedType,
-				Value:  int16(raw),
-			}
-			off += EnumSize
-		}
+		values[i] = val
+		off = nextOff
 	}
 
 	// Any unconsumed bytes represent trailing garbage/corruption
@@ -629,61 +521,112 @@ func decodeRowInto(
 	return values, parentNulls, nil
 }
 
-// skipValue advances off past the encoded value of the given type without
-// materializing it, bounds-checking exactly as the decode path does. It backs
-// the projected decode: an unselected column is walked, not decoded.
-func skipValue(src []byte, off int, t TypeID) (int, error) {
-	switch t {
+// decodeColumnValue decodes a single non-null column value starting at src[off].
+func decodeColumnValue(src []byte, off int, expectedType TypeID) (any, int, error) {
+	switch expectedType {
 	case TypeInt:
 		if len(src)-off < IntSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + IntSize, nil
+		return int64(binary.LittleEndian.Uint64(src[off : off+IntSize])), off + IntSize, nil
+
 	case TypeBoolean:
 		if len(src)-off < BooleanSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + BooleanSize, nil
+		switch src[off] {
+		case 0x01:
+			return true, off + BooleanSize, nil
+		case 0x00:
+			return false, off + BooleanSize, nil
+		default:
+			return nil, 0, ErrCorruptedRow
+		}
+
 	case TypeDouble:
 		if len(src)-off < DoubleSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + DoubleSize, nil
+		val, err := DecodeDouble(src[off : off+DoubleSize])
+		if err != nil {
+			return nil, 0, ErrCorruptedRow
+		}
+		return val, off + DoubleSize, nil
+
 	case TypeUUID:
 		if len(src)-off < UUIDSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + UUIDSize, nil
+		val, err := DecodeUUID(src[off : off+UUIDSize])
+		if err != nil {
+			return nil, 0, ErrCorruptedRow
+		}
+		return val, off + UUIDSize, nil
+
 	case TypeTimestampTZ:
 		if len(src)-off < TimestampTZSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + TimestampTZSize, nil
+		val, err := DecodeTimestampTZ(src[off : off+TimestampTZSize])
+		if err != nil {
+			return nil, 0, ErrCorruptedRow
+		}
+		return val, off + TimestampTZSize, nil
+
 	case TypeDate:
 		if len(src)-off < DateSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + DateSize, nil
+		val, err := DecodeDate(src[off : off+DateSize])
+		if err != nil {
+			return nil, 0, ErrCorruptedRow
+		}
+		return val, off + DateSize, nil
+
 	case TypeTime:
 		if len(src)-off < TimeOfDaySize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + TimeOfDaySize, nil
-	case TypeVarchar, TypeBlob, TypeJSONB:
-		if len(src)-off < 2 {
-			return 0, ErrCorruptedRow
+		val, err := DecodeTimeOfDay(src[off : off+TimeOfDaySize])
+		if err != nil {
+			return nil, 0, ErrCorruptedRow
 		}
-		length := int(binary.LittleEndian.Uint16(src[off : off+2]))
-		if len(src)-off < 2+length {
-			return 0, ErrCorruptedRow
+		return val, off + TimeOfDaySize, nil
+
+	case TypeVarchar:
+		if len(src)-off < 4 {
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + 2 + length, nil
+		rawLen := binary.LittleEndian.Uint32(src[off : off+4])
+		if rawLen > MaxVarLength || len(src)-off < 4+int(rawLen) {
+			return nil, 0, ErrCorruptedRow
+		}
+		length := int(rawLen)
+		payload := src[off+4 : off+4+length]
+		if !utf8.Valid(payload) {
+			return nil, 0, ErrCorruptedRow
+		}
+		return string(payload), off + 4 + length, nil
+
+	case TypeBlob, TypeJSONB:
+		if len(src)-off < 4 {
+			return nil, 0, ErrCorruptedRow
+		}
+		rawLen := binary.LittleEndian.Uint32(src[off : off+4])
+		if rawLen > MaxVarLength || len(src)-off < 4+int(rawLen) {
+			return nil, 0, ErrCorruptedRow
+		}
+		length := int(rawLen)
+		payload := make([]byte, length)
+		copy(payload, src[off+4:off+4+length])
+		return payload, off + 4 + length, nil
+
 	default:
-		// Enum column: two bytes carrying the declared member value.
 		if len(src)-off < EnumSize {
-			return 0, ErrCorruptedRow
+			return nil, 0, ErrCorruptedRow
 		}
-		return off + EnumSize, nil
+		raw := binary.LittleEndian.Uint16(src[off : off+2])
+		return EnumValue{TypeID: expectedType, Value: int16(raw)}, off + EnumSize, nil
 	}
 }
 

@@ -117,7 +117,7 @@ func TestDateRowEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeRow: %v", err)
 	}
-	const wantLen = 5 + 4 // 4-byte header + 1 bitmap byte + 4-byte date
+	const wantLen = 5 + 4 + 4 // 4-byte header + 1 bitmap byte + 4-byte offset table + 4-byte date
 	if n != wantLen {
 		t.Fatalf("encoded length = %d, want %d", n, wantLen)
 	}
@@ -138,8 +138,8 @@ func TestDateRowEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeRow(null): %v", err)
 	}
-	if n != 5 {
-		t.Fatalf("null row length = %d, want 5", n)
+	if n != 9 {
+		t.Fatalf("null row length = %d, want 9", n)
 	}
 	vals, _, err = DecodeRow(buf[:n], schema)
 	if err != nil {

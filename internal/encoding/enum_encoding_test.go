@@ -42,7 +42,7 @@ func TestEnumRowEncodingIsTwoBytes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EncodeRow: %v", err)
 			}
-			const wantLen = 5 + 2 // 4-byte header+1 bitmap byte + 2-byte enum
+			const wantLen = 5 + 4 + 2 // 4-byte header + 1 bitmap byte + 4-byte offset table + 2-byte enum
 			if n != wantLen {
 				t.Fatalf("encoded length = %d, want %d", n, wantLen)
 			}
@@ -73,8 +73,8 @@ func TestEnumRowNullLivesInTheBitmap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeRow(nil): %v", err)
 	}
-	if n != 5 { // header (4) + one leaf-null bitmap byte
-		t.Fatalf("null row length = %d, want 5 (no payload bytes)", n)
+	if n != 9 { // header (4) + one leaf-null bitmap byte + 4-byte offset table entry
+		t.Fatalf("null row length = %d, want 9 (no payload bytes)", n)
 	}
 	vals, _, err := DecodeRow(buf[:n], enumSchema())
 	if err != nil {

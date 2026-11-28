@@ -30,14 +30,23 @@ const (
 	// TypeNumber indicates a numeric value stored as IEEE 754 64-bit float.
 	TypeNumber Type = 0x03
 
-	// TypeString indicates a UTF-8 string (uint16 length + bytes).
+	// TypeString indicates a UTF-8 string (uint32 length + bytes).
 	TypeString Type = 0x04
 
-	// TypeArray indicates a JSON array with offset directory for O(1) indexed lookup.
+	// TypeArray indicates a JSON array with 32-bit offset directory for O(1) indexed lookup.
 	TypeArray Type = 0x05
 
-	// TypeObject indicates a JSON object with sorted key directory for O(log K) binary search.
+	// TypeObject indicates a JSON object with 32-bit sorted key directory for O(log K) binary search.
 	TypeObject Type = 0x06
+
+	// TypeInt64 indicates an exact signed 64-bit integer (little-endian int64),
+	// preserving full 64-bit precision beyond IEEE 754 float64's 53-bit significand.
+	TypeInt64 Type = 0x07
+
+	// MaxVarLength is the maximum encoded byte size of a single JSONB string or
+	// container (16 MiB), lifting the legacy 64 KiB uint16 limit while bounding
+	// hostile allocations.
+	MaxVarLength = 16 << 20
 )
 
 var (
@@ -155,13 +164,20 @@ func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token, dep
 		return appendStreamArray(dst, dec, depth+1)
 	case jsontext.KindString:
 		s := tok.String()
-		if len(s) > math.MaxUint16 {
+		if len(s) > MaxVarLength {
 			return nil, ErrVarLengthTooLarge
 		}
 		dst = append(dst, byte(TypeString))
-		dst = binary.LittleEndian.AppendUint16(dst, uint16(len(s)))
+		dst = binary.LittleEndian.AppendUint32(dst, uint32(len(s)))
 		return append(dst, s...), nil
 	case jsontext.KindNumber:
+		raw := tok.String()
+		if raw != "-0" && !strings.ContainsAny(raw, ".eE") {
+			if iv, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				dst = append(dst, byte(TypeInt64))
+				return binary.LittleEndian.AppendUint64(dst, uint64(iv)), nil
+			}
+		}
 		f, err := tok.Float()
 		if err != nil {
 			return nil, ErrInvalidJSON
@@ -208,7 +224,7 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, e
 	}
 
 	numPairs := len(pairs)
-	if numPairs > math.MaxUint16 {
+	if numPairs > MaxVarLength/16 {
 		return nil, ErrVarLengthTooLarge
 	}
 
@@ -221,31 +237,31 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, e
 		}
 	}
 
-	dirSize := numPairs * 8
-	payloadStart := 5 + dirSize
+	dirSize := numPairs * 16
+	payloadStart := 9 + dirSize
 	total := payloadStart
 	for i := range pairs {
 		p := &pairs[i]
-		if len(p.key) > math.MaxUint16 {
+		if len(p.key) > MaxVarLength {
 			return nil, ErrVarLengthTooLarge
 		}
 		total += len(p.key) + (p.end - p.start)
 	}
-	if total > math.MaxUint16 {
+	if total > MaxVarLength {
 		return nil, ErrVarLengthTooLarge
 	}
 
 	out := make([]byte, 0, len(dst[:base])+total)
 	out = append(out, dst[:base]...)
 	out = append(out, byte(TypeObject))
-	out = binary.LittleEndian.AppendUint16(out, uint16(total))
-	out = binary.LittleEndian.AppendUint16(out, uint16(numPairs))
+	out = binary.LittleEndian.AppendUint32(out, uint32(total))
+	out = binary.LittleEndian.AppendUint32(out, uint32(numPairs))
 	dirStart := len(out)
 	for range pairs {
-		out = binary.LittleEndian.AppendUint16(out, 0)
-		out = binary.LittleEndian.AppendUint16(out, 0)
-		out = binary.LittleEndian.AppendUint16(out, 0)
-		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
 	}
 
 	offset := payloadStart
@@ -261,11 +277,11 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, e
 		out = append(out, dst[p.start:p.end]...)
 		offset += valLen
 
-		dirPos := dirStart + slot*8
-		binary.LittleEndian.PutUint16(out[dirPos:dirPos+2], uint16(keyOff))
-		binary.LittleEndian.PutUint16(out[dirPos+2:dirPos+4], uint16(keyLen))
-		binary.LittleEndian.PutUint16(out[dirPos+4:dirPos+6], uint16(valOff))
-		binary.LittleEndian.PutUint16(out[dirPos+6:dirPos+8], uint16(valLen))
+		dirPos := dirStart + slot*16
+		binary.LittleEndian.PutUint32(out[dirPos:dirPos+4], uint32(keyOff))
+		binary.LittleEndian.PutUint32(out[dirPos+4:dirPos+8], uint32(keyLen))
+		binary.LittleEndian.PutUint32(out[dirPos+8:dirPos+12], uint32(valOff))
+		binary.LittleEndian.PutUint32(out[dirPos+12:dirPos+16], uint32(valLen))
 	}
 	return out, nil
 }
@@ -290,36 +306,36 @@ func appendStreamArray(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, er
 	}
 
 	elemCount := len(elems)
-	if elemCount > math.MaxUint16 {
+	if elemCount > MaxVarLength/8 {
 		return nil, ErrVarLengthTooLarge
 	}
-	dirSize := elemCount * 4
-	payloadStart := 5 + dirSize
+	dirSize := elemCount * 8
+	payloadStart := 9 + dirSize
 
 	total := payloadStart
 	for _, e := range elems {
 		total += e.end - e.start
 	}
-	if total > math.MaxUint16 {
+	if total > MaxVarLength {
 		return nil, ErrVarLengthTooLarge
 	}
 
 	out := make([]byte, 0, len(dst[:base])+total)
 	out = append(out, dst[:base]...)
 	out = append(out, byte(TypeArray))
-	out = binary.LittleEndian.AppendUint16(out, uint16(total))
-	out = binary.LittleEndian.AppendUint16(out, uint16(elemCount))
+	out = binary.LittleEndian.AppendUint32(out, uint32(total))
+	out = binary.LittleEndian.AppendUint32(out, uint32(elemCount))
 	dirStart := len(out)
 	for range elems {
-		out = binary.LittleEndian.AppendUint16(out, 0)
-		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
 	}
 
 	offset := payloadStart
 	for i, e := range elems {
-		dirPos := dirStart + i*4
-		binary.LittleEndian.PutUint16(out[dirPos:dirPos+2], uint16(offset))
-		binary.LittleEndian.PutUint16(out[dirPos+2:dirPos+4], uint16(e.end-e.start))
+		dirPos := dirStart + i*8
+		binary.LittleEndian.PutUint32(out[dirPos:dirPos+4], uint32(offset))
+		binary.LittleEndian.PutUint32(out[dirPos+4:dirPos+8], uint32(e.end-e.start))
 		out = append(out, dst[e.start:e.end]...)
 		offset += e.end - e.start
 	}
@@ -329,30 +345,30 @@ func appendStreamArray(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, er
 // Get looks up a key in a JSONB object using O(log K) binary search on the sorted key directory.
 // Returns a zero-copy slice of the child JSONB value, or an error.
 func Get(bin []byte, targetKey string) ([]byte, error) {
-	if len(bin) < 5 {
+	if len(bin) < 9 {
 		return nil, ErrBufferTooSmall
 	}
 	if Type(bin[0]) != TypeObject {
 		return nil, ErrNotAnObject
 	}
 
-	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
-	if len(bin) < totalLen {
+	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+	if totalLen < 9 || len(bin) < totalLen {
 		return nil, ErrBufferTooSmall
 	}
 
-	numPairs := int(binary.LittleEndian.Uint16(bin[3:5]))
-	payloadStart := 5 + numPairs*8
-	if payloadStart > totalLen {
+	numPairs := int(binary.LittleEndian.Uint32(bin[5:9]))
+	if numPairs < 0 || numPairs > (totalLen-9)/16 {
 		return nil, ErrInvalidJSONB
 	}
+	payloadStart := 9 + numPairs*16
 
 	// Binary search across the sorted key directory
 	idx := sort.Search(numPairs, func(i int) bool {
-		dirPos := 5 + i*8
-		keyOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
-		keyLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		if keyOff < payloadStart || keyOff+keyLen > totalLen {
+		dirPos := 9 + i*16
+		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+		keyLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+		if keyOff < payloadStart || keyLen < 0 || keyOff+keyLen > totalLen {
 			return true
 		}
 		key := string(bin[keyOff : keyOff+keyLen])
@@ -360,13 +376,13 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 	})
 
 	if idx < numPairs {
-		dirPos := 5 + idx*8
-		keyOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
-		keyLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
-		valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
-		if keyOff < payloadStart || keyOff+keyLen > totalLen ||
-			valOff < payloadStart || valOff+valLen > totalLen {
+		dirPos := 9 + idx*16
+		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+		keyLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+		valOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
+		valLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
+		if keyOff < payloadStart || keyLen < 0 || keyOff+keyLen > totalLen ||
+			valOff < payloadStart || valLen < 0 || valOff+valLen > totalLen {
 			return nil, ErrInvalidJSONB
 		}
 		if string(bin[keyOff:keyOff+keyLen]) == targetKey {
@@ -380,31 +396,31 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 // GetIndex retrieves an element by index from a JSONB array in O(1) time.
 // Returns a zero-copy slice of the element, or an error.
 func GetIndex(bin []byte, index int) ([]byte, error) {
-	if len(bin) < 5 {
+	if len(bin) < 9 {
 		return nil, ErrBufferTooSmall
 	}
 	if Type(bin[0]) != TypeArray {
 		return nil, ErrNotAnArray
 	}
 
-	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
-	if len(bin) < totalLen {
+	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+	if totalLen < 9 || len(bin) < totalLen {
 		return nil, ErrBufferTooSmall
 	}
 
-	elemCount := int(binary.LittleEndian.Uint16(bin[3:5]))
-	payloadStart := 5 + elemCount*4
-	if payloadStart > totalLen {
+	elemCount := int(binary.LittleEndian.Uint32(bin[5:9]))
+	if elemCount < 0 || elemCount > (totalLen-9)/8 {
 		return nil, ErrInvalidJSONB
 	}
+	payloadStart := 9 + elemCount*8
 	if index < 0 || index >= elemCount {
 		return nil, ErrIndexOutOfBounds
 	}
 
-	dirPos := 5 + index*4
-	elemOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
-	elemLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-	if elemOff < payloadStart || elemOff+elemLen > totalLen {
+	dirPos := 9 + index*8
+	elemOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+	elemLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+	if elemOff < payloadStart || elemLen < 0 || elemOff+elemLen > totalLen {
 		return nil, ErrInvalidJSONB
 	}
 
@@ -468,15 +484,23 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 		}
 		return nil
 
+	case TypeInt64:
+		if len(bin) < 9 {
+			return ErrBufferTooSmall
+		}
+		v := int64(binary.LittleEndian.Uint64(bin[1:9]))
+		b.WriteString(strconv.FormatInt(v, 10))
+		return nil
+
 	case TypeString:
-		if len(bin) < 3 {
+		if len(bin) < 5 {
 			return ErrBufferTooSmall
 		}
-		strLen := int(binary.LittleEndian.Uint16(bin[1:3]))
-		if len(bin) < 3+strLen {
+		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+		if strLen < 0 || len(bin) < 5+strLen {
 			return ErrBufferTooSmall
 		}
-		strBytes := bin[3 : 3+strLen]
+		strBytes := bin[5 : 5+strLen]
 		if !utf8.Valid(strBytes) {
 			return ErrInvalidUTF8
 		}
@@ -495,18 +519,18 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 }
 
 func renderArray(b *strings.Builder, bin []byte, depth int) error {
-	if len(bin) < 5 {
+	if len(bin) < 9 {
 		return ErrBufferTooSmall
 	}
-	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
-	if len(bin) < totalLen {
+	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+	if totalLen < 9 || len(bin) < totalLen {
 		return ErrBufferTooSmall
 	}
-	elemCount := int(binary.LittleEndian.Uint16(bin[3:5]))
-	payloadStart := 5 + elemCount*4
-	if payloadStart > totalLen {
+	elemCount := int(binary.LittleEndian.Uint32(bin[5:9]))
+	if elemCount < 0 || elemCount > (totalLen-9)/8 {
 		return ErrInvalidJSONB
 	}
+	payloadStart := 9 + elemCount*8
 
 	b.WriteByte('[')
 	usedBytes := 0
@@ -515,13 +539,16 @@ func renderArray(b *strings.Builder, bin []byte, depth int) error {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		dirPos := 5 + i*4
-		elemOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
-		elemLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
+		dirPos := 9 + i*8
+		elemOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+		elemLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
 		// Elements must live entirely within the payload region and must not
 		// overlap (preventing DAG amplification / "billion laughs" DoS).
+		if elemLen < 0 || elemOff < payloadStart || elemOff+elemLen > totalLen {
+			return ErrInvalidJSONB
+		}
 		usedBytes += elemLen
-		if elemOff < payloadStart || elemOff+elemLen > totalLen || usedBytes > payloadBudget {
+		if usedBytes > payloadBudget {
 			return ErrInvalidJSONB
 		}
 		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1); err != nil {
@@ -578,18 +605,18 @@ func writeJSONString(b *strings.Builder, s string) {
 }
 
 func renderObject(b *strings.Builder, bin []byte, depth int) error {
-	if len(bin) < 5 {
+	if len(bin) < 9 {
 		return ErrBufferTooSmall
 	}
-	totalLen := int(binary.LittleEndian.Uint16(bin[1:3]))
-	if len(bin) < totalLen {
+	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+	if totalLen < 9 || len(bin) < totalLen {
 		return ErrBufferTooSmall
 	}
-	numPairs := int(binary.LittleEndian.Uint16(bin[3:5]))
-	payloadStart := 5 + numPairs*8
-	if payloadStart > totalLen {
+	numPairs := int(binary.LittleEndian.Uint32(bin[5:9]))
+	if numPairs < 0 || numPairs > (totalLen-9)/16 {
 		return ErrInvalidJSONB
 	}
+	payloadStart := 9 + numPairs*16
 
 	b.WriteByte('{')
 	usedBytes := 0
@@ -598,18 +625,21 @@ func renderObject(b *strings.Builder, bin []byte, depth int) error {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		dirPos := 5 + i*8
-		keyOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
-		keyLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
-		valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
+		dirPos := 9 + i*16
+		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+		keyLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+		valOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
+		valLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
 
 		// Keys and values must live entirely within the payload region and
 		// stay within the payload byte budget to prevent DAG amplification.
+		if keyLen < 0 || valLen < 0 ||
+			keyOff < payloadStart || keyOff+keyLen > totalLen ||
+			valOff < payloadStart || valOff+valLen > totalLen {
+			return ErrInvalidJSONB
+		}
 		usedBytes += keyLen + valLen
-		if keyOff < payloadStart || keyOff+keyLen > totalLen ||
-			valOff < payloadStart || valOff+valLen > totalLen ||
-			usedBytes > payloadBudget {
+		if usedBytes > payloadBudget {
 			return ErrInvalidJSONB
 		}
 

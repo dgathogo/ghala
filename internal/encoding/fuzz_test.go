@@ -121,22 +121,22 @@ func FuzzJSONBColumn(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if consumed < 2 || consumed > len(data) {
+		if consumed < 4 || consumed > len(data) {
 			t.Fatalf("DecodeJSONBColumn consumed %d of %d bytes", consumed, len(data))
 		}
-		if len(bin) != consumed-2 {
+		if len(bin) != consumed-4 {
 			t.Fatalf("payload length %d does not match consumed %d", len(bin), consumed)
 		}
 
 		// 2. Synthesis: a well-formed column wrapping an arbitrary payload must
 		// decode to exactly that payload.
 		payload := data
-		if len(payload) > math.MaxUint16 {
-			payload = payload[:math.MaxUint16]
+		if len(payload) > MaxVarLength {
+			payload = payload[:MaxVarLength]
 		}
-		synth := make([]byte, 2+len(payload))
-		binary.LittleEndian.PutUint16(synth[:2], uint16(len(payload)))
-		copy(synth[2:], payload)
+		synth := make([]byte, 4+len(payload))
+		binary.LittleEndian.PutUint32(synth[:4], uint32(len(payload)))
+		copy(synth[4:], payload)
 		got, gotConsumed, err := DecodeJSONBColumn(synth)
 		if err != nil {
 			t.Fatalf("DecodeJSONBColumn failed on well-formed column: %v", err)

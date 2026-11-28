@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -219,19 +220,23 @@ func TestRowV3_GoldenByteFixture(t *testing.T) {
 	// Byte 1-2: 0x03, 0x00 (3 columns, uint16 LE)
 	// Byte 3: 0x00 (0 parents)
 	// Byte 4: 0x00 (null bitmap for 3 columns: all present, 0b000)
-	// Byte 5-12: 1 in uint64 LE: 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	// Byte 13: true (0x01)
-	// Byte 14-15: len("ok") = 2 in uint16 LE: 0x02, 0x00
-	// Byte 16-17: 'o', 'k': 0x6F, 0x6B
+	// Byte 5-16: column offset table (3 * uint32 LE: 17, 25, 26)
+	// Byte 17-24: 1 in uint64 LE
+	// Byte 25: true (0x01)
+	// Byte 26-29: len("ok") = 2 in uint32 LE
+	// Byte 30-31: 'o', 'k': 0x6F, 0x6B
 	expected := []byte{
 		0x03,       // version tag
 		0x03, 0x00, // 3 columns
 		0x00,                   // 0 parents
 		0x00,                   // null bitmap byte
+		0x11, 0x00, 0x00, 0x00, // col 0 offset = 17
+		0x19, 0x00, 0x00, 0x00, // col 1 offset = 25
+		0x1A, 0x00, 0x00, 0x00, // col 2 offset = 26
 		0x01, 0x00, 0x00, 0x00, // int64(1)
 		0x00, 0x00, 0x00, 0x00,
-		0x01,       // bool(true)
-		0x02, 0x00, // string length 2
+		0x01,                   // bool(true)
+		0x02, 0x00, 0x00, 0x00, // string length 2 (uint32 LE)
 		0x6F, 0x6B, // "ok"
 	}
 
@@ -461,22 +466,31 @@ func TestDecodeRowIntoProjected(t *testing.T) {
 		}
 	})
 
-	t.Run("trailing bytes still detected", func(t *testing.T) {
-		torn := append(append([]byte(nil), rowBytes...), 0x00)
-		_, _, err := DecodeRowIntoProjected(nil, torn, schema, []bool{false, true, false, false, false})
+	t.Run("corrupt column offset rejected", func(t *testing.T) {
+		corrupt := append([]byte(nil), rowBytes...)
+		// Corrupt column 1's offset table entry to point past end of row.
+		corrupt[5+4] = 0xFF
+		corrupt[5+5] = 0xFF
+		_, _, err := DecodeRowIntoProjected(nil, corrupt, schema, []bool{false, true, false, false, false})
 		if !errors.Is(err, ErrCorruptedRow) {
 			t.Errorf("expected ErrCorruptedRow, got %v", err)
 		}
 	})
 
-	t.Run("truncated skipped column still detected", func(t *testing.T) {
-		// Project only column 0; the truncated blob is skipped, and the skip
-		// path must still bounds-check it.
-		_, _, err := DecodeRowIntoProjected(
-			nil, rowBytes[:len(rowBytes)-1], schema, []bool{true, false, false, false, false},
-		)
-		if !errors.Is(err, ErrCorruptedRow) {
-			t.Errorf("expected ErrCorruptedRow, got %v", err)
+	t.Run("large >64KiB varchar round-trips via EncodeRowUnbounded", func(t *testing.T) {
+		bigSchema := RowSchema{Columns: []TypeID{TypeInt, TypeVarchar, TypeBlob}}
+		bigStr := strings.Repeat("x", 70000)
+		bigBlob := bytes.Repeat([]byte{0xAB}, 70000)
+		raw, err := EncodeRowUnbounded(bigSchema, []any{int64(7), bigStr, bigBlob}, nil)
+		if err != nil {
+			t.Fatalf("EncodeRowUnbounded(>64KiB): %v", err)
+		}
+		got, _, err := DecodeRowIntoProjected(nil, raw, bigSchema, []bool{false, false, true})
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected(>64KiB): %v", err)
+		}
+		if !bytes.Equal(got[2].([]byte), bigBlob) {
+			t.Fatalf("projected >64KiB blob mismatch")
 		}
 	})
 }
