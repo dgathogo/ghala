@@ -289,3 +289,88 @@ func TestEstimateFilterRowsOverNonScan(t *testing.T) {
 		t.Errorf("estimateRows = %d, want 2 (the child's bound)", got)
 	}
 }
+
+func TestEstimateIndexScanRows(t *testing.T) {
+	t.Run("unique equality estimates 1", func(t *testing.T) {
+		tbl := filterFixture(t, 100, 100, "unique")
+		op := NewIndexScanOperator("t", "idx_k", colRef(0, "k"), token.TokenEq, int64(5), tbl)
+		got, ok := estimateRows(op)
+		if !ok || got != 1 {
+			t.Fatalf("estimateRows(unique eq IndexScan) = (%d, %v), want (1, true)", got, ok)
+		}
+	})
+
+	t.Run("non-unique equality divides by distinct keys", func(t *testing.T) {
+		tbl := filterFixture(t, 100, 10, "nonunique")
+		op := NewIndexScanOperator("t", "idx_k", colRef(0, "k"), token.TokenEq, int64(3), tbl)
+		got, ok := estimateRows(op)
+		if !ok || got != 10 {
+			t.Fatalf("estimateRows(non-unique eq IndexScan) = (%d, %v), want (10, true)", got, ok)
+		}
+	})
+
+	t.Run("range applies default range selectivity", func(t *testing.T) {
+		tbl := filterFixture(t, 100, 10, "nonunique")
+		op := NewIndexScanOperator("t", "idx_k", colRef(0, "k"), token.TokenGt, int64(3), tbl)
+		got, ok := estimateRows(op)
+		if !ok || got != 34 {
+			t.Fatalf("estimateRows(range IndexScan) = (%d, %v), want (34, true)", got, ok)
+		}
+	})
+}
+
+func TestEstimateFilterRows_Param(t *testing.T) {
+	tbl := filterFixture(t, 100, 100, "unique")
+	pred := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  colRef(0, "k"),
+		Right: &prql.Param{Index: 0},
+	}
+	got, ok := filterEstimate(t, tbl, pred)
+	if !ok || got != 1 {
+		t.Fatalf("estimateRows(param eq on unique index) = (%d, %v), want (1, true)", got, ok)
+	}
+}
+
+func TestEstimateJoinRows_ThroughJoinOuter(t *testing.T) {
+	a := filterFixture(t, 100, 100, "nonunique")
+	b := filterFixture(t, 100, 100, "nonunique")
+	c := filterFixture(t, 100, 100, "nonunique")
+
+	on1 := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 2, Name: "k", Type: prql.TypeInt},
+	}
+	join1, err := buildJoinOperator(
+		NewTableScanOperator("a", a), NewTableScanOperator("b", b), "b", on1, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("join1: %v", err)
+	}
+	// Frame after join1 is [a.k, a.v, b.k, b.v]. Join c on b.k (idx 2) == c.k (idx 4).
+	on2 := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 2, Name: "b.k", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 4, Name: "k", Type: prql.TypeInt},
+	}
+	join2, err := buildJoinOperator(join1, NewTableScanOperator("c", c), "c", on2, "inner", nil)
+	if err != nil {
+		t.Fatalf("join2: %v", err)
+	}
+	got, ok := estimateRows(join2)
+	if !ok || got != 100 {
+		t.Fatalf("estimateRows(3-way join) = (%d, %v), want (100, true)", got, ok)
+	}
+}
+
+func TestEstimateRows_UnwrapsAnalyzeOperator(t *testing.T) {
+	tbl := filterFixture(t, 100, 10, "nonunique")
+	scan := NewTableScanOperator("t", tbl)
+	wrapped := &analyzeOperator{child: scan, stat: &nodeStat{}}
+	filter := NewFilterOperator(wrapped, eqLit(0, "k", int64(3)), nil)
+	got, ok := estimateRows(filter)
+	if !ok || got != 10 {
+		t.Fatalf("estimateRows(filter over analyzeOperator) = (%d, %v), want (10, true)", got, ok)
+	}
+}

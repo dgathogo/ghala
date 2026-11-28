@@ -27,10 +27,10 @@ func TestExplainAnalyzeReportsActualRows(t *testing.T) {
 	if !strings.Contains(text, "SeqScan(users)  (est=4 rows=4") {
 		t.Errorf("scan row count missing:\n%s", text)
 	}
-	if !strings.Contains(text, "Filter  (rows=3") {
+	if !strings.Contains(text, "Filter  (est=4 rows=3") {
 		t.Errorf("filter row count missing:\n%s", text)
 	}
-	if !strings.Contains(text, "Projection: id, name  (rows=3") {
+	if !strings.Contains(text, "Projection: id, name  (est=4 rows=3") {
 		t.Errorf("projection row count missing:\n%s", text)
 	}
 	if !strings.Contains(text, "self=") {
@@ -61,8 +61,8 @@ func TestExplainAnalyzeJoinShowsBothSides(t *testing.T) {
 		t.Errorf("missing inner scan:\n%s", text)
 	}
 	// users(4) x orders(3) on id == user_id matches 3 rows; the hash join
-	// reports its build and probe row counts.
-	if !strings.Contains(text, "HashJoin (inner) on orders  (build=3 probe=4 rows=3") {
+	// reports its cost, estimate, and build/probe row counts.
+	if !strings.Contains(text, "HashJoin (inner) on orders [cost=11]  (est=12 build=3 probe=4 rows=3") {
 		t.Errorf("join row count missing:\n%s", text)
 	}
 }

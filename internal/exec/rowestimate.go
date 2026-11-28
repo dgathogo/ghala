@@ -38,11 +38,10 @@ func estimateRows(op Operator) (int, bool) {
 		return len(o.rows), true
 	case *RowCountOperator:
 		return 1, true
+	case *analyzeOperator:
+		return estimateRows(o.child)
 	case *IndexScanOperator:
-		if o.table == nil {
-			return 0, false
-		}
-		return o.table.RowCount(), true
+		return estimateIndexScanRows(o)
 	case *TextScanOperator:
 		if o.table == nil {
 			return 0, false
@@ -181,16 +180,18 @@ func rangeColumn(e prql.Expr) (int, bool) {
 }
 
 // literalColumn returns the frame index of a bare column compared against a
-// literal.
+// literal or bound parameter.
 func literalColumn(col, lit prql.Expr) (int, bool) {
 	ref, ok := col.(*prql.ColumnRef)
 	if !ok || len(ref.Path) != 0 {
 		return 0, false
 	}
-	if _, ok := lit.(*prql.Literal); !ok {
+	switch lit.(type) {
+	case *prql.Literal, *prql.Param:
+		return ref.Index, true
+	default:
 		return 0, false
 	}
-	return ref.Index, true
 }
 
 // isRangeOp reports whether op is one of the four range comparisons.
@@ -241,11 +242,52 @@ func indexDistinctKeys(view table.View, name string) (int, bool) {
 	return view.DistinctKeys(name)
 }
 
+// estimateIndexScanRows estimates the output of an IndexScanOperator by
+// applying the same indexed selectivity rules as FilterOperator: an equality on
+// a unique single-column index is 1 row, an equality on a non-unique single-
+// column index is rowCount/distinctKeys, and a range or prefix probe applies
+// defaultRangeSelectivity.
+func estimateIndexScanRows(o *IndexScanOperator) (int, bool) {
+	if o.table == nil {
+		return 0, false
+	}
+	rows := o.table.RowCount()
+	if rows <= 0 {
+		return 0, true
+	}
+	if o.TextPrefix != nil {
+		return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity))), true
+	}
+	idxMeta, found := findIndex(o.table, o.IndexName)
+	if !found {
+		return rows, true
+	}
+	if o.Op == token.TokenEq {
+		if len(idxMeta.Columns) == 1 {
+			if idxMeta.KeyUnique(o.table.ColumnMeta()) {
+				return 1, true
+			}
+			if distinct, ok := indexDistinctKeys(o.table, idxMeta.Name); ok && distinct > 0 {
+				return max(1, (rows+distinct-1)/distinct), true
+			}
+		}
+		return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity))), true
+	}
+	if isRangeOp(o.Op) {
+		return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity))), true
+	}
+	return rows, true
+}
+
 // scanView returns the table a scan operator reads, or nil for an operator that
-// is not a table scan. It is the view a filter's selectivity is estimated
-// against.
+// is not a table scan. It unwraps analyze and filter wrappers so chained filters
+// and explain-analyze trees retain their table view.
 func scanView(op Operator) table.View {
 	switch o := op.(type) {
+	case *analyzeOperator:
+		return scanView(o.child)
+	case *FilterOperator:
+		return scanView(o.Child)
 	case *TableScanOperator:
 		return o.table
 	case *IndexScanOperator:
@@ -335,10 +377,28 @@ func joinKeyDivisor(outer, inner Operator, keys []joinKey) (int, bool) {
 }
 
 // columnDistinct returns the number of distinct values of op's output column at
-// frame index colIdx, when op is a scan of a table with a single-column index on
-// that column. ok is false for any other operator or column, so the divisor is
-// applied only where the count is exact.
+// frame index colIdx, tracing through frame-preserving wrappers and joins to
+// the leaf scan's single-column index. ok is false for any other operator or
+// column, so the divisor is applied only where the count is exact.
 func columnDistinct(op Operator, colIdx int) (int, bool) {
+	switch o := op.(type) {
+	case *analyzeOperator:
+		return columnDistinct(o.child, colIdx)
+	case *FilterOperator:
+		return columnDistinct(o.Child, colIdx)
+	case *SortOperator:
+		return columnDistinct(o.Child, colIdx)
+	case *LimitOperator:
+		return columnDistinct(o.Child, colIdx)
+	case *MaterializeOperator:
+		return columnDistinct(o.child, colIdx)
+	case *HashJoinOperator:
+		return joinColumnDistinct(o.Outer, o.Inner, colIdx)
+	case *NestedLoopJoinOperator:
+		return joinColumnDistinct(o.Outer, o.Inner, colIdx)
+	case *IndexJoinOperator:
+		return joinColumnDistinct(o.Outer, o.Inner, colIdx)
+	}
 	view := scanView(op)
 	if view == nil {
 		return 0, false
@@ -352,6 +412,16 @@ func columnDistinct(op Operator, colIdx int) (int, bool) {
 		return 0, false
 	}
 	return indexDistinctKeys(view, idx.Name)
+}
+
+// joinColumnDistinct routes colIdx in a join's [outer..., inner...] frame to
+// the side that produced it.
+func joinColumnDistinct(outer, inner Operator, colIdx int) (int, bool) {
+	outerWidth := len(outer.Schema())
+	if colIdx < outerWidth {
+		return columnDistinct(outer, colIdx)
+	}
+	return columnDistinct(inner, colIdx-outerWidth)
 }
 
 // cappedMul multiplies two row bounds, saturating rather than overflowing.
