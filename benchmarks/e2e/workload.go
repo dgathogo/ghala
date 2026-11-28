@@ -104,10 +104,16 @@ func workload(stations []station) []benchCase {
 		compoundZenith = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
 		multiSQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
 		multiZenith    = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
-		rngJoinSQLite  = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
-		rngJoinZenith  = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
-		crossSQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
-		crossZenith    = `from stations | take 4 | join other=stations true | aggregate {n = count}`
+		rngJoinSQLite     = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
+		rngJoinZenith     = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
+		rngIdxJoinSQLite  = `SELECT COUNT(*) FROM (SELECT clickcount FROM stations LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`
+		rngIdxJoinZenith  = `from stations | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`
+		filtJoinSQLite    = `SELECT COUNT(*) FROM stations s JOIN station_tags t ON s.stationuuid = t.stationuuid WHERE s.clickcount > 9900`
+		filtJoinZenith    = `from stations | filter clickcount > 9900 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+		multiwaySQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`
+		multiwayZenith    = `from stations | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`
+		crossSQLite       = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
+		crossZenith       = `from stations | take 4 | join other=stations true | aggregate {n = count}`
 	)
 
 	// prepared holds one prepared statement per engine for prepared_repeat, so
@@ -399,6 +405,20 @@ func workload(stations []station) []benchCase {
 			"join_range", rngJoinSQLite, rngJoinZenith,
 			`SELECT COUNT(*) FROM (SELECT votes FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.votes < t.votes`,
 			`from stations | sort {stationuuid} | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_range_indexed", rngIdxJoinSQLite, rngIdxJoinZenith,
+			`SELECT COUNT(*) FROM (SELECT clickcount FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`,
+			`from stations | sort {stationuuid} | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`,
+		),
+		joinShape(
+			"join_filtered_outer", filtJoinSQLite, filtJoinZenith,
+			filtJoinSQLite, filtJoinZenith,
+		),
+		joinShape(
+			"join_multiway", multiwaySQLite, multiwayZenith,
+			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`,
+			`from stations | sort {stationuuid} | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_cross", crossSQLite, crossZenith,
