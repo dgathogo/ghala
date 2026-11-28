@@ -561,7 +561,10 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		op.cursor++
 		row, rerr := op.bound.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
 		if rerr != nil {
-			continue // stale entry; DML maintenance keeps these in sync
+			if errors.Is(rerr, page.ErrSlotDeleted) || errors.Is(rerr, page.ErrInvalidSlotIndex) {
+				continue // stale entry; DML maintenance keeps these in sync
+			}
+			return nil, rerr
 		}
 		op.decodeBuf = row
 		op.candidatesDecoded++

@@ -459,7 +459,10 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				var derr error
 				values, derr = op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
 				if derr != nil {
-					continue // stale entry; the tree and heap are kept in sync by DML
+					if errors.Is(derr, page.ErrSlotDeleted) || errors.Is(derr, page.ErrInvalidSlotIndex) {
+						continue // stale entry; the tree and heap are kept in sync by DML
+					}
+					return nil, derr
 				}
 				op.decodeBuf = values
 				op.candidatesDecoded++
