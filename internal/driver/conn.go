@@ -2,7 +2,10 @@ package driver
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"errors"
+	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/engine"
 )
@@ -26,6 +29,14 @@ type Conn struct {
 
 // Prepare returns a prepared statement bound to this connection.
 func (c *Conn) Prepare(query string) (driver.Stmt, error) {
+	return c.PrepareContext(context.Background(), query)
+}
+
+// PrepareContext returns a prepared statement bound to this connection.
+func (c *Conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	if c.session.IsClosed() {
 		return nil, engine.ErrDatabaseClosed
 	}
@@ -33,6 +44,22 @@ func (c *Conn) Prepare(query string) (driver.Stmt, error) {
 		conn:  c,
 		query: query,
 	}, nil
+}
+
+// IsValid implements driver.Validator so database/sql discards closed sessions.
+func (c *Conn) IsValid() bool {
+	return c.session != nil && !c.session.IsClosed()
+}
+
+// ResetSession implements driver.SessionResetter.
+func (c *Conn) ResetSession(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if c.session == nil || c.session.IsClosed() {
+		return driver.ErrBadConn
+	}
+	return nil
 }
 
 // Close closes the connection and decrements engine references.
@@ -45,10 +72,18 @@ func (c *Conn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }
 
-// BeginTx starts a transaction with context.
-func (c *Conn) BeginTx(ctx context.Context, _ driver.TxOptions) (driver.Tx, error) {
+// BeginTx starts a transaction with context and validates TxOptions.
+func (c *Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
+	}
+	if opts.ReadOnly {
+		return nil, errors.New("zenithdb: read-only transactions are not supported")
+	}
+	switch sql.IsolationLevel(opts.Isolation) {
+	case sql.LevelDefault, sql.LevelSerializable:
+	default:
+		return nil, fmt.Errorf("zenithdb: unsupported isolation level %v", sql.IsolationLevel(opts.Isolation))
 	}
 	tx, err := c.session.BeginTx(ctx)
 	if err != nil {

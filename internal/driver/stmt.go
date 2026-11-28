@@ -3,19 +3,20 @@ package driver
 import (
 	"context"
 	"database/sql/driver"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/engine"
 )
 
-// Stmt implements driver.Stmt.
+// Stmt implements driver.Stmt, driver.StmtExecContext, and driver.StmtQueryContext.
 type Stmt struct {
 	conn   *Conn
 	query  string
-	closed bool
+	closed atomic.Bool
 }
 
 func (s *Stmt) Close() error {
-	s.closed = true
+	s.closed.Store(true)
 	return nil
 }
 
@@ -24,19 +25,25 @@ func (s *Stmt) NumInput() int {
 }
 
 func (s *Stmt) Exec(args []driver.Value) (driver.Result, error) {
-	if s.closed {
+	return s.ExecContext(context.Background(), valuesToNamedValues(args))
+}
+
+func (s *Stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if s.closed.Load() {
 		return nil, engine.ErrDatabaseClosed
 	}
-	named := valuesToNamedValues(args)
-	return s.conn.ExecContext(context.Background(), s.query, named)
+	return s.conn.ExecContext(ctx, s.query, args)
 }
 
 func (s *Stmt) Query(args []driver.Value) (driver.Rows, error) {
-	if s.closed {
+	return s.QueryContext(context.Background(), valuesToNamedValues(args))
+}
+
+func (s *Stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	if s.closed.Load() {
 		return nil, engine.ErrDatabaseClosed
 	}
-	named := valuesToNamedValues(args)
-	return s.conn.QueryContext(context.Background(), s.query, named)
+	return s.conn.QueryContext(ctx, s.query, args)
 }
 
 func valuesToNamedValues(vals []driver.Value) []driver.NamedValue {

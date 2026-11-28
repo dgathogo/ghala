@@ -72,6 +72,9 @@ func (s *Session) BeginTx(ctx context.Context) (*Tx, error) {
 	if s.closed || s.db == nil || s.db.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
+	if s.activeTx != nil {
+		return nil, ErrTransactionActive
+	}
 
 	tx, err := s.db.BeginTx(ctx)
 	if err != nil {

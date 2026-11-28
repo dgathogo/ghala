@@ -157,17 +157,43 @@ func structToMap(rv reflect.Value) (map[string]any, error) {
 		}
 
 		if fieldVal.Kind() == reflect.Struct {
-			nestedMap, err := structToMap(fieldVal)
+			v, err := normalizeCompositeValue(fieldVal.Interface())
 			if err != nil {
 				return nil, err
 			}
-			out[name] = nestedMap
+			out[name] = v
 		} else {
 			out[name] = fieldVal.Interface()
 		}
 	}
 
 	return out, nil
+}
+
+// normalizeCompositeValue preserves time.Time, CompositeValuer, and
+// driver.Valuer inside nested composite structs/maps rather than flattening
+// their unexported fields to empty maps.
+func normalizeCompositeValue(val any) (any, error) {
+	if val == nil {
+		return nil, nil
+	}
+	if cv, ok := val.(CompositeValuer); ok {
+		return cv.DatabaseValue()
+	}
+	if _, ok := val.(time.Time); ok {
+		return val, nil
+	}
+	if dv, ok := val.(driver.Valuer); ok {
+		return dv.Value()
+	}
+	vVal := reflect.ValueOf(val)
+	if vVal.Kind() == reflect.Map {
+		return normalizeMap(vVal)
+	}
+	if vVal.Kind() == reflect.Struct {
+		return structToMap(vVal)
+	}
+	return val, nil
 }
 
 func normalizeMap(rv reflect.Value) (map[string]any, error) {
@@ -179,22 +205,9 @@ func normalizeMap(rv reflect.Value) (map[string]any, error) {
 		if !ok {
 			return nil, fmt.Errorf("composite map keys must be string, got %T", k.Interface())
 		}
-		val := iter.Value().Interface()
-		if val != nil {
-			vVal := reflect.ValueOf(val)
-			if vVal.Kind() == reflect.Map {
-				nested, err := normalizeMap(vVal)
-				if err != nil {
-					return nil, err
-				}
-				val = nested
-			} else if vVal.Kind() == reflect.Struct {
-				nested, err := structToMap(vVal)
-				if err != nil {
-					return nil, err
-				}
-				val = nested
-			}
+		val, err := normalizeCompositeValue(iter.Value().Interface())
+		if err != nil {
+			return nil, err
 		}
 		out[strings.ToLower(strKey)] = val
 	}
