@@ -169,14 +169,18 @@ func (tw *tableWorkspace) ensurePKIndex() error {
 }
 
 // rebuildPKKeys re-indexes the staged inserts and patched committed rows by
-// their current primary-key values.
+// their current primary-key values, rejecting duplicate primary keys.
 func (tw *tableWorkspace) rebuildPKKeys() error {
 	tw.pkKeys = make(map[string]page.RowID)
 	for _, s := range tw.staged {
 		if s.dead {
 			continue
 		}
-		tw.pkKeys[PrimaryKeyKey(s.vals, tw.pkCols)] = s.rowID
+		k := PrimaryKeyKey(s.vals, tw.pkCols)
+		if existing, dup := tw.pkKeys[k]; dup && existing != s.rowID {
+			return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+		}
+		tw.pkKeys[k] = s.rowID
 	}
 	for id := range tw.patches {
 		if tw.hidden(id) {
@@ -186,7 +190,36 @@ func (tw *tableWorkspace) rebuildPKKeys() error {
 		if err != nil {
 			return err
 		}
-		tw.pkKeys[PrimaryKeyKey(cur, tw.pkCols)] = id
+		k := PrimaryKeyKey(cur, tw.pkCols)
+		if existing, dup := tw.pkKeys[k]; dup && existing != id {
+			return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+		}
+		tw.pkKeys[k] = id
+	}
+	return nil
+}
+
+// validatePrimaryKeyUniqueness checks that no live staged or patched row shares
+// a primary key with another live row (staged, patched, or unpatched committed).
+func (tw *tableWorkspace) validatePrimaryKeyUniqueness() error {
+	if len(tw.pkCols) == 0 {
+		return nil
+	}
+	alreadyIndexed := tw.pkCommitted != nil
+	if err := tw.ensurePKIndex(); err != nil {
+		return err
+	}
+	if alreadyIndexed {
+		if err := tw.rebuildPKKeys(); err != nil {
+			return err
+		}
+	}
+	for k, id := range tw.pkKeys {
+		if committedID, ok := tw.pkCommitted[k]; ok && committedID != id && !tw.hidden(committedID) {
+			if _, patched := tw.patches[committedID]; !patched {
+				return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+			}
+		}
 	}
 	return nil
 }

@@ -1031,8 +1031,8 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 			tw.pkKeys[PrimaryKeyKey(row, tw.pkCols)] = rowID
 		}
 	}
-	if tw.pkKeys != nil && pkTouched {
-		return tw.rebuildPKKeys()
+	if pkTouched {
+		return tw.validatePrimaryKeyUniqueness()
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package table
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -116,4 +117,47 @@ func TestWorkspace_DeleteTouchesOnlyDeletedRows(t *testing.T) {
 	if rowAts > 4*rows {
 		t.Fatalf("base RowAt called %d times for %d single-row deletes; want O(rows)", rowAts, rows)
 	}
+}
+
+// TestWorkspace_UpdateEnforcesPrimaryKeyUniqueness pins that updating a primary
+// key to an existing row's key (committed or staged, or intra-batch) fails with
+// ErrConstraintViolation, while shifting/swapping keys in one batch succeeds.
+func TestWorkspace_UpdateEnforcesPrimaryKeyUniqueness(t *testing.T) {
+	t.Run("collide_with_committed_row", func(t *testing.T) {
+		base, ws, _ := newWorkspaceFixture(t)
+		ids := scanRowIDs(t, base)
+		v := ws.ViewFor("t", base)
+
+		_, _, err := v.UpdateRows([]CellUpdate{{RowID: ids[0], ColIdx: 0, NewVal: int64(2)}}, nil)
+		if !errors.Is(err, ErrConstraintViolation) {
+			t.Fatalf("update to existing committed PK: err = %v, want ErrConstraintViolation", err)
+		}
+	})
+
+	t.Run("collide_intra_batch", func(t *testing.T) {
+		base, ws, _ := newWorkspaceFixture(t)
+		ids := scanRowIDs(t, base)
+		v := ws.ViewFor("t", base)
+
+		_, _, err := v.UpdateRows([]CellUpdate{
+			{RowID: ids[0], ColIdx: 0, NewVal: int64(10)},
+			{RowID: ids[1], ColIdx: 0, NewVal: int64(10)},
+		}, nil)
+		if !errors.Is(err, ErrConstraintViolation) {
+			t.Fatalf("intra-batch duplicate PK: err = %v, want ErrConstraintViolation", err)
+		}
+	})
+
+	t.Run("swap_in_one_batch_succeeds", func(t *testing.T) {
+		base, ws, _ := newWorkspaceFixture(t)
+		ids := scanRowIDs(t, base)
+		v := ws.ViewFor("t", base)
+
+		if _, _, err := v.UpdateRows([]CellUpdate{
+			{RowID: ids[0], ColIdx: 0, NewVal: int64(2)},
+			{RowID: ids[1], ColIdx: 0, NewVal: int64(1)},
+		}, nil); err != nil {
+			t.Fatalf("swap PKs in one batch failed: %v", err)
+		}
+	})
 }

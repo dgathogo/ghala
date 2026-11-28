@@ -709,9 +709,9 @@ func updateRowsLocked(
 		prepByRow[rowID] = pu
 	}
 
-	// Validate unique constraints against the final batch state.
+	// Validate unique and primary-key constraints against the final batch state.
 	for _, idx := range tbl.indexes {
-		if !idx.IsUnique {
+		if !idx.KeyUnique(tbl.columnMeta) {
 			continue
 		}
 		tree := tbl.indexTrees[idx.Name]
