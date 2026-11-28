@@ -9,14 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
-// BenchmarkEngine_QueryCacheHit and BenchmarkEngine_QueryCacheMiss isolate
-// the Task 3.2 IR pipeline cache. Both run the same query shape; the hit case
-// repeats one query text (epoch stable, cache serves the compiled pipeline),
-// the miss case alternates between two texts (every iteration compiles).
-// The hit-vs-miss delta is the cache's per-query value.
 func BenchmarkEngine_QueryCacheHit(b *testing.B) {
 	dir := b.TempDir()
 	dbPath := filepath.Join(dir, "bench_engine_cache_hit.db")
@@ -394,6 +390,141 @@ func BenchmarkEngine_MemoryMode(b *testing.B) {
 				b.Fatal(err)
 			}
 			b.StartTimer()
+		}
+	}
+}
+
+func buildBulkInsert(batch, n int, upsert bool) string {
+	var sb strings.Builder
+	sb.WriteString("insert stations [\n")
+	for i := range n {
+		if i > 0 {
+			sb.WriteString(",\n")
+		}
+		fmt.Fprintf(
+			&sb,
+			`{ stationuuid: "b%d-uuid-%08d", name: "Station %d", country: "US", votes: %d }`,
+			batch, i, i, i%1000,
+		)
+	}
+	sb.WriteString("\n]")
+	if upsert {
+		sb.WriteString(" on conflict stationuuid do update { name = excluded.name, votes = excluded.votes }")
+	}
+	return sb.String()
+}
+
+func benchBulkDB(b *testing.B) (*Database, context.Context) {
+	b.Helper()
+	dbPath := filepath.Join(b.TempDir(), "bulk.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	})
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table stations {
+		stationuuid = text primary_key,
+		name = text not_null,
+		country = text,
+		votes = int
+	}`); err != nil {
+		b.Fatal(err)
+	}
+	return db, ctx
+}
+
+func BenchmarkEngine_BulkInsert(b *testing.B) {
+	const rows = 10_000
+	db, ctx := benchBulkDB(b)
+
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		// Build the statement outside the timed region: the caller supplies the
+		// SQL, so its construction is not part of the engine's insert cost. A
+		// fresh batch each iteration keeps the keys unique (no primary-key
+		// clash).
+		b.StopTimer()
+		stmt := buildBulkInsert(i, rows, false)
+		b.StartTimer()
+
+		if _, err := db.Exec(ctx, stmt); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(rows*b.N)/b.Elapsed().Seconds(), "rows/sec")
+}
+
+func BenchmarkEngine_BulkUpsert(b *testing.B) {
+	const rows = 10_000
+	db, ctx := benchBulkDB(b)
+	stmt := buildBulkInsert(0, rows, true)
+
+	// Seed once so every measured iteration takes the update path.
+	if _, err := db.Exec(ctx, stmt); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := db.Exec(ctx, stmt); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(rows*b.N)/b.Elapsed().Seconds(), "rows/sec")
+}
+
+func BenchmarkEngine_CheckpointLargeTable(b *testing.B) {
+	dbPath := filepath.Join(b.TempDir(), "checkpoint_large.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	}()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key, name = text not_null }`); err != nil {
+		b.Fatal(err)
+	}
+
+	// Populate enough rows that the table spans many pages.
+	const rows = 20_000
+	name := strings.Repeat("x", 200)
+	for start := 0; start < rows; start += 1000 {
+		var sb strings.Builder
+		sb.WriteString("insert t [ ")
+		for i := start; i < start+1000; i++ {
+			if i > start {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, `{ id: %d, name: "%s" }`, i, name)
+		}
+		sb.WriteString(" ]")
+		if _, err := db.Exec(ctx, sb.String()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	// Flush the population so the measured checkpoints see only the insert's
+	// dirty pages.
+	if err := db.forcedCheckpoint(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		b.StopTimer()
+		if _, err := db.Exec(ctx, fmt.Sprintf(`insert t [ { id = %d, name: "y" } ]`, rows+i)); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+
+		if err := db.forcedCheckpoint(); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

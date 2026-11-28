@@ -1,24 +1,11 @@
 package telemetry
 
-// Contract tests for the engine metrics collector.
-//
-// Semantics under test:
-//   - Metrics are declared once in a fixed registry. Snapshot derives its
-//     output entirely from that registry, so metric names, kinds, and ordering
-//     are stable and cannot drift from the counters they report.
-//   - Counters are monotonic; tx_active is a gauge tracking balanced inc/dec.
-//   - A nil Collector is a disabled collector: every recorder is a no-op and
-//     Snapshot reports nothing. The nil collector replaces the former
-//     notelem build tag as the zero-overhead mode.
-//   - Recording is safe from concurrent goroutines; totals are exact.
-
 import (
 	"reflect"
 	"sync"
 	"testing"
 )
 
-// metricByName fetches one metric from a snapshot or fails the test.
 func metricByName(t *testing.T, snap []Metric, name string) Metric {
 	t.Helper()
 	for _, m := range snap {
@@ -153,5 +140,16 @@ func TestRecordWALFrameReplayed_ZeroAndNegativeAreNoOp(t *testing.T) {
 
 	if got := metricByName(t, c.Snapshot(), "wal_frames_replayed_total").Value; got != 0 {
 		t.Errorf("wal_frames_replayed_total = %d after zero/negative counts, want 0", got)
+	}
+}
+
+func BenchmarkSnapshot(b *testing.B) {
+	c := NewCollector()
+	c.OnPoolHit()
+	c.OnPageFlush()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = c.Snapshot()
 	}
 }
