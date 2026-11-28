@@ -237,7 +237,7 @@ func (r *undoRecord) revert(ws *Workspace) {
 		r.tw.deleted = r.snap.deleted
 		r.tw.patches = r.snap.patches
 		r.tw.liveStaged = r.live
-		r.tw.deleteAll = false
+		r.tw.deleteAll = r.had
 		ws.stagedRows += r.live
 	}
 }
@@ -1088,7 +1088,9 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 // becomes invisible and all previously staged state for the table is dropped,
 // because rows staged before the delete-all were deleted by it.
 func (ws *Workspace) stageDeleteAll(tw *tableWorkspace) {
-	ws.undo = append(ws.undo, undoRecord{kind: undoDeleteAll, tw: tw, snap: tw.snapshot(), live: tw.liveStaged})
+	ws.undo = append(ws.undo, undoRecord{
+		kind: undoDeleteAll, tw: tw, snap: tw.snapshot(), live: tw.liveStaged, had: tw.deleteAll,
+	})
 	ws.stagedRows -= tw.liveStaged
 	tw.clear()
 	tw.deleteAll = true

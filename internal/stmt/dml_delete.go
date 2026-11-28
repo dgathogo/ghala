@@ -289,9 +289,16 @@ func columnIndex(view table.View, name string) (int, error) {
 	return 0, fmt.Errorf("%w: column %q", exec.ErrColumnNotFound, name)
 }
 
-// containsValue reports whether v equals any of values.
+// containsValue reports whether non-NULL v equals any non-NULL entry in values.
+// SQL NULL never equals NULL in foreign-key matching.
 func containsValue(values []any, v any) bool {
+	if v == nil {
+		return false
+	}
 	for _, val := range values {
+		if val == nil {
+			continue
+		}
 		if exec.CompareValues(val, v) == 0 {
 			return true
 		}

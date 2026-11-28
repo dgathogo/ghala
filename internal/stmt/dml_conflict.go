@@ -306,14 +306,41 @@ func (e *DMLExecutor) findUniqueIndexConflict(
 		return nil, nil
 	}
 
+	// Check staged inserts and patched committed rows when inside a workspace.
+	if ov, ok := view.(table.IndexOverlay); ok {
+		staged, serr := ov.StagedIndexCandidates(idx.Name, key, key, true, true)
+		if serr != nil {
+			return nil, serr
+		}
+		if len(staged) > 0 {
+			return &conflict{
+				existingRowID: staged[0],
+				batchIdx:      -1,
+				unique:        true,
+				name:          idx.Name,
+				val:           e.indexConflictValue(view, row, idx),
+			}, nil
+		}
+	}
+
 	if tree := view.IndexTree(idx.Name); tree != nil {
 		ids, err := tree.LookupAll(key)
 		if err != nil {
 			return nil, err
 		}
-		if len(ids) > 0 {
+		for _, id := range ids {
+			// Verify the committed row is still live in the view (not deleted
+			// or patched to a different key in the current transaction).
+			cur, rerr := view.RowAt(id)
+			if rerr != nil {
+				continue
+			}
+			curKey, curOK, kerr := table.IndexKeyForRow(view, e.Catalog, idx, cur)
+			if kerr != nil || !curOK || !bytes.Equal(curKey, key) {
+				continue
+			}
 			return &conflict{
-				existingRowID: ids[0],
+				existingRowID: id,
 				batchIdx:      -1,
 				unique:        true,
 				name:          idx.Name,

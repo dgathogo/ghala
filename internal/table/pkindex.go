@@ -126,6 +126,14 @@ func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) 
 	if len(tw.pkCols) == 0 {
 		return 0, false, nil
 	}
+	// Fast path: when pkCommitted has not been built yet (e.g. autocommit
+	// single-row inserts), probe the base table's live primary-key B+tree in
+	// O(log N) instead of scanning the entire table into pkCommitted.
+	if tw.pkCommitted == nil {
+		if id, found, handled, err := tw.lookupPrimaryKeyViaTree(row); err != nil || handled {
+			return id, found, err
+		}
+	}
 	if err := tw.ensurePKIndex(); err != nil {
 		return 0, false, err
 	}
@@ -141,6 +149,68 @@ func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) 
 		}
 	}
 	return 0, false, nil
+}
+
+// lookupPrimaryKeyViaTree checks staged/patched rows and probes the base
+// table's live primary-key B+tree in O(log N). Returns handled=false when no
+// live PK index exists or the key is not tree-encodable, so the caller falls
+// back to ensurePKIndex.
+func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, bool, error) {
+	meta := tw.base.ColumnMeta()
+	var pkIdx IndexMeta
+	foundIdx := false
+	for _, idx := range tw.base.Indexes() {
+		if !idx.IsText && len(idx.Columns) == len(tw.pkCols) && idx.KeyUnique(meta) {
+			// Confirm index columns are the primary-key columns (not a separate unique index).
+			allPK := true
+			for _, c := range idx.Columns {
+				matched := false
+				for _, p := range tw.pkCols {
+					if strings.EqualFold(meta[p].Name, c) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					allPK = false
+					break
+				}
+			}
+			if allPK {
+				pkIdx, foundIdx = idx, true
+				break
+			}
+		}
+	}
+	if !foundIdx {
+		return 0, false, false, nil
+	}
+	tree := tw.base.IndexTree(pkIdx.Name)
+	if tree == nil {
+		return 0, false, false, nil
+	}
+	// If the workspace already has staged/patched rows, build pkKeys on demand
+	// via ensurePKIndex so multi-statement transactions stay O(1).
+	if len(tw.staged) > 0 || len(tw.patches) > 0 {
+		return 0, false, false, nil
+	}
+	if tw.deleteAll {
+		return 0, false, true, nil
+	}
+	treeKey, encOK, err := IndexKeyForRow(tw.base, tw.cat, pkIdx, row)
+	if err != nil || !encOK {
+		return 0, false, false, err
+	}
+	ids, err := tree.LookupAll(treeKey)
+	if err != nil {
+		return 0, false, false, err
+	}
+	for _, id := range ids {
+		if !tw.hidden(id) {
+			return id, true, true, nil
+		}
+	}
+	return 0, false, true, nil
 }
 
 // ensurePKIndex builds the committed primary-key index once and the staged
