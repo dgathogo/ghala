@@ -358,6 +358,9 @@ func TestDeleteAll_ClearsRowsAndResetsIndexes(t *testing.T) {
 	if ids, _ := tree.LookupAll(emailKey(t, "a@x.com")); len(ids) != 0 {
 		t.Fatalf("key a@x.com still present after DeleteAll: %v", ids)
 	}
+	if len(tree.DirtyPageIDs()) == 0 {
+		t.Fatal("DeleteAll left cleared index tree with no dirty pages; WAL replay would resurrect old entries")
+	}
 }
 
 // Contract: updating a row on a non-unique secondary index removes

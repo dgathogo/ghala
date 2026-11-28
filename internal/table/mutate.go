@@ -1028,7 +1028,12 @@ func deleteAllLocked(tbl *Table) ([]RowUndo, error) {
 
 	for name := range tbl.indexTrees {
 		old := tbl.indexTrees[name]
-		tbl.indexTrees[name] = index.NewTree(old.HeadID(), old.Allocator())
+		if old == nil {
+			continue
+		}
+		if err := old.Clear(); err != nil {
+			return undo, err
+		}
 	}
 	return undo, nil
 }
