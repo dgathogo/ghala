@@ -811,6 +811,9 @@ func updateRowsLocked(
 			}
 			if info.oldKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
 				if err := tree.Insert(info.newKey, pu.rowID); err != nil {
+					// Restore all index trees from committed heap state so a
+					// partial failure before heap writes leaves no corrupt tree.
+					_ = rebuildAllIndexesLocked(tbl, cat)
 					return touched, undo, err
 				}
 			}
@@ -913,7 +916,8 @@ func applyCellUpdatesInto(dst []any, meta []ColumnMeta, row []any, cells []CellU
 }
 
 // updateTouchesIndex reports whether any of the cell updates assigns a column
-// that the index is built on.
+// that the index is built on, including dotted composite leaf paths such as
+// "location.zip" when updating column "location".
 func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 	for _, cu := range cells {
 		if cu.ColIdx >= len(tbl.schema) {
@@ -921,7 +925,9 @@ func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 		}
 		col := tbl.schema[cu.ColIdx]
 		for _, indexed := range idx.Columns {
-			if strings.EqualFold(indexed, col) {
+			if strings.EqualFold(indexed, col) ||
+				(len(indexed) > len(col) && indexed[len(col)] == '.' &&
+					strings.EqualFold(indexed[:len(col)], col)) {
 				return true
 			}
 		}
@@ -929,10 +935,26 @@ func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
 	return false
 }
 
+// rebuildAllIndexesLocked rebuilds every live index tree from the heap.
+func rebuildAllIndexesLocked(tbl *Table, cat *catalog.Catalog) error {
+	if tbl.indexTrees == nil {
+		return nil
+	}
+	for _, idx := range tbl.indexes {
+		if tree := tbl.indexTrees[idx.Name]; tree != nil {
+			if err := rebuildIndexTree(tbl, cat, idx, tree); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // DeleteRows removes the rows at the given physical RowIDs, marks their slots
-// dead, and rebuilds secondary index trees. The write lock is taken internally;
-// callers never lock. It returns the IDs of the heap pages touched for WAL
-// framing and the prior row images for transaction undo.
+// dead, and incrementally removes their entries from secondary index trees.
+// The write lock is taken internally; callers never lock. It returns the IDs
+// of the heap pages touched for WAL framing and the prior row images for
+// transaction undo.
 func (t *Table) DeleteRows(
 	rowIDs []page.RowID,
 	cat *catalog.Catalog,
@@ -949,6 +971,16 @@ func deleteRowsLocked(
 	rowIDs []page.RowID,
 	cat *catalog.Catalog,
 ) ([]page.ID, []RowUndo, error) {
+	hasLiveIndexes := false
+	if tbl.indexTrees != nil {
+		for _, idx := range tbl.indexes {
+			if tbl.indexTrees[idx.Name] != nil {
+				hasLiveIndexes = true
+				break
+			}
+		}
+	}
+
 	touched := make([]page.ID, 0, len(rowIDs))
 	undo := make([]RowUndo, 0, len(rowIDs))
 	seen := make(map[page.ID]bool, len(rowIDs))
@@ -956,6 +988,13 @@ func deleteRowsLocked(
 		payload, err := tbl.ReadSlot(rowID)
 		if err != nil {
 			return touched, undo, err
+		}
+		var oldRow []any
+		if hasLiveIndexes {
+			oldRow, err = tbl.rowAtLocked(rowID)
+			if err != nil {
+				return touched, undo, err
+			}
 		}
 		undo = append(undo, RowUndo{RowID: rowID, Payload: payload})
 		if err := tbl.DeleteSlot(rowID); err != nil {
@@ -965,18 +1004,51 @@ func deleteRowsLocked(
 			seen[rowID.PageID()] = true
 			touched = append(touched, rowID.PageID())
 		}
-	}
-	for _, idx := range tbl.indexes {
-		if tbl.indexTrees == nil {
-			break
-		}
-		if tree, live := tbl.indexTrees[idx.Name]; live {
-			if err := rebuildIndexTree(tbl, cat, idx, tree); err != nil {
+		if hasLiveIndexes {
+			if err := deleteRowFromIndexesLocked(tbl, cat, rowID, oldRow); err != nil {
 				return touched, undo, err
 			}
 		}
 	}
 	return touched, undo, nil
+}
+
+// deleteRowFromIndexesLocked removes a single deleted row's entries from every
+// live index tree in O(K log N) rather than rebuilding every tree over the heap.
+func deleteRowFromIndexesLocked(
+	tbl *Table,
+	cat *catalog.Catalog,
+	rowID page.RowID,
+	oldRow []any,
+) error {
+	for _, idx := range tbl.indexes {
+		tree := tbl.indexTrees[idx.Name]
+		if tree == nil {
+			continue
+		}
+		if idx.IsText {
+			oldKeys, err := TextIndexKeysForRow(tbl, idx, oldRow, rowID)
+			if err != nil {
+				return err
+			}
+			for _, k := range oldKeys {
+				if err := tree.Delete(k); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		oldKey, _, err := IndexKeyForRow(tbl, cat, idx, oldRow)
+		if err != nil {
+			return err
+		}
+		if oldKey != nil {
+			if err := tree.DeleteEntry(oldKey, rowID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteAll removes every row from the table and resets its index trees to

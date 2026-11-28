@@ -427,3 +427,74 @@ func TestUpdateRows_NonUniqueIndexDeletesExactRowID(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateTouchesIndex_CompositeLeafPath(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "location"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "location", TypeID: encoding.TypeVarchar},
+		},
+	)
+	idx := IndexMeta{Name: "idx_loc_zip", Columns: []string{"location.zip"}}
+	if !updateTouchesIndex(tbl, idx, []CellUpdate{{ColIdx: 1, NewVal: "x"}}) {
+		t.Fatal("updateTouchesIndex missed composite leaf index location.zip")
+	}
+	if updateTouchesIndex(tbl, idx, []CellUpdate{{ColIdx: 0, NewVal: int64(1)}}) {
+		t.Fatal("updateTouchesIndex matched unrelated column id")
+	}
+}
+
+func TestDeleteRows_NilTreeNoPanicAndIncrementalDuplicateDelete(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "tag"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
+		},
+	)
+	tbl.SetRootPageID(10)
+	tbl.SetPool(newTestPool(t))
+	nextHeap := uint32(11)
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := nextHeap
+		nextHeap++
+		return id, nil
+	})
+	nextIdx := uint32(101)
+	tbl.RegisterIndex(
+		IndexMeta{Name: "idx_tag", Columns: []string{"tag"}},
+		index.NewTree(100, func() (uint32, error) {
+			id := nextIdx
+			nextIdx++
+			return id, nil
+		}),
+	)
+	// Also register a nil-tree index to verify DeleteRows does not panic.
+	tbl.RegisterIndex(IndexMeta{Name: "idx_unloaded", Columns: []string{"id"}}, nil)
+
+	ids, _, _, err := tbl.InsertRows([][]any{
+		{int64(1), "same"},
+		{int64(2), "same"},
+		{int64(3), "same"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if _, _, err := tbl.DeleteRows([]page.RowID{ids[1]}, nil); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	key, _, _ := index.EncodeIndexKey(tbl.ColumnMeta()[1].KeyMeta(), "same")
+	got, err := tbl.IndexTree("idx_tag").LookupAll(key)
+	if err != nil {
+		t.Fatalf("LookupAll: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("LookupAll = %v, want 2 remaining entries", got)
+	}
+	for _, id := range got {
+		if id == ids[1] {
+			t.Fatalf("deleted RowID %v still present in index", ids[1])
+		}
+	}
+}
