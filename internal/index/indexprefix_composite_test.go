@@ -37,9 +37,9 @@ func TestCompositePrefixBoundsValues_MultiComponent(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("bounds: ok=%v err=%v", ok, err)
 	}
-	// Prefix "a\0\0" + "b\0\0"; hi is the same with the final 0x00 bumped to 0x01.
-	wantLo := []byte{'a', 0x00, 0x00, 'b', 0x00, 0x00}
-	wantHi := []byte{'a', 0x00, 0x00, 'b', 0x00, 0x01}
+	// Prefix "\x01a\0\0" + "\x01b\0\0"; hi is the same with the final 0x00 bumped to 0x01.
+	wantLo := []byte{0x01, 'a', 0x00, 0x00, 0x01, 'b', 0x00, 0x00}
+	wantHi := []byte{0x01, 'a', 0x00, 0x00, 0x01, 'b', 0x00, 0x01}
 	if !bytes.Equal(lo, wantLo) || !bytes.Equal(hi, wantHi) {
 		t.Fatalf("bounds [%X,%X) want [%X,%X)", lo, hi, wantLo, wantHi)
 	}

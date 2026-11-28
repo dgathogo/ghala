@@ -25,8 +25,8 @@ func TestHeader0_FileVersionTracksPhysicalFormat(t *testing.T) {
 	// set changes. It last advanced when a composite index key gained a NULL
 	// sentinel: an older build would treat the new key as corrupt, so it must
 	// refuse the file rather than serve wrong matches.
-	if FileVersion != 12 {
-		t.Fatalf("FileVersion = %d, want 12", FileVersion)
+	if FileVersion != 13 {
+		t.Fatalf("FileVersion = %d, want 13", FileVersion)
 	}
 }
 

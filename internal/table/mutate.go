@@ -878,7 +878,18 @@ func updateRowsLocked(
 			return touched, undo, serr
 		}
 		if err := tbl.UpdateSlot(pu.rowID, slotPayload); err != nil {
-			return touched, undo, err
+			if errors.Is(err, page.ErrPageFull) && len(pu.newPayload) > overflowHeaderSize && tbl.heapAlloc != nil {
+				ovHeader, ovPages, oerr := tbl.writeOverflow(pu.newPayload)
+				if oerr != nil {
+					return touched, undo, oerr
+				}
+				if uerr := tbl.UpdateSlot(pu.rowID, ovHeader); uerr != nil {
+					return touched, undo, uerr
+				}
+				overflowPages = append(overflowPages, ovPages...)
+			} else {
+				return touched, undo, err
+			}
 		}
 		for _, oid := range overflowPages {
 			if !seen[oid] {

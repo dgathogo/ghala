@@ -182,12 +182,11 @@ func appendInt64Key(dst []byte, n int64) []byte {
 	return dst
 }
 
-// nullComponentSentinel encodes a NULL component in a composite key. It is
-// 0x00 0x01, which no escaped component can contain: escaping turns a 0x00 byte
-// into 0x00 0xFF and terminates each component with 0x00 0x00, so 0x00 0x01 is
-// free. A NULL component therefore sorts between the empty string (0x00 0x00)
-// and any non-empty value, and the row stays indexed under its leading columns.
-var nullComponentSentinel = []byte{0x00, 0x01}
+// nullComponentSentinel encodes a NULL component in a composite key. Every
+// component starts with a 1-byte presence tag: 0x00 for NULL, 0x01 followed by
+// the escaped, 0x00 0x00-terminated payload for non-NULL. NULL therefore sorts
+// strictly before every non-NULL value (including the empty string "").
+var nullComponentSentinel = []byte{0x00}
 
 // EncodeCompositeIndexKey encodes a tuple of validated values into one
 // order-preserving key for a multi-column index. Each component is encoded
@@ -433,6 +432,17 @@ func DecodeCompositeComponentsInto(
 // is neither an escaped NUL (0x00 0xFF), a terminator (0x00 0x00), nor the
 // sentinel (0x00 0x01).
 func nextComponent(scratch, key []byte) (comp, rest []byte, isNull, ok bool) {
+	if len(key) == 0 {
+		return nil, nil, false, false
+	}
+	switch key[0] {
+	case 0x00:
+		return scratch[:0], key[1:], true, true
+	case 0x01:
+		key = key[1:]
+	default:
+		return nil, nil, false, false
+	}
 	for i := 0; i < len(key); i++ {
 		b := key[i]
 		if b != 0x00 {
@@ -448,11 +458,6 @@ func nextComponent(scratch, key []byte) (comp, rest []byte, isNull, ok bool) {
 			i++
 		case 0x00:
 			return scratch, key[i+2:], false, true
-		case 0x01:
-			if i != 0 {
-				return nil, nil, false, false
-			}
-			return scratch[:0], key[i+2:], true, true
 		default:
 			return nil, nil, false, false
 		}
@@ -460,12 +465,11 @@ func nextComponent(scratch, key []byte) (comp, rest []byte, isNull, ok bool) {
 	return nil, nil, false, false
 }
 
-// appendEscapedComponent appends one encoded component to a composite key,
-// escaping 0x00 as 0x00 0xFF and terminating the component with 0x00 0x00.
-// The escaping keeps the concatenation order-preserving and unambiguous: a
-// terminator can never be confused with an escaped NUL, and a component that
-// is a prefix of another sorts first.
+// appendEscapedComponent appends one non-NULL encoded component to a composite
+// key: leading 0x01 tag (sorting after 0x00 NULL), payload with 0x00 escaped
+// as 0x00 0xFF, and 0x00 0x00 terminator.
 func appendEscapedComponent(dst, part []byte) []byte {
+	dst = append(dst, 0x01)
 	for _, b := range part {
 		if b == 0x00 {
 			dst = append(dst, 0x00, 0xFF)

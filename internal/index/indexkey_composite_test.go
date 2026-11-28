@@ -113,11 +113,11 @@ func TestCompositePrefixBounds(t *testing.T) {
 		t.Fatalf("encode: %v", err)
 	}
 	lo, hi := CompositePrefixBounds(lead)
-	if !bytes.Equal(lo, []byte{'a', 0x00, 0x00}) {
-		t.Fatalf("lo = %X, want 61 00 00", lo)
+	if !bytes.Equal(lo, []byte{0x01, 'a', 0x00, 0x00}) {
+		t.Fatalf("lo = %X, want 01 61 00 00", lo)
 	}
-	if !bytes.Equal(hi, []byte{'a', 0x00, 0x01}) {
-		t.Fatalf("hi = %X, want 61 00 01", hi)
+	if !bytes.Equal(hi, []byte{0x01, 'a', 0x00, 0x01}) {
+		t.Fatalf("hi = %X, want 01 61 00 01", hi)
 	}
 
 	metas := []KeyMeta{text, text}

@@ -23,7 +23,7 @@ const (
 	// build cannot interpret the new type's catalog entries), so files written by
 	// an incompatible build are refused at open instead of failing mid-query on
 	// a stale image.
-	FileVersion = 12
+	FileVersion = 13
 
 	// ReservedPageCount is the total number of reserved system pages: the Page 0
 	// header, then the five system catalog pages (sys_tables, sys_columns,

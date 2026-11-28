@@ -72,8 +72,8 @@ func TestEncodeCompositeIndexKey_NullOrdering(t *testing.T) {
 	// string and any non-empty value, and a leading column still dominates.
 	tuples := [][]any{
 		{"", ""},
-		{"a", ""},
 		{"a", nil},
+		{"a", ""},
 		{"a", "b"},
 		{"b", nil},
 	}

@@ -298,8 +298,10 @@ func (sp *SlottedPage) Get(index uint16) ([]byte, error) {
 	return sp.data[slot.Offset : slot.Offset+slot.Length], nil
 }
 
-// Insert appends a new row payload to the page, writing the payload backward from the free space pointer
-// and creating a new slot directory entry.
+// Insert appends a new row payload to the page, writing the payload backward from
+// the free space pointer. It appends at SlotCount() to keep RowIDs stable; only
+// when the slot directory itself cannot grow further on a heap page does it
+// reclaim a deleted slot so delete-heavy pages never brick.
 func (sp *SlottedPage) Insert(payload []byte) (uint16, error) {
 	payloadLen := len(payload)
 	if payloadLen > MaxRowSize {
@@ -313,14 +315,29 @@ func (sp *SlottedPage) Insert(payload []byte) (uint16, error) {
 				return 0, err
 			}
 		}
-		if sp.FreeSpace() < requiredSpace {
+	}
+
+	slotIndex := sp.SlotCount()
+	reuseSlot := false
+	if sp.FreeSpace() < requiredSpace {
+		// Fall back to reclaiming a dead slot on heap pages when the slot
+		// directory cannot grow further.
+		if sp.PageType() == PageTypeHeap && sp.FreeSpace() >= uint16(payloadLen) {
+			for i := range slotIndex {
+				s := sp.getSlot(i)
+				if s.Offset == 0 && s.Length == 0 {
+					slotIndex = i
+					reuseSlot = true
+					break
+				}
+			}
+		}
+		if !reuseSlot {
 			return 0, ErrPageFull
 		}
 	}
 
-	slotIndex := sp.SlotCount()
 	newFreePtr := sp.FreeSpacePointer() - uint16(payloadLen)
-
 	copy(sp.data[newFreePtr:newFreePtr+uint16(payloadLen)], payload)
 
 	sp.putSlot(slotIndex, Slot{
@@ -328,7 +345,9 @@ func (sp *SlottedPage) Insert(payload []byte) (uint16, error) {
 		Length: uint16(payloadLen),
 	})
 
-	sp.SetSlotCount(slotIndex + 1)
+	if !reuseSlot {
+		sp.SetSlotCount(slotIndex + 1)
+	}
 	sp.SetFreeSpacePointer(newFreePtr)
 
 	return slotIndex, nil
@@ -381,6 +400,10 @@ func (sp *SlottedPage) Update(index uint16, payload []byte) error {
 	if slot.Offset == 0 && slot.Length == 0 {
 		return ErrSlotDeleted
 	}
+	dirEnd := SlottedHeaderSize + int(sp.SlotCount())*SlotSize
+	if int(slot.Offset) < dirEnd || int(slot.Offset)+int(slot.Length) > PageSize {
+		return ErrCorruptedPage
+	}
 
 	payloadLen := len(payload)
 	if payloadLen > MaxRowSize {
@@ -398,10 +421,13 @@ func (sp *SlottedPage) Update(index uint16, payload []byte) error {
 	// Payload is expanding.
 	delta := uint16(payloadLen)
 	if sp.FreeSpace() < delta {
-		if sp.TotalFreeSpace() >= delta {
-			if err := sp.Compact(); err != nil {
-				return err
-			}
+		if sp.TotalFreeSpace()+slot.Length < delta {
+			return ErrPageFull
+		}
+		// Clear old slot so Compact reclaims its bytes for the expanded payload.
+		sp.putSlot(index, Slot{Offset: 0, Length: 0})
+		if err := sp.Compact(); err != nil {
+			return err
 		}
 		if sp.FreeSpace() < delta {
 			return ErrPageFull
@@ -473,7 +499,7 @@ func (sp *SlottedPage) Compact() error {
 
 	for i := range slotCount {
 		slot := sp.getSlot(i)
-		if slot.Length == 0 || slot.Offset == 0 {
+		if slot.Offset == 0 && slot.Length == 0 {
 			// Keep deleted slot marker
 			offset := SlottedHeaderSize + int(i)*SlotSize
 			binary.LittleEndian.PutUint16(tempBuf[offset:offset+2], 0)
