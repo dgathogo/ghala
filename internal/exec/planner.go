@@ -365,9 +365,12 @@ func canPushOuterFilter(side string) bool {
 }
 
 // refsOnlyOuter reports whether every column reference in pred names an outer
-// column of a join whose outer side is outerWidth columns wide. A predicate with
-// no references (a constant) qualifies vacuously.
+// column of a join whose outer side is outerWidth columns wide. Predicates that
+// inspect the whole tuple (such as `text.search`) cannot be pushed below a join.
 func refsOnlyOuter(pred prql.Expr, outerWidth int) bool {
+	if exprHasTextSearch(pred) {
+		return false
+	}
 	only := true
 	collectRefs(pred, func(idx int) {
 		if idx < 0 || idx >= outerWidth {
@@ -375,6 +378,16 @@ func refsOnlyOuter(pred prql.Expr, outerWidth int) bool {
 		}
 	})
 	return only
+}
+
+func exprHasTextSearch(e prql.Expr) bool {
+	found := false
+	walkCalls(e, func(c *prql.Call) {
+		if c.Func == "text.search" || c.Func == "std.text.search" {
+			found = true
+		}
+	})
+	return found
 }
 
 // takeBounds evaluates a take transform's bounds into a limit and offset. A
@@ -559,28 +572,56 @@ func indexableConjunct(
 	if bin.Op == token.TokenOr {
 		return textSearchDisjunction(source, bin, view, params)
 	}
-	ref, ok := bin.Left.(*prql.ColumnRef)
+	ref, op, rhs, ok := extractIndexComparison(bin)
 	if !ok {
 		return nil, 0, false
 	}
-	if bin.Op == token.TokenTilde {
-		return textIndexConjunct(source, ref, bin.Right, view, params)
+	if op == token.TokenTilde {
+		return textIndexConjunct(source, ref, rhs, view, params)
+	}
+	switch op {
+	case token.TokenEq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+	default:
+		return nil, 0, false
 	}
 	idxMeta, found := FindMatchingIndex(view, ref.Name)
 	if !found {
 		return nil, 0, false
 	}
-	targetVal, err := Eval(bin.Right, &EvalContext{Params: params})
-	if err != nil {
+	targetVal, err := Eval(rhs, &EvalContext{Params: params})
+	if err != nil || targetVal == nil {
 		return nil, 0, false
 	}
 	score := 1
-	if bin.Op == token.TokenEq {
+	if op == token.TokenEq {
 		score = 0
 	}
-	op := NewIndexScanOperator(source, idxMeta.Name, ref, bin.Op, targetVal, view)
-	op.Project = project
-	return op, score, true
+	scanOp := NewIndexScanOperator(source, idxMeta.Name, ref, op, targetVal, view)
+	scanOp.Project = project
+	return scanOp, score, true
+}
+
+// extractIndexComparison normalizes `col op expr` and flipped `expr op col`
+// into (col, normalizedOp, expr).
+func extractIndexComparison(bin *prql.Binary) (*prql.ColumnRef, token.Type, prql.Expr, bool) {
+	if ref, ok := bin.Left.(*prql.ColumnRef); ok {
+		return ref, bin.Op, bin.Right, true
+	}
+	if ref, ok := bin.Right.(*prql.ColumnRef); ok {
+		switch bin.Op {
+		case token.TokenEq:
+			return ref, token.TokenEq, bin.Left, true
+		case token.TokenLt:
+			return ref, token.TokenGt, bin.Left, true
+		case token.TokenLte:
+			return ref, token.TokenGte, bin.Left, true
+		case token.TokenGt:
+			return ref, token.TokenLt, bin.Left, true
+		case token.TokenGte:
+			return ref, token.TokenLte, bin.Left, true
+		}
+	}
+	return nil, 0, nil, false
 }
 
 // textIndexConjunct recognizes a `col ~ "needle"` predicate whose column has a
@@ -803,6 +844,8 @@ func buildDeriveOperators(child Operator, assigns []prql.Assignment, params []an
 	frame := append([]string(nil), child.Schema()...)
 	var stages [][]prql.Assignment
 	cur := []prql.Assignment{}
+	written := make(map[int]struct{})
+	stageWidth := len(frame)
 	flush := func() {
 		if len(cur) == 0 {
 			return
@@ -823,11 +866,50 @@ func buildDeriveOperators(child Operator, assigns []prql.Assignment, params []an
 			}
 		}
 		cur = nil
+		clear(written)
+		stageWidth = len(frame)
+	}
+	targetPos := func(name string) int {
+		for i, col := range frame {
+			if strings.EqualFold(col, name) {
+				return i
+			}
+		}
+		for i, a := range cur {
+			if strings.EqualFold(a.Name, name) {
+				// Already appended earlier in this stage.
+				_ = i
+				return -2
+			}
+		}
+		return stageWidth
 	}
 	for _, a := range assigns {
-		if maxColumnRefIndex(a.Value) >= len(frame) && len(cur) > 0 {
-			flush()
+		if len(cur) > 0 {
+			needsFlush := false
+			collectRefs(a.Value, func(idx int) {
+				if idx >= len(frame) {
+					needsFlush = true
+				}
+				if _, hit := written[idx]; hit {
+					needsFlush = true
+				}
+			})
+			pos := targetPos(a.Name)
+			if pos == -2 {
+				needsFlush = true
+			} else if _, hit := written[pos]; hit {
+				needsFlush = true
+			}
+			if needsFlush {
+				flush()
+			}
 		}
+		pos := targetPos(a.Name)
+		if pos == stageWidth {
+			stageWidth++
+		}
+		written[pos] = struct{}{}
 		cur = append(cur, a)
 	}
 	flush()
@@ -863,50 +945,6 @@ func deriveStageProjections(schema []string, stage []prql.Assignment) ([]prql.Ex
 		names = append(names, a.Name)
 	}
 	return projections, names
-}
-
-// maxColumnRefIndex returns the highest column index referenced anywhere in
-// the expression, or -1 when the expression references no columns. Param and
-// EnumRef indices are parameter and member ordinals, not column positions.
-func maxColumnRefIndex(e prql.Expr) int {
-	switch ex := e.(type) {
-	case *prql.ColumnRef:
-		return ex.Index
-	case *prql.Unary:
-		return maxColumnRefIndex(ex.Expr)
-	case *prql.Binary:
-		return max(maxColumnRefIndex(ex.Left), maxColumnRefIndex(ex.Right))
-	case *prql.IsNull:
-		return maxColumnRefIndex(ex.Expr)
-	case *prql.Call:
-		m := -1
-		for _, arg := range ex.Args {
-			m = max(m, maxColumnRefIndex(arg.Value))
-		}
-		return m
-	case *prql.FString:
-		m := -1
-		for _, part := range ex.Parts {
-			m = max(m, maxColumnRefIndex(part.Expr))
-		}
-		return m
-	case *prql.Array:
-		m := -1
-		for _, item := range ex.Items {
-			m = max(m, maxColumnRefIndex(item))
-		}
-		return m
-	case *prql.Tuple:
-		m := -1
-		for _, f := range ex.Fields {
-			m = max(m, maxColumnRefIndex(f.Value))
-		}
-		return m
-	case *prql.Range:
-		return max(maxColumnRefIndex(ex.Start), maxColumnRefIndex(ex.End))
-	default:
-		return -1
-	}
 }
 
 // frameCol is one position of the pipeline frame during projection analysis: the

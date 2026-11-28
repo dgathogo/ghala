@@ -167,17 +167,17 @@ func (op *IndexScanOperator) reset() {
 // predicate. It is the single re-verification the tree and scan paths share, so
 // both return identical results even when key encoding collapses distinct
 // values.
-func (op *IndexScanOperator) matches(val any) bool {
+func (op *IndexScanOperator) matches(val any) (bool, error) {
 	if op.TextPrefix != nil {
 		s, ok := val.(string)
-		return ok && strings.HasPrefix(s, *op.TextPrefix)
+		return ok && strings.HasPrefix(s, *op.TextPrefix), nil
 	}
 	matched, err := evalBinary(op.Op, val, op.TargetVal)
 	if err != nil {
-		return false
+		return false, err
 	}
 	b, ok := matched.(bool)
-	return ok && b
+	return ok && b, nil
 }
 
 // resolveMeta computes the column metadata that types key encoding, walking the
@@ -507,7 +507,11 @@ func (op *IndexScanOperator) nextFromEntries(ctx context.Context) (*Tuple, error
 		if verr != nil {
 			continue
 		}
-		if op.matches(val) {
+		ok, merr := op.matches(val)
+		if merr != nil {
+			return nil, merr
+		}
+		if ok {
 			return &op.tuple, nil
 		}
 	}
@@ -574,7 +578,11 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		if verr != nil {
 			continue
 		}
-		if op.matches(val) {
+		ok, merr := op.matches(val)
+		if merr != nil {
+			return nil, merr
+		}
+		if ok {
 			return &op.tuple, nil
 		}
 	}
@@ -602,7 +610,11 @@ func (op *IndexScanOperator) nextFromScan(ctx context.Context) (*Tuple, error) {
 		if verr != nil {
 			continue
 		}
-		if op.matches(val) {
+		ok, merr := op.matches(val)
+		if merr != nil {
+			return nil, merr
+		}
+		if ok {
 			return &op.tuple, nil
 		}
 	}

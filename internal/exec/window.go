@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
@@ -31,6 +32,7 @@ type WindowOperator struct {
 	Params      []any
 
 	specs  []windowSpec
+	outPos []int // target output column index per assignment (replaces existing or appends)
 	schema []string
 	rows   []*Tuple
 	parts  [][]int // partitions: row indices in input order
@@ -59,8 +61,22 @@ func NewWindowOperator(
 		return nil, err
 	}
 	schema := append([]string(nil), child.Schema()...)
-	for _, a := range assigns {
-		schema = append(schema, a.Name)
+	outPos := make([]int, len(assigns))
+	for i, a := range assigns {
+		pos := -1
+		for j, col := range schema {
+			if strings.EqualFold(col, a.Name) {
+				pos = j
+				break
+			}
+		}
+		if pos >= 0 {
+			schema[pos] = a.Name
+			outPos[i] = pos
+		} else {
+			outPos[i] = len(schema)
+			schema = append(schema, a.Name)
+		}
 	}
 	return &WindowOperator{
 		Child:       child,
@@ -70,6 +86,7 @@ func NewWindowOperator(
 		Frame:       frame,
 		Params:      params,
 		specs:       specs,
+		outPos:      outPos,
 		schema:      schema,
 	}, nil
 }
@@ -397,25 +414,48 @@ func (op *WindowOperator) frameIndices(part []int, pos int, evalCtx *EvalContext
 		return part[lo : hi+1], nil
 
 	case prql.FrameRange:
-		cur, err := op.orderValue(part[pos], evalCtx)
+		cur, curNull, err := op.orderValue(part[pos], evalCtx)
 		if err != nil {
 			return nil, err
 		}
-		loVal := math.Inf(-1)
-		if f.Start != nil {
-			loVal = cur + *f.Start
+		if curNull {
+			var out []int
+			for _, rowIdx := range part {
+				_, isNull, err := op.orderValue(rowIdx, evalCtx)
+				if err != nil {
+					return nil, err
+				}
+				if isNull {
+					out = append(out, rowIdx)
+				}
+			}
+			return out, nil
 		}
+		desc := len(op.Order) == 1 && op.Order[0].Desc
+		loVal := math.Inf(-1)
 		hiVal := math.Inf(1)
-		if f.End != nil {
-			hiVal = cur + *f.End
+		if desc {
+			if f.Start != nil {
+				hiVal = cur - *f.Start
+			}
+			if f.End != nil {
+				loVal = cur - *f.End
+			}
+		} else {
+			if f.Start != nil {
+				loVal = cur + *f.Start
+			}
+			if f.End != nil {
+				hiVal = cur + *f.End
+			}
 		}
 		var out []int
 		for _, rowIdx := range part {
-			v, err := op.orderValue(rowIdx, evalCtx)
+			v, isNull, err := op.orderValue(rowIdx, evalCtx)
 			if err != nil {
 				return nil, err
 			}
-			if v >= loVal && v <= hiVal {
+			if !isNull && v >= loVal && v <= hiVal {
 				out = append(out, rowIdx)
 			}
 		}
@@ -427,23 +467,36 @@ func (op *WindowOperator) frameIndices(part []int, pos int, evalCtx *EvalContext
 }
 
 // orderValue evaluates the single order field for a row as a float, for range
-// frame arithmetic.
-func (op *WindowOperator) orderValue(rowIdx int, evalCtx *EvalContext) (float64, error) {
+// frame arithmetic. NULL returns isNull=true.
+func (op *WindowOperator) orderValue(rowIdx int, evalCtx *EvalContext) (float64, bool, error) {
 	if len(op.Order) != 1 {
-		return 0, fmt.Errorf("range frame requires exactly one order field, got %d", len(op.Order))
+		return 0, false, fmt.Errorf("range frame requires exactly one order field, got %d", len(op.Order))
 	}
 	evalCtx.Tuple = op.rows[rowIdx]
 	v, err := Eval(op.Order[0].Expr, evalCtx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
+	}
+	if v == nil {
+		return 0, true, nil
 	}
 	switch n := v.(type) {
 	case int64:
-		return float64(n), nil
+		return float64(n), false, nil
+	case int:
+		return float64(n), false, nil
+	case int32:
+		return float64(n), false, nil
 	case float64:
-		return n, nil
+		return n, false, nil
+	case float32:
+		return float64(n), false, nil
+	case encoding.Date:
+		return float64(n.Days), false, nil
+	case encoding.TimestampTZ:
+		return float64(n.Nanos), false, nil
 	default:
-		return 0, fmt.Errorf("range frame requires a numeric order value, got %T", v)
+		return 0, false, fmt.Errorf("range frame requires a numeric order value, got %T", v)
 	}
 }
 
@@ -470,10 +523,10 @@ func (op *WindowOperator) Next(ctx context.Context) (*Tuple, error) {
 		return nil, io.EOF
 	}
 	row := op.rows[op.cursor]
-	vals := make([]any, 0, len(row.Values)+len(op.specs))
-	vals = append(vals, row.Values...)
-	for i := range op.specs {
-		vals = append(vals, op.cols[i][op.cursor])
+	vals := make([]any, len(op.schema))
+	copy(vals, row.Values)
+	for i, pos := range op.outPos {
+		vals[pos] = op.cols[i][op.cursor]
 	}
 	op.cursor++
 	return &Tuple{Values: vals}, nil
