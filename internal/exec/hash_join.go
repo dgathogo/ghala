@@ -73,10 +73,10 @@ type HashJoinOperator struct {
 	preserveBuild bool
 	preserveProbe bool
 
-	// buckets maps a join key to the indices of the build tuples carrying it. A
-	// NULL-keyed build row is stored in buildRows (so a left, right, or full
-	// join can emit it) but never bucketed, since a NULL key never matches.
-	buckets map[string][]int
+	// table is a flat chained hash table mapping encoded join keys to build-row
+	// indices. A NULL-keyed build row is stored in buildRows (so a left, right,
+	// or full join can emit it) but never chained, since a NULL key never matches.
+	table joinHashTable
 
 	// buildRows holds one header per cached build row and buildFlat is their flat
 	// backing store — row i occupies buildFlat[i*width:(i+1)*width] — so the cache
@@ -88,8 +88,8 @@ type HashJoinOperator struct {
 	matchedBuild []bool
 
 	currentProbe        *Tuple
-	currentBucket       []int
-	bucketCursor        int
+	probeHash           uint64
+	chainIdx            int32
 	matchedCurrentProbe bool
 
 	// probeRows is the explain-analyze counter: one increment per probe-side row.
@@ -209,21 +209,21 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	op.keyCtx = EvalContext{Params: op.Params}
 	op.buildRows = op.buildRows[:0]
 	op.buildFlat = op.buildFlat[:0]
-	op.buckets = make(map[string][]int)
 	op.currentProbe = nil
-	op.currentBucket = nil
-	op.bucketCursor = 0
+	op.probeHash = 0
+	op.chainIdx = -1
 	op.matchedCurrentProbe = false
 	op.emittingUnmatchedBuild = false
 	op.unmatchedCursor = 0
 	op.probeRows = 0
 
-	var keyBuf []byte
 	build := op.buildSide()
 	// A leaf scan's exact row count sizes the flat cache up front so it never
 	// grows; otherwise it grows by append.
 	width := len(build.Schema())
+	expectedRows := 0
 	if n, ok := exactRowCount(build); ok && n > 0 {
+		expectedRows = n
 		if cap(op.buildRows) < n {
 			op.buildRows = make([]Tuple, 0, n)
 		}
@@ -231,6 +231,7 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 			op.buildFlat = make([]any, 0, n*width)
 		}
 	}
+	op.table.reset(expectedRows)
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
@@ -242,19 +243,16 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		idx := len(op.buildRows)
 		op.buildRows = append(op.buildRows, Tuple{RowID: tuple.RowID})
 		op.buildFlat = append(op.buildFlat, tuple.Values...)
-		keyBuf, ok, kerr := op.appendJoinKeys(keyBuf[:0], tuple, !op.buildIsOuter)
+		keyBuf, ok, kerr := op.appendJoinKeys(op.keyBuf[:0], tuple, !op.buildIsOuter)
 		if kerr != nil {
 			return kerr
 		}
-		if !ok {
-			continue
-		}
-		key := string(keyBuf)
-		op.buckets[key] = append(op.buckets[key], idx)
+		op.keyBuf = keyBuf
+		op.table.record(keyBuf, ok)
 	}
+	op.table.build()
 	// Point each header at its slice of the finished buffer; done after the drain
 	// because appending may have moved it.
 	for i := range op.buildRows {
@@ -309,25 +307,28 @@ func (op *HashJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			op.currentProbe = probeTup
 			op.probeRows++
 			op.matchedCurrentProbe = false
-			op.bucketCursor = 0
 			key, ok, kerr := op.appendJoinKeys(op.keyBuf[:0], op.currentProbe, op.buildIsOuter)
 			if kerr != nil {
 				return nil, kerr
 			}
 			op.keyBuf = key
 			if !ok {
-				op.currentBucket = nil
+				op.chainIdx = -1
 			} else {
-				op.currentBucket = op.buckets[string(key)]
+				op.probeHash = hashJoinKey(key)
+				op.chainIdx = op.table.first(op.probeHash)
 			}
 		}
 
-		for op.bucketCursor < len(op.currentBucket) {
+		for op.chainIdx >= 0 {
 			if err := CheckContext(ctx); err != nil {
 				return nil, err
 			}
-			i := op.currentBucket[op.bucketCursor]
-			op.bucketCursor++
+			i := int(op.chainIdx)
+			op.chainIdx = op.table.next[i]
+			if !op.table.matches(i, op.probeHash, op.keyBuf) {
+				continue
+			}
 			combined := op.combinePair(op.currentProbe, &op.buildRows[i])
 			if op.residual != nil {
 				op.evalCtx.Tuple = combined
@@ -454,9 +455,10 @@ func (op *HashJoinOperator) Close() error {
 	clear(op.buildFlat)
 	op.buildFlat = op.buildFlat[:0]
 	op.matchedBuild = op.matchedBuild[:0]
-	op.buckets = nil
+	op.table.reset(0)
 	op.currentProbe = nil
-	op.currentBucket = nil
+	op.probeHash = 0
+	op.chainIdx = -1
 	op.keyBuf = op.keyBuf[:0]
 	clear(op.evalBuf)
 	op.evalBuf = op.evalBuf[:0]
