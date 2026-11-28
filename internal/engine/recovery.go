@@ -105,6 +105,9 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		}
 		cat = loadedCat
 		provider = newSharedTableProvider(cat)
+		if updatedCount, cerr := fm.PageCount(); cerr == nil {
+			filePageCount = uint32(updatedCount)
+		}
 	}
 
 	walPath := targetPath + ".wal"
@@ -146,6 +149,9 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		}
 		cat = loadedCat
 		provider = newSharedTableProvider(cat)
+		if updatedCount, cerr := fm.PageCount(); cerr == nil {
+			filePageCount = uint32(updatedCount)
+		}
 	}
 
 	// Restore user tables whether or not the log held frames: the catalog in
@@ -162,10 +168,13 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 	durableWatermark := h0.NextUserPageID
 	dirtySrc := &engineDirtySource{cat: cat, provider: provider, pool: pool}
 	cp, err := wal.NewCheckpointer(w, fm, dirtySrc, &h0)
-	if err == nil {
-		cp.SetRetentionSource(dirtySrc)
-		checkpointer = cp
+	if err != nil {
+		_ = w.Close()
+		_ = fm.Close()
+		return nil, fmt.Errorf("init checkpointer: %w", err)
 	}
+	cp.SetRetentionSource(dirtySrc)
+	checkpointer = cp
 	headerRef = &h0
 
 	// Clean recovery: capture the replayed state in the base file, then clear

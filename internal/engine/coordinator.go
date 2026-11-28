@@ -372,7 +372,11 @@ func explainAnalyzeOperator(
 	provider table.Provider,
 	params []any,
 ) (exec.Operator, error) {
-	text, err := exec.ExplainAnalyze(ctx, p, provider, params)
+	sessions := newSessionSetIfNeeded(p)
+	if sessions != nil {
+		defer sessions.Close()
+	}
+	text, err := exec.ExplainAnalyzeWithSessions(ctx, p, provider, params, sessions)
 	if err != nil {
 		return nil, err
 	}

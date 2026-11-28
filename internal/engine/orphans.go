@@ -169,6 +169,9 @@ func (db *Database) sweepOrphans() {
 			db.metrics.RecordError()
 			continue
 		}
+		if db.pool != nil {
+			_ = db.pool.DeletePage(page.ID(id))
+		}
 		db.orphans.Release(id)
 		swept++
 	}

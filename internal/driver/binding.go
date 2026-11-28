@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -42,6 +43,12 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 			return err
 		}
 		nv.Value = v
+		if v == nil {
+			return nil
+		}
+		if _, stillValuer := v.(driver.Valuer); !stillValuer {
+			return c.CheckNamedValue(nv)
+		}
 		return nil
 	}
 
@@ -110,8 +117,14 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 	case int8:
 		nv.Value = int64(v)
 	case uint:
+		if uint64(v) > math.MaxInt64 {
+			return fmt.Errorf("uint parameter %d overflows int64", v)
+		}
 		nv.Value = int64(v)
 	case uint64:
+		if v > math.MaxInt64 {
+			return fmt.Errorf("uint64 parameter %d overflows int64", v)
+		}
 		nv.Value = int64(v)
 	case uint32:
 		nv.Value = int64(v)

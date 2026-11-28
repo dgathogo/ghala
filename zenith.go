@@ -69,6 +69,29 @@ var (
 
 	// ErrUnsupportedAdminStmt indicates an unrecognized admin statement kind.
 	ErrUnsupportedAdminStmt = engine.ErrUnsupportedAdminStmt
+
+	// ErrDatabaseBusy indicates a writer waited longer than BusyTimeout for
+	// the write lock or exclusive gate.
+	ErrDatabaseBusy = engine.ErrDatabaseBusy
+
+	// ErrRowsInvalidated indicates a row stream was invalidated by its
+	// transaction ending or starting a new statement.
+	ErrRowsInvalidated = engine.ErrRowsInvalidated
+
+	// ErrSavepointNotFound indicates a rollback/release of an unknown savepoint.
+	ErrSavepointNotFound = engine.ErrSavepointNotFound
+
+	// ErrSavepointExists indicates a duplicate savepoint name in the same tx.
+	ErrSavepointExists = engine.ErrSavepointExists
+
+	// ErrImportSource indicates an invalid or unreadable import source.
+	ErrImportSource = engine.ErrImportSource
+
+	// ErrBackupUnsupported indicates backup is not supported for this database.
+	ErrBackupUnsupported = engine.ErrBackupUnsupported
+
+	// ErrInvalidBackupPath indicates an invalid backup destination path.
+	ErrInvalidBackupPath = engine.ErrInvalidBackupPath
 )
 
 // Open opens a Zenith database handle via database/sql.

@@ -143,10 +143,22 @@ func instrument(op Operator, prof *profiler) (Operator, *analyzeNode) {
 func ExplainAnalyze(
 	ctx context.Context, p *prql.Pipeline, provider table.Provider, params []any,
 ) (string, error) {
+	return ExplainAnalyzeWithSessions(ctx, p, provider, params, nil)
+}
+
+// ExplainAnalyzeWithSessions executes p with an optional SessionSet (for
+// self-joins and re-reading set operations) and formats the measured plan.
+func ExplainAnalyzeWithSessions(
+	ctx context.Context,
+	p *prql.Pipeline,
+	provider table.Provider,
+	params []any,
+	sessions *table.SessionSet,
+) (string, error) {
 	if p == nil {
 		return "", errors.New("nil pipeline")
 	}
-	plan, err := BuildPlan(p, provider, params)
+	plan, err := BuildPlanWithSessions(p, provider, params, sessions)
 	if err != nil {
 		return "", err
 	}
@@ -155,6 +167,7 @@ func ExplainAnalyze(
 	root, tree := instrument(plan, prof)
 
 	if err := root.Init(ctx); err != nil {
+		_ = root.Close()
 		return "", err
 	}
 	for {
