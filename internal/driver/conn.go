@@ -11,11 +11,12 @@ import (
 )
 
 func checkContext(ctx context.Context) error {
-	if ctx == nil {
+	done := ctx.Done()
+	if done == nil {
 		return nil
 	}
 	select {
-	case <-ctx.Done():
+	case <-done:
 		return ctx.Err()
 	default:
 		return nil

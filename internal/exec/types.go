@@ -119,10 +119,9 @@ type BatchOperator interface {
 	NextBatch(ctx context.Context) (*Batch, error)
 }
 
+// CheckContext reports ctx's cancellation error without blocking. Callers must
+// pass a non-nil context.
 func CheckContext(ctx context.Context) error {
-	if ctx == nil {
-		return nil
-	}
 	// A context whose Done channel is nil is never canceled, so skip the select
 	// (which the runtime compiles to a non-blocking receive) on the hot path.
 	done := ctx.Done()
