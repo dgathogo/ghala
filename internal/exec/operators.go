@@ -261,11 +261,12 @@ func (op *ProjectOperator) Schema() []string {
 
 // SortOperator sorts child tuples based on one or more ordering criteria.
 type SortOperator struct {
-	Child  Operator
-	Fields []prql.SortField
-	Params []any
-	tuples []*Tuple
-	cursor int
+	Child   Operator
+	Fields  []prql.SortField
+	Params  []any
+	MaxRows int
+	tuples  []*Tuple
+	cursor  int
 }
 
 // NewSortOperator creates a SortOperator wrapping child.
@@ -286,6 +287,10 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	op.tuples = op.tuples[:0]
 	op.cursor = 0
 
+	limit := op.MaxRows
+	if limit <= 0 {
+		limit = DefaultOperatorRowLimit
+	}
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
@@ -296,6 +301,9 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		}
 		if err != nil {
 			return err
+		}
+		if len(op.tuples) >= limit {
+			return ErrOperatorMemoryLimit
 		}
 		op.tuples = append(op.tuples, tuple.Clone())
 	}

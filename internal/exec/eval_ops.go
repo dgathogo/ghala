@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -384,7 +385,7 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		if !lok || !rok {
 			return nil, fmt.Errorf("cannot apply '~=' to %T and %T", left, right)
 		}
-		re, err := regexp.Compile(rs)
+		re, err := compileCachedRegex(rs)
 		if err != nil {
 			return nil, fmt.Errorf("invalid regex %q: %w", rs, err)
 		}
@@ -444,6 +445,33 @@ func familyOf(v any) valueFamily {
 // be in the same type family.
 func sameValueFamily(a, b any) bool {
 	return familyOf(a) == familyOf(b)
+}
+
+// compileCachedRegex compiles and caches regex patterns up to a bounded size
+// so per-row `~=` evaluations do not recompile the same pattern on every row.
+var regexCache = struct {
+	mu      sync.RWMutex
+	entries map[string]*regexp.Regexp
+}{entries: make(map[string]*regexp.Regexp)}
+
+func compileCachedRegex(pattern string) (*regexp.Regexp, error) {
+	regexCache.mu.RLock()
+	re, ok := regexCache.entries[pattern]
+	regexCache.mu.RUnlock()
+	if ok {
+		return re, nil
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	regexCache.mu.Lock()
+	if len(regexCache.entries) >= 256 {
+		clear(regexCache.entries)
+	}
+	regexCache.entries[pattern] = compiled
+	regexCache.mu.Unlock()
+	return compiled, nil
 }
 
 // isNullValue reports whether v is SQL NULL: a nil value or a null composite.

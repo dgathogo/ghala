@@ -186,10 +186,18 @@ func (c *planCache) put(
 	if existing, exists := c.entries[key]; exists && reflect.DeepEqual(existing.params, params) {
 		return
 	}
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= planCacheBound {
+	if _, exists := c.entries[key]; !exists {
+		// Purge stale-epoch entries first so DDL never leaves dead plans pinned.
 		for k := range c.entries {
-			delete(c.entries, k)
-			break
+			if k.epoch < epoch {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= planCacheBound {
+			for k := range c.entries {
+				delete(c.entries, k)
+				break
+			}
 		}
 	}
 	var clonedParams []any

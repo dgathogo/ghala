@@ -185,15 +185,19 @@ func (ws *Workspace) Savepoint() WorkspaceSavepoint {
 // replaying the mutations made since, in reverse. It is O(mutations since the
 // savepoint), not O(staged state).
 func (ws *Workspace) RollbackTo(sp WorkspaceSavepoint) {
+	if sp.undoLen >= len(ws.undo) {
+		return
+	}
+	touched := make(map[*tableWorkspace]struct{})
 	for i := len(ws.undo) - 1; i >= sp.undoLen; i-- {
+		if tw := ws.undo[i].tw; tw != nil {
+			touched[tw] = struct{}{}
+		}
 		ws.undo[i].revert(ws)
 	}
 	ws.undo = ws.undo[:sp.undoLen]
 
-	// The unique-key and primary-key indexes and the identity counter are
-	// derived state; rebuild them from the restored staged rows rather than
-	// tracking them in the undo log.
-	for _, tw := range ws.tables {
+	for tw := range touched {
 		_ = tw.rebuildDerivedState() // restoring known-valid state from savepoint
 	}
 }
@@ -651,7 +655,7 @@ func (tw *tableWorkspace) rebuildDerivedState() error {
 	if err := tw.rebuildAutoIncrement(); err != nil {
 		return err
 	}
-	if tw.pkCommitted != nil {
+	if tw.pkKeys != nil || tw.pkCommitted != nil {
 		return tw.rebuildPKKeys()
 	}
 	return nil

@@ -15,7 +15,7 @@ type joinHashTable struct {
 
 	hashes   []uint64
 	keyArena []byte
-	keyOff   []int32
+	keyOff   []int64
 	keyLen   []int32
 	nonNull  int
 }
@@ -34,7 +34,7 @@ func (ht *joinHashTable) reset(expectedRows int) {
 			ht.hashes = make([]uint64, 0, expectedRows)
 		}
 		if cap(ht.keyOff) < expectedRows {
-			ht.keyOff = make([]int32, 0, expectedRows)
+			ht.keyOff = make([]int64, 0, expectedRows)
 		}
 		if cap(ht.keyLen) < expectedRows {
 			ht.keyLen = make([]int32, 0, expectedRows)
@@ -52,7 +52,7 @@ func (ht *joinHashTable) record(key []byte, valid bool) {
 		ht.keyLen = append(ht.keyLen, -1)
 		return
 	}
-	off := int32(len(ht.keyArena))
+	off := int64(len(ht.keyArena))
 	ht.keyArena = append(ht.keyArena, key...)
 	ht.hashes = append(ht.hashes, hashJoinKey(key))
 	ht.keyOff = append(ht.keyOff, off)

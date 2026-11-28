@@ -153,6 +153,7 @@ func (op *IndexScanOperator) reset() {
 		op.iter = nil
 	}
 	op.rowIDs = op.rowIDs[:0]
+	clear(op.entries)
 	op.entries = op.entries[:0]
 	op.cursor = 0
 	op.probes = 0

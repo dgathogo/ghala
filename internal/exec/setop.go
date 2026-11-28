@@ -13,9 +13,10 @@ import (
 // followed by every row of the right. The two sides must already share a schema
 // (the planner aligns them for `append by:name`).
 type AppendOperator struct {
-	Left    Operator
-	Right   Operator
-	onRight bool
+	Left        Operator
+	Right       Operator
+	onRight     bool
+	rightInited bool
 }
 
 // NewAppendOperator creates an AppendOperator.
@@ -28,10 +29,8 @@ func (op *AppendOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.onRight = false
-	if err := op.Left.Init(ctx); err != nil {
-		return err
-	}
-	return op.Right.Init(ctx)
+	op.rightInited = false
+	return op.Left.Init(ctx)
 }
 
 func (op *AppendOperator) Next(ctx context.Context) (*Tuple, error) {
@@ -44,13 +43,21 @@ func (op *AppendOperator) Next(ctx context.Context) (*Tuple, error) {
 			return tup, err
 		}
 		op.onRight = true
+		if err := op.Right.Init(ctx); err != nil {
+			return nil, err
+		}
+		op.rightInited = true
 	}
 	return op.Right.Next(ctx)
 }
 
 func (op *AppendOperator) Close() error {
 	_ = op.Left.Close()
-	return op.Right.Close()
+	if op.rightInited {
+		op.rightInited = false
+		return op.Right.Close()
+	}
+	return nil
 }
 
 func (op *AppendOperator) Schema() []string {

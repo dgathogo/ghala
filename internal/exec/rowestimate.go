@@ -47,13 +47,21 @@ func estimateRows(op Operator) (int, bool) {
 			return 0, false
 		}
 		return o.table.RowCount(), true
+	case *TextSearchOperator:
+		if o.table == nil {
+			return 0, false
+		}
+		return o.table.RowCount(), true
 	case *LimitOperator:
 		rows, ok := estimateRows(o.Child)
 		if !ok {
 			return 0, false
 		}
+		avail := max(0, rows-int(o.Offset))
 		if o.Limit >= 0 {
-			rows = min(rows, int(o.Offset+o.Limit))
+			rows = min(avail, int(o.Limit))
+		} else {
+			rows = avail
 		}
 		return rows, true
 	case *FilterOperator:
@@ -69,6 +77,9 @@ func estimateRows(op Operator) (int, bool) {
 	case *WindowOperator:
 		return estimateRows(o.Child)
 	case *HashAggregateOperator:
+		if len(o.Keys) == 0 {
+			return 1, true
+		}
 		// At most one output row per input row.
 		return estimateRows(o.Child)
 	case *SetOpOperator:
