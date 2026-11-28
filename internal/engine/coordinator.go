@@ -908,6 +908,11 @@ func (db *Database) executeSingleStmt(
 			defer release()
 			var applied []table.AppliedTable
 			db.mu.Lock()
+			if db.closed {
+				db.mu.Unlock()
+				err = ErrDatabaseClosed
+				return
+			}
 			applied, aerr := ws.Apply()
 			if aerr != nil {
 				rerr := revertApplied(db, applied)
@@ -925,19 +930,19 @@ func (db *Database) executeSingleStmt(
 					return
 				}
 			}
-			db.mu.Unlock()
-
-			// A statement that framed no page changed nothing: skip the commit
-			// mark and its barrier, matching SQLite's no-op detection.
+			// Keep db.mu held across writeCommitMark so Close cannot tear down
+			// walWriter between frameApplied and the commit mark.
 			if db.walWriter != nil && framed {
 				var cerr error
 				markLSN, cerr = writeCommitMark(db.walWriter, txID)
 				if cerr != nil {
 					rerr := revertApplied(db, applied)
+					db.mu.Unlock()
 					err = errors.Join(cerr, rerr)
 					return
 				}
 			}
+			db.mu.Unlock()
 		}()
 		if err != nil {
 			if errors.Is(err, exec.ErrConstraintViolation) {

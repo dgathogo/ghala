@@ -1213,3 +1213,28 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 		t.Fatalf("expected only row 2 from Tx B to remain, got rows with ids: %v", ids)
 	}
 }
+
+// Contract: closing a sql.DB releases the underlying engine.Database so
+// :memory: state is freed and file locks are released for subsequent opens.
+func TestDriver_CloseReleasesDatabaseAndMemoryState(t *testing.T) {
+	db1, err := sql.Open("zenith", ":memory:")
+	if err != nil {
+		t.Fatalf("open 1: %v", err)
+	}
+	if _, err := db1.Exec("create table mem_leak_check { id = int }"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if err := db1.Close(); err != nil {
+		t.Fatalf("close 1: %v", err)
+	}
+
+	db2, err := sql.Open("zenith", ":memory:")
+	if err != nil {
+		t.Fatalf("open 2: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	// If db1 leaked its refcount, mem_leak_check would still exist in :memory:.
+	if _, err := db2.Exec("create table mem_leak_check { id = int }"); err != nil {
+		t.Fatalf("recreate table after Close failed (refcount leaked): %v", err)
+	}
+}

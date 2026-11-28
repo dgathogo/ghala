@@ -356,15 +356,33 @@ func (db *Database) Acquire() {
 }
 
 // Release decrements the active connection count and closes the database if 0.
+// Holding registryMu across closeLocked ensures a concurrent GetOrCreate cannot
+// observe a closing instance or race with the file lock being released.
 func (db *Database) Release() error {
-	if db.connCount.Add(-1) <= 0 {
-		return db.Close()
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if db.connCount.Add(-1) > 0 {
+		return nil
 	}
-	return nil
+	err := db.closeLocked()
+	if registry[db.path] == db {
+		delete(registry, db.path)
+	}
+	return err
 }
 
 // Close closes all database resources, WAL writer, checkpointer, and file manager.
 func (db *Database) Close() error {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	err := db.closeLocked()
+	if registry[db.path] == db {
+		delete(registry, db.path)
+	}
+	return err
+}
+
+func (db *Database) closeLocked() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -436,10 +454,6 @@ func (db *Database) Close() error {
 	if db.fm != nil {
 		_ = db.fm.Close()
 	}
-
-	registryMu.Lock()
-	delete(registry, db.path)
-	registryMu.Unlock()
 
 	return nil
 }

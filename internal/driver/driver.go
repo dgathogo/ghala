@@ -30,5 +30,10 @@ func (d *Driver) Open(name string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	return &Conn{session: db.NewSession()}, nil
+	sess := db.NewSession()
+	// GetOrCreateWithOptions acquired a reference and NewSession acquired one
+	// for the session; release the opener's reference so Conn.Close drops the
+	// count to zero when the last connection closes.
+	_ = db.Release()
+	return &Conn{session: sess}, nil
 }
