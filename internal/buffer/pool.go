@@ -24,6 +24,10 @@ var (
 
 	// ErrPageResident indicates a page ID is already cached in the pool.
 	ErrPageResident = errors.New("buffer: page is already resident in the pool")
+
+	// ErrPagePinned indicates an operation cannot proceed because the frame
+	// currently has active pins.
+	ErrPagePinned = errors.New("buffer: page is currently pinned")
 )
 
 // Observer receives buffer pool lifecycle events. It is the pool's entire
@@ -170,6 +174,23 @@ func (p *Pool) MarkClean(ids []page.ID) {
 	for _, id := range ids {
 		if fid, ok := p.pageTable[id]; ok {
 			p.frames[fid].SetDirty(false)
+		}
+	}
+}
+
+// MarkCleanUpTo clears the dirty flag on the named resident frames whose LSN
+// is at most maxLSN. Frames re-dirtied after the checkpoint snapshot (with a
+// higher LSN or unstamped LSN 0) stay dirty so they are never silently evicted.
+func (p *Pool) MarkCleanUpTo(ids []page.ID, maxLSN uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, id := range ids {
+		if fid, ok := p.pageTable[id]; ok {
+			f := p.frames[fid]
+			if f.LSN() != 0 && f.LSN() <= maxLSN {
+				f.SetDirty(false)
+			}
 		}
 	}
 }
@@ -380,12 +401,15 @@ func (p *Pool) DeletePage(id page.ID) error {
 	if !ok {
 		return ErrPageNotInPool
 	}
+	f := p.frames[fid]
+	if f.IsPinned() {
+		return ErrPagePinned
+	}
 	if err := p.replacer.Remove(fid); err != nil {
 		return err
 	}
 	delete(p.pageTable, id)
 
-	f := p.frames[fid]
 	f.Reset()
 	p.freeFrames = append(p.freeFrames, fid)
 	return nil
@@ -501,6 +525,8 @@ func (p *Pool) flushFrame(f *Frame) error {
 	if !f.IsDirty() {
 		return nil
 	}
+	f.RLock()
+	defer f.RUnlock()
 	if p.durableLSN != nil {
 		// Two refusals guard the write-ahead invariant. First, a dirty frame
 		// whose LSN was never stamped (LSN 0) is a mutation whose WAL frame

@@ -81,11 +81,11 @@ func (r *Replacer) Grow(n int) {
 // eviction attempt. Registering an already-tracked frame returns
 // ErrFrameRegistered.
 func (r *Replacer) Register(id FrameID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if id < 0 || int(id) >= len(r.states) {
 		return ErrInvalidFrame
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.tracked[id] {
 		return ErrFrameRegistered
 	}
@@ -95,28 +95,30 @@ func (r *Replacer) Register(id FrameID) error {
 	return nil
 }
 
-// Pin increments the pin count of a frame, making it ineligible for eviction.
+// Pin increments the pin count of a frame, making it ineligible for eviction
+// and marking it recently referenced for the clock-sweep policy.
 func (r *Replacer) Pin(id FrameID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if id < 0 || int(id) >= len(r.states) {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.tracked[id] {
 		return
 	}
 	r.states[id].pinned++
+	r.states[id].referenced = true
 }
 
 // Unpin decrements the pin count of a frame, restoring eviction eligibility
 // when the count reaches zero. Unpinning a frame that is not pinned returns
 // ErrNotPinned.
 func (r *Replacer) Unpin(id FrameID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if id < 0 || int(id) >= len(r.states) {
 		return ErrInvalidFrame
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.tracked[id] {
 		return ErrInvalidFrame
 	}
@@ -187,11 +189,11 @@ func (r *Replacer) EvictWhere(ok func(FrameID) bool) (FrameID, error) {
 // and must no longer be considered for eviction. Removing a frame the replacer
 // does not track returns ErrInvalidFrame.
 func (r *Replacer) Remove(id FrameID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if id < 0 || int(id) >= len(r.states) {
 		return ErrInvalidFrame
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.tracked[id] {
 		return ErrInvalidFrame
 	}

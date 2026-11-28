@@ -1,21 +1,38 @@
 package buffer
 
-import "github.com/dgathogo/zenithdb/internal/page"
+import (
+	"sync"
+
+	"github.com/dgathogo/zenithdb/internal/page"
+)
 
 // Frame is a single in-memory page slot in the buffer pool. It owns a fixed
 // page-sized byte buffer together with the metadata needed to manage it: the
 // page ID it currently caches, a pin count, a dirty flag, and the log sequence
 // number of the last change to its data.
 //
-// A frame is not safe for concurrent use on its own; the buffer pool
-// serializes access to frames through its own lock.
+// The buffer pool serializes frame metadata under its own lock; callers that
+// access frame bytes concurrently use the frame's RWMutex latch.
 type Frame struct {
+	latch    sync.RWMutex
 	data     [page.PageSize]byte
 	pageID   page.ID
 	pinCount int
 	dirty    bool
 	lsn      uint32
 }
+
+// RLock acquires a shared read latch on the frame's data.
+func (f *Frame) RLock() { f.latch.RLock() }
+
+// RUnlock releases a shared read latch on the frame's data.
+func (f *Frame) RUnlock() { f.latch.RUnlock() }
+
+// Lock acquires an exclusive write latch on the frame's data.
+func (f *Frame) Lock() { f.latch.Lock() }
+
+// Unlock releases an exclusive write latch on the frame's data.
+func (f *Frame) Unlock() { f.latch.Unlock() }
 
 // NewFrame allocates a zeroed, unpinned, clean frame.
 func NewFrame() *Frame {
