@@ -967,6 +967,12 @@ func (db *Database) executeSingleStmt(
 	case *prql.AdminStmt:
 		switch s.Kind {
 		case "checkpoint":
+			// Hold the shared reader gate across checkpoint (lock order:
+			// gate -> db.mu) so it never overlaps an in-flight apply/commit/
+			// revert burst, while still allowing non-blocking rejection when a
+			// transaction is merely staging.
+			releaseGate := db.gate.acquireRead()
+			defer releaseGate()
 			db.mu.Lock()
 			defer db.mu.Unlock()
 			return 0, db.forcedCheckpoint()
@@ -994,6 +1000,12 @@ func (db *Database) executeSingleStmt(
 			return 0, db.backupTo(dest)
 
 		case "flush":
+			// Hold the shared reader gate across flush (lock order: gate ->
+			// db.mu) so flush never syncs WAL frames or flushes pages belonging
+			// to an uncommitted apply burst, while still permitting flush while
+			// another transaction is only staging in its workspace.
+			releaseGate := db.gate.acquireRead()
+			defer releaseGate()
 			db.mu.Lock()
 			defer db.mu.Unlock()
 			// Make the WAL durable first: the tripwire admits only pages whose
