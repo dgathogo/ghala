@@ -415,7 +415,14 @@ func (db *Database) queryReturning(
 		return nil, false, nil
 	}
 
-	lowered, err := prql.NewCompiler().Lower(stmts[0], typemap.NewSchemaProvider(db.provider, db.cat))
+	var lowered prql.Statement
+	if activeTx == nil || *activeTx == nil {
+		release := db.gate.acquireRead()
+		lowered, err = prql.NewCompiler().Lower(stmts[0], typemap.NewSchemaProvider(db.provider, db.cat))
+		release()
+	} else {
+		lowered, err = prql.NewCompiler().Lower(stmts[0], typemap.NewSchemaProvider(db.provider, db.cat))
+	}
 	if err != nil {
 		return nil, true, err
 	}
@@ -501,7 +508,14 @@ func (db *Database) ExecStatements(
 		if err := exec.CheckContext(ctx); err != nil {
 			return 0, 0, err
 		}
-		l, err := compiler.Lower(stmt, schema)
+		var l prql.Statement
+		if activeTx == nil || *activeTx == nil {
+			release := db.gate.acquireRead()
+			l, err = compiler.Lower(stmt, schema)
+			release()
+		} else {
+			l, err = compiler.Lower(stmt, schema)
+		}
 		if err != nil {
 			return 0, 0, err
 		}

@@ -309,40 +309,44 @@ func (c *Catalog) AddTable(name string, rootPageID uint32, cols []ColumnDef) (*T
 	return tbl, err
 }
 
-// GetTableByName performs an allocation-free lookup for a table by name.
+// GetTableByName looks up a table by name and returns a copy of its schema so
+// callers cannot race with concurrent DDL mutating c.tables.
 func (c *Catalog) GetTableByName(name string) (*TableSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	arenaLen := int64(len(c.arena))
 	for i := range c.tables {
-		tbl := &c.tables[i]
+		tbl := c.tables[i]
 		end := int64(tbl.NameOffset) + int64(tbl.NameLen)
 		if end > arenaLen {
 			continue
 		}
 		tName := c.arena[tbl.NameOffset:end]
 		if stringMatches(tName, name) {
-			return tbl, true
+			return &tbl, true
 		}
 	}
 	return nil, false
 }
 
-// GetTableByID performs an allocation-free lookup for a table by ID.
+// GetTableByID looks up a table by ID and returns a copy of its schema so
+// callers cannot race with concurrent DDL mutating c.tables.
 func (c *Catalog) GetTableByID(id uint32) (*TableSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	for i := range c.tables {
 		if c.tables[i].TableID == id {
-			return &c.tables[i], true
+			tbl := c.tables[i]
+			return &tbl, true
 		}
 	}
 	return nil, false
 }
 
-// GetColumnsByTableID returns the slice of columns for the specified table ID.
+// GetColumnsByTableID returns a copy of the column slice for the specified
+// table ID so callers cannot race with concurrent DDL shifting c.columns.
 func (c *Catalog) GetColumnsByTableID(tableID uint32) ([]ColumnSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -351,7 +355,9 @@ func (c *Catalog) GetColumnsByTableID(tableID uint32) ([]ColumnSchema, bool) {
 		tbl := &c.tables[i]
 		if tbl.TableID == tableID {
 			end := tbl.ColumnStart + tbl.ColumnCount
-			return c.columns[tbl.ColumnStart:end], true
+			out := make([]ColumnSchema, tbl.ColumnCount)
+			copy(out, c.columns[tbl.ColumnStart:end])
+			return out, true
 		}
 	}
 	return nil, false
