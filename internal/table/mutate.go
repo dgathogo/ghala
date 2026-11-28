@@ -414,6 +414,7 @@ func insertRowsLocked(
 	rows [][]any,
 	cat *catalog.Catalog,
 ) ([]page.RowID, []page.ID, []RowUndo, error) {
+	var batchUnique map[string]map[string]struct{}
 	for _, r := range rows {
 		for _, idx := range tbl.indexes {
 			if !idx.IsUnique || idx.IsText {
@@ -430,6 +431,23 @@ func insertRowsLocked(
 			if !ok {
 				continue
 			}
+			if batchUnique == nil {
+				batchUnique = make(map[string]map[string]struct{})
+			}
+			seenKeys := batchUnique[idx.Name]
+			if seenKeys == nil {
+				seenKeys = make(map[string]struct{}, len(rows))
+				batchUnique[idx.Name] = seenKeys
+			}
+			kStr := string(key)
+			if _, dup := seenKeys[kStr]; dup {
+				return nil, nil, nil, fmt.Errorf(
+					"%w: duplicate value for unique index %q",
+					ErrConstraintViolation,
+					idx.Name,
+				)
+			}
+			seenKeys[kStr] = struct{}{}
 			ids, err := tree.LookupAll(key)
 			if err != nil {
 				return nil, nil, nil, err
@@ -792,6 +810,7 @@ func updateRowsLocked(
 			}
 			if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
 				if err := tree.DeleteEntry(info.oldKey, pu.rowID); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
 					return touched, undo, err
 				}
 			}
@@ -838,11 +857,13 @@ func updateRowsLocked(
 			}
 			for _, k := range pair.oldKeys {
 				if err := tree.Delete(k); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
 					return touched, undo, err
 				}
 			}
 			for _, k := range pair.newKeys {
 				if err := tree.Insert(k, pu.rowID); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
 					return touched, undo, err
 				}
 			}

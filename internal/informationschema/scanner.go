@@ -26,8 +26,10 @@ type Scanner struct {
 	// collector is attached and the view renders no rows.
 	metrics *telemetry.Collector
 
-	// Cache for information schema views to reduce allocations
+	// Cache for information schema views to reduce allocations; invalidated
+	// whenever the catalog epoch advances.
 	mu              sync.RWMutex
+	cachedEpoch     uint64
 	tablesCache     *table.Table
 	columnsCache    *table.Table
 	attributesCache *table.Table
@@ -282,80 +284,48 @@ func (p *Scanner) buildTelemetryTable() *table.Table {
 	return table.NewVirtualTable(schema, rows)
 }
 
-func (p *Scanner) getTablesView() *table.Table {
+func (p *Scanner) cachedView(slot **table.Table, build func() *table.Table) *table.Table {
+	var epoch uint64
+	if p.cat != nil {
+		epoch = p.cat.Epoch()
+	}
 	p.mu.RLock()
-	cached := p.tablesCache
-	p.mu.RUnlock()
-
-	if cached != nil {
+	if p.cachedEpoch == epoch && *slot != nil {
+		cached := *slot
+		p.mu.RUnlock()
 		return cached
 	}
+	p.mu.RUnlock()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// Double-check after acquiring write lock
-	if p.tablesCache != nil {
-		return p.tablesCache
+	if p.cachedEpoch != epoch {
+		p.tablesCache = nil
+		p.columnsCache = nil
+		p.attributesCache = nil
+		p.enumsCache = nil
+		p.cachedEpoch = epoch
 	}
-	p.tablesCache = p.buildTablesTable()
-	return p.tablesCache
+	if *slot == nil {
+		*slot = build()
+	}
+	return *slot
+}
+
+func (p *Scanner) getTablesView() *table.Table {
+	return p.cachedView(&p.tablesCache, p.buildTablesTable)
 }
 
 func (p *Scanner) getColumnsView() *table.Table {
-	p.mu.RLock()
-	cached := p.columnsCache
-	p.mu.RUnlock()
-
-	if cached != nil {
-		return cached
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// Double-check after acquiring write lock
-	if p.columnsCache != nil {
-		return p.columnsCache
-	}
-	p.columnsCache = p.buildColumnsTable()
-	return p.columnsCache
+	return p.cachedView(&p.columnsCache, p.buildColumnsTable)
 }
 
 func (p *Scanner) getAttributesView() *table.Table {
-	p.mu.RLock()
-	cached := p.attributesCache
-	p.mu.RUnlock()
-
-	if cached != nil {
-		return cached
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// Double-check after acquiring write lock
-	if p.attributesCache != nil {
-		return p.attributesCache
-	}
-	p.attributesCache = p.buildAttributesTable()
-	return p.attributesCache
+	return p.cachedView(&p.attributesCache, p.buildAttributesTable)
 }
 
 func (p *Scanner) getEnumsView() *table.Table {
-	p.mu.RLock()
-	cached := p.enumsCache
-	p.mu.RUnlock()
-
-	if cached != nil {
-		return cached
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// Double-check after acquiring write lock
-	if p.enumsCache != nil {
-		return p.enumsCache
-	}
-	p.enumsCache = p.buildEnumsTable()
-	return p.enumsCache
+	return p.cachedView(&p.enumsCache, p.buildEnumsTable)
 }
 
 func (p *Scanner) getTelemetryView() *table.Table {

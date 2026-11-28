@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/exec"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -91,7 +94,7 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 				if err != nil {
 					return 0, err
 				}
-				resulting[colIdx] = convertedVal
+				resulting[colIdx] = mergeCompositeForUpdate(resulting[colIdx], convertedVal)
 				cellUpdates = append(
 					cellUpdates,
 					table.CellUpdate{RowID: tup.RowID, ColIdx: colIdx, NewVal: convertedVal},
@@ -111,4 +114,27 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 		return 0, err
 	}
 	return updated, nil
+}
+
+// mergeCompositeForUpdate overlays a partial composite update onto an existing
+// composite record so CHECK constraints and RETURNING see the merged fields.
+func mergeCompositeForUpdate(existing, updated any) any {
+	patch, ok := updated.(*composite.Record)
+	if !ok || patch == nil {
+		return updated
+	}
+	base, ok := existing.(*composite.Record)
+	if !ok || base == nil {
+		return updated
+	}
+	merged := &composite.Record{
+		TypeID:     base.TypeID,
+		Fields:     make(map[catalog.FieldID]any, len(base.Fields)+len(patch.Fields)),
+		FieldNames: make(map[string]catalog.FieldID, len(base.FieldNames)+len(patch.FieldNames)),
+	}
+	maps.Copy(merged.Fields, base.Fields)
+	maps.Copy(merged.FieldNames, base.FieldNames)
+	maps.Copy(merged.Fields, patch.Fields)
+	maps.Copy(merged.FieldNames, patch.FieldNames)
+	return merged
 }
