@@ -449,6 +449,9 @@ func nextComponent(scratch, key []byte) (comp, rest []byte, isNull, ok bool) {
 		case 0x00:
 			return scratch, key[i+2:], false, true
 		case 0x01:
+			if i != 0 {
+				return nil, nil, false, false
+			}
 			return scratch[:0], key[i+2:], true, true
 		default:
 			return nil, nil, false, false

@@ -333,6 +333,10 @@ func FixedTypeSize(t TypeID) (int, bool) {
 		return UUIDSize, true
 	case TypeTimestampTZ:
 		return TimestampTZSize, true
+	case TypeDate:
+		return DateSize, true
+	case TypeTime:
+		return TimeOfDaySize, true
 	case TypeEnum:
 		return EnumSize, true
 	default:

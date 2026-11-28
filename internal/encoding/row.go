@@ -84,6 +84,9 @@ func encodedRowSize(schema RowSchema, values []any) int {
 	parentBytes := (schema.ParentCount + 7) / 8
 	size := 4 + leafBytes + parentBytes
 	for i, v := range values {
+		if i >= len(schema.Columns) {
+			break
+		}
 		if v == nil {
 			continue
 		}

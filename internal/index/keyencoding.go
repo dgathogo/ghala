@@ -69,6 +69,9 @@ func EncodeInt64Key(val int64) uint64 {
 
 // EncodeInt64KeyBytes writes the 8-byte big-endian memcomparable int64 encoding into dst.
 func EncodeInt64KeyBytes(dst []byte, val int64) []byte {
+	if len(dst) < 8 {
+		dst = make([]byte, 8)
+	}
 	binary.BigEndian.PutUint64(dst[:8], EncodeInt64Key(val))
 	return dst
 }
