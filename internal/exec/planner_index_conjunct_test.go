@@ -184,3 +184,48 @@ func TestPlanner_IndexPushdown_SecondFilterTransformUnaffected(t *testing.T) {
 		t.Fatalf("rows = %d, want 0 (id 2 is inactive)", len(rows))
 	}
 }
+
+// Contract (R1.4): index-scan filter hoisting must stop at pipeline barriers
+// (take, derive, select, right/full join, etc.) whose semantics change row
+// membership or column bindings.
+func TestPlanner_IndexPushdown_DoesNotCrossBarriers(t *testing.T) {
+	t.Run("take", func(t *testing.T) {
+		cat := newIndexConjunctProvider(t)
+		// Only rows 1 and 2 survive `take 2`; filtering `id == 4` afterwards
+		// must yield 0 rows rather than hoisting the filter below `take 2`.
+		plan := mustPlan(t, `from users | take 2 | filter id == 4`, cat, nil, nil)
+		if findIndexScan(plan) != nil {
+			t.Fatal("filter after take was hoisted into an index scan")
+		}
+		rows := drainPlan(t, plan)
+		if len(rows) != 0 {
+			t.Fatalf("rows = %d, want 0", len(rows))
+		}
+	})
+
+	t.Run("derive_rebinds_indexed_column", func(t *testing.T) {
+		cat := newIndexConjunctProvider(t)
+		// Base ids are 1..4; after `id = id + 10`, row 1 has id == 11.
+		plan := mustPlan(t, `from users | derive { id = id + 10 } | filter id == 11`, cat, nil, nil)
+		if findIndexScan(plan) != nil {
+			t.Fatal("filter after derive was hoisted into an index scan")
+		}
+		rows := drainPlan(t, plan)
+		if len(rows) != 1 || rows[0].Values[0] != int64(11) {
+			t.Fatalf("rows = %v, want 1 row with id=11", rows)
+		}
+	})
+
+	t.Run("select_aliases_indexed_column", func(t *testing.T) {
+		cat := newIndexConjunctProvider(t)
+		// `id = age` binds output column `id` to base `age` (Alice has age 30).
+		plan := mustPlan(t, `from users | select { id = age } | filter id == 30`, cat, nil, nil)
+		if findIndexScan(plan) != nil {
+			t.Fatal("filter after select was hoisted into an index scan")
+		}
+		rows := drainPlan(t, plan)
+		if len(rows) != 1 || rows[0].Values[0] != int64(30) {
+			t.Fatalf("rows = %v, want 1 row with id=30", rows)
+		}
+	})
+}

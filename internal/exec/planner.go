@@ -61,7 +61,10 @@ func BuildPlanWithSessions(
 		currentOp = scan
 	}
 
-	// Rules-based optimization: check for index scan candidates in filter.
+	// Rules-based optimization: check for index scan candidates in leading filters.
+	// Stop at any barrier that changes row membership or frame bindings (take,
+	// derive, select, join, group, aggregate, window, setop); only filters and
+	// sorts commute safely with pushing a base-table predicate to the scan.
 	var indexOp Operator
 	matchedFilterIdx := -1
 	var residualPred prql.Expr
@@ -72,7 +75,10 @@ func BuildPlanWithSessions(
 		}
 		ft, ok := transform.(*prql.Filter)
 		if !ok {
-			continue
+			if _, isSort := transform.(*prql.Sort); isSort {
+				continue
+			}
+			break
 		}
 		pushed, residual, found, err := matchIndexConjunct(
 			p.Source, ft.Predicate, view, params, projections.base,
