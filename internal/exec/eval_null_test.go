@@ -84,9 +84,9 @@ func TestNullComparison_SQLSemantics(t *testing.T) {
 		t.Errorf("not unknown = %v (err %v), want unknown", got, err)
 	}
 
-	// Arithmetic still rejects a NULL operand.
-	if _, err := evalBinary(token.TokenPlus, nil, int64(1)); err == nil {
-		t.Error("math with a NULL operand must error")
+	// Arithmetic propagates NULL (SQL three-valued semantics).
+	if got, err := evalBinary(token.TokenPlus, nil, int64(1)); err != nil || got != nil {
+		t.Errorf("NULL + 1 = (%v, %v), want (nil, nil)", got, err)
 	}
 
 	// Sort ordering keeps NULLs first.

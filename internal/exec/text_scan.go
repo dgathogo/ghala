@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -112,14 +113,23 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 		}
 	}
 
+	ordered := make([]page.RowID, 0, len(candidates))
 	for id := range candidates {
+		ordered = append(ordered, id)
+	}
+	slices.Sort(ordered)
+
+	for _, id := range ordered {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
 		op.candidatesDecoded++
 		row, rerr := op.bound.RowAt(id)
 		if rerr != nil {
-			continue // stale entry; DML maintenance keeps these in sync
+			if errors.Is(rerr, page.ErrSlotDeleted) || errors.Is(rerr, page.ErrInvalidSlotIndex) {
+				continue // stale entry; DML maintenance keeps these in sync
+			}
+			return rerr
 		}
 		tup := &Tuple{RowID: id, Values: row}
 		if op.verify(tup) {

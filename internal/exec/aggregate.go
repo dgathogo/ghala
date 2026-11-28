@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -489,15 +490,22 @@ func appendGroupKey(b []byte, v any) []byte {
 	case int32:
 		return appendKeyUint64(append(b, 'i'), uint64(val))
 	case float64:
+		if math.IsNaN(val) {
+			return appendKeyUint64(append(b, 'f'), math.Float64bits(math.NaN()))
+		}
 		if key, ok := integralKey(val); ok {
 			return appendKeyUint64(append(b, 'i'), uint64(key))
 		}
 		return appendKeyUint64(append(b, 'f'), math.Float64bits(val))
 	case float32:
-		if key, ok := integralKey(float64(val)); ok {
+		f := float64(val)
+		if math.IsNaN(f) {
+			return appendKeyUint64(append(b, 'f'), math.Float64bits(math.NaN()))
+		}
+		if key, ok := integralKey(f); ok {
 			return appendKeyUint64(append(b, 'i'), uint64(key))
 		}
-		return appendKeyUint64(append(b, 'f'), math.Float64bits(float64(val)))
+		return appendKeyUint64(append(b, 'f'), math.Float64bits(f))
 	case string:
 		b = appendKeyUint64(append(b, 's'), uint64(len(val)))
 		return append(b, val...)
@@ -515,9 +523,26 @@ func appendGroupKey(b []byte, v any) []byte {
 	case encoding.TimestampTZ:
 		return appendKeyUint64(append(b, 't'), uint64(val.Nanos))
 	case encoding.Date:
-		return appendKeyUint64(append(b, 'd'), uint64(uint32(val.Days)))
+		return appendKeyUint64(append(b, 't'), uint64(val.ToTime().UnixNano()))
 	case encoding.TimeOfDay:
 		return appendKeyUint64(append(b, 'T'), uint64(val.Nanos))
+	case time.Time:
+		return appendKeyUint64(append(b, 't'), uint64(val.UTC().UnixNano()))
+	case []any:
+		b = appendKeyUint64(append(b, 'A'), uint64(len(val)))
+		for _, item := range val {
+			b = appendGroupKey(b, item)
+		}
+		return b
+	case *TupleValue:
+		if val == nil {
+			return append(b, 'n')
+		}
+		b = appendKeyUint64(append(b, 'P'), uint64(len(val.Fields)))
+		for _, item := range val.Fields {
+			b = appendGroupKey(b, item.Value)
+		}
+		return b
 	case *composite.Record:
 		return appendCompositeKey(b, val)
 	default:
@@ -526,7 +551,7 @@ func appendGroupKey(b []byte, v any) []byte {
 }
 
 // appendCompositeKey encodes a composite value by its type and its fields in
-// FieldID order, so the encoding is independent of map iteration order.
+// FieldID order, prefixed by field count so multi-column keys cannot collide.
 func appendCompositeKey(b []byte, rec *composite.Record) []byte {
 	b = append(b, 'c')
 	if rec == nil || rec.Null {
@@ -538,6 +563,7 @@ func appendCompositeKey(b []byte, rec *composite.Record) []byte {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	b = appendKeyUint64(b, uint64(len(ids)))
 	for _, id := range ids {
 		b = appendKeyUint64(b, uint64(id))
 		b = appendGroupKey(b, rec.Fields[id])

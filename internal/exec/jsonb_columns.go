@@ -43,6 +43,16 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 			return
 		}
 		markJSONB(o.table.ColumnMeta(), out)
+	case *TextScanOperator:
+		if o.table == nil {
+			return
+		}
+		markJSONB(o.table.ColumnMeta(), out)
+	case *TextSearchOperator:
+		if o.table == nil {
+			return
+		}
+		markJSONB(o.table.ColumnMeta(), out)
 	case *ProjectOperator:
 		if o.Child == nil {
 			return
@@ -52,6 +62,10 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 		nameToPos := jsonbNamePositions(o.Child.Schema())
 		for i, expr := range o.Projections {
 			if ref, ok := expr.(*prql.ColumnRef); ok {
+				if ref.Index >= 0 && childSet[ref.Index] {
+					out[i] = true
+					continue
+				}
 				if pos, found := nameToPos[ref.Name]; found && childSet[pos] {
 					out[i] = true
 				}
@@ -63,11 +77,44 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 		collectJSONBColumns(o.Child, out)
 	case *LimitOperator:
 		collectJSONBColumns(o.Child, out)
+	case *MaterializeOperator:
+		collectJSONBColumns(o.child, out)
+	case *WindowOperator:
+		collectJSONBColumns(o.Child, out)
+	case *GroupTakeOperator:
+		collectJSONBColumns(o.Child, out)
+	case *AppendOperator:
+		collectJSONBColumns(o.Left, out)
+	case *SetOpOperator:
+		collectJSONBColumns(o.Left, out)
+	case *HashJoinOperator:
+		collectJoinJSONBColumns(o.Outer, o.Inner, out)
+	case *NestedLoopJoinOperator:
+		collectJoinJSONBColumns(o.Outer, o.Inner, out)
+	case *IndexJoinOperator:
+		collectJoinJSONBColumns(o.Outer, o.Inner, out)
 	default:
 		if w, ok := op.(jsonbWrapper); ok {
 			if inner := w.UnwrapOperator(); inner != nil {
 				collectJSONBColumns(inner, out)
 			}
+		}
+	}
+}
+
+func collectJoinJSONBColumns(outer, inner Operator, out map[int]bool) {
+	if outer != nil {
+		collectJSONBColumns(outer, out)
+	}
+	if inner != nil {
+		innerSet := make(map[int]bool)
+		collectJSONBColumns(inner, innerSet)
+		offset := 0
+		if outer != nil {
+			offset = len(outer.Schema())
+		}
+		for pos := range innerSet {
+			out[offset+pos] = true
 		}
 	}
 }

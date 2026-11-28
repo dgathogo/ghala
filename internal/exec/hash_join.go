@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
@@ -687,6 +688,9 @@ func (op *HashJoinOperator) appendJoinKeys(b []byte, tup *Tuple, inner bool) ([]
 			return b, false, err
 		}
 		if isNullValue(v) {
+			return b, false, nil
+		}
+		if rec, isComp := v.(*composite.Record); isComp && compositeHasNull(rec) {
 			return b, false, nil
 		}
 		b = appendGroupKey(b, v)

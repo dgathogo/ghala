@@ -153,6 +153,9 @@ func resolveColumnRefAt(ref *prql.ColumnRef, tup *Tuple, offset int) (any, error
 func evalUnary(op token.Type, val any) (any, error) {
 	switch op {
 	case token.TokenMinus:
+		if isNullValue(val) {
+			return nil, nil
+		}
 		switch v := val.(type) {
 		case int64:
 			return -v, nil
@@ -228,12 +231,18 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		return left, nil
 	}
 
-	// Arrays and tuples support equality only.
+	// Arrays and tuples support equality only; NULL propagates per SQL 3VL.
 	if isContainer(left) || isContainer(right) {
 		switch op {
 		case token.TokenEq:
+			if isNullValue(left) || isNullValue(right) {
+				return nil, nil
+			}
 			return valuesEqual(left, right), nil
 		case token.TokenNeq:
+			if isNullValue(left) || isNullValue(right) {
+				return nil, nil
+			}
 			return !valuesEqual(left, right), nil
 		default:
 			return nil, fmt.Errorf(
@@ -281,7 +290,8 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		token.TokenLte,
 		token.TokenGt,
 		token.TokenGte,
-		token.TokenTilde:
+		token.TokenTilde,
+		token.TokenRegex:
 		if left == nil || right == nil {
 			return nil, nil
 		}
@@ -404,6 +414,7 @@ const (
 	familyBool
 	familyBytes
 	familyTemporal
+	familyTimeOfDay
 	familyEnum
 )
 
@@ -418,8 +429,10 @@ func familyOf(v any) valueFamily {
 		return familyBool
 	case []byte:
 		return familyBytes
-	case encoding.TimestampTZ, encoding.Date, encoding.TimeOfDay, time.Time:
+	case encoding.TimestampTZ, encoding.Date, time.Time:
 		return familyTemporal
+	case encoding.TimeOfDay:
+		return familyTimeOfDay
 	case encoding.EnumValue:
 		return familyEnum
 	default:
@@ -465,6 +478,9 @@ func evalMath(
 	fOp func(float64, float64) float64,
 	iOp func(int64, int64) int64,
 ) (any, error) {
+	if isNullValue(left) || isNullValue(right) {
+		return nil, nil
+	}
 	li, lok := toInt64(left)
 	ri, rok := toInt64(right)
 	if lok && rok {
@@ -595,8 +611,11 @@ func CompareValues(left, right any) int {
 	le, lok := left.(encoding.EnumValue)
 	re, rok := right.(encoding.EnumValue)
 	if lok && rok {
-		if le.TypeID != re.TypeID {
+		if le.TypeID < re.TypeID {
 			return -1
+		}
+		if le.TypeID > re.TypeID {
+			return 1
 		}
 		if le.Value < re.Value {
 			return -1

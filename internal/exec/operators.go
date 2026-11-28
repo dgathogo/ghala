@@ -263,6 +263,7 @@ func (op *ProjectOperator) Schema() []string {
 type SortOperator struct {
 	Child  Operator
 	Fields []prql.SortField
+	Params []any
 	tuples []*Tuple
 	cursor int
 }
@@ -313,7 +314,7 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	}
 	nf := len(op.Fields)
 	keys := make([]any, len(op.tuples)*nf)
-	evalCtx := &EvalContext{}
+	evalCtx := &EvalContext{Params: op.Params}
 	items := make([]sortedItem, len(op.tuples))
 	for idx, tup := range op.tuples {
 		if err := CheckContext(ctx); err != nil {
@@ -322,7 +323,10 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		evalCtx.Tuple = tup
 		off := idx * nf
 		for fIdx, sf := range op.Fields {
-			val, _ := Eval(sf.Expr, evalCtx)
+			val, err := Eval(sf.Expr, evalCtx)
+			if err != nil {
+				return err
+			}
 			keys[off+fIdx] = val
 		}
 		items[idx] = sortedItem{tuple: tup, keys: keys[off : off+nf]}

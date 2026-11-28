@@ -10,6 +10,7 @@ import (
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
+	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
 // EvalContext provides execution context for evaluating resolved IR expressions.
@@ -83,6 +84,21 @@ func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 		left, err := Eval(e.Left, ctx)
 		if err != nil {
 			return nil, err
+		}
+		switch e.Op {
+		case token.TokenCoalesce:
+			if !isNullValue(left) {
+				return left, nil
+			}
+			return Eval(e.Right, ctx)
+		case token.TokenAnd:
+			if lb, ok := left.(bool); ok && !lb {
+				return false, nil
+			}
+		case token.TokenOr:
+			if lb, ok := left.(bool); ok && lb {
+				return true, nil
+			}
 		}
 		right, err := Eval(e.Right, ctx)
 		if err != nil {

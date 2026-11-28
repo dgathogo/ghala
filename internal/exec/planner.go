@@ -151,7 +151,9 @@ func BuildPlanWithSessions(
 			if len(t.Fields) == 0 {
 				return nil, errors.New("sort transform requires at least one field")
 			}
-			currentOp = NewSortOperator(currentOp, t.Fields)
+			sortOp := NewSortOperator(currentOp, t.Fields)
+			sortOp.Params = params
+			currentOp = sortOp
 
 		case *prql.Take:
 			limit, offset, err := takeBounds(t, params)
