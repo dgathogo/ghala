@@ -1,7 +1,7 @@
 PipelineStmt
   Pipeline source="users"
   Columns
-    Column name=g type=unknown field_id=0
+    Column name=g type=text field_id=0
   Transforms
     Select
     Projection name=g

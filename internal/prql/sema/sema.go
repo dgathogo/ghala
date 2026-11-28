@@ -735,7 +735,16 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 					ErrInvalidArgument,
 				)
 			}
-			side = id.Name
+			normalized := strings.ToLower(id.Name)
+			switch normalized {
+			case "inner", "left", "right", "full":
+				side = normalized
+			default:
+				return nil, nil, fmt.Errorf(
+					"%w: unsupported join side %q (want inner, left, right, or full)",
+					ErrInvalidArgument, id.Name,
+				)
+			}
 		case a.Name != "":
 			return nil, nil, fmt.Errorf("%w: unknown join parameter %q", ErrInvalidArgument, a.Name)
 		case relArg == nil:
@@ -790,7 +799,7 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		thatCols:   inner,
 		thatOffset: len(s.columns),
 	}
-	on, err := onScope.resolveExpr(condArg.Value)
+	on, err := resolveJoinCondition(onScope, condArg.Value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -809,6 +818,38 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		Side:    side,
 		Columns: prefixed,
 	}, joined, nil
+}
+
+// resolveJoinCondition lowers a join's condition expression. A PRQL array of
+// conditions (`[==a, ==b]`) is lowered to their conjunction; non-boolean
+// conditions are rejected so callers never silently receive zero rows.
+func resolveJoinCondition(onScope *scope, cond ast.Expr) (ir.Expr, error) {
+	if arr, ok := cond.(*ast.ArrayExpr); ok {
+		if len(arr.Items) == 0 {
+			return nil, fmt.Errorf("%w: join condition list must not be empty", ErrInvalidArgument)
+		}
+		var combined ir.Expr
+		for _, item := range arr.Items {
+			part, err := resolveJoinCondition(onScope, item)
+			if err != nil {
+				return nil, err
+			}
+			if combined == nil {
+				combined = part
+				continue
+			}
+			combined = &ir.Binary{Op: token.TokenAnd, Left: combined, Right: part, Type: ir.TypeBool}
+		}
+		return combined, nil
+	}
+	on, err := onScope.resolveExpr(cond)
+	if err != nil {
+		return nil, err
+	}
+	if t := exprType(on); t != ir.TypeBool && t != ir.TypeUnknown {
+		return nil, fmt.Errorf("%w: join condition must be boolean, got %s", ErrInvalidArgument, t)
+	}
+	return on, nil
 }
 
 // resolveAggregate lowers `aggregate { … }`: each assignment is an aggregate

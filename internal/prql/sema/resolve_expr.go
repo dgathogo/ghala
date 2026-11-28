@@ -1,6 +1,7 @@
 package sema
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -433,13 +434,43 @@ func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
 	}
 	left, err := s.resolveColumn("this." + path)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrColumnNotFound) && !strings.Contains(path, ".") {
+			if matched, merr := resolveUniqueSuffix(s.thisCols, path); merr == nil {
+				left, err = matched, nil
+			} else if !errors.Is(merr, ErrColumnNotFound) {
+				return nil, merr
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	right, err := s.resolveColumn("that." + path)
 	if err != nil {
 		return nil, err
 	}
 	return &ir.Binary{Op: token.TokenEq, Left: left, Right: right, Type: ir.TypeBool}, nil
+}
+
+// resolveUniqueSuffix finds a single prefixed column `<prefix>.<name>` in cols
+// matching bare name, used when `==col` joins a 3rd+ table onto a column from
+// an earlier joined relation.
+func resolveUniqueSuffix(cols []ir.Column, name string) (ir.Expr, error) {
+	suffix := "." + name
+	matchIdx := -1
+	for i, c := range cols {
+		if len(c.Name) > len(suffix) && strings.EqualFold(c.Name[len(c.Name)-len(suffix):], suffix) {
+			if matchIdx >= 0 {
+				return nil, fmt.Errorf("%w: %q matches multiple joined columns", ErrAmbiguousColumn, name)
+			}
+			matchIdx = i
+		}
+	}
+	if matchIdx < 0 {
+		return nil, fmt.Errorf("%w: %q", ErrColumnNotFound, name)
+	}
+	c := cols[matchIdx]
+	return &ir.ColumnRef{Index: matchIdx, Name: c.Name, Type: c.Type}, nil
 }
 
 // resolveCase lowers a `case [ cond => value, ... ]` expression. The first
@@ -589,6 +620,9 @@ func (s *scope) resolveColumn(path string) (ir.Expr, error) {
 	}
 	if s.source != "" {
 		if rest, ok := strings.CutPrefix(path, s.source+"."); ok {
+			if len(s.sourceCols) > 0 {
+				return resolveInColumns(s.sourceCols, rest, path, 0)
+			}
 			return resolveInColumns(s.columns, rest, path, 0)
 		}
 	}
@@ -939,6 +973,18 @@ func exprType(e ir.Expr) ir.Type {
 		return ir.TypeRange
 	case *ir.RowRef:
 		return ir.TypeTuple
+	case *ir.EnumRef:
+		return ex.Type
+	case *ir.FString:
+		return ex.Type
+	case *ir.Case:
+		return ex.Type
+	case *ir.ExcludedRef:
+		return ex.Type
+	case *ir.Array:
+		return ex.Type
+	case *ir.Tuple:
+		return ex.Type
 	default:
 		return ir.TypeUnknown
 	}
