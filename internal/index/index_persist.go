@@ -54,13 +54,18 @@ func (t *Tree) Clear() error {
 // field so a reload can find the hierarchy; single-leaf trees keep it zero. It
 // is idempotent and deterministic, so it is safe to call before every encode.
 func (t *Tree) stampHeadLeaf() {
-	if len(t.parents) > 0 && len(t.pages) > 0 {
+	if len(t.pages) == 0 {
+		return
+	}
+	if len(t.parents) > 0 && (t.root != nil || t.parents[0].bp.Count() > 0) {
 		entry := t.parents[0].id
 		if t.root != nil {
 			entry = t.root.id
 		}
 		t.pages[0].bp.SetReserved(entry)
+		return
 	}
+	t.pages[0].bp.SetReserved(0)
 }
 
 // PageImage encodes the tree page with the given ID into dst (len >= PageSize),
@@ -206,8 +211,11 @@ func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 		}
 		covered = t.parents[i].firstLeaf + int(t.parents[i].bp.Count()) + 1
 	}
-	if covered != lastNonEmpty+1 {
-		return fmt.Errorf("index parents cover %d leaves, want %d", covered, lastNonEmpty+1)
+	if covered < lastNonEmpty+1 || covered > len(t.pages) {
+		return fmt.Errorf(
+			"index parents cover %d leaves, want in [%d, %d]",
+			covered, lastNonEmpty+1, len(t.pages),
+		)
 	}
 	return nil
 }

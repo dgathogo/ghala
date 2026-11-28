@@ -683,3 +683,96 @@ func TestIndexTree_LoadAcceptsHealthyInterior(t *testing.T) {
 		t.Fatalf("lookup returned %v, want the single row 101", ids)
 	}
 }
+
+// Contract: clearing a multi-leaf tree and flushing must produce a valid image
+// that LoadTree reloads cleanly with 0 entries.
+func TestIndexTree_ClearMultiLeafAndReload(t *testing.T) {
+	var nextID uint32 = 100
+	tree := newTestIndexTree(t, &nextID)
+	for i := range 600 {
+		k := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		if err := tree.Insert(k, page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if len(tree.parents) == 0 {
+		t.Fatal("fixture did not split into multiple leaves")
+	}
+	if err := tree.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	images := make(map[uint32][]byte)
+	if err := tree.Flush(func(id uint32, buf []byte) error {
+		cp := make([]byte, len(buf))
+		copy(cp, buf)
+		images[id] = cp
+		return nil
+	}); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	loaded, err := LoadTree(tree.HeadID(), func(id uint32, dst []byte) error {
+		copy(dst, images[id])
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoadTree after Clear failed: %v", err)
+	}
+	if loaded.Count() != 0 {
+		t.Fatalf("reloaded Count = %d, want 0", loaded.Count())
+	}
+}
+
+// Contract: deleting all keys from the trailing leaf of a multi-leaf tree and
+// flushing must still reload cleanly via LoadTree.
+func TestIndexTree_DeleteTrailingLeafAndReload(t *testing.T) {
+	var nextID uint32 = 100
+	tree := newTestIndexTree(t, &nextID)
+	const n = 600
+	for i := range n {
+		k := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		if err := tree.Insert(k, page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if len(tree.pages) < 2 {
+		t.Fatal("fixture did not split into multiple leaves")
+	}
+	// Delete every key residing in the last leaf.
+	lastLeaf := tree.pages[len(tree.pages)-1].bp
+	var toDelete [][]byte
+	for j := range int(lastLeaf.Count()) {
+		k, _, err := lastLeaf.GetLeaf(uint16(j))
+		if err != nil {
+			t.Fatalf("GetLeaf: %v", err)
+		}
+		toDelete = append(toDelete, append([]byte(nil), k...))
+	}
+	for _, k := range toDelete {
+		if err := tree.Delete(k); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+	}
+	if lastLeaf.Count() != 0 {
+		t.Fatalf("last leaf still has %d entries", lastLeaf.Count())
+	}
+
+	images := make(map[uint32][]byte)
+	if err := tree.Flush(func(id uint32, buf []byte) error {
+		cp := make([]byte, len(buf))
+		copy(cp, buf)
+		images[id] = cp
+		return nil
+	}); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	loaded, err := LoadTree(tree.HeadID(), func(id uint32, dst []byte) error {
+		copy(dst, images[id])
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoadTree after emptying trailing leaf failed: %v", err)
+	}
+	if loaded.Count() != n-len(toDelete) {
+		t.Fatalf("reloaded Count = %d, want %d", loaded.Count(), n-len(toDelete))
+	}
+}
