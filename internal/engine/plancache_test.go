@@ -27,7 +27,7 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 		t.Fatal("take on an empty cache returned ok")
 	}
 
-	c.put("q", 1, nil, a, nil)
+	c.put("q", 1, nil, a, nil, nil)
 	got, _, ok := c.take("q", 1, nil)
 	if !ok || got != exec.Operator(a) {
 		t.Fatalf("take after put = (%v, %v), want the cached plan", got, ok)
@@ -38,7 +38,7 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 	}
 
 	// A different epoch (DDL) and different parameters are misses.
-	c.put("q", 1, nil, a, nil)
+	c.put("q", 1, nil, a, nil, nil)
 	if _, _, ok := c.take("q", 2, nil); ok {
 		t.Fatal("take matched across an epoch change")
 	}
@@ -47,9 +47,9 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 	}
 
 	// A put for a key that already holds a plan keeps the incumbent.
-	c.put("q", 1, nil, a, nil)
+	c.put("q", 1, nil, a, nil, nil)
 	b := &fakeOp{id: 2}
-	c.put("q", 1, nil, b, nil)
+	c.put("q", 1, nil, b, nil, nil)
 	if got, _, _ := c.take("q", 1, nil); got != exec.Operator(a) {
 		t.Fatalf("surplus put displaced the incumbent: got %v, want the first plan", got)
 	}
@@ -58,12 +58,12 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 func TestPlanCache_BoundEvicts(t *testing.T) {
 	c := &planCache{entries: make(map[planCacheKey]*planEntry)}
 	for i := range planCacheBound {
-		c.put("q", uint64(i), nil, &fakeOp{id: i}, nil)
+		c.put("q", uint64(i), nil, &fakeOp{id: i}, nil, nil)
 	}
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache grew past its bound: %d", len(c.entries))
 	}
-	c.put("q", planCacheBound, nil, &fakeOp{id: planCacheBound}, nil)
+	c.put("q", planCacheBound, nil, &fakeOp{id: planCacheBound}, nil, nil)
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache exceeded its bound after eviction: %d", len(c.entries))
 	}
@@ -405,4 +405,60 @@ func TestPlanCache_ConcurrentWithDDL(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// TestPlanCache_InvalidatesOnDataGrowth pins that significant table growth
+// (2x or more) invalidates a cached physical plan so cost-based join and scan
+// decisions re-plan for the new cardinality.
+func TestPlanCache_InvalidatesOnDataGrowth(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id: 1 }, { id: 2 } ]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	const q = "from t | select { id }"
+
+	first := planPointer(t, db, q)
+	// Grow table from 2 rows to 10 rows (5x growth -> must re-plan).
+	const grow = `insert t [ { id: 3 }, { id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }, { id: 9 }, { id: 10 } ]`
+	if _, err := db.Exec(ctx, grow); err != nil {
+		t.Fatalf("grow: %v", err)
+	}
+	second := planPointer(t, db, q)
+	if first == second {
+		t.Fatal("cached plan was reused despite 5x table growth")
+	}
+}
+
+// TestPlanCache_ClonesParamsAndAdaptsToNewBinding pins that mutating a caller's
+// parameter slice after put does not corrupt cached-plan matching, and that a
+// new parameter binding replaces a cold incumbent rather than missing forever.
+func TestPlanCache_ClonesParamsAndAdaptsToNewBinding(t *testing.T) {
+	c := &planCache{entries: make(map[planCacheKey]*planEntry)}
+	a := &fakeOp{id: 1}
+	b := &fakeOp{id: 2}
+
+	p := []any{int64(1)}
+	c.put("q", 1, p, a, nil, nil)
+	p[0] = int64(999) // caller mutates its slice after put
+
+	if got, _, ok := c.take("q", 1, []any{int64(1)}); !ok || got != exec.Operator(a) {
+		t.Fatalf("take after caller slice mutation = (%v, %v), want cached plan a", got, ok)
+	}
+
+	// Put binding [1], then put a newer binding [2]: the new binding should
+	// become cached rather than being dropped forever.
+	c.put("q", 1, []any{int64(1)}, a, nil, nil)
+	c.put("q", 1, []any{int64(2)}, b, nil, nil)
+	if got, _, ok := c.take("q", 1, []any{int64(2)}); !ok || got != exec.Operator(b) {
+		t.Fatalf("take for updated binding [2] = (%v, %v), want plan b", got, ok)
+	}
 }

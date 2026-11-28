@@ -224,8 +224,12 @@ func (op *HashJoinOperator) Init(ctx context.Context) error {
 	// grows; otherwise it grows by append.
 	width := len(build.Schema())
 	if n, ok := exactRowCount(build); ok && n > 0 {
-		op.buildRows = make([]Tuple, 0, n)
-		op.buildFlat = make([]any, 0, n*width)
+		if cap(op.buildRows) < n {
+			op.buildRows = make([]Tuple, 0, n)
+		}
+		if cap(op.buildFlat) < n*width {
+			op.buildFlat = make([]any, 0, n*width)
+		}
 	}
 	for {
 		if err := CheckContext(ctx); err != nil {
@@ -445,14 +449,17 @@ func (op *HashJoinOperator) combine(outer, inner *Tuple) *Tuple {
 }
 
 func (op *HashJoinOperator) Close() error {
-	op.buildRows = nil
-	op.buildFlat = nil
-	op.matchedBuild = nil
+	clear(op.buildRows)
+	op.buildRows = op.buildRows[:0]
+	clear(op.buildFlat)
+	op.buildFlat = op.buildFlat[:0]
+	op.matchedBuild = op.matchedBuild[:0]
 	op.buckets = nil
 	op.currentProbe = nil
 	op.currentBucket = nil
-	op.keyBuf = nil
-	op.evalBuf = nil
+	op.keyBuf = op.keyBuf[:0]
+	clear(op.evalBuf)
+	op.evalBuf = op.evalBuf[:0]
 	op.combined = Tuple{}
 	_ = op.Outer.Close()
 	_ = op.Inner.Close()

@@ -240,7 +240,8 @@ func (db *Database) query(
 			release:  release,
 		}
 		if cacheable {
-			gp.recycle = func() { db.planCache.put(query, epoch, params, plan, sess) }
+			snaps := db.snapshotPipelineRows(p, provider)
+			gp.recycle = func() { db.planCache.put(query, epoch, params, plan, sess, snaps) }
 		}
 		return gp, nil
 	}

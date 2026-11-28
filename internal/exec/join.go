@@ -187,8 +187,12 @@ func (op *NestedLoopJoinOperator) Init(ctx context.Context) error {
 	op.innerRows = op.innerRows[:0]
 	op.innerFlat = op.innerFlat[:0]
 	if n, ok := exactRowCount(op.Inner); ok && n > 0 {
-		op.innerRows = make([]Tuple, 0, n)
-		op.innerFlat = make([]any, 0, n*width)
+		if cap(op.innerRows) < n {
+			op.innerRows = make([]Tuple, 0, n)
+		}
+		if cap(op.innerFlat) < n*width {
+			op.innerFlat = make([]any, 0, n*width)
+		}
 	}
 	for {
 		if err := CheckContext(ctx); err != nil {
@@ -386,11 +390,14 @@ func combineJoinRows(buf *[]any, hdr, outer, inner *Tuple, outerLen, innerLen in
 }
 
 func (op *NestedLoopJoinOperator) Close() error {
-	op.innerRows = nil
-	op.innerFlat = nil
-	op.matchedInner = nil
+	clear(op.innerRows)
+	op.innerRows = op.innerRows[:0]
+	clear(op.innerFlat)
+	op.innerFlat = op.innerFlat[:0]
+	op.matchedInner = op.matchedInner[:0]
 	op.currentOuter = nil
-	op.evalBuf = nil
+	clear(op.evalBuf)
+	op.evalBuf = op.evalBuf[:0]
 	op.combined = Tuple{}
 	_ = op.Outer.Close()
 	_ = op.Inner.Close()

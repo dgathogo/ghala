@@ -847,21 +847,27 @@ func (op *IndexJoinOperator) keyCoveredPrefixValues(outer *Tuple, cand int) []an
 
 func (op *IndexJoinOperator) Close() error {
 	op.currentOuter = nil
-	op.candidates = nil
+	op.candidates = op.candidates[:0]
 	op.probeView = nil
-	op.probeVals = nil
-	op.keyBuf = nil
-	op.prefixBuf = nil
-	op.hiBuf = nil
-	op.tailBuf = nil
-	op.tailHiBuf = nil
-	op.decodeBuf = nil
-	op.keyCoveredBuf = nil
-	op.trailingBuf = nil
-	op.trailingScratch = nil
-	op.trailingKeyScratch = nil
-	op.entries = nil
-	op.evalBuf = nil
+	clear(op.probeVals)
+	op.keyBuf = op.keyBuf[:0]
+	op.prefixBuf = op.prefixBuf[:0]
+	op.hiBuf = op.hiBuf[:0]
+	op.tailBuf = op.tailBuf[:0]
+	op.tailHiBuf = op.tailHiBuf[:0]
+	clear(op.decodeBuf)
+	op.decodeBuf = op.decodeBuf[:0]
+	clear(op.keyCoveredBuf)
+	op.keyCoveredBuf = op.keyCoveredBuf[:0]
+	clear(op.trailingBuf)
+	op.trailingBuf = op.trailingBuf[:0]
+	clear(op.trailingScratch)
+	op.trailingScratch = op.trailingScratch[:0]
+	op.trailingKeyScratch = op.trailingKeyScratch[:0]
+	clear(op.entries)
+	op.entries = op.entries[:0]
+	clear(op.evalBuf)
+	op.evalBuf = op.evalBuf[:0]
 	op.combined = Tuple{}
 	return op.Outer.Close()
 }

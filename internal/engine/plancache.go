@@ -2,6 +2,7 @@ package engine
 
 import (
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
@@ -69,6 +70,71 @@ type planCache struct {
 	entries map[planCacheKey]*planEntry
 }
 
+// tableRowSnap records a table view and its live row count at plan-build time
+// so planCache.take can detect significant DML growth/shrinkage (≥2x) and
+// trigger a re-plan without thrashing on small incremental writes.
+type tableRowSnap struct {
+	view table.View
+	rows int
+}
+
+// snapshotPipelineRows captures the current live row count of every stable
+// table referenced by p.
+func (db *Database) snapshotPipelineRows(p *prql.Pipeline, provider table.Provider) []tableRowSnap {
+	if p == nil || provider == nil {
+		return nil
+	}
+	var snaps []tableRowSnap
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		v, err := provider.GetTable(name)
+		if err != nil || v == nil {
+			return
+		}
+		snaps = append(snaps, tableRowSnap{view: v, rows: v.RowCount()})
+	}
+	var walk func(*prql.Pipeline)
+	walk = func(pl *prql.Pipeline) {
+		if pl == nil {
+			return
+		}
+		if pl.Subquery != nil {
+			walk(pl.Subquery)
+		}
+		add(pl.Source)
+		for _, t := range pl.Transforms {
+			switch tr := t.(type) {
+			case *prql.Join:
+				add(tr.Table)
+			case *prql.SetOp:
+				walk(tr.Relation)
+			}
+		}
+	}
+	walk(p)
+	return snaps
+}
+
+// rowsDrifted reports whether any table's live row count has changed by at
+// least 2x (or crossed between empty and non-empty) since the plan was built.
+func rowsDrifted(snaps []tableRowSnap) bool {
+	for _, s := range snaps {
+		cur := s.view.RowCount()
+		if s.rows == 0 {
+			if cur > 0 {
+				return true
+			}
+			continue
+		}
+		if cur >= s.rows*2 || cur*2 <= s.rows {
+			return true
+		}
+	}
+	return false
+}
+
 type planEntry struct {
 	params []any
 	plan   exec.Operator
@@ -76,11 +142,13 @@ type planEntry struct {
 	// idle (empty) between executions and re-armed by the plan's Init, so a
 	// reused plan holds no read lock while idle.
 	sessions *table.SessionSet
+	// snaps records the referenced tables' row counts at plan-build time.
+	snaps []tableRowSnap
 }
 
 // take returns the idle plan cached for (text, epoch) when its bound parameters
-// equal params, removing it from the cache so the caller owns it until it calls
-// put. ok is false when no matching plan is cached.
+// equal params and no referenced table has drifted significantly in size,
+// removing it from the cache so the caller owns it until it calls put.
 func (c *planCache) take(text string, epoch uint64, params []any) (exec.Operator, *table.SessionSet, bool) {
 	key := planCacheKey{text: text, epoch: epoch}
 	c.mu.Lock()
@@ -90,27 +158,48 @@ func (c *planCache) take(text string, epoch uint64, params []any) (exec.Operator
 		return nil, nil, false
 	}
 	delete(c.entries, key)
+	if rowsDrifted(e.snaps) {
+		return nil, nil, false
+	}
 	return e.plan, e.sessions, true
 }
 
-// put returns a plan taken for (text, epoch) to the cache. When the key already
-// holds a plan it is kept (a concurrent take raced ahead), and the surplus plan
-// is dropped rather than displacing the live one.
-func (c *planCache) put(text string, epoch uint64, params []any, plan exec.Operator, sessions *table.SessionSet) {
+// put returns a plan for (text, epoch) to the cache. When the key already holds
+// a plan with the same parameters it is kept (a concurrent take raced ahead);
+// when the parameters differ the newer binding replaces the incumbent so
+// parameterized queries adapt to changing hot bindings rather than missing
+// forever. params is cloned so caller mutations cannot corrupt future matches.
+func (c *planCache) put(
+	text string,
+	epoch uint64,
+	params []any,
+	plan exec.Operator,
+	sessions *table.SessionSet,
+	snaps []tableRowSnap,
+) {
 	if plan == nil {
 		return
 	}
 	key := planCacheKey{text: text, epoch: epoch}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.entries[key]; exists {
+	if existing, exists := c.entries[key]; exists && reflect.DeepEqual(existing.params, params) {
 		return
 	}
-	if len(c.entries) >= planCacheBound {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= planCacheBound {
 		for k := range c.entries {
 			delete(c.entries, k)
 			break
 		}
 	}
-	c.entries[key] = &planEntry{params: params, plan: plan, sessions: sessions}
+	var clonedParams []any
+	if params != nil {
+		clonedParams = slices.Clone(params)
+	}
+	c.entries[key] = &planEntry{
+		params:   clonedParams,
+		plan:     plan,
+		sessions: sessions,
+		snaps:    snaps,
+	}
 }
