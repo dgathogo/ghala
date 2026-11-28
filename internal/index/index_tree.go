@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -56,13 +57,11 @@ type Tree struct {
 	// that purpose.
 	checkpointDirty map[uint32]struct{}
 
-	// distinctKeys caches the number of distinct keys in the leaf chain and
-	// distinctValid marks the cache live. DistinctKeys computes it lazily by
-	// walking the chain (keys are sorted, so equal keys are adjacent) and any
-	// mutation invalidates it, so a plan that reads it pays the walk once per
-	// write rather than once per read.
-	distinctKeys  int
-	distinctValid bool
+	// distinctCached caches (distinctKeys + 1), with 0 meaning invalid. Using a
+	// single atomic word allows concurrent readers holding a shared table RLock
+	// to warm the cache after a mutation without racing on plain struct fields.
+	// Any mutation resets it to 0 under the table's exclusive write lock.
+	distinctCached atomic.Int64
 }
 
 type indexPage struct {
@@ -261,8 +260,8 @@ func (t *Tree) Count() int {
 // only if a leaf page fails to yield an entry, which the caller treats as an
 // unknown cardinality rather than a wrong (smaller) count.
 func (t *Tree) DistinctKeys() (int, bool) {
-	if t.distinctValid {
-		return t.distinctKeys, true
+	if cached := t.distinctCached.Load(); cached > 0 {
+		return int(cached - 1), true
 	}
 	count := 0
 	var prev []byte
@@ -282,14 +281,13 @@ func (t *Tree) DistinctKeys() (int, bool) {
 			}
 		}
 	}
-	t.distinctKeys = count
-	t.distinctValid = true
+	t.distinctCached.Store(int64(count) + 1)
 	return count, true
 }
 
 // invalidateDistinct drops the cached distinct-key count after a mutation.
 func (t *Tree) invalidateDistinct() {
-	t.distinctValid = false
+	t.distinctCached.Store(0)
 }
 
 // Insert adds a key→RowID entry, splitting the target leaf when it is full.

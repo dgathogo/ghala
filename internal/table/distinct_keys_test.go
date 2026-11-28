@@ -69,8 +69,9 @@ func TestTable_DistinctKeysConcurrentWithInsert(t *testing.T) {
 	}
 
 	const iters = 300
+	const readers = 4
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1 + readers)
 	go func() {
 		defer wg.Done()
 		for i := range iters {
@@ -81,15 +82,17 @@ func TestTable_DistinctKeysConcurrentWithInsert(t *testing.T) {
 			}
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		for range iters {
-			if _, ok := tbl.DistinctKeys("idx_k"); !ok {
-				t.Error("DistinctKeys reported no count")
-				return
+	for range readers {
+		go func() {
+			defer wg.Done()
+			for range iters {
+				if _, ok := tbl.DistinctKeys("idx_k"); !ok {
+					t.Error("DistinctKeys reported no count")
+					return
+				}
 			}
-		}
-	}()
+		}()
+	}
 	wg.Wait()
 
 	// Every inserted key is distinct, so the count is the row count.

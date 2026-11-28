@@ -1,6 +1,7 @@
 package index
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -131,4 +132,35 @@ func TestIndexTree_DistinctKeysAfterDelete(t *testing.T) {
 	if got, _ := tree.DistinctKeys(); got != 2 {
 		t.Errorf("after delete DistinctKeys = %d, want 2", got)
 	}
+}
+
+// TestIndexTree_DistinctKeysConcurrentReaders pins that concurrent readers
+// warming an invalidated cache do not race on the cached count. Run under -race.
+func TestIndexTree_DistinctKeysConcurrentReaders(t *testing.T) {
+	var nextID uint32 = 100
+	tree := newTestIndexTree(t, &nextID)
+	const distinct = 30
+	for i := range distinct {
+		key := EncodeInt64KeyBytes(make([]byte, 8), int64(i))
+		if err := tree.Insert(key, page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+
+	const readers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(readers)
+	for range readers {
+		go func() {
+			defer wg.Done()
+			<-start
+			got, ok := tree.DistinctKeys()
+			if !ok || got != distinct {
+				t.Errorf("DistinctKeys = %d ok=%v, want %d true", got, ok, distinct)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
 }
