@@ -21,7 +21,7 @@ import (
 // plan's stream is exhausted or the plan is closed.
 type SessionSet struct {
 	mu       sync.Mutex
-	byView   map[any]*sessionView
+	byView   map[any]View
 	sessions []*session
 }
 
@@ -39,7 +39,7 @@ func (s *session) close() {
 
 // NewSessionSet returns an empty set.
 func NewSessionSet() *SessionSet {
-	return &SessionSet{byView: make(map[any]*sessionView)}
+	return &SessionSet{byView: make(map[any]View)}
 }
 
 // Bind returns a view whose reads take no lock, because the set holds that
@@ -66,7 +66,11 @@ func (s *SessionSet) Bind(v View) View {
 		return v
 	}
 	s.sessions = append(s.sessions, &session{release: release})
-	bound := &sessionView{View: v, reader: reader}
+	sv := &sessionView{View: v, reader: reader}
+	var bound View = sv
+	if wr, ok := reader.(*workspaceReader); ok {
+		bound = &sessionOverlayView{sessionView: sv, wr: wr}
+	}
 	s.byView[key] = bound
 	return bound
 }
@@ -94,7 +98,7 @@ func (s *SessionSet) Close() {
 	s.mu.Lock()
 	sessions := s.sessions
 	s.sessions = nil
-	s.byView = make(map[any]*sessionView)
+	s.byView = make(map[any]View)
 	s.mu.Unlock()
 	for _, sess := range sessions {
 		sess.close()
@@ -175,6 +179,26 @@ func (s *sessionView) RowCount() int { return s.reader.rowCount() }
 func (s *sessionView) IndexTree(name string) *index.Tree { return s.reader.indexTree(name) }
 
 func (s *sessionView) DistinctKeys(name string) (int, bool) { return s.reader.distinctKeys(name) }
+
+// sessionOverlayView wraps a session-bound workspace view so it continues to
+// implement IndexOverlay and reads patched committed rows through the session's
+// lock-free workspaceReader rather than re-entering the base table's read lock.
+type sessionOverlayView struct {
+	*sessionView
+	wr *workspaceReader
+}
+
+func (s *sessionOverlayView) StagedIndexCandidates(
+	indexName string,
+	low, high []byte,
+	lowIncl, highIncl bool,
+) ([]page.RowID, error) {
+	return stagedIndexCandidatesWith(s.wr.w.tw, indexName, low, high, lowIncl, highIncl, s.wr.rowAt)
+}
+
+func (s *sessionOverlayView) StagedTextCandidates(indexName, column, needle string) ([]page.RowID, error) {
+	return stagedTextCandidatesWith(s.wr.w.tw, indexName, column, needle, s.wr.rowAt)
+}
 
 // tableReader reads a committed table with its read lock already held.
 type tableReader struct {

@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/dgathogo/zenithdb/internal/index"
 )
 
 // TestSessionSet_BindSharesOneSessionPerTable pins the sharing invariant: every
@@ -171,5 +173,102 @@ func TestSessionSet_BoundReadDoesNotRelock(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("session-bound read blocked behind a queued writer: it re-entered the read lock")
+	}
+}
+
+// TestSessionSet_BoundWorkspaceImplementsIndexOverlay pins R1.2: binding a
+// workspace view preserves table.IndexOverlay (so staged inserts and patched
+// rows remain visible through the session-bound view), while binding a
+// committed *Table does not expose IndexOverlay.
+func TestSessionSet_BoundWorkspaceImplementsIndexOverlay(t *testing.T) {
+	base, ws, _ := newWorkspaceFixture(t)
+	v := ws.ViewFor("t", base)
+	if _, _, _, err := v.InsertRows([][]any{{int64(99), "staged@example.com"}}, nil); err != nil {
+		t.Fatalf("stage insert: %v", err)
+	}
+
+	set := NewSessionSet()
+	defer set.Close()
+
+	if _, isOverlay := set.Bind(base).(IndexOverlay); isOverlay {
+		t.Fatal("session-bound committed *Table must not implement IndexOverlay")
+	}
+
+	bound := set.Bind(v)
+	ov, isOverlay := bound.(IndexOverlay)
+	if !isOverlay {
+		t.Fatal("session-bound workspaceView does not implement IndexOverlay")
+	}
+
+	key, ok, err := index.EncodeIndexKey(base.ColumnMeta()[1].KeyMeta(), "staged@example.com")
+	if err != nil || !ok {
+		t.Fatalf("encode key: ok=%v err=%v", ok, err)
+	}
+	ids, err := ov.StagedIndexCandidates("idx_email", key, key, true, true)
+	if err != nil {
+		t.Fatalf("StagedIndexCandidates: %v", err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("StagedIndexCandidates returned %d rows, want 1", len(ids))
+	}
+}
+
+// TestSessionSet_BoundWorkspaceOverlayDoesNotRelock pins that building the
+// staged overlay for patched committed rows through a session-bound workspace
+// view does not re-enter the base table's read lock.
+func TestSessionSet_BoundWorkspaceOverlayDoesNotRelock(t *testing.T) {
+	base, ws, _ := newWorkspaceFixture(t)
+	committedIDs := scanRowIDs(t, base)
+	v := ws.ViewFor("t", base)
+	update := []CellUpdate{{RowID: committedIDs[0], ColIdx: 1, NewVal: "patched@example.com"}}
+	if _, _, err := v.UpdateRows(update, nil); err != nil {
+		t.Fatalf("stage update: %v", err)
+	}
+
+	set := NewSessionSet()
+	bound := set.Bind(v) // holds base.mu's read lock
+	defer set.Close()
+
+	ov, ok := bound.(IndexOverlay)
+	if !ok {
+		t.Fatal("session-bound workspaceView does not implement IndexOverlay")
+	}
+
+	started := make(chan struct{})
+	acquired := make(chan struct{})
+	go func() {
+		close(started)
+		base.mu.Lock()
+		close(acquired)
+		base.mu.Unlock()
+	}()
+	<-started
+	select {
+	case <-acquired:
+		t.Fatal("writer acquired the table lock while the session held it")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	key, encOK, err := index.EncodeIndexKey(base.ColumnMeta()[1].KeyMeta(), "patched@example.com")
+	if err != nil || !encOK {
+		t.Fatalf("encode key: ok=%v err=%v", encOK, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ids, err := ov.StagedIndexCandidates("idx_email", key, key, true, true)
+		if err != nil {
+			t.Errorf("StagedIndexCandidates: %v", err)
+			return
+		}
+		if len(ids) != 1 || ids[0] != committedIDs[0] {
+			t.Errorf("StagedIndexCandidates = %v, want [%v]", ids, committedIDs[0])
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StagedIndexCandidates blocked behind a queued writer: it re-entered the read lock")
 	}
 }

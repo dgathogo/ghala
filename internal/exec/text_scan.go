@@ -102,7 +102,7 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 	}
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
-	if ov, ok := op.table.(table.IndexOverlay); ok {
+	if ov, ok := op.bound.(table.IndexOverlay); ok {
 		staged, err := ov.StagedTextCandidates(op.IndexName, op.Ref.Name, op.Needle)
 		if err != nil {
 			return err

@@ -254,7 +254,17 @@ func (w *workspaceView) StagedIndexCandidates(
 	low, high []byte,
 	lowIncl, highIncl bool,
 ) ([]page.RowID, error) {
-	m, err := w.tw.overlayFor(indexName)
+	return stagedIndexCandidatesWith(w.tw, indexName, low, high, lowIncl, highIncl, w.tw.currentRow)
+}
+
+func stagedIndexCandidatesWith(
+	tw *tableWorkspace,
+	indexName string,
+	low, high []byte,
+	lowIncl, highIncl bool,
+	rowReader func(page.RowID) ([]any, error),
+) ([]page.RowID, error) {
+	m, err := tw.overlayForWith(indexName, rowReader)
 	if err != nil || m == nil {
 		return nil, err
 	}
@@ -280,9 +290,17 @@ func (w *workspaceView) StagedIndexCandidates(
 // column contains needle, so a full-text scan sees the transaction's own
 // writes.
 func (w *workspaceView) StagedTextCandidates(indexName, column, needle string) ([]page.RowID, error) {
+	return stagedTextCandidatesWith(w.tw, indexName, column, needle, w.tw.currentRow)
+}
+
+func stagedTextCandidatesWith(
+	tw *tableWorkspace,
+	indexName, column, needle string,
+	rowReader func(page.RowID) ([]any, error),
+) ([]page.RowID, error) {
 	var idx IndexMeta
 	found := false
-	for _, im := range w.tw.base.Indexes() {
+	for _, im := range tw.base.Indexes() {
 		if im.Name == indexName {
 			idx, found = im, true
 			break
@@ -294,7 +312,7 @@ func (w *workspaceView) StagedTextCandidates(indexName, column, needle string) (
 
 	var out []page.RowID
 	check := func(id page.RowID, row []any) error {
-		val, _, err := w.tw.base.ResolveIndexedValue(row, column, nil)
+		val, _, err := tw.base.ResolveIndexedValue(row, column, nil)
 		if err != nil {
 			return err
 		}
@@ -305,7 +323,7 @@ func (w *workspaceView) StagedTextCandidates(indexName, column, needle string) (
 		return nil
 	}
 
-	for _, s := range w.tw.staged {
+	for _, s := range tw.staged {
 		if s.dead {
 			continue
 		}
@@ -313,11 +331,11 @@ func (w *workspaceView) StagedTextCandidates(indexName, column, needle string) (
 			return nil, err
 		}
 	}
-	for id := range w.tw.patches {
-		if w.tw.hidden(id) {
+	for id := range tw.patches {
+		if tw.hidden(id) {
 			continue
 		}
-		cur, err := w.tw.currentRow(id)
+		cur, err := rowReader(id)
 		if err != nil {
 			return nil, err
 		}

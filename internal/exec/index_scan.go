@@ -263,7 +263,7 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 		return true, err
 	}
 	rowIDs, err = mergeStagedCandidates(
-		op.table, op.IndexName, low, high, lowIncl, highIncl, rowIDs, false,
+		op.bound, op.IndexName, low, high, lowIncl, highIncl, rowIDs, false,
 	)
 	if err != nil {
 		return true, err

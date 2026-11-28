@@ -721,11 +721,14 @@ func (tw *tableWorkspace) invalidateOverlay() {
 	tw.stagedOverlay = nil
 }
 
-// overlayFor returns the cached key→rowIDs overlay for the named value index,
-// building it from the live staged inserts and patched committed rows on first
-// use. A nil map means the table has no such index. The returned map is shared
-// and must not be mutated by the caller.
-func (tw *tableWorkspace) overlayFor(indexName string) (map[string][]page.RowID, error) {
+// overlayForWith returns the cached key→rowIDs overlay for the named value
+// index, building it from the live staged inserts and patched committed rows
+// (read through rowReader) on first use. A nil map means the table has no such
+// index. The returned map is shared and must not be mutated by the caller.
+func (tw *tableWorkspace) overlayForWith(
+	indexName string,
+	rowReader func(page.RowID) ([]any, error),
+) (map[string][]page.RowID, error) {
 	if m, ok := tw.stagedOverlay[indexName]; ok {
 		return m, nil
 	}
@@ -763,7 +766,7 @@ func (tw *tableWorkspace) overlayFor(indexName string) (map[string][]page.RowID,
 		if tw.hidden(id) {
 			continue
 		}
-		cur, err := tw.currentRow(id)
+		cur, err := rowReader(id)
 		if err != nil {
 			return nil, err
 		}

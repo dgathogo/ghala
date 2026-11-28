@@ -99,7 +99,7 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 	}
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
-	if ov, ok := op.table.(table.IndexOverlay); ok {
+	if ov, ok := op.bound.(table.IndexOverlay); ok {
 		for _, col := range op.Columns {
 			staged, err := ov.StagedTextCandidates(op.IndexName, col, op.Needle)
 			if err != nil {

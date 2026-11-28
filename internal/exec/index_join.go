@@ -549,7 +549,7 @@ func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs, op.uniqueKey)
+	rowIDs, err = mergeStagedCandidates(op.probeView, op.indexName, low, high, lowIncl, highIncl, rowIDs, op.uniqueKey)
 	if err != nil {
 		return err
 	}
@@ -650,7 +650,7 @@ func (op *IndexJoinOperator) probeRange(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rowIDs, err = mergeStagedCandidates(op.view, op.indexName, low, high, lowIncl, highIncl, rowIDs, false)
+	rowIDs, err = mergeStagedCandidates(op.probeView, op.indexName, low, high, lowIncl, highIncl, rowIDs, false)
 	if err != nil {
 		return err
 	}
