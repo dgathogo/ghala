@@ -81,7 +81,7 @@ func TestExplainAnalyze_JoinCounters(t *testing.T) {
 		{
 			"index join",
 			newIndexedJoinBenchCatalog(t, 128, 2048),
-			`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+			`from users | take 16 | join orders (id == orders.user_id) | select { id, name, orders.price }`,
 			[]string{"IndexJoin", "probes=", "candidates="},
 		},
 		{
@@ -129,7 +129,7 @@ func TestDescribeOperatorLabels_IndexJoin(t *testing.T) {
 		NewTableScanOperator("orders", orders),
 		"orders", joinOnID(2), "inner",
 	)
-	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user [cost=9]"; got != want {
+	if got, want := describeOperator(op), "IndexJoin (inner) on orders.idx_orders_user [cost=11]"; got != want {
 		t.Errorf("describeOperator = %q, want %q", got, want)
 	}
 }
@@ -156,8 +156,8 @@ func TestPlanShape_Regression(t *testing.T) {
 		{
 			"index join",
 			func(tb testing.TB) *MockTableProvider { return newIndexedJoinBenchCatalog(tb, 128, 2048) },
-			`from users | join orders (id == orders.user_id)`,
-			"IndexJoin (inner) on orders.idx_orders_user [cost=1536]",
+			`from users | take 16 | join orders (id == orders.user_id)`,
+			"IndexJoin (inner) on orders.idx_orders_user [cost=672]",
 		},
 		{
 			"range index join",

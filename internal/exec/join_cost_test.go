@@ -350,3 +350,28 @@ func TestJoinLabelShowsCost(t *testing.T) {
 		t.Errorf("describeOperator = %q, want %q", got, want)
 	}
 }
+
+// TestBuildJoinOperator_LowCardinalityIndexPrefersHash pins that a non-unique
+// inner index with very low cardinality (many matching rows per outer probe)
+// prices the probe's per-candidate heap decodes above a hash build, choosing
+// HashJoin instead of IndexJoin.
+func TestBuildJoinOperator_LowCardinalityIndexPrefersHash(t *testing.T) {
+	outer := filterFixture(t, 128, 128, "")
+	lowCardInner := filterFixture(t, 2048, 2, "nonunique")
+	on := &prql.Binary{
+		Op:    token.TokenEq,
+		Left:  &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeInt},
+		Right: &prql.ColumnRef{Index: 2, Name: "inner.k", Type: prql.TypeInt},
+	}
+	op, err := buildJoinOperator(
+		NewTableScanOperator("outer", outer),
+		NewTableScanOperator("inner", lowCardInner),
+		"inner", on, "inner", nil,
+	)
+	if err != nil {
+		t.Fatalf("build join: %v", err)
+	}
+	if got := joinOperatorKind(op); got != "hash" {
+		t.Errorf("low-cardinality inner index chose %s, want hash", got)
+	}
+}

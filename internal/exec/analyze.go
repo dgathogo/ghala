@@ -309,14 +309,17 @@ func describeOperator(op Operator) string {
 // returns "" when the inputs' cardinalities are unknown.
 func joinCostLabel(op Operator) string {
 	var outer, inner Operator
-	var keys int
+	var keys []joinKey
 	var hasIndex bool
 	var strategy joinStrategy
 	switch o := op.(type) {
 	case *HashJoinOperator:
-		outer, inner, keys, strategy = o.Outer, o.Inner, len(o.keys), joinStrategyHash
+		outer, inner, keys, strategy = o.Outer, o.Inner, o.keys, joinStrategyHash
 	case *IndexJoinOperator:
-		outer, inner, keys, strategy = o.Outer, o.Inner, len(o.keys), joinStrategyIndex
+		outer, inner, strategy = o.Outer, o.Inner, joinStrategyIndex
+		if o.rangeKey == nil {
+			keys = o.keys
+		}
 		hasIndex = true
 	case *NestedLoopJoinOperator:
 		outer, inner, strategy = o.Outer, o.Inner, joinStrategyNested
@@ -328,7 +331,8 @@ func joinCostLabel(op Operator) string {
 	if !outerOK || !innerOK {
 		return ""
 	}
-	costs := estimateJoinCosts(outerRows, innerRows, keys, hasIndex)
+	matches := expectedInnerMatches(inner, keys)
+	costs := estimateJoinCostsWithMatches(outerRows, innerRows, len(keys), hasIndex, matches)
 	return fmt.Sprintf(" [cost=%.0f]", costs.cost(strategy))
 }
 

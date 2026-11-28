@@ -274,7 +274,7 @@ func BenchmarkHashJoinLeft(b *testing.B) {
 func BenchmarkIndexJoinInner(b *testing.B) {
 	benchJoinCatalog(b,
 		newIndexedJoinBenchCatalog(b, 128, 2048),
-		`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+		`from users | take 16 | join orders (id == orders.user_id) | select { id, name, orders.price }`,
 	)
 }
 

@@ -295,7 +295,7 @@ func TestIndexJoin_ProjectionDecodesOnlySelectedColumns(t *testing.T) {
 func TestIndexJoinBenchFixture_UsesIndexJoin(t *testing.T) {
 	cat := newIndexedJoinBenchCatalog(t, 128, 2048)
 	plan := mustPlan(t,
-		`from users | join orders (id == orders.user_id) | select { id, name, orders.price }`,
+		`from users | take 16 | join orders (id == orders.user_id) | select { id, name, orders.price }`,
 		cat, nil, nil)
 
 	proj, ok := plan.(*ProjectOperator)

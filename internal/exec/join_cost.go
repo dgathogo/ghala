@@ -43,35 +43,46 @@ type joinCosts struct {
 	nested float64
 }
 
-// estimateJoinCosts prices the three join strategies from the input
-// cardinalities, the number of cross-side equality keys, and whether an inner
-// index can serve the probe:
+// estimateJoinCosts prices the three join strategies assuming one expected
+// match per outer key. Callers with inner-index cardinality statistics should
+// call estimateJoinCostsWithMatches.
+func estimateJoinCosts(outerRows, innerRows, keys int, hasIndex bool) joinCosts {
+	return estimateJoinCostsWithMatches(outerRows, innerRows, keys, hasIndex, 1.0)
+}
+
+// estimateJoinCostsWithMatches prices the three join strategies from the input
+// cardinalities, the number of cross-side equality keys, whether an inner index
+// can serve the probe, and the expected inner matches per outer key:
 //
-//	probe  = outer × (log₂ inner + expectedMatches × keys)
-//	build  = (inner + outer) × keys + outputRows
+//	probe  = outer × (log₂ inner + expectedMatches × keys + (expectedMatches - 1))
+//	build  = (inner + outer) × keys + outer × expectedMatches
 //	nested = outer × inner
 //
-// expectedMatches is the estimated inner rows one outer key matches. The engine
-// keeps no statistics, so until Phase 5's per-index distinct-key counts land an
-// equality probe is assumed selective — one match — and outputRows = outer. keys
-// scales the per-row key-encoding work (each row's key encodes that many columns),
-// so a compound key costs more per row. A join with no usable index has an
-// infinite probe cost, so the index strategy is never chosen.
-func estimateJoinCosts(outerRows, innerRows, keys int, hasIndex bool) joinCosts {
+// Each additional candidate matched by an index probe beyond the first pays a
+// heap-fetch/decode penalty relative to an in-memory hash match, so a
+// low-cardinality non-unique index naturally prices above a hash build when
+// outer × expectedMatches approaches inner.
+func estimateJoinCostsWithMatches(
+	outerRows, innerRows, keys int,
+	hasIndex bool,
+	expectedMatches float64,
+) joinCosts {
 	o := float64(outerRows)
 	i := float64(innerRows)
 	k := float64(keys)
 	if k < 1 {
 		k = 1
 	}
-	const expectedMatches = 1.0
+	if expectedMatches < 1.0 {
+		expectedMatches = 1.0
+	}
 	output := o * expectedMatches
 	costs := joinCosts{
 		build:  i*k + o*k + output,
 		nested: o * i,
 	}
 	if hasIndex && innerRows > 0 {
-		costs.probe = o * (math.Log2(i) + expectedMatches*k)
+		costs.probe = o * (math.Log2(i) + expectedMatches*k + (expectedMatches - 1.0))
 	} else {
 		costs.probe = math.Inf(1)
 	}
@@ -97,10 +108,7 @@ func (c joinCosts) cost(s joinStrategy) float64 {
 // candidate there.
 //
 // The tie-break is fixed and total, so the choice is deterministic for a given
-// estimate — the stability policy T5.5 requires of the statistics layer. The
-// planner keeps the written join order (it does not reorder), and the plan cache
-// re-plans only on a schema change (epoch), so a repeated query reuses its plan
-// and its strategy rather than re-deciding on a drifting estimate.
+// estimate.
 func (c joinCosts) cheapest(hasHash, hasIndex, hasNested bool) joinStrategy {
 	best := joinStrategyNested
 	bestCost := math.Inf(1)
@@ -127,4 +135,68 @@ func chooseJoinStrategy(outer, inner Operator, keys int, hasHash, hasIndex, hasN
 		return joinStrategyNested
 	}
 	return estimateJoinCosts(outerRows, innerRows, keys, hasIndex).cheapest(hasHash, hasIndex, hasNested)
+}
+
+// chooseJoinStrategyForKeys prices strategies using the inner index's
+// distinct-key cardinality to estimate expectedMatches per probe.
+func chooseJoinStrategyForKeys(
+	outer, inner Operator,
+	keys []joinKey,
+	hasHash, hasIndex, hasNested bool,
+) joinStrategy {
+	outerRows, outerOK := estimateRows(outer)
+	innerRows, innerOK := estimateRows(inner)
+	if !outerOK || !innerOK {
+		return joinStrategyNested
+	}
+	matches := expectedInnerMatches(inner, keys)
+	return estimateJoinCostsWithMatches(
+		outerRows, innerRows, len(keys), hasIndex, matches,
+	).cheapest(hasHash, hasIndex, hasNested)
+}
+
+// expectedInnerMatches estimates how many inner rows match one outer key value,
+// derived from the inner scan's row count and indexed distinct-key counts.
+// Returns 1.0 when the key is unique or cardinality metadata is unavailable.
+func expectedInnerMatches(inner Operator, keys []joinKey) float64 {
+	if len(keys) == 0 {
+		return 1.0
+	}
+	view := scanView(inner)
+	if view == nil {
+		return 1.0
+	}
+	rows := view.RowCount()
+	if rows <= 0 {
+		return 1.0
+	}
+	schema := view.Schema()
+	meta := view.ColumnMeta()
+	if name, _, ok := matchCompositeIndex(view, keys); ok {
+		if idx, found := findIndex(view, name); found && len(idx.Columns) == len(keys) && idx.KeyUnique(meta) {
+			return 1.0
+		}
+	}
+	div := 1
+	any := false
+	for _, k := range keys {
+		if k.innerIdx < 0 || k.innerIdx >= len(schema) {
+			continue
+		}
+		idx, ok := singleColumnIndex(view, schema[k.innerIdx])
+		if !ok {
+			continue
+		}
+		if idx.KeyUnique(meta) {
+			return 1.0
+		}
+		if d, ok := indexDistinctKeys(view, idx.Name); ok && d > 0 {
+			div = cappedMul(div, d)
+			any = true
+		}
+	}
+	if !any || div <= 0 {
+		return 1.0
+	}
+	return max(1.0, float64(rows)/float64(div))
 }

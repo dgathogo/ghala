@@ -277,10 +277,13 @@ func FuzzJoinStrategies(f *testing.F) {
 		registerIndex(t, bigInner, 0, "idx_k")
 		smallOuter := fuzzTable(t, fam, r, 1+r.intn(2))
 		eq := preds[0]
+		distinctK, _ := bigInner.DistinctKeys("idx_k")
 		for _, side := range []string{"inner", "left"} {
 			got := runJoinCase(t, smallOuter, bigInner, joinCase{name: "eq_indexed", on: eq.on, side: side})
-			if _, ok := got.(*IndexJoinOperator); !ok {
-				t.Fatalf("eq_indexed/%s built %T, want *IndexJoinOperator", side, got)
+			if distinctK >= 4 {
+				if _, ok := got.(*IndexJoinOperator); !ok {
+					t.Fatalf("eq_indexed/%s built %T, want *IndexJoinOperator", side, got)
+				}
 			}
 		}
 		for _, side := range []string{"right", "full"} {

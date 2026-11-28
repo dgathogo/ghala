@@ -486,7 +486,7 @@ func buildJoinOperator(
 	keys, residual, ok := equiJoinKeys(on, outerWidth, innerWidth)
 	if ok {
 		if plan, indexOK := indexJoinCandidate(inner, keys, side); indexOK &&
-			chooseJoinStrategy(outer, inner, len(keys), true, true, false) == joinStrategyIndex {
+			chooseJoinStrategyForKeys(outer, inner, keys, true, true, false) == joinStrategyIndex {
 			return NewIndexJoinOperator(
 				outer, plan.inner, innerTable, plan.indexName, plan.keys, residual, side, params,
 			)
