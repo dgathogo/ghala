@@ -157,8 +157,24 @@ func (db *Database) query(
 		return nil, err
 	}
 
+	// Acquire the shared read gate before compilation, plan-cache lookup, and
+	// plan building (R1.5). DDL holds the exclusive gate while mutating catalog
+	// and table metadata (Indexes, ColumnMeta, Schema) and advancing the epoch;
+	// holding the shared gate from compile through Init guarantees a consistent
+	// epoch, race-free metadata reads, and no stale plan-cache poisoning.
+	var gateRelease func()
+	if holdGate {
+		gateRelease = db.gate.acquireRead()
+	}
+	releaseOnErr := func() {
+		if gateRelease != nil {
+			gateRelease()
+		}
+	}
+
 	p, err := db.compilePipelineCached(query)
 	if err != nil {
+		releaseOnErr()
 		if errors.Is(err, ErrTableNotFound) {
 			return nil, ErrTableNotFound
 		}
@@ -169,10 +185,7 @@ func (db *Database) query(
 	// executing the pipeline. `explain analyze` executes it first and annotates
 	// the plan with per-operator actual rows and wall time.
 	if p.Explain {
-		if holdGate {
-			release := db.gate.acquireRead()
-			defer release()
-		}
+		defer releaseOnErr()
 		if p.Analyze {
 			return explainAnalyzeOperator(ctx, p, provider, params)
 		}
@@ -199,25 +212,26 @@ func (db *Database) query(
 			sess = newSessionSetIfNeeded(p)
 			built, err := exec.BuildPlanWithSessions(p, provider, params, sess)
 			if err != nil {
+				gateRelease()
 				return nil, err
 			}
 			plan = built
 		}
-		release := db.gate.acquireRead()
 		if err := plan.Init(ctx); err != nil {
-			release()
+			_ = plan.Close()
 			if sess != nil {
 				sess.Close()
 			}
+			gateRelease()
 			return nil, err
 		}
 		// The plan's release drops the read gate and (when a query reads one table
 		// twice) every shared read session, exactly once, on exhaustion or Close.
-		gateRelease := release
+		release := gateRelease
 		if sess != nil {
 			release = func() {
-				gateRelease()
 				sess.Close()
+				gateRelease()
 			}
 		}
 		gp := &gatedPlan{
@@ -243,6 +257,7 @@ func (db *Database) query(
 		return nil, err
 	}
 	if err := plan.Init(ctx); err != nil {
+		_ = plan.Close()
 		if sess != nil {
 			sess.Close()
 		}

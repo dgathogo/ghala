@@ -340,3 +340,69 @@ func TestPlanCache_ConcurrentExecutions(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestPlanCache_ConcurrentWithDDL pins R1.5: query compilation, plan-cache
+// lookup, and plan building run under the shared read gate, so concurrent DDL
+// (creating/dropping indexes) neither races table metadata reads nor poisons
+// the plan cache with a stale epoch. Run under -race.
+func TestPlanCache_ConcurrentWithDDL(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key, v = int }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id: 1, v: 10 }, { id: 2, v: 20 } ]`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	const q = "from t | filter v == 10 | select { id }"
+
+	const iters = 30
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range iters {
+			if _, err := db.Exec(ctx, `create index idx_v on t { v }`); err != nil {
+				t.Errorf("create index: %v", err)
+				return
+			}
+			if _, err := db.Exec(ctx, `drop index idx_v`); err != nil {
+				t.Errorf("drop index: %v", err)
+				return
+			}
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for range iters * 2 {
+				plan, err := db.Query(ctx, q)
+				if err != nil {
+					t.Errorf("query: %v", err)
+					return
+				}
+				var ids []int64
+				for {
+					tup, err := plan.Next(ctx)
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					if err != nil {
+						t.Errorf("next: %v", err)
+						_ = plan.Close()
+						return
+					}
+					ids = append(ids, tup.Values[0].(int64))
+				}
+				_ = plan.Close()
+				if !equalIDs(ids, []int64{1}) {
+					t.Errorf("got %v, want [1]", ids)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
