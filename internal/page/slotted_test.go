@@ -541,3 +541,37 @@ func TestSlottedPage_ConcurrentReads(t *testing.T) {
 
 	wg.Wait()
 }
+
+// Contract: a hostile page whose SlotCount overflows uint16 when multiplied by
+// SlotSize (e.g. 16384 * 4 == 0 in uint16) must be rejected with
+// ErrCorruptedPage rather than passing validation and panicking on Get.
+func TestWrapSlottedPage_RejectsSlotCountOverflow(t *testing.T) {
+	buf := make([]byte, PageSize)
+	sp, err := InitSlottedPage(buf, PageTypeHeap)
+	if err != nil {
+		t.Fatalf("InitSlottedPage: %v", err)
+	}
+	sp.SetSlotCount(16384) // 16384 * 4 overflows uint16 to 0
+	if _, err := WrapSlottedPageValue(buf); !errors.Is(err, ErrCorruptedPage) {
+		t.Fatalf("WrapSlottedPageValue(slotCount=16384): err = %v, want ErrCorruptedPage", err)
+	}
+}
+
+// Contract: Compact must reject corrupted overlapping slots whose total live
+// payload bytes would overwrite the slot directory.
+func TestSlottedPage_CompactRejectsDirectoryOverwrite(t *testing.T) {
+	buf := make([]byte, PageSize)
+	sp, err := InitSlottedPage(buf, PageTypeHeap)
+	if err != nil {
+		t.Fatalf("InitSlottedPage: %v", err)
+	}
+	// Two corrupted slots pointing to the same 4090-byte slice: total live
+	// bytes = 8180, leaving currPayloadPtr = 12 < dirEnd (32).
+	sp.SetSlotCount(2)
+	sp.SetFreeSpacePointer(100)
+	sp.SetSlotAt(0, Slot{Offset: 100, Length: 4090})
+	sp.SetSlotAt(1, Slot{Offset: 100, Length: 4090})
+	if err := sp.Compact(); !errors.Is(err, ErrCorruptedPage) {
+		t.Fatalf("Compact on overlapping oversized slots: err = %v, want ErrCorruptedPage", err)
+	}
+}

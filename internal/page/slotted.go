@@ -119,8 +119,8 @@ func WrapSlottedPageValue(buf []byte) (SlottedPage, error) {
 	slotCount := sp.SlotCount()
 	freeSpacePtr := sp.FreeSpacePointer()
 
-	slotDirEnd := uint16(SlottedHeaderSize) + slotCount*uint16(SlotSize)
-	if slotDirEnd > freeSpacePtr || freeSpacePtr > PageSize {
+	slotDirEnd := SlottedHeaderSize + int(slotCount)*SlotSize
+	if slotDirEnd > int(freeSpacePtr) || int(freeSpacePtr) > PageSize {
 		return SlottedPage{}, ErrCorruptedPage
 	}
 
@@ -213,29 +213,29 @@ func (sp *SlottedPage) SetReserved(v uint32) {
 
 // FreeSpace returns the contiguous free space available between the slot directory and the payload area.
 func (sp *SlottedPage) FreeSpace() uint16 {
-	slotDirEnd := uint16(SlottedHeaderSize) + sp.SlotCount()*uint16(SlotSize)
-	freePtr := sp.FreeSpacePointer()
-	if freePtr < slotDirEnd {
+	slotDirEnd := SlottedHeaderSize + int(sp.SlotCount())*SlotSize
+	freePtr := int(sp.FreeSpacePointer())
+	if freePtr < slotDirEnd || freePtr > PageSize {
 		return 0
 	}
-	return freePtr - slotDirEnd
+	return uint16(freePtr - slotDirEnd)
 }
 
 // TotalFreeSpace returns the total unallocated space including fragmented dead space from deleted slots.
 func (sp *SlottedPage) TotalFreeSpace() uint16 {
 	slotCount := sp.SlotCount()
-	var livePayloadTotal uint16
+	var livePayloadTotal int
 	for i := range slotCount {
 		slot := sp.getSlot(i)
 		if slot.Length > 0 && slot.Offset > 0 {
-			livePayloadTotal += slot.Length
+			livePayloadTotal += int(slot.Length)
 		}
 	}
-	used := uint16(SlottedHeaderSize) + slotCount*uint16(SlotSize) + livePayloadTotal
+	used := SlottedHeaderSize + int(slotCount)*SlotSize + livePayloadTotal
 	if used > PageSize {
 		return 0
 	}
-	return uint16(PageSize) - used
+	return uint16(PageSize - used)
 }
 
 // Clear removes all entries from the page, keeping its header identity
@@ -487,7 +487,7 @@ func (sp *SlottedPage) Compact() error {
 		if int(slot.Offset) < dirEnd || int(slot.Offset)+int(slot.Length) > PageSize {
 			return ErrCorruptedPage
 		}
-		if currPayloadPtr < slot.Length {
+		if int(currPayloadPtr)-int(slot.Length) < dirEnd {
 			return ErrCorruptedPage
 		}
 
