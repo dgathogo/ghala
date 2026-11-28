@@ -120,7 +120,7 @@ func (f *Frame) IsAbortMark() bool { return f.frameType == FrameTypeAbortMark }
 // Encode serializes the WALFrameHeaderSize header and payload into buf, computing the CRC32-IEEE checksum
 // over the header (with bytes 16-19 zeroed) plus the payload.
 func (f *Frame) Encode(buf, payload []byte) error {
-	if len(buf) < f.TotalSize() {
+	if len(payload) != int(f.payloadLength) || len(buf) < f.TotalSize() {
 		return ErrInvalidFrameSize
 	}
 

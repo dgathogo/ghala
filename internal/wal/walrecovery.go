@@ -176,6 +176,11 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 
 		if frame.IsPageWrite() && r.IsCommitted(frame.TxID()) {
 			pageID := frame.PageID()
+			if pageID == 0 || int(frame.PayloadLength()) != page.PageSize {
+				// Page 0 (Header0) is never WAL-framed, and a PageWrite frame
+				// must carry a full page image; stop replay cleanly on corrupt frames.
+				break
+			}
 			var diskLSN uint32
 
 			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
@@ -202,6 +207,11 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 		offset += frame.TotalSize()
 	}
 
+	if replayedCount > 0 {
+		if err := io.Sync(); err != nil {
+			return replayedCount, err
+		}
+	}
 	return replayedCount, nil
 }
 

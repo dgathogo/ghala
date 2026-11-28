@@ -44,13 +44,14 @@ type WriterHooks struct {
 // durability guarantee: a transaction is committed if and only if a Commit Mark (FrameTypeCommitMark)
 // frame is written and flushed with the configured commit barrier.
 type Writer struct {
-	mu      sync.Mutex
-	file    *os.File
-	lsn     uint32
-	durable uint32 // highest LSN known to be fsynced
-	offset  int64
-	closed  bool
-	hooks   WriterHooks
+	mu            sync.Mutex
+	inFlightSyncs sync.WaitGroup
+	file          *os.File
+	lsn           uint32
+	durable       uint32 // highest LSN known to be fsynced
+	offset        int64
+	closed        bool
+	hooks         WriterHooks
 
 	// commitSync is the barrier Commit applies to make a commit mark durable.
 	// nil defers durability to the next Sync (a checkpoint): the mark reaches
@@ -171,8 +172,8 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 		return 0, ErrWALClosed
 	}
 
-	w.lsn++
-	frame.lsn = w.lsn
+	nextLSN := w.lsn + 1
+	frame.lsn = nextLSN
 
 	bufPtr, ok := walBufferPool.Get().(*[]byte)
 	if !ok {
@@ -189,12 +190,19 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 	total := frame.TotalSize()
 	n, err := w.file.WriteAt(buf[:total], w.offset)
 	if err != nil {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return 0, fmt.Errorf("write WAL frame: %w", err)
 	}
 	if n < total {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return 0, fmt.Errorf("short WAL write: %d of %d bytes", n, total)
 	}
 
+	w.lsn = nextLSN
 	w.offset += int64(total)
 	if w.hooks.FrameAppended != nil {
 		w.hooks.FrameAppended()
@@ -242,21 +250,28 @@ func (w *Writer) WriteCommitMark(txID uint32) (uint32, error) {
 		return 0, ErrWALClosed
 	}
 
-	w.lsn++
+	nextLSN := w.lsn + 1
 
 	buf := page.GetBuffer()
 	defer page.PutBuffer(buf)
 
-	encodeMarkerFrame(buf[:], w.lsn, txID, FrameTypeCommitMark)
+	encodeMarkerFrame(buf[:], nextLSN, txID, FrameTypeCommitMark)
 
 	n, err := w.file.WriteAt(buf[:WALFrameHeaderSize], w.offset)
 	if err != nil {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return 0, fmt.Errorf("write commit mark: %w", err)
 	}
 	if n < WALFrameHeaderSize {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return 0, fmt.Errorf("short commit mark write: %d of %d bytes", n, WALFrameHeaderSize)
 	}
 
+	w.lsn = nextLSN
 	w.offset += int64(WALFrameHeaderSize)
 	if w.hooks.Committed != nil {
 		w.hooks.Committed()
@@ -293,12 +308,17 @@ func (w *Writer) ApplyCommitBarrier() error {
 	}
 	fn := w.commitSync
 	target := w.lsn
+	file := w.file
+	if fn != nil {
+		w.inFlightSyncs.Add(1)
+	}
 	w.mu.Unlock()
 
 	if fn == nil {
 		return nil
 	}
-	if err := fn(w.file); err != nil {
+	defer w.inFlightSyncs.Done()
+	if err := fn(file); err != nil {
 		return fmt.Errorf("sync WAL on commit: %w", err)
 	}
 
@@ -319,21 +339,28 @@ func (w *Writer) Abort(txID uint32) error {
 		return ErrWALClosed
 	}
 
-	w.lsn++
+	nextLSN := w.lsn + 1
 
 	buf := page.GetBuffer()
 	defer page.PutBuffer(buf)
 
-	encodeMarkerFrame(buf[:], w.lsn, txID, FrameTypeAbortMark)
+	encodeMarkerFrame(buf[:], nextLSN, txID, FrameTypeAbortMark)
 
 	n, err := w.file.WriteAt(buf[:WALFrameHeaderSize], w.offset)
 	if err != nil {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return fmt.Errorf("write abort mark: %w", err)
 	}
 	if n < WALFrameHeaderSize {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
 		return fmt.Errorf("short abort mark write: %d of %d bytes", n, WALFrameHeaderSize)
 	}
 
+	w.lsn = nextLSN
 	w.offset += int64(WALFrameHeaderSize)
 	if w.hooks.Aborted != nil {
 		w.hooks.Aborted()
@@ -435,9 +462,12 @@ func (w *Writer) Sync() error {
 		return ErrWALClosed
 	}
 	target := w.lsn
+	file := w.file
+	w.inFlightSyncs.Add(1)
 	w.mu.Unlock()
+	defer w.inFlightSyncs.Done()
 
-	if err := storage.SyncFile(w.file); err != nil {
+	if err := storage.SyncFile(file); err != nil {
 		return fmt.Errorf("fsync WAL: %w", err)
 	}
 
@@ -449,17 +479,21 @@ func (w *Writer) Sync() error {
 	return nil
 }
 
-// Close closes the underlying WAL file handle.
+// Close closes the underlying WAL file handle after waiting for any in-flight
+// fsync operations to complete so the file descriptor is never closed under
+// an active sync.
 func (w *Writer) Close() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	if w.closed {
+		w.mu.Unlock()
 		return nil
 	}
-
 	w.closed = true
-	if err := w.file.Close(); err != nil {
+	file := w.file
+	w.mu.Unlock()
+
+	w.inFlightSyncs.Wait()
+	if err := file.Close(); err != nil {
 		return fmt.Errorf("close WAL writer: %w", err)
 	}
 	return nil

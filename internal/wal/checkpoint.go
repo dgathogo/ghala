@@ -162,10 +162,12 @@ func (c *Checkpointer) checkpointLocked() error {
 		return err
 	}
 
-	// Sample the checkpoint LSN before collecting dirty pages so no WAL record
-	// appended after DirtyPages() is ever claimed as checkpointed.
-	newCheckpointLSN := c.w.LSN()
+	// Sample the durable LSN established by Sync() so no unsynced WAL frame
+	// appended after Sync() is ever claimed as checkpointed or flushed ahead
+	// of its WAL record.
+	newCheckpointLSN := c.w.DurableLSN()
 	ids := c.dirty.DirtyPages()
+	flushedIDs := make([]page.ID, 0, len(ids))
 
 	// Flush dirty page images first; header persistence is the commit point.
 	for _, id := range ids {
@@ -175,11 +177,17 @@ func (c *Checkpointer) checkpointLocked() error {
 			page.PutBuffer(buf)
 			continue
 		}
+		// Never flush a page image whose LSN exceeds the durable WAL watermark.
+		if sp, wrapErr := page.WrapSlottedPage(image); wrapErr == nil && sp.PageLSN() > newCheckpointLSN {
+			page.PutBuffer(buf)
+			continue
+		}
 		err := c.io.WritePage(id, image)
 		page.PutBuffer(buf)
 		if err != nil {
 			return err
 		}
+		flushedIDs = append(flushedIDs, id)
 	}
 
 	// Fsync main file so flushed pages are durable before advancing the checkpoint LSN.
@@ -204,7 +212,13 @@ func (c *Checkpointer) checkpointLocked() error {
 
 	c.header.CheckpointLSN = newCheckpointLSN
 	c.checkpoint = newCheckpointLSN
-	c.dirty.Clear(ids)
+	if aware, ok := c.dirty.(interface {
+		ClearUpTo([]page.ID, uint32)
+	}); ok {
+		aware.ClearUpTo(flushedIDs, newCheckpointLSN)
+	} else {
+		c.dirty.Clear(flushedIDs)
+	}
 
 	return nil
 }
