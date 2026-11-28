@@ -225,3 +225,82 @@ func trailingRangeOrderRows(n int) [][]any {
 	}
 	return rows
 }
+
+// Contract (R1.3): a trailing-range probe on a 3+-column composite index
+// (user_id, price, seq) must match the nested loop for every range operator,
+// including `orders.price <= min_price` (tailOp == TokenGte) where leaf keys
+// carry trailing components beyond (user_id, price).
+func TestIndexJoin_TrailingRangeThreeColumnComposite(t *testing.T) {
+	makeTables := func() (*table.Table, *table.Table) {
+		users := newSeededTable(t,
+			[]string{"id", "min_price"},
+			[]table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "min_price", TypeID: encoding.TypeDouble},
+			},
+			[][]any{
+				{int64(1), 2.0},
+				{int64(2), 5.0},
+				{int64(3), 1.0},
+				{nil, 1.0},
+			},
+		)
+		orders := newSeededTable(t,
+			[]string{"user_id", "price", "seq"},
+			[]table.ColumnMeta{
+				{Name: "user_id", TypeID: encoding.TypeInt},
+				{Name: "price", TypeID: encoding.TypeDouble},
+				{Name: "seq", TypeID: encoding.TypeInt},
+			},
+			[][]any{
+				{int64(1), 1.0, int64(10)},
+				{int64(1), 2.0, int64(20)},
+				{int64(1), 3.0, int64(30)},
+				{int64(2), 5.0, int64(40)},
+				{int64(2), 5.0, int64(41)},
+				{int64(2), 6.0, int64(50)},
+				{int64(3), 0.0, int64(60)},
+				{int64(9), 1.0, int64(70)},
+				{nil, 7.0, int64(80)},
+			},
+		)
+		registerCompositeIndex(
+			t, orders, []int{0, 1, 2}, []string{"user_id", "price", "seq"}, "idx_orders_user_price_seq",
+		)
+		return users, orders
+	}
+
+	ops := []token.Type{token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte}
+	for _, op := range ops {
+		for _, side := range []string{"inner", "left"} {
+			t.Run(op.String()+"/"+side, func(t *testing.T) {
+				users, orders := makeTables()
+				on := trailingRangeOn(2, op)
+				nested, err := NewNestedLoopJoinOperator(
+					NewTableScanOperator("users", users),
+					NewTableScanOperator("orders", orders),
+					"orders", on, side, nil,
+				)
+				if err != nil {
+					t.Fatalf("nested join: %v", err)
+				}
+				want := collectJoin(t, nested)
+				if len(want) == 0 {
+					t.Fatal("fixture matched nothing")
+				}
+
+				users2, orders2 := makeTables()
+				ij := newIndexJoin(t,
+					NewTableScanOperator("users", users2),
+					NewTableScanOperator("orders", orders2),
+					"orders", on, side,
+				)
+				if ij.tailKey == nil {
+					t.Fatal("expected the probe to narrow with the trailing range")
+				}
+				got := collectJoin(t, ij)
+				assertSameJoin(t, "3col-trailing-range/"+op.String()+"/"+side, got, want)
+			})
+		}
+	}
+}

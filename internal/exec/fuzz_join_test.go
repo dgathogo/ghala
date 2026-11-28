@@ -326,6 +326,45 @@ func FuzzJoinStrategies(f *testing.F) {
 				t.Fatalf("trailing_range_indexed/%s built %T, want *IndexJoinOperator", side, got)
 			}
 		}
+
+		// Three-column composite trailing-range variant (R1.3): covers all four
+		// range operators on the middle column when leaf keys carry a 3rd column.
+		threeRows := make([][]any, 24)
+		for i := range threeRows {
+			threeRows[i] = []any{fam.gen(r), fam.gen(r), fam.gen(r)}
+		}
+		threeInner := newSeededTable(
+			t,
+			[]string{"k", "v", "w"},
+			[]table.ColumnMeta{
+				{Name: "k", TypeID: fam.typeID},
+				{Name: "v", TypeID: fam.typeID},
+				{Name: "w", TypeID: fam.typeID},
+			},
+			threeRows,
+		)
+		registerCompositeIndex(t, threeInner, []int{0, 1, 2}, []string{"k", "v", "w"}, "idx_kvw")
+		okRef := &prql.ColumnRef{Index: 0, Name: "k", Type: fam.prqlTyp}
+		ovRef := &prql.ColumnRef{Index: 1, Name: "v", Type: fam.prqlTyp}
+		ikRef := &prql.ColumnRef{Index: 2, Name: "inner.k", Type: fam.prqlTyp}
+		ivRef := &prql.ColumnRef{Index: 3, Name: "inner.v", Type: fam.prqlTyp}
+		for _, rop := range []token.Type{token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte} {
+			pred := &prql.Binary{
+				Op:    token.TokenAnd,
+				Left:  &prql.Binary{Op: token.TokenEq, Left: okRef, Right: ikRef},
+				Right: &prql.Binary{Op: rop, Left: ovRef, Right: ivRef},
+			}
+			for _, side := range []string{"inner", "left"} {
+				got := runJoinCaseProjected(
+					t, compOuter, threeInner,
+					joinCase{name: "trailing_range_3col_" + rop.String(), on: pred, side: side},
+					[]bool{true, true, true},
+				)
+				if _, ok := got.(*IndexJoinOperator); !ok {
+					t.Fatalf("trailing_range_3col/%s built %T, want *IndexJoinOperator", side, got)
+				}
+			}
+		}
 	})
 }
 

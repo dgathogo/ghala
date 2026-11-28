@@ -142,9 +142,10 @@ type IndexJoinOperator struct {
 	keyBuf    []byte
 	prefixBuf []byte
 	hiBuf     []byte
-	// tailBuf backs a trailing-range probe's encoded tail bound, reused across
-	// probes.
-	tailBuf []byte
+	// tailBuf and tailHiBuf back a trailing-range probe's encoded tail bounds,
+	// reused across probes.
+	tailBuf   []byte
+	tailHiBuf []byte
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
 	decodeBuf []any
@@ -754,14 +755,20 @@ func (op *IndexJoinOperator) tailProbeBounds() (low, high []byte, lowIncl, highI
 	}
 	copy(op.tailVals, op.probeVals)
 	op.tailVals[len(op.keys)] = tailVal
-	tail, encOK, encErr := index.EncodeCompositeIndexKeyInto(op.tailBuf[:0], op.tailMetas, op.tailVals)
+	// Use prefix bounds for (prefix..., tailVal) so keys with additional
+	// trailing components on a 3+-column composite index (prefix..., tailVal, c)
+	// fall inside [tailLo, tailHi) rather than sorting past an exact key.
+	tailLo, tailHi, encOK, encErr := index.CompositePrefixBoundsValuesInto(
+		op.tailBuf[:0], op.tailHiBuf[:0], op.tailMetas, op.tailVals,
+	)
 	if encErr != nil {
 		return nil, nil, false, false, false, encErr
 	}
 	if !encOK {
 		return nil, nil, false, false, false, nil
 	}
-	op.tailBuf = tail
+	op.tailBuf = tailLo
+	op.tailHiBuf = tailHi
 	lo, hi, encOK, encErr := index.CompositePrefixBoundsValuesInto(
 		op.keyBuf[:0], op.hiBuf[:0], op.keyMetas, op.probeVals,
 	)
@@ -776,16 +783,18 @@ func (op *IndexJoinOperator) tailProbeBounds() (low, high []byte, lowIncl, highI
 	op.prefixLen = len(lo)
 	switch op.tailOp {
 	case token.TokenLt:
-		// outer < inner: the inner tail is greater than the outer value, bounded
-		// above by the equality prefix so other prefixes are excluded.
-		return tail, hi, false, false, true, nil
+		// outer < inner: the inner tail is strictly greater than outer, so start
+		// at tailHi (past every key with this (prefix, tailVal) prefix).
+		return tailHi, hi, true, false, true, nil
 	case token.TokenLte:
-		return tail, hi, true, false, true, nil
+		return tailLo, hi, true, false, true, nil
 	case token.TokenGt:
-		// outer > inner: the inner tail is less than the outer value.
-		return lo, tail, true, false, true, nil
+		// outer > inner: the inner tail is strictly less than outer.
+		return lo, tailLo, true, false, true, nil
 	case token.TokenGte:
-		return lo, tail, true, true, true, nil
+		// outer >= inner: include every key with this (prefix, tailVal) prefix,
+		// including 3+-column keys carrying trailing components after tailVal.
+		return lo, tailHi, true, false, true, nil
 	}
 	return nil, nil, false, false, false, nil
 }
@@ -845,6 +854,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.prefixBuf = nil
 	op.hiBuf = nil
 	op.tailBuf = nil
+	op.tailHiBuf = nil
 	op.decodeBuf = nil
 	op.keyCoveredBuf = nil
 	op.trailingBuf = nil
