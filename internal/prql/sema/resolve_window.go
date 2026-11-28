@@ -9,9 +9,42 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 )
 
-// isWindowCall reports whether an expression is an aggregate/window function
-// call, which in `derive` position is a window computation.
+// isWindowCall reports whether an expression is or contains an aggregate/window
+// function call, which in `derive` position is a window computation.
 func isWindowCall(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch ex := e.(type) {
+	case *ast.CallExpr:
+		if fn, ok := lookupFunc(ex.Func); ok && fn.Kind == FuncAggregate {
+			return true
+		}
+		for _, a := range ex.Args {
+			if isWindowCall(a.Value) {
+				return true
+			}
+		}
+	case *ast.IdentExpr:
+		fn, ok := lookupFunc(ex.Name)
+		return ok && fn.Kind == FuncAggregate
+	case *ast.BinaryExpr:
+		return isWindowCall(ex.Left) || isWindowCall(ex.Right)
+	case *ast.UnaryExpr:
+		return isWindowCall(ex.Expr)
+	case *ast.CaseExpr:
+		for _, br := range ex.Branches {
+			if isWindowCall(br.Condition) || isWindowCall(br.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isDirectWindowCall reports whether e is a bare window/aggregate call (not
+// wrapped in a composite expression).
+func isDirectWindowCall(e ast.Expr) bool {
 	switch ex := e.(type) {
 	case *ast.CallExpr:
 		fn, ok := lookupFunc(ex.Func)
@@ -21,6 +54,141 @@ func isWindowCall(e ast.Expr) bool {
 		return ok && fn.Kind == FuncAggregate
 	}
 	return false
+}
+
+// resolveWindowDeriveMulti lowers a `derive` whose assignments include window
+// functions, including composite expressions over window calls (e.g.,
+// `diff = x - lag x` or `pct = x * 100.0 / sum x`). When any assignment wraps
+// a window call inside a composite expression, the inner window calls are
+// extracted into synthetic window columns and followed by a Select projection
+// that computes the composite expressions and hides the synthetic columns.
+func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transform, *scope, error) {
+	hasComposite := false
+	for _, a := range assigns {
+		if isWindowCall(a.Value) && !isDirectWindowCall(a.Value) {
+			hasComposite = true
+			break
+		}
+	}
+	if !hasComposite {
+		tr, next, err := s.resolveWindowDerive(assigns)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []ir.Transform{tr}, next, nil
+	}
+
+	// Build a Window transform computing synthetic columns for every nested
+	// window call (plus direct window calls), then a Select projecting the
+	// input columns + final composite expressions.
+	winAssigns := make([]ir.Assignment, 0, len(assigns))
+	winCols := append([]ir.Column(nil), s.columns...)
+	finalExprs := make([]ir.Expr, len(assigns))
+	finalNames := make([]string, len(assigns))
+
+	var lowerComposite func(e ast.Expr) (ir.Expr, error)
+	lowerComposite = func(e ast.Expr) (ir.Expr, error) {
+		if isDirectWindowCall(e) {
+			callExpr, err := s.resolveWindowExpr(e)
+			if err != nil {
+				return nil, err
+			}
+			synName := fmt.Sprintf("__win_%d", len(winAssigns))
+			idx := len(winCols)
+			winAssigns = append(winAssigns, ir.Assignment{Name: synName, Value: callExpr})
+			winCols = append(winCols, columnFor(callExpr, synName))
+			return &ir.ColumnRef{Index: idx, Name: synName, Type: exprType(callExpr)}, nil
+		}
+		switch ex := e.(type) {
+		case *ast.BinaryExpr:
+			l, err := lowerComposite(ex.Left)
+			if err != nil {
+				return nil, err
+			}
+			r, err := lowerComposite(ex.Right)
+			if err != nil {
+				return nil, err
+			}
+			return &ir.Binary{Op: ex.Op, Left: l, Right: r, Type: binaryType(ex.Op, l, r)}, nil
+		case *ast.UnaryExpr:
+			inner, err := lowerComposite(ex.Expr)
+			if err != nil {
+				return nil, err
+			}
+			return &ir.Unary{Op: ex.Op, Expr: inner, Type: unaryType(ex.Op, inner)}, nil
+		case *ast.CaseExpr:
+			branches := make([]ir.CaseBranch, len(ex.Branches))
+			var typ ir.Type
+			for i, br := range ex.Branches {
+				c, err := lowerComposite(br.Condition)
+				if err != nil {
+					return nil, err
+				}
+				v, err := lowerComposite(br.Value)
+				if err != nil {
+					return nil, err
+				}
+				branches[i] = ir.CaseBranch{Condition: c, Value: v}
+				if typ == ir.TypeUnknown {
+					typ = exprType(v)
+				}
+			}
+			return &ir.Case{Branches: branches, Type: typ}, nil
+		default:
+			return s.resolveExpr(e)
+		}
+	}
+
+	for i, a := range assigns {
+		name := a.Name
+		if name == "" {
+			var err error
+			name, err = s.inferName(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		expr, err := lowerComposite(a.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		finalExprs[i] = expr
+		finalNames[i] = name
+	}
+
+	// Build final Select: start from original input columns, then replace or
+	// append each user assignment (dropping temporary __win_* columns).
+	outFields := make([]ir.Expr, len(s.columns))
+	outNames := make([]string, len(s.columns))
+	outCols := append([]ir.Column(nil), s.columns...)
+	for i, c := range s.columns {
+		outFields[i] = &ir.ColumnRef{Index: i, Name: c.Name, Type: c.Type}
+		outNames[i] = c.Name
+	}
+	for i, name := range finalNames {
+		col := columnFor(finalExprs[i], name)
+		if idx := indexOfColumnFold(outCols, name); idx >= 0 {
+			outFields[idx] = finalExprs[i]
+			outNames[idx] = name
+			outCols[idx] = col
+		} else {
+			outFields = append(outFields, finalExprs[i])
+			outNames = append(outNames, name)
+			outCols = append(outCols, col)
+		}
+	}
+
+	next := &scope{
+		provider:   s.provider,
+		env:        s.env,
+		columns:    outCols,
+		source:     s.source,
+		sourceCols: s.sourceCols,
+	}
+	return []ir.Transform{
+		&ir.Window{Assignments: winAssigns},
+		&ir.Select{Fields: outFields, Names: outNames},
+	}, next, nil
 }
 
 // resolveWindowDerive lowers a `derive` whose assignments include window
@@ -125,7 +293,7 @@ func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 // resolveWindow lowers the `window` transform. A frame (`rows:`, `range:`,
 // `rolling:`, or `expanding:`) selects the rows each aggregate sees; without a
 // frame the aggregate is broadcast over the whole partition.
-func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
 	var frame *ir.WindowFrame
 	setFrame := func(f *ir.WindowFrame) error {
 		if frame != nil {
@@ -204,16 +372,16 @@ func (s *scope) resolveWindow(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if !ok || fn.Name != "std.derive" {
 		return nil, nil, unimplemented("`window` body other than `derive`")
 	}
-	body, bodyScope, err := s.resolveCall(bodyCall)
+	bodyTrs, bodyScope, err := s.resolveCallMulti(bodyCall)
 	if err != nil {
 		return nil, nil, err
 	}
-	win, ok := body.(*ir.Window)
+	win, ok := bodyTrs[0].(*ir.Window)
 	if !ok {
 		return nil, nil, unimplemented("`window` body without a window function")
 	}
 	win.Frame = frame
-	return win, bodyScope, nil
+	return bodyTrs, bodyScope, nil
 }
 
 // frameInt resolves a single integer literal, used by `rolling:`.

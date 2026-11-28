@@ -168,17 +168,30 @@ func TestJoinOrderStopsAtOuterJoin(t *testing.T) {
 }
 
 // TestJoinOrderRespectsConditionDependencies pins that a relation whose condition
-// references an earlier joined relation is not moved ahead of it: the second
-// join's condition reads orders, so items cannot be joined before orders even
-// though it is smaller.
+// references an earlier joined relation is not moved ahead of it when the
+// driving leaf is fixed (e.g., behind a filter), while a bare scan driving leaf
+// is allowed to flip to a cheaper starting table.
 func TestJoinOrderRespectsConditionDependencies(t *testing.T) {
 	cat := newJoinOrderCatalog(t, 100, 1000, 5)
-	plan := mustPlan(
+	// Fixed driving leaf (FilterOperator): items depends on orders, so written order stays.
+	fixed := mustPlan(
+		t,
+		`from users | filter id >= 0 `+
+			`| join orders (id == orders.user_id) `+
+			`| join items (orders.user_id == items.user_id)`,
+		cat, nil, nil,
+	)
+	if got := joinOrderTables(fixed); !slices.Equal(got, []string{"orders", "items"}) {
+		t.Fatalf("fixed-leaf join order = %v, want [orders items]", got)
+	}
+
+	// Bare-scan driving leaf: planner may flip driving leaf to reduce intermediate size.
+	flipped := mustPlan(
 		t,
 		`from users | join orders (id == orders.user_id) | join items (orders.user_id == items.user_id)`,
 		cat, nil, nil,
 	)
-	if got := joinOrderTables(plan); !slices.Equal(got, []string{"orders", "items"}) {
-		t.Fatalf("join order = %v, want [orders items]", got)
+	if got := joinOrderTables(flipped); slices.Equal(got, []string{"orders", "items"}) {
+		t.Fatalf("expected driving-leaf flip to improve on written order [orders items], got %v", got)
 	}
 }

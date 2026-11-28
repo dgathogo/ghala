@@ -82,13 +82,15 @@ func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (
 				describeExpr(c),
 			)
 		}
-		rt, next, err := scope.resolveCall(call)
+		rts, next, err := scope.resolveCallMulti(call)
 		if err != nil {
 			return nil, err
 		}
-		p.Transforms = append(p.Transforms, rt)
-		if err := attachWindowOrder(p.Transforms); err != nil {
-			return nil, err
+		for _, rt := range rts {
+			p.Transforms = append(p.Transforms, rt)
+			if err := attachWindowOrder(p.Transforms); err != nil {
+				return nil, err
+			}
 		}
 		scope = next
 	}
@@ -399,10 +401,37 @@ type scope struct {
 	inlineCount *int
 }
 
-// resolveCall resolves a transform call against the current scope, returning the
-// resolved transform and the scope for the next pipeline step. The switch on the
-// canonical stdlib name is the backend gate: its default reports the transform
-// unimplemented.
+// resolveCallMulti resolves a transform call that may desugar into one or more
+// IR transforms (e.g., composite expressions over aggregates/windows, or
+// multi-step pipeline bodies inside `group`).
+func (s *scope) resolveCallMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+	fn, ok := lookupFunc(call.Func)
+	if !ok {
+		return nil, nil, unknownFunc(call.Func)
+	}
+	if fn.Kind != FuncTransform {
+		return nil, nil, fmt.Errorf("%w: %q", ErrNotTransform, call.Func)
+	}
+
+	switch fn.Name {
+	case "std.derive":
+		return s.resolveDeriveMulti(call)
+	case "std.aggregate":
+		return s.resolveAggregateMulti(call)
+	case "std.group":
+		return s.resolveGroupMulti(call)
+	case "std.window":
+		return s.resolveWindowMulti(call)
+	default:
+		rt, next, err := s.resolveCall(call)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []ir.Transform{rt}, next, nil
+	}
+}
+
+// resolveCall resolves a single-transform call against the current scope.
 func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
@@ -417,20 +446,12 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return s.resolveFilter(call)
 	case "std.select":
 		return s.resolveSelect(call)
-	case "std.derive":
-		return s.resolveDerive(call)
 	case "std.sort":
 		return s.resolveSort(call)
 	case "std.take":
 		return s.resolveTake(call)
 	case "std.join":
 		return s.resolveJoin(call)
-	case "std.aggregate":
-		return s.resolveAggregate(call)
-	case "std.group":
-		return s.resolveGroup(call)
-	case "std.window":
-		return s.resolveWindow(call)
 	case "std.append":
 		return s.resolveAppend(call)
 	case "std.remove":
@@ -510,32 +531,25 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	return &ir.Select{Fields: fields, Names: names}, next, nil
 }
 
-func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
 	assigns, err := assignmentsFromArgs(call.Args)
 	if err != nil {
 		return nil, nil, err
 	}
 	// PRQL interprets an aggregate used in `derive` as a window function, not an
-	// aggregation. A derive that contains one is lowered to ir.Window.
+	// aggregation. A derive that contains one is lowered to ir.Window (plus a
+	// post-Select when wrapped in a composite expression).
 	for _, a := range assigns {
 		if isWindowCall(a.Value) {
-			return s.resolveWindowDerive(assigns)
+			return s.resolveWindowDeriveMulti(assigns)
 		}
 	}
 	out := make([]ir.Assignment, len(assigns))
-	// The derive is a sequence of let-bindings over the frame: each assignment
-	// resolves against the frame as extended by the bindings before it, and
-	// re-binding a name replaces the column in place — the frame never holds
-	// two same-named columns, and column order only grows at the end. work
-	// copies s with its own columns slice so appends never alias s.columns.
 	work := *s
 	work.columns = append([]ir.Column(nil), s.columns...)
 	for i, a := range assigns {
 		name := a.Name
 		if name == "" {
-			// Bare shorthand (`derive { id }`) and unnamed arguments infer
-			// their name like select does; a nameless column never reaches
-			// the frame.
 			name, err = work.inferName(a.Value)
 			if err != nil {
 				return nil, nil, err
@@ -554,7 +568,7 @@ func (s *scope) resolveDerive(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		}
 	}
 	next := &scope{provider: s.provider, env: s.env, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
-	return &ir.Derive{Assignments: out}, next, nil
+	return []ir.Transform{&ir.Derive{Assignments: out}}, next, nil
 }
 
 func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
@@ -768,13 +782,42 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		)
 	}
 
-	table, err := exprName(relArg.Value)
-	if err != nil {
-		return nil, nil, err
+	var (
+		table   string
+		relPipe *ir.Pipeline
+		inner   []ir.Column
+		err     error
+	)
+	isCTEOrSub := false
+	switch rv := relArg.Value.(type) {
+	case *ast.CallExpr, *ast.ArrayExpr:
+		isCTEOrSub = true
+	case *ast.IdentExpr:
+		if _, ok := s.env.relation(rv.Name); ok {
+			isCTEOrSub = true
+			table = rv.Name
+		}
 	}
-	inner, err := s.provider.Schema(table)
-	if err != nil {
-		return nil, nil, err
+	if isCTEOrSub {
+		relPipe, inner, err = resolveRelationArg(*relArg, s.provider, s.env)
+		if err != nil {
+			return nil, nil, err
+		}
+		if table == "" {
+			table = relArg.Alias
+		}
+		if table == "" {
+			table = "that"
+		}
+	} else {
+		table, err = exprName(relArg.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		inner, err = s.provider.Schema(table)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	prefix := table
 	if relArg.Alias != "" {
@@ -815,11 +858,12 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		sourceCols: s.sourceCols,
 	}
 	return &ir.Join{
-		Table:   table,
-		Alias:   relArg.Alias,
-		On:      on,
-		Side:    side,
-		Columns: prefixed,
+		Table:    table,
+		Alias:    relArg.Alias,
+		Relation: relPipe,
+		On:       on,
+		Side:     side,
+		Columns:  prefixed,
 	}, joined, nil
 }
 
@@ -855,11 +899,19 @@ func resolveJoinCondition(onScope *scope, cond ast.Expr) (ir.Expr, error) {
 	return on, nil
 }
 
-// resolveAggregate lowers `aggregate { … }`: each assignment is an aggregate
-// function call over the input relation, and the output is one row per group
-// (or a single row when the input is not grouped). Only `count` is implemented
-// in this slice; every other aggregate function is gated as unimplemented.
-func (s *scope) resolveAggregate(call *ast.CallExpr) (ir.Transform, *scope, error) {
+// resolveAggregateMulti lowers `aggregate { … }`, supporting both direct
+// aggregate calls (`sum x`, `count`) and composite expressions over aggregates
+// (`avg_manual = sum x / count`, `spread = max x - min x`). Composite
+// expressions extract their inner aggregate calls into an *ir.Aggregate
+// followed by an *ir.Select.
+func (s *scope) resolveAggregateMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+	return s.resolveAggregateWithOffset(call, 0)
+}
+
+func (s *scope) resolveAggregateWithOffset(
+	call *ast.CallExpr,
+	keyOffset int,
+) ([]ir.Transform, *scope, error) {
 	assigns, err := assignmentsFromArgs(call.Args)
 	if err != nil {
 		return nil, nil, err
@@ -870,28 +922,128 @@ func (s *scope) resolveAggregate(call *ast.CallExpr) (ir.Transform, *scope, erro
 			ErrInvalidArgument,
 		)
 	}
-	out := make([]ir.Assignment, len(assigns))
-	cols := make([]ir.Column, len(assigns))
+
+	hasComposite := false
+	for _, a := range assigns {
+		if !isDirectWindowCall(a.Value) {
+			hasComposite = true
+			break
+		}
+	}
+	if !hasComposite {
+		out := make([]ir.Assignment, len(assigns))
+		cols := make([]ir.Column, len(assigns))
+		for i, a := range assigns {
+			val, err := s.resolveAggregateExpr(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+			name := a.Name
+			if name == "" {
+				name = aggregateColumnName(a.Value)
+			}
+			out[i] = ir.Assignment{Name: name, Value: val}
+			cols[i] = columnFor(val, name)
+		}
+		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
+		return []ir.Transform{&ir.Aggregate{Assignments: out}}, next, nil
+	}
+
+	// Extract every nested aggregate call into baseAggs and rewrite each
+	// assignment into a post-aggregate scalar expression referencing keyOffset+i.
+	baseAggs := make([]ir.Assignment, 0, len(assigns))
+	finalFields := make([]ir.Expr, len(assigns))
+	finalNames := make([]string, len(assigns))
+	finalCols := make([]ir.Column, len(assigns))
+
+	var lowerAggExpr func(e ast.Expr) (ir.Expr, bool, error)
+	lowerAggExpr = func(e ast.Expr) (ir.Expr, bool, error) {
+		if isDirectWindowCall(e) {
+			aggVal, err := s.resolveAggregateExpr(e)
+			if err != nil {
+				return nil, false, err
+			}
+			synName := fmt.Sprintf("__agg_%d", len(baseAggs))
+			idx := keyOffset + len(baseAggs)
+			baseAggs = append(baseAggs, ir.Assignment{Name: synName, Value: aggVal})
+			return &ir.ColumnRef{Index: idx, Name: synName, Type: exprType(aggVal)}, true, nil
+		}
+		switch ex := e.(type) {
+		case *ast.BinaryExpr:
+			l, lHas, err := lowerAggExpr(ex.Left)
+			if err != nil {
+				return nil, false, err
+			}
+			r, rHas, err := lowerAggExpr(ex.Right)
+			if err != nil {
+				return nil, false, err
+			}
+			return &ir.Binary{Op: ex.Op, Left: l, Right: r, Type: binaryType(ex.Op, l, r)}, lHas || rHas, nil
+		case *ast.UnaryExpr:
+			inner, has, err := lowerAggExpr(ex.Expr)
+			if err != nil {
+				return nil, false, err
+			}
+			return &ir.Unary{Op: ex.Op, Expr: inner, Type: unaryType(ex.Op, inner)}, has, nil
+		case *ast.LiteralExpr:
+			lit, err := literal(ex)
+			return lit, false, err
+		case *ast.ParamExpr:
+			return &ir.Param{Name: ex.Name, Type: ir.TypeUnknown}, false, nil
+		case *ast.CaseExpr:
+			branches := make([]ir.CaseBranch, len(ex.Branches))
+			has := false
+			var typ ir.Type
+			for i, br := range ex.Branches {
+				c, ch, err := lowerAggExpr(br.Condition)
+				if err != nil {
+					return nil, false, err
+				}
+				v, vh, err := lowerAggExpr(br.Value)
+				if err != nil {
+					return nil, false, err
+				}
+				has = has || ch || vh
+				branches[i] = ir.CaseBranch{Condition: c, Value: v}
+				if typ == ir.TypeUnknown {
+					typ = exprType(v)
+				}
+			}
+			return &ir.Case{Branches: branches, Type: typ}, has, nil
+		default:
+			return nil, false, unimplemented("non-aggregate expression in `aggregate`")
+		}
+	}
+
 	for i, a := range assigns {
-		val, err := s.resolveAggregateExpr(a.Value)
+		expr, hasAgg, err := lowerAggExpr(a.Value)
 		if err != nil {
 			return nil, nil, err
+		}
+		if !hasAgg {
+			return nil, nil, unimplemented("non-aggregate expression in `aggregate`")
 		}
 		name := a.Name
 		if name == "" {
 			name = aggregateColumnName(a.Value)
 		}
-		out[i] = ir.Assignment{Name: name, Value: val}
-		cols[i] = columnFor(val, name)
+		finalFields[i] = expr
+		finalNames[i] = name
+		finalCols[i] = columnFor(expr, name)
 	}
-	next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
-	return &ir.Aggregate{Assignments: out}, next, nil
+
+	next := &scope{provider: s.provider, env: s.env, columns: finalCols, sourceCols: finalCols}
+	return []ir.Transform{
+		&ir.Aggregate{Assignments: baseAggs},
+		&ir.Select{Fields: finalFields, Names: finalNames},
+	}, next, nil
 }
 
-// resolveGroup lowers `group {keys} (body)`. The keys partition the input and
-// the body is applied to each partition. This slice supports only an
-// `aggregate` body; any other body is gated as unimplemented.
-func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
+// resolveGroupMulti lowers `group {keys} (body)`, supporting both single-call
+// bodies (`aggregate`, `take`, window `derive`, `window`) and multi-step
+// pipeline bodies (`filter`/`derive`/`sort` before the grouped step, plus
+// trailing transforms after it).
+func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
 	if len(call.Args) != 2 {
 		return nil, nil, fmt.Errorf(
 			"%w: `group` takes a key tuple and a pipeline, got %d arguments",
@@ -908,82 +1060,201 @@ func (s *scope) resolveGroup(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keys := make([]ir.Assignment, len(keyAssigns))
-	keyCols := make([]ir.Column, len(keyAssigns))
-	for i, a := range keyAssigns {
-		e, err := s.resolveExpr(a.Value)
-		if err != nil {
-			return nil, nil, err
-		}
-		name := a.Name
-		if name == "" {
-			name, err = s.inferName(a.Value)
+
+	resolveKeys := func(sc *scope) ([]ir.Assignment, []ir.Column, error) {
+		keys := make([]ir.Assignment, len(keyAssigns))
+		keyCols := make([]ir.Column, len(keyAssigns))
+		for i, a := range keyAssigns {
+			e, err := sc.resolveExpr(a.Value)
 			if err != nil {
 				return nil, nil, err
 			}
+			name := a.Name
+			if name == "" {
+				name, err = sc.inferName(a.Value)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			keys[i] = ir.Assignment{Name: name, Value: e}
+			keyCols[i] = columnFor(e, name)
 		}
-		keys[i] = ir.Assignment{Name: name, Value: e}
-		keyCols[i] = columnFor(e, name)
+		return keys, keyCols, nil
 	}
 
+	// Collect body steps: a parenthesized pipeline like `(filter x > 0 | aggregate { ... })`
+	// parses as a nested CallExpr chain where each step receives the previous
+	// step as its trailing positional argument.
 	bodyCall, ok := bodyArg.Value.(*ast.CallExpr)
 	if !ok {
 		return nil, nil, unimplemented("`group` body")
 	}
-	fn, ok := lookupFunc(bodyCall.Func)
-	if !ok {
-		return nil, nil, unimplemented("`group` body")
-	}
-	switch fn.Name {
-	case "std.aggregate":
-		body, bodyScope, err := s.resolveCall(bodyCall)
-		if err != nil {
-			return nil, nil, err
-		}
-		if _, ok := body.(*ir.Aggregate); !ok {
-			return nil, nil, unimplemented("`group` body other than `aggregate`")
-		}
-		cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
-		cols = append(cols, keyCols...)
-		cols = append(cols, bodyScope.columns...)
-		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
-		return &ir.Group{Keys: keys, Body: body}, next, nil
+	bodyCalls := flattenGroupBodyCalls(bodyCall)
 
-	case "std.take":
-		// `group <keys> (take N)` keeps the first N rows of each partition in
-		// input order — the PRQL idiom for deduplication (`take 1`) and
-		// first-N-per-group. `take` does not project, so the output frame is the
-		// input frame unchanged.
-		body, _, err := s.resolveTake(bodyCall)
-		if err != nil {
-			return nil, nil, err
-		}
-		return &ir.Group{Keys: keys, Body: body}, s, nil
+	var emitted []ir.Transform
+	work := s
+	grouped := false
 
-	case "std.derive":
-		// `group <keys> (derive { … })` computes a window per partition. The
-		// derive must contain a window function; a plain derive is not a
-		// partition-scoped operation.
-		body, bodyScope, err := s.resolveCall(bodyCall)
-		if err != nil {
-			return nil, nil, err
+	for _, step := range bodyCalls {
+		if grouped {
+			// Trailing transforms after the grouped operation (`filter`, `derive`,
+			// `select`, `sort`, `take`, etc.) run on the grouped output.
+			trs, next, err := work.resolveCallMulti(step)
+			if err != nil {
+				return nil, nil, err
+			}
+			emitted = append(emitted, trs...)
+			work = next
+			continue
 		}
-		win, ok := body.(*ir.Window)
+
+		fn, ok := lookupFunc(step.Func)
 		if !ok {
+			return nil, nil, unimplemented("`group` body")
+		}
+		switch fn.Name {
+		case "std.filter", "std.sort":
+			rt, next, err := work.resolveCall(step)
+			if err != nil {
+				return nil, nil, err
+			}
+			emitted = append(emitted, rt)
+			work = next
+
+		case "std.derive":
+			trs, bodyScope, err := work.resolveDeriveMulti(step)
+			if err != nil {
+				return nil, nil, err
+			}
+			if win, isWin := trs[0].(*ir.Window); isWin {
+				keys, _, err := resolveKeys(work)
+				if err != nil {
+					return nil, nil, err
+				}
+				emitted = append(emitted, &ir.Group{Keys: keys, Body: win})
+				if len(trs) > 1 {
+					emitted = append(emitted, trs[1:]...)
+				}
+				work = &scope{
+					provider:   work.provider,
+					env:        work.env,
+					columns:    bodyScope.columns,
+					source:     work.source,
+					sourceCols: work.sourceCols,
+				}
+				grouped = true
+			} else {
+				// Non-window derive before the grouped step.
+				emitted = append(emitted, trs...)
+				work = bodyScope
+			}
+
+		case "std.window":
+			trs, bodyScope, err := work.resolveWindowMulti(step)
+			if err != nil {
+				return nil, nil, err
+			}
+			win, ok := trs[0].(*ir.Window)
+			if !ok {
+				return nil, nil, unimplemented("`group` body")
+			}
+			keys, _, err := resolveKeys(work)
+			if err != nil {
+				return nil, nil, err
+			}
+			emitted = append(emitted, &ir.Group{Keys: keys, Body: win})
+			if len(trs) > 1 {
+				emitted = append(emitted, trs[1:]...)
+			}
+			work = &scope{
+				provider:   work.provider,
+				env:        work.env,
+				columns:    bodyScope.columns,
+				source:     work.source,
+				sourceCols: work.sourceCols,
+			}
+			grouped = true
+
+		case "std.aggregate":
+			keys, keyCols, err := resolveKeys(work)
+			if err != nil {
+				return nil, nil, err
+			}
+			trs, bodyScope, err := work.resolveAggregateWithOffset(step, len(keyCols))
+			if err != nil {
+				return nil, nil, err
+			}
+			agg, ok := trs[0].(*ir.Aggregate)
+			if !ok {
+				return nil, nil, unimplemented("`group` body other than `aggregate`")
+			}
+			emitted = append(emitted, &ir.Group{Keys: keys, Body: agg})
+			if len(trs) > 1 {
+				// Prepend key columns to the post-aggregate composite Select.
+				if sel, ok := trs[1].(*ir.Select); ok {
+					fullFields := make([]ir.Expr, 0, len(keyCols)+len(sel.Fields))
+					fullNames := make([]string, 0, len(keyCols)+len(sel.Names))
+					for i, kc := range keyCols {
+						fullFields = append(fullFields, &ir.ColumnRef{Index: i, Name: kc.Name, Type: kc.Type})
+						fullNames = append(fullNames, kc.Name)
+					}
+					fullFields = append(fullFields, sel.Fields...)
+					fullNames = append(fullNames, sel.Names...)
+					emitted = append(emitted, &ir.Select{Fields: fullFields, Names: fullNames})
+				}
+			}
+			cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
+			cols = append(cols, keyCols...)
+			cols = append(cols, bodyScope.columns...)
+			work = &scope{provider: work.provider, env: work.env, columns: cols, sourceCols: cols}
+			grouped = true
+
+		case "std.take":
+			keys, _, err := resolveKeys(work)
+			if err != nil {
+				return nil, nil, err
+			}
+			body, _, err := work.resolveTake(step)
+			if err != nil {
+				return nil, nil, err
+			}
+			emitted = append(emitted, &ir.Group{Keys: keys, Body: body})
+			grouped = true
+
+		default:
 			return nil, nil, unimplemented("`group` body other than `aggregate`, `take`, or a window `derive`")
 		}
-		next := &scope{
-			provider:   s.provider,
-			env:        s.env,
-			columns:    bodyScope.columns,
-			source:     s.source,
-			sourceCols: s.sourceCols,
-		}
-		return &ir.Group{Keys: keys, Body: win}, next, nil
+	}
 
-	default:
+	if !grouped {
 		return nil, nil, unimplemented("`group` body other than `aggregate`, `take`, or a window `derive`")
 	}
+	return emitted, work, nil
+}
+
+// flattenGroupBodyCalls unpacks a piped transform chain inside `group {keys} (step1 | step2 | ...)`
+// into an ordered slice of individual transform calls.
+func flattenGroupBodyCalls(call *ast.CallExpr) []*ast.CallExpr {
+	posCount := 0
+	lastPosIdx := -1
+	for i := range call.Args {
+		if call.Args[i].Name == "" {
+			posCount++
+			lastPosIdx = i
+		}
+	}
+	if posCount >= 2 && lastPosIdx >= 0 {
+		if prev, ok := call.Args[lastPosIdx].Value.(*ast.CallExpr); ok {
+			if fn, found := lookupFunc(prev.Func); found && fn.Kind == FuncTransform {
+				stripped := *call
+				stripped.Args = make([]ast.CallArg, 0, len(call.Args)-1)
+				stripped.Args = append(stripped.Args, call.Args[:lastPosIdx]...)
+				stripped.Args = append(stripped.Args, call.Args[lastPosIdx+1:]...)
+				return append(flattenGroupBodyCalls(prev), &stripped)
+			}
+		}
+	}
+	return []*ast.CallExpr{call}
 }
 
 // resolveAppend lowers `append [by:{position|name}] rel`. The relation is a

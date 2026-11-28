@@ -170,7 +170,7 @@ func BuildPlanWithSessions(
 			// left-deep order exists. The reordered tree projects its frame back to
 			// the written column order, so the transforms after the run are
 			// unaffected; the run's transforms are marked consumed.
-			if isInnerJoinSide(t.Side) {
+			if t.Relation == nil && isInnerJoinSide(t.Side) {
 				reordered, runLen, ok, err := reorderInnerJoinRun(
 					currentOp, p.Transforms[idx:], provider, projections, sessions, params,
 				)
@@ -212,20 +212,30 @@ func BuildPlanWithSessions(
 					consumed[j] = true
 				}
 			}
-			innerView, err := provider.GetTable(t.Table)
-			if err != nil {
-				return nil, err
+			var innerOp Operator
+			if t.Relation != nil {
+				subOp, err := BuildPlanWithSessions(t.Relation, provider, params, sessions)
+				if err != nil {
+					return nil, err
+				}
+				innerOp = subOp
+			} else {
+				innerView, err := provider.GetTable(t.Table)
+				if err != nil {
+					return nil, err
+				}
+				innerScan := NewTableScanOperator(t.Table, innerView)
+				innerScan.Project = projections.innerProjection(t.Table)
+				innerScan.Sessions = sessions
+				innerOp = innerScan
 			}
-			innerScan := NewTableScanOperator(t.Table, innerView)
-			innerScan.Project = projections.innerProjection(t.Table)
-			innerScan.Sessions = sessions
 			prefix := t.Table
 			if t.Alias != "" {
 				prefix = t.Alias
 			}
 			joinOp, err := buildJoinOperator(
 				currentOp,
-				innerScan,
+				innerOp,
 				prefix,
 				t.On,
 				t.Side,

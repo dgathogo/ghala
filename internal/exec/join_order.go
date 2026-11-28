@@ -86,12 +86,13 @@ func collectInnerJoinRun(
 	var joins []*prql.Join
 	for _, t := range rest {
 		j, ok := t.(*prql.Join)
-		if !ok || j.On == nil || !isInnerJoinSide(j.Side) {
+		if !ok || j.On == nil || j.Relation != nil || !isInnerJoinSide(j.Side) {
 			break
 		}
 		joins = append(joins, j)
 	}
-	if len(joins) < 2 {
+	_, srcIsScan := currentOp.(*TableScanOperator)
+	if len(joins) == 0 || (len(joins) < 2 && !srcIsScan) {
 		return nil, nil
 	}
 	// A whole-row reference (`this`/`that`) names a contiguous run of columns that
@@ -134,59 +135,172 @@ func collectInnerJoinRun(
 	return &joinRun{nodes: nodes, joins: joins, sessions: sessions}, nil
 }
 
-// chooseOrder returns the left-deep order the greedy picks, or ok=false when the
-// written order is already within the reorder threshold. The source (node 0) is
-// always the driving leaf; the greedy adds, at each step, the cheapest relation
-// whose condition references only relations already placed, so every step's
-// condition is valid against the frame it is applied to.
+// chooseOrder returns the cheapest left-deep order across all valid starting
+// driving leaves (flipping the driving leaf when a smaller table sits on the
+// right of an inner join), or ok=false when the written order is already within
+// the reorder threshold.
 func (jr *joinRun) chooseOrder() ([]int, bool) {
 	n := len(jr.nodes)
-	dep := make([]map[int]bool, n)
-	for r := 1; r < n; r++ {
-		dep[r] = jr.dependencies(r)
+	_, srcIsScan := jr.nodes[0].op.(*TableScanOperator)
+	maxStart := 1
+	if srcIsScan {
+		maxStart = n
 	}
 
-	order := make([]int, 0, n)
-	order = append(order, 0)
-	placed := map[int]bool{0: true}
-	treeRows := jr.nodes[0].rows
-	for len(order) < n {
-		best := -1
-		bestCost := math.MaxInt
-		for r := 1; r < n; r++ {
-			if placed[r] || !subset(dep[r], placed) {
-				continue
+	// Build symmetric predicate dependencies: join j references some set of
+	// nodes `refs[j]`. Adding node r to `placed` satisfies any join j whose
+	// `refs[j]` is contained in `placed ∪ {r}` and includes r.
+	joinRefs := make([]map[int]bool, len(jr.joins))
+	for i, j := range jr.joins {
+		m := map[int]bool{}
+		collectRefs(j.On, func(idx int) {
+			if node, _, ok := jr.locate(idx); ok {
+				m[node] = true
 			}
-			if cost := jr.stepRows(treeRows, r, placed); cost < bestCost {
-				best, bestCost = r, cost
-			}
-		}
-		if best < 0 {
-			return nil, false
-		}
-		order = append(order, best)
-		placed[best] = true
-		treeRows = bestCost
+		})
+		joinRefs[i] = m
 	}
 
-	greedy := jr.orderCost(order)
-	written := jr.orderCost(writtenOrder(n))
-	if float64(greedy) >= float64(written)*(1-joinReorderThreshold) {
+	var bestOrder []int
+	bestTotal := math.MaxInt
+
+	for start := range maxStart {
+		order := make([]int, 0, n)
+		order = append(order, start)
+		placed := map[int]bool{start: true}
+		applied := make([]bool, len(jr.joins))
+		treeRows := jr.nodes[start].rows
+		totalCost := 0
+		valid := true
+
+		for len(order) < n {
+			bestNext := -1
+			bestStep := math.MaxInt
+			var bestMatched []int
+
+			for r := range n {
+				if placed[r] {
+					continue
+				}
+				// Find joins that connect r to already-placed nodes.
+				var matched []int
+				for ji, refs := range joinRefs {
+					if applied[ji] || !refs[r] {
+						continue
+					}
+					allReady := true
+					for refNode := range refs {
+						if refNode != r && !placed[refNode] {
+							allReady = false
+							break
+						}
+					}
+					if allReady {
+						matched = append(matched, ji)
+					}
+				}
+				if len(matched) == 0 {
+					continue
+				}
+				step := jr.stepRowsForJoins(treeRows, r, placed, matched)
+				if step < bestStep {
+					bestNext = r
+					bestStep = step
+					bestMatched = matched
+				}
+			}
+			if bestNext < 0 {
+				valid = false
+				break
+			}
+			order = append(order, bestNext)
+			placed[bestNext] = true
+			for _, ji := range bestMatched {
+				applied[ji] = true
+			}
+			totalCost = cappedAdd(totalCost, bestStep)
+			treeRows = bestStep
+		}
+		if valid && totalCost < bestTotal {
+			bestTotal = totalCost
+			bestOrder = order
+		}
+	}
+
+	if bestOrder == nil {
 		return nil, false
 	}
-	return order, true
+	written := jr.orderCost(writtenOrder(n))
+	// For a 2-table flip (n == 2), also compare driving-side row count directly
+	// when the intermediate output size is equal (symmetric inner join), so a
+	// smaller table drives a larger indexed table.
+	if n == 2 && bestOrder[0] != 0 {
+		if jr.nodes[bestOrder[0]].rows*2 <= jr.nodes[0].rows {
+			return bestOrder, true
+		}
+	}
+	if float64(bestTotal) >= float64(written)*(1-joinReorderThreshold) {
+		return nil, false
+	}
+	return bestOrder, true
 }
 
-// dependencies returns the nodes the condition of join r-1 references, other than
-// node r itself: the relations that must already be placed before r can be added.
-func (jr *joinRun) dependencies(r int) map[int]bool {
-	dep := map[int]bool{}
-	collectRefs(jr.joins[r-1].On, func(idx int) {
-		if node, _, ok := jr.locate(idx); ok && node != r {
-			dep[node] = true
+func (jr *joinRun) stepRowsForJoins(treeRows, r int, placed map[int]bool, joinIdxs []int) int {
+	product := cappedMul(treeRows, jr.nodes[r].rows)
+	if product == 0 {
+		return 0
+	}
+	div := 1
+	for _, ji := range joinIdxs {
+		if d := jr.joinDivisor(jr.joins[ji].On, r, placed); d > 1 {
+			div = cappedMul(div, d)
 		}
-	})
-	return dep
+	}
+	if div > 1 {
+		return max(1, product/div)
+	}
+	return product
+}
+
+func (jr *joinRun) joinDivisor(on prql.Expr, r int, placed map[int]bool) int {
+	div := 1
+	for _, c := range flattenAnd(on) {
+		bin, ok := c.(*prql.Binary)
+		if !ok || bin.Op != token.TokenEq {
+			continue
+		}
+		lref, lok := columnRefKey(bin.Left)
+		rref, rok := columnRefKey(bin.Right)
+		if !lok || !rok {
+			continue
+		}
+		ln, ll, lok2 := jr.locate(lref.Index)
+		rn, rl, rok2 := jr.locate(rref.Index)
+		if !lok2 || !rok2 {
+			continue
+		}
+		var rLocal, pNode, pLocal int
+		switch {
+		case ln == r && placed[rn]:
+			rLocal, pNode, pLocal = ll, rn, rl
+		case rn == r && placed[ln]:
+			rLocal, pNode, pLocal = rl, ln, ll
+		default:
+			continue
+		}
+		rd, ok := columnDistinct(jr.nodes[r].op, rLocal)
+		if !ok {
+			continue
+		}
+		pd, ok := columnDistinct(jr.nodes[pNode].op, pLocal)
+		if !ok {
+			continue
+		}
+		if d := max(rd, pd); d > 1 {
+			div = cappedMul(div, d)
+		}
+	}
+	return div
 }
 
 // orderCost estimates the total cost of a left-deep order: the sum of the
@@ -290,23 +404,53 @@ func (jr *joinRun) build(order []int, params []any) (Operator, error) {
 	}
 
 	tree := jr.nodes[order[0]].op
+	placed := map[int]bool{order[0]: true}
+	applied := make([]bool, len(jr.joins))
 	for p := 1; p < n; p++ {
 		r := order[p]
-		j := jr.joins[r-1]
 		scan, ok := jr.nodes[r].op.(*TableScanOperator)
 		if !ok {
 			return nil, fmt.Errorf("join run node %d is not a scan", r)
 		}
-		prefix := j.Table
-		if j.Alias != "" {
-			prefix = j.Alias
+		prefix := scan.TableName
+		if r > 0 {
+			j := jr.joins[r-1]
+			prefix = j.Table
+			if j.Alias != "" {
+				prefix = j.Alias
+			}
 		}
-		joinOp, err := buildJoinOperator(tree, scan, prefix, remapExpr(j.On, remap), j.Side, params)
+		// Combine all unapplied join conditions whose referenced nodes are now
+		// satisfied by placed ∪ {r}.
+		var cond prql.Expr
+		for ji, j := range jr.joins {
+			if applied[ji] {
+				continue
+			}
+			ready := true
+			collectRefs(j.On, func(idx int) {
+				if node, _, ok := jr.locate(idx); ok && node != r && !placed[node] {
+					ready = false
+				}
+			})
+			if !ready {
+				continue
+			}
+			applied[ji] = true
+			remapped := remapExpr(j.On, remap)
+			if cond == nil {
+				cond = remapped
+			} else {
+				cond = &prql.Binary{Op: token.TokenAnd, Left: cond, Right: remapped, Type: prql.TypeBool}
+			}
+		}
+		joinOp, err := buildJoinOperator(tree, scan, prefix, cond, "inner", params)
 		if err != nil {
 			return nil, err
 		}
 		applySessions(joinOp, jr.sessions)
 		tree = joinOp
+		placed[r] = true
 	}
 
 	fields := make([]prql.Expr, totalWidth)
@@ -357,16 +501,6 @@ func joinFrameNames(j *prql.Join) []string {
 		names[i] = c.Name
 	}
 	return names
-}
-
-// subset reports whether every key of dep is in set.
-func subset(dep, set map[int]bool) bool {
-	for k := range dep {
-		if !set[k] {
-			return false
-		}
-	}
-	return true
 }
 
 // writtenOrder returns the identity order [0, 1, ..., n-1].

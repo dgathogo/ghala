@@ -161,13 +161,15 @@ type Take struct {
 	End   Expr
 }
 
-// Join adds columns from another relation.
+// Join adds columns from another relation (either a base table named by Table
+// or a subquery/CTE pipeline in Relation).
 type Join struct {
-	Table   string
-	Alias   string
-	On      Expr
-	Side    string
-	Columns []Column
+	Table    string
+	Alias    string
+	Relation *Pipeline
+	On       Expr
+	Side     string
+	Columns  []Column
 }
 
 // Aggregate summarizes the input relation into one row per group (or a single

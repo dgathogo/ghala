@@ -195,7 +195,6 @@ func TestResolveAggregateUnsupported(t *testing.T) {
 		`from users | aggregate {n = id}`,
 		`from users | group {id} (sort id)`,
 		`from users | group {id} (filter id > 1)`,
-		`from users | group {id} (aggregate {n = count this} | sort {n})`,
 	} {
 		stmt, err := parser.ParsePipeline(query)
 		if err != nil {
