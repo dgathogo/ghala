@@ -93,7 +93,7 @@ func (db *Database) executeImport(s *prql.ImportTableStmt, txID uint32) (int64, 
 			return 0, err
 		}
 	}
-	if db.fm != nil {
+	if db.walWriter == nil && db.fm != nil {
 		_ = db.cat.Save(db.fm)
 	}
 	return int64(len(tab.Rows)), nil

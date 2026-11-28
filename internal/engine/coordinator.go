@@ -766,7 +766,8 @@ func (db *Database) executeSingleStmt(
 		// primary key's uniqueness is enforced by the workspace's key map, and a
 		// unique index here would re-check every insert against the tree.
 		if pkCols := primaryKeyColumns(s.Columns); len(pkCols) > 0 {
-			idxDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
+			pkTxID := db.nextTxID.Add(1)
+			idxDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), pkTxID)
 			idxDDL.Provider = db.provider
 			idxDDL.NextPageID = db.allocateUserPage
 			if err := idxDDL.Execute(&prql.CreateIndexStmt{
@@ -778,7 +779,7 @@ func (db *Database) executeSingleStmt(
 			}
 		}
 
-		if db.fm != nil {
+		if db.walWriter == nil && db.fm != nil {
 			_ = db.cat.Save(db.fm)
 		}
 		return 0, nil
@@ -803,7 +804,7 @@ func (db *Database) executeSingleStmt(
 		if err := alterDDL.Execute(s); err != nil {
 			return 0, err
 		}
-		if db.fm != nil {
+		if db.walWriter == nil && db.fm != nil {
 			_ = db.cat.Save(db.fm)
 		}
 		// Reflect the new column in the live table so inserts and reads see it.
@@ -834,12 +835,33 @@ func (db *Database) executeSingleStmt(
 		db.mu.Lock()
 		defer db.mu.Unlock()
 
-		droppedPage := uint32(0)
+		var droppedPages []uint32
 		var droppedName string
 		if drop, ok := s.(*prql.DropStmt); ok && drop.Kind == "table" {
 			if tbl, ok := db.cat.GetTableByName(drop.Name); ok {
-				droppedPage = tbl.RootPageID
 				droppedName = drop.Name
+				if tbl.RootPageID != 0 {
+					droppedPages = append(droppedPages, tbl.RootPageID)
+				}
+				if phys, perr := db.provider.GetPhysical(drop.Name); perr == nil {
+					phys.ReadLock()
+					for _, pid := range phys.HeapPageIDs() {
+						if uint32(pid) != tbl.RootPageID && pid != 0 {
+							droppedPages = append(droppedPages, uint32(pid))
+						}
+					}
+					for _, idx := range phys.Indexes() {
+						if tr := phys.IndexTree(idx.Name); tr != nil {
+							droppedPages = append(droppedPages, tr.PageIDs()...)
+						}
+					}
+					phys.ReadUnlock()
+					for _, pid := range phys.OverflowPageIDs() {
+						if pid != 0 {
+							droppedPages = append(droppedPages, uint32(pid))
+						}
+					}
+				}
 			}
 		}
 		dropDDL := stmt.NewDDLExecutor(db.cat, db.walWriter, db.pageIO(), txID)
@@ -851,18 +873,18 @@ func (db *Database) executeSingleStmt(
 		if len(dropDDL.DroppedIndexPages) > 0 {
 			db.orphans.Orphan(dropDDL.DroppedIndexPages...)
 		}
-		if droppedPage != 0 {
-			db.orphans.Orphan(droppedPage)
+		if len(droppedPages) > 0 {
+			db.orphans.Orphan(droppedPages...)
+		}
+		if droppedName != "" {
 			// Evict the dropped table from the runtime provider so it stops
 			// serving queries and its heap image is not flushed over the
 			// sweep at close.
-			if droppedName != "" {
-				db.provider.mu.Lock()
-				delete(db.provider.tables, droppedName)
-				db.provider.mu.Unlock()
-			}
+			db.provider.mu.Lock()
+			delete(db.provider.tables, droppedName)
+			db.provider.mu.Unlock()
 		}
-		if db.fm != nil {
+		if db.walWriter == nil && db.fm != nil {
 			_ = db.cat.Save(db.fm)
 		}
 		return 0, nil

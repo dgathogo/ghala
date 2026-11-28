@@ -61,33 +61,43 @@ func (e *DDLExecutor) Execute(stmt prql.Statement) error {
 		return errors.New("cannot execute DDL without catalog")
 	}
 
+	var prevPages map[uint32]*page.SlottedPage
+	if e.WALWriter != nil {
+		prevPages, _ = e.Catalog.SerializePages()
+	}
+
+	var err error
 	switch s := stmt.(type) {
 	case *prql.CreateEnumStmt:
-		return e.executeCreateEnum(s)
+		err = e.executeCreateEnum(s)
 	case *prql.CreateTypeStmt:
-		return e.executeCreateType(s)
+		err = e.executeCreateType(s)
 	case *prql.CreateTableStmt:
-		return e.executeCreateTable(s)
+		err = e.executeCreateTable(s)
 	case *prql.CreateIndexStmt:
-		return e.executeCreateIndex(s)
+		err = e.executeCreateIndex(s)
 	case *prql.AlterTableStmt:
-		return e.executeAlterTable(s)
+		err = e.executeAlterTable(s)
 	case *prql.DropStmt:
 		switch s.Kind {
 		case "table":
-			return e.executeDropTable(s.Name)
+			err = e.executeDropTable(s.Name)
 		case "index":
-			return e.executeDropIndex(s.Name)
+			err = e.executeDropIndex(s.Name)
 		case "type":
-			return e.executeDropType(s.Name)
+			err = e.executeDropType(s.Name)
 		case "enum":
-			return e.executeDropEnum(s.Name)
+			err = e.executeDropEnum(s.Name)
 		default:
 			return fmt.Errorf("unsupported drop kind %q", s.Kind)
 		}
 	default:
 		return fmt.Errorf("unsupported DDL statement type %T", stmt)
 	}
+	if err != nil && prevPages != nil {
+		_ = e.Catalog.RestoreFromPages(prevPages)
+	}
+	return err
 }
 
 func (e *DDLExecutor) executeCreateEnum(stmt *prql.CreateEnumStmt) error {
@@ -697,7 +707,14 @@ func (e *DDLExecutor) executeDropTable(name string) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysTablesPageID)
+		return e.Catalog.LogPagesDDL(
+			e.WALWriter,
+			e.PageIO,
+			e.TxID,
+			catalog.SysTablesPageID,
+			catalog.SysColumnsPageID,
+			catalog.SysIndexesPageID,
+		)
 	}
 	return nil
 }
@@ -787,7 +804,13 @@ func (e *DDLExecutor) executeDropEnum(name string) error {
 		return err
 	}
 	if e.WALWriter != nil {
-		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysEnumsPageID)
+		return e.Catalog.LogPagesDDL(
+			e.WALWriter,
+			e.PageIO,
+			e.TxID,
+			catalog.SysEnumsPageID,
+			catalog.SysTypesPageID,
+		)
 	}
 	return nil
 }

@@ -142,7 +142,39 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 	}
 
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		if sp, ok := pages[pageID]; ok {
+			sp.SetPageLSN(c.pageLSNs[pageID])
+		}
+	}
+
 	return pages, nil
+}
+
+// RestoreFromPages replaces the catalog's in-memory state from a previously
+// serialized page snapshot, used to roll back in-memory catalog mutations when
+// WAL logging or persistence fails during DDL.
+func (c *Catalog) RestoreFromPages(pages map[uint32]*page.SlottedPage) error {
+	restored, err := DeserializeCatalog(pages)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.arena = restored.arena
+	c.tables = restored.tables
+	c.columns = restored.columns
+	c.indexes = restored.indexes
+	c.leaves = restored.leaves
+	c.typesByID = restored.typesByID
+	c.typesByName = restored.typesByName
+	c.typeOrder = restored.typeOrder
+	c.tombstonedTypeIDs = restored.tombstonedTypeIDs
+	c.nextTableID = restored.nextTableID
+	c.nextIndexID = restored.nextIndexID
+	c.nextTypeID = restored.nextTypeID
+	c.pageLSNs = restored.pageLSNs
+	return nil
 }
 
 // Save serializes the catalog and persists the system catalog pages directly to storage via storage.IO.
@@ -194,6 +226,9 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 		// typeOrder and tombstonedTypeIDs grow lazily on first use.
 		nextTypeID:  int(encoding.FirstUserTypeID),
 		nextIndexID: 1,
+	}
+	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+		cat.pageLSNs[pageID] = pages[pageID].PageLSN()
 	}
 	cat.registerBaseTypes()
 

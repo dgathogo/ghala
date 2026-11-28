@@ -37,7 +37,7 @@ func (db *Database) executeAlterRenameTable(s *prql.AlterTableStmt, txID uint32)
 		}
 	}
 	db.provider.renameTable(s.Table, s.Rename.To)
-	if db.fm != nil {
+	if db.walWriter == nil && db.fm != nil {
 		_ = db.cat.Save(db.fm)
 	}
 	return 0, nil
@@ -83,7 +83,7 @@ func (db *Database) executeAlterRenameColumn(s *prql.AlterTableStmt, txID uint32
 		}
 	}
 	phys.RenameColumn(oldName, newName)
-	if db.fm != nil {
+	if db.walWriter == nil && db.fm != nil {
 		_ = db.cat.Save(db.fm)
 	}
 	return 0, nil
