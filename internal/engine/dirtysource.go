@@ -20,6 +20,13 @@ type engineDirtySource struct {
 	cat      *catalog.Catalog
 	provider *sharedTableProvider
 	pool     *buffer.Pool
+
+	// Per-checkpoint caches built in DirtyPages and cleared in Clear/ClearUpTo
+	// so PageImage serves each dirty page in O(1) instead of rescanning all
+	// tables and re-serializing all 5 catalog pages per dirty page.
+	catSnap   map[uint32]*page.SlottedPage
+	heapOwner map[page.ID]*table.Table
+	idxOwner  map[page.ID]*table.Table
 }
 
 func (s *engineDirtySource) RequiresWALRetention() bool {
@@ -30,6 +37,10 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 	if s.cat == nil {
 		return nil
 	}
+	s.catSnap, _ = s.cat.SerializePages()
+	s.heapOwner = make(map[page.ID]*table.Table)
+	s.idxOwner = make(map[page.ID]*table.Table)
+
 	// The catalog is five pages and changes only on DDL; writing it every
 	// checkpoint is cheaper than tracking its dirtiness.
 	pages := []page.ID{
@@ -46,14 +57,22 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 		s.provider.mu.RLock()
 		for _, tbl := range s.provider.tables {
 			tbl.ReadLock()
+			for _, pid := range tbl.HeapPageIDs() {
+				s.heapOwner[pid] = tbl
+			}
 			for _, idx := range tbl.Indexes() {
 				if tree := tbl.IndexTree(idx.Name); tree != nil {
 					for _, pid := range tree.CheckpointDirtyPageIDs() {
-						pages = append(pages, page.ID(pid))
+						id := page.ID(pid)
+						pages = append(pages, id)
+						s.idxOwner[id] = tbl
 					}
 				}
 			}
 			tbl.ReadUnlock()
+			for _, pid := range tbl.OverflowPageIDs() {
+				s.heapOwner[pid] = tbl
+			}
 		}
 		s.provider.mu.RUnlock()
 	}
@@ -64,11 +83,15 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 	if s.cat == nil {
 		return false
 	}
-	// Catalog pages: serialize from the in-memory catalog.
+	// Catalog pages: serve from the checkpoint's serialized snapshot.
 	if id >= page.ID(catalog.SysTablesPageID) && id <= page.ID(catalog.SysEnumsPageID) {
-		serialized, err := s.cat.SerializePages()
-		if err != nil {
-			return false
+		serialized := s.catSnap
+		if serialized == nil {
+			var err error
+			serialized, err = s.cat.SerializePages()
+			if err != nil {
+				return false
+			}
 		}
 		sp, ok := serialized[uint32(id)]
 		if !ok {
@@ -77,7 +100,18 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 		copy(dst, sp.Data())
 		return true
 	}
-	// User table heap pages: copy the live page image from the buffer pool.
+	if tbl, ok := s.heapOwner[id]; ok {
+		img, err := tbl.PageImage(id)
+		if err != nil {
+			return false
+		}
+		copy(dst, img)
+		return true
+	}
+	if tbl, ok := s.idxOwner[id]; ok {
+		return indexPageImage(tbl, id, dst)
+	}
+	// Fallback for direct PageImage callers that did not invoke DirtyPages first.
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		defer s.provider.mu.RUnlock()
@@ -85,10 +119,8 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 			tbl.ReadLock()
 			match := slices.Contains(tbl.HeapPageIDs(), id)
 			tbl.ReadUnlock()
-			if !match {
-				if slices.Contains(tbl.OverflowPageIDs(), id) {
-					match = true
-				}
+			if !match && slices.Contains(tbl.OverflowPageIDs(), id) {
+				match = true
 			}
 			if match {
 				img, err := tbl.PageImage(id)
@@ -98,7 +130,6 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 				copy(dst, img)
 				return true
 			}
-			// Index-tree pages: encode from the in-memory tree.
 			if indexPageImage(tbl, id, dst) {
 				return true
 			}
@@ -129,6 +160,9 @@ func (s *engineDirtySource) ClearUpTo(ids []page.ID, maxLSN uint32) {
 }
 
 func (s *engineDirtySource) clearIndexDirty() {
+	s.catSnap = nil
+	s.heapOwner = nil
+	s.idxOwner = nil
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		defer s.provider.mu.RUnlock()

@@ -110,6 +110,9 @@ func LoadTree(
 		if err != nil {
 			return nil, fmt.Errorf("wrap btree page %d: %w", pid, err)
 		}
+		if !bp.IsLeaf() {
+			return nil, fmt.Errorf("index leaf chain page %d: %w", pid, ErrWrongNodeType)
+		}
 		t.pages = append(t.pages, indexPage{id: pid, bp: bp})
 
 		next := bp.NextLeaf()
@@ -435,9 +438,15 @@ func (t *Tree) splitPage(idx int) error {
 		return err
 	}
 	// Split wires right's NextLeaf to left's old next; the caller links
-	// left to right.
-	right.SetNextLeaf(left.NextLeaf())
+	// left to right and maintains PrevLeaf on right and right's successor.
+	oldNext := left.NextLeaf()
+	right.SetNextLeaf(oldNext)
+	right.SetPrevLeaf(page.ID(t.pages[idx].id))
 	left.SetNextLeaf(page.ID(newID))
+	if !reuse && idx+1 < len(t.pages) {
+		t.pages[idx+1].bp.SetPrevLeaf(page.ID(newID))
+		t.markDirty(t.pages[idx+1].id)
+	}
 	// Both halves changed. The head leaf is marked too: a split may install or
 	// move the interior entry point its reserved field names, so its image must
 	// be framed for a reload to find the hierarchy.

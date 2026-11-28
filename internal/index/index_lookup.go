@@ -439,24 +439,39 @@ func (t *Tree) FirstAtOrAfter(probe []byte) ([]byte, bool, error) {
 // found=false when no such key exists. Mirrors FirstAtOrAfter descending
 // instead of ascending.
 func (t *Tree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
-	// Walk the whole chain from the start: the largest key <= probe may sit in
-	// any leaf up to the descent target. Single pass, constant memory.
-	var best []byte
-	for i := range t.pages {
+	if len(t.pages) == 0 {
+		return nil, false, nil
+	}
+	idx := len(t.pages) - 1
+	if len(t.parents) > 0 {
+		var err error
+		idx, err = t.descendLeaf(probe)
+		if err != nil {
+			return nil, false, err
+		}
+		// Step forward if subsequent leaves also contain keys <= probe (e.g.
+		// duplicate separators spanning leaves).
+		for idx+1 < len(t.pages) {
+			next := t.pages[idx+1].bp
+			if next.Count() == 0 {
+				idx++
+				continue
+			}
+			firstKey, _, err := next.GetLeaf(0)
+			if err != nil {
+				return nil, false, err
+			}
+			if bytes.Compare(firstKey, probe) > 0 {
+				break
+			}
+			idx++
+		}
+	}
+	for i := idx; i >= 0; i-- {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
 			continue
 		}
-		k, _, err := p.GetLeaf(p.Count() - 1)
-		if err != nil {
-			return nil, false, err
-		}
-		if bytes.Compare(k, probe) <= 0 {
-			best = append(best[:0], k...)
-			continue
-		}
-		// Page's last key exceeds the probe; its first <= probe entries may
-		// still qualify.
 		lo, hi := 0, int(p.Count())
 		for lo < hi {
 			mid := int(uint(lo+hi) >> 1)
@@ -475,14 +490,8 @@ func (t *Tree) LastAtOrBefore(probe []byte) ([]byte, bool, error) {
 			if err != nil {
 				return nil, false, err
 			}
-			best = append(best[:0], kk...)
+			return append([]byte(nil), kk...), true, nil
 		}
-		// This page's keys exceed the probe beyond position lo-1; every later
-		// page's keys are larger, so stop.
-		break
 	}
-	if best == nil {
-		return nil, false, nil
-	}
-	return best, true, nil
+	return nil, false, nil
 }
