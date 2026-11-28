@@ -497,13 +497,26 @@ func (t *Tree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace 
 		parent := &t.parents[pi]
 		pos := leafIdx - parent.firstLeaf
 		slot := uint16(pos)
+		var (
+			replaced bool
+			oldKey   []byte
+			oldChild page.ID
+		)
 		if replace && int(slot) < int(parent.bp.Count()) {
 			// A reused page's stale separator occupies the aligned position;
-			// replace it. On the allocate path the entry at this position
-			// belongs to the leaf that shifted right and must be kept.
+			// save it before deleting so that if InsertInteriorAt hits
+			// ErrPageFull we restore the parent before splitting (keeping
+			// right.firstLeaf and sibling coverage exact).
+			k, cid, gerr := parent.bp.GetInterior(slot)
+			if gerr != nil {
+				return gerr
+			}
+			oldKey = append([]byte(nil), k...)
+			oldChild = cid
 			if err := parent.bp.DeleteInteriorAt(slot); err != nil {
 				return err
 			}
+			replaced = true
 		}
 		_, err := parent.bp.InsertInteriorAt(slot, sep, page.ID(leafID))
 		if err == nil {
@@ -512,6 +525,11 @@ func (t *Tree) addLeafSeparator(sep []byte, leafID uint32, leafIdx int, replace 
 		}
 		if !errors.Is(err, page.ErrPageFull) {
 			return err
+		}
+		if replaced {
+			if _, rerr := parent.bp.InsertInteriorAt(slot, oldKey, oldChild); rerr != nil {
+				return rerr
+			}
 		}
 		if serr := t.splitParent(pi); serr != nil {
 			return serr

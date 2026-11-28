@@ -463,13 +463,14 @@ func (bp *BTreePage) Split(rightSibling *BTreePage) ([]byte, error) {
 	promotedKeyCopy := make([]byte, len(promotedKey))
 	copy(promotedKeyCopy, promotedKey)
 
-	// Move entries [mid+1, count-1] to rightSibling
+	// Move entries [mid+1, count-1] to rightSibling in positional order so
+	// duplicate separators keep their exact child-pointer alignment.
 	for i := mid + 1; i < count; i++ {
 		k, childID, err := bp.GetInterior(i)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := rightSibling.InsertInterior(k, childID); err != nil {
+		if _, err := rightSibling.InsertInteriorAt(i-(mid+1), k, childID); err != nil {
 			return nil, err
 		}
 	}

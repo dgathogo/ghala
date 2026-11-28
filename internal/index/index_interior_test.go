@@ -776,3 +776,82 @@ func TestIndexTree_DeleteTrailingLeafAndReload(t *testing.T) {
 		t.Fatalf("reloaded Count = %d, want %d", loaded.Count(), n-len(toDelete))
 	}
 }
+
+// Contract: splitting an interior node that holds duplicate separators must
+// preserve the exact positional order of child page IDs in rightSibling.
+func TestBTreePage_SplitInteriorPreservesDuplicateChildOrder(t *testing.T) {
+	left := NewBTreePage(page.PageTypeBTreeInterior)
+	sep := []byte("dup_sep")
+	const count = 6
+	for i := range count {
+		if _, err := left.InsertInteriorAt(uint16(i), sep, page.ID(100+i)); err != nil {
+			t.Fatalf("InsertInteriorAt %d: %v", i, err)
+		}
+	}
+	right := NewBTreePage(page.PageTypeBTreeInterior)
+	if _, err := left.Split(right); err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	// mid = 3; right must contain entries 4 and 5 in order: child 104, then 105.
+	wantChildren := []page.ID{104, 105}
+	if int(right.Count()) != len(wantChildren) {
+		t.Fatalf("right.Count() = %d, want %d", right.Count(), len(wantChildren))
+	}
+	for i, want := range wantChildren {
+		_, got, err := right.GetInterior(uint16(i))
+		if err != nil {
+			t.Fatalf("GetInterior(%d): %v", i, err)
+		}
+		if got != want {
+			t.Fatalf("right[%d] child = %d, want %d (duplicate separator order reversed)", i, got, want)
+		}
+	}
+}
+
+// Contract: replacing a separator on a full parent page with a larger key must
+// split cleanly without losing or shifting parent coverage.
+func TestIndexTree_AddLeafSeparatorReplaceOnFullParent(t *testing.T) {
+	var nextID uint32 = 200
+	tree := newTestIndexTree(t, &nextID)
+	parent := NewBTreePage(page.PageTypeBTreeInterior)
+	smallKey := []byte("aaaa")
+	// Fill the parent until one more smallKey won't fit.
+	leafCount := 1
+	for {
+		_, err := parent.InsertInteriorAt(parent.Count(), smallKey, page.ID(1000+leafCount))
+		if errors.Is(err, page.ErrPageFull) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("fill parent: %v", err)
+		}
+		leafCount++
+	}
+	// Create matching dummy leaves so tree.pages has leafCount entries.
+	tree.pages = make([]indexPage, leafCount)
+	for i := range leafCount {
+		tree.pages[i] = indexPage{id: uint32(1000 + i), bp: NewBTreePage(page.PageTypeBTreeLeaf)}
+	}
+	tree.parents = []indexPage{{id: 199, bp: parent, firstLeaf: 0}}
+
+	// Replace slot 2 (covering leafIdx 3) with a much larger separator so
+	// InsertInteriorAt hits ErrPageFull and triggers splitParent.
+	bigSep := make([]byte, 200)
+	for i := range bigSep {
+		bigSep[i] = 'b'
+	}
+	if err := tree.addLeafSeparator(bigSep, uint32(1003), 2, true); err != nil {
+		t.Fatalf("addLeafSeparator(replace=true): %v", err)
+	}
+	// Verify parents still tile [0, leafCount) contiguously without overlap/gap.
+	covered := 0
+	for i, p := range tree.parents {
+		if p.firstLeaf != covered {
+			t.Fatalf("parent %d firstLeaf = %d, want %d", i, p.firstLeaf, covered)
+		}
+		covered = p.firstLeaf + int(p.bp.Count()) + 1
+	}
+	if covered != leafCount {
+		t.Fatalf("parents cover %d leaves, want %d", covered, leafCount)
+	}
+}
