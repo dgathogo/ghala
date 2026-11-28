@@ -14,10 +14,61 @@ import (
 // gate before failing with ErrDatabaseBusy.
 const defaultBusyTimeout = 5 * time.Second
 
-// gatePollInterval is how often a waiting writer re-attempts TryLock. A sleep
-// bounds the spin; the granularity only affects acquisition latency, not
-// correctness.
-const gatePollInterval = 500 * time.Microsecond
+// writerLock is a zero-value-ready exclusive lock that wakes waiters via a
+// broadcast channel instead of spin-sleeping, honoring both context
+// cancellation and a busy timeout.
+type writerLock struct {
+	mu     sync.Mutex
+	locked bool
+	notify chan struct{}
+}
+
+func (l *writerLock) lock(ctx context.Context, timeout time.Duration, onBusy func()) (func(), error) {
+	l.mu.Lock()
+	if !l.locked {
+		l.locked = true
+		l.mu.Unlock()
+		return l.unlock, nil
+	}
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timerC = timer.C
+	}
+	for l.locked {
+		if l.notify == nil {
+			l.notify = make(chan struct{})
+		}
+		ch := l.notify
+		l.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timerC:
+			if onBusy != nil {
+				onBusy()
+			}
+			return nil, ErrDatabaseBusy
+		}
+		l.mu.Lock()
+	}
+	l.locked = true
+	l.mu.Unlock()
+	return l.unlock, nil
+}
+
+func (l *writerLock) unlock() {
+	l.mu.Lock()
+	l.locked = false
+	if l.notify != nil {
+		close(l.notify)
+		l.notify = nil
+	}
+	l.mu.Unlock()
+}
 
 // Options carries open-time configuration for a database.
 type Options struct {
@@ -42,67 +93,130 @@ type Options struct {
 }
 
 // acquireWriter takes the writer-serialization mutex, bounding the wait by
-// the busy timeout. The returned release function must be called exactly
-// once. Write transactions hold it from BeginTx to Commit/Rollback;
-// autocommit mutations hold it per statement. While it is held, committed
-// state is frozen, which is what makes staged constraint checks valid until
-// the commit apply.
+// the busy timeout.
 func (db *Database) acquireWriter() (func(), error) {
-	deadline := time.Now().Add(db.busyTimeout)
-	for {
-		if db.writerMu.TryLock() {
-			return db.writerMu.Unlock, nil
-		}
-		if time.Now().After(deadline) {
-			if db.gate.onBusy != nil {
-				db.gate.onBusy()
-			}
-			return nil, ErrDatabaseBusy
-		}
-		time.Sleep(gatePollInterval)
-	}
+	return db.acquireWriterContext(context.Background())
+}
+
+// acquireWriterContext takes the writer-serialization mutex, honoring both
+// ctx cancellation and the database's busy timeout.
+func (db *Database) acquireWriterContext(ctx context.Context) (func(), error) {
+	return db.writerMu.lock(ctx, db.busyTimeout, db.gate.onBusy)
 }
 
 // writeGate implements reader exclusion: reader queries hold the shared lock
 // for the lifetime of their row stream, and the writers that mutate committed
 // pages (DDL statements, autocommit applies, and a commit's apply burst) hold
 // the exclusive lock for exactly that mutation. Writer SERIALIZATION is a
-// separate mutex (Database.writerMu) held for a whole transaction or
-// autocommit statement: the split is what lets a write transaction stage its
-// changes without blocking readers, while keeping single-writer staging —
-// without it, two transactions could stage the same unique key, both pass
-// their constraint checks against frozen committed state, and both apply.
+// separate lock (Database.writerMu) held for a whole transaction or autocommit
+// statement. Waiters block on a broadcast channel with writer preference and
+// context/timeout cancellation rather than spin-sleeping.
 type writeGate struct {
-	mu sync.RWMutex
+	mu             sync.Mutex
+	readers        int
+	writer         bool
+	waitingWriters int
+	notify         chan struct{}
 
 	// onBusy fires when a writer's wait for the exclusive lock exceeds its
 	// busy timeout. Nil reports nothing.
 	onBusy func()
 }
 
+func (g *writeGate) wakeLocked() {
+	if g.notify != nil {
+		close(g.notify)
+		g.notify = nil
+	}
+}
+
 // acquireWrite takes the exclusive gate, bounding the wait by the busy
 // timeout. The returned release function must be called exactly once.
 func (g *writeGate) acquireWrite(timeout time.Duration) (func(), error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		if g.mu.TryLock() {
-			return g.mu.Unlock, nil
+	return g.acquireWriteContext(context.Background(), timeout)
+}
+
+// acquireWriteContext takes the exclusive gate, honoring both ctx cancellation
+// and the busy timeout.
+func (g *writeGate) acquireWriteContext(ctx context.Context, timeout time.Duration) (func(), error) {
+	g.mu.Lock()
+	if !g.writer && g.readers == 0 {
+		g.writer = true
+		g.mu.Unlock()
+		return g.releaseWrite, nil
+	}
+	g.waitingWriters++
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timerC = timer.C
+	}
+	for g.writer || g.readers > 0 {
+		if g.notify == nil {
+			g.notify = make(chan struct{})
 		}
-		if time.Now().After(deadline) {
+		ch := g.notify
+		g.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			g.mu.Lock()
+			g.waitingWriters--
+			g.wakeLocked()
+			g.mu.Unlock()
+			return nil, ctx.Err()
+		case <-timerC:
+			g.mu.Lock()
+			g.waitingWriters--
+			g.wakeLocked()
+			g.mu.Unlock()
 			if g.onBusy != nil {
 				g.onBusy()
 			}
 			return nil, ErrDatabaseBusy
 		}
-		time.Sleep(gatePollInterval)
+		g.mu.Lock()
 	}
+	g.waitingWriters--
+	g.writer = true
+	g.mu.Unlock()
+	return g.releaseWrite, nil
 }
 
-// acquireRead takes the shared gate. Readers block until no writer holds the
-// gate; the returned release function must be called exactly once.
+func (g *writeGate) releaseWrite() {
+	g.mu.Lock()
+	g.writer = false
+	g.wakeLocked()
+	g.mu.Unlock()
+}
+
+// acquireRead takes the shared gate. Readers block until no writer holds or
+// awaits the gate; the returned release function must be called exactly once.
 func (g *writeGate) acquireRead() (release func()) {
-	g.mu.RLock()
-	return g.mu.RUnlock
+	g.mu.Lock()
+	for g.writer || g.waitingWriters > 0 {
+		if g.notify == nil {
+			g.notify = make(chan struct{})
+		}
+		ch := g.notify
+		g.mu.Unlock()
+		<-ch
+		g.mu.Lock()
+	}
+	g.readers++
+	g.mu.Unlock()
+	return g.releaseRead
+}
+
+func (g *writeGate) releaseRead() {
+	g.mu.Lock()
+	g.readers--
+	if g.readers == 0 {
+		g.wakeLocked()
+	}
+	g.mu.Unlock()
 }
 
 // gatedPlan holds the read gate for the lifetime of a query plan and releases

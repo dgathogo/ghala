@@ -95,3 +95,26 @@ func TestTx_ExecAfterCommitOrRollbackReturnsErrTxClosed(t *testing.T) {
 		t.Fatalf("Exec after Rollback = %v, want ErrTxClosed", err)
 	}
 }
+
+// Contract: a writer waiting on writerMu honors context cancellation instead of
+// blocking until busyTimeout.
+func TestWriteGate_HonorsContextCancel(t *testing.T) {
+	ctx := context.Background()
+	db, err := GetOrCreate(filepath.Join(t.TempDir(), "gate_cancel.zdb"))
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := db.BeginTx(cancelCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BeginTx with canceled ctx = %v, want context.Canceled", err)
+	}
+}

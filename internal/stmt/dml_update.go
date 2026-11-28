@@ -12,7 +12,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64, error) {
+func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
 	view, err := e.Provider.GetTable(p.Source)
 	if err != nil {
@@ -38,7 +38,6 @@ func (e *DMLExecutor) executeUpdate(stmt *prql.UpdateStmt, params ...any) (int64
 		return 0, err
 	}
 
-	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
 		return 0, err
 	}

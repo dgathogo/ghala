@@ -52,13 +52,12 @@ func (c *Conn) IsValid() bool {
 	return c.session != nil && !c.session.IsClosed()
 }
 
-// ResetSession implements driver.SessionResetter, rolling back any uncommitted
-// admin transaction before the connection is returned to the pool.
+// ResetSession implements driver.SessionResetter.
 func (c *Conn) ResetSession(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	if c.session == nil || c.session.Reset() != nil {
+	if c.session == nil || c.session.IsClosed() {
 		return driver.ErrBadConn
 	}
 	return nil

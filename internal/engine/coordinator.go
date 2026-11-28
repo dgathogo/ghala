@@ -428,7 +428,7 @@ func (db *Database) queryReturning(
 	}
 
 	var ret dmlReturning
-	if _, err := db.executeSingleStmt(activeTx, lowered, params, nil, &ret); err != nil {
+	if _, err := db.executeSingleStmt(ctx, activeTx, lowered, params, nil, &ret); err != nil {
 		return nil, true, err
 	}
 	op, err := returningOperator(ret.columns, ret.rows)
@@ -526,7 +526,7 @@ func (db *Database) ExecStatements(
 		}
 		lowered = append(lowered, l)
 		lastInsertID = 0
-		affected, err := db.executeSingleStmt(activeTx, l, params, &lastInsertID, nil)
+		affected, err := db.executeSingleStmt(ctx, activeTx, l, params, &lastInsertID, nil)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -558,7 +558,7 @@ func (db *Database) execLowered(
 			return 0, 0, err
 		}
 		lastInsertID = 0
-		affected, err := db.executeSingleStmt(activeTx, l, params, &lastInsertID, nil)
+		affected, err := db.executeSingleStmt(ctx, activeTx, l, params, &lastInsertID, nil)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -610,6 +610,7 @@ type dmlReturning struct {
 }
 
 func (db *Database) executeSingleStmt(
+	ctx context.Context,
 	activeTx **Tx,
 	st prql.Statement,
 	params []any,
@@ -673,7 +674,7 @@ func (db *Database) executeSingleStmt(
 			needsWriter = true
 		}
 		if needsWriter {
-			release, werr := db.acquireWriter()
+			release, werr := db.acquireWriterContext(ctx)
 			if werr != nil {
 				return 0, werr
 			}
@@ -700,7 +701,7 @@ func (db *Database) executeSingleStmt(
 		switch st.(type) {
 		case *prql.CreateTableStmt, *prql.CreateEnumStmt, *prql.CreateTypeStmt,
 			*prql.CreateIndexStmt, *prql.AlterTableStmt, *prql.DropStmt, *prql.ImportTableStmt:
-			release, gerr := db.gate.acquireWrite(db.busyTimeout)
+			release, gerr := db.gate.acquireWriteContext(ctx, db.busyTimeout)
 			if gerr != nil {
 				return 0, gerr
 			}
@@ -885,7 +886,7 @@ func (db *Database) executeSingleStmt(
 
 		sp := ws.Savepoint()
 		dml := db.newDMLExecutor(provider)
-		res, err := dml.Execute(st, params...)
+		res, err := dml.ExecuteContext(ctx, st, params...)
 		if err != nil {
 			ws.RollbackTo(sp)
 			if errors.Is(err, exec.ErrConstraintViolation) {
@@ -911,7 +912,7 @@ func (db *Database) executeSingleStmt(
 		// Autocommit: apply the staged changes under the exclusive reader
 		// gate — the apply burst is the only window in which committed pages
 		// change. Lock order: writerMu → gate → db.mu → table → pool.
-		release, gerr := db.gate.acquireWrite(db.busyTimeout)
+		release, gerr := db.gate.acquireWriteContext(ctx, db.busyTimeout)
 		if gerr != nil {
 			return 0, gerr
 			// The workspace is discarded on return; nothing was applied.
@@ -1053,7 +1054,7 @@ func (db *Database) executeSingleStmt(
 			}
 			// Writer-slot ownership transfers to the transaction on success: the
 			// tx releases it at Commit/Rollback.
-			_, werr := db.acquireWriter()
+			_, werr := db.acquireWriterContext(ctx)
 			if werr != nil {
 				return 0, werr
 			}

@@ -14,7 +14,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64, error) {
+func (e *DMLExecutor) executeDelete(ctx context.Context, stmt *prql.DeleteStmt, params ...any) (int64, error) {
 	p := stmt.Pipeline
 	view, err := e.Provider.GetTable(p.Source)
 	if err != nil {
@@ -41,7 +41,7 @@ func (e *DMLExecutor) executeDelete(stmt *prql.DeleteStmt, params ...any) (int64
 	if len(p.Transforms) == 0 {
 		rowIDs, rows, err = e.allRows(view)
 	} else {
-		rowIDs, rows, err = e.planRows(p, params)
+		rowIDs, rows, err = e.planRows(ctx, p, params)
 	}
 	if err != nil {
 		return 0, err
@@ -86,12 +86,11 @@ func (e *DMLExecutor) allRows(view table.View) ([]page.RowID, [][]any, error) {
 
 // planRows drains a delete pipeline, returning the matched rows with their
 // RowIDs.
-func (e *DMLExecutor) planRows(p *prql.Pipeline, params []any) ([]page.RowID, [][]any, error) {
+func (e *DMLExecutor) planRows(ctx context.Context, p *prql.Pipeline, params []any) ([]page.RowID, [][]any, error) {
 	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
 		return nil, nil, err
 	}

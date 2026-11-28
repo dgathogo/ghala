@@ -433,7 +433,7 @@ func (tx *Tx) rollbackLocked() {
 // transaction holds it. The caller holds tx.mu.
 func (tx *Tx) releaseWriterLocked() {
 	if tx.holdsWriter {
-		tx.db.writerMu.Unlock()
+		tx.db.writerMu.unlock()
 		tx.holdsWriter = false
 	}
 }
@@ -452,7 +452,7 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 
-	release, err := db.acquireWriter()
+	release, err := db.acquireWriterContext(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -267,7 +267,7 @@ type Database struct {
 	// to Commit/Rollback, autocommit mutations per statement. It is what
 	// keeps staging single-writer and committed state frozen while a
 	// transaction's constraint checks run.
-	writerMu sync.Mutex
+	writerMu writerLock
 
 	// busyTimeout bounds a writer's wait for the writer mutex or the
 	// apply-burst gate.

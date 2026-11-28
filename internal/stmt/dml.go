@@ -59,6 +59,15 @@ func columnExists(schema []string, col string) bool {
 
 // Execute applies a DML statement (insert, update, delete) and returns the number of affected rows.
 func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error) {
+	return e.ExecuteContext(context.Background(), stmt, params...)
+}
+
+// ExecuteContext applies a DML statement (insert, update, delete), honoring ctx
+// cancellation during pipeline scans and returning the number of affected rows.
+func (e *DMLExecutor) ExecuteContext(ctx context.Context, stmt prql.Statement, params ...any) (int64, error) {
+	if err := exec.CheckContext(ctx); err != nil {
+		return 0, err
+	}
 	if stmt == nil {
 		return 0, errors.New("cannot execute nil DML statement")
 	}
@@ -71,11 +80,11 @@ func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error)
 
 	switch s := stmt.(type) {
 	case *prql.InsertStmt:
-		return e.executeInsert(s, params...)
+		return e.executeInsert(ctx, s, params...)
 	case *prql.UpdateStmt:
-		return e.executeUpdate(s, params...)
+		return e.executeUpdate(ctx, s, params...)
 	case *prql.DeleteStmt:
-		return e.executeDelete(s, params...)
+		return e.executeDelete(ctx, s, params...)
 	default:
 		return 0, fmt.Errorf("unsupported DML statement type %T", stmt)
 	}
@@ -88,7 +97,7 @@ type insertTarget struct {
 	meta      table.ColumnMeta
 }
 
-func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64, error) {
+func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, params ...any) (int64, error) {
 	view, err := e.Provider.GetTable(stmt.Table)
 	if err != nil {
 		return 0, err
@@ -298,7 +307,7 @@ func (e *DMLExecutor) executeInsert(stmt *prql.InsertStmt, params ...any) (int64
 	}
 
 	if stmt.Source != nil {
-		srcRows, err := e.drainSource(stmt.Source, params)
+		srcRows, err := e.drainSource(ctx, stmt.Source, params)
 		if err != nil {
 			return 0, err
 		}
@@ -369,12 +378,11 @@ func assignInsertTarget(rowSlice []any, target insertTarget, val any) {
 
 // drainSource runs an insert's source pipeline and returns its rows. Unlike
 // planRows it keeps every tuple, including derived rows with no RowID.
-func (e *DMLExecutor) drainSource(p *prql.Pipeline, params []any) ([][]any, error) {
+func (e *DMLExecutor) drainSource(ctx context.Context, p *prql.Pipeline, params []any) ([][]any, error) {
 	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
 	if err := plan.Init(ctx); err != nil {
 		return nil, err
 	}

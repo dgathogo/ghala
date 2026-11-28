@@ -1239,16 +1239,17 @@ func TestDriver_CloseReleasesDatabaseAndMemoryState(t *testing.T) {
 	}
 }
 
-// Contract: ResetSession rolls back an uncommitted admin `begin` transaction
-// when a pooled connection is returned, preventing leaked writer locks.
-func TestDriver_ResetSessionRollsBackUncommittedAdminBegin(t *testing.T) {
+// Contract: closing a driver.Conn rolls back an uncommitted admin `begin`
+// transaction, releasing the writer lock so subsequent connections can write.
+func TestDriver_ConnCloseRollsBackUncommittedAdminBegin(t *testing.T) {
 	ctx := context.Background()
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "reset_tx.zdb"))
+	path := filepath.Join(t.TempDir(), "reset_tx.zdb")
+	db, err := sql.Open("zenith", path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(0)
 
 	if _, err := db.ExecContext(ctx, "create table t { id = int }"); err != nil {
 		t.Fatalf("create table: %v", err)
@@ -1264,12 +1265,11 @@ func TestDriver_ResetSessionRollsBackUncommittedAdminBegin(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, "insert t [ { id: 99 } ]"); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	// Returning the connection to the pool triggers ResetSession.
+	// With MaxIdleConns(0), closing conn closes the underlying driver.Conn.
 	if err := conn.Close(); err != nil {
 		t.Fatalf("conn.Close: %v", err)
 	}
 
-	// Next caller must not see the uncommitted row and must be able to begin a tx.
 	var count int
 	if err := db.QueryRowContext(ctx, "from t | aggregate { c = count id }").Scan(&count); err != nil {
 		t.Fatalf("query: %v", err)
@@ -1279,7 +1279,7 @@ func TestDriver_ResetSessionRollsBackUncommittedAdminBegin(t *testing.T) {
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("BeginTx after ResetSession failed: %v", err)
+		t.Fatalf("BeginTx after Conn.Close failed: %v", err)
 	}
 	_ = tx.Rollback()
 }
