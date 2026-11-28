@@ -146,7 +146,7 @@ func diffTimestamps(start, end encoding.TimestampTZ, unit string) (int64, error)
 	case "year":
 		return int64(en.Year() - st.Year()), nil
 	case "quarter":
-		return int64((en.Year()-st.Year())*4 + (int(en.Month())-int(st.Month()))/3), nil
+		return int64((en.Year()-st.Year())*4 + (int(en.Month())-1)/3 - (int(st.Month())-1)/3), nil
 	case "month":
 		return int64((en.Year()-st.Year())*12 + int(en.Month()) - int(st.Month())), nil
 	case "week":

@@ -129,20 +129,30 @@ type kvPair struct {
 
 // appendStreamValue encodes the next value from the decoder stream into dst.
 func appendStreamValue(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
+	return appendStreamValueDepth(dst, dec, 0)
+}
+
+func appendStreamValueDepth(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, error) {
+	if depth > maxRenderDepth {
+		return nil, ErrInvalidJSON
+	}
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return nil, ErrInvalidJSON
 	}
-	return appendTokenValue(dst, dec, tok)
+	return appendTokenValue(dst, dec, tok, depth)
 }
 
 // appendTokenValue encodes one scalar or container value into dst.
-func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token) ([]byte, error) {
+func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token, depth int) ([]byte, error) {
+	if depth > maxRenderDepth {
+		return nil, ErrInvalidJSON
+	}
 	switch tok.Kind() {
 	case jsontext.KindBeginObject:
-		return appendStreamObject(dst, dec)
+		return appendStreamObject(dst, dec, depth+1)
 	case jsontext.KindBeginArray:
-		return appendStreamArray(dst, dec)
+		return appendStreamArray(dst, dec, depth+1)
 	case jsontext.KindString:
 		s := tok.String()
 		if len(s) > math.MaxUint16 {
@@ -171,7 +181,7 @@ func appendTokenValue(dst []byte, dec *jsontext.Decoder, tok jsontext.Token) ([]
 
 // appendStreamObject reads object members from the decoder stream, encoding each
 // value into the tail of dst, then assembles the sorted-key JSONB object layout.
-func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
+func appendStreamObject(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, error) {
 	base := len(dst)
 	// Most objects are small; back the member list with a stack array so the
 	// common case does not grow a heap slice one element at a time.
@@ -187,7 +197,7 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 		}
 		key := keyTok.String()
 		start := len(dst)
-		dst, err = appendStreamValue(dst, dec)
+		dst, err = appendStreamValueDepth(dst, dec, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -262,14 +272,14 @@ func appendStreamObject(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
 
 // appendStreamArray reads array elements from the decoder stream, encoding each
 // into the tail of dst, then assembles the JSONB array layout.
-func appendStreamArray(dst []byte, dec *jsontext.Decoder) ([]byte, error) {
+func appendStreamArray(dst []byte, dec *jsontext.Decoder, depth int) ([]byte, error) {
 	base := len(dst)
 	type elemRef struct{ start, end int }
 	var elems []elemRef
 	for dec.PeekKind() != jsontext.KindEndArray {
 		start := len(dst)
 		var err error
-		dst, err = appendStreamValue(dst, dec)
+		dst, err = appendStreamValueDepth(dst, dec, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -447,10 +457,14 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 			return ErrBufferTooSmall
 		}
 		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
-		if f == math.Trunc(f) && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return ErrInvalidJSONB
+		}
+		const twoTo63 = 9223372036854775808.0
+		if f == math.Trunc(f) && f >= -twoTo63 && f < twoTo63 {
 			b.WriteString(strconv.FormatInt(int64(f), 10))
 		} else {
-			b.WriteString(strconv.FormatFloat(f, 'f', -1, 64))
+			b.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
 		}
 		return nil
 
@@ -495,6 +509,8 @@ func renderArray(b *strings.Builder, bin []byte, depth int) error {
 	}
 
 	b.WriteByte('[')
+	usedBytes := 0
+	payloadBudget := totalLen - payloadStart
 	for i := range elemCount {
 		if i > 0 {
 			b.WriteString(", ")
@@ -502,9 +518,10 @@ func renderArray(b *strings.Builder, bin []byte, depth int) error {
 		dirPos := 5 + i*4
 		elemOff := int(binary.LittleEndian.Uint16(bin[dirPos : dirPos+2]))
 		elemLen := int(binary.LittleEndian.Uint16(bin[dirPos+2 : dirPos+4]))
-		// Elements must live entirely within the payload region; an offset into
-		// the container's own header would make rendering self-referential.
-		if elemOff < payloadStart || elemOff+elemLen > totalLen {
+		// Elements must live entirely within the payload region and must not
+		// overlap (preventing DAG amplification / "billion laughs" DoS).
+		usedBytes += elemLen
+		if elemOff < payloadStart || elemOff+elemLen > totalLen || usedBytes > payloadBudget {
 			return ErrInvalidJSONB
 		}
 		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1); err != nil {
@@ -575,6 +592,8 @@ func renderObject(b *strings.Builder, bin []byte, depth int) error {
 	}
 
 	b.WriteByte('{')
+	usedBytes := 0
+	payloadBudget := totalLen - payloadStart
 	for i := range numPairs {
 		if i > 0 {
 			b.WriteString(", ")
@@ -585,10 +604,12 @@ func renderObject(b *strings.Builder, bin []byte, depth int) error {
 		valOff := int(binary.LittleEndian.Uint16(bin[dirPos+4 : dirPos+6]))
 		valLen := int(binary.LittleEndian.Uint16(bin[dirPos+6 : dirPos+8]))
 
-		// Keys and values must live entirely within the payload region; offsets
-		// into the container's own header would make rendering self-referential.
+		// Keys and values must live entirely within the payload region and
+		// stay within the payload byte budget to prevent DAG amplification.
+		usedBytes += keyLen + valLen
 		if keyOff < payloadStart || keyOff+keyLen > totalLen ||
-			valOff < payloadStart || valOff+valLen > totalLen {
+			valOff < payloadStart || valOff+valLen > totalLen ||
+			usedBytes > payloadBudget {
 			return ErrInvalidJSONB
 		}
 

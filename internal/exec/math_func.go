@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -59,6 +60,9 @@ func evalMathAbs(c *prql.Call, ctx *EvalContext) (any, error) {
 		return nil, nil
 	}
 	if i, ok := toInt64(v); ok {
+		if i == math.MinInt64 {
+			return nil, errors.New("math.abs overflow on MinInt64")
+		}
 		if i < 0 {
 			return -i, nil
 		}
@@ -77,7 +81,12 @@ func evalMathFloor(c *prql.Call, ctx *EvalContext) (any, error) {
 	if err != nil || null {
 		return nil, err
 	}
-	return int64(math.Floor(args[0])), nil
+	v := math.Floor(args[0])
+	i, ok := integralKey(v)
+	if !ok {
+		return nil, fmt.Errorf("math.floor result %v out of int64 range", v)
+	}
+	return i, nil
 }
 
 // evalMathCeil rounds its argument up to an integer.
@@ -86,7 +95,12 @@ func evalMathCeil(c *prql.Call, ctx *EvalContext) (any, error) {
 	if err != nil || null {
 		return nil, err
 	}
-	return int64(math.Ceil(args[0])), nil
+	v := math.Ceil(args[0])
+	i, ok := integralKey(v)
+	if !ok {
+		return nil, fmt.Errorf("math.ceil result %v out of int64 range", v)
+	}
+	return i, nil
 }
 
 // evalMathPi returns the constant π.

@@ -142,7 +142,7 @@ func (op *GroupTakeOperator) inWindow(seen int64) bool {
 	if seen < op.Offset {
 		return false
 	}
-	return op.Limit < 0 || seen < op.Offset+op.Limit
+	return op.Limit < 0 || seen-op.Offset < op.Limit
 }
 
 // Next emits each group's retained rows, group by group.

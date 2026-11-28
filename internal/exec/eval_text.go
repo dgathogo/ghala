@@ -133,6 +133,7 @@ func evalTextExtract(c *prql.Call, ctx *EvalContext) (any, error) {
 	if length <= 0 || start >= int64(len(runes)) {
 		return "", nil
 	}
-	end := min(start+length, int64(len(runes)))
+	avail := int64(len(runes)) - start
+	end := start + min(length, avail)
 	return string(runes[start:end]), nil
 }

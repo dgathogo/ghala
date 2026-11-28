@@ -125,8 +125,12 @@ func inferKinds(header []string, data [][]string) []Kind {
 			if rec[ci] == "" {
 				continue
 			}
-			seen = true
-			kinds[ci] = widen(kinds[ci], rec[ci])
+			if !seen {
+				kinds[ci] = inferKind(rec[ci])
+				seen = true
+			} else {
+				kinds[ci] = widen(kinds[ci], rec[ci])
+			}
 		}
 		if !seen {
 			kinds[ci] = KindText
@@ -135,29 +139,45 @@ func inferKinds(header []string, data [][]string) []Kind {
 	return kinds
 }
 
+func inferKind(s string) Kind {
+	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return KindInt
+	}
+	if _, err := strconv.ParseFloat(s, 64); err == nil {
+		return KindFloat
+	}
+	if _, err := strconv.ParseBool(s); err == nil {
+		return KindBool
+	}
+	return KindText
+}
+
 // widen returns the column type that accommodates both cur and the value s.
 func widen(cur Kind, s string) Kind {
-	if cur == KindText {
+	switch cur {
+	case KindText:
 		return KindText
-	}
-	if cur == KindInt {
+	case KindInt:
 		if _, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return KindInt
 		}
-		cur = KindFloat
-	}
-	if cur == KindFloat {
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
 			return KindFloat
 		}
-		cur = KindBool
-	}
-	if cur == KindBool {
+		return KindText
+	case KindFloat:
+		if _, err := strconv.ParseFloat(s, 64); err == nil {
+			return KindFloat
+		}
+		return KindText
+	case KindBool:
 		if _, err := strconv.ParseBool(s); err == nil {
 			return KindBool
 		}
+		return KindText
+	default:
+		return KindText
 	}
-	return KindText
 }
 
 // convert decodes one field to the column type; an empty field is NULL.
