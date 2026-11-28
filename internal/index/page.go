@@ -293,6 +293,39 @@ func (bp *BTreePage) DeleteLeaf(key []byte) error {
 	return bp.sp.Compact()
 }
 
+// DeleteLeafEntry removes the single entry matching both key and rowID,
+// leaving duplicate keys for other rows intact. Returns deleted=true if found.
+func (bp *BTreePage) DeleteLeafEntry(key []byte, rowID page.RowID) (bool, error) {
+	if !bp.IsLeaf() {
+		return false, ErrWrongNodeType
+	}
+
+	pos, err := bp.findSlot(key)
+	if err != nil {
+		return false, err
+	}
+	count := bp.Count()
+	for pos < count {
+		gotKey, gotID, err := bp.GetLeaf(pos)
+		if err != nil {
+			return false, err
+		}
+		if compareKeys(gotKey, key) != 0 {
+			return false, nil
+		}
+		if gotID == rowID {
+			for i := pos; i+1 < count; i++ {
+				bp.sp.SetSlotAt(i, bp.sp.SlotAt(i+1))
+			}
+			bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
+			bp.sp.SetSlotCount(count - 1)
+			return true, bp.sp.Compact()
+		}
+		pos++
+	}
+	return false, nil
+}
+
 // LookupLeaf finds the RowID for a key in a leaf node via binary search.
 func (bp *BTreePage) LookupLeaf(key []byte) (page.RowID, bool, error) {
 	if !bp.IsLeaf() {

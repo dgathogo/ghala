@@ -359,3 +359,68 @@ func TestDeleteAll_ClearsRowsAndResetsIndexes(t *testing.T) {
 		t.Fatalf("key a@x.com still present after DeleteAll: %v", ids)
 	}
 }
+
+// Contract: updating a row on a non-unique secondary index removes
+// ONLY that row's (oldKey, rowID) entry — never another row's entry and never
+// multiple entries across split leaf pages.
+func TestUpdateRows_NonUniqueIndexDeletesExactRowID(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "tag"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
+		},
+	)
+	tbl.SetRootPageID(10)
+	tbl.SetPool(newTestPool(t))
+	nextHeap := uint32(11)
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := nextHeap
+		nextHeap++
+		return id, nil
+	})
+	nextIdx := uint32(101)
+	tbl.RegisterIndex(
+		IndexMeta{Name: "idx_tag", Columns: []string{"tag"}, IsUnique: false},
+		index.NewTree(100, func() (uint32, error) {
+			id := nextIdx
+			nextIdx++
+			return id, nil
+		}),
+	)
+
+	// Insert enough duplicate keys to span multiple leaf pages.
+	const n = 60
+	rows := make([][]any, n)
+	for i := range rows {
+		rows[i] = []any{int64(i), "dup_tag_value_0123456789"}
+	}
+	rowIDs, _, _, err := tbl.InsertRows(rows, nil)
+	if err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+
+	// Update a middle row to a different tag.
+	target := rowIDs[n/2]
+	if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: target, ColIdx: 1, NewVal: "moved"}}, nil); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	tree := tbl.IndexTree("idx_tag")
+	dupKey, ok, err := index.EncodeIndexKey(tbl.ColumnMeta()[1].KeyMeta(), "dup_tag_value_0123456789")
+	if err != nil || !ok {
+		t.Fatalf("encode dup key: ok=%v err=%v", ok, err)
+	}
+	remaining, err := tree.LookupAll(dupKey)
+	if err != nil {
+		t.Fatalf("LookupAll dup: %v", err)
+	}
+	if len(remaining) != n-1 {
+		t.Fatalf("LookupAll(dup) returned %d entries, want %d", len(remaining), n-1)
+	}
+	for _, id := range remaining {
+		if id == target {
+			t.Fatalf("updated RowID %v still present under old key", target)
+		}
+	}
+}

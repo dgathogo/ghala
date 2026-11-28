@@ -319,6 +319,63 @@ func (t *Tree) Delete(key []byte) error {
 	return nil
 }
 
+// DeleteEntry removes the single leaf entry matching (key, rowID), leaving
+// other rows that share the same key untouched. Absent entries are a no-op.
+func (t *Tree) DeleteEntry(key []byte, rowID page.RowID) error {
+	t.invalidateDistinct()
+	start := 0
+	descended := false
+	if len(t.parents) > 0 {
+		idx, err := t.descendLeaf(key)
+		if err != nil {
+			return err
+		}
+		start = idx
+		descended = true
+	}
+	for start > 0 {
+		prev := t.pages[start-1].bp
+		if prev.Count() == 0 {
+			start--
+			continue
+		}
+		lastKey, _, err := prev.GetLeaf(prev.Count() - 1)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(lastKey, key) {
+			break
+		}
+		start--
+	}
+
+	for i := start; i < len(t.pages); i++ {
+		p := t.pages[i].bp
+		if p.Count() == 0 {
+			continue
+		}
+		deleted, err := p.DeleteLeafEntry(key, rowID)
+		if err != nil {
+			return err
+		}
+		if deleted {
+			t.markDirty(t.pages[i].id)
+			return nil
+		}
+		lastKey, _, err := p.GetLeaf(p.Count() - 1)
+		if err != nil {
+			return err
+		}
+		if bytes.Compare(lastKey, key) > 0 {
+			break
+		}
+		if descended && bytes.Compare(lastKey, key) < 0 {
+			break
+		}
+	}
+	return nil
+}
+
 // FirstAtOrAfter returns the smallest key in the tree that is >= probe, with
 // found=false when no such key exists. The planner uses this to position
 // range scans without materializing the whole range.

@@ -791,7 +791,7 @@ func updateRowsLocked(
 				continue
 			}
 			if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
-				if err := tree.Delete(info.oldKey); err != nil {
+				if err := tree.DeleteEntry(info.oldKey, pu.rowID); err != nil {
 					return touched, undo, err
 				}
 			}
