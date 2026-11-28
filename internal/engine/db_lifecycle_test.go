@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -57,4 +58,40 @@ func TestDatabase_CloseDuringAutocommitDML(t *testing.T) {
 	})
 	_ = db.Close()
 	wg.Wait()
+}
+
+// Contract: calling Exec on a transaction that was explicitly committed or
+// rolled back returns ErrTxClosed instead of silently running autocommit.
+func TestTx_ExecAfterCommitOrRollbackReturnsErrTxClosed(t *testing.T) {
+	ctx := context.Background()
+	db, err := GetOrCreate(filepath.Join(t.TempDir(), "tx_closed.zdb"))
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(ctx, "create table t { id = int }"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	tx1, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginTx 1: %v", err)
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if _, err := tx1.Exec(ctx, "insert t [ { id: 1 } ]"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("Exec after Commit = %v, want ErrTxClosed", err)
+	}
+
+	tx2, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginTx 2: %v", err)
+	}
+	if err := tx2.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if _, err := tx2.Exec(ctx, "insert t [ { id: 2 } ]"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("Exec after Rollback = %v, want ErrTxClosed", err)
+	}
 }

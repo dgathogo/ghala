@@ -615,7 +615,7 @@ func (db *Database) executeSingleStmt(
 	// DDL executes; a failed DDL leaves that work committed and the session
 	// back in autocommit. DDL is never staged, overlaid, or rolled back.
 	if currentTx != nil && isDDLStatement(st) {
-		if err := currentTx.Commit(); err != nil {
+		if err := currentTx.commitForDDL(); err != nil {
 			return 0, err
 		}
 		if activeTx != nil {

@@ -57,9 +57,10 @@ type Tx struct {
 	// gate, and Rollback discards it.
 	ws *table.Workspace
 
-	onRollback []func()
-	onCommit   []func()
-	closed     bool
+	onRollback    []func()
+	onCommit      []func()
+	closed        bool
+	autoCommitted bool
 
 	// savepoints is the stack of named savepoints created by `savepoint <name>`
 	// in this transaction. Each captures the workspace's staged state so
@@ -352,6 +353,14 @@ func (tx *Tx) Commit() error {
 	// decided and only its durability is pending.
 	tx.releaseWriterLocked()
 
+	if framed && tx.db.commitBarrierEnabled() {
+		if err := tx.db.commitGroup.waitDurable(tx.db.walWriter, markLSN); err != nil {
+			tx.onCommit = nil
+			tx.onRollback = nil
+			return err
+		}
+	}
+
 	// Post-commit hooks run only after the commit mark is durable. A crash
 	// between the mark and the hooks is safe: recovery replays the committed
 	// frames and re-derives any state the hooks would have recorded.
@@ -360,10 +369,20 @@ func (tx *Tx) Commit() error {
 	}
 	tx.onCommit = nil
 	tx.onRollback = nil
+	return nil
+}
 
-	if framed && tx.db.commitBarrierEnabled() {
-		return tx.db.commitGroup.waitDurable(tx.db.walWriter, markLSN)
+// commitForDDL implicitly commits the transaction before a DDL statement and
+// marks it auto-committed so subsequent Exec calls on the handle heal to
+// autocommit (matching session semantics), whereas explicit Commit/Rollback
+// returns ErrTxClosed on further Exec calls.
+func (tx *Tx) commitForDDL() error {
+	if err := tx.Commit(); err != nil {
+		return err
 	}
+	tx.mu.Lock()
+	tx.autoCommitted = true
+	tx.mu.Unlock()
 	return nil
 }
 
@@ -466,10 +485,12 @@ func (db *Database) beginTxWithID(txID uint32) *Tx {
 // at a time, as in database/sql.
 func (tx *Tx) Exec(ctx context.Context, query string, params ...any) (int64, error) {
 	if tx.IsClosed() {
-		// The transaction ended (its own DDL's implicit commit, or an explicit
-		// Commit/Rollback): heal to autocommit rather than fail, matching the
-		// session behavior. Statements must never run inside a dead
-		// transaction, whose frames would never be committed.
+		tx.mu.Lock()
+		autoCommitted := tx.autoCommitted
+		tx.mu.Unlock()
+		if !autoCommitted {
+			return 0, ErrTxClosed
+		}
 		var nilTx *Tx
 		affected, _, err := tx.db.ExecStatements(ctx, &nilTx, query, params)
 		return affected, err

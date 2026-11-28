@@ -56,6 +56,24 @@ func (s *Session) Close() error {
 	return nil
 }
 
+// Reset prepares the session for reuse in a connection pool by rolling back
+// any uncommitted transaction (such as an unclosed admin `begin`).
+func (s *Session) Reset() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed || s.db == nil || s.db.IsClosed() {
+		return ErrDatabaseClosed
+	}
+	if s.activeTx != nil {
+		if !s.activeTx.IsClosed() {
+			_ = s.activeTx.Rollback()
+		}
+		s.activeTx = nil
+	}
+	return nil
+}
+
 // Ping verifies the database connection is alive.
 func (s *Session) Ping() error {
 	if s.IsClosed() {
