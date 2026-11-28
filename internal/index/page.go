@@ -256,12 +256,11 @@ func (bp *BTreePage) DeleteInteriorAt(pos uint16) error {
 	}
 	bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
 	bp.sp.SetSlotCount(count - 1)
-
-	return bp.sp.Compact()
+	return nil
 }
 
 // DeleteLeaf removes the entry with the given key from a leaf node, shifting subsequent
-// entries left and compacting to reclaim the freed slot. A missing key is a no-op.
+// entries left. Payload bytes are reclaimed lazily by SlottedPage.Insert when needed.
 func (bp *BTreePage) DeleteLeaf(key []byte) error {
 	if !bp.IsLeaf() {
 		return ErrWrongNodeType
@@ -289,8 +288,7 @@ func (bp *BTreePage) DeleteLeaf(key []byte) error {
 	}
 	bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
 	bp.sp.SetSlotCount(count - 1)
-
-	return bp.sp.Compact()
+	return nil
 }
 
 // DeleteLeafEntry removes the single entry matching both key and rowID,
@@ -319,7 +317,7 @@ func (bp *BTreePage) DeleteLeafEntry(key []byte, rowID page.RowID) (bool, error)
 			}
 			bp.sp.SetSlotAt(count-1, page.Slot{Offset: 0, Length: 0})
 			bp.sp.SetSlotCount(count - 1)
-			return true, bp.sp.Compact()
+			return true, nil
 		}
 		pos++
 	}

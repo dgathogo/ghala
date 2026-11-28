@@ -25,12 +25,46 @@ type Catalog struct {
 	typeOrder         []encoding.TypeID            // Registration order (user types only)
 	tombstonedTypeIDs map[encoding.TypeID]struct{} // Dropped IDs, pinned against reuse
 
-	nextTableID uint32
-	nextIndexID uint32
-	nextTypeID  int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
-	epoch       uint64
-	createdAt   time.Time
-	pageLSNs    [SysEnumsPageID + 1]uint64
+	nextTableID   uint32
+	nextIndexID   uint32
+	nextTypeID    int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
+	epoch         uint64
+	createdAt     time.Time
+	pageLSNs      map[uint32]uint64
+	allocPage     func() (uint32, error)
+	overflowPages [SysEnumsPageID + 1][]uint32
+}
+
+// SetPageAllocator installs a page allocator used when a system catalog table
+// overflows its initial 8 KiB page and needs chained continuation pages.
+func (c *Catalog) SetPageAllocator(fn func() (uint32, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.allocPage = fn
+}
+
+// OverflowPageIDs returns a copy of all continuation page IDs currently owned
+// by the system catalog tables.
+func (c *Catalog) OverflowPageIDs() []uint32 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var out []uint32
+	for rootID := SysTablesPageID; rootID <= SysEnumsPageID; rootID++ {
+		out = append(out, c.overflowPages[rootID]...)
+	}
+	return out
+}
+
+// ChainPageIDs returns the root page ID followed by any continuation page IDs
+// for the given system catalog root page.
+func (c *Catalog) ChainPageIDs(rootID uint32) []uint32 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := []uint32{rootID}
+	if int(rootID) < len(c.overflowPages) {
+		out = append(out, c.overflowPages[rootID]...)
+	}
+	return out
 }
 
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.

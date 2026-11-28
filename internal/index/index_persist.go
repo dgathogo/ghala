@@ -32,6 +32,16 @@ func (t *Tree) Clear() error {
 			t.markDirty(t.parents[i].id)
 			t.retired = append(t.retired, t.parents[i])
 		}
+		for _, lvl := range t.upperLevels {
+			for i := range lvl {
+				if err := lvl[i].bp.Clear(); err != nil {
+					return err
+				}
+				t.markDirty(lvl[i].id)
+				t.retired = append(t.retired, lvl[i])
+			}
+		}
+		t.upperLevels = nil
 		if t.root != nil {
 			if err := t.root.bp.Clear(); err != nil {
 				return err
@@ -104,6 +114,17 @@ func (t *Tree) Flush(write func(pageID uint32, buf []byte) error) error {
 			return err
 		}
 	}
+	for _, lvl := range t.upperLevels {
+		for _, ip := range lvl {
+			buf := make([]byte, page.PageSize)
+			if err := ip.bp.Encode(buf); err != nil {
+				return err
+			}
+			if err := write(ip.id, buf); err != nil {
+				return err
+			}
+		}
+	}
 	if t.root != nil {
 		buf := make([]byte, page.PageSize)
 		if err := t.root.bp.Encode(buf); err != nil {
@@ -162,32 +183,87 @@ func (t *Tree) loadInterior(read func(pageID uint32, buf []byte) error) error {
 			return err
 		}
 		t.parents = []indexPage{ip}
+		t.registerPage(entryID, bp)
 	} else {
+		// Descend level by level from the root until reaching the leaf-parent
+		// level (whose children are leaf page IDs). This supports arbitrary
+		// tree heights (3, 4, 5, ...).
+		rootIP := indexPage{id: entryID, bp: bp, firstLeaf: 0}
 		if err := verifyRootEntryZero(bp, entryID); err != nil {
 			return err
 		}
-		t.parents = make([]indexPage, 0, bp.Count())
-		for i := range bp.Count() {
-			_, child, err := bp.GetInterior(i)
-			if err != nil {
-				return fmt.Errorf("index root page %d entry %d: %w", entryID, i, err)
+		t.registerPage(entryID, bp)
+
+		seenInterior := map[uint32]struct{}{entryID: {}}
+		curLevel := []indexPage{rootIP}
+		var topDownLevels [][]indexPage
+
+		for {
+			nextLevel := make([]indexPage, 0, len(curLevel)*4)
+			childOffset := 0
+			levelIsParents := false
+			for ci := range curLevel {
+				curLevel[ci].firstLeaf = childOffset
+				parentBP := curLevel[ci].bp
+				for j := range parentBP.Count() {
+					_, child, err := parentBP.GetInterior(j)
+					if err != nil {
+						return fmt.Errorf("index interior page %d entry %d: %w", curLevel[ci].id, j, err)
+					}
+					pid := uint32(child)
+					if _, isLeaf := leafIDs[pid]; isLeaf {
+						return fmt.Errorf("index interior page %d references leaf %d as a child", curLevel[ci].id, pid)
+					}
+					if _, dup := seenInterior[pid]; dup {
+						return fmt.Errorf("index interior cycle at page %d", pid)
+					}
+					seenInterior[pid] = struct{}{}
+					cbp, err := readInteriorPage(pid, read)
+					if err != nil {
+						return err
+					}
+					t.registerPage(pid, cbp)
+					if len(nextLevel) == 0 {
+						// Check whether this level's children are leaves.
+						if cbp.Count() > 0 {
+							_, gc, gerr := cbp.GetInterior(0)
+							if gerr != nil {
+								return fmt.Errorf("index interior page %d entry 0: %w", pid, gerr)
+							}
+							_, levelIsParents = leafIDs[uint32(gc)]
+						}
+					}
+					if levelIsParents {
+						ip := indexPage{id: pid, bp: cbp}
+						if err := t.verifyParent(&ip); err != nil {
+							return err
+						}
+						nextLevel = append(nextLevel, ip)
+					} else {
+						if err := verifyRootEntryZero(cbp, pid); err != nil {
+							return err
+						}
+						nextLevel = append(nextLevel, indexPage{id: pid, bp: cbp})
+					}
+				}
+				childOffset += int(parentBP.Count())
 			}
-			pid := uint32(child)
-			if _, ok := leafIDs[pid]; ok {
-				return fmt.Errorf("index root page %d references leaf %d as a child", entryID, pid)
+			if levelIsParents {
+				t.parents = nextLevel
+				break
 			}
-			pbp, err := readInteriorPage(pid, read)
-			if err != nil {
-				return err
-			}
-			ip := indexPage{id: pid, bp: pbp}
-			if err := t.verifyParent(&ip); err != nil {
-				return err
-			}
-			t.parents = append(t.parents, ip)
+			topDownLevels = append(topDownLevels, nextLevel)
+			curLevel = nextLevel
 		}
-		root := &indexPage{id: entryID, bp: bp}
-		t.root = root
+
+		// Store upperLevels bottom-up (upperLevels[0] sits directly above t.parents).
+		if len(topDownLevels) > 0 {
+			t.upperLevels = make([][]indexPage, len(topDownLevels))
+			for i := range topDownLevels {
+				t.upperLevels[len(topDownLevels)-1-i] = topDownLevels[i]
+			}
+		}
+		t.root = &rootIP
 	}
 
 	// The parents must tile the leaf chain up to and including the last

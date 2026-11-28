@@ -218,13 +218,16 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 			db.orphans.Orphan(pg)
 		}
 	}
-	// Wire loaded tables and index trees to the engine's page allocator for
-	// heap overflow and index splits, and to the buffer pool that backs their
-	// heap pages.
+	// Wire loaded tables, index trees, and the system catalog to the engine's
+	// page allocator for heap overflow, index splits, and catalog continuation
+	// pages, and wire tables to the buffer pool that backs their heap pages.
+	alloc := func() (uint32, error) {
+		return db.allocateUserPage(), nil
+	}
+	if db.cat != nil {
+		db.cat.SetPageAllocator(alloc)
+	}
 	if db.provider != nil {
-		alloc := func() (uint32, error) {
-			return db.allocateUserPage(), nil
-		}
 		db.provider.mu.RLock()
 		for _, tbl := range db.provider.tables {
 			tbl.SetPool(pool)

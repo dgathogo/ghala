@@ -21,14 +21,50 @@ func (c *Catalog) SetCreatedAt(t time.Time) {
 }
 
 // SerializePages serializes all in-memory catalog metadata (sys_tables, sys_columns, sys_indexes,
-// sys_types, sys_enums) into slotted pages for SysTablesPageID–SysEnumsPageID.
+// sys_types, sys_enums) into slotted pages starting at SysTablesPageID–SysEnumsPageID.
+// When a system table exceeds one 8 KiB page, continuation pages are chained via NextPageID.
 func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	pages := make(map[uint32]*page.SlottedPage, 5)
+	tails := make(map[uint32]uint32, 5)
+	usedOverflow := [SysEnumsPageID + 1]int{}
 	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
 		pages[pageID] = page.NewSlottedPage(page.PageTypeHeap)
+		tails[pageID] = pageID
+	}
+
+	insertRow := func(rootID uint32, row []byte) error {
+		curID := tails[rootID]
+		curPage := pages[curID]
+		if _, err := curPage.Insert(row); err == nil {
+			return nil
+		} else if !errors.Is(err, page.ErrPageFull) {
+			return err
+		}
+		var nextID uint32
+		idx := usedOverflow[rootID]
+		if idx < len(c.overflowPages[rootID]) {
+			nextID = c.overflowPages[rootID][idx]
+		} else {
+			if c.allocPage == nil {
+				return page.ErrPageFull
+			}
+			allocID, aerr := c.allocPage()
+			if aerr != nil {
+				return aerr
+			}
+			nextID = allocID
+			c.overflowPages[rootID] = append(c.overflowPages[rootID], nextID)
+		}
+		usedOverflow[rootID]++
+		curPage.SetNextPageID(page.ID(nextID))
+		nextPage := page.NewSlottedPage(page.PageTypeHeap)
+		pages[nextID] = nextPage
+		tails[rootID] = nextID
+		_, err := nextPage.Insert(row)
+		return err
 	}
 
 	createdAt := c.createdAt
@@ -37,15 +73,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 	}
 	createdTZ := encoding.TimestampTZFromTime(createdAt)
 
-	var rowBuf [512]byte
+	rowBuf := make([]byte, page.MaxRowSize)
 
 	// SysTablesPageID: sys_tables
-	sysTablesPage := pages[SysTablesPageID]
 	for i := range c.tables {
 		tbl := &c.tables[i]
 		nameBytes := c.arena[tbl.NameOffset : tbl.NameOffset+uint32(tbl.NameLen)]
 		rowBytes, err := encodeSysTablesRow(
-			rowBuf[:],
+			rowBuf,
 			tbl.TableID,
 			nameBytes,
 			tbl.RootPageID,
@@ -54,55 +89,52 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := sysTablesPage.Insert(rowBytes); err != nil {
+		if err := insertRow(SysTablesPageID, rowBytes); err != nil {
 			return nil, err
 		}
 	}
 
 	// SysColumnsPageID: sys_columns (logical rows, then physical leaf rows)
-	sysColumnsPage := pages[SysColumnsPageID]
 	for i := range c.columns {
 		col := &c.columns[i]
 		nameBytes := c.arena[col.NameOffset : col.NameOffset+uint32(col.NameLen)]
-		rowBytes, err := encodeSysColumnRowV2(rowBuf[:], *col, nameBytes)
+		rowBytes, err := encodeSysColumnRowV2(rowBuf, *col, nameBytes)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
+		if err := insertRow(SysColumnsPageID, rowBytes); err != nil {
 			return nil, err
 		}
 	}
 	for i := range c.leaves {
-		rowBytes := encodeSysLeafRowV2(rowBuf[:], c.leaves[i])
-		if _, err := sysColumnsPage.Insert(rowBytes); err != nil {
+		rowBytes := encodeSysLeafRowV2(rowBuf, c.leaves[i])
+		if err := insertRow(SysColumnsPageID, rowBytes); err != nil {
 			return nil, err
 		}
 	}
 
 	// SysIndexesPageID: sys_indexes
-	sysIndexesPage := pages[SysIndexesPageID]
 	for i := range c.indexes {
 		idx := &c.indexes[i]
 		nameBytes := c.arena[idx.NameOffset : idx.NameOffset+uint32(idx.NameLen)]
 		colBytes := c.arena[idx.ColumnOffset : idx.ColumnOffset+uint32(idx.ColumnLen)]
 		rowBytes := encodeSysIndexesRow(
-			rowBuf[:], idx.IndexID, idx.TableID, nameBytes, idx.RootPageID, idx.IsUnique, idx.IsText, colBytes,
+			rowBuf, idx.IndexID, idx.TableID, nameBytes, idx.RootPageID, idx.IsUnique, idx.IsText, colBytes,
 		)
-		if _, err := sysIndexesPage.Insert(rowBytes); err != nil {
+		if err := insertRow(SysIndexesPageID, rowBytes); err != nil {
 			return nil, err
 		}
 	}
 
 	// SysTypesPageID: sys_types (composite rows, then sorted tombstone rows)
-	sysTypesPage := pages[SysTypesPageID]
 	for _, id := range c.typeOrder {
 		entry := c.typesByID[id]
 		if entry == nil || entry.kind != TypeKindComposite {
 			continue
 		}
 		ct := entry.composite
-		rowBytes := encodeSysCompositeRowV2(rowBuf[:], ct)
-		if _, err := sysTypesPage.Insert(rowBytes); err != nil {
+		rowBytes := encodeSysCompositeRowV2(rowBuf, ct)
+		if err := insertRow(SysTypesPageID, rowBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -113,15 +145,14 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		}
 		slices.Sort(tombIDs)
 		for _, id := range tombIDs {
-			rowBytes := encodeSysTombstoneRowV2(rowBuf[:], id)
-			if _, err := sysTypesPage.Insert(rowBytes); err != nil {
+			rowBytes := encodeSysTombstoneRowV2(rowBuf, id)
+			if err := insertRow(SysTypesPageID, rowBytes); err != nil {
 				return nil, err
 			}
 		}
 	}
 
 	// SysEnumsPageID: sys_enums (one row per enum value)
-	sysEnumsPage := pages[SysEnumsPageID]
 	for _, id := range c.typeOrder {
 		entry := c.typesByID[id]
 		if entry == nil || entry.kind != TypeKindEnum {
@@ -130,21 +161,21 @@ func (c *Catalog) SerializePages() (map[uint32]*page.SlottedPage, error) {
 		et := entry.enum
 		for _, m := range et.Members {
 			rowBytes := encodeSysEnumsRow(
-				rowBuf[:],
+				rowBuf,
 				uint16(et.TypeID),
 				uint16(m.Value),
 				et.Name,
 				m.Name,
 			)
-			if _, err := sysEnumsPage.Insert(rowBytes); err != nil {
+			if err := insertRow(SysEnumsPageID, rowBytes); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
-		if sp, ok := pages[pageID]; ok {
-			sp.SetPageLSN(c.pageLSNs[pageID])
+	for pageID, sp := range pages {
+		if lsn, ok := c.pageLSNs[pageID]; ok {
+			sp.SetPageLSN(lsn)
 		}
 	}
 
@@ -174,18 +205,26 @@ func (c *Catalog) RestoreFromPages(pages map[uint32]*page.SlottedPage) error {
 	c.nextIndexID = restored.nextIndexID
 	c.nextTypeID = restored.nextTypeID
 	c.pageLSNs = restored.pageLSNs
+	c.overflowPages = restored.overflowPages
 	return nil
 }
 
-// Save serializes the catalog and persists the system catalog pages directly to storage via storage.IO.
+// Save serializes the catalog and persists all system catalog pages (including
+// any chained continuation pages) directly to storage via storage.IO.
 func (c *Catalog) Save(io storage.IO) error {
 	pages, err := c.SerializePages()
 	if err != nil {
 		return err
 	}
 
-	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
+	ids := make([]uint32, 0, len(pages))
+	for pageID := range pages {
+		ids = append(ids, pageID)
+	}
+	slices.Sort(ids)
+	for _, pageID := range ids {
 		sp := pages[pageID]
+		sp.StampChecksum()
 		if err := io.WritePage(page.ID(pageID), sp.Data()); err != nil {
 			return err
 		}
@@ -193,147 +232,180 @@ func (c *Catalog) Save(io storage.IO) error {
 	return nil
 }
 
-// DeserializeCatalog reconstructs an in-memory Catalog from SysTablesPageID–SysEnumsPageID slotted pages.
+// catalogChain collects all slotted pages belonging to the chain rooted at rootID.
+func catalogChain(pages map[uint32]*page.SlottedPage, rootID uint32) ([]*page.SlottedPage, []uint32, error) {
+	var chain []*page.SlottedPage
+	var overflowIDs []uint32
+	seen := make(map[uint32]struct{}, 4)
+	curID := rootID
+	for curID != 0 {
+		if _, dup := seen[curID]; dup {
+			return nil, nil, ErrCorruptedCatalog
+		}
+		seen[curID] = struct{}{}
+		sp, ok := pages[curID]
+		if !ok || sp == nil || sp.PageType() != page.PageTypeHeap {
+			return nil, nil, ErrCorruptedCatalog
+		}
+		chain = append(chain, sp)
+		if curID != rootID {
+			overflowIDs = append(overflowIDs, curID)
+		}
+		curID = uint32(sp.NextPageID())
+	}
+	return chain, overflowIDs, nil
+}
+
+// DeserializeCatalog reconstructs an in-memory Catalog from SysTablesPageID–SysEnumsPageID
+// slotted pages and any chained continuation pages.
 func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	if pages == nil {
 		return nil, ErrCorruptedCatalog
 	}
 
+	var chains [SysEnumsPageID + 1][]*page.SlottedPage
+	var overflow [SysEnumsPageID + 1][]uint32
 	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
-		sp, ok := pages[pageID]
-		if !ok || sp == nil || sp.PageType() != page.PageTypeHeap {
-			return nil, ErrCorruptedCatalog
+		ch, ov, err := catalogChain(pages, pageID)
+		if err != nil {
+			return nil, err
 		}
+		chains[pageID] = ch
+		overflow[pageID] = ov
 	}
 
-	// Load sys_tables (SysTablesPageID)
-	sysTablesPage := pages[SysTablesPageID]
-	tableSlots := sysTablesPage.SlotCount()
-
-	// Pre-read slot counts to size initial capacities
-	sysColumnsPage := pages[SysColumnsPageID]
-	colSlots := sysColumnsPage.SlotCount()
-	sysIndexesPage := pages[SysIndexesPageID]
-	idxSlots := sysIndexesPage.SlotCount()
+	countSlots := func(ch []*page.SlottedPage) int {
+		total := 0
+		for _, sp := range ch {
+			total += int(sp.SlotCount())
+		}
+		return total
+	}
 
 	cat := &Catalog{
-		arena:       make([]byte, 0, 4096),
-		tables:      make([]TableSchema, 0, tableSlots),
-		columns:     make([]ColumnSchema, 0, colSlots),
-		indexes:     make([]IndexSchema, 0, idxSlots),
-		typesByID:   make(map[encoding.TypeID]*typeEntry, 16),
-		typesByName: make(map[string]encoding.TypeID, 16),
-		// typeOrder and tombstonedTypeIDs grow lazily on first use.
-		nextTypeID:  int(encoding.FirstUserTypeID),
-		nextIndexID: 1,
+		arena:         make([]byte, 0, 4096),
+		tables:        make([]TableSchema, 0, countSlots(chains[SysTablesPageID])),
+		columns:       make([]ColumnSchema, 0, countSlots(chains[SysColumnsPageID])),
+		indexes:       make([]IndexSchema, 0, countSlots(chains[SysIndexesPageID])),
+		typesByID:     make(map[encoding.TypeID]*typeEntry, 16),
+		typesByName:   make(map[string]encoding.TypeID, 16),
+		nextTypeID:    int(encoding.FirstUserTypeID),
+		nextIndexID:   1,
+		pageLSNs:      make(map[uint32]uint64, len(pages)),
+		overflowPages: overflow,
 	}
-	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
-		cat.pageLSNs[pageID] = pages[pageID].PageLSN()
+	for pageID, sp := range pages {
+		if sp != nil {
+			cat.pageLSNs[pageID] = sp.PageLSN()
+		}
 	}
 	cat.registerBaseTypes()
 
 	var maxTableID uint32
 	var firstCreated encoding.TimestampTZ
+	firstRow := true
 
-	for i := range tableSlots {
-		row, err := sysTablesPage.Get(i)
-		if err != nil {
-			if errors.Is(err, page.ErrSlotDeleted) {
-				continue
+	for _, sp := range chains[SysTablesPageID] {
+		for i := range sp.SlotCount() {
+			row, err := sp.Get(i)
+			if err != nil {
+				if errors.Is(err, page.ErrSlotDeleted) {
+					continue
+				}
+				return nil, ErrCorruptedCatalog
 			}
-			return nil, ErrCorruptedCatalog
-		}
 
-		tableID, nameBytes, rootPageID, createdTZ, err := decodeSysTablesRow(row)
-		if err != nil {
-			return nil, err
-		}
-		if i == 0 {
-			// Restore the catalog creation timestamp so re-serialization after
-			// a reload is byte-stable: a discarded timestamp would re-stamp
-			// all tables with time.Now() on every checkpoint.
-			firstCreated = createdTZ
-		}
+			tableID, nameBytes, rootPageID, createdTZ, err := decodeSysTablesRow(row)
+			if err != nil {
+				return nil, err
+			}
+			if firstRow {
+				firstCreated = createdTZ
+				firstRow = false
+			}
 
-		nameOffset, err := safeUint32(len(cat.arena))
-		if err != nil {
-			return nil, err
-		}
-		nameLen, err := safeUint16(len(nameBytes))
-		if err != nil {
-			return nil, err
-		}
-		cat.arena = append(cat.arena, nameBytes...)
+			nameOffset, err := safeUint32(len(cat.arena))
+			if err != nil {
+				return nil, err
+			}
+			nameLen, err := safeUint16(len(nameBytes))
+			if err != nil {
+				return nil, err
+			}
+			cat.arena = append(cat.arena, nameBytes...)
 
-		cat.tables = append(cat.tables, TableSchema{
-			TableID:     tableID,
-			NameOffset:  nameOffset,
-			NameLen:     nameLen,
-			RootPageID:  rootPageID,
-			ColumnStart: 0,
-			ColumnCount: 0,
-		})
+			cat.tables = append(cat.tables, TableSchema{
+				TableID:     tableID,
+				NameOffset:  nameOffset,
+				NameLen:     nameLen,
+				RootPageID:  rootPageID,
+				ColumnStart: 0,
+				ColumnCount: 0,
+			})
 
-		if tableID > maxTableID {
-			maxTableID = tableID
+			if tableID > maxTableID {
+				maxTableID = tableID
+			}
 		}
 	}
 
 	// Load sys_columns (SysColumnsPageID): kind-discriminated rows route logical
 	// columns and physical leaves into their respective stores.
-	for i := range colSlots {
-		row, err := sysColumnsPage.Get(i)
-		if err != nil {
-			if errors.Is(err, page.ErrSlotDeleted) {
+	for _, sp := range chains[SysColumnsPageID] {
+		for i := range sp.SlotCount() {
+			row, err := sp.Get(i)
+			if err != nil {
+				if errors.Is(err, page.ErrSlotDeleted) {
+					continue
+				}
+				return nil, ErrCorruptedCatalog
+			}
+
+			parsed, err := decodeSysColumnRowV2(row)
+			if err != nil {
+				return nil, err
+			}
+
+			if parsed.kind == sysColKindLeaf {
+				cat.leaves = append(cat.leaves, LeafColumnSchema{
+					TableID:         parsed.tableID,
+					ColumnID:        parsed.columnID,
+					ParentColumnID:  parsed.parentID,
+					FieldPath:       parsed.path,
+					LogicalName:     string(parsed.name),
+					TypeID:          parsed.typeID,
+					Nullable:        parsed.nullable,
+					PhysicalOrdinal: parsed.ordinal,
+				})
 				continue
 			}
-			return nil, ErrCorruptedCatalog
-		}
 
-		parsed, err := decodeSysColumnRowV2(row)
-		if err != nil {
-			return nil, err
-		}
+			cNameOffset, err := safeUint32(len(cat.arena))
+			if err != nil {
+				return nil, err
+			}
+			cNameLen, err := safeUint16(len(parsed.name))
+			if err != nil {
+				return nil, err
+			}
+			cat.arena = append(cat.arena, parsed.name...)
 
-		if parsed.kind == sysColKindLeaf {
-			cat.leaves = append(cat.leaves, LeafColumnSchema{
+			cat.columns = append(cat.columns, ColumnSchema{
 				TableID:         parsed.tableID,
 				ColumnID:        parsed.columnID,
-				ParentColumnID:  parsed.parentID,
-				FieldPath:       parsed.path,
-				LogicalName:     string(parsed.name),
+				NameOffset:      cNameOffset,
+				NameLen:         cNameLen,
 				TypeID:          parsed.typeID,
-				Nullable:        parsed.nullable,
-				PhysicalOrdinal: parsed.ordinal,
+				IsNullable:      parsed.nullable,
+				IsPrimary:       parsed.isPrimary,
+				IsUnique:        parsed.isUnique,
+				IsAutoIncrement: parsed.isAutoIncrement,
+				FieldOffset:     parsed.fieldOffset,
+				Default:         parsed.def,
+				ForeignKey:      parsed.fk,
+				Check:           parsed.check,
 			})
-			continue
 		}
-
-		cNameOffset, err := safeUint32(len(cat.arena))
-		if err != nil {
-			return nil, err
-		}
-		cNameLen, err := safeUint16(len(parsed.name))
-		if err != nil {
-			return nil, err
-		}
-		cat.arena = append(cat.arena, parsed.name...)
-
-		cat.columns = append(cat.columns, ColumnSchema{
-			TableID:         parsed.tableID,
-			ColumnID:        parsed.columnID,
-			NameOffset:      cNameOffset,
-			NameLen:         cNameLen,
-			TypeID:          parsed.typeID,
-			IsNullable:      parsed.nullable,
-			IsPrimary:       parsed.isPrimary,
-			IsUnique:        parsed.isUnique,
-			IsAutoIncrement: parsed.isAutoIncrement,
-			FieldOffset:     parsed.fieldOffset,
-			Default:         parsed.def,
-			ForeignKey:      parsed.fk,
-			Check:           parsed.check,
-		})
 	}
 
 	// Link columns to tables
@@ -375,134 +447,134 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	}
 
 	// Load sys_indexes (SysIndexesPageID)
-	for i := range idxSlots {
-		row, err := sysIndexesPage.Get(i)
-		if err != nil {
-			if errors.Is(err, page.ErrSlotDeleted) {
-				continue
+	for _, sp := range chains[SysIndexesPageID] {
+		for i := range sp.SlotCount() {
+			row, err := sp.Get(i)
+			if err != nil {
+				if errors.Is(err, page.ErrSlotDeleted) {
+					continue
+				}
+				return nil, ErrCorruptedCatalog
 			}
-			return nil, ErrCorruptedCatalog
-		}
 
-		indexID, tableID, idxNameBytes, rootPageID, isUnique, isText, idxColBytes, err := decodeSysIndexesRow(
-			row,
-		)
-		if err != nil {
-			return nil, err
-		}
+			indexID, tableID, idxNameBytes, rootPageID, isUnique, isText, idxColBytes, err := decodeSysIndexesRow(
+				row,
+			)
+			if err != nil {
+				return nil, err
+			}
 
-		idxNameOffset, err := safeUint32(len(cat.arena))
-		if err != nil {
-			return nil, err
-		}
-		idxNameLen, err := safeUint16(len(idxNameBytes))
-		if err != nil {
-			return nil, err
-		}
-		cat.arena = append(cat.arena, idxNameBytes...)
+			idxNameOffset, err := safeUint32(len(cat.arena))
+			if err != nil {
+				return nil, err
+			}
+			idxNameLen, err := safeUint16(len(idxNameBytes))
+			if err != nil {
+				return nil, err
+			}
+			cat.arena = append(cat.arena, idxNameBytes...)
 
-		idxColOffset, err := safeUint32(len(cat.arena))
-		if err != nil {
-			return nil, err
-		}
-		idxColLen, err := safeUint16(len(idxColBytes))
-		if err != nil {
-			return nil, err
-		}
-		cat.arena = append(cat.arena, idxColBytes...)
+			idxColOffset, err := safeUint32(len(cat.arena))
+			if err != nil {
+				return nil, err
+			}
+			idxColLen, err := safeUint16(len(idxColBytes))
+			if err != nil {
+				return nil, err
+			}
+			cat.arena = append(cat.arena, idxColBytes...)
 
-		cat.indexes = append(cat.indexes, IndexSchema{
-			IndexID:      indexID,
-			TableID:      tableID,
-			NameOffset:   idxNameOffset,
-			NameLen:      idxNameLen,
-			ColumnOffset: idxColOffset,
-			ColumnLen:    idxColLen,
-			RootPageID:   rootPageID,
-			IsUnique:     isUnique,
-			IsText:       isText,
-		})
-		if indexID >= cat.nextIndexID {
-			cat.nextIndexID = indexID + 1
+			cat.indexes = append(cat.indexes, IndexSchema{
+				IndexID:      indexID,
+				TableID:      tableID,
+				NameOffset:   idxNameOffset,
+				NameLen:      idxNameLen,
+				ColumnOffset: idxColOffset,
+				ColumnLen:    idxColLen,
+				RootPageID:   rootPageID,
+				IsUnique:     isUnique,
+				IsText:       isText,
+			})
+			if indexID >= cat.nextIndexID {
+				cat.nextIndexID = indexID + 1
+			}
 		}
 	}
 
 	// Load sys_types (SysTypesPageID): kind-discriminated rows are composites or tombstones; both
 	// advance the watermark monotonically (type IDs are never reused).
-	sysTypesPage := pages[SysTypesPageID]
-	typesSlots := sysTypesPage.SlotCount()
-	for i := range typesSlots {
-		row, err := sysTypesPage.Get(i)
-		if err != nil {
-			if errors.Is(err, page.ErrSlotDeleted) {
+	for _, sp := range chains[SysTypesPageID] {
+		for i := range sp.SlotCount() {
+			row, err := sp.Get(i)
+			if err != nil {
+				if errors.Is(err, page.ErrSlotDeleted) {
+					continue
+				}
+				return nil, ErrCorruptedCatalog
+			}
+
+			kind, typeID, name, fields, err := decodeSysTypeRowV2(row)
+			if err != nil {
+				return nil, err
+			}
+
+			if kind == sysTypeKindTombstone {
+				if cat.tombstonedTypeIDs == nil {
+					cat.tombstonedTypeIDs = make(map[encoding.TypeID]struct{}, 4)
+				}
+				cat.tombstonedTypeIDs[typeID] = struct{}{}
+				if int(typeID) >= cat.nextTypeID {
+					cat.nextTypeID = int(typeID) + 1
+				}
 				continue
 			}
-			return nil, ErrCorruptedCatalog
-		}
 
-		kind, typeID, name, fields, err := decodeSysTypeRowV2(row)
-		if err != nil {
-			return nil, err
+			cat.restoreCompositeLocked(&CompositeTypeSchema{
+				TypeID: typeID,
+				Name:   name,
+				Fields: fields,
+			})
 		}
-
-		if kind == sysTypeKindTombstone {
-			if cat.tombstonedTypeIDs == nil {
-				cat.tombstonedTypeIDs = make(map[encoding.TypeID]struct{}, 4)
-			}
-			cat.tombstonedTypeIDs[typeID] = struct{}{}
-			if int(typeID) >= cat.nextTypeID {
-				cat.nextTypeID = int(typeID) + 1
-			}
-			continue
-		}
-
-		cat.restoreCompositeLocked(&CompositeTypeSchema{
-			TypeID: typeID,
-			Name:   name,
-			Fields: fields,
-		})
 	}
 	if err := cat.computeCompositeDepthsLocked(); err != nil {
 		return nil, ErrCorruptedCatalog
 	}
 
 	// Load sys_enums (SysEnumsPageID): one row per enum value, grouped by (typeID, name)
-	sysEnumsPage := pages[SysEnumsPageID]
-	enumSlots := sysEnumsPage.SlotCount()
+	enumSlots := countSlots(chains[SysEnumsPageID])
 	var enumOrder []encoding.TypeID
 	var enumByID map[uint16]*EnumTypeSchema
 	if enumSlots > 0 {
 		enumByID = make(map[uint16]*EnumTypeSchema, enumSlots)
 	}
-	for i := range enumSlots {
-		row, err := sysEnumsPage.Get(i)
-		if err != nil {
-			if errors.Is(err, page.ErrSlotDeleted) {
-				continue
+	for _, sp := range chains[SysEnumsPageID] {
+		for i := range sp.SlotCount() {
+			row, err := sp.Get(i)
+			if err != nil {
+				if errors.Is(err, page.ErrSlotDeleted) {
+					continue
+				}
+				return nil, ErrCorruptedCatalog
 			}
-			return nil, ErrCorruptedCatalog
-		}
 
-		enumID, memberValue, enumName, valueString, err := decodeSysEnumsRow(row)
-		if err != nil {
-			return nil, err
-		}
-
-		et, ok := enumByID[enumID]
-		if !ok {
-			et = &EnumTypeSchema{
-				TypeID:  encoding.TypeID(enumID),
-				Name:    enumName,
-				Members: make([]EnumMember, 0, 4),
+			enumID, memberValue, enumName, valueString, err := decodeSysEnumsRow(row)
+			if err != nil {
+				return nil, err
 			}
-			enumByID[enumID] = et
-			enumOrder = append(enumOrder, encoding.TypeID(enumID))
-		}
 
-		// Rows are written in declaration order, so appending in slot order
-		// preserves it. The value field is the declared 16-bit member value,
-		// bit-extended from int16.
-		et.Members = append(et.Members, EnumMember{Name: valueString, Value: int16(memberValue)})
+			et, ok := enumByID[enumID]
+			if !ok {
+				et = &EnumTypeSchema{
+					TypeID:  encoding.TypeID(enumID),
+					Name:    enumName,
+					Members: make([]EnumMember, 0, 4),
+				}
+				enumByID[enumID] = et
+				enumOrder = append(enumOrder, encoding.TypeID(enumID))
+			}
+
+			et.Members = append(et.Members, EnumMember{Name: valueString, Value: int16(memberValue)})
+		}
 	}
 
 	// Preserve registration order and advance the watermark monotonically
@@ -522,19 +594,30 @@ func DeserializeCatalog(pages map[uint32]*page.SlottedPage) (*Catalog, error) {
 	return cat, nil
 }
 
-// LoadCatalog reads the system catalog pages from storage.IO and reconstructs the in-memory catalog.
+// LoadCatalog reads the system catalog pages (including any chained continuation
+// pages) from storage.IO and reconstructs the in-memory catalog.
 func LoadCatalog(io storage.IO) (*Catalog, error) {
 	pages := make(map[uint32]*page.SlottedPage, 5)
-	for pageID := SysTablesPageID; pageID <= SysEnumsPageID; pageID++ {
-		buf := make([]byte, page.PageSize)
-		if err := io.ReadPage(page.ID(pageID), buf); err != nil {
-			return nil, err
+	for rootID := SysTablesPageID; rootID <= SysEnumsPageID; rootID++ {
+		curID := rootID
+		for curID != 0 {
+			if _, exists := pages[curID]; exists {
+				return nil, ErrCorruptedCatalog
+			}
+			buf := make([]byte, page.PageSize)
+			if err := io.ReadPage(page.ID(curID), buf); err != nil {
+				return nil, err
+			}
+			sp, err := page.WrapSlottedPage(buf)
+			if err != nil {
+				return nil, err
+			}
+			if err := sp.VerifyChecksum(); err != nil {
+				return nil, err
+			}
+			pages[curID] = sp
+			curID = uint32(sp.NextPageID())
 		}
-		sp, err := page.WrapSlottedPage(buf)
-		if err != nil {
-			return nil, err
-		}
-		pages[pageID] = sp
 	}
 
 	return DeserializeCatalog(pages)

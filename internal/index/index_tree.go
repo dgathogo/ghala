@@ -40,12 +40,14 @@ var ErrCorruptedIndex = errors.New("zenithdb: corrupted index structure")
 // the tree from creation (DDL build) or load, so later DML-driven splits draw
 // from the same watermark without the caller needing to supply one.
 type Tree struct {
-	headID  uint32
-	pages   []indexPage // leaf chain order; pages[0] is the head
-	parents []indexPage // leaf-parent interior pages, ordered by firstLeaf
-	root    *indexPage  // root interior above the parent level; nil until a parent splits
-	retired []indexPage // cleared interior pages kept for grafting by later splits
-	alloc   func() (uint32, error)
+	headID      uint32
+	pages       []indexPage   // leaf chain order; pages[0] is the head
+	parents     []indexPage   // leaf-parent interior pages (level 0), ordered by firstLeaf
+	upperLevels [][]indexPage // intermediate interior levels above parents (levels 1..k) for height >= 4
+	root        *indexPage    // top root interior page; nil until parents split
+	retired     []indexPage   // cleared interior pages kept for grafting by later splits
+	pageIndex   map[uint32]*BTreePage
+	alloc       func() (uint32, error)
 	// dirty holds the IDs of pages whose image changed since the last
 	// ClearDirty. The commit path frames them so a crash replays the tree
 	// changes alongside the heap; without it the base-file tree goes stale.
@@ -70,13 +72,23 @@ type indexPage struct {
 	firstLeaf int // leaf-parent pages: slice index of the first leaf in range
 }
 
+// indexPageReg records a page in the O(1) pageIndex map.
+func (t *Tree) registerPage(id uint32, bp *BTreePage) {
+	if t.pageIndex == nil {
+		t.pageIndex = make(map[uint32]*BTreePage, 8)
+	}
+	t.pageIndex[id] = bp
+}
+
 // NewTree creates an empty index tree rooted at headID. alloc supplies
 // page IDs for splits; nil makes any split fail loudly.
 func NewTree(headID uint32, alloc func() (uint32, error)) *Tree {
+	head := NewBTreePage(page.PageTypeBTreeLeaf)
 	return &Tree{
-		headID: headID,
-		pages:  []indexPage{{id: headID, bp: NewBTreePage(page.PageTypeBTreeLeaf)}},
-		alloc:  alloc,
+		headID:    headID,
+		pages:     []indexPage{{id: headID, bp: head}},
+		pageIndex: map[uint32]*BTreePage{headID: head},
+		alloc:     alloc,
 	}
 }
 
@@ -114,6 +126,7 @@ func LoadTree(
 			return nil, fmt.Errorf("index leaf chain page %d: %w", pid, ErrWrongNodeType)
 		}
 		t.pages = append(t.pages, indexPage{id: pid, bp: bp})
+		t.registerPage(pid, bp)
 
 		next := bp.NextLeaf()
 		if next == 0 {
@@ -202,16 +215,25 @@ func (t *Tree) SetPageLSN(id uint32, lsn uint64) {
 	}
 }
 
-// PageIDs returns every page ID in the tree — leaves, leaf-parents, root,
-// and retired interiors — so drop paths defer reclamation of the whole
-// structure to the orphan sweep.
+// PageIDs returns every page ID in the tree — leaves, leaf-parents, upper
+// interior levels, root, and retired interiors — so drop paths defer
+// reclamation of the whole structure to the orphan sweep.
 func (t *Tree) PageIDs() []uint32 {
-	out := make([]uint32, 0, len(t.pages)+len(t.parents)+len(t.retired)+1)
+	extra := 0
+	for _, lvl := range t.upperLevels {
+		extra += len(lvl)
+	}
+	out := make([]uint32, 0, len(t.pages)+len(t.parents)+extra+len(t.retired)+1)
 	for _, ip := range t.pages {
 		out = append(out, ip.id)
 	}
 	for _, ip := range t.parents {
 		out = append(out, ip.id)
+	}
+	for _, lvl := range t.upperLevels {
+		for _, ip := range lvl {
+			out = append(out, ip.id)
+		}
 	}
 	if t.root != nil {
 		out = append(out, t.root.id)
@@ -222,23 +244,38 @@ func (t *Tree) PageIDs() []uint32 {
 	return out
 }
 
-// Page returns the B+Tree page with the given ID, for inspection.
+// Page returns the B+Tree page with the given ID in O(1), for inspection.
 func (t *Tree) Page(id uint32) *BTreePage {
+	if bp, ok := t.pageIndex[id]; ok {
+		return bp
+	}
 	for _, ip := range t.pages {
 		if ip.id == id {
+			t.registerPage(id, ip.bp)
 			return ip.bp
 		}
 	}
 	for i := range t.parents {
 		if t.parents[i].id == id {
+			t.registerPage(id, t.parents[i].bp)
 			return t.parents[i].bp
 		}
 	}
+	for _, lvl := range t.upperLevels {
+		for i := range lvl {
+			if lvl[i].id == id {
+				t.registerPage(id, lvl[i].bp)
+				return lvl[i].bp
+			}
+		}
+	}
 	if t.root != nil && t.root.id == id {
+		t.registerPage(id, t.root.bp)
 		return t.root.bp
 	}
 	for _, ip := range t.retired {
 		if ip.id == id {
+			t.registerPage(id, ip.bp)
 			return ip.bp
 		}
 	}
@@ -370,21 +407,36 @@ func lastSepAtOrBefore(bp *BTreePage, key []byte) (int, bool, error) {
 }
 
 // descendLeaf returns the slice index of the leaf whose key range contains
-// key, walking root → leaf-parent → leaf position.
+// key, walking root → upper interior levels → leaf-parent → leaf position.
 func (t *Tree) descendLeaf(key []byte) (int, error) {
 	if len(t.parents) == 0 {
 		return 0, nil
 	}
-	parent := &t.parents[0]
+	parentIdx := 0
 	if t.root != nil {
 		idx, found, err := lastSepAtOrBefore(t.root.bp, key)
 		if err != nil {
 			return 0, err
 		}
+		childIdx := 0
 		if found {
-			parent = &t.parents[idx] // root entry j binds parents[j]
+			childIdx = idx
 		}
+		for _, level := range slices.Backward(t.upperLevels) {
+			node := &level[childIdx]
+			nidx, nfound, err := lastSepAtOrBefore(node.bp, key)
+			if err != nil {
+				return 0, err
+			}
+			if nfound {
+				childIdx = node.firstLeaf + nidx
+			} else {
+				childIdx = node.firstLeaf
+			}
+		}
+		parentIdx = childIdx
 	}
+	parent := &t.parents[parentIdx]
 	idx, found, err := lastSepAtOrBefore(parent.bp, key)
 	if err != nil {
 		return 0, err
@@ -433,8 +485,20 @@ func (t *Tree) splitPage(idx int) error {
 		right = NewBTreePage(page.PageTypeBTreeLeaf)
 	}
 
+	// Snapshot left's raw bytes before mutating so an error during interior
+	// separator insertion leaves the tree completely intact (atomic split).
+	leftSnap := page.GetBuffer()
+	defer page.PutBuffer(leftSnap)
+	copy(leftSnap[:], left.sp.Data())
+	var nextPrevSnap page.ID
+	hasNextSibling := !reuse && idx+1 < len(t.pages)
+	if hasNextSibling {
+		nextPrevSnap = t.pages[idx+1].bp.PrevLeaf()
+	}
+
 	sep, err := left.Split(right)
 	if err != nil {
+		copy(left.sp.Data(), leftSnap[:])
 		return err
 	}
 	// Split wires right's NextLeaf to left's old next; the caller links
@@ -443,21 +507,15 @@ func (t *Tree) splitPage(idx int) error {
 	right.SetNextLeaf(oldNext)
 	right.SetPrevLeaf(page.ID(t.pages[idx].id))
 	left.SetNextLeaf(page.ID(newID))
-	if !reuse && idx+1 < len(t.pages) {
+	if hasNextSibling {
 		t.pages[idx+1].bp.SetPrevLeaf(page.ID(newID))
-		t.markDirty(t.pages[idx+1].id)
 	}
-	// Both halves changed. The head leaf is marked too: a split may install or
-	// move the interior entry point its reserved field names, so its image must
-	// be framed for a reload to find the hierarchy.
-	t.markDirty(t.pages[idx].id)
-	t.markDirty(newID)
-	t.markDirty(t.pages[0].id)
 
 	if !reuse {
 		t.pages = append(t.pages, indexPage{})
 		copy(t.pages[idx+2:], t.pages[idx+1:])
 		t.pages[idx+1] = indexPage{id: newID, bp: right}
+		t.registerPage(newID, right)
 
 		// Parents covering leaves to the right of the split shift by one; the
 		// covering parent's range starts at or before idx and is unchanged.
@@ -467,7 +525,36 @@ func (t *Tree) splitPage(idx int) error {
 			}
 		}
 	}
-	return t.addLeafSeparator(sep, newID, idx, reuse)
+	if err := t.addLeafSeparator(sep, newID, idx, reuse); err != nil {
+		// Roll back the leaf split so t.pages and t.parents never desync.
+		copy(left.sp.Data(), leftSnap[:])
+		if reuse {
+			_ = right.Clear()
+		} else {
+			copy(t.pages[idx+1:], t.pages[idx+2:])
+			t.pages = t.pages[:len(t.pages)-1]
+			delete(t.pageIndex, newID)
+			if hasNextSibling {
+				t.pages[idx+1].bp.SetPrevLeaf(nextPrevSnap)
+			}
+			for pi := range t.parents {
+				if t.parents[pi].firstLeaf > idx {
+					t.parents[pi].firstLeaf--
+				}
+			}
+		}
+		return err
+	}
+	if hasNextSibling {
+		t.markDirty(t.pages[idx+2].id)
+	}
+	// Both halves changed. The head leaf is marked too: a split may install or
+	// move the interior entry point its reserved field names, so its image must
+	// be framed for a reload to find the hierarchy.
+	t.markDirty(t.pages[idx].id)
+	t.markDirty(newID)
+	t.markDirty(t.pages[0].id)
+	return nil
 }
 
 // addLeafSeparator records the leaf created at slice index leafIdx+1 (first
@@ -566,11 +653,14 @@ func (t *Tree) graftRetired(what string) (indexPage, error) {
 	if err != nil {
 		return indexPage{}, fmt.Errorf("allocate index %s page: %w", what, err)
 	}
-	return indexPage{id: id, bp: NewBTreePage(page.PageTypeBTreeInterior)}, nil
+	bp := NewBTreePage(page.PageTypeBTreeInterior)
+	t.registerPage(id, bp)
+	return indexPage{id: id, bp: bp}, nil
 }
 
-// splitParent splits the leaf-parent at pi into two halves, growing the root
-// level when this is the first parent split.
+// splitParent splits the leaf-parent at pi into two halves, propagating splits
+// upward through upperLevels and growing a new root when the current root
+// fills so the tree has no fixed height cap.
 func (t *Tree) splitParent(pi int) error {
 	right, err := t.graftRetired("parent")
 	if err != nil {
@@ -612,10 +702,168 @@ func (t *Tree) splitParent(pi int) error {
 		t.markDirty(rootIP.id)
 		return nil
 	}
-	// Root entry j binds parents[j]; the new parent sits at parents[pi+1].
-	if _, err := t.root.bp.InsertInteriorAt(uint16(pi+1), promoted, page.ID(right.id)); err != nil {
-		return fmt.Errorf("index root page full: %w", err)
+
+	// Shift firstLeaf (child start index) in upperLevels[0] if height >= 4.
+	if len(t.upperLevels) > 0 {
+		for ui := range t.upperLevels[0] {
+			if t.upperLevels[0][ui].firstLeaf > pi {
+				t.upperLevels[0][ui].firstLeaf++
+			}
+		}
+		return t.insertIntoUpperLevel(0, pi, promoted, right.id)
 	}
-	t.markDirty(t.root.id)
+
+	// Height 3: insert into t.root, and if t.root is full, split it into a new
+	// upper level and grow a fresh root above it (height 4).
+	if _, err := t.root.bp.InsertInteriorAt(uint16(pi+1), promoted, page.ID(right.id)); err == nil {
+		t.markDirty(t.root.id)
+		return nil
+	} else if !errors.Is(err, page.ErrPageFull) {
+		return err
+	}
+	if err := t.splitRoot(); err != nil {
+		return err
+	}
+	return t.insertIntoUpperLevel(0, pi, promoted, right.id)
+}
+
+// insertIntoUpperLevel inserts (sep, childID) after childIdx into upperLevels[lvl],
+// splitting nodes and propagating upward to t.root as needed.
+func (t *Tree) insertIntoUpperLevel(lvl, childIdx int, sep []byte, childID uint32) error {
+	for {
+		nodes := t.upperLevels[lvl]
+		ni := -1
+		for i := range nodes {
+			start := nodes[i].firstLeaf
+			if childIdx >= start && childIdx < start+int(nodes[i].bp.Count()) {
+				ni = i
+				break
+			}
+		}
+		if ni < 0 {
+			return errors.New("index upper level coverage gap")
+		}
+		node := &t.upperLevels[lvl][ni]
+		pos := uint16(childIdx - node.firstLeaf + 1)
+		if _, err := node.bp.InsertInteriorAt(pos, sep, page.ID(childID)); err == nil {
+			t.markDirty(node.id)
+			return nil
+		} else if !errors.Is(err, page.ErrPageFull) {
+			return err
+		}
+		if err := t.splitUpperNode(lvl, ni); err != nil {
+			return err
+		}
+	}
+}
+
+// splitUpperPage splits an upper-level interior node (where entry 0 carries an
+// empty key binding its first child) into left [0..mid-1] and right
+// [(nil, midChild), mid+1..count-1], returning mid's key as the promoted separator.
+func splitUpperPage(left, right *BTreePage) ([]byte, error) {
+	mid := left.Count() / 2
+	midKey, midChild, err := left.GetInterior(mid)
+	if err != nil {
+		return nil, err
+	}
+	promoted := append([]byte(nil), midKey...)
+	if _, err := right.InsertInteriorAt(0, nil, midChild); err != nil {
+		return nil, err
+	}
+	count := left.Count()
+	for i := mid + 1; i < count; i++ {
+		k, cid, gerr := left.GetInterior(i)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if _, ierr := right.InsertInteriorAt(i-mid, k, cid); ierr != nil {
+			return nil, ierr
+		}
+	}
+	for i := mid; i < count; i++ {
+		left.sp.SetSlotAt(i, page.Slot{Offset: 0, Length: 0})
+	}
+	left.sp.SetSlotCount(mid)
+	if err := left.sp.Compact(); err != nil {
+		return nil, err
+	}
+	return promoted, nil
+}
+
+// splitUpperNode splits upperLevels[lvl][ni] into two halves and promotes the
+// separator into upperLevels[lvl+1] or t.root (splitting t.root if full).
+func (t *Tree) splitUpperNode(lvl, ni int) error {
+	right, err := t.graftRetired("interior")
+	if err != nil {
+		return err
+	}
+	left := t.upperLevels[lvl][ni]
+	promoted, err := splitUpperPage(left.bp, right.bp)
+	if err != nil {
+		return err
+	}
+	right.firstLeaf = left.firstLeaf + int(left.bp.Count())
+	t.markDirty(left.id)
+	t.markDirty(right.id)
+
+	s := t.upperLevels[lvl]
+	s = append(s, indexPage{})
+	copy(s[ni+2:], s[ni+1:])
+	s[ni+1] = right
+	t.upperLevels[lvl] = s
+
+	if lvl+1 < len(t.upperLevels) {
+		for ui := range t.upperLevels[lvl+1] {
+			if t.upperLevels[lvl+1][ui].firstLeaf > ni {
+				t.upperLevels[lvl+1][ui].firstLeaf++
+			}
+		}
+		return t.insertIntoUpperLevel(lvl+1, ni, promoted, right.id)
+	}
+
+	if _, err := t.root.bp.InsertInteriorAt(uint16(ni+1), promoted, page.ID(right.id)); err == nil {
+		t.markDirty(t.root.id)
+		return nil
+	} else if !errors.Is(err, page.ErrPageFull) {
+		return err
+	}
+	if err := t.splitRoot(); err != nil {
+		return err
+	}
+	return t.insertIntoUpperLevel(lvl+1, ni, promoted, right.id)
+}
+
+// splitRoot splits t.root into two halves, pushes them as the newest level of
+// t.upperLevels, and installs a fresh root above them.
+func (t *Tree) splitRoot() error {
+	right, err := t.graftRetired("interior")
+	if err != nil {
+		return err
+	}
+	newRoot, err := t.graftRetired("root")
+	if err != nil {
+		t.retired = append(t.retired, right)
+		return err
+	}
+	left := *t.root
+	promoted, err := splitUpperPage(left.bp, right.bp)
+	if err != nil {
+		return err
+	}
+	left.firstLeaf = 0
+	right.firstLeaf = int(left.bp.Count())
+	if _, err := newRoot.bp.InsertInteriorAt(0, nil, page.ID(left.id)); err != nil {
+		return err
+	}
+	if _, err := newRoot.bp.InsertInteriorAt(1, promoted, page.ID(right.id)); err != nil {
+		return err
+	}
+	newRoot.firstLeaf = 0
+	t.upperLevels = append(t.upperLevels, []indexPage{left, right})
+	t.root = &newRoot
+	t.markDirty(left.id)
+	t.markDirty(right.id)
+	t.markDirty(newRoot.id)
+	t.markDirty(t.pages[0].id)
 	return nil
 }

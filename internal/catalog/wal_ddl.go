@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"maps"
+
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -40,8 +42,27 @@ func (c *Catalog) LogPagesDDLWithCommit(
 		return err
 	}
 
-	lsns := make(map[uint32]uint64, len(pageIDs))
-	for _, id := range pageIDs {
+	// Expand requested root page IDs to include any chained continuation pages.
+	var allIDs []uint32
+	seen := make(map[uint32]struct{}, len(pageIDs))
+	for _, rootID := range pageIDs {
+		curID := rootID
+		for curID != 0 {
+			if _, dup := seen[curID]; dup {
+				break
+			}
+			p, ok := pages[curID]
+			if !ok {
+				break
+			}
+			seen[curID] = struct{}{}
+			allIDs = append(allIDs, curID)
+			curID = uint32(p.NextPageID())
+		}
+	}
+
+	lsns := make(map[uint32]uint64, len(allIDs))
+	for _, id := range allIDs {
 		p := pages[id]
 		lsn, err := w.AppendPageWrite(txID, page.ID(id), p.Data())
 		if err != nil {
@@ -56,15 +77,15 @@ func (c *Catalog) LogPagesDDLWithCommit(
 	}
 
 	c.mu.Lock()
-	for id, lsn := range lsns {
-		if int(id) < len(c.pageLSNs) {
-			c.pageLSNs[id] = lsn
-		}
+	if c.pageLSNs == nil {
+		c.pageLSNs = make(map[uint32]uint64, len(lsns))
 	}
+	maps.Copy(c.pageLSNs, lsns)
 	c.mu.Unlock()
 
 	if io != nil {
-		for _, id := range pageIDs {
+		for _, id := range allIDs {
+			pages[id].StampChecksum()
 			_ = io.WritePage(page.ID(id), pages[id].Data())
 		}
 		_ = io.Sync()

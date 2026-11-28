@@ -41,15 +41,12 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 	s.heapOwner = make(map[page.ID]*table.Table)
 	s.idxOwner = make(map[page.ID]*table.Table)
 
-	// The catalog is five pages and changes only on DDL; writing it every
-	// checkpoint is cheaper than tracking its dirtiness.
-	pages := []page.ID{
-		page.ID(catalog.SysTablesPageID),
-		page.ID(catalog.SysColumnsPageID),
-		page.ID(catalog.SysIndexesPageID),
-		page.ID(catalog.SysTypesPageID),
-		page.ID(catalog.SysEnumsPageID),
+	// The catalog is five root pages plus any chained continuation pages.
+	pages := make([]page.ID, 0, len(s.catSnap))
+	for pid := range s.catSnap {
+		pages = append(pages, page.ID(pid))
 	}
+	slices.Sort(pages)
 	if s.pool != nil {
 		pages = append(pages, s.pool.DirtyPageIDs()...)
 	}
@@ -83,15 +80,18 @@ func (s *engineDirtySource) PageImage(id page.ID, dst []byte) bool {
 	if s.cat == nil {
 		return false
 	}
-	// Catalog pages: serve from the checkpoint's serialized snapshot.
+	// Catalog pages (root or chained continuation): serve from the checkpoint's
+	// serialized snapshot.
+	if s.catSnap != nil {
+		if sp, ok := s.catSnap[uint32(id)]; ok {
+			copy(dst, sp.Data())
+			return true
+		}
+	}
 	if id >= page.ID(catalog.SysTablesPageID) && id <= page.ID(catalog.SysEnumsPageID) {
-		serialized := s.catSnap
-		if serialized == nil {
-			var err error
-			serialized, err = s.cat.SerializePages()
-			if err != nil {
-				return false
-			}
+		serialized, err := s.cat.SerializePages()
+		if err != nil {
+			return false
 		}
 		sp, ok := serialized[uint32(id)]
 		if !ok {

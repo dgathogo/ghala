@@ -75,6 +75,9 @@ func (r *orphanRegistry) Snapshot() []uint32 {
 // the catalog does not name directly.
 func (db *Database) livePages() map[uint32]struct{} {
 	live := db.cat.ReferencedRootPages()
+	for _, id := range db.cat.OverflowPageIDs() {
+		live[id] = struct{}{}
+	}
 	if db.provider == nil {
 		return live
 	}
