@@ -28,6 +28,13 @@ func (p *Parser) parseTypeAnnotation() (*ast.TypeAnnotation, error) {
 // parseTypeExpr parses a type expression: a named type, an array type `[T]`, a
 // tuple type `{a = T, U}`, or a function type `func T -> U`.
 func (p *Parser) parseTypeExpr() (ast.TypeExpr, error) {
+	p.depth++
+	if p.depth > maxExprDepth {
+		p.depth--
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "maximum type nesting depth exceeded"}
+	}
+	defer func() { p.depth-- }()
+
 	switch p.cur().Type {
 	case token.TokenLBrack:
 		return p.parseArrayType()

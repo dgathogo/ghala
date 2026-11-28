@@ -19,11 +19,24 @@ import (
 // The body is resolved in a child scope that keeps the caller's columns (late
 // binding) and adds the parameter bindings, so a parameter shadows a column of
 // the same name.
+const maxInlineExpansions = 1024
+
 func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Expr, error) {
 	if slices.Contains(s.activeFuncs, name) {
 		return nil, fmt.Errorf(
 			"%w: recursive function %q",
 			ErrInvalidArgument, name,
+		)
+	}
+	if s.inlineCount == nil {
+		n := 0
+		s.inlineCount = &n
+	}
+	*s.inlineCount++
+	if *s.inlineCount > maxInlineExpansions {
+		return nil, fmt.Errorf(
+			"%w: function inlining exceeded limit (%d)",
+			ErrInvalidArgument, maxInlineExpansions,
 		)
 	}
 	if len(call.Args) != len(uf.params) {

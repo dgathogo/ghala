@@ -6,6 +6,7 @@
 package composite
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -60,6 +61,9 @@ func Assemble(
 ) (*Record, error) {
 	if parentNull {
 		return nil, nil
+	}
+	if schema == nil {
+		return nil, errors.New("cannot assemble composite record with nil schema")
 	}
 
 	root := &Record{
@@ -117,6 +121,14 @@ func (cv *Record) ToMap(schema *catalog.CompositeTypeSchema) map[string]any {
 		if fieldMap != nil {
 			if fDef, ok := fieldMap[fid]; ok {
 				name, named = fDef.Name, true
+			}
+		}
+		if !named && len(cv.FieldNames) > 0 {
+			for fn, id := range cv.FieldNames {
+				if id == fid {
+					name, named = fn, true
+					break
+				}
 			}
 		}
 		if !named {

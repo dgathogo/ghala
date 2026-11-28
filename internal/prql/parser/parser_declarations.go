@@ -38,6 +38,13 @@ func (p *Parser) parseLet() (*ast.LetStmt, error) {
 // parseModule parses a `module` declaration: `module name` (a file reference) or
 // `module name { decls }` (an inline namespace).
 func (p *Parser) parseModule() (*ast.ModuleStmt, error) {
+	p.depth++
+	if p.depth > maxExprDepth {
+		p.depth--
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "maximum module nesting depth exceeded"}
+	}
+	defer func() { p.depth-- }()
+
 	pos := p.advance().Pos // consume 'module'
 
 	name, err := p.parseIdentName("expected a module name")

@@ -19,17 +19,28 @@ import (
 // every column reference's index down by that many positions, so an expression
 // resolved against a wider frame (a join condition over `[outer..., inner...]`)
 // can be evaluated against one side's narrower tuple.
+const maxEvalDepth = 512
+
 type EvalContext struct {
 	Tuple       *Tuple
 	Excluded    *Tuple
 	Params      []any
 	FrameOffset int
+	depth       int
 }
 
 // Eval evaluates a resolved IR expression in the given context.
 func Eval(expr prql.Expr, ctx *EvalContext) (any, error) {
 	if expr == nil {
 		return nil, errors.New("cannot evaluate nil expression")
+	}
+	if ctx != nil {
+		ctx.depth++
+		if ctx.depth > maxEvalDepth {
+			ctx.depth--
+			return nil, errors.New("expression evaluation exceeded maximum nesting depth")
+		}
+		defer func() { ctx.depth-- }()
 	}
 
 	switch e := expr.(type) {

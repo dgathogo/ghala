@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"unicode/utf8"
 )
 
@@ -135,7 +136,17 @@ func encodeRow(dst []byte, schema RowSchema, values []any, parentNulls []bool) (
 			len(values),
 		)
 	}
-	if schema.ParentCount > 0 && parentNulls != nil && len(parentNulls) != schema.ParentCount {
+	if colCount > math.MaxUint16 {
+		return 0, fmt.Errorf(
+			"%w: column count %d exceeds maximum %d", ErrSchemaMismatch, colCount, math.MaxUint16,
+		)
+	}
+	if schema.ParentCount > math.MaxUint8 {
+		return 0, fmt.Errorf(
+			"%w: parent count %d exceeds maximum %d", ErrSchemaMismatch, schema.ParentCount, math.MaxUint8,
+		)
+	}
+	if len(parentNulls) > 0 && len(parentNulls) != schema.ParentCount {
 		return 0, fmt.Errorf(
 			"%w: expected %d parent null flags, got %d",
 			ErrSchemaMismatch,
@@ -685,10 +696,16 @@ func toInt64(v any) (int64, bool) {
 	case int32:
 		return int64(val), true
 	case uint64:
+		if val > math.MaxInt64 {
+			return 0, false
+		}
 		return int64(val), true
 	case uint32:
 		return int64(val), true
 	case uint:
+		if uint64(val) > math.MaxInt64 {
+			return 0, false
+		}
 		return int64(val), true
 	default:
 		return 0, false

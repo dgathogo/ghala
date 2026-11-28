@@ -354,11 +354,14 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 			Msg: fmt.Sprintf("unexpected keyword %q in expression", tok.Literal),
 		}
 
-	case token.TokenMinus, token.TokenNot, token.TokenEq:
+	case token.TokenPlus, token.TokenMinus, token.TokenNot, token.TokenEq:
 		p.advance()
 		sub, err := p.ParseExpression(precUnary)
 		if err != nil {
 			return nil, err
+		}
+		if tok.Type == token.TokenPlus {
+			return sub, nil
 		}
 		return &ast.UnaryExpr{Op: tok.Type, Expr: sub, Position: tok.Pos}, nil
 
@@ -389,7 +392,7 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 			starTok := p.advance()
 			return &ast.FieldAccessExpr{Parent: left, Field: "*", Position: starTok.Pos}, nil
 		}
-		if p.cur().Type != token.TokenIdentifier {
+		if !isIdentLike(p.cur()) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		identTok := p.advance()

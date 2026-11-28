@@ -394,6 +394,9 @@ type scope struct {
 	// activeFuncs is the stack of user functions currently being inlined, used
 	// to reject recursion.
 	activeFuncs []string
+	// inlineCount bounds total function inlining expansions across a resolution
+	// to prevent exponential AST blowup.
+	inlineCount *int
 }
 
 // resolveCall resolves a transform call against the current scope, returning the
