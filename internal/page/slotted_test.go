@@ -18,14 +18,14 @@ func TestSlottedPage_Constants(t *testing.T) {
 	if PageTypeBTreeInterior != 3 {
 		t.Fatalf("expected PageTypeBTreeInterior to be 3, got %d", PageTypeBTreeInterior)
 	}
-	if SlottedHeaderSize != 24 {
-		t.Fatalf("expected SlottedHeaderSize to be 24, got %d", SlottedHeaderSize)
+	if SlottedHeaderSize != 32 {
+		t.Fatalf("expected SlottedHeaderSize to be 32, got %d", SlottedHeaderSize)
 	}
 	if SlotSize != 4 {
 		t.Fatalf("expected SlotSize to be 4, got %d", SlotSize)
 	}
-	if MaxPayloadSize != 8164 {
-		t.Fatalf("expected MaxPayloadSize to be 8164, got %d", MaxPayloadSize)
+	if MaxPayloadSize != PageSize-SlottedHeaderSize-SlotSize {
+		t.Fatalf("expected MaxPayloadSize to be %d, got %d", PageSize-SlottedHeaderSize-SlotSize, MaxPayloadSize)
 	}
 	if MaxRowSize != 8100 {
 		t.Fatalf("expected MaxRowSize to be 8100, got %d", MaxRowSize)

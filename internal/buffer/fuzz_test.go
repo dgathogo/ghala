@@ -137,13 +137,13 @@ func FuzzPoolOpSequence(f *testing.F) {
 		}
 
 		st := newFuzzPoolState(3)
-		var durable atomic.Uint32
+		var durable atomic.Uint64
 		durable.Store(0xFFFF_FFFF)
 
 		for i := 0; i+3 <= len(ops); i += 3 {
 			op := ops[i] & 0x07
 			id := page.ID(ops[i+1] % 16)
-			lsnChoice := uint32(ops[i+2]&0x03) * 5
+			lsnChoice := uint64(ops[i+2]&0x03) * 5
 			durableLevel := (ops[i+2] >> 2) & 0x03
 
 			// The durable level is re-armed every op so sequences can move the
@@ -153,13 +153,13 @@ func FuzzPoolOpSequence(f *testing.F) {
 				p.SetDurableLSNProvider(nil)
 			case 1:
 				durable.Store(5)
-				p.SetDurableLSNProvider(func() uint32 { return durable.Load() })
+				p.SetDurableLSNProvider(func() uint64 { return durable.Load() })
 			case 2:
 				durable.Store(10)
-				p.SetDurableLSNProvider(func() uint32 { return durable.Load() })
+				p.SetDurableLSNProvider(func() uint64 { return durable.Load() })
 			default:
 				durable.Store(0xFFFF_FFFF)
-				p.SetDurableLSNProvider(func() uint32 { return durable.Load() })
+				p.SetDurableLSNProvider(func() uint64 { return durable.Load() })
 			}
 
 			switch op {
@@ -321,7 +321,7 @@ func FuzzPoolOpSequence(f *testing.F) {
 				}
 				// Every frame still dirty after the sweep must be one the
 				// tripwire was entitled to refuse (LSN 0 or beyond durable).
-				dl := uint32(0xFFFF_FFFF)
+				dl := uint64(0xFFFF_FFFF)
 				if p.durableLSN != nil {
 					dl = p.durableLSN()
 				}

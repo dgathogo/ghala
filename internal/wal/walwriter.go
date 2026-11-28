@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"io"
 	"os"
 	"sync"
 
@@ -47,8 +46,8 @@ type Writer struct {
 	mu            sync.Mutex
 	inFlightSyncs sync.WaitGroup
 	file          *os.File
-	lsn           uint32
-	durable       uint32 // highest LSN known to be fsynced
+	lsn           uint64
+	durable       uint64 // highest LSN known to be fsynced
 	offset        int64
 	closed        bool
 	hooks         WriterHooks
@@ -61,7 +60,7 @@ type Writer struct {
 }
 
 // OpenWriter opens or creates a WAL file for append-only frame writes.
-// If the file already exists with frames, it scans the existing frames, recovers
+// If the file already exists with frames, it streams existing frames, recovers
 // the highest LSN and write offset, and truncates any torn or corrupted trailing frames.
 func OpenWriter(path string) (*Writer, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -83,13 +82,11 @@ func OpenWriter(path string) (*Writer, error) {
 		return w, nil
 	}
 
-	data := make([]byte, fi.Size())
-	if _, err := io.ReadFull(f, data); err != nil {
+	rec, err := analyzeWALStream(f, fi.Size())
+	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("read WAL file: %w", err)
 	}
-
-	rec := AnalyzeWAL(data)
 	if rec.TruncatedOffset() != -1 {
 		if err := f.Truncate(rec.TruncatedOffset()); err != nil {
 			_ = f.Close()
@@ -139,7 +136,7 @@ func (w *Writer) HasCommitBarrier() bool {
 }
 
 // LSN returns the current frame sequence number (number of frames appended).
-func (w *Writer) LSN() uint32 {
+func (w *Writer) LSN() uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.lsn
@@ -149,7 +146,7 @@ func (w *Writer) LSN() uint32 {
 // does not advance it; Sync and Commit do, because both fsync the file. The
 // buffer pool's flush gate compares page LSNs against this value so no page
 // image reaches storage ahead of its WAL frame.
-func (w *Writer) DurableLSN() uint32 {
+func (w *Writer) DurableLSN() uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.durable
@@ -164,7 +161,7 @@ func (w *Writer) Offset() int64 {
 
 // AppendFrame writes a WAL frame (header + payload) to the end of the WAL file and
 // returns the assigned LSN. The caller must hold no locks.
-func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
+func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -215,7 +212,7 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint32, error) {
 // a page-write frame, so every producer of a page post-image shares one
 // frame shape. The image must be at most one page; a larger image is
 // rejected rather than truncated.
-func (w *Writer) AppendPageWrite(txID uint32, pageID page.ID, img []byte) (uint32, error) {
+func (w *Writer) AppendPageWrite(txID uint32, pageID page.ID, img []byte) (uint64, error) {
 	if len(img) > page.PageSize {
 		return 0, fmt.Errorf("page write image of %d bytes exceeds the %d-byte page size", len(img), page.PageSize)
 	}
@@ -224,25 +221,25 @@ func (w *Writer) AppendPageWrite(txID uint32, pageID page.ID, img []byte) (uint3
 
 // encodeMarkerFrame writes a zero-payload marker frame (Commit/Abort) header into buf and
 // computes its CRC32-IEEE checksum. The caller must hold w.mu.
-func encodeMarkerFrame(buf []byte, lsn, txID uint32, frameType uint16) {
-	binary.LittleEndian.PutUint32(buf[0:4], lsn)
-	binary.LittleEndian.PutUint32(buf[4:8], txID)
-	binary.LittleEndian.PutUint32(buf[8:12], uint32(InvalidPageIDMarker))
-	binary.LittleEndian.PutUint16(buf[12:14], frameType)
-	binary.LittleEndian.PutUint16(buf[14:16], 0) // payload length
-	binary.LittleEndian.PutUint32(buf[16:20], 0) // CRC zeroed during calculation
-	binary.LittleEndian.PutUint32(buf[20:24], 0) // reserved
+func encodeMarkerFrame(buf []byte, lsn uint64, txID uint32, frameType uint16) {
+	binary.LittleEndian.PutUint64(buf[0:8], lsn)
+	binary.LittleEndian.PutUint32(buf[8:12], txID)
+	binary.LittleEndian.PutUint32(buf[12:16], uint32(InvalidPageIDMarker))
+	binary.LittleEndian.PutUint16(buf[16:18], frameType)
+	binary.LittleEndian.PutUint16(buf[18:20], 0) // payload length
+	binary.LittleEndian.PutUint32(buf[20:24], 0) // CRC zeroed during calculation
+	binary.LittleEndian.PutUint64(buf[24:32], 0) // reserved
 
-	// The CRC field is zeroed above, so the 24-byte header is checksummed in one call.
+	// The CRC field is zeroed above, so the header is checksummed in one call.
 	crc := crc32.ChecksumIEEE(buf[:WALFrameHeaderSize])
-	binary.LittleEndian.PutUint32(buf[16:20], crc)
+	binary.LittleEndian.PutUint32(buf[20:24], crc)
 }
 
 // WriteCommitMark appends a Commit Mark (FrameTypeCommitMark) frame for txID and
 // returns its LSN. It does not apply a durability barrier: the caller decides
 // when the mark becomes durable — Commit applies the configured barrier, and a
 // group commit batches one barrier across several marks.
-func (w *Writer) WriteCommitMark(txID uint32) (uint32, error) {
+func (w *Writer) WriteCommitMark(txID uint32) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -396,11 +393,10 @@ func (w *Writer) Truncate(offset int64) error {
 		return nil
 	}
 
-	buf := make([]byte, offset)
-	if _, err := w.file.ReadAt(buf, 0); err != nil {
+	rec, err := analyzeWALStream(w.file, offset)
+	if err != nil {
 		return err
 	}
-	rec := AnalyzeWAL(buf)
 	w.lsn = rec.MaxLSN()
 	w.durable = w.lsn
 
@@ -441,7 +437,7 @@ func (w *Writer) Clear() error {
 // page the base file carries. The durable watermark rises with it: frames up
 // to the watermark were captured by the checkpoint that cleared the log. A
 // watermark below the current LSN is ignored.
-func (w *Writer) ContinueFrom(watermark uint32) uint32 {
+func (w *Writer) ContinueFrom(watermark uint64) uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

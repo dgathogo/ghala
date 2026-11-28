@@ -1,11 +1,11 @@
 package wal
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	stdIO "io"
 	"os"
-	"slices"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -23,9 +23,10 @@ import (
 // Mark are discarded (Crash Rollback).
 type Recovery struct {
 	committedTxIDs  []uint32
+	committedSet    map[uint32]struct{}
 	truncatedOffset int64
 	frameCount      int
-	maxLSN          uint32
+	maxLSN          uint64
 	maxTxID         uint32
 }
 
@@ -34,6 +35,7 @@ type Recovery struct {
 func AnalyzeWAL(buf []byte) *Recovery {
 	r := &Recovery{
 		committedTxIDs:  make([]uint32, 0, 8),
+		committedSet:    make(map[uint32]struct{}, 8),
 		truncatedOffset: -1,
 	}
 
@@ -68,17 +70,22 @@ func AnalyzeWAL(buf []byte) *Recovery {
 	return r
 }
 
-// addCommitted adds a TxID to the committed set, avoiding duplicates.
+// addCommitted adds a TxID to the committed set in O(1), avoiding duplicates.
 func (r *Recovery) addCommitted(txID uint32) {
-	if slices.Contains(r.committedTxIDs, txID) {
+	if r.committedSet == nil {
+		r.committedSet = make(map[uint32]struct{}, 8)
+	}
+	if _, exists := r.committedSet[txID]; exists {
 		return
 	}
+	r.committedSet[txID] = struct{}{}
 	r.committedTxIDs = append(r.committedTxIDs, txID)
 }
 
-// IsCommitted reports whether the given TxID contains a valid Commit Mark.
+// IsCommitted reports whether the given TxID contains a valid Commit Mark in O(1).
 func (r *Recovery) IsCommitted(txID uint32) bool {
-	return slices.Contains(r.committedTxIDs, txID)
+	_, ok := r.committedSet[txID]
+	return ok
 }
 
 // CommittedTxIDs returns the set of committed transaction IDs.
@@ -97,7 +104,7 @@ func (r *Recovery) FrameCount() int {
 }
 
 // MaxLSN returns the highest valid frame sequence number (LSN) observed.
-func (r *Recovery) MaxLSN() uint32 {
+func (r *Recovery) MaxLSN() uint64 {
 	return r.maxLSN
 }
 
@@ -108,34 +115,101 @@ func (r *Recovery) MaxTxID() uint32 {
 	return r.maxTxID
 }
 
-// RecoverWALFile inspects a WAL file on disk, verifies checksums, truncates any torn or
-// corrupted trailing data, and returns the recovery analysis.
+// analyzeWALStream performs Pass 1 (Analysis) by streaming frames sequentially
+// from f up to fileSize bytes using a fixed-size frame buffer instead of
+// loading the entire WAL into memory.
+func analyzeWALStream(f *os.File, fileSize int64) (*Recovery, error) {
+	r := &Recovery{
+		committedTxIDs:  make([]uint32, 0, 8),
+		committedSet:    make(map[uint32]struct{}, 8),
+		truncatedOffset: -1,
+	}
+	if fileSize <= 0 {
+		return r, nil
+	}
+
+	frameBuf := make([]byte, MaxWALFrameSize)
+	var offset int64
+	for offset+WALFrameHeaderSize <= fileSize {
+		n, err := f.ReadAt(frameBuf[:WALFrameHeaderSize], offset)
+		if err != nil && !errors.Is(err, stdIO.EOF) {
+			return nil, err
+		}
+		if n < WALFrameHeaderSize {
+			r.truncatedOffset = offset
+			return r, nil
+		}
+
+		payloadLen := int(binary.LittleEndian.Uint16(frameBuf[18:20]))
+		if payloadLen > page.PageSize || offset+int64(WALFrameHeaderSize+payloadLen) > fileSize {
+			r.truncatedOffset = offset
+			return r, nil
+		}
+		if payloadLen > 0 {
+			pn, perr := f.ReadAt(frameBuf[WALFrameHeaderSize:WALFrameHeaderSize+payloadLen], offset+WALFrameHeaderSize)
+			if perr != nil && !errors.Is(perr, stdIO.EOF) {
+				return nil, perr
+			}
+			if pn < payloadLen {
+				r.truncatedOffset = offset
+				return r, nil
+			}
+		}
+
+		var frame Frame
+		if frame.Decode(frameBuf[:WALFrameHeaderSize+payloadLen]) != nil {
+			r.truncatedOffset = offset
+			break
+		}
+
+		r.frameCount++
+		if frame.LSN() > r.maxLSN {
+			r.maxLSN = frame.LSN()
+		}
+		if frame.TxID() > r.maxTxID {
+			r.maxTxID = frame.TxID()
+		}
+		if frame.IsCommitMark() {
+			r.addCommitted(frame.TxID())
+		}
+
+		offset += int64(frame.TotalSize())
+	}
+
+	if r.truncatedOffset == -1 && offset < fileSize {
+		r.truncatedOffset = offset
+	}
+	return r, nil
+}
+
+// RecoverWALFile inspects a WAL file on disk by streaming frames, verifies
+// checksums, truncates any torn or corrupted trailing data, and returns the
+// recovery analysis.
 func RecoverWALFile(path string) (*Recovery, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &Recovery{truncatedOffset: -1}, nil
 		}
-		return nil, fmt.Errorf("read WAL file: %w", err)
+		return nil, fmt.Errorf("open WAL file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat WAL file: %w", err)
 	}
 
-	rec := AnalyzeWAL(data)
+	rec, err := analyzeWALStream(f, fi.Size())
+	if err != nil {
+		return nil, fmt.Errorf("read WAL file: %w", err)
+	}
 	if rec.TruncatedOffset() != -1 {
-		f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("open WAL for truncate: %w", err)
-		}
-
 		if err := f.Truncate(rec.TruncatedOffset()); err != nil {
-			_ = f.Close()
 			return nil, fmt.Errorf("truncate WAL file: %w", err)
 		}
 		if err := storage.SyncFile(f); err != nil {
-			_ = f.Close()
 			return nil, fmt.Errorf("sync truncated WAL: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			return nil, fmt.Errorf("close truncated WAL file: %w", err)
 		}
 	}
 
@@ -147,7 +221,7 @@ func RecoverWALFile(path string) (*Recovery, error) {
 // A frame is replayed only if its TxID was committed in Pass 1, and only Page Write frames
 // are replayable: they are redone when the frame LSN is strictly greater than the target
 // page's embedded Page LSN (avoiding replay over newer disk state).
-func (r *Recovery) ShouldReplay(frame *Frame, pageLSN uint32) bool {
+func (r *Recovery) ShouldReplay(frame *Frame, pageLSN uint64) bool {
 	if !r.IsCommitted(frame.TxID()) {
 		return false
 	}
@@ -181,7 +255,7 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 				// must carry a full page image; stop replay cleanly on corrupt frames.
 				break
 			}
-			var diskLSN uint32
+			var diskLSN uint64
 
 			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
 				if curSP, wrapErr := page.WrapSlottedPage(buf[:]); wrapErr == nil {
@@ -196,6 +270,11 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 				payloadEnd := payloadStart + int(frame.PayloadLength())
 				if payloadEnd <= len(walBuf) {
 					payload := walBuf[payloadStart:payloadEnd]
+					if sp, wrapErr := page.WrapSlottedPageValue(payload); wrapErr == nil {
+						if err := sp.VerifyChecksum(); err != nil {
+							return replayedCount, err
+						}
+					}
 					if err := io.WritePage(pageID, payload); err != nil {
 						return replayedCount, err
 					}
@@ -213,6 +292,117 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 		}
 	}
 	return replayedCount, nil
+}
+
+// RedoFile streams Pass 2 (Redo) directly from path without reading the whole
+// WAL file into memory.
+func (r *Recovery) RedoFile(path string, io storage.IO) (int, error) {
+	if io == nil {
+		return 0, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	fileSize := fi.Size()
+	if fileSize < WALFrameHeaderSize {
+		return 0, nil
+	}
+
+	replayedCount := 0
+	buf := page.GetBuffer()
+	defer page.PutBuffer(buf)
+	frameBuf := make([]byte, MaxWALFrameSize)
+
+	var offset int64
+	for offset+WALFrameHeaderSize <= fileSize {
+		n, rerr := f.ReadAt(frameBuf[:WALFrameHeaderSize], offset)
+		if rerr != nil && !errors.Is(rerr, stdIO.EOF) {
+			return replayedCount, rerr
+		}
+		if n < WALFrameHeaderSize {
+			break
+		}
+		payloadLen := int(binary.LittleEndian.Uint16(frameBuf[18:20]))
+		if payloadLen > page.PageSize || offset+int64(WALFrameHeaderSize+payloadLen) > fileSize {
+			break
+		}
+		if payloadLen > 0 {
+			pn, perr := f.ReadAt(frameBuf[WALFrameHeaderSize:WALFrameHeaderSize+payloadLen], offset+WALFrameHeaderSize)
+			if perr != nil && !errors.Is(perr, stdIO.EOF) {
+				return replayedCount, perr
+			}
+			if pn < payloadLen {
+				break
+			}
+		}
+
+		var frame Frame
+		if err := frame.Decode(frameBuf[:WALFrameHeaderSize+payloadLen]); err != nil {
+			break
+		}
+
+		if frame.IsPageWrite() && r.IsCommitted(frame.TxID()) {
+			pageID := frame.PageID()
+			if pageID == 0 || payloadLen != page.PageSize {
+				break
+			}
+			var diskLSN uint64
+			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
+				if curSP, wrapErr := page.WrapSlottedPageValue(buf[:]); wrapErr == nil {
+					diskLSN = curSP.PageLSN()
+				}
+			} else if !errors.Is(rerr, storage.ErrShortRead) && !errors.Is(rerr, stdIO.EOF) {
+				return replayedCount, rerr
+			}
+
+			if r.ShouldReplay(&frame, diskLSN) {
+				payload := frameBuf[WALFrameHeaderSize : WALFrameHeaderSize+payloadLen]
+				if sp, wrapErr := page.WrapSlottedPageValue(payload); wrapErr == nil {
+					if err := sp.VerifyChecksum(); err != nil {
+						return replayedCount, err
+					}
+				}
+				if err := io.WritePage(pageID, payload); err != nil {
+					return replayedCount, err
+				}
+				replayedCount++
+			}
+		}
+
+		offset += int64(frame.TotalSize())
+	}
+
+	if replayedCount > 0 {
+		if err := io.Sync(); err != nil {
+			return replayedCount, err
+		}
+	}
+	return replayedCount, nil
+}
+
+// ReplayFile streams Pass 1 (Analysis) and Pass 2 (Redo) over a WAL file on disk.
+func ReplayFile(path string, io storage.IO) (int, error) {
+	if io == nil {
+		return 0, nil
+	}
+	rec, err := RecoverWALFile(path)
+	if err != nil {
+		return 0, err
+	}
+	if rec.FrameCount() == 0 {
+		return 0, nil
+	}
+	return rec.RedoFile(path, io)
 }
 
 // Replay executes Pass 1 (Analysis) and Pass 2 (Redo) over a WAL buffer,

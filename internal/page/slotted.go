@@ -3,6 +3,7 @@ package page
 import (
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 )
 
 const (
@@ -19,8 +20,11 @@ const (
 	// row payload. Overflow pages chain through the header's Next Page ID.
 	PageTypeOverflow uint16 = 4
 
+	// PageTypeFree identifies a reclaimed page on the persistent freelist chain.
+	PageTypeFree uint16 = 5
+
 	// SlottedHeaderSize is the fixed size in bytes of a slotted page header.
-	SlottedHeaderSize = 24
+	SlottedHeaderSize = 32
 
 	// SlotSize is the fixed size in bytes of a slot entry in the slot directory.
 	SlotSize = 4
@@ -41,6 +45,9 @@ var (
 
 	// ErrCorruptedPage indicates the slotted page layout or header is corrupted.
 	ErrCorruptedPage = errors.New("corrupted slotted page")
+
+	// ErrChecksumMismatch indicates a slotted page failed its CRC32 checksum check.
+	ErrChecksumMismatch = errors.New("slotted page checksum mismatch")
 )
 
 // Slot represents an entry in the slot directory pointing to a row payload.
@@ -58,8 +65,9 @@ type Slot struct {
 //   - Bytes 6-7:   Reserved / Alignment padding
 //   - Bytes 8-11:  Next Page ID (uint32)
 //   - Bytes 12-15: Prev Leaf Page ID (uint32)
-//   - Bytes 16-19: Page LSN (uint32)
-//   - Bytes 20-23: Reserved (uint32)
+//   - Bytes 16-23: Page LSN (uint64)
+//   - Bytes 24-27: Reserved (uint32)
+//   - Bytes 28-31: CRC32-IEEE Checksum (uint32, computed with bytes 28-31 zeroed)
 //
 // Slot Directory:
 //   - Starts at SlottedHeaderSize, contains N SlotSize-byte slots: [Offset uint16, Length uint16]
@@ -76,7 +84,8 @@ func InitSlottedPage(buf []byte, pageType uint16) (*SlottedPage, error) {
 		return nil, ErrInvalidPageSize
 	}
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow {
+		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow &&
+		pageType != PageTypeFree {
 		return nil, ErrInvalidPageType
 	}
 
@@ -112,7 +121,8 @@ func WrapSlottedPageValue(buf []byte) (SlottedPage, error) {
 
 	pageType := sp.PageType()
 	if pageType != PageTypeHeap && pageType != PageTypeBTreeLeaf &&
-		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow {
+		pageType != PageTypeBTreeInterior && pageType != PageTypeOverflow &&
+		pageType != PageTypeFree {
 		return SlottedPage{}, ErrInvalidPageType
 	}
 
@@ -190,25 +200,25 @@ func (sp *SlottedPage) SetPrevPageID(id ID) {
 }
 
 // PageLSN returns the Page LSN from the header.
-func (sp *SlottedPage) PageLSN() uint32 {
-	return binary.LittleEndian.Uint32(sp.data[16:20])
+func (sp *SlottedPage) PageLSN() uint64 {
+	return binary.LittleEndian.Uint64(sp.data[16:24])
 }
 
 // SetPageLSN updates the Page LSN in the header.
-func (sp *SlottedPage) SetPageLSN(lsn uint32) {
-	binary.LittleEndian.PutUint32(sp.data[16:20], lsn)
+func (sp *SlottedPage) SetPageLSN(lsn uint64) {
+	binary.LittleEndian.PutUint64(sp.data[16:24], lsn)
 }
 
-// Reserved returns the reserved header word (bytes 20-23). Index trees use it
+// Reserved returns the reserved header word (bytes 24-27). Index trees use it
 // on the head leaf to name the interior entry point; other pages leave it
 // zero.
 func (sp *SlottedPage) Reserved() uint32 {
-	return binary.LittleEndian.Uint32(sp.data[20:24])
+	return binary.LittleEndian.Uint32(sp.data[24:28])
 }
 
-// SetReserved updates the reserved header word (bytes 20-23).
+// SetReserved updates the reserved header word (bytes 24-27).
 func (sp *SlottedPage) SetReserved(v uint32) {
-	binary.LittleEndian.PutUint32(sp.data[20:24], v)
+	binary.LittleEndian.PutUint32(sp.data[24:28], v)
 }
 
 // FreeSpace returns the contiguous free space available between the slot directory and the payload area.
@@ -532,21 +542,54 @@ func (sp *SlottedPage) Compact() error {
 	return nil
 }
 
-// Encode writes the full slotted page into dst with zero allocations.
+var zeroPageCRC [4]byte
+
+// ComputeChecksum computes the CRC32-IEEE checksum over the full PageSize page
+// treating the checksum field (bytes 28-31) as zero.
+func (sp *SlottedPage) ComputeChecksum() uint32 {
+	crc := crc32.ChecksumIEEE(sp.data[:28])
+	crc = crc32.Update(crc, crc32.IEEETable, zeroPageCRC[:])
+	return crc32.Update(crc, crc32.IEEETable, sp.data[32:PageSize])
+}
+
+// StampChecksum writes the computed CRC32-IEEE checksum into bytes 28-31.
+func (sp *SlottedPage) StampChecksum() {
+	binary.LittleEndian.PutUint32(sp.data[28:32], sp.ComputeChecksum())
+}
+
+// VerifyChecksum checks the stored CRC32-IEEE checksum in bytes 28-31 when
+// non-zero, returning ErrChecksumMismatch if the page has been corrupted.
+func (sp *SlottedPage) VerifyChecksum() error {
+	stored := binary.LittleEndian.Uint32(sp.data[28:32])
+	if stored == 0 {
+		return nil
+	}
+	if stored != sp.ComputeChecksum() {
+		return ErrChecksumMismatch
+	}
+	return nil
+}
+
+// Encode writes the full slotted page into dst with zero allocations, stamping
+// its CRC32-IEEE checksum.
 func (sp *SlottedPage) Encode(dst []byte) error {
 	if len(dst) < PageSize {
 		return ErrInvalidPageSize
 	}
+	sp.StampChecksum()
 	copy(dst[:PageSize], sp.data)
 	return nil
 }
 
-// Decode loads and validates a slotted page from src with zero allocations.
+// Decode loads and validates a slotted page from src, including its CRC32
+// checksum when stamped.
 func (sp *SlottedPage) Decode(src []byte) error {
 	if len(src) < PageSize {
 		return ErrInvalidPageSize
 	}
 	copy(sp.data, src[:PageSize])
-	_, err := WrapSlottedPage(sp.data)
-	return err
+	if _, err := WrapSlottedPage(sp.data); err != nil {
+		return err
+	}
+	return sp.VerifyChecksum()
 }

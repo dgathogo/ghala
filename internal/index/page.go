@@ -75,14 +75,14 @@ func (bp *BTreePage) SetPrevLeaf(id page.ID) {
 	bp.sp.SetPrevPageID(id)
 }
 
-// PageLSN returns the page's replay-barrier LSN (bytes 16-19).
-func (bp *BTreePage) PageLSN() uint32 {
+// PageLSN returns the page's replay-barrier LSN (bytes 16-23).
+func (bp *BTreePage) PageLSN() uint64 {
 	return bp.sp.PageLSN()
 }
 
 // SetPageLSN stamps the page's replay-barrier LSN. The commit path sets it to
 // the LSN of the page's WAL frame so replay skips older frames for the page.
-func (bp *BTreePage) SetPageLSN(lsn uint32) {
+func (bp *BTreePage) SetPageLSN(lsn uint64) {
 	bp.sp.SetPageLSN(lsn)
 }
 

@@ -21,7 +21,7 @@ func benchPool(b *testing.B, capacity int) (*Pool, *iotest.FaultIO) {
 	if err != nil {
 		b.Fatalf("new pool: %v", err)
 	}
-	p.SetDurableLSNProvider(func() uint32 { return 0xFFFF_FFFF })
+	p.SetDurableLSNProvider(func() uint64 { return 0xFFFF_FFFF })
 	return p, fio
 }
 
@@ -117,7 +117,7 @@ func BenchmarkPool_EvictDirty(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		f.SetLSN(uint32(i%100) + 1)
+		f.SetLSN(uint64(i%100) + 1)
 		if err := p.UnpinPage(id, true); err != nil {
 			b.Fatal(err)
 		}

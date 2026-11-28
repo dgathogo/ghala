@@ -11,7 +11,7 @@ const (
 
 	// MaxPayloadSize is the maximum payload space in a slotted page
 	// (PageSize - SlottedHeaderSize - SlotSize).
-	MaxPayloadSize = 8164
+	MaxPayloadSize = PageSize - SlottedHeaderSize - SlotSize
 
 	// MaxRowSize is the hard maximum row boundary for a single record payload.
 	MaxRowSize = 8100

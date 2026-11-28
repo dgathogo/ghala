@@ -19,7 +19,7 @@ type commitGroup struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
 	syncing bool
-	durable uint32
+	durable uint64
 }
 
 func newCommitGroup() *commitGroup {
@@ -31,7 +31,7 @@ func newCommitGroup() *commitGroup {
 // waitDurable blocks until the WAL is durable through target, flushing it once
 // on behalf of every waiter if no flush is already in flight. It returns the
 // barrier's error, if any. A nil writer is a no-op.
-func (g *commitGroup) waitDurable(w *wal.Writer, target uint32) error {
+func (g *commitGroup) waitDurable(w *wal.Writer, target uint64) error {
 	if w == nil || !w.HasCommitBarrier() {
 		// Nothing to flush: deferred durability has no barrier to batch.
 		return nil

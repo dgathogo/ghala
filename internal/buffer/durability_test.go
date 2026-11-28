@@ -18,8 +18,8 @@ import (
 
 func TestPool_UnstampedDirtyFrameIsNeverWritten(t *testing.T) {
 	p, io := newTestPool(t, 1)
-	var durable uint32
-	p.SetDurableLSNProvider(func() uint32 { return durable })
+	var durable uint64
+	p.SetDurableLSNProvider(func() uint64 { return durable })
 
 	id, f, err := p.NewPage()
 	if err != nil {

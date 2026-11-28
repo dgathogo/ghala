@@ -19,7 +19,7 @@ type Frame struct {
 	pageID   page.ID
 	pinCount int
 	dirty    bool
-	lsn      uint32
+	lsn      uint64
 }
 
 // RLock acquires a shared read latch on the frame's data.
@@ -90,12 +90,12 @@ func (f *Frame) SetDirty(dirty bool) {
 }
 
 // LSN returns the log sequence number of the last change to the frame's data.
-func (f *Frame) LSN() uint32 {
+func (f *Frame) LSN() uint64 {
 	return f.lsn
 }
 
 // SetLSN records the log sequence number of the last change to the frame's data.
-func (f *Frame) SetLSN(lsn uint32) {
+func (f *Frame) SetLSN(lsn uint64) {
 	f.lsn = lsn
 }
 

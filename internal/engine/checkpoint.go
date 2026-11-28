@@ -27,6 +27,9 @@ func (db *Database) maybeCheckpointSweep(force bool) {
 	}
 	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {
 		db.sweepOrphans()
+		if db.walWriter != nil && db.checkpointer.CheckpointLSN() == db.walWriter.LSN() {
+			_ = db.walWriter.Clear()
+		}
 	}
 }
 

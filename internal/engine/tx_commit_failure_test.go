@@ -73,7 +73,7 @@ func TestTx_CommitFailure_EndsTransactionRolledBack(t *testing.T) {
 	}
 
 	orig := writeCommitMark
-	writeCommitMark = func(*wal.Writer, uint32) (uint32, error) { return 0, errInjectedCommitFailure }
+	writeCommitMark = func(*wal.Writer, uint32) (uint64, error) { return 0, errInjectedCommitFailure }
 	commitErr := tx.Commit()
 	writeCommitMark = orig
 
@@ -138,7 +138,7 @@ func TestTx_CommitFailure_DDLImplicitCommitHeals(t *testing.T) {
 	// DDL auto-commits the open transaction first; that commit fails, so the
 	// DDL never runs and the error propagates.
 	orig := writeCommitMark
-	writeCommitMark = func(*wal.Writer, uint32) (uint32, error) { return 0, errInjectedCommitFailure }
+	writeCommitMark = func(*wal.Writer, uint32) (uint64, error) { return 0, errInjectedCommitFailure }
 	_, ddlErr := tx.Exec(ctx, "create table b { id = int }")
 	writeCommitMark = orig
 
@@ -181,7 +181,7 @@ func TestTx_CommitMarkPersistedDespiteError_Characterization(t *testing.T) {
 	}
 
 	orig := writeCommitMark
-	writeCommitMark = func(w *wal.Writer, txID uint32) (uint32, error) {
+	writeCommitMark = func(w *wal.Writer, txID uint32) (uint64, error) {
 		// The commit mark reaches the log (its own fsync succeeds here) while
 		// the caller is still told the commit failed, as with an fsync fault.
 		lsn, _ := w.WriteCommitMark(txID)

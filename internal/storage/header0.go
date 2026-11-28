@@ -55,9 +55,10 @@ type Header0 struct {
 	PageSize       uint16   // Bytes 18–19: Page size in bytes (PageSize)
 	Checksum       uint32   // Bytes 20–23: CRC32-IEEE checksum (with bytes 20-23 zeroed during calculation)
 	TotalPageCount page.ID  // Bytes 24–27: Total allocated page count
-	CheckpointLSN  uint32   // Bytes 28–31: Last checkpointed WAL frame sequence number
-	NextUserPageID uint32   // Bytes 32–35: Monotonic next-user-page watermark (0 = unset; derived from references)
-	Reserved       [28]byte // Bytes 36–63: Reserved padding (0)
+	CheckpointLSN  uint64   // Bytes 28–35: Last checkpointed WAL frame sequence number
+	NextUserPageID uint32   // Bytes 36–39: Monotonic next-user-page watermark (0 = unset; derived from references)
+	FreeListHead   page.ID  // Bytes 40–43: Head page ID of persistent page freelist (0 = empty)
+	Reserved       [20]byte // Bytes 44–63: Reserved padding (0)
 }
 
 // NewDefaultHeader0 initializes a new Page 0 header with default system constants.
@@ -109,14 +110,17 @@ func (h *Header0) Encode(buf []byte) error {
 	// Bytes 24–27: Total Allocated Page Count
 	binary.LittleEndian.PutUint32(buf[24:28], uint32(h.TotalPageCount))
 
-	// Bytes 28–31: Checkpoint LSN
-	binary.LittleEndian.PutUint32(buf[28:32], h.CheckpointLSN)
+	// Bytes 28–35: Checkpoint LSN
+	binary.LittleEndian.PutUint64(buf[28:36], h.CheckpointLSN)
 
-	// Bytes 32–35: Next user page watermark
-	binary.LittleEndian.PutUint32(buf[32:36], h.NextUserPageID)
+	// Bytes 36–39: Next user page watermark
+	binary.LittleEndian.PutUint32(buf[36:40], h.NextUserPageID)
 
-	// Bytes 36–63: Reserved padding
-	copy(buf[36:64], h.Reserved[:])
+	// Bytes 40–43: Persistent freelist head page ID
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(h.FreeListHead))
+
+	// Bytes 44–63: Reserved padding
+	copy(buf[44:64], h.Reserved[:])
 
 	// Compute CRC32-IEEE checksum over 64 bytes with 20-23 zeroed. The CRC field is
 	// already zero, so the whole header is checksummed in a single call rather than
@@ -170,9 +174,10 @@ func (h *Header0) Decode(buf []byte) error {
 	h.PageSize = pageSize
 	h.Checksum = storedChecksum
 	h.TotalPageCount = page.ID(binary.LittleEndian.Uint32(buf[24:28]))
-	h.CheckpointLSN = binary.LittleEndian.Uint32(buf[28:32])
-	h.NextUserPageID = binary.LittleEndian.Uint32(buf[32:36])
-	copy(h.Reserved[:], buf[36:64])
+	h.CheckpointLSN = binary.LittleEndian.Uint64(buf[28:36])
+	h.NextUserPageID = binary.LittleEndian.Uint32(buf[36:40])
+	h.FreeListHead = page.ID(binary.LittleEndian.Uint32(buf[40:44]))
+	copy(h.Reserved[:], buf[44:64])
 
 	return nil
 }

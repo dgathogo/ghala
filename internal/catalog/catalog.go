@@ -30,7 +30,7 @@ type Catalog struct {
 	nextTypeID  int // Monotonic user type watermark; > int(MaxTypeID) means exhausted
 	epoch       uint64
 	createdAt   time.Time
-	pageLSNs    [SysEnumsPageID + 1]uint32
+	pageLSNs    [SysEnumsPageID + 1]uint64
 }
 
 // NewCatalog instantiates an in-memory Catalog and bootstraps the 5 system catalog tables.

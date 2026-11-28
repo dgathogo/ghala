@@ -12,7 +12,7 @@ const (
 	// PassiveFlushThreshold is the number of WAL frames written since the last checkpoint
 	// that triggers a passive checkpoint: dirty database pages are flushed from the buffer
 	// cache to the main file when the WAL reaches PassiveFlushThreshold frames.
-	PassiveFlushThreshold uint32 = 1000
+	PassiveFlushThreshold uint64 = 1000
 )
 
 var (
@@ -63,8 +63,8 @@ type Checkpointer struct {
 	dirty      DirtyPageSource
 	retention  ReaderRetentionSource
 	header     *storage.Header0
-	checkpoint uint32 // in-memory mirror of Header0.CheckpointLSN
-	lastLSN    uint32 // last WAL LSN observed
+	checkpoint uint64 // in-memory mirror of Header0.CheckpointLSN
+	lastLSN    uint64 // last WAL LSN observed
 	closed     bool
 }
 
@@ -103,13 +103,13 @@ func (c *Checkpointer) SetRetentionSource(retention ReaderRetentionSource) {
 }
 
 // FrameDelta returns the number of WAL frames written since the last checkpoint.
-func (c *Checkpointer) FrameDelta() uint32 {
+func (c *Checkpointer) FrameDelta() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.frameDeltaLocked()
 }
 
-func (c *Checkpointer) frameDeltaLocked() uint32 {
+func (c *Checkpointer) frameDeltaLocked() uint64 {
 	lsn := c.w.LSN()
 	c.lastLSN = lsn
 	if lsn <= c.checkpoint {
@@ -178,9 +178,12 @@ func (c *Checkpointer) checkpointLocked() error {
 			continue
 		}
 		// Never flush a page image whose LSN exceeds the durable WAL watermark.
-		if sp, wrapErr := page.WrapSlottedPage(image); wrapErr == nil && sp.PageLSN() > newCheckpointLSN {
-			page.PutBuffer(buf)
-			continue
+		if sp, wrapErr := page.WrapSlottedPage(image); wrapErr == nil {
+			if sp.PageLSN() > newCheckpointLSN {
+				page.PutBuffer(buf)
+				continue
+			}
+			sp.StampChecksum()
 		}
 		err := c.io.WritePage(id, image)
 		page.PutBuffer(buf)
@@ -213,7 +216,7 @@ func (c *Checkpointer) checkpointLocked() error {
 	c.header.CheckpointLSN = newCheckpointLSN
 	c.checkpoint = newCheckpointLSN
 	if aware, ok := c.dirty.(interface {
-		ClearUpTo([]page.ID, uint32)
+		ClearUpTo([]page.ID, uint64)
 	}); ok {
 		aware.ClearUpTo(flushedIDs, newCheckpointLSN)
 	} else {
@@ -224,7 +227,7 @@ func (c *Checkpointer) checkpointLocked() error {
 }
 
 // CheckpointLSN returns the last checkpointed WAL frame sequence number.
-func (c *Checkpointer) CheckpointLSN() uint32 {
+func (c *Checkpointer) CheckpointLSN() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.checkpoint

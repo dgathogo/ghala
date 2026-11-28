@@ -9,8 +9,8 @@ import (
 )
 
 func TestWALFrame_Constants(t *testing.T) {
-	if WALFrameHeaderSize != 24 {
-		t.Fatalf("expected WALFrameHeaderSize to be 24, got %d", WALFrameHeaderSize)
+	if WALFrameHeaderSize != 32 {
+		t.Fatalf("expected WALFrameHeaderSize to be 32, got %d", WALFrameHeaderSize)
 	}
 	if FrameTypePageWrite != 1 {
 		t.Fatalf("expected FrameTypePageWrite to be 1, got %d", FrameTypePageWrite)
@@ -43,11 +43,11 @@ func TestWALFrame_HeaderRoundTrip(t *testing.T) {
 	if frame.PayloadLength() != 0 {
 		t.Errorf("PayloadLength = %d, expected 0", frame.PayloadLength())
 	}
-	if frame.HeaderSize() != 24 {
-		t.Errorf("HeaderSize = %d, expected 24", frame.HeaderSize())
+	if frame.HeaderSize() != 32 {
+		t.Errorf("HeaderSize = %d, expected 32", frame.HeaderSize())
 	}
-	if frame.TotalSize() != 24 {
-		t.Errorf("TotalSize = %d, expected 24", frame.TotalSize())
+	if frame.TotalSize() != 32 {
+		t.Errorf("TotalSize = %d, expected 32", frame.TotalSize())
 	}
 }
 
@@ -119,24 +119,24 @@ func TestWALFrame_LittleEndianLayout(t *testing.T) {
 	_ = frame.Encode(buf, payload)
 
 	// Verify Little-Endian header fields
-	if binary.LittleEndian.Uint32(buf[0:4]) != 0x11223344 {
+	if binary.LittleEndian.Uint64(buf[0:8]) != 0x11223344 {
 		t.Error("LSN not Little-Endian")
 	}
-	if binary.LittleEndian.Uint32(buf[4:8]) != 0x55667788 {
+	if binary.LittleEndian.Uint32(buf[8:12]) != 0x55667788 {
 		t.Error("TxID not Little-Endian")
 	}
-	if binary.LittleEndian.Uint32(buf[8:12]) != 0x99AABBCC {
+	if binary.LittleEndian.Uint32(buf[12:16]) != 0x99AABBCC {
 		t.Error("PageID not Little-Endian")
 	}
-	if binary.LittleEndian.Uint16(buf[12:14]) != FrameTypePageWrite {
+	if binary.LittleEndian.Uint16(buf[16:18]) != FrameTypePageWrite {
 		t.Error("FrameType not Little-Endian")
 	}
-	if binary.LittleEndian.Uint16(buf[14:16]) != uint16(len(payload)) {
+	if binary.LittleEndian.Uint16(buf[18:20]) != uint16(len(payload)) {
 		t.Error("PayloadLength not Little-Endian")
 	}
 	// Payload follows header
-	if string(buf[24:28]) != "abcd" {
-		t.Error("payload not at offset 24")
+	if string(buf[32:36]) != "abcd" {
+		t.Error("payload not at offset 32")
 	}
 }
 
@@ -189,23 +189,23 @@ func TestWALFrame_Errors(t *testing.T) {
 
 	// Invalid frame type
 	badType := make([]byte, WALFrameHeaderSize)
-	binary.LittleEndian.PutUint16(badType[12:14], 99) // invalid type
+	binary.LittleEndian.PutUint16(badType[16:18], 99) // invalid type
 	if err := decoded.Decode(badType); !errors.Is(err, ErrInvalidFrameType) {
 		t.Errorf("expected ErrInvalidFrameType, got %v", err)
 	}
 
 	// Torn payload: header says 100 bytes, buffer only has 50 bytes (cap == len)
 	tornBuf := make([]byte, WALFrameHeaderSize+50)
-	binary.LittleEndian.PutUint16(tornBuf[12:14], FrameTypePageWrite)
-	binary.LittleEndian.PutUint16(tornBuf[14:16], 100)
+	binary.LittleEndian.PutUint16(tornBuf[16:18], FrameTypePageWrite)
+	binary.LittleEndian.PutUint16(tornBuf[18:20], 100)
 	if err := decoded.Decode(tornBuf); !errors.Is(err, ErrInvalidFrameSize) {
 		t.Errorf("expected ErrInvalidFrameSize on torn payload, got %v", err)
 	}
 
 	// Payload exceeding max page size
 	oversizedBuf := make([]byte, WALFrameHeaderSize+10)
-	binary.LittleEndian.PutUint16(oversizedBuf[12:14], FrameTypePageWrite)
-	binary.LittleEndian.PutUint16(oversizedBuf[14:16], page.PageSize+1)
+	binary.LittleEndian.PutUint16(oversizedBuf[16:18], FrameTypePageWrite)
+	binary.LittleEndian.PutUint16(oversizedBuf[18:20], page.PageSize+1)
 	if err := decoded.Decode(oversizedBuf); !errors.Is(err, ErrInvalidFrameSize) {
 		t.Errorf("expected ErrInvalidFrameSize on oversized payload, got %v", err)
 	}

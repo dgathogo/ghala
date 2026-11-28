@@ -89,5 +89,5 @@ type View interface {
 	// WAL framing and checkpoint images, never for row access.
 	PageImage(id page.ID) ([]byte, error)
 	// SetPageLSN stamps the replay-barrier LSN into a page header.
-	SetPageLSN(id page.ID, lsn uint32) error
+	SetPageLSN(id page.ID, lsn uint64) error
 }

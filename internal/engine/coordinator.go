@@ -943,7 +943,7 @@ func (db *Database) executeSingleStmt(
 			return 0, gerr
 			// The workspace is discarded on return; nothing was applied.
 		}
-		var markLSN uint32
+		var markLSN uint64
 		framed := false
 		func() {
 			defer release()

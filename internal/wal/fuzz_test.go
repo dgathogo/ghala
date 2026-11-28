@@ -24,7 +24,7 @@ func sentinelWALErr(err error) bool {
 }
 
 // validFrame builds one checksum-valid frame for use as a seed.
-func validFrame(t testing.TB, lsn, txID uint32, frameType uint16, payload []byte) []byte {
+func validFrame(t testing.TB, lsn uint64, txID uint32, frameType uint16, payload []byte) []byte {
 	frame := NewFrame(lsn, txID, 1, frameType, len(payload))
 	buf := make([]byte, frame.TotalSize())
 	if err := frame.Encode(buf, payload); err != nil {

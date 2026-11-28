@@ -196,7 +196,7 @@ func sortedIDs(ids map[uint32]struct{}) []uint32 {
 
 // SetPageLSN stamps the replay-barrier LSN into the tree page with the given
 // ID. The commit path calls it after framing the page.
-func (t *Tree) SetPageLSN(id, lsn uint32) {
+func (t *Tree) SetPageLSN(id uint32, lsn uint64) {
 	if bp := t.Page(id); bp != nil {
 		bp.SetPageLSN(lsn)
 	}

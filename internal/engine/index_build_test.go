@@ -481,7 +481,8 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 		if ierr != nil {
 			t.Fatalf("page image %d: %v", id, ierr)
 		}
-		clear(img[16:20]) // PageLSN is stamped after the frame is written
+		clear(img[16:24]) // PageLSN is stamped after the frame is written
+		clear(img[28:32]) // CRC32 checksum is stamped at flush time
 		liveImages[id] = img
 	}
 
@@ -510,7 +511,19 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 	for id, live := range liveImages {
 		framed, ok := lastFrameImage[id]
 		if !ok {
-			t.Fatalf("heap page %d has no WAL frame; replay would truncate the chain", id)
+			// A passive checkpoint during the 400 inserts may have flushed this
+			// page to the base file and truncated the WAL online; verify the
+			// durable base-file image matches the live page.
+			diskImg := make([]byte, page.PageSize)
+			if rerr := db.fm.ReadPage(id, diskImg); rerr != nil {
+				t.Fatalf("heap page %d has no WAL frame and failed base-file read: %v", id, rerr)
+			}
+			clear(diskImg[16:24])
+			clear(diskImg[28:32])
+			if !bytes.Equal(diskImg, live) {
+				t.Fatalf("heap page %d has no WAL frame and base-file image is stale", id)
+			}
+			continue
 		}
 		if len(framed) != len(live) {
 			t.Fatalf(
@@ -520,7 +533,8 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 				len(live),
 			)
 		}
-		clear(framed[16:20])
+		clear(framed[16:24])
+		clear(framed[28:32])
 		if !bytes.Equal(framed, live) {
 			t.Fatalf(
 				"heap page %d's latest frame predates its live image; replay would restore a stale page",

@@ -71,10 +71,9 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 				TotalPageCount: page.ID(100),
 				CheckpointLSN:  2048,
 				NextUserPageID: 77,
-				Reserved: [28]byte{
+				Reserved: [20]byte{
 					1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
-					13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-					25, 26, 27, 28,
+					13, 14, 15, 16, 17, 18, 19, 20,
 				},
 			},
 		},
@@ -168,16 +167,20 @@ func TestHeader0_ByteOffsetsCompliance(t *testing.T) {
 	if binary.LittleEndian.Uint32(buf[24:28]) != 0x01020304 {
 		t.Errorf("offset 24-27: total page count mismatch 0x%x", binary.LittleEndian.Uint32(buf[24:28]))
 	}
-	// Bytes 28-31: uint32 CheckpointLSN Little Endian
-	if binary.LittleEndian.Uint32(buf[28:32]) != 0x05060708 {
-		t.Errorf("offset 28-31: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint32(buf[28:32]))
+	// Bytes 28-35: uint64 CheckpointLSN Little Endian
+	if binary.LittleEndian.Uint64(buf[28:36]) != 0x05060708 {
+		t.Errorf("offset 28-35: checkpoint LSN mismatch 0x%x", binary.LittleEndian.Uint64(buf[28:36]))
 	}
-	// Bytes 32-35: uint32 NextUserPageID Little Endian
-	if binary.LittleEndian.Uint32(buf[32:36]) != 0x090a0b0c {
-		t.Errorf("offset 32-35: next user page mismatch 0x%x", binary.LittleEndian.Uint32(buf[32:36]))
+	// Bytes 36-39: uint32 NextUserPageID Little Endian
+	if binary.LittleEndian.Uint32(buf[36:40]) != 0x090a0b0c {
+		t.Errorf("offset 36-39: next user page mismatch 0x%x", binary.LittleEndian.Uint32(buf[36:40]))
 	}
-	// Bytes 36-63: Reserved padding (28 bytes zeroed)
-	for i := 36; i < 64; i++ {
+	// Bytes 40-43: uint32 FreeListHead Little Endian (0)
+	if binary.LittleEndian.Uint32(buf[40:44]) != 0 {
+		t.Errorf("offset 40-43: freelist head mismatch 0x%x", binary.LittleEndian.Uint32(buf[40:44]))
+	}
+	// Bytes 44-63: Reserved padding (20 bytes zeroed)
+	for i := 44; i < 64; i++ {
 		if buf[i] != 0 {
 			t.Errorf("offset %d: padding byte not zero: %d", i, buf[i])
 		}

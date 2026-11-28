@@ -73,7 +73,7 @@ type Pool struct {
 	freeFrames []FrameID
 	nextPage   page.ID
 	maxFrames  int
-	durableLSN func() uint32
+	durableLSN func() uint64
 	obs        Observer
 }
 
@@ -120,7 +120,7 @@ func (p *Pool) SetObserver(obs Observer) {
 // number known to be durable in the WAL. While it is set, a dirty frame whose
 // LSN exceeds the reported value is not written to storage. Passing nil
 // disables the check.
-func (p *Pool) SetDurableLSNProvider(fn func() uint32) {
+func (p *Pool) SetDurableLSNProvider(fn func() uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.durableLSN = fn
@@ -181,7 +181,7 @@ func (p *Pool) MarkClean(ids []page.ID) {
 // MarkCleanUpTo clears the dirty flag on the named resident frames whose LSN
 // is at most maxLSN. Frames re-dirtied after the checkpoint snapshot (with a
 // higher LSN or unstamped LSN 0) stay dirty so they are never silently evicted.
-func (p *Pool) MarkCleanUpTo(ids []page.ID, maxLSN uint32) {
+func (p *Pool) MarkCleanUpTo(ids []page.ID, maxLSN uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -244,6 +244,12 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 	if err := p.io.ReadPage(id, f.Data()); err != nil {
 		p.freeFrames = append(p.freeFrames, fid)
 		return nil, err
+	}
+	if sp, wrapErr := page.WrapSlottedPageValue(f.Data()); wrapErr == nil {
+		if err := sp.VerifyChecksum(); err != nil {
+			p.freeFrames = append(p.freeFrames, fid)
+			return nil, err
+		}
 	}
 	f.SetPageID(id)
 	if err := p.replacer.Register(fid); err != nil {
@@ -437,7 +443,7 @@ func (p *Pool) acquireFrame() (FrameID, error) {
 		return fid, nil
 	}
 
-	durable, hasDurable := uint32(0), p.durableLSN != nil
+	durable, hasDurable := uint64(0), p.durableLSN != nil
 	if hasDurable {
 		durable = p.durableLSN()
 	}
@@ -511,7 +517,7 @@ func (p *Pool) grow() (FrameID, bool) {
 // log has not yet flushed; writing either to the base file would violate the
 // write-ahead invariant. With no durable-LSN provider the tripwire is disabled
 // and every frame is evictable.
-func (p *Pool) evictable(f *Frame, durable uint32, hasDurable bool) bool {
+func (p *Pool) evictable(f *Frame, durable uint64, hasDurable bool) bool {
 	if !f.IsDirty() || !hasDurable {
 		return true
 	}
@@ -525,8 +531,8 @@ func (p *Pool) flushFrame(f *Frame) error {
 	if !f.IsDirty() {
 		return nil
 	}
-	f.RLock()
-	defer f.RUnlock()
+	f.Lock()
+	defer f.Unlock()
 	if p.durableLSN != nil {
 		// Two refusals guard the write-ahead invariant. First, a dirty frame
 		// whose LSN was never stamped (LSN 0) is a mutation whose WAL frame
@@ -540,6 +546,9 @@ func (p *Pool) flushFrame(f *Frame) error {
 			}
 			return ErrWALNotDurable
 		}
+	}
+	if sp, wrapErr := page.WrapSlottedPageValue(f.Data()); wrapErr == nil {
+		sp.StampChecksum()
 	}
 	if err := p.io.WritePage(f.PageID(), f.Data()); err != nil {
 		return err

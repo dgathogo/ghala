@@ -106,9 +106,9 @@ func BenchmarkWALRecovery_Analyze(b *testing.B) {
 	for i := range 100 {
 		var frame *Frame
 		if i%2 == 0 {
-			frame = NewFrame(uint32(i+1), 1, 1, FrameTypePageWrite, 0)
+			frame = NewFrame(uint64(i+1), 1, 1, FrameTypePageWrite, 0)
 		} else {
-			frame = NewFrame(uint32(i+1), 1, InvalidPageIDMarker, FrameTypeCommitMark, 0)
+			frame = NewFrame(uint64(i+1), 1, InvalidPageIDMarker, FrameTypeCommitMark, 0)
 		}
 		_ = frame.Encode(buf[offset:], nil)
 		offset += WALFrameHeaderSize

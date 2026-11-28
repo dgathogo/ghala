@@ -14,9 +14,10 @@ import (
 	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
-// replayWAL is the WAL replay entry point used at open. A package-level
-// variable so tests can inject replay failures through fault-injecting storage.
-var replayWAL = wal.Replay
+// replayWAL is an optional test hook for WAL replay at open. When nil (the
+// default), recovery streams the WAL file from disk via wal.ReplayFile without
+// reading the entire log into memory.
+var replayWAL func([]byte, storage.IO) (int, error)
 
 // recoveredStartup carries the state a file-backed open derives from disk.
 type recoveredStartup struct {
@@ -31,6 +32,7 @@ type recoveredStartup struct {
 	durableWatermark uint32
 	filePageCount    uint32
 	replayedFrames   int
+	freePages        []uint32
 }
 
 // recoverFileDatabase opens a file-backed database: it initializes or loads
@@ -126,15 +128,30 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 	// Replay WAL on startup if companion file exists. A replay write failure
 	// leaves the main file partially recovered; refuse to open rather than
 	// continue from a half-applied state.
-	walData, err := os.ReadFile(walPath)
-	if err != nil && !os.IsNotExist(err) {
+	rec, err := wal.RecoverWALFile(walPath)
+	if err != nil {
 		_ = w.Close()
 		_ = fm.Close()
-		return nil, fmt.Errorf("read wal: %w", err)
+		return nil, fmt.Errorf("recover wal: %w", err)
+	}
+	startTxID := uint32(1)
+	if rec.MaxTxID() != ^uint32(0) && rec.MaxTxID()+1 > startTxID {
+		startTxID = rec.MaxTxID() + 1
 	}
 	replayedFrames := 0
-	if len(walData) > 0 {
-		applied, err := replayWAL(walData, fm)
+	if rec.FrameCount() > 0 {
+		var applied int
+		if replayWAL != nil {
+			walData, rerr := os.ReadFile(walPath)
+			if rerr != nil {
+				_ = w.Close()
+				_ = fm.Close()
+				return nil, fmt.Errorf("read wal: %w", rerr)
+			}
+			applied, err = replayWAL(walData, fm)
+		} else {
+			applied, err = rec.RedoFile(walPath, fm)
+		}
 		if err != nil {
 			_ = w.Close()
 			_ = fm.Close()
@@ -204,26 +221,46 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		walWriter:        w,
 		checkpointer:     checkpointer,
 		header:           headerRef,
-		startTxID:        startTxSessionIDOf(walData),
+		startTxID:        startTxID,
 		durableWatermark: durableWatermark,
 		filePageCount:    filePageCount,
 		replayedFrames:   replayedFrames,
+		freePages:        loadFreeList(fm, h0.FreeListHead, filePageCount),
 	}, nil
 }
 
-// startTxSessionIDOf derives the transaction ID watermark from the WAL: IDs
-// must never repeat across sessions, or a committed mark from an earlier
-// session would resurrect a later session's aborted frames that reused the
-// same ID.
-func startTxSessionIDOf(walData []byte) uint32 {
-	start := uint32(1)
-	if len(walData) == 0 {
-		return start
+// loadFreeList walks the persisted PageTypeFree chain starting at head and
+// returns the reclaimed page IDs in LIFO pop order (head last so pop returns
+// head first). Cycles or corrupt entries stop the walk cleanly.
+func loadFreeList(fm *storage.FileManager, head page.ID, filePageCount uint32) []uint32 {
+	if fm == nil || head < storage.FirstUserPageID {
+		return nil
 	}
-	if rec := wal.AnalyzeWAL(walData); rec.MaxTxID() != ^uint32(0) && rec.MaxTxID()+1 > start {
-		start = rec.MaxTxID() + 1
+	var chain []uint32
+	seen := make(map[page.ID]struct{})
+	buf := page.GetBuffer()
+	defer page.PutBuffer(buf)
+	cur := head
+	for cur >= storage.FirstUserPageID && uint32(cur) < filePageCount {
+		if _, dup := seen[cur]; dup {
+			break
+		}
+		seen[cur] = struct{}{}
+		if err := fm.ReadPage(cur, buf[:]); err != nil {
+			break
+		}
+		sp, err := page.WrapSlottedPageValue(buf[:])
+		if err != nil || sp.PageType() != page.PageTypeFree {
+			break
+		}
+		chain = append(chain, uint32(cur))
+		cur = sp.NextPageID()
 	}
-	return start
+	// Reverse so the head sits at the back of the slice for LIFO pop.
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	return chain
 }
 
 // restoreUserTables rebuilds the in-memory tables and index trees for every

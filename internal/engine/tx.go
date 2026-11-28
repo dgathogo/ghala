@@ -17,7 +17,7 @@ import (
 // a package-level variable so tests can inject mark-write failures. The barrier
 // that makes the mark durable is applied separately, so concurrent commits can
 // batch it (see commitGroup).
-var writeCommitMark = func(w *wal.Writer, txID uint32) (uint32, error) {
+var writeCommitMark = func(w *wal.Writer, txID uint32) (uint64, error) {
 	return w.WriteCommitMark(txID)
 }
 
@@ -152,7 +152,7 @@ func (tx *Tx) stagedProvider() table.Provider {
 // transaction as a rollback. A crash mid-apply loses nothing — the framed
 // pages carry no commit mark, so recovery ignores them, and the durable-LSN
 // tripwire keeps them out of the base file.
-func (tx *Tx) commitApply() (uint32, bool, error) {
+func (tx *Tx) commitApply() (uint64, bool, error) {
 	var applied []table.AppliedTable
 	framed := false
 	if !tx.ws.Empty() {

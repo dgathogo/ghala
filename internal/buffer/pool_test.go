@@ -327,9 +327,9 @@ func TestPool_WALInvariantBlocksFlushUntilDurable(t *testing.T) {
 	}
 	f.SetLSN(10)
 
-	var durable atomic.Uint32
+	var durable atomic.Uint64
 	durable.Store(5)
-	p.SetDurableLSNProvider(func() uint32 { return durable.Load() })
+	p.SetDurableLSNProvider(func() uint64 { return durable.Load() })
 
 	if err := p.FlushPage(id); !errors.Is(err, ErrWALNotDurable) {
 		t.Fatalf("flush below durable LSN: got %v, want ErrWALNotDurable", err)
@@ -370,7 +370,7 @@ func TestPool_Capacity(t *testing.T) {
 func TestPool_GrowsToMaxFrames(t *testing.T) {
 	p, _ := newTestPool(t, 2)
 	// Every dirty frame is undurable, so no frame can be evicted.
-	p.SetDurableLSNProvider(func() uint32 { return 0 })
+	p.SetDurableLSNProvider(func() uint64 { return 0 })
 	p.SetMaxFrames(4)
 
 	fill := func() {
@@ -413,7 +413,7 @@ func TestPool_GrowsToMaxFrames(t *testing.T) {
 // at its initial capacity and reports the eviction failure.
 func TestPool_GrowthDisabledByDefault(t *testing.T) {
 	p, _ := newTestPool(t, 1)
-	p.SetDurableLSNProvider(func() uint32 { return 0 })
+	p.SetDurableLSNProvider(func() uint64 { return 0 })
 
 	id, f, err := p.NewPage()
 	if err != nil {
@@ -443,9 +443,9 @@ func TestPool_EvictionBlockedByWALInvariant(t *testing.T) {
 		t.Fatalf("unpin: %v", err)
 	}
 
-	var durable atomic.Uint32
+	var durable atomic.Uint64
 	durable.Store(5)
-	p.SetDurableLSNProvider(func() uint32 { return durable.Load() })
+	p.SetDurableLSNProvider(func() uint64 { return durable.Load() })
 
 	seedPage(t, p.io, 4, 0x88)
 	if _, err := p.FetchPage(4); !errors.Is(err, ErrWALNotDurable) {
@@ -485,7 +485,7 @@ func TestPool_EvictionSkipsUndurableDirtyFrame(t *testing.T) {
 		t.Fatalf("unpin B: %v", err)
 	}
 
-	p.SetDurableLSNProvider(func() uint32 { return 5 })
+	p.SetDurableLSNProvider(func() uint64 { return 5 })
 
 	// Fetching a third page must evict the clean frame B, leaving the
 	// undurable dirty frame A resident.
@@ -508,7 +508,7 @@ func TestPool_FlushAllPropagatesWALRefusal(t *testing.T) {
 		t.Fatalf("new page: %v", err)
 	}
 	f.SetLSN(10)
-	p.SetDurableLSNProvider(func() uint32 { return 5 })
+	p.SetDurableLSNProvider(func() uint64 { return 5 })
 
 	if err := p.FlushAll(); !errors.Is(err, ErrWALNotDurable) {
 		t.Fatalf("flush all with undurable frame: got %v, want ErrWALNotDurable", err)

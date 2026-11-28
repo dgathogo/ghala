@@ -221,7 +221,7 @@ func (w *workspaceView) UndoRows([]RowUndo) error { return nil }
 func (w *workspaceView) PageImage(id page.ID) ([]byte, error) { return w.tw.base.PageImage(id) }
 
 // SetPageLSN stamps the replay-barrier LSN into a committed page header.
-func (w *workspaceView) SetPageLSN(id page.ID, lsn uint32) error {
+func (w *workspaceView) SetPageLSN(id page.ID, lsn uint64) error {
 	return w.tw.base.SetPageLSN(id, lsn)
 }
 

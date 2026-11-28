@@ -105,6 +105,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	cat := catalog.NewCatalog()
 	provider := newSharedTableProvider(cat)
 
+	var recoveredFreePages []uint32
 	if targetPath != ":memory:" {
 		rec, err := recoverFileDatabase(targetPath, metrics)
 		if err != nil {
@@ -121,6 +122,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		filePageCount = rec.filePageCount
 		startTxID = rec.startTxID
 		replayedFrames = rec.replayedFrames
+		recoveredFreePages = rec.freePages
 	}
 
 	// In-memory databases use a RAM-backed page store so the buffer pool and
@@ -197,8 +199,24 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// Re-derive against the complete live-page set (heap chains and index-tree
 	// pages, not just catalog roots), so a live non-root page is never mistaken
 	// for an orphan and swept.
-	for _, pg := range rederiveOrphans(watermark, filePageCount, db.livePages()) {
-		db.orphans.Orphan(pg)
+	live := db.livePages()
+	if len(recoveredFreePages) > 0 {
+		freeSet := make(map[uint32]struct{}, len(recoveredFreePages))
+		for _, pg := range recoveredFreePages {
+			if _, isLive := live[pg]; !isLive {
+				db.freePages = append(db.freePages, pg)
+				freeSet[pg] = struct{}{}
+			}
+		}
+		for _, pg := range rederiveOrphans(watermark, filePageCount, live) {
+			if _, isFree := freeSet[pg]; !isFree {
+				db.orphans.Orphan(pg)
+			}
+		}
+	} else {
+		for _, pg := range rederiveOrphans(watermark, filePageCount, live) {
+			db.orphans.Orphan(pg)
+		}
 	}
 	// Wire loaded tables and index trees to the engine's page allocator for
 	// heap overflow and index splits, and to the buffer pool that backs their
@@ -292,6 +310,7 @@ type Database struct {
 	// DDL are deferred to the orphan registry instead of being reused.
 	pageMu         sync.Mutex
 	nextUserPageID uint32
+	freePages      []uint32
 
 	// orphans tracks DDL-allocated pages awaiting checkpoint-driven sweep.
 	orphans *orphanRegistry
@@ -464,13 +483,35 @@ func (db *Database) Metrics() []telemetry.Metric {
 	return db.metrics.Snapshot()
 }
 
-// allocateUserPage returns the next user root page ID from the durable
-// monotonic watermark. The watermark advances even when the allocating DDL
-// later rolls back — the abandoned page is deferred to the orphan registry
-// for the checkpoint sweep instead of being reused.
+// currentFreeListHead returns the current head page ID of the persistent
+// freelist (or 0 if empty).
+func (db *Database) currentFreeListHead() page.ID {
+	db.pageMu.Lock()
+	defer db.pageMu.Unlock()
+	if n := len(db.freePages); n > 0 {
+		return page.ID(db.freePages[n-1])
+	}
+	return 0
+}
+
+// allocateUserPage returns a recycled free page ID if available, otherwise
+// advances the durable monotonic watermark.
 func (db *Database) allocateUserPage() uint32 {
 	db.pageMu.Lock()
 	defer db.pageMu.Unlock()
+
+	if n := len(db.freePages); n > 0 {
+		id := db.freePages[n-1]
+		db.freePages = db.freePages[:n-1]
+		if db.header != nil {
+			if len(db.freePages) > 0 {
+				db.header.FreeListHead = page.ID(db.freePages[len(db.freePages)-1])
+			} else {
+				db.header.FreeListHead = 0
+			}
+		}
+		return id
+	}
 
 	id := max(db.nextUserPageID, firstRootPageID)
 	db.nextUserPageID = id + 1
@@ -479,6 +520,20 @@ func (db *Database) allocateUserPage() uint32 {
 		db.header.NextUserPageID = db.nextUserPageID
 	}
 	return id
+}
+
+// recycleFreePage returns a swept orphan page to the freelist so
+// future table/heap/index/overflow allocations reuse it instead of growing the file.
+func (db *Database) recycleFreePage(id uint32) {
+	if id < firstRootPageID {
+		return
+	}
+	db.pageMu.Lock()
+	db.freePages = append(db.freePages, id)
+	if db.header != nil {
+		db.header.FreeListHead = page.ID(id)
+	}
+	db.pageMu.Unlock()
 }
 
 // RemoveForTest closes and cleans up a database instance from the registry.

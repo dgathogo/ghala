@@ -106,7 +106,7 @@ func TestPoolObserver_EvictionFlushesDirtyVictim(t *testing.T) {
 
 func TestPoolObserver_FlushRefusal(t *testing.T) {
 	p, obs := newObservedPool(t, 2)
-	p.SetDurableLSNProvider(func() uint32 { return 0 })
+	p.SetDurableLSNProvider(func() uint64 { return 0 })
 
 	id, _, err := p.NewPage()
 	if err != nil {
@@ -128,7 +128,7 @@ func TestPoolObserver_FlushRefusal(t *testing.T) {
 
 func TestFlushAllDurable_SkipsRefusedFrames(t *testing.T) {
 	p, obs := newObservedPool(t, 4)
-	p.SetDurableLSNProvider(func() uint32 { return 100 })
+	p.SetDurableLSNProvider(func() uint64 { return 100 })
 
 	// Page A carries an LSN the tripwire covers; page B does not.
 	idA, fA, err := p.NewPage()

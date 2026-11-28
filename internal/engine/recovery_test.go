@@ -269,7 +269,7 @@ func TestRecovery_RefusesCorruptIndexTree(t *testing.T) {
 		t.Fatalf("open base file: %v", err)
 	}
 	corrupt := page.NewSlottedPage(page.PageTypeHeap)
-	corrupt.SetPageLSN(^uint32(0))
+	corrupt.SetPageLSN(^uint64(0))
 	off := int64(rootID) * int64(page.PageSize)
 	if _, err := f.WriteAt(corrupt.Data(), off); err != nil {
 		_ = f.Close()

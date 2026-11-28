@@ -162,8 +162,11 @@ func (db *Database) sweepOrphans() {
 	lsn := db.walWriter.LSN()
 	swept := 0
 	for _, id := range candidates {
-		sp := page.NewSlottedPage(page.PageTypeHeap)
+		prevHead := db.currentFreeListHead()
+		sp := page.NewSlottedPage(page.PageTypeFree)
+		sp.SetNextPageID(prevHead)
 		sp.SetPageLSN(lsn)
+		sp.StampChecksum()
 		if err := db.fm.WritePage(page.ID(id), sp.Data()); err != nil {
 			// Keep the orphan registered; the next checkpoint retries.
 			db.metrics.RecordError()
@@ -173,11 +176,24 @@ func (db *Database) sweepOrphans() {
 			_ = db.pool.DeletePage(page.ID(id))
 		}
 		db.orphans.Release(id)
+		db.recycleFreePage(id)
 		swept++
 	}
 	if swept > 0 {
 		if err := db.fm.Sync(); err != nil {
 			db.metrics.RecordError()
+			return
+		}
+		if db.header != nil {
+			hdrBuf := make([]byte, page.PageSize)
+			db.pageMu.Lock()
+			hdrCopy := *db.header
+			db.pageMu.Unlock()
+			if err := hdrCopy.Encode(hdrBuf); err == nil {
+				if err := db.fm.WritePage(0, hdrBuf); err == nil {
+					_ = db.fm.Sync()
+				}
+			}
 		}
 	}
 }

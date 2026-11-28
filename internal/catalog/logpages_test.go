@@ -155,7 +155,7 @@ func TestLogPagesDDL_FlushedImageCarriesFrameLSN(t *testing.T) {
 	if err := fm.ReadPage(page.ID(SysEnumsPageID), buf); err != nil {
 		t.Fatalf("ReadPage: %v", err)
 	}
-	stamped := binary.LittleEndian.Uint32(buf[16:20])
+	stamped := binary.LittleEndian.Uint64(buf[16:24])
 	if stamped != frameLSN {
 		t.Errorf("flushed page LSN = %d, want the frame's %d (replay barrier)", stamped, frameLSN)
 	}

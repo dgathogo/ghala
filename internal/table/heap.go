@@ -290,7 +290,7 @@ func (t *Table) ResetHeap() error {
 // header LSN as a replay barrier, and the pool's flush gate compares the frame
 // LSN against the durable WAL LSN, so every WAL-framed page must carry the LSN
 // of its frame in both places.
-func (t *Table) SetPageLSN(id page.ID, lsn uint32) error {
+func (t *Table) SetPageLSN(id page.ID, lsn uint64) error {
 	if t.pool == nil {
 		return ErrNoPool
 	}

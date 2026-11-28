@@ -40,7 +40,7 @@ func (c *Catalog) LogPagesDDLWithCommit(
 		return err
 	}
 
-	lsns := make(map[uint32]uint32, len(pageIDs))
+	lsns := make(map[uint32]uint64, len(pageIDs))
 	for _, id := range pageIDs {
 		p := pages[id]
 		lsn, err := w.AppendPageWrite(txID, page.ID(id), p.Data())

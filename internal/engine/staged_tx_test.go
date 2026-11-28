@@ -273,7 +273,7 @@ func TestStagedTx_CommitFailureRevertsAndReleases(t *testing.T) {
 
 	commitErr := errors.New("injected commit failure")
 	origCommit := writeCommitMark
-	writeCommitMark = func(*wal.Writer, uint32) (uint32, error) { return 0, commitErr }
+	writeCommitMark = func(*wal.Writer, uint32) (uint64, error) { return 0, commitErr }
 	defer func() { writeCommitMark = origCommit }()
 
 	if err := tx.Commit(); !errors.Is(err, commitErr) {

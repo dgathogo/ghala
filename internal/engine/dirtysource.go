@@ -152,7 +152,7 @@ func (s *engineDirtySource) Clear(ids []page.ID) {
 
 // ClearUpTo marks only pool frames whose LSN is at most maxLSN as clean,
 // preserving any frame re-dirtied after the checkpoint snapshot.
-func (s *engineDirtySource) ClearUpTo(ids []page.ID, maxLSN uint32) {
+func (s *engineDirtySource) ClearUpTo(ids []page.ID, maxLSN uint64) {
 	if s.pool != nil {
 		s.pool.MarkCleanUpTo(ids, maxLSN)
 	}
