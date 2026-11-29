@@ -411,7 +411,11 @@ func insertRowsLocked(
 	rows [][]any,
 	cat *catalog.Catalog,
 ) ([]page.RowID, []page.ID, []RowUndo, error) {
-	var batchUnique map[string]map[string]struct{}
+	var (
+		batchUnique map[string]map[string]struct{}
+		keyBuf      []byte
+		idBuf       []page.RowID
+	)
 	for _, r := range rows {
 		for _, idx := range tbl.indexes {
 			if !idx.IsUnique || idx.IsText {
@@ -421,10 +425,11 @@ func insertRowsLocked(
 			if tree == nil {
 				continue
 			}
-			key, ok, err := IndexKeyForRow(tbl, cat, idx, r)
+			key, ok, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, r)
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			keyBuf = key
 			if !ok {
 				continue
 			}
@@ -445,10 +450,11 @@ func insertRowsLocked(
 				)
 			}
 			seenKeys[kStr] = struct{}{}
-			ids, err := tree.LookupAll(key)
+			ids, err := tree.LookupRangeInto(idBuf[:0], key, key, true, true)
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			idBuf = ids
 			if len(ids) > 0 {
 				return nil, nil, nil, fmt.Errorf(
 					"%w: duplicate value for unique index %q",
@@ -459,13 +465,9 @@ func insertRowsLocked(
 		}
 	}
 
-	payloads := make([][]byte, 0, len(rows))
-	for _, r := range rows {
-		payload, err := serializeRowForStorage(tbl.columnMeta, r)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		payloads = append(payloads, payload)
+	payloads, err := encodeInsertPayloads(tbl.columnMeta, rows)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	rowIDs, touched, err := tbl.AppendPayloads(payloads)
 	undo := make([]RowUndo, len(rowIDs))
@@ -494,10 +496,11 @@ func insertRowsLocked(
 				}
 				continue
 			}
-			key, _, err := IndexKeyForRow(tbl, cat, idx, row)
+			key, _, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
 			if err != nil {
 				return rowIDs, touched, undo, err
 			}
+			keyBuf = key
 			if key == nil {
 				continue
 			}
@@ -508,6 +511,99 @@ func insertRowsLocked(
 	}
 	tbl.noteAutoIncrementLocked(rows)
 	return rowIDs, touched, undo, nil
+}
+
+func encodeInsertPayloads(meta []ColumnMeta, rows [][]any) ([][]byte, error) {
+	if len(rows) <= 1 {
+		payloads := make([][]byte, 0, len(rows))
+		for _, r := range rows {
+			payload, err := serializeRowForStorage(meta, r)
+			if err != nil {
+				return nil, err
+			}
+			payloads = append(payloads, payload)
+		}
+		return payloads, nil
+	}
+
+	canFast := len(meta) > 0
+	var colTypes []encoding.TypeID
+	if canFast {
+		colTypes = make([]encoding.TypeID, len(meta))
+		for i, cm := range meta {
+			if cm.TypeID == 0 || len(cm.CompositeFields) > 0 {
+				canFast = false
+				break
+			}
+			colTypes[i] = cm.TypeID
+		}
+	}
+	rowSchema := encoding.RowSchema{Columns: colTypes}
+
+	type payloadSpan struct {
+		off, length int
+		fallback    []byte
+	}
+	spans := make([]payloadSpan, len(rows))
+	slab := make([]byte, 0, len(rows)*64)
+	var buf [page.PageSize]byte
+	for i, r := range rows {
+		if canFast && len(r) == len(colTypes) && !rowNeedsConvert(meta, r) {
+			n, err := encoding.EncodeRow(buf[:], rowSchema, r, nil)
+			if err == nil {
+				off := len(slab)
+				slab = append(slab, buf[:n]...)
+				spans[i] = payloadSpan{off: off, length: n}
+				continue
+			}
+			if !errors.Is(err, encoding.ErrRowTooLarge) && !errors.Is(err, encoding.ErrBufferTooSmall) {
+				return nil, err
+			}
+		}
+		fb, err := serializeRowForStorage(meta, r)
+		if err != nil {
+			return nil, err
+		}
+		spans[i].fallback = fb
+	}
+
+	payloads := make([][]byte, len(rows))
+	for i, sp := range spans {
+		if sp.fallback != nil {
+			payloads[i] = sp.fallback
+		} else {
+			payloads[i] = slab[sp.off : sp.off+sp.length]
+		}
+	}
+	return payloads, nil
+}
+
+func rowNeedsConvert(meta []ColumnMeta, vals []any) bool {
+	for i, cm := range meta {
+		val := vals[i]
+		if val == nil {
+			continue
+		}
+		switch cm.TypeID {
+		case encoding.TypeTimestampTZ, encoding.TypeDate, encoding.TypeTime:
+			if _, isStr := val.(string); isStr {
+				return true
+			}
+		case encoding.TypeJSONB:
+			switch val.(type) {
+			case string, map[string]any, []any:
+				return true
+			}
+		default:
+			if (cm.TypeID >= encoding.FirstUserTypeID || cm.TypeID == encoding.TypeEnum) &&
+				len(cm.EnumValues) > 0 {
+				if _, isStr := val.(string); isStr {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // maxAutoIncrement returns the highest value of the identity column at colIdx

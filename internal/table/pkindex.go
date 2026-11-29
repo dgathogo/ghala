@@ -151,37 +151,45 @@ func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) 
 	return 0, false, nil
 }
 
+func (tw *tableWorkspace) resolvePKIndex() (IndexMeta, bool) {
+	if tw.pkIdxResolved {
+		return tw.pkIdx, tw.pkIdxFound
+	}
+	tw.pkIdxResolved = true
+	meta := tw.base.ColumnMeta()
+	for _, idx := range tw.base.Indexes() {
+		if idx.IsText || len(idx.Columns) != len(tw.pkCols) || !idx.KeyUnique(meta) {
+			continue
+		}
+		allPK := true
+		for _, c := range idx.Columns {
+			matched := false
+			for _, p := range tw.pkCols {
+				if strings.EqualFold(meta[p].Name, c) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				allPK = false
+				break
+			}
+		}
+		if allPK {
+			tw.pkIdx = idx
+			tw.pkIdxFound = true
+			return idx, true
+		}
+	}
+	return IndexMeta{}, false
+}
+
 // lookupPrimaryKeyViaTree checks staged/patched rows and probes the base
 // table's live primary-key B+tree in O(log N). Returns handled=false when no
 // live PK index exists or the key is not tree-encodable, so the caller falls
 // back to ensurePKIndex.
 func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, bool, error) {
-	meta := tw.base.ColumnMeta()
-	var pkIdx IndexMeta
-	foundIdx := false
-	for _, idx := range tw.base.Indexes() {
-		if !idx.IsText && len(idx.Columns) == len(tw.pkCols) && idx.KeyUnique(meta) {
-			// Confirm index columns are the primary-key columns (not a separate unique index).
-			allPK := true
-			for _, c := range idx.Columns {
-				matched := false
-				for _, p := range tw.pkCols {
-					if strings.EqualFold(meta[p].Name, c) {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					allPK = false
-					break
-				}
-			}
-			if allPK {
-				pkIdx, foundIdx = idx, true
-				break
-			}
-		}
-	}
+	pkIdx, foundIdx := tw.resolvePKIndex()
 	if !foundIdx {
 		return 0, false, false, nil
 	}
@@ -204,14 +212,19 @@ func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, 
 	if tw.deleteAll {
 		return 0, false, true, nil
 	}
-	treeKey, encOK, err := IndexKeyForRow(tw.base, tw.cat, pkIdx, row)
-	if err != nil || !encOK {
-		return 0, false, false, err
-	}
-	ids, err := tree.LookupAll(treeKey)
+	treeKey, encOK, err := IndexKeyForRowInto(tw.pkKeyBuf[:0], tw.base, tw.cat, pkIdx, row)
 	if err != nil {
 		return 0, false, false, err
 	}
+	tw.pkKeyBuf = treeKey
+	if !encOK {
+		return 0, false, false, nil
+	}
+	ids, err := tree.LookupRangeInto(tw.pkIDBuf[:0], treeKey, treeKey, true, true)
+	if err != nil {
+		return 0, false, false, err
+	}
+	tw.pkIDBuf = ids
 	for _, id := range ids {
 		if !tw.hidden(id) {
 			if _, patched := tw.patches[id]; !patched {

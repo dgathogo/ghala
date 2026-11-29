@@ -363,6 +363,12 @@ type tableWorkspace struct {
 	// which would make a transaction of N insert statements O(N²).
 	pkCommitted map[string]page.RowID
 	pkKeys      map[string]page.RowID
+	// Cached primary-key index metadata and reusable lookup scratch buffers.
+	pkIdx         IndexMeta
+	pkIdxResolved bool
+	pkIdxFound    bool
+	pkKeyBuf      []byte
+	pkIDBuf       []page.RowID
 
 	// autoIncMax caches the highest identity value seen per column, and
 	// autoIncSeeded marks columns whose cache has been seeded from the base

@@ -179,23 +179,33 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 		return 0, fmt.Errorf("%w: column %q not found in table %q", exec.ErrColumnNotFound, colName, stmt.Table)
 	}
 
+	schema := view.Schema()
+	metas := view.ColumnMeta()
+	schemaWidth := len(schema)
+
 	evalCtx := &exec.EvalContext{Params: params}
 	ret := newReturning(stmt.Returning, params)
 	defer ret.publish(e)
 	var newRows [][]any
+	if stmt.Conflict == nil && len(stmt.Rows) > 0 {
+		newRows = make([][]any, 0, len(stmt.Rows))
+	}
 	var cellUpdates []table.CellUpdate
 	var updated int64
-	uniqueBatch := make(map[string]map[string]int)
-	pendingUpdated := make(map[page.RowID][]any)
+	var uniqueBatch map[string]map[string]int
+	var pendingUpdated map[page.RowID][]any
+	var conflictState conflictUpdateState
 
 	conflictTarget := ""
 	if stmt.Conflict != nil {
 		conflictTarget = stmt.Conflict.Target
+		uniqueBatch = make(map[string]map[string]int)
+		pendingUpdated = make(map[page.RowID][]any)
 	}
 
 	// The identity column, if any, whose value the last inserted row reports.
 	aiIdx := -1
-	for i, meta := range view.ColumnMeta() {
+	for i, meta := range metas {
 		if meta.IsAutoIncrement {
 			aiIdx = i
 			break
@@ -205,7 +215,7 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 
 	// Columns the statement names, so an omitted column can take its default.
 	// A composite leaf marks its parent column provided.
-	provided := make([]bool, len(view.Schema()))
+	provided := make([]bool, schemaWidth)
 	for _, t := range targets {
 		if t.parentIdx == -1 {
 			provided[t.colIdx] = true
@@ -213,15 +223,23 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 			provided[t.parentIdx] = true
 		}
 	}
+	hasDefaults := false
+	for i := range schema {
+		if i < len(metas) && i < len(provided) && !provided[i] &&
+			(metas[i].Default.Kind == catalog.DefaultNow || metas[i].Default.Kind == catalog.DefaultLiteral) {
+			hasDefaults = true
+			break
+		}
+	}
 
 	// Primary-key collision detection is indexed once per statement: a bulk
 	// insert is O(rows) rather than O(rows²). A single-row insert skips the
-	// committed scan and falls back to a direct lookup.
+	// committed scan and in-batch map and falls back to a direct lookup.
 	batchSize := len(stmt.Rows)
 	if stmt.Source != nil {
 		batchSize = 2 // the source is drained below; assume a batch
 	}
-	pk, err := newPKIndex(view, batchSize > 1)
+	pk, err := newPKIndex(view, batchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -231,18 +249,22 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 	processRow := func(rowSlice []any) error {
 		// Fill any omitted identity column before validation, so the generated
 		// value satisfies the primary-key/not-null checks.
-		if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
-			return err
+		if aiIdx >= 0 {
+			if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
+				return err
+			}
 		}
 
 		// Fill any remaining omitted column with its declared default.
-		e.fillDefaults(view, rowSlice, provided)
+		if hasDefaults {
+			fillDefaults(schema, metas, rowSlice, provided)
+		}
 
 		// Enforce schema constraints and type validation if column metadata is configured.
-		for i, colName := range view.Schema() {
+		for i, colName := range schema {
 			var meta table.ColumnMeta
-			if i < len(view.ColumnMeta()) {
-				meta = view.ColumnMeta()[i]
+			if i < len(metas) {
+				meta = metas[i]
 			} else {
 				meta = table.ColumnMeta{Name: colName, IsNullable: true}
 			}
@@ -273,15 +295,15 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 				// failing the statement; RowsAffected counts only inserted rows.
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
-				n, cells, resulting, err := e.applyConflictUpdate(
-					view, pk, uniqueBatch, pendingUpdated, newRows, conflict, rowSlice,
+				n, resulting, err := e.applyConflictUpdate(
+					view, schema, metas, pk, uniqueBatch, pendingUpdated, newRows, conflict, rowSlice,
 					stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
+					&conflictState, &cellUpdates,
 				)
 				if err != nil {
 					return err
 				}
 				updated += n
-				cellUpdates = append(cellUpdates, cells...)
 				if err := ret.add(resulting); err != nil {
 					return err
 				}
@@ -320,8 +342,16 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 		if err != nil {
 			return 0, err
 		}
-		for _, srcRow := range srcRows {
-			rowSlice := make([]any, len(view.Schema()))
+		var rowBacking []any
+		if len(srcRows) > 0 && schemaWidth > 0 {
+			rowBacking = make([]any, len(srcRows)*schemaWidth)
+		}
+		for i, srcRow := range srcRows {
+			var rowSlice []any
+			if schemaWidth > 0 {
+				off := i * schemaWidth
+				rowSlice = rowBacking[off : off+schemaWidth : off+schemaWidth]
+			}
 			for j, val := range srcRow {
 				if j >= len(targets) {
 					break
@@ -333,8 +363,16 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 			}
 		}
 	} else {
-		for _, row := range stmt.Rows {
-			rowSlice := make([]any, len(view.Schema()))
+		var rowBacking []any
+		if len(stmt.Rows) > 0 && schemaWidth > 0 {
+			rowBacking = make([]any, len(stmt.Rows)*schemaWidth)
+		}
+		for i, row := range stmt.Rows {
+			var rowSlice []any
+			if schemaWidth > 0 {
+				off := i * schemaWidth
+				rowSlice = rowBacking[off : off+schemaWidth : off+schemaWidth]
+			}
 			for j, expr := range row {
 				if expr == nil {
 					continue
@@ -431,9 +469,8 @@ func (e *DMLExecutor) drainSource(ctx context.Context, p *prql.Pipeline, params 
 // fillDefaults assigns each omitted column its declared default. A column is
 // omitted when the insert statement does not name it; an explicit null is not
 // replaced.
-func (e *DMLExecutor) fillDefaults(view table.View, row []any, provided []bool) {
-	metas := view.ColumnMeta()
-	for i := range view.Schema() {
+func fillDefaults(schema []string, metas []table.ColumnMeta, row []any, provided []bool) {
+	for i := range schema {
 		if i >= len(metas) || i >= len(provided) || provided[i] || row[i] != nil {
 			continue
 		}

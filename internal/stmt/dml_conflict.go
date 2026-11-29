@@ -136,19 +136,22 @@ type primaryKeyLookup interface {
 // keys are tracked as rows are staged, so a bulk insert is O(rows) rather than
 // O(rows²).
 type pkIndex struct {
-	view      table.View
-	schema    []string
-	cols      []int
-	lookup    primaryKeyLookup      // merged-state index (workspace view)
-	committed map[string]page.RowID // fallback: committed keys by scan
-	batch     map[string]int        // key -> index in the staged batch
+	view       table.View
+	schema     []string
+	cols       []int
+	lookup     primaryKeyLookup      // merged-state index (workspace view)
+	committed  map[string]page.RowID // fallback: committed keys by scan
+	batch      map[string]int        // key -> index in the staged batch
+	trackBatch bool
+	lastKey    string
+	hasLastKey bool
 }
 
-// newPKIndex builds the primary-key index for a view. buildCommitted controls
+// newPKIndex builds the primary-key index for a view. batchSize controls
 // whether committed rows are scanned into a map when the view does not maintain
-// its own index; a single-row insert skips it and falls back to a scan. It
+// its own index (batchSize > 1) and whether in-batch keys need tracking. It
 // returns nil when the table has no primary key.
-func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
+func newPKIndex(view table.View, batchSize int) (*pkIndex, error) {
 	metas := view.ColumnMeta()
 	schema := view.Schema()
 	var cols []int
@@ -160,12 +163,23 @@ func newPKIndex(view table.View, buildCommitted bool) (*pkIndex, error) {
 	if len(cols) == 0 {
 		return nil, nil
 	}
-	pk := &pkIndex{view: view, schema: schema, cols: cols, batch: make(map[string]int)}
+	trackBatch := batchSize > 1
+	var batch map[string]int
+	if trackBatch {
+		batch = make(map[string]int, batchSize)
+	}
+	pk := &pkIndex{
+		view:       view,
+		schema:     schema,
+		cols:       cols,
+		batch:      batch,
+		trackBatch: trackBatch,
+	}
 	if lk, ok := view.(primaryKeyLookup); ok {
 		pk.lookup = lk
 		return pk, nil
 	}
-	if !buildCommitted {
+	if !trackBatch {
 		return pk, nil
 	}
 	pk.committed = make(map[string]page.RowID)
@@ -193,8 +207,8 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 	if pk == nil {
 		return nil, nil
 	}
-	name, val := describeKey(pk.schema, row, pk.cols)
-	key := table.PrimaryKeyKey(row, pk.cols)
+	pk.hasLastKey = false
+	var key string
 	switch {
 	case pk.lookup != nil:
 		id, ok, err := pk.lookup.LookupPrimaryKey(row)
@@ -202,10 +216,15 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 			return nil, err
 		}
 		if ok {
+			name, val := describeKey(pk.schema, row, pk.cols)
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
 	case pk.committed != nil:
+		key = table.PrimaryKeyKey(row, pk.cols)
+		pk.lastKey = key
+		pk.hasLastKey = true
 		if id, ok := pk.committed[key]; ok {
+			name, val := describeKey(pk.schema, row, pk.cols)
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
 	default:
@@ -214,11 +233,20 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 			return nil, err
 		}
 		if found {
+			name, val := describeKey(pk.schema, row, pk.cols)
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
 	}
-	if j, ok := pk.batch[key]; ok {
-		return &conflict{batchIdx: j, name: name, val: val}, nil
+	if pk.trackBatch {
+		if !pk.hasLastKey {
+			key = table.PrimaryKeyKey(row, pk.cols)
+			pk.lastKey = key
+			pk.hasLastKey = true
+		}
+		if j, ok := pk.batch[key]; ok {
+			name, val := describeKey(pk.schema, row, pk.cols)
+			return &conflict{batchIdx: j, name: name, val: val}, nil
+		}
 	}
 	return nil, nil
 }
@@ -226,10 +254,15 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 // record notes a staged row's key so a later duplicate in the same batch
 // collides.
 func (pk *pkIndex) record(row []any, batchIdx int) {
-	if pk == nil {
+	if pk == nil || !pk.trackBatch {
 		return
 	}
-	pk.batch[table.PrimaryKeyKey(row, pk.cols)] = batchIdx
+	key := pk.lastKey
+	if !pk.hasLastKey {
+		key = table.PrimaryKeyKey(row, pk.cols)
+	}
+	pk.hasLastKey = false
+	pk.batch[key] = batchIdx
 }
 
 // describeKey names the primary-key columns and formats the proposed row's key
@@ -472,17 +505,69 @@ func (e *DMLExecutor) indexConflictValue(
 	return vals
 }
 
+type conflictAssignTarget struct {
+	colIdx int
+	meta   table.ColumnMeta
+	value  prql.Expr
+}
+
+type conflictUpdateState struct {
+	resolved bool
+	targets  []conflictAssignTarget
+	evalCtx  exec.EvalContext
+	existing exec.Tuple
+	excluded exec.Tuple
+}
+
+func resolveConflictTargets(
+	schema []string,
+	metas []table.ColumnMeta,
+	assignments []prql.Assignment,
+) ([]conflictAssignTarget, error) {
+	targets := make([]conflictAssignTarget, len(assignments))
+	for ai, assign := range assignments {
+		colIdx := -1
+		for i, col := range schema {
+			if strings.EqualFold(col, assign.Name) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx < 0 {
+			return nil, fmt.Errorf(
+				"%w: column %q not found in table",
+				exec.ErrColumnNotFound,
+				assign.Name,
+			)
+		}
+		var meta table.ColumnMeta
+		if colIdx < len(metas) {
+			meta = metas[colIdx]
+		} else {
+			meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
+		}
+		targets[ai] = conflictAssignTarget{
+			colIdx: colIdx,
+			meta:   meta,
+			value:  assign.Value,
+		}
+	}
+	return targets, nil
+}
+
 // applyConflictUpdate applies a `do update { … }` body to the row that
 // collided. A collision with a prior row in the same batch updates that pending
-// row in place; a collision with an existing row yields cell updates for its
-// RowID. Assignments are evaluated over the existing row, with `excluded.<col>`
-// referencing the proposed row. When where is non-nil it is the clause's guard:
-// the update is applied only when it evaluates true (a false or NULL guard skips
-// the row, matching SQL WHERE semantics). It returns the number of rows updated,
-// any cell updates, and the resulting row (nil when the guard skipped the
-// update) so a `returning` clause can project it.
+// row in place; a collision with an existing row yields cell updates appended
+// to cellUpdates. Assignments are evaluated over the existing row, with
+// `excluded.<col>` referencing the proposed row. When where is non-nil it is
+// the clause's guard: the update is applied only when it evaluates true (a
+// false or NULL guard skips the row, matching SQL WHERE semantics). It returns
+// the number of rows updated and the resulting row (nil when the guard skipped
+// the update) so a `returning` clause can project it.
 func (e *DMLExecutor) applyConflictUpdate(
 	view table.View,
+	schema []string,
+	metas []table.ColumnMeta,
 	pk *pkIndex,
 	uniqueBatch map[string]map[string]int,
 	pendingUpdated map[page.RowID][]any,
@@ -493,7 +578,9 @@ func (e *DMLExecutor) applyConflictUpdate(
 	where prql.Expr,
 	params []any,
 	checks []checkPredicate,
-) (int64, []table.CellUpdate, []any, error) {
+	state *conflictUpdateState,
+	cellUpdates *[]table.CellUpdate,
+) (int64, []any, error) {
 	var existing []any
 	if conflict.batchIdx >= 0 {
 		existing = newRows[conflict.batchIdx]
@@ -502,95 +589,86 @@ func (e *DMLExecutor) applyConflictUpdate(
 	} else {
 		row, err := view.RowAt(conflict.existingRowID)
 		if err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
 		existing = row
 	}
 
-	evalCtx := &exec.EvalContext{
-		Tuple:    &exec.Tuple{RowID: conflict.existingRowID, Values: existing},
-		Excluded: &exec.Tuple{Values: proposed},
-		Params:   params,
-	}
+	state.existing.RowID = conflict.existingRowID
+	state.existing.Values = existing
+	state.excluded.Values = proposed
+	state.evalCtx.Tuple = &state.existing
+	state.evalCtx.Excluded = &state.excluded
+	state.evalCtx.Params = params
+	evalCtx := &state.evalCtx
 
 	// The guard gates the whole update: a false or NULL result leaves the
 	// existing row untouched and does not count as an affected row.
 	if where != nil {
 		v, err := exec.Eval(where, evalCtx)
 		if err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
 		if v == nil {
-			return 0, nil, nil, nil
+			return 0, nil, nil
 		}
 		ok, isBool := v.(bool)
 		if !isBool {
-			return 0, nil, nil, fmt.Errorf(
+			return 0, nil, fmt.Errorf(
 				"%w: on conflict where did not evaluate to a boolean",
 				exec.ErrInvalidOperation,
 			)
 		}
 		if !ok {
-			return 0, nil, nil, nil
+			return 0, nil, nil
 		}
 	}
 
-	schema := view.Schema()
-	metas := view.ColumnMeta()
+	if !state.resolved {
+		targets, err := resolveConflictTargets(schema, metas, assignments)
+		if err != nil {
+			return 0, nil, err
+		}
+		state.targets = targets
+		state.resolved = true
+	}
+
 	// resulting mirrors the row after the assignments, so CHECK predicates see
 	// the post-update values rather than the pre-update ones.
-	oldBatchCopy := append([]any(nil), existing...)
+	var oldBatchCopy []any
+	if conflict.batchIdx >= 0 {
+		oldBatchCopy = append([]any(nil), existing...)
+	}
 	resulting := append([]any(nil), existing...)
-	var cells []table.CellUpdate
-	for _, assign := range assignments {
-		colIdx := -1
-		for i, col := range schema {
-			if strings.EqualFold(col, assign.Name) {
-				colIdx = i
-				break
-			}
-		}
-		if colIdx < 0 {
-			return 0, nil, nil, fmt.Errorf(
-				"%w: column %q not found in table",
-				exec.ErrColumnNotFound,
-				assign.Name,
-			)
-		}
-		newVal, err := exec.Eval(assign.Value, evalCtx)
+	for _, target := range state.targets {
+		newVal, err := exec.Eval(target.value, evalCtx)
 		if err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
-		var meta table.ColumnMeta
-		if colIdx < len(metas) {
-			meta = metas[colIdx]
-		} else {
-			meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
-		}
-		converted, err := ValidateAndConvertUpdateValue(meta, newVal)
+		converted, err := ValidateAndConvertUpdateValue(target.meta, newVal)
 		if err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
-		resulting[colIdx] = converted
+		resulting[target.colIdx] = converted
 		if conflict.batchIdx < 0 {
-			cells = append(cells, table.CellUpdate{
+			*cellUpdates = append(*cellUpdates, table.CellUpdate{
 				RowID:  conflict.existingRowID,
-				ColIdx: colIdx,
+				ColIdx: target.colIdx,
 				NewVal: converted,
 			})
 		}
 	}
 	if err := evalChecks(checks, resulting, params); err != nil {
-		return 0, nil, nil, err
+		return 0, nil, err
 	}
 	if conflict.batchIdx >= 0 {
 		copy(existing, resulting)
 		pk.updateBatch(conflict.batchIdx, oldBatchCopy, existing)
 		if err := e.updateUniqueBatch(view, uniqueBatch, oldBatchCopy, existing, conflict.batchIdx); err != nil {
-			return 0, nil, nil, err
+			return 0, nil, err
 		}
 	} else {
 		pendingUpdated[conflict.existingRowID] = resulting
 	}
-	return 1, cells, resulting, nil
+	return 1, resulting, nil
 }

@@ -37,24 +37,47 @@ func IndexKeyForRow(
 	idx IndexMeta,
 	row []any,
 ) ([]byte, bool, error) {
+	return IndexKeyForRowInto(nil, v, cat, idx, row)
+}
+
+// IndexKeyForRowInto appends the encoded key for row into dst[:0], reusing dst
+// across bulk index checks or inserts so callers avoid per-row allocations.
+func IndexKeyForRowInto(
+	dst []byte,
+	v View,
+	cat *catalog.Catalog,
+	idx IndexMeta,
+	row []any,
+) ([]byte, bool, error) {
 	if len(idx.Columns) == 1 {
 		val, meta, err := v.ResolveIndexedValue(row, idx.Columns[0], cat)
 		if err != nil {
-			return nil, false, err
+			return dst, false, err
 		}
-		return index.EncodeIndexKey(meta.KeyMeta(), val)
+		return index.EncodeIndexKeyInto(dst, meta.KeyMeta(), val)
 	}
-	metas := make([]index.KeyMeta, len(idx.Columns))
-	vals := make([]any, len(idx.Columns))
+	var (
+		metaArr [4]index.KeyMeta
+		valArr  [4]any
+		metas   []index.KeyMeta
+		vals    []any
+	)
+	if len(idx.Columns) <= len(metaArr) {
+		metas = metaArr[:len(idx.Columns)]
+		vals = valArr[:len(idx.Columns)]
+	} else {
+		metas = make([]index.KeyMeta, len(idx.Columns))
+		vals = make([]any, len(idx.Columns))
+	}
 	for i, colPath := range idx.Columns {
 		val, meta, err := v.ResolveIndexedValue(row, colPath, cat)
 		if err != nil {
-			return nil, false, err
+			return dst, false, err
 		}
 		metas[i] = meta.KeyMeta()
 		vals[i] = val
 	}
-	return index.EncodeCompositeIndexKey(metas, vals)
+	return index.EncodeCompositeIndexKeyInto(dst, metas, vals)
 }
 
 // resolveIndexedValue is ResolveIndexedValue over a concrete table.
