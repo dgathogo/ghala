@@ -215,6 +215,9 @@ func (e *DMLExecutor) matchingRows(
 	if err != nil {
 		return nil, nil, err
 	}
+	if rowIDs, rows, handled, ierr := lookupMatchingRowsIndexed(view, columnName, colIdx, values); handled {
+		return rowIDs, rows, ierr
+	}
 	iter, err := view.Scan()
 	if err != nil {
 		return nil, nil, err
