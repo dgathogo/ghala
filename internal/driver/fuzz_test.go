@@ -40,6 +40,12 @@ func FuzzParseDSN(f *testing.F) {
 		"file.zdb?",
 		"file.zdb?a=b&c=d",
 		"café.zdb?foo=TRUE",
+		"file.zdb?busy_timeout=500ms",
+		"file.zdb?busy_timeout=2000&durability=os-crash",
+		"file.zdb?durability=power-loss",
+		":memory:?durability=process-crash",
+		"file.zdb?busy_timeout=-1",
+		"file.zdb?durability=invalid",
 	}
 	for _, s := range seeds {
 		f.Add(s)

@@ -70,9 +70,13 @@ func FuzzSlottedPage(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) != PageSize {
-			t.Skip()
+			if _, err := WrapSlottedPage(data); !sentinelPageErr(err) {
+				t.Fatalf("WrapSlottedPage(%d bytes) unexpected error: %v", len(data), err)
+			}
 		}
-		sp, err := WrapSlottedPage(data)
+		buf := make([]byte, PageSize)
+		copy(buf, data)
+		sp, err := WrapSlottedPage(buf)
 		if err != nil {
 			if !sentinelPageErr(err) {
 				t.Fatalf("WrapSlottedPage unexpected error: %v", err)

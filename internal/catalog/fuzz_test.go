@@ -212,26 +212,47 @@ func FuzzDeserializeCatalog(f *testing.F) {
 }
 
 // FuzzDeserializeReserialize is the lossless round-trip property: a catalog
-// built by AddTable/AddEnumType/AddCompositeType, serialized, deserialized, and
-// re-serialized must produce identical pages.
+// built from varied tables, columns, indexes, composite types, enums, and
+// tombstones must serialize, deserialize, and re-serialize identically.
 func FuzzDeserializeReserialize(f *testing.F) {
-	f.Add(1)
-	f.Add(7)
-	f.Add(42)
+	f.Add([]byte{1, 2, 1, 1})
+	f.Add([]byte{5, 3, 2, 0, 7, 11})
+	f.Add([]byte{12, 6, 3, 1, 255, 42, 19})
 
-	f.Fuzz(func(t *testing.T, seed int) {
+	colTypes := []encoding.TypeID{
+		encoding.TypeInt,
+		encoding.TypeVarchar,
+		encoding.TypeBoolean,
+		encoding.TypeDouble,
+		encoding.TypeTimestampTZ,
+		encoding.TypeUUID,
+	}
+
+	f.Fuzz(func(t *testing.T, spec []byte) {
+		if len(spec) == 0 {
+			spec = []byte{1, 2, 0, 0}
+		}
 		c := NewCatalog()
-		nTables := seed%8 + 1
+		nTables := int(spec[0]%12) + 1
 		for i := range nTables {
-			if _, err := c.AddTable(
-				"tbl"+string(rune('a'+i%26))+"_"+string(rune('0'+i%10)),
-				uint32(100+i),
-				[]ColumnDef{
-					{Name: "id", TypeID: encoding.TypeInt},
-					{Name: "val", TypeID: encoding.TypeVarchar},
-				},
-			); err != nil {
+			nCols := int(spec[(i+1)%len(spec)]%6) + 1
+			cols := make([]ColumnDef, nCols)
+			cols[0] = ColumnDef{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true, IsUnique: true}
+			for j := 1; j < nCols; j++ {
+				b := spec[(i+j)%len(spec)]
+				cols[j] = ColumnDef{
+					Name:       "col_" + strconv.Itoa(j),
+					TypeID:     colTypes[int(b)%len(colTypes)],
+					IsNullable: b&0x40 != 0,
+				}
+			}
+			tName := "tbl_" + strconv.Itoa(i)
+			tbl, err := c.AddTable(tName, uint32(100+i), cols)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if nCols > 1 && spec[i%len(spec)]&1 == 0 {
+				_, _ = c.AddIndex("idx_"+tName, tbl.TableID, uint32(200+i), false, false, []string{"col_1"})
 			}
 		}
 		if _, err := c.AddEnumType("Role", []string{"admin", "member", "guest"}); err != nil {
@@ -246,7 +267,7 @@ func FuzzDeserializeReserialize(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.AddTable("withaddr", 200, []ColumnDef{
+		if _, err := c.AddTable("withaddr", 300, []ColumnDef{
 			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true, IsUnique: true},
 			{Name: "a", TypeID: addr.TypeID},
 		}); err != nil {

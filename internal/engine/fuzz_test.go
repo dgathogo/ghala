@@ -77,6 +77,7 @@ func FuzzRecoverDatabase(f *testing.F) {
 		if err != nil {
 			return
 		}
+		defer func() { _ = db.Close() }()
 
 		ctx := context.Background()
 		plan, err := db.Query(ctx, "from users | select { id, name }")
@@ -113,14 +114,15 @@ func recoverFuzzPath() string {
 	return filepath.Join(recoverFuzzDir, fmt.Sprintf("db-%d.zdb", recoverFuzzCounter.Add(1)))
 }
 
-// buildRecoverySeed produces a valid database image and its companion WAL by
-// opening a small schema, checkpointing, and closing.
+// buildRecoverySeed produces a valid database image and a non-empty companion
+// WAL by creating a schema, checkpointing, then committing post-checkpoint
+// writes and snapshotting while a transaction holds checkpoints off.
 func buildRecoverySeed(t testing.TB) (dbImage, walImage []byte) {
 	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "seed.zdb")
 
-	db, err := Open(dbPath)
+	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityOSCrash})
 	if err != nil {
 		t.Fatalf("seed open failed: %v", err)
 	}
@@ -131,21 +133,36 @@ func buildRecoverySeed(t testing.TB) (dbImage, walImage []byte) {
 	); err != nil {
 		t.Fatalf("seed create table failed: %v", err)
 	}
-	if _, err := db.Exec(ctx, `insert users [ { id: 1, name: "seed" } ]`); err != nil {
+	if _, err := db.Exec(ctx, "create index idx_users_name on users { name }"); err != nil {
+		t.Fatalf("seed create index failed: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert users [ { id = 1, name = "seed" } ]`); err != nil {
 		t.Fatalf("seed insert failed: %v", err)
 	}
 	if _, err := db.Exec(ctx, "checkpoint"); err != nil {
 		t.Fatalf("seed checkpoint failed: %v", err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("seed close failed: %v", err)
+	if _, err := db.Exec(ctx, `insert users [ { id = 2, name = "wal-only" } ]`); err != nil {
+		t.Fatalf("seed post-checkpoint insert failed: %v", err)
+	}
+
+	holdTx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("seed hold tx failed: %v", err)
 	}
 
 	dbImage, err = os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("read seed image failed: %v", err)
 	}
-	walImage, _ = os.ReadFile(dbPath + ".wal")
+	walImage, err = os.ReadFile(dbPath + ".wal")
+	if err != nil || len(walImage) == 0 {
+		t.Fatalf("read seed WAL failed (len=%d): %v", len(walImage), err)
+	}
+	_ = holdTx.Rollback()
+	if err := db.Close(); err != nil {
+		t.Fatalf("seed close failed: %v", err)
+	}
 	RemoveForTest(dbPath)
 	return dbImage, walImage
 }

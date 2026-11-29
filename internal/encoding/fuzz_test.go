@@ -73,7 +73,7 @@ func FuzzVarchar(f *testing.F) {
 			t.Fatalf("DecodeVarchar unexpected error type %T: %v", verr, verr)
 		}
 		if verr == nil {
-			if vn < 2 || vn > len(data) {
+			if vn < 4 || vn > len(data) {
 				t.Fatalf("DecodeVarchar consumed %d of %d bytes", vn, len(data))
 			}
 			if !utf8.ValidString(s) {
@@ -85,7 +85,7 @@ func FuzzVarchar(f *testing.F) {
 		// consumed bytes. (Blobs skip UTF-8 validation, so only varchar has
 		// this inverse property.)
 		if verr == nil {
-			dst := make([]byte, 2+len(data))
+			dst := make([]byte, 4+len(data))
 			wrote, encErr := EncodeVarchar(dst, s)
 			if encErr != nil {
 				t.Fatalf("EncodeVarchar failed on decoded string: %v", encErr)
@@ -111,6 +111,10 @@ func FuzzJSONBColumn(f *testing.F) {
 		f.Add(dst[:i])
 	}
 	f.Add([]byte{0xFF, 0xFF})
+	// Seed valid JSON text so step 3's column-wrapper agreement executes on replay.
+	f.Add([]byte(`{"a":1}`))
+	f.Add([]byte("null"))
+	f.Add([]byte("[1,2]"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// 1. Bounds contract on arbitrary bytes.
@@ -146,17 +150,17 @@ func FuzzJSONBColumn(f *testing.F) {
 		}
 
 		// 3. Column wrapper agreement: for valid JSON text, the column format
-		// must carry exactly what EncodeJSONB produces.
+		// must carry a 4-byte length prefix plus exactly what EncodeJSONB produces.
 		if core, coreErr := jsonb.Encode(data); coreErr == nil {
-			if len(core)+2 > len(dst) {
-				dst = make([]byte, len(core)+2)
+			if len(core)+4 > len(dst) {
+				dst = make([]byte, len(core)+4)
 			}
 			wrapped, wrapErr := EncodeJSONBColumn(dst, data)
 			if wrapErr != nil {
 				t.Fatalf("EncodeJSONBColumn failed on valid JSON: %v", wrapErr)
 			}
-			if wrapped != len(core)+2 || !bytes.Equal(dst[2:wrapped], core) {
-				t.Fatalf("column payload disagrees with EncodeJSONB output")
+			if wrapped != len(core)+4 || !bytes.Equal(dst[4:wrapped], core) {
+				t.Fatalf("column payload disagrees with EncodeJSONB output: wrapped=%d want=%d", wrapped, len(core)+4)
 			}
 		}
 	})
@@ -199,6 +203,10 @@ func FuzzRowV2RoundTrip(f *testing.F) {
 		}
 		if decoded[1] != boolVal {
 			t.Errorf("boolVal mismatch: got %v, want %v", decoded[1], boolVal)
+		}
+		gotFloat, ok := decoded[2].(float64)
+		if !ok || (gotFloat != floatVal && !(math.IsNaN(floatVal) && math.IsNaN(gotFloat))) {
+			t.Errorf("floatVal mismatch: got %v, want %v", decoded[2], floatVal)
 		}
 		if decoded[3] != strVal {
 			t.Errorf("strVal mismatch: got %v, want %v", decoded[3], strVal)

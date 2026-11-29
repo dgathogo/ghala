@@ -34,6 +34,13 @@ func FuzzExecPipeline(f *testing.F) {
 		"from nope",
 		"from users | take -1",
 		"from users | filter id == null",
+		"from users | window rolling:3 (derive { s = sum age })",
+		"from users | group {status} (aggregate { n = count, avg_age = average age })",
+		"let a = (from users | filter age > 20)\nfrom a | join orders (a.id == orders.user_id)",
+		"from users | select { id } | append (from orders | select { id })",
+		"from users | select { id } | remove (from orders | select { id = user_id })",
+		"from users | select { id } | intersect (from orders | select { id = user_id })",
+		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
 	}
 	for _, s := range seeds {
 		f.Add(s)

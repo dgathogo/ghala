@@ -36,24 +36,41 @@ func seedLeafPage(t testing.TB, n int) []byte {
 	return buf
 }
 
-// FuzzBTreeDecode decodes arbitrary buffers as B-Tree pages and probes lookups.
-// Contract: decode + binary-search + GetEntry on hostile slot data must return
-// entries or sentinel errors — never panic on short payloads.
+// seedInteriorPage builds a valid B-Tree interior page with n child separators.
+func seedInteriorPage(t testing.TB, n int) []byte {
+	bp := NewBTreePage(page.PageTypeBTreeInterior)
+	for i := range n {
+		key := []byte{byte(i >> 8), byte(i)}
+		if _, err := bp.InsertInterior(key, page.ID(10+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf := make([]byte, page.PageSize)
+	if err := bp.Encode(buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf
+}
+
+// FuzzBTreeDecode decodes arbitrary buffers as B-Tree pages (leaf and interior)
+// and probes lookups. Contract: decode + binary-search + GetEntry on hostile
+// slot data must return entries or sentinel errors — never panic.
 func FuzzBTreeDecode(f *testing.F) {
-	valid := seedLeafPage(f, 8)
-	f.Add(valid)
+	validLeaf := seedLeafPage(f, 8)
+	validInternal := seedInteriorPage(f, 8)
+	f.Add(validLeaf)
+	f.Add(validInternal)
 
 	shifted := make([]byte, page.PageSize)
-	copy(shifted[page.SlottedHeaderSize:], valid[page.SlottedHeaderSize:page.SlottedHeaderSize+64])
+	copy(shifted[page.SlottedHeaderSize:], validLeaf[page.SlottedHeaderSize:page.SlottedHeaderSize+64])
 	f.Add(shifted)
 
 	f.Add(make([]byte, page.PageSize))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) != page.PageSize {
-			t.Skip()
-		}
-		sp, err := page.WrapSlottedPage(data)
+		buf := make([]byte, page.PageSize)
+		copy(buf, data)
+		sp, err := page.WrapSlottedPage(buf)
 		if err != nil {
 			return
 		}
@@ -66,8 +83,14 @@ func FuzzBTreeDecode(f *testing.F) {
 		}
 
 		probe := []byte{0x00, 0x04}
-		if _, _, err := bp.LookupLeaf(probe); !sentinelIndexErr(err) {
-			t.Fatalf("LookupLeaf unexpected error: %v", err)
+		if bp.IsLeaf() {
+			if _, _, err := bp.LookupLeaf(probe); !sentinelIndexErr(err) {
+				t.Fatalf("LookupLeaf unexpected error: %v", err)
+			}
+		} else {
+			if _, _, err := bp.LookupInterior(probe); !sentinelIndexErr(err) {
+				t.Fatalf("LookupInterior unexpected error: %v", err)
+			}
 		}
 		for i := uint16(0); i < bp.Count() && i < 64; i++ {
 			if _, _, err := bp.GetEntry(i); !sentinelIndexErr(err) {

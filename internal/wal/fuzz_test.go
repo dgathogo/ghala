@@ -50,14 +50,14 @@ func FuzzFrameDecode(f *testing.F) {
 		for i := 1; i < len(frameBytes) && i <= 40; i++ {
 			f.Add(frameBytes[:i])
 		}
-		// Corrupt the checksum region.
+		// Corrupt the CRC32 region (bytes 20-23).
 		corrupt := append([]byte(nil), frameBytes...)
-		corrupt[16] ^= 0xFF
+		corrupt[20] ^= 0xFF
 		f.Add(corrupt)
-		// Corrupt the payload length field to claim the maximum.
+		// Corrupt the payload length field (bytes 18-19) to claim the maximum.
 		maxLen := append([]byte(nil), frameBytes...)
-		maxLen[14] = 0xFF
-		maxLen[15] = 0xFF
+		maxLen[18] = 0xFF
+		maxLen[19] = 0xFF
 		f.Add(maxLen)
 	}
 	f.Add([]byte{0x01, 0x00, 0x05, 0x00, 0x99, 0xFF, 0x01, 0x00})
@@ -154,15 +154,12 @@ func FuzzAnalyzeWAL(f *testing.F) {
 			t.Fatalf("frame count %d impossible for %d bytes", rec.FrameCount(), len(data))
 		}
 
-		// Truncation must land on a frame boundary: AnalyzeWAL only stops at
-		// decode failures or after consuming whole frames.
-		if off > 0 {
+		// Truncation must land on a frame boundary where the next frame is
+		// truncated or corrupt: AnalyzeWAL only stops when Decode(data[off:]) fails.
+		if off >= 0 && off < int64(len(data)) {
 			var probe Frame
-			if err := probe.Decode(data[:off]); err != nil {
-				// The bytes up to the truncation point need not end exactly on
-				// a frame edge when the truncated frame is torn mid-header, but
-				// the offset itself must never sit inside a VALID frame.
-				t.Logf("offset %d splits a torn frame (acceptable)", off)
+			if err := probe.Decode(data[off:]); err == nil {
+				t.Fatalf("AnalyzeWAL stopped at offset %d before a valid frame", off)
 			}
 		}
 	})

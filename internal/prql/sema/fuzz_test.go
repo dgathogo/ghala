@@ -79,6 +79,14 @@ func FuzzResolve(f *testing.F) {
 		"from users | filter this.id == that.id",
 		"from users | select { x = f\"id={id}\" }",
 		"from users | derive { arr = [1, 2], tup = { a = 1 } }",
+		"from users | window rolling:3 (derive { s = sum age })",
+		"from users | group {status} (aggregate { n = count, avg_age = average age })",
+		"let a = (from users | filter age > 20)\nfrom a | join orders (a.id == orders.user_id)",
+		"from users | append users",
+		"from users | remove users",
+		"from users | intersect users",
+		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
+		`from users | filter (text.search "Alice")`,
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))
