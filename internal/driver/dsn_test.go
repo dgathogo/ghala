@@ -43,7 +43,7 @@ func TestParseDSN_PathAndMemory(t *testing.T) {
 }
 
 func TestParseDSN_Empty(t *testing.T) {
-	for _, dsn := range []string{"", "   ", "\t\n"} {
+	for _, dsn := range []string{"", "   ", "\t\n", "?", "?busy_timeout=0", "?durability=os-crash"} {
 		cfg, err := ParseDSN(dsn)
 		if err == nil {
 			t.Fatalf("ParseDSN(%q) expected error, got nil", dsn)

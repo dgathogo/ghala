@@ -40,9 +40,11 @@ func ParseDSN(dsn string) (*Config, error) {
 		return nil, errors.New("dsn cannot be empty")
 	}
 
-	cfg := &Config{}
 	path, query, hasQuery := strings.Cut(trimmed, "?")
-	cfg.Path = path
+	if path == "" {
+		return nil, errors.New("dsn cannot be empty")
+	}
+	cfg := &Config{Path: path}
 
 	if !hasQuery {
 		return cfg, nil
