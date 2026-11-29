@@ -240,6 +240,7 @@ func indexableCall(
 		return nil, 0, false
 	}
 	op := NewIndexScanOperator(source, idxMeta.Name, ref, token.TokenEq, nil, view)
+	op.Project = project
 	op.TextPrefix = &prefix
 	return op, 1, true
 }

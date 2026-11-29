@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
@@ -437,5 +438,79 @@ func TestProjectionPruningAndFusion(t *testing.T) {
 	}
 	if strings.Contains(explain, "Projection:") {
 		t.Fatalf("expected zero-column count over reordered joins to omit wide Projection:\n%s", explain)
+	}
+}
+
+func TestStartsWithIndexScanProjection(t *testing.T) {
+	rows := [][]any{
+		{int64(1), "beta", "c1", "extra1"},
+		{int64(2), "alpha-two", "c2", "extra2"},
+		{int64(3), "alpha-one", "c3", "extra3"},
+		{int64(4), "gamma", "c4", "extra4"},
+	}
+	tbl := newSeededTable(t,
+		[]string{"id", "name", "country", "notes"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "name", TypeID: encoding.TypeVarchar},
+			{Name: "country", TypeID: encoding.TypeVarchar},
+			{Name: "notes", TypeID: encoding.TypeVarchar},
+		},
+		rows,
+	)
+	var nextID uint32 = 950
+	tree := index.NewTree(nextID, func() (uint32, error) {
+		nextID++
+		return nextID, nil
+	})
+	meta := table.IndexMeta{Name: "idx_stations_name", Columns: []string{"name"}}
+	scanned, err := table.ScanAll(tbl)
+	if err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+	for _, r := range scanned {
+		key, ok, kerr := table.IndexKeyForRow(tbl, nil, meta, r.Values)
+		if kerr != nil || !ok {
+			t.Fatalf("IndexKeyForRow: ok=%v err=%v", ok, kerr)
+		}
+		if err := tree.Insert(key, r.RowID); err != nil {
+			t.Fatalf("tree.Insert: %v", err)
+		}
+	}
+	tbl.RegisterIndex(meta, tree)
+
+	prov := &MockTableProvider{tables: map[string]*table.Table{"stations": tbl}}
+	query := `from stations | filter (text.starts_with "alpha" name) | sort {id} | select { id, name } | take 5`
+	plan := mustPlan(t, query, prov, nil, nil)
+
+	var scan *IndexScanOperator
+	for cur := plan; cur != nil && scan == nil; {
+		switch o := cur.(type) {
+		case *LimitOperator:
+			cur = o.Child
+		case *ProjectOperator:
+			cur = o.Child
+		case *SortOperator:
+			cur = o.Child
+		case *IndexScanOperator:
+			scan = o
+		default:
+			cur = nil
+		}
+	}
+	if scan == nil || scan.TextPrefix == nil {
+		t.Fatalf("expected IndexScanOperator with TextPrefix, got %#v", scan)
+	}
+	if want := []bool{true, true, false, false}; !equalBoolSlices(scan.Project, want) {
+		t.Fatalf("starts_with IndexScan.Project = %v, want %v", scan.Project, want)
+	}
+
+	got := drainPlan(t, plan)
+	if len(got) != 2 {
+		t.Fatalf("rows len = %d, want 2", len(got))
+	}
+	if got[0].Values[0].(int64) != 2 || got[0].Values[1] != "alpha-two" ||
+		got[1].Values[0].(int64) != 3 || got[1].Values[1] != "alpha-one" {
+		t.Fatalf("unexpected rows: %#v", got)
 	}
 }
