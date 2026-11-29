@@ -9,85 +9,245 @@ import (
 	"github.com/dgathogo/zenithdb/internal/prql"
 )
 
-// evalTextArgs evaluates a text function's arguments and coerces each to a
-// string. null is true when any argument is NULL: the text functions are
-// null-propagating and yield NULL.
-func evalTextArgs(c *prql.Call, ctx *EvalContext, want int) (args []string, null bool, err error) {
-	if len(c.Args) != want {
-		return nil, false, fmt.Errorf("%s expects %d arguments, got %d", c.Func, want, len(c.Args))
+// evalTextArg1 evaluates a one-argument text function without heap-allocating a slice.
+func evalTextArg1(c *prql.Call, ctx *EvalContext) (arg0 string, null bool, err error) {
+	if len(c.Args) != 1 {
+		return "", false, fmt.Errorf("%s expects 1 argument, got %d", c.Func, len(c.Args))
 	}
-	args = make([]string, want)
-	for i, a := range c.Args {
-		v, err := Eval(a.Value, ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		if isNullValue(v) {
-			return nil, true, nil
-		}
-		s, ok := v.(string)
-		if !ok {
-			return nil, false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v)
-		}
-		args[i] = s
+	v, err := Eval(c.Args[0].Value, ctx)
+	if err != nil {
+		return "", false, err
 	}
-	return args, false, nil
+	if isNullValue(v) {
+		return "", true, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v)
+	}
+	return s, false, nil
+}
+
+// evalTextArg2 evaluates a two-argument text function without heap-allocating a slice.
+func evalTextArg2(c *prql.Call, ctx *EvalContext) (arg0, arg1 string, null bool, err error) {
+	if len(c.Args) != 2 {
+		return "", "", false, fmt.Errorf("%s expects 2 arguments, got %d", c.Func, len(c.Args))
+	}
+	v0, err := Eval(c.Args[0].Value, ctx)
+	if err != nil {
+		return "", "", false, err
+	}
+	if isNullValue(v0) {
+		return "", "", true, nil
+	}
+	s0, ok := v0.(string)
+	if !ok {
+		return "", "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v0)
+	}
+	v1, err := Eval(c.Args[1].Value, ctx)
+	if err != nil {
+		return "", "", false, err
+	}
+	if isNullValue(v1) {
+		return "", "", true, nil
+	}
+	s1, ok := v1.(string)
+	if !ok {
+		return "", "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v1)
+	}
+	return s0, s1, false, nil
+}
+
+// evalTextArg3 evaluates a three-argument text function without heap-allocating a slice.
+func evalTextArg3(c *prql.Call, ctx *EvalContext) (arg0, arg1, arg2 string, null bool, err error) {
+	if len(c.Args) != 3 {
+		return "", "", "", false, fmt.Errorf("%s expects 3 arguments, got %d", c.Func, len(c.Args))
+	}
+	v0, err := Eval(c.Args[0].Value, ctx)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if isNullValue(v0) {
+		return "", "", "", true, nil
+	}
+	s0, ok := v0.(string)
+	if !ok {
+		return "", "", "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v0)
+	}
+	v1, err := Eval(c.Args[1].Value, ctx)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if isNullValue(v1) {
+		return "", "", "", true, nil
+	}
+	s1, ok := v1.(string)
+	if !ok {
+		return "", "", "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v1)
+	}
+	v2, err := Eval(c.Args[2].Value, ctx)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if isNullValue(v2) {
+		return "", "", "", true, nil
+	}
+	s2, ok := v2.(string)
+	if !ok {
+		return "", "", "", false, fmt.Errorf("%s expects text arguments, got %T", c.Func, v2)
+	}
+	return s0, s1, s2, false, nil
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func toLowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+// containsFoldASCII reports whether s contains lowerNeedle (already ASCII-lowercased),
+// using pure ASCII case folding with zero allocations. Both strings must be pure ASCII.
+func containsFoldASCII(s, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if toLowerASCII(s[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			if toLowerASCII(s[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// containsFold reports whether s contains lowerNeedle (already lowercased via
+// strings.ToLower), case-insensitively. Pure-ASCII inputs take a zero-allocation
+// fast path; non-ASCII inputs fall back to strings.ToLower for full Unicode parity.
+func containsFold(s, lowerNeedle string) bool {
+	if lowerNeedle == "" {
+		return true
+	}
+	if len(s) < len(lowerNeedle) && isASCII(s) {
+		return false
+	}
+	if isASCII(s) && isASCII(lowerNeedle) {
+		return containsFoldASCII(s, lowerNeedle)
+	}
+	return strings.Contains(strings.ToLower(s), lowerNeedle)
+}
+
+// containsFoldAnyCase reports whether s contains needle, case-insensitively.
+// Pure-ASCII inputs take a zero-allocation fast path.
+func containsFoldAnyCase(s, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	if isASCII(s) && isASCII(needle) {
+		n := len(needle)
+		if len(s) < n {
+			return false
+		}
+		first := toLowerASCII(needle[0])
+		limit := len(s) - n
+		for i := 0; i <= limit; i++ {
+			if toLowerASCII(s[i]) != first {
+				continue
+			}
+			matched := true
+			for j := 1; j < n; j++ {
+				if toLowerASCII(s[i+j]) != toLowerASCII(needle[j]) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), strings.ToLower(needle))
 }
 
 // evalTextUnary applies a one-argument string transform.
 func evalTextUnary(c *prql.Call, ctx *EvalContext, f func(string) string) (any, error) {
-	args, null, err := evalTextArgs(c, ctx, 1)
+	arg0, null, err := evalTextArg1(c, ctx)
 	if err != nil || null {
 		return nil, err
 	}
-	return f(args[0]), nil
+	return f(arg0), nil
 }
 
 // evalTextLength returns the number of Unicode code points in its argument,
 // matching SQLite's `length()` on text.
 func evalTextLength(c *prql.Call, ctx *EvalContext) (any, error) {
-	args, null, err := evalTextArgs(c, ctx, 1)
+	arg0, null, err := evalTextArg1(c, ctx)
 	if err != nil || null {
 		return nil, err
 	}
-	return int64(utf8.RuneCountInString(args[0])), nil
+	return int64(utf8.RuneCountInString(arg0)), nil
 }
 
 // evalTextPredicate applies a two-argument string predicate. PRQL orders the
 // arguments pattern-first, column-last (`text.contains sub col`), so the column
-// is args[1] and the pattern is args[0]; f is called as f(col, pattern).
+// is arg1 and the pattern is arg0; f is called as f(col, pattern).
 func evalTextPredicate(c *prql.Call, ctx *EvalContext, f func(col, pattern string) bool) (any, error) {
-	args, null, err := evalTextArgs(c, ctx, 2)
+	arg0, arg1, null, err := evalTextArg2(c, ctx)
 	if err != nil || null {
 		return nil, err
 	}
-	return f(args[1], args[0]), nil
+	return f(arg1, arg0), nil
 }
 
 // evalTextReplace implements `text.replace before after col`, replacing every
 // occurrence of before with after in col.
 func evalTextReplace(c *prql.Call, ctx *EvalContext) (any, error) {
-	args, null, err := evalTextArgs(c, ctx, 3)
+	arg0, arg1, arg2, null, err := evalTextArg3(c, ctx)
 	if err != nil || null {
 		return nil, err
 	}
-	return strings.ReplaceAll(args[2], args[0], args[1]), nil
+	return strings.ReplaceAll(arg2, arg0, arg1), nil
 }
 
 // evalTextSearch implements `text.search "needle"`: true when any text column of
 // the current row contains the needle, case-insensitively. Only varchar columns
 // decode to a Go string, so a string-valued cell identifies a text column.
 func evalTextSearch(c *prql.Call, ctx *EvalContext) (any, error) {
-	args, null, err := evalTextArgs(c, ctx, 1)
+	arg0, null, err := evalTextArg1(c, ctx)
 	if err != nil || null {
 		return nil, err
 	}
 	if ctx.Tuple == nil {
 		return nil, errors.New("text.search requires an active row")
 	}
-	needle := strings.ToLower(args[0])
+	needle := strings.ToLower(arg0)
 	for _, v := range ctx.Tuple.Values {
-		if s, ok := v.(string); ok && strings.Contains(strings.ToLower(s), needle) {
+		if s, ok := v.(string); ok && containsFold(s, needle) {
 			return true, nil
 		}
 	}

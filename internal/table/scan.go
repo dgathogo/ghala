@@ -160,22 +160,23 @@ func (s *sliceIterator) Close() error { return nil }
 // caller streaming rows past their transaction's end from reading a page
 // mid-mutation. A cursor is not safe for concurrent use.
 type Cursor struct {
-	tbl      *Table
-	ids      []page.ID
-	schema   encoding.RowSchema
-	idx      int
-	pageID   page.ID
-	slot     uint16
-	count    uint16
-	loaded   bool
-	lockHeld bool              // the caller already holds the table write lock
-	frame    *buffer.Frame     // pinned frame of the current page
-	sp       *page.SlottedPage // wrapped over the pinned frame's bytes
-	release  func()            // releases the scan's read lock; nil when lockHeld
-	released sync.Once
-	leafBuf  []any  // reused leaf-value slice for decodePayload (one per cursor)
-	rowBuf   []any  // reused logical-row slice for a non-composite table (one per cursor)
-	project  []bool // columns to decode; nil decodes every column
+	tbl         *Table
+	ids         []page.ID
+	schema      encoding.RowSchema
+	idx         int
+	pageID      page.ID
+	slot        uint16
+	count       uint16
+	loaded      bool
+	lockHeld    bool              // the caller already holds the table write lock
+	frame       *buffer.Frame     // pinned frame of the current page
+	sp          *page.SlottedPage // wrapped over the pinned frame's bytes
+	release     func()            // releases the scan's read lock; nil when lockHeld
+	released    sync.Once
+	leafBuf     []any  // reused leaf-value slice for decodePayload (one per cursor)
+	rowBuf      []any  // reused logical-row slice for a non-composite table (one per cursor)
+	overflowBuf []byte // reused reassembly buffer for overflow rows (one per cursor)
+	project     []bool // columns to decode; nil decodes every column
 
 	// Batch transport: ncols is the flattened physical column count, flat is the
 	// reusable backing array for a page's decoded rows, and batch wraps them.
@@ -302,14 +303,20 @@ func (c *Cursor) Next() (Row, error) {
 		// allocating a fresh slice per row. The buffer is borrowed: it is valid
 		// only until the next Next call.
 		if c.schema.ParentCount == 0 {
-			values, _, err := c.tbl.decodeLeavesProjected(c.rowBuf, payload, c.schema, c.project)
+			values, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
+				c.rowBuf, c.overflowBuf, payload, c.schema, c.project,
+			)
+			c.overflowBuf = overBuf
 			if err != nil {
 				return Row{}, err
 			}
 			c.rowBuf = values
 			return Row{RowID: rowID, Values: values}, nil
 		}
-		leafValues, parentNulls, err := c.tbl.decodeLeavesProjected(c.leafBuf, payload, c.schema, c.project)
+		leafValues, parentNulls, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
+			c.leafBuf, c.overflowBuf, payload, c.schema, c.project,
+		)
+		c.overflowBuf = overBuf
 		if err != nil {
 			return Row{}, err
 		}
@@ -400,7 +407,10 @@ func (c *Cursor) decodeBatch() error {
 		// consumer that appends to a borrowed row reallocates instead of silently
 		// writing into the next row's slot in the flat buffer.
 		row := c.flat[i*c.ncols : (i+1)*c.ncols : (i+1)*c.ncols]
-		values, _, err := c.tbl.decodeLeavesProjected(row, payload, c.schema, c.project)
+		values, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
+			row, c.overflowBuf, payload, c.schema, c.project,
+		)
+		c.overflowBuf = overBuf
 		if err != nil {
 			return err
 		}
@@ -709,11 +719,23 @@ func (t *Table) decodeLeavesProjected(
 	schema encoding.RowSchema,
 	project []bool,
 ) ([]any, []bool, error) {
-	full, err := t.loadPayload(payload)
+	values, parentNulls, _, err := t.decodeLeavesProjectedWithBuf(leafBuf, nil, payload, schema, project)
+	return values, parentNulls, err
+}
+
+func (t *Table) decodeLeavesProjectedWithBuf(
+	leafBuf []any,
+	overflowBuf []byte,
+	payload []byte,
+	schema encoding.RowSchema,
+	project []bool,
+) ([]any, []bool, []byte, error) {
+	full, nextBuf, err := t.loadPayloadInto(overflowBuf, payload)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nextBuf, err
 	}
-	return encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
+	values, parentNulls, err := encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
+	return values, parentNulls, nextBuf, err
 }
 
 // assembleRow maps decoded physical leaves back to logical columns, reassembling

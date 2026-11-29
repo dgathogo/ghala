@@ -28,6 +28,8 @@ type TextSearchOperator struct {
 	Columns []string
 	// Needle is the lowercased substring to match.
 	Needle string
+	// Project, when non-nil, selects the columns downstream operators read.
+	Project []bool
 	// Sessions, when set, is the query's read-session set; the operator resolves
 	// rows through its table's shared read session rather than locking per read.
 	Sessions *table.SessionSet
@@ -35,6 +37,8 @@ type TextSearchOperator struct {
 	bound    table.View
 
 	colIdx   []int
+	iter     table.RowIterator
+	tuple    Tuple
 	matching []*Tuple
 	cursor   int
 	// candidatesDecoded is the explain-analyze counter.
@@ -62,6 +66,10 @@ func NewTextSearchOperator(
 func (op *TextSearchOperator) Init(ctx context.Context) error {
 	if err := CheckContext(ctx); err != nil {
 		return err
+	}
+	if op.iter != nil {
+		_ = op.iter.Close()
+		op.iter = nil
 	}
 	op.matching = nil
 	op.cursor = 0
@@ -173,30 +181,27 @@ func (op *TextSearchOperator) columnCandidates(
 	return candidates, nil
 }
 
-// scanFallback walks the whole table, applying the same substring test. It is
-// the correctness path when no covering index can serve the needle.
+// scanFallback opens a streaming iterator over the table so Next filters rows
+// without materializing all matching tuples up front. It restricts decoding to
+// op.Project union op.colIdx when op.Project is known.
 func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
-	iter, err := op.bound.Scan()
+	if err := CheckContext(ctx); err != nil {
+		return err
+	}
+	var scanProj []bool
+	if op.Project != nil {
+		scanProj = slices.Clone(op.Project)
+		for _, ci := range op.colIdx {
+			if ci >= 0 && ci < len(scanProj) {
+				scanProj[ci] = true
+			}
+		}
+	}
+	iter, err := op.bound.ScanProjected(scanProj)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = iter.Close() }()
-	for {
-		if err := CheckContext(ctx); err != nil {
-			return err
-		}
-		row, rerr := iter.Next()
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
-		tup := &Tuple{RowID: row.RowID, Values: row.Values}
-		if op.verify(tup) {
-			op.matching = append(op.matching, tup.Clone())
-		}
-	}
+	op.iter = iter
 	return nil
 }
 
@@ -204,11 +209,15 @@ func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
 // case-insensitively. Only varchar columns decode to a Go string, so a
 // string-valued cell identifies a text column.
 func (op *TextSearchOperator) verify(tup *Tuple) bool {
+	return op.verifyValues(tup.Values)
+}
+
+func (op *TextSearchOperator) verifyValues(vals []any) bool {
 	for _, i := range op.colIdx {
-		if i < 0 || i >= len(tup.Values) {
+		if i < 0 || i >= len(vals) {
 			continue
 		}
-		if s, ok := tup.Values[i].(string); ok && strings.Contains(strings.ToLower(s), op.Needle) {
+		if s, ok := vals[i].(string); ok && containsFold(s, op.Needle) {
 			return true
 		}
 	}
@@ -234,6 +243,28 @@ func (op *TextSearchOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
+	if op.iter != nil {
+		for {
+			if err := CheckContext(ctx); err != nil {
+				return nil, err
+			}
+			row, rerr := op.iter.Next()
+			if errors.Is(rerr, io.EOF) {
+				_ = op.iter.Close()
+				op.iter = nil
+				return nil, io.EOF
+			}
+			if rerr != nil {
+				_ = op.iter.Close()
+				op.iter = nil
+				return nil, rerr
+			}
+			if op.verifyValues(row.Values) {
+				op.tuple = Tuple{RowID: row.RowID, Values: row.Values}
+				return &op.tuple, nil
+			}
+		}
+	}
 	if op.cursor >= len(op.matching) {
 		return nil, io.EOF
 	}
@@ -243,6 +274,13 @@ func (op *TextSearchOperator) Next(ctx context.Context) (*Tuple, error) {
 }
 
 func (op *TextSearchOperator) Close() error {
+	if op.iter != nil {
+		err := op.iter.Close()
+		op.iter = nil
+		op.matching = nil
+		op.bound = nil
+		return err
+	}
 	op.matching = nil
 	op.bound = nil
 	return nil

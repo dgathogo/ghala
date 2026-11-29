@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -96,5 +97,31 @@ func TestEvalTextFunctionsTypeError(t *testing.T) {
 	}}
 	if _, err := Eval(c, &EvalContext{}); err == nil {
 		t.Fatal("expected an error for a non-text argument")
+	}
+}
+
+func TestContainsFold_ASCIIAndUnicodeParity(t *testing.T) {
+	cases := []struct {
+		haystack string
+		needle   string
+	}{
+		{"Radio Jazz FM", "jazz"},
+		{"Radio Jazz FM", "JAZZ"},
+		{"Hello", ""},
+		{"short", "longer-needle"},
+		{"abc", "XYZ"},
+		{"Café Étude", "été"},
+		{"Café Étude", "ÉTUDE"},
+		{"Kelvin \u212a", "k"},
+		{"hello k", "\u212a"},
+	}
+	for _, tc := range cases {
+		want := strings.Contains(strings.ToLower(tc.haystack), strings.ToLower(tc.needle))
+		if got := containsFold(tc.haystack, strings.ToLower(tc.needle)); got != want {
+			t.Errorf("containsFold(%q, %q) = %v, want %v", tc.haystack, strings.ToLower(tc.needle), got, want)
+		}
+		if got := containsFoldAnyCase(tc.haystack, tc.needle); got != want {
+			t.Errorf("containsFoldAnyCase(%q, %q) = %v, want %v", tc.haystack, tc.needle, got, want)
+		}
 	}
 }

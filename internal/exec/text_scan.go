@@ -175,7 +175,7 @@ func (op *TextScanOperator) verify(tup *Tuple) bool {
 		return false
 	}
 	s, ok := val.(string)
-	return ok && strings.Contains(strings.ToLower(s), op.Needle)
+	return ok && containsFold(s, op.Needle)
 }
 
 // intersectRowIDs returns the RowIDs present in both sets.

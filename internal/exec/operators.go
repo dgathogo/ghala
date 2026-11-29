@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -418,6 +419,14 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	if limit <= 0 {
 		limit = DefaultOperatorRowLimit
 	}
+
+	const sortSlabRows = 256
+	var (
+		tupleSlab []Tuple
+		valSlab   []any
+		slabPos   int
+		slabCols  int
+	)
 	for {
 		if err := CheckContext(ctx); err != nil {
 			return err
@@ -432,7 +441,25 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		if len(op.tuples) >= limit {
 			return ErrOperatorMemoryLimit
 		}
-		op.tuples = append(op.tuples, tuple.Clone())
+		ncols := len(tuple.Values)
+		if ncols == 0 {
+			op.tuples = append(op.tuples, tuple.Clone())
+			continue
+		}
+		if tupleSlab == nil || slabPos == len(tupleSlab) || slabCols != ncols {
+			tupleSlab = make([]Tuple, sortSlabRows)
+			valSlab = make([]any, sortSlabRows*ncols)
+			slabPos = 0
+			slabCols = ncols
+		}
+		off := slabPos * ncols
+		vals := valSlab[off : off+ncols : off+ncols]
+		copy(vals, tuple.Values)
+		cloned := &tupleSlab[slabPos]
+		cloned.RowID = tuple.RowID
+		cloned.Values = vals
+		slabPos++
+		op.tuples = append(op.tuples, cloned)
 	}
 
 	if len(op.tuples) == 0 {
@@ -440,46 +467,120 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	}
 
 	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals
-	// instead of O(N log N)). Tuple i's keys occupy keys[i*nf:(i+1)*nf] of one
-	// flat backing array, so the transform allocates a single slice rather than
-	// one short slice per tuple.
+	// instead of O(N log N)), extracting direct column references without
+	// invoking Eval. Single- and two-key sorts store keys inline on sortedItem.
 	type sortedItem struct {
 		tuple *Tuple
-		keys  []any // view into the flat key array below
+		k0    any
+		k1    any
+		extra []any
 	}
 	nf := len(op.Fields)
-	keys := make([]any, len(op.tuples)*nf)
-	evalCtx := &EvalContext{Params: op.Params}
+	colIdx := make([]int, nf)
+	allDirect := true
+	for fIdx, sf := range op.Fields {
+		if ref, ok := sf.Expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 && ref.Index >= 0 {
+			colIdx[fIdx] = ref.Index
+		} else {
+			colIdx[fIdx] = -1
+			allDirect = false
+		}
+	}
+
+	var extraKeys []any
+	if nf > 2 {
+		extraKeys = make([]any, len(op.tuples)*(nf-2))
+	}
+	var evalCtx *EvalContext
+	if !allDirect {
+		evalCtx = &EvalContext{Params: op.Params}
+	}
 	items := make([]sortedItem, len(op.tuples))
 	for idx, tup := range op.tuples {
 		if err := CheckContext(ctx); err != nil {
 			return err
 		}
-		evalCtx.Tuple = tup
-		off := idx * nf
-		for fIdx, sf := range op.Fields {
-			val, err := Eval(sf.Expr, evalCtx)
-			if err != nil {
-				return err
-			}
-			keys[off+fIdx] = val
+		if evalCtx != nil {
+			evalCtx.Tuple = tup
 		}
-		items[idx] = sortedItem{tuple: tup, keys: keys[off : off+nf]}
+		item := sortedItem{tuple: tup}
+		for fIdx, sf := range op.Fields {
+			var val any
+			var err error
+			if ci := colIdx[fIdx]; ci >= 0 && ci < len(tup.Values) {
+				val = tup.Values[ci]
+			} else {
+				val, err = Eval(sf.Expr, evalCtx)
+				if err != nil {
+					return err
+				}
+			}
+			switch fIdx {
+			case 0:
+				item.k0 = val
+			case 1:
+				item.k1 = val
+			default:
+				if fIdx == 2 {
+					base := idx * (nf - 2)
+					item.extra = extraKeys[base : base+nf-2]
+				}
+				item.extra[fIdx-2] = val
+			}
+		}
+		items[idx] = item
 	}
 
-	sort.SliceStable(items, func(i, j int) bool {
-		for fIdx, sf := range op.Fields {
-			cmp := CompareValues(items[i].keys[fIdx], items[j].keys[fIdx])
-			if cmp == 0 {
-				continue
+	switch nf {
+	case 0:
+	case 1:
+		desc0 := op.Fields[0].Desc
+		slices.SortStableFunc(items, func(a, b sortedItem) int {
+			c := CompareValues(a.k0, b.k0)
+			if desc0 {
+				return -c
 			}
-			if sf.Desc {
-				return cmp > 0
+			return c
+		})
+	case 2:
+		desc0, desc1 := op.Fields[0].Desc, op.Fields[1].Desc
+		slices.SortStableFunc(items, func(a, b sortedItem) int {
+			if c := CompareValues(a.k0, b.k0); c != 0 {
+				if desc0 {
+					return -c
+				}
+				return c
 			}
-			return cmp < 0
-		}
-		return false
-	})
+			c := CompareValues(a.k1, b.k1)
+			if desc1 {
+				return -c
+			}
+			return c
+		})
+	default:
+		slices.SortStableFunc(items, func(a, b sortedItem) int {
+			for fIdx, sf := range op.Fields {
+				var av, bv any
+				switch fIdx {
+				case 0:
+					av, bv = a.k0, b.k0
+				case 1:
+					av, bv = a.k1, b.k1
+				default:
+					av, bv = a.extra[fIdx-2], b.extra[fIdx-2]
+				}
+				c := CompareValues(av, bv)
+				if c == 0 {
+					continue
+				}
+				if sf.Desc {
+					return -c
+				}
+				return c
+			}
+			return 0
+		})
+	}
 
 	for idx := range items {
 		op.tuples[idx] = items[idx].tuple

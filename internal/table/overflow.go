@@ -109,48 +109,81 @@ func (t *Table) linkOverflow(prev, next page.ID) error {
 // an overflow chain when the slot holds a v4 header. A corrupt or truncated
 // chain is rejected with encoding.ErrCorruptedRow rather than panicking.
 func (t *Table) loadPayload(slotPayload []byte) ([]byte, error) {
+	full, _, err := t.loadPayloadInto(nil, slotPayload)
+	return full, err
+}
+
+// loadPayloadInto is loadPayload reusing dst across overflow decodes so a scan
+// over many large rows allocates the reassembly buffer once. When slotPayload is
+// inline, it returns (slotPayload, dst, nil) without touching dst.
+func (t *Table) loadPayloadInto(dst, slotPayload []byte) ([]byte, []byte, error) {
 	if len(slotPayload) == 0 || slotPayload[0] != rowFormatV4Tag {
-		return slotPayload, nil
+		return slotPayload, dst, nil
 	}
 	if len(slotPayload) < overflowHeaderSize {
-		return nil, encoding.ErrCorruptedRow
+		return nil, dst, encoding.ErrCorruptedRow
 	}
 	total := int(binary.LittleEndian.Uint32(slotPayload[1:5]))
 	first := page.ID(binary.LittleEndian.Uint32(slotPayload[5:9]))
-	out := make([]byte, 0, total)
+	var out []byte
+	if cap(dst) >= total {
+		out = dst[:0]
+	} else {
+		out = make([]byte, 0, total)
+	}
 	cur := first
-	seen := make(map[page.ID]struct{})
+	var seenArr [8]page.ID
+	seenCount := 0
+	var seenMap map[page.ID]struct{}
 	for cur != 0 {
-		if _, dup := seen[cur]; dup {
-			return nil, encoding.ErrCorruptedRow
+		if seenMap != nil {
+			if _, dup := seenMap[cur]; dup {
+				return nil, out, encoding.ErrCorruptedRow
+			}
+			seenMap[cur] = struct{}{}
+		} else {
+			for i := range seenCount {
+				if seenArr[i] == cur {
+					return nil, out, encoding.ErrCorruptedRow
+				}
+			}
+			if seenCount < len(seenArr) {
+				seenArr[seenCount] = cur
+				seenCount++
+			} else {
+				seenMap = make(map[page.ID]struct{}, 16)
+				for _, prevID := range seenArr {
+					seenMap[prevID] = struct{}{}
+				}
+				seenMap[cur] = struct{}{}
+			}
 		}
-		seen[cur] = struct{}{}
 		f, err := t.pool.FetchPage(cur)
 		if err != nil {
-			return nil, err
+			return nil, out, err
 		}
 		sp, err := page.WrapSlottedPage(f.Data())
 		if err != nil {
 			_ = t.pool.UnpinPage(cur, false)
-			return nil, err
+			return nil, out, err
 		}
 		chunk, err := sp.Get(0)
 		if err != nil {
 			_ = t.pool.UnpinPage(cur, false)
-			return nil, err
+			return nil, out, err
 		}
 		out = append(out, chunk...)
 		next := sp.NextPageID()
 		_ = t.pool.UnpinPage(cur, false)
 		if len(out) > total {
-			return nil, encoding.ErrCorruptedRow
+			return nil, out, encoding.ErrCorruptedRow
 		}
 		cur = next
 	}
 	if len(out) != total {
-		return nil, encoding.ErrCorruptedRow
+		return nil, out, encoding.ErrCorruptedRow
 	}
-	return out, nil
+	return out, out, nil
 }
 
 // OverflowPageIDs returns a copy of the table's overflow page IDs.

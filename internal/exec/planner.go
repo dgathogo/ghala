@@ -54,7 +54,7 @@ func BuildPlanWithSessions(
 			return nil, err
 		}
 		view = v
-		projections = scanProjections(p, view.Schema())
+		projections = scanProjectionsWithMeta(p, view.Schema(), view.ColumnMeta())
 		scan := NewTableScanOperator(p.Source, view)
 		scan.Project = projections.base
 		scan.Sessions = sessions

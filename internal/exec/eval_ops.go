@@ -2,6 +2,7 @@ package exec
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -396,7 +397,7 @@ func evalBinary(op token.Type, left, right any) (any, error) {
 		if !lok || !rok {
 			return nil, fmt.Errorf("cannot apply '~' to %T and %T", left, right)
 		}
-		return strings.Contains(strings.ToLower(ls), strings.ToLower(rs)), nil
+		return containsFoldAnyCase(ls, rs), nil
 	default:
 		return nil, fmt.Errorf("unsupported binary operator %v", op)
 	}
@@ -586,6 +587,17 @@ func CompareValues(left, right any) int {
 	}
 	if right == nil {
 		return 1
+	}
+
+	switch l := left.(type) {
+	case int64:
+		if r, ok := right.(int64); ok {
+			return cmp.Compare(l, r)
+		}
+	case string:
+		if r, ok := right.(string); ok {
+			return strings.Compare(l, r)
+		}
 	}
 
 	// Try integer comparison

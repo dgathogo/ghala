@@ -282,6 +282,9 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 		if fid, ok := p.pageTable[id]; ok {
 			f := p.frames[fid]
 			if f.loading {
+				if f.loadDone == nil {
+					f.loadDone = make(chan struct{})
+				}
 				done := f.loadDone
 				p.mu.Unlock()
 				<-done
@@ -305,10 +308,9 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 			return nil, err
 		}
 		f := p.frames[fid]
-		done := make(chan struct{})
 		f.SetPageID(id)
 		f.loading = true
-		f.loadDone = done
+		f.loadDone = nil
 		f.Pin()
 		p.pageTable[id] = fid
 		p.mu.Unlock()
@@ -323,8 +325,10 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 
 		p.mu.Lock()
 		f.loading = false
-		f.loadDone = nil
-		close(done)
+		if f.loadDone != nil {
+			close(f.loadDone)
+			f.loadDone = nil
+		}
 		if readErr != nil {
 			delete(p.pageTable, id)
 			f.Reset()

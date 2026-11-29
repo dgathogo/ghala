@@ -54,14 +54,14 @@ func indexableConjunct(
 	project []bool,
 ) (Operator, int, bool) {
 	if call, ok := e.(*prql.Call); ok {
-		return indexableCall(source, call, view, params)
+		return indexableCall(source, call, view, params, project)
 	}
 	bin, ok := e.(*prql.Binary)
 	if !ok {
 		return nil, 0, false
 	}
 	if bin.Op == token.TokenOr {
-		return textSearchDisjunction(source, bin, view, params)
+		return textSearchDisjunction(source, bin, view, params, project)
 	}
 	ref, op, rhs, ok := extractIndexComparison(bin)
 	if !ok {
@@ -147,9 +147,15 @@ func textIndexConjunct(
 // indexableCall recognizes a `text.starts_with(prefix, col)` predicate whose
 // column is a plain text column with a single-column index, producing a text
 // prefix scan. The prefix must be a non-empty constant (or a bound parameter).
-func indexableCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
+func indexableCall(
+	source string,
+	call *prql.Call,
+	view table.View,
+	params []any,
+	project []bool,
+) (Operator, int, bool) {
 	if call.Func == "std.text.search" {
-		return textSearchCall(source, call, view, params)
+		return textSearchCall(source, call, view, params, project)
 	}
 	if call.Func != "std.text.starts_with" || len(call.Args) != 2 {
 		return nil, 0, false
@@ -186,7 +192,13 @@ func indexableCall(source string, call *prql.Call, view table.View, params []any
 // when any text column contains the needle. The planner resolves it through a
 // text index that covers every text column of the relation; otherwise the
 // operator scans. The needle must be a constant (or bound parameter).
-func textSearchCall(source string, call *prql.Call, view table.View, params []any) (Operator, int, bool) {
+func textSearchCall(
+	source string,
+	call *prql.Call,
+	view table.View,
+	params []any,
+	project []bool,
+) (Operator, int, bool) {
 	if len(call.Args) != 1 {
 		return nil, 0, false
 	}
@@ -200,6 +212,7 @@ func textSearchCall(source string, call *prql.Call, view table.View, params []an
 	}
 	cols := textColumnNames(view)
 	op := NewTextSearchOperator(source, coveringTextIndexFor(view, cols), cols, strings.ToLower(needle), view)
+	op.Project = project
 	return op, 1, true
 }
 
@@ -208,7 +221,13 @@ func textSearchCall(source string, call *prql.Call, view table.View, params []an
 // into one cross-column text search when a full-text index covers every column.
 // A disjunction with any other shape, a differing needle, or no covering index
 // is left to the filter's scan.
-func textSearchDisjunction(source string, e prql.Expr, view table.View, params []any) (Operator, int, bool) {
+func textSearchDisjunction(
+	source string,
+	e prql.Expr,
+	view table.View,
+	params []any,
+	project []bool,
+) (Operator, int, bool) {
 	disjuncts := flattenOr(e)
 	if len(disjuncts) < 2 {
 		return nil, 0, false
@@ -244,6 +263,7 @@ func textSearchDisjunction(source string, e prql.Expr, view table.View, params [
 		return nil, 0, false
 	}
 	op := NewTextSearchOperator(source, indexName, cols, needle, view)
+	op.Project = project
 	return op, 1, true
 }
 
@@ -484,6 +504,10 @@ func (pp planProjections) innerProjection(name string) []bool {
 // columns instead of eagerly marking inputs, so dead intermediate derivations
 // dropped by a downstream `select` prune away as well.
 func scanProjections(p *prql.Pipeline, schema []string) planProjections {
+	return scanProjectionsWithMeta(p, schema, nil)
+}
+
+func scanProjectionsWithMeta(p *prql.Pipeline, schema []string, metas []table.ColumnMeta) planProjections {
 	if p.Source == "" || len(schema) == 0 {
 		return planProjections{}
 	}
@@ -503,9 +527,21 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 			mark(d.source, d.index)
 		}
 	}
-	// A `text.search` call reads every text column of the relation implicitly,
-	// so the projection cannot account for its reads; fall back to a full scan.
+	// A `text.search` call reads every text column of the relation implicitly;
+	// mark all text columns when column metadata is known, else bail to a full scan.
 	bail := false
+	markTextCols := func() {
+		if len(metas) != len(schema) {
+			bail = true
+			return
+		}
+		cols := used[p.Source]
+		for i, m := range metas {
+			if m.TypeID == encoding.TypeVarchar {
+				cols[i] = true
+			}
+		}
+	}
 	// markExpr marks every relation column an expression depends on, resolving
 	// references transitively through the current frame.
 	markExpr := func(e prql.Expr) {
@@ -515,7 +551,7 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 			}
 		})
 		if containsTextSearch(e) {
-			bail = true
+			markTextCols()
 		}
 	}
 
@@ -542,12 +578,22 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 				if i < len(tr.Names) {
 					name = tr.Names[i]
 				}
-				next[i] = frameCol{name: name, deps: exprDeps(f, frame, &bail)}
+				var textBail bool
+				deps := exprDeps(f, frame, &textBail)
+				if textBail {
+					markTextCols()
+				}
+				next[i] = frameCol{name: name, deps: deps}
 			}
 			frame = next
 		case *prql.Derive:
 			for _, a := range tr.Assignments {
-				frame = bindFrame(frame, a.Name, exprDeps(a.Value, frame, &bail))
+				var textBail bool
+				deps := exprDeps(a.Value, frame, &textBail)
+				if textBail {
+					markTextCols()
+				}
+				frame = bindFrame(frame, a.Name, deps)
 			}
 		case *prql.Sort:
 			for _, f := range tr.Fields {
