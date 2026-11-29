@@ -1,6 +1,10 @@
 package exec
 
-import "math"
+import (
+	"math"
+
+	"github.com/dgathogo/zenithdb/internal/table"
+)
 
 // joinStrategy identifies a physical join strategy — the unit a cost comparison
 // selects between. The zero value is the nested loop, the universal fallback.
@@ -150,9 +154,44 @@ func chooseJoinStrategyForKeys(
 		return joinStrategyNested
 	}
 	matches := expectedInnerMatches(inner, keys)
-	return estimateJoinCostsWithMatches(
-		outerRows, innerRows, len(keys), hasIndex, matches,
-	).cheapest(hasHash, hasIndex, hasNested)
+	costs := estimateJoinCostsWithMatches(outerRows, innerRows, len(keys), hasIndex, matches)
+	if hasIndex && innerRows > 0 && isKeyCoveredJoin(inner, keys) {
+		k := float64(max(1, len(keys)))
+		costs.probe = float64(outerRows) * (math.Log2(float64(innerRows)) + max(1.0, matches)*k)
+	}
+	return costs.cheapest(hasHash, hasIndex, hasNested)
+}
+
+// isKeyCoveredJoin reports whether an equality index probe on inner can be
+// served directly from the index keys without fetching heap rows.
+func isKeyCoveredJoin(inner Operator, keys []joinKey) bool {
+	scan, ok := inner.(*TableScanOperator)
+	if !ok || scan.table == nil {
+		return false
+	}
+	if _, isOverlay := scan.table.(table.IndexOverlay); isOverlay {
+		return false
+	}
+	name, _, ok := matchCompositeIndex(scan.table, keys)
+	if !ok {
+		return false
+	}
+	idxMeta, found := findIndex(scan.table, name)
+	if !found {
+		return false
+	}
+	schema := scan.table.Schema()
+	if !projectionIndexCovered(scan.Project, idxMeta.Columns, schema) {
+		return false
+	}
+	metas := scan.table.ColumnMeta()
+	for _, colName := range idxMeta.Columns {
+		pos := indexOfColumn(schema, colName)
+		if pos < 0 || pos >= len(metas) || !keyCoveredValueSafeType(metas[pos].TypeID) {
+			return false
+		}
+	}
+	return true
 }
 
 // expectedInnerMatches estimates how many inner rows match one outer key value,

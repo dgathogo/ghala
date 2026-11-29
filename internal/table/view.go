@@ -39,6 +39,10 @@ type View interface {
 	// concurrent writer's index maintenance (IndexTree is read at execution,
 	// under the read gate, and takes no lock of its own).
 	DistinctKeys(name string) (int, bool)
+	// CountRange returns the number of indexed entries matching [lo, hi]
+	// (inclusivity per inclLo/inclHi), or ok=false when the index has no live
+	// tree. It takes the table's read lock, matching DistinctKeys.
+	CountRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool)
 
 	// Scan returns an iterator over the table's rows in physical order.
 	Scan() (RowIterator, error)

@@ -224,7 +224,7 @@ func BuildPlanWithSessions(
 			// left-deep order exists. The reordered tree projects its frame back to
 			// the written column order, so the transforms after the run are
 			// unaffected; the run's transforms are marked consumed.
-			if t.Relation == nil && isInnerJoinSide(t.Side) {
+			if isInnerJoinSide(t.Side) {
 				reordered, runLen, ok, err := reorderInnerJoinRun(
 					currentOp, p.Transforms[idx:], provider, projections, sessions, params,
 				)

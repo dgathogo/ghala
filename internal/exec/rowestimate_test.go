@@ -125,10 +125,22 @@ func TestEstimateFilterRows(t *testing.T) {
 			10,
 		},
 		{
-			"range on an indexed column is a fixed fraction",
+			"range on an indexed column uses exact range count",
 			100, 10, "nonunique",
 			ltLit(0, "k", int64(5)),
-			34, // ceil(100/3)
+			50,
+		},
+		{
+			"selective range on an indexed column uses exact range count",
+			100, 10, "nonunique",
+			&prql.Binary{Op: token.TokenGt, Left: colRef(0, "k"), Right: &prql.Literal{Value: int64(8)}},
+			10,
+		},
+		{
+			"parameterized range falls back to default fraction",
+			100, 10, "nonunique",
+			&prql.Binary{Op: token.TokenGt, Left: colRef(0, "k"), Right: &prql.Param{Index: 0}},
+			34,
 		},
 		{
 			"equality on an unindexed column keeps the bound",
@@ -309,12 +321,48 @@ func TestEstimateIndexScanRows(t *testing.T) {
 		}
 	})
 
-	t.Run("range applies default range selectivity", func(t *testing.T) {
+	t.Run("range uses exact range count", func(t *testing.T) {
 		tbl := filterFixture(t, 100, 10, "nonunique")
 		op := NewIndexScanOperator("t", "idx_k", colRef(0, "k"), token.TokenGt, int64(3), tbl)
 		got, ok := estimateRows(op)
-		if !ok || got != 34 {
-			t.Fatalf("estimateRows(range IndexScan) = (%d, %v), want (34, true)", got, ok)
+		if !ok || got != 60 {
+			t.Fatalf("estimateRows(range IndexScan) = (%d, %v), want (60, true)", got, ok)
+		}
+	})
+
+	t.Run("grouped single-column aggregate bounds by distinct keys", func(t *testing.T) {
+		tbl := filterFixture(t, 100, 10, "nonunique")
+		agg, err := NewHashAggregateOperator(
+			NewTableScanOperator("t", tbl),
+			[]prql.Assignment{{Name: "k", Value: colRef(0, "k")}},
+			[]prql.Assignment{{Name: "n", Value: &prql.Call{Func: "std.count"}}},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("NewHashAggregateOperator: %v", err)
+		}
+		got, ok := estimateRows(agg)
+		if !ok || got != 10 {
+			t.Fatalf("estimateRows(grouped aggregate) = (%d, %v), want (10, true)", got, ok)
+		}
+	})
+
+	t.Run("range index join uses range estimate instead of hash equality divisor", func(t *testing.T) {
+		a := filterFixture(t, 2, 2, "nonunique")
+		b := filterFixture(t, 90, 10, "nonunique")
+		ij, err := NewRangeIndexJoinOperator(
+			NewTableScanOperator("a", a),
+			NewTableScanOperator("b", b),
+			"b", "idx_k",
+			joinKey{outerIdx: 0, innerIdx: 0, outerType: prql.TypeInt, innerType: prql.TypeInt},
+			token.TokenLt, nil, "inner", nil,
+		)
+		if err != nil {
+			t.Fatalf("NewRangeIndexJoinOperator: %v", err)
+		}
+		got, ok := estimateRows(ij)
+		if !ok || got != 60 {
+			t.Fatalf("estimateRows(range IndexJoin) = (%d, %v), want (60, true)", got, ok)
 		}
 	})
 }

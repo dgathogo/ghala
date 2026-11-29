@@ -135,3 +135,34 @@ func TestWorkspaceView_DistinctKeys(t *testing.T) {
 		t.Errorf("session-bound workspaceView.DistinctKeys = %d ok=%v, want 2 true", got, ok)
 	}
 }
+
+func TestTable_CountRange(t *testing.T) {
+	tbl := newDistinctTable(t)
+	if _, ok := tbl.CountRange("missing", nil, nil, true, true); ok {
+		t.Fatal("CountRange on missing index reported ok=true")
+	}
+	rows := [][]any{{int64(1)}, {int64(1)}, {int64(2)}, {int64(5)}, {int64(9)}}
+	if _, _, _, err := tbl.InsertRows(rows, nil); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	lo, _, err := index.EncodeIndexKey(tbl.ColumnMeta()[0].KeyMeta(), int64(2))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got, ok := tbl.CountRange("idx_k", lo, nil, true, false); !ok || got != 3 {
+		t.Fatalf("Table.CountRange = (%d, %v), want (3, true)", got, ok)
+	}
+	set := NewSessionSet()
+	defer set.Close()
+	if got, ok := set.Bind(tbl).CountRange("idx_k", lo, nil, false, false); !ok || got != 2 {
+		t.Fatalf("sessionView.CountRange = (%d, %v), want (2, true)", got, ok)
+	}
+	ws := NewWorkspace(nil)
+	wv := ws.ViewFor("t", tbl)
+	if got, ok := wv.CountRange("idx_k", lo, nil, true, false); !ok || got != 3 {
+		t.Fatalf("workspaceView.CountRange = (%d, %v), want (3, true)", got, ok)
+	}
+	if got, ok := set.Bind(wv).CountRange("idx_k", lo, nil, false, false); !ok || got != 2 {
+		t.Fatalf("session workspaceView.CountRange = (%d, %v), want (2, true)", got, ok)
+	}
+}

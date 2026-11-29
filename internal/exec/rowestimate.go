@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -89,8 +90,18 @@ func estimateRows(op Operator) (int, bool) {
 		if len(o.Keys) == 0 {
 			return 1, true
 		}
-		// At most one output row per input row.
-		return estimateRows(o.Child)
+		rows, ok := estimateRows(o.Child)
+		if !ok {
+			return 0, false
+		}
+		if len(o.Keys) == 1 {
+			if ref, isRef := o.Keys[0].Value.(*prql.ColumnRef); isRef && len(ref.Path) == 0 {
+				if d, dok := columnDistinct(o.Child, ref.Index); dok && d > 0 {
+					return min(rows, d), true
+				}
+			}
+		}
+		return rows, true
 	case *SetOpOperator:
 		return estimateRows(o.Left)
 	case *AppendOperator:
@@ -102,6 +113,18 @@ func estimateRows(op Operator) (int, bool) {
 	case *NestedLoopJoinOperator:
 		return estimateJoinRows(o.Outer, o.Inner, nil)
 	case *IndexJoinOperator:
+		if o.rangeKey != nil {
+			outerRows, outerOK := estimateRows(o.Outer)
+			innerRows, innerOK := estimateRows(o.Inner)
+			if !outerOK || !innerOK {
+				return 0, false
+			}
+			product := cappedMul(outerRows, innerRows)
+			if product == 0 {
+				return 0, true
+			}
+			return max(1, int(math.Ceil(float64(product)*defaultRangeSelectivity))), true
+		}
 		return estimateJoinRows(o.Outer, o.Inner, o.keys)
 	default:
 		return 0, false
@@ -152,12 +175,74 @@ func applyConjunct(rows int, c prql.Expr, view table.View) int {
 	}
 	if idx, ok := rangeColumn(c); ok {
 		if col, ok := frameColumn(view, idx); ok {
-			if _, ok := leadingColumnIndex(view, col); ok {
+			if idxMeta, ok := leadingColumnIndex(view, col); ok {
+				if op, litVal, isLit := rangeLiteral(c); isLit && idx < len(view.ColumnMeta()) {
+					if key, usable := indexKeyForTarget(view.ColumnMeta()[idx], litVal); usable {
+						lo, hi, inclLo, inclHi := indexRangeBounds(op, key, len(idxMeta.Columns) > 1)
+						if n, nok := view.CountRange(idxMeta.Name, lo, hi, inclLo, inclHi); nok {
+							return min(rows, max(1, n))
+						}
+					}
+				}
 				return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity)))
 			}
 		}
 	}
 	return rows
+}
+
+// rangeLiteral extracts (op, literalValue, true) from a `col <op> literal` or
+// flipped `literal <op> col` comparison where the constant side is an already-
+// bound Literal (parameters stay on defaultRangeSelectivity).
+func rangeLiteral(e prql.Expr) (token.Type, any, bool) {
+	bin, ok := e.(*prql.Binary)
+	if !ok || !isRangeOp(bin.Op) {
+		return 0, nil, false
+	}
+	if ref, isRef := bin.Left.(*prql.ColumnRef); isRef && len(ref.Path) == 0 {
+		if lit, isLit := bin.Right.(*prql.Literal); isLit {
+			return bin.Op, lit.Value, true
+		}
+	}
+	if ref, isRef := bin.Right.(*prql.ColumnRef); isRef && len(ref.Path) == 0 {
+		if lit, isLit := bin.Left.(*prql.Literal); isLit {
+			return flipRangeOp(bin.Op), lit.Value, true
+		}
+	}
+	return 0, nil, false
+}
+
+// indexRangeBounds computes encoded tree bounds matching IndexScanOperator.probeBounds.
+func indexRangeBounds(op token.Type, key []byte, composite bool) (lo, hi []byte, inclLo, inclHi bool) {
+	if composite {
+		cLo, cHi := index.CompositePrefixBounds(key)
+		switch op {
+		case token.TokenEq:
+			return cLo, cHi, true, false
+		case token.TokenGt:
+			return cHi, nil, true, false
+		case token.TokenGte:
+			return cLo, nil, true, false
+		case token.TokenLt:
+			return nil, cLo, false, false
+		case token.TokenLte:
+			return nil, cHi, false, false
+		}
+		return nil, nil, false, false
+	}
+	switch op {
+	case token.TokenEq:
+		return key, key, true, true
+	case token.TokenGt:
+		return key, nil, false, false
+	case token.TokenGte:
+		return key, nil, true, false
+	case token.TokenLt:
+		return nil, key, false, false
+	case token.TokenLte:
+		return nil, key, false, true
+	}
+	return nil, nil, false, false
 }
 
 // frameColumn returns the table column name at frame index idx, or ok=false
@@ -281,6 +366,18 @@ func estimateIndexScanRows(o *IndexScanOperator) (int, bool) {
 	idxMeta, found := findIndex(o.table, o.IndexName)
 	if !found {
 		return rows, true
+	}
+	if o.TargetVal != nil && o.Ref != nil && len(o.Ref.Path) == 0 &&
+		(isRangeOp(o.Op) || (o.Op == token.TokenEq && (len(idxMeta.Columns) > 1 || !idxMeta.KeyUnique(o.table.ColumnMeta())))) {
+		metas := o.table.ColumnMeta()
+		if o.Ref.Index >= 0 && o.Ref.Index < len(metas) {
+			if key, usable := indexKeyForTarget(metas[o.Ref.Index], o.TargetVal); usable {
+				lo, hi, inclLo, inclHi := indexRangeBounds(o.Op, key, len(idxMeta.Columns) > 1)
+				if n, ok := o.table.CountRange(idxMeta.Name, lo, hi, inclLo, inclHi); ok {
+					return max(1, n), true
+				}
+			}
+		}
 	}
 	if o.Op == token.TokenEq {
 		if len(idxMeta.Columns) == 1 {

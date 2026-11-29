@@ -288,6 +288,23 @@ func (t *Table) DistinctKeys(name string) (int, bool) {
 	return tree.DistinctKeys()
 }
 
+// CountRange returns the number of entries in the named index's tree lying
+// within [lo, hi], or ok=false when the index has no live tree. It takes the
+// table's read lock so plan-time estimates see a stable tree.
+func (t *Table) CountRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool) {
+	t.ReadLock()
+	defer t.ReadUnlock()
+	tree := t.indexTrees[name]
+	if tree == nil {
+		return 0, false
+	}
+	n, err := tree.CountRange(lo, hi, inclLo, inclHi)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
 // RegisterIndex installs an index's metadata and live tree on the table,
 // replacing any prior registration under the same name. A nil tree registers
 // the index as declared-but-not-loaded (tree lookups then fall back to scans).

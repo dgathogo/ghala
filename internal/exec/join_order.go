@@ -26,6 +26,7 @@ type joinRunNode struct {
 	op     Operator
 	rows   int
 	offset int // offset of the node's columns in the written frame
+	prefix string
 }
 
 // joinRun is a maximal chain of consecutive inner joins the planner may reorder.
@@ -54,7 +55,7 @@ func reorderInnerJoinRun(
 	sessions *table.SessionSet,
 	params []any,
 ) (Operator, int, bool, error) {
-	run, err := collectInnerJoinRun(currentOp, rest, provider, projections, sessions)
+	run, err := collectInnerJoinRun(currentOp, rest, provider, projections, sessions, params)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -82,11 +83,12 @@ func collectInnerJoinRun(
 	provider table.Provider,
 	projections planProjections,
 	sessions *table.SessionSet,
+	params []any,
 ) (*joinRun, error) {
 	var joins []*prql.Join
 	for _, t := range rest {
 		j, ok := t.(*prql.Join)
-		if !ok || j.On == nil || j.Relation != nil || !isInnerJoinSide(j.Side) {
+		if !ok || j.On == nil || !isInnerJoinSide(j.Side) {
 			break
 		}
 		joins = append(joins, j)
@@ -107,28 +109,63 @@ func collectInnerJoinRun(
 	if !ok {
 		return nil, nil
 	}
+	var srcPrefix string
+	if srcScan, ok := currentOp.(*TableScanOperator); ok {
+		srcPrefix = srcScan.TableName
+	}
 	nodes := make([]joinRunNode, len(joins)+1)
 	nodes[0] = joinRunNode{
 		width:  len(currentOp.Schema()),
 		schema: currentOp.Schema(),
 		op:     currentOp,
 		rows:   rows,
+		prefix: srcPrefix,
 	}
 	offset := nodes[0].width
 	for i, j := range joins {
-		view, err := provider.GetTable(j.Table)
-		if err != nil {
-			return nil, err
+		prefix := j.Table
+		if j.Alias != "" {
+			prefix = j.Alias
 		}
-		scan := NewTableScanOperator(j.Table, view)
-		scan.Project = projections.innerProjection(j.Table)
-		scan.Sessions = sessions
-		nodes[i+1] = joinRunNode{
-			width:  len(j.Columns),
-			schema: joinFrameNames(j),
-			op:     scan,
-			rows:   view.RowCount(),
-			offset: offset,
+		if j.Relation != nil {
+			subOp, err := BuildPlanWithSessions(j.Relation, provider, params, sessions)
+			if err != nil {
+				return nil, err
+			}
+			subRows, ok := estimateRows(subOp)
+			if !ok {
+				return nil, nil
+			}
+			width := len(j.Columns)
+			schema := joinFrameNames(j)
+			if width == 0 {
+				schema = subOp.Schema()
+				width = len(schema)
+			}
+			nodes[i+1] = joinRunNode{
+				width:  width,
+				schema: schema,
+				op:     subOp,
+				rows:   subRows,
+				offset: offset,
+				prefix: prefix,
+			}
+		} else {
+			view, err := provider.GetTable(j.Table)
+			if err != nil {
+				return nil, err
+			}
+			scan := NewTableScanOperator(j.Table, view)
+			scan.Project = projections.innerProjection(j.Table)
+			scan.Sessions = sessions
+			nodes[i+1] = joinRunNode{
+				width:  len(j.Columns),
+				schema: joinFrameNames(j),
+				op:     scan,
+				rows:   view.RowCount(),
+				offset: offset,
+				prefix: prefix,
+			}
 		}
 		offset += nodes[i+1].width
 	}
@@ -142,6 +179,9 @@ func collectInnerJoinRun(
 func (jr *joinRun) chooseOrder() ([]int, bool) {
 	n := len(jr.nodes)
 	_, srcIsScan := jr.nodes[0].op.(*TableScanOperator)
+	if n == 2 && srcIsScan && jr.nodes[1].rows < jr.nodes[0].rows && jr.twoWayFlipUsesIndexJoin() {
+		return []int{1, 0}, true
+	}
 	maxStart := 1
 	if srcIsScan {
 		maxStart = n
@@ -243,6 +283,43 @@ func (jr *joinRun) chooseOrder() ([]int, bool) {
 		return nil, false
 	}
 	return bestOrder, true
+}
+
+// twoWayFlipUsesIndexJoin reports whether flipping a 2-relation inner join
+// turns it into an IndexJoin on node 0 while the written order does not already
+// probe an index on node 1.
+func (jr *joinRun) twoWayFlipUsesIndexJoin() bool {
+	if len(jr.nodes) != 2 || len(jr.joins) != 1 {
+		return false
+	}
+	w0, w1 := jr.nodes[0].width, jr.nodes[1].width
+	flippedCond := remapExpr(jr.joins[0].On, func(idx int) int {
+		node, local, ok := jr.locate(idx)
+		if !ok {
+			return idx
+		}
+		if node == 0 {
+			return w1 + local
+		}
+		return local
+	})
+	keys, _, ok := equiJoinKeys(flippedCond, w1, w0)
+	if !ok {
+		return false
+	}
+	if _, idxOK := indexJoinCandidate(jr.nodes[0].op, keys, "inner"); !idxOK {
+		return false
+	}
+	if chooseJoinStrategyForKeys(jr.nodes[1].op, jr.nodes[0].op, keys, true, true, false) != joinStrategyIndex {
+		return false
+	}
+	if wKeys, _, wOK := equiJoinKeys(jr.joins[0].On, w0, w1); wOK {
+		if _, wIdxOK := indexJoinCandidate(jr.nodes[1].op, wKeys, "inner"); wIdxOK &&
+			chooseJoinStrategyForKeys(jr.nodes[0].op, jr.nodes[1].op, wKeys, true, true, false) == joinStrategyIndex {
+			return false
+		}
+	}
+	return true
 }
 
 func (jr *joinRun) stepRowsForJoins(treeRows, r int, placed map[int]bool, joinIdxs []int) int {
@@ -408,18 +485,8 @@ func (jr *joinRun) build(order []int, params []any) (Operator, error) {
 	applied := make([]bool, len(jr.joins))
 	for p := 1; p < n; p++ {
 		r := order[p]
-		scan, ok := jr.nodes[r].op.(*TableScanOperator)
-		if !ok {
-			return nil, fmt.Errorf("join run node %d is not a scan", r)
-		}
-		prefix := scan.TableName
-		if r > 0 {
-			j := jr.joins[r-1]
-			prefix = j.Table
-			if j.Alias != "" {
-				prefix = j.Alias
-			}
-		}
+		innerOp := jr.nodes[r].op
+		prefix := jr.nodes[r].prefix
 		// Combine all unapplied join conditions whose referenced nodes are now
 		// satisfied by placed ∪ {r}.
 		var cond prql.Expr
@@ -444,7 +511,7 @@ func (jr *joinRun) build(order []int, params []any) (Operator, error) {
 				cond = &prql.Binary{Op: token.TokenAnd, Left: cond, Right: remapped, Type: prql.TypeBool}
 			}
 		}
-		joinOp, err := buildJoinOperator(tree, scan, prefix, cond, "inner", params)
+		joinOp, err := buildJoinOperator(tree, innerOp, prefix, cond, "inner", params)
 		if err != nil {
 			return nil, err
 		}

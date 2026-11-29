@@ -188,3 +188,83 @@ func TestLookupOrdered_AscDescLimitAndTies(t *testing.T) {
 		t.Fatalf("composite ties len = %d, want 8", len(compTies))
 	}
 }
+
+func TestTree_CountRange(t *testing.T) {
+	// Empty tree.
+	var emptyID uint32 = 4250
+	empty := newTestIndexTree(t, &emptyID)
+	if got, err := empty.CountRange(nil, nil, true, true); err != nil || got != 0 {
+		t.Fatalf("empty CountRange = (%d, %v), want (0, nil)", got, err)
+	}
+
+	// Single-leaf tree with duplicate keys.
+	var singleID uint32 = 4260
+	single := newTestIndexTree(t, &singleID)
+	meta := KeyMeta{Name: "k", TypeID: encoding.TypeInt}
+	keyFor := func(v int64) []byte {
+		k, _, err := EncodeIndexKey(meta, v)
+		if err != nil {
+			t.Fatalf("encode %d: %v", v, err)
+		}
+		return k
+	}
+	for i := range int64(30) {
+		if err := single.Insert(keyFor(i/3), page.RowID(i+1)); err != nil {
+			t.Fatalf("single insert: %v", err)
+		}
+	}
+	assertCountMatchesLookup(t, single, keyFor)
+
+	// Multi-leaf tree with duplicates and empty hole pages after deletes.
+	var multiID uint32 = 4300
+	multi := newTestIndexTree(t, &multiID)
+	for i := range int64(2000) {
+		if err := multi.Insert(keyFor(i/5), page.RowID(i+1)); err != nil {
+			t.Fatalf("multi insert %d: %v", i, err)
+		}
+	}
+	for del := int64(100); del < 140; del++ {
+		k := keyFor(del)
+		for range 5 {
+			_ = multi.Delete(k)
+		}
+	}
+	assertCountMatchesLookup(t, multi, keyFor)
+}
+
+func assertCountMatchesLookup(t *testing.T, tree *Tree, keyFor func(int64) []byte) {
+	t.Helper()
+	cases := []struct {
+		name           string
+		lo, hi         []byte
+		inclLo, inclHi bool
+	}{
+		{"all", nil, nil, false, false},
+		{"open lo incl", nil, keyFor(5), false, true},
+		{"open lo excl", nil, keyFor(5), false, false},
+		{"open hi incl", keyFor(350), nil, true, false},
+		{"open hi excl", keyFor(350), nil, false, false},
+		{"bounded both incl", keyFor(2), keyFor(120), true, true},
+		{"bounded both excl", keyFor(2), keyFor(120), false, false},
+		{"bounded lo incl hi excl", keyFor(99), keyFor(141), true, false},
+		{"exact duplicate key", keyFor(7), keyFor(7), true, true},
+		{"exact deleted key", keyFor(110), keyFor(110), true, true},
+		{"inverted", keyFor(10), keyFor(5), true, true},
+		{"equal excl", keyFor(5), keyFor(5), true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := tree.LookupRange(tc.lo, tc.hi, tc.inclLo, tc.inclHi)
+			if err != nil {
+				t.Fatalf("LookupRange: %v", err)
+			}
+			got, err := tree.CountRange(tc.lo, tc.hi, tc.inclLo, tc.inclHi)
+			if err != nil {
+				t.Fatalf("CountRange: %v", err)
+			}
+			if got != len(want) {
+				t.Fatalf("CountRange = %d, want %d", got, len(want))
+			}
+		})
+	}
+}

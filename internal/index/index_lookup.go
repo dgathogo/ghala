@@ -36,16 +36,14 @@ func (t *Tree) lookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 	return t.lookupRangeInto(nil, lo, hi, inclLo, inclHi)
 }
 
-// lookupRangeInto is lookupRange appending to dst, so a caller that probes the
-// same index repeatedly reuses one slice instead of allocating per probe.
-func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
-	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
-	start := 0
-	descended := false
+// lookupStartPage locates the first leaf page that can contain keys matching
+// (lo, inclLo), stepping back over predecessor leaves when duplicates or split
+// boundaries allow earlier pages to contribute.
+func (t *Tree) lookupStartPage(lo []byte, inclLo bool) (start int, descended bool, err error) {
 	if lo != nil && len(t.parents) > 0 {
 		idx, err := t.descendLeaf(lo)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		start = idx
 		descended = true
@@ -65,7 +63,7 @@ func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi b
 		}
 		lastKey, _, err := prev.GetLeaf(prev.Count() - 1)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		contributes := bytes.Compare(lastKey, lo) >= 0 && (inclLo || bytes.Compare(lastKey, lo) > 0)
 		if descended {
@@ -76,6 +74,17 @@ func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi b
 			break
 		}
 		start--
+	}
+	return start, descended, nil
+}
+
+// lookupRangeInto is lookupRange appending to dst, so a caller that probes the
+// same index repeatedly reuses one slice instead of allocating per probe.
+func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
+	start, descended, err := t.lookupStartPage(lo, inclLo)
+	if err != nil {
+		return nil, err
 	}
 
 	// With an open upper bound the walk covers every page from start to the end,
@@ -167,36 +176,9 @@ func (t *Tree) LookupRangeEntriesInto(
 	inclLo, inclHi bool,
 ) ([]KeyEntry, error) {
 	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
-	start := 0
-	descended := false
-	if lo != nil && len(t.parents) > 0 {
-		idx, err := t.descendLeaf(lo)
-		if err != nil {
-			return nil, err
-		}
-		start = idx
-		descended = true
-	}
-
-	for start > 0 && lo != nil {
-		prev := t.pages[start-1].bp
-		if prev.Count() == 0 {
-			start--
-			continue
-		}
-		lastKey, _, err := prev.GetLeaf(prev.Count() - 1)
-		if err != nil {
-			return nil, err
-		}
-		contributes := bytes.Compare(lastKey, lo) >= 0 && (inclLo || bytes.Compare(lastKey, lo) > 0)
-		if descended {
-			if !contributes {
-				break
-			}
-		} else if !bytes.Equal(lastKey, lo) {
-			break
-		}
-		start--
+	start, descended, err := t.lookupStartPage(lo, inclLo)
+	if err != nil {
+		return nil, err
 	}
 
 	out := dst[:0]
@@ -253,6 +235,109 @@ func (t *Tree) LookupRangeEntriesInto(
 		}
 	}
 	return out, nil
+}
+
+// CountRange returns the number of entries whose key lies between lo and hi,
+// bounds inclusive per the flags, in O(log N + boundary search) time without
+// materializing RowIDs. A nil bound is open on that side.
+func (t *Tree) CountRange(lo, hi []byte, inclLo, inclHi bool) (int, error) {
+	if len(t.pages) == 0 {
+		return 0, nil
+	}
+	if lo != nil && hi != nil {
+		cmp := bytes.Compare(lo, hi)
+		if cmp > 0 || (cmp == 0 && (!inclLo || !inclHi)) {
+			return 0, nil
+		}
+	}
+	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
+	start, descended, err := t.lookupStartPage(lo, inclLo)
+	if err != nil {
+		return 0, err
+	}
+
+	total := 0
+	for i := start; i < len(t.pages); i++ {
+		p := t.pages[i].bp
+		cnt := int(p.Count())
+		if cnt == 0 {
+			continue
+		}
+		firstKey, _, err := p.GetLeaf(0)
+		if err != nil {
+			return 0, err
+		}
+		if hi != nil {
+			cmp := bytes.Compare(firstKey, hi)
+			if cmp > 0 || (!inclHi && cmp == 0) {
+				break
+			}
+		}
+		lastKey, _, err := p.GetLeaf(uint16(cnt - 1))
+		if err != nil {
+			return 0, err
+		}
+		loInside := lo == nil
+		if !loInside {
+			cmp := bytes.Compare(firstKey, lo)
+			loInside = cmp > 0 || (inclLo && cmp == 0)
+		}
+		hiInside := hi == nil
+		if !hiInside {
+			cmp := bytes.Compare(lastKey, hi)
+			hiInside = cmp < 0 || (inclHi && cmp == 0)
+		}
+		if loInside && hiInside {
+			total += cnt
+			if descended && exact && bytes.Compare(lastKey, hi) < 0 {
+				break
+			}
+			continue
+		}
+
+		lo0 := 0
+		if !loInside {
+			hiSearch := cnt
+			for lo0 < hiSearch {
+				mid := int(uint(lo0+hiSearch) >> 1)
+				k, _, kerr := p.GetLeaf(uint16(mid))
+				if kerr != nil {
+					return 0, kerr
+				}
+				cmp := bytes.Compare(k, lo)
+				if cmp < 0 || (!inclLo && cmp == 0) {
+					lo0 = mid + 1
+				} else {
+					hiSearch = mid
+				}
+			}
+		}
+		hi0 := cnt
+		if !hiInside {
+			l, r := lo0, cnt
+			for l < r {
+				mid := int(uint(l+r) >> 1)
+				k, _, kerr := p.GetLeaf(uint16(mid))
+				if kerr != nil {
+					return 0, kerr
+				}
+				cmp := bytes.Compare(k, hi)
+				if cmp < 0 || (inclHi && cmp == 0) {
+					l = mid + 1
+				} else {
+					r = mid
+				}
+			}
+			hi0 = l
+		}
+		if hi0 > lo0 {
+			total += hi0 - lo0
+		}
+		if !hiInside || (descended && exact && bytes.Compare(lastKey, hi) < 0) {
+			break
+		}
+	}
+	return total, nil
 }
 
 // walkLeavesOrdered traverses every leaf entry in ascending (desc=false) or

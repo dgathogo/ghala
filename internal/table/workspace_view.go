@@ -45,6 +45,12 @@ func (w *workspaceView) DistinctKeys(name string) (int, bool) {
 	return w.tw.base.DistinctKeys(name)
 }
 
+// CountRange returns the number of committed index entries in [lo, hi],
+// read through the base table's read lock.
+func (w *workspaceView) CountRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool) {
+	return w.tw.base.CountRange(name, lo, hi, inclLo, inclHi)
+}
+
 // Scan returns an iterator over the merged committed + staged rows: committed
 // rows in physical order (with staged patches applied, staged deletes
 // removed), then staged inserts in stage order.

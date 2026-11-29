@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
+	"github.com/dgathogo/zenithdb/internal/typemap"
 )
 
 // newJoinOrderCatalog builds a users/orders/items triple for the join-order
@@ -193,5 +195,77 @@ func TestJoinOrderRespectsConditionDependencies(t *testing.T) {
 	)
 	if got := joinOrderTables(flipped); slices.Equal(got, []string{"orders", "items"}) {
 		t.Fatalf("expected driving-leaf flip to improve on written order [orders items], got %v", got)
+	}
+}
+
+func TestJoinOrderFlipSubqueryToIndexJoin(t *testing.T) {
+	const n = 1000
+	bigA := make([][]any, n)
+	bigB := make([][]any, n)
+	for i := range n {
+		bigA[i] = []any{int64(i), int64(i)}
+		bigB[i] = []any{int64(i), int64(i % 10)}
+	}
+	tblA := newSeededTable(t,
+		[]string{"id", "score"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "score", TypeID: encoding.TypeInt},
+		},
+		bigA,
+	)
+	registerIndex(t, tblA, 1, "idx_a_score")
+
+	tblB := newSeededTable(t,
+		[]string{"id", "grp"},
+		[]table.ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "grp", TypeID: encoding.TypeInt},
+		},
+		bigB,
+	)
+	registerIndex(t, tblB, 0, "idx_b_id")
+
+	cat := &MockTableProvider{tables: map[string]*table.Table{
+		"big_a": tblA,
+		"big_b": tblB,
+	}}
+
+	// Selective filter on outer drives IndexJoin into big_b instead of HashJoin.
+	filtPlan := mustPlan(
+		t,
+		`from big_a | filter score > 950 | join big_b (id == big_b.id) | aggregate { n = count }`,
+		cat, nil, nil,
+	)
+	agg, ok := filtPlan.(*HashAggregateOperator)
+	if !ok {
+		t.Fatalf("filtPlan root = %T, want *HashAggregateOperator", filtPlan)
+	}
+	if _, isIdx := agg.Child.(*IndexJoinOperator); !isIdx {
+		t.Fatalf("filtPlan join = %T, want *IndexJoinOperator", agg.Child)
+	}
+	if rows := drainPlanRows(t, filtPlan); len(rows) != 1 || rows[0][0] != int64(49) {
+		t.Fatalf("filtPlan rows = %v, want [[49]]", rows)
+	}
+
+	// Selective subquery on inner flips to outer so it drives IndexJoin into big_b.
+	flipQuery := "let small = (from big_a | filter score > 950)\nfrom big_b | join small (id == small.id) | aggregate { n = count }"
+	p, err := prql.CompileQuery(flipQuery, typemap.NewSchemaProvider(cat, nil))
+	if err != nil {
+		t.Fatalf("CompileQuery: %v", err)
+	}
+	flipPlan, err := BuildPlan(p, cat, nil)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	flipAgg, ok := flipPlan.(*HashAggregateOperator)
+	if !ok {
+		t.Fatalf("flipPlan root = %T, want *HashAggregateOperator", flipPlan)
+	}
+	if _, isIdx := flipAgg.Child.(*IndexJoinOperator); !isIdx {
+		t.Fatalf("flipPlan join = %T, want *IndexJoinOperator", flipAgg.Child)
+	}
+	if rows := drainPlanRows(t, flipPlan); len(rows) != 1 || rows[0][0] != int64(49) {
+		t.Fatalf("flipPlan rows = %v, want [[49]]", rows)
 	}
 }

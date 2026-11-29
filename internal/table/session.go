@@ -127,6 +127,7 @@ type viewReader interface {
 	rowCount() int
 	indexTree(name string) *index.Tree
 	distinctKeys(name string) (int, bool)
+	countRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool)
 }
 
 // newSessionReader acquires v's read lock and returns a reader that assumes the
@@ -179,6 +180,10 @@ func (s *sessionView) RowCount() int { return s.reader.rowCount() }
 func (s *sessionView) IndexTree(name string) *index.Tree { return s.reader.indexTree(name) }
 
 func (s *sessionView) DistinctKeys(name string) (int, bool) { return s.reader.distinctKeys(name) }
+
+func (s *sessionView) CountRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool) {
+	return s.reader.countRange(name, lo, hi, inclLo, inclHi)
+}
 
 // sessionOverlayView wraps a session-bound workspace view so it continues to
 // implement IndexOverlay and reads patched committed rows through the session's
@@ -236,6 +241,18 @@ func (r *tableReader) distinctKeys(name string) (int, bool) {
 		return 0, false
 	}
 	return tree.DistinctKeys()
+}
+
+func (r *tableReader) countRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool) {
+	tree := r.t.indexTrees[name]
+	if tree == nil {
+		return 0, false
+	}
+	n, err := tree.CountRange(lo, hi, inclLo, inclHi)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // workspaceReader reads a workspace view with the base table's read lock already
@@ -334,4 +351,16 @@ func (r *workspaceReader) distinctKeys(name string) (int, bool) {
 		return 0, false
 	}
 	return tree.DistinctKeys()
+}
+
+func (r *workspaceReader) countRange(name string, lo, hi []byte, inclLo, inclHi bool) (int, bool) {
+	tree := r.w.tw.base.IndexTree(name)
+	if tree == nil {
+		return 0, false
+	}
+	n, err := tree.CountRange(lo, hi, inclLo, inclHi)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
