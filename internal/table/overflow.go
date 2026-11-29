@@ -158,11 +158,11 @@ func (t *Table) loadPayloadInto(dst, slotPayload []byte) ([]byte, []byte, error)
 				seenMap[cur] = struct{}{}
 			}
 		}
-		f, err := t.pool.FetchPage(cur)
+		f, err := t.pool.FetchPageWithReadAhead(cur, 16)
 		if err != nil {
 			return nil, out, err
 		}
-		sp, err := page.WrapSlottedPage(f.Data())
+		sp, err := page.WrapSlottedPageValue(f.Data())
 		if err != nil {
 			_ = t.pool.UnpinPage(cur, false)
 			return nil, out, err

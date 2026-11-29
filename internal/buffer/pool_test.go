@@ -21,6 +21,8 @@ package buffer
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -639,6 +641,151 @@ func TestPool_ConcurrentFetchUnpin(t *testing.T) {
 				}
 				if err := p.UnpinPage(id, false); err != nil {
 					t.Errorf("unpin %d: %v", id, err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+}
+
+type batchCountingIO struct {
+	*storage.FileManager
+	singleReads atomic.Int64
+	batchReads  atomic.Int64
+	corruptPage atomic.Int32 // -1 = disabled
+}
+
+func (b *batchCountingIO) ReadPage(id page.ID, buf []byte) error {
+	b.singleReads.Add(1)
+	err := b.FileManager.ReadPage(id, buf)
+	if err == nil && b.corruptPage.Load() == int32(id) {
+		buf[len(buf)-1] ^= 0xFF
+	}
+	return err
+}
+
+func (b *batchCountingIO) ReadPages(start page.ID, dst []byte) (int, error) {
+	b.batchReads.Add(1)
+	n, err := b.FileManager.ReadPages(start, dst)
+	if target := b.corruptPage.Load(); target >= 0 {
+		tID := page.ID(target)
+		if tID >= start && tID < start+page.ID(n) {
+			off := int(tID-start) * page.PageSize
+			dst[off+page.PageSize-1] ^= 0xFF
+		}
+	}
+	return n, err
+}
+
+func TestPool_FetchPageWithReadAhead(t *testing.T) {
+	fm, err := storage.OpenFileManager(filepath.Join(t.TempDir(), "ra.db"), os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager: %v", err)
+	}
+	defer func() { _ = fm.Close() }()
+
+	const totalPages = 10
+	for pid := range page.ID(totalPages) {
+		buf := make([]byte, page.PageSize)
+		sp, werr := page.InitSlottedPage(buf, page.PageTypeHeap)
+		if werr != nil {
+			t.Fatalf("InitSlottedPage(%d): %v", pid, werr)
+		}
+		if _, ierr := sp.Insert([]byte{byte(pid + 1)}); ierr != nil {
+			t.Fatalf("Insert(%d): %v", pid, ierr)
+		}
+		sp.StampChecksum()
+		if werr := fm.WritePage(pid, buf); werr != nil {
+			t.Fatalf("WritePage(%d): %v", pid, werr)
+		}
+	}
+
+	bio := &batchCountingIO{FileManager: fm}
+	bio.corruptPage.Store(-1)
+	p, err := NewPool(bio, 16)
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
+	// Enable SetMaxFrames above baseFrames to ensure speculative read-ahead does not grow the pool.
+	p.SetMaxFrames(32)
+
+	// Make page 2 resident & dirty beforehand so prefetch starting at 0 stops before 2.
+	f2, err := p.FetchPage(2)
+	if err != nil {
+		t.Fatalf("FetchPage(2): %v", err)
+	}
+	if err := p.UnpinPage(2, true); err != nil {
+		t.Fatalf("UnpinPage(2): %v", err)
+	}
+	_ = f2
+
+	beforeBatch := bio.batchReads.Load()
+	f0, err := p.FetchPageWithReadAhead(0, 8)
+	if err != nil {
+		t.Fatalf("FetchPageWithReadAhead(0): %v", err)
+	}
+	if f0.PageID() != 0 {
+		t.Fatalf("page id = %d, want 0", f0.PageID())
+	}
+	if bio.batchReads.Load() != beforeBatch+1 {
+		t.Fatalf("expected 1 ReadPages call, got %d", bio.batchReads.Load()-beforeBatch)
+	}
+	_ = p.UnpinPage(0, false)
+
+	// Page 1 must already be resident from read-ahead (0 extra storage reads).
+	beforeSingle := bio.singleReads.Load()
+	beforeBatch = bio.batchReads.Load()
+	if _, err := p.FetchPageWithReadAhead(1, 8); err != nil {
+		t.Fatalf("FetchPageWithReadAhead(1): %v", err)
+	}
+	_ = p.UnpinPage(1, false)
+	if bio.singleReads.Load() != beforeSingle || bio.batchReads.Load() != beforeBatch {
+		t.Fatalf("expected cache hit for prefetched page 1")
+	}
+	if p.PeakCapacity() != 16 {
+		t.Fatalf("pool unexpectedly grew to %d frames", p.PeakCapacity())
+	}
+
+	// Corrupt speculative lookahead page 4 while fetching primary page 3: primary succeeds, page 4 is not cached.
+	bio.corruptPage.Store(4)
+	if _, err := p.FetchPageWithReadAhead(3, 8); err != nil {
+		t.Fatalf("FetchPageWithReadAhead(3) failed due to lookahead checksum error: %v", err)
+	}
+	_ = p.UnpinPage(3, false)
+	if _, err := p.PinCount(4); !errors.Is(err, ErrPageNotInPool) {
+		t.Fatalf("corrupted speculative page 4 should not be cached, got err=%v", err)
+	}
+	if _, err := p.FetchPage(4); err == nil {
+		_ = p.UnpinPage(4, false)
+		t.Fatalf("expected direct FetchPage(4) to surface checksum failure")
+	}
+
+	// EOF clamp & concurrent workers under -race.
+	bio.corruptPage.Store(-1)
+	if _, err := p.FetchPageWithReadAhead(8, 8); err != nil {
+		t.Fatalf("FetchPageWithReadAhead(8) past EOF: %v", err)
+	}
+	_ = p.UnpinPage(8, false)
+
+	var wg sync.WaitGroup
+	for w := range 6 {
+		wg.Add(1)
+		go func(off int) {
+			defer wg.Done()
+			for i := range 50 {
+				id := page.ID((off + i) % totalPages)
+				fr, ferr := p.FetchPageWithReadAhead(id, 4)
+				if ferr != nil {
+					t.Errorf("concurrent fetch %d: %v", id, ferr)
+					return
+				}
+				if fr.PageID() != id {
+					t.Errorf("concurrent pageID=%d want %d", fr.PageID(), id)
+					return
+				}
+				if uerr := p.UnpinPage(id, false); uerr != nil {
+					t.Errorf("concurrent unpin %d: %v", id, uerr)
 					return
 				}
 			}

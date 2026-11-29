@@ -480,7 +480,7 @@ func (c *Cursor) ensureFlat(rows int) {
 // loadPage pins the page's frame and wraps it in place; the frame stays pinned
 // until the cursor advances past it or closes.
 func (c *Cursor) loadPage(id page.ID) error {
-	f, err := c.tbl.pool.FetchPage(id)
+	f, err := c.tbl.pool.FetchPageWithReadAhead(id, 16)
 	if err != nil {
 		return err
 	}

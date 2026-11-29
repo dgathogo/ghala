@@ -64,6 +64,13 @@ type IO interface {
 	Close() error
 }
 
+// BatchReader is an optional IO extension that reads a contiguous run of pages
+// starting at start into dst in a single underlying storage call, returning the
+// number of complete pages read.
+type BatchReader interface {
+	ReadPages(start page.ID, dst []byte) (int, error)
+}
+
 // FileManager manages low-level file I/O operations strictly aligned on page.PageSize boundaries.
 type FileManager struct {
 	mu     sync.RWMutex
@@ -119,6 +126,35 @@ func (fm *FileManager) ReadPage(id page.ID, buf []byte) error {
 	}
 
 	return nil
+}
+
+// ReadPages reads up to len(dst)/page.PageSize contiguous pages starting at start
+// in one ReadAt call, returning the number of complete pages loaded.
+func (fm *FileManager) ReadPages(start page.ID, dst []byte) (int, error) {
+	if len(dst) < page.PageSize || len(dst)%page.PageSize != 0 {
+		return 0, page.ErrInvalidPageSize
+	}
+
+	fm.mu.RLock()
+	defer fm.mu.RUnlock()
+
+	if fm.closed {
+		return 0, ErrFileClosed
+	}
+
+	offset := int64(start) * page.PageSize
+	n, err := fm.file.ReadAt(dst, offset)
+	pagesRead := n / page.PageSize
+	if pagesRead == 0 {
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, fmt.Errorf("read pages starting %d at offset %d: %w", start, offset, err)
+		}
+		return 0, ErrShortRead
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return pagesRead, fmt.Errorf("read pages starting %d at offset %d: %w", start, offset, err)
+	}
+	return pagesRead, nil
 }
 
 // WritePage writes exactly page.PageSize bytes for the specified Page ID from buf.

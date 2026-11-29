@@ -327,3 +327,56 @@ func TestFilePageIO_SyncAndClose(t *testing.T) {
 		t.Fatalf("data mismatch after reopen")
 	}
 }
+
+func TestFileManagerReadPages(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "batch_read.db")
+	fio, err := OpenFileManager(filePath, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		t.Fatalf("OpenFileManager: %v", err)
+	}
+	defer func() { _ = fio.Close() }()
+
+	const totalPages = 6
+	for pid := range totalPages {
+		buf := make([]byte, page.PageSize)
+		buf[0] = byte(pid + 10)
+		buf[page.PageSize-1] = byte(pid + 20)
+		if err := fio.WritePage(page.ID(pid), buf); err != nil {
+			t.Fatalf("WritePage(%d): %v", pid, err)
+		}
+	}
+
+	// Full batch read inside file bounds.
+	dst := make([]byte, 4*page.PageSize)
+	got, err := fio.ReadPages(1, dst)
+	if err != nil || got != 4 {
+		t.Fatalf("ReadPages(1, 4) = (%d, %v), want (4, nil)", got, err)
+	}
+	for i := range 4 {
+		off := i * page.PageSize
+		if dst[off] != byte(1+i+10) || dst[off+page.PageSize-1] != byte(1+i+20) {
+			t.Fatalf("page %d bytes mismatch", 1+i)
+		}
+	}
+
+	// Read spanning past EOF returns available complete pages without error.
+	got, err = fio.ReadPages(4, dst)
+	if err != nil || got != 2 {
+		t.Fatalf("ReadPages(4, 4) = (%d, %v), want (2, nil)", got, err)
+	}
+
+	// Starting past EOF fails with ErrShortRead.
+	if got, err = fio.ReadPages(totalPages, dst); !errors.Is(err, ErrShortRead) || got != 0 {
+		t.Fatalf("ReadPages(EOF) = (%d, %v), want (0, ErrShortRead)", got, err)
+	}
+
+	// Invalid buffer sizes are rejected.
+	if _, err := fio.ReadPages(0, make([]byte, page.PageSize+1)); !errors.Is(err, page.ErrInvalidPageSize) {
+		t.Fatalf("expected ErrInvalidPageSize, got %v", err)
+	}
+
+	_ = fio.Close()
+	if _, err := fio.ReadPages(0, dst); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed, got %v", err)
+	}
+}

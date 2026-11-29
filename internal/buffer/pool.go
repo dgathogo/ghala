@@ -30,6 +30,16 @@ var (
 	ErrPagePinned = errors.New("buffer: page is currently pinned")
 )
 
+const maxReadAheadPages = 16
+
+var errReadAheadSkipped = errors.New("buffer: read-ahead page skipped")
+
+var readAheadBufPool = sync.Pool{
+	New: func() any {
+		return new([maxReadAheadPages * page.PageSize]byte)
+	},
+}
+
 // Observer receives buffer pool lifecycle events. It is the pool's entire
 // observable surface: hit/miss accounting, eviction, write-back, and
 // durability refusals. Implementations must be safe for concurrent use; the
@@ -324,29 +334,192 @@ func (p *Pool) FetchPage(id page.ID) (*Frame, error) {
 		}
 
 		p.mu.Lock()
-		f.loading = false
-		if f.loadDone != nil {
-			close(f.loadDone)
-			f.loadDone = nil
-		}
-		if readErr != nil {
-			delete(p.pageTable, id)
-			f.Reset()
-			p.freeFrames = append(p.freeFrames, fid)
-			p.mu.Unlock()
-			return nil, readErr
-		}
-		if regErr := p.replacer.Register(fid); regErr != nil {
-			delete(p.pageTable, id)
-			f.Reset()
-			p.freeFrames = append(p.freeFrames, fid)
-			p.mu.Unlock()
-			return nil, regErr
-		}
-		p.replacer.Pin(fid)
+		err = p.finishFrameLoadLocked(id, fid, readErr, true)
 		p.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 		return f, nil
 	}
+}
+
+// FetchPageWithReadAhead behaves like FetchPage for id while speculatively
+// loading up to maxReadAhead contiguous non-resident pages in a single batched
+// storage read when the backend implements storage.BatchReader.
+func (p *Pool) FetchPageWithReadAhead(id page.ID, maxReadAhead int) (*Frame, error) {
+	if maxReadAhead <= 1 {
+		return p.FetchPage(id)
+	}
+	br, hasBatch := p.io.(storage.BatchReader)
+	if !hasBatch {
+		return p.FetchPage(id)
+	}
+	wantTotal := min(maxReadAhead, maxReadAheadPages)
+
+	for {
+		p.mu.Lock()
+		if fid, ok := p.pageTable[id]; ok {
+			f := p.frames[fid]
+			if f.loading {
+				if f.loadDone == nil {
+					f.loadDone = make(chan struct{})
+				}
+				done := f.loadDone
+				p.mu.Unlock()
+				<-done
+				continue
+			}
+			f.Pin()
+			p.replacer.Pin(fid)
+			if p.obs != nil {
+				p.obs.OnPoolHit()
+			}
+			p.mu.Unlock()
+			return f, nil
+		}
+		if p.obs != nil {
+			p.obs.OnPoolMiss()
+		}
+
+		fid0, err := p.acquireFrame()
+		if err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+		f0 := p.frames[fid0]
+		f0.SetPageID(id)
+		f0.loading = true
+		f0.loadDone = nil
+		f0.Pin()
+		p.pageTable[id] = fid0
+
+		var fids [maxReadAheadPages]FrameID
+		fids[0] = fid0
+		count := 1
+
+		maxExtra := min(wantTotal-1, len(p.frames)/2)
+		for k := 1; k <= maxExtra; k++ {
+			nextID := id + page.ID(k)
+			if nextID <= id {
+				break
+			}
+			if _, exists := p.pageTable[nextID]; exists {
+				break
+			}
+			rfid, ok := p.acquireCleanFrameLocked()
+			if !ok {
+				break
+			}
+			rf := p.frames[rfid]
+			rf.SetPageID(nextID)
+			rf.loading = true
+			rf.loadDone = nil
+			p.pageTable[nextID] = rfid
+			fids[count] = rfid
+			count++
+		}
+		p.mu.Unlock()
+
+		var pageErrs [maxReadAheadPages]error
+		if count == 1 {
+			readErr := p.io.ReadPage(id, f0.Data())
+			if readErr == nil {
+				if sp, wrapErr := page.WrapSlottedPageValue(f0.Data()); wrapErr == nil {
+					readErr = sp.VerifyChecksum()
+				}
+			}
+			pageErrs[0] = readErr
+		} else {
+			slab := readAheadBufPool.Get().(*[maxReadAheadPages * page.PageSize]byte)
+			pagesRead, readErr := br.ReadPages(id, slab[:count*page.PageSize])
+			if pagesRead == 0 {
+				if readErr == nil {
+					readErr = storage.ErrShortRead
+				}
+				pageErrs[0] = readErr
+				for i := 1; i < count; i++ {
+					pageErrs[i] = errReadAheadSkipped
+				}
+			} else {
+				for i := range pagesRead {
+					rf := p.frames[fids[i]]
+					off := i * page.PageSize
+					copy(rf.Data(), slab[off:off+page.PageSize])
+					if sp, wrapErr := page.WrapSlottedPageValue(rf.Data()); wrapErr == nil {
+						pageErrs[i] = sp.VerifyChecksum()
+					}
+				}
+				for i := pagesRead; i < count; i++ {
+					pageErrs[i] = errReadAheadSkipped
+				}
+			}
+			readAheadBufPool.Put(slab)
+		}
+
+		p.mu.Lock()
+		for i := 1; i < count; i++ {
+			specErr := pageErrs[i]
+			if specErr == nil && pageErrs[0] != nil {
+				specErr = errReadAheadSkipped
+			}
+			_ = p.finishFrameLoadLocked(id+page.ID(i), fids[i], specErr, false)
+		}
+		primaryErr := p.finishFrameLoadLocked(id, fid0, pageErrs[0], true)
+		p.mu.Unlock()
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
+		return f0, nil
+	}
+}
+
+func (p *Pool) finishFrameLoadLocked(id page.ID, fid FrameID, loadErr error, pin bool) error {
+	f := p.frames[fid]
+	f.loading = false
+	if f.loadDone != nil {
+		close(f.loadDone)
+		f.loadDone = nil
+	}
+	if loadErr != nil {
+		delete(p.pageTable, id)
+		f.Reset()
+		p.freeFrames = append(p.freeFrames, fid)
+		return loadErr
+	}
+	if regErr := p.replacer.Register(fid); regErr != nil {
+		delete(p.pageTable, id)
+		f.Reset()
+		p.freeFrames = append(p.freeFrames, fid)
+		return regErr
+	}
+	if pin {
+		p.replacer.Pin(fid)
+	}
+	return nil
+}
+
+// acquireCleanFrameLocked returns a free frame or evicts a clean, unpinned
+// resident frame without growing the pool or flushing dirty frames. Caller holds p.mu.
+func (p *Pool) acquireCleanFrameLocked() (FrameID, bool) {
+	if n := len(p.freeFrames); n > 0 {
+		fid := p.freeFrames[n-1]
+		p.freeFrames = p.freeFrames[:n-1]
+		p.frames[fid].Reset()
+		return fid, true
+	}
+	victim, err := p.replacer.EvictWhere(func(fid FrameID) bool {
+		return !p.frames[fid].IsDirty()
+	})
+	if err != nil {
+		return 0, false
+	}
+	f := p.frames[victim]
+	delete(p.pageTable, f.PageID())
+	f.Reset()
+	if p.obs != nil {
+		p.obs.OnPageEvict()
+	}
+	return victim, true
 }
 
 // UnpinPage releases one pin on the frame caching id, marking it dirty if
