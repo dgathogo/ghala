@@ -159,3 +159,155 @@ func TestEvalRawFilter_ZeroAllocs(t *testing.T) {
 		t.Fatalf("EvalRawFilter allocs = %.1f, want 0", allocs)
 	}
 }
+
+func TestEvalRawFilter_In(t *testing.T) {
+	schema := RowSchema{
+		Columns: []TypeID{TypeInt, TypeVarchar, TypeVarchar},
+	}
+	rawHit, err := EncodeRowUnbounded(schema, []any{int64(42), "Alpha", "DE"}, nil)
+	if err != nil {
+		t.Fatalf("EncodeRowUnbounded(hit): %v", err)
+	}
+	rawMiss, err := EncodeRowUnbounded(schema, []any{int64(7), "Beta", "CA"}, nil)
+	if err != nil {
+		t.Fatalf("EncodeRowUnbounded(miss): %v", err)
+	}
+	rawNull, err := EncodeRowUnbounded(schema, []any{nil, "Null", nil}, nil)
+	if err != nil {
+		t.Fatalf("EncodeRowUnbounded(null): %v", err)
+	}
+
+	strSet := map[string]struct{}{
+		"US": {}, "DE": {}, "FR": {}, "GB": {}, "BR": {},
+		"JP": {}, "AU": {}, "ES": {}, "IT": {},
+	}
+	intSet := map[int64]struct{}{
+		10: {}, 20: {}, 30: {}, 40: {}, 42: {},
+		50: {}, 60: {}, 70: {}, 80: {}, 90: {},
+	}
+
+	cases := []struct {
+		name        string
+		src         []byte
+		spec        RawFilterSpec
+		wantMatch   bool
+		wantDecided bool
+	}{
+		{
+			name:        "str list hit",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, BytesList: [][]byte{[]byte("US"), []byte("DE")}},
+			wantMatch:   true,
+			wantDecided: true,
+		},
+		{
+			name:        "str list miss",
+			src:         rawMiss,
+			spec:        RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, BytesList: [][]byte{[]byte("US"), []byte("DE")}},
+			wantMatch:   false,
+			wantDecided: true,
+		},
+		{
+			name:        "str set hit",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, StrSet: strSet},
+			wantMatch:   true,
+			wantDecided: true,
+		},
+		{
+			name:        "str empty list",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 2, Op: RawOpInStrings},
+			wantMatch:   false,
+			wantDecided: true,
+		},
+		{
+			name:        "str null is false",
+			src:         rawNull,
+			spec:        RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, BytesList: [][]byte{[]byte("US")}},
+			wantMatch:   false,
+			wantDecided: true,
+		},
+		{
+			name:        "str on int column undecided",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 0, Op: RawOpInStrings, BytesList: [][]byte{[]byte("42")}},
+			wantMatch:   false,
+			wantDecided: false,
+		},
+		{
+			name:        "int list hit",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 0, Op: RawOpInInt64s, IntList: []int64{1, 42, 99}},
+			wantMatch:   true,
+			wantDecided: true,
+		},
+		{
+			name:        "int set hit",
+			src:         rawHit,
+			spec:        RawFilterSpec{ColIdx: 0, Op: RawOpInInt64s, IntSet: intSet},
+			wantMatch:   true,
+			wantDecided: true,
+		},
+		{
+			name:        "int set miss",
+			src:         rawMiss,
+			spec:        RawFilterSpec{ColIdx: 0, Op: RawOpInInt64s, IntSet: intSet},
+			wantMatch:   false,
+			wantDecided: true,
+		},
+		{
+			name:        "int null is false",
+			src:         rawNull,
+			spec:        RawFilterSpec{ColIdx: 0, Op: RawOpInInt64s, IntList: []int64{42}},
+			wantMatch:   false,
+			wantDecided: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			match, decided, err := EvalRawFilter(tc.src, schema, &tc.spec)
+			if err != nil {
+				t.Fatalf("EvalRawFilter: %v", err)
+			}
+			if match != tc.wantMatch || decided != tc.wantDecided {
+				t.Fatalf("got (match=%v, decided=%v), want (%v, %v)", match, decided, tc.wantMatch, tc.wantDecided)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		spec RawFilterSpec
+		src  []byte
+	}{
+		{
+			name: "str_list",
+			spec: RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, BytesList: [][]byte{[]byte("US"), []byte("DE")}},
+			src:  rawHit,
+		},
+		{
+			name: "str_set",
+			spec: RawFilterSpec{ColIdx: 2, Op: RawOpInStrings, StrSet: strSet},
+			src:  rawMiss,
+		},
+		{
+			name: "int_set",
+			spec: RawFilterSpec{ColIdx: 0, Op: RawOpInInt64s, IntSet: intSet},
+			src:  rawHit,
+		},
+	} {
+		t.Run("zero_allocs_"+tc.name, func(t *testing.T) {
+			allocs := testing.AllocsPerRun(200, func() {
+				_, decided, err := EvalRawFilter(tc.src, schema, &tc.spec)
+				if err != nil || !decided {
+					t.Fatalf("EvalRawFilter err=%v decided=%v", err, decided)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("EvalRawFilter(%s) allocs = %.1f, want 0", tc.name, allocs)
+			}
+		})
+	}
+}

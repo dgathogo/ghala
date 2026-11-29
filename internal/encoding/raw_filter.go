@@ -3,6 +3,7 @@ package encoding
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -22,6 +23,8 @@ const (
 	RawOpGteInt64
 	RawOpLtInt64
 	RawOpLteInt64
+	RawOpInStrings
+	RawOpInInt64s
 )
 
 // RawFilterSpec describes a single-column predicate evaluated on raw V3 row
@@ -33,6 +36,10 @@ type RawFilterSpec struct {
 	BytesVal  []byte // Exact UTF-8 bytes for contains/prefix/suffix.
 	IntVal    int64
 	ASCIIOnly bool
+	BytesList [][]byte
+	StrSet    map[string]struct{}
+	IntList   []int64
+	IntSet    map[int64]struct{}
 }
 
 // EvalRawFilter evaluates f against raw V3 row bytes src using schema.
@@ -84,7 +91,7 @@ func EvalRawFilter(src []byte, schema RowSchema, f *RawFilterSpec) (match, decid
 
 	colType := schema.Columns[f.ColIdx]
 	switch f.Op {
-	case RawOpContainsFold, RawOpContainsExact, RawOpEqString, RawOpStartsWith, RawOpEndsWith:
+	case RawOpContainsFold, RawOpContainsExact, RawOpEqString, RawOpStartsWith, RawOpEndsWith, RawOpInStrings:
 		if colType != TypeVarchar {
 			return false, false, nil
 		}
@@ -110,9 +117,23 @@ func EvalRawFilter(src []byte, schema RowSchema, f *RawFilterSpec) (match, decid
 			return bytes.HasPrefix(payload, f.BytesVal), true, nil
 		case RawOpEndsWith:
 			return bytes.HasSuffix(payload, f.BytesVal), true, nil
+		case RawOpInStrings:
+			if len(f.BytesList) > 0 {
+				for _, b := range f.BytesList {
+					if bytes.Equal(payload, b) {
+						return true, true, nil
+					}
+				}
+				return false, true, nil
+			}
+			if len(f.StrSet) > 0 {
+				_, ok := f.StrSet[string(payload)]
+				return ok, true, nil
+			}
+			return false, true, nil
 		}
 
-	case RawOpEqInt64, RawOpGtInt64, RawOpGteInt64, RawOpLtInt64, RawOpLteInt64:
+	case RawOpEqInt64, RawOpGtInt64, RawOpGteInt64, RawOpLtInt64, RawOpLteInt64, RawOpInInt64s:
 		if colType != TypeInt {
 			return false, false, nil
 		}
@@ -131,6 +152,15 @@ func EvalRawFilter(src []byte, schema RowSchema, f *RawFilterSpec) (match, decid
 			return v < f.IntVal, true, nil
 		case RawOpLteInt64:
 			return v <= f.IntVal, true, nil
+		case RawOpInInt64s:
+			if len(f.IntList) > 0 {
+				return slices.Contains(f.IntList, v), true, nil
+			}
+			if len(f.IntSet) > 0 {
+				_, ok := f.IntSet[v]
+				return ok, true, nil
+			}
+			return false, true, nil
 		}
 	}
 

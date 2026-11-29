@@ -149,10 +149,11 @@ func (op *TableScanOperator) Schema() []string {
 
 // FilterOperator filters child tuples using a resolved boolean expression.
 type FilterOperator struct {
-	Child     Operator
-	Predicate prql.Expr
-	Params    []any
-	evalCtx   EvalContext
+	Child      Operator
+	Predicate  prql.Expr
+	Params     []any
+	evalCtx    EvalContext
+	compiledIn *compiledInPredicate
 }
 
 // NewFilterOperator creates a FilterOperator wrapping child.
@@ -169,6 +170,7 @@ func (op *FilterOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.Params}
+	op.compiledIn = compileInPredicate(op.Predicate, op.Params)
 	return op.Child.Init(ctx)
 }
 
@@ -180,6 +182,15 @@ func (op *FilterOperator) Next(ctx context.Context) (*Tuple, error) {
 		tuple, err := op.Child.Next(ctx)
 		if err != nil {
 			return nil, err
+		}
+
+		if op.compiledIn != nil {
+			if matched, handled := op.compiledIn.match(tuple); handled {
+				if matched {
+					return tuple, nil
+				}
+				continue
+			}
 		}
 
 		op.evalCtx.Tuple = tuple

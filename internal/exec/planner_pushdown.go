@@ -1028,6 +1028,9 @@ func matchRawScanFilter(pred prql.Expr, view table.View, params []any) *encoding
 
 func rawFilterConjunct(e prql.Expr, meta []table.ColumnMeta, params []any) (*encoding.RawFilterSpec, int) {
 	if call, ok := e.(*prql.Call); ok {
+		if call.Func == "std.in" {
+			return rawInFilterConjunct(call, meta)
+		}
 		var rawOp encoding.RawFilterOp
 		var score int
 		switch call.Func {
@@ -1154,4 +1157,112 @@ func rawIntFilterOp(op token.Type) encoding.RawFilterOp {
 	default:
 		return encoding.RawOpNone
 	}
+}
+
+func isLiteralConstExpr(e prql.Expr) bool {
+	switch n := e.(type) {
+	case *prql.Literal:
+		return true
+	case *prql.Unary:
+		_, ok := n.Expr.(*prql.Literal)
+		return ok
+	default:
+		return false
+	}
+}
+
+func rawInFilterConjunct(call *prql.Call, meta []table.ColumnMeta) (*encoding.RawFilterSpec, int) {
+	if len(call.Args) != 2 {
+		return nil, 0
+	}
+	ref, ok := call.Args[1].Value.(*prql.ColumnRef)
+	if !ok {
+		return nil, 0
+	}
+	colIdx, cm, valid := rawFilterColumn(ref, meta)
+	if !valid || (cm.TypeID != encoding.TypeVarchar && cm.TypeID != encoding.TypeInt) {
+		return nil, 0
+	}
+	arr, ok := call.Args[0].Value.(*prql.Array)
+	if !ok {
+		return nil, 0
+	}
+
+	const listCap = 8
+	var evalCtx EvalContext
+	if cm.TypeID == encoding.TypeVarchar {
+		if len(arr.Items) <= listCap {
+			list := make([][]byte, 0, len(arr.Items))
+			for _, item := range arr.Items {
+				if !isLiteralConstExpr(item) {
+					return nil, 0
+				}
+				v, err := Eval(item, &evalCtx)
+				s, isStr := v.(string)
+				if err != nil || !isStr {
+					return nil, 0
+				}
+				list = append(list, []byte(s))
+			}
+			return &encoding.RawFilterSpec{
+				ColIdx:    colIdx,
+				Op:        encoding.RawOpInStrings,
+				BytesList: list,
+			}, 2
+		}
+		set := make(map[string]struct{}, len(arr.Items))
+		for _, item := range arr.Items {
+			if !isLiteralConstExpr(item) {
+				return nil, 0
+			}
+			v, err := Eval(item, &evalCtx)
+			s, isStr := v.(string)
+			if err != nil || !isStr {
+				return nil, 0
+			}
+			set[s] = struct{}{}
+		}
+		return &encoding.RawFilterSpec{
+			ColIdx: colIdx,
+			Op:     encoding.RawOpInStrings,
+			StrSet: set,
+		}, 2
+	}
+
+	if len(arr.Items) <= listCap {
+		list := make([]int64, 0, len(arr.Items))
+		for _, item := range arr.Items {
+			if !isLiteralConstExpr(item) {
+				return nil, 0
+			}
+			v, err := Eval(item, &evalCtx)
+			n, isInt := v.(int64)
+			if err != nil || !isInt {
+				return nil, 0
+			}
+			list = append(list, n)
+		}
+		return &encoding.RawFilterSpec{
+			ColIdx:  colIdx,
+			Op:      encoding.RawOpInInt64s,
+			IntList: list,
+		}, 2
+	}
+	set := make(map[int64]struct{}, len(arr.Items))
+	for _, item := range arr.Items {
+		if !isLiteralConstExpr(item) {
+			return nil, 0
+		}
+		v, err := Eval(item, &evalCtx)
+		n, isInt := v.(int64)
+		if err != nil || !isInt {
+			return nil, 0
+		}
+		set[n] = struct{}{}
+	}
+	return &encoding.RawFilterSpec{
+		ColIdx: colIdx,
+		Op:     encoding.RawOpInInt64s,
+		IntSet: set,
+	}, 2
 }
