@@ -12,8 +12,8 @@
 //     with its LSN unchanged; a successful FlushAll leaves every frame clean.
 //   - FlushAllDurable never returns ErrWALNotDurable — refusals are skipped,
 //     not propagated.
-//   - DeletePage drops residency regardless of pins (the documented caller
-//     contract); a later fetch of the same ID re-reads storage.
+//   - DeletePage drops residency when unpinned and returns ErrPagePinned while
+//     pins remain; a later fetch of a deleted ID re-reads storage.
 package buffer
 
 import (
@@ -54,6 +54,7 @@ func sentinelPoolErr(err error) bool {
 		errors.Is(err, ErrNoVictim) ||
 		errors.Is(err, ErrWALNotDurable) ||
 		errors.Is(err, ErrPageResident) ||
+		errors.Is(err, ErrPagePinned) ||
 		errors.Is(err, ErrNotPinned) ||
 		errors.Is(err, storage.ErrShortRead)
 }
@@ -77,9 +78,11 @@ func (s *fuzzPoolState) reconcile(t *testing.T, p *Pool) {
 func (s *fuzzPoolState) check(t *testing.T, p *Pool, label string) {
 	t.Helper()
 	s.reconcile(t, p)
-	if got := p.Capacity(); got != s.capacity {
-		t.Fatalf("%s: capacity = %d, want %d", label, got, s.capacity)
+	gotCap := p.Capacity()
+	if gotCap < 3 || gotCap > 6 {
+		t.Fatalf("%s: capacity = %d outside [3, 6]", label, gotCap)
 	}
+	s.capacity = gotCap
 	if got := p.ResidentCount(); got != len(s.resident) {
 		t.Fatalf("%s: resident count = %d, want %d", label, got, len(s.resident))
 	}
@@ -135,13 +138,14 @@ func FuzzPoolOpSequence(f *testing.F) {
 		if err != nil {
 			t.Fatalf("new pool: %v", err)
 		}
+		p.SetMaxFrames(6)
 
 		st := newFuzzPoolState(3)
 		var durable atomic.Uint64
 		durable.Store(0xFFFF_FFFF)
 
 		for i := 0; i+3 <= len(ops); i += 3 {
-			op := ops[i] & 0x07
+			op := ops[i] % 9
 			id := page.ID(ops[i+1] % 16)
 			lsnChoice := uint64(ops[i+2]&0x03) * 5
 			durableLevel := (ops[i+2] >> 2) & 0x03
@@ -287,12 +291,19 @@ func FuzzPoolOpSequence(f *testing.F) {
 				if !sentinelPoolErr(derr) {
 					t.Fatalf("DeletePage(%d) unexpected error: %v", id, derr)
 				}
-				if derr == nil {
-					if _, ok := st.resident[id]; !ok {
+				switch {
+				case derr == nil:
+					if pins, ok := st.resident[id]; !ok {
 						t.Fatalf("DeletePage(%d) succeeded but model says absent", id)
+					} else if pins != 0 {
+						t.Fatalf("DeletePage(%d) succeeded while model has %d pins", id, pins)
 					}
 					delete(st.resident, id)
 					delete(st.frames, id)
+				case errors.Is(derr, ErrPagePinned):
+					if pins := st.resident[id]; pins == 0 {
+						t.Fatalf("DeletePage(%d) returned ErrPagePinned with 0 model pins", id)
+					}
 				}
 
 			case 6: // FlushAll
@@ -331,6 +342,12 @@ func FuzzPoolOpSequence(f *testing.F) {
 							t.Fatalf("FlushAllDurable left page %d (lsn %d <= durable %d) dirty", q, lsn, dl)
 						}
 					}
+				}
+
+			case 8: // Shrink excess clean unpinned frames back toward base capacity
+				reclaimed := p.Shrink()
+				if reclaimed < 0 {
+					t.Fatalf("Shrink returned negative count %d", reclaimed)
 				}
 			}
 

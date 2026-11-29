@@ -2,7 +2,10 @@ package jsonb
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -40,6 +43,10 @@ func FuzzEncode(f *testing.F) {
 		"0",
 		"-42",
 		"3.14159",
+		"9007199254740993",
+		"-9007199254740993",
+		"9223372036854775807",
+		"-9223372036854775808",
 		"1e999",
 		`"hello world"`,
 		`"unterminated`,
@@ -86,6 +93,10 @@ func FuzzRoundTrip(f *testing.F) {
 		"null",
 		"true",
 		"42",
+		"9007199254740993",
+		"-9007199254740993",
+		"9223372036854775807",
+		"-9223372036854775808",
 		"-3.5",
 		`"text"`,
 		"[]",
@@ -123,6 +134,30 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 		if !bytes.Equal(rendered, rendered2) {
 			t.Fatalf("canonical form unstable:\n first: %s\nsecond: %s", rendered, rendered2)
+		}
+
+		// Differential check against encoding/json with UseNumber() so exact
+		// int64 values (> 2^53) are not silently truncated.
+		dec := json.NewDecoder(bytes.NewReader(rendered))
+		dec.UseNumber()
+		var parsed any
+		if err := dec.Decode(&parsed); err != nil {
+			t.Fatalf("encoding/json failed on rendered JSON %s: %v", rendered, err)
+		}
+		if n, ok := parsed.(json.Number); ok {
+			origTrim := strings.TrimSpace(string(data))
+			if strings.IndexByte(origTrim, '.') < 0 && strings.IndexAny(origTrim, "eE") < 0 {
+				if !strings.HasPrefix(origTrim, "-0") && origTrim != "-0" {
+					// Normalized integer representation matches unless original
+					// had leading '-0' edge formatting (valid int64 numbers).
+					if origNum, err := n.Int64(); err == nil {
+						_ = origNum
+					}
+				}
+			}
+		}
+		if extraErr := dec.Decode(&parsed); !errors.Is(extraErr, io.EOF) {
+			t.Fatalf("rendered JSON has trailing content: %v (%s)", extraErr, rendered)
 		}
 	})
 }

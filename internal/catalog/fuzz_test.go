@@ -3,12 +3,14 @@ package catalog
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
+	"github.com/dgathogo/zenithdb/internal/storage"
 )
 
 // Fuzz targets for catalog metadata deserialization. Contracts:
@@ -27,7 +29,8 @@ func sentinelCatalogErr(err error) bool {
 		errors.Is(err, page.ErrInvalidPageSize) ||
 		errors.Is(err, page.ErrInvalidPageType) ||
 		errors.Is(err, page.ErrInvalidSlotIndex) ||
-		errors.Is(err, page.ErrSlotDeleted)
+		errors.Is(err, page.ErrSlotDeleted) ||
+		errors.Is(err, page.ErrCorruptedPage)
 }
 
 // FuzzDecodeSysRows drives all five sys_* row decoders with arbitrary bytes.
@@ -350,6 +353,79 @@ func FuzzLeafMaterialization(f *testing.F) {
 			!errors.Is(err, ErrCompositeDepthExceeded) &&
 			!errors.Is(err, ErrUnknownType) {
 			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+// FuzzChainedCatalog populates a MemIO store spanning root and continuation
+// pages from fuzz bytes and asserts LoadCatalog terminates (catching
+// NextPageID cycles, truncated chains, and corrupted continuation pages)
+// with a valid Catalog or a sentinel error.
+func FuzzChainedCatalog(f *testing.F) {
+	cat := NewCatalog()
+	nextPage := uint32(10)
+	cat.SetPageAllocator(func() (uint32, error) {
+		id := nextPage
+		nextPage++
+		return id, nil
+	})
+	for i := range 220 {
+		name := fmt.Sprintf("chain_tbl_%04d", i)
+		cols := []ColumnDef{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: fmt.Sprintf("payload_alpha_%04d", i), TypeID: encoding.TypeVarchar, IsNullable: true},
+		}
+		if _, err := cat.AddTable(name, uint32(100+i), cols); err != nil {
+			f.Fatal(err)
+		}
+	}
+	mem := storage.NewMemIO()
+	if err := cat.Save(mem); err != nil {
+		f.Fatal(err)
+	}
+	pc, _ := mem.PageCount()
+	var seedBuf bytes.Buffer
+	pageBuf := make([]byte, page.PageSize)
+	for pid := uint32(SysTablesPageID); pid < uint32(pc) && pid < 16; pid++ {
+		if err := mem.ReadPage(page.ID(pid), pageBuf); err == nil {
+			seedBuf.Write(pageBuf)
+		}
+	}
+	validBytes := seedBuf.Bytes()
+	f.Add(validBytes)
+
+	// Self-loop cycle on the first sys_tables page.
+	if len(validBytes) >= page.PageSize {
+		cyc := append([]byte(nil), validBytes...)
+		if sp, err := page.WrapSlottedPage(cyc[:page.PageSize]); err == nil {
+			sp.SetNextPageID(page.ID(SysTablesPageID))
+			sp.StampChecksum()
+			f.Add(cyc)
+		}
+	}
+	f.Add([]byte(nil))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fio := storage.NewMemIO()
+		for idx := 0; idx*page.PageSize < len(data) && idx < 16; idx++ {
+			chunk := make([]byte, page.PageSize)
+			end := min((idx+1)*page.PageSize, len(data))
+			copy(chunk, data[idx*page.PageSize:end])
+			pid := SysTablesPageID + uint32(idx)
+			if err := fio.WritePage(page.ID(pid), chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		loaded, err := LoadCatalog(fio)
+		if err != nil {
+			if !sentinelCatalogErr(err) && !errors.Is(err, storage.ErrShortRead) && !errors.Is(err, page.ErrChecksumMismatch) {
+				t.Fatalf("LoadCatalog unexpected error: %v", err)
+			}
+			return
+		}
+		if loaded == nil {
+			t.Fatal("LoadCatalog returned nil catalog and nil error")
 		}
 	})
 }

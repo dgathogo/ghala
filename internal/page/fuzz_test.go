@@ -1,6 +1,7 @@
 package page
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 )
@@ -20,7 +21,9 @@ func sentinelPageErr(err error) bool {
 		errors.Is(err, ErrInvalidSlotIndex) ||
 		errors.Is(err, ErrSlotDeleted) ||
 		errors.Is(err, ErrRowTooLarge) ||
+		errors.Is(err, ErrPageFull) ||
 		errors.Is(err, ErrCorruptedPage) ||
+		errors.Is(err, ErrChecksumMismatch) ||
 		errors.Is(err, ErrInvalidRowIDSize)
 }
 
@@ -134,6 +137,144 @@ func FuzzRowIDDecode(f *testing.F) {
 			}
 			if got, _ := DecodeBackPointer(buf); got != bp {
 				t.Fatalf("back-pointer round trip: got %v want %v", got, bp)
+			}
+		}
+	})
+}
+
+// FuzzSlottedPageOps drives stateful Insert, Update, Delete, Compact, and
+// StampChecksum/VerifyChecksum sequences on a SlottedPage against a reference
+// slot slice.
+func FuzzSlottedPageOps(f *testing.F) {
+	f.Add([]byte{0, 16, 1, 0, 8, 2, 0, 3, 0, 4, 0, 0})
+	f.Add([]byte{0, 200, 0, 250, 1, 0, 50, 2, 0, 3, 4, 0})
+	f.Add([]byte{0, 0, 1, 0, 128, 2, 0, 0, 10, 4, 0})
+
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		buf := make([]byte, PageSize)
+		sp, err := InitSlottedPage(buf, PageTypeHeap)
+		if err != nil {
+			t.Fatalf("InitSlottedPage: %v", err)
+		}
+
+		// model holds expected payload per slot; nil means deleted.
+		var model [][]byte
+		seq := byte(1)
+		makePayload := func(size int) []byte {
+			p := make([]byte, size)
+			for i := range p {
+				p[i] = seq + byte(i)
+			}
+			seq++
+			return p
+		}
+
+		for i := 0; i+1 < len(ops); {
+			op := ops[i] % 5
+			arg := ops[i+1]
+			i += 2
+
+			switch op {
+			case 0: // Insert (0..384 bytes)
+				size := int(arg) + int(arg/2)
+				payload := makePayload(size)
+				slot, err := sp.Insert(payload)
+				if err != nil {
+					if !errors.Is(err, ErrPageFull) && !errors.Is(err, ErrRowTooLarge) {
+						t.Fatalf("Insert unexpected error: %v", err)
+					}
+					continue
+				}
+				if int(slot) < len(model) {
+					if model[slot] != nil {
+						t.Fatalf("Insert reused live slot %d", slot)
+					}
+					model[slot] = payload
+				} else {
+					for len(model) < int(slot) {
+						model = append(model, nil)
+					}
+					model = append(model, payload)
+				}
+
+			case 1: // Update (shrink/same/grow)
+				if len(model) == 0 {
+					continue
+				}
+				if i >= len(ops) {
+					break
+				}
+				size := int(ops[i]) * 2
+				i++
+				slot := uint16(arg) % uint16(len(model))
+				payload := makePayload(size)
+				err := sp.Update(slot, payload)
+				if model[slot] == nil {
+					if !errors.Is(err, ErrSlotDeleted) {
+						t.Fatalf("Update(deleted slot %d) = %v, want ErrSlotDeleted", slot, err)
+					}
+					continue
+				}
+				if err != nil {
+					if !errors.Is(err, ErrPageFull) && !errors.Is(err, ErrRowTooLarge) {
+						t.Fatalf("Update unexpected error: %v", err)
+					}
+					// Failed update must preserve prior payload intact.
+					got, gerr := sp.Get(slot)
+					if gerr != nil || !bytes.Equal(got, model[slot]) {
+						t.Fatalf("failed Update mutated slot %d", slot)
+					}
+					continue
+				}
+				model[slot] = payload
+
+			case 2: // Delete
+				if len(model) == 0 {
+					continue
+				}
+				slot := uint16(arg) % uint16(len(model))
+				err := sp.Delete(slot)
+				if model[slot] == nil {
+					if !errors.Is(err, ErrSlotDeleted) {
+						t.Fatalf("Delete(deleted slot %d) = %v, want ErrSlotDeleted", slot, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("Delete(%d): %v", slot, err)
+				}
+				model[slot] = nil
+
+			case 3: // Compact
+				if err := sp.Compact(); err != nil {
+					t.Fatalf("Compact: %v", err)
+				}
+
+			case 4: // StampChecksum + VerifyChecksum + bit-flip detection
+				sp.StampChecksum()
+				if err := sp.VerifyChecksum(); err != nil {
+					t.Fatalf("VerifyChecksum after StampChecksum: %v", err)
+				}
+				off := 32 + (int(arg) % (PageSize - 32))
+				buf[off] ^= 0x01
+				if err := sp.VerifyChecksum(); !errors.Is(err, ErrChecksumMismatch) {
+					t.Fatalf("VerifyChecksum after bit flip at %d = %v, want ErrChecksumMismatch", off, err)
+				}
+				buf[off] ^= 0x01
+				if err := sp.VerifyChecksum(); err != nil {
+					t.Fatalf("VerifyChecksum after restoring bit: %v", err)
+				}
+			}
+
+			for idx, want := range model {
+				got, err := sp.Get(uint16(idx))
+				if want == nil {
+					if !errors.Is(err, ErrSlotDeleted) {
+						t.Fatalf("slot %d deleted in model, Get = %v", idx, err)
+					}
+				} else if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("slot %d payload mismatch: err=%v", idx, err)
+				}
 			}
 		}
 	})

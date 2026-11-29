@@ -60,5 +60,8 @@ func FuzzHeader0(f *testing.F) {
 		if err := again.Decode(out); err != nil {
 			t.Fatalf("re-decode of re-encoded header failed: %v", err)
 		}
+		if again != got {
+			t.Fatalf("header round-trip diverged:\n  got:   %+v\n  again: %+v", got, again)
+		}
 	})
 }

@@ -2,9 +2,11 @@ package table
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +91,8 @@ func FuzzWorkspaceOverlay(f *testing.F) {
 	f.Add([]byte{7, 0, 0})          // apply with nothing staged
 	f.Add([]byte{0, 0, 2, 7, 0, 0}) // stage, apply, continue on committed state
 	f.Add([]byte{5, 4, 4, 7, 0, 0}) // swap, apply, verify the committed trees
+	f.Add([]byte{0, 0, 2, 8, 0, 0, 1, 3, 9, 0, 0})
+	f.Add([]byte{8, 0, 0, 4, 1, 0, 8, 0, 0, 3, 0, 0, 9, 0, 0, 9, 0, 0})
 
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		runWorkspaceFuzzOps(t, ops)
@@ -109,9 +113,15 @@ func runWorkspaceFuzzOps(t *testing.T, ops []byte) {
 		m.rows = append(m.rows, modelRow{id: r.RowID, vals: slices.Clone(r.Values)})
 	}
 
+	type spFrame struct {
+		sp   WorkspaceSavepoint
+		rows []modelRow
+	}
+	var spStack []spFrame
+
 	for i := 0; i+2 < len(ops); i += 3 {
 		op, a1, a2 := ops[i], ops[i+1], ops[i+2]
-		switch op % 8 {
+		switch op % 10 {
 		case 0: // insert
 			id := int64(a1 % 6)
 			email := fuzzEmails[int(a2)%len(fuzzEmails)]
@@ -287,6 +297,26 @@ func runWorkspaceFuzzOps(t *testing.T, ops []byte) {
 				}
 				m.rows = append(m.rows, modelRow{id: r.RowID, vals: slices.Clone(r.Values)})
 			}
+			spStack = nil
+
+		case 8: // savepoint push
+			if len(spStack) >= 8 {
+				continue
+			}
+			snap := make([]modelRow, len(m.rows))
+			for idx, r := range m.rows {
+				snap[idx] = modelRow{id: r.id, vals: slices.Clone(r.vals)}
+			}
+			spStack = append(spStack, spFrame{sp: ws.Savepoint(), rows: snap})
+
+		case 9: // rollback to savepoint
+			if len(spStack) == 0 {
+				continue
+			}
+			top := spStack[len(spStack)-1]
+			spStack = spStack[:len(spStack)-1]
+			ws.RollbackTo(top.sp)
+			m.rows = top.rows
 		}
 
 		verifyMergedState(t, base, view, m)
@@ -491,4 +521,89 @@ func verifyMergedState(t *testing.T, base *Table, view View, m *fuzzModel) {
 			t.Fatalf("probe %q: verified candidates %v, model %v", probe, verified, expected)
 		}
 	}
+}
+
+// FuzzTableHeapOverflow drives stateful InsertRows, UpdateRows (inline <->
+// overflow page chains), DeleteRows, and ScanAll against a reference map on a
+// real pool-backed heap table.
+func FuzzTableHeapOverflow(f *testing.F) {
+	f.Add([]byte{0, 1, 200, 1, 0, 10, 1, 0, 220, 2, 0, 0})
+	f.Add([]byte{0, 1, 240, 0, 2, 10, 1, 0, 15, 1, 1, 250, 2, 0, 0})
+	f.Add([]byte{0, 0, 255, 1, 0, 255, 2, 0, 0, 0, 1, 100})
+
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		tbl := overflowTable(t)
+		tbl.Pool().SetMaxFrames(512)
+
+		model := make(map[page.RowID][]any)
+		var order []page.RowID
+		makeBody := func(tag, sizeHint byte) string {
+			n := 12 + int(sizeHint%32)
+			if sizeHint >= 160 {
+				// > 8 KiB forces multi-page PageTypeOverflow chains.
+				n = 9000 + int(sizeHint-160)*100
+			}
+			return fmt.Sprintf("r%02x-", tag) + strings.Repeat(string(rune('a'+(tag%26))), n)
+		}
+
+		for i := 0; i+2 < len(ops); i += 3 {
+			op, a1, a2 := ops[i]%3, ops[i+1], ops[i+2]
+			switch op {
+			case 0: // Insert
+				if len(order) >= 32 {
+					continue
+				}
+				vals := []any{int64(i), makeBody(a1, a2)}
+				ids, _, _, err := tbl.InsertRows([][]any{vals}, nil)
+				if err != nil {
+					t.Fatalf("InsertRows: %v", err)
+				}
+				model[ids[0]] = vals
+				order = append(order, ids[0])
+
+			case 1: // Update (inline <-> overflow)
+				if len(order) == 0 {
+					continue
+				}
+				idx := int(a1) % len(order)
+				rid := order[idx]
+				newBody := makeBody(a1^a2, a2)
+				if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rid, ColIdx: 1, NewVal: newBody}}, nil); err != nil {
+					t.Fatalf("UpdateRows: %v", err)
+				}
+				model[rid][1] = newBody
+
+			case 2: // Delete
+				if len(order) == 0 {
+					continue
+				}
+				idx := int(a1) % len(order)
+				rid := order[idx]
+				if _, _, err := tbl.DeleteRows([]page.RowID{rid}, nil); err != nil {
+					t.Fatalf("DeleteRows: %v", err)
+				}
+				delete(model, rid)
+				order = append(order[:idx], order[idx+1:]...)
+			}
+
+			got, err := ScanAll(tbl)
+			if err != nil {
+				t.Fatalf("ScanAll: %v", err)
+			}
+			if len(got) != len(model) {
+				t.Fatalf("ScanAll returned %d rows, model has %d", len(got), len(model))
+			}
+			for _, r := range got {
+				want, ok := model[r.RowID]
+				if !ok {
+					t.Fatalf("ScanAll returned unexpected RowID %v", r.RowID)
+				}
+				if r.Values[0] != want[0] || r.Values[1] != want[1] {
+					t.Fatalf("Row %v mismatch: got id=%v len=%d, want id=%v len=%d",
+						r.RowID, r.Values[0], len(r.Values[1].(string)),
+						want[0], len(want[1].(string)))
+				}
+			}
+		}
+	})
 }
