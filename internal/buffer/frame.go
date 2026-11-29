@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -19,7 +20,7 @@ type Frame struct {
 	pageID   page.ID
 	pinCount int
 	dirty    bool
-	lsn      uint64
+	lsn      atomic.Uint64
 	loading  bool
 	loadDone chan struct{}
 }
@@ -93,12 +94,12 @@ func (f *Frame) SetDirty(dirty bool) {
 
 // LSN returns the log sequence number of the last change to the frame's data.
 func (f *Frame) LSN() uint64 {
-	return f.lsn
+	return f.lsn.Load()
 }
 
 // SetLSN records the log sequence number of the last change to the frame's data.
 func (f *Frame) SetLSN(lsn uint64) {
-	f.lsn = lsn
+	f.lsn.Store(lsn)
 }
 
 // Reset returns the frame to its freshly created state so it can be reused for
@@ -108,5 +109,5 @@ func (f *Frame) Reset() {
 	f.pageID = 0
 	f.pinCount = 0
 	f.dirty = false
-	f.lsn = 0
+	f.lsn.Store(0)
 }
