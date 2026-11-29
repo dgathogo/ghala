@@ -169,6 +169,9 @@ type Table struct {
 	indexes        []IndexMeta
 	rootPageID     uint32
 	heapPageIDs    []page.ID
+	// insertPageIdx tracks the index in heapPageIDs where AppendPayloads resumes
+	// inserting, avoiding skipping freed earlier pages or rescanning full ones.
+	insertPageIdx int
 	// overflowPageIDs tracks the pages backing large rows' overflow chains. It is
 	// appended on allocation and rebuilt on restore; stale entries (from a
 	// deleted or rewritten row) are harmless — they are flushed and treated as

@@ -7,6 +7,7 @@ import (
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
+	"github.com/dgathogo/zenithdb/internal/page"
 )
 
 // Contract tests for the single data path seam:
@@ -305,5 +306,128 @@ func TestRestoreChain_RebuildsHeapChainFromPool(t *testing.T) {
 		if srcRows[i].Values[0] != dstRows[i].Values[0] {
 			t.Fatalf("row %d value = %v, want %v", i, dstRows[i].Values[0], srcRows[i].Values[0])
 		}
+	}
+}
+
+func TestHeap_DeleteAllClearsAndReusesPages(t *testing.T) {
+	pool := newTestPool(t)
+	tbl := newSealedHeapTableWithPool(t, 2, pool)
+	var v View = tbl
+
+	rows := make([][]any, 1200)
+	for i := range rows {
+		rows[i] = []any{int64(i)}
+	}
+	if _, _, _, err := v.InsertRows(rows, nil); err != nil {
+		t.Fatalf("initial InsertRows: %v", err)
+	}
+	initialPages := tbl.HeapPageCount()
+	if initialPages < 2 {
+		t.Fatalf("expected multi-page heap, got %d pages", initialPages)
+	}
+
+	for cycle := range 3 {
+		if _, _, err := v.DeleteAll(); err != nil {
+			t.Fatalf("DeleteAll cycle %d: %v", cycle, err)
+		}
+		// Cleared pages have SlotCount == 0 before reuse.
+		for _, pid := range tbl.HeapPageIDs() {
+			img, err := tbl.PageImage(pid)
+			if err != nil {
+				t.Fatalf("PageImage(%d): %v", pid, err)
+			}
+			sp, err := page.WrapSlottedPage(img)
+			if err != nil {
+				t.Fatalf("WrapSlottedPage(%d): %v", pid, err)
+			}
+			if sp.SlotCount() != 0 {
+				t.Fatalf("cycle %d page %d SlotCount = %d, want 0", cycle, pid, sp.SlotCount())
+			}
+		}
+		if _, _, _, err := v.InsertRows(rows, nil); err != nil {
+			t.Fatalf("reinsert cycle %d: %v", cycle, err)
+		}
+		if got := tbl.HeapPageCount(); got != initialPages {
+			t.Fatalf("cycle %d HeapPageCount = %d, want %d (reused)", cycle, got, initialPages)
+		}
+	}
+}
+
+func TestHeap_DeleteAllUndoRestoresExactRows(t *testing.T) {
+	pool := newTestPool(t)
+	tbl := newSealedHeapTableWithPool(t, 2, pool)
+	var v View = tbl
+
+	rows := make([][]any, 1200)
+	for i := range rows {
+		rows[i] = []any{int64(i)}
+	}
+	insertedIDs, _, _, err := v.InsertRows(rows, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+
+	_, undo, err := v.DeleteAll()
+	if err != nil {
+		t.Fatalf("DeleteAll: %v", err)
+	}
+	if err := v.UndoRows(undo); err != nil {
+		t.Fatalf("UndoRows: %v", err)
+	}
+	if got := v.RowCount(); got != 1200 {
+		t.Fatalf("RowCount after undo = %d, want 1200", got)
+	}
+	restored, err := ScanAll(tbl)
+	if err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+	if len(restored) != len(insertedIDs) {
+		t.Fatalf("restored len = %d, want %d", len(restored), len(insertedIDs))
+	}
+	for i, r := range restored {
+		if r.RowID != insertedIDs[i] || r.Values[0] != int64(i) {
+			t.Fatalf("row %d = (%d, %v), want (%d, %d)", i, r.RowID, r.Values[0], insertedIDs[i], i)
+		}
+	}
+}
+
+func TestHeap_DeleteRowsEarlyPageReuse(t *testing.T) {
+	pool := newTestPool(t)
+	tbl := newSealedHeapTableWithPool(t, 2, pool)
+	var v View = tbl
+
+	rows := make([][]any, 1200)
+	for i := range rows {
+		rows[i] = []any{int64(i)}
+	}
+	ids, _, _, err := v.InsertRows(rows, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+	initialPages := tbl.HeapPageCount()
+	firstPage := tbl.HeapPageIDs()[0]
+
+	var firstPageIDs []page.RowID
+	for _, id := range ids {
+		if id.PageID() == firstPage {
+			firstPageIDs = append(firstPageIDs, id)
+		}
+	}
+	if _, _, err := v.DeleteRows(firstPageIDs, nil); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	replacement := make([][]any, len(firstPageIDs)/2)
+	for i := range replacement {
+		replacement[i] = []any{int64(9000 + i)}
+	}
+	newIDs, _, _, err := v.InsertRows(replacement, nil)
+	if err != nil {
+		t.Fatalf("InsertRows replacement: %v", err)
+	}
+	if newIDs[0].PageID() != firstPage {
+		t.Fatalf("replacement landed on page %d, want freed firstPage %d", newIDs[0].PageID(), firstPage)
+	}
+	if got := tbl.HeapPageCount(); got != initialPages {
+		t.Fatalf("HeapPageCount after early delete+insert = %d, want %d", got, initialPages)
 	}
 }

@@ -556,6 +556,27 @@ func deleteAllLocked(tbl *Table) ([]RowUndo, error) {
 	}
 	_ = iter.Close()
 
+	for _, pid := range tbl.heapPageIDs {
+		f, ferr := tbl.pool.FetchPage(pid)
+		if ferr != nil {
+			return undo, ferr
+		}
+		sp, werr := page.WrapSlottedPage(f.Data())
+		if werr != nil {
+			_ = tbl.pool.UnpinPage(pid, false)
+			return undo, werr
+		}
+		if cerr := sp.Clear(); cerr != nil {
+			_ = tbl.pool.UnpinPage(pid, false)
+			return undo, cerr
+		}
+		if uerr := tbl.pool.UnpinPage(pid, true); uerr != nil {
+			return undo, uerr
+		}
+	}
+	tbl.insertPageIdx = 0
+	tbl.rowCountValid.Store(false)
+
 	for name := range tbl.indexTrees {
 		old := tbl.indexTrees[name]
 		if old == nil {
