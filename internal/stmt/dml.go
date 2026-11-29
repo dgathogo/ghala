@@ -183,13 +183,16 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 	var updated int64
 	var uniqueBatch map[string]map[string]int
 	var pendingUpdated map[page.RowID][]any
-	var conflictState conflictUpdateState
+	hasChildFKs := e.Catalog != nil && e.Catalog.TableHasForeignKeys(stmt.Table)
+	conflictState := conflictUpdateState{
+		hasChildFKs:  hasChildFKs,
+		hasReturning: ret != nil,
+	}
 
 	conflictTarget := ""
 	if stmt.Conflict != nil {
 		conflictTarget = stmt.Conflict.Target
 		uniqueBatch = make(map[string]map[string]int)
-		pendingUpdated = make(map[page.RowID][]any)
 	}
 
 	// The identity column, if any, whose value the last inserted row reports.
@@ -303,7 +306,7 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 				return nil
 			case stmt.Conflict != nil && len(stmt.Conflict.Assignments) > 0:
 				n, resulting, err := e.applyConflictUpdate(
-					view, schema, metas, pk, uniqueBatch, pendingUpdated, newRows, conflict, rowSlice,
+					view, schema, metas, pk, uniqueBatch, &pendingUpdated, newRows, conflict, rowSlice,
 					stmt.Conflict.Assignments, stmt.Conflict.Where, params, checks,
 					&conflictState, &cellUpdates,
 				)

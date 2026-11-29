@@ -220,8 +220,7 @@ func (tw *tableWorkspace) patchTouchesIndex(idx IndexMeta, cells []CellUpdate) b
 }
 
 func (tw *tableWorkspace) updateTouchedFlags(
-	order []page.RowID,
-	grouped map[page.RowID][]CellUpdate,
+	groups []rowCellGroup,
 	pkCols, autoIncCols []int,
 ) (pkTouched, uniqueTouched, autoIncTouched bool) {
 	var uniqueIndexes []IndexMeta
@@ -231,9 +230,8 @@ func (tw *tableWorkspace) updateTouchedFlags(
 		}
 	}
 	schema := tw.base.Schema()
-	for _, rowID := range order {
-		group := grouped[rowID]
-		for _, cu := range group {
+	for _, group := range groups {
+		for _, cu := range group.cells {
 			if !pkTouched && slices.Contains(pkCols, cu.ColIdx) {
 				pkTouched = true
 			}
@@ -243,7 +241,7 @@ func (tw *tableWorkspace) updateTouchedFlags(
 		}
 		if !uniqueTouched {
 			for _, idx := range uniqueIndexes {
-				if cellsTouchIndex(schema, idx, group) {
+				if cellsTouchIndex(schema, idx, group.cells) {
 					uniqueTouched = true
 					break
 				}
@@ -388,17 +386,11 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		return nil
 	}
 
-	order := make([]page.RowID, 0, len(cells))
-	grouped := make(map[page.RowID][]CellUpdate, len(cells))
-	for _, cu := range cells {
-		if _, ok := grouped[cu.RowID]; !ok {
-			order = append(order, cu.RowID)
-		}
-		grouped[cu.RowID] = append(grouped[cu.RowID], cu)
-	}
+	groups := groupCellsByRow(cells, -1)
 
 	// Phase 1: validate target rows exist and are not hidden.
-	for _, rowID := range order {
+	for _, g := range groups {
+		rowID := g.rowID
 		if rowID.Flags() != 0 {
 			if _, ok := tw.tentative[rowID]; !ok {
 				return fmt.Errorf("staged update of unknown staged row %v", rowID)
@@ -413,12 +405,13 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		}
 	}
 
-	pkTouched, uniqueTouched, autoIncTouched := tw.updateTouchedFlags(order, grouped, pkCols, autoIncCols)
+	pkTouched, uniqueTouched, autoIncTouched := tw.updateTouchedFlags(groups, pkCols, autoIncCols)
 
 	// Phase 2: drop the updated rows' current keys, then apply the candidate
 	// updates. Dropping before applying lets a batch shift or swap keys.
 	if hasUnique && uniqueTouched {
-		for _, rowID := range order {
+		for _, g := range groups {
+			rowID := g.rowID
 			if rowID.Flags() != 0 {
 				if err := tw.removeUniqueKeys(tw.tentative[rowID].vals, rowID); err != nil {
 					return err
@@ -440,10 +433,11 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		}
 	}
 	if tw.patches == nil {
-		tw.patches = make(map[page.RowID][]CellUpdate, len(order))
+		tw.patches = make(map[page.RowID][]CellUpdate, len(groups))
 	}
-	for _, rowID := range order {
-		group := grouped[rowID]
+	for _, g := range groups {
+		rowID := g.rowID
+		group := g.cells
 		if rowID.Flags() != 0 {
 			s := tw.tentative[rowID]
 			ws.undo = append(ws.undo, undoRecord{kind: undoSetVals, tw: tw, s: s, vals: s.vals})
@@ -461,7 +455,8 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 	needAutoInc := hasAutoInc && autoIncTouched
 	needPK := tw.pkKeys != nil && !pkTouched
 	if needUnique || needAutoInc || needPK {
-		for _, rowID := range order {
+		for _, g := range groups {
+			rowID := g.rowID
 			var row []any
 			var err error
 			if rowID.Flags() != 0 {

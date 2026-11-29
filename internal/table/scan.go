@@ -698,6 +698,57 @@ func (t *Table) rowAtProjectedLockedIntoBuf(
 	return append(dst[:0], t.assembleRow(leafValues, parentNulls)...), nextBuf, nil
 }
 
+// readSlotAndRowLockedInto fetches the raw slot image and decodes its logical
+// row in a single page pin, reusing leafBuf and overflowBuf across calls. The
+// caller must hold at least the table read lock.
+func (t *Table) readSlotAndRowLockedInto(
+	id page.RowID,
+	leafBuf []any,
+	overflowBuf []byte,
+) (slotPayload []byte, row []any, nextOverflow []byte, err error) {
+	if t.virtual {
+		slot := int(id.SlotIndex())
+		if slot < 1 || slot > len(t.virtualRows) {
+			return nil, nil, overflowBuf, page.ErrInvalidSlotIndex
+		}
+		return nil, t.virtualRows[slot-1], overflowBuf, nil
+	}
+	if t.pool == nil {
+		return nil, nil, overflowBuf, ErrNoPool
+	}
+	pageID := id.PageID()
+	f, err := t.pool.FetchPage(pageID)
+	if err != nil {
+		return nil, nil, overflowBuf, err
+	}
+	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
+
+	sp, err := page.WrapSlottedPageValue(f.Data())
+	if err != nil {
+		return nil, nil, overflowBuf, err
+	}
+	rawSlot, err := sp.Get(id.SlotIndex())
+	if err != nil {
+		return nil, nil, overflowBuf, err
+	}
+	slotPayload = make([]byte, len(rawSlot))
+	copy(slotPayload, rawSlot)
+
+	schema := t.rowSchema()
+	if schema.ParentCount == 0 {
+		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(leafBuf, overflowBuf, rawSlot, schema, nil)
+		if derr != nil {
+			return nil, nil, nextBuf, derr
+		}
+		return slotPayload, values, nextBuf, nil
+	}
+	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(nil, overflowBuf, rawSlot, schema, nil)
+	if derr != nil {
+		return nil, nil, nextBuf, derr
+	}
+	return slotPayload, append(leafBuf[:0], t.assembleRow(leafValues, parentNulls)...), nextBuf, nil
+}
+
 // rowAtLocked is RowAt without acquiring the table lock; the caller must hold
 // at least a read lock.
 func (t *Table) rowAtLocked(id page.RowID) ([]any, error) {

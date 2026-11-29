@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
@@ -512,11 +513,107 @@ type conflictAssignTarget struct {
 }
 
 type conflictUpdateState struct {
-	resolved bool
-	targets  []conflictAssignTarget
-	evalCtx  exec.EvalContext
-	existing exec.Tuple
-	excluded exec.Tuple
+	resolved         bool
+	skipExistingRead bool
+	hasChildFKs      bool
+	hasReturning     bool
+	targets          []conflictAssignTarget
+	evalCtx          exec.EvalContext
+	existing         exec.Tuple
+	excluded         exec.Tuple
+}
+
+func exprRefsExistingColumn(e prql.Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch n := e.(type) {
+	case *prql.ExcludedRef, *prql.Literal, *prql.Param, *prql.EnumRef:
+		return false
+	case *prql.ColumnRef, *prql.RowRef:
+		return true
+	case *prql.Unary:
+		return exprRefsExistingColumn(n.Expr)
+	case *prql.Binary:
+		return exprRefsExistingColumn(n.Left) || exprRefsExistingColumn(n.Right)
+	case *prql.IsNull:
+		return exprRefsExistingColumn(n.Expr)
+	case *prql.Call:
+		for _, a := range n.Args {
+			if exprRefsExistingColumn(a.Value) {
+				return true
+			}
+		}
+		return false
+	case *prql.FString:
+		for _, p := range n.Parts {
+			if exprRefsExistingColumn(p.Expr) {
+				return true
+			}
+		}
+		return false
+	case *prql.Array:
+		return slices.ContainsFunc(n.Items, exprRefsExistingColumn)
+	case *prql.Tuple:
+		for _, f := range n.Fields {
+			if exprRefsExistingColumn(f.Value) {
+				return true
+			}
+		}
+		return false
+	case *prql.Range:
+		return exprRefsExistingColumn(n.Start) || exprRefsExistingColumn(n.End)
+	case *prql.Case:
+		for _, br := range n.Branches {
+			if exprRefsExistingColumn(br.Condition) || exprRefsExistingColumn(br.Value) {
+				return true
+			}
+		}
+		return false
+	default:
+		// Conservatively assume any unknown expression node reads the existing row.
+		return true
+	}
+}
+
+func indexReferencesColumn(idx table.IndexMeta, colName string) bool {
+	for _, indexed := range idx.Columns {
+		if strings.EqualFold(indexed, colName) {
+			return true
+		}
+		if dot := strings.IndexByte(indexed, '.'); dot > 0 && strings.EqualFold(indexed[:dot], colName) {
+			return true
+		}
+	}
+	return false
+}
+
+func canSkipExistingRowRead(
+	view table.View,
+	metas []table.ColumnMeta,
+	targets []conflictAssignTarget,
+	where prql.Expr,
+	checks []checkPredicate,
+	hasChildFKs, hasReturning bool,
+) bool {
+	if where != nil || len(checks) > 0 || hasChildFKs || hasReturning || len(targets) == 0 {
+		return false
+	}
+	indexes := view.Indexes()
+	for _, t := range targets {
+		if t.meta.IsPrimary || t.meta.IsAutoIncrement || len(t.meta.CompositeFields) > 0 {
+			return false
+		}
+		for _, idx := range indexes {
+			if (idx.IsUnique || idx.KeyUnique(metas)) && indexReferencesColumn(idx, t.meta.Name) {
+				return false
+			}
+		}
+		if exprRefsExistingColumn(t.value) {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveConflictTargets(
@@ -570,7 +667,7 @@ func (e *DMLExecutor) applyConflictUpdate(
 	metas []table.ColumnMeta,
 	pk *pkIndex,
 	uniqueBatch map[string]map[string]int,
-	pendingUpdated map[page.RowID][]any,
+	pendingUpdated *map[page.RowID][]any,
 	newRows [][]any,
 	conflict *conflict,
 	proposed []any,
@@ -581,12 +678,51 @@ func (e *DMLExecutor) applyConflictUpdate(
 	state *conflictUpdateState,
 	cellUpdates *[]table.CellUpdate,
 ) (int64, []any, error) {
+	if !state.resolved {
+		targets, err := resolveConflictTargets(schema, metas, assignments)
+		if err != nil {
+			return 0, nil, err
+		}
+		state.targets = targets
+		state.skipExistingRead = canSkipExistingRowRead(
+			view, metas, targets, where, checks, state.hasChildFKs, state.hasReturning,
+		)
+		state.resolved = true
+	}
+
+	if conflict.batchIdx < 0 && state.skipExistingRead {
+		state.excluded.Values = proposed
+		state.evalCtx.Tuple = nil
+		state.evalCtx.Excluded = &state.excluded
+		state.evalCtx.Params = params
+		evalCtx := &state.evalCtx
+		for _, target := range state.targets {
+			newVal, err := exec.Eval(target.value, evalCtx)
+			if err != nil {
+				return 0, nil, err
+			}
+			converted, err := ValidateAndConvertUpdateValue(target.meta, newVal)
+			if err != nil {
+				return 0, nil, err
+			}
+			*cellUpdates = append(*cellUpdates, table.CellUpdate{
+				RowID:  conflict.existingRowID,
+				ColIdx: target.colIdx,
+				NewVal: converted,
+			})
+		}
+		return 1, nil, nil
+	}
+
 	var existing []any
 	if conflict.batchIdx >= 0 {
 		existing = newRows[conflict.batchIdx]
-	} else if prev, ok := pendingUpdated[conflict.existingRowID]; ok {
-		existing = prev
-	} else {
+	} else if *pendingUpdated != nil {
+		if prev, ok := (*pendingUpdated)[conflict.existingRowID]; ok {
+			existing = prev
+		}
+	}
+	if existing == nil && conflict.batchIdx < 0 {
 		row, err := view.RowAt(conflict.existingRowID)
 		if err != nil {
 			return 0, nil, err
@@ -624,15 +760,6 @@ func (e *DMLExecutor) applyConflictUpdate(
 		}
 	}
 
-	if !state.resolved {
-		targets, err := resolveConflictTargets(schema, metas, assignments)
-		if err != nil {
-			return 0, nil, err
-		}
-		state.targets = targets
-		state.resolved = true
-	}
-
 	// resulting mirrors the row after the assignments, so CHECK predicates see
 	// the post-update values rather than the pre-update ones.
 	var oldBatchCopy []any
@@ -668,7 +795,10 @@ func (e *DMLExecutor) applyConflictUpdate(
 			return 0, nil, err
 		}
 	} else {
-		pendingUpdated[conflict.existingRowID] = resulting
+		if *pendingUpdated == nil {
+			*pendingUpdated = make(map[page.RowID][]any)
+		}
+		(*pendingUpdated)[conflict.existingRowID] = resulting
 	}
 	return 1, resulting, nil
 }

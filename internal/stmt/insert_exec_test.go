@@ -2,12 +2,14 @@ package stmt
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -672,5 +674,145 @@ func TestDMLExecute_UndeclaredCompositeLeafRejected(t *testing.T) {
 	_, err = dml.Execute(stmt)
 	if !errors.Is(err, prql.ErrUnknownField) {
 		t.Fatalf("dml.Execute err = %v, want ErrUnknownField", err)
+	}
+}
+
+func TestInsertOnConflictUpdate_SkipReadFastPathAndFallbacks(t *testing.T) {
+	attachUniqueIndex := func(tbl *table.Table, idxName, colName string, root uint32) {
+		nextID := root
+		tree := index.NewTree(nextID, func() (uint32, error) {
+			nextID++
+			return nextID, nil
+		})
+		meta := table.IndexMeta{Name: idxName, Columns: []string{colName}, IsUnique: true}
+		rows, err := table.ScanAll(tbl)
+		if err != nil {
+			t.Fatalf("ScanAll(%s): %v", idxName, err)
+		}
+		for _, r := range rows {
+			key, ok, kerr := table.IndexKeyForRow(tbl, nil, meta, r.Values)
+			if kerr != nil || !ok {
+				t.Fatalf("IndexKeyForRow(%s): ok=%v err=%v", idxName, ok, kerr)
+			}
+			if err := tree.Insert(key, r.RowID); err != nil {
+				t.Fatalf("tree.Insert(%s): %v", idxName, err)
+			}
+		}
+		tbl.RegisterIndex(meta, tree)
+	}
+
+	readByID := func(tbl *table.Table) map[int64][]any {
+		rows, err := table.ScanAll(tbl)
+		if err != nil {
+			t.Fatalf("ScanAll: %v", err)
+		}
+		out := make(map[int64][]any, len(rows))
+		for _, r := range rows {
+			out[r.Values[0].(int64)] = r.Values
+		}
+		return out
+	}
+
+	// 1. Fast path: conflict update touches only non-indexed columns from
+	// excluded.*, including two rows colliding on the same committed PK (id=1)
+	// in one batch where the second update wins.
+	schema := []string{"id", "k", "v"}
+	meta := []table.ColumnMeta{
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+		{Name: "k", TypeID: encoding.TypeVarchar},
+		{Name: "v", TypeID: encoding.TypeInt},
+	}
+	tbl := newSeededTable(t, schema, meta, [][]any{
+		{int64(1), "k1-old", int64(10)},
+		{int64(2), "k2-old", int64(20)},
+	})
+	attachUniqueIndex(tbl, "pk_tbl", "id", 500)
+	prov := &MockTableProvider{tables: map[string]*table.Table{"items": tbl}}
+
+	dml, ws := stagedDML(prov)
+	upserts := compileDML(t, prov, nil, `insert items [
+		{ id = 1, k = "k1-first", v = 100 },
+		{ id = 2, k = "k2-new", v = 200 },
+		{ id = 1, k = "k1-second", v = 300 }
+	] on conflict id do update { k = excluded.k, v = excluded.v }`)
+	affected, err := dml.Execute(upserts)
+	if err != nil {
+		t.Fatalf("fast-path upsert: %v", err)
+	}
+	if affected != 3 {
+		t.Fatalf("affected = %d, want 3", affected)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("ws.Apply: %v", err)
+	}
+	got := readByID(tbl)
+	if !slices.Equal(got[1], []any{int64(1), "k1-second", int64(300)}) {
+		t.Fatalf("row 1 = %v, want [1 k1-second 300]", got[1])
+	}
+	if !slices.Equal(got[2], []any{int64(2), "k2-new", int64(200)}) {
+		t.Fatalf("row 2 = %v, want [2 k2-new 200]", got[2])
+	}
+
+	// 2. Fallback: existing column read + where guard.
+	dml2, ws2 := stagedDML(prov)
+	guarded := compileDML(t, prov, nil, `insert items [
+		{ id = 1, k = "ignored", v = 50 },
+		{ id = 2, k = "ignored", v = 0 }
+	] on conflict id do update { v = v + excluded.v } where excluded.v > 0`)
+	affected2, err := dml2.Execute(guarded)
+	if err != nil {
+		t.Fatalf("guarded upsert: %v", err)
+	}
+	if affected2 != 1 {
+		t.Fatalf("guarded affected = %d, want 1", affected2)
+	}
+	if _, err := ws2.Apply(); err != nil {
+		t.Fatalf("ws2.Apply: %v", err)
+	}
+	got2 := readByID(tbl)
+	if got2[1][2].(int64) != 350 || got2[2][2].(int64) != 200 {
+		t.Fatalf("post-guarded rows = (%v, %v), want v=(350, 200)", got2[1], got2[2])
+	}
+
+	// Fallback: returning clause must force full row projection back to caller.
+	dmlRet, wsRet := stagedDML(prov)
+	retStmt := compileDML(t, prov, nil, `insert items [
+		{ id = 1, k = "k1-ret", v = 400 }
+	] on conflict id do update { k = excluded.k, v = excluded.v } returning { id, k, v }`)
+	affectedRet, err := dmlRet.Execute(retStmt)
+	if err != nil {
+		t.Fatalf("returning upsert: %v", err)
+	}
+	if affectedRet != 1 || len(dmlRet.ReturningRows) != 1 ||
+		!slices.Equal(dmlRet.ReturningRows[0], []any{int64(1), "k1-ret", int64(400)}) {
+		t.Fatalf("ReturningRows = %v (affected=%d), want [[1 k1-ret 400]]", dmlRet.ReturningRows, affectedRet)
+	}
+	if _, err := wsRet.Apply(); err != nil {
+		t.Fatalf("wsRet.Apply: %v", err)
+	}
+
+	// 3. Fallback: CHECK constraint must still reject invalid excluded updates.
+	checkedMeta := []table.ColumnMeta{
+		{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+		{Name: "k", TypeID: encoding.TypeVarchar},
+		{Name: "v", TypeID: encoding.TypeInt, Check: "v >= 0"},
+	}
+	checkedTbl := newSeededTable(t, schema, checkedMeta, [][]any{{int64(1), "ok", int64(1)}})
+	attachUniqueIndex(checkedTbl, "pk_checked", "id", 600)
+	checkedProv := &MockTableProvider{tables: map[string]*table.Table{"items": checkedTbl}}
+	dmlCheck, _ := stagedDML(checkedProv)
+	badUpsert := compileDML(t, checkedProv, nil,
+		`insert items [ { id = 1, k = "ok", v = -1 } ] on conflict id do update { k = excluded.k, v = excluded.v }`)
+	if _, err := dmlCheck.Execute(badUpsert); !errors.Is(err, exec.ErrConstraintViolation) {
+		t.Fatalf("check violation err = %v, want ErrConstraintViolation", err)
+	}
+
+	// 4. Fallback: unique target column must still reject duplicate key collisions.
+	attachUniqueIndex(tbl, "uq_items_k", "k", 700)
+	dmlUq, _ := stagedDML(prov)
+	dupUpsert := compileDML(t, prov, nil,
+		`insert items [ { id = 1, k = "k2-new", v = 99 } ] on conflict id do update { k = excluded.k, v = excluded.v }`)
+	if _, err := dmlUq.Execute(dupUpsert); !errors.Is(err, table.ErrConstraintViolation) {
+		t.Fatalf("unique violation err = %v, want ErrConstraintViolation", err)
 	}
 }
