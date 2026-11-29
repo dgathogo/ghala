@@ -874,3 +874,37 @@ func TestWorkspaceView_ScanOrderIsDeterministic(t *testing.T) {
 		t.Fatalf("scan order = %v, want committed rows then staged order %v", gotIDs, wantIDs)
 	}
 }
+
+func TestWorkspace_SavepointRollbackStagedUpdateRebuildsOverlay(t *testing.T) {
+	_, ws, view := newWorkspaceFixture(t)
+
+	ids, _, _, err := view.InsertRows([][]any{{int64(3), "c@x"}}, nil)
+	if err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+	sp := ws.Savepoint()
+	if _, _, err := view.UpdateRows([]CellUpdate{{RowID: ids[0], ColIdx: 1, NewVal: "updated@x"}}, nil); err != nil {
+		t.Fatalf("staged update: %v", err)
+	}
+
+	ov := view.(IndexOverlay)
+	keyOrig, _, _ := index.EncodeIndexKey(ColumnMeta{Name: "email", TypeID: encoding.TypeVarchar}.KeyMeta(), "c@x")
+	keyUpd, _, _ := index.EncodeIndexKey(ColumnMeta{Name: "email", TypeID: encoding.TypeVarchar}.KeyMeta(), "updated@x")
+
+	// Populate the cached overlay with the post-update key before rolling back.
+	gotUpd, err := ov.StagedIndexCandidates("idx_email", keyUpd, keyUpd, true, true)
+	if err != nil || !slices.Equal(gotUpd, ids) {
+		t.Fatalf("pre-rollback overlay lookup(updated@x) = %v, %v; want %v", gotUpd, err, ids)
+	}
+
+	ws.RollbackTo(sp)
+
+	gotOrig, err := ov.StagedIndexCandidates("idx_email", keyOrig, keyOrig, true, true)
+	if err != nil || !slices.Equal(gotOrig, ids) {
+		t.Fatalf("post-rollback overlay lookup(c@x) = %v, %v; want %v", gotOrig, err, ids)
+	}
+	gotStale, err := ov.StagedIndexCandidates("idx_email", keyUpd, keyUpd, true, true)
+	if err != nil || len(gotStale) != 0 {
+		t.Fatalf("post-rollback stale lookup(updated@x) = %v, %v; want empty", gotStale, err)
+	}
+}

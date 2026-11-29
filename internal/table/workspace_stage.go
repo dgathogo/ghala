@@ -367,7 +367,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		group := grouped[rowID]
 		if rowID.Flags() != 0 {
 			s := tw.tentative[rowID]
-			ws.undo = append(ws.undo, undoRecord{kind: undoSetVals, s: s, vals: s.vals})
+			ws.undo = append(ws.undo, undoRecord{kind: undoSetVals, tw: tw, s: s, vals: s.vals})
 			s.vals = applyCellUpdates(tw.base.ColumnMeta(), s.vals, group)
 		} else {
 			old, had := tw.patches[rowID]
