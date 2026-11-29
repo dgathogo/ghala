@@ -326,6 +326,12 @@ func describeOperator(op Operator) string {
 		return "JoinCount"
 	case *IndexGroupCountOperator:
 		return fmt.Sprintf("IndexGroupCount(%s.%s)", o.TableName, o.IndexName)
+	case *IndexDistinctOperator:
+		dir := "ASC"
+		if o.Desc {
+			dir = "DESC"
+		}
+		return fmt.Sprintf("IndexDistinct(%s.%s %s)", o.TableName, o.IndexName, dir)
 	case *ValuesOperator:
 		return "Values"
 	case *MaterializeOperator:
@@ -390,7 +396,8 @@ func refName(ref *prql.ColumnRef) string {
 // model prices as random I/O rather than a sequential scan.
 func isIndexScanOperator(op Operator) bool {
 	switch op.(type) {
-	case *IndexScanOperator, *IndexOrderScanOperator, *IndexGroupCountOperator, *TextScanOperator, *TextSearchOperator:
+	case *IndexScanOperator, *IndexOrderScanOperator, *IndexGroupCountOperator,
+		*IndexDistinctOperator, *TextScanOperator, *TextSearchOperator:
 		return true
 	default:
 		return false

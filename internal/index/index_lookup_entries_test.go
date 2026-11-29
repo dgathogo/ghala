@@ -189,6 +189,78 @@ func TestLookupOrdered_AscDescLimitAndTies(t *testing.T) {
 	}
 }
 
+func TestLookupDistinctKeys_AscDescAndMultiPageSkip(t *testing.T) {
+	var nextID uint32 = 4300
+	tree := newTestIndexTree(t, &nextID)
+
+	// Empty tree yields nothing.
+	var emptyCount int
+	if err := tree.LookupDistinctKeys(false, func([]byte) error {
+		emptyCount++
+		return nil
+	}); err != nil || emptyCount != 0 {
+		t.Fatalf("empty distinct = (%d, %v), want (0, nil)", emptyCount, err)
+	}
+
+	meta := KeyMeta{Name: "country", TypeID: encoding.TypeVarchar}
+	countries := []string{"AU", "BR", "CA", "DE", "FR", "GB", "JP", "MX", "NZ", "US"}
+	// Insert 120 duplicates per country (1200 rows) so runs span multiple leaf pages.
+	rowNum := uint64(1)
+	for _, c := range countries {
+		k, _, err := EncodeIndexKey(meta, c)
+		if err != nil {
+			t.Fatalf("EncodeIndexKey(%s): %v", c, err)
+		}
+		for range 120 {
+			if err := tree.Insert(k, page.RowID(rowNum)); err != nil {
+				t.Fatalf("Insert(%s): %v", c, err)
+			}
+			rowNum++
+		}
+	}
+
+	var gotAsc []string
+	if err := tree.LookupDistinctKeys(false, func(key []byte) error {
+		v, err := DecodeIndexKey(meta, key)
+		if err != nil {
+			return err
+		}
+		gotAsc = append(gotAsc, v.(string))
+		return nil
+	}); err != nil {
+		t.Fatalf("LookupDistinctKeys(asc): %v", err)
+	}
+	if len(gotAsc) != len(countries) {
+		t.Fatalf("asc distinct len = %d, want %d (%v)", len(gotAsc), len(countries), gotAsc)
+	}
+	for i := range countries {
+		if gotAsc[i] != countries[i] {
+			t.Fatalf("asc[%d] = %q, want %q", i, gotAsc[i], countries[i])
+		}
+	}
+
+	var gotDesc []string
+	if err := tree.LookupDistinctKeys(true, func(key []byte) error {
+		v, err := DecodeIndexKey(meta, key)
+		if err != nil {
+			return err
+		}
+		gotDesc = append(gotDesc, v.(string))
+		return nil
+	}); err != nil {
+		t.Fatalf("LookupDistinctKeys(desc): %v", err)
+	}
+	if len(gotDesc) != len(countries) {
+		t.Fatalf("desc distinct len = %d, want %d (%v)", len(gotDesc), len(countries), gotDesc)
+	}
+	for i := range countries {
+		want := countries[len(countries)-1-i]
+		if gotDesc[i] != want {
+			t.Fatalf("desc[%d] = %q, want %q", i, gotDesc[i], want)
+		}
+	}
+}
+
 func TestTree_CountRange(t *testing.T) {
 	// Empty tree.
 	var emptyID uint32 = 4250

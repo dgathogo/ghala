@@ -2,6 +2,7 @@ package index
 
 import (
 	"bytes"
+	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -376,6 +377,99 @@ func (t *Tree) CountByKey(visit func(key []byte, count int64) error) error {
 	}
 	if hasCur {
 		return visit(curKey, runCount)
+	}
+	return nil
+}
+
+// LookupDistinctKeys invokes visit once for each distinct key in ascending
+// (desc=false) or descending (desc=true) order without decoding row payloads.
+// Full pages whose boundary key still equals the last visited key are skipped
+// in O(1), and partially matching pages binary-search to the next distinct key.
+func (t *Tree) LookupDistinctKeys(desc bool, visit func(key []byte) error) error {
+	var (
+		curKey []byte
+		hasCur bool
+	)
+	nPages := len(t.pages)
+	for step := range nPages {
+		pageIdx := step
+		if desc {
+			pageIdx = nPages - 1 - step
+		}
+		p := t.pages[pageIdx].bp
+		cnt := int(p.Count())
+		if cnt == 0 {
+			continue
+		}
+
+		lowK, _, err := p.GetLeaf(0)
+		if err != nil {
+			return err
+		}
+		highK, _, err := p.GetLeaf(uint16(cnt - 1))
+		if err != nil {
+			return err
+		}
+
+		if !desc {
+			if hasCur && bytes.Equal(highK, curKey) {
+				continue
+			}
+			slotIdx := 0
+			if hasCur && bytes.Equal(lowK, curKey) {
+				slotIdx = sort.Search(cnt, func(j int) bool {
+					k, _, _ := p.GetLeaf(uint16(j))
+					return !bytes.Equal(k, curKey)
+				})
+			}
+			for ; slotIdx < cnt; slotIdx++ {
+				k, _, kerr := p.GetLeaf(uint16(slotIdx))
+				if kerr != nil {
+					return kerr
+				}
+				if hasCur && bytes.Equal(k, curKey) {
+					continue
+				}
+				curKey = append(curKey[:0], k...)
+				hasCur = true
+				if verr := visit(curKey); verr != nil {
+					return verr
+				}
+				if bytes.Equal(highK, curKey) {
+					break
+				}
+			}
+			continue
+		}
+
+		if hasCur && bytes.Equal(lowK, curKey) {
+			continue
+		}
+		slotIdx := cnt - 1
+		if hasCur && bytes.Equal(highK, curKey) {
+			firstGE := sort.Search(cnt, func(j int) bool {
+				k, _, _ := p.GetLeaf(uint16(j))
+				return bytes.Compare(k, curKey) >= 0
+			})
+			slotIdx = firstGE - 1
+		}
+		for ; slotIdx >= 0; slotIdx-- {
+			k, _, kerr := p.GetLeaf(uint16(slotIdx))
+			if kerr != nil {
+				return kerr
+			}
+			if hasCur && bytes.Equal(k, curKey) {
+				continue
+			}
+			curKey = append(curKey[:0], k...)
+			hasCur = true
+			if verr := visit(curKey); verr != nil {
+				return verr
+			}
+			if bytes.Equal(lowK, curKey) {
+				break
+			}
+		}
 	}
 	return nil
 }

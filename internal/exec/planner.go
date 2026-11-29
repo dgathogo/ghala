@@ -177,6 +177,16 @@ func buildPlanInternal(
 			if len(t.Fields) == 0 {
 				return nil, errors.New("sort transform requires at least one field")
 			}
+			if idOp, isDistinct := currentOp.(*IndexDistinctOperator); isDistinct &&
+				len(t.Fields) == 1 && !idOp.ElidedSort {
+				if ref, isRef := t.Fields[0].Expr.(*prql.ColumnRef); isRef &&
+					len(ref.Path) == 0 && ref.Index == idOp.keyColIdx {
+					idOp.Desc = t.Fields[0].Desc
+					idOp.ElidedSort = true
+					idOp.SortFields = t.Fields
+					continue
+				}
+			}
 			if ts, isBase := currentOp.(*TableScanOperator); isBase && ts.table != nil {
 				if idxMeta, k, desc, ok := matchIndexOrderSort(ts.table, t.Fields); ok {
 					bound, hasBound, err := lookaheadTakeBound(p.Transforms[idx+1:], params)
@@ -368,6 +378,11 @@ func buildPlanInternal(
 				if err != nil {
 					return nil, err
 				}
+				if op, ok := matchIndexDistinct(currentOp, t.Keys, limit, offset, params); ok {
+					applySessions(op, sessions)
+					currentOp = op
+					break
+				}
 				currentOp = NewGroupTakeOperator(currentOp, t.Keys, limit, offset, params)
 
 			case *prql.Window:
@@ -452,6 +467,8 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 			o.indexJoin.Sessions = sessions
 		}
 	case *IndexGroupCountOperator:
+		o.Sessions = sessions
+	case *IndexDistinctOperator:
 		o.Sessions = sessions
 	case *IndexJoinOperator:
 		o.Sessions = sessions

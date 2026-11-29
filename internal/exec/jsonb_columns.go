@@ -42,6 +42,8 @@ func hasJSONBColumns(op Operator) bool {
 		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
 	case *IndexOrderScanOperator:
 		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *IndexDistinctOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
 	case *TextScanOperator:
 		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
 	case *TextSearchOperator:
@@ -105,6 +107,11 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 		}
 		markJSONB(o.table.ColumnMeta(), out)
 	case *IndexOrderScanOperator:
+		if o.table == nil {
+			return
+		}
+		markJSONB(o.table.ColumnMeta(), out)
+	case *IndexDistinctOperator:
 		if o.table == nil {
 			return
 		}
