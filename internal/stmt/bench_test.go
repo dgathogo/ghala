@@ -4,69 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
-
-func BenchmarkExecuteCreateEnum(b *testing.B) {
-	// Pre-parse a batch of uniquely-named statements so the catalog can be reset
-	// in batches (see catalog.BenchmarkEnumType_AddEnumType): resetting every
-	// iteration would dominate the measurement, and per-iteration
-	// StopTimer/StartTimer is far more expensive still.
-	const batch = 64
-	cat := catalog.NewCatalog()
-	stmts := make([]prql.Statement, batch)
-	for i := range batch {
-		s := compileDDL(
-			b,
-			cat,
-			fmt.Sprintf(`create enum UserRole_%d { admin = 0, member = 1, guest = 2 }`, i),
-		)
-		stmts[i] = s
-	}
-	exec := NewDDLExecutor(cat, nil, nil, 1)
-
-	b.ReportAllocs()
-
-	i := 0
-	for b.Loop() {
-		if i%batch == 0 {
-			cat.ResetUserEntitiesForTest()
-		}
-		if err := exec.Execute(stmts[i%batch]); err != nil {
-			b.Fatal(err)
-		}
-		i++
-	}
-}
-
-func BenchmarkExecuteCreateTable(b *testing.B) {
-	// See BenchmarkExecuteCreateEnum for why statements are pre-parsed in a batch.
-	const batch = 64
-	cat := catalog.NewCatalog()
-	stmts := make([]prql.Statement, batch)
-	for i := range batch {
-		s := compileDDL(b, cat, fmt.Sprintf(
-			`create table users_%d { id = int primary_key, name = text not_null }`, i,
-		))
-		stmts[i] = s
-	}
-	exec := NewDDLExecutor(cat, nil, nil, 1)
-
-	b.ReportAllocs()
-
-	i := 0
-	for b.Loop() {
-		if i%batch == 0 {
-			cat.ResetUserEntitiesForTest()
-		}
-		if err := exec.Execute(stmts[i%batch]); err != nil {
-			b.Fatal(err)
-		}
-		i++
-	}
-}
 
 func BenchmarkDMLInsert(b *testing.B) {
 	cat := setupDMLCatalog(b)

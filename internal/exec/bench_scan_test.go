@@ -592,6 +592,29 @@ func BenchmarkLimitOperator(b *testing.B) {
 	}
 }
 
+// benchWideTable builds a 17-column wide text table matching the E2E stations shape.
+func benchWideTable(b *testing.B, rows int) *table.Table {
+	b.Helper()
+	names := []string{
+		"stationuuid", "name", "url", "url_resolved", "homepage", "favicon",
+		"tags", "country", "countrycode", "language", "codec", "bitrate",
+		"votes", "clickcount", "clicktrend", "lastcheckok", "lastchecktime",
+	}
+	meta := make([]table.ColumnMeta, len(names))
+	for i, n := range names {
+		meta[i] = table.ColumnMeta{Name: n, TypeID: encoding.TypeVarchar}
+	}
+	data := make([][]any, rows)
+	for i := range data {
+		row := make([]any, len(names))
+		for j := range row {
+			row[j] = fmt.Sprintf("v-%06d-%02d", i, j)
+		}
+		data[i] = row
+	}
+	return newSeededTable(b, names, meta, data)
+}
+
 func benchScanDrain(b *testing.B, batch bool) {
 	b.Helper()
 	tbl := benchWideTable(b, 70000)

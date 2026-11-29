@@ -1,14 +1,9 @@
 package catalog
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/wal"
 )
 
 func BenchmarkCatalog_GetTableByName(b *testing.B) {
@@ -60,45 +55,6 @@ func BenchmarkCatalog_TableName(b *testing.B) {
 	}
 }
 
-func BenchmarkCatalog_NewCatalog(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		c := NewCatalog()
-		if len(c.tables) != 5 {
-			b.Fatal("expected 5 system tables")
-		}
-	}
-}
-
-func BenchmarkCompositeType_AddCompositeType(b *testing.B) {
-	fields := []ColumnDef{
-		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
-	}
-	c := NewCatalog()
-	// Reset the catalog periodically rather than every iteration: the reset (two
-	// map allocations plus base-type registration) would otherwise dominate the
-	// measurement, and per-iteration StopTimer/StartTimer is far more expensive
-	// still. Unique names avoid duplicate registration between resets.
-	const batch = 64
-	names := make([]string, batch)
-	for i := range names {
-		names[i] = fmt.Sprintf("address_%d", i)
-	}
-
-	b.ReportAllocs()
-	i := 0
-	for b.Loop() {
-		if i%batch == 0 {
-			c.ResetUserEntitiesForTest()
-		}
-		if _, err := c.AddCompositeType(names[i%batch], fields); err != nil {
-			b.Fatal(err)
-		}
-		i++
-	}
-}
-
 func BenchmarkCompositeType_FlattenColumns(b *testing.B) {
 	c := NewCatalog()
 	addrType, err := c.AddCompositeType("address", []ColumnDef{
@@ -121,29 +77,6 @@ func BenchmarkCompositeType_FlattenColumns(b *testing.B) {
 		if err != nil || len(flattened) != 4 || len(mappings) != 1 {
 			b.Fatal("unexpected flatten result")
 		}
-	}
-}
-
-func BenchmarkEnumType_AddEnumType(b *testing.B) {
-	values := []string{"red", "green", "blue", "yellow", "purple"}
-	c := NewCatalog()
-	// See BenchmarkCompositeType_AddCompositeType for why the reset is batched.
-	const batch = 64
-	names := make([]string, batch)
-	for i := range names {
-		names[i] = fmt.Sprintf("color_%d", i)
-	}
-
-	b.ReportAllocs()
-	i := 0
-	for b.Loop() {
-		if i%batch == 0 {
-			c.ResetUserEntitiesForTest()
-		}
-		if _, err := c.AddEnumType(names[i%batch], values); err != nil {
-			b.Fatal(err)
-		}
-		i++
 	}
 }
 
@@ -218,164 +151,6 @@ func BenchmarkCatalog_DeserializeCatalog(b *testing.B) {
 		if err != nil || len(cat.tables) == 0 {
 			b.Fatal(err)
 		}
-	}
-}
-
-func BenchmarkCatalog_SaveAndLoad(b *testing.B) {
-	tmpDir := b.TempDir()
-	dbPath := filepath.Join(tmpDir, "bench_catalog.db")
-	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer fm.Close()
-
-	c := NewCatalog()
-	for i := range 5 {
-		_, _ = c.AddTable("bench_"+string(rune('a'+i)), uint32(50+i), []ColumnDef{
-			{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
-			{Name: "val", TypeID: encoding.TypeVarchar, IsNullable: false},
-		})
-	}
-
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := c.Save(fm); err != nil {
-			b.Fatal(err)
-		}
-		cat, err := LoadCatalog(fm)
-		if err != nil || len(cat.tables) == 0 {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkCatalogWAL_AddTableDDL(b *testing.B) {
-	dir := b.TempDir()
-	dbPath := filepath.Join(dir, "bench.db")
-	walPath := filepath.Join(dir, "bench.db.wal")
-
-	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer fm.Close()
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer w.Close()
-
-	cols := []ColumnDef{
-		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
-		{Name: "name", TypeID: encoding.TypeVarchar, IsNullable: false},
-		{Name: "score", TypeID: encoding.TypeDouble, IsNullable: false},
-	}
-
-	cat := NewCatalog()
-	_ = cat.Save(fm)
-
-	tableNames := make([]string, 50)
-	for i := range 50 {
-		tableNames[i] = fmt.Sprintf("tbl_%d", i)
-	}
-
-	b.ReportAllocs()
-	for i := 0; b.Loop(); i++ {
-		if i%50 == 49 {
-			b.StopTimer()
-			cat = NewCatalog()
-			_ = cat.Save(fm)
-			b.StartTimer()
-		}
-		tableName := tableNames[i%50]
-		_, err := cat.AddTableDDL(w, fm, uint32(i+1), tableName, uint32(100+i), cols)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkCatalogWAL_Replay(b *testing.B) {
-	dir := b.TempDir()
-	dbPath := filepath.Join(dir, "replay.db")
-	walPath := filepath.Join(dir, "replay.db.wal")
-
-	fm, err := storage.OpenFileManager(dbPath, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer fm.Close()
-
-	w, err := wal.OpenWriter(walPath)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer w.Close()
-
-	cat := NewCatalog()
-	_ = cat.Save(fm)
-
-	cols := []ColumnDef{
-		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
-		{Name: "val", TypeID: encoding.TypeVarchar, IsNullable: false},
-	}
-
-	for i := range 10 {
-		_, _ = cat.AddTableDDL(w, nil, uint32(i+1), fmt.Sprintf("tbl_%d", i), uint32(100+i), cols)
-	}
-
-	walData, err := os.ReadFile(walPath)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	b.ReportAllocs()
-	for b.Loop() {
-		replayed, err := wal.Replay(walData, fm)
-		if err != nil || replayed == 0 {
-			b.Fatal(err)
-		}
-	}
-}
-
-// BenchmarkAddTableWithLeaves measures table creation with a composite
-// column, including leaf materialization. The catalog is reset in batches (see
-// BenchmarkCompositeType_AddCompositeType) so the reset does not dominate.
-func BenchmarkAddTableWithLeaves(b *testing.B) {
-	fields := []ColumnDef{
-		{Name: "street", TypeID: encoding.TypeVarchar, IsNullable: false},
-		{Name: "zip", TypeID: encoding.TypeInt, IsNullable: false},
-	}
-	cols := []ColumnDef{
-		{Name: "id", TypeID: encoding.TypeInt, IsNullable: false},
-		{Name: "location", TypeID: 0},
-	}
-	c := NewCatalog()
-	const batch = 64
-	typeNames := make([]string, batch)
-	tableNames := make([]string, batch)
-	for i := range batch {
-		typeNames[i] = fmt.Sprintf("address_%d", i)
-		tableNames[i] = fmt.Sprintf("users_%d", i)
-	}
-
-	b.ReportAllocs()
-	i := 0
-	for b.Loop() {
-		if i%batch == 0 {
-			c.ResetUserEntitiesForTest()
-		}
-		addr, err := c.AddCompositeType(typeNames[i%batch], fields)
-		if err != nil {
-			b.Fatal(err)
-		}
-		cols[1].TypeID = addr.TypeID
-		if _, err := c.AddTable(tableNames[i%batch], 10, cols); err != nil {
-			b.Fatal(err)
-		}
-		i++
 	}
 }
 

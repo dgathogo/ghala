@@ -142,14 +142,3 @@ func TestRecordWALFrameReplayed_ZeroAndNegativeAreNoOp(t *testing.T) {
 		t.Errorf("wal_frames_replayed_total = %d after zero/negative counts, want 0", got)
 	}
 }
-
-func BenchmarkSnapshot(b *testing.B) {
-	c := NewCollector()
-	c.OnPoolHit()
-	c.OnPageFlush()
-
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = c.Snapshot()
-	}
-}

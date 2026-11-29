@@ -1,6 +1,7 @@
 package buffer
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -124,4 +125,74 @@ func BenchmarkPool_EvictDirty(b *testing.B) {
 		i++
 	}
 	_ = i
+}
+
+// BenchmarkPool_FetchHitParallel measures concurrent resident lookups across
+// goroutines. All 64 hot pages remain pinned/resident in a 128-frame pool,
+// isolating lock contention on the page table and replacer under -cpu=1,4,8.
+func BenchmarkPool_FetchHitParallel(b *testing.B) {
+	const pages = 64
+	p, _ := benchPool(b, 128)
+	ids := make([]page.ID, pages)
+	for i := range pages {
+		id, _, err := p.NewPage()
+		if err != nil {
+			b.Fatal(err)
+		}
+		ids[i] = id
+		if err := p.UnpinPage(id, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	var seq atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			id := ids[seq.Add(1)%pages]
+			f, err := p.FetchPage(id)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := p.UnpinPage(id, false); err != nil {
+				b.Fatal(err)
+			}
+			_ = f
+		}
+	})
+}
+
+// BenchmarkPool_FetchMissParallel measures concurrent cache misses and
+// evictions across goroutines (512 backend pages over a 64-frame pool),
+// exercising concurrent victim eviction and decoupled FetchPage I/O locking.
+func BenchmarkPool_FetchMissParallel(b *testing.B) {
+	const (
+		poolCap      = 64
+		backendPages = 512
+	)
+	p, fio := benchPool(b, poolCap)
+	buf := make([]byte, page.PageSize)
+	for i := range backendPages {
+		if err := fio.WritePage(page.ID(i), buf); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	var seq atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			id := page.ID(seq.Add(1) % backendPages)
+			f, err := p.FetchPage(id)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := p.UnpinPage(id, false); err != nil {
+				b.Fatal(err)
+			}
+			_ = f
+		}
+	})
 }
