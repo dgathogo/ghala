@@ -42,7 +42,7 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 	needResulting := len(checks) > 0 || ret != nil || hasChildFK || hasParentFK
 
 	var plan tupleSource
-	fastSrc, fastOK, err := trySingleKeySource(ctx, view, p, params, func(keyColIdx, width int) []bool {
+	fastSrc, fastOK, err := tryIndexedDMLSource(ctx, view, p, params, func(keyColIdx, width int) []bool {
 		if needResulting || needOldRows {
 			return nil
 		}

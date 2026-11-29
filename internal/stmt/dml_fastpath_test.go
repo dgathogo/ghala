@@ -187,3 +187,56 @@ func TestSingleKeyFastPath_CheckReturningAndFK(t *testing.T) {
 		t.Fatalf("children RowCount after cascade delete = %d, want 1", got)
 	}
 }
+
+func TestBoundedRangeDMLFastPath(t *testing.T) {
+	tbl, cat, provider := newIndexedFastpathTable(t)
+	dml, _ := stagedDMLWithCatalog(provider, cat)
+
+	// Staged insert id=5 (outside committed [1..3]), move id=1 -> 10, move id=3 -> 2.
+	ins := compileDML(t, provider, cat, `insert users [ { id = 5, name = "eps", score = 50 } ]`)
+	if _, err := dml.Execute(ins); err != nil {
+		t.Fatalf("staged insert: %v", err)
+	}
+
+	// Closed range [2, 5] hits committed id=2, id=3 and staged id=5 -> 3 rows.
+	updRange := compileDML(t, provider, cat, `from users | filter id >= $1 && id <= $2 | update { score = score + 1 }`)
+	n, err := dml.Execute(updRange, int64(2), int64(5))
+	if err != nil || n != 3 {
+		t.Fatalf("closed range update: n=%d err=%v, want 3", n, err)
+	}
+
+	// Open/flipped range (1 < id && 6 > id) hits id=2,3,5 -> 3 rows; test open (2, 5) hits id=3 only.
+	updOpen := compileDML(t, provider, cat, `from users | filter $1 < id && $2 > id | update { score = score + 2 }`)
+	if n, err := dml.Execute(updOpen, int64(2), int64(5)); err != nil || n != 1 {
+		t.Fatalf("open range update: n=%d err=%v, want 1", n, err)
+	}
+
+	// Inverted and NULL bounds yield 0 rows.
+	if n, err := dml.Execute(updRange, int64(10), int64(2)); err != nil || n != 0 {
+		t.Fatalf("inverted range update: n=%d err=%v, want 0", n, err)
+	}
+	if n, err := dml.Execute(updRange, nil, int64(5)); err != nil || n != 0 {
+		t.Fatalf("null bound update: n=%d err=%v, want 0", n, err)
+	}
+
+	// Bounded delete on [2, 5] deletes id=2, 3, 5 -> 3 rows; committed table unaffected before apply.
+	delRange := compileDML(t, provider, cat, `from users | filter id >= $1 && id <= $2 | delete`)
+	if n, err := dml.Execute(delRange, int64(2), int64(5)); err != nil || n != 3 {
+		t.Fatalf("range delete: n=%d err=%v, want 3", n, err)
+	}
+	if got := tbl.RowCount(); got != 3 {
+		t.Fatalf("committed RowCount before apply = %d, want 3", got)
+	}
+
+	// Committed apply path on clean workspace: delete [1, 2] removes 2 rows.
+	dml2, ws2 := stagedDMLWithCatalog(provider, cat)
+	if n, err := dml2.Execute(delRange, int64(1), int64(2)); err != nil || n != 2 {
+		t.Fatalf("committed range delete: n=%d err=%v, want 2", n, err)
+	}
+	if _, err := ws2.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := tbl.RowCount(); got != 1 {
+		t.Fatalf("final RowCount = %d, want 1", got)
+	}
+}

@@ -583,6 +583,36 @@ func (t *Table) RowAt(id page.RowID) ([]any, error) {
 	return t.rowAtLocked(id)
 }
 
+// RowExists checks whether id refers to a live slot without decoding any columns.
+func (t *Table) RowExists(id page.RowID) error {
+	t.ReadLock()
+	defer t.ReadUnlock()
+	if t.virtual {
+		slot := int(id.SlotIndex())
+		if slot < 1 || slot > len(t.virtualRows) {
+			return page.ErrInvalidSlotIndex
+		}
+		return nil
+	}
+	if t.pool == nil {
+		return ErrNoPool
+	}
+	pageID := id.PageID()
+	slot := id.SlotIndex()
+	f, err := t.pool.FetchPage(pageID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
+
+	sp, err := page.WrapSlottedPageValue(f.Data())
+	if err != nil {
+		return err
+	}
+	_, err = sp.Get(slot)
+	return err
+}
+
 // RowAtProjected decodes the row at the given physical RowID, decoding only the
 // columns selected by project (len == len(ColumnMeta)); unselected columns are
 // nil. A nil project, a length mismatch, or a table with composite columns falls

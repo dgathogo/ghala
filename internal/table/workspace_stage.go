@@ -207,12 +207,53 @@ func (tw *tableWorkspace) uniqueViolation(idx IndexMeta, key []byte, self page.R
 		if id == self || tw.hidden(id) {
 			continue
 		}
-		if _, patched := tw.patches[id]; patched {
+		if cells, patched := tw.patches[id]; patched && tw.patchTouchesIndex(idx, cells) {
 			continue
 		}
 		return true, nil
 	}
 	return false, nil
+}
+
+func (tw *tableWorkspace) patchTouchesIndex(idx IndexMeta, cells []CellUpdate) bool {
+	return cellsTouchIndex(tw.base.Schema(), idx, cells)
+}
+
+func (tw *tableWorkspace) updateTouchedFlags(
+	order []page.RowID,
+	grouped map[page.RowID][]CellUpdate,
+	pkCols, autoIncCols []int,
+) (pkTouched, uniqueTouched, autoIncTouched bool) {
+	var uniqueIndexes []IndexMeta
+	for _, idx := range tw.base.Indexes() {
+		if idx.IsUnique {
+			uniqueIndexes = append(uniqueIndexes, idx)
+		}
+	}
+	schema := tw.base.Schema()
+	for _, rowID := range order {
+		group := grouped[rowID]
+		for _, cu := range group {
+			if !pkTouched && slices.Contains(pkCols, cu.ColIdx) {
+				pkTouched = true
+			}
+			if !autoIncTouched && slices.Contains(autoIncCols, cu.ColIdx) {
+				autoIncTouched = true
+			}
+		}
+		if !uniqueTouched {
+			for _, idx := range uniqueIndexes {
+				if cellsTouchIndex(schema, idx, group) {
+					uniqueTouched = true
+					break
+				}
+			}
+		}
+		if pkTouched && uniqueTouched && autoIncTouched {
+			break
+		}
+	}
+	return pkTouched, uniqueTouched, autoIncTouched
 }
 
 // checkUnique rejects a merged row state that would collide in a unique
@@ -314,8 +355,9 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 	}
 	tw.invalidateOverlay()
 	pkCols := tw.ensurePKCols()
+	autoIncCols := tw.ensureAutoIncCols()
 	hasUnique := tw.hasUniqueIndexes()
-	hasAutoInc := len(tw.ensureAutoIncCols()) > 0
+	hasAutoInc := len(autoIncCols) > 0
 
 	// Fast path for a single-cell committed update when no unique indexes,
 	// auto-increment tracking, or primary-key indexes need maintenance.
@@ -334,7 +376,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 		if tw.hidden(cu.RowID) {
 			return fmt.Errorf("staged update of deleted row %v", cu.RowID)
 		}
-		if _, err := tw.base.RowAt(cu.RowID); err != nil {
+		if err := rowExists(tw.base, cu.RowID); err != nil {
 			return err
 		}
 		if tw.patches == nil {
@@ -365,31 +407,17 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 			if tw.hidden(rowID) {
 				return fmt.Errorf("staged update of deleted row %v", rowID)
 			}
-			if _, err := tw.base.RowAt(rowID); err != nil {
+			if err := rowExists(tw.base, rowID); err != nil {
 				return err
 			}
 		}
 	}
 
-	// A patch that leaves the primary key unchanged keeps the row's existing
-	// index entry, so only a patch that touches a primary-key column needs the
-	// primary-key index rebuilt.
-	pkTouched := false
-	for _, rowID := range order {
-		for _, cu := range grouped[rowID] {
-			if slices.Contains(pkCols, cu.ColIdx) {
-				pkTouched = true
-				break
-			}
-		}
-		if pkTouched {
-			break
-		}
-	}
+	pkTouched, uniqueTouched, autoIncTouched := tw.updateTouchedFlags(order, grouped, pkCols, autoIncCols)
 
 	// Phase 2: drop the updated rows' current keys, then apply the candidate
 	// updates. Dropping before applying lets a batch shift or swap keys.
-	if hasUnique {
+	if hasUnique && uniqueTouched {
 		for _, rowID := range order {
 			if rowID.Flags() != 0 {
 				if err := tw.removeUniqueKeys(tw.tentative[rowID].vals, rowID); err != nil {
@@ -411,6 +439,9 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 			}
 		}
 	}
+	if tw.patches == nil {
+		tw.patches = make(map[page.RowID][]CellUpdate, len(order))
+	}
 	for _, rowID := range order {
 		group := grouped[rowID]
 		if rowID.Flags() != 0 {
@@ -418,9 +449,6 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 			ws.undo = append(ws.undo, undoRecord{kind: undoSetVals, tw: tw, s: s, vals: s.vals})
 			s.vals = applyCellUpdates(tw.base.ColumnMeta(), s.vals, group)
 		} else {
-			if tw.patches == nil {
-				tw.patches = make(map[page.RowID][]CellUpdate)
-			}
 			old, had := tw.patches[rowID]
 			ws.undo = append(ws.undo, undoRecord{kind: undoSetPatch, tw: tw, id: rowID, cells: old, had: had})
 			tw.patches[rowID] = append(old, group...)
@@ -429,7 +457,10 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 
 	// Phase 3: record the updated rows' new keys, validate them against the
 	// committed tree, and refresh the primary-key index.
-	if hasUnique || hasAutoInc || (tw.pkKeys != nil && !pkTouched) {
+	needUnique := hasUnique && uniqueTouched
+	needAutoInc := hasAutoInc && autoIncTouched
+	needPK := tw.pkKeys != nil && !pkTouched
+	if needUnique || needAutoInc || needPK {
 		for _, rowID := range order {
 			var row []any
 			var err error
@@ -441,7 +472,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 					return err
 				}
 			}
-			if hasUnique {
+			if needUnique {
 				if err := tw.addUniqueKeys(row, rowID); err != nil {
 					return err
 				}
@@ -449,8 +480,10 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 					return err
 				}
 			}
-			tw.noteAutoIncrement(row)
-			if tw.pkKeys != nil && !pkTouched {
+			if needAutoInc {
+				tw.noteAutoIncrement(row)
+			}
+			if needPK {
 				tw.pkKeys[PrimaryKeyKey(row, pkCols)] = rowID
 			}
 		}
@@ -468,14 +501,17 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 // rebuilding the indexes from every staged and patched row each statement.
 func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error {
 	tw.invalidateOverlay()
+	needKeyDrop := len(tw.uniqueKeys) > 0 || tw.pkKeys != nil
 	for _, id := range rowIDs {
 		if id.Flags() != 0 {
 			s, ok := tw.tentative[id]
 			if !ok {
 				return fmt.Errorf("staged delete of unknown staged row %v", id)
 			}
-			if err := tw.dropKeys(s.vals, id); err != nil {
-				return err
+			if needKeyDrop {
+				if err := tw.dropKeys(s.vals, id); err != nil {
+					return err
+				}
 			}
 			ws.undo = append(ws.undo, undoRecord{kind: undoSetDead, tw: tw, id: id, s: s})
 			s.dead = true
@@ -484,26 +520,28 @@ func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error 
 			ws.stagedRows--
 			continue
 		}
-		if _, err := tw.base.RowAt(id); err != nil {
+		if err := rowExists(tw.base, id); err != nil {
 			return err
 		}
 		if tw.hidden(id) {
 			continue
 		}
 		// Only a patched row has an entry in the key indexes to drop.
-		if _, patched := tw.patches[id]; patched {
-			cur, err := tw.currentRow(id)
-			if err != nil {
-				return err
-			}
-			if err := tw.dropKeys(cur, id); err != nil {
-				return err
+		if needKeyDrop {
+			if _, patched := tw.patches[id]; patched {
+				cur, err := tw.currentRow(id)
+				if err != nil {
+					return err
+				}
+				if err := tw.dropKeys(cur, id); err != nil {
+					return err
+				}
 			}
 		}
 		old, had := tw.patches[id]
 		ws.undo = append(ws.undo, undoRecord{kind: undoSetDeleted, tw: tw, id: id, cells: old, had: had})
 		if tw.deleted == nil {
-			tw.deleted = make(map[page.RowID]struct{})
+			tw.deleted = make(map[page.RowID]struct{}, len(rowIDs))
 		}
 		tw.deleted[id] = struct{}{}
 		delete(tw.patches, id)

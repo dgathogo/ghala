@@ -908,3 +908,40 @@ func TestWorkspace_SavepointRollbackStagedUpdateRebuildsOverlay(t *testing.T) {
 		t.Fatalf("post-rollback stale lookup(updated@x) = %v, %v; want empty", gotStale, err)
 	}
 }
+
+func TestWorkspace_NonUniqueUpdateKeepsCommittedUniqueCheckAndRowExists(t *testing.T) {
+	base, _, view := newWorkspaceFixture(t)
+	rows, err := collectViewRows(t, base)
+	if err != nil {
+		t.Fatalf("collectViewRows: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("base rows = %d, want 2", len(rows))
+	}
+	id0 := rows[0].RowID
+
+	if err := base.RowExists(id0); err != nil {
+		t.Fatalf("RowExists(live): %v", err)
+	}
+	if err := base.RowExists(page.NewRowID(999, 1)); err == nil {
+		t.Fatal("RowExists(missing page) expected error")
+	}
+
+	// Update non-unique column 0 (id) on committed row 0.
+	if _, _, err := view.UpdateRows([]CellUpdate{{RowID: id0, ColIdx: 0, NewVal: int64(99)}}, nil); err != nil {
+		t.Fatalf("UpdateRows(non-unique): %v", err)
+	}
+
+	// Committed unique key "a@x" on row 0 must still block duplicate staged insert.
+	if _, _, _, err := view.InsertRows([][]any{{int64(3), "a@x"}}, nil); !errors.Is(err, ErrConstraintViolation) {
+		t.Fatalf("duplicate insert after non-unique update err = %v, want ErrConstraintViolation", err)
+	}
+
+	// Verify RowExists rejects deleted slots.
+	if _, _, err := base.DeleteRows([]page.RowID{id0}, nil); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	if err := base.RowExists(id0); !errors.Is(err, page.ErrSlotDeleted) {
+		t.Fatalf("RowExists(deleted) = %v, want ErrSlotDeleted", err)
+	}
+}

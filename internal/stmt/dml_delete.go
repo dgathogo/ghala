@@ -98,7 +98,7 @@ func (e *DMLExecutor) planRows(
 	collectRows bool,
 ) ([]page.RowID, [][]any, error) {
 	var plan tupleSource
-	fastSrc, fastOK, err := trySingleKeySource(ctx, view, p, params, func(keyColIdx, width int) []bool {
+	fastSrc, fastOK, err := tryIndexedDMLSource(ctx, view, p, params, func(keyColIdx, width int) []bool {
 		if collectRows {
 			return nil
 		}

@@ -377,11 +377,15 @@ func applyCellUpdatesInto(dst []any, meta []ColumnMeta, row []any, cells []CellU
 // that the index is built on, including dotted composite leaf paths such as
 // "location.zip" when updating column "location".
 func updateTouchesIndex(tbl *Table, idx IndexMeta, cells []CellUpdate) bool {
+	return cellsTouchIndex(tbl.schema, idx, cells)
+}
+
+func cellsTouchIndex(schema []string, idx IndexMeta, cells []CellUpdate) bool {
 	for _, cu := range cells {
-		if cu.ColIdx >= len(tbl.schema) {
+		if cu.ColIdx < 0 || cu.ColIdx >= len(schema) {
 			continue
 		}
-		col := tbl.schema[cu.ColIdx]
+		col := schema[cu.ColIdx]
 		for _, indexed := range idx.Columns {
 			if strings.EqualFold(indexed, col) ||
 				(len(indexed) > len(col) && indexed[len(col)] == '.' &&

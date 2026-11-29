@@ -109,6 +109,20 @@ type RawFilterableView interface {
 	ScanProjectedFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error)
 }
 
+// RowExistenceChecker is an optional View extension that verifies a physical
+// RowID still points to a live slot without decoding row values.
+type RowExistenceChecker interface {
+	RowExists(id page.RowID) error
+}
+
+func rowExists(v View, id page.RowID) error {
+	if c, ok := v.(RowExistenceChecker); ok {
+		return c.RowExists(id)
+	}
+	_, err := v.RowAt(id)
+	return err
+}
+
 // RowAtProjectedIntoBuf decodes the row at id through v, reusing dst and
 // overflowBuf when v implements OverflowBufferReader and otherwise falling back
 // to v.RowAtProjectedInto while preserving overflowBuf.
