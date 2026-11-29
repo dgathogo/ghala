@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
@@ -27,6 +28,10 @@ type IndexOrderScanOperator struct {
 	Project             []bool
 	Sessions            *table.SessionSet
 	BorrowOverflowJSONB bool
+	RawFilter           *encoding.RawFilterSpec
+	FilterPred          prql.Expr
+	Streaming           bool
+	HasParamLimit       bool
 
 	table             table.View
 	bound             table.View
@@ -34,6 +39,11 @@ type IndexOrderScanOperator struct {
 	entries           []index.KeyEntry
 	rowIDs            []page.RowID
 	cursor            int
+	ordCur            index.OrderedCursor
+	streamingActive   bool
+	emitted           int64
+	compiledIn        *compiledInPredicate
+	filterCtx         EvalContext
 	decodeBuf         []any
 	overflowBuf       []byte
 	tuple             Tuple
@@ -53,6 +63,10 @@ func (op *IndexOrderScanOperator) reset() {
 	op.cursor = 0
 	op.rowIDs = op.rowIDs[:0]
 	op.entries = op.entries[:0]
+	op.ordCur = index.OrderedCursor{}
+	op.streamingActive = false
+	op.emitted = 0
+	op.compiledIn = nil
 	op.probes = 0
 	op.candidatesDecoded = 0
 	op.covered.reset()
@@ -79,10 +93,15 @@ func (op *IndexOrderScanOperator) Init(ctx context.Context) error {
 	if isOverlay || tree == nil {
 		scan := NewTableScanOperator(op.TableName, op.table)
 		scan.Project = op.Project
+		scan.RawFilter = op.RawFilter
 		scan.Sessions = op.Sessions
-		op.fallbackOp = scan
+		var child Operator = scan
+		if op.FilterPred != nil {
+			child = NewFilterOperator(child, op.FilterPred, op.Params)
+		}
+		op.fallbackOp = child
 		if !op.WithTies && len(op.SortFields) > 0 {
-			so := NewSortOperator(scan, op.SortFields)
+			so := NewSortOperator(child, op.SortFields)
 			so.Params = op.Params
 			if op.Limit > 0 {
 				so.HasTopN = true
@@ -107,6 +126,16 @@ func (op *IndexOrderScanOperator) Init(ctx context.Context) error {
 			return err
 		}
 		op.rowIDs = ids
+		return nil
+	}
+
+	if op.Streaming || op.FilterPred != nil || op.RawFilter != nil {
+		op.streamingActive = true
+		op.ordCur = tree.NewOrderedCursor(op.Desc)
+		op.filterCtx.Params = op.Params
+		if op.FilterPred != nil {
+			op.compiledIn = compileInPredicate(op.FilterPred, op.Params)
+		}
 		return nil
 	}
 
@@ -137,6 +166,9 @@ func (op *IndexOrderScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	}
 	if op.fallbackOp != nil {
 		return op.fallbackOp.Next(ctx)
+	}
+	if op.streamingActive {
+		return op.nextStreaming(ctx)
 	}
 	if op.covered.active {
 		if op.cursor >= len(op.entries) {
@@ -184,6 +216,87 @@ func (op *IndexOrderScanOperator) Next(ctx context.Context) (*Tuple, error) {
 		return &op.tuple, nil
 	}
 	return nil, io.EOF
+}
+
+func (op *IndexOrderScanOperator) nextStreaming(ctx context.Context) (*Tuple, error) {
+	for {
+		if op.Limit > 0 && op.emitted >= op.Limit {
+			return nil, io.EOF
+		}
+		if err := CheckContext(ctx); err != nil {
+			return nil, err
+		}
+		rowID, ok, err := op.ordCur.Next()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, io.EOF
+		}
+		var (
+			row     []any
+			matched bool
+			overBuf []byte
+		)
+		if op.RawFilter != nil {
+			row, matched, overBuf, err = table.RowAtProjectedFilteredIntoBuf(
+				op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project, op.RawFilter,
+			)
+		} else {
+			if op.BorrowOverflowJSONB {
+				row, overBuf, err = table.RowAtProjectedIntoBufBorrowedJSONB(
+					op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project,
+				)
+			} else {
+				row, overBuf, err = table.RowAtProjectedIntoBuf(
+					op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project,
+				)
+			}
+			matched = err == nil
+		}
+		op.overflowBuf = overBuf
+		if err != nil {
+			if errors.Is(err, page.ErrSlotDeleted) || errors.Is(err, page.ErrInvalidSlotIndex) {
+				continue
+			}
+			return nil, err
+		}
+		if !matched {
+			continue
+		}
+		op.decodeBuf = row
+		op.candidatesDecoded++
+		if op.FilterPred != nil {
+			keep, ferr := op.evalStreamingFilter(rowID, row)
+			if ferr != nil {
+				return nil, ferr
+			}
+			if !keep {
+				continue
+			}
+		}
+		op.emitted++
+		op.tuple.RowID = rowID
+		op.tuple.Values = row
+		return &op.tuple, nil
+	}
+}
+
+func (op *IndexOrderScanOperator) evalStreamingFilter(rowID page.RowID, row []any) (bool, error) {
+	op.tuple.RowID = rowID
+	op.tuple.Values = row
+	if op.compiledIn != nil {
+		if matched, handled := op.compiledIn.match(&op.tuple); handled {
+			return matched, nil
+		}
+	}
+	op.filterCtx.Tuple = &op.tuple
+	val, err := Eval(op.FilterPred, &op.filterCtx)
+	if err != nil {
+		return false, err
+	}
+	b, ok := val.(bool)
+	return ok && b, nil
 }
 
 // Close releases scan buffers and any fallback operator.

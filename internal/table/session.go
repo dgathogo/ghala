@@ -127,6 +127,13 @@ type viewReader interface {
 	scanFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error)
 	rowAtProjectedInto(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
 	rowAtProjectedIntoBorrowedJSONB(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+	rowAtProjectedFilteredInto(
+		dst []any,
+		overflowBuf []byte,
+		id page.RowID,
+		project []bool,
+		filter *encoding.RawFilterSpec,
+	) ([]any, bool, []byte, error)
 	rowCount() int
 	indexTree(name string) *index.Tree
 	distinctKeys(name string) (int, bool)
@@ -201,6 +208,16 @@ func (s *sessionView) RowAtProjectedIntoBufBorrowedJSONB(
 	project []bool,
 ) ([]any, []byte, error) {
 	return s.reader.rowAtProjectedIntoBorrowedJSONB(dst, overflowBuf, id, project)
+}
+
+func (s *sessionView) RowAtProjectedFilteredIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	return s.reader.rowAtProjectedFilteredInto(dst, overflowBuf, id, project, filter)
 }
 
 func (s *sessionView) RowCount() int { return s.reader.rowCount() }
@@ -281,6 +298,19 @@ func (r *tableReader) rowAtProjectedIntoBorrowedJSONB(
 	return r.t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, true)
 }
 
+func (r *tableReader) rowAtProjectedFilteredInto(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	if !projectable(project, r.t.columnMeta) {
+		project = nil
+	}
+	return r.t.rowAtProjectedFilteredLockedIntoBuf(dst, overflowBuf, id, project, false, filter)
+}
+
 func (r *tableReader) rowCount() int { return r.t.rowCountLocked() }
 
 func (r *tableReader) indexTree(name string) *index.Tree { return r.t.indexTrees[name] }
@@ -355,6 +385,19 @@ func (r *workspaceReader) rowAtProjectedIntoBorrowedJSONB(
 	return workspaceRowAtProjectedInto(
 		r.w.tw, dst, overflowBuf, id, project,
 		r.base.rowAtProjectedInto, r.base.rowAtProjectedIntoBorrowedJSONB, true,
+	)
+}
+
+func (r *workspaceReader) rowAtProjectedFilteredInto(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	return workspaceRowAtProjectedFilteredInto(
+		r.w.tw, dst, overflowBuf, id, project, filter,
+		r.base.rowAtProjectedFilteredInto, r.base.rowAtProjectedInto,
 	)
 }
 

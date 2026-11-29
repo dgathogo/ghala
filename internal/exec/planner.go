@@ -118,6 +118,16 @@ func buildPlanInternal(
 	}
 
 	consumed := make(map[int]bool)
+	if orderScan, ok, err := matchStreamingOrderFilterSort(
+		p, view, params, projections.base, indexOp, sessions,
+	); err != nil {
+		return nil, err
+	} else if ok {
+		currentOp = orderScan
+		consumed[0] = true
+		consumed[1] = true
+	}
+
 	for idx, transform := range p.Transforms {
 		if consumed[idx] {
 			continue
@@ -695,6 +705,11 @@ func substituteColumnRefs(e prql.Expr, childExprs []prql.Expr) prql.Expr {
 // lookaheadTakeBound inspects transforms following a Sort, skipping 1-to-1
 // projections, and returns offset+limit if an immediate bounded Take follows.
 func lookaheadTakeBound(after []prql.Transform, params []any) (int64, bool, error) {
+	bound, hasBound, _, err := lookaheadTakeBoundMeta(after, params)
+	return bound, hasBound, err
+}
+
+func lookaheadTakeBoundMeta(after []prql.Transform, params []any) (int64, bool, bool, error) {
 	for _, tr := range after {
 		switch t := tr.(type) {
 		case *prql.Select, *prql.Derive:
@@ -702,17 +717,90 @@ func lookaheadTakeBound(after []prql.Transform, params []any) (int64, bool, erro
 		case *prql.Take:
 			limit, offset, err := takeBounds(t, params)
 			if err != nil {
-				return 0, false, err
+				return 0, false, false, err
 			}
 			if limit < 0 {
-				return 0, false, nil
+				return 0, false, false, nil
 			}
-			return offset + limit, true, nil
+			return offset + limit, true, hasNonLiteralTakeBound(t), nil
 		default:
-			return 0, false, nil
+			return 0, false, false, nil
 		}
 	}
-	return 0, false, nil
+	return 0, false, false, nil
+}
+
+// matchStreamingOrderFilterSort rewrites a leading `filter -> full-index sort -> bounded take`
+// pipeline into a streaming IndexOrderScanOperator with a raw encoded pre-filter
+// whenever scanning in index order avoids a full table scan or large range sort.
+func matchStreamingOrderFilterSort(
+	p *prql.Pipeline,
+	view table.View,
+	params []any,
+	project []bool,
+	indexOp Operator,
+	sessions *table.SessionSet,
+) (Operator, bool, error) {
+	const maxStreamingOrderLimit = 500
+	if view == nil || len(p.Transforms) < 2 {
+		return nil, false, nil
+	}
+	ft, ok := p.Transforms[0].(*prql.Filter)
+	if !ok || ft.Predicate == nil {
+		return nil, false, nil
+	}
+	st, ok := p.Transforms[1].(*prql.Sort)
+	if !ok || len(st.Fields) == 0 {
+		return nil, false, nil
+	}
+	idxMeta, k, desc, ok := matchIndexOrderSort(view, st.Fields)
+	if !ok || k != len(st.Fields) {
+		return nil, false, nil
+	}
+	bound, hasBound, hasParam, err := lookaheadTakeBoundMeta(p.Transforms[2:], params)
+	if err != nil || !hasBound || bound <= 0 || bound > maxStreamingOrderLimit {
+		return nil, false, err
+	}
+	if view.RowCount() < int(bound)*2 {
+		return nil, false, nil
+	}
+	pred, err := rewriteEnumLiterals(ft.Predicate, view.ColumnMeta())
+	if err != nil {
+		return nil, false, err
+	}
+	rawFilter := matchRawScanFilter(pred, view, params)
+	if rawFilter == nil {
+		return nil, false, nil
+	}
+	if indexOp != nil {
+		iso, isIdx := indexOp.(*IndexScanOperator)
+		if !isIdx {
+			return nil, false, nil
+		}
+		est, estOK := estimateIndexScanRows(iso)
+		if !estOK || est <= int(bound)*2 {
+			return nil, false, nil
+		}
+	}
+	orderScan := &IndexOrderScanOperator{
+		TableName:      p.Source,
+		IndexName:      idxMeta.Name,
+		Desc:           desc,
+		Limit:          bound,
+		WithTies:       false,
+		PrefixCols:     k,
+		TotalIndexCols: len(idxMeta.Columns),
+		SortFields:     st.Fields,
+		Params:         params,
+		Project:        project,
+		RawFilter:      rawFilter,
+		FilterPred:     pred,
+		Streaming:      true,
+		HasParamLimit:  hasParam,
+		table:          view,
+	}
+	applySessions(orderScan, sessions)
+	return orderScan, true, nil
 }
 
 // matchIndexOrderSort checks whether a leading non-empty prefix of sort fields

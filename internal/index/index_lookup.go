@@ -381,6 +381,84 @@ func (t *Tree) CountByKey(visit func(key []byte, count int64) error) error {
 	return nil
 }
 
+// OrderedCursor streams RowIDs sequentially across leaf pages in ascending
+// (desc=false) or descending (desc=true) key order without pre-allocating a
+// slice of matching RowIDs.
+type OrderedCursor struct {
+	tree    *Tree
+	desc    bool
+	pageIdx int
+	slotIdx int
+	curCnt  int
+}
+
+// NewOrderedCursor creates an OrderedCursor starting at the first entry in
+// ascending or descending key order.
+func (t *Tree) NewOrderedCursor(desc bool) OrderedCursor {
+	if t == nil || len(t.pages) == 0 {
+		return OrderedCursor{pageIdx: -1}
+	}
+	if desc {
+		return OrderedCursor{
+			tree:    t,
+			desc:    true,
+			pageIdx: len(t.pages) - 1,
+			slotIdx: -1,
+		}
+	}
+	return OrderedCursor{
+		tree:    t,
+		desc:    false,
+		pageIdx: 0,
+		slotIdx: 0,
+	}
+}
+
+// Next returns the next RowID in index order, or (0, false, nil)
+// once the cursor is exhausted.
+func (c *OrderedCursor) Next() (page.RowID, bool, error) {
+	if c.tree == nil {
+		return 0, false, nil
+	}
+	for c.pageIdx >= 0 && c.pageIdx < len(c.tree.pages) {
+		p := c.tree.pages[c.pageIdx].bp
+		if c.desc {
+			if c.slotIdx < 0 {
+				c.curCnt = int(p.Count())
+				c.slotIdx = c.curCnt - 1
+			}
+			if c.slotIdx >= 0 {
+				_, rid, err := p.GetLeaf(uint16(c.slotIdx))
+				c.slotIdx--
+				if c.slotIdx < 0 {
+					c.pageIdx--
+				}
+				if err != nil {
+					return 0, false, err
+				}
+				return rid, true, nil
+			}
+			c.pageIdx--
+			c.slotIdx = -1
+			continue
+		}
+		if c.slotIdx == 0 {
+			c.curCnt = int(p.Count())
+		}
+		if c.slotIdx < c.curCnt {
+			_, rid, err := p.GetLeaf(uint16(c.slotIdx))
+			c.slotIdx++
+			if err != nil {
+				return 0, false, err
+			}
+			return rid, true, nil
+		}
+		c.pageIdx++
+		c.slotIdx = 0
+	}
+	return 0, false, nil
+}
+
 // LookupDistinctKeys invokes visit once for each distinct key in ascending
 // (desc=false) or descending (desc=true) order without decoding row payloads.
 // Full pages whose boundary key still equals the last visited key are skipped

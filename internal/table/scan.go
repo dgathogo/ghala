@@ -663,6 +663,23 @@ func (t *Table) RowAtProjectedIntoBufBorrowedJSONB(
 	return t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, true)
 }
 
+// RowAtProjectedFilteredIntoBuf implements FilteredRowReader by testing filter
+// against raw encoded bytes before decoding row columns when safe.
+func (t *Table) RowAtProjectedFilteredIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	if !projectable(project, t.columnMeta) {
+		project = nil
+	}
+	t.ReadLock()
+	defer t.ReadUnlock()
+	return t.rowAtProjectedFilteredLockedIntoBuf(dst, overflowBuf, id, project, false, filter)
+}
+
 // rowAtProjectedLockedIntoBuf is RowAtProjectedIntoBuf without acquiring the
 // table lock, reusing overflowBuf across overflow-row reassemblies; the caller
 // must hold at least a read lock.
@@ -673,51 +690,79 @@ func (t *Table) rowAtProjectedLockedIntoBuf(
 	project []bool,
 	borrowOverflowJSONB bool,
 ) ([]any, []byte, error) {
+	row, _, nextBuf, err := t.rowAtProjectedFilteredLockedIntoBuf(
+		dst, overflowBuf, id, project, borrowOverflowJSONB, nil,
+	)
+	return row, nextBuf, err
+}
+
+func (t *Table) rowAtProjectedFilteredLockedIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	borrowOverflowJSONB bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
 	if t.virtual {
 		slot := int(id.SlotIndex())
 		if slot < 1 || slot > len(t.virtualRows) {
-			return nil, overflowBuf, page.ErrInvalidSlotIndex
+			return nil, false, overflowBuf, page.ErrInvalidSlotIndex
 		}
 		// Virtual rows are already in memory; the scan does not project them
 		// either, so return the row as-is.
-		return t.virtualRows[slot-1], overflowBuf, nil
+		return t.virtualRows[slot-1], true, overflowBuf, nil
 	}
 	if t.pool == nil {
-		return nil, overflowBuf, ErrNoPool
+		return nil, false, overflowBuf, ErrNoPool
 	}
 	pageID := id.PageID()
 	slot := id.SlotIndex()
 	f, err := t.pool.FetchPage(pageID)
 	if err != nil {
-		return nil, overflowBuf, err
+		return nil, false, overflowBuf, err
 	}
 	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
 
 	sp, err := page.WrapSlottedPageValue(f.Data())
 	if err != nil {
-		return nil, overflowBuf, err
+		return nil, false, overflowBuf, err
 	}
 	payload, err := sp.Get(slot)
 	if err != nil {
-		return nil, overflowBuf, err
+		return nil, false, overflowBuf, err
 	}
 	schema := t.rowSchema()
+	if filter != nil && schema.ParentCount == 0 {
+		full, nextBuf, lerr := t.loadPayloadInto(overflowBuf, payload)
+		if lerr != nil {
+			return nil, false, nextBuf, lerr
+		}
+		if match, decided, ferr := encoding.EvalRawFilter(full, schema, filter); ferr == nil && decided && !match {
+			return dst, false, nextBuf, nil
+		}
+		values, _, derr := decodeLoadedLeavesProjected(dst, full, payload, schema, project, borrowOverflowJSONB)
+		if derr != nil {
+			return nil, false, nextBuf, derr
+		}
+		return values, true, nextBuf, nil
+	}
 	if schema.ParentCount == 0 {
 		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(
 			dst, overflowBuf, payload, schema, project, borrowOverflowJSONB,
 		)
 		if derr != nil {
-			return nil, nextBuf, derr
+			return nil, false, nextBuf, derr
 		}
-		return values, nextBuf, nil
+		return values, true, nextBuf, nil
 	}
 	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(
 		nil, overflowBuf, payload, schema, nil, borrowOverflowJSONB,
 	)
 	if derr != nil {
-		return nil, nextBuf, derr
+		return nil, false, nextBuf, derr
 	}
-	return append(dst[:0], t.assembleRow(leafValues, parentNulls)...), nextBuf, nil
+	return append(dst[:0], t.assembleRow(leafValues, parentNulls)...), true, nextBuf, nil
 }
 
 // readSlotAndRowLockedInto fetches the raw slot image and decodes its logical
@@ -894,17 +939,26 @@ func (t *Table) decodeLeavesProjectedWithBuf(
 	if err != nil {
 		return nil, nil, nextBuf, err
 	}
+	values, parentNulls, err := decodeLoadedLeavesProjected(
+		leafBuf, full, payload, schema, project, borrowOverflowJSONB,
+	)
+	return values, parentNulls, nextBuf, err
+}
+
+func decodeLoadedLeavesProjected(
+	leafBuf []any,
+	full []byte,
+	payload []byte,
+	schema encoding.RowSchema,
+	project []bool,
+	borrowOverflowJSONB bool,
+) ([]any, []bool, error) {
 	// Never borrow directly out of a buffer-pool frame: only overflow rows
 	// assembled into caller-owned nextBuf are safe to borrow from.
-	borrowJSONB := borrowOverflowJSONB && len(payload) > 0 && payload[0] == rowFormatV4Tag
-	var values []any
-	var parentNulls []bool
-	if borrowJSONB {
-		values, parentNulls, err = encoding.DecodeRowIntoProjectedBorrowedJSONB(leafBuf, full, schema, project)
-	} else {
-		values, parentNulls, err = encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
+	if borrowOverflowJSONB && len(payload) > 0 && payload[0] == rowFormatV4Tag {
+		return encoding.DecodeRowIntoProjectedBorrowedJSONB(leafBuf, full, schema, project)
 	}
-	return values, parentNulls, nextBuf, err
+	return encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
 }
 
 // assembleRow maps decoded physical leaves back to logical columns, reassembling

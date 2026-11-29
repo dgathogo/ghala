@@ -168,3 +168,36 @@ func RowAtProjectedIntoBufBorrowedJSONB(
 	}
 	return RowAtProjectedIntoBuf(v, dst, overflowBuf, id, project)
 }
+
+// FilteredRowReader is an optional View extension that evaluates a raw encoded
+// filter on the physical row payload before decoding columns. When the filter
+// definitively rejects the row, matched is false and dst is left unchanged.
+type FilteredRowReader interface {
+	RowAtProjectedFilteredIntoBuf(
+		dst []any,
+		overflowBuf []byte,
+		id page.RowID,
+		project []bool,
+		filter *encoding.RawFilterSpec,
+	) ([]any, bool, []byte, error)
+}
+
+// RowAtProjectedFilteredIntoBuf decodes the row at id through v when filter does
+// not reject it on encoded bytes, falling back to full decode + matched=true
+// for views without FilteredRowReader or non-decisive cases.
+func RowAtProjectedFilteredIntoBuf(
+	v View,
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	if filter != nil {
+		if r, ok := v.(FilteredRowReader); ok {
+			return r.RowAtProjectedFilteredIntoBuf(dst, overflowBuf, id, project, filter)
+		}
+	}
+	row, nextBuf, err := RowAtProjectedIntoBuf(v, dst, overflowBuf, id, project)
+	return row, err == nil, nextBuf, err
+}

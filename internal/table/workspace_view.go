@@ -196,7 +196,62 @@ func (w *workspaceView) RowAtProjectedIntoBufBorrowedJSONB(
 	)
 }
 
-type bufRowReader func(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+// RowAtProjectedFilteredIntoBuf implements FilteredRowReader for workspaceView,
+// forwarding unpatched committed rows to the base reader and decoding patched or
+// tentative rows directly with matched=true so the caller evaluates the predicate.
+func (w *workspaceView) RowAtProjectedFilteredIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+) ([]any, bool, []byte, error) {
+	return workspaceRowAtProjectedFilteredInto(
+		w.tw, dst, overflowBuf, id, project, filter,
+		func(
+			d []any, ob []byte, rid page.RowID, p []bool, f *encoding.RawFilterSpec,
+		) ([]any, bool, []byte, error) {
+			return RowAtProjectedFilteredIntoBuf(w.tw.base, d, ob, rid, p, f)
+		},
+		func(d []any, ob []byte, rid page.RowID, p []bool) ([]any, []byte, error) {
+			return RowAtProjectedIntoBuf(w.tw.base, d, ob, rid, p)
+		},
+	)
+}
+
+type (
+	bufRowReader         func(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+	filteredBufRowReader func(
+		dst []any,
+		overflowBuf []byte,
+		id page.RowID,
+		project []bool,
+		filter *encoding.RawFilterSpec,
+	) ([]any, bool, []byte, error)
+)
+
+func workspaceRowAtProjectedFilteredInto(
+	tw *tableWorkspace,
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	filter *encoding.RawFilterSpec,
+	readFiltered filteredBufRowReader,
+	readCopy bufRowReader,
+) ([]any, bool, []byte, error) {
+	proj := project
+	if !projectable(project, tw.base.ColumnMeta()) {
+		proj = nil
+	}
+	if id.Flags() == 0 && !tw.hidden(id) {
+		if _, patched := tw.patches[id]; !patched && readFiltered != nil {
+			return readFiltered(dst, overflowBuf, id, proj, filter)
+		}
+	}
+	row, nextBuf, err := workspaceRowAtProjectedInto(tw, dst, overflowBuf, id, proj, readCopy, nil, false)
+	return row, err == nil, nextBuf, err
+}
 
 func workspaceRowAtProjectedInto(
 	tw *tableWorkspace,

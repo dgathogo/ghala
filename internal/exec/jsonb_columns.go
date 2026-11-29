@@ -221,6 +221,9 @@ func EnableStreamingJSONBBorrow(op Operator) bool {
 	for op != nil {
 		switch o := op.(type) {
 		case *IndexOrderScanOperator:
+			if o.RawFilter != nil {
+				return false
+			}
 			o.BorrowOverflowJSONB = true
 			return true
 		case *LimitOperator:

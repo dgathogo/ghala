@@ -18,6 +18,8 @@ func IsRebindable(op Operator) bool {
 		return IsRebindable(o.Child)
 	case *LimitOperator:
 		return !o.ParamBounds && IsRebindable(o.Child)
+	case *IndexOrderScanOperator:
+		return !o.HasParamLimit
 	case *IndexScanOperator:
 		return o.TextPrefix == nil && o.TargetExpr != nil && (o.UpperOp == 0 || o.UpperExpr != nil)
 	default:
@@ -57,6 +59,15 @@ func RebindParams(op Operator, params []any) bool {
 			return false
 		}
 		return RebindParams(o.Child, params)
+	case *IndexOrderScanOperator:
+		if o.HasParamLimit {
+			return false
+		}
+		o.Params = params
+		if o.FilterPred != nil && o.table != nil {
+			o.RawFilter = matchRawScanFilter(o.FilterPred, o.table, params)
+		}
+		return true
 	case *IndexScanOperator:
 		if o.TextPrefix != nil || o.TargetExpr == nil {
 			return false
