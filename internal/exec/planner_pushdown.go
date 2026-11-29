@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -441,10 +442,17 @@ func deriveStageProjections(schema []string, stage []prql.Assignment) ([]prql.Ex
 // column's name and the relation column it reads — the source relation's name and
 // the column's index within that relation's schema. A computed value (not a
 // pass-through of a relation column) carries a negative index.
-type frameCol struct {
-	name   string
+// colDep identifies one base or joined relation column that an expression reads.
+type colDep struct {
 	source string
 	index  int
+}
+
+// frameCol is one position in the pipeline's working frame during projection
+// analysis, recording its output name and the relation columns it depends on.
+type frameCol struct {
+	name string
+	deps []colDep
 }
 
 // planProjections is the column projection a pipeline reads per relation: base is
@@ -469,24 +477,17 @@ func (pp planProjections) innerProjection(name string) []bool {
 // a set operation (which introduces rows from another relation), or a
 // `text.search` (which reads every text column implicitly).
 //
-// The analysis tracks the pipeline frame as a lineage: each position records the
-// relation column it reads — the relation's name and the column's index within it
-// — or a negative index for a computed value. A join appends the joined relation's
-// columns to the frame, in the resolver's prefixed order and tagged with the
-// joined relation's name, so the join condition and the transforms after it
-// resolve against the same frame the executor sees. A column is projected when an
-// expression reads it or when it survives to the output frame. The lineage is
-// conservative — a value it cannot trace to a single relation column is treated as
-// computed — so a projection is always a superset of the columns actually read. A
-// self-join (a relation joined to itself) keys both sides under one name, so both
-// read the union; that is a superset, hence still safe.
+// The analysis tracks transitive column dependencies through each frame
+// position: `select` and `derive` attach source dependencies to their output
+// columns instead of eagerly marking inputs, so dead intermediate derivations
+// dropped by a downstream `select` prune away as well.
 func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 	if p.Source == "" || len(schema) == 0 {
 		return planProjections{}
 	}
 	frame := make([]frameCol, len(schema))
 	for i, name := range schema {
-		frame[i] = frameCol{name: name, source: p.Source, index: i}
+		frame[i] = frameCol{name: name, deps: []colDep{{source: p.Source, index: i}}}
 	}
 	used := map[string][]bool{p.Source: make([]bool, len(schema))}
 	mark := func(source string, index int) {
@@ -495,16 +496,20 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 			cols[index] = true
 		}
 	}
+	markDeps := func(deps []colDep) {
+		for _, d := range deps {
+			mark(d.source, d.index)
+		}
+	}
 	// A `text.search` call reads every text column of the relation implicitly,
 	// so the projection cannot account for its reads; fall back to a full scan.
 	bail := false
-	// markExpr marks the relation columns an expression reads, resolving each
-	// reference through the current frame.
+	// markExpr marks every relation column an expression depends on, resolving
+	// references transitively through the current frame.
 	markExpr := func(e prql.Expr) {
 		collectRefs(e, func(idx int) {
 			if idx >= 0 && idx < len(frame) {
-				fc := frame[idx]
-				mark(fc.source, fc.index)
+				markDeps(frame[idx].deps)
 			}
 		})
 		if containsTextSearch(e) {
@@ -531,20 +536,16 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 		case *prql.Select:
 			next := make([]frameCol, len(tr.Fields))
 			for i, f := range tr.Fields {
-				markExpr(f)
-				src, idx := lineage(f, frame)
 				name := ""
 				if i < len(tr.Names) {
 					name = tr.Names[i]
 				}
-				next[i] = frameCol{name: name, source: src, index: idx}
+				next[i] = frameCol{name: name, deps: exprDeps(f, frame, &bail)}
 			}
 			frame = next
 		case *prql.Derive:
 			for _, a := range tr.Assignments {
-				markExpr(a.Value)
-				src, idx := lineage(a.Value, frame)
-				frame = bindFrame(frame, a.Name, src, idx)
+				frame = bindFrame(frame, a.Name, exprDeps(a.Value, frame, &bail))
 			}
 		case *prql.Sort:
 			for _, f := range tr.Fields {
@@ -574,9 +575,9 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 		return planProjections{}
 	}
 
-	// Every column that survives to the output frame must be decoded.
+	// Every column that survives to the output frame must have its inputs decoded.
 	for _, fc := range frame {
-		mark(fc.source, fc.index)
+		markDeps(fc.deps)
 	}
 
 	inners := make(map[string][]bool, len(joined))
@@ -588,12 +589,11 @@ func scanProjections(p *prql.Pipeline, schema []string) planProjections {
 
 // innerFrameCols returns the frame positions a join appends: one per joined
 // relation column, tagged with the joined relation's name and the column's index
-// within it, in the resolver's prefixed order. used[tr.Table] is sized by the same
-// columns, so a marked index is a valid column of the joined relation.
+// within it, in the resolver's prefixed order.
 func innerFrameCols(tr *prql.Join) []frameCol {
 	out := make([]frameCol, len(tr.Columns))
 	for i, c := range tr.Columns {
-		out[i] = frameCol{name: c.Name, source: tr.Table, index: i}
+		out[i] = frameCol{name: c.Name, deps: []colDep{{source: tr.Table, index: i}}}
 	}
 	return out
 }
@@ -605,8 +605,7 @@ func groupFrame(g *prql.Group, frame []frameCol, markExpr func(prql.Expr)) []fra
 	keys := make([]frameCol, 0, len(g.Keys))
 	for _, k := range g.Keys {
 		markExpr(k.Value)
-		src, idx := lineage(k.Value, frame)
-		keys = append(keys, frameCol{name: k.Name, source: src, index: idx})
+		keys = append(keys, frameCol{name: k.Name})
 	}
 	switch body := g.Body.(type) {
 	case *prql.Aggregate:
@@ -687,29 +686,36 @@ func walkCalls(e prql.Expr, visit func(*prql.Call)) {
 	}
 }
 
-// lineage returns the relation column a projection expression reads — the
-// relation's name and the column's index within it — or ("", -1) when the
-// expression is not a bare column reference.
-func lineage(e prql.Expr, frame []frameCol) (string, int) {
-	ref, ok := e.(*prql.ColumnRef)
-	if !ok || ref.Index < 0 || ref.Index >= len(frame) {
-		return "", -1
+// exprDeps collects the deduplicated relation column dependencies read by e
+// against frame, setting *bail when a `text.search` call appears.
+func exprDeps(e prql.Expr, frame []frameCol, bail *bool) []colDep {
+	var deps []colDep
+	collectRefs(e, func(idx int) {
+		if idx < 0 || idx >= len(frame) {
+			return
+		}
+		for _, d := range frame[idx].deps {
+			if !slices.Contains(deps, d) {
+				deps = append(deps, d)
+			}
+		}
+	})
+	if containsTextSearch(e) {
+		*bail = true
 	}
-	fc := frame[ref.Index]
-	return fc.source, fc.index
+	return deps
 }
 
-// bindFrame re-binds the frame position named name to the relation column
-// (source, index), or appends it, mirroring the planner's name-based derive
-// binding.
-func bindFrame(frame []frameCol, name, source string, index int) []frameCol {
+// bindFrame re-binds the frame position named name to deps, or appends it,
+// mirroring the planner's name-based derive binding.
+func bindFrame(frame []frameCol, name string, deps []colDep) []frameCol {
 	for i := range frame {
 		if strings.EqualFold(frame[i].name, name) {
-			frame[i] = frameCol{name: name, source: source, index: index}
+			frame[i] = frameCol{name: name, deps: deps}
 			return frame
 		}
 	}
-	return append(frame, frameCol{name: name, source: source, index: index})
+	return append(frame, frameCol{name: name, deps: deps})
 }
 
 // computedFrame returns the frame columns an aggregate or window appends: one
@@ -717,7 +723,7 @@ func bindFrame(frame []frameCol, name, source string, index int) []frameCol {
 func computedFrame(assigns []prql.Assignment) []frameCol {
 	out := make([]frameCol, len(assigns))
 	for i, a := range assigns {
-		out[i] = frameCol{name: a.Name, index: -1}
+		out[i] = frameCol{name: a.Name}
 	}
 	return out
 }

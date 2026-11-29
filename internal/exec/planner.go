@@ -132,6 +132,12 @@ func BuildPlanWithSessions(
 			if len(t.Fields) == 0 {
 				return nil, errors.New("select transform requires at least one field")
 			}
+			if childProj, ok := currentOp.(*ProjectOperator); ok {
+				if fused, fusedOK := fuseProjections(childProj, t.Fields, t.Names, params); fusedOK {
+					currentOp = fused
+					continue
+				}
+			}
 			currentOp = NewProjectOperator(currentOp, t.Fields, t.Names, params)
 
 		case *prql.Derive:
@@ -226,6 +232,11 @@ func BuildPlanWithSessions(
 					return nil, err
 				}
 				if ok {
+					if proj, isProj := reordered.(*ProjectOperator); isProj &&
+						idx+runLen < len(p.Transforms) &&
+						isZeroColAggregate(p.Transforms[idx+runLen]) {
+						reordered = proj.Child
+					}
 					currentOp = reordered
 					for j := idx; j < idx+runLen; j++ {
 						consumed[j] = true
@@ -427,6 +438,206 @@ func attachSortTopN(op Operator, topN int64) {
 	if so, ok := curr.(*SortOperator); ok && !so.HasTopN {
 		so.HasTopN = true
 		so.TopN = topN
+	}
+}
+
+// isZeroColAggregate reports whether tr is an ungrouped Aggregate whose
+// assignments reference zero columns (e.g. `aggregate { n = count }`), so an
+// upstream column-reordering projection can be safely discarded.
+func isZeroColAggregate(tr prql.Transform) bool {
+	agg, ok := tr.(*prql.Aggregate)
+	if !ok {
+		return false
+	}
+	for _, a := range agg.Assignments {
+		hasRef := false
+		collectRefs(a.Value, func(int) { hasRef = true })
+		if hasRef {
+			return false
+		}
+	}
+	return true
+}
+
+// fuseProjections collapses an outer Select projection onto childProj when
+// every referenced expression can be substituted without duplicating non-trivial
+// child expressions or dereferencing composite paths into computed expressions.
+func fuseProjections(
+	childProj *ProjectOperator,
+	fields []prql.Expr,
+	names []string,
+	params []any,
+) (*ProjectOperator, bool) {
+	childExprs := childProj.Projections
+	counts := make([]int, len(childExprs))
+	safe := true
+	for _, f := range fields {
+		if !checkFusible(f, childExprs, counts) {
+			safe = false
+			break
+		}
+	}
+	if !safe {
+		return nil, false
+	}
+	for i, n := range counts {
+		if n > 1 && !isCheapReuseExpr(childExprs[i]) {
+			return nil, false
+		}
+	}
+	fused := make([]prql.Expr, len(fields))
+	for i, f := range fields {
+		fused[i] = substituteColumnRefs(f, childExprs)
+	}
+	return NewProjectOperator(childProj.Child, fused, names, params), true
+}
+
+func isCheapReuseExpr(e prql.Expr) bool {
+	switch ex := e.(type) {
+	case *prql.ColumnRef:
+		return len(ex.Path) == 0
+	case *prql.Literal, *prql.Param, *prql.EnumRef:
+		return true
+	default:
+		return false
+	}
+}
+
+func checkFusible(e prql.Expr, childExprs []prql.Expr, counts []int) bool {
+	switch ex := e.(type) {
+	case nil, *prql.Literal, *prql.Param, *prql.EnumRef:
+		return true
+	case *prql.ColumnRef:
+		if ex.Index < 0 || ex.Index >= len(childExprs) {
+			return false
+		}
+		if len(ex.Path) > 0 {
+			cRef, ok := childExprs[ex.Index].(*prql.ColumnRef)
+			if !ok || len(cRef.Path) > 0 {
+				return false
+			}
+		}
+		counts[ex.Index]++
+		return true
+	case *prql.RowRef:
+		return false
+	case *prql.Unary:
+		return checkFusible(ex.Expr, childExprs, counts)
+	case *prql.Binary:
+		return checkFusible(ex.Left, childExprs, counts) &&
+			checkFusible(ex.Right, childExprs, counts)
+	case *prql.IsNull:
+		return checkFusible(ex.Expr, childExprs, counts)
+	case *prql.Call:
+		for _, a := range ex.Args {
+			if !checkFusible(a.Value, childExprs, counts) {
+				return false
+			}
+		}
+		return true
+	case *prql.FString:
+		for _, p := range ex.Parts {
+			if !checkFusible(p.Expr, childExprs, counts) {
+				return false
+			}
+		}
+		return true
+	case *prql.Array:
+		for _, it := range ex.Items {
+			if !checkFusible(it, childExprs, counts) {
+				return false
+			}
+		}
+		return true
+	case *prql.Tuple:
+		for _, f := range ex.Fields {
+			if !checkFusible(f.Value, childExprs, counts) {
+				return false
+			}
+		}
+		return true
+	case *prql.Range:
+		return checkFusible(ex.Start, childExprs, counts) &&
+			checkFusible(ex.End, childExprs, counts)
+	case *prql.Case:
+		for _, b := range ex.Branches {
+			if !checkFusible(b.Condition, childExprs, counts) ||
+				!checkFusible(b.Value, childExprs, counts) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func substituteColumnRefs(e prql.Expr, childExprs []prql.Expr) prql.Expr {
+	switch ex := e.(type) {
+	case nil, *prql.Literal, *prql.Param, *prql.EnumRef:
+		return e
+	case *prql.ColumnRef:
+		repl := childExprs[ex.Index]
+		if len(ex.Path) > 0 {
+			base := repl.(*prql.ColumnRef)
+			return &prql.ColumnRef{Name: ex.Name, Index: base.Index, Path: ex.Path, Type: ex.Type}
+		}
+		return repl
+	case *prql.Unary:
+		return &prql.Unary{Op: ex.Op, Expr: substituteColumnRefs(ex.Expr, childExprs), Type: ex.Type}
+	case *prql.Binary:
+		return &prql.Binary{
+			Op:    ex.Op,
+			Left:  substituteColumnRefs(ex.Left, childExprs),
+			Right: substituteColumnRefs(ex.Right, childExprs),
+			Type:  ex.Type,
+		}
+	case *prql.IsNull:
+		return &prql.IsNull{
+			Expr: substituteColumnRefs(ex.Expr, childExprs),
+			Not:  ex.Not,
+		}
+	case *prql.Call:
+		args := make([]prql.CallArg, len(ex.Args))
+		for i, a := range ex.Args {
+			args[i] = prql.CallArg{Name: a.Name, Value: substituteColumnRefs(a.Value, childExprs)}
+		}
+		return &prql.Call{Func: ex.Func, Args: args, Type: ex.Type}
+	case *prql.FString:
+		parts := make([]prql.FStringPart, len(ex.Parts))
+		for i, p := range ex.Parts {
+			parts[i] = prql.FStringPart{Text: p.Text, Expr: substituteColumnRefs(p.Expr, childExprs)}
+		}
+		return &prql.FString{Parts: parts, Type: ex.Type}
+	case *prql.Array:
+		items := make([]prql.Expr, len(ex.Items))
+		for i, it := range ex.Items {
+			items[i] = substituteColumnRefs(it, childExprs)
+		}
+		return &prql.Array{Items: items, Type: ex.Type}
+	case *prql.Tuple:
+		fields := make([]prql.TupleField, len(ex.Fields))
+		for i, f := range ex.Fields {
+			fields[i] = prql.TupleField{Name: f.Name, Value: substituteColumnRefs(f.Value, childExprs)}
+		}
+		return &prql.Tuple{Fields: fields, Type: ex.Type}
+	case *prql.Range:
+		return &prql.Range{
+			Start: substituteColumnRefs(ex.Start, childExprs),
+			End:   substituteColumnRefs(ex.End, childExprs),
+			Type:  ex.Type,
+		}
+	case *prql.Case:
+		branches := make([]prql.CaseBranch, len(ex.Branches))
+		for i, b := range ex.Branches {
+			branches[i] = prql.CaseBranch{
+				Condition: substituteColumnRefs(b.Condition, childExprs),
+				Value:     substituteColumnRefs(b.Value, childExprs),
+			}
+		}
+		return &prql.Case{Branches: branches, Type: ex.Type}
+	default:
+		return e
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -365,5 +366,76 @@ func TestProjectionPreservesResults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectionPruningAndFusion(t *testing.T) {
+	cat := newMockCatalog(t)
+	schema := cat.tables["users"].Schema()
+
+	// Dead derived column dropped by later select must not mark its inputs.
+	p1 := mustResolve(t, `from users | derive { unused = age + 1 } | select { name }`, cat, nil)
+	got1 := scanProjections(p1, schema).base
+	want1 := []bool{false, true, false, false, false}
+	if !equalBoolSlices(got1, want1) {
+		t.Errorf("dead derive pruning = %v, want %v", got1, want1)
+	}
+
+	// Window lag + select narrows scan to only id and age (drops name, status, location.city).
+	p2 := mustResolve(t, `from users | sort {id} | derive { diff = age - (lag age) } | select { id, diff }`, cat, nil)
+	got2 := scanProjections(p2, schema).base
+	want2 := []bool{true, false, true, false, false}
+	if !equalBoolSlices(got2, want2) {
+		t.Errorf("window lag pruning = %v, want %v", got2, want2)
+	}
+
+	// `derive | select` fuses stacked ProjectOperators into one Projection.
+	plan := mustPlan(t, `from users | derive { older = age + 1 } | select { name, older }`, cat, nil, nil)
+	topProj, ok := plan.(*ProjectOperator)
+	if !ok {
+		t.Fatalf("root = %T, want *ProjectOperator", plan)
+	}
+	if _, nestedProj := topProj.Child.(*ProjectOperator); nestedProj {
+		t.Fatal("expected single fused ProjectOperator, got stacked ProjectOperators")
+	}
+	rows := drainPlan(t, plan)
+	if len(rows) != 4 || rows[0].Values[0] != "Alice" || rows[0].Values[1].(int64) != 31 {
+		t.Fatalf("fused derive+select rows = %v", rows)
+	}
+
+	// A computed expression referenced twice must NOT be duplicated by fusion.
+	dupQuery := `from users | derive { older = age + 1 } | select { a = older, b = older + 2 }`
+	dupPlan := mustPlan(t, dupQuery, cat, nil, nil)
+	dupTop, ok := dupPlan.(*ProjectOperator)
+	if !ok {
+		t.Fatalf("dup root = %T, want *ProjectOperator", dupPlan)
+	}
+	if _, stillStacked := dupTop.Child.(*ProjectOperator); !stillStacked {
+		t.Fatal("expected fusion to bail when a computed expression is referenced multiple times")
+	}
+	dupRows := drainPlan(t, dupPlan)
+	if len(dupRows) != 4 || dupRows[0].Values[0].(int64) != 31 || dupRows[0].Values[1].(int64) != 33 {
+		t.Fatalf("dup derive+select rows = %v", dupRows)
+	}
+
+	// Multi-way inner join reorder followed by 0-column aggregate { n = count }
+	// omits the order-restoring wide ProjectOperator.
+	threeProv := &MockTableProvider{
+		tables: map[string]*table.Table{
+			"users":  cat.tables["users"],
+			"orders": cat.tables["orders"],
+			"items": newSeededTable(t, []string{"id", "order_id"}, []table.ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt},
+				{Name: "order_id", TypeID: encoding.TypeInt},
+			}, [][]any{{int64(1), int64(101)}, {int64(2), int64(102)}}),
+		},
+	}
+	q := `from users | join orders (id == orders.user_id) | join items (orders.id == items.order_id) | aggregate { n = count }`
+	explain, err := ExplainPlan(mustResolve(t, q, threeProv, nil), threeProv, nil)
+	if err != nil {
+		t.Fatalf("ExplainPlan multiway: %v", err)
+	}
+	if strings.Contains(explain, "Projection:") {
+		t.Fatalf("expected zero-column count over reordered joins to omit wide Projection:\n%s", explain)
 	}
 }
