@@ -123,7 +123,7 @@ func sessionKey(v View) any {
 // view's read lock.
 type viewReader interface {
 	scan(project []bool) (RowIterator, error)
-	rowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error)
+	rowAtProjectedInto(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
 	rowCount() int
 	indexTree(name string) *index.Tree
 	distinctKeys(name string) (int, bool)
@@ -164,15 +164,27 @@ func (s *sessionView) ScanProjected(project []bool) (RowIterator, error) {
 }
 
 func (s *sessionView) RowAt(id page.RowID) ([]any, error) {
-	return s.reader.rowAtProjectedInto(nil, id, nil)
+	row, _, err := s.reader.rowAtProjectedInto(nil, nil, id, nil)
+	return row, err
 }
 
 func (s *sessionView) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
-	return s.reader.rowAtProjectedInto(nil, id, project)
+	row, _, err := s.reader.rowAtProjectedInto(nil, nil, id, project)
+	return row, err
 }
 
 func (s *sessionView) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
-	return s.reader.rowAtProjectedInto(dst, id, project)
+	row, _, err := s.reader.rowAtProjectedInto(dst, nil, id, project)
+	return row, err
+}
+
+func (s *sessionView) RowAtProjectedIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	return s.reader.rowAtProjectedInto(dst, overflowBuf, id, project)
 }
 
 func (s *sessionView) RowCount() int { return s.reader.rowCount() }
@@ -220,15 +232,16 @@ func (r *tableReader) scan(project []bool) (RowIterator, error) {
 	return r.t.newCursorReadLocked(project)
 }
 
-func (r *tableReader) rowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+func (r *tableReader) rowAtProjectedInto(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
 	if !projectable(project, r.t.columnMeta) {
-		row, err := r.t.rowAtLocked(id)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst[:0], row...), nil
+		project = nil
 	}
-	return r.t.rowAtProjectedLockedInto(dst, id, project)
+	return r.t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project)
 }
 
 func (r *tableReader) rowCount() int { return r.t.rowCountLocked() }
@@ -280,35 +293,40 @@ func (r *workspaceReader) scan(project []bool) (RowIterator, error) {
 	}, nil
 }
 
-func (r *workspaceReader) rowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+func (r *workspaceReader) rowAtProjectedInto(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
 	tw := r.w.tw
+	proj := project
 	if !projectable(project, tw.base.ColumnMeta()) {
-		row, err := r.rowAt(id)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst[:0], row...), nil
+		proj = nil
 	}
 	if id.Flags() != 0 {
 		s, ok := tw.tentative[id]
 		if !ok || s.dead {
-			return nil, page.ErrSlotDeleted
+			return nil, overflowBuf, page.ErrSlotDeleted
+		}
+		if proj == nil {
+			return append(dst[:0], s.vals...), overflowBuf, nil
 		}
 		// Copy first: projectRow nils columns in place and s.vals is handed to
 		// Apply verbatim at commit.
-		return projectRow(append(dst[:0], s.vals...), project), nil
+		return projectRow(append(dst[:0], s.vals...), proj), overflowBuf, nil
 	}
 	if tw.hidden(id) {
-		return nil, page.ErrSlotDeleted
+		return nil, overflowBuf, page.ErrSlotDeleted
 	}
-	row, err := r.base.rowAtProjectedInto(dst, id, project)
+	row, nextBuf, err := r.base.rowAtProjectedInto(dst, overflowBuf, id, proj)
 	if err != nil {
-		return nil, err
+		return nil, nextBuf, err
 	}
 	if cells, ok := tw.patches[id]; ok {
 		row = applyCellUpdatesInto(dst, tw.base.ColumnMeta(), row, cells)
 	}
-	return row, nil
+	return row, nextBuf, nil
 }
 
 // rowAt decodes the merged row at the given RowID in full, matching
@@ -325,7 +343,7 @@ func (r *workspaceReader) rowAt(id page.RowID) ([]any, error) {
 	if tw.hidden(id) {
 		return nil, page.ErrSlotDeleted
 	}
-	row, err := r.base.rowAtProjectedInto(nil, id, nil)
+	row, _, err := r.base.rowAtProjectedInto(nil, nil, id, nil)
 	if err != nil {
 		return nil, err
 	}

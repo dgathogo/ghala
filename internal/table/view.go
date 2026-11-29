@@ -95,3 +95,26 @@ type View interface {
 	// SetPageLSN stamps the replay-barrier LSN into a page header.
 	SetPageLSN(id page.ID, lsn uint64) error
 }
+
+// OverflowBufferReader is an optional View extension that lets repeated point
+// lookups reuse both the row-value slice and the overflow-reassembly buffer.
+type OverflowBufferReader interface {
+	RowAtProjectedIntoBuf(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+}
+
+// RowAtProjectedIntoBuf decodes the row at id through v, reusing dst and
+// overflowBuf when v implements OverflowBufferReader and otherwise falling back
+// to v.RowAtProjectedInto while preserving overflowBuf.
+func RowAtProjectedIntoBuf(
+	v View,
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	if r, ok := v.(OverflowBufferReader); ok {
+		return r.RowAtProjectedIntoBuf(dst, overflowBuf, id, project)
+	}
+	row, err := v.RowAtProjectedInto(dst, id, project)
+	return row, overflowBuf, err
+}

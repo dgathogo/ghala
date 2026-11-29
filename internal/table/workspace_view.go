@@ -116,33 +116,45 @@ func (w *workspaceView) RowAtProjected(id page.RowID, project []bool) ([]any, er
 // allocating a slice per row. The returned slice may alias dst; the caller must
 // not retain it past the next call. A nil dst allocates.
 func (w *workspaceView) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+	row, _, err := w.RowAtProjectedIntoBuf(dst, nil, id, project)
+	return row, err
+}
+
+// RowAtProjectedIntoBuf is RowAtProjectedInto that also reuses overflowBuf
+// across committed overflow-row reassemblies.
+func (w *workspaceView) RowAtProjectedIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	proj := project
 	if !projectable(project, w.tw.base.ColumnMeta()) {
-		row, err := w.RowAt(id)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst[:0], row...), nil
+		proj = nil
 	}
 	if id.Flags() != 0 {
 		s, ok := w.tw.tentative[id]
 		if !ok || s.dead {
-			return nil, page.ErrSlotDeleted
+			return nil, overflowBuf, page.ErrSlotDeleted
+		}
+		if proj == nil {
+			return append(dst[:0], s.vals...), overflowBuf, nil
 		}
 		// Copy first: projectRow nils columns in place and s.vals is handed to
 		// Apply verbatim at commit.
-		return projectRow(append(dst[:0], s.vals...), project), nil
+		return projectRow(append(dst[:0], s.vals...), proj), overflowBuf, nil
 	}
 	if w.tw.hidden(id) {
-		return nil, page.ErrSlotDeleted
+		return nil, overflowBuf, page.ErrSlotDeleted
 	}
-	row, err := w.tw.base.RowAtProjectedInto(dst, id, project)
+	row, nextBuf, err := RowAtProjectedIntoBuf(w.tw.base, dst, overflowBuf, id, proj)
 	if err != nil {
-		return nil, err
+		return nil, nextBuf, err
 	}
 	if cells, ok := w.tw.patches[id]; ok {
 		row = applyCellUpdatesInto(dst, w.tw.base.ColumnMeta(), row, cells)
 	}
-	return row, nil
+	return row, nextBuf, nil
 }
 
 // RowCount returns the number of rows in the merged state.

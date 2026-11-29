@@ -2,6 +2,7 @@ package table
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -98,5 +99,57 @@ func TestRowSchemaCache_StaysInSync(t *testing.T) {
 	tbl.SetColumnMeta([]ColumnMeta{{Name: "only", TypeID: encoding.TypeInt}})
 	if got := len(tbl.rowSchema().Columns); got != 1 {
 		t.Fatalf("after SetColumnMeta: schema columns = %d, want 1", got)
+	}
+}
+
+// TestRowAtProjectedIntoBuf_ReusesOverflowBuffer pins that decoding multiple
+// overflow rows through RowAtProjectedIntoBuf reuses both the row-value slice
+// and the overflow reassembly buffer without per-row reassembly allocations.
+func TestRowAtProjectedIntoBuf_ReusesOverflowBuffer(t *testing.T) {
+	tbl := overflowTable(t)
+	big1 := strings.Repeat("a", 9000)
+	big2 := strings.Repeat("b", 6000)
+
+	rowIDs, _, _, err := tbl.InsertRows([][]any{
+		{int64(1), big1},
+		{int64(2), big2},
+	}, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+
+	project := []bool{false, true}
+	var dst []any
+	var overBuf []byte
+
+	row0, overBuf, err := tbl.RowAtProjectedIntoBuf(dst, overBuf, rowIDs[0], project)
+	if err != nil {
+		t.Fatalf("RowAtProjectedIntoBuf(row 0): %v", err)
+	}
+	if row0[1] != big1 {
+		t.Fatalf("row 0 len = %d, want %d", len(row0[1].(string)), len(big1))
+	}
+	if cap(overBuf) == 0 {
+		t.Fatal("expected non-empty overflow buffer after overflow row")
+	}
+	overCapPtr := &overBuf[:cap(overBuf)][cap(overBuf)-1]
+
+	row1, overBuf2, err := tbl.RowAtProjectedIntoBuf(row0, overBuf, rowIDs[1], project)
+	if err != nil {
+		t.Fatalf("RowAtProjectedIntoBuf(row 1): %v", err)
+	}
+	if &row1[0] != &row0[0] {
+		t.Fatal("RowAtProjectedIntoBuf did not reuse row slice")
+	}
+	if &overBuf2[:cap(overBuf2)][cap(overBuf2)-1] != overCapPtr {
+		t.Fatal("RowAtProjectedIntoBuf did not reuse overflow buffer")
+	}
+
+	want1, err := tbl.RowAtProjected(rowIDs[1], project)
+	if err != nil {
+		t.Fatalf("RowAtProjected(row 1): %v", err)
+	}
+	if !reflect.DeepEqual(row1, want1) {
+		t.Fatalf("row 1 mismatch: got len=%d, want len=%d", len(row1[1].(string)), len(want1[1].(string)))
 	}
 }

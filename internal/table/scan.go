@@ -551,67 +551,76 @@ func (t *Table) RowAtProjected(id page.RowID, project []bool) ([]any, error) {
 // allocating a slice per row. The returned slice may alias dst; the caller must
 // not retain it past the next call. A nil dst allocates.
 func (t *Table) RowAtProjectedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+	row, _, err := t.RowAtProjectedIntoBuf(dst, nil, id, project)
+	return row, err
+}
+
+// RowAtProjectedIntoBuf is RowAtProjectedInto that also reuses overflowBuf
+// across overflow-row reassemblies.
+func (t *Table) RowAtProjectedIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
 	if !projectable(project, t.columnMeta) {
-		row, err := t.RowAt(id)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst[:0], row...), nil
+		project = nil
 	}
 	t.ReadLock()
 	defer t.ReadUnlock()
-	return t.rowAtProjectedLockedInto(dst, id, project)
+	return t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project)
 }
 
-// rowAtProjectedLockedInto is RowAtProjectedInto without acquiring the table
-// lock; the caller must hold at least a read lock.
-func (t *Table) rowAtProjectedLockedInto(dst []any, id page.RowID, project []bool) ([]any, error) {
+// rowAtProjectedLockedIntoBuf is RowAtProjectedIntoBuf without acquiring the
+// table lock, reusing overflowBuf across overflow-row reassemblies; the caller
+// must hold at least a read lock.
+func (t *Table) rowAtProjectedLockedIntoBuf(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
 	if t.virtual {
 		slot := int(id.SlotIndex())
 		if slot < 1 || slot > len(t.virtualRows) {
-			return nil, page.ErrInvalidSlotIndex
+			return nil, overflowBuf, page.ErrInvalidSlotIndex
 		}
 		// Virtual rows are already in memory; the scan does not project them
 		// either, so return the row as-is.
-		return t.virtualRows[slot-1], nil
+		return t.virtualRows[slot-1], overflowBuf, nil
 	}
 	if t.pool == nil {
-		return nil, ErrNoPool
+		return nil, overflowBuf, ErrNoPool
 	}
 	pageID := id.PageID()
 	slot := id.SlotIndex()
 	f, err := t.pool.FetchPage(pageID)
 	if err != nil {
-		return nil, err
+		return nil, overflowBuf, err
 	}
 	defer func() { _ = t.pool.UnpinPage(pageID, false) }()
 
 	sp, err := page.WrapSlottedPageValue(f.Data())
 	if err != nil {
-		return nil, err
+		return nil, overflowBuf, err
 	}
 	payload, err := sp.Get(slot)
 	if err != nil {
-		return nil, err
+		return nil, overflowBuf, err
 	}
-	return t.decodePayloadProjectedInto(dst, payload, t.rowSchema(), project)
-}
-
-// decodePayloadProjectedInto decodes a physical row payload into logical column
-// values, materializing only the selected columns and reusing dst when it has
-// capacity. projectable guarantees no composite columns, so the decoded leaves
-// are the logical row.
-func (t *Table) decodePayloadProjectedInto(
-	dst []any,
-	payload []byte,
-	schema encoding.RowSchema,
-	project []bool,
-) ([]any, error) {
-	values, _, err := t.decodeLeavesProjected(dst, payload, schema, project)
-	if err != nil {
-		return nil, err
+	schema := t.rowSchema()
+	if schema.ParentCount == 0 {
+		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(dst, overflowBuf, payload, schema, project)
+		if derr != nil {
+			return nil, nextBuf, derr
+		}
+		return values, nextBuf, nil
 	}
-	return values, nil
+	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(nil, overflowBuf, payload, schema, nil)
+	if derr != nil {
+		return nil, nextBuf, derr
+	}
+	return append(dst[:0], t.assembleRow(leafValues, parentNulls)...), nextBuf, nil
 }
 
 // rowAtLocked is RowAt without acquiring the table lock; the caller must hold

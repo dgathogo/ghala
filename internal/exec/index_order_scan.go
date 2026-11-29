@@ -34,6 +34,7 @@ type IndexOrderScanOperator struct {
 	rowIDs            []page.RowID
 	cursor            int
 	decodeBuf         []any
+	overflowBuf       []byte
 	tuple             Tuple
 	fallbackOp        Operator
 	probes            int64
@@ -156,7 +157,8 @@ func (op *IndexOrderScanOperator) Next(ctx context.Context) (*Tuple, error) {
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, err := op.bound.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
+		row, overBuf, err := table.RowAtProjectedIntoBuf(op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project)
+		op.overflowBuf = overBuf
 		if err != nil {
 			if errors.Is(err, page.ErrSlotDeleted) || errors.Is(err, page.ErrInvalidSlotIndex) {
 				continue
@@ -177,6 +179,7 @@ func (op *IndexOrderScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
 	op.decodeBuf = nil
+	op.overflowBuf = nil
 	op.covered.release()
 	op.bound = nil
 	return nil

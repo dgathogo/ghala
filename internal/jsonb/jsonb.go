@@ -434,7 +434,7 @@ func ToJSONString(bin []byte) (string, error) {
 	}
 
 	var b strings.Builder
-	b.Grow(len(bin))
+	b.Grow(len(bin) + len(bin)/2)
 	var numBuf [32]byte
 	if err := renderJSONB(&b, bin, 0, &numBuf); err != nil {
 		return "", err

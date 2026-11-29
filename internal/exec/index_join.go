@@ -151,7 +151,8 @@ type IndexJoinOperator struct {
 	tailHiBuf []byte
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a probe
 	// that returns many candidates allocates one slice, not one per candidate.
-	decodeBuf []any
+	decodeBuf   []any
+	overflowBuf []byte
 	// keyCoveredBuf backs a key-covered candidate's inner values, built from the
 	// outer key values without a base decode; it is reused across candidates.
 	keyCoveredBuf []any
@@ -491,7 +492,9 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 				rowID = op.candidates[op.cursor]
 				op.cursor++
 				var derr error
-				values, derr = op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
+				values, op.overflowBuf, derr = table.RowAtProjectedIntoBuf(
+					op.probeView, op.decodeBuf, op.overflowBuf, rowID, op.project,
+				)
 				if derr != nil {
 					if errors.Is(derr, page.ErrSlotDeleted) || errors.Is(derr, page.ErrInvalidSlotIndex) {
 						continue // stale entry; the tree and heap are kept in sync by DML
@@ -950,6 +953,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.tailHiBuf = op.tailHiBuf[:0]
 	clear(op.decodeBuf)
 	op.decodeBuf = op.decodeBuf[:0]
+	op.overflowBuf = op.overflowBuf[:0]
 	clear(op.keyCoveredBuf)
 	op.keyCoveredBuf = op.keyCoveredBuf[:0]
 	clear(op.trailingBuf)

@@ -83,7 +83,8 @@ type IndexScanOperator struct {
 	// decodeBuf is the reusable buffer a candidate row decodes into, so a scan
 	// over many candidates allocates one slice, not one per row. The rows it
 	// backs are borrowed: valid only until the next Next call.
-	decodeBuf []any
+	decodeBuf   []any
+	overflowBuf []byte
 }
 
 // NewIndexScanOperator creates an IndexScanOperator for a resolved column
@@ -640,7 +641,8 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, rerr := op.bound.RowAtProjectedInto(op.decodeBuf, rowID, op.Project)
+		row, overBuf, rerr := table.RowAtProjectedIntoBuf(op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project)
+		op.overflowBuf = overBuf
 		if rerr != nil {
 			if errors.Is(rerr, page.ErrSlotDeleted) || errors.Is(rerr, page.ErrInvalidSlotIndex) {
 				continue // stale entry; DML maintenance keeps these in sync
@@ -701,6 +703,7 @@ func (op *IndexScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
 	op.decodeBuf = nil
+	op.overflowBuf = nil
 	op.coveredVals = nil
 	op.compScratch = nil
 	op.keyScratch = nil
