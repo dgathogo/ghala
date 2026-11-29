@@ -40,7 +40,63 @@ func matchIndexConjunct(
 	if bestOp == nil {
 		return nil, nil, false, nil
 	}
-	return bestOp, recombineAndWithout(conjuncts, bestIdx), true, nil
+	secondIdx := pairBoundedIndexScan(bestOp, conjuncts, bestIdx, params)
+	return bestOp, recombineAndWithout2(conjuncts, bestIdx, secondIdx), true, nil
+}
+
+func isLowerRangeOp(op token.Type) bool {
+	return op == token.TokenGt || op == token.TokenGte
+}
+
+func isUpperRangeOp(op token.Type) bool {
+	return op == token.TokenLt || op == token.TokenLte
+}
+
+// pairBoundedIndexScan looks for a complementary opposite-sided range conjunct
+// on the same column when op is a single-sided IndexScanOperator range. If
+// found, it normalizes op so Target* holds the lower bound and Upper* holds
+// the upper bound, returning the paired conjunct's index (or -1).
+func pairBoundedIndexScan(op Operator, conjuncts []prql.Expr, skipIdx int, params []any) int {
+	scan, ok := op.(*IndexScanOperator)
+	if !ok || scan.TextPrefix != nil {
+		return -1
+	}
+	wantUpper := isLowerRangeOp(scan.Op)
+	wantLower := isUpperRangeOp(scan.Op)
+	if !wantUpper && !wantLower {
+		return -1
+	}
+	for i, c := range conjuncts {
+		if i == skipIdx {
+			continue
+		}
+		bin, ok := c.(*prql.Binary)
+		if !ok {
+			continue
+		}
+		ref2, op2, rhs2, ok := extractIndexComparison(bin)
+		if !ok || !strings.EqualFold(ref2.Name, scan.Ref.Name) || !slices.Equal(ref2.Path, scan.Ref.Path) {
+			continue
+		}
+		if wantUpper && !isUpperRangeOp(op2) {
+			continue
+		}
+		if wantLower && !isLowerRangeOp(op2) {
+			continue
+		}
+		val2, err := Eval(rhs2, &EvalContext{Params: params})
+		if err != nil || val2 == nil {
+			continue
+		}
+		if wantUpper {
+			scan.UpperOp, scan.UpperVal, scan.UpperExpr = op2, val2, rhs2
+		} else {
+			scan.UpperOp, scan.UpperVal, scan.UpperExpr = scan.Op, scan.TargetVal, scan.TargetExpr
+			scan.Op, scan.TargetVal, scan.TargetExpr = op2, val2, rhs2
+		}
+		return i
+	}
+	return -1
 }
 
 // indexableConjunct reports whether one conjunct can resolve through an
@@ -331,10 +387,10 @@ func flattenOr(e prql.Expr) []prql.Expr {
 
 // recombineAndWithout rebuilds a conjunction from the conjuncts except the
 // one at skip, preserving order; nil when every conjunct was pushed.
-func recombineAndWithout(conjuncts []prql.Expr, skip int) prql.Expr {
+func recombineAndWithout2(conjuncts []prql.Expr, skip1, skip2 int) prql.Expr {
 	var pred prql.Expr
 	for i, c := range conjuncts {
-		if i == skip {
+		if i == skip1 || i == skip2 {
 			continue
 		}
 		if pred == nil {

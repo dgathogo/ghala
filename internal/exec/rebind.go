@@ -19,7 +19,7 @@ func IsRebindable(op Operator) bool {
 	case *LimitOperator:
 		return !o.ParamBounds && IsRebindable(o.Child)
 	case *IndexScanOperator:
-		return o.TextPrefix == nil && o.TargetExpr != nil
+		return o.TextPrefix == nil && o.TargetExpr != nil && (o.UpperOp == 0 || o.UpperExpr != nil)
 	default:
 		return false
 	}
@@ -61,26 +61,21 @@ func RebindParams(op Operator, params []any) bool {
 		if o.TextPrefix != nil || o.TargetExpr == nil {
 			return false
 		}
-		var v any
-		var err error
-		if p, ok := o.TargetExpr.(*prql.Param); ok {
-			if p.Index <= 0 || p.Index > len(params) {
+		v, ok := rebindBoundExpr(o.TargetExpr, o.TargetVal, params)
+		if !ok {
+			return false
+		}
+		var upperV any
+		if o.UpperOp != 0 {
+			if o.UpperExpr == nil {
 				return false
 			}
-			v, err = coerceTemporalValue(p.Type, params[p.Index-1])
-		} else {
-			switch o.TargetExpr.(type) {
-			case *prql.Literal, *prql.EnumRef:
-				// A constant bound does not vary with params.
-				o.Params = params
-				return true
-			default:
-				evalCtx := EvalContext{Params: params}
-				v, err = Eval(o.TargetExpr, &evalCtx)
+			var uok bool
+			upperV, uok = rebindBoundExpr(o.UpperExpr, o.UpperVal, params)
+			if !uok {
+				return false
 			}
-		}
-		if err != nil || v == nil {
-			return false
+			o.UpperVal = upperV
 		}
 		o.TargetVal = v
 		o.Params = params
@@ -88,4 +83,27 @@ func RebindParams(op Operator, params []any) bool {
 	default:
 		return false
 	}
+}
+
+func rebindBoundExpr(expr prql.Expr, cur any, params []any) (any, bool) {
+	var v any
+	var err error
+	if p, ok := expr.(*prql.Param); ok {
+		if p.Index <= 0 || p.Index > len(params) {
+			return nil, false
+		}
+		v, err = coerceTemporalValue(p.Type, params[p.Index-1])
+	} else {
+		switch expr.(type) {
+		case *prql.Literal, *prql.EnumRef:
+			return cur, cur != nil
+		default:
+			evalCtx := EvalContext{Params: params}
+			v, err = Eval(expr, &evalCtx)
+		}
+	}
+	if err != nil || v == nil {
+		return nil, false
+	}
+	return v, true
 }

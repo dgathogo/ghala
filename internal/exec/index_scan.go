@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -26,6 +27,9 @@ type IndexScanOperator struct {
 	Op         token.Type
 	TargetVal  any
 	TargetExpr prql.Expr
+	UpperOp    token.Type
+	UpperVal   any
+	UpperExpr  prql.Expr
 	Params     []any
 	// TextPrefix, when set, switches the operator to a text prefix scan: it
 	// matches rows whose indexed text starts with *TextPrefix. Op and TargetVal
@@ -181,7 +185,18 @@ func (op *IndexScanOperator) matches(val any) (bool, error) {
 		return false, err
 	}
 	b, ok := matched.(bool)
-	return ok && b, nil
+	if !ok || !b {
+		return false, nil
+	}
+	if op.UpperOp != 0 {
+		uMatched, uErr := evalBinary(op.UpperOp, val, op.UpperVal)
+		if uErr != nil {
+			return false, uErr
+		}
+		ub, uok := uMatched.(bool)
+		return uok && ub, nil
+	}
+	return true, nil
 }
 
 // resolveMeta computes the column metadata that types key encoding, walking the
@@ -238,22 +253,34 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 		return false, nil
 	}
 	op.compositePrefix = compositePrefix
-	var key []byte
+	var low, high []byte
+	var lowIncl, highIncl bool
 	if op.TextPrefix != nil {
-		key = []byte(*op.TextPrefix)
+		low, high, lowIncl, highIncl = prefixRange([]byte(*op.TextPrefix))
 	} else {
-		var usable bool
-		key, usable = indexKeyForTarget(op.colMeta, op.TargetVal)
+		key, usable := indexKeyForTarget(op.colMeta, op.TargetVal)
 		if !usable {
 			return false, nil
 		}
+		if op.UpperOp != 0 {
+			hiKey, hiUsable := indexKeyForTarget(op.colMeta, op.UpperVal)
+			if !hiUsable {
+				return false, nil
+			}
+			low, high, lowIncl, highIncl = op.boundedProbeBounds(key, hiKey)
+		} else {
+			low, high, lowIncl, highIncl = op.probeBounds(key)
+		}
 	}
 
-	low, high, lowIncl, highIncl := op.probeBounds(key)
 	op.probes++
-	// A key-covered probe reads each candidate's projected values from its leaf
-	// key, so it collects the keys alongside the RowIDs and decodes no base row.
 	op.resolveKeyCovered(idxMeta)
+	if low != nil && high != nil {
+		c := bytes.Compare(low, high)
+		if c > 0 || (c == 0 && (!lowIncl || !highIncl)) {
+			return true, nil
+		}
+	}
 	if op.keyCovered {
 		entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, lowIncl, highIncl)
 		if err != nil {
@@ -315,6 +342,29 @@ func (op *IndexScanOperator) probeBounds(key []byte) (low, high []byte, lowIncl,
 		return nil, key, false, true
 	}
 	return nil, nil, false, false
+}
+
+// boundedProbeBounds returns [loKey, hiKey] bounds with inclusivity flags from
+// Op/UpperOp for single-column or composite-prefix range probes.
+func (op *IndexScanOperator) boundedProbeBounds(loKey, hiKey []byte) (low, high []byte, lowIncl, highIncl bool) {
+	if op.compositePrefix {
+		lo1, hi1 := index.CompositePrefixBounds(loKey)
+		lo2, hi2 := index.CompositePrefixBounds(hiKey)
+		switch op.Op {
+		case token.TokenGt:
+			low, lowIncl = hi1, true
+		case token.TokenGte:
+			low, lowIncl = lo1, true
+		}
+		switch op.UpperOp {
+		case token.TokenLt:
+			high, highIncl = lo2, false
+		case token.TokenLte:
+			high, highIncl = hi2, false
+		}
+		return low, high, lowIncl, highIncl
+	}
+	return loKey, hiKey, op.Op == token.TokenGte, op.UpperOp == token.TokenLte
 }
 
 // prefixRange returns the half-open key range [lo, hi) covering every key that
@@ -702,11 +752,20 @@ func (op *IndexScanOperator) nextFromScan(ctx context.Context) (*Tuple, error) {
 	}
 }
 
+const maxRetainedOverflowBuf = 512 * 1024
+
+func retainByteBuf(b []byte) []byte {
+	if cap(b) > maxRetainedOverflowBuf {
+		return nil
+	}
+	return b[:0]
+}
+
 func (op *IndexScanOperator) Close() error {
 	op.reset()
-	op.rowIDs = nil
+	op.rowIDs = op.rowIDs[:0]
 	op.decodeBuf = nil
-	op.overflowBuf = nil
+	op.overflowBuf = retainByteBuf(op.overflowBuf)
 	op.coveredVals = nil
 	op.compScratch = nil
 	op.keyScratch = nil
@@ -714,9 +773,8 @@ func (op *IndexScanOperator) Close() error {
 	op.coveredComp = nil
 	op.indexMetas = nil
 	op.bound = nil
-	// entries is left truncated, not released: a key-covered probe resolves its
-	// whole candidate set in Init, so a plan that re-Inits after Close reuses the
-	// backing array instead of re-growing it.
+	// entries and rowIDs are truncated, not released, so cached plans reuse
+	// their backing arrays across executions.
 	return nil
 }
 

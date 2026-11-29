@@ -179,7 +179,7 @@ func (op *IndexOrderScanOperator) Close() error {
 	op.reset()
 	op.rowIDs = nil
 	op.decodeBuf = nil
-	op.overflowBuf = nil
+	op.overflowBuf = retainByteBuf(op.overflowBuf)
 	op.covered.release()
 	op.bound = nil
 	return nil
