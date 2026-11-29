@@ -110,6 +110,15 @@ CREATE TABLE blocks (
 CREATE TABLE bench_scratch (
     id INTEGER PRIMARY KEY AUTOINCREMENT, stationuuid TEXT NOT NULL, n INTEGER NOT NULL
 );
+CREATE TABLE bench_upsert (
+    id INTEGER PRIMARY KEY, k TEXT NOT NULL, v INTEGER NOT NULL
+);
+CREATE TABLE bench_docs (
+    id INTEGER PRIMARY KEY, payload TEXT NOT NULL
+);
+CREATE TABLE bench_overflow (
+    id INTEGER PRIMARY KEY, payload TEXT NOT NULL
+);
 `
 
 // zenithSchema is the same schema in PRQL DDL.
@@ -165,5 +174,28 @@ create table bench_scratch {
   id = int primary_key autoincrement,
   stationuuid = text not_null,
   n = int not_null
+}
+create table bench_upsert {
+  id = int primary_key,
+  k = text not_null,
+  v = int not_null
+}
+create table bench_docs {
+  id = int primary_key,
+  payload = json not_null
+}
+create table bench_overflow {
+  id = int primary_key,
+  payload = text not_null
+}
+create text index idx_stations_fts on stations { name, tags }
+create enum StationTier { bronze = 0, silver = 1, gold = 2 }
+create type GeoPoint { lat = float, lon = float }
+create table bench_rich {
+  id = int primary_key,
+  tier = StationTier not_null,
+  loc = GeoPoint not_null,
+  raw = blob not_null,
+  created = timestamp not_null default date.now
 }
 `

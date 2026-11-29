@@ -49,10 +49,14 @@ func drainRows(rows *sql.Rows) error {
 	return rows.Err()
 }
 
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // canonicalQuery runs a read query and returns a canonical (sorted) rendering of
 // its rows, for the differential check between engines.
 func canonicalQuery(
-	ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string, args ...any,
+	ctx context.Context, db queryer, engine, sqliteSQL, zenithSQL string, args ...any,
 ) (string, error) {
 	rows, err := db.QueryContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
 	if err != nil {

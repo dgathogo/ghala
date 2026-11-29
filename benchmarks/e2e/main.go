@@ -55,10 +55,20 @@ func main() {
 	verify := flag.Bool("verify", false, "differential-check each case's result against SQLite")
 	explain := flag.Bool("explain", false,
 		"print each read case's plan (zenith: explain analyze; sqlite: EXPLAIN QUERY PLAN)")
+	filter := flag.String("filter", "", "run only cases whose name or kind contains this substring (case-insensitive)")
+	compare := flag.String("compare", "", "compare results against a saved baseline JSON file")
+	with := flag.String("with", "", "second JSON file to compare against -compare without running benchmarks")
 	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "", "results file path (default: ../data/<machine>.json; '-' prints only)")
 	flag.Parse()
+
+	if *compare != "" && *with != "" {
+		if err := compareFiles(*compare, *with); err != nil {
+			log.Fatalf("compare: %v", err)
+		}
+		return
+	}
 
 	engines, err := parseEngines(*engine)
 	if err != nil {
@@ -104,7 +114,10 @@ func main() {
 		dbs[e] = db
 	}
 
-	cases := workload(stations)
+	cases := filterCases(workload(stations), *filter)
+	if len(cases) == 0 {
+		log.Fatalf("no cases matched -filter %q", *filter)
+	}
 
 	if *verify {
 		if !verifyAll(ctx, cases, dbs, engines) {
@@ -127,7 +140,13 @@ func main() {
 	}
 	for _, c := range cases {
 		for _, e := range engines {
+			if c.zenithOnly && e != "zenith" {
+				continue
+			}
 			byEngine[e][c.name] = measure(ctx, dbs[e], e, c, *iters, *warmup, *concurrency)
+		}
+		if c.cleanup != nil {
+			c.cleanup()
 		}
 	}
 
@@ -138,18 +157,38 @@ func main() {
 
 	printTables(cases, byEngine, engines)
 
+	rep := buildReport(cases, byEngine, engines, *n, *iters, *warmup, *concurrency, *durability, *sqliteSync)
+	if *compare != "" {
+		if err := compareWithFile(*compare, rep); err != nil {
+			log.Fatalf("compare: %v", err)
+		}
+	}
+
 	if *out != "-" {
 		path := *out
 		if path == "" {
 			path = filepath.Join(dataDir(), machineName()+".json")
 		}
-		if err := writeResults(
-			path, cases, byEngine, engines, *n, *iters, *warmup, *concurrency, *durability, *sqliteSync,
-		); err != nil {
+		if err := writeReportFile(path, rep); err != nil {
 			log.Fatalf("write results: %v", err)
 		}
 		fmt.Printf("\nwrote %s\n", path)
 	}
+}
+
+func filterCases(cases []benchCase, substr string) []benchCase {
+	if substr == "" {
+		return cases
+	}
+	needle := strings.ToLower(substr)
+	var out []benchCase
+	for _, c := range cases {
+		if strings.Contains(strings.ToLower(c.name), needle) ||
+			strings.Contains(strings.ToLower(c.kind.String()), needle) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // parseEngines expands the -engine flag into the ordered engine list.
@@ -410,7 +449,7 @@ func verifyAll(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, e
 	ok := true
 	checked := 0
 	for _, c := range cases {
-		if c.verify == nil {
+		if c.verify == nil || c.zenithOnly {
 			continue
 		}
 		checked++
@@ -454,7 +493,7 @@ func preview(s string) string {
 // percentile set and allocation counts.
 func printTables(cases []benchCase, byEngine map[string]map[string]stats, engines []string) {
 	two := len(engines) == 2
-	for _, k := range []kind{kLookup, kScan, kAggregate} {
+	for _, k := range []kind{kLookup, kScan, kAggregate, kFeature} {
 		var rows []benchCase
 		for _, c := range cases {
 			if c.kind == k {
@@ -468,17 +507,29 @@ func printTables(cases []benchCase, byEngine map[string]map[string]stats, engine
 		if two {
 			a, b := engines[0], engines[1]
 			fmt.Printf(
-				"%-20s %11s %11s %8s %11s %11s %8s %10s\n",
+				"%-26s %11s %11s %8s %11s %11s %8s %10s\n",
 				"case", a+" p50", b+" p50", "p50 x", a+" p99", b+" p99", "p99 x", b+" allocs",
 			)
 			for _, c := range rows {
+				if c.zenithOnly {
+					sb := byEngine["zenith"][c.name]
+					if sb.err != nil {
+						fmt.Printf("%-26s ERROR: %v\n", c.name, sb.err)
+						continue
+					}
+					fmt.Printf(
+						"%-26s %11s %11s %8s %11s %11s %8s %10d\n",
+						c.name, "-", dur(sb.p50), "-", "-", dur(sb.p99), "-", sb.allocsPerOp,
+					)
+					continue
+				}
 				sa, sb := byEngine[a][c.name], byEngine[b][c.name]
 				if sa.err != nil || sb.err != nil {
-					fmt.Printf("%-20s ERROR: %v %v\n", c.name, sa.err, sb.err)
+					fmt.Printf("%-26s ERROR: %v %v\n", c.name, sa.err, sb.err)
 					continue
 				}
 				fmt.Printf(
-					"%-20s %11s %11s %8s %11s %11s %8s %10d\n",
+					"%-26s %11s %11s %8s %11s %11s %8s %10d\n",
 					c.name,
 					dur(sa.p50), dur(sb.p50), ratio(sb.p50, sa.p50),
 					dur(sa.p99), dur(sb.p99), ratio(sb.p99, sa.p99),
@@ -488,17 +539,20 @@ func printTables(cases []benchCase, byEngine map[string]map[string]stats, engine
 		} else {
 			e := engines[0]
 			fmt.Printf(
-				"%-20s %11s %11s %11s %11s %10s %10s\n",
+				"%-26s %11s %11s %11s %11s %10s %10s\n",
 				"case", "p50", "p95", "p99", "mean", "allocs/op", "B/op",
 			)
 			for _, c := range rows {
+				if c.zenithOnly && e != "zenith" {
+					continue
+				}
 				s := byEngine[e][c.name]
 				if s.err != nil {
-					fmt.Printf("%-20s ERROR: %v\n", c.name, s.err)
+					fmt.Printf("%-26s ERROR: %v\n", c.name, s.err)
 					continue
 				}
 				fmt.Printf(
-					"%-20s %11s %11s %11s %11s %10d %10d\n",
+					"%-26s %11s %11s %11s %11s %10d %10d\n",
 					c.name, dur(s.p50), dur(s.p95), dur(s.p99), dur(s.mean), s.allocsPerOp, s.bytesPerOp,
 				)
 			}
@@ -512,8 +566,10 @@ func kindTitle(k kind) string {
 		return "Lookups & writes (primary gate)"
 	case kScan:
 		return "Scans & projections (allocation target)"
-	default:
+	case kAggregate:
 		return "Aggregates & joins"
+	default:
+		return "Features, rich types & storage lifecycle"
 	}
 }
 
@@ -527,6 +583,9 @@ func printPlans(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, 
 			continue
 		}
 		for _, e := range engines {
+			if c.zenithOnly && e != "zenith" {
+				continue
+			}
 			query, args := c.explain(e)
 			fmt.Printf("\n--- %s [%s] ---\n", c.name, e)
 			rows, err := dbs[e].QueryContext(ctx, query, args...)
@@ -656,14 +715,13 @@ type report struct {
 	Cases []caseResult `json:"cases"`
 }
 
-func writeResults(
-	path string,
+func buildReport(
 	cases []benchCase,
 	byEngine map[string]map[string]stats,
 	engines []string,
 	n, iters, warmup, concurrency int,
 	durability, sqliteSync string,
-) error {
+) report {
 	rep := report{Meta: meta{
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		GoVersion:   runtime.Version(),
@@ -679,6 +737,9 @@ func writeResults(
 	}}
 	for _, c := range cases {
 		for _, e := range engines {
+			if c.zenithOnly && e != "zenith" {
+				continue
+			}
 			s := byEngine[e][c.name]
 			cr := caseResult{
 				Name:        c.name,
@@ -697,6 +758,10 @@ func writeResults(
 			rep.Cases = append(rep.Cases, cr)
 		}
 	}
+	return rep
+}
+
+func writeReportFile(path string, rep report) error {
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err

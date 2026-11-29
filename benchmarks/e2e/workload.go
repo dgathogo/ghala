@@ -18,6 +18,7 @@ const (
 	kLookup kind = iota
 	kScan
 	kAggregate
+	kFeature
 )
 
 func (k kind) String() string {
@@ -26,8 +27,10 @@ func (k kind) String() string {
 		return "lookup"
 	case kScan:
 		return "scan"
-	default:
+	case kAggregate:
 		return "aggregate"
+	default:
+		return "feature"
 	}
 }
 
@@ -35,14 +38,22 @@ func (k kind) String() string {
 type benchCase struct {
 	name string
 	kind kind
+	// zenithOnly marks workloads covering ZenithDB-specific features (FTS, rich
+	// types, WAL recovery/checkpoint/backup, cold cache misses).
+	zenithOnly bool
 	// reset, when non-nil, runs once before the measurement loop to put the
 	// case's tables into a known state.
 	reset func(ctx context.Context, db *sql.DB, engine string) error
-	// resetEach, when non-nil, runs before every iteration (untimed) so a case
-	// that mutates committed state starts each iteration from the same state.
-	// Without it, a case that inserts rows measures a table that grows across
-	// iterations.
+	// resetEach, when non-nil, runs before every iteration (untimed and outside
+	// allocation measurement) so a case that mutates committed state starts each
+	// iteration from the same state.
 	resetEach func(ctx context.Context, db *sql.DB, engine string) error
+	// resetEvery, when > 0, runs reset every resetEvery iterations (untimed and
+	// outside allocation measurement) so append-heavy workloads stay bounded.
+	resetEvery int
+	// cleanup, when non-nil, runs once after measurement finishes to release any
+	// auxiliary handles or temporary directories owned by the case.
+	cleanup func()
 	// run executes the case once. i is the iteration index, so a case can vary
 	// its parameter and avoid measuring one cached lookup.
 	run func(ctx context.Context, db *sql.DB, engine string, i int) error
@@ -98,22 +109,22 @@ func workload(stations []station) []benchCase {
 		// Join-shape coverage (J7). join_left forces the NULL-extension path: the
 		// residual `tag == 'jazz'` matches only some of the 50 outer stations, and a
 		// left join must still emit one row for each, so the count is always 50.
-		leftSQLite     = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		leftZenith     = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
-		compoundSQLite = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		compoundZenith = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
-		multiSQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
-		multiZenith    = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
-		rngJoinSQLite     = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
-		rngJoinZenith     = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
-		rngIdxJoinSQLite  = `SELECT COUNT(*) FROM (SELECT clickcount FROM stations LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`
-		rngIdxJoinZenith  = `from stations | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`
-		filtJoinSQLite    = `SELECT COUNT(*) FROM stations s JOIN station_tags t ON s.stationuuid = t.stationuuid WHERE s.clickcount > 9900`
-		filtJoinZenith    = `from stations | filter clickcount > 9900 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
-		multiwaySQLite    = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`
-		multiwayZenith    = `from stations | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`
-		crossSQLite       = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
-		crossZenith       = `from stations | take 4 | join other=stations true | aggregate {n = count}`
+		leftSQLite       = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
+		leftZenith       = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		compoundSQLite   = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
+		compoundZenith   = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		multiSQLite      = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
+		multiZenith      = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
+		rngJoinSQLite    = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
+		rngJoinZenith    = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
+		rngIdxJoinSQLite = `SELECT COUNT(*) FROM (SELECT clickcount FROM stations LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`
+		rngIdxJoinZenith = `from stations | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`
+		filtJoinSQLite   = `SELECT COUNT(*) FROM stations s JOIN station_tags t ON s.stationuuid = t.stationuuid WHERE s.clickcount > 9900`
+		filtJoinZenith   = `from stations | filter clickcount > 9900 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+		multiwaySQLite   = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`
+		multiwayZenith   = `from stations | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`
+		crossSQLite      = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
+		crossZenith      = `from stations | take 4 | join other=stations true | aggregate {n = count}`
 	)
 
 	// prepared holds one prepared statement per engine for prepared_repeat, so
@@ -136,7 +147,7 @@ func workload(stations []station) []benchCase {
 		return s, nil
 	}
 
-	return []benchCase{
+	cases := []benchCase{
 		// --- Lookups & writes: the primary gate -----------------------------
 		{
 			name: "pk_point", kind: kLookup,
@@ -204,7 +215,7 @@ func workload(stations []station) []benchCase {
 			},
 		},
 		{
-			name: "insert_one", kind: kLookup,
+			name: "insert_one", kind: kLookup, resetEvery: 500,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return execQuery(ctx, db, engine,
 					`DELETE FROM bench_scratch`, `from bench_scratch | delete`)
@@ -214,6 +225,26 @@ func workload(stations []station) []benchCase {
 					`INSERT INTO bench_scratch (stationuuid, n) VALUES (?, ?)`,
 					`insert bench_scratch [ { stationuuid = $1, n = $2 } ]`,
 					uuidAt(i), i)
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := execQuery(
+					ctx,
+					db,
+					engine,
+					`DELETE FROM bench_scratch`,
+					`from bench_scratch | delete`,
+				); err != nil {
+					return "", err
+				}
+				if err := execQuery(ctx, db, engine,
+					`INSERT INTO bench_scratch (stationuuid, n) VALUES (?, ?)`,
+					`insert bench_scratch [ { stationuuid = $1, n = $2 } ]`,
+					stations[0].UUID, 42); err != nil {
+					return "", err
+				}
+				return canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
 			},
 		},
 		{
@@ -235,6 +266,38 @@ func workload(stations []station) []benchCase {
 				}
 				return tx.Rollback()
 			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := seedScratch(ctx, db, engine, 10); err != nil {
+					return "", err
+				}
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if _, err := tx.ExecContext(ctx, pick(engine,
+					`UPDATE bench_scratch SET n = ? WHERE stationuuid = ?`,
+					`from bench_scratch | filter stationuuid == $1 | update { n = $2 }`,
+				), pickArgs(engine, "scratch-000000", int64(999))...); err != nil {
+					return "", err
+				}
+				inTx, err := canonicalQuery(ctx, tx, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				if err := tx.Rollback(); err != nil {
+					return "", err
+				}
+				after, err := canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				return inTx + "\n--\n" + after, nil
+			},
 		},
 		{
 			name: "delete_one", kind: kLookup,
@@ -255,6 +318,38 @@ func workload(stations []station) []benchCase {
 				}
 				return tx.Rollback()
 			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := seedScratch(ctx, db, engine, 10); err != nil {
+					return "", err
+				}
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if _, err := tx.ExecContext(ctx, pick(engine,
+					`DELETE FROM bench_scratch WHERE stationuuid = ?`,
+					`from bench_scratch | filter stationuuid == $1 | delete`,
+				), "scratch-000000"); err != nil {
+					return "", err
+				}
+				inTx, err := canonicalQuery(ctx, tx, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				if err := tx.Rollback(); err != nil {
+					return "", err
+				}
+				after, err := canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				return inTx + "\n--\n" + after, nil
+			},
 		},
 		{
 			name: "batch_insert", kind: kLookup,
@@ -265,9 +360,30 @@ func workload(stations []station) []benchCase {
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return batchInsert(ctx, db, engine, stations, 1000)
 			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := execQuery(
+					ctx,
+					db,
+					engine,
+					`DELETE FROM bench_scratch`,
+					`from bench_scratch | delete`,
+				); err != nil {
+					return "", err
+				}
+				if err := batchInsert(ctx, db, engine, stations, 100); err != nil {
+					return "", err
+				}
+				return canonicalQuery(
+					ctx,
+					db,
+					engine,
+					`SELECT COUNT(*), MIN(stationuuid), MAX(stationuuid), SUM(n) FROM bench_scratch`,
+					`from bench_scratch | aggregate { c = count, lo = min stationuuid, hi = max stationuuid, s = sum n }`,
+				)
+			},
 		},
 		{
-			name: "commit_latency", kind: kLookup,
+			name: "commit_latency", kind: kLookup, resetEvery: 500,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return execQuery(ctx, db, engine,
 					`DELETE FROM bench_scratch`, `from bench_scratch | delete`)
@@ -285,6 +401,34 @@ func workload(stations []station) []benchCase {
 					return err
 				}
 				return tx.Commit()
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := execQuery(
+					ctx,
+					db,
+					engine,
+					`DELETE FROM bench_scratch`,
+					`from bench_scratch | delete`,
+				); err != nil {
+					return "", err
+				}
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				if _, err := tx.ExecContext(ctx, pick(engine,
+					`INSERT INTO bench_scratch (stationuuid, n) VALUES (?, ?)`,
+					`insert bench_scratch [ { stationuuid = $1, n = $2 } ]`,
+				), stations[0].UUID, 77); err != nil {
+					_ = tx.Rollback()
+					return "", err
+				}
+				if err := tx.Commit(); err != nil {
+					return "", err
+				}
+				return canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
 			},
 		},
 
@@ -310,6 +454,15 @@ func workload(stations []station) []benchCase {
 			},
 			explain: func(engine string) (string, []any) {
 				return explainQuery(engine, wideSQLite, wideZenith), nil
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				return canonicalQuery(
+					ctx,
+					db,
+					engine,
+					`SELECT stationuuid, name, url, url_resolved, homepage, favicon, tags, country, countrycode, language, codec, bitrate, votes, clickcount, clicktrend, lastcheckok FROM stations ORDER BY stationuuid LIMIT 500`,
+					`from stations | select { stationuuid, name, url, url_resolved, homepage, favicon, tags, country, countrycode, language, codec, bitrate, votes, clickcount, clicktrend, lastcheckok } | sort {stationuuid} | take 500`,
+				)
 			},
 		},
 		{
@@ -386,28 +539,38 @@ func workload(stations []station) []benchCase {
 			},
 		},
 		joinShape(
-			"join_left", leftSQLite, leftZenith,
+			"join_left",
+			leftSQLite,
+			leftZenith,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
 			`from stations | sort {stationuuid} | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_compound", compoundSQLite, compoundZenith,
+			"join_compound",
+			compoundSQLite,
+			compoundZenith,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
 			`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_multi_column", multiSQLite, multiZenith,
+			"join_multi_column",
+			multiSQLite,
+			multiZenith,
 			`SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags ORDER BY stationuuid, tag LIMIT 200) t1
 			 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`,
 			`from station_tags | sort {stationuuid, tag} | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_range", rngJoinSQLite, rngJoinZenith,
+			"join_range",
+			rngJoinSQLite,
+			rngJoinZenith,
 			`SELECT COUNT(*) FROM (SELECT votes FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.votes < t.votes`,
 			`from stations | sort {stationuuid} | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_range_indexed", rngIdxJoinSQLite, rngIdxJoinZenith,
+			"join_range_indexed",
+			rngIdxJoinSQLite,
+			rngIdxJoinZenith,
 			`SELECT COUNT(*) FROM (SELECT clickcount FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`,
 			`from stations | sort {stationuuid} | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`,
 		),
@@ -416,16 +579,30 @@ func workload(stations []station) []benchCase {
 			filtJoinSQLite, filtJoinZenith,
 		),
 		joinShape(
-			"join_multiway", multiwaySQLite, multiwayZenith,
+			"join_multiway",
+			multiwaySQLite,
+			multiwayZenith,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`,
 			`from stations | sort {stationuuid} | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_cross", crossSQLite, crossZenith,
+			"join_cross",
+			crossSQLite,
+			crossZenith,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 4) s CROSS JOIN stations t`,
 			`from stations | sort {stationuuid} | take 4 | join other=stations true | aggregate {n = count}`,
 		),
 	}
+	cases = append(cases, extendedWorkload(stations)...)
+	cases = append(cases, opsWorkload(stations)...)
+	return cases
+}
+
+func pickArgs(engine string, zenithFirst, sqliteFirst any) []any {
+	if engine == "zenith" {
+		return []any{zenithFirst, sqliteFirst}
+	}
+	return []any{sqliteFirst, zenithFirst}
 }
 
 // joinShape builds a measured join case from its run pair and its verify pair. The
