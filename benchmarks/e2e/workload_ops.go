@@ -27,6 +27,8 @@ func opsWorkload(stations []station) []benchCase {
 	var (
 		backupDir  string
 		backupPath string
+		mixedIDs   engineIDs
+		cpIDs      engineIDs
 	)
 
 	// Snapshot artifacts for recovery_reopen (prepared in reset once, restored
@@ -59,7 +61,12 @@ func opsWorkload(stations []station) []benchCase {
 			// and write-gate / group-commit throughput.
 			name: "mixed_rw_concurrent", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 500)
+				ids, err := seedScratch(ctx, db, engine, 500)
+				if err != nil {
+					return err
+				}
+				mixedIDs.set(engine, ids)
+				return nil
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				const opsPerWorker = 10
@@ -105,18 +112,20 @@ func opsWorkload(stations []station) []benchCase {
 						}
 					}(r)
 				}
+				ids := mixedIDs.get(engine)
 				for w := range 2 {
 					wg.Add(1)
 					go func(w int) {
 						defer wg.Done()
 						for k := range opsPerWorker {
 							idx := i*100 + w*opsPerWorker + k
-							id := int64(idx%500 + 1)
+							id := ids[idx%len(ids)]
 							if k%2 == 0 {
-								if err := execQuery(ctx, db, engine,
+								if err := execExpectRows(ctx, db, engine,
 									`UPDATE bench_scratch SET n = ? WHERE id = ?`,
 									`from bench_scratch | filter id == $1 | update { n = $2 }`,
-									pickArgs(engine, id, int64(idx))...); err != nil {
+									1,
+									updateArgsForID(engine, id, int64(idx+10000))...); err != nil {
 									recordErr(err)
 									return
 								}
@@ -158,15 +167,22 @@ func opsWorkload(stations []station) []benchCase {
 					return err
 				}
 				defer func() { _ = stmt.Close() }()
-				for k := 1; k <= 50; k++ {
-					if _, err := stmt.ExecContext(ctx, int64(k), int64(k*3)); err != nil {
+				ids := cpIDs.get(engine)
+				for k := range 50 {
+					id := ids[k%len(ids)]
+					if _, err := stmt.ExecContext(ctx, id, int64((k+1)*3)); err != nil {
 						return err
 					}
 				}
 				return tx.Commit()
 			},
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 200)
+				ids, err := seedScratch(ctx, db, engine, 200)
+				if err != nil {
+					return err
+				}
+				cpIDs.set(engine, ids)
+				return nil
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				_, err := db.ExecContext(ctx, `checkpoint`)

@@ -64,7 +64,8 @@ func extendedWorkload(stations []station) []benchCase {
 		flipSQLite = `SELECT COUNT(*) FROM station_tags t JOIN (SELECT stationuuid FROM stations WHERE clickcount > 9950) s ON t.stationuuid = s.stationuuid`
 		flipZenith = "let small = (from stations | filter clickcount > 9950)\nfrom station_tags | join small (stationuuid == small.stationuuid) | aggregate { n = count }"
 
-		ftsZenith = `from stations | filter (text.search "jazz") | select { stationuuid }`
+		ftsZenith        = `from stations | filter (text.search "jazz") | select { stationuuid }`
+		ftsIndexedZenith = `from stations | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
 	)
 
 	cteSQLite := fmt.Sprintf(
@@ -76,28 +77,38 @@ func extendedWorkload(stations []station) []benchCase {
 		cteThreshold,
 	)
 
-	upsertStmtSQLite, upsertStmtZenith, upsertArgs := buildUpsertBatch(500, false)
-	upsertUpdateArgs := buildUpsertUpdateArgs(500)
+	upsertStmtSQLite, upsertStmtZenith, upsertArgs := buildUpsertBatch(500, 0)
+	upsertUpdateArgsA := buildUpsertUpdateArgs(500, 1000)
+	upsertUpdateArgsB := buildUpsertUpdateArgs(500, 2000)
 	bulkStmtSQLite, bulkStmtZenith := buildBulkScratchInsert(1000)
 	largePayload := strings.Repeat("overflow-data-0123456789abcdef-", 350) // ~10.8 KiB (>8 KiB page)
 
 	const fkTmpUUID = "fk-tmp-station-000"
+	var updateCommitIDs engineIDs
 
 	return []benchCase{
 		// --- Tier 1: committed mutations, upserts, bulk, FK, savepoints -----
 		{
 			name: "update_commit", kind: kLookup,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 1000)
+				ids, err := seedScratch(ctx, db, engine, 1000)
+				if err != nil {
+					return err
+				}
+				updateCommitIDs.set(engine, ids)
+				return nil
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return execQuery(ctx, db, engine,
+				ids := updateCommitIDs.get(engine)
+				id := ids[i%len(ids)]
+				return execExpectRows(ctx, db, engine,
 					`UPDATE bench_scratch SET n = ? WHERE id = ?`,
 					`from bench_scratch | filter id == $1 | update { n = $2 }`,
-					updateArgs(engine, i)...)
+					1,
+					updateArgsForID(engine, id, int64(i+10000))...)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if err := seedScratch(ctx, db, engine, 10); err != nil {
+				if _, err := seedScratch(ctx, db, engine, 10); err != nil {
 					return "", err
 				}
 				if err := execQuery(ctx, db, engine,
@@ -140,17 +151,19 @@ func extendedWorkload(stations []station) []benchCase {
 		{
 			name: "delete_commit", kind: kLookup, resetEvery: 500,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 500)
+				_, err := seedScratch(ctx, db, engine, 500)
+				return err
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				key := fmt.Sprintf("scratch-%06d", i%500)
-				return execQuery(ctx, db, engine,
+				return execExpectRows(ctx, db, engine,
 					`DELETE FROM bench_scratch WHERE stationuuid = ?`,
 					`from bench_scratch | filter stationuuid == $1 | delete`,
+					1,
 					key)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if err := seedScratch(ctx, db, engine, 5); err != nil {
+				if _, err := seedScratch(ctx, db, engine, 5); err != nil {
 					return "", err
 				}
 				if err := execQuery(ctx, db, engine,
@@ -174,7 +187,11 @@ func extendedWorkload(stations []station) []benchCase {
 				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertArgs...)
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertUpdateArgs...)
+				args := upsertUpdateArgsA
+				if i%2 == 1 {
+					args = upsertUpdateArgsB
+				}
+				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, args...)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				if err := execQuery(ctx, db, engine,
@@ -190,7 +207,7 @@ func extendedWorkload(stations []station) []benchCase {
 					engine,
 					upsertStmtSQLite,
 					upsertStmtZenith,
-					upsertUpdateArgs...); err != nil {
+					upsertUpdateArgsA...); err != nil {
 					return "", err
 				}
 				return canonicalQuery(ctx, db, engine,
@@ -414,6 +431,15 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 		},
 		{
+			name: "fts_indexed_search", kind: kFeature, zenithOnly: true,
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				return drainQuery(ctx, db, engine, "", ftsIndexedZenith)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, "", ftsIndexedZenith), nil
+			},
+		},
+		{
 			name: "jsonb_small_and_large", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedJSONDocs(ctx, db, engine)
@@ -480,7 +506,7 @@ func extendedWorkload(stations []station) []benchCase {
 	}
 }
 
-func buildUpsertBatch(n int, update bool) (sqliteStmt, zenithStmt string, insertArgs []any) {
+func buildUpsertBatch(n, valueOffset int) (sqliteStmt, zenithStmt string, insertArgs []any) {
 	var sq, zn strings.Builder
 	sq.WriteString(`INSERT INTO bench_upsert (id, k, v) VALUES `)
 	zn.WriteString(`insert bench_upsert [ `)
@@ -493,19 +519,15 @@ func buildUpsertBatch(n int, update bool) (sqliteStmt, zenithStmt string, insert
 		sq.WriteString("(?,?,?)")
 		p := len(insertArgs)
 		fmt.Fprintf(&zn, `{ id = $%d, k = $%d, v = $%d }`, p+1, p+2, p+3)
-		val := i
-		if update {
-			val = i + 1000
-		}
-		insertArgs = append(insertArgs, i+1, fmt.Sprintf("key-%04d", i), val)
+		insertArgs = append(insertArgs, i+1, fmt.Sprintf("key-%04d", i), i+valueOffset)
 	}
 	sq.WriteString(` ON CONFLICT(id) DO UPDATE SET k = excluded.k, v = excluded.v`)
 	zn.WriteString(` ] on conflict id do update { k = excluded.k, v = excluded.v }`)
 	return sq.String(), zn.String(), insertArgs
 }
 
-func buildUpsertUpdateArgs(n int) []any {
-	_, _, args := buildUpsertBatch(n, true)
+func buildUpsertUpdateArgs(n, valueOffset int) []any {
+	_, _, args := buildUpsertBatch(n, valueOffset)
 	return args
 }
 

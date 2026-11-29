@@ -130,8 +130,10 @@ func workload(stations []station) []benchCase {
 	// prepared holds one prepared statement per engine for prepared_repeat, so
 	// the statement is prepared once and executed across iterations.
 	var (
-		prepMu    sync.Mutex
-		prepStmts = map[string]*sql.Stmt{}
+		prepMu      sync.Mutex
+		prepStmts   = map[string]*sql.Stmt{}
+		updateIDs   engineIDs
+		deleteIDs   engineIDs
 	)
 	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string) (*sql.Stmt, error) {
 		prepMu.Lock()
@@ -250,24 +252,33 @@ func workload(stations []station) []benchCase {
 		{
 			name: "update_one", kind: kLookup,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 1000)
+				ids, err := seedScratch(ctx, db, engine, 1000)
+				if err != nil {
+					return err
+				}
+				updateIDs.set(engine, ids)
+				return nil
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				ids := updateIDs.get(engine)
+				id := ids[i%len(ids)]
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = tx.Rollback() }()
-				if _, err := tx.ExecContext(ctx, pick(engine,
+				if err := execExpectRows(ctx, tx, engine,
 					`UPDATE bench_scratch SET n = ? WHERE id = ?`,
 					`from bench_scratch | filter id == $1 | update { n = $2 }`,
-				), updateArgs(engine, i)...); err != nil {
+					1,
+					updateArgsForID(engine, id, int64(i+10000))...,
+				); err != nil {
 					return err
 				}
 				return tx.Rollback()
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if err := seedScratch(ctx, db, engine, 10); err != nil {
+				if _, err := seedScratch(ctx, db, engine, 10); err != nil {
 					return "", err
 				}
 				tx, err := db.BeginTx(ctx, nil)
@@ -302,24 +313,33 @@ func workload(stations []station) []benchCase {
 		{
 			name: "delete_one", kind: kLookup,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedScratch(ctx, db, engine, 1000)
+				ids, err := seedScratch(ctx, db, engine, 1000)
+				if err != nil {
+					return err
+				}
+				deleteIDs.set(engine, ids)
+				return nil
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				ids := deleteIDs.get(engine)
+				id := ids[i%len(ids)]
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = tx.Rollback() }()
-				if _, err := tx.ExecContext(ctx, pick(engine,
+				if err := execExpectRows(ctx, tx, engine,
 					`DELETE FROM bench_scratch WHERE id = ?`,
 					`from bench_scratch | filter id == $1 | delete`,
-				), int64(i%1000+1)); err != nil {
+					1,
+					id,
+				); err != nil {
 					return err
 				}
 				return tx.Rollback()
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if err := seedScratch(ctx, db, engine, 10); err != nil {
+				if _, err := seedScratch(ctx, db, engine, 10); err != nil {
 					return "", err
 				}
 				tx, err := db.BeginTx(ctx, nil)
@@ -624,40 +644,85 @@ func joinShape(name, runSQLite, runZenith, verifySQLite, verifyZenith string) be
 	}
 }
 
-// updateArgs returns the arguments for update_one in the engine's parameter
-// order: SQLite binds (value, id); PRQL binds (id, value).
-func updateArgs(engine string, i int) []any {
+type engineIDs struct {
+	sqlite []int64
+	zenith []int64
+}
+
+func (s *engineIDs) set(engine string, ids []int64) {
 	if engine == "zenith" {
-		return []any{int64(i%1000 + 1), int64(i)}
+		s.zenith = ids
+	} else {
+		s.sqlite = ids
 	}
-	return []any{int64(i), int64(i%1000 + 1)}
+}
+
+func (s *engineIDs) get(engine string) []int64 {
+	if engine == "zenith" {
+		return s.zenith
+	}
+	return s.sqlite
+}
+
+// updateArgsForID returns the arguments for update_one/update_commit in the
+// engine's parameter order: SQLite binds (value, id); PRQL binds (id, value).
+func updateArgsForID(engine string, id, val int64) []any {
+	if engine == "zenith" {
+		return []any{id, val}
+	}
+	return []any{val, id}
 }
 
 // seedScratch fills bench_scratch with rows so the update and delete cases have
-// something to touch. It is idempotent: it clears the table first.
-func seedScratch(ctx context.Context, db *sql.DB, engine string, rows int) error {
+// something to touch, and returns the autoincrement IDs generated for them. It
+// is idempotent: it clears the table first.
+func seedScratch(ctx context.Context, db *sql.DB, engine string, rows int) ([]int64, error) {
 	if err := execQuery(ctx, db, engine,
 		`DELETE FROM bench_scratch`, `from bench_scratch | delete`); err != nil {
-		return err
+		return nil, err
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, pick(engine,
 		`INSERT INTO bench_scratch (stationuuid, n) VALUES (?, ?)`,
 		`insert bench_scratch [ { stationuuid = $1, n = $2 } ]`))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = stmt.Close() }()
 	for i := range rows {
 		if _, err := stmt.ExecContext(ctx, fmt.Sprintf("scratch-%06d", i), i); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	qRows, err := db.QueryContext(ctx, pick(engine,
+		`SELECT id FROM bench_scratch ORDER BY id`,
+		`from bench_scratch | sort {id} | select { id }`))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = qRows.Close() }()
+	ids := make([]int64, 0, rows)
+	for qRows.Next() {
+		var id int64
+		if err := qRows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := qRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) != rows {
+		return nil, fmt.Errorf("seedScratch(%s): got %d ids, want %d", engine, len(ids), rows)
+	}
+	return ids, nil
 }
 
 // batchInsert inserts n stations into bench_scratch in one transaction.

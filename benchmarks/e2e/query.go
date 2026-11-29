@@ -97,3 +97,25 @@ func execQuery(
 	_, err := db.ExecContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
 	return err
 }
+
+type execContext interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// execExpectRows runs a write statement and verifies RowsAffected matches want.
+func execExpectRows(
+	ctx context.Context, db execContext, engine, sqliteSQL, zenithSQL string, want int64, args ...any,
+) error {
+	res, err := db.ExecContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
+	if err != nil {
+		return err
+	}
+	got, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("rows affected = %d, want %d (%s)", got, want, engine)
+	}
+	return nil
+}
