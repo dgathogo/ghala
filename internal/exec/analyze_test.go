@@ -13,7 +13,7 @@ import (
 // shows where rows are produced and dropped.
 func TestExplainAnalyzeReportsActualRows(t *testing.T) {
 	cat := newMockCatalog(t)
-	p := mustResolve(t, `from users | filter status == "active" | select { id, name }`, cat, nil)
+	p := mustResolve(t, `from users | filter status != "inactive" | select { id, name }`, cat, nil)
 
 	text, err := ExplainAnalyze(context.Background(), p, cat, nil)
 	if err != nil {
@@ -38,6 +38,21 @@ func TestExplainAnalyzeReportsActualRows(t *testing.T) {
 	}
 	if !strings.Contains(text, "Total time:") {
 		t.Errorf("missing total time:\n%s", text)
+	}
+}
+
+// TestExplainAnalyzeRawPreFilter pins that raw-byte filter pushdown filters
+// non-matching rows inside SeqScan before downstream operators see them.
+func TestExplainAnalyzeRawPreFilter(t *testing.T) {
+	cat := newMockCatalog(t)
+	p := mustResolve(t, `from users | filter status == "active" | select { id, name }`, cat, nil)
+
+	text, err := ExplainAnalyze(context.Background(), p, cat, nil)
+	if err != nil {
+		t.Fatalf("ExplainAnalyze: %v", err)
+	}
+	if !strings.Contains(text, "SeqScan(users)  (est=4 rows=3") {
+		t.Errorf("pre-filtered scan row count missing:\n%s", text)
 	}
 }
 

@@ -2,6 +2,7 @@ package table
 
 import (
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -100,6 +101,12 @@ type View interface {
 // lookups reuse both the row-value slice and the overflow-reassembly buffer.
 type OverflowBufferReader interface {
 	RowAtProjectedIntoBuf(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+}
+
+// RawFilterableView is an optional View extension that evaluates a simple
+// raw-byte predicate during heap scans before decoding unselected rows.
+type RawFilterableView interface {
+	ScanProjectedFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error)
 }
 
 // RowAtProjectedIntoBuf decodes the row at id through v, reusing dst and

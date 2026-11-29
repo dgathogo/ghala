@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -18,6 +19,7 @@ import (
 type TableScanOperator struct {
 	TableName string
 	Project   []bool
+	RawFilter *encoding.RawFilterSpec
 	// Sessions, when set, is the query's read-session set: the scan reads through
 	// its table's shared read session instead of taking its own per-scan lock, so
 	// a self-join's scan and index probe hold one lock between them.
@@ -47,7 +49,18 @@ func (op *TableScanOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
-	iter, err := op.src().ScanProjected(op.Project)
+	src := op.src()
+	var iter table.RowIterator
+	var err error
+	if op.RawFilter != nil {
+		if rfv, ok := src.(table.RawFilterableView); ok {
+			iter, err = rfv.ScanProjectedFiltered(op.Project, op.RawFilter)
+		} else {
+			iter, err = src.ScanProjected(op.Project)
+		}
+	} else {
+		iter, err = src.ScanProjected(op.Project)
+	}
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package table
 import (
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -123,6 +124,7 @@ func sessionKey(v View) any {
 // view's read lock.
 type viewReader interface {
 	scan(project []bool) (RowIterator, error)
+	scanFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error)
 	rowAtProjectedInto(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
 	rowCount() int
 	indexTree(name string) *index.Tree
@@ -161,6 +163,10 @@ func (s *sessionView) Scan() (RowIterator, error) { return s.reader.scan(nil) }
 
 func (s *sessionView) ScanProjected(project []bool) (RowIterator, error) {
 	return s.reader.scan(project)
+}
+
+func (s *sessionView) ScanProjectedFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error) {
+	return s.reader.scanFiltered(project, filter)
 }
 
 func (s *sessionView) RowAt(id page.RowID) ([]any, error) {
@@ -223,13 +229,22 @@ type tableReader struct {
 }
 
 func (r *tableReader) scan(project []bool) (RowIterator, error) {
+	return r.scanFiltered(project, nil)
+}
+
+func (r *tableReader) scanFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error) {
 	if r.t.virtual {
 		return &sliceIterator{rows: r.t.virtualRows}, nil
 	}
 	if !projectable(project, r.t.columnMeta) {
 		project = nil
 	}
-	return r.t.newCursorReadLocked(project)
+	cur, err := r.t.newCursorReadLocked(project)
+	if err != nil {
+		return nil, err
+	}
+	cur.rawFilter = filter
+	return cur, nil
 }
 
 func (r *tableReader) rowAtProjectedInto(
@@ -291,6 +306,10 @@ func (r *workspaceReader) scan(project []bool) (RowIterator, error) {
 		meta:    tw.base.ColumnMeta(),
 		project: project,
 	}, nil
+}
+
+func (r *workspaceReader) scanFiltered(project []bool, _ *encoding.RawFilterSpec) (RowIterator, error) {
+	return r.scan(project)
 }
 
 func (r *workspaceReader) rowAtProjectedInto(

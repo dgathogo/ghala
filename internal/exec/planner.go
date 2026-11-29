@@ -126,6 +126,9 @@ func BuildPlanWithSessions(
 					return nil, err
 				}
 			}
+			if scan, isScan := currentOp.(*TableScanOperator); isScan && scan.RawFilter == nil && view != nil {
+				scan.RawFilter = matchRawScanFilter(pred, view, params)
+			}
 			currentOp = NewFilterOperator(currentOp, pred, params)
 
 		case *prql.Select:

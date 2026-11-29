@@ -936,3 +936,157 @@ func uniqueNonNullColumn(view table.View, column string) bool {
 	}
 	return false
 }
+
+// matchRawScanFilter extracts the most selective single-column conjunct from
+// pred that can be evaluated directly on raw V3 row bytes inside TableScanOperator.
+func matchRawScanFilter(pred prql.Expr, view table.View, params []any) *encoding.RawFilterSpec {
+	meta := view.ColumnMeta()
+	for _, cm := range meta {
+		if len(cm.CompositeFields) > 0 {
+			return nil
+		}
+	}
+	var best *encoding.RawFilterSpec
+	bestScore := 10
+	for _, c := range flattenAnd(pred) {
+		spec, score := rawFilterConjunct(c, meta, params)
+		if spec != nil && score < bestScore {
+			best = spec
+			bestScore = score
+			if bestScore == 0 {
+				break
+			}
+		}
+	}
+	return best
+}
+
+func rawFilterConjunct(e prql.Expr, meta []table.ColumnMeta, params []any) (*encoding.RawFilterSpec, int) {
+	if call, ok := e.(*prql.Call); ok {
+		var rawOp encoding.RawFilterOp
+		var score int
+		switch call.Func {
+		case "std.text.contains":
+			rawOp, score = encoding.RawOpContainsExact, 2
+		case "std.text.starts_with":
+			rawOp, score = encoding.RawOpStartsWith, 1
+		case "std.text.ends_with":
+			rawOp, score = encoding.RawOpEndsWith, 2
+		default:
+			return nil, 0
+		}
+		if len(call.Args) != 2 {
+			return nil, 0
+		}
+		ref, ok := call.Args[1].Value.(*prql.ColumnRef)
+		colIdx, cm, valid := rawFilterColumn(ref, meta)
+		if !ok || !valid || cm.TypeID != encoding.TypeVarchar {
+			return nil, 0
+		}
+		val, err := Eval(call.Args[0].Value, &EvalContext{Params: params})
+		if err != nil {
+			return nil, 0
+		}
+		s, ok := val.(string)
+		if !ok {
+			return nil, 0
+		}
+		return &encoding.RawFilterSpec{
+			ColIdx:   colIdx,
+			Op:       rawOp,
+			BytesVal: []byte(s),
+		}, score
+	}
+
+	bin, ok := e.(*prql.Binary)
+	if !ok {
+		return nil, 0
+	}
+	ref, op, rhs, ok := extractIndexComparison(bin)
+	if !ok {
+		return nil, 0
+	}
+	colIdx, cm, valid := rawFilterColumn(ref, meta)
+	if !valid {
+		return nil, 0
+	}
+	val, err := Eval(rhs, &EvalContext{Params: params})
+	if err != nil || val == nil {
+		return nil, 0
+	}
+
+	switch cm.TypeID {
+	case encoding.TypeVarchar:
+		s, ok := val.(string)
+		if !ok {
+			return nil, 0
+		}
+		switch op {
+		case token.TokenEq:
+			return &encoding.RawFilterSpec{
+				ColIdx: colIdx,
+				Op:     encoding.RawOpEqString,
+				StrVal: s,
+			}, 0
+		case token.TokenTilde:
+			lower := strings.ToLower(s)
+			return &encoding.RawFilterSpec{
+				ColIdx:    colIdx,
+				Op:        encoding.RawOpContainsFold,
+				StrVal:    lower,
+				ASCIIOnly: isASCII(lower),
+			}, 2
+		}
+
+	case encoding.TypeInt:
+		n, ok := val.(int64)
+		if !ok {
+			return nil, 0
+		}
+		rawOp := rawIntFilterOp(op)
+		if rawOp == encoding.RawOpNone {
+			return nil, 0
+		}
+		score := 3
+		if rawOp == encoding.RawOpEqInt64 {
+			score = 0
+		}
+		return &encoding.RawFilterSpec{
+			ColIdx: colIdx,
+			Op:     rawOp,
+			IntVal: n,
+		}, score
+	}
+	return nil, 0
+}
+
+func rawFilterColumn(ref *prql.ColumnRef, meta []table.ColumnMeta) (int, table.ColumnMeta, bool) {
+	if ref == nil || len(ref.Path) != 0 {
+		return 0, table.ColumnMeta{}, false
+	}
+	if ref.Index < 0 || ref.Index >= len(meta) {
+		return 0, table.ColumnMeta{}, false
+	}
+	cm := meta[ref.Index]
+	if !strings.EqualFold(cm.Name, ref.Name) {
+		return 0, table.ColumnMeta{}, false
+	}
+	return ref.Index, cm, true
+}
+
+func rawIntFilterOp(op token.Type) encoding.RawFilterOp {
+	switch op {
+	case token.TokenEq:
+		return encoding.RawOpEqInt64
+	case token.TokenGt:
+		return encoding.RawOpGtInt64
+	case token.TokenGte:
+		return encoding.RawOpGteInt64
+	case token.TokenLt:
+		return encoding.RawOpLtInt64
+	case token.TokenLte:
+		return encoding.RawOpLteInt64
+	default:
+		return encoding.RawOpNone
+	}
+}

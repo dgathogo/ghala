@@ -73,13 +73,25 @@ func (t *Table) Scan() (RowIterator, error) {
 // virtual table, or a table with composite columns (whose logical columns do not
 // map one-to-one to physical leaves) falls back to a full Scan.
 func (t *Table) ScanProjected(project []bool) (RowIterator, error) {
+	return t.ScanProjectedFiltered(project, nil)
+}
+
+// ScanProjectedFiltered is ScanProjected that also evaluates filter on raw V3
+// row bytes prior to column decoding, skipping non-matching slots. Virtual or
+// composite tables fall back cleanly while still honoring project.
+func (t *Table) ScanProjectedFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error) {
 	if !projectable(project, t.columnMeta) {
-		return t.Scan()
+		project = nil
 	}
 	if t.virtual {
 		return &sliceIterator{rows: t.virtualRows}, nil
 	}
-	return t.newCursorProjected(project)
+	cur, err := t.newCursorProjected(project)
+	if err != nil {
+		return nil, err
+	}
+	cur.rawFilter = filter
+	return cur, nil
 }
 
 // projectable reports whether a projection can be applied to a table with the
@@ -177,6 +189,7 @@ type Cursor struct {
 	rowBuf      []any  // reused logical-row slice for a non-composite table (one per cursor)
 	overflowBuf []byte // reused reassembly buffer for overflow rows (one per cursor)
 	project     []bool // columns to decode; nil decodes every column
+	rawFilter   *encoding.RawFilterSpec
 
 	// Batch transport: ncols is the flattened physical column count, flat is the
 	// reusable backing array for a page's decoded rows, and batch wraps them.
@@ -303,12 +316,12 @@ func (c *Cursor) Next() (Row, error) {
 		// allocating a fresh slice per row. The buffer is borrowed: it is valid
 		// only until the next Next call.
 		if c.schema.ParentCount == 0 {
-			values, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
-				c.rowBuf, c.overflowBuf, payload, c.schema, c.project,
-			)
-			c.overflowBuf = overBuf
+			values, matched, err := c.decodeSlotIfMatching(c.rowBuf, payload)
 			if err != nil {
 				return Row{}, err
+			}
+			if !matched {
+				continue
 			}
 			c.rowBuf = values
 			return Row{RowID: rowID, Values: values}, nil
@@ -407,17 +420,49 @@ func (c *Cursor) decodeBatch() error {
 		// consumer that appends to a borrowed row reallocates instead of silently
 		// writing into the next row's slot in the flat buffer.
 		row := c.flat[i*c.ncols : (i+1)*c.ncols : (i+1)*c.ncols]
-		values, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
-			row, c.overflowBuf, payload, c.schema, c.project,
-		)
-		c.overflowBuf = overBuf
-		if err != nil {
-			return err
+		values, matched, derr := c.decodeSlotIfMatching(row, payload)
+		if derr != nil {
+			return derr
+		}
+		if !matched {
+			continue
 		}
 		c.batch.RowIDs = append(c.batch.RowIDs, page.NewRowID(c.pageID, slot))
 		c.batch.Rows = append(c.batch.Rows, values)
 	}
 	return nil
+}
+
+// decodeSlotIfMatching evaluates any cursor raw-byte pre-filter on payload
+// before materializing selected columns into dst.
+func (c *Cursor) decodeSlotIfMatching(dst []any, payload []byte) (values []any, matched bool, err error) {
+	if c.rawFilter != nil && c.schema.ParentCount == 0 {
+		full, overBuf, lerr := c.tbl.loadPayloadInto(c.overflowBuf, payload)
+		c.overflowBuf = overBuf
+		if lerr != nil {
+			return nil, false, lerr
+		}
+		match, decided, ferr := encoding.EvalRawFilter(full, c.schema, c.rawFilter)
+		if ferr != nil {
+			return nil, false, ferr
+		}
+		if decided && !match {
+			return nil, false, nil
+		}
+		vals, _, derr := encoding.DecodeRowIntoProjected(dst, full, c.schema, c.project)
+		if derr != nil {
+			return nil, false, derr
+		}
+		return vals, true, nil
+	}
+	vals, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
+		dst, c.overflowBuf, payload, c.schema, c.project,
+	)
+	c.overflowBuf = overBuf
+	if err != nil {
+		return nil, false, err
+	}
+	return vals, true, nil
 }
 
 // ensureFlat grows the cursor's flat batch buffer to hold at least rows rows of
