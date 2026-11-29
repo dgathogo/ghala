@@ -91,6 +91,12 @@ func isContainer(v any) bool {
 	}
 }
 
+// ValuesEqual compares two values for equality, recursing into arrays and
+// tuples. Scalars fall back to CompareValues.
+func ValuesEqual(a, b any) bool {
+	return valuesEqual(a, b)
+}
+
 // valuesEqual compares two values for equality, recursing into arrays and
 // tuples. Scalars fall back to CompareValues.
 func valuesEqual(a, b any) bool {

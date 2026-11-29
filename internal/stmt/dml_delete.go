@@ -43,7 +43,7 @@ func (e *DMLExecutor) executeDelete(ctx context.Context, stmt *prql.DeleteStmt, 
 	if len(p.Transforms) == 0 {
 		rowIDs, rows, err = e.allRows(view, collectRows)
 	} else {
-		rowIDs, rows, err = e.planRows(ctx, p, params, collectRows)
+		rowIDs, rows, err = e.planRows(ctx, view, p, params, collectRows)
 	}
 	if err != nil {
 		return 0, err
@@ -92,16 +92,34 @@ func (e *DMLExecutor) allRows(view table.View, collectRows bool) ([]page.RowID, 
 // RowIDs (and optionally their copied values).
 func (e *DMLExecutor) planRows(
 	ctx context.Context,
+	view table.View,
 	p *prql.Pipeline,
 	params []any,
 	collectRows bool,
 ) ([]page.RowID, [][]any, error) {
-	plan, err := exec.BuildPlan(p, e.Provider, params)
+	var plan tupleSource
+	fastSrc, fastOK, err := trySingleKeySource(ctx, view, p, params, func(keyColIdx, width int) []bool {
+		if collectRows {
+			return nil
+		}
+		proj := make([]bool, width)
+		proj[keyColIdx] = true
+		return proj
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := plan.Init(ctx); err != nil {
-		return nil, nil, err
+	if fastOK {
+		plan = fastSrc
+	} else {
+		built, berr := exec.BuildPlan(p, e.Provider, params)
+		if berr != nil {
+			return nil, nil, berr
+		}
+		if ierr := built.Init(ctx); ierr != nil {
+			return nil, nil, ierr
+		}
+		plan = built
 	}
 	defer func() { _ = plan.Close() }()
 

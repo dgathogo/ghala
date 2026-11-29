@@ -32,16 +32,6 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 		return 0, err
 	}
 
-	plan, err := exec.BuildPlan(p, e.Provider, params)
-	if err != nil {
-		return 0, err
-	}
-
-	if err := plan.Init(ctx); err != nil {
-		return 0, err
-	}
-	defer func() { _ = plan.Close() }()
-
 	evalCtx := &exec.EvalContext{Params: params}
 	ret := newReturning(stmt.Returning, params)
 	defer ret.publish(e)
@@ -50,6 +40,37 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 	hasParentFK := e.Catalog != nil && e.Catalog.HasIncomingForeignKeys(p.Source)
 	needOldRows := hasParentFK
 	needResulting := len(checks) > 0 || ret != nil || hasChildFK || hasParentFK
+
+	var plan tupleSource
+	fastSrc, fastOK, err := trySingleKeySource(ctx, view, p, params, func(keyColIdx, width int) []bool {
+		if needResulting || needOldRows {
+			return nil
+		}
+		proj := make([]bool, width)
+		proj[keyColIdx] = true
+		for _, target := range targets {
+			if !markExprColumnRefs(target.value, proj) {
+				return nil
+			}
+		}
+		return proj
+	})
+	if err != nil {
+		return 0, err
+	}
+	if fastOK {
+		plan = fastSrc
+	} else {
+		built, berr := exec.BuildPlan(p, e.Provider, params)
+		if berr != nil {
+			return 0, berr
+		}
+		if ierr := built.Init(ctx); ierr != nil {
+			return 0, ierr
+		}
+		plan = built
+	}
+	defer func() { _ = plan.Close() }()
 
 	var cellUpdates []table.CellUpdate
 	var oldRows [][]any
