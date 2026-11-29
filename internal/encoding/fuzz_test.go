@@ -385,3 +385,116 @@ func FuzzRowV2Decode(f *testing.F) {
 		}
 	})
 }
+
+// FuzzRowV3Projected verifies EncodeRowUnbounded -> DecodeRowIntoProjected
+// parity against full DecodeRow across all column types, parentNulls, NULLs,
+// and >64 KiB payloads, and ensures hostile bytes with arbitrary projection
+// masks only yield sentinel errors.
+func FuzzRowV3Projected(f *testing.F) {
+	f.Add(uint16(0), uint16(0x03FF), uint8(0), int64(42), "hello", []byte("blob"), []byte(`{"a":1}`), false)
+	f.Add(uint16(0x0155), uint16(0x02AA), uint8(3), int64(-7), "", []byte{}, []byte("null"), false)
+	// Seed a >64 KiB unbounded row (text + blob > 65535 bytes) to exercise 32-bit
+	// var-length offset-table encoding/projection.
+	f.Add(uint16(0), uint16(0x0018), uint8(1), int64(99), strings.Repeat("v", 70_000), bytes.Repeat([]byte{0xAB}, 70_000), []byte("[1,2,3]"), false)
+	// Seed truncated/corrupt bytes path via rawText payload when boolFlag=true.
+	f.Add(uint16(0), uint16(0x0007), uint8(0), int64(0), "", []byte{RowFormatV3Tag, 10, 0, 0}, []byte{}, true)
+
+	schema := RowSchema{
+		Columns: []TypeID{
+			TypeInt, TypeBoolean, TypeDouble, TypeVarchar, TypeBlob,
+			TypeJSONB, TypeUUID, TypeTimestampTZ, TypeDate, TypeTime,
+		},
+		ParentCount: 2,
+	}
+
+	f.Fuzz(func(t *testing.T, nullMask, projMask uint16, parentMask uint8, iv int64, sv string, bv, rawHint []byte, testRaw bool) {
+		project := make([]bool, len(schema.Columns))
+		for i := range project {
+			project[i] = (projMask & (1 << i)) != 0
+		}
+
+		if testRaw {
+			if _, _, err := DecodeRowIntoProjected(nil, bv, schema, project); !sentinelErr(err) {
+				t.Fatalf("DecodeRowIntoProjected(hostile) unexpected error: %v", err)
+			}
+			return
+		}
+
+		if !utf8.ValidString(sv) {
+			return
+		}
+		jsonPayload := []byte(`{"ok":true}`)
+		if _, err := jsonb.Encode(rawHint); err == nil {
+			jsonPayload = rawHint
+		}
+		var u UUID
+		binary.LittleEndian.PutUint64(u[:8], uint64(iv))
+		ts := TimestampTZ{Nanos: iv * 1_000}
+		d := Date{Days: int32(iv)}
+		tod := TimeOfDay{Nanos: int64(uint64(iv) % 86_400_000_000_000)}
+
+		fullVals := []any{
+			iv,
+			(parentMask & 4) != 0,
+			float64(iv) * 0.25,
+			sv,
+			bv,
+			jsonPayload,
+			u,
+			ts,
+			d,
+			tod,
+		}
+		for i := range fullVals {
+			if (nullMask & (1 << i)) != 0 {
+				fullVals[i] = nil
+			}
+		}
+		parentNulls := []bool{(parentMask & 1) != 0, (parentMask & 2) != 0}
+
+		encoded, err := EncodeRowUnbounded(schema, fullVals, parentNulls)
+		if err != nil {
+			t.Fatalf("EncodeRowUnbounded: %v", err)
+		}
+
+		decFull, pnFull, err := DecodeRow(encoded, schema)
+		if err != nil {
+			t.Fatalf("DecodeRow: %v", err)
+		}
+		decProj, pnProj, err := DecodeRowIntoProjected(nil, encoded, schema, project)
+		if err != nil {
+			t.Fatalf("DecodeRowIntoProjected: %v", err)
+		}
+		if len(pnFull) != len(pnProj) || pnFull[0] != pnProj[0] || pnFull[1] != pnProj[1] {
+			t.Fatalf("parentNulls mismatch: full=%v proj=%v", pnFull, pnProj)
+		}
+		for i := range schema.Columns {
+			if !project[i] {
+				if decProj[i] != nil {
+					t.Fatalf("unprojected col %d non-nil: %#v", i, decProj[i])
+				}
+				continue
+			}
+			switch w := decFull[i].(type) {
+			case []byte:
+				g, ok := decProj[i].([]byte)
+				if !ok || !bytes.Equal(w, g) {
+					t.Fatalf("projected []byte col %d mismatch", i)
+				}
+			default:
+				if decProj[i] != w {
+					t.Fatalf("projected col %d mismatch: got=%#v want=%#v", i, decProj[i], w)
+				}
+			}
+		}
+
+		// Single-byte corruptions on encoded row must still return sentinel or nil, never panic.
+		if len(encoded) > 0 {
+			corrupt := append([]byte(nil), encoded...)
+			corrupt[uint64(iv)%uint64(len(corrupt))] ^= 0xFF
+			if _, _, err := DecodeRowIntoProjected(nil, corrupt, schema, project); !sentinelErr(err) {
+				t.Fatalf("corrupted DecodeRowIntoProjected unexpected error: %v", err)
+			}
+		}
+	})
+}

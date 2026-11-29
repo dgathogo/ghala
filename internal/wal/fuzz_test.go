@@ -3,6 +3,11 @@ package wal
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -160,6 +165,95 @@ func FuzzAnalyzeWAL(f *testing.F) {
 			var probe Frame
 			if err := probe.Decode(data[off:]); err == nil {
 				t.Fatalf("AnalyzeWAL stopped at offset %d before a valid frame", off)
+			}
+		}
+	})
+}
+
+// FuzzReplayStream asserts 100% parity between in-memory WAL recovery
+// (AnalyzeWAL + Replay) and streaming file recovery (RecoverWALFile + ReplayFile)
+// across arbitrary, torn, committed, and uncommitted WAL streams.
+func FuzzReplayStream(f *testing.F) {
+	pagePayload := make([]byte, page.PageSize)
+	pagePayload[0] = 0x5A
+	w1 := validFrame(f, 1, 10, FrameTypePageWrite, pagePayload)
+	c1 := validFrame(f, 2, 10, FrameTypeCommitMark, nil)
+	w2 := validFrame(f, 3, 11, FrameTypePageWrite, pagePayload)
+	abort2 := validFrame(f, 4, 11, FrameTypeAbortMark, nil)
+
+	f.Add(bytes.Join([][]byte{w1, c1, w2, abort2}, nil))
+	f.Add(append(bytes.Join([][]byte{w1, c1}, nil), w2[:20]...))
+	f.Add(append([]byte{0x99, 0x00, 0x11}, w1...))
+	f.Add([]byte(nil))
+
+	var mu sync.Mutex
+	dir := f.TempDir()
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		mu.Lock()
+		path := filepath.Join(dir, fmt.Sprintf("stream-%d.wal", os.Getpid()))
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			mu.Unlock()
+			t.Fatal(err)
+		}
+
+		memRec := AnalyzeWAL(data)
+		fileRec, err := RecoverWALFile(path)
+		if err != nil {
+			mu.Unlock()
+			t.Fatalf("RecoverWALFile: %v", err)
+		}
+
+		if memRec.FrameCount() != fileRec.FrameCount() {
+			mu.Unlock()
+			t.Fatalf("FrameCount mismatch: mem=%d file=%d", memRec.FrameCount(), fileRec.FrameCount())
+		}
+		if memRec.MaxLSN() != fileRec.MaxLSN() {
+			mu.Unlock()
+			t.Fatalf("MaxLSN mismatch: mem=%d file=%d", memRec.MaxLSN(), fileRec.MaxLSN())
+		}
+		if memRec.MaxTxID() != fileRec.MaxTxID() {
+			mu.Unlock()
+			t.Fatalf("MaxTxID mismatch: mem=%d file=%d", memRec.MaxTxID(), fileRec.MaxTxID())
+		}
+		if memRec.TruncatedOffset() != fileRec.TruncatedOffset() {
+			mu.Unlock()
+			t.Fatalf("TruncatedOffset mismatch: mem=%d file=%d", memRec.TruncatedOffset(), fileRec.TruncatedOffset())
+		}
+		if !slices.Equal(memRec.CommittedTxIDs(), fileRec.CommittedTxIDs()) {
+			mu.Unlock()
+			t.Fatalf("CommittedTxIDs mismatch: mem=%v file=%v", memRec.CommittedTxIDs(), fileRec.CommittedTxIDs())
+		}
+
+		fioMem := iotest.NewFaultIO()
+		fioFile := iotest.NewFaultIO()
+		nMem, errMem := Replay(data, fioMem)
+		nFile, errFile := ReplayFile(path, fioFile)
+		mu.Unlock()
+		if (errMem == nil) != (errFile == nil) {
+			t.Fatalf("Replay error parity mismatch: mem=%v file=%v", errMem, errFile)
+		}
+		if errMem != nil {
+			return
+		}
+		if nMem != nFile {
+			t.Fatalf("replayed count mismatch: mem=%d file=%d", nMem, nFile)
+		}
+		wpMem := fioMem.WrittenPages()
+		wpFile := fioFile.WrittenPages()
+		if len(wpMem) != len(wpFile) {
+			t.Fatalf("written pages len mismatch: mem=%d file=%d", len(wpMem), len(wpFile))
+		}
+		b1, b2 := make([]byte, page.PageSize), make([]byte, page.PageSize)
+		for pid := range wpMem {
+			if err := fioMem.ReadPage(page.ID(pid), b1); err != nil {
+				t.Fatalf("fioMem.ReadPage(%d): %v", pid, err)
+			}
+			if err := fioFile.ReadPage(page.ID(pid), b2); err != nil {
+				t.Fatalf("fioFile.ReadPage(%d): %v", pid, err)
+			}
+			if !bytes.Equal(b1, b2) {
+				t.Fatalf("page %d bytes diverged between Replay and ReplayFile", pid)
 			}
 		}
 	})
