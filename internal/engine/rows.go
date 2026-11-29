@@ -145,8 +145,8 @@ func (r *Rows) Next(dest []driver.Value) error {
 		// JSON text (scannable into a string destination). The column's
 		// declared type decides: []byte in a blob column stays raw bytes.
 		if bin, ok := val.([]byte); ok && r.isJSONBColumn(i) {
-			if rendered, err := jsonb.ToJSON(bin); err == nil {
-				dest[i] = string(rendered)
+			if rendered, err := jsonb.ToJSONString(bin); err == nil {
+				dest[i] = rendered
 				continue
 			}
 		}

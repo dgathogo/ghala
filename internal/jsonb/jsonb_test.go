@@ -461,3 +461,54 @@ func TestJSONB_TruncatedBuffers(t *testing.T) {
 		}
 	}
 }
+
+func TestToJSONString_AllocsAndUTF8(t *testing.T) {
+	raw := `{"a": [1, 2.5, true, false, null, "héllo\n\t\"\\", 9223372036854775807], "b": "\u001f\u007f"}`
+	bin, err := Encode([]byte(raw))
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	wantBytes, err := ToJSON(bin)
+	if err != nil {
+		t.Fatalf("ToJSON: %v", err)
+	}
+	gotStr, err := ToJSONString(bin)
+	if err != nil {
+		t.Fatalf("ToJSONString: %v", err)
+	}
+	if gotStr != string(wantBytes) {
+		t.Fatalf("ToJSONString = %q, want %q", gotStr, string(wantBytes))
+	}
+
+	// Corrupt a UTF-8 byte inside the encoded string payload.
+	bad := []byte{byte(TypeString), 2, 0, 0, 0, 'a', 0xff}
+	if _, err := ToJSONString(bad); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("invalid UTF-8 ToJSONString err = %v, want ErrInvalidUTF8", err)
+	}
+
+	// Build a ~72 KiB document with many keys/numbers/arrays and verify low allocations.
+	var doc strings.Builder
+	doc.WriteString(`{"items":[`)
+	for i := range 1200 {
+		if i > 0 {
+			doc.WriteByte(',')
+		}
+		doc.WriteString(`{"id":`)
+		doc.WriteString(strings.Repeat("1", 1))
+		doc.WriteString(`,"k":"value-0123456789abcdef0123456789abcdef","ok":true,"f":1.25}`)
+	}
+	doc.WriteString(`]}`)
+	bigBin, err := Encode([]byte(doc.String()))
+	if err != nil {
+		t.Fatalf("Encode big doc: %v", err)
+	}
+	allocs := testing.AllocsPerRun(20, func() {
+		s, err := ToJSONString(bigBin)
+		if err != nil || len(s) == 0 {
+			t.Fatalf("ToJSONString failed: %v", err)
+		}
+	})
+	if allocs > 5 {
+		t.Fatalf("ToJSONString(bigDoc) allocs = %.1f, want <= 5", allocs)
+	}
+}

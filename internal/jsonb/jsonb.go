@@ -427,17 +427,28 @@ func GetIndex(bin []byte, index int) ([]byte, error) {
 	return bin[elemOff : elemOff+elemLen], nil
 }
 
-// ToJSON converts a binary JSONB payload back to canonical formatted JSON string/bytes.
-func ToJSON(bin []byte) ([]byte, error) {
+// ToJSONString converts a binary JSONB payload back to canonical formatted JSON text.
+func ToJSONString(bin []byte) (string, error) {
 	if len(bin) == 0 {
-		return nil, ErrBufferTooSmall
+		return "", ErrBufferTooSmall
 	}
 
 	var b strings.Builder
-	if err := renderJSONB(&b, bin, 0); err != nil {
+	b.Grow(len(bin))
+	var numBuf [32]byte
+	if err := renderJSONB(&b, bin, 0, &numBuf); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// ToJSON converts a binary JSONB payload back to canonical formatted JSON string/bytes.
+func ToJSON(bin []byte) ([]byte, error) {
+	s, err := ToJSONString(bin)
+	if err != nil {
 		return nil, err
 	}
-	return []byte(b.String()), nil
+	return []byte(s), nil
 }
 
 // maxRenderDepth bounds container recursion in renderJSONB. Legitimate
@@ -446,7 +457,7 @@ func ToJSON(bin []byte) ([]byte, error) {
 const maxRenderDepth = 1024
 
 // renderJSONB recursively writes formatted JSON into builder b.
-func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
+func renderJSONB(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
 	if depth > maxRenderDepth {
 		return ErrInvalidJSONB
 	}
@@ -478,9 +489,9 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 		}
 		const twoTo63 = 9223372036854775808.0
 		if f == math.Trunc(f) && f >= -twoTo63 && f < twoTo63 {
-			b.WriteString(strconv.FormatInt(int64(f), 10))
+			b.Write(strconv.AppendInt(numBuf[:0], int64(f), 10))
 		} else {
-			b.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
+			b.Write(strconv.AppendFloat(numBuf[:0], f, 'g', -1, 64))
 		}
 		return nil
 
@@ -489,7 +500,7 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 			return ErrBufferTooSmall
 		}
 		v := int64(binary.LittleEndian.Uint64(bin[1:9]))
-		b.WriteString(strconv.FormatInt(v, 10))
+		b.Write(strconv.AppendInt(numBuf[:0], v, 10))
 		return nil
 
 	case TypeString:
@@ -500,25 +511,20 @@ func renderJSONB(b *strings.Builder, bin []byte, depth int) error {
 		if strLen < 0 || len(bin) < 5+strLen {
 			return ErrBufferTooSmall
 		}
-		strBytes := bin[5 : 5+strLen]
-		if !utf8.Valid(strBytes) {
-			return ErrInvalidUTF8
-		}
-		writeJSONString(b, string(strBytes))
-		return nil
+		return writeJSONBytes(b, bin[5:5+strLen])
 
 	case TypeArray:
-		return renderArray(b, bin, depth)
+		return renderArray(b, bin, depth, numBuf)
 
 	case TypeObject:
-		return renderObject(b, bin, depth)
+		return renderObject(b, bin, depth, numBuf)
 
 	default:
 		return ErrInvalidJSONB
 	}
 }
 
-func renderArray(b *strings.Builder, bin []byte, depth int) error {
+func renderArray(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
 	if len(bin) < 9 {
 		return ErrBufferTooSmall
 	}
@@ -551,7 +557,7 @@ func renderArray(b *strings.Builder, bin []byte, depth int) error {
 		if usedBytes > payloadBudget {
 			return ErrInvalidJSONB
 		}
-		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1); err != nil {
+		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1, numBuf); err != nil {
 			return err
 		}
 	}
@@ -559,16 +565,23 @@ func renderArray(b *strings.Builder, bin []byte, depth int) error {
 	return nil
 }
 
-// writeJSONString writes s into b as a JSON string literal with JSON-compliant
-// escaping. Unlike strconv.Quote (which emits Go escapes such as \x7f that are
-// INVALID in JSON), control characters are escaped as \u00XX and only the
-// standard JSON short escapes (\" \\ \b \f \n \r \t) are used. s must be
-// valid UTF-8 (callers validate).
-func writeJSONString(b *strings.Builder, s string) {
+// writeJSONBytes validates UTF-8 and writes s into b as a JSON string literal
+// with JSON-compliant escaping. Unlike strconv.Quote (which emits Go escapes
+// such as \x7f that are INVALID in JSON), control characters are escaped as
+// \u00XX and only standard JSON short escapes are used.
+func writeJSONBytes(b *strings.Builder, s []byte) error {
 	b.WriteByte('"')
+	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
 		if c < utf8.RuneSelf {
+			if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' {
+				i++
+				continue
+			}
+			if i > start {
+				b.Write(s[start:i])
+			}
 			i++
 			switch c {
 			case '"':
@@ -586,25 +599,28 @@ func writeJSONString(b *strings.Builder, s string) {
 			case '\t':
 				b.WriteString(`\t`)
 			default:
-				if c < 0x20 || c == 0x7f {
-					b.WriteString(`\u00`)
-					const hex = "0123456789abcdef"
-					b.WriteByte(hex[c>>4])
-					b.WriteByte(hex[c&0xf])
-				} else {
-					b.WriteByte(c)
-				}
+				b.WriteString(`\u00`)
+				const hex = "0123456789abcdef"
+				b.WriteByte(hex[c>>4])
+				b.WriteByte(hex[c&0xf])
 			}
+			start = i
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		b.WriteRune(r)
+		r, size := utf8.DecodeRune(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			return ErrInvalidUTF8
+		}
 		i += size
 	}
+	if start < len(s) {
+		b.Write(s[start:])
+	}
 	b.WriteByte('"')
+	return nil
 }
 
-func renderObject(b *strings.Builder, bin []byte, depth int) error {
+func renderObject(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
 	if len(bin) < 9 {
 		return ErrBufferTooSmall
 	}
@@ -643,13 +659,11 @@ func renderObject(b *strings.Builder, bin []byte, depth int) error {
 			return ErrInvalidJSONB
 		}
 
-		keyBytes := bin[keyOff : keyOff+keyLen]
-		if !utf8.Valid(keyBytes) {
-			return ErrInvalidUTF8
+		if err := writeJSONBytes(b, bin[keyOff:keyOff+keyLen]); err != nil {
+			return err
 		}
-		writeJSONString(b, string(keyBytes))
 		b.WriteString(": ")
-		if err := renderJSONB(b, bin[valOff:valOff+valLen], depth+1); err != nil {
+		if err := renderJSONB(b, bin[valOff:valOff+valLen], depth+1, numBuf); err != nil {
 			return err
 		}
 	}
