@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // defaultBusyTimeout bounds how long a writer waits for the exclusive write
@@ -18,17 +20,22 @@ const defaultBusyTimeout = 5 * time.Second
 // broadcast channel instead of spin-sleeping, honoring both context
 // cancellation and a busy timeout.
 type writerLock struct {
-	mu     sync.Mutex
-	locked bool
-	notify chan struct{}
+	mu       sync.Mutex
+	locked   bool
+	notify   chan struct{}
+	unlockFn func()
 }
 
 func (l *writerLock) lock(ctx context.Context, timeout time.Duration, onBusy func()) (func(), error) {
 	l.mu.Lock()
 	if !l.locked {
 		l.locked = true
+		if l.unlockFn == nil {
+			l.unlockFn = l.unlock
+		}
+		fn := l.unlockFn
 		l.mu.Unlock()
-		return l.unlock, nil
+		return fn, nil
 	}
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -56,8 +63,12 @@ func (l *writerLock) lock(ctx context.Context, timeout time.Duration, onBusy fun
 		l.mu.Lock()
 	}
 	l.locked = true
+	if l.unlockFn == nil {
+		l.unlockFn = l.unlock
+	}
+	fn := l.unlockFn
 	l.mu.Unlock()
-	return l.unlock, nil
+	return fn, nil
 }
 
 func (l *writerLock) unlock() {
@@ -117,6 +128,8 @@ type writeGate struct {
 	writer         bool
 	waitingWriters int
 	notify         chan struct{}
+	releaseWriteFn func()
+	releaseReadFn  func()
 
 	// onBusy fires when a writer's wait for the exclusive lock exceeds its
 	// busy timeout. Nil reports nothing.
@@ -142,8 +155,12 @@ func (g *writeGate) acquireWriteContext(ctx context.Context, timeout time.Durati
 	g.mu.Lock()
 	if !g.writer && g.readers == 0 {
 		g.writer = true
+		if g.releaseWriteFn == nil {
+			g.releaseWriteFn = g.releaseWrite
+		}
+		fn := g.releaseWriteFn
 		g.mu.Unlock()
-		return g.releaseWrite, nil
+		return fn, nil
 	}
 	g.waitingWriters++
 	var timer *time.Timer
@@ -181,8 +198,12 @@ func (g *writeGate) acquireWriteContext(ctx context.Context, timeout time.Durati
 	}
 	g.waitingWriters--
 	g.writer = true
+	if g.releaseWriteFn == nil {
+		g.releaseWriteFn = g.releaseWrite
+	}
+	fn := g.releaseWriteFn
 	g.mu.Unlock()
-	return g.releaseWrite, nil
+	return fn, nil
 }
 
 func (g *writeGate) releaseWrite() {
@@ -206,8 +227,12 @@ func (g *writeGate) acquireRead() (release func()) {
 		g.mu.Lock()
 	}
 	g.readers++
+	if g.releaseReadFn == nil {
+		g.releaseReadFn = g.releaseRead
+	}
+	fn := g.releaseReadFn
 	g.mu.Unlock()
-	return g.releaseRead
+	return fn
 }
 
 func (g *writeGate) releaseRead() {
@@ -227,14 +252,32 @@ func (g *writeGate) releaseRead() {
 type gatedPlan struct {
 	exec.Operator
 	batch exec.BatchOperator
-	once  sync.Once
-	// release drops everything the query holds — the read gate and every table
-	// read session — exactly once, from exhaustion or Close.
-	release func()
-	// recycle, when set, returns the built plan to the plan cache. It runs once,
-	// on Close, after the gate is released.
-	recycle     func()
-	recycleOnce sync.Once
+	// releaseMu ensures release drops sessions and the read gate at most once
+	// and concurrent Close/Next callers wait until cleanup completes.
+	releaseMu sync.Mutex
+	released  bool
+	sessions  *table.SessionSet
+	release   func()
+	// cache, cacheKey, and cacheEntry return the built plan to the plan cache
+	// once on Close, after the gate is released.
+	recycled   atomic.Bool
+	cache      *planCache
+	cacheKey   planCacheKey
+	cacheEntry *planEntry
+}
+
+func (g *gatedPlan) releaseOnce() {
+	g.releaseMu.Lock()
+	if !g.released {
+		g.released = true
+		if g.sessions != nil {
+			g.sessions.Close()
+		}
+		if g.release != nil {
+			g.release()
+		}
+	}
+	g.releaseMu.Unlock()
 }
 
 // UnwrapOperator exposes the wrapped plan for structural inspection (the
@@ -246,7 +289,7 @@ func (g *gatedPlan) UnwrapOperator() exec.Operator { return g.Operator }
 func (g *gatedPlan) Next(ctx context.Context) (*exec.Tuple, error) {
 	tup, err := g.Operator.Next(ctx)
 	if errors.Is(err, io.EOF) {
-		g.once.Do(g.release)
+		g.releaseOnce()
 	}
 	return tup, err
 }
@@ -257,7 +300,7 @@ func (g *gatedPlan) Next(ctx context.Context) (*exec.Tuple, error) {
 func (g *gatedPlan) NextBatch(ctx context.Context) (*exec.Batch, error) {
 	batch, err := g.batch.NextBatch(ctx)
 	if errors.Is(err, io.EOF) {
-		g.once.Do(g.release)
+		g.releaseOnce()
 	}
 	return batch, err
 }
@@ -276,9 +319,9 @@ func (g *gatedPlan) nativeBatch() exec.BatchOperator {
 // then returns the built plan to the cache (when caching is enabled).
 func (g *gatedPlan) Close() error {
 	err := g.Operator.Close()
-	g.once.Do(g.release)
-	if g.recycle != nil {
-		g.recycleOnce.Do(g.recycle)
+	g.releaseOnce()
+	if g.cache != nil && g.recycled.CompareAndSwap(false, true) {
+		g.cache.putEntry(g.cacheKey, g.cacheEntry)
 	}
 	return err
 }

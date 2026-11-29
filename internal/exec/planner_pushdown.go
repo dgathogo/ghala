@@ -89,6 +89,8 @@ func indexableConjunct(
 	}
 	scanOp := NewIndexScanOperator(source, idxMeta.Name, ref, op, targetVal, view)
 	scanOp.Project = project
+	scanOp.TargetExpr = rhs
+	scanOp.Params = params
 	return scanOp, score, true
 }
 

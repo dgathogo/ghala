@@ -47,17 +47,6 @@ func NewDMLExecutor(provider table.Provider) *DMLExecutor {
 	return &DMLExecutor{Provider: provider}
 }
 
-// columnExists reports whether a column name matches a schema column exactly
-// (case-insensitively).
-func columnExists(schema []string, col string) bool {
-	for _, c := range schema {
-		if strings.EqualFold(c, col) {
-			return true
-		}
-	}
-	return false
-}
-
 // Execute applies a DML statement (insert, update, delete) and returns the number of affected rows.
 func (e *DMLExecutor) Execute(stmt prql.Statement, params ...any) (int64, error) {
 	return e.ExecuteContext(context.Background(), stmt, params...)

@@ -20,7 +20,7 @@ func (e *DMLExecutor) validateChildForeignKeys(
 	rows [][]any,
 	batchRows [][]any,
 ) error {
-	if e.Catalog == nil || len(rows) == 0 {
+	if e.Catalog == nil || len(rows) == 0 || !e.Catalog.TableHasForeignKeys(tableName) {
 		return nil
 	}
 	tbl, ok := e.Catalog.GetTableByName(tableName)

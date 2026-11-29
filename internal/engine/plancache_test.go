@@ -23,34 +23,34 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 	a := &fakeOp{id: 1}
 
 	// A miss before anything is cached.
-	if _, _, ok := c.take("q", 1, nil); ok {
+	if _, ok := c.takeEntry("q", 1, nil); ok {
 		t.Fatal("take on an empty cache returned ok")
 	}
 
-	c.put("q", 1, nil, a, nil, nil)
-	got, _, ok := c.take("q", 1, nil)
-	if !ok || got != exec.Operator(a) {
+	c.putEntry(planCacheKey{text: "q", epoch: 1}, newPlanEntry(a, nil, nil, nil))
+	got, ok := c.takeEntry("q", 1, nil)
+	if !ok || got.plan != exec.Operator(a) {
 		t.Fatalf("take after put = (%v, %v), want the cached plan", got, ok)
 	}
 	// take removes the entry, so a second take misses (one execution at a time).
-	if _, _, ok := c.take("q", 1, nil); ok {
+	if _, ok := c.takeEntry("q", 1, nil); ok {
 		t.Fatal("take returned the same plan twice without an intervening put")
 	}
 
 	// A different epoch (DDL) and different parameters are misses.
-	c.put("q", 1, nil, a, nil, nil)
-	if _, _, ok := c.take("q", 2, nil); ok {
+	c.putEntry(planCacheKey{text: "q", epoch: 1}, newPlanEntry(a, nil, nil, nil))
+	if _, ok := c.takeEntry("q", 2, nil); ok {
 		t.Fatal("take matched across an epoch change")
 	}
-	if _, _, ok := c.take("q", 1, []any{int64(1)}); ok {
+	if _, ok := c.takeEntry("q", 1, []any{int64(1)}); ok {
 		t.Fatal("take matched a different parameter binding")
 	}
 
 	// A put for a key that already holds a plan keeps the incumbent.
-	c.put("q", 1, nil, a, nil, nil)
+	c.putEntry(planCacheKey{text: "q", epoch: 1}, newPlanEntry(a, nil, nil, nil))
 	b := &fakeOp{id: 2}
-	c.put("q", 1, nil, b, nil, nil)
-	if got, _, _ := c.take("q", 1, nil); got != exec.Operator(a) {
+	c.putEntry(planCacheKey{text: "q", epoch: 1}, newPlanEntry(b, nil, nil, nil))
+	if got, _ := c.takeEntry("q", 1, nil); got.plan != exec.Operator(a) {
 		t.Fatalf("surplus put displaced the incumbent: got %v, want the first plan", got)
 	}
 }
@@ -58,12 +58,12 @@ func TestPlanCache_TakeAndPut(t *testing.T) {
 func TestPlanCache_BoundEvicts(t *testing.T) {
 	c := &planCache{entries: make(map[planCacheKey]*planEntry)}
 	for i := range planCacheBound {
-		c.put("q", uint64(i), nil, &fakeOp{id: i}, nil, nil)
+		c.putEntry(planCacheKey{text: "q", epoch: uint64(i)}, newPlanEntry(&fakeOp{id: i}, nil, nil, nil))
 	}
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache grew past its bound: %d", len(c.entries))
 	}
-	c.put("q", planCacheBound, nil, &fakeOp{id: planCacheBound}, nil, nil)
+	c.putEntry(planCacheKey{text: "q", epoch: planCacheBound}, newPlanEntry(&fakeOp{id: planCacheBound}, nil, nil, nil))
 	if len(c.entries) > planCacheBound {
 		t.Fatalf("cache exceeded its bound after eviction: %d", len(c.entries))
 	}
@@ -447,18 +447,19 @@ func TestPlanCache_ClonesParamsAndAdaptsToNewBinding(t *testing.T) {
 	b := &fakeOp{id: 2}
 
 	p := []any{int64(1)}
-	c.put("q", 1, p, a, nil, nil)
+	key := planCacheKey{text: "q", epoch: 1}
+	c.putEntry(key, newPlanEntry(a, p, nil, nil))
 	p[0] = int64(999) // caller mutates its slice after put
 
-	if got, _, ok := c.take("q", 1, []any{int64(1)}); !ok || got != exec.Operator(a) {
+	if got, ok := c.takeEntry("q", 1, []any{int64(1)}); !ok || got.plan != exec.Operator(a) {
 		t.Fatalf("take after caller slice mutation = (%v, %v), want cached plan a", got, ok)
 	}
 
 	// Put binding [1], then put a newer binding [2]: the new binding should
 	// become cached rather than being dropped forever.
-	c.put("q", 1, []any{int64(1)}, a, nil, nil)
-	c.put("q", 1, []any{int64(2)}, b, nil, nil)
-	if got, _, ok := c.take("q", 1, []any{int64(2)}); !ok || got != exec.Operator(b) {
+	c.putEntry(key, newPlanEntry(a, []any{int64(1)}, nil, nil))
+	c.putEntry(key, newPlanEntry(b, []any{int64(2)}, nil, nil))
+	if got, ok := c.takeEntry("q", 1, []any{int64(2)}); !ok || got.plan != exec.Operator(b) {
 		t.Fatalf("take for updated binding [2] = (%v, %v), want plan b", got, ok)
 	}
 }

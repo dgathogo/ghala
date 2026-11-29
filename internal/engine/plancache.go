@@ -144,52 +144,76 @@ type planEntry struct {
 	sessions *table.SessionSet
 	// snaps records the referenced tables' row counts at plan-build time.
 	snaps []tableRowSnap
+	// rebindable is true when RebindParams can bind new parameter values into
+	// plan without rebuilding the operator tree.
+	rebindable bool
 }
 
-// take returns the idle plan cached for (text, epoch) when its bound parameters
-// equal params and no referenced table has drifted significantly in size,
-// removing it from the cache so the caller owns it until it calls put.
-func (c *planCache) take(text string, epoch uint64, params []any) (exec.Operator, *table.SessionSet, bool) {
+// newPlanEntry constructs a cacheable planEntry, cloning params only when the
+// operator tree cannot be rebound in place.
+func newPlanEntry(
+	plan exec.Operator,
+	params []any,
+	sessions *table.SessionSet,
+	snaps []tableRowSnap,
+) *planEntry {
+	rebindable := exec.IsRebindable(plan)
+	var clonedParams []any
+	if !rebindable && params != nil {
+		clonedParams = slices.Clone(params)
+	}
+	return &planEntry{
+		params:     clonedParams,
+		plan:       plan,
+		sessions:   sessions,
+		snaps:      snaps,
+		rebindable: rebindable,
+	}
+}
+
+// takeEntry removes and returns the idle planEntry for (text, epoch) when its
+// parameters match or can be rebound via exec.RebindParams and no referenced
+// table has drifted significantly in size.
+func (c *planCache) takeEntry(text string, epoch uint64, params []any) (*planEntry, bool) {
 	key := planCacheKey{text: text, epoch: epoch}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.entries[key]
-	if e == nil || !reflect.DeepEqual(e.params, params) {
-		return nil, nil, false
+	if e == nil {
+		return nil, false
+	}
+	if rowsDrifted(e.snaps) {
+		delete(c.entries, key)
+		return nil, false
+	}
+	if e.rebindable {
+		if !exec.RebindParams(e.plan, params) {
+			return nil, false
+		}
+		delete(c.entries, key)
+		return e, true
+	}
+	if !reflect.DeepEqual(e.params, params) {
+		return nil, false
 	}
 	delete(c.entries, key)
-	if rowsDrifted(e.snaps) {
-		return nil, nil, false
-	}
-	return e.plan, e.sessions, true
+	return e, true
 }
 
-// put returns a plan for (text, epoch) to the cache. When the key already holds
-// a plan with the same parameters it is kept (a concurrent take raced ahead);
-// when the parameters differ the newer binding replaces the incumbent so
-// parameterized queries adapt to changing hot bindings rather than missing
-// forever. params is cloned so caller mutations cannot corrupt future matches.
-func (c *planCache) put(
-	text string,
-	epoch uint64,
-	params []any,
-	plan exec.Operator,
-	sessions *table.SessionSet,
-	snaps []tableRowSnap,
-) {
-	if plan == nil {
+func (c *planCache) putEntry(key planCacheKey, e *planEntry) {
+	if e == nil || e.plan == nil {
 		return
 	}
-	key := planCacheKey{text: text, epoch: epoch}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if existing, exists := c.entries[key]; exists && reflect.DeepEqual(existing.params, params) {
-		return
-	}
-	if _, exists := c.entries[key]; !exists {
+	if existing, exists := c.entries[key]; exists {
+		if e.rebindable || existing.rebindable || reflect.DeepEqual(existing.params, e.params) {
+			return
+		}
+	} else {
 		// Purge stale-epoch entries first so DDL never leaves dead plans pinned.
 		for k := range c.entries {
-			if k.epoch < epoch {
+			if k.epoch < key.epoch {
 				delete(c.entries, k)
 			}
 		}
@@ -200,14 +224,5 @@ func (c *planCache) put(
 			}
 		}
 	}
-	var clonedParams []any
-	if params != nil {
-		clonedParams = slices.Clone(params)
-	}
-	c.entries[key] = &planEntry{
-		params:   clonedParams,
-		plan:     plan,
-		sessions: sessions,
-		snaps:    snaps,
-	}
+	c.entries[key] = e
 }

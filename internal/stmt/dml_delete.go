@@ -35,13 +35,15 @@ func (e *DMLExecutor) executeDelete(ctx context.Context, stmt *prql.DeleteStmt, 
 		return deleted, nil
 	}
 
-	// Collect the rows to delete, keeping their values for cascades.
+	// Collect the rows to delete; skip cloning row values unless FK cascades or
+	// a returning clause need them.
+	collectRows := len(refs) > 0 || ret != nil
 	var rowIDs []page.RowID
 	var rows [][]any
 	if len(p.Transforms) == 0 {
-		rowIDs, rows, err = e.allRows(view)
+		rowIDs, rows, err = e.allRows(view, collectRows)
 	} else {
-		rowIDs, rows, err = e.planRows(ctx, p, params)
+		rowIDs, rows, err = e.planRows(ctx, p, params, collectRows)
 	}
 	if err != nil {
 		return 0, err
@@ -61,8 +63,8 @@ func (e *DMLExecutor) executeDelete(ctx context.Context, stmt *prql.DeleteStmt, 
 	return int64(len(rowIDs)), nil
 }
 
-// allRows returns every row of a view with its RowID.
-func (e *DMLExecutor) allRows(view table.View) ([]page.RowID, [][]any, error) {
+// allRows returns every row of a view with its RowID (and optionally its copied values).
+func (e *DMLExecutor) allRows(view table.View, collectRows bool) ([]page.RowID, [][]any, error) {
 	iter, err := view.Scan()
 	if err != nil {
 		return nil, nil, err
@@ -79,14 +81,21 @@ func (e *DMLExecutor) allRows(view table.View) ([]page.RowID, [][]any, error) {
 			return nil, nil, rerr
 		}
 		rowIDs = append(rowIDs, row.RowID)
-		rows = append(rows, row.Clone().Values)
+		if collectRows {
+			rows = append(rows, row.Clone().Values)
+		}
 	}
 	return rowIDs, rows, nil
 }
 
 // planRows drains a delete pipeline, returning the matched rows with their
-// RowIDs.
-func (e *DMLExecutor) planRows(ctx context.Context, p *prql.Pipeline, params []any) ([]page.RowID, [][]any, error) {
+// RowIDs (and optionally their copied values).
+func (e *DMLExecutor) planRows(
+	ctx context.Context,
+	p *prql.Pipeline,
+	params []any,
+	collectRows bool,
+) ([]page.RowID, [][]any, error) {
 	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
 		return nil, nil, err
@@ -110,7 +119,9 @@ func (e *DMLExecutor) planRows(ctx context.Context, p *prql.Pipeline, params []a
 			continue
 		}
 		rowIDs = append(rowIDs, tup.RowID)
-		rows = append(rows, tup.Clone().Values)
+		if collectRows {
+			rows = append(rows, tup.Clone().Values)
+		}
 	}
 	return rowIDs, rows, nil
 }

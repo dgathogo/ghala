@@ -3,10 +3,8 @@ package stmt
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
-	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/composite"
@@ -27,14 +25,12 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 		return 0, err
 	}
 
-	// Validate target column names
-	for _, assign := range stmt.Assignments {
-		if !columnExists(view.Schema(), assign.Name) {
-			return 0, fmt.Errorf("%w: column %q not found in table %q", exec.ErrColumnNotFound, assign.Name, p.Source)
-		}
+	schema := view.Schema()
+	metas := view.ColumnMeta()
+	targets, err := resolveConflictTargets(schema, metas, stmt.Assignments)
+	if err != nil {
+		return 0, err
 	}
-
-	resolvedAssigns := stmt.Assignments
 
 	plan, err := exec.BuildPlan(p, e.Provider, params)
 	if err != nil {
@@ -49,6 +45,11 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 	evalCtx := &exec.EvalContext{Params: params}
 	ret := newReturning(stmt.Returning, params)
 	defer ret.publish(e)
+
+	hasChildFK := e.Catalog != nil && e.Catalog.TableHasForeignKeys(p.Source)
+	hasParentFK := e.Catalog != nil && e.Catalog.HasIncomingForeignKeys(p.Source)
+	needOldRows := hasParentFK
+	needResulting := len(checks) > 0 || ret != nil || hasChildFK || hasParentFK
 
 	var cellUpdates []table.CellUpdate
 	var oldRows [][]any
@@ -69,56 +70,54 @@ func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, 
 		}
 
 		evalCtx.Tuple = tup
-		// resulting mirrors the row after the assignments, so CHECK predicates
-		// see the post-update values.
-		resulting := make([]any, len(view.Schema()))
-		copy(resulting, tup.Values)
-		for _, assign := range resolvedAssigns {
-			colIdx := -1
-			for i, col := range view.Schema() {
-				if strings.EqualFold(col, assign.Name) {
-					colIdx = i
-					break
-				}
+		var resulting []any
+		if needResulting {
+			resulting = make([]any, len(schema))
+			copy(resulting, tup.Values)
+		}
+		for _, target := range targets {
+			newVal, err := exec.Eval(target.value, evalCtx)
+			if err != nil {
+				return 0, err
 			}
-			if colIdx >= 0 {
-				newVal, err := exec.Eval(assign.Value, evalCtx)
-				if err != nil {
-					return 0, err
-				}
-				var meta table.ColumnMeta
-				if colIdx < len(view.ColumnMeta()) {
-					meta = view.ColumnMeta()[colIdx]
-				} else {
-					meta = table.ColumnMeta{Name: assign.Name, IsNullable: true}
-				}
-				convertedVal, err := ValidateAndConvertUpdateValue(meta, newVal)
-				if err != nil {
-					return 0, err
-				}
-				resulting[colIdx] = mergeCompositeForUpdate(resulting[colIdx], convertedVal)
-				cellUpdates = append(
-					cellUpdates,
-					table.CellUpdate{RowID: tup.RowID, ColIdx: colIdx, NewVal: convertedVal},
-				)
+			convertedVal, err := ValidateAndConvertUpdateValue(target.meta, newVal)
+			if err != nil {
+				return 0, err
+			}
+			if needResulting {
+				resulting[target.colIdx] = mergeCompositeForUpdate(resulting[target.colIdx], convertedVal)
+			}
+			cellUpdates = append(
+				cellUpdates,
+				table.CellUpdate{RowID: tup.RowID, ColIdx: target.colIdx, NewVal: convertedVal},
+			)
+		}
+		if len(checks) > 0 {
+			if err := evalChecks(checks, resulting, params); err != nil {
+				return 0, err
 			}
 		}
-		if err := evalChecks(checks, resulting, params); err != nil {
-			return 0, err
+		if needOldRows {
+			oldRows = append(oldRows, append([]any(nil), tup.Values...))
 		}
-		oldRows = append(oldRows, append([]any(nil), tup.Values...))
-		newRows = append(newRows, resulting)
-		if err := ret.add(resulting); err != nil {
-			return 0, err
+		if needResulting {
+			newRows = append(newRows, resulting)
+			if err := ret.add(resulting); err != nil {
+				return 0, err
+			}
 		}
 		updated++
 	}
 
-	if err := e.validateChildForeignKeys(p.Source, newRows, nil); err != nil {
-		return 0, err
+	if hasChildFK {
+		if err := e.validateChildForeignKeys(p.Source, newRows, nil); err != nil {
+			return 0, err
+		}
 	}
-	if err := e.validateParentForeignKeysOnUpdate(view, p.Source, oldRows, newRows); err != nil {
-		return 0, err
+	if hasParentFK {
+		if err := e.validateParentForeignKeysOnUpdate(view, p.Source, oldRows, newRows); err != nil {
+			return 0, err
+		}
 	}
 	if _, _, err := view.UpdateRows(cellUpdates, e.Catalog); err != nil {
 		return 0, err

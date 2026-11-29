@@ -511,11 +511,12 @@ func (op *SortOperator) Schema() []string {
 
 // LimitOperator limits the number of tuples produced and skips an offset.
 type LimitOperator struct {
-	Child   Operator
-	Limit   int64
-	Offset  int64
-	count   int64
-	skipped int64
+	Child       Operator
+	Limit       int64
+	Offset      int64
+	ParamBounds bool
+	count       int64
+	skipped     int64
 }
 
 // NewLimitOperator creates a LimitOperator wrapping child.

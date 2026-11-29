@@ -214,7 +214,9 @@ func BuildPlanWithSessions(
 			if limit >= 0 {
 				attachSortTopN(currentOp, offset+limit)
 			}
-			currentOp = NewLimitOperator(currentOp, limit, offset)
+			limOp := NewLimitOperator(currentOp, limit, offset)
+			limOp.ParamBounds = hasNonLiteralTakeBound(t)
+			currentOp = limOp
 
 		case *prql.Join:
 			if t.On == nil {
@@ -830,6 +832,26 @@ func evalTakeBound(expr prql.Expr, params []any) (int64, error) {
 		return 0, fmt.Errorf("take bound must be an integer, got %T", v)
 	}
 	return n, nil
+}
+
+// hasNonLiteralTakeBound reports whether a take transform's start or end bound
+// uses a non-literal expression (such as a query parameter), so callers know the
+// resulting limit or offset cannot be reused across different parameter bindings.
+func hasNonLiteralTakeBound(t *prql.Take) bool {
+	if t == nil {
+		return false
+	}
+	if t.Start != nil {
+		if _, ok := t.Start.(*prql.Literal); !ok {
+			return true
+		}
+	}
+	if t.End != nil {
+		if _, ok := t.End.(*prql.Literal); !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // enumComparisonOps are the predicates whose operands can be rewritten from a

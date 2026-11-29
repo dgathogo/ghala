@@ -11,6 +11,51 @@ type ForeignKeyRef struct {
 	OnDelete    DeleteAction
 }
 
+// TableHasForeignKeys reports whether tableName declares any foreign-key
+// column without allocating.
+func (c *Catalog) TableHasForeignKeys(tableName string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	arenaLen := int64(len(c.arena))
+	for i := range c.tables {
+		tbl := &c.tables[i]
+		end := int64(tbl.NameOffset) + int64(tbl.NameLen)
+		if end > arenaLen {
+			continue
+		}
+		if !stringMatches(c.arena[tbl.NameOffset:end], tableName) {
+			continue
+		}
+		colEnd := int(tbl.ColumnStart) + int(tbl.ColumnCount)
+		if colEnd > len(c.columns) {
+			return false
+		}
+		for j := int(tbl.ColumnStart); j < colEnd; j++ {
+			if c.columns[j].ForeignKey != nil {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// HasIncomingForeignKeys reports whether any table declares a foreign key
+// referencing tableName, without allocating.
+func (c *Catalog) HasIncomingForeignKeys(tableName string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	for i := range c.columns {
+		fk := c.columns[i].ForeignKey
+		if fk != nil && strings.EqualFold(fk.RefTable, tableName) {
+			return true
+		}
+	}
+	return false
+}
+
 // ForeignKeysReferencing returns every foreign key whose referenced table is
 // tableName (case-insensitively).
 func (c *Catalog) ForeignKeysReferencing(tableName string) []ForeignKeyRef {

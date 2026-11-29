@@ -20,11 +20,13 @@ import (
 // multi-column index (compositePrefix), and a text prefix scan on a
 // single-column text index (TextPrefix).
 type IndexScanOperator struct {
-	TableName string
-	IndexName string
-	Ref       *prql.ColumnRef
-	Op        token.Type
-	TargetVal any
+	TableName  string
+	IndexName  string
+	Ref        *prql.ColumnRef
+	Op         token.Type
+	TargetVal  any
+	TargetExpr prql.Expr
+	Params     []any
 	// TextPrefix, when set, switches the operator to a text prefix scan: it
 	// matches rows whose indexed text starts with *TextPrefix. Op and TargetVal
 	// are then unused.

@@ -217,11 +217,17 @@ func (r *undoRecord) revert(ws *Workspace) {
 		r.s.vals = r.vals
 	case undoSetDead:
 		r.s.dead = false
+		if r.tw.tentative == nil {
+			r.tw.tentative = make(map[page.RowID]*stagedInsert)
+		}
 		r.tw.tentative[r.id] = r.s
 		r.tw.liveStaged++
 		ws.stagedRows++
 	case undoSetPatch:
 		if r.had {
+			if r.tw.patches == nil {
+				r.tw.patches = make(map[page.RowID][]CellUpdate)
+			}
 			r.tw.patches[r.id] = r.cells
 		} else {
 			delete(r.tw.patches, r.id)
@@ -229,6 +235,9 @@ func (r *undoRecord) revert(ws *Workspace) {
 	case undoSetDeleted:
 		delete(r.tw.deleted, r.id)
 		if r.had {
+			if r.tw.patches == nil {
+				r.tw.patches = make(map[page.RowID][]CellUpdate)
+			}
 			r.tw.patches[r.id] = r.cells
 		} else {
 			delete(r.tw.patches, r.id)
@@ -252,21 +261,15 @@ func (ws *Workspace) ViewFor(name string, base View) View {
 	tw, ok := ws.tables[name]
 	if !ok {
 		tw = &tableWorkspace{
-			base:        base,
-			cat:         ws.cat,
-			deleted:     make(map[page.RowID]struct{}),
-			patches:     make(map[page.RowID][]CellUpdate),
-			tentative:   make(map[page.RowID]*stagedInsert),
-			uniqueKeys:  make(map[string]map[string]page.RowID),
-			pkCols:      primaryKeyCols(base.ColumnMeta()),
-			autoIncCols: autoIncrementCols(base.ColumnMeta()),
+			base: base,
+			cat:  ws.cat,
 		}
-		tw.initUniqueKeys()
+		tw.view = &workspaceView{ws: ws, tw: tw}
 		ws.tables[name] = tw
 		ws.order = append(ws.order, name)
 		ws.undo = append(ws.undo, undoRecord{kind: undoRegisterTable, name: name})
 	}
-	return &workspaceView{ws: ws, tw: tw}
+	return tw.view
 }
 
 // Apply replays every table's staged operations through its committed view,
@@ -338,6 +341,7 @@ type stagedInsert struct {
 type tableWorkspace struct {
 	base View
 	cat  *catalog.Catalog
+	view *workspaceView
 
 	deleteAll  bool
 	deleted    map[page.RowID]struct{}
@@ -347,15 +351,15 @@ type tableWorkspace struct {
 	liveStaged int
 
 	// uniqueKeys maps indexName -> encodedUniqueKey -> rowID for O(1) duplicate
-	// detection during staging.
+	// detection during staging. Initialized lazily when a table has unique indexes.
 	uniqueKeys map[string]map[string]page.RowID
 
-	// pkCols are the primary-key column indices, derived once from the base
-	// metadata (empty when the table has no primary key).
-	pkCols []int
-	// autoIncCols are the identity column indices, derived once from the base
-	// metadata (empty when the table has no identity column).
-	autoIncCols []int
+	// pkCols are the primary-key column indices, resolved lazily from base metadata.
+	pkCols     []int
+	pkColsInit bool
+	// autoIncCols are the identity column indices, resolved lazily from base metadata.
+	autoIncCols     []int
+	autoIncColsInit bool
 	// pkCommitted indexes the committed rows' primary keys, built once on the
 	// first lookup. pkKeys indexes this transaction's staged inserts and
 	// patched committed rows, maintained incrementally. Together they answer
@@ -396,21 +400,53 @@ func (tw *tableWorkspace) hasState() bool {
 // clear drops all staged state, keeping the base view registration.
 func (tw *tableWorkspace) clear() {
 	tw.deleteAll = false
-	tw.deleted = make(map[page.RowID]struct{})
-	tw.patches = make(map[page.RowID][]CellUpdate)
+	tw.deleted = nil
+	tw.patches = nil
 	tw.staged = nil
-	tw.tentative = make(map[page.RowID]*stagedInsert)
+	tw.tentative = nil
 	tw.liveStaged = 0
 	tw.undoOfApply = nil
 	tw.pkCommitted = nil
 	tw.pkKeys = nil
+	tw.pkColsInit = false
+	tw.autoIncColsInit = false
+	tw.pkIdxResolved = false
+	tw.pkIdxFound = false
 	tw.autoIncMax = nil
 	tw.autoIncSeeded = nil
 	tw.stagedOverlay = nil
-	tw.initUniqueKeys()
+	tw.uniqueKeys = nil
 }
 
-func (tw *tableWorkspace) initUniqueKeys() {
+func (tw *tableWorkspace) ensurePKCols() []int {
+	if !tw.pkColsInit {
+		tw.pkCols = primaryKeyCols(tw.base.ColumnMeta())
+		tw.pkColsInit = true
+	}
+	return tw.pkCols
+}
+
+func (tw *tableWorkspace) ensureAutoIncCols() []int {
+	if !tw.autoIncColsInit {
+		tw.autoIncCols = autoIncrementCols(tw.base.ColumnMeta())
+		tw.autoIncColsInit = true
+	}
+	return tw.autoIncCols
+}
+
+func (tw *tableWorkspace) hasUniqueIndexes() bool {
+	for _, idx := range tw.base.Indexes() {
+		if idx.IsUnique {
+			return true
+		}
+	}
+	return false
+}
+
+func (tw *tableWorkspace) ensureUniqueKeys() {
+	if tw.uniqueKeys != nil || !tw.hasUniqueIndexes() {
+		return
+	}
 	tw.uniqueKeys = make(map[string]map[string]page.RowID)
 	for _, idx := range tw.base.Indexes() {
 		if !idx.IsUnique {
@@ -499,7 +535,7 @@ func (tw *tableWorkspace) baseAutoIncrement(colIdx int) (int64, error) {
 // cache only ever grows, so a delete or a lower explicit value does not lower
 // it.
 func (tw *tableWorkspace) noteAutoIncrement(vals []any) {
-	for _, i := range tw.autoIncCols {
+	for _, i := range tw.ensureAutoIncCols() {
 		if i >= len(vals) {
 			continue
 		}
@@ -520,6 +556,10 @@ func (tw *tableWorkspace) noteAutoIncrement(vals []any) {
 // encoded keys for every unique index, returning an error if two staged or
 // patched rows collide with each other.
 func (tw *tableWorkspace) rebuildUniqueKeys() error {
+	if !tw.hasUniqueIndexes() {
+		tw.uniqueKeys = nil
+		return nil
+	}
 	tw.uniqueKeys = make(map[string]map[string]page.RowID)
 	for _, idx := range tw.base.Indexes() {
 		if !idx.IsUnique {
@@ -585,6 +625,9 @@ func (tw *tableWorkspace) rebuildUniqueKeys() error {
 // removeUniqueKeys drops the given row's entries from the unique-key index.
 // self is the row's own identity, so a key held by another row is left alone.
 func (tw *tableWorkspace) removeUniqueKeys(row []any, self page.RowID) error {
+	if len(tw.uniqueKeys) == 0 {
+		return nil
+	}
 	for _, idx := range tw.base.Indexes() {
 		if !idx.IsUnique {
 			continue
@@ -606,6 +649,10 @@ func (tw *tableWorkspace) removeUniqueKeys(row []any, self page.RowID) error {
 // addUniqueKeys records the given row's entries in the unique-key index,
 // returning an error when another staged or patched row already holds a key.
 func (tw *tableWorkspace) addUniqueKeys(row []any, self page.RowID) error {
+	if !tw.hasUniqueIndexes() {
+		return nil
+	}
+	tw.ensureUniqueKeys()
 	for _, idx := range tw.base.Indexes() {
 		if !idx.IsUnique {
 			continue
@@ -640,7 +687,7 @@ func (tw *tableWorkspace) dropKeys(row []any, self page.RowID) error {
 		return err
 	}
 	if tw.pkKeys != nil {
-		key := PrimaryKeyKey(row, tw.pkCols)
+		key := PrimaryKeyKey(row, tw.ensurePKCols())
 		if id, ok := tw.pkKeys[key]; ok && id == self {
 			delete(tw.pkKeys, key)
 		}

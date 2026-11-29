@@ -199,12 +199,17 @@ func (db *Database) query(
 		cacheable := db.planCacheable(p)
 		epoch := db.catalogEpoch()
 		var (
+			entry  *planEntry
 			plan   exec.Operator
 			sess   *table.SessionSet
 			reused bool
 		)
 		if cacheable {
-			plan, sess, reused = db.planCache.take(query, epoch, params)
+			entry, reused = db.planCache.takeEntry(query, epoch, params)
+			if reused {
+				plan = entry.plan
+				sess = entry.sessions
+			}
 		}
 		if !reused {
 			sess = newSessionSetIfNeeded(p)
@@ -223,23 +228,19 @@ func (db *Database) query(
 			gateRelease()
 			return nil, err
 		}
-		// The plan's release drops the read gate and (when a query reads one table
-		// twice) every shared read session, exactly once, on exhaustion or Close.
-		release := gateRelease
-		if sess != nil {
-			release = func() {
-				sess.Close()
-				gateRelease()
-			}
-		}
 		gp := &gatedPlan{
 			Operator: plan,
 			batch:    exec.AsBatch(plan),
-			release:  release,
+			sessions: sess,
+			release:  gateRelease,
 		}
 		if cacheable {
-			snaps := db.snapshotPipelineRows(p, provider)
-			gp.recycle = func() { db.planCache.put(query, epoch, params, plan, sess, snaps) }
+			if entry == nil {
+				entry = newPlanEntry(plan, params, sess, db.snapshotPipelineRows(p, provider))
+			}
+			gp.cache = &db.planCache
+			gp.cacheKey = planCacheKey{text: query, epoch: epoch}
+			gp.cacheEntry = entry
 		}
 		return gp, nil
 	}
@@ -262,11 +263,7 @@ func (db *Database) query(
 		}
 		return nil, err
 	}
-	release := func() {}
-	if sess != nil {
-		release = func() { sess.Close() }
-	}
-	return &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), release: release}, nil
+	return &gatedPlan{Operator: plan, batch: exec.AsBatch(plan), sessions: sess}, nil
 }
 
 // newSessionSetIfNeeded returns a read-session set only for a pipeline that

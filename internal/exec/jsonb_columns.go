@@ -9,14 +9,75 @@ import (
 // JSONBColumns reports which output columns of a plan carry binary JSONB
 // payloads (json columns), keyed by output position. The engine's row
 // materialization uses this to render json values as JSON text while other
-// columns keep their native types.
+// columns keep their native types. It returns nil when the plan emits no JSONB
+// columns, avoiding map allocations on the common non-JSONB query path.
 func JSONBColumns(plan Operator) map[int]bool {
-	out := make(map[int]bool)
-	if plan == nil {
-		return out
+	if !hasJSONBColumns(plan) {
+		return nil
 	}
+	out := make(map[int]bool)
 	collectJSONBColumns(plan, out)
+	if len(out) == 0 {
+		return nil
+	}
 	return out
+}
+
+func metasHaveJSONB(metas []table.ColumnMeta) bool {
+	for _, meta := range metas {
+		if meta.TypeID == encoding.TypeJSONB {
+			return true
+		}
+	}
+	return false
+}
+
+func hasJSONBColumns(op Operator) bool {
+	switch o := op.(type) {
+	case nil:
+		return false
+	case *TableScanOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *IndexScanOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *IndexOrderScanOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *TextScanOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *TextSearchOperator:
+		return o.table != nil && metasHaveJSONB(o.table.ColumnMeta())
+	case *ProjectOperator:
+		return hasJSONBColumns(o.Child)
+	case *FilterOperator:
+		return hasJSONBColumns(o.Child)
+	case *SortOperator:
+		return hasJSONBColumns(o.Child)
+	case *LimitOperator:
+		return hasJSONBColumns(o.Child)
+	case *MaterializeOperator:
+		return hasJSONBColumns(o.child)
+	case *WindowOperator:
+		return hasJSONBColumns(o.Child)
+	case *GroupTakeOperator:
+		return hasJSONBColumns(o.Child)
+	case *AppendOperator:
+		return hasJSONBColumns(o.Left)
+	case *SetOpOperator:
+		return hasJSONBColumns(o.Left)
+	case *HashJoinOperator:
+		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
+	case *NestedLoopJoinOperator:
+		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
+	case *IndexJoinOperator:
+		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
+	default:
+		if w, ok := op.(jsonbWrapper); ok {
+			if inner := w.UnwrapOperator(); inner != nil {
+				return hasJSONBColumns(inner)
+			}
+		}
+		return false
+	}
 }
 
 // jsonbWrapper exposes an operator wrapped by an embedding struct (the
@@ -64,6 +125,9 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 		}
 		childSet := make(map[int]bool)
 		collectJSONBColumns(o.Child, childSet)
+		if len(childSet) == 0 {
+			return
+		}
 		nameToPos := jsonbNamePositions(o.Child.Schema())
 		for i, expr := range o.Projections {
 			if ref, ok := expr.(*prql.ColumnRef); ok {
