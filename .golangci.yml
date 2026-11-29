@@ -113,6 +113,16 @@ linters:
               desc: "the backend consumes the prql facade, not sema"
             - pkg: github.com/dgathogo/zenithdb/internal/prql/ir
               desc: "the backend consumes the prql facade; ir types are re-exported there"
+        json-v2-only:
+          list-mode: lax
+          files:
+            - "$all"
+          allow:
+            - encoding/json/v2
+            - encoding/json/jsontext
+          deny:
+            - pkg: encoding/json
+              desc: "use encoding/json/v2 (or encoding/json/jsontext) instead of encoding/json v1"
     misspell:
       locale: US
     sloglint:

@@ -23,7 +23,8 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"log"
@@ -762,7 +763,7 @@ func buildReport(
 }
 
 func writeReportFile(path string, rep report) error {
-	data, err := json.MarshalIndent(rep, "", "  ")
+	data, err := json.Marshal(rep, jsontext.WithIndent("  "))
 	if err != nil {
 		return err
 	}
