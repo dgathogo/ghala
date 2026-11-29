@@ -235,6 +235,38 @@ func revertApplied(db *Database, applied []table.AppliedTable) error {
 	return errors.Join(errs...)
 }
 
+const (
+	stackWALPages       = 16
+	defaultWALSlabPages = 16
+	maxPooledWALSlab    = 64 * page.PageSize
+)
+
+var walSlabPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultWALSlabPages*page.PageSize)
+		return &b
+	},
+}
+
+func acquireWALSlab(need int) ([]byte, *[]byte) {
+	slabPtr := walSlabPool.Get().(*[]byte)
+	if cap(*slabPtr) >= need {
+		return (*slabPtr)[:need], slabPtr
+	}
+	walSlabPool.Put(slabPtr)
+	big := make([]byte, need)
+	if cap(big) <= maxPooledWALSlab {
+		return big, &big
+	}
+	return big, nil
+}
+
+func releaseWALSlab(slabPtr *[]byte) {
+	if slabPtr != nil {
+		walSlabPool.Put(slabPtr)
+	}
+}
+
 // frameApplied collects all dirty heap and index pages touched by applied,
 // writes them to the WAL in one batched append, and stamps every page header
 // with its assigned frame LSN. Returning false means no page changed.
@@ -259,18 +291,29 @@ func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) (boo
 		return false, nil
 	}
 
-	entries := make([]wal.PageWriteEntry, 0, totalHeap+totalIdx)
-	targets := make([]walTarget, 0, totalHeap+totalIdx)
-	var idxSlab []byte
-	if totalIdx > 0 {
-		idxSlab = make([]byte, totalIdx*page.PageSize)
+	totalPages := totalHeap + totalIdx
+	var (
+		stackEntries [stackWALPages]wal.PageWriteEntry
+		stackTargets [stackWALPages]walTarget
+		stackTrees   [stackWALPages]*index.Tree
+	)
+	entries := stackEntries[:0]
+	targets := stackTargets[:0]
+	dirtyTrees := stackTrees[:0]
+	if totalPages > stackWALPages {
+		entries = make([]wal.PageWriteEntry, 0, totalPages)
+		targets = make([]walTarget, 0, totalPages)
 	}
-	idxOff := 0
-	var dirtyTrees []*index.Tree
+
+	slab, pooledSlab := acquireWALSlab(totalPages * page.PageSize)
+	defer releaseWALSlab(pooledSlab)
+	slabOff := 0
 
 	for _, at := range applied {
 		for _, id := range at.Touched {
-			img, err := at.View.PageImage(id)
+			buf := slab[slabOff : slabOff+page.PageSize : slabOff+page.PageSize]
+			slabOff += page.PageSize
+			img, err := table.CopyPageImage(at.View, id, buf)
 			if err != nil {
 				return false, err
 			}
@@ -288,8 +331,8 @@ func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) (boo
 			}
 			anyTreePage := false
 			for _, pid := range dirty {
-				buf := idxSlab[idxOff : idxOff+page.PageSize : idxOff+page.PageSize]
-				idxOff += page.PageSize
+				buf := slab[slabOff : slabOff+page.PageSize : slabOff+page.PageSize]
+				slabOff += page.PageSize
 				if !tree.PageImage(pid, buf) {
 					continue
 				}

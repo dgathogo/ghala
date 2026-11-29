@@ -351,23 +351,32 @@ func (t *Table) SetPageLSN(id page.ID, lsn uint64) error {
 	return t.pool.UnpinPage(id, true)
 }
 
-// PageImage returns a copy of the page's bytes, fetching it from the pool. The
-// table read lock is held for the copy so a concurrent writer cannot mutate the
-// page mid-image. It is used by the checkpointer and by tests to inspect a page
-// without holding a pin.
-func (t *Table) PageImage(id page.ID) ([]byte, error) {
+// CopyPageImage copies the page's bytes into dst (len >= page.PageSize) under
+// the table read lock without allocating a page buffer.
+func (t *Table) CopyPageImage(id page.ID, dst []byte) error {
 	if t.pool == nil {
-		return nil, ErrNoPool
+		return ErrNoPool
+	}
+	if len(dst) < page.PageSize {
+		return fmt.Errorf("page image buffer too small: %d < %d", len(dst), page.PageSize)
 	}
 	t.ReadLock()
 	defer t.ReadUnlock()
 	f, err := t.pool.FetchPage(id)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	copy(dst[:page.PageSize], f.Data())
+	return t.pool.UnpinPage(id, false)
+}
+
+// PageImage returns a copy of the page's bytes, fetching it from the pool. The
+// table read lock is held for the copy so a concurrent writer cannot mutate the
+// page mid-image. It is used by the checkpointer and by tests to inspect a page
+// without holding a pin.
+func (t *Table) PageImage(id page.ID) ([]byte, error) {
 	out := make([]byte, page.PageSize)
-	copy(out, f.Data())
-	if err := t.pool.UnpinPage(id, false); err != nil {
+	if err := t.CopyPageImage(id, out); err != nil {
 		return nil, err
 	}
 	return out, nil

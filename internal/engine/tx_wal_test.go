@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/dgathogo/zenithdb/internal/table"
 )
 
 // Contract tests for transactional DML WAL atomicity and DDL auto-commit:
@@ -250,5 +252,83 @@ func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 	}
 	if tbl.RowCount() != 1 {
 		t.Fatalf("expected committed row at reopen, got %d rows", tbl.RowCount())
+	}
+}
+
+func TestTxWAL_CopyPageImageAndMultiPageFraming(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "walcopy.zdb")
+	ctx := context.Background()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open failed: %v", err)
+	}
+	if _, err := db.Exec(
+		ctx,
+		`create table items { id = int primary_key, payload = text }`,
+	); err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	// Insert enough wide rows in one commit to touch > 16 heap+index pages and
+	// exercise the overflow slab allocation alongside pooled slab reuse.
+	pad := make([]byte, 1024)
+	for i := range pad {
+		pad[i] = byte('a' + i%26)
+	}
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("begin failed: %v", err)
+	}
+	for i := range 90 {
+		if _, err := tx.Exec(
+			ctx,
+			`insert items [ { id: $1, payload: $2 } ]`,
+			int64(i+1),
+			string(pad),
+		); err != nil {
+			t.Fatalf("insert %d failed: %v", i, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit failed: %v", err)
+	}
+
+	tbl, err := db.provider.GetTable("items")
+	if err != nil {
+		t.Fatalf("GetTable: %v", err)
+	}
+	scanned, err := table.ScanAll(tbl.(*table.Table))
+	if err != nil || len(scanned) == 0 {
+		t.Fatalf("ScanAll: len=%d err=%v", len(scanned), err)
+	}
+	pid := scanned[0].RowID.PageID()
+	img, err := tbl.PageImage(pid)
+	if err != nil {
+		t.Fatalf("PageImage: %v", err)
+	}
+	copied, err := table.CopyPageImage(tbl, pid, make([]byte, len(img)))
+	if err != nil {
+		t.Fatalf("CopyPageImage: %v", err)
+	}
+	if string(img) != string(copied) {
+		t.Fatalf("CopyPageImage bytes differ from PageImage")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close failed: %v", err)
+	}
+
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+	tbl2, err := db2.provider.GetTable("items")
+	if err != nil {
+		t.Fatalf("table missing at reopen: %v", err)
+	}
+	if tbl2.RowCount() != 90 {
+		t.Fatalf("expected 90 rows at reopen, got %d", tbl2.RowCount())
 	}
 }

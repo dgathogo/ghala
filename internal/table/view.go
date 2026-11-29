@@ -97,6 +97,26 @@ type View interface {
 	SetPageLSN(id page.ID, lsn uint64) error
 }
 
+// PageImageCopier is an optional View extension that copies a page's bytes into
+// dst (which must have length >= page.PageSize) without allocating a slice.
+type PageImageCopier interface {
+	CopyPageImage(id page.ID, dst []byte) error
+}
+
+// CopyPageImage copies id's raw page image through v into dst[:page.PageSize]
+// when v implements PageImageCopier, returning the slice for WAL framing, or
+// falls back to v.PageImage(id).
+func CopyPageImage(v View, id page.ID, dst []byte) ([]byte, error) {
+	if c, ok := v.(PageImageCopier); ok && len(dst) >= page.PageSize {
+		buf := dst[:page.PageSize:page.PageSize]
+		if err := c.CopyPageImage(id, buf); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	return v.PageImage(id)
+}
+
 // OverflowBufferReader is an optional View extension that lets repeated point
 // lookups reuse both the row-value slice and the overflow-reassembly buffer.
 type OverflowBufferReader interface {
