@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
@@ -64,10 +65,45 @@ func (w *workspaceView) Scan() (RowIterator, error) {
 // composite columns) is dropped, so the staged rows are never projected while
 // the committed rows decode every column.
 func (w *workspaceView) ScanProjected(project []bool) (RowIterator, error) {
+	return w.ScanProjectedFiltered(project, nil)
+}
+
+// ScanProjectedFiltered implements RawFilterableView for the workspace view.
+// When the workspace has no staged mutations on this table, it delegates
+// directly to the base view so raw-byte filtering runs without mergedIterator
+// wrapping. When staged inserts/deletes exist without patches, the raw filter
+// still safely prunes committed base rows.
+func (w *workspaceView) ScanProjectedFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error) {
 	if !projectable(project, w.tw.base.ColumnMeta()) {
 		project = nil
 	}
-	base, err := w.tw.base.ScanProjected(project)
+	if !w.tw.deleteAll && len(w.tw.staged) == 0 && len(w.tw.patches) == 0 && len(w.tw.deleted) == 0 {
+		if filter != nil {
+			if rfv, ok := w.tw.base.(RawFilterableView); ok {
+				return rfv.ScanProjectedFiltered(project, filter)
+			}
+		}
+		return w.tw.base.ScanProjected(project)
+	}
+	if w.tw.deleteAll {
+		return &mergedIterator{
+			tw:       w.tw,
+			meta:     w.tw.base.ColumnMeta(),
+			project:  project,
+			baseDone: true,
+		}, nil
+	}
+	var base RowIterator
+	var err error
+	if filter != nil && len(w.tw.patches) == 0 {
+		if rfv, ok := w.tw.base.(RawFilterableView); ok {
+			base, err = rfv.ScanProjectedFiltered(project, filter)
+		} else {
+			base, err = w.tw.base.ScanProjected(project)
+		}
+	} else {
+		base, err = w.tw.base.ScanProjected(project)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +488,12 @@ func projectRow(row []any, project []bool) []any {
 }
 
 // Close releases the base iterator (and with it the base scan's read lock).
-func (it *mergedIterator) Close() error { return it.base.Close() }
+func (it *mergedIterator) Close() error {
+	if it.base != nil {
+		return it.base.Close()
+	}
+	return nil
+}
 
 // BatchesPage reports that the merged view yields one row per batch: it
 // interleaves committed and staged rows and patches committed rows in place, so

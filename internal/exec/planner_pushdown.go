@@ -561,10 +561,15 @@ func (pp planProjections) innerProjection(name string) []bool {
 // columns instead of eagerly marking inputs, so dead intermediate derivations
 // dropped by a downstream `select` prune away as well.
 func scanProjections(p *prql.Pipeline, schema []string) planProjections {
-	return scanProjectionsWithMeta(p, schema, nil)
+	return scanProjectionsWithMeta(p, schema, nil, false)
 }
 
-func scanProjectionsWithMeta(p *prql.Pipeline, schema []string, metas []table.ColumnMeta) planProjections {
+func scanProjectionsWithMeta(
+	p *prql.Pipeline,
+	schema []string,
+	metas []table.ColumnMeta,
+	rowIDOnly bool,
+) planProjections {
 	if p.Source == "" || len(schema) == 0 {
 		return planProjections{}
 	}
@@ -680,9 +685,12 @@ func scanProjectionsWithMeta(p *prql.Pipeline, schema []string, metas []table.Co
 		return planProjections{}
 	}
 
-	// Every column that survives to the output frame must have its inputs decoded.
-	for _, fc := range frame {
-		markDeps(fc.deps)
+	// Every column that survives to the output frame must have its inputs decoded
+	// unless the caller only inspects RowIDs.
+	if !rowIDOnly {
+		for _, fc := range frame {
+			markDeps(fc.deps)
+		}
 	}
 
 	inners := make(map[string][]bool, len(joined))

@@ -112,7 +112,13 @@ func (e *DMLExecutor) planRows(
 	if fastOK {
 		plan = fastSrc
 	} else {
-		built, berr := exec.BuildPlan(p, e.Provider, params)
+		var built exec.Operator
+		var berr error
+		if collectRows {
+			built, berr = exec.BuildPlan(p, e.Provider, params)
+		} else {
+			built, berr = exec.BuildRowIDPlan(p, e.Provider, params)
+		}
 		if berr != nil {
 			return nil, nil, berr
 		}

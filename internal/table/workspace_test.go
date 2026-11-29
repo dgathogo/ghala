@@ -945,3 +945,81 @@ func TestWorkspace_NonUniqueUpdateKeepsCommittedUniqueCheckAndRowExists(t *testi
 		t.Fatalf("RowExists(deleted) = %v, want ErrSlotDeleted", err)
 	}
 }
+
+func TestWorkspaceView_ScanProjectedFiltered(t *testing.T) {
+	base, _, view := newWorkspaceFixture(t)
+	if _, _, _, err := base.InsertRows([][]any{{int64(3), "c@x"}}, nil); err != nil {
+		t.Fatalf("seed InsertRows: %v", err)
+	}
+	allRows, err := ScanAll(base)
+	if err != nil || len(allRows) != 3 {
+		t.Fatalf("ScanAll: rows=%d err=%v", len(allRows), err)
+	}
+
+	filter := &encoding.RawFilterSpec{
+		ColIdx: 1,
+		Op:     encoding.RawOpEqString,
+		StrVal: "b@x",
+	}
+	project := []bool{true, true}
+
+	collectEmails := func(it RowIterator) []string {
+		t.Helper()
+		defer func() { _ = it.Close() }()
+		var out []string
+		for {
+			r, err := it.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("iter.Next: %v", err)
+			}
+			out = append(out, r.Values[1].(string))
+		}
+		return out
+	}
+
+	// 1. Clean workspace delegates raw filter directly to base.
+	rfv, ok := view.(RawFilterableView)
+	if !ok {
+		t.Fatal("expected workspaceView to implement RawFilterableView")
+	}
+	iter, err := rfv.ScanProjectedFiltered(project, filter)
+	if err != nil {
+		t.Fatalf("ScanProjectedFiltered(clean): %v", err)
+	}
+	if got := collectEmails(iter); !slices.Equal(got, []string{"b@x"}) {
+		t.Fatalf("clean filtered = %v, want [b@x]", got)
+	}
+
+	// 2. Staged inserts and deletes with no patches: committed matching + staged inserts.
+	if _, _, _, err := view.InsertRows([][]any{{int64(4), "d@x"}}, nil); err != nil {
+		t.Fatalf("staged InsertRows: %v", err)
+	}
+	if _, _, err := view.DeleteRows([]page.RowID{allRows[1].RowID}, nil); err != nil {
+		t.Fatalf("staged DeleteRows: %v", err)
+	}
+	iter2, err := rfv.ScanProjectedFiltered(project, filter)
+	if err != nil {
+		t.Fatalf("ScanProjectedFiltered(staged): %v", err)
+	}
+	if got := collectEmails(iter2); !slices.Equal(got, []string{"d@x"}) {
+		t.Fatalf("staged filtered = %v, want [d@x]", got)
+	}
+
+	// 3. Patched committed row whose base value did NOT match filter ("a@x")
+	// is updated to "b@x": must still be yielded by ScanProjectedFiltered.
+	if _, _, err := view.UpdateRows(
+		[]CellUpdate{{RowID: allRows[0].RowID, ColIdx: 1, NewVal: "b@x"}}, nil,
+	); err != nil {
+		t.Fatalf("staged UpdateRows: %v", err)
+	}
+	iter3, err := rfv.ScanProjectedFiltered(project, filter)
+	if err != nil {
+		t.Fatalf("ScanProjectedFiltered(patched): %v", err)
+	}
+	if got := collectEmails(iter3); !slices.Equal(got, []string{"b@x", "c@x", "d@x"}) {
+		t.Fatalf("patched filtered = %v, want [b@x c@x d@x]", got)
+	}
+}

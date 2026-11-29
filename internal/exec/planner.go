@@ -15,7 +15,14 @@ import (
 // pipeline. Name resolution has already happened in sema, so the planner only
 // maps resolved transforms onto operators.
 func BuildPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operator, error) {
-	return BuildPlanWithSessions(p, provider, params, nil)
+	return buildPlanInternal(p, provider, params, nil, false)
+}
+
+// BuildRowIDPlan constructs an operator tree for callers that consume only
+// matched RowIDs (such as DELETE without RETURNING or cascading FKs), so scans
+// decode only columns referenced by predicates, joins, sorts, or aggregates.
+func BuildRowIDPlan(p *prql.Pipeline, provider table.Provider, params []any) (Operator, error) {
+	return buildPlanInternal(p, provider, params, nil, true)
 }
 
 // BuildPlanWithSessions builds p's operator tree, wiring sessions — the query's
@@ -28,6 +35,16 @@ func BuildPlanWithSessions(
 	provider table.Provider,
 	params []any,
 	sessions *table.SessionSet,
+) (Operator, error) {
+	return buildPlanInternal(p, provider, params, sessions, false)
+}
+
+func buildPlanInternal(
+	p *prql.Pipeline,
+	provider table.Provider,
+	params []any,
+	sessions *table.SessionSet,
+	rowIDOnly bool,
 ) (Operator, error) {
 	if p == nil {
 		return nil, errors.New("cannot build plan from nil pipeline")
@@ -54,7 +71,7 @@ func BuildPlanWithSessions(
 			return nil, err
 		}
 		view = v
-		projections = scanProjectionsWithMeta(p, view.Schema(), view.ColumnMeta())
+		projections = scanProjectionsWithMeta(p, view.Schema(), view.ColumnMeta(), rowIDOnly)
 		scan := NewTableScanOperator(p.Source, view)
 		scan.Project = projections.base
 		scan.Sessions = sessions
