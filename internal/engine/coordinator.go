@@ -211,6 +211,7 @@ func (db *Database) query(
 				sess = entry.sessions
 			}
 		}
+		var rowSnaps []tableRowSnap
 		if !reused {
 			sess = newSessionSetIfNeeded(p)
 			built, err := exec.BuildPlanWithSessions(p, provider, params, sess)
@@ -219,6 +220,11 @@ func (db *Database) query(
 				return nil, err
 			}
 			plan = built
+			if cacheable {
+				// Snapshot row counts before plan.Init acquires table read locks via
+				// SessionSet, avoiding recursive RLock re-entry if a writer/checkpoint waits.
+				rowSnaps = db.snapshotPipelineRows(p, provider)
+			}
 		}
 		if err := plan.Init(ctx); err != nil {
 			_ = plan.Close()
@@ -236,7 +242,7 @@ func (db *Database) query(
 		}
 		if cacheable {
 			if entry == nil {
-				entry = newPlanEntry(plan, params, sess, db.snapshotPipelineRows(p, provider))
+				entry = newPlanEntry(plan, params, sess, rowSnaps)
 			}
 			gp.cache = &db.planCache
 			gp.cacheKey = planCacheKey{text: query, epoch: epoch}
