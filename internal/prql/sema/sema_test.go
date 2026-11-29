@@ -974,3 +974,14 @@ func TestResolveScalarAsTransform(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotTransform", err)
 	}
 }
+
+func TestLowerLetRelationNilProvider(t *testing.T) {
+	stmts, err := parser.ParseStatements("let a = (from users | filter id == 1)")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = LowerStatement(stmts[0], nil)
+	if !errors.Is(err, ErrInvalidPipeline) {
+		t.Fatalf("err = %v, want ErrInvalidPipeline", err)
+	}
+}

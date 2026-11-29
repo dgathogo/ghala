@@ -59,6 +59,9 @@ func resolvePipeline(
 // The first call must be `from`, which establishes the source relation; the rest
 // are transforms resolved by name.
 func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline, error) {
+	if provider == nil {
+		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
+	}
 	if len(calls) == 0 {
 		return nil, fmt.Errorf("%w: empty pipeline", ErrInvalidPipeline)
 	}
