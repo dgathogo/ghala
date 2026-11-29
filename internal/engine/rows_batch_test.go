@@ -145,8 +145,8 @@ func TestRows_PerRowDrainForNonBatchPlan(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	seedIntTable(t, db, n)
 
-	// A projection on top of the scan: the root is a per-row operator.
-	plan, err := db.Query(ctx, `from t | select { id }`)
+	// A filter on top of the scan: the root is a per-row operator.
+	plan, err := db.Query(ctx, `from t | filter id >= 0`)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}

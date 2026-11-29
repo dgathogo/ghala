@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -216,13 +217,17 @@ func (op *FilterOperator) Schema() []string {
 // ProjectOperator projects or derives output columns from child tuples.
 // ProjectOperator projects child tuples into a new schema via expressions.
 type ProjectOperator struct {
-	Child       Operator
-	Projections []prql.Expr
-	schema      []string
-	Params      []any
-	evalCtx     EvalContext
-	outValues   []any
-	outTuple    Tuple
+	Child        Operator
+	Projections  []prql.Expr
+	schema       []string
+	Params       []any
+	evalCtx      EvalContext
+	projPlans    []projColPlan
+	outValues    []any
+	outTuple     Tuple
+	batchChild   BatchOperator
+	batchValSlab []any
+	outBatch     Batch
 }
 
 // NewProjectOperator creates a ProjectOperator wrapping child.
@@ -245,7 +250,13 @@ func (op *ProjectOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.Params}
+	op.projPlans = compileProjectionsInto(op.projPlans, op.Projections, op.Params)
+	op.batchChild = AsBatch(op.Child)
 	return op.Child.Init(ctx)
+}
+
+func (op *ProjectOperator) BatchesPage() bool {
+	return BatchesPage(op.Child)
 }
 
 func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
@@ -257,18 +268,12 @@ func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
 		return nil, err
 	}
 
-	op.evalCtx.Tuple = tuple
-
 	if cap(op.outValues) < len(op.Projections) {
 		op.outValues = make([]any, len(op.Projections))
 	}
 	outValues := op.outValues[:len(op.Projections)]
-	for i, expr := range op.Projections {
-		val, err := Eval(expr, &op.evalCtx)
-		if err != nil {
-			return nil, err
-		}
-		outValues[i] = val
+	if err := op.evalRowProjected(tuple.RowID, tuple.Values, outValues, tuple); err != nil {
+		return nil, err
 	}
 
 	op.outTuple.RowID = tuple.RowID
@@ -276,7 +281,50 @@ func (op *ProjectOperator) Next(ctx context.Context) (*Tuple, error) {
 	return &op.outTuple, nil
 }
 
+func (op *ProjectOperator) NextBatch(ctx context.Context) (*Batch, error) {
+	if err := CheckContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.batchChild == nil {
+		op.batchChild = AsBatch(op.Child)
+	}
+	inBatch, err := op.batchChild.NextBatch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nrows := len(inBatch.Rows)
+	ncols := len(op.Projections)
+	if cap(op.outBatch.Rows) < nrows {
+		op.outBatch.Rows = make([][]any, nrows)
+	}
+	op.outBatch.Rows = op.outBatch.Rows[:nrows]
+	op.outBatch.RowIDs = inBatch.RowIDs
+
+	need := nrows * ncols
+	if cap(op.batchValSlab) < need {
+		op.batchValSlab = make([]any, need)
+	}
+	slab := op.batchValSlab[:need]
+	var fallbackTuple Tuple
+	for r := range nrows {
+		off := r * ncols
+		dstRow := slab[off : off+ncols : off+ncols]
+		fallbackTuple.Values = nil
+		var rid page.RowID
+		if r < len(inBatch.RowIDs) {
+			rid = inBatch.RowIDs[r]
+		}
+		if err := op.evalRowProjected(rid, inBatch.Rows[r], dstRow, &fallbackTuple); err != nil {
+			return nil, err
+		}
+		op.outBatch.Rows[r] = dstRow
+	}
+	return &op.outBatch, nil
+}
+
 func (op *ProjectOperator) Close() error {
+	op.batchChild = nil
+	op.outBatch = Batch{}
 	return op.Child.Close()
 }
 
@@ -288,14 +336,15 @@ func (op *ProjectOperator) Schema() []string {
 // When HasTopN is true, Init keeps only the TopN leading rows via a bounded
 // max-heap instead of materializing and sorting the entire input.
 type SortOperator struct {
-	Child   Operator
-	Fields  []prql.SortField
-	Params  []any
-	MaxRows int
-	HasTopN bool
-	TopN    int64
-	tuples  []*Tuple
-	cursor  int
+	Child    Operator
+	Fields   []prql.SortField
+	Params   []any
+	MaxRows  int
+	HasTopN  bool
+	TopN     int64
+	tuples   []*Tuple
+	cursor   int
+	outBatch Batch
 }
 
 type sortHeapItem struct {
@@ -451,24 +500,14 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		slabPos   int
 		slabCols  int
 	)
-	for {
-		if err := CheckContext(ctx); err != nil {
-			return err
-		}
-		tuple, err := op.Child.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
+	appendRowToSlab := func(rowID page.RowID, srcVals []any) error {
 		if len(op.tuples) >= limit {
 			return ErrOperatorMemoryLimit
 		}
-		ncols := len(tuple.Values)
+		ncols := len(srcVals)
 		if ncols == 0 {
-			op.tuples = append(op.tuples, tuple.Clone())
-			continue
+			op.tuples = append(op.tuples, &Tuple{RowID: rowID, Values: []any{}})
+			return nil
 		}
 		if tupleSlab == nil || slabPos == len(tupleSlab) || slabCols != ncols {
 			tupleSlab = make([]Tuple, sortSlabRows)
@@ -478,12 +517,53 @@ func (op *SortOperator) Init(ctx context.Context) error {
 		}
 		off := slabPos * ncols
 		vals := valSlab[off : off+ncols : off+ncols]
-		copy(vals, tuple.Values)
+		copy(vals, srcVals)
 		cloned := &tupleSlab[slabPos]
-		cloned.RowID = tuple.RowID
+		cloned.RowID = rowID
 		cloned.Values = vals
 		slabPos++
 		op.tuples = append(op.tuples, cloned)
+		return nil
+	}
+	if BatchesPage(op.Child) {
+		bo := op.Child.(BatchOperator)
+		for {
+			if err := CheckContext(ctx); err != nil {
+				return err
+			}
+			b, err := bo.NextBatch(ctx)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			for i, row := range b.Rows {
+				var rid page.RowID
+				if i < len(b.RowIDs) {
+					rid = b.RowIDs[i]
+				}
+				if aerr := appendRowToSlab(rid, row); aerr != nil {
+					return aerr
+				}
+			}
+		}
+	} else {
+		for {
+			if err := CheckContext(ctx); err != nil {
+				return err
+			}
+			tuple, err := op.Child.Next(ctx)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if aerr := appendRowToSlab(tuple.RowID, tuple.Values); aerr != nil {
+				return aerr
+			}
+		}
 	}
 
 	if len(op.tuples) == 0 {
@@ -493,12 +573,6 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	// Schwartzian transform: evaluate sort expressions once per tuple (O(N) evals
 	// instead of O(N log N)), extracting direct column references without
 	// invoking Eval. Single- and two-key sorts store keys inline on sortedItem.
-	type sortedItem struct {
-		tuple *Tuple
-		k0    any
-		k1    any
-		extra []any
-	}
 	nf := len(op.Fields)
 	colIdx := make([]int, nf)
 	allDirect := true
@@ -509,6 +583,21 @@ func (op *SortOperator) Init(ctx context.Context) error {
 			colIdx[fIdx] = -1
 			allDirect = false
 		}
+	}
+
+	if allDirect {
+		if done, serr := tryTypedSort(ctx, op.tuples, op.Fields, colIdx); serr != nil {
+			return serr
+		} else if done {
+			return nil
+		}
+	}
+
+	type sortedItem struct {
+		tuple *Tuple
+		k0    any
+		k1    any
+		extra []any
 	}
 
 	var extraKeys []any
@@ -625,8 +714,38 @@ func (op *SortOperator) Next(ctx context.Context) (*Tuple, error) {
 	return t, nil
 }
 
+func (op *SortOperator) BatchesPage() bool {
+	return true
+}
+
+func (op *SortOperator) NextBatch(ctx context.Context) (*Batch, error) {
+	if err := CheckContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.cursor >= len(op.tuples) {
+		return nil, io.EOF
+	}
+	const sortBatchSize = 64
+	end := min(op.cursor+sortBatchSize, len(op.tuples))
+	n := end - op.cursor
+	if cap(op.outBatch.RowIDs) < n {
+		op.outBatch.RowIDs = make([]page.RowID, n)
+		op.outBatch.Rows = make([][]any, n)
+	}
+	op.outBatch.RowIDs = op.outBatch.RowIDs[:n]
+	op.outBatch.Rows = op.outBatch.Rows[:n]
+	for i := range n {
+		t := op.tuples[op.cursor+i]
+		op.outBatch.RowIDs[i] = t.RowID
+		op.outBatch.Rows[i] = t.Values
+	}
+	op.cursor = end
+	return &op.outBatch, nil
+}
+
 func (op *SortOperator) Close() error {
 	op.tuples = nil
+	op.outBatch = Batch{}
 	return op.Child.Close()
 }
 
@@ -642,6 +761,8 @@ type LimitOperator struct {
 	ParamBounds bool
 	count       int64
 	skipped     int64
+	batchChild  BatchOperator
+	outBatch    Batch
 }
 
 // NewLimitOperator creates a LimitOperator wrapping child.
@@ -659,7 +780,12 @@ func (op *LimitOperator) Init(ctx context.Context) error {
 	}
 	op.count = 0
 	op.skipped = 0
+	op.batchChild = AsBatch(op.Child)
 	return op.Child.Init(ctx)
+}
+
+func (op *LimitOperator) BatchesPage() bool {
+	return BatchesPage(op.Child)
 }
 
 func (op *LimitOperator) Next(ctx context.Context) (*Tuple, error) {
@@ -690,7 +816,62 @@ func (op *LimitOperator) Next(ctx context.Context) (*Tuple, error) {
 	return tuple, nil
 }
 
+func (op *LimitOperator) NextBatch(ctx context.Context) (*Batch, error) {
+	if err := CheckContext(ctx); err != nil {
+		return nil, err
+	}
+	if op.Limit >= 0 && op.count >= op.Limit {
+		return nil, io.EOF
+	}
+	if op.batchChild == nil {
+		op.batchChild = AsBatch(op.Child)
+	}
+	for {
+		b, err := op.batchChild.NextBatch(ctx)
+		if err != nil {
+			return nil, err
+		}
+		nrows := len(b.Rows)
+		if nrows == 0 {
+			continue
+		}
+		start := 0
+		if op.skipped < op.Offset {
+			needSkip := op.Offset - op.skipped
+			if int64(nrows) <= needSkip {
+				op.skipped += int64(nrows)
+				continue
+			}
+			start = int(needSkip)
+			op.skipped = op.Offset
+		}
+		end := nrows
+		if op.Limit >= 0 {
+			rem := op.Limit - op.count
+			if rem <= 0 {
+				return nil, io.EOF
+			}
+			if int64(end-start) > rem {
+				end = start + int(rem)
+			}
+		}
+		op.count += int64(end - start)
+		if start == 0 && end == nrows {
+			return b, nil
+		}
+		op.outBatch.Rows = b.Rows[start:end]
+		if len(b.RowIDs) >= end {
+			op.outBatch.RowIDs = b.RowIDs[start:end]
+		} else {
+			op.outBatch.RowIDs = nil
+		}
+		return &op.outBatch, nil
+	}
+}
+
 func (op *LimitOperator) Close() error {
+	op.batchChild = nil
+	op.outBatch = Batch{}
 	return op.Child.Close()
 }
 

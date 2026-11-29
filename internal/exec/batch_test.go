@@ -88,9 +88,9 @@ func TestAsBatch_NativeBatchOperatorReturnedUnchanged(t *testing.T) {
 // adapter rather than claimed as a native batch source.
 func TestAsBatch_WrapsPerRowOperator(t *testing.T) {
 	cat := newMockCatalog(t)
-	plan := mustPlan(t, `from users | filter status == "active" | select { id, name }`, cat, nil, nil)
+	plan := mustPlan(t, `from users | filter status == "active"`, cat, nil, nil)
 	if _, ok := plan.(BatchOperator); ok {
-		t.Fatalf("project plan unexpectedly batches: %T", plan)
+		t.Fatalf("filter plan unexpectedly batches: %T", plan)
 	}
 	if _, ok := AsBatch(plan).(*batchAdapter); !ok {
 		t.Fatalf("AsBatch returned %T, want *batchAdapter", AsBatch(plan))
