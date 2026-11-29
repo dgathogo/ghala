@@ -66,6 +66,21 @@ func extendedWorkload(stations []station) []benchCase {
 
 		ftsZenith        = `from stations | filter (text.search "jazz") | select { stationuuid }`
 		ftsIndexedZenith = `from stations | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
+
+		distinctCountrySQLite = `SELECT DISTINCT country FROM stations ORDER BY country`
+		distinctCountryZenith = `from stations | group {country} (take 1) | sort {country} | select { country }`
+
+		groupHighCardSQLite = `SELECT country, language, COUNT(*), AVG(clickcount) FROM stations GROUP BY country, language ORDER BY country, language LIMIT 100`
+		groupHighCardZenith = `from stations | group {country, language} (aggregate { n = count, avg_clicks = average clickcount }) | sort {country, language} | take 100`
+
+		filterInListSQLite = `SELECT stationuuid, country FROM stations WHERE country IN ('US', 'DE', 'FR', 'GB', 'BR', 'JP') ORDER BY stationuuid LIMIT 200`
+		filterInListZenith = `from stations | filter (country | in ["US", "DE", "FR", "GB", "BR", "JP"]) | sort {stationuuid} | select { stationuuid, country } | take 200`
+
+		prefixStartsSQLite = `SELECT stationuuid, name FROM stations WHERE name GLOB 'Station 1*' ORDER BY stationuuid LIMIT 200`
+		prefixStartsZenith = `from stations | filter (text.starts_with "Station 1" name) | sort {stationuuid} | select { stationuuid, name } | take 200`
+
+		offsetPaginateSQLite = `SELECT stationuuid, votes FROM stations ORDER BY votes DESC, stationuuid ASC LIMIT 50 OFFSET 500`
+		offsetPaginateZenith = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes } | take 501..550`
 	)
 
 	cteSQLite := fmt.Sprintf(
@@ -85,6 +100,8 @@ func extendedWorkload(stations []station) []benchCase {
 
 	const fkTmpUUID = "fk-tmp-station-000"
 	var updateCommitIDs engineIDs
+	var updateMultiIDs engineIDs
+	var deleteMultiIDs engineIDs
 
 	return []benchCase{
 		// --- Tier 1: committed mutations, upserts, bulk, FK, savepoints -----
@@ -503,7 +520,166 @@ func extendedWorkload(stations []station) []benchCase {
 					`from bench_overflow | derive { n = text.length payload } | select { id, n }`)
 			},
 		},
+		queryCase("distinct_country", kAggregate, distinctCountrySQLite, distinctCountryZenith),
+		queryCase("group_high_card", kAggregate, groupHighCardSQLite, groupHighCardZenith),
+		queryCase("filter_in_list", kScan, filterInListSQLite, filterInListZenith),
+		queryCase("prefix_starts_with", kScan, prefixStartsSQLite, prefixStartsZenith),
+		queryCase("offset_paginate", kScan, offsetPaginateSQLite, offsetPaginateZenith),
+		{
+			name: "update_multi_row", kind: kLookup,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				ids, err := seedScratch(ctx, db, engine, 1000)
+				if err != nil {
+					return err
+				}
+				updateMultiIDs.set(engine, ids)
+				return nil
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				ids := updateMultiIDs.get(engine)
+				off := (i * 50) % (len(ids) - 50)
+				lo, hi := ids[off], ids[off+49]
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := execExpectRows(ctx, tx, engine,
+					`UPDATE bench_scratch SET n = ? WHERE id BETWEEN ? AND ?`,
+					`from bench_scratch | filter id >= $1 && id <= $2 | update { n = $3 }`,
+					50,
+					multiUpdateArgs(engine, lo, hi, int64(i+20000))...,
+				); err != nil {
+					return err
+				}
+				return tx.Rollback()
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				ids, err := seedScratch(ctx, db, engine, 100)
+				if err != nil {
+					return "", err
+				}
+				lo, hi := ids[0], ids[49]
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := execExpectRows(ctx, tx, engine,
+					`UPDATE bench_scratch SET n = ? WHERE id BETWEEN ? AND ?`,
+					`from bench_scratch | filter id >= $1 && id <= $2 | update { n = $3 }`,
+					50,
+					multiUpdateArgs(engine, lo, hi, int64(999))...,
+				); err != nil {
+					return "", err
+				}
+				inTx, err := canonicalQuery(ctx, tx, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				if err := tx.Rollback(); err != nil {
+					return "", err
+				}
+				after, err := canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				return inTx + "\n--\n" + after, nil
+			},
+		},
+		{
+			name: "delete_multi_row", kind: kLookup,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				ids, err := seedScratch(ctx, db, engine, 1000)
+				if err != nil {
+					return err
+				}
+				deleteMultiIDs.set(engine, ids)
+				return nil
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				ids := deleteMultiIDs.get(engine)
+				off := (i * 50) % (len(ids) - 50)
+				lo, hi := ids[off], ids[off+49]
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := execExpectRows(ctx, tx, engine,
+					`DELETE FROM bench_scratch WHERE id BETWEEN ? AND ?`,
+					`from bench_scratch | filter id >= $1 && id <= $2 | delete`,
+					50,
+					lo, hi,
+				); err != nil {
+					return err
+				}
+				return tx.Rollback()
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				ids, err := seedScratch(ctx, db, engine, 100)
+				if err != nil {
+					return "", err
+				}
+				lo, hi := ids[0], ids[49]
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return "", err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := execExpectRows(ctx, tx, engine,
+					`DELETE FROM bench_scratch WHERE id BETWEEN ? AND ?`,
+					`from bench_scratch | filter id >= $1 && id <= $2 | delete`,
+					50,
+					lo, hi,
+				); err != nil {
+					return "", err
+				}
+				inTx, err := canonicalQuery(ctx, tx, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				if err := tx.Rollback(); err != nil {
+					return "", err
+				}
+				after, err := canonicalQuery(ctx, db, engine,
+					`SELECT stationuuid, n FROM bench_scratch`,
+					`from bench_scratch | select { stationuuid, n }`)
+				if err != nil {
+					return "", err
+				}
+				return inTx + "\n--\n" + after, nil
+			},
+		},
 	}
+}
+
+func queryCase(name string, k kind, sqliteQuery, zenithQuery string) benchCase {
+	return benchCase{
+		name: name, kind: k,
+		run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+			return drainQuery(ctx, db, engine, sqliteQuery, zenithQuery)
+		},
+		explain: func(engine string) (string, []any) {
+			return explainQuery(engine, sqliteQuery, zenithQuery), nil
+		},
+		verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+			return canonicalQuery(ctx, db, engine, sqliteQuery, zenithQuery)
+		},
+	}
+}
+
+func multiUpdateArgs(engine string, lo, hi, val int64) []any {
+	if engine == "sqlite" {
+		return []any{val, lo, hi}
+	}
+	return []any{lo, hi, val}
 }
 
 func buildUpsertBatch(n, valueOffset int) (sqliteStmt, zenithStmt string, insertArgs []any) {
