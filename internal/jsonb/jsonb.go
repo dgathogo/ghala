@@ -427,123 +427,147 @@ func GetIndex(bin []byte, index int) ([]byte, error) {
 	return bin[elemOff : elemOff+elemLen], nil
 }
 
-// ToJSONString converts a binary JSONB payload back to canonical formatted JSON text.
-func ToJSONString(bin []byte) (string, error) {
+// AppendJSON appends canonical formatted JSON text for the binary JSONB
+// payload bin to dst and returns the extended buffer.
+func AppendJSON(dst, bin []byte) ([]byte, error) {
 	if len(bin) == 0 {
-		return "", ErrBufferTooSmall
+		return dst, ErrBufferTooSmall
 	}
-
-	var b strings.Builder
-	b.Grow(len(bin) + len(bin)/2)
-	var numBuf [32]byte
-	if err := renderJSONB(&b, bin, 0, &numBuf); err != nil {
-		return "", err
+	base := len(dst)
+	dst = slices.Grow(dst, estimateJSONSize(bin))
+	out, err := appendJSONB(dst, bin, 0)
+	if err != nil {
+		return dst[:base], err
 	}
-	return b.String(), nil
+	return out, nil
 }
 
-// ToJSON converts a binary JSONB payload back to canonical formatted JSON string/bytes.
+// ToJSONString converts a binary JSONB payload back to canonical formatted JSON text.
+func ToJSONString(bin []byte) (string, error) {
+	out, err := AppendJSON(nil, bin)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// ToJSON converts a binary JSONB payload back to canonical formatted JSON bytes.
 func ToJSON(bin []byte) ([]byte, error) {
-	s, err := ToJSONString(bin)
+	out, err := AppendJSON(nil, bin)
 	if err != nil {
 		return nil, err
 	}
-	return []byte(s), nil
+	return out, nil
 }
 
-// maxRenderDepth bounds container recursion in renderJSONB. Legitimate
+// maxRenderDepth bounds container recursion in appendJSONB. Legitimate
 // payloads cannot exceed this (each nesting level costs >= 5 payload bytes of
 // a 65535-byte container), so exceeding it implies a self-referential cycle.
 const maxRenderDepth = 1024
 
-// renderJSONB recursively writes formatted JSON into builder b.
-func renderJSONB(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
+var jsonSafeByte [256]bool
+
+func init() {
+	for c := byte(0x20); c < 0x7f; c++ {
+		if c != '"' && c != '\\' {
+			jsonSafeByte[c] = true
+		}
+	}
+}
+
+func estimateJSONSize(bin []byte) int {
+	if len(bin) == 0 {
+		return 0
+	}
+	tag := Type(bin[0])
+	if len(bin) > 256 && (tag == TypeObject || tag == TypeArray) {
+		return len(bin)*3/4 + 64
+	}
+	return len(bin) + 16
+}
+
+// appendJSONB recursively appends formatted JSON into dst.
+func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 	if depth > maxRenderDepth {
-		return ErrInvalidJSONB
+		return nil, ErrInvalidJSONB
 	}
 	if len(bin) == 0 {
-		return ErrBufferTooSmall
+		return nil, ErrBufferTooSmall
 	}
 
 	tag := Type(bin[0])
 	switch tag {
 	case TypeNull:
-		b.WriteString("null")
-		return nil
+		return append(dst, "null"...), nil
 
 	case TypeTrue:
-		b.WriteString("true")
-		return nil
+		return append(dst, "true"...), nil
 
 	case TypeFalse:
-		b.WriteString("false")
-		return nil
+		return append(dst, "false"...), nil
 
 	case TypeNumber:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return nil, ErrBufferTooSmall
 		}
 		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return ErrInvalidJSONB
+			return nil, ErrInvalidJSONB
 		}
 		const twoTo63 = 9223372036854775808.0
 		if f == math.Trunc(f) && f >= -twoTo63 && f < twoTo63 {
-			b.Write(strconv.AppendInt(numBuf[:0], int64(f), 10))
-		} else {
-			b.Write(strconv.AppendFloat(numBuf[:0], f, 'g', -1, 64))
+			return strconv.AppendInt(dst, int64(f), 10), nil
 		}
-		return nil
+		return strconv.AppendFloat(dst, f, 'g', -1, 64), nil
 
 	case TypeInt64:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return nil, ErrBufferTooSmall
 		}
 		v := int64(binary.LittleEndian.Uint64(bin[1:9]))
-		b.Write(strconv.AppendInt(numBuf[:0], v, 10))
-		return nil
+		return strconv.AppendInt(dst, v, 10), nil
 
 	case TypeString:
 		if len(bin) < 5 {
-			return ErrBufferTooSmall
+			return nil, ErrBufferTooSmall
 		}
 		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
 		if strLen < 0 || len(bin) < 5+strLen {
-			return ErrBufferTooSmall
+			return nil, ErrBufferTooSmall
 		}
-		return writeJSONBytes(b, bin[5:5+strLen])
+		return appendJSONBytes(dst, bin[5:5+strLen])
 
 	case TypeArray:
-		return renderArray(b, bin, depth, numBuf)
+		return appendArray(dst, bin, depth)
 
 	case TypeObject:
-		return renderObject(b, bin, depth, numBuf)
+		return appendObject(dst, bin, depth)
 
 	default:
-		return ErrInvalidJSONB
+		return nil, ErrInvalidJSONB
 	}
 }
 
-func renderArray(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
+func appendArray(dst, bin []byte, depth int) ([]byte, error) {
 	if len(bin) < 9 {
-		return ErrBufferTooSmall
+		return nil, ErrBufferTooSmall
 	}
 	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
 	if totalLen < 9 || len(bin) < totalLen {
-		return ErrBufferTooSmall
+		return nil, ErrBufferTooSmall
 	}
 	elemCount := int(binary.LittleEndian.Uint32(bin[5:9]))
 	if elemCount < 0 || elemCount > (totalLen-9)/8 {
-		return ErrInvalidJSONB
+		return nil, ErrInvalidJSONB
 	}
 	payloadStart := 9 + elemCount*8
 
-	b.WriteByte('[')
+	dst = append(dst, '[')
 	usedBytes := 0
 	payloadBudget := totalLen - payloadStart
 	for i := range elemCount {
 		if i > 0 {
-			b.WriteString(", ")
+			dst = append(dst, ", "...)
 		}
 		dirPos := 9 + i*8
 		elemOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
@@ -551,95 +575,95 @@ func renderArray(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) er
 		// Elements must live entirely within the payload region and must not
 		// overlap (preventing DAG amplification / "billion laughs" DoS).
 		if elemLen < 0 || elemOff < payloadStart || elemOff+elemLen > totalLen {
-			return ErrInvalidJSONB
+			return nil, ErrInvalidJSONB
 		}
 		usedBytes += elemLen
 		if usedBytes > payloadBudget {
-			return ErrInvalidJSONB
+			return nil, ErrInvalidJSONB
 		}
-		if err := renderJSONB(b, bin[elemOff:elemOff+elemLen], depth+1, numBuf); err != nil {
-			return err
+		var err error
+		dst, err = appendJSONB(dst, bin[elemOff:elemOff+elemLen], depth+1)
+		if err != nil {
+			return nil, err
 		}
 	}
-	b.WriteByte(']')
-	return nil
+	dst = append(dst, ']')
+	return dst, nil
 }
 
-// writeJSONBytes validates UTF-8 and writes s into b as a JSON string literal
-// with JSON-compliant escaping. Unlike strconv.Quote (which emits Go escapes
-// such as \x7f that are INVALID in JSON), control characters are escaped as
-// \u00XX and only standard JSON short escapes are used.
-func writeJSONBytes(b *strings.Builder, s []byte) error {
-	b.WriteByte('"')
+// appendJSONBytes validates UTF-8 and appends s into dst as a JSON string
+// literal with JSON-compliant escaping. Unlike strconv.Quote (which emits Go
+// escapes such as \x7f that are INVALID in JSON), control characters are
+// escaped as \u00XX and only standard JSON short escapes are used.
+func appendJSONBytes(dst, s []byte) ([]byte, error) {
+	dst = append(dst, '"')
 	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
-		if c < utf8.RuneSelf {
-			if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' {
-				i++
-				continue
-			}
-			if i > start {
-				b.Write(s[start:i])
-			}
+		if jsonSafeByte[c] {
 			i++
-			switch c {
-			case '"':
-				b.WriteString(`\"`)
-			case '\\':
-				b.WriteString(`\\`)
-			case '\b':
-				b.WriteString(`\b`)
-			case '\f':
-				b.WriteString(`\f`)
-			case '\n':
-				b.WriteString(`\n`)
-			case '\r':
-				b.WriteString(`\r`)
-			case '\t':
-				b.WriteString(`\t`)
-			default:
-				b.WriteString(`\u00`)
-				const hex = "0123456789abcdef"
-				b.WriteByte(hex[c>>4])
-				b.WriteByte(hex[c&0xf])
-			}
-			start = i
 			continue
 		}
-		r, size := utf8.DecodeRune(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			return ErrInvalidUTF8
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRune(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				return nil, ErrInvalidUTF8
+			}
+			i += size
+			continue
 		}
-		i += size
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
+		i++
+		switch c {
+		case '"':
+			dst = append(dst, '\\', '"')
+		case '\\':
+			dst = append(dst, '\\', '\\')
+		case '\b':
+			dst = append(dst, '\\', 'b')
+		case '\f':
+			dst = append(dst, '\\', 'f')
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			const hex = "0123456789abcdef"
+			dst = append(dst, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
+		}
+		start = i
 	}
 	if start < len(s) {
-		b.Write(s[start:])
+		dst = append(dst, s[start:]...)
 	}
-	b.WriteByte('"')
-	return nil
+	dst = append(dst, '"')
+	return dst, nil
 }
 
-func renderObject(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) error {
+func appendObject(dst, bin []byte, depth int) ([]byte, error) {
 	if len(bin) < 9 {
-		return ErrBufferTooSmall
+		return nil, ErrBufferTooSmall
 	}
 	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
 	if totalLen < 9 || len(bin) < totalLen {
-		return ErrBufferTooSmall
+		return nil, ErrBufferTooSmall
 	}
 	numPairs := int(binary.LittleEndian.Uint32(bin[5:9]))
 	if numPairs < 0 || numPairs > (totalLen-9)/16 {
-		return ErrInvalidJSONB
+		return nil, ErrInvalidJSONB
 	}
 	payloadStart := 9 + numPairs*16
 
-	b.WriteByte('{')
+	dst = append(dst, '{')
 	usedBytes := 0
 	payloadBudget := totalLen - payloadStart
 	for i := range numPairs {
 		if i > 0 {
-			b.WriteString(", ")
+			dst = append(dst, ", "...)
 		}
 		dirPos := 9 + i*16
 		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
@@ -652,21 +676,24 @@ func renderObject(b *strings.Builder, bin []byte, depth int, numBuf *[32]byte) e
 		if keyLen < 0 || valLen < 0 ||
 			keyOff < payloadStart || keyOff+keyLen > totalLen ||
 			valOff < payloadStart || valOff+valLen > totalLen {
-			return ErrInvalidJSONB
+			return nil, ErrInvalidJSONB
 		}
 		usedBytes += keyLen + valLen
 		if usedBytes > payloadBudget {
-			return ErrInvalidJSONB
+			return nil, ErrInvalidJSONB
 		}
 
-		if err := writeJSONBytes(b, bin[keyOff:keyOff+keyLen]); err != nil {
-			return err
+		var err error
+		dst, err = appendJSONBytes(dst, bin[keyOff:keyOff+keyLen])
+		if err != nil {
+			return nil, err
 		}
-		b.WriteString(": ")
-		if err := renderJSONB(b, bin[valOff:valOff+valLen], depth+1, numBuf); err != nil {
-			return err
+		dst = append(dst, ": "...)
+		dst, err = appendJSONB(dst, bin[valOff:valOff+valLen], depth+1)
+		if err != nil {
+			return nil, err
 		}
 	}
-	b.WriteByte('}')
-	return nil
+	dst = append(dst, '}')
+	return dst, nil
 }

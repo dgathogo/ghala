@@ -512,3 +512,87 @@ func TestToJSONString_AllocsAndUTF8(t *testing.T) {
 		t.Fatalf("ToJSONString(bigDoc) allocs = %.1f, want <= 5", allocs)
 	}
 }
+
+func TestAppendJSON_ParityAndReuse(t *testing.T) {
+	docs := []string{
+		`null`,
+		`true`,
+		`false`,
+		`0`,
+		`-42`,
+		`3.125`,
+		`"hello\n\"world\"\t\u0001"`,
+		`"café 🚀 日本語"`,
+		`[1, true, null, "x", {"b": 2, "a": [false, "y"]}]`,
+		`{"z": "\b\f\r", "a": {"nested": [1, 2, 3]}, "empty": {}}`,
+	}
+
+	var buf []byte
+	for _, doc := range docs {
+		bin, err := Encode([]byte(doc))
+		if err != nil {
+			t.Fatalf("Encode(%s): %v", doc, err)
+		}
+		want, err := ToJSONString(bin)
+		if err != nil {
+			t.Fatalf("ToJSONString(%s): %v", doc, err)
+		}
+		got, err := AppendJSON(buf[:0], bin)
+		if err != nil {
+			t.Fatalf("AppendJSON(%s): %v", doc, err)
+		}
+		buf = got
+		if string(got) != want {
+			t.Fatalf("AppendJSON(%s) = %q, want %q", doc, got, want)
+		}
+	}
+
+	// Verify prefix preservation on both success and error.
+	smallBin, err := Encode([]byte(`{"ok":true}`))
+	if err != nil {
+		t.Fatalf("Encode small: %v", err)
+	}
+	prefixed := []byte("prefix:")
+	out, err := AppendJSON(prefixed, smallBin)
+	if err != nil || string(out) != `prefix:{"ok": true}` {
+		t.Fatalf("AppendJSON with prefix = (%q, %v), want (%q, nil)", out, err, `prefix:{"ok": true}`)
+	}
+
+	bad := []byte{byte(TypeString), 1, 0, 0, 0, 0xff}
+	errOut, err := AppendJSON(prefixed, bad)
+	if !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("AppendJSON invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
+	}
+	if string(errOut) != "prefix:" {
+		t.Fatalf("AppendJSON error modified prefix: got %q, want %q", errOut, "prefix:")
+	}
+
+	// Verify buffer reuse allocates zero buffer expansions after warmup on large docs.
+	var big strings.Builder
+	big.WriteString(`{"items":[`)
+	for i := range 1200 {
+		if i > 0 {
+			big.WriteByte(',')
+		}
+		big.WriteString(`{"id":1,"k":"value-0123456789abcdef0123456789abcdef","ok":true,"f":1.25}`)
+	}
+	big.WriteString(`]}`)
+	bigBin, err := Encode([]byte(big.String()))
+	if err != nil {
+		t.Fatalf("Encode big doc: %v", err)
+	}
+	reused, err := AppendJSON(make([]byte, 0, 256), bigBin)
+	if err != nil {
+		t.Fatalf("AppendJSON warmup: %v", err)
+	}
+	allocs := testing.AllocsPerRun(20, func() {
+		var err error
+		reused, err = AppendJSON(reused[:0], bigBin)
+		if err != nil || len(reused) == 0 {
+			t.Fatalf("AppendJSON reuse failed: %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("AppendJSON(reused[:0], bigBin) allocs = %.1f, want 0", allocs)
+	}
+}

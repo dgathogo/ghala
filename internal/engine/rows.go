@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/composite"
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -14,6 +15,15 @@ import (
 
 // uuidLen is the width of a raw UUID in bytes.
 const uuidLen = 16
+
+const maxPooledJSONBuf = 512 * 1024
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+}
 
 // Rows implements database/sql/driver.Rows for Volcano execution iterators.
 type Rows struct {
@@ -34,6 +44,7 @@ type Rows struct {
 	// into the scan destination, so the buffer need not outlive the call. Reusing
 	// it keeps materializing a uuid from allocating per row.
 	uuidBuf []byte
+	jsonBuf *[]byte
 	closed  bool
 }
 
@@ -83,6 +94,13 @@ func (r *Rows) Close() error {
 		return nil
 	}
 	r.closed = true
+	if r.jsonBuf != nil {
+		if cap(*r.jsonBuf) <= maxPooledJSONBuf {
+			*r.jsonBuf = (*r.jsonBuf)[:0]
+			jsonBufPool.Put(r.jsonBuf)
+		}
+		r.jsonBuf = nil
+	}
 	if r.plan != nil {
 		return r.plan.Close()
 	}
@@ -145,8 +163,18 @@ func (r *Rows) Next(dest []driver.Value) error {
 		// JSON text (scannable into a string destination). The column's
 		// declared type decides: []byte in a blob column stays raw bytes.
 		if bin, ok := val.([]byte); ok && r.isJSONBColumn(i) {
-			if rendered, err := jsonb.ToJSONString(bin); err == nil {
-				dest[i] = rendered
+			if r.jsonBuf == nil {
+				bufPtr, poolOK := jsonBufPool.Get().(*[]byte)
+				if !poolOK {
+					b := make([]byte, 0, 256)
+					bufPtr = &b
+				}
+				r.jsonBuf = bufPtr
+			}
+			rendered, err := jsonb.AppendJSON((*r.jsonBuf)[:0], bin)
+			*r.jsonBuf = rendered
+			if err == nil {
+				dest[i] = string(rendered)
 				continue
 			}
 		}
