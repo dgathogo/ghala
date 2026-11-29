@@ -113,6 +113,23 @@ func TestIndexTree_CheckpointDirtyOutlivesClearDirty(t *testing.T) {
 	if got := tree.CheckpointDirtyPageIDs(); len(got) != 0 {
 		t.Fatalf("CheckpointDirtyPageIDs after clear = %v, want empty", got)
 	}
+
+	// ClearCheckpointDirtyIfGen preserves newly dirtied pages when gen advances.
+	if err := tree.Insert(EncodeInt64KeyBytes(make([]byte, 8), int64(capacity*4)), page.RowID(999999)); err != nil {
+		t.Fatalf("insert gen test: %v", err)
+	}
+	gen := tree.CheckpointDirtyGen()
+	if err := tree.Insert(EncodeInt64KeyBytes(make([]byte, 8), int64(capacity*4+1)), page.RowID(999998)); err != nil {
+		t.Fatalf("insert gen test 2: %v", err)
+	}
+	tree.ClearCheckpointDirtyIfGen(gen)
+	if got := tree.CheckpointDirtyPageIDs(); len(got) == 0 {
+		t.Fatal("ClearCheckpointDirtyIfGen cleared dirty set despite newer mutation")
+	}
+	tree.ClearCheckpointDirtyIfGen(tree.CheckpointDirtyGen())
+	if got := tree.CheckpointDirtyPageIDs(); len(got) != 0 {
+		t.Fatalf("CheckpointDirtyPageIDs after matching gen = %v, want empty", got)
+	}
 }
 
 // snapshotTree encodes every page of the tree, stamping the head leaf the same

@@ -93,6 +93,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	var walWriter *wal.Writer
 	var fm *storage.FileManager
 	var checkpointer *wal.Checkpointer
+	var dirtySrc *engineDirtySource
 	var headerRef *storage.Header0
 	var durableWatermark uint32
 	var filePageCount uint32
@@ -117,6 +118,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		fm = rec.fm
 		pool = rec.pool
 		checkpointer = rec.checkpointer
+		dirtySrc = rec.dirtySrc
 		headerRef = rec.header
 		durableWatermark = rec.durableWatermark
 		filePageCount = rec.filePageCount
@@ -258,6 +260,19 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	}
 	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
+	if checkpointer != nil {
+		checkpointer.SetHeaderLock(&db.pageMu)
+	}
+	if dirtySrc != nil {
+		dirtySrc.activeBackups = &db.activeBackups
+		dirtySrc.activeTxs = &db.activeTxs
+	}
+	if db.checkpointer != nil {
+		db.bgCheckpointCh = make(chan struct{}, 1)
+		db.bgCheckpointStop = make(chan struct{})
+		db.bgCheckpointDone = make(chan struct{})
+		go db.backgroundCheckpointLoop()
+	}
 
 	registry[targetPath] = db
 	return db, nil
@@ -269,17 +284,22 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 
 // Database represents shared database state across connections.
 type Database struct {
-	mu           sync.RWMutex
-	path         string
-	cat          *catalog.Catalog
-	provider     *sharedTableProvider
-	walWriter    *wal.Writer
-	fm           *storage.FileManager
-	pool         *buffer.Pool
-	checkpointer *wal.Checkpointer
-	closed       bool
-	connCount    atomic.Int64
-	nextTxID     atomic.Uint32
+	mu               sync.RWMutex
+	path             string
+	cat              *catalog.Catalog
+	provider         *sharedTableProvider
+	walWriter        *wal.Writer
+	fm               *storage.FileManager
+	pool             *buffer.Pool
+	checkpointer     *wal.Checkpointer
+	bgCheckpointCh   chan struct{}
+	bgCheckpointStop chan struct{}
+	bgCheckpointDone chan struct{}
+	bgCheckpointOnce sync.Once
+	closing          atomic.Bool
+	closed           bool
+	connCount        atomic.Int64
+	nextTxID         atomic.Uint32
 
 	// activeTxs counts open write transactions. While it is non-zero, the
 	// checkpointer does not run: the open transaction's changes are staged in
@@ -420,6 +440,8 @@ func (db *Database) Close() error {
 }
 
 func (db *Database) closeLocked() error {
+	db.stopBackgroundCheckpointer()
+
 	db.mu.Lock()
 	defer db.mu.Unlock()
 

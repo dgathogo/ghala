@@ -27,6 +27,7 @@ type recoveredStartup struct {
 	pool             *buffer.Pool
 	walWriter        *wal.Writer
 	checkpointer     *wal.Checkpointer
+	dirtySrc         *engineDirtySource
 	header           *storage.Header0
 	startTxID        uint32
 	durableWatermark uint32
@@ -220,6 +221,7 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		pool:             pool,
 		walWriter:        w,
 		checkpointer:     checkpointer,
+		dirtySrc:         dirtySrc,
 		header:           headerRef,
 		startTxID:        startTxID,
 		durableWatermark: durableWatermark,

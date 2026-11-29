@@ -57,7 +57,8 @@ type Tree struct {
 	// must write every page changed since the previous checkpoint to the base
 	// file; the framing set above is cleared on every commit and cannot serve
 	// that purpose.
-	checkpointDirty map[uint32]struct{}
+	checkpointDirty    map[uint32]struct{}
+	checkpointDirtyGen uint64
 
 	// distinctCached caches (distinctKeys + 1), with 0 meaning invalid. Using a
 	// single atomic word allows concurrent readers holding a shared table RLock
@@ -171,6 +172,7 @@ func (t *Tree) markDirty(id uint32) {
 		t.checkpointDirty = make(map[uint32]struct{})
 	}
 	t.checkpointDirty[id] = struct{}{}
+	t.checkpointDirtyGen++
 }
 
 // DirtyPageIDs returns the IDs of pages modified since the last ClearDirty, in
@@ -195,6 +197,20 @@ func (t *Tree) CheckpointDirtyPageIDs() []uint32 {
 // been written to the base file.
 func (t *Tree) ClearCheckpointDirty() {
 	t.checkpointDirty = nil
+}
+
+// CheckpointDirtyGen returns the monotonic generation incremented whenever a
+// page enters the checkpoint-dirty set.
+func (t *Tree) CheckpointDirtyGen() uint64 {
+	return t.checkpointDirtyGen
+}
+
+// ClearCheckpointDirtyIfGen clears the checkpoint dirty set only if no tree
+// mutations incremented the generation since gen was observed.
+func (t *Tree) ClearCheckpointDirtyIfGen(gen uint64) {
+	if t.checkpointDirtyGen == gen {
+		t.checkpointDirty = nil
+	}
 }
 
 // sortedIDs returns the keys of ids in ascending order.

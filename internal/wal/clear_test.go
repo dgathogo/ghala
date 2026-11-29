@@ -133,3 +133,39 @@ func TestWriterContinueFromNeverMovesBackwards(t *testing.T) {
 		t.Fatalf("LSN after low-watermark ContinueFrom = %d, want %d", w.LSN(), lsnBefore)
 	}
 }
+
+func TestWriterClearIfAt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clearifat.wal")
+	w, err := OpenWriter(path)
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	defer w.Close()
+
+	frame := NewFrame(0, 1, 1, FrameTypePageWrite, page.PageSize)
+	lsn1, err := w.AppendFrame(frame, make([]byte, page.PageSize))
+	if err != nil {
+		t.Fatalf("AppendFrame 1: %v", err)
+	}
+	frame2 := NewFrame(0, 2, 2, FrameTypePageWrite, page.PageSize)
+	lsn2, err := w.AppendFrame(frame2, make([]byte, page.PageSize))
+	if err != nil {
+		t.Fatalf("AppendFrame 2: %v", err)
+	}
+
+	cleared, err := w.ClearIfAt(lsn1)
+	if err != nil {
+		t.Fatalf("ClearIfAt(stale): %v", err)
+	}
+	if cleared || w.Offset() == 0 {
+		t.Fatalf("ClearIfAt(stale) cleared=%v offset=%d, want false and non-zero", cleared, w.Offset())
+	}
+
+	cleared, err = w.ClearIfAt(lsn2)
+	if err != nil {
+		t.Fatalf("ClearIfAt(exact): %v", err)
+	}
+	if !cleared || w.Offset() != 0 || w.LSN() != lsn2 {
+		t.Fatalf("ClearIfAt(exact) cleared=%v offset=%d lsn=%d", cleared, w.Offset(), w.LSN())
+	}
+}

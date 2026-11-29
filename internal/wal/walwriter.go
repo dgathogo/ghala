@@ -430,6 +430,30 @@ func (w *Writer) Clear() error {
 	return nil
 }
 
+// ClearIfAt clears the WAL only when no frames have been appended past
+// expectedLSN, returning whether the clear ran. This lets an asynchronous
+// checkpoint truncate a log it fully captured without dropping newer commits.
+func (w *Writer) ClearIfAt(expectedLSN uint64) (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return false, ErrWALClosed
+	}
+	if w.lsn != expectedLSN {
+		return false, nil
+	}
+	if err := w.file.Truncate(0); err != nil {
+		return false, fmt.Errorf("clear WAL: %w", err)
+	}
+	if err := storage.SyncFile(w.file); err != nil {
+		return false, fmt.Errorf("sync cleared WAL: %w", err)
+	}
+	w.offset = 0
+	w.durable = w.lsn
+	return true, nil
+}
+
 // ContinueFrom seeds the writer's frame sequence from a known watermark and
 // returns the resulting LSN. An empty or cleared log recovers LSN 0 at open,
 // but the base file's page stamps and the checkpoint watermark are ahead of

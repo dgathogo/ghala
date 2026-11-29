@@ -25,11 +25,108 @@ func (db *Database) maybeCheckpointSweep(force bool) {
 		return
 	}
 	if ran, _ := db.checkpointer.MaybeCheckpoint(force); ran {
+		snapLSN := db.checkpointer.CheckpointLSN()
 		db.sweepOrphans()
-		if db.walWriter != nil && db.checkpointer.CheckpointLSN() == db.walWriter.LSN() {
-			_ = db.walWriter.Clear()
+		if db.walWriter != nil && db.activeTxs.Load() == 0 && db.activeBackups.Load() == 0 {
+			_, _ = db.walWriter.ClearIfAt(snapLSN)
 		}
 	}
+}
+
+// triggerPassiveCheckpoint signals the background checkpoint worker when the
+// WAL exceeds the passive flush threshold, returning immediately without blocking
+// the writer or performing disk I/O.
+func (db *Database) triggerPassiveCheckpoint() {
+	if db.checkpointer == nil || db.bgCheckpointCh == nil || db.closing.Load() {
+		return
+	}
+	if db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
+		return
+	}
+	if !db.checkpointer.ShouldCheckpoint() {
+		return
+	}
+	if db.pool != nil && db.pool.Capacity() > defaultBufferPoolFrames {
+		// An oversized working set grew the pool past its base frame budget;
+		// checkpoint synchronously so excess frames shrink back before returning.
+		db.runAsyncPassiveCheckpoint()
+		return
+	}
+	select {
+	case db.bgCheckpointCh <- struct{}{}:
+	default:
+	}
+}
+
+func (db *Database) stopBackgroundCheckpointer() {
+	db.closing.Store(true)
+	if db.bgCheckpointStop == nil {
+		return
+	}
+	db.bgCheckpointOnce.Do(func() {
+		close(db.bgCheckpointStop)
+	})
+	<-db.bgCheckpointDone
+}
+
+func (db *Database) backgroundCheckpointLoop() {
+	defer close(db.bgCheckpointDone)
+	for {
+		select {
+		case <-db.bgCheckpointStop:
+			return
+		case <-db.bgCheckpointCh:
+			if db.closing.Load() {
+				return
+			}
+			db.runAsyncPassiveCheckpoint()
+		}
+	}
+}
+
+func (db *Database) acquireCheckpointSnap() (func(), bool) {
+	if db.closing.Load() || db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
+		return nil, false
+	}
+	release := db.gate.acquireRead()
+	if db.closing.Load() || db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
+func (db *Database) runAsyncPassiveCheckpoint() {
+	if db.checkpointer == nil || db.closing.Load() {
+		return
+	}
+	ran, snapLSN, _ := db.checkpointer.SnapshotAndFlush(false, db.acquireCheckpointSnap)
+	if !ran {
+		return
+	}
+	if db.activeBackups.Load() == 0 && !db.closing.Load() {
+		db.sweepOrphans()
+	}
+	if db.walWriter != nil && db.activeTxs.Load() == 0 && db.activeBackups.Load() == 0 && !db.closing.Load() {
+		_, _ = db.walWriter.ClearIfAt(snapLSN)
+	}
+}
+
+func (db *Database) runForcedCheckpoint() error {
+	if db.IsClosed() {
+		return ErrDatabaseClosed
+	}
+	if db.checkpointer == nil {
+		return db.forcedCheckpoint()
+	}
+	ran, _, err := db.checkpointer.SnapshotAndFlush(true, db.acquireCheckpointSnap)
+	if err != nil {
+		return err
+	}
+	if ran && db.activeBackups.Load() == 0 && !db.closing.Load() {
+		db.sweepOrphans()
+	}
+	return nil
 }
 
 // forcedCheckpoint runs a threshold-bypassing checkpoint with orphan

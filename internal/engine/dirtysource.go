@@ -2,9 +2,11 @@ package engine
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/buffer"
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
@@ -17,9 +19,11 @@ import (
 // instead made each checkpoint rewrite the whole database, so a small write
 // that happened to land near a checkpoint paid for the entire file.
 type engineDirtySource struct {
-	cat      *catalog.Catalog
-	provider *sharedTableProvider
-	pool     *buffer.Pool
+	cat           *catalog.Catalog
+	provider      *sharedTableProvider
+	pool          *buffer.Pool
+	activeBackups *atomic.Int32
+	activeTxs     *atomic.Int64
 
 	// Per-checkpoint caches built in DirtyPages and cleared in Clear/ClearUpTo
 	// so PageImage serves each dirty page in O(1) instead of rescanning all
@@ -27,9 +31,16 @@ type engineDirtySource struct {
 	catSnap   map[uint32]*page.SlottedPage
 	heapOwner map[page.ID]*table.Table
 	idxOwner  map[page.ID]*table.Table
+	treeGens  map[*index.Tree]uint64
 }
 
 func (s *engineDirtySource) RequiresWALRetention() bool {
+	if s.activeBackups != nil && s.activeBackups.Load() > 0 {
+		return true
+	}
+	if s.activeTxs != nil && s.activeTxs.Load() > 0 {
+		return true
+	}
 	return false
 }
 
@@ -40,6 +51,7 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 	s.catSnap, _ = s.cat.SerializePages()
 	s.heapOwner = make(map[page.ID]*table.Table)
 	s.idxOwner = make(map[page.ID]*table.Table)
+	s.treeGens = make(map[*index.Tree]uint64)
 
 	// The catalog is five root pages plus any chained continuation pages.
 	pages := make([]page.ID, 0, len(s.catSnap))
@@ -59,6 +71,7 @@ func (s *engineDirtySource) DirtyPages() []page.ID {
 			}
 			for _, idx := range tbl.Indexes() {
 				if tree := tbl.IndexTree(idx.Name); tree != nil {
+					s.treeGens[tree] = tree.CheckpointDirtyGen()
 					for _, pid := range tree.CheckpointDirtyPageIDs() {
 						id := page.ID(pid)
 						pages = append(pages, id)
@@ -163,6 +176,8 @@ func (s *engineDirtySource) clearIndexDirty() {
 	s.catSnap = nil
 	s.heapOwner = nil
 	s.idxOwner = nil
+	gens := s.treeGens
+	s.treeGens = nil
 	if s.provider != nil {
 		s.provider.mu.RLock()
 		defer s.provider.mu.RUnlock()
@@ -170,7 +185,11 @@ func (s *engineDirtySource) clearIndexDirty() {
 			tbl.WriteLock()
 			for _, idx := range tbl.Indexes() {
 				if tree := tbl.IndexTree(idx.Name); tree != nil {
-					tree.ClearCheckpointDirty()
+					if gens == nil {
+						tree.ClearCheckpointDirty()
+					} else if gen, ok := gens[tree]; ok {
+						tree.ClearCheckpointDirtyIfGen(gen)
+					}
 				}
 			}
 			tbl.WriteUnlock()

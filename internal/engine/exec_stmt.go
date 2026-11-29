@@ -482,7 +482,6 @@ func (db *Database) executeSingleStmt(
 		// applied), so discarding it is the whole rollback.
 
 		if currentTx != nil {
-			db.maybeCheckpointSweep(false)
 			return res, nil // applied by the transaction's Commit
 		}
 
@@ -543,17 +542,13 @@ func (db *Database) executeSingleStmt(
 			return 0, err
 		}
 
-		// Checkpoint while the writer lock is still held: the checkpoint reads
-		// page images and must not race a concurrent apply.
-		db.maybeCheckpointSweep(false)
-
-		// Release the writer lock before the barrier so concurrent commits can
-		// batch it: the commit mark is written, so the statement's outcome is
-		// decided and only its durability is pending.
+		// Release the writer lock before the barrier and checkpoint trigger so
+		// concurrent commits batch cleanly without stalling on checkpoint I/O.
 		if releaseWriter != nil {
 			releaseWriter()
 			releaseWriter = nil
 		}
+		db.triggerPassiveCheckpoint()
 		if framed && db.commitBarrierEnabled() {
 			if derr := db.commitGroup.waitDurable(db.walWriter, markLSN); derr != nil {
 				return 0, derr
@@ -564,15 +559,7 @@ func (db *Database) executeSingleStmt(
 	case *prql.AdminStmt:
 		switch s.Kind {
 		case "checkpoint":
-			// Hold the shared reader gate across checkpoint (lock order:
-			// gate -> db.mu) so it never overlaps an in-flight apply/commit/
-			// revert burst, while still allowing non-blocking rejection when a
-			// transaction is merely staging.
-			releaseGate := db.gate.acquireRead()
-			defer releaseGate()
-			db.mu.Lock()
-			defer db.mu.Unlock()
-			return 0, db.forcedCheckpoint()
+			return 0, db.runForcedCheckpoint()
 
 		case "backup":
 			// A backup checkpoints and copies the base file, so it must run in

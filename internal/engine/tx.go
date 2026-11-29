@@ -341,17 +341,10 @@ func (tx *Tx) Commit() error {
 	tx.db.activeTxs.Add(-1)
 	tx.db.metrics.DecActiveTx()
 
-	// Checkpoint while the writer lock is still held: the checkpoint reads page
-	// images and must not race a concurrent apply. This is also what lets a
-	// workload of explicit transactions advance the WAL past the passive
-	// threshold and, under deferred durability, flush the log so the pool can
-	// evict committed pages.
-	tx.db.maybeCheckpointSweep(false)
-
-	// Release the writer lock before the barrier so concurrent commits can
-	// batch it: the commit mark is written, so the transaction's outcome is
-	// decided and only its durability is pending.
+	// Release the writer lock before notifying the background checkpointer or
+	// waiting on the WAL barrier so commits never stall on checkpoint I/O.
 	tx.releaseWriterLocked()
+	tx.db.triggerPassiveCheckpoint()
 
 	if framed && tx.db.commitBarrierEnabled() {
 		if err := tx.db.commitGroup.waitDurable(tx.db.walWriter, markLSN); err != nil {

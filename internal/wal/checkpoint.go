@@ -3,6 +3,7 @@ package wal
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
@@ -57,15 +58,17 @@ type ReaderRetentionSource interface {
 //     process dies mid-checkpoint, recovery still replays frames with
 //     LSN > disk Page LSN (pages) or LSN > Header0.CheckpointLSN.
 type Checkpointer struct {
-	mu         sync.Mutex
-	io         storage.IO
-	w          *Writer
-	dirty      DirtyPageSource
-	retention  ReaderRetentionSource
-	header     *storage.Header0
-	checkpoint uint64 // in-memory mirror of Header0.CheckpointLSN
-	lastLSN    uint64 // last WAL LSN observed
-	closed     bool
+	mu               sync.Mutex
+	io               storage.IO
+	w                *Writer
+	dirty            DirtyPageSource
+	retention        ReaderRetentionSource
+	headerMu         *sync.Mutex
+	header           *storage.Header0
+	checkpoint       uint64 // in-memory mirror of Header0.CheckpointLSN
+	checkpointAtomic atomic.Uint64
+	lastLSN          uint64 // last WAL LSN observed
+	closed           bool
 }
 
 // NewCheckpointer creates a passive checkpoint trigger bound to a WAL writer, main-file
@@ -85,14 +88,43 @@ func NewCheckpointer(w *Writer, io storage.IO, dirty DirtyPageSource, header *st
 		return nil, ErrNilDirtySource
 	}
 
-	return &Checkpointer{
+	cp := &Checkpointer{
 		io:         io,
 		w:          w,
 		dirty:      dirty,
 		header:     header,
 		checkpoint: header.CheckpointLSN,
 		lastLSN:    w.LSN(),
-	}, nil
+	}
+	cp.checkpointAtomic.Store(header.CheckpointLSN)
+	return cp, nil
+}
+
+// SetHeaderLock installs the mutex synchronizing reads and writes of header.
+func (c *Checkpointer) SetHeaderLock(mu *sync.Mutex) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.headerMu = mu
+}
+
+func (c *Checkpointer) copyHeader() storage.Header0 {
+	if c.headerMu != nil {
+		c.headerMu.Lock()
+		h := *c.header
+		c.headerMu.Unlock()
+		return h
+	}
+	return *c.header
+}
+
+func (c *Checkpointer) updateHeaderCheckpoint(lsn uint64) {
+	if c.headerMu != nil {
+		c.headerMu.Lock()
+		c.header.CheckpointLSN = lsn
+		c.headerMu.Unlock()
+		return
+	}
+	c.header.CheckpointLSN = lsn
 }
 
 // SetRetentionSource associates a ReaderRetentionSource with the checkpointer.
@@ -118,11 +150,112 @@ func (c *Checkpointer) frameDeltaLocked() uint64 {
 	return lsn - c.checkpoint
 }
 
-// ShouldCheckpoint reports whether the passive threshold has been reached.
+// ShouldCheckpoint reports whether the passive threshold has been reached
+// without contending with an in-flight checkpoint's disk I/O.
 func (c *Checkpointer) ShouldCheckpoint() bool {
+	lsn := c.w.LSN()
+	cp := c.checkpointAtomic.Load()
+	return lsn > cp && lsn-cp >= PassiveFlushThreshold
+}
+
+// SnapshotAndFlush captures dirty page images during the brief acquireSnap
+// window (with zero disk I/O inside it), then syncs the WAL, writes and syncs
+// the captured images and header outside the snapshot lock.
+func (c *Checkpointer) SnapshotAndFlush(
+	force bool,
+	acquireSnap func() (release func(), ok bool),
+) (bool, uint64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.frameDeltaLocked() >= PassiveFlushThreshold
+
+	if c.closed {
+		return false, 0, ErrCheckpointerClosed
+	}
+	if c.retention != nil && c.retention.RequiresWALRetention() {
+		return false, 0, nil
+	}
+	if !force && c.frameDeltaLocked() < PassiveFlushThreshold {
+		return false, 0, nil
+	}
+	release, ok := acquireSnap()
+	if !ok {
+		return false, 0, nil
+	}
+
+	snapLSN := c.w.LSN()
+	ids := c.dirty.DirtyPages()
+	type snapPage struct {
+		id  page.ID
+		buf *page.Buffer
+	}
+	snaps := make([]snapPage, 0, len(ids))
+	for _, id := range ids {
+		buf := page.GetBuffer()
+		if !c.dirty.PageImage(id, buf[:]) {
+			page.PutBuffer(buf)
+			continue
+		}
+		snaps = append(snaps, snapPage{id: id, buf: buf})
+	}
+	nextHeader := c.copyHeader()
+	release()
+
+	defer func() {
+		for _, s := range snaps {
+			page.PutBuffer(s.buf)
+		}
+	}()
+
+	if c.retention != nil && c.retention.RequiresWALRetention() {
+		return false, 0, nil
+	}
+	if c.w.DurableLSN() < snapLSN {
+		if err := c.w.Sync(); err != nil {
+			return false, 0, err
+		}
+	}
+
+	flushedIDs := make([]page.ID, 0, len(snaps))
+	for _, s := range snaps {
+		image := s.buf[:]
+		if sp, wrapErr := page.WrapSlottedPage(image); wrapErr == nil {
+			if sp.PageLSN() > snapLSN {
+				continue
+			}
+			sp.StampChecksum()
+		}
+		if err := c.io.WritePage(s.id, image); err != nil {
+			return false, 0, err
+		}
+		flushedIDs = append(flushedIDs, s.id)
+	}
+	if err := c.io.Sync(); err != nil {
+		return false, 0, err
+	}
+
+	nextHeader.CheckpointLSN = snapLSN
+	headerBuf := make([]byte, page.PageSize)
+	if err := nextHeader.Encode(headerBuf); err != nil {
+		return false, 0, err
+	}
+	if err := c.io.WritePage(0, headerBuf); err != nil {
+		return false, 0, err
+	}
+	if err := c.io.Sync(); err != nil {
+		return false, 0, err
+	}
+
+	c.updateHeaderCheckpoint(snapLSN)
+	c.checkpoint = snapLSN
+	c.checkpointAtomic.Store(snapLSN)
+	if aware, ok := c.dirty.(interface {
+		ClearUpTo([]page.ID, uint64)
+	}); ok {
+		aware.ClearUpTo(flushedIDs, snapLSN)
+	} else {
+		c.dirty.Clear(flushedIDs)
+	}
+	return true, snapLSN, nil
 }
 
 // MaybeCheckpoint runs a passive checkpoint if the 1,000-frame threshold has been reached.
@@ -200,7 +333,7 @@ func (c *Checkpointer) checkpointLocked() error {
 
 	// Persist the advanced checkpoint LSN on Page 0 and fsync before updating
 	// in-memory state or clearing the dirty set.
-	nextHeader := *c.header
+	nextHeader := c.copyHeader()
 	nextHeader.CheckpointLSN = newCheckpointLSN
 	headerBuf := make([]byte, page.PageSize)
 	if err := nextHeader.Encode(headerBuf); err != nil {
@@ -213,8 +346,9 @@ func (c *Checkpointer) checkpointLocked() error {
 		return err
 	}
 
-	c.header.CheckpointLSN = newCheckpointLSN
+	c.updateHeaderCheckpoint(newCheckpointLSN)
 	c.checkpoint = newCheckpointLSN
+	c.checkpointAtomic.Store(newCheckpointLSN)
 	if aware, ok := c.dirty.(interface {
 		ClearUpTo([]page.ID, uint64)
 	}); ok {

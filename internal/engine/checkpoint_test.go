@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"path/filepath"
+	"sync"
+	"testing"
+)
 
 // Contract tests for the forced-checkpoint entry points:
 //
@@ -98,5 +102,80 @@ func TestDirtySourceRequiresWALRetention(t *testing.T) {
 	s := &engineDirtySource{cat: nil, provider: nil}
 	if s.RequiresWALRetention() {
 		t.Fatal("retention required unexpectedly")
+	}
+}
+
+func TestAsyncPassiveCheckpointConcurrentWrites(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "async_cp.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `create table items { id = int primary_key, v = int not_null }`); err != nil {
+		_ = db.Close()
+		t.Fatalf("create table: %v", err)
+	}
+
+	const workers = 4
+	const perWorker = 400
+	var writersWG sync.WaitGroup
+	var readerWG sync.WaitGroup
+
+	stopReads := make(chan struct{})
+	readerWG.Go(func() {
+		for {
+			select {
+			case <-stopReads:
+				return
+			default:
+				rows, err := db.Query(ctx, `from items | aggregate { n = count }`)
+				if err == nil {
+					_ = rows.Close()
+				}
+			}
+		}
+	})
+
+	writersWG.Add(workers)
+	for w := range workers {
+		go func(worker int) {
+			defer writersWG.Done()
+			for i := range perWorker {
+				id := int64(worker*perWorker + i + 1)
+				if _, err := db.Exec(ctx, `insert items [ { id = $1, v = $2 } ]`, id, id*10); err != nil {
+					t.Errorf("insert %d: %v", id, err)
+					return
+				}
+			}
+		}(w)
+	}
+	writersWG.Wait()
+	close(stopReads)
+	readerWG.Wait()
+
+	if db.checkpointer.CheckpointLSN() == 0 {
+		// Wait briefly for the background worker to finish flushing if triggered near end.
+		db.stopBackgroundCheckpointer()
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	tbl, err := reopened.provider.GetPhysical("items")
+	if err != nil {
+		t.Fatalf("GetPhysical: %v", err)
+	}
+	if got := tbl.RowCount(); got != workers*perWorker {
+		t.Fatalf("reopened RowCount = %d, want %d", got, workers*perWorker)
 	}
 }
