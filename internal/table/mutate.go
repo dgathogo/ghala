@@ -520,9 +520,14 @@ func encodeInsertPayloads(meta []ColumnMeta, rows [][]any) ([][]byte, error) {
 	}
 
 	canFast := len(meta) > 0
+	var stackTypes [16]encoding.TypeID
 	var colTypes []encoding.TypeID
 	if canFast {
-		colTypes = make([]encoding.TypeID, len(meta))
+		if len(meta) <= len(stackTypes) {
+			colTypes = stackTypes[:len(meta)]
+		} else {
+			colTypes = make([]encoding.TypeID, len(meta))
+		}
 		for i, cm := range meta {
 			if cm.TypeID == 0 || len(cm.CompositeFields) > 0 {
 				canFast = false
@@ -538,12 +543,16 @@ func encodeInsertPayloads(meta []ColumnMeta, rows [][]any) ([][]byte, error) {
 		fallback    []byte
 	}
 	spans := make([]payloadSpan, len(rows))
-	slab := make([]byte, 0, len(rows)*64)
+	var slab []byte
 	var buf [page.PageSize]byte
 	for i, r := range rows {
 		if canFast && len(r) == len(colTypes) && !rowNeedsConvert(meta, r) {
 			n, err := encoding.EncodeRow(buf[:], rowSchema, r, nil)
 			if err == nil {
+				if slab == nil {
+					estPerRow := max(64, n+16)
+					slab = make([]byte, 0, len(rows)*estPerRow)
+				}
 				off := len(slab)
 				slab = append(slab, buf[:n]...)
 				spans[i] = payloadSpan{off: off, length: n}

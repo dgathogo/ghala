@@ -44,6 +44,26 @@ func validateAndConvertValueInternal(meta table.ColumnMeta, val any, isUpdate bo
 		return val, nil
 	}
 
+	// Fast path for non-null native values already matching a base scalar type.
+	switch targetType {
+	case encoding.TypeInt:
+		if _, ok := val.(int64); ok {
+			return val, nil
+		}
+	case encoding.TypeVarchar:
+		if _, ok := val.(string); ok {
+			return val, nil
+		}
+	case encoding.TypeDouble:
+		if _, ok := val.(float64); ok {
+			return val, nil
+		}
+	case encoding.TypeBoolean:
+		if _, ok := val.(bool); ok {
+			return val, nil
+		}
+	}
+
 	// 3. Composite types
 	if len(meta.CompositeFields) > 0 {
 		switch v := val.(type) {

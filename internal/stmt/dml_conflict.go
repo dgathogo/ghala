@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -137,15 +139,24 @@ type primaryKeyLookup interface {
 // keys are tracked as rows are staged, so a bulk insert is O(rows) rather than
 // O(rows²).
 type pkIndex struct {
-	view       table.View
-	schema     []string
-	cols       []int
-	lookup     primaryKeyLookup      // merged-state index (workspace view)
-	committed  map[string]page.RowID // fallback: committed keys by scan
-	batch      map[string]int        // key -> index in the staged batch
-	trackBatch bool
-	lastKey    string
-	hasLastKey bool
+	view          table.View
+	schema        []string
+	cols          []int
+	singleIntCol  int // >= 0 when single TypeInt PK column, else -1
+	lookup        primaryKeyLookup
+	pkTreeMeta    table.IndexMeta
+	pkTree        *index.Tree
+	keyBuf        []byte
+	idBuf         []page.RowID
+	committed     map[string]page.RowID // fallback: committed keys by scan
+	committedInt  map[int64]page.RowID
+	batch         map[string]int // key -> index in the staged batch
+	batchInt      map[int64]int
+	trackBatch    bool
+	lastKey       string
+	hasLastKey    bool
+	lastIntKey    int64
+	hasLastIntKey bool
 }
 
 // newPKIndex builds the primary-key index for a view. batchSize controls
@@ -164,26 +175,41 @@ func newPKIndex(view table.View, batchSize int) (*pkIndex, error) {
 	if len(cols) == 0 {
 		return nil, nil
 	}
-	trackBatch := batchSize > 1
-	var batch map[string]int
-	if trackBatch {
-		batch = make(map[string]int, batchSize)
+	singleIntCol := -1
+	if len(cols) == 1 && cols[0] < len(metas) && metas[cols[0]].TypeID == encoding.TypeInt {
+		singleIntCol = cols[0]
 	}
+	trackBatch := batchSize > 1
 	pk := &pkIndex{
-		view:       view,
-		schema:     schema,
-		cols:       cols,
-		batch:      batch,
-		trackBatch: trackBatch,
+		view:         view,
+		schema:       schema,
+		cols:         cols,
+		singleIntCol: singleIntCol,
+		trackBatch:   trackBatch,
+	}
+	if trackBatch {
+		if singleIntCol >= 0 {
+			pk.batchInt = make(map[int64]int, batchSize)
+		} else {
+			pk.batch = make(map[string]int, batchSize)
+		}
 	}
 	if lk, ok := view.(primaryKeyLookup); ok {
 		pk.lookup = lk
 		return pk, nil
 	}
+	if idxMeta, tree, ok := findPKTreeIndex(view, schema, metas, cols); ok {
+		pk.pkTreeMeta = idxMeta
+		pk.pkTree = tree
+	}
 	if !trackBatch {
 		return pk, nil
 	}
-	pk.committed = make(map[string]page.RowID)
+	if singleIntCol >= 0 {
+		pk.committedInt = make(map[int64]page.RowID)
+	} else {
+		pk.committed = make(map[string]page.RowID)
+	}
 	iter, err := view.Scan()
 	if err != nil {
 		return nil, err
@@ -197,9 +223,72 @@ func newPKIndex(view table.View, batchSize int) (*pkIndex, error) {
 		if rerr != nil {
 			return nil, rerr
 		}
+		if pk.committedInt != nil {
+			if k, ok := int64At(row.Values, singleIntCol); ok {
+				pk.committedInt[k] = row.RowID
+				continue
+			}
+			// Fallback to generic string map if a row value is not int64.
+			pk.committed = make(map[string]page.RowID, len(pk.committedInt)+1)
+			for ik, id := range pk.committedInt {
+				pk.committed[table.PrimaryKeyKey([]any{ik}, []int{0})] = id
+			}
+			pk.committedInt = nil
+			pk.singleIntCol = -1
+			if pk.batchInt != nil {
+				pk.batch = make(map[string]int, batchSize)
+				pk.batchInt = nil
+			}
+		}
 		pk.committed[table.PrimaryKeyKey(row.Values, cols)] = row.RowID
 	}
 	return pk, nil
+}
+
+func findPKTreeIndex(
+	view table.View,
+	schema []string,
+	metas []table.ColumnMeta,
+	pkCols []int,
+) (table.IndexMeta, *index.Tree, bool) {
+	if _, isOverlay := view.(table.IndexOverlay); isOverlay {
+		return table.IndexMeta{}, nil, false
+	}
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) != len(pkCols) || !idx.KeyUnique(metas) {
+			continue
+		}
+		tree := view.IndexTree(idx.Name)
+		if tree == nil {
+			continue
+		}
+		allMatch := true
+		for _, c := range idx.Columns {
+			matched := false
+			for _, p := range pkCols {
+				if p < len(schema) && strings.EqualFold(schema[p], c) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return idx, tree, true
+		}
+	}
+	return table.IndexMeta{}, nil, false
+}
+
+func int64At(row []any, col int) (int64, bool) {
+	if col < 0 || col >= len(row) {
+		return 0, false
+	}
+	v, ok := row[col].(int64)
+	return v, ok
 }
 
 // find reports the first primary-key collision for row, or nil. A composite key
@@ -209,6 +298,7 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 		return nil, nil
 	}
 	pk.hasLastKey = false
+	pk.hasLastIntKey = false
 	var key string
 	switch {
 	case pk.lookup != nil:
@@ -217,6 +307,23 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 			return nil, err
 		}
 		if ok {
+			name, val := describeKey(pk.schema, row, pk.cols)
+			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+		}
+	case pk.committedInt != nil:
+		if ik, ok := int64At(row, pk.singleIntCol); ok {
+			pk.lastIntKey = ik
+			pk.hasLastIntKey = true
+			if id, found := pk.committedInt[ik]; found {
+				name, val := describeKey(pk.schema, row, pk.cols)
+				return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
+			}
+			break
+		}
+		key = table.PrimaryKeyKey(row, pk.cols)
+		pk.lastKey = key
+		pk.hasLastKey = true
+		if id, ok := pk.committed[key]; ok {
 			name, val := describeKey(pk.schema, row, pk.cols)
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
@@ -229,6 +336,22 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 			return &conflict{existingRowID: id, batchIdx: -1, name: name, val: val}, nil
 		}
 	default:
+		if pk.pkTree != nil {
+			treeKey, encOK, err := table.IndexKeyForRowInto(pk.keyBuf[:0], pk.view, nil, pk.pkTreeMeta, row)
+			if err == nil && encOK {
+				pk.keyBuf = treeKey
+				ids, lerr := pk.pkTree.LookupRangeInto(pk.idBuf[:0], treeKey, treeKey, true, true)
+				if lerr != nil {
+					return nil, lerr
+				}
+				pk.idBuf = ids
+				if len(ids) > 0 {
+					name, val := describeKey(pk.schema, row, pk.cols)
+					return &conflict{existingRowID: ids[0], batchIdx: -1, name: name, val: val}, nil
+				}
+				break
+			}
+		}
 		id, found, err := scanForKeys(pk.view, pk.cols, row)
 		if err != nil {
 			return nil, err
@@ -239,14 +362,34 @@ func (pk *pkIndex) find(row []any) (*conflict, error) {
 		}
 	}
 	if pk.trackBatch {
+		if pk.batchInt != nil {
+			ik := pk.lastIntKey
+			if !pk.hasLastIntKey {
+				var ok bool
+				ik, ok = int64At(row, pk.singleIntCol)
+				if ok {
+					pk.lastIntKey = ik
+					pk.hasLastIntKey = true
+				}
+			}
+			if pk.hasLastIntKey {
+				if j, ok := pk.batchInt[ik]; ok {
+					name, val := describeKey(pk.schema, row, pk.cols)
+					return &conflict{batchIdx: j, name: name, val: val}, nil
+				}
+				return nil, nil
+			}
+		}
 		if !pk.hasLastKey {
 			key = table.PrimaryKeyKey(row, pk.cols)
 			pk.lastKey = key
 			pk.hasLastKey = true
 		}
-		if j, ok := pk.batch[key]; ok {
-			name, val := describeKey(pk.schema, row, pk.cols)
-			return &conflict{batchIdx: j, name: name, val: val}, nil
+		if pk.batch != nil {
+			if j, ok := pk.batch[key]; ok {
+				name, val := describeKey(pk.schema, row, pk.cols)
+				return &conflict{batchIdx: j, name: name, val: val}, nil
+			}
 		}
 	}
 	return nil, nil
@@ -258,12 +401,26 @@ func (pk *pkIndex) record(row []any, batchIdx int) {
 	if pk == nil || !pk.trackBatch {
 		return
 	}
+	if pk.batchInt != nil {
+		ik := pk.lastIntKey
+		if !pk.hasLastIntKey {
+			ik, pk.hasLastIntKey = int64At(row, pk.singleIntCol)
+		}
+		if pk.hasLastIntKey {
+			pk.hasLastIntKey = false
+			pk.batchInt[ik] = batchIdx
+			return
+		}
+	}
+	pk.hasLastIntKey = false
 	key := pk.lastKey
 	if !pk.hasLastKey {
 		key = table.PrimaryKeyKey(row, pk.cols)
 	}
 	pk.hasLastKey = false
-	pk.batch[key] = batchIdx
+	if pk.batch != nil {
+		pk.batch[key] = batchIdx
+	}
 }
 
 // describeKey names the primary-key columns and formats the proposed row's key

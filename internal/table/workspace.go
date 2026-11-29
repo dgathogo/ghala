@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -365,8 +366,11 @@ type tableWorkspace struct {
 	// patched committed rows, maintained incrementally. Together they answer
 	// LookupPrimaryKey in O(1) without rescanning the accumulated staged rows,
 	// which would make a transaction of N insert statements O(N²).
-	pkCommitted map[string]page.RowID
-	pkKeys      map[string]page.RowID
+	pkCommitted    map[string]page.RowID
+	pkKeys         map[string]page.RowID
+	pkSingleIntCol int
+	pkIntCommitted map[int64]page.RowID
+	pkIntKeys      map[int64]page.RowID
 	// Cached primary-key index metadata and reusable lookup scratch buffers.
 	pkIdx         IndexMeta
 	pkIdxResolved bool
@@ -408,6 +412,9 @@ func (tw *tableWorkspace) clear() {
 	tw.undoOfApply = nil
 	tw.pkCommitted = nil
 	tw.pkKeys = nil
+	tw.pkIntCommitted = nil
+	tw.pkIntKeys = nil
+	tw.pkSingleIntCol = -1
 	tw.pkColsInit = false
 	tw.autoIncColsInit = false
 	tw.pkIdxResolved = false
@@ -420,7 +427,12 @@ func (tw *tableWorkspace) clear() {
 
 func (tw *tableWorkspace) ensurePKCols() []int {
 	if !tw.pkColsInit {
-		tw.pkCols = primaryKeyCols(tw.base.ColumnMeta())
+		meta := tw.base.ColumnMeta()
+		tw.pkCols = primaryKeyCols(meta)
+		tw.pkSingleIntCol = -1
+		if len(tw.pkCols) == 1 && tw.pkCols[0] < len(meta) && meta[tw.pkCols[0]].TypeID == encoding.TypeInt {
+			tw.pkSingleIntCol = tw.pkCols[0]
+		}
 		tw.pkColsInit = true
 	}
 	return tw.pkCols
@@ -686,11 +698,8 @@ func (tw *tableWorkspace) dropKeys(row []any, self page.RowID) error {
 	if err := tw.removeUniqueKeys(row, self); err != nil {
 		return err
 	}
-	if tw.pkKeys != nil {
-		key := PrimaryKeyKey(row, tw.ensurePKCols())
-		if id, ok := tw.pkKeys[key]; ok && id == self {
-			delete(tw.pkKeys, key)
-		}
+	if tw.hasPKKeys() {
+		tw.dropStagedPK(row, self)
 	}
 	return nil
 }

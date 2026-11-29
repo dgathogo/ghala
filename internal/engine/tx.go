@@ -56,7 +56,8 @@ type Tx struct {
 	// ws stages the transaction's uncommitted row changes. Statements stage
 	// into it; Commit applies it to the committed tables under the reader
 	// gate, and Rollback discards it.
-	ws *table.Workspace
+	ws         *table.Workspace
+	stagedProv table.Provider
 
 	onRollback    []func()
 	onCommit      []func()
@@ -139,6 +140,9 @@ func (tx *Tx) RollbackTo(name string) error {
 // transaction's staged state: the writer's statements and queries read and
 // write through it, while every other reader sees committed state only.
 func (tx *Tx) stagedProvider() table.Provider {
+	if tx.stagedProv != nil {
+		return tx.stagedProv
+	}
 	return table.StagedProvider(tx.db.provider, tx.ws)
 }
 
@@ -526,12 +530,14 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 // writer-serialization mutex (BeginTx and the admin begin statement acquire
 // it); the transaction records ownership and releases it at Commit/Rollback.
 func (db *Database) beginTxWithID(txID uint32) *Tx {
+	ws := table.NewWorkspaceWithLimit(db.cat, db.stagedRowLimit)
 	tx := &Tx{
 		db:          db,
 		txID:        txID,
 		holdsWriter: true,
 		done:        make(chan struct{}),
-		ws:          table.NewWorkspaceWithLimit(db.cat, db.stagedRowLimit),
+		ws:          ws,
+		stagedProv:  table.StagedProvider(db.provider, ws),
 	}
 	db.activeTxs.Add(1)
 	db.metrics.IncActiveTx()

@@ -122,6 +122,66 @@ func (w *workspaceView) LookupPrimaryKey(row []any) (page.RowID, bool, error) {
 	return w.tw.lookupPrimaryKey(row)
 }
 
+func (tw *tableWorkspace) hasPKCommitted() bool {
+	return tw.pkCommitted != nil || tw.pkIntCommitted != nil
+}
+
+func (tw *tableWorkspace) hasPKKeys() bool {
+	return tw.pkKeys != nil || tw.pkIntKeys != nil
+}
+
+func (tw *tableWorkspace) singleIntKey(row []any) (int64, bool) {
+	col := tw.pkSingleIntCol
+	if col < 0 || col >= len(row) {
+		return 0, false
+	}
+	v, ok := row[col].(int64)
+	return v, ok
+}
+
+func (tw *tableWorkspace) recordStagedPK(row []any, id page.RowID) {
+	if tw.pkIntKeys != nil {
+		if k, ok := tw.singleIntKey(row); ok {
+			tw.pkIntKeys[k] = id
+			return
+		}
+	}
+	if tw.pkKeys != nil {
+		tw.pkKeys[PrimaryKeyKey(row, tw.ensurePKCols())] = id
+	}
+}
+
+func (tw *tableWorkspace) dropStagedPK(row []any, self page.RowID) {
+	if tw.pkIntKeys != nil {
+		if k, ok := tw.singleIntKey(row); ok {
+			if id, exists := tw.pkIntKeys[k]; exists && id == self {
+				delete(tw.pkIntKeys, k)
+			}
+			return
+		}
+	}
+	if tw.pkKeys != nil {
+		key := PrimaryKeyKey(row, tw.ensurePKCols())
+		if id, ok := tw.pkKeys[key]; ok && id == self {
+			delete(tw.pkKeys, key)
+		}
+	}
+}
+
+func (tw *tableWorkspace) lookupStagedPK(row []any) (page.RowID, bool) {
+	if tw.pkIntKeys != nil {
+		if k, ok := tw.singleIntKey(row); ok {
+			id, found := tw.pkIntKeys[k]
+			return id, found
+		}
+	}
+	if tw.pkKeys != nil {
+		id, found := tw.pkKeys[PrimaryKeyKey(row, tw.ensurePKCols())]
+		return id, found
+	}
+	return 0, false
+}
+
 func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) {
 	pkCols := tw.ensurePKCols()
 	if len(pkCols) == 0 {
@@ -130,7 +190,7 @@ func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) 
 	// Fast path: when pkCommitted has not been built yet (e.g. autocommit
 	// single-row inserts), probe the base table's live primary-key B+tree in
 	// O(log N) instead of scanning the entire table into pkCommitted.
-	if tw.pkCommitted == nil {
+	if !tw.hasPKCommitted() {
 		if id, found, handled, err := tw.lookupPrimaryKeyViaTree(row); err != nil || handled {
 			return id, found, err
 		}
@@ -138,15 +198,27 @@ func (tw *tableWorkspace) lookupPrimaryKey(row []any) (page.RowID, bool, error) 
 	if err := tw.ensurePKIndex(); err != nil {
 		return 0, false, err
 	}
-	key := PrimaryKeyKey(row, pkCols)
-	if id, ok := tw.pkKeys[key]; ok {
+	if id, ok := tw.lookupStagedPK(row); ok {
 		return id, true, nil
 	}
 	// A committed row the transaction patched carries its new key in pkKeys, so
 	// its stale committed key is skipped here; a hidden row is deleted.
-	if id, ok := tw.pkCommitted[key]; ok && !tw.hidden(id) {
-		if _, patched := tw.patches[id]; !patched {
-			return id, true, nil
+	if tw.pkIntCommitted != nil {
+		if k, ok := tw.singleIntKey(row); ok {
+			if id, found := tw.pkIntCommitted[k]; found && !tw.hidden(id) {
+				if _, patched := tw.patches[id]; !patched {
+					return id, true, nil
+				}
+			}
+			return 0, false, nil
+		}
+	}
+	if tw.pkCommitted != nil {
+		key := PrimaryKeyKey(row, pkCols)
+		if id, ok := tw.pkCommitted[key]; ok && !tw.hidden(id) {
+			if _, patched := tw.patches[id]; !patched {
+				return id, true, nil
+			}
 		}
 	}
 	return 0, false, nil
@@ -199,16 +271,15 @@ func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, 
 	if tree == nil {
 		return 0, false, false, nil
 	}
-	pkCols := tw.ensurePKCols()
 	// Check staged/patched rows in O(1) via pkKeys without scanning tw.base,
 	// then probe the committed PK B+tree in O(log N).
 	if len(tw.staged) > 0 || len(tw.patches) > 0 {
-		if tw.pkKeys == nil {
+		if !tw.hasPKKeys() {
 			if err := tw.rebuildPKKeys(); err != nil {
 				return 0, false, true, err
 			}
 		}
-		if id, ok := tw.pkKeys[PrimaryKeyKey(row, pkCols)]; ok {
+		if id, ok := tw.lookupStagedPK(row); ok {
 			return id, true, true, nil
 		}
 	}
@@ -241,11 +312,18 @@ func (tw *tableWorkspace) lookupPrimaryKeyViaTree(row []any) (page.RowID, bool, 
 // ensurePKIndex builds the committed primary-key index once and the staged
 // index from the current staged state.
 func (tw *tableWorkspace) ensurePKIndex() error {
-	if tw.pkCommitted != nil {
+	if tw.hasPKCommitted() {
 		return nil
 	}
 	pkCols := tw.ensurePKCols()
-	tw.pkCommitted = make(map[string]page.RowID)
+	useInt := tw.pkSingleIntCol >= 0
+	if useInt {
+		tw.pkIntCommitted = make(map[int64]page.RowID)
+		tw.pkCommitted = nil
+	} else {
+		tw.pkCommitted = make(map[string]page.RowID)
+		tw.pkIntCommitted = nil
+	}
 	iter, err := tw.base.Scan()
 	if err != nil {
 		return err
@@ -259,6 +337,20 @@ func (tw *tableWorkspace) ensurePKIndex() error {
 		if rerr != nil {
 			return rerr
 		}
+		if useInt {
+			if k, ok := tw.singleIntKey(r.Values); ok {
+				tw.pkIntCommitted[k] = r.RowID
+				continue
+			}
+			// Fallback to generic string map if a row value is not int64.
+			tw.pkCommitted = make(map[string]page.RowID, len(tw.pkIntCommitted)+1)
+			for ik, id := range tw.pkIntCommitted {
+				tw.pkCommitted[PrimaryKeyKey([]any{ik}, []int{0})] = id
+			}
+			tw.pkIntCommitted = nil
+			tw.pkSingleIntCol = -1
+			useInt = false
+		}
 		tw.pkCommitted[PrimaryKeyKey(r.Values, pkCols)] = r.RowID
 	}
 	return tw.rebuildPKKeys()
@@ -268,6 +360,16 @@ func (tw *tableWorkspace) ensurePKIndex() error {
 // their current primary-key values, rejecting duplicate primary keys.
 func (tw *tableWorkspace) rebuildPKKeys() error {
 	pkCols := tw.ensurePKCols()
+	if tw.pkSingleIntCol >= 0 {
+		if err := tw.rebuildPKKeysInt(); err == nil {
+			tw.pkKeys = nil
+			return nil
+		} else if errors.Is(err, ErrConstraintViolation) {
+			return err
+		}
+		tw.pkIntKeys = nil
+	}
+	tw.pkIntKeys = nil
 	tw.pkKeys = make(map[string]page.RowID)
 	for _, s := range tw.staged {
 		if s.dead {
@@ -296,19 +398,63 @@ func (tw *tableWorkspace) rebuildPKKeys() error {
 	return nil
 }
 
+var errNonIntPKKey = errors.New("non-int64 pk key")
+
+func (tw *tableWorkspace) rebuildPKKeysInt() error {
+	tw.pkIntKeys = make(map[int64]page.RowID, len(tw.staged)+len(tw.patches))
+	for _, s := range tw.staged {
+		if s.dead {
+			continue
+		}
+		k, ok := tw.singleIntKey(s.vals)
+		if !ok {
+			return errNonIntPKKey
+		}
+		if existing, dup := tw.pkIntKeys[k]; dup && existing != s.rowID {
+			return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+		}
+		tw.pkIntKeys[k] = s.rowID
+	}
+	for id := range tw.patches {
+		if tw.hidden(id) {
+			continue
+		}
+		cur, err := tw.currentRow(id)
+		if err != nil {
+			return err
+		}
+		k, ok := tw.singleIntKey(cur)
+		if !ok {
+			return errNonIntPKKey
+		}
+		if existing, dup := tw.pkIntKeys[k]; dup && existing != id {
+			return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+		}
+		tw.pkIntKeys[k] = id
+	}
+	return nil
+}
+
 // validatePrimaryKeyUniqueness checks that no live staged or patched row shares
 // a primary key with another live row (staged, patched, or unpatched committed).
 func (tw *tableWorkspace) validatePrimaryKeyUniqueness() error {
 	if len(tw.ensurePKCols()) == 0 {
 		return nil
 	}
-	alreadyIndexed := tw.pkCommitted != nil
+	alreadyIndexed := tw.hasPKCommitted()
 	if err := tw.ensurePKIndex(); err != nil {
 		return err
 	}
 	if alreadyIndexed {
 		if err := tw.rebuildPKKeys(); err != nil {
 			return err
+		}
+	}
+	for k, id := range tw.pkIntKeys {
+		if committedID, ok := tw.pkIntCommitted[k]; ok && committedID != id && !tw.hidden(committedID) {
+			if _, patched := tw.patches[committedID]; !patched {
+				return fmt.Errorf("%w: duplicate primary key", ErrConstraintViolation)
+			}
 		}
 	}
 	for k, id := range tw.pkKeys {

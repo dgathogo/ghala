@@ -20,7 +20,7 @@ func (tw *tableWorkspace) rebuildDerivedState() error {
 	if err := tw.rebuildAutoIncrement(); err != nil {
 		return err
 	}
-	if tw.pkKeys != nil || tw.pkCommitted != nil {
+	if tw.hasPKKeys() || tw.hasPKCommitted() {
 		return tw.rebuildPKKeys()
 	}
 	return nil
@@ -321,8 +321,8 @@ func (ws *Workspace) stageInsert(tw *tableWorkspace, vals []any) (page.RowID, er
 			}
 		}
 	}
-	if tw.pkKeys != nil {
-		tw.pkKeys[PrimaryKeyKey(vals, tw.ensurePKCols())] = id
+	if tw.hasPKKeys() {
+		tw.recordStagedPK(vals, id)
 	}
 	tw.noteAutoIncrement(vals)
 	return id, nil
@@ -359,7 +359,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 
 	// Fast path for a single-cell committed update when no unique indexes,
 	// auto-increment tracking, or primary-key indexes need maintenance.
-	if len(cells) == 1 && !hasUnique && !hasAutoInc && tw.pkKeys == nil &&
+	if len(cells) == 1 && !hasUnique && !hasAutoInc && !tw.hasPKKeys() &&
 		!slices.Contains(pkCols, cells[0].ColIdx) {
 		cu := cells[0]
 		if cu.RowID.Flags() != 0 {
@@ -453,7 +453,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 	// committed tree, and refresh the primary-key index.
 	needUnique := hasUnique && uniqueTouched
 	needAutoInc := hasAutoInc && autoIncTouched
-	needPK := tw.pkKeys != nil && !pkTouched
+	needPK := tw.hasPKKeys() && !pkTouched
 	if needUnique || needAutoInc || needPK {
 		for _, g := range groups {
 			rowID := g.rowID
@@ -479,7 +479,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 				tw.noteAutoIncrement(row)
 			}
 			if needPK {
-				tw.pkKeys[PrimaryKeyKey(row, pkCols)] = rowID
+				tw.recordStagedPK(row, rowID)
 			}
 		}
 	}
@@ -496,7 +496,7 @@ func (ws *Workspace) stageUpdate(tw *tableWorkspace, cells []CellUpdate) error {
 // rebuilding the indexes from every staged and patched row each statement.
 func (ws *Workspace) stageDelete(tw *tableWorkspace, rowIDs []page.RowID) error {
 	tw.invalidateOverlay()
-	needKeyDrop := len(tw.uniqueKeys) > 0 || tw.pkKeys != nil
+	needKeyDrop := len(tw.uniqueKeys) > 0 || tw.hasPKKeys()
 	for _, id := range rowIDs {
 		if id.Flags() != 0 {
 			s, ok := tw.tentative[id]
