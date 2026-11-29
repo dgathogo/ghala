@@ -354,14 +354,113 @@ func (op *IndexScanOperator) indexProbe() (meta table.IndexMeta, servable, prefi
 	return table.IndexMeta{}, false, false
 }
 
+// keyCoveredPlan holds the precomputed projection mapping for an index scan
+// that can decode projected columns directly from B+Tree leaf keys without
+// touching base heap pages.
+type keyCoveredPlan struct {
+	active      bool
+	composite   bool
+	schemaWidth int
+	indexMetas  []index.KeyMeta
+	coveredCols []int
+	coveredComp []int
+	vals        []any
+	compScratch []any
+	keyScratch  []byte
+}
+
+func (p *keyCoveredPlan) reset() {
+	p.active = false
+	p.composite = false
+	p.coveredCols = p.coveredCols[:0]
+	p.coveredComp = p.coveredComp[:0]
+	p.indexMetas = p.indexMetas[:0]
+}
+
+func (p *keyCoveredPlan) release() {
+	p.reset()
+	p.vals = nil
+	p.compScratch = nil
+	p.keyScratch = nil
+	p.coveredCols = nil
+	p.coveredComp = nil
+	p.indexMetas = nil
+}
+
+// resolve configures p when every projected column in project belongs to
+// idxMeta and preserves its exact value in its index key encoding.
+func (p *keyCoveredPlan) resolve(tbl table.View, idxMeta table.IndexMeta, project []bool) {
+	p.reset()
+	if _, isOverlay := tbl.(table.IndexOverlay); isOverlay {
+		return
+	}
+	schema := tbl.Schema()
+	meta := tbl.ColumnMeta()
+	p.schemaWidth = len(schema)
+	if project == nil || len(project) != len(schema) {
+		return
+	}
+	for i, selected := range project {
+		if selected && indexOfColumn(idxMeta.Columns, schema[i]) < 0 {
+			return
+		}
+	}
+	for comp, name := range idxMeta.Columns {
+		pos := indexOfColumn(schema, name)
+		if pos < 0 || pos >= len(meta) {
+			return
+		}
+		p.indexMetas = append(p.indexMetas, meta[pos].KeyMeta())
+		if project[pos] {
+			p.coveredCols = append(p.coveredCols, pos)
+			p.coveredComp = append(p.coveredComp, comp)
+		}
+	}
+	if len(p.coveredCols) == 0 {
+		return
+	}
+	for _, col := range p.coveredCols {
+		if !keyCoveredValueSafeType(meta[col].TypeID) {
+			return
+		}
+	}
+	p.composite = len(idxMeta.Columns) > 1
+	p.active = true
+}
+
+func (p *keyCoveredPlan) decode(key []byte) ([]any, error) {
+	if cap(p.vals) < p.schemaWidth {
+		p.vals = make([]any, p.schemaWidth)
+	}
+	vals := p.vals[:p.schemaWidth]
+	clear(vals)
+	if p.composite {
+		comps, scratch, err := index.DecodeCompositeComponentsInto(
+			p.compScratch, p.indexMetas, key, p.keyScratch,
+		)
+		if err != nil {
+			return nil, err
+		}
+		p.compScratch = comps
+		p.keyScratch = scratch
+		for j, col := range p.coveredCols {
+			vals[col] = comps[p.coveredComp[j]]
+		}
+		return vals, nil
+	}
+	v, err := index.DecodeIndexKey(p.indexMetas[0], key)
+	if err != nil {
+		return nil, err
+	}
+	for _, col := range p.coveredCols {
+		vals[col] = v
+	}
+	return vals, nil
+}
+
 // resolveKeyCovered sets keyCovered and fills the covered-column maps when the
 // scan can read a candidate's projected values from the index key instead of a
-// base row: the projection is full-width and selects only index columns whose key
-// encoding preserves the stored value, the predicate column is projected (so the
-// re-verification reads the value the key fills), the reference is not a dotted
-// path, and the view is not a workspace overlay (whose staged rows can move a
-// key). A text-prefix scan reads trigram keys, not values, so it is never
-// key-covered.
+// base row.
 func (op *IndexScanOperator) resolveKeyCovered(idxMeta table.IndexMeta) {
 	op.keyCovered = false
 	op.coveredCols = op.coveredCols[:0]
@@ -371,47 +470,22 @@ func (op *IndexScanOperator) resolveKeyCovered(idxMeta table.IndexMeta) {
 	if op.TextPrefix != nil || len(op.Ref.Path) > 0 {
 		return
 	}
-	if _, isOverlay := op.table.(table.IndexOverlay); isOverlay {
-		return
-	}
 	schema := op.table.Schema()
-	meta := op.table.ColumnMeta()
-	if op.Project == nil || len(op.Project) != len(schema) {
-		return
-	}
-	// Every projected column must be a column of the probed index.
-	for i, selected := range op.Project {
-		if selected && indexOfColumn(idxMeta.Columns, schema[i]) < 0 {
-			return
-		}
-	}
-	// The predicate column must be projected so the re-verification reads it.
 	if op.Ref.Index < 0 || op.Ref.Index >= len(op.Project) || !op.Project[op.Ref.Index] {
 		return
 	}
-	// indexProbe matched the leading index column to the reference by name;
-	// require the resolved position to agree, so the value the key fills is the
-	// value the re-verification reads.
 	if indexOfColumn(schema, idxMeta.Columns[0]) != op.Ref.Index {
 		return
 	}
-	for comp, name := range idxMeta.Columns {
-		pos := indexOfColumn(schema, name)
-		if pos < 0 || pos >= len(meta) {
-			return
-		}
-		op.indexMetas = append(op.indexMetas, meta[pos].KeyMeta())
-		if op.Project[pos] {
-			op.coveredCols = append(op.coveredCols, pos)
-			op.coveredComp = append(op.coveredComp, comp)
-		}
-	}
-	for _, col := range op.coveredCols {
-		if !keyCoveredValueSafeType(meta[col].TypeID) {
-			return
-		}
+	var plan keyCoveredPlan
+	plan.resolve(op.table, idxMeta, op.Project)
+	if !plan.active {
+		return
 	}
 	op.keyCovered = true
+	op.indexMetas = append(op.indexMetas[:0], plan.indexMetas...)
+	op.coveredCols = append(op.coveredCols[:0], plan.coveredCols...)
+	op.coveredComp = append(op.coveredComp[:0], plan.coveredComp...)
 }
 
 // mergeStagedCandidates appends a workspace overlay's staged candidates to

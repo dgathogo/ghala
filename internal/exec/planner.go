@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/prql"
 	"github.com/dgathogo/zenithdb/internal/prql/token"
 	"github.com/dgathogo/zenithdb/internal/table"
@@ -150,6 +151,51 @@ func BuildPlanWithSessions(
 			if len(t.Fields) == 0 {
 				return nil, errors.New("sort transform requires at least one field")
 			}
+			if ts, isBase := currentOp.(*TableScanOperator); isBase && ts.table != nil {
+				if idxMeta, k, desc, ok := matchIndexOrderSort(ts.table, t.Fields); ok {
+					bound, hasBound, err := lookaheadTakeBound(p.Transforms[idx+1:], params)
+					if err != nil {
+						return nil, err
+					}
+					limitVal := int64(-1)
+					if hasBound {
+						limitVal = bound
+					}
+					if k == len(t.Fields) {
+						orderScan := &IndexOrderScanOperator{
+							TableName:      ts.TableName,
+							IndexName:      idxMeta.Name,
+							Desc:           desc,
+							Limit:          limitVal,
+							WithTies:       false,
+							PrefixCols:     k,
+							TotalIndexCols: len(idxMeta.Columns),
+							SortFields:     t.Fields,
+							Params:         params,
+							Project:        ts.Project,
+							table:          ts.table,
+						}
+						applySessions(orderScan, sessions)
+						currentOp = orderScan
+						continue
+					}
+					if hasBound {
+						orderScan := &IndexOrderScanOperator{
+							TableName:      ts.TableName,
+							IndexName:      idxMeta.Name,
+							Desc:           desc,
+							Limit:          limitVal,
+							WithTies:       true,
+							PrefixCols:     k,
+							TotalIndexCols: len(idxMeta.Columns),
+							Project:        ts.Project,
+							table:          ts.table,
+						}
+						applySessions(orderScan, sessions)
+						currentOp = orderScan
+					}
+				}
+			}
 			sortOp := NewSortOperator(currentOp, t.Fields)
 			sortOp.Params = params
 			currentOp = sortOp
@@ -158,6 +204,9 @@ func BuildPlanWithSessions(
 			limit, offset, err := takeBounds(t, params)
 			if err != nil {
 				return nil, err
+			}
+			if limit >= 0 {
+				attachSortTopN(currentOp, offset+limit)
 			}
 			currentOp = NewLimitOperator(currentOp, limit, offset)
 
@@ -351,6 +400,8 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 		o.Sessions = sessions
 	case *IndexScanOperator:
 		o.Sessions = sessions
+	case *IndexOrderScanOperator:
+		o.Sessions = sessions
 	case *TextScanOperator:
 		o.Sessions = sessions
 	case *TextSearchOperator:
@@ -359,6 +410,116 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 		o.Sessions = sessions
 	case *IndexJoinOperator:
 		o.Sessions = sessions
+	}
+}
+
+// attachSortTopN walks through 1-to-1 projection layers above a SortOperator and
+// bounds it to keep only the leading topN rows.
+func attachSortTopN(op Operator, topN int64) {
+	curr := op
+	for {
+		proj, ok := curr.(*ProjectOperator)
+		if !ok {
+			break
+		}
+		curr = proj.Child
+	}
+	if so, ok := curr.(*SortOperator); ok && !so.HasTopN {
+		so.HasTopN = true
+		so.TopN = topN
+	}
+}
+
+// lookaheadTakeBound inspects transforms following a Sort, skipping 1-to-1
+// projections, and returns offset+limit if an immediate bounded Take follows.
+func lookaheadTakeBound(after []prql.Transform, params []any) (int64, bool, error) {
+	for _, tr := range after {
+		switch t := tr.(type) {
+		case *prql.Select, *prql.Derive:
+			continue
+		case *prql.Take:
+			limit, offset, err := takeBounds(t, params)
+			if err != nil {
+				return 0, false, err
+			}
+			if limit < 0 {
+				return 0, false, nil
+			}
+			return offset + limit, true, nil
+		default:
+			return 0, false, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// matchIndexOrderSort checks whether a leading non-empty prefix of sort fields
+// shares a uniform direction and matches a live non-text index whose matched
+// columns are non-null and order-preserving. Full matches are preferred over
+// partial prefixes.
+func matchIndexOrderSort(
+	view table.View,
+	fields []prql.SortField,
+) (idxMeta table.IndexMeta, prefixCols int, desc, ok bool) {
+	if len(fields) == 0 {
+		return table.IndexMeta{}, 0, false, false
+	}
+	desc = fields[0].Desc
+	colNames := make([]string, 0, len(fields))
+	for _, sf := range fields {
+		if sf.Desc != desc {
+			break
+		}
+		ref, isRef := sf.Expr.(*prql.ColumnRef)
+		if !isRef || len(ref.Path) > 0 {
+			break
+		}
+		colNames = append(colNames, ref.Name)
+	}
+	if len(colNames) == 0 {
+		return table.IndexMeta{}, 0, false, false
+	}
+
+	schema := view.Schema()
+	metas := view.ColumnMeta()
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) == 0 || view.IndexTree(idx.Name) == nil {
+			continue
+		}
+		matched := 0
+		for matched < len(colNames) && matched < len(idx.Columns) {
+			if !strings.EqualFold(idx.Columns[matched], colNames[matched]) {
+				break
+			}
+			pos := indexOfColumn(schema, idx.Columns[matched])
+			if pos < 0 || pos >= len(metas) {
+				break
+			}
+			if metas[pos].IsNullable || !indexOrderSafeType(metas[pos].TypeID) {
+				break
+			}
+			matched++
+		}
+		if matched > prefixCols || (matched == prefixCols && matched > 0 && len(idx.Columns) < len(idxMeta.Columns)) {
+			idxMeta = idx
+			prefixCols = matched
+			ok = true
+			if prefixCols == len(fields) && len(idx.Columns) == prefixCols {
+				return idxMeta, prefixCols, desc, true
+			}
+		}
+	}
+	return idxMeta, prefixCols, desc, ok
+}
+
+func indexOrderSafeType(id encoding.TypeID) bool {
+	switch id {
+	case encoding.TypeInt, encoding.TypeDouble, encoding.TypeVarchar,
+		encoding.TypeBoolean, encoding.TypeUUID,
+		encoding.TypeDate, encoding.TypeTime, encoding.TypeTimestampTZ:
+		return true
+	default:
+		return id >= encoding.FirstUserTypeID
 	}
 }
 

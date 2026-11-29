@@ -255,6 +255,144 @@ func (t *Tree) LookupRangeEntriesInto(
 	return out, nil
 }
 
+// walkLeavesOrdered traverses every leaf entry in ascending (desc=false) or
+// descending (desc=true) key order until visit returns false or all leaves are
+// exhausted.
+func (t *Tree) walkLeavesOrdered(desc bool, visit func(key []byte, rid page.RowID) bool) error {
+	nPages := len(t.pages)
+	for step := range nPages {
+		pageIdx := step
+		if desc {
+			pageIdx = nPages - 1 - step
+		}
+		p := t.pages[pageIdx].bp
+		cnt := int(p.Count())
+		for slotStep := range cnt {
+			slotIdx := slotStep
+			if desc {
+				slotIdx = cnt - 1 - slotStep
+			}
+			k, rid, err := p.GetLeaf(uint16(slotIdx))
+			if err != nil {
+				return err
+			}
+			if !visit(k, rid) {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// LookupOrderedInto collects up to limit RowIDs in ascending or descending key
+// order, appending to dst[:0]. A negative limit returns all entries; limit == 0
+// returns dst[:0] immediately.
+func (t *Tree) LookupOrderedInto(dst []page.RowID, desc bool, limit int) ([]page.RowID, error) {
+	out := dst[:0]
+	if limit == 0 {
+		return out, nil
+	}
+	if err := t.walkLeavesOrdered(desc, func(_ []byte, rid page.RowID) bool {
+		out = append(out, rid)
+		return limit < 0 || len(out) < limit
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// LookupOrderedEntriesInto collects up to limit KeyEntries in ascending or
+// descending key order, appending to dst[:0]. Keys alias the tree's page
+// buffers until the tree is next modified.
+func (t *Tree) LookupOrderedEntriesInto(dst []KeyEntry, desc bool, limit int) ([]KeyEntry, error) {
+	out := dst[:0]
+	if limit == 0 {
+		return out, nil
+	}
+	if err := t.walkLeavesOrdered(desc, func(key []byte, rid page.RowID) bool {
+		out = append(out, KeyEntry{Key: key, RowID: rid})
+		return limit < 0 || len(out) < limit
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// LookupOrderedWithTiesInto collects at least limit RowIDs in key order and,
+// once limit is reached, continues collecting trailing entries sharing the same
+// prefixCols-component key prefix so a downstream multi-key sort can break ties
+// without missing tied boundary rows.
+func (t *Tree) LookupOrderedWithTiesInto(
+	dst []page.RowID,
+	desc bool,
+	limit int,
+	prefixCols, totalCols int,
+) ([]page.RowID, error) {
+	out := dst[:0]
+	if limit == 0 {
+		return out, nil
+	}
+	var (
+		hasBound bool
+		boundBuf []byte
+	)
+	if err := t.walkLeavesOrdered(desc, func(key []byte, rid page.RowID) bool {
+		prefix := orderedKeyPrefix(key, prefixCols, totalCols)
+		if hasBound {
+			if !bytes.Equal(prefix, boundBuf) {
+				return false
+			}
+			out = append(out, rid)
+			return true
+		}
+		out = append(out, rid)
+		if limit > 0 && len(out) >= limit {
+			boundBuf = append(boundBuf[:0], prefix...)
+			hasBound = true
+		}
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// orderedKeyPrefix returns the leading prefixCols-component slice of key; when
+// the index has a single column or all columns are matched, the full key is
+// already exact.
+func orderedKeyPrefix(key []byte, prefixCols, totalCols int) []byte {
+	if prefixCols <= 0 || totalCols <= 1 || prefixCols >= totalCols {
+		return key
+	}
+	pos := 0
+	for range prefixCols {
+		if pos >= len(key) {
+			return key
+		}
+		if key[pos] == 0x00 {
+			pos++
+			continue
+		}
+		pos++ // skip 0x01 non-null presence byte
+		for pos < len(key) {
+			if key[pos] != 0x00 {
+				pos++
+				continue
+			}
+			if pos+1 < len(key) && key[pos+1] == 0xFF {
+				pos += 2
+				continue
+			}
+			if pos+1 < len(key) && key[pos+1] == 0x00 {
+				pos += 2
+				break
+			}
+			pos++
+		}
+	}
+	return key[:pos]
+}
+
 // Delete removes one entry per page matching the key. Absent keys are a
 // no-op. Rows sharing a duplicate key each hold their own entry; surgical
 // deletion of a specific duplicate is not supported — the delete path

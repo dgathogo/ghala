@@ -260,13 +260,136 @@ func (op *ProjectOperator) Schema() []string {
 }
 
 // SortOperator sorts child tuples based on one or more ordering criteria.
+// When HasTopN is true, Init keeps only the TopN leading rows via a bounded
+// max-heap instead of materializing and sorting the entire input.
 type SortOperator struct {
 	Child   Operator
 	Fields  []prql.SortField
 	Params  []any
 	MaxRows int
+	HasTopN bool
+	TopN    int64
 	tuples  []*Tuple
 	cursor  int
+}
+
+type sortHeapItem struct {
+	tuple *Tuple
+	keys  []any
+	seq   int
+}
+
+// compareSortItems orders a before b (< 0) using Fields, breaking exact key
+// ties by arrival sequence so bounded Top-N matches sort.SliceStable.
+func compareSortItems(a, b sortHeapItem, fields []prql.SortField) int {
+	for fIdx, sf := range fields {
+		cmp := CompareValues(a.keys[fIdx], b.keys[fIdx])
+		if cmp == 0 {
+			continue
+		}
+		if sf.Desc {
+			return -cmp
+		}
+		return cmp
+	}
+	if a.seq < b.seq {
+		return -1
+	}
+	if a.seq > b.seq {
+		return 1
+	}
+	return 0
+}
+
+func siftUpMax(h []sortHeapItem, i int, fields []prql.SortField) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if compareSortItems(h[i], h[p], fields) <= 0 {
+			break
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
+	}
+}
+
+func siftDownMax(h []sortHeapItem, i int, fields []prql.SortField) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		worst := left
+		if right := left + 1; right < n && compareSortItems(h[right], h[left], fields) > 0 {
+			worst = right
+		}
+		if compareSortItems(h[i], h[worst], fields) >= 0 {
+			break
+		}
+		h[i], h[worst] = h[worst], h[i]
+		i = worst
+	}
+}
+
+func (op *SortOperator) initTopN(ctx context.Context) error {
+	topN := int(op.TopN)
+	if topN <= 0 {
+		return nil
+	}
+	nf := len(op.Fields)
+	evalCtx := &EvalContext{Params: op.Params}
+	heapItems := make([]sortHeapItem, 0, min(topN, 64))
+	candKeys := make([]any, nf)
+
+	seq := 0
+	for {
+		if err := CheckContext(ctx); err != nil {
+			return err
+		}
+		tuple, err := op.Child.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		evalCtx.Tuple = tuple
+		for fIdx, sf := range op.Fields {
+			val, err := Eval(sf.Expr, evalCtx)
+			if err != nil {
+				return err
+			}
+			candKeys[fIdx] = val
+		}
+		if len(heapItems) < topN {
+			keysCopy := make([]any, nf)
+			copy(keysCopy, candKeys)
+			heapItems = append(heapItems, sortHeapItem{
+				tuple: tuple.Clone(),
+				keys:  keysCopy,
+				seq:   seq,
+			})
+			siftUpMax(heapItems, len(heapItems)-1, op.Fields)
+		} else {
+			cand := sortHeapItem{keys: candKeys, seq: seq}
+			if compareSortItems(cand, heapItems[0], op.Fields) < 0 {
+				copy(heapItems[0].keys, candKeys)
+				heapItems[0].tuple = tuple.Clone()
+				heapItems[0].seq = seq
+				siftDownMax(heapItems, 0, op.Fields)
+			}
+		}
+		seq++
+	}
+
+	sort.Slice(heapItems, func(i, j int) bool {
+		return compareSortItems(heapItems[i], heapItems[j], op.Fields) < 0
+	})
+	op.tuples = make([]*Tuple, len(heapItems))
+	for i := range heapItems {
+		op.tuples[i] = heapItems[i].tuple
+	}
+	return nil
 }
 
 // NewSortOperator creates a SortOperator wrapping child.
@@ -286,6 +409,10 @@ func (op *SortOperator) Init(ctx context.Context) error {
 	}
 	op.tuples = op.tuples[:0]
 	op.cursor = 0
+
+	if op.HasTopN {
+		return op.initTopN(ctx)
+	}
 
 	limit := op.MaxRows
 	if limit <= 0 {

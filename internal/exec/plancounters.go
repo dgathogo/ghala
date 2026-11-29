@@ -37,6 +37,11 @@ func (op *IndexScanOperator) Counters() OpCounters {
 	return OpCounters{IndexProbes: op.probes, CandidatesDecoded: op.candidatesDecoded}
 }
 
+// Counters reports the ordered index scan's probes and decoded candidates.
+func (op *IndexOrderScanOperator) Counters() OpCounters {
+	return OpCounters{IndexProbes: op.probes, CandidatesDecoded: op.candidatesDecoded}
+}
+
 // Counters reports the nested-loop join's evaluated pairs and materialized rows.
 func (op *NestedLoopJoinOperator) Counters() OpCounters {
 	return OpCounters{PairsEvaluated: op.pairsEvaluated, CombinesEvaluated: op.combines}

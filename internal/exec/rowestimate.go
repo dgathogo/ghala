@@ -42,6 +42,15 @@ func estimateRows(op Operator) (int, bool) {
 		return estimateRows(o.child)
 	case *IndexScanOperator:
 		return estimateIndexScanRows(o)
+	case *IndexOrderScanOperator:
+		if o.table == nil {
+			return 0, false
+		}
+		rows := o.table.RowCount()
+		if o.Limit >= 0 {
+			rows = min(rows, int(o.Limit))
+		}
+		return rows, true
 	case *TextScanOperator:
 		if o.table == nil {
 			return 0, false
@@ -302,6 +311,8 @@ func scanView(op Operator) table.View {
 	case *TableScanOperator:
 		return o.table
 	case *IndexScanOperator:
+		return o.table
+	case *IndexOrderScanOperator:
 		return o.table
 	default:
 		return nil

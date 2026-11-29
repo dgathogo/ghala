@@ -43,6 +43,11 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 			return
 		}
 		markJSONB(o.table.ColumnMeta(), out)
+	case *IndexOrderScanOperator:
+		if o.table == nil {
+			return
+		}
+		markJSONB(o.table.ColumnMeta(), out)
 	case *TextScanOperator:
 		if o.table == nil {
 			return

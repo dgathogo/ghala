@@ -286,6 +286,12 @@ func describeOperator(op Operator) string {
 		return fmt.Sprintf("HashAggregate (%s)", strings.Join(o.Schema(), ", "))
 	case *IndexScanOperator:
 		return fmt.Sprintf("IndexScan(%s.%s on %s)", o.TableName, o.IndexName, refName(o.Ref))
+	case *IndexOrderScanOperator:
+		dir := "ASC"
+		if o.Desc {
+			dir = "DESC"
+		}
+		return fmt.Sprintf("IndexOrderScan(%s.%s %s)", o.TableName, o.IndexName, dir)
 	case *TextScanOperator:
 		return fmt.Sprintf("TextScan(%s.%s on %s)", o.TableName, o.IndexName, refName(o.Ref))
 	case *TextSearchOperator:
@@ -361,7 +367,7 @@ func refName(ref *prql.ColumnRef) string {
 // model prices as random I/O rather than a sequential scan.
 func isIndexScanOperator(op Operator) bool {
 	switch op.(type) {
-	case *IndexScanOperator, *TextScanOperator, *TextSearchOperator:
+	case *IndexScanOperator, *IndexOrderScanOperator, *TextScanOperator, *TextSearchOperator:
 		return true
 	default:
 		return false
