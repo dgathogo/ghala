@@ -386,7 +386,7 @@ func FuzzChainedCatalog(f *testing.F) {
 	pc, _ := mem.PageCount()
 	var seedBuf bytes.Buffer
 	pageBuf := make([]byte, page.PageSize)
-	for pid := uint32(SysTablesPageID); pid < uint32(pc) && pid < 16; pid++ {
+	for pid := SysTablesPageID; pid < uint32(pc) && pid < 16; pid++ {
 		if err := mem.ReadPage(page.ID(pid), pageBuf); err == nil {
 			seedBuf.Write(pageBuf)
 		}
@@ -419,7 +419,8 @@ func FuzzChainedCatalog(f *testing.F) {
 
 		loaded, err := LoadCatalog(fio)
 		if err != nil {
-			if !sentinelCatalogErr(err) && !errors.Is(err, storage.ErrShortRead) && !errors.Is(err, page.ErrChecksumMismatch) {
+			if !sentinelCatalogErr(err) && !errors.Is(err, storage.ErrShortRead) &&
+				!errors.Is(err, page.ErrChecksumMismatch) {
 				t.Fatalf("LoadCatalog unexpected error: %v", err)
 			}
 			return

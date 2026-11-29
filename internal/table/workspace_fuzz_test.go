@@ -568,7 +568,10 @@ func FuzzTableHeapOverflow(f *testing.F) {
 				idx := int(a1) % len(order)
 				rid := order[idx]
 				newBody := makeBody(a1^a2, a2)
-				if _, _, err := tbl.UpdateRows([]CellUpdate{{RowID: rid, ColIdx: 1, NewVal: newBody}}, nil); err != nil {
+				if _, _, err := tbl.UpdateRows(
+					[]CellUpdate{{RowID: rid, ColIdx: 1, NewVal: newBody}},
+					nil,
+				); err != nil {
 					t.Fatalf("UpdateRows: %v", err)
 				}
 				model[rid][1] = newBody

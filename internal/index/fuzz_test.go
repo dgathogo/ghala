@@ -356,8 +356,24 @@ func FuzzBTreeOps(f *testing.F) {
 // and composite key + prefix-bounds ordering.
 func FuzzIndexKeyOrder(f *testing.F) {
 	f.Add(int64(-10), int64(20), math.Float64bits(-1.5), math.Float64bits(2.5), "alpha", "beta", uint8(0))
-	f.Add(int64(math.MinInt64), int64(math.MaxInt64), math.Float64bits(-0.0), math.Float64bits(0.0), "", "\x00a", uint8(3))
-	f.Add(int64(0), int64(0), math.Float64bits(math.Inf(-1)), math.Float64bits(math.Inf(1)), "a\x00b", "a\x00c", uint8(7))
+	f.Add(
+		int64(math.MinInt64),
+		int64(math.MaxInt64),
+		math.Float64bits(math.Copysign(0, -1)),
+		math.Float64bits(0.0),
+		"",
+		"\x00a",
+		uint8(3),
+	)
+	f.Add(
+		int64(0),
+		int64(0),
+		math.Float64bits(math.Inf(-1)),
+		math.Float64bits(math.Inf(1)),
+		"a\x00b",
+		"a\x00c",
+		uint8(7),
+	)
 
 	f.Fuzz(func(t *testing.T, i1, i2 int64, u1, u2 uint64, s1, s2 string, flags uint8) {
 		f1, f2 := math.Float64frombits(u1), math.Float64frombits(u2)

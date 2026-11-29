@@ -146,7 +146,7 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 		if n, ok := parsed.(json.Number); ok {
 			origTrim := strings.TrimSpace(string(data))
-			if strings.IndexByte(origTrim, '.') < 0 && strings.IndexAny(origTrim, "eE") < 0 {
+			if !strings.Contains(origTrim, ".") && !strings.ContainsAny(origTrim, "eE") {
 				if !strings.HasPrefix(origTrim, "-0") && origTrim != "-0" {
 					// Normalized integer representation matches unless original
 					// had leading '-0' edge formatting (valid int64 numbers).
