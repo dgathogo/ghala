@@ -2,20 +2,17 @@ package exec
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
-// FuzzExecPipeline drives the full parse -> plan -> execute path over hostile
-// query text against a fixed mock catalog. Contract: the pipeline yields rows,
-// an error, or EOF — never a panic. This catches type-confusion panics in Eval
-// (string == bool, arithmetic on strings) and planner edge cases that
-// example-based tests miss.
-func FuzzExecPipeline(f *testing.F) {
-	// One provider for the whole run: the scan operators keep their cursor on
-	// the operator, not the table, so the catalog stays read-only.
-	provider := newMockCatalog(f)
-
-	seeds := []string{
+func fuzzExecSeeds() []string {
+	return []string{
 		"",
 		"from users",
 		"from users | select { id, name }",
@@ -42,7 +39,27 @@ func FuzzExecPipeline(f *testing.F) {
 		"from users | select { id } | intersect (from orders | select { id = user_id })",
 		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
 	}
-	for _, s := range seeds {
+}
+
+func renderCanonicalRows(rows [][]any) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		var sb strings.Builder
+		for _, v := range r {
+			fmt.Fprintf(&sb, "%v|", v)
+		}
+		out[i] = sb.String()
+	}
+	slices.Sort(out)
+	return out
+}
+
+// FuzzExecPipeline drives the full parse -> plan -> execute path over hostile
+// query text against a fixed mock catalog, and verifies batch-seam execution
+// (AsBatch) agrees with row-by-row execution on error/EOF and emitted rows.
+func FuzzExecPipeline(f *testing.F) {
+	provider := newMockCatalog(f)
+	for _, s := range fuzzExecSeeds() {
 		f.Add(s)
 	}
 
@@ -58,15 +75,97 @@ func FuzzExecPipeline(f *testing.F) {
 			return
 		}
 
-		// Drain until EOF/error. The bound turns a runaway Next into a clean
-		// failure instead of a non-preemptible hang; the mock tables are tiny,
-		// so a legitimate result is far below it.
 		const maxRows = 10_000
+		var (
+			rowVals  [][]any
+			rowErr   error
+			hitLimit bool
+		)
+		for i := range maxRows {
+			tup, nerr := plan.Next(ctx)
+			if nerr != nil {
+				if !errors.Is(nerr, io.EOF) {
+					rowErr = nerr
+				}
+				break
+			}
+			rowVals = append(rowVals, slices.Clone(tup.Values))
+			if i == maxRows-1 {
+				hitLimit = true
+			}
+		}
+		_ = plan.Close()
+
+		if hitLimit {
+			return
+		}
+
+		plan2, err2 := resolveAndBuild(query, provider, nil, nil)
+		if err2 != nil {
+			t.Fatalf("second resolveAndBuild failed: %v", err2)
+		}
+		bo := AsBatch(plan2)
+		if ierr := bo.Init(ctx); ierr != nil {
+			_ = bo.Close()
+			if rowErr == nil {
+				t.Fatalf("batch Init failed (%v) where row-by-row succeeded", ierr)
+			}
+			return
+		}
+		var (
+			batchVals [][]any
+			batchErr  error
+		)
 		for range maxRows {
+			b, berr := bo.NextBatch(ctx)
+			if berr != nil {
+				if !errors.Is(berr, io.EOF) {
+					batchErr = berr
+				}
+				break
+			}
+			for _, r := range b.Rows {
+				batchVals = append(batchVals, slices.Clone(r))
+			}
+		}
+		_ = bo.Close()
+
+		if (rowErr == nil) != (batchErr == nil) {
+			t.Fatalf("row vs batch error mismatch for %q: row=%v batch=%v", query, rowErr, batchErr)
+		}
+		if rowErr == nil {
+			gotRow := renderCanonicalRows(rowVals)
+			gotBatch := renderCanonicalRows(batchVals)
+			if !slices.Equal(gotRow, gotBatch) {
+				t.Fatalf("row vs batch output diverged for %q:\n  row:   %v\n  batch: %v", query, gotRow, gotBatch)
+			}
+		}
+	})
+}
+
+// TestFuzzExecSeedsFast pins that every seed in FuzzExecPipeline runs quickly,
+// catching super-linear planner or executor slowdowns early.
+func TestFuzzExecSeedsFast(t *testing.T) {
+	provider := newMockCatalog(t)
+	ctx := context.Background()
+	start := time.Now()
+	for _, query := range fuzzExecSeeds() {
+		plan, err := resolveAndBuild(query, provider, nil, nil)
+		if err != nil {
+			continue
+		}
+		if err := plan.Init(ctx); err != nil {
+			_ = plan.Close()
+			continue
+		}
+		for range 1000 {
 			if _, err := plan.Next(ctx); err != nil {
 				break
 			}
 		}
 		_ = plan.Close()
-	})
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("FuzzExecPipeline seeds took %v, want < 2s", elapsed)
+	}
 }
