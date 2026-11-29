@@ -775,23 +775,58 @@ func collectRefs(e prql.Expr, visit func(int)) {
 	}
 }
 
-// rowCountOperator returns a RowCountOperator when the aggregate is an ungrouped
-// count of every row over a bare table scan: the count is the view's live-row
-// count, so the scan need not materialize a row. It reports false for any other
-// aggregate, leaving the hash aggregate to run.
+// rowCountOperator returns a RowCountOperator or JoinCountOperator when an
+// ungrouped aggregate computes pure row counts (`count` / `count this` /
+// `count_distinct` on unique non-null columns for tables, or `count` / `count
+// this` over an IndexJoinOperator / cross NestedLoopJoinOperator).
 func rowCountOperator(child Operator, assigns []prql.Assignment) (Operator, bool) {
-	scan, ok := child.(*TableScanOperator)
-	if !ok || scan.table == nil {
-		return nil, false
+	if scan, ok := child.(*TableScanOperator); ok && scan.table != nil {
+		names := make([]string, len(assigns))
+		for i, a := range assigns {
+			if !isRowCountExpr(scan.table, a.Value) {
+				return nil, false
+			}
+			names[i] = a.Name
+		}
+		return NewRowCountOperator(scan.TableName, scan.table, names), true
 	}
 	names := make([]string, len(assigns))
 	for i, a := range assigns {
-		if !isRowCountExpr(scan.table, a.Value) {
+		if !isPureRowCountExpr(a.Value) {
 			return nil, false
 		}
 		names[i] = a.Name
 	}
-	return NewRowCountOperator(scan.TableName, scan.table, names), true
+	switch j := child.(type) {
+	case *IndexJoinOperator:
+		if j.residual == nil && (j.Side == "inner" || j.Side == "left") {
+			return &JoinCountOperator{Names: names, indexJoin: j}, true
+		}
+	case *NestedLoopJoinOperator:
+		if j.On == nil && j.Side == "inner" {
+			if innerScan, ok := j.Inner.(*TableScanOperator); ok && innerScan.table != nil {
+				return &JoinCountOperator{Names: names, crossJoin: j}, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// isPureRowCountExpr reports whether e is an ungrouped `count` or `count this`.
+func isPureRowCountExpr(e prql.Expr) bool {
+	call, ok := e.(*prql.Call)
+	if !ok || call.Func != "std.count" {
+		return false
+	}
+	switch len(call.Args) {
+	case 0:
+		return true
+	case 1:
+		_, isRow := call.Args[0].Value.(*prql.RowRef)
+		return isRow
+	default:
+		return false
+	}
 }
 
 // isRowCountExpr reports whether the expression evaluates to the number of rows:
@@ -801,33 +836,18 @@ func rowCountOperator(child Operator, assigns []prql.Assignment) (Operator, bool
 // where expr is non-null, and a `count_distinct` over a non-unique or nullable
 // column is not the row count, so neither qualifies.
 func isRowCountExpr(view table.View, e prql.Expr) bool {
+	if isPureRowCountExpr(e) {
+		return true
+	}
 	call, ok := e.(*prql.Call)
-	if !ok {
+	if !ok || call.Func != "std.count_distinct" || len(call.Args) != 1 {
 		return false
 	}
-	switch call.Func {
-	case "std.count":
-		switch len(call.Args) {
-		case 0:
-			return true
-		case 1:
-			_, isRow := call.Args[0].Value.(*prql.RowRef)
-			return isRow
-		default:
-			return false
-		}
-	case "std.count_distinct":
-		if len(call.Args) != 1 {
-			return false
-		}
-		ref, ok := call.Args[0].Value.(*prql.ColumnRef)
-		if !ok || len(ref.Path) != 0 {
-			return false
-		}
-		return uniqueNonNullColumn(view, ref.Name)
-	default:
+	ref, ok := call.Args[0].Value.(*prql.ColumnRef)
+	if !ok || len(ref.Path) != 0 {
 		return false
 	}
+	return uniqueNonNullColumn(view, ref.Name)
 }
 
 // uniqueNonNullColumn reports whether the named column holds a distinct,

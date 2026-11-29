@@ -340,6 +340,46 @@ func (t *Tree) CountRange(lo, hi []byte, inclLo, inclHi bool) (int, error) {
 	return total, nil
 }
 
+// CountByKey walks every leaf entry in ascending key order and invokes visit
+// once per distinct key with its occurrence count. The key slice aliases an
+// internal buffer; callers retaining it must copy or decode it.
+func (t *Tree) CountByKey(visit func(key []byte, count int64) error) error {
+	var (
+		curKey   []byte
+		hasCur   bool
+		runCount int64
+	)
+	for i := range t.pages {
+		p := t.pages[i].bp
+		cnt := int(p.Count())
+		for j := range cnt {
+			k, _, err := p.GetLeaf(uint16(j))
+			if err != nil {
+				return err
+			}
+			if !hasCur {
+				curKey = append(curKey[:0], k...)
+				hasCur = true
+				runCount = 1
+				continue
+			}
+			if bytes.Equal(k, curKey) {
+				runCount++
+				continue
+			}
+			if err := visit(curKey, runCount); err != nil {
+				return err
+			}
+			curKey = append(curKey[:0], k...)
+			runCount = 1
+		}
+	}
+	if hasCur {
+		return visit(curKey, runCount)
+	}
+	return nil
+}
+
 // walkLeavesOrdered traverses every leaf entry in ascending (desc=false) or
 // descending (desc=true) key order until visit returns false or all leaves are
 // exhausted.

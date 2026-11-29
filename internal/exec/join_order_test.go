@@ -237,12 +237,12 @@ func TestJoinOrderFlipSubqueryToIndexJoin(t *testing.T) {
 		`from big_a | filter score > 950 | join big_b (id == big_b.id) | aggregate { n = count }`,
 		cat, nil, nil,
 	)
-	agg, ok := filtPlan.(*HashAggregateOperator)
+	filtCount, ok := filtPlan.(*JoinCountOperator)
 	if !ok {
-		t.Fatalf("filtPlan root = %T, want *HashAggregateOperator", filtPlan)
+		t.Fatalf("filtPlan root = %T, want *JoinCountOperator", filtPlan)
 	}
-	if _, isIdx := agg.Child.(*IndexJoinOperator); !isIdx {
-		t.Fatalf("filtPlan join = %T, want *IndexJoinOperator", agg.Child)
+	if filtCount.indexJoin == nil {
+		t.Fatalf("filtPlan join = nil, want *IndexJoinOperator")
 	}
 	if rows := drainPlanRows(t, filtPlan); len(rows) != 1 || rows[0][0] != int64(49) {
 		t.Fatalf("filtPlan rows = %v, want [[49]]", rows)
@@ -258,12 +258,12 @@ func TestJoinOrderFlipSubqueryToIndexJoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
-	flipAgg, ok := flipPlan.(*HashAggregateOperator)
+	flipCount, ok := flipPlan.(*JoinCountOperator)
 	if !ok {
-		t.Fatalf("flipPlan root = %T, want *HashAggregateOperator", flipPlan)
+		t.Fatalf("flipPlan root = %T, want *JoinCountOperator", flipPlan)
 	}
-	if _, isIdx := flipAgg.Child.(*IndexJoinOperator); !isIdx {
-		t.Fatalf("flipPlan join = %T, want *IndexJoinOperator", flipAgg.Child)
+	if flipCount.indexJoin == nil {
+		t.Fatalf("flipPlan join = nil, want *IndexJoinOperator")
 	}
 	if rows := drainPlanRows(t, flipPlan); len(rows) != 1 || rows[0][0] != int64(49) {
 		t.Fatalf("flipPlan rows = %v, want [[49]]", rows)

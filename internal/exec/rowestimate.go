@@ -37,8 +37,16 @@ func estimateRows(op Operator) (int, bool) {
 		return o.table.RowCount(), true
 	case *ValuesOperator:
 		return len(o.rows), true
-	case *RowCountOperator:
+	case *RowCountOperator, *JoinCountOperator:
 		return 1, true
+	case *IndexGroupCountOperator:
+		if o.table == nil {
+			return 0, false
+		}
+		if d, ok := indexDistinctKeys(o.table, o.IndexName); ok && d > 0 {
+			return min(o.table.RowCount(), d), true
+		}
+		return o.table.RowCount(), true
 	case *analyzeOperator:
 		return estimateRows(o.child)
 	case *IndexScanOperator:

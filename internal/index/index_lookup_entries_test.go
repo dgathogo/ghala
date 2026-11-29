@@ -268,3 +268,67 @@ func assertCountMatchesLookup(t *testing.T, tree *Tree, keyFor func(int64) []byt
 		})
 	}
 }
+
+func TestTree_CountByKey(t *testing.T) {
+	var emptyID uint32 = 4350
+	empty := newTestIndexTree(t, &emptyID)
+	calls := 0
+	if err := empty.CountByKey(func([]byte, int64) error {
+		calls++
+		return nil
+	}); err != nil || calls != 0 {
+		t.Fatalf("empty CountByKey calls=%d err=%v, want 0, nil", calls, err)
+	}
+
+	var nextID uint32 = 4360
+	tree := newTestIndexTree(t, &nextID)
+	meta := KeyMeta{Name: "k", TypeID: encoding.TypeInt}
+	keyFor := func(v int64) []byte {
+		k, _, err := EncodeIndexKey(meta, v)
+		if err != nil {
+			t.Fatalf("encode %d: %v", v, err)
+		}
+		return k
+	}
+	wantCounts := make(map[int64]int64)
+	for i := range int64(1500) {
+		val := i / 11 // duplicate runs spanning page boundaries
+		if err := tree.Insert(keyFor(val), page.RowID(i+1)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+		wantCounts[val]++
+	}
+	for del := int64(30); del < 55; del++ {
+		k := keyFor(del)
+		for range int64(11) {
+			_ = tree.Delete(k)
+		}
+		delete(wantCounts, del)
+	}
+
+	gotCounts := make(map[int64]int64, len(wantCounts))
+	var prev int64 = -1
+	if err := tree.CountByKey(func(key []byte, count int64) error {
+		v, err := DecodeIndexKey(meta, key)
+		if err != nil {
+			return err
+		}
+		iv := v.(int64)
+		if iv <= prev {
+			t.Fatalf("out-of-order key %d after %d", iv, prev)
+		}
+		prev = iv
+		gotCounts[iv] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("CountByKey: %v", err)
+	}
+	if len(gotCounts) != len(wantCounts) {
+		t.Fatalf("groups = %d, want %d", len(gotCounts), len(wantCounts))
+	}
+	for k, want := range wantCounts {
+		if gotCounts[k] != want {
+			t.Fatalf("count[%d] = %d, want %d", k, gotCounts[k], want)
+		}
+	}
+}

@@ -126,6 +126,12 @@ func instrument(op Operator, prof *profiler) (Operator, *analyzeNode) {
 		// The inner side is probed through its index, not streamed, so only the
 		// outer spine is instrumented.
 		o.Outer = wrap(o.Outer)
+	case *JoinCountOperator:
+		if o.indexJoin != nil {
+			o.indexJoin.Outer = wrap(o.indexJoin.Outer)
+		} else if o.crossJoin != nil {
+			o.crossJoin.Outer = wrap(o.crossJoin.Outer)
+		}
 	case *AppendOperator:
 		o.Left = wrap(o.Left)
 		o.Right = wrap(o.Right)
@@ -303,6 +309,23 @@ func describeOperator(op Operator) string {
 		return fmt.Sprintf("SeqScan(%s)", o.TableName)
 	case *RowCountOperator:
 		return fmt.Sprintf("RowCount(%s)", o.TableName)
+	case *JoinCountOperator:
+		if o.indexJoin != nil {
+			label := fmt.Sprintf(
+				"JoinCount (%s) on %s.%s",
+				o.indexJoin.Side, o.indexJoin.InnerTable, o.indexJoin.indexName,
+			)
+			if o.indexJoin.rangeKey != nil {
+				label += " [range]"
+			}
+			return label
+		}
+		if o.crossJoin != nil {
+			return "JoinCount (cross) on " + o.crossJoin.InnerTable
+		}
+		return "JoinCount"
+	case *IndexGroupCountOperator:
+		return fmt.Sprintf("IndexGroupCount(%s.%s)", o.TableName, o.IndexName)
 	case *ValuesOperator:
 		return "Values"
 	case *MaterializeOperator:
@@ -367,7 +390,7 @@ func refName(ref *prql.ColumnRef) string {
 // model prices as random I/O rather than a sequential scan.
 func isIndexScanOperator(op Operator) bool {
 	switch op.(type) {
-	case *IndexScanOperator, *IndexOrderScanOperator, *TextScanOperator, *TextSearchOperator:
+	case *IndexScanOperator, *IndexOrderScanOperator, *IndexGroupCountOperator, *TextScanOperator, *TextSearchOperator:
 		return true
 	default:
 		return false
@@ -401,6 +424,14 @@ func firstChild(op Operator) Operator {
 		return o.Outer
 	case *IndexJoinOperator:
 		return o.Outer
+	case *JoinCountOperator:
+		if o.indexJoin != nil {
+			return o.indexJoin.Outer
+		}
+		if o.crossJoin != nil {
+			return o.crossJoin.Outer
+		}
+		return nil
 	case *AppendOperator:
 		return o.Left
 	case *SetOpOperator:

@@ -87,6 +87,10 @@ type IndexJoinOperator struct {
 	// bytes: the prefix columns from the outer, the trailing index columns from the
 	// leaf key. No base row need be decoded.
 	keyCoveredPrefix bool
+	// keyCoveredRange is true when a range probe's projection selects only
+	// columns covered by the probed index, so candidates decode from leaf keys.
+	keyCoveredRange bool
+	rangeCovered    keyCoveredPlan
 	// trailingCols is the inner column index of each projected index column beyond
 	// the probe prefix, and trailingPos its position among the key's trailing
 	// components. Both are empty when the projection selects only the prefix.
@@ -319,10 +323,16 @@ func newIndexJoinOperator(
 	if keyCoveredPrefix && (!keyCoveredValueSafe(keyMetas) || !keyCoveredValueSafe(trailingMetas)) {
 		keyCoveredPrefix = false
 	}
-	var rangeKey *joinKey
+	var (
+		rangeKey        *joinKey
+		keyCoveredRange bool
+		rangeCovered    keyCoveredPlan
+	)
 	if rangeOp != 0 {
 		k := keys[0]
 		rangeKey = &k
+		rangeCovered.resolve(inner.table, idxMeta, inner.Project)
+		keyCoveredRange = rangeCovered.active
 	}
 	// A leading-prefix equality probe narrows by a range on the index's next
 	// column when the residual carries one, so a selective range decodes only its
@@ -370,6 +380,8 @@ func newIndexJoinOperator(
 		uniqueKey:        uniqueKey,
 		keyCovered:       keyCovered,
 		keyCoveredPrefix: keyCoveredPrefix,
+		keyCoveredRange:  keyCoveredRange,
+		rangeCovered:     rangeCovered,
 		trailingCols:     trailingCols,
 		trailingPos:      trailingPos,
 		trailingMetas:    trailingMetas,
@@ -406,6 +418,8 @@ func (op *IndexJoinOperator) Init(ctx context.Context) error {
 	}
 	op.currentOuter = nil
 	op.candidates = op.candidates[:0]
+	clear(op.entries)
+	op.entries = op.entries[:0]
 	op.cursor = 0
 	op.matched = false
 	op.probes = 0
@@ -437,24 +451,45 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 		}
 
-		for op.cursor < len(op.candidates) {
+		coveredRange := op.keyCoveredRange && !op.hasOverlay
+		candLen := len(op.candidates)
+		if coveredRange {
+			candLen = len(op.entries)
+		}
+		for op.cursor < candLen {
 			if err := CheckContext(ctx); err != nil {
 				return nil, err
 			}
-			rowID := op.candidates[op.cursor]
-			op.cursor++
-
-			var values []any
+			var (
+				rowID  page.RowID
+				values []any
+			)
 			switch {
+			case coveredRange:
+				e := op.entries[op.cursor]
+				op.cursor++
+				rowID = e.RowID
+				var derr error
+				values, derr = op.rangeCovered.decode(e.Key)
+				if derr != nil {
+					return nil, derr
+				}
 			case op.keyCovered && !op.hasOverlay:
 				// Every projected inner column is a key column, so the inner values
 				// are the outer key values; no base row need be fetched.
+				rowID = op.candidates[op.cursor]
+				op.cursor++
 				values = op.keyCoveredValues(op.currentOuter)
 			case op.keyCoveredPrefix && !op.hasOverlay:
 				// The prefix columns are the outer key values and the trailing index
 				// columns were read from the leaf key; no base row need be fetched.
-				values = op.keyCoveredPrefixValues(op.currentOuter, op.cursor-1)
+				idx := op.cursor
+				rowID = op.candidates[idx]
+				op.cursor++
+				values = op.keyCoveredPrefixValues(op.currentOuter, idx)
 			default:
+				rowID = op.candidates[op.cursor]
+				op.cursor++
 				var derr error
 				values, derr = op.probeView.RowAtProjectedInto(op.decodeBuf, rowID, op.project)
 				if derr != nil {
@@ -524,6 +559,7 @@ func (op *IndexJoinOperator) Next(ctx context.Context) (*Tuple, error) {
 func (op *IndexJoinOperator) probe(ctx context.Context) error {
 	op.probes++
 	op.candidates = op.candidates[:0]
+	op.entries = op.entries[:0]
 	if op.rangeKey != nil {
 		return op.probeRange(ctx)
 	}
@@ -649,6 +685,17 @@ func (op *IndexJoinOperator) probeRange(ctx context.Context) error {
 	if tree == nil {
 		return nil
 	}
+	if op.keyCoveredRange && !op.hasOverlay {
+		entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, lowIncl, highIncl)
+		if err != nil {
+			return err
+		}
+		if err := CheckContext(ctx); err != nil {
+			return err
+		}
+		op.entries = entries
+		return nil
+	}
 	rowIDs, err := tree.LookupRangeInto(op.candidates[:0], low, high, lowIncl, highIncl)
 	if err != nil {
 		return err
@@ -698,14 +745,58 @@ func (op *IndexJoinOperator) rangeProbeBounds(key []byte) (low, high []byte, low
 }
 
 // needsReverify reports whether a decoded candidate must be re-checked against
-// the probe. A unique exact-key probe over a committed view is authoritative —
-// the tree holds at most one row for the key and is in sync with the heap — so
-// it needs none; every other probe can over-return.
+// the probe. A unique exact-key probe or single-column value-safe range probe
+// over a committed view is authoritative, so it needs none; every other probe
+// can over-return.
 func (op *IndexJoinOperator) needsReverify() bool {
 	if op.rangeKey != nil {
-		return true
+		return op.hasOverlay || op.indexColumnCount != 1 || !keyCoveredValueSafe(op.keyMetas)
 	}
 	return !op.uniqueKey || op.hasOverlay
+}
+
+// canCountProbeDirectly reports whether this IndexJoinOperator's match count can
+// be computed directly from B+Tree range counts without fetching RowIDs or rows.
+func (op *IndexJoinOperator) canCountProbeDirectly() bool {
+	if op.residual != nil || op.tailKey != nil {
+		return false
+	}
+	if op.Side != "inner" && op.Side != "left" {
+		return false
+	}
+	if !keyCoveredValueSafe(op.keyMetas) {
+		return false
+	}
+	return op.rangeKey == nil || op.indexColumnCount == 1
+}
+
+// countProbeBounds encodes the current outer row's probe bounds without querying
+// the index tree. ok is false when a NULL or unencodable key yields no matches.
+func (op *IndexJoinOperator) countProbeBounds() (low, high []byte, lowIncl, highIncl, ok bool, err error) {
+	if op.rangeKey != nil {
+		val := op.currentOuter.Values[op.rangeKey.outerIdx]
+		if isNullValue(val) {
+			return nil, nil, false, false, false, nil
+		}
+		key, encOK, encErr := index.EncodeIndexKeyInto(op.keyBuf[:0], op.keyMetas[0], val)
+		if encErr != nil {
+			return nil, nil, false, false, false, encErr
+		}
+		if !encOK {
+			return nil, nil, false, false, false, nil
+		}
+		op.keyBuf = key
+		lo, hi, inclLo, inclHi := op.rangeProbeBounds(key)
+		return lo, hi, inclLo, inclHi, true, nil
+	}
+	for i, k := range op.keys {
+		val := op.currentOuter.Values[k.outerIdx]
+		if isNullValue(val) {
+			return nil, nil, false, false, false, nil
+		}
+		op.probeVals[i] = val
+	}
+	return op.probeBounds()
 }
 
 // probeBounds returns the encoded-key range an equality probe on the inner key
@@ -868,6 +959,7 @@ func (op *IndexJoinOperator) Close() error {
 	op.trailingKeyScratch = op.trailingKeyScratch[:0]
 	clear(op.entries)
 	op.entries = op.entries[:0]
+	op.rangeCovered.release()
 	clear(op.evalBuf)
 	op.evalBuf = op.evalBuf[:0]
 	op.combined = Tuple{}

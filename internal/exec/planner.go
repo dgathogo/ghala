@@ -327,6 +327,11 @@ func BuildPlanWithSessions(
 				if len(body.Assignments) == 0 {
 					return nil, errors.New("aggregate transform requires at least one assignment")
 				}
+				if op, ok := matchIndexGroupCount(currentOp, t.Keys, body.Assignments, params); ok {
+					applySessions(op, sessions)
+					currentOp = op
+					break
+				}
 				aggOp, err := NewHashAggregateOperator(currentOp, t.Keys, body.Assignments, params)
 				if err != nil {
 					return nil, err
@@ -418,6 +423,13 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 	case *TextSearchOperator:
 		o.Sessions = sessions
 	case *RowCountOperator:
+		o.Sessions = sessions
+	case *JoinCountOperator:
+		o.Sessions = sessions
+		if o.indexJoin != nil {
+			o.indexJoin.Sessions = sessions
+		}
+	case *IndexGroupCountOperator:
 		o.Sessions = sessions
 	case *IndexJoinOperator:
 		o.Sessions = sessions
