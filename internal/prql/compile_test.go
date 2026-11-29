@@ -122,6 +122,14 @@ from users | filter id >= min_id
 	if _, err := prql.CompileQuery(`let x = 1`, seamSchema()); !errors.Is(err, prql.ErrNotQuery) {
 		t.Errorf("CompileQuery(let only) err = %v, want ErrNotQuery", err)
 	}
+	// explain and explain analyze propagate through leading let bindings.
+	ep, err := prql.CompileQuery("explain analyze let u = (from users | filter id == 1)\nfrom u", seamSchema())
+	if err != nil {
+		t.Fatalf("CompileQuery(explain analyze let): %v", err)
+	}
+	if !ep.Explain || !ep.Analyze {
+		t.Errorf("CompileQuery(explain analyze let): Explain=%v Analyze=%v, want true/true", ep.Explain, ep.Analyze)
+	}
 }
 
 // TestCompilePipeline_Resolves confirms that CompilePipeline resolves a single

@@ -83,6 +83,46 @@ func TestParseExplain(t *testing.T) {
 	}
 }
 
+func TestParseStatementsExplainLet(t *testing.T) {
+	stmts, err := ParseStatements("explain let a = (from users | filter id == 1)\nfrom a")
+	if err != nil {
+		t.Fatalf("ParseStatements(explain let): %v", err)
+	}
+	if len(stmts) != 2 {
+		t.Fatalf("len(stmts) = %d, want 2", len(stmts))
+	}
+	pipe, ok := stmts[1].(*ast.PipelineStmt)
+	if !ok {
+		t.Fatalf("stmts[1] = %T, want *ast.PipelineStmt", stmts[1])
+	}
+	if !pipe.Explain || pipe.Analyze {
+		t.Errorf("explain let: Explain=%v Analyze=%v, want true/false", pipe.Explain, pipe.Analyze)
+	}
+
+	analyzeQuery := "explain analyze let a = (from users)\nlet b = (from orders)\nfrom a | join b (id == b.user_id)"
+	analyzeStmts, err := ParseStatements(analyzeQuery)
+	if err != nil {
+		t.Fatalf("ParseStatements(explain analyze let): %v", err)
+	}
+	if len(analyzeStmts) != 3 {
+		t.Fatalf("len(analyzeStmts) = %d, want 3", len(analyzeStmts))
+	}
+	analyzePipe, ok := analyzeStmts[2].(*ast.PipelineStmt)
+	if !ok {
+		t.Fatalf("analyzeStmts[2] = %T, want *ast.PipelineStmt", analyzeStmts[2])
+	}
+	if !analyzePipe.Explain || !analyzePipe.Analyze {
+		t.Errorf("explain analyze let: Explain=%v Analyze=%v, want true/true", analyzePipe.Explain, analyzePipe.Analyze)
+	}
+
+	if _, err := ParseStatements("explain let a = 1"); err == nil {
+		t.Error("expected parse error for explain let without pipeline, got nil")
+	}
+	if _, err := ParseStatements("explain let a = (from users)\ninsert users [ { id = 1 } ]"); err == nil {
+		t.Error("expected parse error for explain let followed by DML, got nil")
+	}
+}
+
 func TestParseSubquery(t *testing.T) {
 	stmt, err := ParsePipeline("from (from employees | filter active == true) | select { id }")
 	if err != nil {

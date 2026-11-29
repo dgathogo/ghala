@@ -40,19 +40,82 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 	}
 	defer tokenBufPool.Put(bufp)
 	p := newParser(tokens, input)
-	var stmts []ast.Statement
+	var (
+		stmts          []ast.Statement
+		pendingExplain bool
+		pendingAnalyze bool
+		explainPos     token.Pos
+	)
 	for {
 		p.skipSeparators()
+		if len(stmts) == 0 && !pendingExplain &&
+			p.cur().Type == token.TokenIdentifier && p.cur().Literal == "prql" {
+			saved := p.pos
+			p.skipPrqlHeader()
+			p.skipSeparators()
+			if p.cur().Type == token.TokenEOF {
+				p.pos = saved
+			}
+		}
 		if p.cur().Type == token.TokenEOF {
 			break
+		}
+		if !pendingExplain && p.explainPrefixedDecl() {
+			explainPos = p.advance().Pos // consume 'explain'
+			pendingExplain = true
+			pendingAnalyze = false
+			if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "analyze" {
+				p.advance()
+				pendingAnalyze = true
+			}
+			continue
 		}
 		stmt, err := p.ParseStatement()
 		if err != nil {
 			return nil, err
 		}
+		if pendingExplain {
+			switch s := stmt.(type) {
+			case *ast.LetStmt, *ast.ModuleStmt, *ast.ImportStmt, *ast.CreateTypeStmt, *ast.CreateEnumStmt:
+			case *ast.PipelineStmt:
+				s.Explain = true
+				s.Analyze = pendingAnalyze
+				pendingExplain = false
+			default:
+				return nil, &ParseError{Pos: explainPos, Msg: "explain requires a query pipeline"}
+			}
+		}
 		stmts = append(stmts, stmt)
 	}
+	if pendingExplain {
+		return nil, &ParseError{Pos: explainPos, Msg: "expected pipeline after explain"}
+	}
 	return stmts, nil
+}
+
+// explainPrefixedDecl reports whether the parser sits on `explain [analyze]`
+// immediately followed by a compile-time declaration keyword.
+func (p *Parser) explainPrefixedDecl() bool {
+	if p.cur().Type != token.TokenKeyword || p.cur().Literal != "explain" {
+		return false
+	}
+	next := p.peek()
+	if next.Type == token.TokenIdentifier && next.Literal == "analyze" {
+		if p.pos+2 < len(p.tokens) {
+			next = p.tokens[p.pos+2]
+		} else {
+			next = token.Token{Type: token.TokenEOF}
+		}
+	}
+	if next.Type != token.TokenKeyword {
+		return false
+	}
+	switch next.Literal {
+	case "let", "module", "import", "type", "enum":
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseStatement parses any top-level statement based on the leading keyword.
