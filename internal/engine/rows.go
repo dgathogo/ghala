@@ -45,17 +45,28 @@ type Rows struct {
 	// it keeps materializing a uuid from allocating per row.
 	uuidBuf []byte
 	jsonBuf *[]byte
+	guard   txStreamGuard
 	closed  bool
+}
+
+type txStreamGuard interface {
+	checkValid() error
 }
 
 // NewRowsWithContext wraps a Volcano operator plan into driver.Rows with context tracking.
 func NewRowsWithContext(ctx context.Context, plan exec.Operator) *Rows {
+	jsonbCols := exec.JSONBColumns(plan)
+	if len(jsonbCols) > 0 {
+		exec.EnableStreamingJSONBBorrow(plan)
+	}
+	guard, _ := plan.(txStreamGuard)
 	return &Rows{
 		ctx:       ctx,
 		plan:      plan,
 		batcher:   batchSource(plan),
 		schema:    plan.Schema(),
-		jsonbCols: exec.JSONBColumns(plan),
+		jsonbCols: jsonbCols,
+		guard:     guard,
 		closed:    false,
 	}
 }
@@ -177,6 +188,10 @@ func (r *Rows) Next(dest []driver.Value) error {
 				dest[i] = string(rendered)
 				continue
 			}
+			// Corrupt payload fallback: copy bytes so a borrowed slice never
+			// escapes past the next row read.
+			dest[i] = append([]byte(nil), bin...)
+			continue
 		}
 		dest[i] = val
 	}
@@ -206,6 +221,12 @@ func (r *Rows) nextValues() ([]any, error) {
 	}
 	for {
 		if r.batch != nil && r.batchPos < len(r.batch.Rows) {
+			if r.guard != nil {
+				if err := r.guard.checkValid(); err != nil {
+					r.batch = nil
+					return nil, err
+				}
+			}
 			values := r.batch.Rows[r.batchPos]
 			r.batchPos++
 			return values, nil

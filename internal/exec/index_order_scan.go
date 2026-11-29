@@ -15,17 +15,18 @@ import (
 // key order, optionally bounded by Limit (or bounded with boundary ties when a
 // downstream SortOperator must break ties on unindexed trailing columns).
 type IndexOrderScanOperator struct {
-	TableName      string
-	IndexName      string
-	Desc           bool
-	Limit          int64
-	WithTies       bool
-	PrefixCols     int
-	TotalIndexCols int
-	SortFields     []prql.SortField
-	Params         []any
-	Project        []bool
-	Sessions       *table.SessionSet
+	TableName           string
+	IndexName           string
+	Desc                bool
+	Limit               int64
+	WithTies            bool
+	PrefixCols          int
+	TotalIndexCols      int
+	SortFields          []prql.SortField
+	Params              []any
+	Project             []bool
+	Sessions            *table.SessionSet
+	BorrowOverflowJSONB bool
 
 	table             table.View
 	bound             table.View
@@ -157,7 +158,18 @@ func (op *IndexOrderScanOperator) Next(ctx context.Context) (*Tuple, error) {
 		}
 		rowID := op.rowIDs[op.cursor]
 		op.cursor++
-		row, overBuf, err := table.RowAtProjectedIntoBuf(op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project)
+		var row []any
+		var overBuf []byte
+		var err error
+		if op.BorrowOverflowJSONB {
+			row, overBuf, err = table.RowAtProjectedIntoBufBorrowedJSONB(
+				op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project,
+			)
+		} else {
+			row, overBuf, err = table.RowAtProjectedIntoBuf(
+				op.bound, op.decodeBuf, op.overflowBuf, rowID, op.Project,
+			)
+		}
 		op.overflowBuf = overBuf
 		if err != nil {
 			if errors.Is(err, page.ErrSlotDeleted) || errors.Is(err, page.ErrInvalidSlotIndex) {

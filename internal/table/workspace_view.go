@@ -164,12 +164,55 @@ func (w *workspaceView) RowAtProjectedIntoBuf(
 	id page.RowID,
 	project []bool,
 ) ([]any, []byte, error) {
+	return workspaceRowAtProjectedInto(
+		w.tw, dst, overflowBuf, id, project,
+		func(d []any, ob []byte, rid page.RowID, p []bool) ([]any, []byte, error) {
+			return RowAtProjectedIntoBuf(w.tw.base, d, ob, rid, p)
+		},
+		func(d []any, ob []byte, rid page.RowID, p []bool) ([]any, []byte, error) {
+			return RowAtProjectedIntoBufBorrowedJSONB(w.tw.base, d, ob, rid, p)
+		},
+		false,
+	)
+}
+
+// RowAtProjectedIntoBufBorrowedJSONB implements OverflowJSONBBorrower for the
+// workspace view, borrowing overflow JSONB slices only for unpatched committed rows.
+func (w *workspaceView) RowAtProjectedIntoBufBorrowedJSONB(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	return workspaceRowAtProjectedInto(
+		w.tw, dst, overflowBuf, id, project,
+		func(d []any, ob []byte, rid page.RowID, p []bool) ([]any, []byte, error) {
+			return RowAtProjectedIntoBuf(w.tw.base, d, ob, rid, p)
+		},
+		func(d []any, ob []byte, rid page.RowID, p []bool) ([]any, []byte, error) {
+			return RowAtProjectedIntoBufBorrowedJSONB(w.tw.base, d, ob, rid, p)
+		},
+		true,
+	)
+}
+
+type bufRowReader func(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+
+func workspaceRowAtProjectedInto(
+	tw *tableWorkspace,
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+	readCopy, readBorrowed bufRowReader,
+	borrowOverflowJSONB bool,
+) ([]any, []byte, error) {
 	proj := project
-	if !projectable(project, w.tw.base.ColumnMeta()) {
+	if !projectable(project, tw.base.ColumnMeta()) {
 		proj = nil
 	}
 	if id.Flags() != 0 {
-		s, ok := w.tw.tentative[id]
+		s, ok := tw.tentative[id]
 		if !ok || s.dead {
 			return nil, overflowBuf, page.ErrSlotDeleted
 		}
@@ -180,15 +223,23 @@ func (w *workspaceView) RowAtProjectedIntoBuf(
 		// Apply verbatim at commit.
 		return projectRow(append(dst[:0], s.vals...), proj), overflowBuf, nil
 	}
-	if w.tw.hidden(id) {
+	if tw.hidden(id) {
 		return nil, overflowBuf, page.ErrSlotDeleted
 	}
-	row, nextBuf, err := RowAtProjectedIntoBuf(w.tw.base, dst, overflowBuf, id, proj)
+	cells, patched := tw.patches[id]
+	var row []any
+	var nextBuf []byte
+	var err error
+	if borrowOverflowJSONB && !patched && readBorrowed != nil {
+		row, nextBuf, err = readBorrowed(dst, overflowBuf, id, proj)
+	} else {
+		row, nextBuf, err = readCopy(dst, overflowBuf, id, proj)
+	}
 	if err != nil {
 		return nil, nextBuf, err
 	}
-	if cells, ok := w.tw.patches[id]; ok {
-		row = applyCellUpdatesInto(dst, w.tw.base.ColumnMeta(), row, cells)
+	if patched {
+		row = applyCellUpdatesInto(dst, tw.base.ColumnMeta(), row, cells)
 	}
 	return row, nextBuf, nil
 }

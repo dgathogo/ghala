@@ -205,3 +205,34 @@ func jsonbNamePositions(schema []string) map[string]int {
 	}
 	return m
 }
+
+// EnableStreamingJSONBBorrow enables zero-copy overflow JSONB slices on an
+// IndexOrderScanOperator when plan streams rows sequentially through
+// pass-through operators into a row consumer that renders or copies every JSONB
+// slice before advancing.
+func EnableStreamingJSONBBorrow(op Operator) bool {
+	for op != nil {
+		switch o := op.(type) {
+		case *IndexOrderScanOperator:
+			o.BorrowOverflowJSONB = true
+			return true
+		case *LimitOperator:
+			op = o.Child
+		case *ProjectOperator:
+			for _, expr := range o.Projections {
+				ref, ok := expr.(*prql.ColumnRef)
+				if !ok || len(ref.Path) != 0 {
+					return false
+				}
+			}
+			op = o.Child
+		default:
+			if w, ok := op.(jsonbWrapper); ok {
+				op = w.UnwrapOperator()
+				continue
+			}
+			return false
+		}
+	}
+	return false
+}

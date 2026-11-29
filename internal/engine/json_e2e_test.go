@@ -2,7 +2,11 @@ package engine
 
 import (
 	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,4 +118,96 @@ func TestJSON_InvalidJSONRejected(t *testing.T) {
 	if _, err := db.Exec(ctx, `insert docs [ { id = 1, tags = "{\"k\":" } ]`); err == nil {
 		t.Fatal("invalid JSON accepted")
 	}
+}
+
+func TestJSON_StreamingOverflowAndCachedParity(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "json_overflow.zdb")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := t.Context()
+
+	if _, err := db.Exec(ctx, `create table docs { id = int primary_key, payload = json not_null }`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	buildBigDoc := func(seed int) string {
+		var b strings.Builder
+		b.WriteString(`{"items": [`)
+		for j := range 2200 {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, `{"idx": %d, "val": "payload-%d-%05d"}`, j, seed, j)
+		}
+		b.WriteString(`]}`)
+		return b.String()
+	}
+
+	want := map[int64]string{
+		1: `{"id": 1, "kind": "small"}`,
+		2: buildBigDoc(2),
+		3: `{"id": 3, "kind": "small"}`,
+		4: buildBigDoc(4),
+	}
+	session := db.NewSession()
+	for id := int64(1); id <= 4; id++ {
+		if _, err := session.Exec(
+			ctx,
+			`insert docs [ { id = $1, payload = $2 } ]`,
+			[]driver.NamedValue{
+				{Ordinal: 1, Value: id},
+				{Ordinal: 2, Value: want[id]},
+			},
+		); err != nil {
+			t.Fatalf("insert id=%d: %v", id, err)
+		}
+	}
+
+	runCheck := func(query string, wantOrder []int64) {
+		rows, err := session.Query(ctx, query, nil)
+		if err != nil {
+			t.Fatalf("query %q: %v", query, err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		var gotIDs []int64
+		dest := make([]driver.Value, 2)
+		for {
+			err := rows.Next(dest)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("rows.Next(%q): %v", query, err)
+			}
+			id := dest[0].(int64)
+			gotIDs = append(gotIDs, id)
+			gotPayload, ok := dest[1].(string)
+			if !ok {
+				t.Fatalf("payload for id=%d got type %T, want string", id, dest[1])
+			}
+			if gotPayload != want[id] {
+				t.Fatalf("payload mismatch for id=%d (len=%d vs want %d)", id, len(gotPayload), len(want[id]))
+			}
+		}
+		if len(gotIDs) != len(wantOrder) {
+			t.Fatalf("query %q row count = %d, want %d", query, len(gotIDs), len(wantOrder))
+		}
+		for i := range wantOrder {
+			if gotIDs[i] != wantOrder[i] {
+				t.Fatalf("query %q order[%d] = %d, want %d", query, i, gotIDs[i], wantOrder[i])
+			}
+		}
+	}
+
+	// Streaming IndexOrderScan path (run twice to exercise plan cache and buffer reuse).
+	runCheck(`from docs | sort {id} | select { id, payload }`, []int64{1, 2, 3, 4})
+	runCheck(`from docs | sort {id} | select { id, payload }`, []int64{1, 2, 3, 4})
+
+	// Non-streaming filtered path.
+	runCheck(`from docs | filter id > 0 | sort {-id} | select { id, payload }`, []int64{4, 3, 2, 1})
+	runCheck(`from docs | filter id > 0 | sort {-id} | select { id, payload }`, []int64{4, 3, 2, 1})
 }

@@ -327,7 +327,7 @@ func (c *Cursor) Next() (Row, error) {
 			return Row{RowID: rowID, Values: values}, nil
 		}
 		leafValues, parentNulls, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
-			c.leafBuf, c.overflowBuf, payload, c.schema, c.project,
+			c.leafBuf, c.overflowBuf, payload, c.schema, c.project, false,
 		)
 		c.overflowBuf = overBuf
 		if err != nil {
@@ -456,7 +456,7 @@ func (c *Cursor) decodeSlotIfMatching(dst []any, payload []byte) (values []any, 
 		return vals, true, nil
 	}
 	vals, _, overBuf, err := c.tbl.decodeLeavesProjectedWithBuf(
-		dst, c.overflowBuf, payload, c.schema, c.project,
+		dst, c.overflowBuf, payload, c.schema, c.project, false,
 	)
 	c.overflowBuf = overBuf
 	if err != nil {
@@ -643,7 +643,24 @@ func (t *Table) RowAtProjectedIntoBuf(
 	}
 	t.ReadLock()
 	defer t.ReadUnlock()
-	return t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project)
+	return t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, false)
+}
+
+// RowAtProjectedIntoBufBorrowedJSONB implements OverflowJSONBBorrower, returning
+// zero-copy TypeJSONB slices into overflowBuf for overflow payloads while still
+// copying inline rows stored directly in buffer-pool frames.
+func (t *Table) RowAtProjectedIntoBufBorrowedJSONB(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	if !projectable(project, t.columnMeta) {
+		project = nil
+	}
+	t.ReadLock()
+	defer t.ReadUnlock()
+	return t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, true)
 }
 
 // rowAtProjectedLockedIntoBuf is RowAtProjectedIntoBuf without acquiring the
@@ -654,6 +671,7 @@ func (t *Table) rowAtProjectedLockedIntoBuf(
 	overflowBuf []byte,
 	id page.RowID,
 	project []bool,
+	borrowOverflowJSONB bool,
 ) ([]any, []byte, error) {
 	if t.virtual {
 		slot := int(id.SlotIndex())
@@ -685,13 +703,17 @@ func (t *Table) rowAtProjectedLockedIntoBuf(
 	}
 	schema := t.rowSchema()
 	if schema.ParentCount == 0 {
-		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(dst, overflowBuf, payload, schema, project)
+		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(
+			dst, overflowBuf, payload, schema, project, borrowOverflowJSONB,
+		)
 		if derr != nil {
 			return nil, nextBuf, derr
 		}
 		return values, nextBuf, nil
 	}
-	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(nil, overflowBuf, payload, schema, nil)
+	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(
+		nil, overflowBuf, payload, schema, nil, borrowOverflowJSONB,
+	)
 	if derr != nil {
 		return nil, nextBuf, derr
 	}
@@ -736,13 +758,15 @@ func (t *Table) readSlotAndRowLockedInto(
 
 	schema := t.rowSchema()
 	if schema.ParentCount == 0 {
-		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(leafBuf, overflowBuf, rawSlot, schema, nil)
+		values, _, nextBuf, derr := t.decodeLeavesProjectedWithBuf(leafBuf, overflowBuf, rawSlot, schema, nil, false)
 		if derr != nil {
 			return nil, nil, nextBuf, derr
 		}
 		return slotPayload, values, nextBuf, nil
 	}
-	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(nil, overflowBuf, rawSlot, schema, nil)
+	leafValues, parentNulls, nextBuf, derr := t.decodeLeavesProjectedWithBuf(
+		nil, overflowBuf, rawSlot, schema, nil, false,
+	)
 	if derr != nil {
 		return nil, nil, nextBuf, derr
 	}
@@ -854,7 +878,7 @@ func (t *Table) decodeLeavesProjected(
 	schema encoding.RowSchema,
 	project []bool,
 ) ([]any, []bool, error) {
-	values, parentNulls, _, err := t.decodeLeavesProjectedWithBuf(leafBuf, nil, payload, schema, project)
+	values, parentNulls, _, err := t.decodeLeavesProjectedWithBuf(leafBuf, nil, payload, schema, project, false)
 	return values, parentNulls, err
 }
 
@@ -864,12 +888,22 @@ func (t *Table) decodeLeavesProjectedWithBuf(
 	payload []byte,
 	schema encoding.RowSchema,
 	project []bool,
+	borrowOverflowJSONB bool,
 ) ([]any, []bool, []byte, error) {
 	full, nextBuf, err := t.loadPayloadInto(overflowBuf, payload)
 	if err != nil {
 		return nil, nil, nextBuf, err
 	}
-	values, parentNulls, err := encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
+	// Never borrow directly out of a buffer-pool frame: only overflow rows
+	// assembled into caller-owned nextBuf are safe to borrow from.
+	borrowJSONB := borrowOverflowJSONB && len(payload) > 0 && payload[0] == rowFormatV4Tag
+	var values []any
+	var parentNulls []bool
+	if borrowJSONB {
+		values, parentNulls, err = encoding.DecodeRowIntoProjectedBorrowedJSONB(leafBuf, full, schema, project)
+	} else {
+		values, parentNulls, err = encoding.DecodeRowIntoProjected(leafBuf, full, schema, project)
+	}
 	return values, parentNulls, nextBuf, err
 }
 

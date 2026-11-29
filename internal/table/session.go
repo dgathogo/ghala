@@ -126,6 +126,7 @@ type viewReader interface {
 	scan(project []bool) (RowIterator, error)
 	scanFiltered(project []bool, filter *encoding.RawFilterSpec) (RowIterator, error)
 	rowAtProjectedInto(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
+	rowAtProjectedIntoBorrowedJSONB(dst []any, overflowBuf []byte, id page.RowID, project []bool) ([]any, []byte, error)
 	rowCount() int
 	indexTree(name string) *index.Tree
 	distinctKeys(name string) (int, bool)
@@ -193,6 +194,15 @@ func (s *sessionView) RowAtProjectedIntoBuf(
 	return s.reader.rowAtProjectedInto(dst, overflowBuf, id, project)
 }
 
+func (s *sessionView) RowAtProjectedIntoBufBorrowedJSONB(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	return s.reader.rowAtProjectedIntoBorrowedJSONB(dst, overflowBuf, id, project)
+}
+
 func (s *sessionView) RowCount() int { return s.reader.rowCount() }
 
 func (s *sessionView) IndexTree(name string) *index.Tree { return s.reader.indexTree(name) }
@@ -256,7 +266,19 @@ func (r *tableReader) rowAtProjectedInto(
 	if !projectable(project, r.t.columnMeta) {
 		project = nil
 	}
-	return r.t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project)
+	return r.t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, false)
+}
+
+func (r *tableReader) rowAtProjectedIntoBorrowedJSONB(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	if !projectable(project, r.t.columnMeta) {
+		project = nil
+	}
+	return r.t.rowAtProjectedLockedIntoBuf(dst, overflowBuf, id, project, true)
 }
 
 func (r *tableReader) rowCount() int { return r.t.rowCountLocked() }
@@ -318,34 +340,22 @@ func (r *workspaceReader) rowAtProjectedInto(
 	id page.RowID,
 	project []bool,
 ) ([]any, []byte, error) {
-	tw := r.w.tw
-	proj := project
-	if !projectable(project, tw.base.ColumnMeta()) {
-		proj = nil
-	}
-	if id.Flags() != 0 {
-		s, ok := tw.tentative[id]
-		if !ok || s.dead {
-			return nil, overflowBuf, page.ErrSlotDeleted
-		}
-		if proj == nil {
-			return append(dst[:0], s.vals...), overflowBuf, nil
-		}
-		// Copy first: projectRow nils columns in place and s.vals is handed to
-		// Apply verbatim at commit.
-		return projectRow(append(dst[:0], s.vals...), proj), overflowBuf, nil
-	}
-	if tw.hidden(id) {
-		return nil, overflowBuf, page.ErrSlotDeleted
-	}
-	row, nextBuf, err := r.base.rowAtProjectedInto(dst, overflowBuf, id, proj)
-	if err != nil {
-		return nil, nextBuf, err
-	}
-	if cells, ok := tw.patches[id]; ok {
-		row = applyCellUpdatesInto(dst, tw.base.ColumnMeta(), row, cells)
-	}
-	return row, nextBuf, nil
+	return workspaceRowAtProjectedInto(
+		r.w.tw, dst, overflowBuf, id, project,
+		r.base.rowAtProjectedInto, r.base.rowAtProjectedIntoBorrowedJSONB, false,
+	)
+}
+
+func (r *workspaceReader) rowAtProjectedIntoBorrowedJSONB(
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	return workspaceRowAtProjectedInto(
+		r.w.tw, dst, overflowBuf, id, project,
+		r.base.rowAtProjectedInto, r.base.rowAtProjectedIntoBorrowedJSONB, true,
+	)
 }
 
 // rowAt decodes the merged row at the given RowID in full, matching

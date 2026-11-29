@@ -139,3 +139,32 @@ func RowAtProjectedIntoBuf(
 	row, err := v.RowAtProjectedInto(dst, id, project)
 	return row, overflowBuf, err
 }
+
+// OverflowJSONBBorrower is an optional View extension for streaming consumers
+// that materialize TypeJSONB slices before advancing to the next row. Borrowed
+// slices alias the caller's overflow reassembly buffer only for overflow rows;
+// inline rows are always copied.
+type OverflowJSONBBorrower interface {
+	RowAtProjectedIntoBufBorrowedJSONB(
+		dst []any,
+		overflowBuf []byte,
+		id page.RowID,
+		project []bool,
+	) ([]any, []byte, error)
+}
+
+// RowAtProjectedIntoBufBorrowedJSONB decodes the row at id through v,
+// borrowing TypeJSONB slices from overflowBuf for overflow payloads when
+// supported and falling back to RowAtProjectedIntoBuf otherwise.
+func RowAtProjectedIntoBufBorrowedJSONB(
+	v View,
+	dst []any,
+	overflowBuf []byte,
+	id page.RowID,
+	project []bool,
+) ([]any, []byte, error) {
+	if r, ok := v.(OverflowJSONBBorrower); ok {
+		return r.RowAtProjectedIntoBufBorrowedJSONB(dst, overflowBuf, id, project)
+	}
+	return RowAtProjectedIntoBuf(v, dst, overflowBuf, id, project)
+}

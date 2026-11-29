@@ -393,7 +393,7 @@ func DecodeRow(src []byte, schema RowSchema) (values []any, parentNulls []bool, 
 // it has the capacity, so a hot caller can decode row after row without
 // allocating a fresh values slice. The returned slice aliases dst.
 func DecodeRowInto(dst []any, src []byte, schema RowSchema) (values []any, parentNulls []bool, err error) {
-	return decodeRowInto(dst, src, schema, nil)
+	return decodeRowInto(dst, src, schema, nil, false)
 }
 
 // DecodeRowIntoProjected is DecodeRowInto restricted to a projection: only the
@@ -411,16 +411,30 @@ func DecodeRowIntoProjected(
 	schema RowSchema,
 	project []bool,
 ) (values []any, parentNulls []bool, err error) {
-	return decodeRowInto(dst, src, schema, project)
+	return decodeRowInto(dst, src, schema, project, false)
 }
 
-// decodeRowInto is the shared body of DecodeRowInto and DecodeRowIntoProjected.
-// A nil project decodes every column.
+// DecodeRowIntoProjectedBorrowedJSONB is DecodeRowIntoProjected that returns
+// borrowed slices into src for TypeJSONB columns instead of copying them. The
+// caller must copy or render any returned TypeJSONB []byte before src is
+// reused or unpinned.
+func DecodeRowIntoProjectedBorrowedJSONB(
+	dst []any,
+	src []byte,
+	schema RowSchema,
+	project []bool,
+) (values []any, parentNulls []bool, err error) {
+	return decodeRowInto(dst, src, schema, project, true)
+}
+
+// decodeRowInto is the shared body of DecodeRowInto, DecodeRowIntoProjected,
+// and DecodeRowIntoProjectedBorrowedJSONB. A nil project decodes every column.
 func decodeRowInto(
 	dst []any,
 	src []byte,
 	schema RowSchema,
 	project []bool,
+	borrowJSONB bool,
 ) (values []any, parentNulls []bool, err error) {
 	if len(src) < 4 {
 		return nil, nil, ErrCorruptedRow
@@ -481,7 +495,7 @@ func decodeRowInto(
 			if colOff < headerSize || colOff >= len(src) {
 				return nil, nil, ErrCorruptedRow
 			}
-			val, _, derr := decodeColumnValue(src, colOff, schema.Columns[i])
+			val, _, derr := decodeColumnValue(src, colOff, schema.Columns[i], borrowJSONB)
 			if derr != nil {
 				return nil, nil, derr
 			}
@@ -505,7 +519,7 @@ func decodeRowInto(
 		if off >= len(src) {
 			return nil, nil, ErrCorruptedRow
 		}
-		val, nextOff, derr := decodeColumnValue(src, off, expectedType)
+		val, nextOff, derr := decodeColumnValue(src, off, expectedType, borrowJSONB)
 		if derr != nil {
 			return nil, nil, derr
 		}
@@ -522,7 +536,7 @@ func decodeRowInto(
 }
 
 // decodeColumnValue decodes a single non-null column value starting at src[off].
-func decodeColumnValue(src []byte, off int, expectedType TypeID) (any, int, error) {
+func decodeColumnValue(src []byte, off int, expectedType TypeID, borrowJSONB bool) (any, int, error) {
 	switch expectedType {
 	case TypeInt:
 		if len(src)-off < IntSize {
@@ -617,6 +631,9 @@ func decodeColumnValue(src []byte, off int, expectedType TypeID) (any, int, erro
 			return nil, 0, ErrCorruptedRow
 		}
 		length := int(rawLen)
+		if expectedType == TypeJSONB && borrowJSONB {
+			return src[off+4 : off+4+length : off+4+length], off + 4 + length, nil
+		}
 		payload := make([]byte, length)
 		copy(payload, src[off+4:off+4+length])
 		return payload, off + 4 + length, nil

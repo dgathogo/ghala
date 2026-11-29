@@ -109,12 +109,19 @@ func (p *txBoundPlan) terminate() {
 	})
 }
 
+func (p *txBoundPlan) checkValid() error {
+	if p.invalidated.Load() || p.terminated() {
+		p.terminate()
+		return ErrRowsInvalidated
+	}
+	return nil
+}
+
 // Next delegates to the wrapped plan, failing with ErrRowsInvalidated once the
 // transaction has ended, and terminating the stream at EOF.
 func (p *txBoundPlan) Next(ctx context.Context) (*exec.Tuple, error) {
-	if p.invalidated.Load() || p.terminated() {
-		p.terminate()
-		return nil, ErrRowsInvalidated
+	if err := p.checkValid(); err != nil {
+		return nil, err
 	}
 	tup, err := p.Operator.Next(ctx)
 	if errors.Is(err, io.EOF) {
@@ -126,9 +133,8 @@ func (p *txBoundPlan) Next(ctx context.Context) (*exec.Tuple, error) {
 // NextBatch delegates to the wrapped plan as a batch source, applying the same
 // invalidation and termination semantics as Next.
 func (p *txBoundPlan) NextBatch(ctx context.Context) (*exec.Batch, error) {
-	if p.invalidated.Load() || p.terminated() {
-		p.terminate()
-		return nil, ErrRowsInvalidated
+	if err := p.checkValid(); err != nil {
+		return nil, err
 	}
 	batch, err := p.batch.NextBatch(ctx)
 	if errors.Is(err, io.EOF) {
