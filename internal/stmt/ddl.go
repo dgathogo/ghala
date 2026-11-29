@@ -571,16 +571,20 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				return rerr
 			}
 			if stmt.Text {
-				keys, kerr := table.TextIndexKeysForRow(view, idxMeta, row.Values, row.RowID)
+				var insertErr error
+				kerr := table.VisitTextIndexKeysForRow(view, idxMeta, row.Values, row.RowID, func(k []byte) error {
+					if ierr := tree.Insert(k, row.RowID); ierr != nil {
+						insertErr = ierr
+						return ierr
+					}
+					return nil
+				})
 				if kerr != nil {
 					_ = iter.Close()
-					return fmt.Errorf("row %s: %w", row.RowID, kerr)
-				}
-				for _, k := range keys {
-					if ierr := tree.Insert(k, row.RowID); ierr != nil {
-						_ = iter.Close()
-						return fmt.Errorf("index build row %s: %w", row.RowID, ierr)
+					if insertErr != nil {
+						return fmt.Errorf("index build row %s: %w", row.RowID, insertErr)
 					}
+					return fmt.Errorf("row %s: %w", row.RowID, kerr)
 				}
 				continue
 			}

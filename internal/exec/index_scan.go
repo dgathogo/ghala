@@ -329,10 +329,13 @@ func prefixRange(prefix []byte) (lo, hi []byte, lowIncl, highIncl bool) {
 // the trailing 0xFF run dropped. It returns nil when prefix is empty or all
 // 0xFF (no finite upper bound).
 func prefixUpperBound(prefix []byte) []byte {
+	return prefixUpperBoundInto(nil, prefix)
+}
+
+func prefixUpperBoundInto(dst, prefix []byte) []byte {
 	for i := len(prefix) - 1; i >= 0; i-- {
 		if prefix[i] != 0xFF {
-			up := make([]byte, i+1)
-			copy(up, prefix[:i+1])
+			up := append(dst[:0], prefix[:i+1]...)
 			up[i]++
 			return up
 		}

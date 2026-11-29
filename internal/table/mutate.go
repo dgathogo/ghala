@@ -367,14 +367,10 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 			return rerr
 		}
 		if idx.IsText {
-			keys, kerr := TextIndexKeysForRow(tbl, idx, row.Values, row.RowID)
-			if kerr != nil {
+			if kerr := VisitTextIndexKeysForRow(tbl, idx, row.Values, row.RowID, func(k []byte) error {
+				return tree.Insert(k, row.RowID)
+			}); kerr != nil {
 				return kerr
-			}
-			for _, k := range keys {
-				if err := tree.Insert(k, row.RowID); err != nil {
-					return err
-				}
 			}
 			continue
 		}
@@ -485,14 +481,11 @@ func insertRowsLocked(
 				continue
 			}
 			if idx.IsText {
-				keys, kerr := TextIndexKeysForRow(tbl, idx, row, rowIDs[i])
-				if kerr != nil {
+				rowID := rowIDs[i]
+				if kerr := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func(k []byte) error {
+					return tree.Insert(k, rowID)
+				}); kerr != nil {
 					return rowIDs, touched, undo, kerr
-				}
-				for _, k := range keys {
-					if err := tree.Insert(k, rowIDs[i]); err != nil {
-						return rowIDs, touched, undo, err
-					}
 				}
 				continue
 			}

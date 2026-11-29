@@ -1,6 +1,7 @@
 package table
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
@@ -127,5 +128,50 @@ func TestTextIndexKeysForRow_SkipsNonText(t *testing.T) {
 	}
 	if len(keys) == 0 {
 		t.Fatal("no keys for the text column")
+	}
+}
+
+func TestVisitTextIndexKeysForRow_ZeroAllocASCIIAndParity(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "title", "body"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "title", TypeID: encoding.TypeVarchar},
+			{Name: "body", TypeID: encoding.TypeVarchar},
+		},
+	)
+	idx := IndexMeta{Name: "idx", Columns: []string{"title", "body"}, IsText: true}
+	row := []any{int64(1), "Smooth Jazz FM Radio", "classic jazz blues"}
+	rowID := page.NewRowID(7, 1)
+
+	want, err := TextIndexKeysForRow(tbl, idx, row, rowID)
+	if err != nil {
+		t.Fatalf("TextIndexKeysForRow: %v", err)
+	}
+	var got [][]byte
+	if err := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func(key []byte) error {
+		got = append(got, append([]byte(nil), key...))
+		return nil
+	}); err != nil {
+		t.Fatalf("VisitTextIndexKeysForRow: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("key[%d] = %x, want %x", i, got[i], want[i])
+		}
+	}
+
+	allocs := testing.AllocsPerRun(200, func() {
+		if verr := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func([]byte) error {
+			return nil
+		}); verr != nil {
+			t.Fatalf("VisitTextIndexKeysForRow: %v", verr)
+		}
+	})
+	if allocs > 1 {
+		t.Fatalf("VisitTextIndexKeysForRow ASCII allocs = %.1f, want <= 1", allocs)
 	}
 }

@@ -485,14 +485,8 @@ func deleteRowFromIndexesLocked(
 			continue
 		}
 		if idx.IsText {
-			oldKeys, err := TextIndexKeysForRow(tbl, idx, oldRow, rowID)
-			if err != nil {
+			if err := VisitTextIndexKeysForRow(tbl, idx, oldRow, rowID, tree.Delete); err != nil {
 				return err
-			}
-			for _, k := range oldKeys {
-				if err := tree.Delete(k); err != nil {
-					return err
-				}
 			}
 			continue
 		}

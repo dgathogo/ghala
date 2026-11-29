@@ -36,11 +36,14 @@ type TextSearchOperator struct {
 	table    table.View
 	bound    table.View
 
-	colIdx   []int
-	iter     table.RowIterator
-	tuple    Tuple
-	matching []*Tuple
-	cursor   int
+	colIdx      []int
+	scanProj    []bool
+	iter        table.RowIterator
+	tuple       Tuple
+	candidates  []page.RowID
+	decodeBuf   []any
+	overflowBuf []byte
+	cursor      int
 	// candidatesDecoded is the explain-analyze counter.
 	candidatesDecoded int64
 }
@@ -71,7 +74,8 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 		_ = op.iter.Close()
 		op.iter = nil
 	}
-	op.matching = nil
+	op.candidates = op.candidates[:0]
+	op.scanProj = nil
 	op.cursor = 0
 	op.candidatesDecoded = 0
 	if op.table == nil {
@@ -90,21 +94,21 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 		return op.scanFallback(ctx)
 	}
 
+	op.scanProj = op.buildScanProj()
+
 	// Union the per-column candidate sets: a row is a candidate when any searched
 	// column contains every needle trigram.
-	candidates := make(map[page.RowID]struct{})
+	var colScratch, probeScratch []page.RowID
 	for _, col := range op.Columns {
 		ordinal, ok := indexOrdinal(idx.Columns, col)
 		if !ok {
 			continue
 		}
-		colSet, err := op.columnCandidates(tree, ordinal, trigrams)
+		colIDs, err := op.columnCandidates(tree, ordinal, trigrams, &colScratch, &probeScratch)
 		if err != nil {
 			return err
 		}
-		for id := range colSet {
-			candidates[id] = struct{}{}
-		}
+		op.candidates = append(op.candidates, colIDs...)
 	}
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
@@ -114,71 +118,91 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			for _, id := range staged {
-				candidates[id] = struct{}{}
-			}
+			op.candidates = append(op.candidates, staged...)
 		}
 	}
 
-	ordered := make([]page.RowID, 0, len(candidates))
-	for id := range candidates {
-		ordered = append(ordered, id)
-	}
-	slices.Sort(ordered)
-
-	for _, id := range ordered {
-		if err := CheckContext(ctx); err != nil {
-			return err
-		}
-		op.candidatesDecoded++
-		row, rerr := op.bound.RowAt(id)
-		if rerr != nil {
-			if errors.Is(rerr, page.ErrSlotDeleted) || errors.Is(rerr, page.ErrInvalidSlotIndex) {
-				continue // stale entry; DML maintenance keeps these in sync
-			}
-			return rerr
-		}
-		tup := &Tuple{RowID: id, Values: row}
-		if op.verify(tup) {
-			op.matching = append(op.matching, tup)
-		}
+	if len(op.candidates) > 1 {
+		slices.Sort(op.candidates)
+		op.candidates = slices.Compact(op.candidates)
 	}
 	return nil
 }
 
-// columnCandidates returns the RowIDs whose value in the given column ordinal
-// contains every needle trigram: the intersection of the trigram row sets,
-// scoped to that column by its ordinal prefix.
+// columnCandidates returns the sorted distinct RowIDs whose value in the given
+// column ordinal contains every needle trigram: the intersection of the
+// trigram row sets, scoped to that column by its ordinal prefix.
 func (op *TextSearchOperator) columnCandidates(
 	tree *index.Tree,
 	ordinal int,
 	trigrams [][3]byte,
-) (map[page.RowID]struct{}, error) {
-	prefix := []byte{byte(ordinal)}
-	var candidates map[page.RowID]struct{}
+	candidates *[]page.RowID,
+	probe *[]page.RowID,
+) ([]page.RowID, error) {
+	var lo [4]byte
+	var hiBuf [4]byte
+	lo[0] = byte(ordinal)
+	acc := (*candidates)[:0]
 	for i, t := range trigrams {
-		lo := make([]byte, 0, len(prefix)+len(t))
-		lo = append(lo, prefix...)
-		lo = append(lo, t[:]...)
-		hi := prefixUpperBound(lo)
-		ids, err := tree.LookupRange(lo, hi, true, false)
+		copy(lo[1:4], t[:])
+		hi := prefixUpperBoundInto(hiBuf[:0], lo[:])
+		ids, err := tree.LookupRangeInto((*probe)[:0], lo[:], hi, true, false)
+		*probe = ids
 		if err != nil {
 			return nil, err
 		}
-		set := make(map[page.RowID]struct{}, len(ids))
-		for _, id := range ids {
-			set[id] = struct{}{}
+		if len(ids) == 0 {
+			*candidates = acc[:0]
+			return nil, nil
+		}
+		if len(ids) > 1 {
+			slices.Sort(ids)
+			ids = slices.Compact(ids)
+			*probe = ids
 		}
 		if i == 0 {
-			candidates = set
+			acc = append(acc[:0], ids...)
 		} else {
-			candidates = intersectRowIDs(candidates, set)
+			acc = intersectSortedRowIDs(acc, ids)
 		}
-		if len(candidates) == 0 {
+		if len(acc) == 0 {
 			break
 		}
 	}
-	return candidates, nil
+	*candidates = acc
+	return acc, nil
+}
+
+// intersectSortedRowIDs computes the sorted intersection in place in dst.
+func intersectSortedRowIDs(dst, other []page.RowID) []page.RowID {
+	out := dst[:0]
+	i, j := 0, 0
+	for i < len(dst) && j < len(other) {
+		switch {
+		case dst[i] < other[j]:
+			i++
+		case other[j] < dst[i]:
+			j++
+		default:
+			out = append(out, dst[i])
+			i++
+			j++
+		}
+	}
+	return out
+}
+
+func (op *TextSearchOperator) buildScanProj() []bool {
+	if op.Project == nil {
+		return nil
+	}
+	scanProj := slices.Clone(op.Project)
+	for _, ci := range op.colIdx {
+		if ci >= 0 && ci < len(scanProj) {
+			scanProj[ci] = true
+		}
+	}
+	return scanProj
 }
 
 // scanFallback opens a streaming iterator over the table so Next filters rows
@@ -188,16 +212,7 @@ func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
 	if err := CheckContext(ctx); err != nil {
 		return err
 	}
-	var scanProj []bool
-	if op.Project != nil {
-		scanProj = slices.Clone(op.Project)
-		for _, ci := range op.colIdx {
-			if ci >= 0 && ci < len(scanProj) {
-				scanProj[ci] = true
-			}
-		}
-	}
-	iter, err := op.bound.ScanProjected(scanProj)
+	iter, err := op.bound.ScanProjected(op.buildScanProj())
 	if err != nil {
 		return err
 	}
@@ -205,13 +220,8 @@ func (op *TextSearchOperator) scanFallback(ctx context.Context) error {
 	return nil
 }
 
-// verify reports whether any searched column of the tuple contains the needle,
-// case-insensitively. Only varchar columns decode to a Go string, so a
-// string-valued cell identifies a text column.
-func (op *TextSearchOperator) verify(tup *Tuple) bool {
-	return op.verifyValues(tup.Values)
-}
-
+// verifyValues reports whether any searched column contains the needle,
+// case-insensitively. Only varchar columns decode to a Go string.
 func (op *TextSearchOperator) verifyValues(vals []any) bool {
 	for _, i := range op.colIdx {
 		if i < 0 || i >= len(vals) {
@@ -265,25 +275,44 @@ func (op *TextSearchOperator) Next(ctx context.Context) (*Tuple, error) {
 			}
 		}
 	}
-	if op.cursor >= len(op.matching) {
-		return nil, io.EOF
+	for op.cursor < len(op.candidates) {
+		if err := CheckContext(ctx); err != nil {
+			return nil, err
+		}
+		id := op.candidates[op.cursor]
+		op.cursor++
+		row, overBuf, rerr := table.RowAtProjectedIntoBuf(
+			op.bound, op.decodeBuf, op.overflowBuf, id, op.scanProj,
+		)
+		op.overflowBuf = overBuf
+		if rerr != nil {
+			if errors.Is(rerr, page.ErrSlotDeleted) || errors.Is(rerr, page.ErrInvalidSlotIndex) {
+				continue // stale entry; DML maintenance keeps these in sync
+			}
+			return nil, rerr
+		}
+		op.decodeBuf = row
+		op.candidatesDecoded++
+		if op.verifyValues(row) {
+			op.tuple = Tuple{RowID: id, Values: row}
+			return &op.tuple, nil
+		}
 	}
-	t := op.matching[op.cursor]
-	op.cursor++
-	return t, nil
+	return nil, io.EOF
 }
 
 func (op *TextSearchOperator) Close() error {
+	var err error
 	if op.iter != nil {
-		err := op.iter.Close()
+		err = op.iter.Close()
 		op.iter = nil
-		op.matching = nil
-		op.bound = nil
-		return err
 	}
-	op.matching = nil
+	op.candidates = nil
+	op.decodeBuf = nil
+	op.overflowBuf = nil
+	op.scanProj = nil
 	op.bound = nil
-	return nil
+	return err
 }
 
 // session returns the view the operator reads rows through: the session-bound
