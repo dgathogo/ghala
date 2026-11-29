@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/encoding"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 )
 
@@ -95,5 +96,71 @@ func TestEncodeInsertPayloadsWideRowsContiguousArena(t *testing.T) {
 		if !slices.Equal(vals, rows[i]) {
 			t.Fatalf("row %d decoded = %v, want %v", i, vals, rows[i])
 		}
+	}
+}
+
+func TestEmptyStringDeleteAndNullableIndexKeyBufferReuse(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "country", "tag"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "country", TypeID: encoding.TypeVarchar, IsNullable: false},
+			{Name: "tag", TypeID: encoding.TypeVarchar, IsNullable: true},
+		},
+	)
+	tbl.SetPool(newTestPool(t))
+	tbl.SetRootPageID(1)
+	var nextID uint32 = 2
+	tbl.SetHeapAllocator(func() (uint32, error) {
+		id := nextID
+		nextID++
+		return id, nil
+	})
+	var nextIdx uint32 = 500
+	newTree := func() *index.Tree {
+		nextIdx += 100
+		base := nextIdx
+		return index.NewTree(base, func() (uint32, error) {
+			nextIdx++
+			return nextIdx, nil
+		})
+	}
+	countryTree := newTree()
+	tagTree := newTree()
+	tbl.RegisterIndex(IndexMeta{Name: "idx_country", Columns: []string{"country"}}, countryTree)
+	tbl.RegisterIndex(IndexMeta{Name: "idx_tag", Columns: []string{"tag"}}, tagTree)
+
+	ids, _, _, err := tbl.InsertRows([][]any{
+		{int64(1), "US", "t1"},
+		{int64(2), "", nil},
+	}, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+	// Nullable tag == nil for row 2 must NOT leak an empty key into tagTree via reused keyBuf.
+	var tags []string
+	if err := tagTree.LookupDistinctKeys(false, func(k []byte) error {
+		tags = append(tags, string(k))
+		return nil
+	}); err != nil {
+		t.Fatalf("LookupDistinctKeys(tag): %v", err)
+	}
+	if !slices.Equal(tags, []string{"t1"}) {
+		t.Fatalf("tagTree distinct keys = %q, want [\"t1\"]", tags)
+	}
+
+	// Deleting row 2 (country == "") must remove "" from countryTree cleanly.
+	if _, _, err := tbl.DeleteRows([]page.RowID{ids[1]}, nil); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	var countries []string
+	if err := countryTree.LookupDistinctKeys(false, func(k []byte) error {
+		countries = append(countries, string(k))
+		return nil
+	}); err != nil {
+		t.Fatalf("LookupDistinctKeys(country): %v", err)
+	}
+	if !slices.Equal(countries, []string{"US"}) {
+		t.Fatalf("countryTree distinct keys after delete = %q, want [\"US\"]", countries)
 	}
 }

@@ -581,11 +581,11 @@ func deleteRowFromIndexesLocked(
 			}
 			continue
 		}
-		oldKey, _, err := IndexKeyForRow(tbl, cat, idx, oldRow)
+		oldKey, oldOK, err := IndexKeyForRow(tbl, cat, idx, oldRow)
 		if err != nil {
 			return err
 		}
-		if oldKey != nil {
+		if (oldOK || len(idx.Columns) > 1) && oldKey != nil {
 			if err := tree.DeleteEntry(oldKey, rowID); err != nil {
 				return err
 			}

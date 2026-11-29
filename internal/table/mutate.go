@@ -374,8 +374,8 @@ func rebuildIndexTree(tbl *Table, cat *catalog.Catalog, idx IndexMeta, tree *ind
 			}
 			continue
 		}
-		key, _, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
-		if kerr != nil || key == nil {
+		key, ok, kerr := IndexKeyForRow(tbl, cat, idx, row.Values)
+		if kerr != nil || (!ok && len(idx.Columns) == 1) || key == nil {
 			continue
 		}
 		if err := tree.Insert(key, row.RowID); err != nil {
@@ -489,12 +489,12 @@ func insertRowsLocked(
 				}
 				continue
 			}
-			key, _, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
+			key, ok, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
 			if err != nil {
 				return rowIDs, touched, undo, err
 			}
 			keyBuf = key
-			if key == nil {
+			if (!ok && len(idx.Columns) == 1) || key == nil {
 				continue
 			}
 			if err := tree.Insert(key, rowIDs[i]); err != nil {

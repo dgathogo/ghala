@@ -78,6 +78,9 @@ func EncodeIndexKeyInto(dst []byte, meta KeyMeta, val any) ([]byte, bool, error)
 		if !ok {
 			return dst, false, fmt.Errorf("%w: varchar key from %T", ErrUnsupportedIndexType, val)
 		}
+		if dst == nil && len(s) == 0 {
+			return []byte{}, true, nil
+		}
 		return append(dst, s...), true, nil
 
 	case encoding.TypeBoolean:
@@ -145,12 +148,18 @@ func EncodeIndexKeyInto(dst []byte, meta KeyMeta, val any) ([]byte, bool, error)
 		if !ok {
 			return dst, false, fmt.Errorf("%w: jsonb key from %T", ErrUnsupportedIndexType, val)
 		}
+		if dst == nil && len(b) == 0 {
+			return []byte{}, true, nil
+		}
 		return append(dst, b...), true, nil
 
 	case encoding.TypeBlob:
 		b, ok := val.([]byte)
 		if !ok {
 			return dst, false, fmt.Errorf("%w: blob key from %T", ErrUnsupportedIndexType, val)
+		}
+		if dst == nil && len(b) == 0 {
+			return []byte{}, true, nil
 		}
 		return append(dst, b...), true, nil
 
