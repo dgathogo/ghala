@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/dgathogo/zenithdb/internal/exec"
+	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/table"
 	"github.com/dgathogo/zenithdb/internal/wal"
@@ -234,70 +235,93 @@ func revertApplied(db *Database, applied []table.AppliedTable) error {
 	return errors.Join(errs...)
 }
 
-// frameApplied writes a WAL page-write frame for every page the apply touched
-// and stamps the returned LSN into the page header. It reports whether it wrote
-// any frame, so a commit whose apply touched nothing can skip its commit mark.
-// The checkpointer uses the stamped LSN as a replay barrier, so every framed
-// page must carry the LSN of its frame. Index-tree pages are framed alongside
-// the heap: they live only in memory, so without a frame a crash would replay
-// the heap but leave the base-file tree stale.
+// frameApplied collects all dirty heap and index pages touched by applied,
+// writes them to the WAL in one batched append, and stamps every page header
+// with its assigned frame LSN. Returning false means no page changed.
 func frameApplied(w *wal.Writer, txID uint32, applied []table.AppliedTable) (bool, error) {
-	framed := false
+	type walTarget struct {
+		view   table.View
+		tree   *index.Tree
+		pageID page.ID
+	}
+
+	totalHeap := 0
+	totalIdx := 0
+	for _, at := range applied {
+		totalHeap += len(at.Touched)
+		for _, idx := range at.View.Indexes() {
+			if tree := at.View.IndexTree(idx.Name); tree != nil {
+				totalIdx += len(tree.DirtyPageIDs())
+			}
+		}
+	}
+	if totalHeap == 0 && totalIdx == 0 {
+		return false, nil
+	}
+
+	entries := make([]wal.PageWriteEntry, 0, totalHeap+totalIdx)
+	targets := make([]walTarget, 0, totalHeap+totalIdx)
+	var idxSlab []byte
+	if totalIdx > 0 {
+		idxSlab = make([]byte, totalIdx*page.PageSize)
+	}
+	idxOff := 0
+	var dirtyTrees []*index.Tree
+
 	for _, at := range applied {
 		for _, id := range at.Touched {
 			img, err := at.View.PageImage(id)
 			if err != nil {
-				return framed, err
+				return false, err
 			}
-			lsn, err := w.AppendPageWrite(txID, id, img)
-			if err != nil {
-				return framed, err
-			}
-			if err := at.View.SetPageLSN(id, lsn); err != nil {
-				return framed, err
-			}
-			framed = true
+			entries = append(entries, wal.PageWriteEntry{PageID: id, Image: img})
+			targets = append(targets, walTarget{view: at.View, pageID: id})
 		}
-		idxFramed, err := frameIndexPages(w, txID, at.View)
-		if err != nil {
-			return framed, err
-		}
-		framed = framed || idxFramed
-	}
-	return framed, nil
-}
-
-// frameIndexPages frames every index-tree page the apply modified and stamps
-// the frame LSN into the page header, then clears the tree's dirty set. Index
-// pages are not in the buffer pool, so they are encoded from the in-memory
-// tree. The caller holds the reader gate and db.mu, so no writer can mutate a
-// tree concurrently.
-func frameIndexPages(w *wal.Writer, txID uint32, view table.View) (bool, error) {
-	framed := false
-	for _, idx := range view.Indexes() {
-		tree := view.IndexTree(idx.Name)
-		if tree == nil {
-			continue
-		}
-		dirty := tree.DirtyPageIDs()
-		if len(dirty) == 0 {
-			continue
-		}
-		for _, pid := range dirty {
-			buf := make([]byte, page.PageSize)
-			if !tree.PageImage(pid, buf) {
+		for _, idx := range at.View.Indexes() {
+			tree := at.View.IndexTree(idx.Name)
+			if tree == nil {
 				continue
 			}
-			lsn, err := w.AppendPageWrite(txID, page.ID(pid), buf)
-			if err != nil {
-				return framed, err
+			dirty := tree.DirtyPageIDs()
+			if len(dirty) == 0 {
+				continue
 			}
-			tree.SetPageLSN(pid, lsn)
-			framed = true
+			anyTreePage := false
+			for _, pid := range dirty {
+				buf := idxSlab[idxOff : idxOff+page.PageSize : idxOff+page.PageSize]
+				idxOff += page.PageSize
+				if !tree.PageImage(pid, buf) {
+					continue
+				}
+				entries = append(entries, wal.PageWriteEntry{PageID: page.ID(pid), Image: buf})
+				targets = append(targets, walTarget{tree: tree, pageID: page.ID(pid)})
+				anyTreePage = true
+			}
+			if anyTreePage {
+				dirtyTrees = append(dirtyTrees, tree)
+			}
 		}
+	}
+	if len(entries) == 0 {
+		return false, nil
+	}
+
+	firstLSN, err := w.AppendPageWriteBatch(txID, entries)
+	if err != nil {
+		return false, err
+	}
+	for i, tgt := range targets {
+		lsn := firstLSN + uint64(i)
+		if tgt.tree != nil {
+			tgt.tree.SetPageLSN(uint32(tgt.pageID), lsn)
+		} else if err := tgt.view.SetPageLSN(tgt.pageID, lsn); err != nil {
+			return true, err
+		}
+	}
+	for _, tree := range dirtyTrees {
 		tree.ClearDirty()
 	}
-	return framed, nil
+	return true, nil
 }
 
 // Commit commits the transaction: the staged workspace is applied to the

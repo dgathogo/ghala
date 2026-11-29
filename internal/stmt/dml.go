@@ -194,13 +194,18 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 
 	// The identity column, if any, whose value the last inserted row reports.
 	aiIdx := -1
+	aiCount := 0
 	for i, meta := range metas {
 		if meta.IsAutoIncrement {
-			aiIdx = i
-			break
+			if aiCount == 0 {
+				aiIdx = i
+			}
+			aiCount++
 		}
 	}
 	e.LastInsertID = 0
+	var aiMax, aiBatchMax int64
+	var aiSeeded bool
 
 	// Columns the statement names, so an omitted column can take its default.
 	// A composite leaf marks its parent column provided.
@@ -238,7 +243,20 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 	processRow := func(rowSlice []any) error {
 		// Fill any omitted identity column before validation, so the generated
 		// value satisfies the primary-key/not-null checks.
-		if aiIdx >= 0 {
+		if aiCount == 1 {
+			if rowSlice[aiIdx] == nil {
+				if !aiSeeded {
+					baseMax, berr := e.baseAutoIncrement(view, aiIdx)
+					if berr != nil {
+						return berr
+					}
+					aiMax = max(baseMax, aiBatchMax)
+					aiSeeded = true
+				}
+				aiMax++
+				rowSlice[aiIdx] = aiMax
+			}
+		} else if aiIdx >= 0 {
 			if err := e.fillAutoIncrement(view, newRows, rowSlice); err != nil {
 				return err
 			}
@@ -321,6 +339,10 @@ func (e *DMLExecutor) executeInsert(ctx context.Context, stmt *prql.InsertStmt, 
 		if aiIdx >= 0 && aiIdx < len(rowSlice) {
 			if n, ok := rowSlice[aiIdx].(int64); ok {
 				e.LastInsertID = n
+				aiBatchMax = max(aiBatchMax, n)
+				if aiSeeded {
+					aiMax = max(aiMax, n)
+				}
 			}
 		}
 		return nil
@@ -497,38 +519,42 @@ type autoIncrementView interface {
 	MaxAutoIncrement(colIdx int) (int64, error)
 }
 
+// baseAutoIncrement returns the maximum value of column i currently visible
+// in view (excluding pending batch rows).
+func (e *DMLExecutor) baseAutoIncrement(view table.View, i int) (int64, error) {
+	if av, ok := view.(autoIncrementView); ok {
+		return av.MaxAutoIncrement(i)
+	}
+	var max int64
+	iter, err := view.Scan()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = iter.Close() }()
+	for {
+		er, rerr := iter.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return 0, rerr
+		}
+		if i < len(er.Values) {
+			if n, ok := er.Values[i].(int64); ok && n > max {
+				max = n
+			}
+		}
+	}
+	return max, nil
+}
+
 // nextAutoIncrement returns one past the maximum value of column i across the
 // merged view and the pending batch. A view that maintains an identity counter
 // answers the merged maximum in O(1); otherwise the view is scanned.
 func (e *DMLExecutor) nextAutoIncrement(view table.View, newRows [][]any, i int) (int64, error) {
-	var max int64
-	if av, ok := view.(autoIncrementView); ok {
-		m, err := av.MaxAutoIncrement(i)
-		if err != nil {
-			return 0, err
-		}
-		max = m
-	} else {
-		iter, err := view.Scan()
-		if err != nil {
-			return 0, err
-		}
-		for {
-			er, rerr := iter.Next()
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			if rerr != nil {
-				_ = iter.Close()
-				return 0, rerr
-			}
-			if i < len(er.Values) {
-				if n, ok := er.Values[i].(int64); ok && n > max {
-					max = n
-				}
-			}
-		}
-		_ = iter.Close()
+	max, err := e.baseAutoIncrement(view, i)
+	if err != nil {
+		return 0, err
 	}
 	for _, priorRow := range newRows {
 		if i < len(priorRow) {

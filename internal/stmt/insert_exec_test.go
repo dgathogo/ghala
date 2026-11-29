@@ -547,6 +547,34 @@ func TestDMLExecute_AutoIncrement(t *testing.T) {
 	if rows[1].Values[0] != int64(6) || rows[2].Values[0] != int64(7) {
 		t.Fatalf("generated ids = %v, %v; want 6, 7", rows[1].Values[0], rows[2].Values[0])
 	}
+
+	// Mixed omitted + explicit id in one batch keeps identity values monotonic.
+	stmt2 := &prql.InsertStmt{
+		Table:   "users",
+		Columns: []string{"id", "name"},
+		Rows: [][]prql.Expr{
+			{nil, &prql.Literal{Value: "c", Type: prql.TypeText}},
+			{&prql.Literal{Value: int64(15), Type: prql.TypeInt}, &prql.Literal{Value: "d", Type: prql.TypeText}},
+			{nil, &prql.Literal{Value: "e", Type: prql.TypeText}},
+		},
+	}
+	if _, err := dml.Execute(stmt2); err != nil {
+		t.Fatalf("dml.Execute stmt2: %v", err)
+	}
+	if _, err := ws.Apply(); err != nil {
+		t.Fatalf("apply stmt2: %v", err)
+	}
+	rows, err = table.ScanAll(tableData)
+	if err != nil {
+		t.Fatalf("scan stmt2: %v", err)
+	}
+	if len(rows) != 6 {
+		t.Fatalf("rows after stmt2 = %d, want 6", len(rows))
+	}
+	if rows[3].Values[0] != int64(8) || rows[4].Values[0] != int64(15) || rows[5].Values[0] != int64(16) {
+		t.Fatalf("mixed batch ids = %v, %v, %v; want 8, 15, 16",
+			rows[3].Values[0], rows[4].Values[0], rows[5].Values[0])
+	}
 }
 
 // TestDMLExecute_CompositePrimaryKey confirms that a composite primary key

@@ -51,6 +51,7 @@ type Writer struct {
 	offset        int64
 	closed        bool
 	hooks         WriterHooks
+	batchBuf      []byte
 
 	// commitSync is the barrier Commit applies to make a commit mark durable.
 	// nil defers durability to the next Sync (a checkpoint): the mark reaches
@@ -205,6 +206,85 @@ func (w *Writer) AppendFrame(frame *Frame, payload []byte) (uint64, error) {
 		w.hooks.FrameAppended()
 	}
 	return w.lsn, nil
+}
+
+// PageWriteEntry pairs a page ID with its post-image bytes for batched WAL
+// framing in AppendPageWriteBatch.
+type PageWriteEntry struct {
+	PageID page.ID
+	Image  []byte
+}
+
+// AppendPageWriteBatch encodes and appends all page-write frames in entries in
+// one contiguous WriteAt call, returning the LSN assigned to entries[0] (the
+// remaining entries take firstLSN+1 .. firstLSN+len(entries)-1). An empty slice
+// is a no-op returning (0, nil).
+func (w *Writer) AppendPageWriteBatch(txID uint32, entries []PageWriteEntry) (uint64, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	totalBytes := 0
+	for _, entry := range entries {
+		if len(entry.Image) > page.PageSize {
+			return 0, fmt.Errorf(
+				"page write image of %d bytes exceeds the %d-byte page size",
+				len(entry.Image),
+				page.PageSize,
+			)
+		}
+		totalBytes += WALFrameHeaderSize + len(entry.Image)
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return 0, ErrWALClosed
+	}
+
+	if cap(w.batchBuf) < totalBytes {
+		w.batchBuf = make([]byte, totalBytes)
+	}
+	buf := w.batchBuf[:totalBytes]
+
+	firstLSN := w.lsn + 1
+	off := 0
+	for i, entry := range entries {
+		frame := Frame{
+			lsn:           firstLSN + uint64(i),
+			txID:          txID,
+			pageID:        entry.PageID,
+			frameType:     FrameTypePageWrite,
+			payloadLength: uint16(len(entry.Image)),
+		}
+		if err := frame.Encode(buf[off:], entry.Image); err != nil {
+			return 0, fmt.Errorf("encode WAL frame: %w", err)
+		}
+		off += WALFrameHeaderSize + len(entry.Image)
+	}
+
+	n, err := w.file.WriteAt(buf, w.offset)
+	if err != nil {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
+		return 0, fmt.Errorf("write WAL frame batch: %w", err)
+	}
+	if n < totalBytes {
+		if n > 0 {
+			_ = w.file.Truncate(w.offset)
+		}
+		return 0, fmt.Errorf("short WAL batch write: %d of %d bytes", n, totalBytes)
+	}
+
+	w.lsn = firstLSN + uint64(len(entries)) - 1
+	w.offset += int64(totalBytes)
+	if w.hooks.FrameAppended != nil {
+		for range entries {
+			w.hooks.FrameAppended()
+		}
+	}
+	return firstLSN, nil
 }
 
 // AppendPageWrite appends a Page Write frame for pageID carrying the page
