@@ -272,8 +272,10 @@ func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 		return runOpenSuite(ctx, cfg)
 	case "durability":
 		return runDurabilitySuite(ctx, cfg)
+	case "largetx":
+		return runLargeTxSuite(ctx, cfg)
 	default:
-		return fmt.Errorf("unknown -suite %q (want default, scale, cold, ycsb, churn, open, or durability)", name)
+		return fmt.Errorf("unknown -suite %q (want default, scale, cold, ycsb, churn, open, durability, or largetx)", name)
 	}
 }
 
