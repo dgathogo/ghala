@@ -58,22 +58,51 @@ func (db *Database) executeImport(s *prql.ImportTableStmt, txID uint32) (int64, 
 		return 0, err
 	}
 
-	ws := table.NewWorkspaceWithLimit(db.cat, db.stagedRowLimit)
-	sp := ws.Savepoint()
-	dml := db.newDMLExecutor(table.StagedProvider(db.provider, ws))
-	if _, err := dml.Execute(importInsert(s.Name, tab)); err != nil {
-		ws.RollbackTo(sp)
+	phys, err := db.provider.GetPhysical(s.Name)
+	if err != nil {
 		undo()
 		return 0, err
 	}
 
-	applied, err := ws.Apply()
-	if err != nil {
-		_ = revertApplied(db, applied)
-		undo()
-		return 0, err
+	var applied []table.AppliedTable
+	if len(tab.Rows) > 0 {
+		const chunkSize = 1024
+		nCols := len(tab.Columns)
+		batchCap := min(chunkSize, len(tab.Rows))
+		chunk := make([][]any, batchCap)
+		flatVals := make([]any, batchCap*nCols)
+		var (
+			allTouched []page.ID
+			seenPage   = make(map[page.ID]struct{})
+			allUndo    []table.RowUndo
+		)
+		for start := 0; start < len(tab.Rows); start += chunkSize {
+			end := min(start+chunkSize, len(tab.Rows))
+			cnt := end - start
+			for ri := range cnt {
+				rowSlice := flatVals[ri*nCols : (ri+1)*nCols]
+				copy(rowSlice, tab.Rows[start+ri])
+				chunk[ri] = rowSlice
+			}
+			_, touchedBatch, undoBatch, ierr := phys.InsertRows(chunk[:cnt], db.cat)
+			for _, pid := range touchedBatch {
+				if _, seen := seenPage[pid]; !seen {
+					seenPage[pid] = struct{}{}
+					allTouched = append(allTouched, pid)
+				}
+			}
+			allUndo = append(allUndo, undoBatch...)
+			if ierr != nil {
+				applied = []table.AppliedTable{{Name: s.Name, View: phys, Touched: allTouched, Undo: allUndo}}
+				_ = revertApplied(db, applied)
+				undo()
+				return 0, ierr
+			}
+		}
+		applied = []table.AppliedTable{{Name: s.Name, View: phys, Touched: allTouched, Undo: allUndo}}
 	}
-	if db.walWriter != nil {
+
+	if db.walWriter != nil && len(applied) > 0 {
 		if _, err := frameApplied(db.walWriter, txID, applied); err != nil {
 			_ = revertApplied(db, applied)
 			undo()
@@ -147,23 +176,6 @@ func importColumns(tab *csvread.Table) []catalog.ColumnDef {
 	return cols
 }
 
-// importInsert synthesizes the row-literal insert that loads the CSV rows.
-func importInsert(name string, tab *csvread.Table) *prql.InsertStmt {
-	cols := make([]string, len(tab.Columns))
-	for i, c := range tab.Columns {
-		cols[i] = c.Name
-	}
-	rows := make([][]prql.Expr, len(tab.Rows))
-	for ri, row := range tab.Rows {
-		r := make([]prql.Expr, len(row))
-		for ci, v := range row {
-			r[ci] = &prql.Literal{Value: v, Type: csvIRType(tab.Columns[ci].Kind)}
-		}
-		rows[ri] = r
-	}
-	return &prql.InsertStmt{Table: name, Columns: cols, Rows: rows}
-}
-
 // readCSVTable reads and parses the import's CSV source. The engine owns the
 // file I/O; csvread is a pure, I/O-free parser.
 func readCSVTable(s *prql.ImportTableStmt) (*csvread.Table, error) {
@@ -199,19 +211,5 @@ func csvStorageType(k csvread.Kind) encoding.TypeID {
 		return encoding.TypeBoolean
 	default:
 		return encoding.TypeVarchar
-	}
-}
-
-// csvIRType maps an inferred CSV kind to the front-end type of a literal.
-func csvIRType(k csvread.Kind) prql.Type {
-	switch k {
-	case csvread.KindInt:
-		return prql.TypeInt
-	case csvread.KindFloat:
-		return prql.TypeFloat
-	case csvread.KindBool:
-		return prql.TypeBool
-	default:
-		return prql.TypeText
 	}
 }

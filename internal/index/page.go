@@ -198,6 +198,31 @@ func (bp *BTreePage) InsertLeaf(key []byte, rowID page.RowID) (uint16, error) {
 	return bp.sp.InsertAt(pos, payload)
 }
 
+// AppendLeaf appends a (key, RowID) pair at the end of a leaf node without
+// binary search; callers must insert keys in sorted non-decreasing order.
+func (bp *BTreePage) AppendLeaf(key []byte, rowID page.RowID) (uint16, error) {
+	if !bp.IsLeaf() {
+		return 0, ErrWrongNodeType
+	}
+	totalLen := len(key) + page.RowIDSize
+	if totalLen > page.MaxRowSize {
+		return 0, page.ErrRowTooLarge
+	}
+
+	var stackBuf [128]byte
+	var payload []byte
+	if totalLen <= len(stackBuf) {
+		payload = stackBuf[:totalLen]
+	} else {
+		buf := page.GetBuffer()
+		defer page.PutBuffer(buf)
+		payload = buf[:totalLen]
+	}
+	copy(payload[:len(key)], key)
+	_ = rowID.Encode(payload[len(key):])
+	return bp.sp.InsertAt(bp.Count(), payload)
+}
+
 // InsertInterior inserts a (key, Child Page ID) pair into an interior node, keeping entries sorted.
 func (bp *BTreePage) InsertInterior(key []byte, childPageID page.ID) (uint16, error) {
 	pos, err := bp.findSlot(key)

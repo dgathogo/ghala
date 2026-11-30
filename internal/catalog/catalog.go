@@ -33,6 +33,17 @@ type Catalog struct {
 	pageLSNs      map[uint32]uint64
 	allocPage     func() (uint32, error)
 	overflowPages [SysEnumsPageID + 1][]uint32
+	deferBaseSync bool
+}
+
+// SetDeferBaseSync configures whether LogPagesDDLWithCommit skips syncing the
+// base database file after writing updated catalog pages. Process-crash mode
+// enables this to avoid an fsync on every DDL statement while keeping WAL and
+// base page cache writes intact.
+func (c *Catalog) SetDeferBaseSync(deferSync bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deferBaseSync = deferSync
 }
 
 // SetPageAllocator installs a page allocator used when a system catalog table

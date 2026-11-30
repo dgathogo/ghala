@@ -237,6 +237,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	}
 	if db.cat != nil {
 		db.cat.SetPageAllocator(alloc)
+		db.cat.SetDeferBaseSync(opts.Durability == DurabilityProcessCrash)
 	}
 	if db.provider != nil {
 		db.provider.mu.RLock()

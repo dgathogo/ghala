@@ -88,7 +88,12 @@ func (c *Catalog) LogPagesDDLWithCommit(
 			pages[id].StampChecksum()
 			_ = io.WritePage(page.ID(id), pages[id].Data())
 		}
-		_ = io.Sync()
+		c.mu.RLock()
+		deferSync := c.deferBaseSync
+		c.mu.RUnlock()
+		if !deferSync {
+			_ = io.Sync()
+		}
 	}
 	return nil
 }

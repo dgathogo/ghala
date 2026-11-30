@@ -1,10 +1,12 @@
 package stmt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/dgathogo/zenithdb/internal/catalog"
@@ -543,12 +545,13 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 			}
 		}
 	}
-	tree := index.NewTree(rootPageID, func() (uint32, error) {
+	allocFn := func() (uint32, error) {
 		if e.NextPageID == nil {
 			return 0, errors.New("no page allocator configured for index splits")
 		}
 		return e.NextPageID(), nil
-	})
+	}
+	var tree *index.Tree
 	if e.Provider != nil {
 		view, err := e.Provider.GetTable(stmt.Table)
 		if err != nil || view == nil {
@@ -557,10 +560,21 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		idxMeta := table.IndexMeta{
 			Name: stmt.Name, Columns: stmt.Columns, IsUnique: stmt.Unique, IsText: stmt.Text,
 		}
-		iter, ierr := view.Scan()
+		iter, ierr := openIndexBuildScan(view, stmt.Columns)
 		if ierr != nil {
 			return ierr
 		}
+		type bulkRec struct {
+			off         int
+			length      int
+			rowID       page.RowID
+			checkUnique bool
+		}
+		estRows := max(view.RowCount(), 0)
+		recs := make([]bulkRec, 0, estRows)
+		keyArena := make([]byte, 0, estRows*16)
+		var keyScratch []byte
+
 		for {
 			row, rerr := iter.Next()
 			if errors.Is(rerr, io.EOF) {
@@ -571,41 +585,57 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 				return rerr
 			}
 			if stmt.Text {
-				var insertErr error
 				kerr := table.VisitTextIndexKeysForRow(view, idxMeta, row.Values, row.RowID, func(k []byte) error {
-					if ierr := tree.Insert(k, row.RowID); ierr != nil {
-						insertErr = ierr
-						return ierr
-					}
+					off := len(keyArena)
+					keyArena = append(keyArena, k...)
+					recs = append(recs, bulkRec{off: off, length: len(k), rowID: row.RowID})
 					return nil
 				})
 				if kerr != nil {
 					_ = iter.Close()
-					if insertErr != nil {
-						return fmt.Errorf("index build row %s: %w", row.RowID, insertErr)
-					}
 					return fmt.Errorf("row %s: %w", row.RowID, kerr)
 				}
 				continue
 			}
-			key, ok, kerr := table.IndexKeyForRow(view, e.Catalog, idxMeta, row.Values)
+			key, ok, kerr := table.IndexKeyForRowInto(keyScratch[:0], view, e.Catalog, idxMeta, row.Values)
 			if kerr != nil {
 				_ = iter.Close()
 				return fmt.Errorf("row %s: %w", row.RowID, kerr)
 			}
-			if key == nil {
+			keyScratch = key
+			if len(idxMeta.Columns) == 1 && !ok {
 				continue // a single-column NULL key is not indexed
 			}
-			// A composite key with a NULL component is indexed under its leading
-			// columns but never enforces uniqueness: a NULL key matches nothing.
-			if stmt.Unique && ok {
-				ids, lerr := tree.LookupAll(key)
-				if lerr != nil {
-					_ = iter.Close()
-					return lerr
-				}
-				if len(ids) > 0 {
-					_ = iter.Close()
+			off := len(keyArena)
+			keyArena = append(keyArena, key...)
+			recs = append(recs, bulkRec{
+				off:         off,
+				length:      len(key),
+				rowID:       row.RowID,
+				checkUnique: stmt.Unique && ok,
+			})
+		}
+		_ = iter.Close()
+
+		slices.SortFunc(recs, func(a, b bulkRec) int {
+			if c := bytes.Compare(keyArena[a.off:a.off+a.length], keyArena[b.off:b.off+b.length]); c != 0 {
+				return c
+			}
+			if a.rowID < b.rowID {
+				return -1
+			}
+			if a.rowID > b.rowID {
+				return 1
+			}
+			return 0
+		})
+		if stmt.Unique && !stmt.Text {
+			for i := 1; i < len(recs); i++ {
+				if recs[i-1].checkUnique && recs[i].checkUnique &&
+					bytes.Equal(
+						keyArena[recs[i-1].off:recs[i-1].off+recs[i-1].length],
+						keyArena[recs[i].off:recs[i].off+recs[i].length],
+					) {
 					return fmt.Errorf(
 						"%w: duplicate value for unique index %q on %q",
 						exec.ErrConstraintViolation,
@@ -614,12 +644,21 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 					)
 				}
 			}
-			if ierr := tree.Insert(key, row.RowID); ierr != nil {
-				_ = iter.Close()
-				return fmt.Errorf("index build row %s: %w", row.RowID, ierr)
+		}
+		bulkEntries := make([]index.BulkEntry, len(recs))
+		for i, r := range recs {
+			bulkEntries[i] = index.BulkEntry{
+				Key:   keyArena[r.off : r.off+r.length],
+				RowID: r.rowID,
 			}
 		}
-		_ = iter.Close()
+		var berr error
+		tree, berr = index.BuildTreeSorted(rootPageID, allocFn, bulkEntries)
+		if berr != nil {
+			return berr
+		}
+	} else {
+		tree = index.NewTree(rootPageID, allocFn)
 	}
 	e.AllocatedPages = append(e.AllocatedPages, tree.PageIDs()...)
 
@@ -660,6 +699,34 @@ func (e *DDLExecutor) executeCreateIndex(stmt *prql.CreateIndexStmt) error {
 		return e.Catalog.LogPagesDDL(e.WALWriter, e.PageIO, e.TxID, catalog.SysIndexesPageID)
 	}
 	return nil
+}
+
+func openIndexBuildScan(view table.View, cols []string) (table.RowIterator, error) {
+	schema := view.Schema()
+	if len(schema) == 0 || len(cols) == 0 {
+		return view.Scan()
+	}
+	proj := make([]bool, len(schema))
+	matched := 0
+	for _, colPath := range cols {
+		baseName, _, _ := strings.Cut(colPath, ".")
+		found := false
+		for i, name := range schema {
+			if strings.EqualFold(name, baseName) {
+				proj[i] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return view.Scan()
+		}
+		matched++
+	}
+	if matched == len(schema) {
+		return view.Scan()
+	}
+	return view.ScanProjected(proj)
 }
 
 // frameTreePages appends a WAL page-write frame for every page of a freshly
