@@ -119,6 +119,42 @@ func TestDatabase_VerifyIntegrity_AndReplayIdempotency(t *testing.T) {
 			t.Fatalf("VerifyIntegrity closed err = %v, want ErrDatabaseClosed", err)
 		}
 	})
+
+	t.Run("empty_table_and_index_clean_across_checkpoint_and_reopen", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "empty_tbl.db")
+		db, err := Open(dbPath)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		ctx := context.Background()
+		if _, err := db.Exec(ctx, `
+create table empty_t { id = int primary_key, tag = text }
+create index idx_empty_tag on empty_t { tag }
+`); err != nil {
+			t.Fatalf("create empty table + index: %v", err)
+		}
+		if _, err := db.VerifyIntegrity(); err != nil {
+			t.Fatalf("VerifyIntegrity before checkpoint: %v", err)
+		}
+		if err := db.runForcedCheckpoint(); err != nil {
+			t.Fatalf("runForcedCheckpoint: %v", err)
+		}
+		if _, err := db.VerifyIntegrity(); err != nil {
+			t.Fatalf("VerifyIntegrity after checkpoint: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		reopened, err := Open(dbPath)
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		defer func() { _ = reopened.Close() }()
+		if _, err := reopened.VerifyIntegrity(); err != nil {
+			t.Fatalf("VerifyIntegrity after reopen: %v", err)
+		}
+	})
 }
 
 func TestDatabase_VerifyIntegrity_DetectsFaults(t *testing.T) {

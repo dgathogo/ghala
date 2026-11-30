@@ -79,7 +79,8 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 	tables := db.snapshotProviderTables()
 	supersededOverflow := make(map[uint32]struct{})
 	for _, entry := range tables {
-		if _, live := db.cat.GetTableByName(entry.name); !live {
+		catTbl, live := db.cat.GetTableByName(entry.name)
+		if !live {
 			continue
 		}
 		rep.TablesChecked++
@@ -100,8 +101,17 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 		}
 		entry.tbl.ReadUnlock()
 
+		rootClaimed := false
 		for _, hid := range heapIDs {
+			if uint32(hid) == catTbl.RootPageID {
+				rootClaimed = true
+			}
 			if err := claimUserPageOwner(owners, uint32(hid), "heap:"+entry.name); err != nil {
+				return rep, err
+			}
+		}
+		if catTbl.RootPageID != 0 && !rootClaimed {
+			if err := claimUserPageOwner(owners, catTbl.RootPageID, "heap:"+entry.name); err != nil {
 				return rep, err
 			}
 		}
