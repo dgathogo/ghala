@@ -262,6 +262,8 @@ func evalCall(c *prql.Call, ctx *EvalContext) (any, error) {
 		return evalTextExtract(c, ctx)
 	case "std.text.search":
 		return evalTextSearch(c, ctx)
+	case "std.json.get":
+		return evalJSONGet(c, ctx)
 	case "std.date.now":
 		return evalDateNow(c)
 	case "std.date.trunc":

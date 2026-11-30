@@ -180,6 +180,18 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				)
 			}
 			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
+		case "std.json.get":
+			args, err := s.resolveCallArgs(ex)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) != 2 {
+				return nil, fmt.Errorf(
+					"%w: %s takes two arguments, got %d",
+					ErrInvalidArgument, fn.Name, len(args),
+				)
+			}
+			return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeUnknown}, nil
 		case "std.text.replace", "std.text.extract":
 			args, err := s.resolveCallArgs(ex)
 			if err != nil {

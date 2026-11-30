@@ -596,3 +596,72 @@ func TestAppendJSON_ParityAndReuse(t *testing.T) {
 		t.Fatalf("AppendJSON(reused[:0], bigBin) allocs = %.1f, want 0", allocs)
 	}
 }
+
+func TestGetPathAndDecodeScalar(t *testing.T) {
+	doc := []byte(`{
+		"kind": "large",
+		"count": 42,
+		"ratio": 1.25,
+		"ok": true,
+		"none": null,
+		"meta": {"tags": ["a", "b"]},
+		"items": [
+			{"id": 10, "val": "first"},
+			{"id": 20, "val": "second"}
+		]
+	}`)
+	bin, err := Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	cases := []struct {
+		path string
+		want any
+	}{
+		{"$.kind", "large"},
+		{"kind", "large"},
+		{"$.count", int64(42)},
+		{"$.ratio", float64(1.25)},
+		{"$.ok", true},
+		{"$.none", nil},
+		{"$.meta.tags[1]", "b"},
+		{"$.items[1].val", "second"},
+		{"items[0].id", int64(10)},
+		{"$.missing", nil},
+		{"$.items[99].val", nil},
+		{"$.kind.nested", nil},
+		{"$.meta[0]", nil},
+	}
+	for _, tc := range cases {
+		leaf, gerr := GetPath(bin, tc.path)
+		if gerr != nil {
+			t.Fatalf("GetPath(%q): %v", tc.path, gerr)
+		}
+		got, derr := DecodeScalar(leaf)
+		if derr != nil {
+			t.Fatalf("DecodeScalar(%q): %v", tc.path, derr)
+		}
+		if got != tc.want {
+			t.Fatalf("path %q = %#v (%T), want %#v (%T)", tc.path, got, got, tc.want, tc.want)
+		}
+	}
+
+	nested, err := GetPath(bin, "$.meta.tags")
+	if err != nil {
+		t.Fatalf("GetPath(nested array): %v", err)
+	}
+	nestedScalar, err := DecodeScalar(nested)
+	if err != nil {
+		t.Fatalf("DecodeScalar(nested array): %v", err)
+	}
+	if nestedScalar != `["a", "b"]` {
+		t.Fatalf("nested array decoded = %v, want %q", nestedScalar, `["a", "b"]`)
+	}
+
+	for _, bad := range []string{"", "$.", "$foo", "a..b", "a.", "items[]", "items[abc]", "items[0]x"} {
+		if _, err := GetPath(bin, bad); !errors.Is(err, ErrInvalidJSONPath) {
+			t.Fatalf("GetPath(%q) = %v, want ErrInvalidJSONPath", bad, err)
+		}
+	}
+}

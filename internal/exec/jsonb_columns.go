@@ -228,10 +228,14 @@ func EnableStreamingJSONBBorrow(op Operator) bool {
 			return true
 		case *LimitOperator:
 			op = o.Child
+		case *FilterOperator:
+			if !exprSafeForBorrowedJSONB(o.Predicate) {
+				return false
+			}
+			op = o.Child
 		case *ProjectOperator:
 			for _, expr := range o.Projections {
-				ref, ok := expr.(*prql.ColumnRef)
-				if !ok || len(ref.Path) != 0 {
+				if !exprSafeForBorrowedJSONBProjection(expr) {
 					return false
 				}
 			}
@@ -245,4 +249,45 @@ func EnableStreamingJSONBBorrow(op Operator) bool {
 		}
 	}
 	return false
+}
+
+func exprSafeForBorrowedJSONBProjection(e prql.Expr) bool {
+	if ref, ok := e.(*prql.ColumnRef); ok {
+		return len(ref.Path) == 0
+	}
+	return exprSafeForBorrowedJSONB(e)
+}
+
+func exprSafeForBorrowedJSONB(e prql.Expr) bool {
+	switch ex := e.(type) {
+	case nil, *prql.Literal, *prql.Param, *prql.EnumRef:
+		return true
+	case *prql.ColumnRef:
+		return len(ex.Path) == 0
+	case *prql.Unary:
+		return exprSafeForBorrowedJSONB(ex.Expr)
+	case *prql.Binary:
+		return exprSafeForBorrowedJSONB(ex.Left) && exprSafeForBorrowedJSONB(ex.Right)
+	case *prql.IsNull:
+		return exprSafeForBorrowedJSONB(ex.Expr)
+	case *prql.Array:
+		for _, item := range ex.Items {
+			if !exprSafeForBorrowedJSONB(item) {
+				return false
+			}
+		}
+		return true
+	case *prql.Call:
+		if ex.Func != "std.json.get" {
+			return false
+		}
+		for _, a := range ex.Args {
+			if !exprSafeForBorrowedJSONB(a.Value) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

@@ -2,6 +2,7 @@ package jsonb
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"encoding/json/jsontext"
 	"errors"
@@ -76,6 +77,9 @@ var (
 
 	// ErrInvalidUTF8 indicates the bytes for a VARCHAR/TEXT field are not valid UTF-8.
 	ErrInvalidUTF8 = errors.New("invalid UTF-8 sequence in varchar")
+
+	// ErrInvalidJSONPath indicates a malformed JSON path expression.
+	ErrInvalidJSONPath = errors.New("invalid JSON path")
 )
 
 // Validate checks whether the provided bytes constitute valid JSON.
@@ -371,8 +375,7 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 		if keyOff < payloadStart || keyLen < 0 || keyOff+keyLen > totalLen {
 			return true
 		}
-		key := string(bin[keyOff : keyOff+keyLen])
-		return key >= targetKey
+		return compareBytesString(bin[keyOff:keyOff+keyLen], targetKey) >= 0
 	})
 
 	if idx < numPairs {
@@ -385,12 +388,204 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 			valOff < payloadStart || valLen < 0 || valOff+valLen > totalLen {
 			return nil, ErrInvalidJSONB
 		}
-		if string(bin[keyOff:keyOff+keyLen]) == targetKey {
+		if compareBytesString(bin[keyOff:keyOff+keyLen], targetKey) == 0 {
 			return bin[valOff : valOff+valLen], nil
 		}
 	}
 
 	return nil, ErrKeyNotFound
+}
+
+func compareBytesString(b []byte, s string) int {
+	n := min(len(b), len(s))
+	for i := range n {
+		if b[i] != s[i] {
+			if b[i] < s[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(len(b), len(s))
+}
+
+// GetPath traverses a JSONB value using a dot/bracket path such as "$.kind",
+// "$.items[1200].val", or "items[0]". Missing keys, out-of-bounds indices, and
+// container mismatches return (nil, nil); malformed path syntax or corrupted
+// payloads return an error.
+func GetPath(bin []byte, path string) ([]byte, error) {
+	p, err := normalizeAndValidatePath(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(bin) == 0 || p == "" {
+		if len(bin) == 0 {
+			return nil, nil
+		}
+		return bin, nil
+	}
+
+	cur := bin
+	for len(p) > 0 {
+		if len(cur) == 0 || Type(cur[0]) == TypeNull {
+			return nil, nil
+		}
+		if p[0] == '[' {
+			closeIdx := strings.IndexByte(p[1:], ']')
+			arrIdx := 0
+			for i := range closeIdx {
+				ch := p[1+i]
+				if arrIdx > (math.MaxInt-int(ch-'0'))/10 {
+					return nil, ErrInvalidJSONPath
+				}
+				arrIdx = arrIdx*10 + int(ch-'0')
+			}
+			next, gerr := GetIndex(cur, arrIdx)
+			if gerr != nil {
+				if errors.Is(gerr, ErrIndexOutOfBounds) || errors.Is(gerr, ErrNotAnArray) {
+					return nil, nil
+				}
+				return nil, gerr
+			}
+			cur = next
+			p = p[2+closeIdx:]
+			if len(p) > 0 && p[0] == '.' {
+				p = p[1:]
+			}
+			continue
+		}
+
+		sep := len(p)
+		for i := range len(p) {
+			if p[i] == '.' || p[i] == '[' {
+				sep = i
+				break
+			}
+		}
+		next, gerr := Get(cur, p[:sep])
+		if gerr != nil {
+			if errors.Is(gerr, ErrKeyNotFound) || errors.Is(gerr, ErrNotAnObject) {
+				return nil, nil
+			}
+			return nil, gerr
+		}
+		cur = next
+		p = p[sep:]
+		if len(p) > 0 && p[0] == '.' {
+			p = p[1:]
+		}
+	}
+	return cur, nil
+}
+
+func normalizeAndValidatePath(path string) (string, error) {
+	if path == "" {
+		return "", ErrInvalidJSONPath
+	}
+	if path == "$" {
+		return "", nil
+	}
+	rest := path
+	if strings.HasPrefix(rest, "$") {
+		rest = rest[1:]
+		switch {
+		case strings.HasPrefix(rest, "."):
+			rest = rest[1:]
+			if rest == "" {
+				return "", ErrInvalidJSONPath
+			}
+		case strings.HasPrefix(rest, "["):
+		default:
+			return "", ErrInvalidJSONPath
+		}
+	}
+	p := rest
+	for len(p) > 0 {
+		if p[0] == '.' {
+			return "", ErrInvalidJSONPath
+		}
+		if p[0] == '[' {
+			closeIdx := strings.IndexByte(p[1:], ']')
+			if closeIdx <= 0 {
+				return "", ErrInvalidJSONPath
+			}
+			for i := range closeIdx {
+				if ch := p[1+i]; ch < '0' || ch > '9' {
+					return "", ErrInvalidJSONPath
+				}
+			}
+			p = p[2+closeIdx:]
+			if len(p) > 0 {
+				if p[0] == '.' {
+					p = p[1:]
+					if p == "" {
+						return "", ErrInvalidJSONPath
+					}
+				} else if p[0] != '[' {
+					return "", ErrInvalidJSONPath
+				}
+			}
+			continue
+		}
+		sep := len(p)
+		for i := range len(p) {
+			if p[i] == '.' || p[i] == '[' {
+				sep = i
+				break
+			}
+		}
+		p = p[sep:]
+		if len(p) > 0 && p[0] == '.' {
+			p = p[1:]
+			if p == "" {
+				return "", ErrInvalidJSONPath
+			}
+		}
+	}
+	return rest, nil
+}
+
+// DecodeScalar decodes a JSONB value into a native Go scalar (nil, bool, int64,
+// float64, string) or canonical JSON string for nested objects and arrays.
+func DecodeScalar(bin []byte) (any, error) {
+	if len(bin) == 0 {
+		return nil, nil
+	}
+	switch Type(bin[0]) {
+	case TypeNull:
+		return nil, nil
+	case TypeTrue:
+		return true, nil
+	case TypeFalse:
+		return false, nil
+	case TypeInt64:
+		if len(bin) < 9 {
+			return nil, ErrBufferTooSmall
+		}
+		return int64(binary.LittleEndian.Uint64(bin[1:9])), nil
+	case TypeNumber:
+		if len(bin) < 9 {
+			return nil, ErrBufferTooSmall
+		}
+		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, ErrInvalidJSONB
+		}
+		return f, nil
+	case TypeString:
+		if len(bin) < 5 {
+			return nil, ErrBufferTooSmall
+		}
+		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+		if strLen < 0 || len(bin) < 5+strLen {
+			return nil, ErrBufferTooSmall
+		}
+		return string(bin[5 : 5+strLen]), nil
+	case TypeObject, TypeArray:
+		return ToJSONString(bin)
+	default:
+		return nil, ErrInvalidJSONB
+	}
 }
 
 // GetIndex retrieves an element by index from a JSONB array in O(1) time.

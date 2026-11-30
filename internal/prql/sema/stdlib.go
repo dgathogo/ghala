@@ -82,6 +82,9 @@ func buildStdlib() map[string]Func {
 	// date module.
 	add(FuncScalar, "date.now", "date.to_text", "date.diff", "date.trunc")
 
+	// json module.
+	add(FuncScalar, "json.get")
+
 	// PRQL compiler.
 	add(FuncScalar, "prql.version")
 
