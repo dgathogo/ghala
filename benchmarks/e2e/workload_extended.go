@@ -65,7 +65,7 @@ func extendedWorkload(stations []station) []benchCase {
 		flipZenith = "let small = (from stations | filter clickcount > 9950)\nfrom station_tags | join small (stationuuid == small.stationuuid) | aggregate { n = count }"
 
 		ftsZenith        = `from stations | filter (text.search "jazz") | select { stationuuid }`
-		ftsIndexedZenith = `from stations | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
+		ftsIndexedZenith = `from stations_fts | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
 
 		distinctCountrySQLite = `SELECT DISTINCT country FROM stations ORDER BY country`
 		distinctCountryZenith = `from stations | group {country} (take 1) | sort {country} | select { country }`
@@ -449,6 +449,9 @@ func extendedWorkload(stations []station) []benchCase {
 		},
 		{
 			name: "fts_indexed_search", kind: kFeature, zenithOnly: true,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				return seedStationsFTS(ctx, db, stations)
+			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return drainQuery(ctx, db, engine, "", ftsIndexedZenith)
 			},
@@ -457,27 +460,51 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 		},
 		{
-			name: "jsonb_small_and_large", kind: kFeature,
+			name: "docs_text_small_and_large", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedJSONDocs(ctx, db, engine)
+				return seedJSONDocs(ctx, db, engine, "bench_text_docs")
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return drainQuery(ctx, db, engine,
-					`SELECT id, payload FROM bench_docs ORDER BY id`,
-					`from bench_docs | sort {id} | select { id, payload }`)
+					`SELECT id, payload FROM bench_text_docs ORDER BY id`,
+					`from bench_text_docs | sort {id} | select { id, payload }`)
 			},
 			explain: func(engine string) (string, []any) {
 				return explainQuery(engine,
-					`SELECT id, payload FROM bench_docs ORDER BY id`,
-					`from bench_docs | sort {id} | select { id, payload }`), nil
+					`SELECT id, payload FROM bench_text_docs ORDER BY id`,
+					`from bench_text_docs | sort {id} | select { id, payload }`), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if err := seedJSONDocs(ctx, db, engine); err != nil {
+				if err := seedJSONDocs(ctx, db, engine, "bench_text_docs"); err != nil {
 					return "", err
 				}
 				return canonicalQuery(ctx, db, engine,
-					`SELECT id, payload FROM bench_docs WHERE id <= 20 ORDER BY id`,
-					`from bench_docs | filter id <= 20 | sort {id} | select { id, payload }`)
+					`SELECT id, payload FROM bench_text_docs WHERE id <= 20 ORDER BY id`,
+					`from bench_text_docs | filter id <= 20 | sort {id} | select { id, payload }`)
+			},
+		},
+		{
+			name: "jsonb_extract_and_filter", kind: kFeature,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				return seedJSONDocs(ctx, db, engine, "bench_docs")
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				return drainQuery(ctx, db, engine,
+					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine,
+					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`), nil
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := seedJSONDocs(ctx, db, engine, "bench_docs"); err != nil {
+					return "", err
+				}
+				return canonicalQuery(ctx, db, engine,
+					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`)
 			},
 		},
 		{
@@ -842,9 +869,45 @@ func seedOverflowLarge(ctx context.Context, db *sql.DB, engine string, rows int,
 	return tx.Commit()
 }
 
-func seedJSONDocs(ctx context.Context, db *sql.DB, engine string) error {
+func seedStationsFTS(ctx context.Context, db *sql.DB, stations []station) error {
+	var cnt int64
+	if err := db.QueryRowContext(ctx, `from stations_fts | aggregate { n = count }`).Scan(&cnt); err == nil &&
+		int(cnt) == len(stations) {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `from stations_fts | delete`); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	const ftsBatch = 200
+	for start := 0; start < len(stations); start += ftsBatch {
+		batch := stations[start:min(start+ftsBatch, len(stations))]
+		var sb strings.Builder
+		args := make([]any, 0, len(batch)*3)
+		sb.WriteString(`insert stations_fts [ `)
+		for i, s := range batch {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			p := len(args)
+			fmt.Fprintf(&sb, `{ stationuuid = $%d, name = $%d, tags = $%d }`, p+1, p+2, p+3)
+			args = append(args, s.UUID, s.Name, s.Tags)
+		}
+		sb.WriteString(` ]`)
+		if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func seedJSONDocs(ctx context.Context, db *sql.DB, engine, tableName string) error {
 	if err := execQuery(ctx, db, engine,
-		`DELETE FROM bench_docs`, `from bench_docs | delete`); err != nil {
+		`DELETE FROM `+tableName, `from `+tableName+` | delete`); err != nil {
 		return err
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -853,8 +916,8 @@ func seedJSONDocs(ctx context.Context, db *sql.DB, engine string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, pick(engine,
-		`INSERT INTO bench_docs (id, payload) VALUES (?, ?)`,
-		`insert bench_docs [ { id = $1, payload = $2 } ]`))
+		`INSERT INTO `+tableName+` (id, payload) VALUES (?, ?)`,
+		`insert `+tableName+` [ { id = $1, payload = $2 } ]`))
 	if err != nil {
 		return err
 	}
@@ -870,7 +933,7 @@ func seedJSONDocs(ctx context.Context, db *sql.DB, engine string) error {
 	// Build a ~72 KiB JSON array document (exceeds 64 KiB to exercise 32-bit
 	// length headers in encoding/overflow).
 	var big strings.Builder
-	big.WriteString(`{"items": [`)
+	big.WriteString(`{"kind": "large", "items": [`)
 	for j := range 2400 {
 		if j > 0 {
 			big.WriteString(", ")

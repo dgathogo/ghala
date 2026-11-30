@@ -116,6 +116,9 @@ CREATE TABLE bench_upsert (
 CREATE TABLE bench_docs (
     id INTEGER PRIMARY KEY, payload TEXT NOT NULL
 );
+CREATE TABLE bench_text_docs (
+    id INTEGER PRIMARY KEY, payload TEXT NOT NULL
+);
 CREATE TABLE bench_overflow (
     id INTEGER PRIMARY KEY, payload TEXT NOT NULL
 );
@@ -184,11 +187,20 @@ create table bench_docs {
   id = int primary_key,
   payload = json not_null
 }
+create table bench_text_docs {
+  id = int primary_key,
+  payload = text not_null
+}
 create table bench_overflow {
   id = int primary_key,
   payload = text not_null
 }
-create text index idx_stations_fts on stations { name, tags }
+create table stations_fts {
+  stationuuid = text primary_key,
+  name = text not_null,
+  tags = text not_null default ''
+}
+create text index idx_stations_fts on stations_fts { name, tags }
 create enum StationTier { bronze = 0, silver = 1, gold = 2 }
 create type GeoPoint { lat = float, lon = float }
 create table bench_rich {
