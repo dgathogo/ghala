@@ -130,10 +130,10 @@ func workload(stations []station) []benchCase {
 	// prepared holds one prepared statement per engine for prepared_repeat, so
 	// the statement is prepared once and executed across iterations.
 	var (
-		prepMu      sync.Mutex
-		prepStmts   = map[string]*sql.Stmt{}
-		updateIDs   engineIDs
-		deleteIDs   engineIDs
+		prepMu    sync.Mutex
+		prepStmts = map[string]*sql.Stmt{}
+		updateIDs engineIDs
+		deleteIDs engineIDs
 	)
 	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string) (*sql.Stmt, error) {
 		prepMu.Lock()
@@ -615,6 +615,7 @@ func workload(stations []station) []benchCase {
 	}
 	cases = append(cases, extendedWorkload(stations)...)
 	cases = append(cases, opsWorkload(stations)...)
+	cases = append(cases, nativeWorkload(stations)...)
 	return cases
 }
 
