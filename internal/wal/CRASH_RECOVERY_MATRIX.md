@@ -37,8 +37,10 @@ commit.
    `sys_types`, so its TypeID is never reused; dropped DDL pages go to the orphan
    registry and are swept at the next checkpoint.
 5. **Clean recovery** — after replay the engine restores user tables and index
-   trees, runs a startup checkpoint to capture the replayed state in the base
-   file, then clears the log. The frame sequence continues from the checkpoint
+   trees; when replay actually ran, the WAL is non-empty, the file is newly
+   initialized, or `Header0` was reconciled, it runs a startup checkpoint and
+   clears the log (skipping the redundant checkpoint/sync when reopening an
+   already-clean database). The frame sequence continues from the checkpoint
    watermark, so page stamps stay comparable across sessions.
 6. **Atomic create-table-from-CSV** — `create table … from_csv/from_text` frames
    the table's bootstrap page, its data pages, and the table's catalog pages under
@@ -49,5 +51,8 @@ commit.
    slot is split across `PageTypeOverflow` pages. The insert/update frames the
    heap page and every overflow page it allocated under the same TxID, so replay
    never restores a v4 slot header whose chain is missing. Overflow pages are
-   enumerated by `Table.OverflowPageIDs` for the orphan sweep, the checkpointer,
-   and the close-time flush, so a live chain is never reclaimed as an orphan.
+   tracked by `Table.OverflowPageIDs` for the orphan sweep, the checkpointer,
+   and the close-time flush, so a live chain is never reclaimed as an orphan;
+   when an updating or deleting transaction commits cleanly, its superseded
+   overflow page IDs are removed from `Table.OverflowPageIDs` and queued in
+   the orphan registry for checkpoint reclamation.

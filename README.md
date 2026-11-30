@@ -18,7 +18,7 @@ on-disk format may change between releases without a migration path.
 That said, the storage engine, PRQL surface, and `database/sql` driver are
 implemented and exercised by unit, fuzz, and race-enabled tests; CI enforces a
 minimum coverage threshold and replays committed fuzz corpora on every change.
-The on-disk row format (v3) and the crash-recovery protocol are specified and
+The on-disk row format (v3 inline, v4 overflow) and the crash-recovery protocol are specified and
 pinned by tests.
 
 ---
@@ -53,7 +53,7 @@ pinned by tests.
 * **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
 * **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`) and CSV bulk-load into a table (`create table … from_csv` / `from_text format:csv`).
 * **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
-* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves a leading-column probe. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search, and `text.search "needle"` searches every text column at once.
+* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves leading-column probes, composite equality-prefix range scans, and ordered prefix/top-N scans. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search, and `text.search "needle"` searches every text column at once.
 * **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
 
 ---
@@ -673,6 +673,15 @@ ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (a
 * `zenith.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
 * `zenith.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
 * `zenith.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
+* `zenith.ErrDatabaseBusy`: A writer waited longer than `busy_timeout` for the write lock or exclusive gate.
+* `zenith.ErrRowsInvalidated`: A row stream was invalidated by its transaction ending or starting a new statement.
+* `zenith.ErrSavepointNotFound`: Rolling back or releasing an unknown savepoint.
+* `zenith.ErrSavepointExists`: Creating a duplicate savepoint name in the same transaction.
+* `zenith.ErrImportSource`: Invalid or unreadable CSV import source.
+* `zenith.ErrBackupUnsupported`: Online backup is not supported for this database (`:memory:`).
+* `zenith.ErrInvalidBackupPath`: Invalid backup destination path.
+
+For offline or embedded verification, `zenith.VerifyFile(path)` returns a `*zenith.IntegrityReport` validating headers, CRC32 checksums, B+Tree structure, heap/index bijection, overflow chains, foreign keys, and page ownership accounting.
 
 ---
 
