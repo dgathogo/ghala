@@ -84,6 +84,10 @@ func (tw *tableWorkspace) keyFor(idx IndexMeta, row []any) ([]byte, bool, error)
 	return IndexKeyForRow(tw.base, tw.cat, idx, row)
 }
 
+func (tw *tableWorkspace) keyForInto(dst []byte, idx IndexMeta, row []any) ([]byte, bool, error) {
+	return IndexKeyForRowInto(dst, tw.base, tw.cat, idx, row)
+}
+
 // invalidateOverlay drops the cached staged index overlay. Every operation that
 // changes staged rows, patches, or deletions must call it.
 func (tw *tableWorkspace) invalidateOverlay() {
@@ -115,15 +119,32 @@ func (tw *tableWorkspace) overlayForWith(
 	if !found {
 		return nil, nil
 	}
-	m := make(map[string][]page.RowID)
+	n := tw.liveStaged + len(tw.patches)
+	m := make(map[string][]page.RowID, n)
+	slab := make([]page.RowID, n)
+	slabUsed := 0
+	var stackKey [64]byte
+	keyBuf := stackKey[:0]
 	add := func(id page.RowID, row []any) error {
-		k, _, err := tw.keyFor(idx, row)
+		k, ok, err := tw.keyForInto(keyBuf[:0], idx, row)
 		if err != nil {
 			return err
 		}
-		if k != nil {
-			m[string(k)] = append(m[string(k)], id)
+		keyBuf = k
+		if len(idx.Columns) == 1 && !ok {
+			return nil
 		}
+		if cur, exists := m[string(k)]; exists {
+			m[string(k)] = append(cur, id)
+			return nil
+		}
+		if slabUsed < len(slab) {
+			slab[slabUsed] = id
+			m[string(k)] = slab[slabUsed : slabUsed+1 : slabUsed+1]
+			slabUsed++
+			return nil
+		}
+		m[string(k)] = []page.RowID{id}
 		return nil
 	}
 	for _, s := range tw.staged {

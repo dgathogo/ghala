@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -23,11 +24,27 @@ type scanPlan struct {
 	paths []*structFieldPath
 }
 
-var scanPlanCache sync.Map // map[scanPlanKey]*scanPlan
+type cachedScanPlan struct {
+	cols []string
+	plan *scanPlan
+}
 
-type scanPlanKey struct {
-	typ  reflect.Type
-	cols string
+type typeScanPlans struct {
+	mu      sync.RWMutex
+	entries []cachedScanPlan
+}
+
+var scanPlanCache sync.Map // map[reflect.Type]*typeScanPlans
+
+type scanScratch struct {
+	targets []any
+	discard any
+}
+
+var scanScratchPool = sync.Pool{
+	New: func() any {
+		return &scanScratch{}
+	},
 }
 
 // ScanStruct inspects the columns of the current row in sql.Rows and scans values
@@ -61,32 +78,63 @@ func ScanStruct(rows *sql.Rows, dest any) error {
 
 	plan := resolveScanPlan(elem.Type(), cols)
 
-	targets := make([]any, len(cols))
+	scratch := scanScratchPool.Get().(*scanScratch)
+	if cap(scratch.targets) < len(cols) {
+		scratch.targets = make([]any, len(cols))
+	} else {
+		scratch.targets = scratch.targets[:len(cols)]
+	}
+	targets := scratch.targets
 	for i, p := range plan.paths {
 		if p == nil {
-			var discard any
-			targets[i] = &discard
+			targets[i] = &scratch.discard
 			continue
 		}
-		fieldVal, ok := resolveByIndexChain(elem, p.indexChain)
+		var (
+			fieldVal reflect.Value
+			ok       bool
+		)
+		if len(p.indexChain) == 1 {
+			fieldVal = elem.Field(p.indexChain[0])
+			ok = true
+		} else {
+			fieldVal, ok = resolveByIndexChain(elem, p.indexChain)
+		}
 		if !ok || !fieldVal.CanAddr() {
-			var discard any
-			targets[i] = &discard
+			targets[i] = &scratch.discard
 			continue
 		}
 		targets[i] = fieldVal.Addr().Interface()
 	}
 
-	return rows.Scan(targets...)
+	scanErr := rows.Scan(targets...)
+	clear(targets)
+	scratch.discard = nil
+	scanScratchPool.Put(scratch)
+	return scanErr
 }
 
 // resolveScanPlan returns a cached scan plan for the struct type and column list,
 // computing one via reflection on first use.
 func resolveScanPlan(typ reflect.Type, cols []string) *scanPlan {
-	key := scanPlanKey{typ: typ, cols: strings.Join(cols, "\x00")}
-	if cached, ok := scanPlanCache.Load(key); ok {
-		return cached.(*scanPlan)
+	var tp *typeScanPlans
+	if cached, ok := scanPlanCache.Load(typ); ok {
+		tp = cached.(*typeScanPlans)
+	} else {
+		fresh := &typeScanPlans{}
+		actual, _ := scanPlanCache.LoadOrStore(typ, fresh)
+		tp = actual.(*typeScanPlans)
 	}
+
+	tp.mu.RLock()
+	for i := range tp.entries {
+		if slices.Equal(tp.entries[i].cols, cols) {
+			p := tp.entries[i].plan
+			tp.mu.RUnlock()
+			return p
+		}
+	}
+	tp.mu.RUnlock()
 
 	plan := &scanPlan{
 		paths: make([]*structFieldPath, len(cols)),
@@ -97,9 +145,19 @@ func resolveScanPlan(typ reflect.Type, cols []string) *scanPlan {
 		}
 	}
 
-	if actual, loaded := scanPlanCache.LoadOrStore(key, plan); loaded {
-		return actual.(*scanPlan)
+	tp.mu.Lock()
+	for i := range tp.entries {
+		if slices.Equal(tp.entries[i].cols, cols) {
+			p := tp.entries[i].plan
+			tp.mu.Unlock()
+			return p
+		}
 	}
+	tp.entries = append(tp.entries, cachedScanPlan{
+		cols: slices.Clone(cols),
+		plan: plan,
+	})
+	tp.mu.Unlock()
 	return plan
 }
 
