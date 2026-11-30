@@ -254,3 +254,14 @@ func measureLoop(
 	}
 	return out, nil
 }
+
+func percentilePermille(sorted []time.Duration, pm int) time.Duration {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := len(sorted) * pm / 1000
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
+}
