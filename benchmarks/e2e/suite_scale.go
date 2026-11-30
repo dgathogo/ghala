@@ -195,9 +195,13 @@ func measureScalePoint(
 	addMetric("sort_full", st)
 
 	st, err = measureLoop(min(cfg.warmup, 2), scanIters, nil, func(i int) error {
-		return drainQuery(ctx, db, eng,
+		return drainQuery(
+			ctx,
+			db,
+			eng,
 			`SELECT s.stationuuid, l.language FROM stations s JOIN station_languages l ON s.stationuuid = l.stationuuid`,
-			`from stations | join station_languages (==stationuuid) | select { stationuuid = stations.stationuuid, language = station_languages.language }`)
+			`from stations | join station_languages (==stationuuid) | select { stationuuid = stations.stationuuid, language = station_languages.language }`,
+		)
 	})
 	if err != nil {
 		return nil, err

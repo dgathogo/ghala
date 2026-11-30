@@ -489,22 +489,32 @@ func extendedWorkload(stations []station) []benchCase {
 				return seedJSONDocs(ctx, db, engine, "bench_docs")
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine,
+				return drainQuery(
+					ctx,
+					db,
+					engine,
 					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
-					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`)
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`,
+				)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine,
+				return explainQuery(
+					engine,
 					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
-					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`), nil
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`,
+				), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				if err := seedJSONDocs(ctx, db, engine, "bench_docs"); err != nil {
 					return "", err
 				}
-				return canonicalQuery(ctx, db, engine,
+				return canonicalQuery(
+					ctx,
+					db,
+					engine,
 					`SELECT id, json_extract(payload, '$.kind'), json_extract(payload, '$.items[1200].val') FROM bench_docs WHERE json_extract(payload, '$.kind') = 'large' OR json_extract(payload, '$.id') <= 20 ORDER BY id`,
-					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`)
+					`from bench_docs | sort {id} | filter (json.get "$.kind" payload) == "large" || (json.get "$.id" payload) <= 20 | derive { kind = json.get "$.kind" payload, item = json.get "$.items[1200].val" payload } | select { id, kind, item }`,
+				)
 			},
 		},
 		{

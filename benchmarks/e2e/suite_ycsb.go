@@ -237,10 +237,16 @@ func measureYCSBEngine(
 		if err := runKV("ycsb_d_read_latest", dist.label, dist.zipf, func(i, idx int) error {
 			if i%20 == 0 {
 				dSeq++
-				return execQuery(ctx, db, eng,
+				return execQuery(
+					ctx,
+					db,
+					eng,
 					`INSERT INTO bench_upsert (id, k, v) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET v = excluded.v`,
 					`insert bench_upsert [ { id = $1, k = $2, v = $3 } ] on conflict id do update { k = excluded.k, v = excluded.v }`,
-					n+dSeq, dPrefix, i)
+					n+dSeq,
+					dPrefix,
+					i,
+				)
 			}
 			// Bias reads toward recently inserted head items when zipf is enabled.
 			targetIdx := idx

@@ -200,9 +200,13 @@ func measureColdEngine(
 			name:  "cold_hash_join",
 			iters: joinIters,
 			fn: func(i int) error {
-				return drainQuery(ctx, coldDB, eng,
+				return drainQuery(
+					ctx,
+					coldDB,
+					eng,
 					`SELECT s.stationuuid, l.language FROM stations s JOIN station_languages l ON s.stationuuid = l.stationuuid`,
-					`from stations | join station_languages (==stationuuid) | select { stationuuid = stations.stationuuid, language = station_languages.language }`)
+					`from stations | join station_languages (==stationuuid) | select { stationuuid = stations.stationuuid, language = station_languages.language }`,
+				)
 			},
 		},
 	}

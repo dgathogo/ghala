@@ -82,7 +82,9 @@ func measureCatalogOpen(
 		if isSQLiteDialect(eng) {
 			ddl = fmt.Sprintf(
 				`CREATE TABLE tbl_%03d (id INTEGER PRIMARY KEY, code TEXT NOT NULL, v INTEGER NOT NULL); CREATE INDEX idx_%03d_code ON tbl_%03d(code);`,
-				t, t, t,
+				t,
+				t,
+				t,
 			)
 		} else {
 			ddl = fmt.Sprintf(

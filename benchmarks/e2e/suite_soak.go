@@ -239,12 +239,8 @@ checkpoint
 						if k > 0 {
 							sb.WriteByte(',')
 						}
-						id := ((rng.Intn(keySpace/2) * 2) + 1 + worker)
-						if id > keySpace {
-							id = keySpace - worker
-						}
 						// Ensure unique IDs inside single batch by spacing.
-						id = ((worker*100 + k*2 + iter*7) % keySpace) + 1
+						id := ((worker*100 + k*2 + iter*7) % keySpace) + 1
 						body := smallBody
 						if (iter+k)%15 == 0 {
 							body = largeBody
@@ -276,9 +272,13 @@ checkpoint
 					if iter%11 == 0 {
 						body = largeBody
 					}
-					_, werr = db.ExecContext(soakCtx,
+					_, werr = db.ExecContext(
+						soakCtx,
 						`insert soak_rows [ { id = $1, grp = $2, body = $3 } ] on conflict id do update { body = excluded.body }`,
-						id, id%32, body)
+						id,
+						id%32,
+						body,
+					)
 				}
 				if werr != nil {
 					recordErr(fmt.Sprintf("writer-%d", worker), werr)
@@ -290,9 +290,7 @@ checkpoint
 	}
 
 	// Maintenance worker running periodic checkpoint + online backup.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		seq := 0
 		ticker := time.NewTicker(max(sampleEvery/2, 1*time.Second))
 		defer ticker.Stop()
@@ -320,7 +318,7 @@ checkpoint
 				}
 			}
 		}
-	}()
+	})
 
 	fmt.Printf("\n%-8s %8s %8s %8s %6s %5s %8s %8s %9s %10s\n",
 		"elapsed", "heapMB", "inuseMB", "rssMB", "gorou", "fds", "zdbMB", "walMB", "ops/s", "p99.9")

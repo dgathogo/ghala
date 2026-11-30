@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,12 +59,27 @@ func runChurnSuite(ctx context.Context, cfg suiteConfig) error {
 		reps = append(reps, rep)
 	}
 
-	fmt.Printf("\n%-8s %8s %9s %9s %8s %10s %10s %7s %10s %10s %10s %7s %7s %s\n",
-		"engine", "live", "logicMB", "diskMB", "spaceX", "walB/op", "preScan", "scanX", "preRng", "postSort", "postJoin", "heapMB", "rssMB", "verify")
+	fmt.Printf(
+		"\n%-8s %8s %9s %9s %8s %10s %10s %7s %10s %10s %10s %7s %7s %s\n",
+		"engine",
+		"live",
+		"logicMB",
+		"diskMB",
+		"spaceX",
+		"walB/op",
+		"preScan",
+		"scanX",
+		"preRng",
+		"postSort",
+		"postJoin",
+		"heapMB",
+		"rssMB",
+		"verify",
+	)
 	for _, r := range reps {
 		verifyStr := "-"
 		if r.engine == "zenith" {
-			verifyStr = fmt.Sprintf("%v", r.integrityClean)
+			verifyStr = strconv.FormatBool(r.integrityClean)
 		}
 		fmt.Printf("%-8s %8d %9.2f %9.2f %8.2f %10.0f %10s %7.2fx %10s %10s %10s %7.1f %7.1f %s\n",
 			r.engine, r.liveRows,

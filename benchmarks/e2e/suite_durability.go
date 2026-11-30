@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,7 +64,7 @@ func runDurabilitySuite(ctx context.Context, cfg suiteConfig) error {
 	for _, r := range results {
 		gateStr := "-"
 		if r.engine == "zenith" {
-			gateStr = fmt.Sprintf("%d", r.gateBusy)
+			gateStr = strconv.FormatInt(r.gateBusy, 10)
 		}
 		fmt.Printf("%-14s %-8s %7d %9.0f %10s %10s %10s %8d %8s %10s %10s\n",
 			r.mode, r.engine, r.writers, r.tps,

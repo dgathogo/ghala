@@ -182,6 +182,7 @@ func copyFileBytes(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	//nolint:gosec // benchmark harness copies temporary database files inside os.MkdirTemp
 	return os.WriteFile(dst, data, 0o600)
 }
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	zenith "github.com/dgathogo/zenithdb"
 )
@@ -51,7 +53,7 @@ func nativeWorkload(stations []station) []benchCase {
 		limit := min(csvRows, len(stations))
 		for i := range limit {
 			s := stations[i]
-			if err := w.Write([]string{s.UUID, s.Name, s.Country, fmt.Sprintf("%d", s.Votes)}); err != nil {
+			if err := w.Write([]string{s.UUID, s.Name, s.Country, strconv.Itoa(s.Votes)}); err != nil {
 				_ = f.Close()
 				return err
 			}
@@ -107,13 +109,15 @@ func nativeWorkload(stations []station) []benchCase {
 		return nil
 	}
 
-	seedPopulatedDDL := func(ctx context.Context, db *sql.DB, engine string, dropIdx string) error {
+	seedPopulatedDDL := func(ctx context.Context, db *sql.DB, engine, dropIdx string) error {
 		if isSQLiteDialect(engine) {
 			if dropIdx != "" {
 				_, _ = db.ExecContext(ctx, "DROP INDEX IF EXISTS "+dropIdx)
 			}
 			var cnt int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='bench_ddl_pop'`).Scan(&cnt); err == nil && cnt > 0 {
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='bench_ddl_pop'`).
+				Scan(&cnt); err == nil &&
+				cnt > 0 {
 				return nil
 			}
 			_, err := db.ExecContext(ctx, `
@@ -125,7 +129,9 @@ CREATE TABLE bench_ddl_pop AS SELECT stationuuid, name, country, tags, clickcoun
 			_, _ = db.ExecContext(ctx, "drop index "+dropIdx)
 		}
 		var n int64
-		if err := db.QueryRowContext(ctx, `from information_schema.tables | filter table_name == "bench_ddl_pop" | aggregate { c = count }`).Scan(&n); err == nil && n > 0 {
+		if err := db.QueryRowContext(ctx, `from information_schema.tables | filter table_name == "bench_ddl_pop" | aggregate { c = count }`).
+			Scan(&n); err == nil &&
+			n > 0 {
 			return nil
 		}
 		if _, err := db.ExecContext(ctx, `
@@ -147,19 +153,20 @@ create table bench_ddl_pop {
 		for start := 0; start < len(stations); start += loadBatch {
 			end := min(start+loadBatch, len(stations))
 			args := make([]any, 0, (end-start)*5)
-			q := `insert bench_ddl_pop [ `
+			var q strings.Builder
+			q.WriteString(`insert bench_ddl_pop [ `)
 			for j := start; j < end; j++ {
 				if j > start {
-					q += ","
+					q.WriteByte(',')
 				}
 				p := len(args)
-				q += fmt.Sprintf(`{ stationuuid = $%d, name = $%d, country = $%d, tags = $%d, clickcount = $%d }`,
+				fmt.Fprintf(&q, `{ stationuuid = $%d, name = $%d, country = $%d, tags = $%d, clickcount = $%d }`,
 					p+1, p+2, p+3, p+4, p+5)
 				s := stations[j]
 				args = append(args, s.UUID, s.Name, s.Country, s.Tags, s.ClickCount)
 			}
-			q += ` ]`
-			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			q.WriteString(` ]`)
+			if _, err := tx.ExecContext(ctx, q.String(), args...); err != nil {
 				return err
 			}
 		}
@@ -194,7 +201,10 @@ create table bench_ddl_pop {
 						return "", err
 					}
 				} else {
-					if _, err := db.ExecContext(ctx, fmt.Sprintf(`create table bench_csv from_csv "%s"`, csvPath)); err != nil {
+					if _, err := db.ExecContext(
+						ctx,
+						fmt.Sprintf(`create table bench_csv from_csv "%s"`, csvPath),
+					); err != nil {
 						return "", err
 					}
 				}

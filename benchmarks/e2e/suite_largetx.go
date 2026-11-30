@@ -223,8 +223,12 @@ CREATE INDEX idx_big_tx_k ON big_tx(k);
 	runtime.ReadMemStats(&ms1)
 	record("delete_rollback", rbDur, ms1.Mallocs-ms0.Mallocs)
 
-	if cnt, err := countBigTx(ctx, db, eng); err != nil || cnt != int64(n) {
-		return nil, fmt.Errorf("post-rollback count = %d (err=%v), want %d", cnt, err, n)
+	cnt, err := countBigTx(ctx, db, eng)
+	if err != nil {
+		return nil, fmt.Errorf("post-rollback count query: %w", err)
+	}
+	if cnt != int64(n) {
+		return nil, fmt.Errorf("post-rollback count = %d, want %d", cnt, n)
 	}
 
 	// 5. Single-tx bulk delete + commit.
@@ -246,8 +250,12 @@ CREATE INDEX idx_big_tx_k ON big_tx(k);
 	runtime.ReadMemStats(&ms1)
 	record("delete_commit", delDur, ms1.Mallocs-ms0.Mallocs)
 
-	if cnt, err := countBigTx(ctx, db, eng); err != nil || cnt != 0 {
-		return nil, fmt.Errorf("post-commit count = %d (err=%v), want 0", cnt, err)
+	cnt, err = countBigTx(ctx, db, eng)
+	if err != nil {
+		return nil, fmt.Errorf("post-commit count query: %w", err)
+	}
+	if cnt != 0 {
+		return nil, fmt.Errorf("post-commit count = %d, want 0", cnt)
 	}
 
 	return out, nil
