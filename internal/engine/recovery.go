@@ -180,10 +180,29 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		return nil, err
 	}
 
+	// Derive the true user-page allocation watermark across Header0, file size,
+	// and all recovered live pages (including non-root heap, index split, and
+	// overflow pages) before the startup checkpoint persists Header0.
+	live := collectLivePages(cat, provider)
+	durableWatermark := deriveNextUserPageID(h0.NextUserPageID, filePageCount, live)
+	headerDirty := false
+	if h0.NextUserPageID < durableWatermark {
+		h0.NextUserPageID = durableWatermark
+		headerDirty = true
+	}
+	freePages := loadFreeList(fm, h0.FreeListHead, filePageCount, live)
+	reconciledHead := page.ID(0)
+	if len(freePages) > 0 {
+		reconciledHead = page.ID(freePages[len(freePages)-1])
+	}
+	if h0.FreeListHead != reconciledHead {
+		h0.FreeListHead = reconciledHead
+		headerDirty = true
+	}
+
 	// Instantiate the runtime checkpointer after user tables are loaded.
 	var checkpointer *wal.Checkpointer
 	var headerRef *storage.Header0
-	durableWatermark := h0.NextUserPageID
 	dirtySrc := &engineDirtySource{cat: cat, provider: provider, pool: pool}
 	cp, err := wal.NewCheckpointer(w, fm, dirtySrc, &h0)
 	if err != nil {
@@ -211,6 +230,23 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 				_ = fm.Close()
 				return nil, fmt.Errorf("clear wal after startup checkpoint: %w", err)
 			}
+		} else if headerDirty {
+			hdrBuf := make([]byte, page.PageSize)
+			if err := h0.Encode(hdrBuf); err != nil {
+				_ = w.Close()
+				_ = fm.Close()
+				return nil, fmt.Errorf("encode reconciled header0: %w", err)
+			}
+			if err := fm.WritePage(0, hdrBuf); err != nil {
+				_ = w.Close()
+				_ = fm.Close()
+				return nil, fmt.Errorf("write reconciled header0: %w", err)
+			}
+			if err := fm.Sync(); err != nil {
+				_ = w.Close()
+				_ = fm.Close()
+				return nil, fmt.Errorf("sync reconciled header0: %w", err)
+			}
 		}
 	}
 
@@ -227,14 +263,21 @@ func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*reco
 		durableWatermark: durableWatermark,
 		filePageCount:    filePageCount,
 		replayedFrames:   replayedFrames,
-		freePages:        loadFreeList(fm, h0.FreeListHead, filePageCount),
+		freePages:        freePages,
 	}, nil
 }
 
 // loadFreeList walks the persisted PageTypeFree chain starting at head and
 // returns the reclaimed page IDs in LIFO pop order (head last so pop returns
-// head first). Cycles or corrupt entries stop the walk cleanly.
-func loadFreeList(fm *storage.FileManager, head page.ID, filePageCount uint32) []uint32 {
+// head first). Any corrupt link, live page collision, checksum failure, or
+// cycle discards the broken chain so rederiveOrphans recovers all unused pages
+// cleanly at the next checkpoint.
+func loadFreeList(
+	fm *storage.FileManager,
+	head page.ID,
+	filePageCount uint32,
+	live map[uint32]struct{},
+) []uint32 {
 	if fm == nil || head < storage.FirstUserPageID {
 		return nil
 	}
@@ -243,17 +286,23 @@ func loadFreeList(fm *storage.FileManager, head page.ID, filePageCount uint32) [
 	buf := page.GetBuffer()
 	defer page.PutBuffer(buf)
 	cur := head
-	for cur >= storage.FirstUserPageID && uint32(cur) < filePageCount {
+	for cur != 0 {
+		if cur < storage.FirstUserPageID || uint32(cur) >= filePageCount {
+			return nil
+		}
 		if _, dup := seen[cur]; dup {
-			break
+			return nil
+		}
+		if _, isLive := live[uint32(cur)]; isLive {
+			return nil
 		}
 		seen[cur] = struct{}{}
 		if err := fm.ReadPage(cur, buf[:]); err != nil {
-			break
+			return nil
 		}
 		sp, err := page.WrapSlottedPageValue(buf[:])
-		if err != nil || sp.PageType() != page.PageTypeFree {
-			break
+		if err != nil || sp.PageType() != page.PageTypeFree || sp.VerifyChecksum() != nil {
+			return nil
 		}
 		chain = append(chain, uint32(cur))
 		cur = sp.NextPageID()

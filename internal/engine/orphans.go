@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/page"
 	"github.com/dgathogo/zenithdb/internal/storage"
 )
@@ -74,16 +75,25 @@ func (r *orphanRegistry) Snapshot() []uint32 {
 // not enough: a multi-page heap or a split index tree has non-root pages that
 // the catalog does not name directly.
 func (db *Database) livePages() map[uint32]struct{} {
-	live := db.cat.ReferencedRootPages()
-	for _, id := range db.cat.OverflowPageIDs() {
-		live[id] = struct{}{}
+	return collectLivePages(db.cat, db.provider)
+}
+
+func collectLivePages(cat *catalog.Catalog, provider *sharedTableProvider) map[uint32]struct{} {
+	var live map[uint32]struct{}
+	if cat != nil {
+		live = cat.ReferencedRootPages()
+		for _, id := range cat.OverflowPageIDs() {
+			live[id] = struct{}{}
+		}
+	} else {
+		live = make(map[uint32]struct{})
 	}
-	if db.provider == nil {
+	if provider == nil {
 		return live
 	}
-	db.provider.mu.RLock()
-	defer db.provider.mu.RUnlock()
-	for _, tbl := range db.provider.tables {
+	provider.mu.RLock()
+	defer provider.mu.RUnlock()
+	for _, tbl := range provider.tables {
 		tbl.ReadLock()
 		for _, id := range tbl.HeapPageIDs() {
 			live[uint32(id)] = struct{}{}
@@ -103,6 +113,19 @@ func (db *Database) livePages() map[uint32]struct{} {
 		}
 	}
 	return live
+}
+
+// deriveNextUserPageID computes a safe monotonic user-page allocation
+// watermark above the durable Header0 watermark, the physical file's page
+// count, and every live page (root, heap chain, index split, and overflow).
+func deriveNextUserPageID(durableWatermark, filePageCount uint32, live map[uint32]struct{}) uint32 {
+	wm := max(durableWatermark, firstRootPageID, filePageCount)
+	for pg := range live {
+		if pg >= wm && pg < ^uint32(0) {
+			wm = pg + 1
+		}
+	}
+	return wm
 }
 
 // sweepCandidates filters out pages the catalog still references. The sweep

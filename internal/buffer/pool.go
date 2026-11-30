@@ -446,7 +446,11 @@ func (p *Pool) FetchPageWithReadAhead(id page.ID, maxReadAhead int) (*Frame, err
 					off := i * page.PageSize
 					copy(rf.Data(), slab[off:off+page.PageSize])
 					if sp, wrapErr := page.WrapSlottedPageValue(rf.Data()); wrapErr == nil {
-						pageErrs[i] = sp.VerifyChecksum()
+						if i > 0 && sp.PageType() == page.PageTypeFree {
+							pageErrs[i] = errReadAheadSkipped
+						} else {
+							pageErrs[i] = sp.VerifyChecksum()
+						}
 					}
 				}
 				for i := pagesRead; i < count; i++ {

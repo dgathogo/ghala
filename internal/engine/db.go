@@ -143,16 +143,15 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// would otherwise abort the apply.
 	pool.SetMaxFrames(maxBufferPoolFramesOrDefault(opts))
 
-	// Derive the durable page watermark and re-derive orphans left unswept by
-	// a crash. Pages below the watermark that the catalog no longer references
-	// are registered so the next checkpoint sweep reclaims them; the sweep is
-	// idempotent, so a page swept before the crash is simply not re-derived.
-	referenced := cat.ReferencedRootPages()
-	watermark := max(durableWatermark, firstRootPageID)
-	for pg := range referenced {
-		if pg >= watermark && pg < ^uint32(0) {
-			watermark = pg + 1
-		}
+	// Derive the durable page watermark across Header0, physical file size, and
+	// every live page (root, heap chain, index split, and overflow), then
+	// re-derive orphans left unswept by a crash. Pages below the watermark that
+	// no live table or catalog entry references are registered so the next
+	// checkpoint sweep reclaims them.
+	live := collectLivePages(cat, provider)
+	watermark := deriveNextUserPageID(durableWatermark, filePageCount, live)
+	if headerRef != nil && headerRef.NextUserPageID < watermark {
+		headerRef.NextUserPageID = watermark
 	}
 
 	db := &Database{
@@ -198,10 +197,8 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	if db.provider != nil {
 		db.provider.info.SetMetrics(metrics)
 	}
-	// Re-derive against the complete live-page set (heap chains and index-tree
-	// pages, not just catalog roots), so a live non-root page is never mistaken
-	// for an orphan and swept.
-	live := db.livePages()
+	// Reuse the complete live-page set collected above to recover the freelist
+	// and register unswept orphans.
 	if len(recoveredFreePages) > 0 {
 		freeSet := make(map[uint32]struct{}, len(recoveredFreePages))
 		for _, pg := range recoveredFreePages {
@@ -538,7 +535,6 @@ func (db *Database) currentFreeListHead() page.ID {
 // advances the durable monotonic watermark.
 func (db *Database) allocateUserPage() uint32 {
 	db.pageMu.Lock()
-	defer db.pageMu.Unlock()
 
 	if n := len(db.freePages); n > 0 {
 		id := db.freePages[n-1]
@@ -550,6 +546,10 @@ func (db *Database) allocateUserPage() uint32 {
 				db.header.FreeListHead = 0
 			}
 		}
+		db.pageMu.Unlock()
+		if db.pool != nil {
+			_ = db.pool.DeletePage(page.ID(id))
+		}
 		return id
 	}
 
@@ -559,6 +559,7 @@ func (db *Database) allocateUserPage() uint32 {
 	if db.header != nil && db.header.NextUserPageID < db.nextUserPageID {
 		db.header.NextUserPageID = db.nextUserPageID
 	}
+	db.pageMu.Unlock()
 	return id
 }
 

@@ -361,13 +361,21 @@ func (t *Table) CopyPageImage(id page.ID, dst []byte) error {
 		return fmt.Errorf("page image buffer too small: %d < %d", len(dst), page.PageSize)
 	}
 	t.ReadLock()
-	defer t.ReadUnlock()
 	f, err := t.pool.FetchPage(id)
 	if err != nil {
+		t.ReadUnlock()
 		return err
 	}
 	copy(dst[:page.PageSize], f.Data())
-	return t.pool.UnpinPage(id, false)
+	unpinErr := t.pool.UnpinPage(id, false)
+	t.ReadUnlock()
+	if unpinErr != nil {
+		return unpinErr
+	}
+	if sp, wrapErr := page.WrapSlottedPageValue(dst[:page.PageSize]); wrapErr == nil {
+		sp.StampChecksum()
+	}
+	return nil
 }
 
 // PageImage returns a copy of the page's bytes, fetching it from the pool. The

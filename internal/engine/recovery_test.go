@@ -287,3 +287,162 @@ func TestRecovery_RefusesCorruptIndexTree(t *testing.T) {
 		t.Fatalf("error does not name the corrupt index restore: %v", err)
 	}
 }
+
+func TestRecovery_CrashPreservesWatermarkAboveOverflowPages(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wm_overflow.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 1: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table docs { id = int primary_key, body = text }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if err := db.forcedCheckpoint(); err != nil {
+		t.Fatalf("checkpoint 1: %v", err)
+	}
+
+	bigA := strings.Repeat("overflow-a-", 900)
+	if _, err := db.Exec(ctx, `insert docs [ { id = 1, body = $1 } ]`, bigA); err != nil {
+		t.Fatalf("insert overflow 1: %v", err)
+	}
+
+	// Copy db + wal prior to close/checkpoint to simulate crash right after committing overflow page allocation.
+	crashDB := filepath.Join(dir, "crashed.db")
+	dbBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("ReadFile db: %v", err)
+	}
+	if err := os.WriteFile(crashDB, dbBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile crashDB: %v", err)
+	}
+	walBytes, err := os.ReadFile(dbPath + ".wal")
+	if err != nil {
+		t.Fatalf("ReadFile wal: %v", err)
+	}
+	if err := os.WriteFile(crashDB+".wal", walBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile crashWAL: %v", err)
+	}
+	_ = db.Close()
+
+	// Artificially rewind Header0.NextUserPageID in crashed.db to simulate a pre-overflow checkpoint watermark.
+	f, err := os.OpenFile(crashDB, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile crashDB: %v", err)
+	}
+	hdrBuf := make([]byte, page.PageSize)
+	if _, err := f.ReadAt(hdrBuf, 0); err != nil {
+		_ = f.Close()
+		t.Fatalf("ReadAt hdr: %v", err)
+	}
+	var hdr storage.Header0
+	if err := hdr.Decode(hdrBuf); err != nil {
+		_ = f.Close()
+		t.Fatalf("Decode hdr: %v", err)
+	}
+	hdr.NextUserPageID = uint32(storage.FirstUserPageID)
+	if err := hdr.Encode(hdrBuf); err != nil {
+		_ = f.Close()
+		t.Fatalf("Encode hdr: %v", err)
+	}
+	if _, err := f.WriteAt(hdrBuf, 0); err != nil {
+		_ = f.Close()
+		t.Fatalf("WriteAt hdr: %v", err)
+	}
+	_ = f.Close()
+
+	reopened, err := Open(crashDB)
+	if err != nil {
+		t.Fatalf("Open crashed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	bigB := strings.Repeat("overflow-b-", 900)
+	if _, err := reopened.Exec(ctx, `insert docs [ { id = 2, body = $1 } ]`, bigB); err != nil {
+		t.Fatalf("insert overflow 2 after crash: %v", err)
+	}
+	if _, err := reopened.VerifyIntegrity(); err != nil {
+		t.Fatalf("VerifyIntegrity: %v", err)
+	}
+}
+
+func TestRecovery_CrashAfterFreelistPopClearsStaleHeaderFreeListHead(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "freelist_crash.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 1: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `
+create table docs { id = int primary_key, body = text }
+create table scratch { id = int primary_key }
+`); err != nil {
+		t.Fatalf("create tables: %v", err)
+	}
+	if _, err := db.Exec(ctx, `drop table scratch`); err != nil {
+		t.Fatalf("drop table scratch: %v", err)
+	}
+	if err := db.forcedCheckpoint(); err != nil {
+		t.Fatalf("checkpoint 1: %v", err)
+	}
+	if len(db.freePages) == 0 {
+		t.Fatal("expected reclaimed free page on freelist after dropping scratch + checkpoint")
+	}
+
+	// Capture Header0 before inserting overflow row (still has FreeListHead pointing at reclaimed page).
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+	preCrashHdr := make([]byte, page.PageSize)
+	origBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("ReadFile db 1: %v", err)
+	}
+	copy(preCrashHdr, origBytes[:page.PageSize])
+
+	// Reopen, pop the freelist page for an overflow doc, copy db+wal WITHOUT checkpointing/closing,
+	// and overwrite copied Page 0 with preCrashHdr (stale FreeListHead).
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 2: %v", err)
+	}
+	big := strings.Repeat("popped-freelist-overflow-", 450)
+	if _, err := db2.Exec(ctx, `insert docs [ { id = 1, body = $1 } ]`, big); err != nil {
+		_ = db2.Close()
+		t.Fatalf("insert overflow: %v", err)
+	}
+
+	crashDB := filepath.Join(dir, "crashed_freelist.db")
+	curDBBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		_ = db2.Close()
+		t.Fatalf("ReadFile db 2: %v", err)
+	}
+	copy(curDBBytes[:page.PageSize], preCrashHdr)
+	if err := os.WriteFile(crashDB, curDBBytes, 0o600); err != nil {
+		_ = db2.Close()
+		t.Fatalf("WriteFile crashDB: %v", err)
+	}
+	curWALBytes, err := os.ReadFile(dbPath + ".wal")
+	if err != nil {
+		_ = db2.Close()
+		t.Fatalf("ReadFile wal 2: %v", err)
+	}
+	if err := os.WriteFile(crashDB+".wal", curWALBytes, 0o600); err != nil {
+		_ = db2.Close()
+		t.Fatalf("WriteFile crashWAL: %v", err)
+	}
+	_ = db2.Close()
+
+	reopened, err := Open(crashDB)
+	if err != nil {
+		t.Fatalf("Open crashed freelist db: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	if _, err := reopened.VerifyIntegrity(); err != nil {
+		t.Fatalf("VerifyIntegrity after freelist pop crash: %v", err)
+	}
+}

@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -301,5 +302,88 @@ func TestWALRecovery_Replay(t *testing.T) {
 	_, err = Replay(walBuf, fioFail)
 	if !errors.Is(err, iotest.ErrInjected) {
 		t.Fatalf("expected ErrInjected, got %v", err)
+	}
+}
+
+func TestWALRecovery_ReplayIsIdempotentAndHealsTornDiskPage(t *testing.T) {
+	p10 := page.NewSlottedPage(page.PageTypeHeap)
+	if _, err := p10.Insert([]byte("hello-world")); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	p10.StampChecksum()
+
+	f1 := NewFrame(7, 1, 10, FrameTypePageWrite, page.PageSize)
+	f2 := NewFrame(8, 1, InvalidPageIDMarker, FrameTypeCommitMark, 0)
+	walBuf := buildWALBuffer([]struct {
+		frame   *Frame
+		payload []byte
+	}{
+		{frame: f1, payload: p10.Data()},
+		{frame: f2, payload: nil},
+	})
+
+	walPath := filepath.Join(t.TempDir(), "idem.wal")
+	if err := os.WriteFile(walPath, walBuf, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	fio := iotest.NewFaultIO()
+	n1, err := ReplayFile(walPath, fio)
+	if err != nil {
+		t.Fatalf("ReplayFile pass 1: %v", err)
+	}
+	if n1 != 1 {
+		t.Fatalf("pass 1 replayed = %d, want 1", n1)
+	}
+
+	firstImg := make([]byte, page.PageSize)
+	if err := fio.ReadPage(10, firstImg); err != nil {
+		t.Fatalf("ReadPage: %v", err)
+	}
+	sp, err := page.WrapSlottedPageValue(firstImg)
+	if err != nil {
+		t.Fatalf("WrapSlottedPageValue: %v", err)
+	}
+	if sp.PageLSN() != 7 {
+		t.Fatalf("replayed PageLSN = %d, want 7", sp.PageLSN())
+	}
+	if err := sp.VerifyChecksum(); err != nil {
+		t.Fatalf("VerifyChecksum after replay: %v", err)
+	}
+
+	n2, err := ReplayFile(walPath, fio)
+	if err != nil {
+		t.Fatalf("ReplayFile pass 2: %v", err)
+	}
+	if n2 != 0 {
+		t.Fatalf("pass 2 replayed = %d, want 0 (idempotent)", n2)
+	}
+	secondImg := make([]byte, page.PageSize)
+	if err := fio.ReadPage(10, secondImg); err != nil {
+		t.Fatalf("ReadPage 2: %v", err)
+	}
+	if !bytes.Equal(firstImg, secondImg) {
+		t.Fatal("disk page changed during second WAL replay")
+	}
+
+	// Simulate a torn/corrupt on-disk page with bogus high LSN bytes -> Replay heals it.
+	tornImg := make([]byte, page.PageSize)
+	copy(tornImg, firstImg)
+	tsp, _ := page.WrapSlottedPage(tornImg)
+	tsp.SetPageLSN(99999) // without re-stamping checksum -> invalid CRC
+	if err := fio.WritePage(10, tornImg); err != nil {
+		t.Fatalf("WritePage torn: %v", err)
+	}
+	n3, err := Replay(walBuf, fio)
+	if err != nil {
+		t.Fatalf("Replay healing torn page: %v", err)
+	}
+	if n3 != 1 {
+		t.Fatalf("healing replay count = %d, want 1", n3)
+	}
+	healed := make([]byte, page.PageSize)
+	_ = fio.ReadPage(10, healed)
+	if !bytes.Equal(firstImg, healed) {
+		t.Fatal("torn on-disk page was not healed to exact committed WAL image")
 	}
 }

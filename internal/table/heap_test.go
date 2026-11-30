@@ -140,3 +140,40 @@ func TestHeapChain_AppendReportsTouchedPages(t *testing.T) {
 		t.Fatalf("overflow touched %v, want [%d %d]", touched, root, overflow)
 	}
 }
+
+func TestTable_CopyPageImage_StampsFreshChecksumAfterMutation(t *testing.T) {
+	tbl := newHeapTable(t, 10)
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(1)}}, nil); err != nil {
+		t.Fatalf("InsertRows 1: %v", err)
+	}
+
+	// Simulate a reloaded checkpointed page carrying a non-zero CRC32 in the frame.
+	f, err := tbl.Pool().FetchPage(10)
+	if err != nil {
+		t.Fatalf("FetchPage: %v", err)
+	}
+	sp, err := page.WrapSlottedPageValue(f.Data())
+	if err != nil {
+		_ = tbl.Pool().UnpinPage(10, false)
+		t.Fatalf("WrapSlottedPageValue: %v", err)
+	}
+	sp.StampChecksum()
+	_ = tbl.Pool().UnpinPage(10, false)
+
+	// Mutating the in-memory page leaves the stale non-zero CRC inside the pool frame.
+	if _, _, _, err := tbl.InsertRows([][]any{{int64(2)}}, nil); err != nil {
+		t.Fatalf("InsertRows 2: %v", err)
+	}
+
+	img := make([]byte, page.PageSize)
+	if err := tbl.CopyPageImage(10, img); err != nil {
+		t.Fatalf("CopyPageImage: %v", err)
+	}
+	copySP, err := page.WrapSlottedPageValue(img)
+	if err != nil {
+		t.Fatalf("WrapSlottedPageValue img: %v", err)
+	}
+	if err := copySP.VerifyChecksum(); err != nil {
+		t.Fatalf("VerifyChecksum after CopyPageImage = %v, want nil", err)
+	}
+}

@@ -255,13 +255,8 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 				// must carry a full page image; stop replay cleanly on corrupt frames.
 				break
 			}
-			var diskLSN uint64
-
-			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
-				if curSP, wrapErr := page.WrapSlottedPage(buf[:]); wrapErr == nil {
-					diskLSN = curSP.PageLSN()
-				}
-			} else if !errors.Is(rerr, storage.ErrShortRead) && !errors.Is(rerr, stdIO.EOF) {
+			diskLSN, rerr := readVerifiedDiskLSN(io, pageID, buf[:])
+			if rerr != nil {
 				return replayedCount, rerr
 			}
 
@@ -269,13 +264,11 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 				payloadStart := offset + WALFrameHeaderSize
 				payloadEnd := payloadStart + int(frame.PayloadLength())
 				if payloadEnd <= len(walBuf) {
-					payload := walBuf[payloadStart:payloadEnd]
-					if sp, wrapErr := page.WrapSlottedPageValue(payload); wrapErr == nil {
-						if err := sp.VerifyChecksum(); err != nil {
-							return replayedCount, err
-						}
+					img, werr := prepareReplayImage(buf[:page.PageSize], walBuf[payloadStart:payloadEnd], frame.LSN())
+					if werr != nil {
+						return replayedCount, werr
 					}
-					if err := io.WritePage(pageID, payload); err != nil {
+					if err := io.WritePage(pageID, img); err != nil {
 						return replayedCount, err
 					}
 					replayedCount++
@@ -356,23 +349,21 @@ func (r *Recovery) RedoFile(path string, io storage.IO) (int, error) {
 			if pageID == 0 || payloadLen != page.PageSize {
 				break
 			}
-			var diskLSN uint64
-			if rerr := io.ReadPage(pageID, buf[:]); rerr == nil {
-				if curSP, wrapErr := page.WrapSlottedPageValue(buf[:]); wrapErr == nil {
-					diskLSN = curSP.PageLSN()
-				}
-			} else if !errors.Is(rerr, storage.ErrShortRead) && !errors.Is(rerr, stdIO.EOF) {
+			diskLSN, rerr := readVerifiedDiskLSN(io, pageID, buf[:])
+			if rerr != nil {
 				return replayedCount, rerr
 			}
 
 			if r.ShouldReplay(&frame, diskLSN) {
-				payload := frameBuf[WALFrameHeaderSize : WALFrameHeaderSize+payloadLen]
-				if sp, wrapErr := page.WrapSlottedPageValue(payload); wrapErr == nil {
-					if err := sp.VerifyChecksum(); err != nil {
-						return replayedCount, err
-					}
+				img, werr := prepareReplayImage(
+					buf[:page.PageSize],
+					frameBuf[WALFrameHeaderSize:WALFrameHeaderSize+payloadLen],
+					frame.LSN(),
+				)
+				if werr != nil {
+					return replayedCount, werr
 				}
-				if err := io.WritePage(pageID, payload); err != nil {
+				if err := io.WritePage(pageID, img); err != nil {
 					return replayedCount, err
 				}
 				replayedCount++
@@ -388,6 +379,41 @@ func (r *Recovery) RedoFile(path string, io storage.IO) (int, error) {
 		}
 	}
 	return replayedCount, nil
+}
+
+// readVerifiedDiskLSN returns the embedded PageLSN of an on-disk page when the
+// page exists and passes layout and CRC32 validation; corrupt or missing pages
+// report LSN 0 so durable WAL frames heal them during redo.
+func readVerifiedDiskLSN(io storage.IO, pageID page.ID, buf []byte) (uint64, error) {
+	err := io.ReadPage(pageID, buf)
+	if errors.Is(err, storage.ErrShortRead) || errors.Is(err, stdIO.EOF) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	curSP, wrapErr := page.WrapSlottedPageValue(buf)
+	if wrapErr != nil || curSP.VerifyChecksum() != nil {
+		return 0, nil //nolint:nilerr // corrupt/torn on-disk page reports LSN 0 so durable WAL redo heals it
+	}
+	return curSP.PageLSN(), nil
+}
+
+// prepareReplayImage verifies the WAL frame's slotted-page checksum (if valid
+// slotted layout), copies payload into dst, stamps the frame's replay-barrier
+// LSN and CRC32 onto dst, and returns dst for writing to base storage.
+func prepareReplayImage(dst, payload []byte, frameLSN uint64) ([]byte, error) {
+	if sp, wrapErr := page.WrapSlottedPageValue(payload); wrapErr == nil {
+		if err := sp.VerifyChecksum(); err != nil {
+			return nil, err
+		}
+	}
+	copy(dst, payload)
+	if sp, wrapErr := page.WrapSlottedPageValue(dst); wrapErr == nil {
+		sp.SetPageLSN(frameLSN)
+		sp.StampChecksum()
+	}
+	return dst, nil
 }
 
 // ReplayFile streams Pass 1 (Analysis) and Pass 2 (Redo) over a WAL file on disk.
