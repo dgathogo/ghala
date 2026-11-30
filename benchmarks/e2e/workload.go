@@ -616,6 +616,7 @@ func workload(stations []station) []benchCase {
 	cases = append(cases, extendedWorkload(stations)...)
 	cases = append(cases, opsWorkload(stations)...)
 	cases = append(cases, nativeWorkload(stations)...)
+	cases = append(cases, shapesWorkload(stations)...)
 	return cases
 }
 
