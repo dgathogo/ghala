@@ -375,6 +375,15 @@ func estimateIndexScanRows(o *IndexScanOperator) (int, bool) {
 	if !found {
 		return rows, true
 	}
+	if len(o.PrefixRefs) > 0 {
+		lo, hi, inclLo, inclHi, usable := o.compositeEstimateBounds(idxMeta)
+		if usable {
+			if n, ok := o.table.CountRange(idxMeta.Name, lo, hi, inclLo, inclHi); ok {
+				return max(1, n), true
+			}
+		}
+		return max(1, int(math.Ceil(float64(rows)*defaultRangeSelectivity))), true
+	}
 	if o.TargetVal != nil && o.Ref != nil && len(o.Ref.Path) == 0 &&
 		(isRangeOp(o.Op) || (o.Op == token.TokenEq && (len(idxMeta.Columns) > 1 || !idxMeta.KeyUnique(o.table.ColumnMeta())))) {
 		metas := o.table.ColumnMeta()

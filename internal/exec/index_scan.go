@@ -30,7 +30,21 @@ type IndexScanOperator struct {
 	UpperOp    token.Type
 	UpperVal   any
 	UpperExpr  prql.Expr
-	Params     []any
+	// PrefixRefs holds equality predicates on a contiguous leading prefix of a
+	// composite index, optionally followed by a range predicate in Ref/Op/UpperOp.
+	PrefixRefs  []*prql.ColumnRef
+	PrefixExprs []prql.Expr
+	PrefixVals  []any
+	// Ordered scan options set when a downstream Sort (or Sort+Take) matches the
+	// index order immediately following PrefixRefs.
+	OrderDesc         bool
+	OrderedLimit      int64
+	OrderedWithTies   bool
+	OrderedPrefixCols int
+	OrderedTotalCols  int
+	OrderFields       []prql.SortField
+	HasParamLimit     bool
+	Params            []any
 	// TextPrefix, when set, switches the operator to a text prefix scan: it
 	// matches rows whose indexed text starts with *TextPrefix. Op and TargetVal
 	// are then unused.
@@ -45,7 +59,9 @@ type IndexScanOperator struct {
 	table           table.View
 	bound           table.View
 	colMeta         table.ColumnMeta
+	prefixMetas     []table.ColumnMeta
 	compositePrefix bool
+	fallbackSortOp  Operator
 
 	// keyCovered is true when the projection selects only columns of the probed
 	// index whose key encoding preserves the stored value, so a candidate's
@@ -140,8 +156,29 @@ func (op *IndexScanOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.iter = iter
+	if len(op.OrderFields) > 0 {
+		so := NewSortOperator(&indexScanIterAdapter{op: op}, op.OrderFields)
+		so.Params = op.Params
+		if op.OrderedLimit > 0 {
+			so.HasTopN = true
+			so.TopN = op.OrderedLimit
+		}
+		op.fallbackSortOp = so
+		return op.fallbackSortOp.Init(ctx)
+	}
 	return nil
 }
+
+type indexScanIterAdapter struct {
+	op *IndexScanOperator
+}
+
+func (a *indexScanIterAdapter) Init(context.Context) error { return nil }
+func (a *indexScanIterAdapter) Next(ctx context.Context) (*Tuple, error) {
+	return a.op.nextFromScan(ctx)
+}
+func (a *indexScanIterAdapter) Close() error     { return nil }
+func (a *indexScanIterAdapter) Schema() []string { return a.op.Schema() }
 
 // session returns the view the operator reads rows through: the session-bound
 // view when the query carries a read-session set, else the view itself.
@@ -155,6 +192,10 @@ func (op *IndexScanOperator) session() table.View {
 // reset releases the fallback iterator and clears the candidate set, so Init
 // can be called again on the same operator.
 func (op *IndexScanOperator) reset() {
+	if op.fallbackSortOp != nil {
+		_ = op.fallbackSortOp.Close()
+		op.fallbackSortOp = nil
+	}
 	if op.iter != nil {
 		_ = op.iter.Close()
 		op.iter = nil
@@ -169,6 +210,34 @@ func (op *IndexScanOperator) reset() {
 	op.coveredCols = op.coveredCols[:0]
 	op.coveredComp = op.coveredComp[:0]
 	op.indexMetas = op.indexMetas[:0]
+	op.prefixMetas = op.prefixMetas[:0]
+}
+
+// matchesRow verifies that t satisfies every prefix equality predicate and any
+// trailing column predicate on op.
+func (op *IndexScanOperator) matchesRow(t *Tuple) (bool, error) {
+	for i, pref := range op.PrefixRefs {
+		val, verr := resolveColumnRef(pref, t)
+		if ok := verr == nil; !ok {
+			return false, nil
+		}
+		matched, err := evalBinary(token.TokenEq, val, op.PrefixVals[i])
+		if err != nil {
+			return false, err
+		}
+		b, ok := matched.(bool)
+		if !ok || !b {
+			return false, nil
+		}
+	}
+	if op.Ref == nil || (len(op.PrefixRefs) > 0 && op.Op == 0 && op.TextPrefix == nil) {
+		return true, nil
+	}
+	val, verr := resolveColumnRef(op.Ref, t)
+	if ok := verr == nil; !ok {
+		return false, nil
+	}
+	return op.matches(val)
 }
 
 // matches reports whether a candidate value satisfies the operator's
@@ -202,25 +271,38 @@ func (op *IndexScanOperator) matches(val any) (bool, error) {
 // resolveMeta computes the column metadata that types key encoding, walking the
 // resolved path into composite fields for dotted references.
 func (op *IndexScanOperator) resolveMeta() {
-	op.colMeta = table.ColumnMeta{Name: op.Ref.Name, IsNullable: true}
-	if op.Ref.Index < 0 || op.Ref.Index >= len(op.table.ColumnMeta()) {
-		return
+	op.colMeta = op.resolveColMeta(op.Ref)
+	if len(op.PrefixRefs) > 0 {
+		op.prefixMetas = make([]table.ColumnMeta, len(op.PrefixRefs))
+		for i, pref := range op.PrefixRefs {
+			op.prefixMetas[i] = op.resolveColMeta(pref)
+		}
 	}
-	meta := op.table.ColumnMeta()[op.Ref.Index]
-	for _, fid := range op.Ref.Path {
+}
+
+func (op *IndexScanOperator) resolveColMeta(ref *prql.ColumnRef) table.ColumnMeta {
+	if ref == nil {
+		return table.ColumnMeta{IsNullable: true}
+	}
+	out := table.ColumnMeta{Name: ref.Name, IsNullable: true}
+	if ref.Index < 0 || ref.Index >= len(op.table.ColumnMeta()) {
+		return out
+	}
+	meta := op.table.ColumnMeta()[ref.Index]
+	for _, fid := range ref.Path {
 		found := false
 		for _, f := range meta.CompositeFields {
 			if int(f.ID) == fid {
-				meta = table.ColumnMeta{Name: op.Ref.Name, TypeID: f.TypeID, IsNullable: !f.NotNull}
+				meta = table.ColumnMeta{Name: ref.Name, TypeID: f.TypeID, IsNullable: !f.NotNull}
 				found = true
 				break
 			}
 		}
 		if !found {
-			return
+			return out
 		}
 	}
-	op.colMeta = meta
+	return meta
 }
 
 // tryTreeLookup resolves a predicate through the live index tree: equality
@@ -232,6 +314,9 @@ func (op *IndexScanOperator) resolveMeta() {
 // are identical even when key encoding collapses distinct values (decimals
 // differing only in scale, timestamps differing only in offset).
 func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
+	if len(op.PrefixRefs) > 0 {
+		return op.tryCompositeTreeLookup()
+	}
 	if op.TextPrefix == nil {
 		switch op.Op {
 		case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
@@ -273,6 +358,42 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 		}
 	}
 
+	return op.executeTreeRange(tree, idxMeta, low, high, lowIncl, highIncl)
+}
+
+func (op *IndexScanOperator) tryCompositeTreeLookup() (bool, error) {
+	if op.TextPrefix != nil {
+		return false, nil
+	}
+	if op.Op != 0 {
+		switch op.Op {
+		case token.TokenEq, token.TokenGt, token.TokenGte, token.TokenLt, token.TokenLte:
+		default:
+			return false, nil
+		}
+	}
+	tree := op.table.IndexTree(op.IndexName)
+	if tree == nil {
+		return false, nil
+	}
+	idxMeta, servable := op.indexProbeComposite()
+	if !servable {
+		return false, nil
+	}
+	op.compositePrefix = len(idxMeta.Columns) > 1
+	low, high, lowIncl, highIncl, usable := op.compositeRangeBounds(idxMeta, op.prefixMetas, op.colMeta)
+	if !usable {
+		return false, nil
+	}
+	return op.executeTreeRange(tree, idxMeta, low, high, lowIncl, highIncl)
+}
+
+func (op *IndexScanOperator) executeTreeRange(
+	tree *index.Tree,
+	idxMeta table.IndexMeta,
+	low, high []byte,
+	lowIncl, highIncl bool,
+) (bool, error) {
 	op.probes++
 	op.resolveKeyCovered(idxMeta)
 	if low != nil && high != nil {
@@ -281,27 +402,182 @@ func (op *IndexScanOperator) tryTreeLookup() (bool, error) {
 			return true, nil
 		}
 	}
+	_, isOverlay := op.table.(table.IndexOverlay)
+	_, isBoundOverlay := op.bound.(table.IndexOverlay)
+	hasOverlay := isOverlay || isBoundOverlay
+
 	if op.keyCovered {
 		entries, err := tree.LookupRangeEntriesInto(op.entries[:0], low, high, lowIncl, highIncl)
 		if err != nil {
 			return true, err
 		}
+		if op.OrderDesc && !hasOverlay {
+			slices.Reverse(entries)
+		}
 		op.entries = entries
 		return true, nil
 	}
-	rowIDs, err := tree.LookupRangeInto(op.rowIDs[:0], low, high, lowIncl, highIncl)
+	var (
+		rowIDs []page.RowID
+		err    error
+	)
+	if !hasOverlay && op.OrderedWithTies && op.OrderedLimit > 0 && !op.OrderDesc {
+		rowIDs, err = tree.LookupRangeWithTiesInto(
+			op.rowIDs[:0], low, high, lowIncl, highIncl,
+			int(op.OrderedLimit), op.OrderedPrefixCols, op.OrderedTotalCols, true,
+		)
+	} else {
+		rowIDs, err = tree.LookupRangeInto(op.rowIDs[:0], low, high, lowIncl, highIncl)
+	}
 	if err != nil {
 		return true, err
 	}
-	rowIDs, err = mergeStagedCandidates(
-		op.bound, op.IndexName, low, high, lowIncl, highIncl, rowIDs, false,
-	)
-	if err != nil {
-		return true, err
+	if hasOverlay {
+		rowIDs, err = mergeStagedCandidates(
+			op.bound, op.IndexName, low, high, lowIncl, highIncl, rowIDs, false,
+		)
+		if err != nil {
+			return true, err
+		}
+	} else if op.OrderDesc {
+		slices.Reverse(rowIDs)
 	}
 	// Store the candidates; Next decodes and verifies one row at a time.
 	op.rowIDs = rowIDs
 	return true, nil
+}
+
+func (op *IndexScanOperator) indexProbeComposite() (table.IndexMeta, bool) {
+	k := len(op.PrefixRefs)
+	if k == 0 || k != len(op.PrefixVals) {
+		return table.IndexMeta{}, false
+	}
+	hasRange := op.Ref != nil && op.Op != 0
+	for _, idx := range op.table.Indexes() {
+		if idx.Name != op.IndexName || idx.IsText {
+			continue
+		}
+		if len(idx.Columns) < k {
+			return table.IndexMeta{}, false
+		}
+		for i := range k {
+			if !strings.EqualFold(idx.Columns[i], op.PrefixRefs[i].Name) {
+				return table.IndexMeta{}, false
+			}
+		}
+		if hasRange {
+			if len(idx.Columns) <= k || !strings.EqualFold(idx.Columns[k], op.Ref.Name) {
+				return table.IndexMeta{}, false
+			}
+		}
+		return idx, true
+	}
+	return table.IndexMeta{}, false
+}
+
+func (op *IndexScanOperator) compositeRangeBounds(
+	idxMeta table.IndexMeta,
+	prefixMetas []table.ColumnMeta,
+	rangeMeta table.ColumnMeta,
+) (low, high []byte, lowIncl, highIncl, usable bool) {
+	k := len(op.PrefixRefs)
+	if k == 0 || k != len(op.PrefixVals) || len(prefixMetas) != k {
+		return nil, nil, false, false, false
+	}
+	var (
+		stackMetas [8]index.KeyMeta
+		stackVals  [8]any
+	)
+	keyMetas := stackMetas[:0]
+	vals := stackVals[:0]
+	for i := range k {
+		keyMetas = append(keyMetas, prefixMetas[i].KeyMeta())
+		vals = append(vals, op.PrefixVals[i])
+	}
+	hasRange := op.Ref != nil && op.Op != 0
+	if !hasRange {
+		if k == len(idxMeta.Columns) {
+			key, ok, err := index.EncodeCompositeIndexKey(keyMetas, vals)
+			if err != nil || !ok {
+				return nil, nil, false, false, false
+			}
+			return key, key, true, true, true
+		}
+		lo, hi, ok, err := index.CompositePrefixBoundsValues(keyMetas, vals)
+		if err != nil || !ok {
+			return nil, nil, false, false, false
+		}
+		return lo, hi, true, false, true
+	}
+
+	prefixLo, prefixHi, ok, err := index.CompositePrefixBoundsValues(keyMetas, vals)
+	if err != nil || !ok {
+		return nil, nil, false, false, false
+	}
+	fullMetas := append(keyMetas, rangeMeta.KeyMeta())
+	fullVals := append(vals, op.TargetVal)
+	loLo, loHi, ok1, err := index.CompositePrefixBoundsValues(fullMetas, fullVals)
+	if err != nil || !ok1 {
+		return nil, nil, false, false, false
+	}
+	if op.UpperOp != 0 {
+		fullVals[k] = op.UpperVal
+		hiLo, hiHi, ok2, err := index.CompositePrefixBoundsValues(fullMetas, fullVals)
+		if err != nil || !ok2 {
+			return nil, nil, false, false, false
+		}
+		switch op.Op {
+		case token.TokenGt:
+			low, lowIncl = loHi, true
+		case token.TokenGte:
+			low, lowIncl = loLo, true
+		default:
+			return nil, nil, false, false, false
+		}
+		switch op.UpperOp {
+		case token.TokenLt:
+			high, highIncl = hiLo, false
+		case token.TokenLte:
+			high, highIncl = hiHi, false
+		default:
+			return nil, nil, false, false, false
+		}
+		return low, high, lowIncl, highIncl, true
+	}
+	switch op.Op {
+	case token.TokenEq:
+		return loLo, loHi, true, false, true
+	case token.TokenGt:
+		return loHi, prefixHi, true, false, true
+	case token.TokenGte:
+		return loLo, prefixHi, true, false, true
+	case token.TokenLt:
+		// Non-NULL components start with 0x01, excluding c_k IS NULL (0x00).
+		nonNullLow := make([]byte, len(prefixLo)+1)
+		copy(nonNullLow, prefixLo)
+		nonNullLow[len(prefixLo)] = 0x01
+		return nonNullLow, loLo, true, false, true
+	case token.TokenLte:
+		nonNullLow := make([]byte, len(prefixLo)+1)
+		copy(nonNullLow, prefixLo)
+		nonNullLow[len(prefixLo)] = 0x01
+		return nonNullLow, loHi, true, false, true
+	}
+	return nil, nil, false, false, false
+}
+
+func (op *IndexScanOperator) compositeEstimateBounds(
+	idxMeta table.IndexMeta,
+) (low, high []byte, lowIncl, highIncl, usable bool) {
+	if op.table == nil {
+		return nil, nil, false, false, false
+	}
+	pMetas := make([]table.ColumnMeta, len(op.PrefixRefs))
+	for i, pref := range op.PrefixRefs {
+		pMetas[i] = op.resolveColMeta(pref)
+	}
+	rMeta := op.resolveColMeta(op.Ref)
+	return op.compositeRangeBounds(idxMeta, pMetas, rMeta)
 }
 
 // probeBounds returns the encoded-key range the predicate selects through the
@@ -523,15 +799,33 @@ func (op *IndexScanOperator) resolveKeyCovered(idxMeta table.IndexMeta) {
 	op.coveredComp = op.coveredComp[:0]
 	op.indexMetas = op.indexMetas[:0]
 
-	if op.TextPrefix != nil || len(op.Ref.Path) > 0 {
+	if op.TextPrefix != nil {
 		return
 	}
 	schema := op.table.Schema()
-	if op.Ref.Index < 0 || op.Ref.Index >= len(op.Project) || !op.Project[op.Ref.Index] {
-		return
-	}
-	if indexOfColumn(schema, idxMeta.Columns[0]) != op.Ref.Index {
-		return
+	if len(op.PrefixRefs) > 0 {
+		for _, pref := range op.PrefixRefs {
+			if pref == nil || len(pref.Path) > 0 || pref.Index < 0 || pref.Index >= len(op.Project) ||
+				!op.Project[pref.Index] {
+				return
+			}
+		}
+		if op.Ref != nil && op.Op != 0 {
+			if len(op.Ref.Path) > 0 || op.Ref.Index < 0 || op.Ref.Index >= len(op.Project) ||
+				!op.Project[op.Ref.Index] {
+				return
+			}
+		}
+	} else {
+		if op.Ref == nil || len(op.Ref.Path) > 0 {
+			return
+		}
+		if op.Ref.Index < 0 || op.Ref.Index >= len(op.Project) || !op.Project[op.Ref.Index] {
+			return
+		}
+		if indexOfColumn(schema, idxMeta.Columns[0]) != op.Ref.Index {
+			return
+		}
 	}
 	var plan keyCoveredPlan
 	plan.resolve(op.table, idxMeta, op.Project)
@@ -608,6 +902,9 @@ func (op *IndexScanOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
+	if op.fallbackSortOp != nil {
+		return op.fallbackSortOp.Next(ctx)
+	}
 	if op.iter != nil {
 		return op.nextFromScan(ctx)
 	}
@@ -634,11 +931,7 @@ func (op *IndexScanOperator) nextFromEntries(ctx context.Context) (*Tuple, error
 		}
 		op.tuple.RowID = e.RowID
 		op.tuple.Values = vals
-		val, verr := resolveColumnRef(op.Ref, &op.tuple)
-		if verr != nil {
-			continue
-		}
-		ok, merr := op.matches(val)
+		ok, merr := op.matchesRow(&op.tuple)
 		if merr != nil {
 			return nil, merr
 		}
@@ -706,11 +999,7 @@ func (op *IndexScanOperator) nextFromRowIDs(ctx context.Context) (*Tuple, error)
 		op.candidatesDecoded++
 		op.tuple.RowID = rowID
 		op.tuple.Values = row
-		val, verr := resolveColumnRef(op.Ref, &op.tuple)
-		if verr != nil {
-			continue
-		}
-		ok, merr := op.matches(val)
+		ok, merr := op.matchesRow(&op.tuple)
 		if merr != nil {
 			return nil, merr
 		}
@@ -738,11 +1027,7 @@ func (op *IndexScanOperator) nextFromScan(ctx context.Context) (*Tuple, error) {
 		}
 		op.tuple.RowID = row.RowID
 		op.tuple.Values = row.Values
-		val, verr := resolveColumnRef(op.Ref, &op.tuple)
-		if verr != nil {
-			continue
-		}
-		ok, merr := op.matches(val)
+		ok, merr := op.matchesRow(&op.tuple)
 		if merr != nil {
 			return nil, merr
 		}

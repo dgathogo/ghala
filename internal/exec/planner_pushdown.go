@@ -31,10 +31,31 @@ func matchIndexConjunct(
 	bestOp := Operator(nil)
 	bestScore := 2
 	bestIdx := -1
+	bestUnique := false
 	for i, c := range conjuncts {
 		op, score, ok := indexableConjunct(source, c, view, params, project)
 		if ok && score < bestScore {
 			bestOp, bestScore, bestIdx = op, score, i
+			if scan, isScan := op.(*IndexScanOperator); isScan && scan.Op == token.TokenEq {
+				if idxMeta, found := FindMatchingIndex(
+					view,
+					scan.Ref.Name,
+				); found &&
+					idxMeta.KeyUnique(view.ColumnMeta()) {
+					bestUnique = true
+				}
+			}
+		}
+	}
+	if compOp, compAbsorbed, compUnique, compOK := matchCompositeEqRange(
+		source,
+		conjuncts,
+		view,
+		params,
+		project,
+	); compOK {
+		if bestOp == nil || bestScore > 0 || !bestUnique || compUnique {
+			return compOp, recombineAndExcluding(conjuncts, compAbsorbed), true, nil
 		}
 	}
 	if bestOp == nil {
@@ -42,6 +63,186 @@ func matchIndexConjunct(
 	}
 	secondIdx := pairBoundedIndexScan(bestOp, conjuncts, bestIdx, params)
 	return bestOp, recombineAndWithout2(conjuncts, bestIdx, secondIdx), true, nil
+}
+
+// matchCompositeEqRange recognizes conjunctions matching a contiguous leading
+// equality prefix (c_0 == v_0 && ... && c_{k-1} == v_{k-1}) of a composite index,
+// optionally paired with one or two-sided range bounds on the next column c_k.
+func matchCompositeEqRange(
+	source string,
+	conjuncts []prql.Expr,
+	view table.View,
+	params []any,
+	project []bool,
+) (op Operator, absorbed []int, isUnique, ok bool) {
+	if view == nil || len(conjuncts) < 2 {
+		return nil, nil, false, false
+	}
+	metas := view.ColumnMeta()
+	var (
+		bestScan     *IndexScanOperator
+		bestAbsorbed []int
+		bestEqCols   int
+		bestIdxWidth int
+		bestUnique   bool
+	)
+	for _, idx := range view.Indexes() {
+		if idx.IsText || len(idx.Columns) < 2 {
+			continue
+		}
+		var (
+			prefixRefs  []*prql.ColumnRef
+			prefixExprs []prql.Expr
+			prefixVals  []any
+			consumed    []int
+		)
+		used := make([]bool, len(conjuncts))
+		for _, colName := range idx.Columns {
+			matched := false
+			for ci, c := range conjuncts {
+				if used[ci] {
+					continue
+				}
+				bin, isBin := c.(*prql.Binary)
+				if !isBin {
+					continue
+				}
+				ref, cmpOp, rhs, cok := extractIndexComparison(bin)
+				if !cok || cmpOp != token.TokenEq || len(ref.Path) > 0 || !strings.EqualFold(ref.Name, colName) {
+					continue
+				}
+				val, err := Eval(rhs, &EvalContext{Params: params})
+				if err != nil || val == nil {
+					continue
+				}
+				prefixRefs = append(prefixRefs, ref)
+				prefixExprs = append(prefixExprs, rhs)
+				prefixVals = append(prefixVals, val)
+				consumed = append(consumed, ci)
+				used[ci] = true
+				matched = true
+				break
+			}
+			if !matched {
+				break
+			}
+		}
+		eqCols := len(prefixRefs)
+		if eqCols == 0 {
+			continue
+		}
+
+		// Optionally fold range predicates on the next index column immediately after the eq prefix.
+		var (
+			rangeRef             *prql.ColumnRef
+			rangeOp, upperOp     token.Type
+			rangeVal, upperVal   any
+			rangeExpr, upperExpr prql.Expr
+			lowerIdx, upperIdx   = -1, -1
+		)
+		if eqCols < len(idx.Columns) {
+			nextCol := idx.Columns[eqCols]
+			for ci, c := range conjuncts {
+				if used[ci] {
+					continue
+				}
+				bin, isBin := c.(*prql.Binary)
+				if !isBin {
+					continue
+				}
+				ref, cmpOp, rhs, cok := extractIndexComparison(bin)
+				if !cok || len(ref.Path) > 0 || !strings.EqualFold(ref.Name, nextCol) {
+					continue
+				}
+				if isLowerRangeOp(cmpOp) && lowerIdx < 0 {
+					val, err := Eval(rhs, &EvalContext{Params: params})
+					if err != nil || val == nil {
+						continue
+					}
+					rangeRef, rangeOp, rangeVal, rangeExpr = ref, cmpOp, val, rhs
+					lowerIdx = ci
+				} else if isUpperRangeOp(cmpOp) && upperIdx < 0 {
+					val, err := Eval(rhs, &EvalContext{Params: params})
+					if err != nil || val == nil {
+						continue
+					}
+					if rangeRef == nil {
+						rangeRef = ref
+					}
+					upperOp, upperVal, upperExpr = cmpOp, val, rhs
+					upperIdx = ci
+				}
+			}
+			if lowerIdx >= 0 {
+				consumed = append(consumed, lowerIdx)
+			}
+			if upperIdx >= 0 {
+				consumed = append(consumed, upperIdx)
+				if lowerIdx < 0 {
+					// Single upper-only range uses Op/Target* (UpperOp remains 0).
+					rangeOp, rangeVal, rangeExpr = upperOp, upperVal, upperExpr
+					upperOp, upperVal, upperExpr = 0, nil, nil
+				}
+			}
+		}
+
+		if len(consumed) < 2 {
+			continue
+		}
+		uniq := eqCols == len(idx.Columns) && idx.KeyUnique(metas)
+		better := bestScan == nil ||
+			len(consumed) > len(bestAbsorbed) ||
+			(len(consumed) == len(bestAbsorbed) && eqCols > bestEqCols) ||
+			(len(consumed) == len(bestAbsorbed) && eqCols == bestEqCols && len(idx.Columns) < bestIdxWidth)
+		if !better {
+			continue
+		}
+		scan := &IndexScanOperator{
+			TableName:   source,
+			IndexName:   idx.Name,
+			Ref:         rangeRef,
+			Op:          rangeOp,
+			TargetVal:   rangeVal,
+			TargetExpr:  rangeExpr,
+			UpperOp:     upperOp,
+			UpperVal:    upperVal,
+			UpperExpr:   upperExpr,
+			PrefixRefs:  prefixRefs,
+			PrefixExprs: prefixExprs,
+			PrefixVals:  prefixVals,
+			Params:      params,
+			Project:     project,
+			table:       view,
+		}
+		bestScan = scan
+		bestAbsorbed = consumed
+		bestEqCols = eqCols
+		bestIdxWidth = len(idx.Columns)
+		bestUnique = uniq
+	}
+	if bestScan == nil {
+		return nil, nil, false, false
+	}
+	return bestScan, bestAbsorbed, bestUnique, true
+}
+
+func recombineAndExcluding(conjuncts []prql.Expr, excluded []int) prql.Expr {
+	skip := make(map[int]bool, len(excluded))
+	for _, idx := range excluded {
+		skip[idx] = true
+	}
+	var pred prql.Expr
+	for i, c := range conjuncts {
+		if skip[i] {
+			continue
+		}
+		if pred == nil {
+			pred = c
+			continue
+		}
+		pred = &prql.Binary{Op: token.TokenAnd, Left: pred, Right: c}
+	}
+	return pred
 }
 
 func isLowerRangeOp(op token.Type) bool {

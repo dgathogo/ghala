@@ -21,7 +21,18 @@ func IsRebindable(op Operator) bool {
 	case *IndexOrderScanOperator:
 		return !o.HasParamLimit
 	case *IndexScanOperator:
-		return o.TextPrefix == nil && o.TargetExpr != nil && (o.UpperOp == 0 || o.UpperExpr != nil)
+		if o.HasParamLimit || o.TextPrefix != nil {
+			return false
+		}
+		for _, pe := range o.PrefixExprs {
+			if pe == nil {
+				return false
+			}
+		}
+		if o.Op != 0 && o.TargetExpr == nil {
+			return false
+		}
+		return o.UpperOp == 0 || o.UpperExpr != nil
 	default:
 		return false
 	}
@@ -69,26 +80,39 @@ func RebindParams(op Operator, params []any) bool {
 		}
 		return true
 	case *IndexScanOperator:
-		if o.TextPrefix != nil || o.TargetExpr == nil {
+		if o.HasParamLimit || o.TextPrefix != nil {
 			return false
 		}
-		v, ok := rebindBoundExpr(o.TargetExpr, o.TargetVal, params)
-		if !ok {
-			return false
-		}
-		var upperV any
-		if o.UpperOp != 0 {
-			if o.UpperExpr == nil {
+		for i, pe := range o.PrefixExprs {
+			if pe == nil || i >= len(o.PrefixVals) {
 				return false
 			}
-			var uok bool
-			upperV, uok = rebindBoundExpr(o.UpperExpr, o.UpperVal, params)
-			if !uok {
+			pv, pok := rebindBoundExpr(pe, o.PrefixVals[i], params)
+			if !pok {
 				return false
 			}
-			o.UpperVal = upperV
+			o.PrefixVals[i] = pv
 		}
-		o.TargetVal = v
+		if o.Op != 0 {
+			if o.TargetExpr == nil {
+				return false
+			}
+			v, ok := rebindBoundExpr(o.TargetExpr, o.TargetVal, params)
+			if !ok {
+				return false
+			}
+			if o.UpperOp != 0 {
+				if o.UpperExpr == nil {
+					return false
+				}
+				upperV, uok := rebindBoundExpr(o.UpperExpr, o.UpperVal, params)
+				if !uok {
+					return false
+				}
+				o.UpperVal = upperV
+			}
+			o.TargetVal = v
+		}
 		o.Params = params
 		return true
 	default:

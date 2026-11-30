@@ -82,22 +82,36 @@ func (t *Tree) lookupStartPage(lo []byte, inclLo bool) (start int, descended boo
 // lookupRangeInto is lookupRange appending to dst, so a caller that probes the
 // same index repeatedly reuses one slice instead of allocating per probe.
 func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
+	return t.rangeScanRowIDsInto(dst, lo, hi, inclLo, inclHi, -1, 0, 0, false)
+}
+
+func (t *Tree) rangeScanRowIDsInto(
+	dst []page.RowID,
+	lo, hi []byte,
+	inclLo, inclHi bool,
+	limit, prefixCols, totalCols int,
+	withTies bool,
+) ([]page.RowID, error) {
 	exact := inclLo && inclHi && lo != nil && hi != nil && bytes.Equal(lo, hi)
 	start, descended, err := t.lookupStartPage(lo, inclLo)
 	if err != nil {
 		return nil, err
 	}
 
-	// With an open upper bound the walk covers every page from start to the end,
-	// so size the result to those pages' entries up front and skip append's
-	// repeated doubling — the dominant allocation in a wide range scan.
 	out := dst[:0]
-	if hi == nil && start < len(t.pages) {
+	if limit == 0 {
+		return out, nil
+	}
+	if hi == nil && start < len(t.pages) && limit < 0 {
 		need := (len(t.pages) - start) * int(t.pages[start].bp.Count())
 		if cap(out) < need {
 			out = make([]page.RowID, 0, need)
 		}
 	}
+	var (
+		hasBound bool
+		boundBuf []byte
+	)
 	for i := start; i < len(t.pages); i++ {
 		p := t.pages[i].bp
 		if p.Count() == 0 {
@@ -134,8 +148,31 @@ func (t *Tree) lookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi b
 			if hi != nil {
 				cmp := bytes.Compare(k, hi)
 				if cmp > 0 || (!inclHi && cmp == 0) {
-					break
+					return out, nil
 				}
+			}
+			if limit > 0 {
+				if withTies {
+					prefix := orderedKeyPrefix(k, prefixCols, totalCols)
+					if hasBound {
+						if !bytes.Equal(prefix, boundBuf) {
+							return out, nil
+						}
+						out = append(out, rid)
+						continue
+					}
+					out = append(out, rid)
+					if len(out) >= limit {
+						boundBuf = append(boundBuf[:0], prefix...)
+						hasBound = true
+					}
+					continue
+				}
+				out = append(out, rid)
+				if len(out) >= limit {
+					return out, nil
+				}
+				continue
 			}
 			out = append(out, rid)
 		}
@@ -163,6 +200,18 @@ func (t *Tree) LookupRange(lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, er
 // returned slice may alias dst; the caller must not retain it past the next call.
 func (t *Tree) LookupRangeInto(dst []page.RowID, lo, hi []byte, inclLo, inclHi bool) ([]page.RowID, error) {
 	return t.lookupRangeInto(dst, lo, hi, inclLo, inclHi)
+}
+
+// LookupRangeWithTiesInto collects up to limit RowIDs (plus any boundary ties on
+// prefixCols components when withTies is true) whose keys lie in [lo, hi].
+func (t *Tree) LookupRangeWithTiesInto(
+	dst []page.RowID,
+	lo, hi []byte,
+	inclLo, inclHi bool,
+	limit, prefixCols, totalCols int,
+	withTies bool,
+) ([]page.RowID, error) {
+	return t.rangeScanRowIDsInto(dst, lo, hi, inclLo, inclHi, limit, prefixCols, totalCols, withTies)
 }
 
 // LookupRangeEntriesInto is LookupRangeInto returning each entry's key alongside

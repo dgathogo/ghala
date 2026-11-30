@@ -197,6 +197,34 @@ func buildPlanInternal(
 					continue
 				}
 			}
+			if isScan, ok := currentOp.(*IndexScanOperator); ok && isScan.table != nil && isScan.TextPrefix == nil &&
+				len(isScan.OrderFields) == 0 &&
+				!isScan.OrderedWithTies {
+				if _, isOverlay := isScan.table.(table.IndexOverlay); !isOverlay {
+					if idxMeta, eqCols, matched, desc, mok := matchIndexScanSort(isScan, t.Fields); mok {
+						bound, hasBound, hasParam, err := lookaheadTakeBoundMeta(p.Transforms[idx+1:], params)
+						if err != nil {
+							return nil, err
+						}
+						if matched == len(t.Fields) {
+							isScan.OrderDesc = desc
+							isScan.OrderFields = t.Fields
+							isScan.HasParamLimit = isScan.HasParamLimit || hasParam
+							if hasBound && !desc {
+								isScan.OrderedLimit = bound
+							}
+							continue
+						}
+						if hasBound && !desc && bound > 0 {
+							isScan.OrderedLimit = bound
+							isScan.OrderedWithTies = true
+							isScan.OrderedPrefixCols = eqCols + matched
+							isScan.OrderedTotalCols = len(idxMeta.Columns)
+							isScan.HasParamLimit = isScan.HasParamLimit || hasParam
+						}
+					}
+				}
+			}
 			if ts, isBase := currentOp.(*TableScanOperator); isBase && ts.table != nil {
 				if idxMeta, k, desc, ok := matchIndexOrderSort(ts.table, t.Fields); ok {
 					bound, hasBound, err := lookaheadTakeBound(p.Transforms[idx+1:], params)
@@ -860,6 +888,59 @@ func matchIndexOrderSort(
 		}
 	}
 	return idxMeta, prefixCols, desc, ok
+}
+
+func matchIndexScanSort(
+	scan *IndexScanOperator,
+	fields []prql.SortField,
+) (idxMeta table.IndexMeta, eqCols, matched int, desc, ok bool) {
+	if scan == nil || scan.table == nil || len(fields) == 0 || scan.TextPrefix != nil {
+		return table.IndexMeta{}, 0, 0, false, false
+	}
+	var found bool
+	for _, idx := range scan.table.Indexes() {
+		if idx.Name == scan.IndexName && !idx.IsText {
+			idxMeta = idx
+			found = true
+			break
+		}
+	}
+	if !found {
+		return table.IndexMeta{}, 0, 0, false, false
+	}
+	switch {
+	case len(scan.PrefixRefs) > 0:
+		eqCols = len(scan.PrefixRefs)
+	case scan.Op == token.TokenEq:
+		eqCols = 1
+	default:
+		eqCols = 0
+	}
+	if eqCols >= len(idxMeta.Columns) {
+		return table.IndexMeta{}, 0, 0, false, false
+	}
+	desc = fields[0].Desc
+	schema := scan.table.Schema()
+	metas := scan.table.ColumnMeta()
+	for _, sf := range fields {
+		if sf.Desc != desc {
+			break
+		}
+		ref, isRef := sf.Expr.(*prql.ColumnRef)
+		if !isRef || len(ref.Path) > 0 {
+			break
+		}
+		colPos := eqCols + matched
+		if colPos >= len(idxMeta.Columns) || !strings.EqualFold(idxMeta.Columns[colPos], ref.Name) {
+			break
+		}
+		pos := indexOfColumn(schema, idxMeta.Columns[colPos])
+		if pos < 0 || pos >= len(metas) || metas[pos].IsNullable || !indexOrderSafeType(metas[pos].TypeID) {
+			break
+		}
+		matched++
+	}
+	return idxMeta, eqCols, matched, desc, matched > 0
 }
 
 func indexOrderSafeType(id encoding.TypeID) bool {
