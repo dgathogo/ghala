@@ -158,3 +158,24 @@ func TestDriverOpen_RejectsQueryOptions(t *testing.T) {
 		t.Fatalf("Driver.Open error = %v, want ErrUnsupportedDSNOption", err)
 	}
 }
+
+func TestParseDSN_BufferPoolOptions(t *testing.T) {
+	cfg, err := ParseDSN("data.zdb?buffer_pool_frames=64&max_buffer_pool_frames=256")
+	if err != nil {
+		t.Fatalf("ParseDSN returned error: %v", err)
+	}
+	if cfg.BufferPoolFrames != 64 || cfg.MaxBufferPoolFrames != 256 {
+		t.Fatalf("pool cfg = (%d, %d), want (64, 256)", cfg.BufferPoolFrames, cfg.MaxBufferPoolFrames)
+	}
+
+	for _, bad := range []string{
+		"data.zdb?buffer_pool_frames=0",
+		"data.zdb?buffer_pool_frames=-8",
+		"data.zdb?buffer_pool_frames=abc",
+		"data.zdb?max_buffer_pool_frames=0",
+	} {
+		if _, err := ParseDSN(bad); !errors.Is(err, ErrUnsupportedDSNOption) {
+			t.Fatalf("ParseDSN(%q) err = %v, want ErrUnsupportedDSNOption", bad, err)
+		}
+	}
+}

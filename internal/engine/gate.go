@@ -92,6 +92,10 @@ type Options struct {
 	// the default.
 	StagedRowLimit int
 
+	// BufferPoolFrames configures the initial/base buffer-pool capacity in 8 KiB
+	// frames. Zero selects the default (1024 frames = 8 MiB).
+	BufferPoolFrames int
+
 	// MaxBufferPoolFrames caps how far the buffer pool may grow beyond its
 	// initial capacity to hold a single transaction's working set. Zero selects
 	// the default.

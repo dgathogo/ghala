@@ -20,20 +20,27 @@ type Config struct {
 	// Durability selects how strongly a commit is persisted before it returns.
 	// Zero means the engine default (engine.DurabilityProcessCrash).
 	Durability engine.Durability
+
+	// BufferPoolFrames sets the initial/base buffer-pool capacity in frames.
+	// Zero selects the engine default.
+	BufferPoolFrames int
+
+	// MaxBufferPoolFrames caps transient buffer-pool growth in frames.
+	// Zero selects the engine default.
+	MaxBufferPoolFrames int
 }
 
 // ErrUnsupportedDSNOption is returned when a DSN carries an unknown or
 // malformed query option. A ZenithDB DSN is a filesystem path or ":memory:",
-// optionally with busy_timeout or durability; anything else is rejected rather
-// than silently ignored.
+// optionally with busy_timeout, durability, buffer_pool_frames, or
+// max_buffer_pool_frames; anything else is rejected rather than silently
+// ignored.
 var ErrUnsupportedDSNOption = errors.New("dsn query options are not supported")
 
 // ParseDSN parses a connection string into a Config. The DSN is a filesystem
 // path or ":memory:", optionally followed by a query component. Supported
-// options are busy_timeout, whose value is a Go duration (e.g. "5000ms") or a
-// bare integer interpreted as milliseconds, and durability, one of
-// "process-crash", "os-crash", or "power-loss". Surrounding whitespace is
-// trimmed.
+// options are busy_timeout, durability, buffer_pool_frames, and
+// max_buffer_pool_frames. Surrounding whitespace is trimmed.
 func ParseDSN(dsn string) (*Config, error) {
 	trimmed := strings.TrimSpace(dsn)
 	if trimmed == "" {
@@ -70,11 +77,32 @@ func ParseDSN(dsn string) (*Config, error) {
 				return nil, ErrUnsupportedDSNOption
 			}
 			cfg.Durability = d
+		case "buffer_pool_frames":
+			n, err := parsePositiveInt(value)
+			if err != nil {
+				return nil, ErrUnsupportedDSNOption
+			}
+			cfg.BufferPoolFrames = n
+		case "max_buffer_pool_frames":
+			n, err := parsePositiveInt(value)
+			if err != nil {
+				return nil, ErrUnsupportedDSNOption
+			}
+			cfg.MaxBufferPoolFrames = n
 		default:
 			return nil, ErrUnsupportedDSNOption
 		}
 	}
 	return cfg, nil
+}
+
+// parsePositiveInt accepts a strictly positive base-10 integer.
+func parsePositiveInt(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, errors.New("expected positive integer")
+	}
+	return n, nil
 }
 
 // parseDurability maps a DSN value to a durability mode.

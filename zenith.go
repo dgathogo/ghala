@@ -11,6 +11,9 @@ import (
 // Driver is the Zenith database/sql driver.
 type Driver = driverpkg.Driver
 
+// IntegrityReport summarizes structural verification checks run by VerifyFile.
+type IntegrityReport = engine.IntegrityReport
+
 // ScanStruct maps query row columns into flat or nested struct fields using zenithdb struct tags.
 var ScanStruct = driverpkg.ScanStruct
 
@@ -97,4 +100,20 @@ var (
 // Open opens a Zenith database handle via database/sql.
 func Open(dsn string) (*sql.DB, error) {
 	return sql.Open("zenith", dsn)
+}
+
+// VerifyFile opens the file-backed database at path, runs full structural
+// integrity verification (headers, CRC32 checksums, B+Tree structure, heap/index
+// bijection, overflow chains, foreign keys, and page ownership accounting), and
+// closes the handle before returning the report.
+func VerifyFile(path string) (*IntegrityReport, error) {
+	db, err := engine.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	rep, verr := db.VerifyIntegrity()
+	if cerr := db.Close(); cerr != nil && verr == nil {
+		return rep, cerr
+	}
+	return rep, verr
 }

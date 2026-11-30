@@ -47,16 +47,24 @@ type recoveredStartup struct {
 // Any failure refuses the open: continuing from a half-recovered state would
 // present truncated tables or a stale catalog, and the WAL is left untouched
 // so a later good open can retry the replay.
-func recoverFileDatabase(targetPath string, metrics *telemetry.Collector) (*recoveredStartup, error) {
+func recoverFileDatabase(
+	targetPath string,
+	metrics *telemetry.Collector,
+	poolFrames int,
+) (*recoveredStartup, error) {
 	cat := catalog.NewCatalog()
 	provider := newSharedTableProvider(cat)
+
+	if poolFrames <= 0 {
+		poolFrames = defaultBufferPoolFrames
+	}
 
 	m, err := storage.OpenFileManager(targetPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
 	fm := m
-	pool, err := buffer.NewPool(fm, defaultBufferPoolFrames)
+	pool, err := buffer.NewPool(fm, poolFrames)
 	if err != nil {
 		_ = fm.Close()
 		return nil, err

@@ -40,6 +40,15 @@ func stagedRowLimitOrDefault(opts Options) int {
 	return opts.StagedRowLimit
 }
 
+// bufferPoolFramesOrDefault resolves the initial buffer-pool capacity in frames,
+// falling back to defaultBufferPoolFrames when unset or non-positive.
+func bufferPoolFramesOrDefault(opts Options) int {
+	if opts.BufferPoolFrames <= 0 {
+		return defaultBufferPoolFrames
+	}
+	return opts.BufferPoolFrames
+}
+
 // maxBufferPoolFramesOrDefault resolves the configured buffer-pool growth cap,
 // falling back to the default when unset or non-positive.
 func maxBufferPoolFramesOrDefault(opts Options) int {
@@ -106,9 +115,10 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	cat := catalog.NewCatalog()
 	provider := newSharedTableProvider(cat)
 
+	baseFrames := bufferPoolFramesOrDefault(opts)
 	var recoveredFreePages []uint32
 	if targetPath != ":memory:" {
-		rec, err := recoverFileDatabase(targetPath, metrics)
+		rec, err := recoverFileDatabase(targetPath, metrics, baseFrames)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +140,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// In-memory databases use a RAM-backed page store so the buffer pool and
 	// table code paths are identical to file-backed databases.
 	if pool == nil {
-		memPool, perr := buffer.NewPool(storage.NewMemIO(), defaultBufferPoolFrames)
+		memPool, perr := buffer.NewPool(storage.NewMemIO(), baseFrames)
 		if perr != nil {
 			return nil, perr
 		}
@@ -141,7 +151,8 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// the only home for a transaction's modified pages until a checkpoint writes
 	// them to the base file, so a working set larger than the initial capacity
 	// would otherwise abort the apply.
-	pool.SetMaxFrames(maxBufferPoolFramesOrDefault(opts))
+	maxFrames := max(maxBufferPoolFramesOrDefault(opts), baseFrames)
+	pool.SetMaxFrames(maxFrames)
 
 	// Derive the durable page watermark across Header0, physical file size, and
 	// every live page (root, heap chain, index split, and overflow), then
@@ -172,6 +183,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		planCache:      planCache{entries: make(map[planCacheKey]*planEntry, 64)},
 		busyTimeout:    busyTimeoutOrDefault(opts),
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
+		basePoolFrames: baseFrames,
 		durability:     opts.Durability,
 		commitGroup:    newCommitGroup(),
 	}
@@ -322,6 +334,9 @@ type Database struct {
 
 	// stagedRowLimit caps the rows one transaction may stage.
 	stagedRowLimit int
+
+	// basePoolFrames is the configured initial buffer-pool capacity in frames.
+	basePoolFrames int
 
 	// durability is the commit barrier every commit applies to the WAL.
 	durability Durability

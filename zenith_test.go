@@ -86,3 +86,30 @@ func TestZenith_SentinelErrors(t *testing.T) {
 		t.Error("expected non-nil ErrDatabaseLocked")
 	}
 }
+
+func TestZenith_VerifyFile(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "verify_file.zdb")
+	db, err := Open(dbPath + "?buffer_pool_frames=64&max_buffer_pool_frames=128")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := db.Exec(`create table items { id = int primary_key, label = text }`); err != nil {
+		_ = db.Close()
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`insert items [ { id = 1, label = "alpha" } ]`); err != nil {
+		_ = db.Close()
+		t.Fatalf("insert: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	rep, err := VerifyFile(dbPath)
+	if err != nil {
+		t.Fatalf("VerifyFile: %v", err)
+	}
+	if rep.TablesChecked != 1 || rep.UnaccountedPages != 0 {
+		t.Fatalf("unexpected IntegrityReport: %+v", rep)
+	}
+}

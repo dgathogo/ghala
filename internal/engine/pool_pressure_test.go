@@ -141,3 +141,58 @@ func TestEngine_BulkWriteExceedingPoolCapacity(t *testing.T) {
 		t.Fatalf("row count = %v, want %d", tup.Values[0], total)
 	}
 }
+
+// TestEngine_CustomBaseBufferPoolFrames verifies that configuring a small
+// BufferPoolFrames starts the pool at that capacity, bounds growth by
+// MaxBufferPoolFrames, and shrinks back to BufferPoolFrames after checkpoint.
+func TestEngine_CustomBaseBufferPoolFrames(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "custom_pool.db")
+	db, err := GetOrCreateWithOptions(dbPath, Options{
+		BufferPoolFrames:    32,
+		MaxBufferPoolFrames: 128,
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() {
+		_ = db.Close()
+		RemoveForTest(dbPath)
+	}()
+
+	if got := db.pool.Capacity(); got != 32 {
+		t.Fatalf("initial pool capacity = %d, want 32", got)
+	}
+
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `create table t { id = int primary_key, blob = text not_null }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	blob := strings.Repeat("p", 3500)
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	for start := 0; start < 100; start += 25 {
+		var sb strings.Builder
+		sb.WriteString("insert t [ ")
+		for i := start; i < start+25; i++ {
+			if i > start {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, `{ id: %d, blob: "%s" }`, i, blob)
+		}
+		sb.WriteString(" ]")
+		if _, err := tx.Exec(ctx, sb.String()); err != nil {
+			t.Fatalf("insert at %d: %v", start, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if err := db.runForcedCheckpoint(); err != nil {
+		t.Fatalf("runForcedCheckpoint: %v", err)
+	}
+	if got := db.pool.Capacity(); got != 32 {
+		t.Fatalf("pool capacity after checkpoint = %d, want 32", got)
+	}
+}

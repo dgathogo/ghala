@@ -46,7 +46,7 @@ func (db *Database) triggerPassiveCheckpoint() {
 	if !db.checkpointer.ShouldCheckpoint() {
 		return
 	}
-	if db.pool != nil && db.pool.Capacity() > defaultBufferPoolFrames {
+	if db.pool != nil && db.pool.Capacity() > db.basePoolFrames {
 		// An oversized working set grew the pool past its base frame budget;
 		// checkpoint synchronously so excess frames shrink back before returning.
 		db.runAsyncPassiveCheckpoint()

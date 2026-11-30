@@ -23,8 +23,10 @@ func (d *Driver) Open(name string) (driver.Conn, error) {
 	}
 
 	db, err := engine.GetOrCreateWithOptions(cfg.Path, engine.Options{
-		BusyTimeout: cfg.BusyTimeout,
-		Durability:  cfg.Durability,
+		BusyTimeout:         cfg.BusyTimeout,
+		BufferPoolFrames:    cfg.BufferPoolFrames,
+		MaxBufferPoolFrames: cfg.MaxBufferPoolFrames,
+		Durability:          cfg.Durability,
 	})
 	if err != nil {
 		return nil, err
