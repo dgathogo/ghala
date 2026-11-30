@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dgathogo/zenithdb/internal/page"
@@ -444,5 +445,79 @@ create table scratch { id = int primary_key }
 
 	if _, err := reopened.VerifyIntegrity(); err != nil {
 		t.Fatalf("VerifyIntegrity after freelist pop crash: %v", err)
+	}
+}
+
+func TestRecovery_CleanOpenSkipsCheckpointSync(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clean_open.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 1: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "create table t { id = int primary_key, v = text }"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert t [ { id = 1, v = "a" } ]`); err != nil {
+		t.Fatalf("insert 1: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+
+	// Perform recovery open + close so the WAL is cleared cleanly (no uncheckpointed log).
+	dbRec, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open recovery: %v", err)
+	}
+	if err := dbRec.Close(); err != nil {
+		t.Fatalf("Close recovery: %v", err)
+	}
+
+	var syncCalls atomic.Int64
+	origSync := storage.SyncFile
+	storage.SyncFile = func(f *os.File) error {
+		syncCalls.Add(1)
+		return origSync(f)
+	}
+	t.Cleanup(func() { storage.SyncFile = origSync })
+
+	db2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 2: %v", err)
+	}
+	if got := syncCalls.Load(); got != 0 {
+		_ = db2.Close()
+		t.Fatalf("clean reopen invoked storage.SyncFile %d times, want 0", got)
+	}
+	storage.SyncFile = origSync
+
+	rows := collectQueryRows(t, db2, ctx, "from t | select { id, v }")
+	if len(rows) != 1 || rows[0][0] != int64(1) || rows[0][1] != "a" {
+		_ = db2.Close()
+		t.Fatalf("unexpected rows after clean reopen: %v", rows)
+	}
+	if _, err := db2.Exec(ctx, `insert t [ { id = 2, v = "b" } ]`); err != nil {
+		_ = db2.Close()
+		t.Fatalf("insert 2: %v", err)
+	}
+	if _, err := db2.VerifyIntegrity(); err != nil {
+		_ = db2.Close()
+		t.Fatalf("VerifyIntegrity: %v", err)
+	}
+	if err := db2.Close(); err != nil {
+		t.Fatalf("Close 2: %v", err)
+	}
+
+	db3, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 3: %v", err)
+	}
+	defer func() { _ = db3.Close() }()
+	rows3 := collectQueryRows(t, db3, ctx, "from t | sort { id } | select { id, v }")
+	if len(rows3) != 2 || rows3[1][0] != int64(2) || rows3[1][1] != "b" {
+		t.Fatalf("unexpected rows after post-clean write reopen: %v", rows3)
 	}
 }

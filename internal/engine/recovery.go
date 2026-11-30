@@ -224,8 +224,13 @@ func recoverFileDatabase(
 
 	// Clean recovery: capture the replayed state in the base file, then clear
 	// the log. Clearing keeps the frame sequence monotonic, so the next
-	// session seeds from the checkpoint watermark above.
-	if checkpointer != nil {
+	// session seeds from the checkpoint watermark above. Skip the checkpoint
+	// and WAL clear on an already-clean database open (non-empty base file, no
+	// replayed or recorded frames, clean header0, and an empty WAL).
+	walStat, walStatErr := os.Stat(walPath)
+	walEmpty := walStatErr == nil && walStat.Size() == 0
+	needStartupCheckpoint := pageCount == 0 || replayedFrames > 0 || rec.FrameCount() > 0 || headerDirty || !walEmpty
+	if checkpointer != nil && needStartupCheckpoint {
 		ran, err := checkpointer.MaybeCheckpoint(true)
 		if err != nil {
 			_ = w.Close()
