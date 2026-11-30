@@ -264,8 +264,10 @@ func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 		return runScaleSuite(ctx, cfg)
 	case "cold":
 		return runColdSuite(ctx, cfg)
+	case "ycsb":
+		return runYCSBSuite(ctx, cfg)
 	default:
-		return fmt.Errorf("unknown -suite %q (want default, scale, or cold)", name)
+		return fmt.Errorf("unknown -suite %q (want default, scale, cold, or ycsb)", name)
 	}
 }
 
