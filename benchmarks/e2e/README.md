@@ -23,7 +23,16 @@ go run . -out -                         # print only, write no JSON file
 | Flag | Default | Meaning |
 |:---|:---|:---|
 | `-n` | `10000` | stations to load |
-| `-engine` | `both` | `both`, `sqlite`, or `zenith` |
+| `-engine` | `both` | `both`, `sqlite`, `zenith`, `cgosqlite`, or `zenith,cgosqlite` |
+| `-suite` | `default` | `default`, `scale`, `cold`, `ycsb`, `churn`, `open`, `durability`, `largetx`, or `soak` |
+| `-scales` | `10000,100000,500000` | comma-separated row counts for `-suite=scale` |
+| `-pool-frames` | `64` | constrained buffer-pool frames (`8 KiB/frame`) for `-suite=cold` |
+| `-churn-ops` | `50000` | mixed insert/update/delete ops for `-suite=churn` |
+| `-wal-mb` | `1,10,50` | comma-separated WAL MiB tiers for `-suite=open` |
+| `-matrix-concurrency` | `1,4,8,16` | comma-separated writer counts for `-suite=durability` |
+| `-largetx-rows` | `10000,50000` | comma-separated row counts for `-suite=largetx` |
+| `-soak-duration` | `10m` | run duration for `-suite=soak` |
+| `-soak-sample` | `30s` | telemetry sample interval for `-suite=soak` |
 | `-iters` | `200` | measured iterations per case |
 | `-warmup` | `20` | warmup iterations per case |
 | `-concurrency` | `1` | concurrent workers per case |
@@ -50,12 +59,33 @@ reports.
 
 ## Workload categories
 
-1. **Lookups & writes (`lookup`):** `pk_point`, `pk_point_miss`, `unique_point`, `prepared_repeat`, `index_range`, `insert_one`, `update_one`, `delete_one`, `update_multi_row`, `delete_multi_row`, `batch_insert`, `bulk_insert_stmt`, `commit_latency`, `update_commit`, `update_overflow_grow`, `delete_commit`, `upsert_conflict_update`, `upsert_no_conflict`, `fk_delete_cascade`, `savepoint_rollback`.
+1. **Lookups & writes (`lookup`):** `pk_point`, `pk_point_miss`, `unique_point`, `prepared_repeat`, `index_range`, `insert_one`, `update_one`, `delete_one`, `update_multi_row`, `delete_multi_row`, `batch_insert`, `bulk_insert_stmt`, `commit_latency`, `update_commit`, `update_overflow_grow`, `delete_commit`, `upsert_conflict_update`, `upsert_no_conflict`, `fk_delete_cascade`, `savepoint_rollback`, `shape_composite_range_sort`, `shape_wide_update_non_indexed`, `shape_wide_update_indexed`.
 2. **Scans & projections (`scan`):** `scan_small`, `scan_wide`, `scan_projected`, `filter_selective`, `filter_in_list`, `prefix_starts_with`, `offset_paginate`, `sort_top_n`, `sort_full`, `filter_text_contains`, `case_derive`.
-3. **Aggregates & joins (`aggregate`):** `facet_tags`, `distinct_country`, `group_high_card`, `count_star`, `count_distinct_pk`, `agg_multi`, `agg_composite_expr`, `window_rank_top_per_group`, `window_rolling`, `window_lag_diff`, `cte_join`, `set_append`, `set_remove`, `set_intersect`, `hash_join`, `join_left`, `join_right`, `join_full`, `join_compound`, `join_multi_column`, `join_range`, `join_range_indexed`, `join_filtered_outer`, `join_multiway`, `join_cross`, `join_driving_leaf_flip`.
-4. **Features & lifecycle (`feature`):** `fts_text_search` *(ZenithDB only)*, `fts_indexed_search` *(ZenithDB only)*, `docs_text_small_and_large`, `jsonb_extract_and_filter`, `rich_types_scan` *(ZenithDB only)*, `overflow_pool_evict`, `mixed_rw_concurrent`, `cold_query_cache_miss` *(ZenithDB only)*, `checkpoint_dirty` *(ZenithDB only)*, `backup_snapshot` *(ZenithDB only)*, `recovery_reopen` *(ZenithDB only)*.
+3. **Aggregates & joins (`aggregate`):** `facet_tags`, `distinct_country`, `group_high_card`, `count_star`, `count_distinct_pk`, `agg_multi`, `agg_composite_expr`, `window_rank_top_per_group`, `window_rolling`, `window_lag_diff`, `cte_join`, `set_append`, `set_remove`, `set_intersect`, `hash_join`, `join_left`, `join_right`, `join_full`, `join_compound`, `join_multi_column`, `join_range`, `join_range_indexed`, `join_filtered_outer`, `join_multiway`, `join_cross`, `join_driving_leaf_flip`, `shape_null_heavy_filter_join`, `shape_correlated_exists_cte`.
+4. **Features & lifecycle (`feature`):** `fts_text_search` *(ZenithDB only)*, `fts_indexed_search` *(ZenithDB only)*, `docs_text_small_and_large`, `jsonb_extract_and_filter`, `rich_types_scan` *(ZenithDB only)*, `overflow_pool_evict`, `mixed_rw_concurrent`, `cold_query_cache_miss` *(ZenithDB only)*, `checkpoint_dirty` *(ZenithDB only)*, `backup_snapshot` *(ZenithDB only)*, `recovery_reopen` *(ZenithDB only)*, `csv_import_bulk`, `scan_struct_composite_enum` *(ZenithDB only)*, `scan_flat_composite_enum` *(ZenithDB only)*, `ddl_create_index_populated`, `ddl_create_fts_populated` *(ZenithDB only)*, `ddl_alter_table_add_drop`, `telemetry_query_overhead` *(ZenithDB only)*.
 
-Dual-engine comparisons run against pure-Go `modernc.org/sqlite` rather than CGo `libsqlite3`.
+## Evaluation Suites (`-suite`)
+
+```bash
+cd benchmarks/e2e
+go run . -suite scale -scales 10000,100000,500000 -out -
+go run . -suite cold -pool-frames 64 -n 3000 -out -
+go run . -suite ycsb -n 3000 -iters 200 -out -
+go run . -suite churn -churn-ops 50000 -out -
+go run . -suite open -wal-mb 1,10,50 -out -
+go run . -suite durability -matrix-concurrency 1,4,8,16 -iters 50 -out -
+go run . -suite largetx -largetx-rows 10000,50000 -out -
+go run . -suite soak -soak-duration 10m -soak-sample 30s -out -
+```
+
+## Optional C `libsqlite3` Reference Backend
+
+Default builds stay strictly `CGO_ENABLED=0`. To calibrate pure-Go `modernc.org/sqlite` overhead against native C `libsqlite3`:
+
+```bash
+cd benchmarks/e2e
+CGO_ENABLED=1 go run -tags cgosqlite . -engine zenith,cgosqlite -n 2000 -verify -out -
+```
 
 ## Verification and measurement
 

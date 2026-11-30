@@ -44,7 +44,7 @@ const loadBatch = 500
 
 func main() {
 	n := flag.Int("n", 10000, "number of stations to load")
-	engine := flag.String("engine", "both", "engine to run: both, sqlite, or zenith")
+	engine := flag.String("engine", "both", "engine to run: both, sqlite, zenith, cgosqlite, or zenith,cgosqlite")
 	iters := flag.Int("iters", 200, "measured iterations per case")
 	warmup := flag.Int("warmup", 20, "warmup iterations per case")
 	concurrency := flag.Int("concurrency", 1, "concurrent workers per case")
@@ -245,10 +245,12 @@ func parseEngines(s string) ([]string, error) {
 	switch s {
 	case "both":
 		return []string{"sqlite", "zenith"}, nil
-	case "sqlite", "zenith":
+	case "sqlite", "zenith", "cgosqlite":
 		return []string{s}, nil
+	case "zenith,cgosqlite", "cgosqlite,zenith":
+		return []string{"cgosqlite", "zenith"}, nil
 	default:
-		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, or zenith", s)
+		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, zenith, cgosqlite, or zenith,cgosqlite", s)
 	}
 }
 
@@ -326,7 +328,7 @@ func loadStations(ctx context.Context, ex execer, engine string, stations []stat
 		batch := stations[start:min(start+loadBatch, len(stations))]
 		var sb strings.Builder
 		args := make([]any, 0, len(batch)*15)
-		if engine == "sqlite" {
+		if isSQLiteDialect(engine) {
 			sb.WriteString(
 				`INSERT INTO stations (stationuuid, name, url, url_resolved, homepage, tags, country, countrycode, language, codec, bitrate, votes, clickcount, clicktrend, lastcheckok) VALUES `,
 			)
@@ -394,7 +396,7 @@ func loadTags(ctx context.Context, ex execer, engine string, stations []station)
 		batch := rows[start:min(start+loadBatch, len(rows))]
 		var sb strings.Builder
 		args := make([]any, 0, len(batch)*2)
-		if engine == "sqlite" {
+		if isSQLiteDialect(engine) {
 			sb.WriteString(`INSERT INTO station_tags (stationuuid, tag) VALUES `)
 			for i, r := range batch {
 				if i > 0 {
@@ -428,7 +430,7 @@ func loadLanguages(ctx context.Context, ex execer, engine string, stations []sta
 		batch := stations[start:min(start+loadBatch, len(stations))]
 		var sb strings.Builder
 		args := make([]any, 0, len(batch)*2)
-		if engine == "sqlite" {
+		if isSQLiteDialect(engine) {
 			sb.WriteString(`INSERT INTO station_languages (stationuuid, language) VALUES `)
 			for i, s := range batch {
 				if i > 0 {
@@ -466,7 +468,7 @@ func loadHistory(ctx context.Context, ex execer, engine string, stations []stati
 		batch := stations[start:min(start+loadBatch, n)]
 		var sb strings.Builder
 		args := make([]any, 0, len(batch))
-		if engine == "sqlite" {
+		if isSQLiteDialect(engine) {
 			sb.WriteString(`INSERT INTO history (stationuuid) VALUES `)
 			for i, s := range batch {
 				if i > 0 {

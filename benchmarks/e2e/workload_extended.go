@@ -703,7 +703,7 @@ func queryCase(name string, k kind, sqliteQuery, zenithQuery string) benchCase {
 }
 
 func multiUpdateArgs(engine string, lo, hi, val int64) []any {
-	if engine == "sqlite" {
+	if isSQLiteDialect(engine) {
 		return []any{val, lo, hi}
 	}
 	return []any{lo, hi, val}
