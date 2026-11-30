@@ -85,12 +85,14 @@ func (t *Tree) registerPage(id uint32, bp *BTreePage) {
 // page IDs for splits; nil makes any split fail loudly.
 func NewTree(headID uint32, alloc func() (uint32, error)) *Tree {
 	head := NewBTreePage(page.PageTypeBTreeLeaf)
-	return &Tree{
+	t := &Tree{
 		headID:    headID,
 		pages:     []indexPage{{id: headID, bp: head}},
 		pageIndex: map[uint32]*BTreePage{headID: head},
 		alloc:     alloc,
 	}
+	t.markDirty(headID)
+	return t
 }
 
 // LoadTree reconstructs a tree by walking the page chain from headID and

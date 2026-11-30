@@ -132,6 +132,33 @@ func TestIndexTree_CheckpointDirtyOutlivesClearDirty(t *testing.T) {
 	}
 }
 
+// TestIndexTree_NewTreeMarksHeadDirty verifies that a freshly created tree marks
+// its empty head leaf page dirty for both WAL framing and checkpoint flushing so
+// empty-table indexes still reach the base file before WAL truncation.
+func TestIndexTree_NewTreeMarksHeadDirty(t *testing.T) {
+	tree := NewTree(100, nil)
+
+	if got := tree.DirtyPageIDs(); len(got) != 1 || got[0] != 100 {
+		t.Fatalf("DirtyPageIDs after NewTree = %v, want [100]", got)
+	}
+	if got := tree.CheckpointDirtyPageIDs(); len(got) != 1 || got[0] != 100 {
+		t.Fatalf("CheckpointDirtyPageIDs after NewTree = %v, want [100]", got)
+	}
+
+	tree.ClearDirty()
+	if got := tree.DirtyPageIDs(); len(got) != 0 {
+		t.Fatalf("DirtyPageIDs after ClearDirty = %v, want empty", got)
+	}
+	if got := tree.CheckpointDirtyPageIDs(); len(got) != 1 || got[0] != 100 {
+		t.Fatalf("CheckpointDirtyPageIDs after ClearDirty = %v, want [100]", got)
+	}
+
+	tree.ClearCheckpointDirty()
+	if got := tree.CheckpointDirtyPageIDs(); len(got) != 0 {
+		t.Fatalf("CheckpointDirtyPageIDs after ClearCheckpointDirty = %v, want empty", got)
+	}
+}
+
 // snapshotTree encodes every page of the tree, stamping the head leaf the same
 // way the framing path does.
 func snapshotTree(t *testing.T, tree *Tree) map[uint32][]byte {
