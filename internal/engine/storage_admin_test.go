@@ -284,3 +284,80 @@ func TestEngine_DDLAutoCommit(t *testing.T) {
 		t.Fatal("expected composite type 'coordinates' to persist across reopen")
 	}
 }
+
+func TestEngine_OverflowChurnReclaimsAndRollbackSafe(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "churn_reclaim.zdb")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "create table docs { id = int primary_key, body = text }"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	bigA := strings.Repeat("a", 16000)
+	bigB := strings.Repeat("b", 16000)
+	for i := 1; i <= 10; i++ {
+		if _, err := db.Exec(ctx, fmt.Sprintf("insert docs [ { id: %d, body: %q } ]", i, bigA)); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if err := db.forcedCheckpoint(); err != nil {
+		t.Fatalf("initial checkpoint: %v", err)
+	}
+	baseInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db: %v", err)
+	}
+
+	// Rolled-back update of an overflow row must leave its chain intact.
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `from docs | filter id == 1 | update { body = "rolled-back" }`); err != nil {
+		t.Fatalf("tx update: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("tx rollback: %v", err)
+	}
+	if _, err := db.VerifyIntegrity(); err != nil {
+		t.Fatalf("VerifyIntegrity after rollback: %v", err)
+	}
+
+	// Churn: overwrite overflow rows repeatedly with checkpoints; freed overflow
+	// pages should be recycled rather than growing the file linearly.
+	for round := range 6 {
+		val := bigB
+		if round%2 == 1 {
+			val = bigA
+		}
+		for i := 1; i <= 10; i++ {
+			if _, err := db.Exec(
+				ctx,
+				fmt.Sprintf("from docs | filter id == %d | update { body = %q }", i, val),
+			); err != nil {
+				t.Fatalf("round %d update %d: %v", round, i, err)
+			}
+		}
+		if err := db.forcedCheckpoint(); err != nil {
+			t.Fatalf("round %d checkpoint: %v", round, err)
+		}
+	}
+	if _, err := db.VerifyIntegrity(); err != nil {
+		t.Fatalf("VerifyIntegrity after churn: %v", err)
+	}
+
+	afterInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db after churn: %v", err)
+	}
+	// Allow headroom for free-page list & in-flight copy-on-write, but reject linear growth.
+	if afterInfo.Size() > baseInfo.Size()*2 {
+		t.Fatalf("db size grew too much across overflow churn: base=%d after=%d", baseInfo.Size(), afterInfo.Size())
+	}
+}

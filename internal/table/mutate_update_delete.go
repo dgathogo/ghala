@@ -655,6 +655,7 @@ func deleteAllLocked(tbl *Table) ([]RowUndo, error) {
 			_ = tbl.pool.UnpinPage(pid, false)
 			return undo, cerr
 		}
+		tbl.recordPageFreeSpace(pid, sp.TotalFreeSpace(), true)
 		if uerr := tbl.pool.UnpinPage(pid, true); uerr != nil {
 			return undo, uerr
 		}

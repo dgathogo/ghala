@@ -158,50 +158,72 @@ func (tx *Tx) stagedProvider() table.Provider {
 // pages carry no commit mark, so recovery ignores them, and the durable-LSN
 // tripwire keeps them out of the base file.
 func (tx *Tx) commitApply() (uint64, bool, error) {
-	var applied []table.AppliedTable
-	framed := false
-	if !tx.ws.Empty() {
-		release, err := tx.db.gate.acquireWrite(tx.db.busyTimeout)
-		if err != nil {
-			return 0, false, err
-		}
-		defer release()
+	if tx.ws.Empty() {
+		return 0, false, nil
+	}
+	release, err := tx.db.gate.acquireWrite(tx.db.busyTimeout)
+	if err != nil {
+		return 0, false, err
+	}
+	defer release()
 
-		db := tx.db
-		db.mu.Lock()
-		applied, err = tx.ws.Apply()
+	db := tx.db
+	var (
+		applied []table.AppliedTable
+		framed  bool
+		lsn     uint64
+	)
+	db.mu.Lock()
+	applied, err = tx.ws.Apply()
+	if err != nil {
+		rerr := revertApplied(db, applied)
+		db.mu.Unlock()
+		return 0, false, errors.Join(err, rerr)
+	}
+	if db.walWriter != nil {
+		framed, err = frameApplied(db.walWriter, tx.txID, applied)
 		if err != nil {
 			rerr := revertApplied(db, applied)
 			db.mu.Unlock()
 			return 0, false, errors.Join(err, rerr)
 		}
-		if db.walWriter != nil {
-			framed, err = frameApplied(db.walWriter, tx.txID, applied)
+		if framed {
+			// A mark-write failure reverts the applied pages: the workspace is being
+			// discarded either way, and the pages must match the committed state the
+			// surviving transaction history describes.
+			lsn, err = writeCommitMark(db.walWriter, tx.txID)
 			if err != nil {
 				rerr := revertApplied(db, applied)
 				db.mu.Unlock()
 				return 0, false, errors.Join(err, rerr)
 			}
 		}
-		db.mu.Unlock()
 	}
+	reclaimCommittedOverflow(db, applied)
+	db.mu.Unlock()
 	// A transaction that framed no page changed nothing (an empty workspace, or
 	// an apply whose mutations were all no-ops): there is no page image for a
 	// commit mark to make durable, so skip the mark and its barrier. This
 	// matches SQLite's no-op detection and keeps an idempotent upsert from
 	// paying a write.
-	if tx.db.walWriter == nil || !framed {
+	if db.walWriter == nil || !framed {
 		return 0, false, nil
 	}
-	// A mark-write failure reverts the applied pages: the workspace is being
-	// discarded either way, and the pages must match the committed state the
-	// surviving transaction history describes.
-	lsn, err := writeCommitMark(tx.db.walWriter, tx.txID)
-	if err != nil {
-		rerr := revertApplied(tx.db, applied)
-		return 0, false, errors.Join(err, rerr)
-	}
 	return lsn, true, nil
+}
+
+func reclaimCommittedOverflow(db *Database, applied []table.AppliedTable) {
+	for _, at := range applied {
+		if len(at.OrphanedOverflow) == 0 {
+			continue
+		}
+		if tbl, ok := at.View.(*table.Table); ok {
+			tbl.RemoveOverflowPageIDs(at.OrphanedOverflow)
+		} else if tbl, err := db.provider.GetPhysical(at.Name); err == nil {
+			tbl.RemoveOverflowPageIDs(at.OrphanedOverflow)
+		}
+		db.orphans.Orphan(at.OrphanedOverflow...)
+	}
 }
 
 // revertApplied replays the undo entries a failed apply produced, in reverse,

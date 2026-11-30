@@ -34,10 +34,11 @@ const tentativeFlag = page.FlagTentative
 // (for WAL framing); Undo reverses the applied changes if a later table's
 // apply fails.
 type AppliedTable struct {
-	Name    string
-	View    View
-	Touched []page.ID
-	Undo    []RowUndo
+	Name             string
+	View             View
+	Touched          []page.ID
+	Undo             []RowUndo
+	OrphanedOverflow []uint32
 }
 
 // Workspace stages one transaction's uncommitted row changes across tables.
@@ -297,6 +298,7 @@ func (ws *Workspace) Apply() ([]AppliedTable, error) {
 		if err != nil {
 			return append(applied, entry), err
 		}
+		entry.OrphanedOverflow = tw.collectOrphanedOverflow(tw.undoOfApply)
 		applied = append(applied, entry)
 	}
 	ws.Reset()

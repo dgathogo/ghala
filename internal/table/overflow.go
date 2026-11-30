@@ -193,6 +193,70 @@ func (t *Table) OverflowPageIDs() []page.ID {
 	return append([]page.ID(nil), t.overflowPageIDs...)
 }
 
+// overflowChainIDs walks an overflow v4 slot header and returns the page IDs in
+// its chain. Non-overflow or malformed headers return nil.
+func (t *Table) overflowChainIDs(slotPayload []byte) []uint32 {
+	if len(slotPayload) < overflowHeaderSize || slotPayload[0] != rowFormatV4Tag || t.pool == nil {
+		return nil
+	}
+	cur := page.ID(binary.LittleEndian.Uint32(slotPayload[5:9]))
+	if cur == 0 {
+		return nil
+	}
+	var ids []uint32
+	var seen map[page.ID]struct{}
+	for cur != 0 {
+		if len(ids) > 0 {
+			if seen == nil {
+				seen = make(map[page.ID]struct{}, 8)
+				for _, prev := range ids {
+					seen[page.ID(prev)] = struct{}{}
+				}
+			}
+			if _, dup := seen[cur]; dup {
+				break
+			}
+			seen[cur] = struct{}{}
+		}
+		ids = append(ids, uint32(cur))
+		f, err := t.pool.FetchPage(cur)
+		if err != nil {
+			break
+		}
+		sp, err := page.WrapSlottedPageValue(f.Data())
+		if err != nil {
+			_ = t.pool.UnpinPage(cur, false)
+			break
+		}
+		next := sp.NextPageID()
+		_ = t.pool.UnpinPage(cur, false)
+		cur = next
+	}
+	return ids
+}
+
+// RemoveOverflowPageIDs forgets superseded overflow page IDs once their
+// deleting or updating transaction commits cleanly and hands them to the orphan
+// registry for checkpoint reclamation.
+func (t *Table) RemoveOverflowPageIDs(ids []uint32) {
+	if t == nil || len(ids) == 0 {
+		return
+	}
+	drop := make(map[page.ID]struct{}, len(ids))
+	for _, id := range ids {
+		drop[page.ID(id)] = struct{}{}
+	}
+	t.WriteLock()
+	defer t.WriteUnlock()
+	kept := t.overflowPageIDs[:0]
+	for _, pid := range t.overflowPageIDs {
+		if _, rm := drop[pid]; !rm {
+			kept = append(kept, pid)
+		}
+	}
+	t.overflowPageIDs = kept
+}
+
 // rebuildOverflowPageIDs walks the heap chain and records every overflow page
 // reachable from a v4 slot header. RestoreChain calls it after installing the
 // chain, so a reopened table knows its overflow pages for the orphan sweep and

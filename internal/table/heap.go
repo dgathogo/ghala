@@ -48,18 +48,55 @@ func (t *Table) ensureRoot() error {
 		return ErrNoPool
 	}
 	id := page.ID(t.rootPageID)
-	if _, err := t.pool.FetchPage(id); err != nil {
+	freeBytes := uint16(page.MaxRowSize)
+	if f, err := t.pool.FetchPage(id); err == nil {
+		if sp, werr := page.WrapSlottedPage(f.Data()); werr == nil {
+			freeBytes = sp.TotalFreeSpace()
+		}
+	} else {
 		f, nerr := t.pool.NewPageWithID(id)
 		if nerr != nil {
 			return nerr
 		}
-		if _, ierr := page.InitSlottedPage(f.Data(), page.PageTypeHeap); ierr != nil {
+		sp, ierr := page.InitSlottedPage(f.Data(), page.PageTypeHeap)
+		if ierr != nil {
 			_ = t.pool.UnpinPage(id, false)
 			return ierr
 		}
+		freeBytes = sp.TotalFreeSpace()
 	}
 	t.heapPageIDs = []page.ID{id}
+	t.heapFreeBytes = []uint16{freeBytes}
 	return t.pool.UnpinPage(id, true)
+}
+
+func (t *Table) recordPageFreeSpace(pid page.ID, freeBytes uint16, rewind bool) {
+	if len(t.heapFreeBytes) < len(t.heapPageIDs) {
+		grown := make([]uint16, len(t.heapPageIDs))
+		copy(grown, t.heapFreeBytes)
+		for i := len(t.heapFreeBytes); i < len(grown); i++ {
+			grown[i] = uint16(page.MaxRowSize)
+		}
+		t.heapFreeBytes = grown
+	}
+	for i, hid := range t.heapPageIDs {
+		if hid == pid {
+			t.heapFreeBytes[i] = freeBytes
+			if rewind && i < t.insertPageIdx {
+				t.insertPageIdx = i
+			}
+			return
+		}
+	}
+}
+
+func (t *Table) findCandidateHeapPage(fromIdx int, need uint16) int {
+	for i := fromIdx; i < len(t.heapPageIDs); i++ {
+		if i >= len(t.heapFreeBytes) || t.heapFreeBytes[i] >= need {
+			return i
+		}
+	}
+	return len(t.heapPageIDs)
 }
 
 // AppendPayloads appends serialized payloads to the heap chain, overflow-
@@ -114,17 +151,20 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 			}
 			slot, err = sp.Insert(slotPayload)
 			if err == nil {
+				t.recordPageFreeSpace(curID, sp.TotalFreeSpace(), false)
 				break
 			}
 			if !errors.Is(err, page.ErrPageFull) {
 				_ = t.pool.UnpinPage(curID, seen[curID])
 				return nil, touched, err
 			}
-			if idx+1 < len(t.heapPageIDs) {
+			t.recordPageFreeSpace(curID, sp.TotalFreeSpace(), false)
+			nextIdx := t.findCandidateHeapPage(idx+1, uint16(len(slotPayload)))
+			if nextIdx < len(t.heapPageIDs) {
 				if uerr := t.pool.UnpinPage(curID, seen[curID]); uerr != nil {
 					return nil, touched, uerr
 				}
-				idx++
+				idx = nextIdx
 				curID = t.heapPageIDs[idx]
 				nf, ferr := t.pool.FetchPage(curID)
 				if ferr != nil {
@@ -147,7 +187,8 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 				_ = t.pool.UnpinPage(curID, seen[curID])
 				return nil, touched, nerr
 			}
-			if _, ierr := page.InitSlottedPage(nf.Data(), page.PageTypeHeap); ierr != nil {
+			newSP, ierr := page.InitSlottedPage(nf.Data(), page.PageTypeHeap)
+			if ierr != nil {
 				_ = t.pool.UnpinPage(page.ID(newID), false)
 				_ = t.pool.UnpinPage(curID, seen[curID])
 				return nil, touched, ierr
@@ -158,6 +199,7 @@ func (t *Table) AppendPayloads(payloads [][]byte) ([]page.RowID, []page.ID, erro
 				return nil, touched, uerr
 			}
 			t.heapPageIDs = append(t.heapPageIDs, page.ID(newID))
+			t.heapFreeBytes = append(t.heapFreeBytes, newSP.TotalFreeSpace())
 			idx = len(t.heapPageIDs) - 1
 			curID = page.ID(newID)
 			f = nf
@@ -215,6 +257,7 @@ func (t *Table) UpdateSlot(id page.RowID, payload []byte) error {
 		_ = t.pool.UnpinPage(id.PageID(), false)
 		return err
 	}
+	t.recordPageFreeSpace(id.PageID(), sp.TotalFreeSpace(), true)
 	return t.pool.UnpinPage(id.PageID(), true)
 }
 
@@ -279,16 +322,7 @@ func (t *Table) DeleteSlot(id page.RowID) error {
 		_ = t.pool.UnpinPage(id.PageID(), false)
 		return err
 	}
-	if t.insertPageIdx > 0 {
-		pid := id.PageID()
-		limit := min(t.insertPageIdx, len(t.heapPageIDs))
-		for i := range limit {
-			if t.heapPageIDs[i] == pid {
-				t.insertPageIdx = i
-				break
-			}
-		}
-	}
+	t.recordPageFreeSpace(id.PageID(), sp.TotalFreeSpace(), true)
 	return t.pool.UnpinPage(id.PageID(), true)
 }
 
@@ -319,10 +353,12 @@ func (t *Table) ResetHeap() error {
 		return err
 	}
 	sp.SetNextPageID(0)
+	free := sp.TotalFreeSpace()
 	if err := t.pool.UnpinPage(rootID, true); err != nil {
 		return err
 	}
 	t.heapPageIDs = t.heapPageIDs[:1]
+	t.heapFreeBytes = []uint16{free}
 	return nil
 }
 
@@ -402,6 +438,7 @@ func (t *Table) RestoreChain(rootID uint32) ([]page.ID, int, error) {
 		return nil, 0, ErrNoPool
 	}
 	var ids []page.ID
+	var freeBytes []uint16
 	corrupt := 0
 	visited := make(map[page.ID]bool)
 	id := page.ID(rootID)
@@ -434,13 +471,16 @@ func (t *Table) RestoreChain(rootID uint32) ([]page.ID, int, error) {
 				}
 			}
 		}
+		free := sp.TotalFreeSpace()
 		next := sp.NextPageID()
 		if err := t.pool.UnpinPage(id, dirty); err != nil {
 			return nil, corrupt, err
 		}
+		freeBytes = append(freeBytes, free)
 		id = next
 	}
 	t.heapPageIDs = ids
+	t.heapFreeBytes = freeBytes
 	t.insertPageIdx = 0
 	t.rebuildOverflowPageIDs()
 	return ids, corrupt, nil

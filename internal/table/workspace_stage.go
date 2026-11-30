@@ -618,3 +618,34 @@ func (tw *tableWorkspace) apply(cat *catalog.Catalog) ([]page.ID, error) {
 	}
 	return touched, nil
 }
+
+// collectOrphanedOverflow gathers overflow page IDs superseded by committed
+// updates/deletes in undo. Calling this after apply succeeds preserves the
+// chains in memory until the commit is durable (or reverted on abort).
+func (tw *tableWorkspace) collectOrphanedOverflow(undo []RowUndo) []uint32 {
+	tbl, ok := tw.base.(*Table)
+	if !ok || len(undo) == 0 {
+		return nil
+	}
+	var (
+		ids  []uint32
+		seen map[uint32]struct{}
+	)
+	for _, u := range undo {
+		if u.Inserted || len(u.Payload) < overflowHeaderSize || u.Payload[0] != rowFormatV4Tag {
+			continue
+		}
+		chain := tbl.overflowChainIDs(u.Payload)
+		for _, pid := range chain {
+			if seen == nil {
+				seen = make(map[uint32]struct{}, len(chain))
+			}
+			if _, dup := seen[pid]; dup {
+				continue
+			}
+			seen[pid] = struct{}{}
+			ids = append(ids, pid)
+		}
+	}
+	return ids
+}

@@ -533,6 +533,7 @@ func (db *Database) executeSingleStmt(
 					return
 				}
 			}
+			reclaimCommittedOverflow(db, applied)
 			db.mu.Unlock()
 		}()
 		if err != nil {

@@ -169,6 +169,9 @@ type Table struct {
 	indexes        []IndexMeta
 	rootPageID     uint32
 	heapPageIDs    []page.ID
+	// heapFreeBytes caches conservative free bytes per heap page parallel to
+	// heapPageIDs so AppendPayloads skips known-full pages without pinning them.
+	heapFreeBytes []uint16
 	// insertPageIdx tracks the index in heapPageIDs where AppendPayloads resumes
 	// inserting, avoiding skipping freed earlier pages or rescanning full ones.
 	insertPageIdx int

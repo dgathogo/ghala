@@ -139,3 +139,90 @@ func TestOverflow_CorruptChainRejected(t *testing.T) {
 		t.Fatal("loadPayload accepted a truncated overflow chain")
 	}
 }
+
+func TestOverflow_UpdateAndDeleteReclaimAndUndoSafe(t *testing.T) {
+	tbl := overflowTable(t)
+	big := strings.Repeat("x", 20000)
+	rowIDs, _, _, err := tbl.InsertRows([][]any{{int64(1), big}}, nil)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+	oldIDs := tbl.OverflowPageIDs()
+	if len(oldIDs) == 0 {
+		t.Fatal("expected overflow pages after large insert")
+	}
+
+	// Updating from overflow to inline captures the superseded overflow chain
+	// in undo so aborting/reverting can restore the row intact.
+	_, undo, err := tbl.UpdateRows([]CellUpdate{{RowID: rowIDs[0], ColIdx: 1, NewVal: "small"}}, nil)
+	if err != nil {
+		t.Fatalf("UpdateRows: %v", err)
+	}
+	if len(undo) != 1 {
+		t.Fatalf("len(undo) = %d, want 1", len(undo))
+	}
+	chainIDs := tbl.overflowChainIDs(undo[0].Payload)
+	if len(chainIDs) != len(oldIDs) {
+		t.Fatalf("overflowChainIDs len = %d, want %d (%v vs %v)", len(chainIDs), len(oldIDs), chainIDs, oldIDs)
+	}
+	if err := tbl.UndoRows(undo); err != nil {
+		t.Fatalf("UndoRows: %v", err)
+	}
+	rows, err := ScanAll(tbl)
+	if err != nil {
+		t.Fatalf("ScanAll after undo: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Values[1] != big {
+		t.Fatal("UndoRows did not restore overflow payload")
+	}
+
+	// Deleting the committed overflow row collects its chain and removes it once committed.
+	_, delUndo, err := tbl.DeleteRows(rowIDs, nil)
+	if err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	delChain := tbl.overflowChainIDs(delUndo[0].Payload)
+	if len(delChain) != len(oldIDs) {
+		t.Fatalf("delete overflowChainIDs len = %d, want %d", len(delChain), len(oldIDs))
+	}
+	tbl.RemoveOverflowPageIDs(delChain)
+	if got := tbl.OverflowPageIDs(); len(got) != 0 {
+		t.Fatalf("OverflowPageIDs after reclaim = %v, want empty", got)
+	}
+}
+
+func TestHeap_ReusesFreedSpaceWithoutGrowingChain(t *testing.T) {
+	tbl := overflowTable(t)
+	batch := make([][]any, 60)
+	pad := strings.Repeat("p", 120)
+	for i := range batch {
+		batch[i] = []any{int64(i + 1), pad}
+	}
+	ids, _, _, err := tbl.InsertRows(batch, nil)
+	if err != nil {
+		t.Fatalf("InsertRows initial: %v", err)
+	}
+	initialPages := len(tbl.heapPageIDs)
+	if initialPages < 2 {
+		t.Fatalf("expected >= 2 heap pages for test setup, got %d", initialPages)
+	}
+
+	// Delete the first half of rows so early heap pages regain free space.
+	if _, _, err := tbl.DeleteRows(ids[:len(ids)/2], nil); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	if tbl.insertPageIdx != 0 {
+		t.Fatalf("insertPageIdx = %d after deletes starting on root page, want 0", tbl.insertPageIdx)
+	}
+
+	reuseBatch := make([][]any, 20)
+	for i := range reuseBatch {
+		reuseBatch[i] = []any{int64(1000 + i), pad}
+	}
+	if _, _, _, err := tbl.InsertRows(reuseBatch, nil); err != nil {
+		t.Fatalf("InsertRows reuse: %v", err)
+	}
+	if len(tbl.heapPageIDs) != initialPages {
+		t.Fatalf("heap page count grew from %d to %d despite freed slots", initialPages, len(tbl.heapPageIDs))
+	}
+}
