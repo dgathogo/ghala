@@ -79,6 +79,7 @@ func (db *Database) executeImport(s *prql.ImportTableStmt, txID uint32) (int64, 
 		for start := 0; start < len(tab.Rows); start += chunkSize {
 			end := min(start+chunkSize, len(tab.Rows))
 			cnt := end - start
+			clear(flatVals[:cnt*nCols])
 			for ri := range cnt {
 				rowSlice := flatVals[ri*nCols : (ri+1)*nCols]
 				copy(rowSlice, tab.Rows[start+ri])

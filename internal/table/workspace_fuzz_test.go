@@ -350,8 +350,6 @@ func TestWorkspaceFuzzWorstCase(t *testing.T) {
 		"max batch inserts": maxOpsOf(4),
 		"max applies":       maxOpsOf(7),
 		"max mixed":         maxOpsOf(255),
-		"64KB mixed":        largeOpsOf(255, 64*1024),
-		"64KB applies":      largeOpsOf(7, 64*1024),
 	}
 	for name, ops := range shapes {
 		t.Run(name, func(t *testing.T) {

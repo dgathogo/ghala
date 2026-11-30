@@ -81,8 +81,9 @@ func (t *Table) recordPageFreeSpace(pid page.ID, freeBytes uint16, rewind bool) 
 	}
 	for i, hid := range t.heapPageIDs {
 		if hid == pid {
+			prev := t.heapFreeBytes[i]
 			t.heapFreeBytes[i] = freeBytes
-			if rewind && i < t.insertPageIdx {
+			if rewind && freeBytes > prev && i < t.insertPageIdx {
 				t.insertPageIdx = i
 			}
 			return
@@ -299,6 +300,7 @@ func (t *Table) RestoreSlot(id page.RowID, payload []byte) error {
 		_ = t.pool.UnpinPage(id.PageID(), false)
 		return err
 	}
+	t.recordPageFreeSpace(id.PageID(), sp.TotalFreeSpace(), false)
 	return t.pool.UnpinPage(id.PageID(), true)
 }
 

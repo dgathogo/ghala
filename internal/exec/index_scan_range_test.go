@@ -2,237 +2,201 @@ package exec
 
 import (
 	"context"
-	"errors"
-	"io"
+	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/dgathogo/zenithdb/internal/catalog"
 	"github.com/dgathogo/zenithdb/internal/encoding"
 	"github.com/dgathogo/zenithdb/internal/index"
 	"github.com/dgathogo/zenithdb/internal/table"
 )
 
-func newCompositeRangeProvider(t *testing.T) (*table.Table, *MockTableProvider) {
+func buildBoundedRangeTable(t *testing.T) *table.Table {
 	t.Helper()
-	tbl := newTestTable(t,
-		[]string{"id", "country", "clickcount", "note"},
+	rows := make([][]any, 0, 10)
+	for i := 1; i <= 10; i++ {
+		rows = append(rows, []any{int64(i * 10), int64(i), "r"})
+	}
+	tbl := newSeededTable(t,
+		[]string{"k", "sub", "tag"},
 		[]table.ColumnMeta{
-			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true, IsNullable: false},
-			{Name: "country", TypeID: encoding.TypeVarchar, IsNullable: false},
-			{Name: "clickcount", TypeID: encoding.TypeInt, IsNullable: false},
-			{Name: "note", TypeID: encoding.TypeVarchar, IsNullable: false},
+			{Name: "k", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "sub", TypeID: encoding.TypeInt},
+			{Name: "tag", TypeID: encoding.TypeVarchar},
 		},
+		rows,
 	)
-	var nextID uint32 = 200
-	alloc := func() (uint32, error) {
-		id := nextID
+	var nextID uint32 = 900
+	tree := index.NewTree(nextID, func() (uint32, error) {
 		nextID++
-		return id, nil
+		return nextID, nil
+	})
+	meta := table.IndexMeta{Name: "pk_items", Columns: []string{"k"}, IsUnique: true}
+	scanned, err := table.ScanAll(tbl)
+	if err != nil {
+		t.Fatalf("ScanAll: %v", err)
 	}
-	pkTree := index.NewTree(190, alloc)
-	compTree := index.NewTree(191, alloc)
-	tbl.RegisterIndex(table.IndexMeta{Name: "pk_events", Columns: []string{"id"}, IsUnique: true}, pkTree)
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_country_clicks", Columns: []string{"country", "clickcount"}}, compTree)
-
-	rows := [][]any{
-		{int64(1), "US", int64(100), "u1"},
-		{int64(2), "US", int64(200), "u2"},
-		{int64(3), "US", int64(200), "u3"},
-		{int64(4), "US", int64(200), "u4"},
-		{int64(5), "US", int64(300), "u5"},
-		{int64(6), "US", int64(500), "u6"},
-		{int64(7), "DE", int64(200), "d1"},
-		{int64(8), "DE", int64(250), "d2"},
-		{int64(9), "DE", int64(400), "d3"},
-		{int64(10), "JP", int64(150), "j1"},
-	}
-	if _, _, _, err := tbl.InsertRows(rows, nil); err != nil {
-		t.Fatalf("seed rows: %v", err)
-	}
-	return tbl, &MockTableProvider{tables: map[string]*table.Table{"events": tbl}}
-}
-
-func planAndDrainExec(t *testing.T, prov table.Provider, query string, params ...any) (Operator, [][]any) {
-	t.Helper()
-	op := mustPlan(t, query, prov, nil, params)
-	return op, drainOpExec(t, op)
-}
-
-func drainOpExec(t *testing.T, op Operator) [][]any {
-	t.Helper()
-	ctx := context.Background()
-	if err := op.Init(ctx); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	defer func() { _ = op.Close() }()
-	var out [][]any
-	for {
-		tup, err := op.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
+	for _, r := range scanned {
+		key, ok, kerr := table.IndexKeyForRow(tbl, nil, meta, r.Values)
+		if kerr != nil || !ok {
+			t.Fatalf("IndexKeyForRow: ok=%v err=%v", ok, kerr)
 		}
-		if err != nil {
-			t.Fatalf("Next: %v", err)
+		if err := tree.Insert(key, r.RowID); err != nil {
+			t.Fatalf("tree.Insert: %v", err)
 		}
-		cp := make([]any, len(tup.Values))
-		copy(cp, tup.Values)
-		out = append(out, cp)
 	}
-	return out
+	tbl.RegisterIndex(meta, tree)
+	return tbl
 }
 
-func hasSortOperator(op Operator) bool {
-	switch o := op.(type) {
-	case nil:
-		return false
-	case *SortOperator:
-		return true
-	case *LimitOperator:
-		return hasSortOperator(o.Child)
-	case *ProjectOperator:
-		return hasSortOperator(o.Child)
-	case *FilterOperator:
-		return hasSortOperator(o.Child)
-	default:
-		return false
-	}
-}
+func TestIndexScan_BoundedRangeModesAndRebind(t *testing.T) {
+	tbl := buildBoundedRangeTable(t)
+	provider := &rangeTestProvider{tables: map[string]*table.Table{"items": tbl}}
 
-func TestPlanner_CompositeEqRange_And_SortElision(t *testing.T) {
-	_, prov := newCompositeRangeProvider(t)
-
-	// 1. Two-sided range + exact suffix sort elision (no SortOperator).
-	op, rows := planAndDrainExec(
-		t,
-		prov,
-		`from events | filter country == $1 && clickcount >= $2 && clickcount <= $3 | sort { clickcount } | select { id, clickcount }`,
-		"US",
-		int64(200),
-		int64(300),
-	)
-	if hasSortOperator(op) {
-		t.Fatalf("expected SortOperator to be elided when index suffix matches sort field")
-	}
-	scan := findIndexScan(op)
-	if scan == nil || len(scan.PrefixRefs) != 1 || scan.Op == 0 || scan.UpperOp == 0 {
-		t.Fatalf("expected composite eq+range IndexScanOperator, got %#v", scan)
-	}
-	if len(rows) != 4 {
-		t.Fatalf("rows len = %d, want 4 (%v)", len(rows), rows)
-	}
-	gotClicks := []int64{rows[0][1].(int64), rows[1][1].(int64), rows[2][1].(int64), rows[3][1].(int64)}
-	if !slices.Equal(gotClicks, []int64{200, 200, 200, 300}) {
-		t.Fatalf("clickcounts = %v, want [200 200 200 300]", gotClicks)
-	}
-
-	// 2. DESC sort elision + RebindParams check.
-	descOp, descRows := planAndDrainExec(
-		t,
-		prov,
-		`from events | filter country == $1 && clickcount > $2 && clickcount <= $3 | sort { -clickcount } | select { id, clickcount }`,
-		"US",
-		int64(100),
-		int64(300),
-	)
-	if hasSortOperator(descOp) {
-		t.Fatalf("expected DESC SortOperator to be elided")
-	}
-	wantDesc := []int64{300, 200, 200, 200}
-	gotDesc := make([]int64, len(descRows))
-	for i, r := range descRows {
-		gotDesc[i] = r[1].(int64)
-	}
-	if !slices.Equal(gotDesc, wantDesc) {
-		t.Fatalf("desc clickcounts = %v, want %v", gotDesc, wantDesc)
-	}
-
-	if !IsRebindable(descOp) {
-		t.Fatal("expected composite eq+range scan to be rebindable")
-	}
-	if !RebindParams(descOp, []any{"DE", int64(150), int64(300)}) {
-		t.Fatal("RebindParams failed")
-	}
-	rebound := drainOpExec(t, descOp)
-	if len(rebound) != 2 || rebound[0][0] != int64(8) || rebound[1][0] != int64(7) {
-		t.Fatalf("rebound rows = %v, want ids [8, 7]", rebound)
-	}
-
-	// 3. Partial sort prefix with trailing tie-breaker `id` + `take 2` uses OrderedWithTies
-	//    so all three clickcount==200 ties are retrieved and sorted by id=[2, 3] before limit.
-	tieOp, tieRows := planAndDrainExec(
-		t,
-		prov,
-		`from events | filter country == $1 && clickcount >= $2 && clickcount <= $3 | sort { clickcount, id } | take 2 | select { id, clickcount }`,
-		"US",
-		int64(200),
-		int64(500),
-	)
-	tieScan := findIndexScan(tieOp)
-	if tieScan == nil || !tieScan.OrderedWithTies || tieScan.OrderedLimit != 2 {
-		t.Fatalf("expected OrderedWithTies=true OrderedLimit=2 on tieScan, got %#v", tieScan)
-	}
-	if len(tieRows) != 2 || tieRows[0][0] != int64(2) || tieRows[1][0] != int64(3) {
-		t.Fatalf("tie rows = %v, want ids [2, 3]", tieRows)
-	}
-
-	// 4. Empty range (low > high) returns zero rows.
-	_, emptyRows := planAndDrainExec(t, prov,
-		`from events | filter country == $1 && clickcount >= $2 && clickcount <= $3 | select { id }`,
-		"US", int64(400), int64(350))
-	if len(emptyRows) != 0 {
-		t.Fatalf("expected empty range to return 0 rows, got %v", emptyRows)
-	}
-}
-
-func TestPlanner_CompositeEqRange_UpperOnlyNullAndOverlay(t *testing.T) {
-	tbl := newTestTable(t,
-		[]string{"id", "tenant", "score"},
-		[]table.ColumnMeta{
-			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
-			{Name: "tenant", TypeID: encoding.TypeVarchar, IsNullable: false},
-			{Name: "score", TypeID: encoding.TypeInt, IsNullable: true},
+	cases := []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{
+			name:  "closed [20, 50]",
+			query: `from items | filter k >= 20 && k <= 50 | select { k }`,
+			want:  []int64{20, 30, 40, 50},
 		},
-	)
-	var nextID uint32 = 300
-	alloc := func() (uint32, error) {
-		id := nextID
-		nextID++
-		return id, nil
+		{
+			name:  "open (20, 50)",
+			query: `from items | filter k > 20 && k < 50 | select { k }`,
+			want:  []int64{30, 40},
+		},
+		{
+			name:  "half-open [20, 50)",
+			query: `from items | filter k >= 20 && k < 50 | select { k }`,
+			want:  []int64{20, 30, 40},
+		},
+		{
+			name:  "half-open (20, 50]",
+			query: `from items | filter 20 < k && k <= 50 | select { k }`,
+			want:  []int64{30, 40, 50},
+		},
+		{
+			name:  "flipped upper first",
+			query: `from items | filter k <= 40 && k >= 20 | select { k }`,
+			want:  []int64{20, 30, 40},
+		},
+		{
+			name:  "inverted empty",
+			query: `from items | filter k >= 60 && k <= 20 | select { k }`,
+			want:  nil,
+		},
 	}
-	tbl.RegisterIndex(table.IndexMeta{Name: "idx_t_s", Columns: []string{"tenant", "score"}}, index.NewTree(299, alloc))
-	if _, _, _, err := tbl.InsertRows([][]any{
-		{int64(1), "t1", nil},
-		{int64(2), "t1", int64(10)},
-		{int64(3), "t1", int64(50)},
-		{int64(4), "t2", int64(5)},
-	}, nil); err != nil {
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := mustPlan(t, tc.query, provider, nil, nil)
+			if _, ok := plan.(*FilterOperator); ok {
+				t.Fatalf("expected two-sided range to push without residual FilterOperator; got %T", plan)
+			}
+			res := drainPlan(t, plan)
+			var got []int64
+			for _, r := range res {
+				got = append(got, r.Values[0].(int64))
+			}
+			slices.Sort(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Verify IsRebindable and RebindParams update both lower and upper bounds.
+	plan := mustPlan(
+		t,
+		`from items | filter k >= $1 && k <= $2 | select { k }`,
+		provider,
+		nil,
+		[]any{int64(20), int64(30)},
+	)
+	if !IsRebindable(plan) {
+		t.Fatal("expected bounded IndexScan plan to be rebindable")
+	}
+	res1 := drainPlan(t, plan)
+	if len(res1) != 2 {
+		t.Fatalf("first bind len = %d, want 2", len(res1))
+	}
+	if !RebindParams(plan, []any{int64(50), int64(80)}) {
+		t.Fatal("RebindParams failed on bounded range")
+	}
+	res2 := drainPlan(t, plan)
+	var got2 []int64
+	for _, r := range res2 {
+		got2 = append(got2, r.Values[0].(int64))
+	}
+	slices.Sort(got2)
+	want2 := []int64{50, 60, 70, 80}
+	if !reflect.DeepEqual(got2, want2) {
+		t.Fatalf("rebound got %v, want %v", got2, want2)
+	}
+}
+
+func TestIndexScan_BoundedRangeCompositePrefixAndOverlay(t *testing.T) {
+	cat := catalog.NewCatalog()
+	tbl := buildBoundedRangeTable(t)
+	var nextID uint32 = 1200
+	compTree := index.NewTree(nextID, func() (uint32, error) {
+		nextID++
+		return nextID, nil
+	})
+	compMeta := table.IndexMeta{Name: "idx_sub_k", Columns: []string{"sub", "k"}}
+	scanned, err := table.ScanAll(tbl)
+	if err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+	for _, r := range scanned {
+		key, ok, kerr := table.IndexKeyForRow(tbl, cat, compMeta, r.Values)
+		if kerr != nil || !ok {
+			t.Fatalf("IndexKeyForRow: ok=%v err=%v", ok, kerr)
+		}
+		if err := compTree.Insert(key, r.RowID); err != nil {
+			t.Fatalf("compTree.Insert: %v", err)
+		}
+	}
+	// Replace single-column index with composite leading-prefix index only.
+	tbl.DropIndex("pk_items")
+	tbl.RegisterIndex(compMeta, compTree)
+
+	ws := table.NewWorkspace(cat)
+	ovProvider := table.StagedProvider(&rangeTestProvider{tables: map[string]*table.Table{"items": tbl}}, ws)
+	view, err := ovProvider.GetTable("items")
+	if err != nil {
+		t.Fatalf("GetTable: %v", err)
+	}
+	if _, _, _, err := view.InsertRows([][]any{{int64(35), int64(3), "staged"}}, cat); err != nil {
 		t.Fatalf("InsertRows: %v", err)
 	}
-	prov := &MockTableProvider{tables: map[string]*table.Table{"items": tbl}}
 
-	// Upper-only range score <= 20 must exclude score == NULL (0x00 sentinel).
-	_, rows := planAndDrainExec(t, prov,
-		`from items | filter tenant == "t1" && score <= 20 | select { id }`)
-	if len(rows) != 1 || rows[0][0] != int64(2) {
-		t.Fatalf("upper-only rows = %v, want [[2]]", rows)
+	plan := mustPlan(t, `from items | filter sub >= 2 && sub <= 4 | select { k }`, ovProvider, nil, nil)
+	res := drainPlan(t, plan)
+	var got []int64
+	for _, r := range res {
+		got = append(got, r.Values[0].(int64))
 	}
+	slices.Sort(got)
+	want := []int64{20, 30, 35, 40}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("composite prefix + overlay got %v, want %v", got, want)
+	}
+	_ = context.Background()
+}
 
-	// Workspace overlay: uncommitted insert in range must appear in results and sort stays intact.
-	ws := table.NewWorkspace(nil)
-	staged := table.StagedProvider(prov, ws)
-	view, err := staged.GetTable("items")
-	if err != nil {
-		t.Fatalf("staged GetTable: %v", err)
-	}
-	if _, _, _, err := view.InsertRows([][]any{{int64(5), "t1", int64(15)}}, nil); err != nil {
-		t.Fatalf("staged InsertRows: %v", err)
-	}
-	ovOp, ovRows := planAndDrainExec(t, staged,
-		`from items | filter tenant == "t1" && score >= 5 && score <= 30 | sort { score } | select { id, score }`)
-	if !hasSortOperator(ovOp) {
-		t.Fatalf("expected SortOperator kept when workspace overlay is present")
-	}
-	if len(ovRows) != 2 || ovRows[0][0] != int64(2) || ovRows[1][0] != int64(5) {
-		t.Fatalf("overlay rows = %v, want [[2 10] [5 15]]", ovRows)
-	}
+type rangeTestProvider struct {
+	tables map[string]*table.Table
+}
+
+func (p *rangeTestProvider) GetTable(name string) (table.View, error) {
+	return p.tables[name], nil
+}
+
+func (p *rangeTestProvider) GetPhysical(name string) (*table.Table, error) {
+	return p.tables[name], nil
 }

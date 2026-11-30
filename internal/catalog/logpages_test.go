@@ -187,3 +187,47 @@ func TestLogPagesDDL_TwoPagesOneCommit(t *testing.T) {
 		t.Fatalf("frame count = %d, want 3 (two page writes + one commit mark)", rec.FrameCount())
 	}
 }
+
+type syncCountingIO struct {
+	storage.IO
+	syncs  int
+	writes int
+}
+
+func (s *syncCountingIO) WritePage(id page.ID, data []byte) error {
+	s.writes++
+	return s.IO.WritePage(id, data)
+}
+
+func (s *syncCountingIO) Sync() error {
+	s.syncs++
+	return s.IO.Sync()
+}
+
+func TestLogPagesDDL_DeferBaseSync(t *testing.T) {
+	cat, w, fm, _, _ := openLogPagesFixture(t)
+	spy := &syncCountingIO{IO: fm}
+
+	// Default contract: LogPagesDDL syncs the base file.
+	if _, err := cat.AddEnumType("Color", []string{"red", "blue"}); err != nil {
+		t.Fatalf("AddEnumType 1: %v", err)
+	}
+	if err := cat.LogPagesDDL(w, spy, 401, SysEnumsPageID); err != nil {
+		t.Fatalf("LogPagesDDL default: %v", err)
+	}
+	if spy.writes != 1 || spy.syncs != 1 {
+		t.Fatalf("default mode writes=%d syncs=%d, want 1/1", spy.writes, spy.syncs)
+	}
+
+	// Deferred base sync (process-crash): still writes base pages, skips base Sync().
+	cat.SetDeferBaseSync(true)
+	if _, err := cat.AddEnumType("Shape", []string{"circle", "square"}); err != nil {
+		t.Fatalf("AddEnumType 2: %v", err)
+	}
+	if err := cat.LogPagesDDL(w, spy, 402, SysEnumsPageID); err != nil {
+		t.Fatalf("LogPagesDDL deferred: %v", err)
+	}
+	if spy.writes != 2 || spy.syncs != 1 {
+		t.Fatalf("deferred mode writes=%d syncs=%d, want 2/1", spy.writes, spy.syncs)
+	}
+}

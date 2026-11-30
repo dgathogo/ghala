@@ -922,6 +922,12 @@ func matchIndexScanSort(
 	desc = fields[0].Desc
 	schema := scan.table.Schema()
 	metas := scan.table.ColumnMeta()
+	for i := range eqCols {
+		pos := indexOfColumn(schema, idxMeta.Columns[i])
+		if pos < 0 || pos >= len(metas) || !indexOrderSafeType(metas[pos].TypeID) {
+			return table.IndexMeta{}, 0, 0, false, false
+		}
+	}
 	for _, sf := range fields {
 		if sf.Desc != desc {
 			break

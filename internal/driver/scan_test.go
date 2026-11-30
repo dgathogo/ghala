@@ -3,6 +3,7 @@ package driver
 import (
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -104,5 +105,58 @@ func TestScanStructErrors(t *testing.T) {
 		if err := ScanStruct(rows, &notStruct); err == nil {
 			t.Error("expected error for pointer to non-struct")
 		}
+	}
+}
+
+func TestScanStruct_ConcurrentCacheAndPool(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "concurrent_scan.zdb")
+	db, err := sql.Open("zenith", dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec(`
+create table items { id = int, name = text, street = text, zip = int, extra = text }
+insert items [ { id = 7, name = "Bob", street = "1 Main", zip = 12345, extra = "ignored" } ]
+`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	queries := []string{
+		`from items | derive { location.street = street, location.zip = zip } | select { id, name, location.street, location.zip }`,
+		`from items | select { id, name, extra }`,
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8*10)
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 10 {
+				q := queries[(g+i)%len(queries)]
+				rows, qerr := db.Query(q)
+				if qerr != nil {
+					errs <- qerr
+					return
+				}
+				if rows.Next() {
+					var u TestUser
+					if serr := ScanStruct(rows, &u); serr != nil {
+						_ = rows.Close()
+						errs <- serr
+						return
+					}
+				}
+				if cerr := rows.Close(); cerr != nil {
+					errs <- cerr
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent ScanStruct failed: %v", e)
 	}
 }

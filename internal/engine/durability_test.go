@@ -175,3 +175,44 @@ func TestDurability_DeferredSurvivesReopen(t *testing.T) {
 		t.Errorf("v = %q, want %q", v, "kept")
 	}
 }
+
+func TestDurability_DDLBaseSync(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		durability Durability
+		wantSyncs  bool
+	}{
+		{name: "process-crash skips ddl base sync", durability: DurabilityProcessCrash, wantSyncs: false},
+		{name: "power-loss syncs wal and ddl base", durability: DurabilityPowerLoss, wantSyncs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "ddl_sync.zdb")
+			var syncs atomic.Int64
+			origSync := storage.SyncFile
+			storage.SyncFile = func(f *os.File) error {
+				syncs.Add(1)
+				return origSync(f)
+			}
+			t.Cleanup(func() { storage.SyncFile = origSync })
+
+			db, err := GetOrCreateWithOptions(dbPath, Options{Durability: tc.durability})
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer RemoveForTest(dbPath)
+
+			ctx := context.Background()
+			before := syncs.Load()
+			if _, err := db.Exec(ctx, "create table t { id = int primary_key }"); err != nil {
+				t.Fatalf("create table: %v", err)
+			}
+			if _, err := db.Exec(ctx, "alter table t add col = int"); err != nil {
+				t.Fatalf("alter table: %v", err)
+			}
+			gotSyncs := syncs.Load() > before
+			if gotSyncs != tc.wantSyncs {
+				t.Fatalf("ddl syncs occurred = %v (count=%d), want %v", gotSyncs, syncs.Load()-before, tc.wantSyncs)
+			}
+		})
+	}
+}
