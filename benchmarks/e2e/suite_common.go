@@ -160,7 +160,7 @@ func openFDCount() int {
 }
 
 func readZenithTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
-	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { name, value }`)
+	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric_name, value }`)
 	if err != nil {
 		return nil, err
 	}
