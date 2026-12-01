@@ -99,8 +99,8 @@ func TestVarEncoding_VarcharValidation(t *testing.T) {
 // Torn, truncated, and undersized buffer tests with cap == len
 func TestVarEncoding_TruncatedBuffers(t *testing.T) {
 	t.Run("Varchar Undersized Destination", func(t *testing.T) {
-		val := "zenith"
-		needed := VarcharEncodedSize(val) // 4 + 6 = 10
+		val := "ghala"
+		needed := VarcharEncodedSize(val) // 4 + 5 = 9
 		for i := range needed {
 			buf := make([]byte, i)
 			if _, err := EncodeVarchar(buf, val); !errors.Is(err, ErrBufferTooSmall) {
@@ -110,9 +110,9 @@ func TestVarEncoding_TruncatedBuffers(t *testing.T) {
 	})
 
 	t.Run("Varchar Torn Input Buffer", func(t *testing.T) {
-		// Valid buffer has 4-byte prefix 6, then 6 bytes
-		full := make([]byte, VarcharEncodedSize("zenith"))
-		_, _ = EncodeVarchar(full, "zenith")
+		// Valid buffer has 4-byte prefix 5, then 5 bytes
+		full := make([]byte, VarcharEncodedSize("ghala"))
+		_, _ = EncodeVarchar(full, "ghala")
 
 		// Truncated input buffers with cap == len
 		for i := range full {

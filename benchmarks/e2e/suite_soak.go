@@ -321,7 +321,7 @@ checkpoint
 	})
 
 	fmt.Printf("\n%-8s %8s %8s %8s %6s %5s %8s %8s %9s %10s\n",
-		"elapsed", "heapMB", "inuseMB", "rssMB", "gorou", "fds", "zdbMB", "walMB", "ops/s", "p99.9")
+		"elapsed", "heapMB", "inuseMB", "rssMB", "gorou", "fds", "dbMB", "walMB", "ops/s", "p99.9")
 
 	startTime := time.Now()
 	sampleTicker := time.NewTicker(sampleEvery)
@@ -341,9 +341,9 @@ checkpoint
 			intervalDurs = nil
 			intervalMu.Unlock()
 			slices.Sort(durs)
-			var zdbSize, walSize int64
+			var dbSize, walSize int64
 			if fi, serr := os.Stat(dbPath); serr == nil {
-				zdbSize = fi.Size()
+				dbSize = fi.Size()
 			}
 			if fi, serr := os.Stat(dbPath + ".wal"); serr == nil {
 				walSize = fi.Size()
@@ -355,7 +355,7 @@ checkpoint
 				float64(currentRSSBytes())/(1024*1024),
 				runtime.NumGoroutine(),
 				openFDCount(),
-				float64(zdbSize)/(1024*1024),
+				float64(dbSize)/(1024*1024),
 				float64(walSize)/(1024*1024),
 				float64(ops)/max(dt, 1e-6),
 				dur(percentilePermille(durs, 999)))
