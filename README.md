@@ -687,8 +687,12 @@ For offline or embedded verification, `zenith.VerifyFile(path)` returns a `*zeni
 
 ## Design Documentation
 
-The internal specifications live alongside the code:
+The project roadmap, architecture, and internal specifications live alongside the code:
 
+* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — as-built engine layering,
+  concurrency model, transaction staging, and storage invariants.
+* [`docs/ROADMAP.md`](docs/ROADMAP.md) — high-level milestones and quality gates
+  on the road to `v1.0.0`.
 * [`internal/encoding/ROW_FORMAT.md`](internal/encoding/ROW_FORMAT.md) — the
   on-disk row binary format: layout, type encodings, and validation rules.
 * [`internal/wal/CRASH_RECOVERY_MATRIX.md`](internal/wal/CRASH_RECOVERY_MATRIX.md) —

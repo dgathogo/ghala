@@ -35,6 +35,8 @@ Thumbs.db
 profile-*/
 perf/
 
-# Local-only agent tooling and dev docs
+# Local-only agent tooling and archived/reference dev docs
 .agents/
-docs/
+docs/*
+!docs/ROADMAP.md
+!docs/ARCHITECTURE.md
