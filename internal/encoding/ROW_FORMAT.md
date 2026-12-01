@@ -1,5 +1,7 @@
 # ZenithDB Row Format Specification
 
+> **Status: alpha row format** (inline tag `0x03`, overflow slot tag `0x04`). Both the file format version and row format tags will reset to **Row Format v1** alongside the `v0.8.0` v1 format freeze ahead of `v1.0.0`.
+
 ## 1. Overview
 
 ZenithDB Row Format is a compact, schema-ordered, tag-free binary representation designed for 8KB heap slotted pages. It achieves zero allocations during encoding, predictable byte footprints, and constant-time field indexing.
@@ -17,7 +19,7 @@ Each row consists of four sequential sections:
 ```
 
 ### 2.1 Header (4 bytes)
-* `Byte 0`: `FormatVersion` (fixed `0x03` for Row Format v3).
+* `Byte 0`: `FormatVersion` (fixed `0x03` for the alpha inline row format).
 * `Byte 1-2`: `PhysicalColumnCount` (uint16 Little-Endian). Represents the total number of flattened leaf columns plus top-level primitive columns.
 * `Byte 3`: `ParentCount` (uint8). Represents the number of composite parent columns tracked for explicit parent-null flags.
 
@@ -50,11 +52,11 @@ Field encodings:
 * `DATE` (TypeID 12): 4 bytes Little-Endian int32 days since Unix epoch.
 * `TIME` (TypeID 13): 8 bytes Little-Endian int64 nanoseconds of the day [0, 86400e9).
 
-## 2.4 Overflow Rows (v4 slot header)
+## 2.4 Overflow Rows (alpha overflow slot header, tag `0x04`)
 
 A row whose encoded size exceeds `8100` bytes is not stored inline. The table
-layer splits the full v3 row payload across a chain of `PageTypeOverflow` pages
-and stores a 9-byte v4 header in the heap slot instead:
+layer splits the full inline row payload across a chain of `PageTypeOverflow` pages
+and stores a 9-byte overflow header in the heap slot instead:
 
 ```text
 ┌──────────────┬───────────────────────┬──────────────────────────────┐
@@ -66,7 +68,7 @@ and stores a 9-byte v4 header in the heap slot instead:
 Each overflow page is a slotted page of type `PageTypeOverflow` whose slot 0
 holds a chunk (at most `MaxRowSize` bytes) and whose header `Next Page ID`
 points at the next chunk (0 terminates the chain). The table layer reassembles
-the full v3 payload before calling `DecodeRow`, so `internal/encoding` stays
+the full inline row payload before calling `DecodeRow`, so `internal/encoding` stays
 I/O-free. A chain whose reassembled length disagrees with `Total Length`, or
 that revisits a page, is rejected as `ErrCorruptedRow`.
 

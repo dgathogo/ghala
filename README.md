@@ -18,7 +18,7 @@ on-disk format may change between releases without a migration path.
 That said, the storage engine, PRQL surface, and `database/sql` driver are
 implemented and exercised by unit, fuzz, and race-enabled tests; CI enforces a
 minimum coverage threshold and replays committed fuzz corpora on every change.
-The on-disk row format (v3 inline, v4 overflow) and the crash-recovery protocol are specified and
+The on-disk row format (alpha inline/overflow format; resets to v1 at 1.0) and the crash-recovery protocol are specified and
 pinned by tests.
 
 ---

@@ -123,10 +123,10 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   starts at `storage.FirstUserPageID` (7); page allocation reuses reclaimed pages
   from a persistent freelist (`PageTypeFree`, chained from `Header0.FreeListHead`)
   before advancing the monotonic `NextUserPageID` watermark. Rolled-back DDL
-  pages and superseded v4 overflow pages go to the engine's orphan registry and
+  pages and superseded overflow pages go to the engine's orphan registry and
   are swept onto the freelist at checkpoint, and heap pages reuse freed slot
   space.
-- **Row format v3 inline / v4 overflow** — see `internal/encoding/ROW_FORMAT.md`.
+- **Alpha row format (`0x03` inline / `0x04` overflow; resets to v1 before `1.0`)** — see `internal/encoding/ROW_FORMAT.md`.
 - **WAL frames** (`WALFrameHeaderSize = 32` B, little-endian): `uint64` LSN
   (0–7), `uint32` `TxID` (8–11), `uint32` `PageID` (12–15, `0xFFFFFFFF` for
   markers), `uint16` type (16–17: 1 PageWrite / 2 CommitMark / 3 AbortMark),

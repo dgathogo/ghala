@@ -47,7 +47,7 @@ Each milestone focuses on one cohesive, balanced theme rather than bundling unre
 - **Concurrency & reactivity:** Snapshot read transactions (consistent multi-statement reads without blocking writers) and commit/change hooks for reactive local-first applications.
 
 ### `v0.8.0` — Extensible Format v1, Encryption & Pre-1.0 API Audit
-- **Extensible format foundation:** Page 0 feature-flag bitmasks and finalized magic header, dynamic catalog root directory, extensible catalog entries, `ReservedBytesPerPage`, per-index and independent transient WAL versioning, and locked sidecar filenames.
+- **Extensible format foundation:** Reset alpha file version and row format tags (`0x03`/`0x04`) to clean **File Format v1** and **Row Format v1**; add Page 0 feature-flag bitmasks and finalized magic header, dynamic catalog root directory, extensible catalog entries, `ReservedBytesPerPage`, per-index and independent transient WAL versioning, and locked sidecar filenames.
 - **Encryption at rest:** Optional pure-Go page-level encryption built cleanly on `ReservedBytesPerPage`.
 - **Pre-1.0 API & contract audit:** Export custom-binding interfaces, finalize Go scan types, complete sentinel errors, and lock DSN options and default durability semantics.
 
@@ -65,7 +65,7 @@ Each milestone focuses on one cohesive, balanced theme rather than bundling unre
 
 To avoid backwards-incompatible format breaks after `v1.0` (while keeping freedom to evolve before the `v0.9` freeze), the `v0.8` format architecture establishes six safeguards:
 
-- **Feature-flag bitmasks in Page 0:** Replace exact file-version equality with a frozen Major Version plus read/write/incompatible feature flags (and finalize the file magic header before freeze), so optional post-`1.0` features only restrict databases that use them.
+- **Feature-flag bitmasks in Page 0:** Reset the alpha file and row format numbers to clean **v1** (`File Format v1` / `Row Format v1`) and replace exact file-version equality with a frozen Major Version plus read/write/incompatible feature flags (and finalize the file magic header before freeze), so optional post-`1.0` features only restrict databases that use them.
 - **Catalog root directory:** Replace hardcoded reserved system page slots with a dynamic catalog root directory so adding new system tables never collides with user pages.
 - **Extensible catalog entries:** Support optional tagged metadata (or canonical DDL text) in catalog records so new column, index, or view attributes never invalidate older catalog layouts.
 - **Reserved per-page trailing bytes:** Reserve configurable trailing bytes per page (`ReservedBytesPerPage`) so page-level encryption or stronger checksums drop in cleanly without redefining slotted pages.
