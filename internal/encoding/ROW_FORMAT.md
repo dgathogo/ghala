@@ -43,10 +43,10 @@ Field encodings:
 * `DOUBLE` (TypeID 3): 8 bytes, IEEE 754 float64, Little-Endian.
 * `UUID` (TypeID 4): 16 bytes raw binary array.
 * `TIMESTAMPTZ` (TypeID 5): 10 bytes (8B UTC Epoch nanos int64 LE + 2B offset minutes int16 LE).
-* `VARCHAR` (TypeID 7): 2 bytes Little-Endian length prefix `N` + `N` bytes UTF-8 string.
-* `BLOB` (TypeID 6): 2 bytes Little-Endian length prefix `N` + `N` raw bytes (no UTF-8 validation).
+* `VARCHAR` (TypeID 7): 4 bytes Little-Endian length prefix `N` + `N` bytes UTF-8 string.
+* `BLOB` (TypeID 6): 4 bytes Little-Endian length prefix `N` + `N` raw bytes (no UTF-8 validation).
 * `ENUM` (TypeID 9 or >= 100): 2 bytes Little-Endian int16 carrying the declared member value directly. NULL is owned by the null bitmap.
-* `JSONB` (TypeID 10): 2 bytes Little-Endian length prefix `N` + `N` binary JSONB bytes.
+* `JSONB` (TypeID 10): 4 bytes Little-Endian length prefix `N` + `N` binary JSONB bytes.
 * `DATE` (TypeID 12): 4 bytes Little-Endian int32 days since Unix epoch.
 * `TIME` (TypeID 13): 8 bytes Little-Endian int64 nanoseconds of the day [0, 86400e9).
 
