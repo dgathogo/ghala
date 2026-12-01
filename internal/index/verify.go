@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // VisitEntries invokes fn for every (key, RowID) pair in the index in sorted

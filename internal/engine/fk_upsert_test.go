@@ -11,7 +11,7 @@ import (
 // ON DELETE SET NULL validates NOT NULL constraints.
 func TestFK_InsertUpdateAndSetNullConstraints(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "fk.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "fk.ghala"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestFK_InsertUpdateAndSetNullConstraints(t *testing.T) {
 // with the same committed row see the first update when evaluating the second.
 func TestOnConflict_SameCommittedRowTwiceInOneBatch(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "upsert.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "upsert.ghala"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

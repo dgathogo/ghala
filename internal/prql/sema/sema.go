@@ -10,9 +10,9 @@ package sema
 import (
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/token"
 )
 
 // SchemaProvider supplies the resolved schema of a named relation and the

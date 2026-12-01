@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
 )
 
 // The date.* scalar functions. They operate on the engine's temporal values

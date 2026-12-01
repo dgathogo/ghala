@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for the on-disk file version gate:

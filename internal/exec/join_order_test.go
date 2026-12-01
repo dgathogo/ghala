@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
 )
 
 // newJoinOrderCatalog builds a users/orders/items triple for the join-order

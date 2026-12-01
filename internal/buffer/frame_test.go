@@ -18,7 +18,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 func TestFrame_NewFrameIsCleanAndUnpinned(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"sync"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 func opsWorkload(stations []station) []benchCase {
@@ -19,9 +19,9 @@ func opsWorkload(stations []station) []benchCase {
 
 	const (
 		pkSQLite    = `SELECT stationuuid, name FROM stations WHERE stationuuid = ?`
-		pkZenith    = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
+		pkGhala     = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
 		rangeSQLite = `SELECT stationuuid FROM stations WHERE country = ? LIMIT 20`
-		rangeZenith = `from stations | filter country == $1 | select { stationuuid } | take 20`
+		rangeGhala  = `from stations | filter country == $1 | select { stationuuid } | take 20`
 	)
 
 	var (
@@ -92,7 +92,7 @@ func opsWorkload(stations []station) []benchCase {
 						for k := range opsPerWorker {
 							idx := i*opsPerWorker + r + k
 							if k%2 == 0 {
-								if err := drainQuery(ctx, db, engine, pkSQLite, pkZenith, uuidAt(idx)); err != nil {
+								if err := drainQuery(ctx, db, engine, pkSQLite, pkGhala, uuidAt(idx)); err != nil {
 									recordErr(err)
 									return
 								}
@@ -102,7 +102,7 @@ func opsWorkload(stations []station) []benchCase {
 									db,
 									engine,
 									rangeSQLite,
-									rangeZenith,
+									rangeGhala,
 									countryAt(idx),
 								); err != nil {
 									recordErr(err)
@@ -147,14 +147,14 @@ func opsWorkload(stations []station) []benchCase {
 		},
 		{
 			// Unique trailing comment per iteration guarantees statement+plan cache misses.
-			name: "cold_query_cache_miss", kind: kFeature, zenithOnly: true,
+			name: "cold_query_cache_miss", kind: kFeature, ghalaOnly: true,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				q := pkZenith + " # " + strconv.Itoa(i)
+				q := pkGhala + " # " + strconv.Itoa(i)
 				return drainQuery(ctx, db, engine, "", q, uuidAt(i))
 			},
 		},
 		{
-			name: "checkpoint_dirty", kind: kFeature, zenithOnly: true,
+			name: "checkpoint_dirty", kind: kFeature, ghalaOnly: true,
 			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
@@ -190,16 +190,16 @@ func opsWorkload(stations []station) []benchCase {
 			},
 		},
 		{
-			name: "backup_snapshot", kind: kFeature, zenithOnly: true,
+			name: "backup_snapshot", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				if backupDir == "" {
-					dir, err := os.MkdirTemp("", "zenith-e2e-backup-")
+					dir, err := os.MkdirTemp("", "ghala-e2e-backup-")
 					if err != nil {
 						return err
 					}
 					backupDir = dir
 				}
-				backupPath = filepath.Join(backupDir, "snap.zdb")
+				backupPath = filepath.Join(backupDir, "snap.ghala")
 				return nil
 			},
 			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
@@ -221,19 +221,19 @@ func opsWorkload(stations []station) []benchCase {
 			// Prepare a 300-tx uncheckpointed WAL snapshot once in reset, restore
 			// it to a fresh path in resetEach (closing the prior opened DB first),
 			// and time only Open + Ping + initial point lookup.
-			name: "recovery_reopen", kind: kFeature, zenithOnly: true,
+			name: "recovery_reopen", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, _ *sql.DB, _ string) error {
 				cleanupLastRec()
 				if recDir != "" {
 					_ = os.RemoveAll(recDir)
 				}
-				dir, err := os.MkdirTemp("", "zenith-e2e-recovery-")
+				dir, err := os.MkdirTemp("", "ghala-e2e-recovery-")
 				if err != nil {
 					return err
 				}
 				recDir = dir
-				seedPath := filepath.Join(dir, "seed.zdb")
-				seedDB, err := zenith.Open(seedPath + "?durability=os-crash")
+				seedPath := filepath.Join(dir, "seed.ghala")
+				seedDB, err := ghala.Open(seedPath + "?durability=os-crash")
 				if err != nil {
 					return err
 				}
@@ -276,7 +276,7 @@ func opsWorkload(stations []station) []benchCase {
 			resetEach: func(ctx context.Context, _ *sql.DB, _ string) error {
 				cleanupLastRec()
 				recIter++
-				p := filepath.Join(recDir, fmt.Sprintf("run-%d.zdb", recIter))
+				p := filepath.Join(recDir, fmt.Sprintf("run-%d.ghala", recIter))
 				if err := os.WriteFile(p, recDBBytes, 0o600); err != nil {
 					return err
 				}
@@ -287,7 +287,7 @@ func opsWorkload(stations []station) []benchCase {
 				return nil
 			},
 			run: func(ctx context.Context, _ *sql.DB, _ string, i int) error {
-				rdb, err := zenith.Open(openRecPath)
+				rdb, err := ghala.Open(openRecPath)
 				if err != nil {
 					return err
 				}
@@ -295,7 +295,7 @@ func opsWorkload(stations []station) []benchCase {
 				if err := rdb.PingContext(ctx); err != nil {
 					return err
 				}
-				return drainQuery(ctx, rdb, "zenith", "", `from rec | filter id == $1 | select { v }`, i%300)
+				return drainQuery(ctx, rdb, "ghala", "", `from rec | filter id == $1 | select { v }`, i%300)
 			},
 			cleanup: func() {
 				cleanupLastRec()

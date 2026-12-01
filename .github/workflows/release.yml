@@ -39,7 +39,7 @@ jobs:
       - name: Verify the module resolves from the proxy
         run: |
           curl -fsSL --retry 10 --retry-delay 15 --retry-all-errors \
-            "https://proxy.golang.org/github.com/dgathogo/zenithdb/@v/${GITHUB_REF_NAME}.info"
+            "https://proxy.golang.org/ghala.dev/@v/${GITHUB_REF_NAME}.info"
 
       - name: Publish
         env:

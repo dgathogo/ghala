@@ -3,12 +3,12 @@ package sema
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
 )
 
 func TestLowerBackupLiteral(t *testing.T) {
-	stmt, err := parser.ParseStatement(`backup to "snap.zdb"`)
+	stmt, err := parser.ParseStatement(`backup to "snap.ghala"`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -20,8 +20,8 @@ func TestLowerBackupLiteral(t *testing.T) {
 	if !ok {
 		t.Fatalf("statement = %T, want *ir.AdminStmt", out)
 	}
-	if admin.Kind != "backup" || admin.Name != "snap.zdb" || admin.ParamIndex != 0 {
-		t.Errorf("admin = %#v, want kind=backup name=snap.zdb param=0", admin)
+	if admin.Kind != "backup" || admin.Name != "snap.ghala" || admin.ParamIndex != 0 {
+		t.Errorf("admin = %#v, want kind=backup name=snap.ghala param=0", admin)
 	}
 }
 

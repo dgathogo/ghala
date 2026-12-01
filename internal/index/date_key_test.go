@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract: date index keys are 4-byte big-endian day counts with the sign

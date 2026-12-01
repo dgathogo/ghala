@@ -9,8 +9,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // ErrInjected is the error returned by injected failures when no specific

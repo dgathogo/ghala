@@ -4,11 +4,11 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/table"
 )
 
 // engineDirtySource implements wal.DirtyPageSource and wal.ReaderRetentionSource.

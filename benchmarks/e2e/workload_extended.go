@@ -14,88 +14,88 @@ func extendedWorkload(stations []station) []benchCase {
 
 	const (
 		sortTopNSQLite = `SELECT stationuuid, name, clickcount FROM stations ORDER BY clickcount DESC, name ASC LIMIT 50`
-		sortTopNZenith = `from stations | sort {-clickcount, name} | select { stationuuid, name, clickcount } | take 50`
+		sortTopNGhala  = `from stations | sort {-clickcount, name} | select { stationuuid, name, clickcount } | take 50`
 
 		sortFullSQLite = `SELECT stationuuid, votes FROM stations ORDER BY votes DESC, stationuuid ASC`
-		sortFullZenith = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes }`
+		sortFullGhala  = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes }`
 
 		countStarSQLite = `SELECT COUNT(*) FROM stations`
-		countStarZenith = `from stations | aggregate { n = count }`
+		countStarGhala  = `from stations | aggregate { n = count }`
 
 		aggMultiSQLite = `SELECT country, COUNT(*), SUM(clickcount), AVG(bitrate), MAX(votes) FROM stations GROUP BY country ORDER BY country`
-		aggMultiZenith = `from stations | group {country} (aggregate { n = count, total_clicks = sum clickcount, avg_br = average bitrate, max_votes = max votes }) | sort {country}`
+		aggMultiGhala  = `from stations | group {country} (aggregate { n = count, total_clicks = sum clickcount, avg_br = average bitrate, max_votes = max votes }) | sort {country}`
 
 		aggCompSQLite = `SELECT country, MAX(clickcount) - MIN(clickcount), SUM(votes) FROM stations GROUP BY country ORDER BY country`
-		aggCompZenith = `from stations | group {country} (aggregate { spread = (max clickcount) - (min clickcount), total = sum votes }) | sort {country}`
+		aggCompGhala  = `from stations | group {country} (aggregate { spread = (max clickcount) - (min clickcount), total = sum votes }) | sort {country}`
 
 		winTopSQLite = `SELECT country, stationuuid, clickcount, r FROM (SELECT country, stationuuid, clickcount, ROW_NUMBER() OVER (PARTITION BY country ORDER BY clickcount DESC, stationuuid ASC) AS r FROM stations) WHERE r <= 3`
-		winTopZenith = `from stations | sort {-clickcount, stationuuid} | group {country} (derive { r = row_number }) | filter r <= 3 | select { country, stationuuid, clickcount, r }`
+		winTopGhala  = `from stations | sort {-clickcount, stationuuid} | group {country} (derive { r = row_number }) | filter r <= 3 | select { country, stationuuid, clickcount, r }`
 
 		winRollSQLite = `SELECT stationuuid, SUM(clickcount) OVER (ORDER BY stationuuid ROWS BETWEEN 9 PRECEDING AND CURRENT ROW) FROM (SELECT stationuuid, clickcount FROM stations ORDER BY stationuuid LIMIT 500)`
-		winRollZenith = `from stations | sort {stationuuid} | take 500 | window rolling:10 (derive { s = sum clickcount }) | select { stationuuid, s }`
+		winRollGhala  = `from stations | sort {stationuuid} | take 500 | window rolling:10 (derive { s = sum clickcount }) | select { stationuuid, s }`
 
 		winLagSQLite = `SELECT stationuuid, clickcount - LAG(clickcount) OVER (ORDER BY stationuuid) FROM (SELECT stationuuid, clickcount FROM stations ORDER BY stationuuid LIMIT 500)`
-		winLagZenith = `from stations | sort {stationuuid} | take 500 | derive { diff = clickcount - (lag clickcount) } | select { stationuuid, diff }`
+		winLagGhala  = `from stations | sort {stationuuid} | take 500 | derive { diff = clickcount - (lag clickcount) } | select { stationuuid, diff }`
 
 		setAppendSQLite = `SELECT stationuuid FROM stations WHERE country = 'US' UNION ALL SELECT stationuuid FROM stations WHERE country = 'GB'`
-		setAppendZenith = "let us = (from stations | filter country == \"US\" | select { stationuuid })\nlet gb = (from stations | filter country == \"GB\" | select { stationuuid })\nfrom us | append gb"
+		setAppendGhala  = "let us = (from stations | filter country == \"US\" | select { stationuuid })\nlet gb = (from stations | filter country == \"GB\" | select { stationuuid })\nfrom us | append gb"
 
 		setRemoveSQLite = `SELECT stationuuid FROM stations WHERE clickcount > 5000 EXCEPT SELECT stationuuid FROM stations WHERE votes > 500`
-		setRemoveZenith = "let a = (from stations | filter clickcount > 5000 | select { stationuuid })\nlet b = (from stations | filter votes > 500 | select { stationuuid })\nfrom a | remove b"
+		setRemoveGhala  = "let a = (from stations | filter clickcount > 5000 | select { stationuuid })\nlet b = (from stations | filter votes > 500 | select { stationuuid })\nfrom a | remove b"
 
 		setIntersectSQLite = `SELECT stationuuid FROM stations WHERE clickcount > 5000 INTERSECT SELECT stationuuid FROM stations WHERE votes > 500`
-		setIntersectZenith = "let a = (from stations | filter clickcount > 5000 | select { stationuuid })\nlet b = (from stations | filter votes > 500 | select { stationuuid })\nfrom a | intersect b"
+		setIntersectGhala  = "let a = (from stations | filter clickcount > 5000 | select { stationuuid })\nlet b = (from stations | filter votes > 500 | select { stationuuid })\nfrom a | intersect b"
 
 		missSQLite = `SELECT stationuuid, name FROM stations WHERE stationuuid = ?`
-		missZenith = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
+		missGhala  = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
 
 		containsSQLite = `SELECT stationuuid FROM stations WHERE INSTR(name, 'Jazz') > 0`
-		containsZenith = `from stations | filter (text.contains "Jazz" name) | select { stationuuid }`
+		containsGhala  = `from stations | filter (text.contains "Jazz" name) | select { stationuuid }`
 
 		caseSQLite = `SELECT stationuuid, CASE WHEN clickcount > 7000 THEN 'high' WHEN clickcount > 3000 THEN 'mid' ELSE 'low' END FROM stations LIMIT 1000`
-		caseZenith = `from stations | take 1000 | derive { tier = case [ clickcount > 7000 => "high", clickcount > 3000 => "mid", true => "low" ] } | select { stationuuid, tier }`
+		caseGhala  = `from stations | take 1000 | derive { tier = case [ clickcount > 7000 => "high", clickcount > 3000 => "mid", true => "low" ] } | select { stationuuid, tier }`
 
 		joinRightSQLite = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s RIGHT JOIN (SELECT stationuuid FROM station_tags ORDER BY stationuuid, tag LIMIT 200) t ON s.stationuuid = t.stationuuid`
-		joinRightZenith = "let rhs = (from station_tags | sort {stationuuid, tag} | take 200)\nfrom stations | sort {stationuuid} | take 50 | join side:right rhs (stationuuid == rhs.stationuuid) | aggregate { n = count }"
+		joinRightGhala  = "let rhs = (from station_tags | sort {stationuuid, tag} | take 200)\nfrom stations | sort {stationuuid} | take 50 | join side:right rhs (stationuuid == rhs.stationuuid) | aggregate { n = count }"
 
 		joinFullSQLite = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s FULL OUTER JOIN (SELECT stationuuid FROM station_tags ORDER BY stationuuid, tag LIMIT 200) t ON s.stationuuid = t.stationuuid`
-		joinFullZenith = "let rhs = (from station_tags | sort {stationuuid, tag} | take 200)\nfrom stations | sort {stationuuid} | take 50 | join side:full rhs (stationuuid == rhs.stationuuid) | aggregate { n = count }"
+		joinFullGhala  = "let rhs = (from station_tags | sort {stationuuid, tag} | take 200)\nfrom stations | sort {stationuuid} | take 50 | join side:full rhs (stationuuid == rhs.stationuuid) | aggregate { n = count }"
 
 		flipSQLite = `SELECT COUNT(*) FROM station_tags t JOIN (SELECT stationuuid FROM stations WHERE clickcount > 9950) s ON t.stationuuid = s.stationuuid`
-		flipZenith = "let small = (from stations | filter clickcount > 9950)\nfrom station_tags | join small (stationuuid == small.stationuuid) | aggregate { n = count }"
+		flipGhala  = "let small = (from stations | filter clickcount > 9950)\nfrom station_tags | join small (stationuuid == small.stationuuid) | aggregate { n = count }"
 
-		ftsZenith        = `from stations | filter (text.search "jazz") | select { stationuuid }`
-		ftsIndexedZenith = `from stations_fts | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
+		ftsGhala        = `from stations | filter (text.search "jazz") | select { stationuuid }`
+		ftsIndexedGhala = `from stations_fts | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
 
 		distinctCountrySQLite = `SELECT DISTINCT country FROM stations ORDER BY country`
-		distinctCountryZenith = `from stations | group {country} (take 1) | sort {country} | select { country }`
+		distinctCountryGhala  = `from stations | group {country} (take 1) | sort {country} | select { country }`
 
 		groupHighCardSQLite = `SELECT country, language, COUNT(*), AVG(clickcount) FROM stations GROUP BY country, language ORDER BY country, language LIMIT 100`
-		groupHighCardZenith = `from stations | group {country, language} (aggregate { n = count, avg_clicks = average clickcount }) | sort {country, language} | take 100`
+		groupHighCardGhala  = `from stations | group {country, language} (aggregate { n = count, avg_clicks = average clickcount }) | sort {country, language} | take 100`
 
 		filterInListSQLite = `SELECT stationuuid, country FROM stations WHERE country IN ('US', 'DE', 'FR', 'GB', 'BR', 'JP') ORDER BY stationuuid LIMIT 200`
-		filterInListZenith = `from stations | filter (country | in ["US", "DE", "FR", "GB", "BR", "JP"]) | sort {stationuuid} | select { stationuuid, country } | take 200`
+		filterInListGhala  = `from stations | filter (country | in ["US", "DE", "FR", "GB", "BR", "JP"]) | sort {stationuuid} | select { stationuuid, country } | take 200`
 
 		prefixStartsSQLite = `SELECT stationuuid, name FROM stations WHERE name GLOB 'Station 1*' ORDER BY stationuuid LIMIT 200`
-		prefixStartsZenith = `from stations | filter (text.starts_with "Station 1" name) | sort {stationuuid} | select { stationuuid, name } | take 200`
+		prefixStartsGhala  = `from stations | filter (text.starts_with "Station 1" name) | sort {stationuuid} | select { stationuuid, name } | take 200`
 
 		offsetPaginateSQLite = `SELECT stationuuid, votes FROM stations ORDER BY votes DESC, stationuuid ASC LIMIT 50 OFFSET 500`
-		offsetPaginateZenith = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes } | take 501..550`
+		offsetPaginateGhala  = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes } | take 501..550`
 	)
 
 	cteSQLite := fmt.Sprintf(
 		`WITH top_countries AS (SELECT country FROM stations GROUP BY country HAVING COUNT(*) > %d) SELECT COUNT(*) FROM stations s JOIN top_countries tc ON s.country = tc.country`,
 		cteThreshold,
 	)
-	cteZenith := fmt.Sprintf(
+	cteGhala := fmt.Sprintf(
 		"let top_countries = (from stations | group {country} (aggregate { n = count }) | filter n > %d)\nfrom stations | join top_countries (country == top_countries.country) | aggregate { total = count }",
 		cteThreshold,
 	)
 
-	upsertStmtSQLite, upsertStmtZenith, upsertArgs := buildUpsertBatch(500, 0)
+	upsertStmtSQLite, upsertStmtGhala, upsertArgs := buildUpsertBatch(500, 0)
 	upsertUpdateArgsA := buildUpsertUpdateArgs(500, 1000)
 	upsertUpdateArgsB := buildUpsertUpdateArgs(500, 2000)
-	bulkStmtSQLite, bulkStmtZenith := buildBulkScratchInsert(1000)
+	bulkStmtSQLite, bulkStmtGhala := buildBulkScratchInsert(1000)
 	largePayload := strings.Repeat("overflow-data-0123456789abcdef-", 350) // ~10.8 KiB (>8 KiB page)
 
 	const fkTmpUUID = "fk-tmp-station-000"
@@ -201,21 +201,21 @@ func extendedWorkload(stations []station) []benchCase {
 					`DELETE FROM bench_upsert`, `from bench_upsert | delete`); err != nil {
 					return err
 				}
-				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertArgs...)
+				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtGhala, upsertArgs...)
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				args := upsertUpdateArgsA
 				if i%2 == 1 {
 					args = upsertUpdateArgsB
 				}
-				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, args...)
+				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtGhala, args...)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				if err := execQuery(ctx, db, engine,
 					`DELETE FROM bench_upsert`, `from bench_upsert | delete`); err != nil {
 					return "", err
 				}
-				if err := execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertArgs...); err != nil {
+				if err := execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtGhala, upsertArgs...); err != nil {
 					return "", err
 				}
 				if err := execQuery(
@@ -223,7 +223,7 @@ func extendedWorkload(stations []station) []benchCase {
 					db,
 					engine,
 					upsertStmtSQLite,
-					upsertStmtZenith,
+					upsertStmtGhala,
 					upsertUpdateArgsA...); err != nil {
 					return "", err
 				}
@@ -239,14 +239,14 @@ func extendedWorkload(stations []station) []benchCase {
 					`DELETE FROM bench_upsert`, `from bench_upsert | delete`)
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertArgs...)
+				return execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtGhala, upsertArgs...)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				if err := execQuery(ctx, db, engine,
 					`DELETE FROM bench_upsert`, `from bench_upsert | delete`); err != nil {
 					return "", err
 				}
-				if err := execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtZenith, upsertArgs...); err != nil {
+				if err := execQuery(ctx, db, engine, upsertStmtSQLite, upsertStmtGhala, upsertArgs...); err != nil {
 					return "", err
 				}
 				return canonicalQuery(ctx, db, engine,
@@ -265,7 +265,7 @@ func extendedWorkload(stations []station) []benchCase {
 				for r := range 1000 {
 					args = append(args, uuidAt(r), r)
 				}
-				return execQuery(ctx, db, engine, bulkStmtSQLite, bulkStmtZenith, args...)
+				return execQuery(ctx, db, engine, bulkStmtSQLite, bulkStmtGhala, args...)
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				if err := execQuery(ctx, db, engine,
@@ -276,7 +276,7 @@ func extendedWorkload(stations []station) []benchCase {
 				for r := range 1000 {
 					args = append(args, uuidAt(r), r)
 				}
-				if err := execQuery(ctx, db, engine, bulkStmtSQLite, bulkStmtZenith, args...); err != nil {
+				if err := execQuery(ctx, db, engine, bulkStmtSQLite, bulkStmtGhala, args...); err != nil {
 					return "", err
 				}
 				return canonicalQuery(ctx, db, engine,
@@ -354,13 +354,13 @@ func extendedWorkload(stations []station) []benchCase {
 		{
 			name: "pk_point_miss", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, missSQLite, missZenith, fmt.Sprintf("missing-%06d", i))
+				return drainQuery(ctx, db, engine, missSQLite, missGhala, fmt.Sprintf("missing-%06d", i))
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, missSQLite, missZenith), []any{"missing-000000"}
+				return explainQuery(engine, missSQLite, missGhala), []any{"missing-000000"}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, missSQLite, missZenith, "missing-000000")
+				return canonicalQuery(ctx, db, engine, missSQLite, missGhala, "missing-000000")
 			},
 		},
 
@@ -368,22 +368,22 @@ func extendedWorkload(stations []station) []benchCase {
 		{
 			name: "sort_top_n", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, sortTopNSQLite, sortTopNZenith)
+				return drainQuery(ctx, db, engine, sortTopNSQLite, sortTopNGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, sortTopNSQLite, sortTopNZenith), nil
+				return explainQuery(engine, sortTopNSQLite, sortTopNGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, sortTopNSQLite, sortTopNZenith)
+				return canonicalQuery(ctx, db, engine, sortTopNSQLite, sortTopNGhala)
 			},
 		},
 		{
 			name: "sort_full", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, sortFullSQLite, sortFullZenith)
+				return drainQuery(ctx, db, engine, sortFullSQLite, sortFullGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, sortFullSQLite, sortFullZenith), nil
+				return explainQuery(engine, sortFullSQLite, sortFullGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -394,22 +394,22 @@ func extendedWorkload(stations []station) []benchCase {
 		{
 			name: "filter_text_contains", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, containsSQLite, containsZenith)
+				return drainQuery(ctx, db, engine, containsSQLite, containsGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, containsSQLite, containsZenith), nil
+				return explainQuery(engine, containsSQLite, containsGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, containsSQLite, containsZenith)
+				return canonicalQuery(ctx, db, engine, containsSQLite, containsGhala)
 			},
 		},
 		{
 			name: "case_derive", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, caseSQLite, caseZenith)
+				return drainQuery(ctx, db, engine, caseSQLite, caseGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, caseSQLite, caseZenith), nil
+				return explainQuery(engine, caseSQLite, caseGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(
@@ -423,40 +423,40 @@ func extendedWorkload(stations []station) []benchCase {
 		},
 
 		// --- Tier 1 & 2: aggregates, windows, CTEs, set ops, joins ----------
-		joinShape("count_star", countStarSQLite, countStarZenith, countStarSQLite, countStarZenith),
-		joinShape("agg_multi", aggMultiSQLite, aggMultiZenith, aggMultiSQLite, aggMultiZenith),
-		joinShape("agg_composite_expr", aggCompSQLite, aggCompZenith, aggCompSQLite, aggCompZenith),
-		joinShape("window_rank_top_per_group", winTopSQLite, winTopZenith, winTopSQLite, winTopZenith),
-		joinShape("window_rolling", winRollSQLite, winRollZenith, winRollSQLite, winRollZenith),
-		joinShape("window_lag_diff", winLagSQLite, winLagZenith, winLagSQLite, winLagZenith),
-		joinShape("cte_join", cteSQLite, cteZenith, cteSQLite, cteZenith),
-		joinShape("set_append", setAppendSQLite, setAppendZenith, setAppendSQLite, setAppendZenith),
-		joinShape("set_remove", setRemoveSQLite, setRemoveZenith, setRemoveSQLite, setRemoveZenith),
-		joinShape("set_intersect", setIntersectSQLite, setIntersectZenith, setIntersectSQLite, setIntersectZenith),
-		joinShape("join_right", joinRightSQLite, joinRightZenith, joinRightSQLite, joinRightZenith),
-		joinShape("join_full", joinFullSQLite, joinFullZenith, joinFullSQLite, joinFullZenith),
-		joinShape("join_driving_leaf_flip", flipSQLite, flipZenith, flipSQLite, flipZenith),
+		joinShape("count_star", countStarSQLite, countStarGhala, countStarSQLite, countStarGhala),
+		joinShape("agg_multi", aggMultiSQLite, aggMultiGhala, aggMultiSQLite, aggMultiGhala),
+		joinShape("agg_composite_expr", aggCompSQLite, aggCompGhala, aggCompSQLite, aggCompGhala),
+		joinShape("window_rank_top_per_group", winTopSQLite, winTopGhala, winTopSQLite, winTopGhala),
+		joinShape("window_rolling", winRollSQLite, winRollGhala, winRollSQLite, winRollGhala),
+		joinShape("window_lag_diff", winLagSQLite, winLagGhala, winLagSQLite, winLagGhala),
+		joinShape("cte_join", cteSQLite, cteGhala, cteSQLite, cteGhala),
+		joinShape("set_append", setAppendSQLite, setAppendGhala, setAppendSQLite, setAppendGhala),
+		joinShape("set_remove", setRemoveSQLite, setRemoveGhala, setRemoveSQLite, setRemoveGhala),
+		joinShape("set_intersect", setIntersectSQLite, setIntersectGhala, setIntersectSQLite, setIntersectGhala),
+		joinShape("join_right", joinRightSQLite, joinRightGhala, joinRightSQLite, joinRightGhala),
+		joinShape("join_full", joinFullSQLite, joinFullGhala, joinFullSQLite, joinFullGhala),
+		joinShape("join_driving_leaf_flip", flipSQLite, flipGhala, flipSQLite, flipGhala),
 
-		// --- Tier 2: ZenithDB-specific features, JSONB, rich types, overflow -
+		// --- Tier 2: Ghala-specific features, JSONB, rich types, overflow -
 		{
-			name: "fts_text_search", kind: kFeature, zenithOnly: true,
+			name: "fts_text_search", kind: kFeature, ghalaOnly: true,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, "", ftsZenith)
+				return drainQuery(ctx, db, engine, "", ftsGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, "", ftsZenith), nil
+				return explainQuery(engine, "", ftsGhala), nil
 			},
 		},
 		{
-			name: "fts_indexed_search", kind: kFeature, zenithOnly: true,
+			name: "fts_indexed_search", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedStationsFTS(ctx, db, stations)
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, "", ftsIndexedZenith)
+				return drainQuery(ctx, db, engine, "", ftsIndexedGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, "", ftsIndexedZenith), nil
+				return explainQuery(engine, "", ftsIndexedGhala), nil
 			},
 		},
 		{
@@ -518,7 +518,7 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 		},
 		{
-			name: "rich_types_scan", kind: kFeature, zenithOnly: true,
+			name: "rich_types_scan", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedRichTypes(ctx, db)
 			},
@@ -532,7 +532,7 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 		},
 		{
-			// 1600 rows * ~10.8 KiB = ~17 MiB (> ZenithDB's 8 MiB / 1024-frame pool),
+			// 1600 rows * ~10.8 KiB = ~17 MiB (> Ghala's 8 MiB / 1024-frame pool),
 			// exercising overflow chains and page eviction across sequential scans.
 			name: "overflow_pool_evict", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
@@ -557,11 +557,11 @@ func extendedWorkload(stations []station) []benchCase {
 					`from bench_overflow | derive { n = text.length payload } | select { id, n }`)
 			},
 		},
-		queryCase("distinct_country", kAggregate, distinctCountrySQLite, distinctCountryZenith),
-		queryCase("group_high_card", kAggregate, groupHighCardSQLite, groupHighCardZenith),
-		queryCase("filter_in_list", kScan, filterInListSQLite, filterInListZenith),
-		queryCase("prefix_starts_with", kScan, prefixStartsSQLite, prefixStartsZenith),
-		queryCase("offset_paginate", kScan, offsetPaginateSQLite, offsetPaginateZenith),
+		queryCase("distinct_country", kAggregate, distinctCountrySQLite, distinctCountryGhala),
+		queryCase("group_high_card", kAggregate, groupHighCardSQLite, groupHighCardGhala),
+		queryCase("filter_in_list", kScan, filterInListSQLite, filterInListGhala),
+		queryCase("prefix_starts_with", kScan, prefixStartsSQLite, prefixStartsGhala),
+		queryCase("offset_paginate", kScan, offsetPaginateSQLite, offsetPaginateGhala),
 		{
 			name: "update_multi_row", kind: kLookup,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
@@ -697,17 +697,17 @@ func extendedWorkload(stations []station) []benchCase {
 	}
 }
 
-func queryCase(name string, k kind, sqliteQuery, zenithQuery string) benchCase {
+func queryCase(name string, k kind, sqliteQuery, ghalaQuery string) benchCase {
 	return benchCase{
 		name: name, kind: k,
 		run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-			return drainQuery(ctx, db, engine, sqliteQuery, zenithQuery)
+			return drainQuery(ctx, db, engine, sqliteQuery, ghalaQuery)
 		},
 		explain: func(engine string) (string, []any) {
-			return explainQuery(engine, sqliteQuery, zenithQuery), nil
+			return explainQuery(engine, sqliteQuery, ghalaQuery), nil
 		},
 		verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-			return canonicalQuery(ctx, db, engine, sqliteQuery, zenithQuery)
+			return canonicalQuery(ctx, db, engine, sqliteQuery, ghalaQuery)
 		},
 	}
 }
@@ -719,7 +719,7 @@ func multiUpdateArgs(engine string, lo, hi, val int64) []any {
 	return []any{lo, hi, val}
 }
 
-func buildUpsertBatch(n, valueOffset int) (sqliteStmt, zenithStmt string, insertArgs []any) {
+func buildUpsertBatch(n, valueOffset int) (sqliteStmt, ghalaStmt string, insertArgs []any) {
 	var sq, zn strings.Builder
 	sq.WriteString(`INSERT INTO bench_upsert (id, k, v) VALUES `)
 	zn.WriteString(`insert bench_upsert [ `)
@@ -744,7 +744,7 @@ func buildUpsertUpdateArgs(n, valueOffset int) []any {
 	return args
 }
 
-func buildBulkScratchInsert(n int) (sqliteStmt, zenithStmt string) {
+func buildBulkScratchInsert(n int) (sqliteStmt, ghalaStmt string) {
 	var sq, zn strings.Builder
 	sq.WriteString(`INSERT INTO bench_scratch (stationuuid, n) VALUES `)
 	zn.WriteString(`insert bench_scratch [ `)

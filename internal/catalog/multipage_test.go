@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/storage"
 )
 
 func TestCatalog_MultiPageChainedTablesRoundTrip(t *testing.T) {

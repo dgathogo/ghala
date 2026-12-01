@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract: a time-of-day column works end-to-end. The clock @ literal
@@ -35,7 +35,7 @@ func timeSeed(t *testing.T, dbPath string) {
 }
 
 func TestTimeOfDay_InsertAndFilter(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "time.zdb")
+	dbPath := filepath.Join(t.TempDir(), "time.ghala")
 	timeSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -65,7 +65,7 @@ func TestTimeOfDay_InsertAndFilter(t *testing.T) {
 }
 
 func TestTimeOfDay_RoundTripsAcrossReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "time_roundtrip.zdb")
+	dbPath := filepath.Join(t.TempDir(), "time_roundtrip.ghala")
 	timeSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -96,7 +96,7 @@ func TestTimeOfDay_RoundTripsAcrossReopen(t *testing.T) {
 }
 
 func TestTimeOfDay_IndexedEquality(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "time_index.zdb")
+	dbPath := filepath.Join(t.TempDir(), "time_index.ghala")
 	timeSeed(t, dbPath)
 
 	db, err := Open(dbPath)

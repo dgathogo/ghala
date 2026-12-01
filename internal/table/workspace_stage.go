@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/page"
 )
 
 // rebuildDerivedState recomputes the derived indexes and the identity counter

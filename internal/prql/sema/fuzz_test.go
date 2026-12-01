@@ -3,7 +3,7 @@ package sema
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"ghala.dev/internal/prql/parser"
 )
 
 // FuzzResolveExpr asserts ResolveExpr either returns an expression or an error

@@ -12,7 +12,7 @@ const DefaultOperatorRowLimit = 1_000_000
 
 // ErrOperatorMemoryLimit is returned when a blocking operator exceeds its
 // configured materialized row limit.
-var ErrOperatorMemoryLimit = errors.New("zenithdb: operator materialized rows exceed limit")
+var ErrOperatorMemoryLimit = errors.New("ghala: operator materialized rows exceed limit")
 
 // MaterializeOperator drains its child once and replays the rows. It backs
 // subqueries, whose inner pipeline is executed to completion before the outer

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
 )
 
 // Contract: a timestamp column works end-to-end. The @ literal inserts as the
@@ -39,7 +39,7 @@ func timestampSeed(t *testing.T, dbPath string) {
 }
 
 func TestTimestamp_InsertAndFilter(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "ts.zdb")
+	dbPath := filepath.Join(t.TempDir(), "ts.ghala")
 	timestampSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -82,7 +82,7 @@ func TestTimestamp_InsertAndFilter(t *testing.T) {
 
 // The stored value survives close/reopen as the same instant.
 func TestTimestamp_RoundTripsAcrossReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "ts_roundtrip.zdb")
+	dbPath := filepath.Join(t.TempDir(), "ts_roundtrip.ghala")
 	timestampSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -141,7 +141,7 @@ func TestTimestamp_ZonelessLiteralRejected(t *testing.T) {
 // A timestamp column can carry a secondary index; equality filters use it and
 // stay correct.
 func TestTimestamp_IndexedEquality(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "ts_index.zdb")
+	dbPath := filepath.Join(t.TempDir(), "ts_index.ghala")
 	timestampSeed(t, dbPath)
 
 	db, err := Open(dbPath)

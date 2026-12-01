@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract tests for the index key decoders that reverse the encoders, so a

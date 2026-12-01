@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for staged-write durability:
@@ -22,7 +22,7 @@ import (
 
 func openPinTestDB(t *testing.T) (*Database, string) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "txpins.zdb")
+	dbPath := filepath.Join(t.TempDir(), "txpins.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open failed: %v", err)

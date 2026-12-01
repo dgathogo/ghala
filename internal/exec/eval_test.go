@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 )
 
 func TestEvalExpressions(t *testing.T) {

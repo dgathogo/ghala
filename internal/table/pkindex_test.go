@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // allocSink keeps the compiler from eliding the key computation in the

@@ -3,7 +3,7 @@ package catalog
 import (
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Physical leaf columns (stable ColumnID model):

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // The math.* scalar functions. All are null-propagating: a NULL argument yields

@@ -24,7 +24,7 @@ func runLargeTxSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("=== Large Single-Transaction DML & Rollback Suite ===\n")
 	fmt.Printf("engines=%v rows=%v\n", cfg.engines, cfg.largeTxRows)
 
-	dir, err := os.MkdirTemp("", "zenith-largetx-")
+	dir, err := os.MkdirTemp("", "ghala-largetx-")
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func measureLargeTx(
 	dir, eng string,
 	n int,
 ) ([]largeTxMetric, error) {
-	dbPath := filepath.Join(dir, fmt.Sprintf("%s_largetx_%d.zdb", eng, n))
+	dbPath := filepath.Join(dir, fmt.Sprintf("%s_largetx_%d.ghala", eng, n))
 	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return nil, err

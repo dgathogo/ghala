@@ -7,10 +7,10 @@ import (
 	"io"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/jsonb"
 )
 
 // uuidLen is the width of a raw UUID in bytes.

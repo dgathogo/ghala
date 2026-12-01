@@ -40,7 +40,7 @@ func runDurabilitySuite(ctx context.Context, cfg suiteConfig) error {
 		{label: "process-crash", durability: "process-crash", sqliteSync: "NORMAL"},
 	}
 
-	dir, err := os.MkdirTemp("", "zenith-durability-")
+	dir, err := os.MkdirTemp("", "ghala-durability-")
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func runDurabilitySuite(ctx context.Context, cfg suiteConfig) error {
 		"mode", "engine", "writers", "tps", "w_p50", "w_p99", "w_p99.9", "busyErr", "gateBsy", "r_p50", "r_p99")
 	for _, r := range results {
 		gateStr := "-"
-		if r.engine == "zenith" {
+		if r.engine == "ghala" {
 			gateStr = strconv.FormatInt(r.gateBusy, 10)
 		}
 		fmt.Printf("%-14s %-8s %7d %9.0f %10s %10s %10s %8d %8s %10s %10s\n",
@@ -79,7 +79,7 @@ func measureDurabilityPoint(
 	dir, eng, modeLabel, durability, sqliteSync string,
 	writers, itersPerWriter int,
 ) (durabilityMetric, error) {
-	dbPath := filepath.Join(dir, fmt.Sprintf("%s_%s_w%d.zdb", eng, modeLabel, writers))
+	dbPath := filepath.Join(dir, fmt.Sprintf("%s_%s_w%d.ghala", eng, modeLabel, writers))
 	db, err := openEngineConfigured(ctx, eng, dbPath, durability, sqliteSync, 0, 0)
 	if err != nil {
 		return durabilityMetric{}, err
@@ -124,8 +124,8 @@ CREATE TABLE append_mtx (id INTEGER PRIMARY KEY AUTOINCREMENT, w INTEGER NOT NUL
 	}
 
 	var beforeGateBusy int64
-	if eng == "zenith" {
-		if m, merr := readZenithTelemetry(ctx, db); merr == nil {
+	if eng == "ghala" {
+		if m, merr := readGhalaTelemetry(ctx, db); merr == nil {
 			beforeGateBusy = m["gate_busy_total"]
 		}
 	}
@@ -194,8 +194,8 @@ CREATE TABLE append_mtx (id INTEGER PRIMARY KEY AUTOINCREMENT, w INTEGER NOT NUL
 	readWG.Wait()
 
 	var afterGateBusy int64
-	if eng == "zenith" {
-		if m, merr := readZenithTelemetry(ctx, db); merr == nil {
+	if eng == "ghala" {
+		if m, merr := readGhalaTelemetry(ctx, db); merr == nil {
 			afterGateBusy = m["gate_busy_total"]
 		}
 	}

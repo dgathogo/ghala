@@ -11,7 +11,7 @@ import (
 // Contract: Release and GetOrCreateWithOptions never race so a caller never
 // receives a Database that is concurrently torn down by Release.
 func TestDatabase_ReleaseGetOrCreateRace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "lifecycle.zdb")
+	path := filepath.Join(t.TempDir(), "lifecycle.ghala")
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -38,7 +38,7 @@ func TestDatabase_ReleaseGetOrCreateRace(t *testing.T) {
 // writes to a closed WAL/FileManager.
 func TestDatabase_CloseDuringAutocommitDML(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "close_dml.zdb")
+	path := filepath.Join(t.TempDir(), "close_dml.ghala")
 	db, err := GetOrCreate(path)
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
@@ -64,7 +64,7 @@ func TestDatabase_CloseDuringAutocommitDML(t *testing.T) {
 // rolled back returns ErrTxClosed instead of silently running autocommit.
 func TestTx_ExecAfterCommitOrRollbackReturnsErrTxClosed(t *testing.T) {
 	ctx := context.Background()
-	db, err := GetOrCreate(filepath.Join(t.TempDir(), "tx_closed.zdb"))
+	db, err := GetOrCreate(filepath.Join(t.TempDir(), "tx_closed.ghala"))
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestTx_ExecAfterCommitOrRollbackReturnsErrTxClosed(t *testing.T) {
 // blocking until busyTimeout.
 func TestWriteGate_HonorsContextCancel(t *testing.T) {
 	ctx := context.Background()
-	db, err := GetOrCreate(filepath.Join(t.TempDir(), "gate_cancel.zdb"))
+	db, err := GetOrCreate(filepath.Join(t.TempDir(), "gate_cancel.ghala"))
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}

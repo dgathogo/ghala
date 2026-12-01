@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // TestExplainAnalyzeReportsActualRows pins that `explain analyze` executes the

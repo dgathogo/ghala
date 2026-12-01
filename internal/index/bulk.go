@@ -3,7 +3,7 @@ package index
 import (
 	"errors"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // BulkEntry is one pre-sorted key→RowID pair passed to BuildTreeSorted.

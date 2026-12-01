@@ -313,7 +313,7 @@ func main() {
 
 	mainURL := fmt.Sprintf("http://localhost:%d", cfg.mainPort)
 	fmt.Println("============================================================")
-	fmt.Println(" ZenithDB Unified Profiler Dashboard")
+	fmt.Println(" Ghala Unified Profiler Dashboard")
 	fmt.Println("============================================================")
 	fmt.Printf(" Directory: %s\n", absDir)
 	fmt.Printf(" Unified Dashboard: %s\n", mainURL)

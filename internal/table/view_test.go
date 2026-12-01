@@ -4,10 +4,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for the single data path seam:

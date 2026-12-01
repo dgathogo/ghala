@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"sort"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // LookupAll returns the RowIDs of every entry whose key equals the target,

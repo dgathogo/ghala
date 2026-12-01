@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage/iotest"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage/iotest"
 )
 
 func buildVerifiedTree(t *testing.T, count, keySize int) (*Tree, []uint32) {

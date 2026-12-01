@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/telemetry"
+	"ghala.dev/internal/telemetry"
 )
 
 func metricValue(t *testing.T, metrics []telemetry.Metric, name string) int64 {

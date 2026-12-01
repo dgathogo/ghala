@@ -6,15 +6,15 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // Null semantics. PRQL treats a literal `null` as a value (`null == null` is
-// true) but leaves column comparisons to the database. ZenithDB implements the
+// true) but leaves column comparisons to the database. Ghala implements the
 // literal half in sema, which rewrites `x == null` to a nullness test and folds
 // `null == null`. Every comparison that reaches evalBinary is therefore a
 // column/parameter comparison and uses SQL semantics: a NULL operand is unknown.

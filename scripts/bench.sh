@@ -209,7 +209,7 @@ fi
 mkdir -p "$(dirname "$OUT")"
 
 echo "============================================================"
-echo " ZenithDB Benchmark Gate"
+echo " Ghala Benchmark Gate"
 echo "============================================================"
 echo "Packages:   $PACKAGES"
 echo "Samples:    $COUNT"

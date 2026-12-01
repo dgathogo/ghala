@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	// PageSize is the fixed size in bytes of a ZenithDB page.
+	// PageSize is the fixed size in bytes of a Ghala page.
 	PageSize = 8192
 
 	// MaxPayloadSize is the maximum payload space in a slotted page

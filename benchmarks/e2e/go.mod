@@ -1,9 +1,9 @@
-module github.com/dgathogo/zenithdb/benchmarks/e2e
+module ghala.dev/benchmarks/e2e
 
 go 1.27
 
 require (
-	github.com/dgathogo/zenithdb v0.0.0
+	ghala.dev v0.0.0
 	modernc.org/sqlite v1.62.0
 )
 
@@ -19,4 +19,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/dgathogo/zenithdb => ../..
+replace ghala.dev => ../..

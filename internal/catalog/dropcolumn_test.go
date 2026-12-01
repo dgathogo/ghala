@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract tests for ALTER TABLE DROP COLUMN: the column is removed from the

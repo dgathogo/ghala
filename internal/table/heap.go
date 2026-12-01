@@ -4,17 +4,17 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/page"
 )
 
 // ErrNoPageAllocator indicates a heap insert needed an overflow page but the
 // table has no page allocator configured.
-var ErrNoPageAllocator = errors.New("zenithdb: no page allocator configured for heap overflow")
+var ErrNoPageAllocator = errors.New("ghala: no page allocator configured for heap overflow")
 
 // ErrNoPool indicates a heap operation was attempted on a table with no buffer
 // pool configured.
-var ErrNoPool = errors.New("zenithdb: no buffer pool configured for table heap")
+var ErrNoPool = errors.New("ghala: no buffer pool configured for table heap")
 
 // SetPool installs the buffer pool that backs this table's heap pages. Every
 // table must have a pool before its heap is used.

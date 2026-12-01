@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // matchIndexConjunct finds the best indexable conjunct of a filter predicate

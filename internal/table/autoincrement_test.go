@@ -4,8 +4,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // newAutoIncrementTable builds a committed table with an identity primary key

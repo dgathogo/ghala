@@ -38,9 +38,9 @@ func (k kind) String() string {
 type benchCase struct {
 	name string
 	kind kind
-	// zenithOnly marks workloads covering ZenithDB-specific features (FTS, rich
+	// ghalaOnly marks workloads covering Ghala-specific features (FTS, rich
 	// types, WAL recovery/checkpoint/backup, cold cache misses).
-	zenithOnly bool
+	ghalaOnly bool
 	// reset, when non-nil, runs once before the measurement loop to put the
 	// case's tables into a known state.
 	reset func(ctx context.Context, db *sql.DB, engine string) error
@@ -67,11 +67,11 @@ type benchCase struct {
 }
 
 // explainQuery returns the engine's plan query for a read case: `explain
-// analyze` on zenith, which executes the pipeline and reports per-operator
+// analyze` on ghala, which executes the pipeline and reports per-operator
 // actuals, and `EXPLAIN QUERY PLAN` on sqlite.
-func explainQuery(engine, sqliteSQL, zenithSQL string) string {
-	if engine == "zenith" {
-		return "explain analyze " + zenithSQL
+func explainQuery(engine, sqliteSQL, ghalaSQL string) string {
+	if engine == "ghala" {
+		return "explain analyze " + ghalaSQL
 	}
 	return "EXPLAIN QUERY PLAN " + sqliteSQL
 }
@@ -86,45 +86,45 @@ func workload(stations []station) []benchCase {
 	// cannot drift.
 	const (
 		pkSQLite    = `SELECT stationuuid, name FROM stations WHERE stationuuid = ?`
-		pkZenith    = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
+		pkGhala     = `from stations | filter stationuuid == $1 | select { stationuuid, name }`
 		uniqSQLite  = `SELECT stationuuid FROM history WHERE stationuuid = ?`
-		uniqZenith  = `from history | filter stationuuid == $1 | select { stationuuid }`
+		uniqGhala   = `from history | filter stationuuid == $1 | select { stationuuid }`
 		rangeSQLite = `SELECT stationuuid FROM stations WHERE country = ? LIMIT 20`
-		rangeZenith = `from stations | filter country == $1 | select { stationuuid } | take 20`
+		rangeGhala  = `from stations | filter country == $1 | select { stationuuid } | take 20`
 		smallSQLite = `SELECT * FROM stations LIMIT 1000`
-		smallZenith = `from stations | take 1000`
+		smallGhala  = `from stations | take 1000`
 		wideSQLite  = `SELECT * FROM stations`
-		wideZenith  = `from stations`
+		wideGhala   = `from stations`
 		projSQLite  = `SELECT name FROM stations LIMIT 1000`
-		projZenith  = `from stations | select { name } | take 1000`
+		projGhala   = `from stations | select { name } | take 1000`
 		filtSQLite  = `SELECT stationuuid FROM stations WHERE clickcount > 9900`
-		filtZenith  = `from stations | filter clickcount > 9900 | select { stationuuid }`
+		filtGhala   = `from stations | filter clickcount > 9900 | select { stationuuid }`
 		facetSQLite = `SELECT tag, COUNT(*) FROM station_tags GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT 200`
-		facetZenith = `from station_tags | group {tag} (aggregate {n = count}) | sort {-n, tag} | take 200`
+		facetGhala  = `from station_tags | group {tag} (aggregate {n = count}) | sort {-n, tag} | take 200`
 		distSQLite  = `SELECT COUNT(DISTINCT stationuuid) FROM stations`
-		distZenith  = `from stations | aggregate {n = count_distinct stationuuid}`
+		distGhala   = `from stations | aggregate {n = count_distinct stationuuid}`
 		joinSQLite  = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid`
-		joinZenith  = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+		joinGhala   = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
 
 		// Join-shape coverage (J7). join_left forces the NULL-extension path: the
 		// residual `tag == 'jazz'` matches only some of the 50 outer stations, and a
 		// left join must still emit one row for each, so the count is always 50.
 		leftSQLite       = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		leftZenith       = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		leftGhala        = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
 		compoundSQLite   = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		compoundZenith   = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		compoundGhala    = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
 		multiSQLite      = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
-		multiZenith      = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
+		multiGhala       = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
 		rngJoinSQLite    = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
-		rngJoinZenith    = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
+		rngJoinGhala     = `from stations | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`
 		rngIdxJoinSQLite = `SELECT COUNT(*) FROM (SELECT clickcount FROM stations LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`
-		rngIdxJoinZenith = `from stations | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`
+		rngIdxJoinGhala  = `from stations | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`
 		filtJoinSQLite   = `SELECT COUNT(*) FROM stations s JOIN station_tags t ON s.stationuuid = t.stationuuid WHERE s.clickcount > 9900`
-		filtJoinZenith   = `from stations | filter clickcount > 9900 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
+		filtJoinGhala    = `from stations | filter clickcount > 9900 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
 		multiwaySQLite   = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`
-		multiwayZenith   = `from stations | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`
+		multiwayGhala    = `from stations | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`
 		crossSQLite      = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 4) s CROSS JOIN stations t`
-		crossZenith      = `from stations | take 4 | join other=stations true | aggregate {n = count}`
+		crossGhala       = `from stations | take 4 | join other=stations true | aggregate {n = count}`
 	)
 
 	// prepared holds one prepared statement per engine for prepared_repeat, so
@@ -135,13 +135,13 @@ func workload(stations []station) []benchCase {
 		updateIDs engineIDs
 		deleteIDs engineIDs
 	)
-	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string) (*sql.Stmt, error) {
+	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, ghalaSQL string) (*sql.Stmt, error) {
 		prepMu.Lock()
 		defer prepMu.Unlock()
 		if s, ok := prepStmts[engine]; ok {
 			return s, nil
 		}
-		s, err := db.PrepareContext(ctx, pick(engine, sqliteSQL, zenithSQL))
+		s, err := db.PrepareContext(ctx, pick(engine, sqliteSQL, ghalaSQL))
 		if err != nil {
 			return nil, err
 		}
@@ -154,25 +154,25 @@ func workload(stations []station) []benchCase {
 		{
 			name: "pk_point", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, pkSQLite, pkZenith, uuidAt(i))
+				return drainQuery(ctx, db, engine, pkSQLite, pkGhala, uuidAt(i))
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, pkSQLite, pkZenith), []any{stations[0].UUID}
+				return explainQuery(engine, pkSQLite, pkGhala), []any{stations[0].UUID}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, pkSQLite, pkZenith, stations[0].UUID)
+				return canonicalQuery(ctx, db, engine, pkSQLite, pkGhala, stations[0].UUID)
 			},
 		},
 		{
 			name: "unique_point", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, uniqSQLite, uniqZenith, uuidAt(i))
+				return drainQuery(ctx, db, engine, uniqSQLite, uniqGhala, uuidAt(i))
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, uniqSQLite, uniqZenith), []any{stations[0].UUID}
+				return explainQuery(engine, uniqSQLite, uniqGhala), []any{stations[0].UUID}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, uniqSQLite, uniqZenith, stations[0].UUID)
+				return canonicalQuery(ctx, db, engine, uniqSQLite, uniqGhala, stations[0].UUID)
 			},
 		},
 		{
@@ -180,7 +180,7 @@ func workload(stations []station) []benchCase {
 			// the shape a real caller uses (prepare once, bind many).
 			name: "prepared_repeat", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				stmt, err := prepareOnce(ctx, db, engine, pkSQLite, pkZenith)
+				stmt, err := prepareOnce(ctx, db, engine, pkSQLite, pkGhala)
 				if err != nil {
 					return err
 				}
@@ -192,19 +192,19 @@ func workload(stations []station) []benchCase {
 				return drainRows(rows)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, pkSQLite, pkZenith), []any{stations[0].UUID}
+				return explainQuery(engine, pkSQLite, pkGhala), []any{stations[0].UUID}
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, pkSQLite, pkZenith, stations[0].UUID)
+				return canonicalQuery(ctx, db, engine, pkSQLite, pkGhala, stations[0].UUID)
 			},
 		},
 		{
 			name: "index_range", kind: kLookup,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, rangeSQLite, rangeZenith, countryAt(i))
+				return drainQuery(ctx, db, engine, rangeSQLite, rangeGhala, countryAt(i))
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, rangeSQLite, rangeZenith), []any{stations[0].Country}
+				return explainQuery(engine, rangeSQLite, rangeGhala), []any{stations[0].Country}
 			},
 			// verify orders explicitly: LIMIT/take without an order is
 			// non-deterministic, so the two engines would return different
@@ -456,10 +456,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "scan_small", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, smallSQLite, smallZenith)
+				return drainQuery(ctx, db, engine, smallSQLite, smallGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, smallSQLite, smallZenith), nil
+				return explainQuery(engine, smallSQLite, smallGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -470,10 +470,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "scan_wide", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, wideSQLite, wideZenith)
+				return drainQuery(ctx, db, engine, wideSQLite, wideGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, wideSQLite, wideZenith), nil
+				return explainQuery(engine, wideSQLite, wideGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(
@@ -488,10 +488,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "scan_projected", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, projSQLite, projZenith)
+				return drainQuery(ctx, db, engine, projSQLite, projGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, projSQLite, projZenith), nil
+				return explainQuery(engine, projSQLite, projGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -502,13 +502,13 @@ func workload(stations []station) []benchCase {
 		{
 			name: "filter_selective", kind: kScan,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, filtSQLite, filtZenith)
+				return drainQuery(ctx, db, engine, filtSQLite, filtGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, filtSQLite, filtZenith), nil
+				return explainQuery(engine, filtSQLite, filtGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, filtSQLite, filtZenith)
+				return canonicalQuery(ctx, db, engine, filtSQLite, filtGhala)
 			},
 		},
 
@@ -516,10 +516,10 @@ func workload(stations []station) []benchCase {
 		{
 			name: "facet_tags", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, facetSQLite, facetZenith)
+				return drainQuery(ctx, db, engine, facetSQLite, facetGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, facetSQLite, facetZenith), nil
+				return explainQuery(engine, facetSQLite, facetGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(ctx, db, engine,
@@ -530,22 +530,22 @@ func workload(stations []station) []benchCase {
 		{
 			name: "count_distinct_pk", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, distSQLite, distZenith)
+				return drainQuery(ctx, db, engine, distSQLite, distGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, distSQLite, distZenith), nil
+				return explainQuery(engine, distSQLite, distGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				return canonicalQuery(ctx, db, engine, distSQLite, distZenith)
+				return canonicalQuery(ctx, db, engine, distSQLite, distGhala)
 			},
 		},
 		{
 			name: "hash_join", kind: kAggregate,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, joinSQLite, joinZenith)
+				return drainQuery(ctx, db, engine, joinSQLite, joinGhala)
 			},
 			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, joinSQLite, joinZenith), nil
+				return explainQuery(engine, joinSQLite, joinGhala), nil
 			},
 			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
 				return canonicalQuery(
@@ -561,21 +561,21 @@ func workload(stations []station) []benchCase {
 		joinShape(
 			"join_left",
 			leftSQLite,
-			leftZenith,
+			leftGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
 			`from stations | sort {stationuuid} | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_compound",
 			compoundSQLite,
-			compoundZenith,
+			compoundGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
 			`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_multi_column",
 			multiSQLite,
-			multiZenith,
+			multiGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags ORDER BY stationuuid, tag LIMIT 200) t1
 			 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`,
 			`from station_tags | sort {stationuuid, tag} | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`,
@@ -583,32 +583,32 @@ func workload(stations []station) []benchCase {
 		joinShape(
 			"join_range",
 			rngJoinSQLite,
-			rngJoinZenith,
+			rngJoinGhala,
 			`SELECT COUNT(*) FROM (SELECT votes FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.votes < t.votes`,
 			`from stations | sort {stationuuid} | take 2 | join other=stations (votes < other.votes) | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_range_indexed",
 			rngIdxJoinSQLite,
-			rngIdxJoinZenith,
+			rngIdxJoinGhala,
 			`SELECT COUNT(*) FROM (SELECT clickcount FROM stations ORDER BY stationuuid LIMIT 2) s JOIN stations t ON s.clickcount < t.clickcount`,
 			`from stations | sort {stationuuid} | take 2 | join other=stations (clickcount < other.clickcount) | aggregate {n = count}`,
 		),
 		joinShape(
-			"join_filtered_outer", filtJoinSQLite, filtJoinZenith,
-			filtJoinSQLite, filtJoinZenith,
+			"join_filtered_outer", filtJoinSQLite, filtJoinGhala,
+			filtJoinSQLite, filtJoinGhala,
 		),
 		joinShape(
 			"join_multiway",
 			multiwaySQLite,
-			multiwayZenith,
+			multiwayGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 20) s JOIN station_tags t ON s.stationuuid = t.stationuuid JOIN stations s2 ON s.stationuuid = s2.stationuuid`,
 			`from stations | sort {stationuuid} | take 20 | join station_tags (stationuuid == station_tags.stationuuid) | join other=stations (stationuuid == other.stationuuid) | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_cross",
 			crossSQLite,
-			crossZenith,
+			crossGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 4) s CROSS JOIN stations t`,
 			`from stations | sort {stationuuid} | take 4 | join other=stations true | aggregate {n = count}`,
 		),
@@ -620,48 +620,48 @@ func workload(stations []station) []benchCase {
 	return cases
 }
 
-func pickArgs(engine string, zenithFirst, sqliteFirst any) []any {
-	if engine == "zenith" {
-		return []any{zenithFirst, sqliteFirst}
+func pickArgs(engine string, ghalaFirst, sqliteFirst any) []any {
+	if engine == "ghala" {
+		return []any{ghalaFirst, sqliteFirst}
 	}
-	return []any{sqliteFirst, zenithFirst}
+	return []any{sqliteFirst, ghalaFirst}
 }
 
 // joinShape builds a measured join case from its run pair and its verify pair. The
 // verify pair orders the outer side where the run pair does not: an unordered
 // LIMIT/take makes the two engines pick different subsets, which would fail the
 // differential check even when both joins are correct.
-func joinShape(name, runSQLite, runZenith, verifySQLite, verifyZenith string) benchCase {
+func joinShape(name, runSQLite, runGhala, verifySQLite, verifyGhala string) benchCase {
 	return benchCase{
 		name: name, kind: kAggregate,
 		run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-			return drainQuery(ctx, db, engine, runSQLite, runZenith)
+			return drainQuery(ctx, db, engine, runSQLite, runGhala)
 		},
 		explain: func(engine string) (string, []any) {
-			return explainQuery(engine, runSQLite, runZenith), nil
+			return explainQuery(engine, runSQLite, runGhala), nil
 		},
 		verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-			return canonicalQuery(ctx, db, engine, verifySQLite, verifyZenith)
+			return canonicalQuery(ctx, db, engine, verifySQLite, verifyGhala)
 		},
 	}
 }
 
 type engineIDs struct {
 	sqlite []int64
-	zenith []int64
+	ghala  []int64
 }
 
 func (s *engineIDs) set(engine string, ids []int64) {
-	if engine == "zenith" {
-		s.zenith = ids
+	if engine == "ghala" {
+		s.ghala = ids
 	} else {
 		s.sqlite = ids
 	}
 }
 
 func (s *engineIDs) get(engine string) []int64 {
-	if engine == "zenith" {
-		return s.zenith
+	if engine == "ghala" {
+		return s.ghala
 	}
 	return s.sqlite
 }
@@ -669,7 +669,7 @@ func (s *engineIDs) get(engine string) []int64 {
 // updateArgsForID returns the arguments for update_one/update_commit in the
 // engine's parameter order: SQLite binds (value, id); PRQL binds (id, value).
 func updateArgsForID(engine string, id, val int64) []any {
-	if engine == "zenith" {
+	if engine == "ghala" {
 		return []any{id, val}
 	}
 	return []any{val, id}

@@ -3,10 +3,10 @@ package stmt
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/table"
 )
 
 // Contract: a json column accepts a JSON text string, raw JSON bytes, a

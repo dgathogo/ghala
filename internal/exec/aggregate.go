@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
 )
 
 // HashAggregateOperator groups child tuples by Keys and computes the aggregate

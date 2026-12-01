@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract: time-of-day index keys are 8-byte big-endian nanos-since-midnight

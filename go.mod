@@ -1,4 +1,4 @@
-module github.com/dgathogo/zenithdb
+module ghala.dev
 
 go 1.27
 

@@ -98,7 +98,7 @@ func runYCSBSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("engines=%v rows=%d iters=%d warmup=%d theta=0.99\n",
 		cfg.engines, rowCount, cfg.iters, cfg.warmup)
 
-	dir, err := os.MkdirTemp("", "zenith-ycsb-")
+	dir, err := os.MkdirTemp("", "ghala-ycsb-")
 	if err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func measureYCSBEngine(
 	dir, eng string,
 	stations []station,
 ) ([]ycsbMetric, error) {
-	dbPath := filepath.Join(dir, eng+"_ycsb.zdb")
+	dbPath := filepath.Join(dir, eng+"_ycsb.ghala")
 	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return nil, err

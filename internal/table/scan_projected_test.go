@@ -5,10 +5,10 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/storage"
 )
 
 // newProjectedTable builds a three-column table (int id, varchar name, int age)

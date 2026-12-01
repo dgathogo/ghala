@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/token"
 )
 
 var (

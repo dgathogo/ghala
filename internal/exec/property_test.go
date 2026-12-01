@@ -5,12 +5,12 @@ import (
 	"testing"
 	"testing/quick"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
 )
 
-// Property tests for ZenithDB custom types:
+// Property tests for Ghala custom types:
 // 1. Flatten ⇄ Assemble round trip: for any valid scalar values in a composite,
 //    flattening to physical leaves and assembling back yields identical field values.
 // 2. Parent-NULL transitions: a NULL composite flattens to all-nil leaves and parentNull=true.

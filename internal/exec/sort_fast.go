@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 type typedSort1[K cmp.Ordered] struct {

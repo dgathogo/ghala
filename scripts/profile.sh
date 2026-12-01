@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<'EOF'
-ZenithDB Package Profiler
+Ghala Package Profiler
 
 Usage:
   ./scripts/profile.sh [options] [package...]
@@ -359,7 +359,7 @@ print_summary() {
 }
 
 echo "============================================================"
-echo " ZenithDB Package Profiler"
+echo " Ghala Package Profiler"
 echo "============================================================"
 echo "Packages:    ${NORMALIZED[*]}"
 echo "Benchmarks:  $BENCH"

@@ -1,8 +1,8 @@
 package prql
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/sema"
 )
 
 // Core execution interfaces re-exported from ir.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ZenithDB active fuzz runner.
+# Ghala active fuzz runner.
 #
 # Usage:
 #   ./scripts/fuzz.sh [options] [fuzztime] [filter]
@@ -83,7 +83,7 @@ if [[ ${#pos_args[@]} -ge 2 ]]; then
 fi
 
 echo "============================================================"
-echo " ZenithDB Fuzz Runner"
+echo " Ghala Fuzz Runner"
 echo "============================================================"
 echo "Fuzztime:   $FUZZTIME per target"
 echo "Filter:     ${FILTER:-<all targets>}"
@@ -103,8 +103,8 @@ for pkg in $(go list ./...); do
     targets="$(go test -list '^Fuzz' "$pkg" 2>/dev/null | grep '^Fuzz' || true)"
     [[ -z "$targets" ]] && continue
 
-    short_pkg="${pkg#github.com/dgathogo/zenithdb/}"
-    if [[ "$pkg" == "github.com/dgathogo/zenithdb" ]]; then
+    short_pkg="${pkg#ghala.dev/}"
+    if [[ "$pkg" == "ghala.dev" ]]; then
         short_pkg="."
     fi
 

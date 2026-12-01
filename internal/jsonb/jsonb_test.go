@@ -220,7 +220,7 @@ func TestJSONB_RoundTripContainers(t *testing.T) {
 }
 
 func TestJSONB_ObjectRandomAccess(t *testing.T) {
-	input := `{"title": "ZenithDB", "version": 1, "beta": false, "meta": {"engine": "lsm"}}`
+	input := `{"title": "Ghala", "version": 1, "beta": false, "meta": {"engine": "lsm"}}`
 	bin, err := Encode([]byte(input))
 	if err != nil {
 		t.Fatalf("Encode failed: %v", err)
@@ -232,8 +232,8 @@ func TestJSONB_ObjectRandomAccess(t *testing.T) {
 		t.Fatalf("Get(title) failed: %v", err)
 	}
 	out, _ := ToJSON(titleVal)
-	if string(out) != `"ZenithDB"` {
-		t.Errorf("titleVal = %q, expected %q", string(out), `"ZenithDB"`)
+	if string(out) != `"Ghala"` {
+		t.Errorf("titleVal = %q, expected %q", string(out), `"Ghala"`)
 	}
 
 	// Lookup "version"

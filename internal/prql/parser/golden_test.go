@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 // updateGolden rewrites the committed snapshots instead of comparing against

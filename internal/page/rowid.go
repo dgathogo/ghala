@@ -21,7 +21,7 @@ const (
 // ErrInvalidRowIDSize indicates a buffer is smaller than the required RowIDSize for RowID or BackPointerSize for BackPointer.
 var ErrInvalidRowIDSize = errors.New("buffer size is smaller than required rowid size")
 
-// RowID represents a fixed 64-bit record identifier in ZenithDB.
+// RowID represents a fixed 64-bit record identifier in Ghala.
 //
 // Binary Bit Layout:
 //   - Bits 32–63: uint32 Page ID

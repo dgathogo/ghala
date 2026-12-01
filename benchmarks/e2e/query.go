@@ -9,9 +9,9 @@ import (
 )
 
 // pick returns the engine-specific SQL for a case.
-func pick(engine, sqliteSQL, zenithSQL string) string {
-	if engine == "zenith" {
-		return zenithSQL
+func pick(engine, sqliteSQL, ghalaSQL string) string {
+	if engine == "ghala" {
+		return ghalaSQL
 	}
 	return sqliteSQL
 }
@@ -20,9 +20,9 @@ func pick(engine, sqliteSQL, zenithSQL string) string {
 // covers the full path — plan, scan, decode, project — without the caller's own
 // scan cost.
 func drainQuery(
-	ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string, args ...any,
+	ctx context.Context, db *sql.DB, engine, sqliteSQL, ghalaSQL string, args ...any,
 ) error {
-	rows, err := db.QueryContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
+	rows, err := db.QueryContext(ctx, pick(engine, sqliteSQL, ghalaSQL), args...)
 	if err != nil {
 		return err
 	}
@@ -56,9 +56,9 @@ type queryer interface {
 // canonicalQuery runs a read query and returns a canonical (sorted) rendering of
 // its rows, for the differential check between engines.
 func canonicalQuery(
-	ctx context.Context, db queryer, engine, sqliteSQL, zenithSQL string, args ...any,
+	ctx context.Context, db queryer, engine, sqliteSQL, ghalaSQL string, args ...any,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
+	rows, err := db.QueryContext(ctx, pick(engine, sqliteSQL, ghalaSQL), args...)
 	if err != nil {
 		return "", err
 	}
@@ -92,9 +92,9 @@ func canonicalQuery(
 
 // execQuery runs a write statement.
 func execQuery(
-	ctx context.Context, db *sql.DB, engine, sqliteSQL, zenithSQL string, args ...any,
+	ctx context.Context, db *sql.DB, engine, sqliteSQL, ghalaSQL string, args ...any,
 ) error {
-	_, err := db.ExecContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
+	_, err := db.ExecContext(ctx, pick(engine, sqliteSQL, ghalaSQL), args...)
 	return err
 }
 
@@ -104,9 +104,9 @@ type execContext interface {
 
 // execExpectRows runs a write statement and verifies RowsAffected matches want.
 func execExpectRows(
-	ctx context.Context, db execContext, engine, sqliteSQL, zenithSQL string, want int64, args ...any,
+	ctx context.Context, db execContext, engine, sqliteSQL, ghalaSQL string, want int64, args ...any,
 ) error {
-	res, err := db.ExecContext(ctx, pick(engine, sqliteSQL, zenithSQL), args...)
+	res, err := db.ExecContext(ctx, pick(engine, sqliteSQL, ghalaSQL), args...)
 	if err != nil {
 		return err
 	}

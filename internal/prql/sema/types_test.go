@@ -3,12 +3,12 @@ package sema
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // Contract tests for the type registry. It maps PRQL's `std.types` names plus
-// the ZenithDB extensions to the front-end type, and is what resolves type names
+// the Ghala extensions to the front-end type, and is what resolves type names
 // in type positions.
 
 func TestLookupType(t *testing.T) {

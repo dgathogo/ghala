@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/index"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/index"
 )
 
 // ResolveIndexedValue resolves the value and column metadata an index on

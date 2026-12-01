@@ -14,8 +14,8 @@ import (
 func TestBackup_E2E(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "source.zdb")
-	backupPath := filepath.Join(dir, "snapshot.zdb")
+	dbPath := filepath.Join(dir, "source.ghala")
+	backupPath := filepath.Join(dir, "snapshot.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestBackup_RejectsMemoryDatabase(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	_, err = db.Exec(context.Background(), `backup to "snapshot.zdb"`)
+	_, err = db.Exec(context.Background(), `backup to "snapshot.ghala"`)
 	if !errors.Is(err, ErrBackupUnsupported) {
 		t.Fatalf("backup :memory: = %v, want ErrBackupUnsupported", err)
 	}
@@ -69,7 +69,7 @@ func TestBackup_RejectsMemoryDatabase(t *testing.T) {
 func TestBackup_RejectsOpenTransaction(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := Open(filepath.Join(dir, "tx.zdb"))
+	db, err := Open(filepath.Join(dir, "tx.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestBackup_RejectsOpenTransaction(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.Exec(ctx, `backup to $1`, filepath.Join(dir, "snapshot.zdb"))
+	_, err = tx.Exec(ctx, `backup to $1`, filepath.Join(dir, "snapshot.ghala"))
 	if !errors.Is(err, ErrTransactionActive) {
 		t.Fatalf("backup in tx = %v, want ErrTransactionActive", err)
 	}
@@ -89,7 +89,7 @@ func TestBackup_RejectsOpenTransaction(t *testing.T) {
 
 func TestBackup_RejectsSourcePath(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "same.zdb")
+	dbPath := filepath.Join(t.TempDir(), "same.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)

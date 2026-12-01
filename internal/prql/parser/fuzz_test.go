@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/lexer"
+	"ghala.dev/internal/prql/token"
 )
 
 // Fuzz targets for the PRQL parser. Every target asserts one contract: the
@@ -131,7 +131,7 @@ func FuzzParseStatement(f *testing.F) {
 		"rollback",
 		"savepoint s1",
 		"rollback to s1",
-		`backup to "snap.zdb"`,
+		`backup to "snap.ghala"`,
 		"explain analyze from users",
 		"prql target:sql.postgres\nfrom t",
 		"bogus",
@@ -213,7 +213,7 @@ func FuzzParseDML(f *testing.F) {
 		"rollback",
 		"savepoint s1",
 		"rollback to s1",
-		`backup to "snap.zdb"`,
+		`backup to "snap.ghala"`,
 		"checkpoint",
 		"flush indexes",
 		"flush",

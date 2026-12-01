@@ -26,7 +26,7 @@ func runOpenSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("=== Cold-Open Catalog & WAL Recovery Scaling Suite ===\n")
 	fmt.Printf("engines=%v wal_mb=%v\n", cfg.engines, cfg.walMB)
 
-	dir, err := os.MkdirTemp("", "zenith-open-")
+	dir, err := os.MkdirTemp("", "ghala-open-")
 	if err != nil {
 		return err
 	}
@@ -45,8 +45,8 @@ func runOpenSuite(ctx context.Context, cfg suiteConfig) error {
 		}
 	}
 
-	// 2. Uncheckpointed WAL replay scaling for ZenithDB (if zenith enabled).
-	if slices.Contains(cfg.engines, "zenith") {
+	// 2. Uncheckpointed WAL replay scaling for Ghala (if ghala enabled).
+	if slices.Contains(cfg.engines, "ghala") {
 		for _, mb := range cfg.walMB {
 			m, err := measureWALReplayOpen(ctx, cfg, dir, mb)
 			if err != nil {
@@ -71,7 +71,7 @@ func measureCatalogOpen(
 	dir, eng string,
 	tableCount int,
 ) (openMetric, error) {
-	srcPath := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_src.zdb", eng, tableCount))
+	srcPath := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_src.ghala", eng, tableCount))
 	db, err := openEngineConfigured(ctx, eng, srcPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return openMetric{}, err
@@ -114,10 +114,10 @@ create index idx_%03d_code on tbl_%03d { code }`,
 			active = nil
 		}
 		seq++
-		dst := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_run_%d.zdb", eng, tableCount, seq))
+		dst := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_run_%d.ghala", eng, tableCount, seq))
 		return copyFileBytes(srcPath, dst)
 	}, func(i int) error {
-		dst := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_run_%d.zdb", eng, tableCount, seq))
+		dst := filepath.Join(dir, fmt.Sprintf("%s_cat_%d_run_%d.ghala", eng, tableCount, seq))
 		h, oerr := openEngineConfigured(ctx, eng, dst, cfg.durability, cfg.sqliteSync, 0, 0)
 		if oerr != nil {
 			return oerr
@@ -147,8 +147,8 @@ func measureWALReplayOpen(
 	dir string,
 	targetMB int,
 ) (openMetric, error) {
-	srcBase := filepath.Join(dir, fmt.Sprintf("zenith_wal_%d_src.zdb", targetMB))
-	db, err := openEngineConfigured(ctx, "zenith", srcBase, "process-crash", cfg.sqliteSync, 0, 0)
+	srcBase := filepath.Join(dir, fmt.Sprintf("ghala_wal_%d_src.ghala", targetMB))
+	db, err := openEngineConfigured(ctx, "ghala", srcBase, "process-crash", cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return openMetric{}, err
 	}
@@ -197,8 +197,8 @@ checkpoint
 		}
 	}
 
-	// Copy the uncheckpointed .zdb + .wal pair *before* Close (which checkpoints and clears .wal).
-	snapBase := filepath.Join(dir, fmt.Sprintf("zenith_wal_%d_snap.zdb", targetMB))
+	// Copy the uncheckpointed .ghala + .wal pair *before* Close (which checkpoints and clears .wal).
+	snapBase := filepath.Join(dir, fmt.Sprintf("ghala_wal_%d_snap.ghala", targetMB))
 	if err := copyFileBytes(srcBase, snapBase); err != nil {
 		_ = db.Close()
 		return openMetric{}, err
@@ -223,18 +223,18 @@ checkpoint
 			active = nil
 		}
 		seq++
-		dst := filepath.Join(dir, fmt.Sprintf("zenith_wal_%d_run_%d.zdb", targetMB, seq))
+		dst := filepath.Join(dir, fmt.Sprintf("ghala_wal_%d_run_%d.ghala", targetMB, seq))
 		if err := copyFileBytes(snapBase, dst); err != nil {
 			return err
 		}
 		return copyFileBytes(snapBase+".wal", dst+".wal")
 	}, func(i int) error {
-		dst := filepath.Join(dir, fmt.Sprintf("zenith_wal_%d_run_%d.zdb", targetMB, seq))
-		h, oerr := openEngineConfigured(ctx, "zenith", dst, cfg.durability, cfg.sqliteSync, 0, 0)
+		dst := filepath.Join(dir, fmt.Sprintf("ghala_wal_%d_run_%d.ghala", targetMB, seq))
+		h, oerr := openEngineConfigured(ctx, "ghala", dst, cfg.durability, cfg.sqliteSync, 0, 0)
 		if oerr != nil {
 			return oerr
 		}
-		if m, merr := readZenithTelemetry(ctx, h); merr == nil {
+		if m, merr := readGhalaTelemetry(ctx, h); merr == nil {
 			replayedFrames = m["wal_frames_replayed_total"]
 		}
 		active = h
@@ -249,7 +249,7 @@ checkpoint
 
 	return openMetric{
 		phase:       "wal_replay",
-		engine:      "zenith",
+		engine:      "ghala",
 		scaleLabel:  fmt.Sprintf("%d MiB", targetMB),
 		p50:         st.p50,
 		p99:         st.p99,

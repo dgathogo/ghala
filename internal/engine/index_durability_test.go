@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
 )
 
 // Contract: an index tree is durable and consistent across a crash, not only
@@ -22,7 +22,7 @@ import (
 // runs the clean-close flush still finds it.
 func TestIndexDurability_CheckpointPersistsIndexTree(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_durable.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_durable.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -76,7 +76,7 @@ func TestIndexDurability_CheckpointPersistsIndexTree(t *testing.T) {
 // has run: the recovered index is registered and serves lookups.
 func TestIndexDurability_SurvivesCrashAfterCheckpoint(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_crash.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_crash.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -118,7 +118,7 @@ func TestIndexDurability_SurvivesCrashAfterCheckpoint(t *testing.T) {
 // tree even though the base file never saw it.
 func TestIndexDurability_SurvivesCrashAfterCreateIndex(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_ddl.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_ddl.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -157,7 +157,7 @@ func TestIndexDurability_SurvivesCrashAfterCreateIndex(t *testing.T) {
 // clean-close-then-DML-then-crash sequence exposed before the fix.
 func TestIndexDurability_SurvivesCrashAfterDML(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_dml.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_dml.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -212,7 +212,7 @@ func TestIndexDurability_SurvivesCrashAfterDML(t *testing.T) {
 // DML: the framed pages include the interior entry point the head leaf names.
 func TestIndexDurability_MultiPageSurvivesCrash(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_multi.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_multi.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -271,7 +271,7 @@ func TestIndexDurability_MultiPageSurvivesCrash(t *testing.T) {
 // substring matches over rows inserted after the checkpoint.
 func TestIndexDurability_TextIndexSurvivesCrash(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "idx_text.zdb")
+	dbPath := filepath.Join(t.TempDir(), "idx_text.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {

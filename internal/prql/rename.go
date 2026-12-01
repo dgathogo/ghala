@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/lexer"
+	"ghala.dev/internal/prql/token"
 )
 
 // RenameColumnInExpr rewrites every identifier reference to oldName in a PRQL

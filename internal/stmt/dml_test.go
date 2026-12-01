@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 // Tests DML statement execution: insert, pipelined update, and pipelined

@@ -6,10 +6,10 @@ import (
 	"io"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
 )
 
 // workspaceView is the writer's view of one table inside a transaction: reads

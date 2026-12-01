@@ -10,14 +10,14 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // ErrCorruptedIndex indicates an index tree whose pages disagree with each
 // other — an interior separator or child reference that does not match the
 // leaf chain, or an interior page of the wrong shape. Load refuses the tree
 // rather than descending on bad bookkeeping.
-var ErrCorruptedIndex = errors.New("zenithdb: corrupted index structure")
+var ErrCorruptedIndex = errors.New("ghala: corrupted index structure")
 
 // Tree is a multi-page index: a chain of sorted leaf pages linked by the
 // page format's NextLeaf pointers, indexed by interior pages once it grows

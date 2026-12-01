@@ -4,10 +4,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/token"
 )
 
 // Contract tests for the backend gate. The parser accepts the full PRQL
@@ -306,7 +306,7 @@ func TestLowerStatementAdmin(t *testing.T) {
 }
 
 func TestLowerStatementUnimplemented(t *testing.T) {
-	// Valid PRQL that ZenithDB cannot execute is reported as unimplemented, not
+	// Valid PRQL that Ghala cannot execute is reported as unimplemented, not
 	// as a syntax error.
 	for _, input := range []string{
 		"let f = func x:1 -> x",

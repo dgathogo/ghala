@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
+	"ghala.dev/internal/exec"
 )
 
 // seedIntTable creates a one-column table t and inserts n rows (id = 0..n-1),

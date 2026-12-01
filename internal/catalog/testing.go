@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/dgathogo/zenithdb/internal/encoding"
+import "ghala.dev/internal/encoding"
 
 // ResetUserEntitiesForTest resets the in-memory catalog state back to the initial
 // 5 bootstrap system tables plus reserved base types, clearing any user tables,

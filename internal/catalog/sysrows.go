@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Row encoding & decoding helpers

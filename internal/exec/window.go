@@ -8,8 +8,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
 )
 
 // WindowOperator computes window assignments. The child is fully buffered, then

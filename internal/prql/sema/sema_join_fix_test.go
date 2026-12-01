@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/token"
 )
 
 func compileJoinTest(t *testing.T, src string, tables map[string][]ir.Column) (*ir.Pipeline, error) {

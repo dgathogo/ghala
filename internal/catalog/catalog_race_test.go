@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract: concurrent GetTableByName, GetTableByID, and GetColumnsByTableID

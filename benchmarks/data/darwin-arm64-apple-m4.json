@@ -27,7 +27,7 @@
     {
       "name": "pk_point",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.001333,
       "p95_ms": 0.001833,
       "p99_ms": 0.002958,
@@ -49,7 +49,7 @@
     {
       "name": "unique_point",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.001084,
       "p95_ms": 0.001459,
       "p99_ms": 0.003958,
@@ -71,7 +71,7 @@
     {
       "name": "prepared_repeat",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.001292,
       "p95_ms": 0.001833,
       "p99_ms": 0.004417,
@@ -93,7 +93,7 @@
     {
       "name": "index_range",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.009959,
       "p95_ms": 0.011,
       "p99_ms": 0.021125,
@@ -115,7 +115,7 @@
     {
       "name": "insert_one",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.017625,
       "p95_ms": 0.02325,
       "p99_ms": 0.078375,
@@ -137,7 +137,7 @@
     {
       "name": "update_one",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.004083,
       "p95_ms": 0.005708,
       "p99_ms": 0.009959,
@@ -159,7 +159,7 @@
     {
       "name": "delete_one",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.003916,
       "p95_ms": 0.005333,
       "p99_ms": 0.010791,
@@ -181,7 +181,7 @@
     {
       "name": "batch_insert",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.904667,
       "p95_ms": 1.242625,
       "p99_ms": 1.686208,
@@ -203,7 +203,7 @@
     {
       "name": "commit_latency",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.013917,
       "p95_ms": 0.01825,
       "p99_ms": 0.026541,
@@ -225,7 +225,7 @@
     {
       "name": "scan_small",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.4635,
       "p95_ms": 0.509958,
       "p99_ms": 0.995708,
@@ -247,7 +247,7 @@
     {
       "name": "scan_wide",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 4.806375,
       "p95_ms": 5.47925,
       "p99_ms": 5.704125,
@@ -269,7 +269,7 @@
     {
       "name": "scan_projected",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.101708,
       "p95_ms": 0.128875,
       "p99_ms": 0.186583,
@@ -291,7 +291,7 @@
     {
       "name": "filter_selective",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.019,
       "p95_ms": 0.02925,
       "p99_ms": 0.0745,
@@ -313,7 +313,7 @@
     {
       "name": "facet_tags",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.150333,
       "p95_ms": 0.183667,
       "p99_ms": 0.238875,
@@ -335,7 +335,7 @@
     {
       "name": "count_distinct_pk",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.000916,
       "p95_ms": 0.00125,
       "p99_ms": 0.001833,
@@ -357,7 +357,7 @@
     {
       "name": "hash_join",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.014042,
       "p95_ms": 0.018625,
       "p99_ms": 0.030208,
@@ -379,7 +379,7 @@
     {
       "name": "join_left",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.0275,
       "p95_ms": 0.033166,
       "p99_ms": 0.048208,
@@ -401,7 +401,7 @@
     {
       "name": "join_compound",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.027167,
       "p95_ms": 0.035583,
       "p99_ms": 0.049667,
@@ -423,7 +423,7 @@
     {
       "name": "join_multi_column",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.054958,
       "p95_ms": 0.0665,
       "p99_ms": 0.11525,
@@ -445,7 +445,7 @@
     {
       "name": "join_range",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.850083,
       "p95_ms": 0.991792,
       "p99_ms": 1.02825,
@@ -467,7 +467,7 @@
     {
       "name": "join_range_indexed",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.002834,
       "p95_ms": 0.009458,
       "p99_ms": 0.02225,
@@ -489,7 +489,7 @@
     {
       "name": "join_filtered_outer",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.043583,
       "p95_ms": 0.055625,
       "p99_ms": 0.100042,
@@ -511,7 +511,7 @@
     {
       "name": "join_multiway",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.009792,
       "p95_ms": 0.01275,
       "p99_ms": 0.022959,
@@ -533,7 +533,7 @@
     {
       "name": "join_cross",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.001708,
       "p95_ms": 0.002834,
       "p99_ms": 0.012958,
@@ -555,7 +555,7 @@
     {
       "name": "update_commit",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.008291,
       "p95_ms": 0.015375,
       "p99_ms": 1.655916,
@@ -577,7 +577,7 @@
     {
       "name": "update_overflow_grow",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.017667,
       "p95_ms": 0.026833,
       "p99_ms": 0.069708,
@@ -599,7 +599,7 @@
     {
       "name": "delete_commit",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.020875,
       "p95_ms": 0.029166,
       "p99_ms": 0.042083,
@@ -621,7 +621,7 @@
     {
       "name": "upsert_conflict_update",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.434291,
       "p95_ms": 0.601958,
       "p99_ms": 3.938459,
@@ -643,7 +643,7 @@
     {
       "name": "upsert_no_conflict",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.242458,
       "p95_ms": 0.350125,
       "p99_ms": 1.669,
@@ -665,7 +665,7 @@
     {
       "name": "bulk_insert_stmt",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.48175,
       "p95_ms": 1.799084,
       "p99_ms": 4.187875,
@@ -687,7 +687,7 @@
     {
       "name": "fk_delete_cascade",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.052417,
       "p95_ms": 0.0615,
       "p99_ms": 1.70675,
@@ -709,7 +709,7 @@
     {
       "name": "savepoint_rollback",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.016625,
       "p95_ms": 0.024084,
       "p99_ms": 0.040125,
@@ -731,7 +731,7 @@
     {
       "name": "pk_point_miss",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.001083,
       "p95_ms": 0.001583,
       "p99_ms": 0.002541,
@@ -753,7 +753,7 @@
     {
       "name": "sort_top_n",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.02175,
       "p95_ms": 0.028625,
       "p99_ms": 0.039625,
@@ -775,7 +775,7 @@
     {
       "name": "sort_full",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 2.651958,
       "p95_ms": 3.484542,
       "p99_ms": 3.794125,
@@ -797,7 +797,7 @@
     {
       "name": "filter_text_contains",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.278458,
       "p95_ms": 0.357333,
       "p99_ms": 0.40475,
@@ -819,7 +819,7 @@
     {
       "name": "case_derive",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.109584,
       "p95_ms": 0.129125,
       "p99_ms": 0.210125,
@@ -841,7 +841,7 @@
     {
       "name": "count_star",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.000834,
       "p95_ms": 0.001042,
       "p99_ms": 0.003875,
@@ -863,7 +863,7 @@
     {
       "name": "agg_multi",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.448417,
       "p95_ms": 1.553333,
       "p99_ms": 1.880375,
@@ -885,7 +885,7 @@
     {
       "name": "agg_composite_expr",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.403042,
       "p95_ms": 1.500333,
       "p99_ms": 1.814042,
@@ -907,7 +907,7 @@
     {
       "name": "window_rank_top_per_group",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 4.830291,
       "p95_ms": 6.144167,
       "p99_ms": 6.814833,
@@ -929,7 +929,7 @@
     {
       "name": "window_rolling",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.21975,
       "p95_ms": 0.263542,
       "p99_ms": 0.635125,
@@ -951,7 +951,7 @@
     {
       "name": "window_lag_diff",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.19675,
       "p95_ms": 0.8305,
       "p99_ms": 2.157208,
@@ -973,7 +973,7 @@
     {
       "name": "cte_join",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.059458,
       "p95_ms": 0.068417,
       "p99_ms": 0.074792,
@@ -995,7 +995,7 @@
     {
       "name": "set_append",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.349417,
       "p95_ms": 0.384709,
       "p99_ms": 0.421334,
@@ -1017,7 +1017,7 @@
     {
       "name": "set_remove",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.976083,
       "p95_ms": 2.213792,
       "p99_ms": 2.932875,
@@ -1039,7 +1039,7 @@
     {
       "name": "set_intersect",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.976334,
       "p95_ms": 2.224333,
       "p99_ms": 2.721792,
@@ -1061,7 +1061,7 @@
     {
       "name": "join_right",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.039375,
       "p95_ms": 0.045833,
       "p99_ms": 0.04925,
@@ -1083,7 +1083,7 @@
     {
       "name": "join_full",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.03775,
       "p95_ms": 0.042167,
       "p99_ms": 0.048416,
@@ -1105,7 +1105,7 @@
     {
       "name": "join_driving_leaf_flip",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.04225,
       "p95_ms": 0.045875,
       "p99_ms": 0.049834,
@@ -1116,7 +1116,7 @@
     {
       "name": "fts_text_search",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 4.274917,
       "p95_ms": 4.74525,
       "p99_ms": 5.012375,
@@ -1127,7 +1127,7 @@
     {
       "name": "fts_indexed_search",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.499833,
       "p95_ms": 0.55025,
       "p99_ms": 0.602084,
@@ -1149,7 +1149,7 @@
     {
       "name": "docs_text_small_and_large",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.060042,
       "p95_ms": 0.076959,
       "p99_ms": 0.141167,
@@ -1171,7 +1171,7 @@
     {
       "name": "jsonb_extract_and_filter",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.127667,
       "p95_ms": 0.243166,
       "p99_ms": 0.336875,
@@ -1182,7 +1182,7 @@
     {
       "name": "rich_types_scan",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.177167,
       "p95_ms": 0.201084,
       "p99_ms": 0.400041,
@@ -1204,7 +1204,7 @@
     {
       "name": "overflow_pool_evict",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 7.2585,
       "p95_ms": 7.777459,
       "p99_ms": 8.09775,
@@ -1226,7 +1226,7 @@
     {
       "name": "distinct_country",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.0025,
       "p95_ms": 0.002958,
       "p99_ms": 0.010667,
@@ -1248,7 +1248,7 @@
     {
       "name": "group_high_card",
       "kind": "aggregate",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.524334,
       "p95_ms": 1.639417,
       "p99_ms": 1.6805,
@@ -1270,7 +1270,7 @@
     {
       "name": "filter_in_list",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.053167,
       "p95_ms": 0.062833,
       "p99_ms": 0.087375,
@@ -1292,7 +1292,7 @@
     {
       "name": "prefix_starts_with",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.091083,
       "p95_ms": 0.103125,
       "p99_ms": 0.109292,
@@ -1314,7 +1314,7 @@
     {
       "name": "offset_paginate",
       "kind": "scan",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 1.366375,
       "p95_ms": 1.463458,
       "p99_ms": 2.18575,
@@ -1336,7 +1336,7 @@
     {
       "name": "update_multi_row",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.019208,
       "p95_ms": 0.023167,
       "p99_ms": 0.03175,
@@ -1358,7 +1358,7 @@
     {
       "name": "delete_multi_row",
       "kind": "lookup",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.014541,
       "p95_ms": 0.017584,
       "p99_ms": 0.022625,
@@ -1380,7 +1380,7 @@
     {
       "name": "mixed_rw_concurrent",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.487334,
       "p95_ms": 5.327458,
       "p99_ms": 7.960708,
@@ -1391,7 +1391,7 @@
     {
       "name": "cold_query_cache_miss",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 0.005667,
       "p95_ms": 0.007,
       "p99_ms": 0.016208,
@@ -1402,7 +1402,7 @@
     {
       "name": "checkpoint_dirty",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 8.115125,
       "p95_ms": 9.027167,
       "p99_ms": 9.273625,
@@ -1413,7 +1413,7 @@
     {
       "name": "backup_snapshot",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 87.869167,
       "p95_ms": 106.514334,
       "p99_ms": 115.0045,
@@ -1424,7 +1424,7 @@
     {
       "name": "recovery_reopen",
       "kind": "feature",
-      "engine": "zenith",
+      "engine": "ghala",
       "p50_ms": 24.684125,
       "p95_ms": 27.622875,
       "p99_ms": 35.481416,

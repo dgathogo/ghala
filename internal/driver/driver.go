@@ -1,15 +1,15 @@
-// Package driver provides a database/sql driver for ZenithDB.
+// Package driver provides a database/sql driver for Ghala.
 package driver
 
 import (
 	"database/sql"
 	"database/sql/driver"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 func init() {
-	sql.Register("zenith", &Driver{})
+	sql.Register("ghala", &Driver{})
 }
 
 // Driver implements database/sql/driver.Driver.

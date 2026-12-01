@@ -62,5 +62,5 @@ runs, or the comparison is meaningless — the `meta` block records what was use
 ## Comparing
 
 Diff the file against the previous commit, or read the ratio columns the harness
-prints. The harness reports the ZenithDB/SQLite ratio for p50 and p99 directly, so
+prints. The harness reports the Ghala/SQLite ratio for p50 and p99 directly, so
 a single run is self-contained.

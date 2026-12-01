@@ -55,7 +55,7 @@ func scanIntColumnsAllocs(t *testing.T, ctx context.Context, db *Database, n int
 // every scanned row even when the table has no uuid column.
 func TestRows_NoPerColumnAllocation(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "alloc.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "alloc.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

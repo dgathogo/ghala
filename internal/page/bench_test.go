@@ -59,7 +59,7 @@ func BenchmarkRowID_DecodeBackPointer(b *testing.B) {
 // BenchmarkSlottedPage_InsertBatch measures a fresh page init plus ten inserts
 // per iteration, not a single insert.
 func BenchmarkSlottedPage_InsertBatch(b *testing.B) {
-	payload := []byte("zenithdb benchmark row payload of reasonable length")
+	payload := []byte("ghala benchmark row payload of reasonable length")
 	buf := make([]byte, PageSize)
 
 	b.ReportAllocs()
@@ -73,7 +73,7 @@ func BenchmarkSlottedPage_InsertBatch(b *testing.B) {
 
 func BenchmarkSlottedPage_Get(b *testing.B) {
 	sp := NewSlottedPage(PageTypeHeap)
-	payload := []byte("zenithdb benchmark row payload for zero allocation reads")
+	payload := []byte("ghala benchmark row payload for zero allocation reads")
 	slot, _ := sp.Insert(payload)
 
 	b.ReportAllocs()
@@ -86,7 +86,7 @@ func BenchmarkSlottedPage_Get(b *testing.B) {
 }
 
 func BenchmarkSlottedPage_Compact(b *testing.B) {
-	payload := []byte("zenithdb benchmark compact payload")
+	payload := []byte("ghala benchmark compact payload")
 	buf := make([]byte, PageSize)
 
 	b.ReportAllocs()

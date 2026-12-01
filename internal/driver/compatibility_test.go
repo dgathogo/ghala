@@ -13,15 +13,15 @@ import (
 )
 
 // Tests adapted from the Go SQL driver compatibility test suite (bradfitz/go-sql-test),
-// mapped to ZenithDB's PRQL pipeline query engine and declarative bracket DDL/DML.
+// mapped to Ghala's PRQL pipeline query engine and declarative bracket DDL/DML.
 
 // TestCompatibility_Blobs tests binary blob parameter binding and scanning into
 // both []byte and string destinations, mirroring bradfitz/go-sql-test testBlobs.
 func TestCompatibility_Blobs(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "blobs.zdb")
+	dbPath := filepath.Join(tmpDir, "blobs.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -63,9 +63,9 @@ func TestCompatibility_Blobs(t *testing.T) {
 // do not leak connections, locks, or epoch resources, mirroring bradfitz/go-sql-test testManyQueryRow.
 func TestCompatibility_ManyQueryRow(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "many_query.zdb")
+	dbPath := filepath.Join(tmpDir, "many_query.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -102,9 +102,9 @@ func TestCompatibility_ManyQueryRow(t *testing.T) {
 // and verifies rollback reversibility, mirroring bradfitz/go-sql-test testTxQuery.
 func TestCompatibility_TxQuery(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "tx_query.zdb")
+	dbPath := filepath.Join(tmpDir, "tx_query.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -166,9 +166,9 @@ func TestCompatibility_TxQuery(t *testing.T) {
 // execution across multiple goroutines, mirroring bradfitz/go-sql-test testPreparedStmt.
 func TestCompatibility_ConcurrentPreparedStmt(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "stmt_concurrent.zdb")
+	dbPath := filepath.Join(tmpDir, "stmt_concurrent.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -237,9 +237,9 @@ func TestCompatibility_ConcurrentPreparedStmt(t *testing.T) {
 // conversion and sql.Null* scanning behavior.
 func TestCompatibility_NullTypesAndValuer(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "nulls.zdb")
+	dbPath := filepath.Join(tmpDir, "nulls.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -328,9 +328,9 @@ func TestCompatibility_NullTypesAndValuer(t *testing.T) {
 // by ExecContext, QueryContext, and row iterations.
 func TestCompatibility_ContextCancellation(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "context.zdb")
+	dbPath := filepath.Join(tmpDir, "context.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -380,9 +380,9 @@ func TestCompatibility_ContextCancellation(t *testing.T) {
 // for queries returning 0 rows.
 func TestCompatibility_EmptyResultSetAndErrNoRows(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "empty.zdb")
+	dbPath := filepath.Join(tmpDir, "empty.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -419,9 +419,9 @@ func TestCompatibility_EmptyResultSetAndErrNoRows(t *testing.T) {
 // safely recycles the underlying connection and plan resources.
 func TestCompatibility_EarlyRowsClose(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "early_close.zdb")
+	dbPath := filepath.Join(tmpDir, "early_close.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -473,9 +473,9 @@ func TestCompatibility_EarlyRowsClose(t *testing.T) {
 // and prepared statements transition cleanly without connection leaks or state leakage.
 func TestCompatibility_SingleConnectionPool(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "single_conn.zdb")
+	dbPath := filepath.Join(tmpDir, "single_conn.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}

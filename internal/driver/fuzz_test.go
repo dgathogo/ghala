@@ -14,15 +14,15 @@ import (
 // fuzzScanTarget is a fixed struct shape exercising a flat tag, a nested
 // composite, and an untagged field.
 type fuzzScanTarget struct {
-	ID       int64          `zenithdb:"id"`
-	Name     string         `zenithdb:"name"`
-	Location fuzzScanNested `zenithdb:"location"`
+	ID       int64          `ghala:"id"`
+	Name     string         `ghala:"name"`
+	Location fuzzScanNested `ghala:"location"`
 	Untagged int64
 }
 
 type fuzzScanNested struct {
-	Street string `zenithdb:"street"`
-	Zip    int64  `zenithdb:"zip"`
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
 }
 
 // FuzzParseDSN drives the DSN parser with arbitrary text: hostile query
@@ -33,19 +33,19 @@ func FuzzParseDSN(f *testing.F) {
 		"",
 		" ",
 		":memory:",
-		"/tmp/zenith.zdb",
-		"file.zdb?foo=bar",
-		"file.zdb?x=1&y=2",
-		"file.zdb?%zz=1",
-		"file.zdb?",
-		"file.zdb?a=b&c=d",
-		"café.zdb?foo=TRUE",
-		"file.zdb?busy_timeout=500ms",
-		"file.zdb?busy_timeout=2000&durability=os-crash",
-		"file.zdb?durability=power-loss",
+		"/tmp/ghala.ghala",
+		"file.ghala?foo=bar",
+		"file.ghala?x=1&y=2",
+		"file.ghala?%zz=1",
+		"file.ghala?",
+		"file.ghala?a=b&c=d",
+		"café.ghala?foo=TRUE",
+		"file.ghala?busy_timeout=500ms",
+		"file.ghala?busy_timeout=2000&durability=os-crash",
+		"file.ghala?durability=power-loss",
 		":memory:?durability=process-crash",
-		"file.zdb?busy_timeout=-1",
-		"file.zdb?durability=invalid",
+		"file.ghala?busy_timeout=-1",
+		"file.ghala?durability=invalid",
 	}
 	for _, s := range seeds {
 		f.Add(s)

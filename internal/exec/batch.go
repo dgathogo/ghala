@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // AsBatch returns op as a BatchOperator: an operator that already batches is

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // ErrWorkspaceFull reports that a transaction staged more rows than the
@@ -15,7 +15,7 @@ import (
 // the hard cap on transaction size: uncommitted rows live in the workspace,
 // not in pinned pool pages, so the limit is stated and configurable rather
 // than an artifact of pool capacity.
-var ErrWorkspaceFull = errors.New("zenithdb: staged workspace limit exceeded")
+var ErrWorkspaceFull = errors.New("ghala: staged workspace limit exceeded")
 
 // DefaultStagedRowLimit is the default cap on the number of live staged rows
 // one workspace holds across all tables. Staged rows live in the Go heap with

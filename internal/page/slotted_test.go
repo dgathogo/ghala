@@ -101,7 +101,7 @@ func TestSlottedPage_HeaderRoundTrip(t *testing.T) {
 func TestSlottedPage_InsertAndGet(t *testing.T) {
 	sp := NewSlottedPage(PageTypeHeap)
 
-	payload1 := []byte("hello zenithdb slotted page")
+	payload1 := []byte("hello ghala slotted page")
 	payload2 := []byte("second payload for testing slot layout")
 
 	slot0, err := sp.Insert(payload1)

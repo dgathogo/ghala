@@ -15,9 +15,9 @@ import (
 // an insert, a derive, and an update.
 func TestDriver_DateNow(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "date_now.zdb")
+	dbPath := filepath.Join(tmpDir, "date_now.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -59,9 +59,9 @@ func TestDriver_DateNow(t *testing.T) {
 
 func TestDriver_TimeParamAndScan(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "time_param.zdb")
+	dbPath := filepath.Join(tmpDir, "time_param.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

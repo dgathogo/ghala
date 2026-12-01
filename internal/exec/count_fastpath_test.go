@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 // TestCountFastPath pins the ungrouped `count` fast path: a count of every row

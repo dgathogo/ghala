@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // Contract tests for startup recovery and clean WAL truncation:
@@ -75,7 +75,7 @@ func idsEqual(a, b []int64) bool {
 }
 
 func TestStartupTruncatesWALAfterCleanRecovery(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "truncate.zdb")
+	dbPath := filepath.Join(t.TempDir(), "truncate.ghala")
 	ctx := t.Context()
 
 	db, err := Open(dbPath)
@@ -111,7 +111,7 @@ func TestStartupTruncatesWALAfterCleanRecovery(t *testing.T) {
 }
 
 func TestCommittedDataSurvivesClearedLogAcrossSessions(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "continuity.zdb")
+	dbPath := filepath.Join(t.TempDir(), "continuity.ghala")
 	ctx := t.Context()
 
 	db, err := Open(dbPath)
@@ -154,7 +154,7 @@ func TestCommittedDataSurvivesClearedLogAcrossSessions(t *testing.T) {
 }
 
 func TestUncommittedFramesDroppedByCleanRecovery(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "uncommitted.zdb")
+	dbPath := filepath.Join(t.TempDir(), "uncommitted.ghala")
 	ctx := t.Context()
 
 	db, err := Open(dbPath)
@@ -197,7 +197,7 @@ func TestUncommittedFramesDroppedByCleanRecovery(t *testing.T) {
 }
 
 func TestTruncationSkippedWhenReplayFails(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "replayfail.zdb")
+	dbPath := filepath.Join(t.TempDir(), "replayfail.ghala")
 	ctx := t.Context()
 
 	db, err := Open(dbPath)
@@ -238,7 +238,7 @@ func TestTruncationSkippedWhenReplayFails(t *testing.T) {
 // the index. An unenforced unique constraint is worse than a failed open.
 func TestRecovery_RefusesCorruptIndexTree(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "corrupt_idx.zdb")
+	dbPath := filepath.Join(t.TempDir(), "corrupt_idx.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {

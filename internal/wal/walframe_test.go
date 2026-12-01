@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 func TestWALFrame_Constants(t *testing.T) {
@@ -81,7 +81,7 @@ func TestWALFrame_TypePredicates(t *testing.T) {
 }
 
 func TestWALFrame_EncodeDecodeRoundTrip(t *testing.T) {
-	payload := []byte("zenithdb WAL page write payload")
+	payload := []byte("ghala WAL page write payload")
 	frame := NewFrame(1234, 99, 5, FrameTypePageWrite, len(payload))
 
 	buf := make([]byte, frame.TotalSize())

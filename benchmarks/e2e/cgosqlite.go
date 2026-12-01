@@ -7,7 +7,7 @@ package main
 #include <sqlite3.h>
 #include <stdlib.h>
 
-static sqlite3_destructor_type zenith_sqlite_transient(void) {
+static sqlite3_destructor_type ghala_sqlite_transient(void) {
 	return SQLITE_TRANSIENT;
 }
 */
@@ -354,13 +354,13 @@ func bindNamedValues(conn *cgoSQLiteConn, stmt *C.sqlite3_stmt, args []driver.Na
 			}
 		case string:
 			cs := C.CString(v)
-			rc = C.sqlite3_bind_text(stmt, pos, cs, C.int(len(v)), C.zenith_sqlite_transient())
+			rc = C.sqlite3_bind_text(stmt, pos, cs, C.int(len(v)), C.ghala_sqlite_transient())
 			C.free(unsafe.Pointer(cs))
 		case []byte:
 			if len(v) == 0 {
 				rc = C.sqlite3_bind_blob(stmt, pos, nil, 0, nil)
 			} else {
-				rc = C.sqlite3_bind_blob(stmt, pos, unsafe.Pointer(&v[0]), C.int(len(v)), C.zenith_sqlite_transient())
+				rc = C.sqlite3_bind_blob(stmt, pos, unsafe.Pointer(&v[0]), C.int(len(v)), C.ghala_sqlite_transient())
 			}
 		default:
 			return fmt.Errorf("cgosqlite: unsupported bind type %T", v)

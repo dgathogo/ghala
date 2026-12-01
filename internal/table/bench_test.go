@@ -6,12 +6,12 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 func benchTable(b *testing.B) *Table {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ir"
 )
 
 // Date-literal classification. The frontend validates the literal's form at

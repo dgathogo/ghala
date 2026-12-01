@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
+	"ghala.dev/internal/exec"
 )
 
 // txBoundPlan binds a query plan to the transaction that opened it. The plan

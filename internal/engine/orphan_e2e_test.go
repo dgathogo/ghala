@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for the deferred-reclamation registry:
@@ -23,7 +23,7 @@ import (
 
 func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "resurrect.zdb")
+	dbPath := filepath.Join(dir, "resurrect.ghala")
 	ctx := context.Background()
 
 	// Session 1: create table A with a row; close flushes the heap page.
@@ -81,7 +81,7 @@ func TestOrphans_NoResurrectionAfterDropCreate(t *testing.T) {
 // monotonic watermark guarantees a later table never reuses it.
 func TestOrphans_WatermarkNeverReusesPages(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "rollback.zdb")
+	dbPath := filepath.Join(dir, "rollback.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -114,7 +114,7 @@ func TestOrphans_WatermarkNeverReusesPages(t *testing.T) {
 
 func TestOrphans_SweepZeroesDroppedPage(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "sweep.zdb")
+	dbPath := filepath.Join(dir, "sweep.ghala")
 	ctx := context.Background()
 
 	// Session 1: table A with a row on disk.

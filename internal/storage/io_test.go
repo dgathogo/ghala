@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 func TestPageConstants(t *testing.T) {

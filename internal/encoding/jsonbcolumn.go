@@ -3,7 +3,7 @@ package encoding
 import (
 	"encoding/binary"
 
-	"github.com/dgathogo/zenithdb/internal/jsonb"
+	"ghala.dev/internal/jsonb"
 )
 
 // EncodeJSONBColumn serializes raw JSON into dst in on-disk column format

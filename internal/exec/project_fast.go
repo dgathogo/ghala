@@ -3,9 +3,9 @@ package exec
 import (
 	"math"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 )
 
 type projExprKind uint8

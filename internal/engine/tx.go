@@ -7,11 +7,11 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/wal"
 )
 
 // writeCommitMark writes a transaction's commit mark and returns its LSN. It is

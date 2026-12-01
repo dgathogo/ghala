@@ -6,8 +6,8 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 func TestRebindParams_IndexLookupHitAndMiss(t *testing.T) {

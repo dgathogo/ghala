@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 func TestEvalJSONGetFilterProjectAndBorrow(t *testing.T) {

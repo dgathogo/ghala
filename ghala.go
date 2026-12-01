@@ -1,20 +1,20 @@
-// Package zenith provides a pure Go embedded database engine with PRQL support.
-package zenith
+// Package ghala provides a pure Go embedded database engine with PRQL support.
+package ghala
 
 import (
 	"database/sql"
 
-	driverpkg "github.com/dgathogo/zenithdb/internal/driver"
-	"github.com/dgathogo/zenithdb/internal/engine"
+	driverpkg "ghala.dev/internal/driver"
+	"ghala.dev/internal/engine"
 )
 
-// Driver is the Zenith database/sql driver.
+// Driver is the Ghala database/sql driver.
 type Driver = driverpkg.Driver
 
 // IntegrityReport summarizes structural verification checks run by VerifyFile.
 type IntegrityReport = engine.IntegrityReport
 
-// ScanStruct maps query row columns into flat or nested struct fields using zenithdb struct tags.
+// ScanStruct maps query row columns into flat or nested struct fields using ghala struct tags.
 var ScanStruct = driverpkg.ScanStruct
 
 // Sentinel errors for errors.Is comparisons.
@@ -97,9 +97,9 @@ var (
 	ErrInvalidBackupPath = engine.ErrInvalidBackupPath
 )
 
-// Open opens a Zenith database handle via database/sql.
+// Open opens a Ghala database handle via database/sql.
 func Open(dsn string) (*sql.DB, error) {
-	return sql.Open("zenith", dsn)
+	return sql.Open("ghala", dsn)
 }
 
 // VerifyFile opens the file-backed database at path, runs full structural

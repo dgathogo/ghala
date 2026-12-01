@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // ErrConstraintViolation indicates a primary key or not-null constraint violation.
@@ -15,7 +15,7 @@ import (
 var ErrConstraintViolation = table.ErrConstraintViolation
 
 // ErrInvalidOperation indicates an unsupported operation (e.g. whole-composite index).
-var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
+var ErrInvalidOperation = errors.New("ghala: invalid operation")
 
 // ErrTypeMismatch indicates incompatible types in expressions, comparisons, or
 // DML. It is owned by the front-end (sema), which rejects a cross-family
@@ -24,16 +24,16 @@ var ErrInvalidOperation = errors.New("zenithdb: invalid operation")
 var ErrTypeMismatch = prql.ErrTypeMismatch
 
 // ErrInvalidEnumLabel indicates a label that does not belong to the declared enum.
-var ErrInvalidEnumLabel = errors.New("zenithdb: invalid enum label")
+var ErrInvalidEnumLabel = errors.New("ghala: invalid enum label")
 
 // ErrUnimplemented indicates a construct the backend cannot execute yet. It is
 // the boundary gate for abstract types that have no concrete storage encoding.
-var ErrUnimplemented = errors.New("zenithdb: not implemented")
+var ErrUnimplemented = errors.New("ghala: not implemented")
 
 // ErrColumnNotFound indicates a DML reference to a column the target table
 // does not declare. Owned here so the statement executors and the engine
 // re-export keep a single sentinel identity.
-var ErrColumnNotFound = errors.New("zenithdb: column not found")
+var ErrColumnNotFound = errors.New("ghala: column not found")
 
 // Tuple represents a data row passing through Volcano execution operators.
 type Tuple struct {

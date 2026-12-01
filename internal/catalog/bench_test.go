@@ -3,7 +3,7 @@ package catalog
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 func BenchmarkCatalog_GetTableByName(b *testing.B) {

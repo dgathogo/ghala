@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 func TestFilterInList_RawPushdownAndCompiled(t *testing.T) {

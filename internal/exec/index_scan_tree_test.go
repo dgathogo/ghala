@@ -7,13 +7,13 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // Contract tests for tree-backed index scans:

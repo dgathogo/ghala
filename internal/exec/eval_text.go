@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // evalTextArg1 evaluates a one-argument text function without heap-allocating a slice.

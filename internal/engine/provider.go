@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/informationschema"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/informationschema"
+	"ghala.dev/internal/table"
 )
 
 // sharedTableProvider integrates catalog.Catalog and mutable tables in memory.

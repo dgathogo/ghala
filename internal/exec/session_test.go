@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // initAndDrain initializes a plan, runs onInit once the operators have opened

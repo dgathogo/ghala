@@ -18,15 +18,15 @@ import (
 )
 
 const (
-	crashCyclesEnv        = "ZENITH_SIGKILL_CYCLES"
-	crashCommitLinePrefix = "ZENITH_COMMIT "
+	crashCyclesEnv        = "GHALA_SIGKILL_CYCLES"
+	crashCommitLinePrefix = "GHALA_COMMIT "
 )
 
 var (
-	crashWorkerFlag     = flag.Bool("zenith.crash-worker", false, "internal subprocess crash worker")
-	crashDBFlag         = flag.String("zenith.crash-db", "", "internal subprocess db path")
-	crashDurabilityFlag = flag.String("zenith.crash-durability", "process_crash", "internal subprocess durability mode")
-	crashStartSeqFlag   = flag.Int64("zenith.crash-start-seq", 1, "internal subprocess start sequence")
+	crashWorkerFlag     = flag.Bool("ghala.crash-worker", false, "internal subprocess crash worker")
+	crashDBFlag         = flag.String("ghala.crash-db", "", "internal subprocess db path")
+	crashDurabilityFlag = flag.String("ghala.crash-durability", "process_crash", "internal subprocess durability mode")
+	crashStartSeqFlag   = flag.Int64("ghala.crash-start-seq", 1, "internal subprocess start sequence")
 )
 
 func TestEngine_SIGKILLCrashLoop(t *testing.T) {
@@ -65,7 +65,7 @@ func TestEngine_SIGKILLCrashLoop(t *testing.T) {
 func runSIGKILLCyclesForMode(t *testing.T, modeName string, mode Durability, cycles int) {
 	t.Helper()
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "crash.zdb")
+	dbPath := filepath.Join(dir, "crash.ghala")
 	testBinary := os.Args[0]
 	rng := rand.New(rand.NewPCG(uint64(len(modeName)+1), 0x9e3779b97f4a7c15))
 
@@ -79,10 +79,10 @@ func runSIGKILLCyclesForMode(t *testing.T, modeName string, mode Durability, cyc
 		cmd := exec.Command(
 			testBinary,
 			"-test.run=^TestEngine_SIGKILLCrashLoop$",
-			"-zenith.crash-worker",
-			"-zenith.crash-db="+dbPath,
-			"-zenith.crash-durability="+modeName,
-			fmt.Sprintf("-zenith.crash-start-seq=%d", nextStartSeq),
+			"-ghala.crash-worker",
+			"-ghala.crash-db="+dbPath,
+			"-ghala.crash-durability="+modeName,
+			fmt.Sprintf("-ghala.crash-start-seq=%d", nextStartSeq),
 		)
 
 		stdout, err := cmd.StdoutPipe()
@@ -368,7 +368,7 @@ insert children [
 			_ = db.forcedCheckpoint()
 		}
 		if seq%7 == 0 {
-			_ = db.backupTo(filepath.Join(backupDir, fmt.Sprintf("snap-%d.zdb", seq)))
+			_ = db.backupTo(filepath.Join(backupDir, fmt.Sprintf("snap-%d.ghala", seq)))
 		}
 	}
 }

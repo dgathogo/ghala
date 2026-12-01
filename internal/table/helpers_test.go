@@ -3,9 +3,9 @@ package table
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // newTestPool returns a buffer pool over a RAM-backed page store.

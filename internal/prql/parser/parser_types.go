@@ -1,8 +1,8 @@
 package parser
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/token"
 )
 
 // parseTypeAnnotation parses a `<type>` annotation attached to a binding or a

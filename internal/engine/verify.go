@@ -8,17 +8,17 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/wal"
 )
 
 // ErrIntegrityViolation indicates that on-disk pages, indexes, overflow chains,
 // foreign keys, or page accounting violate structural database invariants.
-var ErrIntegrityViolation = errors.New("zenithdb: integrity violation")
+var ErrIntegrityViolation = errors.New("ghala: integrity violation")
 
 // IntegrityReport summarizes the scope verified by Database.VerifyIntegrity.
 type IntegrityReport struct {

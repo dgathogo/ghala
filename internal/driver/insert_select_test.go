@@ -10,9 +10,9 @@ import (
 // pipeline's rows into target, mapping source columns to target columns by name.
 
 func TestInsertSelectEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "insert_select.zdb")
+	dbPath := filepath.Join(t.TempDir(), "insert_select.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -91,9 +91,9 @@ insert playlist_items
 }
 
 func TestInsertSelectConflictDoNothing(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "insert_select_conflict.zdb")
+	dbPath := filepath.Join(t.TempDir(), "insert_select_conflict.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

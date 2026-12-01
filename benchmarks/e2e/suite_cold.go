@@ -35,7 +35,7 @@ func runColdSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("engines=%v rows=%d pool_frames=%d (budget=%.1f KiB) iters=%d\n",
 		cfg.engines, rowCount, poolFrames, float64(poolBudgetBytes)/1024, cfg.iters)
 
-	dir, err := os.MkdirTemp("", "zenith-cold-")
+	dir, err := os.MkdirTemp("", "ghala-cold-")
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func runColdSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("\n%-10s %-20s %10s %10s %10s %9s %9s %9s %7s\n",
 		"engine", "op", "p50", "p99", "allocs/op", "hits", "misses", "evicts", "hit%")
 	for _, r := range results {
-		if r.engine == "zenith" {
+		if r.engine == "ghala" {
 			fmt.Printf("%-10s %-20s %10s %10s %10d %9d %9d %9d %6.1f%%\n",
 				r.engine, r.op, dur(r.p50), dur(r.p99), r.allocsPerOp,
 				r.hits, r.misses, r.evictions, r.hitPct)
@@ -74,7 +74,7 @@ func measureColdEngine(
 	poolFrames int,
 	poolBudgetBytes int64,
 ) ([]coldResult, error) {
-	dbPath := filepath.Join(dir, eng+"_cold.zdb")
+	dbPath := filepath.Join(dir, eng+"_cold.ghala")
 	// Populate with default pool first, checkpoint cleanly, then reopen constrained.
 	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
@@ -214,8 +214,8 @@ func measureColdEngine(
 	var out []coldResult
 	for _, op := range ops {
 		var before map[string]int64
-		if eng == "zenith" {
-			before, err = readZenithTelemetry(ctx, coldDB)
+		if eng == "ghala" {
+			before, err = readGhalaTelemetry(ctx, coldDB)
 			if err != nil {
 				return nil, err
 			}
@@ -231,8 +231,8 @@ func measureColdEngine(
 			p99:         st.p99,
 			allocsPerOp: st.allocsPerOp,
 		}
-		if eng == "zenith" {
-			after, err := readZenithTelemetry(ctx, coldDB)
+		if eng == "ghala" {
+			after, err := readGhalaTelemetry(ctx, coldDB)
 			if err != nil {
 				return nil, err
 			}

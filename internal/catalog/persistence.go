@@ -5,9 +5,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // ErrCorruptedCatalog indicates the catalog slotted pages contain invalid data or layout.

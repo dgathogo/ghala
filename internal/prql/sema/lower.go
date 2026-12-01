@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // unimplemented wraps ErrUnimplemented with a description of what is not

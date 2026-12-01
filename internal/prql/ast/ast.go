@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/token"
 )
 
 // Node is the root interface for all AST nodes.

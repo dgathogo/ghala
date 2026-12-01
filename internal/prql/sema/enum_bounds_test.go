@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // enumWithMembers constructs an enum AST node with n members.

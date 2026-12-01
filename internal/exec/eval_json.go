@@ -3,8 +3,8 @@ package exec
 import (
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/prql"
 )
 
 // evalJSONGet implements `json.get path doc`: extracts the value at path from

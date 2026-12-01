@@ -7,11 +7,11 @@ import (
 	"io"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 func (e *DMLExecutor) executeDelete(ctx context.Context, stmt *prql.DeleteStmt, params ...any) (int64, error) {

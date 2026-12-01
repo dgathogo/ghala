@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 type suiteConfig struct {
@@ -34,7 +34,7 @@ type suiteConfig struct {
 }
 
 func isSQLiteDialect(engine string) bool {
-	return engine != "zenith"
+	return engine != "ghala"
 }
 
 func openEngineConfigured(
@@ -70,14 +70,14 @@ func openEngineConfigured(
 			}
 		}
 		if poolFrames > 0 {
-			// Each ZenithDB frame is 8 KiB; negative cache_size sets SQLite's page cache in KiB.
+			// Each Ghala frame is 8 KiB; negative cache_size sets SQLite's page cache in KiB.
 			cacheKiB := poolFrames * 8
 			if _, perr := db.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size = -%d", cacheKiB)); perr != nil {
 				_ = db.Close()
 				return nil, perr
 			}
 		}
-	case "zenith":
+	case "ghala":
 		dsn := path + "?durability=" + durability
 		if poolFrames > 0 {
 			dsn += fmt.Sprintf("&buffer_pool_frames=%d", poolFrames)
@@ -85,7 +85,7 @@ func openEngineConfigured(
 		if maxPoolFrames > 0 {
 			dsn += fmt.Sprintf("&max_buffer_pool_frames=%d", maxPoolFrames)
 		}
-		db, err = zenith.Open(dsn)
+		db, err = ghala.Open(dsn)
 		if err != nil {
 			return nil, err
 		}
@@ -159,7 +159,7 @@ func openFDCount() int {
 	return len(entries)
 }
 
-func readZenithTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
+func readGhalaTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
 	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric_name, value }`)
 	if err != nil {
 		return nil, err

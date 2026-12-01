@@ -53,7 +53,7 @@ func FuzzEncode(f *testing.F) {
 		"[]",
 		"{}",
 		"[1, 2, 3]",
-		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage"], "meta": {"v": 1}}`,
+		`{"id": 42, "name": "Ghala", "active": true, "tags": ["db", "storage"], "meta": {"v": 1}}`,
 		`{"z": 1, "a": 2}`,
 		`{"dup": 1, "dup": 2}`,
 		"[[[[[[1]]]]]]",
@@ -164,7 +164,7 @@ func FuzzRoundTrip(f *testing.F) {
 func FuzzGet(f *testing.F) {
 	// Seed with valid objects/arrays plus hostile truncations of them.
 	validObj := []byte(`{"active": true, "id": 42, "meta": {"v": 1},
-		"name": "ZenithDB", "tags": ["db", "storage", "sql"]}`)
+		"name": "Ghala", "tags": ["db", "storage", "sql"]}`)
 	validArr := []byte(`["one", "two", "three", "four", "five"]`)
 
 	objBin, err := Encode(validObj)

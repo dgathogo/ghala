@@ -12,7 +12,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // ErrInvalidKeySize indicates a key buffer is smaller than the required encoding size.

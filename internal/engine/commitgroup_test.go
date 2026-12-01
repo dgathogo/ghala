@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/wal"
 )
 
 // TestCommitGroup_BatchesBarrier pins the group-commit contract: many waiters
@@ -86,7 +86,7 @@ func TestCommitGroup_PropagatesBarrierError(t *testing.T) {
 // concurrent autocommit statements under a synced durability mode share commit
 // barriers, so N commits pay fewer than N barriers.
 func TestGroupCommit_BatchesConcurrentCommits(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "group_commits.zdb")
+	dbPath := filepath.Join(t.TempDir(), "group_commits.ghala")
 
 	var walSyncs atomic.Int64
 	orig := storage.SyncFile

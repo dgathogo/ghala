@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/table"
 )
 
 // defaultBusyTimeout bounds how long a writer waits for the exclusive write

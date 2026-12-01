@@ -1,5 +1,5 @@
-// Command e2e is ZenithDB's tracked end-to-end benchmark suite. It loads a
-// synthetic catalog into both ZenithDB and SQLite, then times the lookup/write,
+// Command e2e is Ghala's tracked end-to-end benchmark suite. It loads a
+// synthetic catalog into both Ghala and SQLite, then times the lookup/write,
 // scan, and aggregate query paths, reporting latency percentiles and per-op
 // allocation counts for each case.
 //
@@ -13,7 +13,7 @@
 //
 //	cd benchmarks/e2e
 //	go run . -n 10000
-//	go run . -engine zenith -n 70000
+//	go run . -engine ghala -n 70000
 //	go run . -verify
 //
 // Results are written to benchmarks/data/<machine>.json unless -out overrides
@@ -44,16 +44,16 @@ const loadBatch = 500
 
 func main() {
 	n := flag.Int("n", 10000, "number of stations to load")
-	engine := flag.String("engine", "both", "engine to run: both, sqlite, zenith, cgosqlite, or zenith,cgosqlite")
+	engine := flag.String("engine", "both", "engine to run: both, sqlite, ghala, cgosqlite, or ghala,cgosqlite")
 	iters := flag.Int("iters", 200, "measured iterations per case")
 	warmup := flag.Int("warmup", 20, "warmup iterations per case")
 	concurrency := flag.Int("concurrency", 1, "concurrent workers per case")
 	durability := flag.String("durability", "process-crash",
-		"zenith commit durability: process-crash, os-crash, power-loss")
+		"ghala commit durability: process-crash, os-crash, power-loss")
 	sqliteSync := flag.String("sqlite-sync", "NORMAL", "sqlite synchronous pragma: NORMAL or FULL")
 	verify := flag.Bool("verify", false, "differential-check each case's result against SQLite")
 	explain := flag.Bool("explain", false,
-		"print each read case's plan (zenith: explain analyze; sqlite: EXPLAIN QUERY PLAN)")
+		"print each read case's plan (ghala: explain analyze; sqlite: EXPLAIN QUERY PLAN)")
 	filter := flag.String("filter", "", "run only cases whose name or kind contains this substring (case-insensitive)")
 	compare := flag.String("compare", "", "compare results against a saved baseline JSON file")
 	with := flag.String("with", "", "second JSON file to compare against -compare without running benchmarks")
@@ -130,7 +130,7 @@ func main() {
 		return
 	}
 
-	dir, err := os.MkdirTemp("", "zenith-e2e-")
+	dir, err := os.MkdirTemp("", "ghala-e2e-")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func main() {
 		"stations=%d iters=%d warmup=%d concurrency=%d\n",
 		len(stations), *iters, *warmup, *concurrency,
 	)
-	fmt.Printf("zenith durability=%s  sqlite synchronous=%s\n", *durability, *sqliteSync)
+	fmt.Printf("ghala durability=%s  sqlite synchronous=%s\n", *durability, *sqliteSync)
 
 	ctx := context.Background()
 	dbs := make(map[string]*sql.DB, len(engines))
@@ -189,7 +189,7 @@ func main() {
 	}
 	for _, c := range cases {
 		for _, e := range engines {
-			if c.zenithOnly && e != "zenith" {
+			if c.ghalaOnly && e != "ghala" {
 				continue
 			}
 			byEngine[e][c.name] = measure(ctx, dbs[e], e, c, *iters, *warmup, *concurrency)
@@ -244,18 +244,18 @@ func filterCases(cases []benchCase, substr string) []benchCase {
 func parseEngines(s string) ([]string, error) {
 	switch s {
 	case "both":
-		return []string{"sqlite", "zenith"}, nil
-	case "sqlite", "zenith", "cgosqlite":
+		return []string{"sqlite", "ghala"}, nil
+	case "sqlite", "ghala", "cgosqlite":
 		return []string{s}, nil
-	case "zenith,cgosqlite", "cgosqlite,zenith":
-		return []string{"cgosqlite", "zenith"}, nil
+	case "ghala,cgosqlite", "cgosqlite,ghala":
+		return []string{"cgosqlite", "ghala"}, nil
 	default:
-		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, zenith, cgosqlite, or zenith,cgosqlite", s)
+		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, ghala, cgosqlite, or ghala,cgosqlite", s)
 	}
 }
 
 // openEngine opens one engine handle. SQLite runs in WAL mode with the requested
-// synchronous level; ZenithDB takes its durability mode through the DSN.
+// synchronous level; Ghala takes its durability mode through the DSN.
 func openEngine(ctx context.Context, engine, path, durability, sqliteSync string) (*sql.DB, error) {
 	return openEngineConfigured(ctx, engine, path, durability, sqliteSync, 0, 0)
 }
@@ -289,8 +289,8 @@ func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 // applySchema creates the engine-appropriate schema.
 func applySchema(ctx context.Context, db *sql.DB, engine string) error {
 	schema := sqliteSchema
-	if engine == "zenith" {
-		schema = zenithSchema
+	if engine == "ghala" {
+		schema = ghalaSchema
 	}
 	_, err := db.ExecContext(ctx, schema)
 	return err
@@ -509,7 +509,7 @@ func verifyAll(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, e
 	ok := true
 	checked := 0
 	for _, c := range cases {
-		if c.verify == nil || c.zenithOnly {
+		if c.verify == nil || c.ghalaOnly {
 			continue
 		}
 		checked++
@@ -549,7 +549,7 @@ func preview(s string) string {
 }
 
 // printTables prints one table per case kind. With two engines it shows each
-// engine's p50/p99 and the zenith/sqlite ratio; with one it shows the full
+// engine's p50/p99 and the ghala/sqlite ratio; with one it shows the full
 // percentile set and allocation counts.
 func printTables(cases []benchCase, byEngine map[string]map[string]stats, engines []string) {
 	two := len(engines) == 2
@@ -571,8 +571,8 @@ func printTables(cases []benchCase, byEngine map[string]map[string]stats, engine
 				"case", a+" p50", b+" p50", "p50 x", a+" p99", b+" p99", "p99 x", b+" allocs",
 			)
 			for _, c := range rows {
-				if c.zenithOnly {
-					sb := byEngine["zenith"][c.name]
+				if c.ghalaOnly {
+					sb := byEngine["ghala"][c.name]
 					if sb.err != nil {
 						fmt.Printf("%-26s ERROR: %v\n", c.name, sb.err)
 						continue
@@ -603,7 +603,7 @@ func printTables(cases []benchCase, byEngine map[string]map[string]stats, engine
 				"case", "p50", "p95", "p99", "mean", "allocs/op", "B/op",
 			)
 			for _, c := range rows {
-				if c.zenithOnly && e != "zenith" {
+				if c.ghalaOnly && e != "ghala" {
 					continue
 				}
 				s := byEngine[e][c.name]
@@ -633,7 +633,7 @@ func kindTitle(k kind) string {
 	}
 }
 
-// printPlans runs each read case's plan query and prints the result. On zenith
+// printPlans runs each read case's plan query and prints the result. On ghala
 // this is `explain analyze`, which executes the pipeline and reports per-operator
 // actual rows and wall time; on sqlite it is `EXPLAIN QUERY PLAN`.
 func printPlans(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, engines []string) {
@@ -643,7 +643,7 @@ func printPlans(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, 
 			continue
 		}
 		for _, e := range engines {
-			if c.zenithOnly && e != "zenith" {
+			if c.ghalaOnly && e != "ghala" {
 				continue
 			}
 			query, args := c.explain(e)
@@ -797,7 +797,7 @@ func buildReport(
 	}}
 	for _, c := range cases {
 		for _, e := range engines {
-			if c.zenithOnly && e != "zenith" {
+			if c.ghalaOnly && e != "ghala" {
 				continue
 			}
 			s := byEngine[e][c.name]

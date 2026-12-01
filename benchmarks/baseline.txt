@@ -1,8 +1,8 @@
 PASS
-ok  	github.com/dgathogo/zenithdb	0.167s
+ok  	ghala.dev	0.167s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/buffer
+pkg: ghala.dev/internal/buffer
 cpu: Apple M4
 BenchmarkPool_FetchHit-10             	 2646795	        18.98 ns/op	       0 B/op	       0 allocs/op
 BenchmarkPool_FetchHit-10             	 4178454	        14.08 ns/op	       0 B/op	       0 allocs/op
@@ -35,10 +35,10 @@ BenchmarkPool_FetchMissParallel-10    	   72883	       820.4 ns/op	     112 B/op
 BenchmarkPool_FetchMissParallel-10    	   73473	       822.3 ns/op	     112 B/op	       1 allocs/op
 BenchmarkPool_FetchMissParallel-10    	   71598	       825.7 ns/op	     112 B/op	       1 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/buffer	2.302s
+ok  	ghala.dev/internal/buffer	2.302s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/catalog
+pkg: ghala.dev/internal/catalog
 cpu: Apple M4
 BenchmarkCatalog_GetTableByName-10          	 2522427	        22.71 ns/op	      48 B/op	       2 allocs/op
 BenchmarkCatalog_GetTableByName-10          	 3584728	        16.21 ns/op	      48 B/op	       2 allocs/op
@@ -91,10 +91,10 @@ BenchmarkGetLeavesByTableID-10              	  864344	        73.35 ns/op	     4
 BenchmarkGetLeavesByTableID-10              	  732226	        72.88 ns/op	     452 B/op	       3 allocs/op
 BenchmarkGetLeavesByTableID-10              	  896914	        72.03 ns/op	     452 B/op	       3 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/catalog	3.231s
+ok  	ghala.dev/internal/catalog	3.231s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/composite
+pkg: ghala.dev/internal/composite
 cpu: Apple M4
 BenchmarkFlatten-10     	 1008441	        55.90 ns/op	      48 B/op	       1 allocs/op
 BenchmarkFlatten-10     	 1262878	        47.37 ns/op	      48 B/op	       1 allocs/op
@@ -112,14 +112,14 @@ BenchmarkToMap-10       	  209083	       313.9 ns/op	     688 B/op	       6 allo
 BenchmarkToMap-10       	  208592	       311.4 ns/op	     688 B/op	       6 allocs/op
 BenchmarkToMap-10       	  207860	       310.5 ns/op	     688 B/op	       6 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/composite	1.057s
+ok  	ghala.dev/internal/composite	1.057s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/csvread	0.183s
+ok  	ghala.dev/internal/csvread	0.183s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/driver	0.083s
+ok  	ghala.dev/internal/driver	0.083s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/encoding
+pkg: ghala.dev/internal/encoding
 cpu: Apple M4
 BenchmarkEncodeInt-10             	24448668	         2.307 ns/op	       0 B/op	       0 allocs/op
 BenchmarkEncodeInt-10             	33724442	         1.675 ns/op	       0 B/op	       0 allocs/op
@@ -217,10 +217,10 @@ BenchmarkDecodeRowWide-10         	  188866	       332.8 ns/op	     544 B/op	   
 BenchmarkDecodeRowWide-10         	  175245	       479.7 ns/op	     544 B/op	      34 allocs/op
 BenchmarkDecodeRowWide-10         	  166340	       342.2 ns/op	     544 B/op	      34 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/encoding	5.869s
+ok  	ghala.dev/internal/encoding	5.869s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/engine
+pkg: ghala.dev/internal/engine
 cpu: Apple M4
 BenchmarkEngine_QueryCacheHit-10           	   83412	       672.7 ns/op	     784 B/op	      15 allocs/op
 BenchmarkEngine_QueryCacheHit-10           	  101598	       528.6 ns/op	     784 B/op	      15 allocs/op
@@ -258,10 +258,10 @@ BenchmarkEngine_CheckpointLargeTable-10    	      16	   5246219 ns/op	  100176 B
 BenchmarkEngine_CheckpointLargeTable-10    	      10	   5104433 ns/op	  100088 B/op	      39 allocs/op
 BenchmarkEngine_CheckpointLargeTable-10    	       5	  11890458 ns/op	  100088 B/op	      39 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/engine	3.885s
+ok  	ghala.dev/internal/engine	3.885s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/exec
+pkg: ghala.dev/internal/exec
 cpu: Apple M4
 BenchmarkBuildPlanJoin-10                  	   35714	      1612 ns/op	    3224 B/op	      35 allocs/op
 BenchmarkBuildPlanJoin-10                  	   45535	      1262 ns/op	    3224 B/op	      35 allocs/op
@@ -484,10 +484,10 @@ BenchmarkScanBatchDrain-10                           	       2	  33136646 ns/op	
 BenchmarkScanBatchDrain-10                           	       2	  32542354 ns/op	38761312 B/op	 2385886 allocs/op
 BenchmarkScanBatchDrain-10                           	       2	  32520896 ns/op	38761320 B/op	 2385886 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/exec	16.624s
+ok  	ghala.dev/internal/exec	16.624s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/index
+pkg: ghala.dev/internal/index
 cpu: Apple M4
 BenchmarkBTreePage_LeafInsertBatch-10    	   15370	      3805 ns/op	       0 B/op	       0 allocs/op
 BenchmarkBTreePage_LeafInsertBatch-10    	   16606	      3614 ns/op	       0 B/op	       0 allocs/op
@@ -545,12 +545,12 @@ BenchmarkIndexTree_LoadTree-10           	    1126	     52955 ns/op	  418861 B/o
 BenchmarkIndexTree_LoadTree-10           	    1152	     52527 ns/op	  418860 B/op	     178 allocs/op
 BenchmarkIndexTree_LoadTree-10           	    1138	     52610 ns/op	  418861 B/op	     178 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/index	3.578s
+ok  	ghala.dev/internal/index	3.578s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/informationschema	0.064s
+ok  	ghala.dev/internal/informationschema	0.064s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/jsonb
+pkg: ghala.dev/internal/jsonb
 cpu: Apple M4
 BenchmarkEncode-10      	   65936	       760.6 ns/op	    1352 B/op	      19 allocs/op
 BenchmarkEncode-10      	   89808	       671.9 ns/op	    1352 B/op	      19 allocs/op
@@ -573,10 +573,10 @@ BenchmarkGetIndex-10    	26769282	         2.239 ns/op	       0 B/op	       0 al
 BenchmarkGetIndex-10    	26900304	         2.237 ns/op	       0 B/op	       0 allocs/op
 BenchmarkGetIndex-10    	26799172	         2.239 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/jsonb	1.266s
+ok  	ghala.dev/internal/jsonb	1.266s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/page
+pkg: ghala.dev/internal/page
 cpu: Apple M4
 BenchmarkRowID_Encode-10               	26944094	         1.859 ns/op	       0 B/op	       0 allocs/op
 BenchmarkRowID_Encode-10               	37496085	         1.593 ns/op	       0 B/op	       0 allocs/op
@@ -614,16 +614,16 @@ BenchmarkSlottedPage_Compact-10        	  185478	       339.8 ns/op	       0 B/o
 BenchmarkSlottedPage_Compact-10        	  177838	       342.0 ns/op	       0 B/op	       0 allocs/op
 BenchmarkSlottedPage_Compact-10        	  174392	       347.6 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/page	2.203s
+ok  	ghala.dev/internal/page	2.203s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql	0.078s
+ok  	ghala.dev/internal/prql	0.078s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/ast	0.051s
+ok  	ghala.dev/internal/prql/ast	0.051s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/ir	0.042s
+ok  	ghala.dev/internal/prql/ir	0.042s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/prql/lexer
+pkg: ghala.dev/internal/prql/lexer
 cpu: Apple M4
 BenchmarkLexerPipeline-10          	   83637	       604.0 ns/op	       0 B/op	       0 allocs/op
 BenchmarkLexerPipeline-10          	  117592	       491.0 ns/op	       0 B/op	       0 allocs/op
@@ -651,10 +651,10 @@ BenchmarkTokenizeInto-10           	  125084	       486.0 ns/op	       0 B/op	  
 BenchmarkTokenizeInto-10           	  123434	       488.7 ns/op	       0 B/op	       0 allocs/op
 BenchmarkTokenizeInto-10           	  124545	       485.2 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/lexer	1.541s
+ok  	ghala.dev/internal/prql/lexer	1.541s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/prql/parser
+pkg: ghala.dev/internal/prql/parser
 cpu: Apple M4
 BenchmarkParseCreateTable-10                	   60043	       911.0 ns/op	     896 B/op	      10 allocs/op
 BenchmarkParseCreateTable-10                	   68955	       863.8 ns/op	     896 B/op	      10 allocs/op
@@ -747,10 +747,10 @@ BenchmarkParsePipelineRangeFilter-10        	   78217	       770.7 ns/op	    121
 BenchmarkParsePipelineRangeFilter-10        	   77556	       772.4 ns/op	    1216 B/op	      27 allocs/op
 BenchmarkParsePipelineRangeFilter-10        	   79594	       771.8 ns/op	    1216 B/op	      27 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/parser	5.546s
+ok  	ghala.dev/internal/prql/parser	5.546s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/prql/sema
+pkg: ghala.dev/internal/prql/sema
 cpu: Apple M4
 BenchmarkResolvePipeline-10           	   67567	       797.3 ns/op	    1888 B/op	      37 allocs/op
 BenchmarkResolvePipeline-10           	   80941	       750.8 ns/op	    1888 B/op	      37 allocs/op
@@ -783,12 +783,12 @@ BenchmarkParseAndResolve-10           	   32068	      1891 ns/op	    3602 B/op	 
 BenchmarkParseAndResolve-10           	   31768	      1883 ns/op	    3601 B/op	      73 allocs/op
 BenchmarkParseAndResolve-10           	   32136	      1867 ns/op	    3602 B/op	      73 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/sema	1.898s
+ok  	ghala.dev/internal/prql/sema	1.898s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/prql/token	0.072s
+ok  	ghala.dev/internal/prql/token	0.072s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/stmt
+pkg: ghala.dev/internal/stmt
 cpu: Apple M4
 BenchmarkDMLInsert-10                  	   27418	      2101 ns/op	    3142 B/op	      38 allocs/op
 BenchmarkDMLInsert-10                  	   38473	      1493 ns/op	    3142 B/op	      38 allocs/op
@@ -811,14 +811,14 @@ BenchmarkDMLUpdate-10                  	   25299	      2382 ns/op	    4432 B/op	
 BenchmarkDMLUpdate-10                  	   25148	      2400 ns/op	    4432 B/op	      88 allocs/op
 BenchmarkDMLUpdate-10                  	   25029	      2403 ns/op	    4432 B/op	      88 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/stmt	1.444s
+ok  	ghala.dev/internal/stmt	1.444s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/storage	0.073s
+ok  	ghala.dev/internal/storage	0.073s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/storage/iotest	0.048s
+ok  	ghala.dev/internal/storage/iotest	0.048s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/table
+pkg: ghala.dev/internal/table
 cpu: Apple M4
 BenchmarkInsertRows/rows=1000-10                        	     692	     84565 ns/op	   1182519 rows/sec	   22707 B/op	     413 allocs/op
 BenchmarkInsertRows/rows=1000-10                        	     760	     81001 ns/op	   1234547 rows/sec	   23535 B/op	     413 allocs/op
@@ -916,12 +916,12 @@ BenchmarkWorkspaceOverlay_StagedCandidatesRebuild-10    	     253	    235143 ns/
 BenchmarkWorkspaceOverlay_StagedCandidatesRebuild-10    	     258	    234954 ns/op	  468021 B/op	    6034 allocs/op
 BenchmarkWorkspaceOverlay_StagedCandidatesRebuild-10    	     256	    235273 ns/op	  468020 B/op	    6034 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/table	31.531s
+ok  	ghala.dev/internal/table	31.531s
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/telemetry	0.068s
+ok  	ghala.dev/internal/telemetry	0.068s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/typemap
+pkg: ghala.dev/internal/typemap
 cpu: Apple M4
 BenchmarkToStorage-10                	28932505	         1.826 ns/op	       0 B/op	       0 allocs/op
 BenchmarkToStorage-10                	33413767	         1.770 ns/op	       0 B/op	       0 allocs/op
@@ -944,10 +944,10 @@ BenchmarkSchemaProvider_Schema-10    	  342962	       173.6 ns/op	     384 B/op	
 BenchmarkSchemaProvider_Schema-10    	  347616	       173.6 ns/op	     384 B/op	       3 allocs/op
 BenchmarkSchemaProvider_Schema-10    	  349845	       174.6 ns/op	     384 B/op	       3 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/typemap	1.239s
+ok  	ghala.dev/internal/typemap	1.239s
 goos: darwin
 goarch: arm64
-pkg: github.com/dgathogo/zenithdb/internal/wal
+pkg: ghala.dev/internal/wal
 cpu: Apple M4
 BenchmarkWALFrame_Encode-10                               	 1110768	        53.08 ns/op	       0 B/op	       0 allocs/op
 BenchmarkWALFrame_Encode-10                               	 1205893	        49.72 ns/op	       0 B/op	       0 allocs/op
@@ -1000,6 +1000,6 @@ BenchmarkCheckpointer_FullCheckpoint-10                   	       7	   8252054 n
 BenchmarkCheckpointer_FullCheckpoint-10                   	       7	   8212655 ns/op	    8411 B/op	       3 allocs/op
 BenchmarkCheckpointer_FullCheckpoint-10                   	       6	   8389285 ns/op	    8445 B/op	       3 allocs/op
 PASS
-ok  	github.com/dgathogo/zenithdb/internal/wal	3.057s
+ok  	ghala.dev/internal/wal	3.057s
 PASS
-ok  	github.com/dgathogo/zenithdb/scripts	0.123s
+ok  	ghala.dev/scripts	0.123s

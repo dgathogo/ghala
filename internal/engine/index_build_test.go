@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/wal"
 )
 
 // Contract tests for transactional index builds and key maintenance:
@@ -32,7 +32,7 @@ import (
 
 func TestIndexBuild_OverExistingRows(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "idxbuild.zdb")
+	dbPath := filepath.Join(dir, "idxbuild.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -108,7 +108,7 @@ func TestIndexBuild_OverExistingRows(t *testing.T) {
 
 func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "idxdup.zdb")
+	dbPath := filepath.Join(dir, "idxdup.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -149,7 +149,7 @@ func TestIndexBuild_DuplicateBuildFails(t *testing.T) {
 
 func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "idxmaint.zdb")
+	dbPath := filepath.Join(dir, "idxmaint.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -203,7 +203,7 @@ func TestIndexMaintenance_InsertAndUpdate(t *testing.T) {
 
 func TestIndexBuild_Transactional(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "idxtx.zdb")
+	dbPath := filepath.Join(dir, "idxtx.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -274,7 +274,7 @@ func TestIndexBuild_Transactional(t *testing.T) {
 func TestMultiPageChains_E2E(t *testing.T) {
 	withoutSync(t)
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "chains.zdb")
+	dbPath := filepath.Join(dir, "chains.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -446,7 +446,7 @@ func TestMultiPageChains_E2E(t *testing.T) {
 func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 	withoutSync(t)
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "overflow_frames.zdb")
+	dbPath := filepath.Join(dir, "overflow_frames.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -549,7 +549,7 @@ func TestInsertOverflow_FramesEveryMutatedPage(t *testing.T) {
 
 func TestDropIndex_RemovesEnforcement(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "idxdrop.zdb")
+	dbPath := filepath.Join(dir, "idxdrop.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

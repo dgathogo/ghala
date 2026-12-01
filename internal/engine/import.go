@@ -5,12 +5,12 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/csvread"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/csvread"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // executeImport creates a table from a CSV source and bulk-loads its rows. The

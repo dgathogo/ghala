@@ -23,7 +23,7 @@ func TestVarEncoding_VarcharRoundTrip(t *testing.T) {
 	}{
 		{"empty string", ""},
 		{"simple ascii", "hello world"},
-		{"utf8 multi-byte", "ZenithDB ⚡ 数据库 🚀"},
+		{"utf8 multi-byte", "Ghala ⚡ 数据库 🚀"},
 		{"whitespace only", "   \t\n   "},
 		{"long string", strings.Repeat("A", 1024)},
 		{"max uint16 length", strings.Repeat("x", math.MaxUint16)},

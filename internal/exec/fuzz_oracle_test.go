@@ -13,12 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/table"
 )
 
 // scanOnlyView wraps a physical *table.Table implementing strictly table.View
@@ -505,10 +505,10 @@ func TestQueryOracles_RandomizedSweep(t *testing.T) {
 	if testing.Short() {
 		runs = 30
 	}
-	if raw := os.Getenv("ZENITH_ORACLE_RUNS"); raw != "" {
+	if raw := os.Getenv("GHALA_ORACLE_RUNS"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
-			t.Fatalf("invalid ZENITH_ORACLE_RUNS=%q", raw)
+			t.Fatalf("invalid GHALA_ORACLE_RUNS=%q", raw)
 		}
 		runs = n
 	}

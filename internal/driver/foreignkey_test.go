@@ -12,9 +12,9 @@ import (
 // exercises catalog persistence and recovery.
 
 func TestForeignKeyCascadeEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fk.zdb")
+	dbPath := filepath.Join(t.TempDir(), "fk.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -50,7 +50,7 @@ create table playlist_items {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	db, err = sql.Open("zenith", dbPath)
+	db, err = sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -83,9 +83,9 @@ create table playlist_items {
 }
 
 func TestForeignKeyRestrictEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fk_restrict.zdb")
+	dbPath := filepath.Join(t.TempDir(), "fk_restrict.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

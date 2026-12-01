@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
 )
 
 // Contract tests covering the DDL executor's rejection branches:

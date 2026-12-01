@@ -3,7 +3,7 @@ package ast
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/token"
 )
 
 func TestASTCompositeExprNodes(t *testing.T) {

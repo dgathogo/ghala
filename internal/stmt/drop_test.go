@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
+	"ghala.dev/internal/catalog"
 )
 
 // Contract tests for dropping declared types through the DDL executor:

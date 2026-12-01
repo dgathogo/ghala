@@ -7,8 +7,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
 )
 
 // NestedLoopJoinOperator performs a nested-loop join. It supports INNER, LEFT,

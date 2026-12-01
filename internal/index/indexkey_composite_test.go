@@ -6,7 +6,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract tests for multi-column (composite) index key encoding:

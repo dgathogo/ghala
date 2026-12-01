@@ -1,4 +1,4 @@
-# ZenithDB Crash Recovery Matrix
+# Ghala Crash Recovery Matrix
 
 How each storage component behaves across the transaction lifecycle and a crash.
 Recovery is WAL **redo-only**: `wal.AnalyzeWAL` (Pass 1) collects the committed

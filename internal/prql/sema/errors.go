@@ -6,7 +6,7 @@ import "errors"
 // that raises it, so callers and tests can classify a failure with errors.Is
 // instead of matching message text.
 var (
-	// ErrUnimplemented indicates valid PRQL that ZenithDB cannot execute. The
+	// ErrUnimplemented indicates valid PRQL that Ghala cannot execute. The
 	// parser accepts the full grammar; sema is the backend gate that decides what
 	// the engine runs.
 	ErrUnimplemented = errors.New("prql: not implemented")

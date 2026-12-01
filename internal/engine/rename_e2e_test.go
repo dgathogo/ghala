@@ -10,7 +10,7 @@ import (
 // new name resolves, the old name does not, and the rename survives reopen.
 func TestAlterRenameTable_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "rename.zdb")
+	dbPath := filepath.Join(t.TempDir(), "rename.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestAlterRenameTable_E2E(t *testing.T) {
 // rename survives reopen.
 func TestAlterRenameColumn_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "renamecol.zdb")
+	dbPath := filepath.Join(t.TempDir(), "renamecol.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {

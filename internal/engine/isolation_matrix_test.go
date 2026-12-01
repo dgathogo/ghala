@@ -16,7 +16,7 @@ import (
 
 func openIsolationDB(t *testing.T, timeout time.Duration) *Database {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "isolation.zdb")
+	dbPath := filepath.Join(t.TempDir(), "isolation.ghala")
 	db, err := GetOrCreateWithOptions(dbPath, Options{BusyTimeout: timeout})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -648,7 +648,7 @@ insert docs [ { id = 1, k = "seed", body = "initial" } ]
 		wwg.Go(func() {
 			for i := range 5 {
 				_ = db.runForcedCheckpoint()
-				if err := db.backupTo(filepath.Join(backupDir, fmt.Sprintf("snap-%d.zdb", i))); err != nil {
+				if err := db.backupTo(filepath.Join(backupDir, fmt.Sprintf("snap-%d.ghala", i))); err != nil {
 					recordErr(err)
 					return
 				}
@@ -679,7 +679,7 @@ insert docs [ { id = 1, k = "seed", body = "initial" } ]
 			t.Fatalf("VerifyIntegrity after concurrent stress: %v", err)
 		}
 
-		snap, err := Open(filepath.Join(backupDir, "snap-4.zdb"))
+		snap, err := Open(filepath.Join(backupDir, "snap-4.ghala"))
 		if err != nil {
 			t.Fatalf("open backup snapshot: %v", err)
 		}

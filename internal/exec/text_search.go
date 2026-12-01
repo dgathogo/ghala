@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/table"
 )
 
 // TextSearchOperator resolves a cross-column substring search: it matches a row

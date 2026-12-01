@@ -69,8 +69,8 @@ func generateStations(n int) []station {
 }
 
 // sqliteSchema is the Skiza catalog schema as SQLite DDL. It is the reference
-// the ZenithDB schema must match in shape (the FTS table and its triggers are
-// SQLite-only and are omitted from the ZenithDB schema).
+// the Ghala schema must match in shape (the FTS table and its triggers are
+// SQLite-only and are omitted from the Ghala schema).
 const sqliteSchema = `
 CREATE TABLE stations (
     stationuuid TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
@@ -124,8 +124,8 @@ CREATE TABLE bench_overflow (
 );
 `
 
-// zenithSchema is the same schema in PRQL DDL.
-const zenithSchema = `
+// ghalaSchema is the same schema in PRQL DDL.
+const ghalaSchema = `
 create table stations {
   stationuuid = text primary_key,
   name = text not_null,

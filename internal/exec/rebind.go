@@ -1,7 +1,7 @@
 package exec
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // IsRebindable reports whether op can have new parameter values rebound in

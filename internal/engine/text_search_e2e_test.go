@@ -12,7 +12,7 @@ import (
 // evaluates correctly when the planner does not push it.
 func TestTextSearch_E2E(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "textsearch.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "textsearch.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestTextSearch_E2E(t *testing.T) {
 // cross-column text search.
 func TestTextSearch_DisjunctionCollapse_E2E(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "orcollapse.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "orcollapse.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestTextSearch_DisjunctionCollapse_E2E(t *testing.T) {
 // writes through text.search (the workspace overlay proposes them).
 func TestTextSearch_TransactionOverlay(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "txsearch.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "txsearch.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

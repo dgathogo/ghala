@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/token"
 )
 
 // ParsePipeline parses a PRQL pipeline query into a ast.PipelineStmt AST node.
@@ -111,7 +111,7 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 // line break before it ends the current pipeline rather than piping into it.
 // PRQL's rule is that a line break does not act as a pipe before a new
 // statement, which starts with `let` or `from`; the DDL/DML/admin keywords are
-// ZenithDB statement heads too.
+// Ghala statement heads too.
 func startsStatement(tok token.Token) bool {
 	if tok.Type == token.TokenKeyword {
 		switch tok.Literal {
@@ -163,7 +163,7 @@ func (p *Parser) skipSeparators() bool {
 }
 
 // skipPrqlHeader consumes a leading `prql target:…` header, which PRQL uses to
-// select a SQL dialect. ZenithDB has no dialect, so the header is accepted and
+// select a SQL dialect. Ghala has no dialect, so the header is accepted and
 // ignored. It must appear at the start of a statement and ends at the line break.
 func (p *Parser) skipPrqlHeader() {
 	if p.cur().Type != token.TokenIdentifier || p.cur().Literal != "prql" {

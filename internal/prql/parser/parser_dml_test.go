@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 // Tests Extended DML: insert, pipeline update, pipeline delete
@@ -513,14 +513,14 @@ func TestParseAdminStatements(t *testing.T) {
 		},
 		{
 			name:  "backup to",
-			input: `backup to "snapshots/backup.zdb"`,
+			input: `backup to "snapshots/backup.ghala"`,
 			validate: func(t *testing.T, stmt ast.Statement) {
 				bk, ok := stmt.(*ast.BackupStmt)
 				if !ok {
 					t.Fatalf("expected *ast.BackupStmt, got %T", stmt)
 				}
-				if bk.Path != "snapshots/backup.zdb" {
-					t.Errorf("expected path 'snapshots/backup.zdb', got %q", bk.Path)
+				if bk.Path != "snapshots/backup.ghala" {
+					t.Errorf("expected path 'snapshots/backup.ghala', got %q", bk.Path)
 				}
 			},
 		},

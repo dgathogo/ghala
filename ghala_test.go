@@ -1,4 +1,4 @@
-package zenith
+package ghala
 
 import (
 	"errors"
@@ -7,11 +7,11 @@ import (
 )
 
 type userAccount struct {
-	ID    int64  `zenithdb:"id"`
-	Email string `zenithdb:"email"`
+	ID    int64  `ghala:"id"`
+	Email string `ghala:"email"`
 }
 
-func TestZenith_RootOpenAndScan(t *testing.T) {
+func TestGhala_RootOpenAndScan(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "root_test.db")
 
@@ -60,7 +60,7 @@ func TestZenith_RootOpenAndScan(t *testing.T) {
 	}
 }
 
-func TestZenith_SentinelErrors(t *testing.T) {
+func TestGhala_SentinelErrors(t *testing.T) {
 	if ErrConstraintViolation == nil {
 		t.Error("expected non-nil ErrConstraintViolation")
 	}
@@ -87,8 +87,8 @@ func TestZenith_SentinelErrors(t *testing.T) {
 	}
 }
 
-func TestZenith_VerifyFile(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "verify_file.zdb")
+func TestGhala_VerifyFile(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "verify_file.ghala")
 	db, err := Open(dbPath + "?buffer_pool_frames=64&max_buffer_pool_frames=128")
 	if err != nil {
 		t.Fatalf("Open: %v", err)

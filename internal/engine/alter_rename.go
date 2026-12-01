@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
 )
 
 // executeAlterRenameTable renames a table: it updates the catalog (the table

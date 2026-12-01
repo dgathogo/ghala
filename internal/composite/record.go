@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
 )
 
 // Record represents the internal canonical representation of a composite struct.

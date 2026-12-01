@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // AppendOperator concatenates two relations (UNION ALL): every row of the left

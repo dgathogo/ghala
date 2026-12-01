@@ -3,10 +3,10 @@ package informationschema
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/telemetry"
 )
 
 func scannerTestCatalog(t *testing.T) *catalog.Catalog {

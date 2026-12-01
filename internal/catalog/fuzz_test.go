@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // Fuzz targets for catalog metadata deserialization. Contracts:

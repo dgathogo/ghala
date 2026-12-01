@@ -5,9 +5,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // planCacheBound caps the number of distinct reusable plans so unbounded query

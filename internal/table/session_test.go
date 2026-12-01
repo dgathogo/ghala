@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/index"
+	"ghala.dev/internal/index"
 )
 
 // TestSessionSet_BindSharesOneSessionPerTable pins the sharing invariant: every

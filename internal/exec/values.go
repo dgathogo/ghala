@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // ValuesOperator yields a fixed set of rows from an inline relation literal

@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // Overflow storage for large rows. A row payload that does not fit in a heap

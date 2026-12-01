@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/storage/iotest"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/storage/iotest"
+	"ghala.dev/internal/wal"
 )
 
 // Contract: when a page write fails mid-replay, wal.Replay must return

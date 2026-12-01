@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // This file is the differential strategy guardrail (T0.1): every dispatchable

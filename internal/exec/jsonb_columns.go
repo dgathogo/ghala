@@ -1,9 +1,9 @@
 package exec
 
 import (
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // JSONBColumns reports which output columns of a plan carry binary JSONB

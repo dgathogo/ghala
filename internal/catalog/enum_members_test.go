@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 // Contract tests for explicit enum members in the catalog:

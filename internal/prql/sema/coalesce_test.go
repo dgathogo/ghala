@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/token"
 )
 
 // Contract: coalesce(a, b, …) lowers to a left-associative chain of the `??`

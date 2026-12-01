@@ -7,8 +7,8 @@ import (
 	stdIO "io"
 	"os"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // Recovery performs two-pass crash recovery over a WAL buffer.

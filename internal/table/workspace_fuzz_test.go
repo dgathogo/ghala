@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
 )
 
 // Model-based fuzz target for the staged workspace's merged read state and

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 type churnReport struct {
@@ -44,7 +44,7 @@ func runChurnSuite(ctx context.Context, cfg suiteConfig) error {
 	fmt.Printf("=== Steady-State Churn & Space/Write Amplification Suite ===\n")
 	fmt.Printf("engines=%v init_rows=%d churn_ops=%d\n", cfg.engines, initRows, ops)
 
-	dir, err := os.MkdirTemp("", "zenith-churn-")
+	dir, err := os.MkdirTemp("", "ghala-churn-")
 	if err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func runChurnSuite(ctx context.Context, cfg suiteConfig) error {
 	)
 	for _, r := range reps {
 		verifyStr := "-"
-		if r.engine == "zenith" {
+		if r.engine == "ghala" {
 			verifyStr = strconv.FormatBool(r.integrityClean)
 		}
 		fmt.Printf("%-8s %8d %9.2f %9.2f %8.2f %10.0f %10s %7.2fx %10s %10s %10s %7.1f %7.1f %s\n",
@@ -105,7 +105,7 @@ func runChurnEngine(
 	dir, eng string,
 	initRows, ops int,
 ) (churnReport, error) {
-	dbPath := filepath.Join(dir, eng+"_churn.zdb")
+	dbPath := filepath.Join(dir, eng+"_churn.ghala")
 	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return churnReport{}, err
@@ -230,8 +230,8 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 	}
 
 	var beforeFrames int64
-	if eng == "zenith" {
-		m, merr := readZenithTelemetry(ctx, db)
+	if eng == "ghala" {
+		m, merr := readGhalaTelemetry(ctx, db)
 		if merr != nil {
 			_ = db.Close()
 			return churnReport{}, merr
@@ -317,8 +317,8 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 	}
 
 	var walFrames int64
-	if eng == "zenith" {
-		m, merr := readZenithTelemetry(ctx, db)
+	if eng == "ghala" {
+		m, merr := readGhalaTelemetry(ctx, db)
 		if merr != nil {
 			_ = db.Close()
 			return churnReport{}, merr
@@ -393,8 +393,8 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 	}
 
 	verified := false
-	if eng == "zenith" {
-		if _, verr := zenith.VerifyFile(dbPath); verr != nil {
+	if eng == "ghala" {
+		if _, verr := ghala.VerifyFile(dbPath); verr != nil {
 			return churnReport{}, fmt.Errorf("post-churn VerifyFile failed: %w", verr)
 		}
 		verified = true

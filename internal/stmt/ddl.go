@@ -9,16 +9,16 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
+	"ghala.dev/internal/wal"
 )
 
 // DDLExecutor executes declarative DDL statements against the system catalog and WAL.

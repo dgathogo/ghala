@@ -1,7 +1,7 @@
 package driver
 
 import (
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 // Tx implements driver.Tx.

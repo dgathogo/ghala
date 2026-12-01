@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/wal"
 )
 
 // TestAlterDropColumn_E2E confirms an empty table can drop a column, the live
 // schema reflects it, and the change persists across reopen.
 func TestAlterDropColumn_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "drop.zdb")
+	dbPath := filepath.Join(t.TempDir(), "drop.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -59,7 +59,7 @@ func TestAlterDropColumn_E2E(t *testing.T) {
 // with rows rewrites every row, preserves the remaining values, and persists
 // across reopen.
 func TestAlterDropColumn_PopulatedTable(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "drop_populated.zdb")
+	dbPath := filepath.Join(t.TempDir(), "drop_populated.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -129,7 +129,7 @@ func assertDroppedRows(t *testing.T, ctx context.Context, db *Database) {
 // TestAlterDropColumn_KeepsSecondaryIndex confirms a secondary index on a
 // surviving column still resolves after the rewrite and across reopen.
 func TestAlterDropColumn_KeepsSecondaryIndex(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "drop_index.zdb")
+	dbPath := filepath.Join(t.TempDir(), "drop_index.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -173,7 +173,7 @@ func assertIndexedLookup(t *testing.T, ctx context.Context, db *Database) {
 // TestAlterDropColumn_CommitFailureReverts confirms a failed commit leaves the
 // rows and the catalog unchanged, and the engine remains usable.
 func TestAlterDropColumn_CommitFailureReverts(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "drop_commit_fail.zdb")
+	dbPath := filepath.Join(t.TempDir(), "drop_commit_fail.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -215,7 +215,7 @@ func TestAlterDropColumn_CommitFailureReverts(t *testing.T) {
 
 // TestAlterDropColumn_Rejects confirms a key column is refused.
 func TestAlterDropColumn_Rejects(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "drop_reject.zdb")
+	dbPath := filepath.Join(t.TempDir(), "drop_reject.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {

@@ -19,7 +19,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 // recordingObserver counts observer callbacks. The pool invokes the observer

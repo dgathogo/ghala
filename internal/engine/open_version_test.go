@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // Contract: a database file written by an incompatible build (older physical
@@ -33,7 +33,7 @@ func writeVersionedFile(t *testing.T, path string, version uint16) {
 
 func TestOpen_RefusesForeignFileVersion(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "old.zdb")
+	dbPath := filepath.Join(tmpDir, "old.ghala")
 	writeVersionedFile(t, dbPath, 2) // previous release's layout
 
 	db, err := Open(dbPath)
@@ -73,7 +73,7 @@ func TestOpen_RefusesForeignFileVersion(t *testing.T) {
 		t.Errorf("second open err = %v, want storage.ErrInvalidVersion", err2)
 	}
 
-	healthyPath := filepath.Join(tmpDir, "healthy.zdb")
+	healthyPath := filepath.Join(tmpDir, "healthy.ghala")
 	hdb, err3 := Open(healthyPath)
 	if err3 != nil {
 		t.Fatalf("open healthy database after refusal: %v", err3)
@@ -85,7 +85,7 @@ func TestOpen_RefusesForeignFileVersion(t *testing.T) {
 
 func TestOpen_AcceptsCurrentFileVersion(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "current.zdb")
+	dbPath := filepath.Join(tmpDir, "current.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {

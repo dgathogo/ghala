@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 // Config represents parsed database configuration options from a DSN.
@@ -31,7 +31,7 @@ type Config struct {
 }
 
 // ErrUnsupportedDSNOption is returned when a DSN carries an unknown or
-// malformed query option. A ZenithDB DSN is a filesystem path or ":memory:",
+// malformed query option. A Ghala DSN is a filesystem path or ":memory:",
 // optionally with busy_timeout, durability, buffer_pool_frames, or
 // max_buffer_pool_frames; anything else is rejected rather than silently
 // ignored.

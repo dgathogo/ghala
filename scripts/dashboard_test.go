@@ -23,7 +23,7 @@ func TestRenderDashboardSmoke(t *testing.T) {
 		"alloc-space.txt":     "1.50MB 100% 100% 1.50MB 100% Foo",
 		"alloc-count.txt":     "1000 100% 100% 1000 100% Foo",
 		"escape-analysis.txt": "foo.go:10:2: x does not escape",
-		"tests.txt":           "ok  github.com/dgathogo/zenithdb/internal/catalog  0.512s",
+		"tests.txt":           "ok  ghala.dev/internal/catalog  0.512s",
 	}
 	for name, content := range reports {
 		writeTestFile(t, filepath.Join(dir, name), content)

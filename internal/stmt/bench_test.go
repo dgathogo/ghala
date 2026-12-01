@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 func BenchmarkDMLInsert(b *testing.B) {

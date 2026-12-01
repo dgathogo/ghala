@@ -13,7 +13,7 @@ import (
 // rejected with ErrDatabaseLocked while the first handle is open, and that the
 // lock is released once the first handle is closed.
 func TestFileManager_ExclusiveLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "locked.zdb")
+	path := filepath.Join(t.TempDir(), "locked.ghala")
 
 	first, err := OpenFileManager(path, os.O_CREATE|os.O_RDWR)
 	if err != nil {

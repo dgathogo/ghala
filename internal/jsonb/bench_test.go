@@ -4,7 +4,7 @@ import "testing"
 
 func BenchmarkEncode(b *testing.B) {
 	raw := []byte(
-		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
+		`{"id": 42, "name": "Ghala", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
 	)
 
 	b.ReportAllocs()
@@ -18,7 +18,7 @@ func BenchmarkEncode(b *testing.B) {
 
 func BenchmarkToJSON(b *testing.B) {
 	raw := []byte(
-		`{"id": 42, "name": "ZenithDB", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
+		`{"id": 42, "name": "Ghala", "active": true, "tags": ["db", "storage", "sql"], "meta": {"v": 1}}`,
 	)
 	bin, err := Encode(raw)
 	if err != nil {
@@ -36,7 +36,7 @@ func BenchmarkToJSON(b *testing.B) {
 
 func BenchmarkGet(b *testing.B) {
 	raw := []byte(
-		`{"active": true, "id": 42, "meta": {"v": 1}, "name": "ZenithDB", "tags": ["db", "storage", "sql"]}`,
+		`{"active": true, "id": 42, "meta": {"v": 1}, "name": "Ghala", "tags": ["db", "storage", "sql"]}`,
 	)
 	bin, err := Encode(raw)
 	if err != nil {

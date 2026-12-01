@@ -10,9 +10,9 @@ import (
 // column, new inserts see it, and the change survives a reopen.
 
 func TestAlterTableAddColumnEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "alter.zdb")
+	dbPath := filepath.Join(t.TempDir(), "alter.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestAlterTableAddColumnEndToEnd(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	db, err = sql.Open("zenith", dbPath)
+	db, err = sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -83,9 +83,9 @@ func TestAlterTableAddColumnEndToEnd(t *testing.T) {
 }
 
 func TestAlterTableAddColumnDefaultAndNotNull(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "alter_default.zdb")
+	dbPath := filepath.Join(t.TempDir(), "alter_default.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

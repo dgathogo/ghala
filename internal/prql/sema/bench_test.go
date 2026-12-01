@@ -3,7 +3,7 @@ package sema
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"ghala.dev/internal/prql/parser"
 )
 
 // benchResolve parses input once and benchmarks resolving it against the fake

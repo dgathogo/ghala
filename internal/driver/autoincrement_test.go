@@ -11,7 +11,7 @@ import (
 // assigns sequential identity values. It guards the O(N²) regression where the
 // next value was found by rescanning the table once per row.
 func TestAutoIncrementBulk(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestAutoIncrementBulk(t *testing.T) {
 // TestAutoIncrementExplicitAdvances pins that an explicit identity value
 // advances the counter, so a later generated value does not collide.
 func TestAutoIncrementExplicitAdvances(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestAutoIncrementExplicitAdvances(t *testing.T) {
 // across transactions and is not lowered by a delete: identity values are never
 // reused (SQLite AUTOINCREMENT semantics).
 func TestAutoIncrementPersistsAcrossTransactions(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestAutoIncrementPersistsAcrossTransactions(t *testing.T) {
 // TestAutoIncrementNonFirstColumn pins that the counter works when the identity
 // column is not the first column, so the column index is a real parameter.
 func TestAutoIncrementNonFirstColumn(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestAutoIncrementNonFirstColumn(t *testing.T) {
 // leave the counter advanced: a batch that stages some rows and then fails must
 // restore the identity counter, so the next generated value is not skipped.
 func TestAutoIncrementRestoredOnRollback(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAutoIncrementRestoredOnRollback(t *testing.T) {
 // earlier in the same transaction advances the counter for a later generated
 // value.
 func TestAutoIncrementExplicitWithinTransaction(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "ai.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "ai.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

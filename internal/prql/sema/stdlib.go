@@ -18,7 +18,7 @@ const (
 // Func is a stdlib function known to the front-end. The registry records which
 // names are stdlib functions and what kind they are; whether the engine can
 // execute one is decided by the lowering switches, whose defaults report
-// unimplemented. Functions ZenithDB does not implement are registered too, so
+// unimplemented. Functions Ghala does not implement are registered too, so
 // they are rejected with a targeted "not implemented" error rather than
 // "unknown function".
 type Func struct {

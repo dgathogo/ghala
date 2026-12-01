@@ -6,11 +6,11 @@ import (
 	"io"
 	"maps"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 func (e *DMLExecutor) executeUpdate(ctx context.Context, stmt *prql.UpdateStmt, params ...any) (int64, error) {

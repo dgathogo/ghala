@@ -10,7 +10,7 @@ import (
 // openSavepointDB opens a fresh database with a two-column table.
 func openSavepointDB(t *testing.T) (*Database, context.Context) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "savepoint.zdb")
+	dbPath := filepath.Join(t.TempDir(), "savepoint.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {

@@ -3,8 +3,8 @@ package stmt
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/table"
 )
 
 func TestPKIndexSingleInt64BatchAndSingleRowTreeProbe(t *testing.T) {

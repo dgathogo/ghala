@@ -11,9 +11,9 @@ import (
 // one-column result instead of executing the pipeline.
 
 func TestExplainEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "explain.zdb")
+	dbPath := filepath.Join(t.TempDir(), "explain.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -56,9 +56,9 @@ func TestExplainEndToEnd(t *testing.T) {
 // End-to-end EXPLAIN ANALYZE: `explain analyze <pipeline>` executes the pipeline
 // and returns the plan annotated with per-operator actual rows and wall time.
 func TestExplainAnalyzeEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "explain-analyze.zdb")
+	dbPath := filepath.Join(t.TempDir(), "explain-analyze.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

@@ -3,8 +3,8 @@ package table
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
 )
 
 // TestInsertRows_CompositeIndexIndexesNullComponent pins the write path: a row

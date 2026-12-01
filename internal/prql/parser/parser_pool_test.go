@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
+	"ghala.dev/internal/prql/lexer"
 )
 
 // TestParseLexerErrorPropagates verifies a lexing failure surfaces from the

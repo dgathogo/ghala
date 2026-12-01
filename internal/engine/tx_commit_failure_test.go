@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/wal"
 )
 
 var errInjectedCommitFailure = errors.New("injected commit failure")

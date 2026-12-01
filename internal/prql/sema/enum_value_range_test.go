@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 // Contract: enum member values are hard-bounded to the 16-bit range the

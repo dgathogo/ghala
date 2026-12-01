@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 // countWALSyncs substitutes both storage sync barriers with counters that
@@ -70,7 +70,7 @@ func TestDurability_CommitBarrier(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dbPath := filepath.Join(t.TempDir(), "durability.zdb")
+			dbPath := filepath.Join(t.TempDir(), "durability.ghala")
 			full, data := countWALSyncs(t)
 
 			db, err := GetOrCreateWithOptions(dbPath, Options{Durability: tt.durability})
@@ -103,7 +103,7 @@ func TestDurability_CommitBarrier(t *testing.T) {
 // commit does not flush the WAL, but a checkpoint does, so the write-ahead
 // invariant holds before any page reaches the base file.
 func TestDurability_DeferredCheckpointSyncsWAL(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "deferred.zdb")
+	dbPath := filepath.Join(t.TempDir(), "deferred.ghala")
 	full, _ := countWALSyncs(t)
 
 	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityProcessCrash})
@@ -136,7 +136,7 @@ func TestDurability_DeferredCheckpointSyncsWAL(t *testing.T) {
 // TestDurability_DeferredSurvivesReopen verifies a deferred commit is durable
 // once a checkpoint has run: the row is present after a clean reopen.
 func TestDurability_DeferredSurvivesReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "deferred_reopen.zdb")
+	dbPath := filepath.Join(t.TempDir(), "deferred_reopen.ghala")
 
 	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityProcessCrash})
 	if err != nil {
@@ -186,7 +186,7 @@ func TestDurability_DDLBaseSync(t *testing.T) {
 		{name: "power-loss syncs wal and ddl base", durability: DurabilityPowerLoss, wantSyncs: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath := filepath.Join(t.TempDir(), "ddl_sync.zdb")
+			dbPath := filepath.Join(t.TempDir(), "ddl_sync.ghala")
 			var syncs atomic.Int64
 			origSync := storage.SyncFile
 			storage.SyncFile = func(f *os.File) error {

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Catalog manages schema metadata in memory with zero-GC overhead.

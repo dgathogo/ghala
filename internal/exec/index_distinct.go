@@ -4,9 +4,9 @@ import (
 	"context"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // IndexDistinctOperator computes `group {col} (take 1)` over a single non-null,

@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 // newTieProvider is a small table with duplicate scores for rank tests.

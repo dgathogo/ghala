@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // Row is a decoded row together with its stable physical identity. The RowID
@@ -205,7 +205,7 @@ type Cursor struct {
 // the lock and the current page's pin.
 func (t *Table) NewCursor() (*Cursor, error) {
 	if t.virtual {
-		return nil, errors.New("zenithdb: NewCursor requires a physical table")
+		return nil, errors.New("ghala: NewCursor requires a physical table")
 	}
 	return t.newCursorWithReadLock()
 }

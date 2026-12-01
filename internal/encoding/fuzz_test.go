@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/dgathogo/zenithdb/internal/jsonb"
+	"ghala.dev/internal/jsonb"
 )
 
 // Fuzz targets for JSONB and var-length codecs. Contracts:

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 func BenchmarkWALFrame_Encode(b *testing.B) {

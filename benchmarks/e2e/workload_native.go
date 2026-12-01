@@ -10,18 +10,18 @@ import (
 	"strconv"
 	"strings"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 type richGeoStruct struct {
-	Lat float64 `zenithdb:"lat"`
-	Lon float64 `zenithdb:"lon"`
+	Lat float64 `ghala:"lat"`
+	Lon float64 `ghala:"lon"`
 }
 
 type richRowStruct struct {
-	ID   int64         `zenithdb:"id"`
-	Tier any           `zenithdb:"tier"`
-	Loc  richGeoStruct `zenithdb:"loc"`
+	ID   int64         `ghala:"id"`
+	Tier any           `ghala:"tier"`
+	Loc  richGeoStruct `ghala:"loc"`
 }
 
 func nativeWorkload(stations []station) []benchCase {
@@ -35,7 +35,7 @@ func nativeWorkload(stations []station) []benchCase {
 		if csvPath != "" {
 			return nil
 		}
-		dir, err := os.MkdirTemp("", "zenith-e2e-csv-")
+		dir, err := os.MkdirTemp("", "ghala-e2e-csv-")
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ create table bench_ddl_pop {
 			},
 		},
 		{
-			name: "scan_struct_composite_enum", kind: kFeature, zenithOnly: true,
+			name: "scan_struct_composite_enum", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedRichTypes(ctx, db)
 			},
@@ -234,7 +234,7 @@ create table bench_ddl_pop {
 				defer func() { _ = rows.Close() }()
 				var dst richRowStruct
 				for rows.Next() {
-					if err := zenith.ScanStruct(rows, &dst); err != nil {
+					if err := ghala.ScanStruct(rows, &dst); err != nil {
 						return err
 					}
 				}
@@ -242,7 +242,7 @@ create table bench_ddl_pop {
 			},
 		},
 		{
-			name: "scan_flat_composite_enum", kind: kFeature, zenithOnly: true,
+			name: "scan_flat_composite_enum", kind: kFeature, ghalaOnly: true,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedRichTypes(ctx, db)
 			},
@@ -281,7 +281,7 @@ create table bench_ddl_pop {
 			},
 		},
 		{
-			name: "ddl_create_fts_populated", kind: kFeature, zenithOnly: true,
+			name: "ddl_create_fts_populated", kind: kFeature, ghalaOnly: true,
 			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedPopulatedDDL(ctx, db, engine, "idx_ddl_pop_fts")
 			},
@@ -318,7 +318,7 @@ create table bench_ddl_pop {
 			},
 		},
 		{
-			name: "telemetry_query_overhead", kind: kFeature, zenithOnly: true,
+			name: "telemetry_query_overhead", kind: kFeature, ghalaOnly: true,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return drainQuery(ctx, db, engine, "",
 					`from information_schema.telemetry | select { metric_name, value }`)

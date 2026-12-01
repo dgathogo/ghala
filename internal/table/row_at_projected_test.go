@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // scanRowIDs returns the physical RowIDs of every live row, in scan order.

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/token"
 )
 
 // Tests pipelined queries: from, filter, select, derive, sort, take, join.

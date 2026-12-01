@@ -3,7 +3,7 @@ package storage
 import (
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // MemIO is a RAM-backed storage.IO used by :memory: databases. Pages live in a

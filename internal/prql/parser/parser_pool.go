@@ -3,8 +3,8 @@ package parser
 import (
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/prql/lexer"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/lexer"
+	"ghala.dev/internal/prql/token"
 )
 
 // tokenBufPool recycles token slices across parses. Parsing consumes the tokens

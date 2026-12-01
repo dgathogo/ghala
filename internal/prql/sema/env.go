@@ -1,8 +1,8 @@
 package sema
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // Env is a compilation environment: the `let` bindings visible to the

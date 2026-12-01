@@ -3,8 +3,8 @@ package exec
 import (
 	"slices"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
 )
 
 // compositeHasNull reports whether rec is null or contains any NULL leaf field.

@@ -13,7 +13,7 @@ import (
 // aggregate over the selected rows end to end.
 func TestWindowFrames_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "window_frames.zdb")
+	dbPath := filepath.Join(t.TempDir(), "window_frames.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -59,7 +59,7 @@ func equalInt64s(a, b []int64) bool {
 
 func TestWindow_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "window.zdb")
+	dbPath := filepath.Join(t.TempDir(), "window.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)

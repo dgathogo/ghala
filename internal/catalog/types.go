@@ -4,7 +4,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Fixed System Page IDs

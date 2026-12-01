@@ -8,7 +8,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 var (

@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/csvread"
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/csvread"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // csvSource is the parsed argument list of an import's `from_csv`/`from_text`

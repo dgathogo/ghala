@@ -15,7 +15,7 @@ import (
 
 func TestTextIndex_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "textidx.zdb")
+	dbPath := filepath.Join(t.TempDir(), "textidx.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -87,7 +87,7 @@ func TestTextIndex_E2E(t *testing.T) {
 // writes through the text index (the workspace overlay proposes them).
 func TestTextIndex_TransactionOverlay(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "tx.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "tx.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestTextIndex_TransactionOverlay(t *testing.T) {
 
 func TestTextIndex_RejectsInvalid(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "bad.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "bad.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestTextIndex_RejectsInvalid(t *testing.T) {
 // query on one column never matches a sibling column's text.
 func TestTextIndex_MultiColumn_E2E(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "multitext.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "multitext.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestTextIndex_MultiColumn_E2E(t *testing.T) {
 // a scan and returns the right rows.
 func TestTextIndex_ValuePredicateNotRoutedToTextIndex(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "valuepred.zdb"))
+	db, err := Open(filepath.Join(t.TempDir(), "valuepred.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

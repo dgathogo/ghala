@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // mustEncodeColumnRow encodes a logical column row, failing the test on error.

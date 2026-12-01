@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // Contract: the math.* scalar functions evaluate correctly, propagate NULL, and

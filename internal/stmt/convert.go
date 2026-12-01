@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/table"
 )
 
 // ValidateAndConvertValue strictly converts and validates an incoming value against the expected column metadata.

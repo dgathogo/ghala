@@ -12,7 +12,7 @@ import (
 // tuple, the index survives reopen, and a query over the table still resolves.
 
 func TestMultiColumnIndex_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "multicolumn.zdb")
+	dbPath := filepath.Join(t.TempDir(), "multicolumn.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

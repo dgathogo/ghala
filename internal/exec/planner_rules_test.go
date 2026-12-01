@@ -3,9 +3,9 @@ package exec
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/table"
 )
 
 func newMultiColumnProvider(t *testing.T) *MockTableProvider {

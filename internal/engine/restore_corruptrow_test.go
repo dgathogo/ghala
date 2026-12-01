@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // Contract: a row that fails decode during heap restore is skipped, not fatal —
@@ -15,7 +15,7 @@ import (
 
 func TestRestore_SkipsCorruptRowAndCountsError(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "corrupt_row.zdb")
+	dbPath := filepath.Join(dir, "corrupt_row.ghala")
 
 	// 1. Create a table (no rows) so the catalog knows its root page.
 	db, err := Open(dbPath)

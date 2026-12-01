@@ -1,10 +1,10 @@
 # Benchmarks
 
-ZenithDB's performance measurement lives here.
+Ghala's performance measurement lives here.
 
 | Path | What it is |
 |:---|:---|
-| [`e2e/`](e2e/README.md) | End-to-end suite: whole queries, writes, joins, windows, FTS, JSONB, concurrency, and storage lifecycle through `database/sql` against ZenithDB and SQLite. A separate Go module. |
+| [`e2e/`](e2e/README.md) | End-to-end suite: whole queries, writes, joins, windows, FTS, JSONB, concurrency, and storage lifecycle through `database/sql` against Ghala and SQLite. A separate Go module. |
 | [`data/`](data/README.md) | Checked-in results from `e2e/`, one file per machine. |
 | [`MICRO.md`](MICRO.md) | Inventory and attribution guide for the `internal/*` micro-benchmarks. |
 | `baseline.txt` | Committed `go test -bench` baseline for the micro-benchmarks. |

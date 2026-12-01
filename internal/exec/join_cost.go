@@ -3,7 +3,7 @@ package exec
 import (
 	"math"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // joinStrategy identifies a physical join strategy — the unit a cost comparison

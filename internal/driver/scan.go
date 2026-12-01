@@ -48,7 +48,7 @@ var scanScratchPool = sync.Pool{
 }
 
 // ScanStruct inspects the columns of the current row in sql.Rows and scans values
-// into matching struct fields by field name (case-insensitive) or `zenithdb:"..."` tag.
+// into matching struct fields by field name (case-insensitive) or `ghala:"..."` tag.
 // It natively supports nested struct fields matching dotted column paths (e.g. "location.city").
 //
 // Field resolution results are cached per (struct type, column list), so repeated
@@ -186,13 +186,13 @@ func resolveByIndexChain(root reflect.Value, chain []int) (reflect.Value, bool) 
 // findFieldIndexPath resolves a dotted column path to a field index chain using
 // reflection once; the result is safe to cache because struct layouts are static.
 func findFieldIndexPath(typ reflect.Type, colPath string) ([]int, bool) {
-	// 1. Direct tag match (e.g. tag `zenithdb:"location.street"`)
+	// 1. Direct tag match (e.g. tag `ghala:"location.street"`)
 	for i := range typ.NumField() {
 		sf := typ.Field(i)
 		if !sf.IsExported() {
 			continue
 		}
-		tag := sf.Tag.Get("zenithdb")
+		tag := sf.Tag.Get("ghala")
 		if tag == colPath || strings.EqualFold(tag, colPath) {
 			return []int{i}, true
 		}
@@ -228,7 +228,7 @@ func findFieldIndex(typ reflect.Type, name string) (int, bool) {
 		if !sf.IsExported() {
 			continue
 		}
-		tag := sf.Tag.Get("zenithdb")
+		tag := sf.Tag.Get("ghala")
 		if tag == name || sf.Name == name || strings.EqualFold(tag, name) || strings.EqualFold(sf.Name, name) {
 			return i, true
 		}

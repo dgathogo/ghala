@@ -13,7 +13,7 @@ import (
 
 func TestDriver_UUIDRoundTrip(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := sql.Open("zenith", filepath.Join(tmpDir, "uuid.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(tmpDir, "uuid.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestDriver_UUIDRoundTrip(t *testing.T) {
 // column must not overwrite the first.
 func TestDriver_UUIDTwoColumns(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := sql.Open("zenith", filepath.Join(tmpDir, "uuid2.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(tmpDir, "uuid2.ghala"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

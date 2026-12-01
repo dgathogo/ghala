@@ -1,6 +1,6 @@
 package table
 
-import "github.com/dgathogo/zenithdb/internal/page"
+import "ghala.dev/internal/page"
 
 // Batch is a reusable group of decoded rows handed between a producer and a
 // consumer in one call: RowIDs[i] is the physical identity of Rows[i]. Both

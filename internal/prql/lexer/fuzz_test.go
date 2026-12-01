@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/token"
 )
 
 // Fuzz targets for the PRQL lexer. Every target asserts one contract: the

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
 )
 
 // numericProvider is a two-integer table for late-binding arithmetic tests.

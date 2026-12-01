@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/table"
 )
 
 // Contract: a timestamp column accepts an encoding.TimestampTZ, a Go

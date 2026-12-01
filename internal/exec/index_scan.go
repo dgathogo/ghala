@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // IndexScanOperator retrieves tuples by index lookup on an indexed column. It

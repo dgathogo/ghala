@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 func TestBlobColumn_Durability(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "blob.zdb")
+	dbPath := filepath.Join(t.TempDir(), "blob.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestBlobColumn_Durability(t *testing.T) {
 }
 
 func TestCoalesceFunction_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "coalesce.zdb")
+	dbPath := filepath.Join(t.TempDir(), "coalesce.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -97,7 +97,7 @@ func TestCoalesceFunction_E2E(t *testing.T) {
 }
 
 func TestUserFunc_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "func.zdb")
+	dbPath := filepath.Join(t.TempDir(), "func.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -123,7 +123,7 @@ from nums | sort { id } | derive { w = (inc v) } | select { w }
 }
 
 func TestLetBinding_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "let.zdb")
+	dbPath := filepath.Join(t.TempDir(), "let.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -181,7 +181,7 @@ func letQueryIDs(t *testing.T, ctx context.Context, db *Database, query string) 
 
 func TestOverflow_E2E(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "overflow.zdb")
+	dbPath := filepath.Join(t.TempDir(), "overflow.ghala")
 
 	db, err := Open(dbPath)
 	if err != nil {

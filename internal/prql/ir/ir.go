@@ -6,7 +6,7 @@
 // on it without depending on each other.
 package ir
 
-import "github.com/dgathogo/zenithdb/internal/prql/token"
+import "ghala.dev/internal/prql/token"
 
 // Type is the front-end type of a value. It is deliberately small; the exec
 // boundary maps it to encoding.TypeID.

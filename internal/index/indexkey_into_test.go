@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for the buffer-appending encoder and lookup variants: each

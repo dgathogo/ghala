@@ -5,8 +5,8 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for transaction undo and heap maintenance:

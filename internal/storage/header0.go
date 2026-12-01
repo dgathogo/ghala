@@ -7,17 +7,17 @@ import (
 	"fmt"
 	"hash/crc32"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 const (
 	// Header0Size is the fixed size in bytes of the Page 0 root header.
 	Header0Size = 64
 
-	// MagicString is the 16-byte magic identifier for ZenithDB files.
-	MagicString = "ZENITHDB_SQL_GO_"
+	// MagicString is the 16-byte magic identifier for Ghala files.
+	MagicString = "GHALA_DB_FORMAT_"
 
-	// FileVersion is the current supported ZenithDB file version. It advances
+	// FileVersion is the current supported Ghala file version. It advances
 	// whenever the physical on-disk layout changes (row payload format, catalog
 	// page layout, index key layout) or the set of base types grows (an older
 	// build cannot interpret the new type's catalog entries), so files written by
@@ -35,7 +35,7 @@ const (
 )
 
 var (
-	// ErrInvalidMagic indicates the file does not start with ZENITHDB_SQL_GO_.
+	// ErrInvalidMagic indicates the file does not start with GHALA_DB_FORMAT_.
 	ErrInvalidMagic = errors.New("invalid page 0 magic bytes")
 
 	// ErrInvalidVersion indicates an unsupported database file version.
@@ -48,7 +48,7 @@ var (
 	ErrBufferTooSmall = errors.New("buffer size is smaller than header size")
 )
 
-// Header0 represents the 64-byte fixed Page 0 root header of a ZenithDB database file.
+// Header0 represents the 64-byte fixed Page 0 root header of a Ghala database file.
 type Header0 struct {
 	Magic          [16]byte // Bytes 0–15: Magic string (MagicString)
 	Version        uint16   // Bytes 16–17: File version (FileVersion)

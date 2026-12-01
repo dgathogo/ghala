@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 func checkContext(ctx context.Context) error {
@@ -79,12 +79,12 @@ func (c *Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 	if opts.ReadOnly {
-		return nil, errors.New("zenithdb: read-only transactions are not supported")
+		return nil, errors.New("ghala: read-only transactions are not supported")
 	}
 	switch sql.IsolationLevel(opts.Isolation) {
 	case sql.LevelDefault, sql.LevelSerializable:
 	default:
-		return nil, fmt.Errorf("zenithdb: unsupported isolation level %v", sql.IsolationLevel(opts.Isolation))
+		return nil, fmt.Errorf("ghala: unsupported isolation level %v", sql.IsolationLevel(opts.Isolation))
 	}
 	tx, err := c.session.BeginTx(ctx)
 	if err != nil {

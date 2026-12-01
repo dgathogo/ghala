@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/dgathogo/zenithdb/internal/encoding"
+import "ghala.dev/internal/encoding"
 
 // FieldID identifies a field within a composite type. IDs are 1-based,
 // assigned in declaration order at create time, and stable for the type's

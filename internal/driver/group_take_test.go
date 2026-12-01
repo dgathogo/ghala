@@ -10,9 +10,9 @@ import (
 // (`take 1`) and first-N-per-group. The output keeps the full input frame.
 
 func TestGroupTakeEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "group_take.zdb")
+	dbPath := filepath.Join(t.TempDir(), "group_take.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}

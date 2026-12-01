@@ -3,7 +3,7 @@ package engine
 import (
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/wal"
 )
 
 // commitGroup batches the WAL commit barrier across concurrent commits. A

@@ -4,7 +4,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // DistinctKeys counts the distinct keys in the leaf chain. Keys are stored

@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Contract: a date column works end-to-end. The date-only @ literal inserts
@@ -36,7 +36,7 @@ func dateSeed(t *testing.T, dbPath string) {
 }
 
 func TestDate_InsertAndFilter(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "date.zdb")
+	dbPath := filepath.Join(t.TempDir(), "date.ghala")
 	dateSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -66,7 +66,7 @@ func TestDate_InsertAndFilter(t *testing.T) {
 }
 
 func TestDate_RoundTripsAcrossReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "date_roundtrip.zdb")
+	dbPath := filepath.Join(t.TempDir(), "date_roundtrip.ghala")
 	dateSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -97,7 +97,7 @@ func TestDate_RoundTripsAcrossReopen(t *testing.T) {
 }
 
 func TestDate_IndexedEquality(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "date_index.zdb")
+	dbPath := filepath.Join(t.TempDir(), "date_index.ghala")
 	dateSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -123,7 +123,7 @@ func TestDate_IndexedEquality(t *testing.T) {
 // A date literal compares against a timestamp column as its midnight-UTC
 // instant: `filter at == @2026-09-15` matches the midnight rows only.
 func TestDate_LiteralAgainstTimestampColumn(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "date_ts.zdb")
+	dbPath := filepath.Join(t.TempDir(), "date_ts.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)

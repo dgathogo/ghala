@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/jsonb"
+	"ghala.dev/internal/jsonb"
 )
 
 // TestJSONB_ColumnFormatRoundTrip pins the on-disk json column framing: a

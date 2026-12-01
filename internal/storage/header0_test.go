@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 func TestHeader0Constants(t *testing.T) {
@@ -17,7 +17,7 @@ func TestHeader0Constants(t *testing.T) {
 		t.Fatalf("expected Header0Size to be 64, got %d", Header0Size)
 	}
 
-	expectedMagic := "ZENITHDB_SQL_GO_"
+	expectedMagic := "GHALA_DB_FORMAT_"
 	if MagicString != expectedMagic {
 		t.Fatalf("expected MagicString to be %q, got %q", expectedMagic, MagicString)
 	}
@@ -63,8 +63,8 @@ func TestHeader0_EncodeDecode_RoundTrip(t *testing.T) {
 			name: "custom header with non-zero fields",
 			header: Header0{
 				Magic: [16]byte{
-					'Z', 'E', 'N', 'I', 'T', 'H', 'D', 'B',
-					'_', 'S', 'Q', 'L', '_', 'G', 'O', '_',
+					'G', 'H', 'A', 'L', 'A', '_', 'D', 'B',
+					'_', 'F', 'O', 'R', 'M', 'A', 'T', '_',
 				},
 				Version:        FileVersion,
 				PageSize:       page.PageSize,

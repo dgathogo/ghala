@@ -7,26 +7,26 @@ import (
 )
 
 type userWithPointerLoc struct {
-	ID       int64        `zenithdb:"id"`
-	Location *testAddress `zenithdb:"location"`
+	ID       int64        `ghala:"id"`
+	Location *testAddress `ghala:"location"`
 }
 
 type userWithNullField struct {
-	ID     int64          `zenithdb:"id"`
-	Street sql.NullString `zenithdb:"location.street"`
-	Zip    sql.NullInt64  `zenithdb:"location.zip"`
+	ID     int64          `ghala:"id"`
+	Street sql.NullString `ghala:"location.street"`
+	Zip    sql.NullInt64  `ghala:"location.zip"`
 }
 
 type userWithUnexported struct {
-	ID     int64  `zenithdb:"id"`
-	Street string `zenithdb:"location.street"`
+	ID     int64  `ghala:"id"`
+	Street string `ghala:"location.street"`
 	hidden string
 }
 
 func TestScanStruct_NullsPointersAndUnexported(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "scan_nulls.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "scan_nulls.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open db error: %v", err)
 	}

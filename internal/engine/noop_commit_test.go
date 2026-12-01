@@ -10,7 +10,7 @@ import (
 // upsert (the row encodes identically) frames no page, so the commit writes no
 // WAL frame and applies no barrier. A genuine change still writes frames.
 func TestNoOpUpsertWritesNoWALFrame(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "noop.zdb")
+	dbPath := filepath.Join(t.TempDir(), "noop.ghala")
 	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityPowerLoss})
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -50,7 +50,7 @@ func TestNoOpUpsertWritesNoWALFrame(t *testing.T) {
 // TestNoOpUpsertPreservesValue verifies the skipped no-op leaves the stored
 // value intact and readable.
 func TestNoOpUpsertPreservesValue(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "noop_read.zdb")
+	dbPath := filepath.Join(t.TempDir(), "noop_read.ghala")
 	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityProcessCrash})
 	if err != nil {
 		t.Fatalf("open: %v", err)

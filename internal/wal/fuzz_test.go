@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage/iotest"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage/iotest"
 )
 
 // Fuzz targets for WAL frame decoding and replay analysis. Contracts:

@@ -7,9 +7,9 @@ import (
 )
 
 func TestDriver_CaseExpression(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "case.zdb")
+	dbPath := filepath.Join(t.TempDir(), "case.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -60,9 +60,9 @@ sort { id }
 
 func TestDriver_CaseInsensitiveSort(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "collation.zdb")
+	dbPath := filepath.Join(tmpDir, "collation.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -108,9 +108,9 @@ func TestDriver_CaseInsensitiveSort(t *testing.T) {
 }
 
 func TestDriver_DateFunctions(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "datefunc.zdb")
+	dbPath := filepath.Join(t.TempDir(), "datefunc.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -167,9 +167,9 @@ select { s = date.to_text "%Y-%m-%d" m }
 }
 
 func TestDriver_MathFunctions(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "math.zdb")
+	dbPath := filepath.Join(t.TempDir(), "math.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -214,9 +214,9 @@ sort { id }
 
 func TestDriver_JSONParamAndScan(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "json_param.zdb")
+	dbPath := filepath.Join(tmpDir, "json_param.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

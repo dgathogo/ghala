@@ -3,9 +3,9 @@ package catalog
 import (
 	"maps"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/wal"
 )
 
 // LogPagesDDL routes catalog page mutations through the WAL. It is the

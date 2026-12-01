@@ -19,8 +19,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
 )
 
 func resolveDerivePipeline(t *testing.T, query string) *ir.Pipeline {

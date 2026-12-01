@@ -3,7 +3,7 @@ package parser
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 func TestParseSavepoint(t *testing.T) {

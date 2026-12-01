@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/table"
 )
 
 // hashJoinFixture builds a users/orders pair where order 9 has no matching user

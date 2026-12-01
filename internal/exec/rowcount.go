@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // RowCountOperator answers an ungrouped `count` of every row from the view's

@@ -89,13 +89,13 @@ func measureScalePoint(
 	eng string,
 	stations []station,
 ) ([]scaleMetric, error) {
-	dir, err := os.MkdirTemp("", "zenith-scale-")
+	dir, err := os.MkdirTemp("", "ghala-scale-")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	dbPath := filepath.Join(dir, eng+".zdb")
+	dbPath := filepath.Join(dir, eng+".ghala")
 	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return nil, err
@@ -264,7 +264,7 @@ func measureScalePoint(
 
 	// Recovery/reopen after close.
 	_ = db.Close()
-	snapPath := filepath.Join(dir, eng+"_reopen_src.zdb")
+	snapPath := filepath.Join(dir, eng+"_reopen_src.ghala")
 	if err := copyFileBytes(dbPath, snapPath); err != nil {
 		return nil, err
 	}
@@ -276,10 +276,10 @@ func measureScalePoint(
 			openHandle = nil
 		}
 		reopenSeq++
-		dst := filepath.Join(dir, fmt.Sprintf("%s_reopen_%d.zdb", eng, reopenSeq))
+		dst := filepath.Join(dir, fmt.Sprintf("%s_reopen_%d.ghala", eng, reopenSeq))
 		return copyFileBytes(snapPath, dst)
 	}, func(i int) error {
-		dst := filepath.Join(dir, fmt.Sprintf("%s_reopen_%d.zdb", eng, reopenSeq))
+		dst := filepath.Join(dir, fmt.Sprintf("%s_reopen_%d.ghala", eng, reopenSeq))
 		h, oerr := openEngineConfigured(ctx, eng, dst, cfg.durability, cfg.sqliteSync, 0, 0)
 		if oerr != nil {
 			return oerr

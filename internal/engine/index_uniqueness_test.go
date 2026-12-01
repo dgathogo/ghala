@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // lookupIndexMeta returns the metadata of the index named name, or ok=false.

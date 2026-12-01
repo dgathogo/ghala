@@ -1,8 +1,8 @@
 package stmt
 
 import (
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
 )
 
 // returning accumulates the rows a DML statement affects, projected through its

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/encoding"
 )
 
 // Tests the crash recovery matrix across transactions:
@@ -15,7 +15,7 @@ import (
 // 3. Torn WAL writes are truncated cleanly without crashing Open.
 func TestEngine_CrashRecoveryMatrix(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "crash_matrix.zdb")
+	dbPath := filepath.Join(dir, "crash_matrix.ghala")
 	walPath := dbPath + ".wal"
 
 	// 1. Committed Transaction: Create types, tables, and rows

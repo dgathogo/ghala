@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/token"
 )
 
 // inlineFunc resolves a call to a user-defined function by substituting its
@@ -303,7 +303,7 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		return s.resolveInterpolatedString(ex.Parts)
 
 	case *ast.SStringExpr:
-		// ZenithDB has no SQL surface, so an s-string cannot carry raw SQL the
+		// Ghala has no SQL surface, so an s-string cannot carry raw SQL the
 		// way PRQL's does. It lowers to the same interpolated-text value as an
 		// f-string, so `s"{name} is {id}"` still builds a string.
 		return s.resolveInterpolatedString(ex.Parts)

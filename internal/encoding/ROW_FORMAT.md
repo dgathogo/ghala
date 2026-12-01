@@ -1,10 +1,10 @@
-# ZenithDB Row Format Specification
+# Ghala Row Format Specification
 
 > **Status: alpha row format** (inline tag `0x03`, overflow slot tag `0x04`). Both the file format version and row format tags will reset to **Row Format v1** alongside the `v0.8.0` v1 format freeze ahead of `v1.0.0`.
 
 ## 1. Overview
 
-ZenithDB Row Format is a compact, schema-ordered, tag-free binary representation designed for 8KB heap slotted pages. It achieves zero allocations during encoding, predictable byte footprints, and constant-time field indexing.
+Ghala Row Format is a compact, schema-ordered, tag-free binary representation designed for 8KB heap slotted pages. It achieves zero allocations during encoding, predictable byte footprints, and constant-time field indexing.
 
 ## 2. Layout Structure
 

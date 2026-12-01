@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/storage/iotest"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/storage/iotest"
+	"ghala.dev/internal/wal"
 )
 
 // Contract: if WAL replay fails at open (e.g. storage write errors mid-replay),
@@ -19,7 +19,7 @@ import (
 
 func TestOpen_FailsLoudWhenWALReplayFails(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "replayfail.zdb")
+	dbPath := filepath.Join(dir, "replayfail.ghala")
 
 	// Build a database with committed DDL so the WAL file has frames to replay.
 	db, err := Open(dbPath)
@@ -60,7 +60,7 @@ func TestOpen_FailsLoudWhenWALReplayFails(t *testing.T) {
 // chain from the root and must find it.
 func TestOpen_TableCreatedEmptyReopens(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "emptytable.zdb")
+	dbPath := filepath.Join(dir, "emptytable.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

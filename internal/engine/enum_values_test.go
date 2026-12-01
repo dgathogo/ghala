@@ -46,7 +46,7 @@ func seedNonContiguousEnum(t *testing.T, dbPath string) {
 }
 
 func TestNonContiguousEnumSurvivesReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "enum_values.zdb")
+	dbPath := filepath.Join(t.TempDir(), "enum_values.ghala")
 	seedNonContiguousEnum(t, dbPath)
 
 	db2, err := Open(dbPath)

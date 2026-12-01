@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/wal"
 )
 
 // Contract tests for staged-write transactions:

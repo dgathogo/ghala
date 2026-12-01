@@ -8,9 +8,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/storage/iotest"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/storage/iotest"
 )
 
 func buildStampedPageFrameData(t *testing.T, tag string) []byte {

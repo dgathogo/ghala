@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // idsOf collects the first column (id) of each drained row, so assertions are

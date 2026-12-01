@@ -3,12 +3,12 @@ package exec
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/buffer"
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
+	"ghala.dev/internal/buffer"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
 )
 
 // newTestTable returns a pool-backed physical table rooted at page 1 with an

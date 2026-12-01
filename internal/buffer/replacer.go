@@ -1,4 +1,4 @@
-// Package buffer implements the ZenithDB buffer pool: a fixed set of in-memory
+// Package buffer implements the Ghala buffer pool: a fixed set of in-memory
 // frames caching page-sized blocks read from a storage.IO backend, with
 // clock-sweep eviction, pin counting, and dirty tracking.
 package buffer

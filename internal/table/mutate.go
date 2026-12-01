@@ -7,17 +7,17 @@ import (
 	"io"
 	"slices"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
-	"github.com/dgathogo/zenithdb/internal/jsonb"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/page"
 )
 
 // ErrConstraintViolation indicates a primary key or unique index constraint
 // collision detected at the storage boundary.
-var ErrConstraintViolation = errors.New("zenithdb: constraint violation")
+var ErrConstraintViolation = errors.New("ghala: constraint violation")
 
 // SerializeRow encodes a row's logical values into the physical payload stored
 // in the heap. Composite columns flatten into one leaf per declared field, in
@@ -243,13 +243,13 @@ func (t *Table) RewriteRows(dropIdx int) ([]page.ID, []RowUndo, error) {
 	defer t.WriteUnlock()
 
 	if t.virtual {
-		return nil, nil, errors.New("zenithdb: RewriteRows requires a physical table")
+		return nil, nil, errors.New("ghala: RewriteRows requires a physical table")
 	}
 	if t.pool == nil {
 		return nil, nil, ErrNoPool
 	}
 	if dropIdx < 0 || dropIdx >= len(t.columnMeta) {
-		return nil, nil, fmt.Errorf("zenithdb: column index %d out of range", dropIdx)
+		return nil, nil, fmt.Errorf("ghala: column index %d out of range", dropIdx)
 	}
 
 	newMeta := make([]ColumnMeta, 0, len(t.columnMeta)-1)

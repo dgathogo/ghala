@@ -3,7 +3,7 @@ package engine
 import (
 	"os"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 // Durability selects the guarantee a commit makes about a transaction before

@@ -1,9 +1,9 @@
-# ZenithDB
+# Ghala
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/dgathogo/zenithdb.svg)](https://pkg.go.dev/github.com/dgathogo/zenithdb)
+[![Go Reference](https://pkg.go.dev/badge/ghala.dev.svg)](https://pkg.go.dev/ghala.dev)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-ZenithDB is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and a Clock-eviction Buffer Pool Manager with Single-Writer Multi-Reader (SWMR) concurrency.
+Ghala is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and a Clock-eviction Buffer Pool Manager with Single-Writer Multi-Reader (SWMR) concurrency.
 
 > **Status: alpha.** Not yet recommended for production use — APIs and the on-disk format may change.
 
@@ -11,7 +11,7 @@ ZenithDB is a lightweight, zero-dependency, local-first embedded relational data
 
 ## Project Status
 
-**ZenithDB is alpha software.** It is under active development and is not yet
+**Ghala is alpha software.** It is under active development and is not yet
 recommended for production use. The API, the query-language surface, and the
 on-disk format may change between releases without a migration path.
 
@@ -63,14 +63,14 @@ pinned by tests.
 ### Requirements
 
 * **Go 1.27 or newer** (see [`go.mod`](go.mod)).
-* **`CGO_ENABLED=0`** — ZenithDB is pure Go and builds without cgo.
+* **`CGO_ENABLED=0`** — Ghala is pure Go and builds without cgo.
 * Any platform supported by the Go standard library; the engine performs its own
   page I/O and does not rely on OS-specific memory mapping.
 
 ### Installation
 
 ```bash
-go get github.com/dgathogo/zenithdb
+go get ghala.dev
 ```
 
 ### Connection String
@@ -79,7 +79,7 @@ The DSN is a filesystem path, or `:memory:` for a transient in-memory database:
 
 | DSN | Meaning |
 |:---|:---|
-| `./data.zdb` | Open or create a database file (created if absent). |
+| `./data.ghala` | Open or create a database file (created if absent). |
 | `:memory:` | Transient in-memory database; nothing is persisted. |
 
 Within a single process, multiple `sql.Open` calls for the same absolute path
@@ -89,7 +89,7 @@ Options are appended to the DSN as a query string (see
 [Configuration](#configuration)):
 
 ```
-./data.zdb?busy_timeout=2s&durability=power-loss
+./data.ghala?busy_timeout=2s&durability=power-loss
 ```
 
 ### Configuration
@@ -99,15 +99,15 @@ option is rejected at open rather than silently ignored.
 
 | Option | Values | Default | Meaning |
 |:---|:---|:---|:---|
-| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long a writer waits for the write gate before failing with `zenith.ErrDatabaseBusy`. |
+| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long a writer waits for the write gate before failing with `ghala.ErrDatabaseBusy`. |
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | How strongly a commit is persisted before it returns. |
 
 ```go
 // Defaults: fastest, durability deferred to the next checkpoint.
-db, _ := zenith.Open("./data.zdb")
+db, _ := ghala.Open("./data.ghala")
 
 // Survive power loss at the cost of an fsync per commit.
-db, _ := zenith.Open("./data.zdb?durability=power-loss&busy_timeout=2s")
+db, _ := ghala.Open("./data.ghala?durability=power-loss&busy_timeout=2s")
 ```
 
 #### Durability modes
@@ -131,8 +131,8 @@ consistent. This matches SQLite's `synchronous=NORMAL` in WAL mode. Choose
 
 ### Usage Example
 
-ZenithDB plugs directly into Go’s standard `database/sql` package. `zenith.Open`
-is a thin convenience wrapper around `sql.Open("zenith", dsn)`:
+Ghala plugs directly into Go’s standard `database/sql` package. `ghala.Open`
+is a thin convenience wrapper around `sql.Open("ghala", dsn)`:
 
 ```go
 package main
@@ -141,24 +141,24 @@ import (
 	"fmt"
 	"log"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 type Address struct {
-	Street string `zenithdb:"street"`
-	Zip    int64  `zenithdb:"zip"`
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
 }
 
 type User struct {
-	ID       int64   `zenithdb:"id"`
-	Name     string  `zenithdb:"name"`
-	Location Address `zenithdb:"location"`
+	ID       int64   `ghala:"id"`
+	Name     string  `ghala:"name"`
+	Location Address `ghala:"location"`
 }
 
 func main() {
-	// Open or create a ZenithDB database file.
-	// Equivalent to sql.Open("zenith", "./data.zdb").
-	db, err := zenith.Open("./data.zdb")
+	// Open or create a Ghala database file.
+	// Equivalent to sql.Open("ghala", "./data.ghala").
+	db, err := ghala.Open("./data.ghala")
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
 	}
@@ -209,8 +209,8 @@ func main() {
 
 	for rows.Next() {
 		var u User
-		// Automatically scan into flat or nested structs using zenithdb tags
-		if err := zenith.ScanStruct(rows, &u); err != nil {
+		// Automatically scan into flat or nested structs using ghala tags
+		if err := ghala.ScanStruct(rows, &u); err != nil {
 			log.Fatalf("scan failed: %v", err)
 		}
 		fmt.Printf("User: %d | Name: %s | Street: %s | Zip: %d\n", u.ID, u.Name, u.Location.Street, u.Location.Zip)
@@ -224,7 +224,7 @@ func main() {
 
 ## PRQL & Extended Language Surface
 
-ZenithDB uses **PRQL** for queries, paired with a declarative syntax for schema definitions (DDL) and mutations (DML).
+Ghala uses **PRQL** for queries, paired with a declarative syntax for schema definitions (DDL) and mutations (DML).
 
 ### Language Design Principles
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
@@ -313,7 +313,7 @@ from stations | filter id > 1
 
 ### Schema Introspection (`information_schema`)
 
-ZenithDB provides first-class schema introspection views queryable directly with PRQL:
+Ghala provides first-class schema introspection views queryable directly with PRQL:
 
 ```prql
 # 1. Inspect table schemas (logical columns remain intact, not prematurely decomposed)
@@ -504,7 +504,7 @@ of thousands of rows per second.
 ```prql
 checkpoint
 flush indexes
-backup to "snapshot.zdb"
+backup to "snapshot.ghala"
 begin
 commit
 rollback
@@ -529,7 +529,7 @@ explain from users | filter name == "Alice" | select { id }
 
 ## Observability & Diagnostics
 
-ZenithDB includes zero-dependency, local-only telemetry. No external requests or background reporting routines are ever executed. Live performance metrics, memory stats, and counters are introspected directly using PRQL:
+Ghala includes zero-dependency, local-only telemetry. No external requests or background reporting routines are ever executed. Live performance metrics, memory stats, and counters are introspected directly using PRQL:
 
 ```prql
 from information_schema.telemetry
@@ -541,7 +541,7 @@ select { metric_name, value, metric_type }
 
 ## Limitations & Caveats
 
-ZenithDB is a focused engine, not a full SQL database. Knowing what it does *not*
+Ghala is a focused engine, not a full SQL database. Knowing what it does *not*
 do is as important as knowing what it does.
 
 ### Query Language
@@ -571,7 +571,7 @@ features:
   script's compilation environment, usable by the statements that follow it, and
   `func` binds a user function whose calls are inlined at the call site.
   `module`, `import`, and `into` parse but are not executed.
-* **s-strings** — ZenithDB has no SQL surface, so `s"…"` cannot carry raw SQL;
+* **s-strings** — Ghala has no SQL surface, so `s"…"` cannot carry raw SQL;
   it lowers to the same interpolated-text value as an f-string.
 * **`alter table`** — `add <col> = <type>`, `drop column <col>`, `rename to
   <new>` (table), and `rename column <c> to <new>` are supported. An added column
@@ -654,34 +654,34 @@ share a group key and a join key, matching `==`.
 
 ## Errors & Sentinel Types
 
-ZenithDB exports standard sentinel errors for exact `errors.Is()` comparisons (available directly from `zenith`):
+Ghala exports standard sentinel errors for exact `errors.Is()` comparisons (available directly from `ghala`):
 
-* `zenith.ErrConstraintViolation`: Primary key or unique index constraint collision.
-* `zenith.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
-* `zenith.ErrTableNotFound`: Reference to an undefined table.
-* `zenith.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
-* `zenith.ErrTypeMismatch`: Incompatible data type in an expression, comparison, or assignment.
-* `zenith.ErrUnknownType`: Reference to an undeclared type or enum in a schema definition.
-* `zenith.ErrInvalidEnumLabel`: Assigning or comparing a string label not present in the declared enum.
-* `zenith.ErrTypeInUse`: Attempting to drop an enum or composite type that is still referenced by a table or composite field.
-* `zenith.ErrSchemaMismatch`: Row or file schema does not match the catalog layout.
-* `zenith.ErrCorruptedRow`: Row binary record payload failed validation or structural bounds.
-* `zenith.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
-* `zenith.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
-* `zenith.ErrDatabaseClosed`: Executing operations on a closed database instance.
-* `zenith.ErrDatabaseLocked`: Opening a database file that another process already holds open.
-* `zenith.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
-* `zenith.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
-* `zenith.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
-* `zenith.ErrDatabaseBusy`: A writer waited longer than `busy_timeout` for the write lock or exclusive gate.
-* `zenith.ErrRowsInvalidated`: A row stream was invalidated by its transaction ending or starting a new statement.
-* `zenith.ErrSavepointNotFound`: Rolling back or releasing an unknown savepoint.
-* `zenith.ErrSavepointExists`: Creating a duplicate savepoint name in the same transaction.
-* `zenith.ErrImportSource`: Invalid or unreadable CSV import source.
-* `zenith.ErrBackupUnsupported`: Online backup is not supported for this database (`:memory:`).
-* `zenith.ErrInvalidBackupPath`: Invalid backup destination path.
+* `ghala.ErrConstraintViolation`: Primary key or unique index constraint collision.
+* `ghala.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
+* `ghala.ErrTableNotFound`: Reference to an undefined table.
+* `ghala.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
+* `ghala.ErrTypeMismatch`: Incompatible data type in an expression, comparison, or assignment.
+* `ghala.ErrUnknownType`: Reference to an undeclared type or enum in a schema definition.
+* `ghala.ErrInvalidEnumLabel`: Assigning or comparing a string label not present in the declared enum.
+* `ghala.ErrTypeInUse`: Attempting to drop an enum or composite type that is still referenced by a table or composite field.
+* `ghala.ErrSchemaMismatch`: Row or file schema does not match the catalog layout.
+* `ghala.ErrCorruptedRow`: Row binary record payload failed validation or structural bounds.
+* `ghala.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
+* `ghala.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
+* `ghala.ErrDatabaseClosed`: Executing operations on a closed database instance.
+* `ghala.ErrDatabaseLocked`: Opening a database file that another process already holds open.
+* `ghala.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
+* `ghala.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
+* `ghala.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
+* `ghala.ErrDatabaseBusy`: A writer waited longer than `busy_timeout` for the write lock or exclusive gate.
+* `ghala.ErrRowsInvalidated`: A row stream was invalidated by its transaction ending or starting a new statement.
+* `ghala.ErrSavepointNotFound`: Rolling back or releasing an unknown savepoint.
+* `ghala.ErrSavepointExists`: Creating a duplicate savepoint name in the same transaction.
+* `ghala.ErrImportSource`: Invalid or unreadable CSV import source.
+* `ghala.ErrBackupUnsupported`: Online backup is not supported for this database (`:memory:`).
+* `ghala.ErrInvalidBackupPath`: Invalid backup destination path.
 
-For offline or embedded verification, `zenith.VerifyFile(path)` returns a `*zenith.IntegrityReport` validating headers, CRC32 checksums, B+Tree structure, heap/index bijection, overflow chains, foreign keys, and page ownership accounting.
+For offline or embedded verification, `ghala.VerifyFile(path)` returns a `*ghala.IntegrityReport` validating headers, CRC32 checksums, B+Tree structure, heap/index bijection, overflow chains, foreign keys, and page ownership accounting.
 
 ---
 
@@ -774,14 +774,14 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-ZenithDB is alpha: releases are `v0.x.y`, and the API and on-disk format may
+Ghala is alpha: releases are `v0.x.y`, and the API and on-disk format may
 change between them.
 
 ---
 
 ## Contributing
 
-ZenithDB is **not accepting external contributions right now**. The project is in
+Ghala is **not accepting external contributions right now**. The project is in
 early alpha and the API, query language, and on-disk format are still in flux, so
 the maintainer is keeping changes in-house while the design settles.
 

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
 )
 
 // FuzzRecordRoundTrip asserts the flatten/assemble property: a Record built

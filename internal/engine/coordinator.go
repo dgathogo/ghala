@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
 )
 
 // cachedPipeline couples a compiled pipeline with the catalog epoch it was

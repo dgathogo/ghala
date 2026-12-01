@@ -3,7 +3,7 @@ package exec
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // Contract tests for the leading-prefix key-covered probe (T2.4 ii): when the

@@ -10,7 +10,7 @@ import (
 // as a filter predicate and inside a derive.
 
 func TestTextFunctions_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "textfunc.zdb")
+	dbPath := filepath.Join(t.TempDir(), "textfunc.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -81,7 +81,7 @@ func TestTextFunctions_E2E(t *testing.T) {
 // Contract: a text.starts_with predicate resolves through a single-column text
 // index by a prefix range scan, and the index survives reopen.
 func TestTextPrefixIndex_E2E(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "textprefix.zdb")
+	dbPath := filepath.Join(t.TempDir(), "textprefix.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

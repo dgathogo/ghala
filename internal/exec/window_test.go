@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // Contract: whole-relation window assignments. Aggregates broadcast to every

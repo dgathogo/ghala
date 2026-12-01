@@ -10,14 +10,14 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
-	"github.com/dgathogo/zenithdb/internal/wal"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
+	"ghala.dev/internal/wal"
 )
 
 func TestEngine_FaultInjection_StorageAndWAL(t *testing.T) {
 	t.Run("header0_bit_flip_returns_checksum_mismatch", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "bad_h0.zdb")
+		dbPath := filepath.Join(t.TempDir(), "bad_h0.ghala")
 		db, err := Open(dbPath)
 		if err != nil {
 			t.Fatalf("Open 1: %v", err)
@@ -51,7 +51,7 @@ func TestEngine_FaultInjection_StorageAndWAL(t *testing.T) {
 	})
 
 	t.Run("user_heap_page_bit_flip_returns_checksum_mismatch", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "bad_heap.zdb")
+		dbPath := filepath.Join(t.TempDir(), "bad_heap.ghala")
 		db, err := Open(dbPath)
 		if err != nil {
 			t.Fatalf("Open 1: %v", err)
@@ -98,7 +98,7 @@ insert items [ { id = 1, name = "alpha" } ]
 	})
 
 	t.Run("wal_bit_flip_and_torn_tail_preserve_prior_overflow_index_fts_commits", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "wal_torn_tail.zdb")
+		dbPath := filepath.Join(t.TempDir(), "wal_torn_tail.ghala")
 		db, err := Open(dbPath)
 		if err != nil {
 			t.Fatalf("Open 1: %v", err)
@@ -144,7 +144,7 @@ create text index idx_docs_fts on docs { body }
 		}
 		_ = db.Close()
 
-		corruptPath := filepath.Join(t.TempDir(), "recover_corrupt_wal.zdb")
+		corruptPath := filepath.Join(t.TempDir(), "recover_corrupt_wal.ghala")
 		if err := os.WriteFile(corruptPath, dbBytes, 0o600); err != nil {
 			t.Fatalf("write corruptPath: %v", err)
 		}
@@ -179,7 +179,7 @@ create text index idx_docs_fts on docs { body }
 	})
 
 	t.Run("power_loss_sync_failure_and_pre_mark_commit_failure_leave_db_healthy", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "sync_fault.zdb")
+		dbPath := filepath.Join(t.TempDir(), "sync_fault.ghala")
 		db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityPowerLoss})
 		if err != nil {
 			t.Fatalf("Open: %v", err)

@@ -3,7 +3,7 @@ package parser
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 // Contract tests for s-strings, type expressions, and type annotations. These

@@ -3,11 +3,11 @@ package parser
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
+	"ghala.dev/internal/prql/ast"
 )
 
 // Contract tests for `type` / `enum` declarations. A bare `type` / `enum` is a
-// pure PRQL declaration; `create type` / `create enum` is the ZenithDB DDL verb
+// pure PRQL declaration; `create type` / `create enum` is the Ghala DDL verb
 // that persists to the catalog. The body follows PRQL: `{ … }` with `=`
 // separators, and enum members carry explicit integer values.
 

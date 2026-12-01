@@ -5,7 +5,7 @@ import (
 	"database/sql/driver"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // Session represents a connection session bound to a Database instance.

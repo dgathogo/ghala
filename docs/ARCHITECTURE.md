@@ -1,4 +1,4 @@
-# ZenithDB Architecture
+# Ghala Architecture
 
 > As-built architecture and invariants — the source of truth for design questions
 > and for the review/spec checks. Release priorities live in `ROADMAP.md`; on-disk
@@ -114,7 +114,7 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
 
 - Page size 8192; all I/O is whole pages at `offset = int64(pageID) * PageSize`.
 - **Page 0** (`internal/storage/header0.go`, 64 B, little-endian): magic 0–15
-  (`"ZENITHDB_SQL_GO_"`), version 16–17 (`storage.FileVersion`, currently 13),
+  (`"GHALA_DB_FORMAT_"`), version 16–17 (`storage.FileVersion`, currently 13),
   pageSize 18–19, CRC32-IEEE 20–23 (zeroed in calc), `TotalPageCount` 24–27,
   `CheckpointLSN` 28–35 (`uint64`), `NextUserPageID` 36–39, `FreeListHead` 40–43,
   reserved 44–63.

@@ -16,7 +16,7 @@ import (
 //   - the constraint survives reopen.
 
 func TestCheckConstraint_InsertRejects(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_insert.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_insert.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -40,7 +40,7 @@ func TestCheckConstraint_InsertRejects(t *testing.T) {
 }
 
 func TestCheckConstraint_UpdateRejects(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_update.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_update.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -64,7 +64,7 @@ func TestCheckConstraint_UpdateRejects(t *testing.T) {
 }
 
 func TestCheckConstraint_UpsertRejects(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_upsert.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_upsert.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -88,7 +88,7 @@ func TestCheckConstraint_UpsertRejects(t *testing.T) {
 }
 
 func TestCheckConstraint_NullPasses(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_null.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_null.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -106,7 +106,7 @@ func TestCheckConstraint_NullPasses(t *testing.T) {
 }
 
 func TestCheckConstraint_NotNullRejectsNull(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_notnull.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_notnull.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestCheckConstraint_NotNullRejectsNull(t *testing.T) {
 }
 
 func TestCheckConstraint_MultipleChecksAreAnded(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_multi.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_multi.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -158,7 +158,7 @@ func TestCheckConstraint_MultipleChecksAreAnded(t *testing.T) {
 }
 
 func TestCheckConstraint_ComplexBooleanLogic(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_bool.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_bool.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -213,7 +213,7 @@ func TestCheckConstraint_ComplexBooleanLogic(t *testing.T) {
 }
 
 func TestCheckConstraint_ReferencesOtherColumn(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_cross.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_cross.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -237,7 +237,7 @@ func TestCheckConstraint_ReferencesOtherColumn(t *testing.T) {
 }
 
 func TestCheckConstraint_AlterAdd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_alter.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_alter.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -265,7 +265,7 @@ func TestCheckConstraint_AlterAdd(t *testing.T) {
 }
 
 func TestCheckConstraint_DropReferencedColumnRejected(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_drop.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_drop.ghala")
 	ctx := context.Background()
 	db, err := Open(dbPath)
 	if err != nil {
@@ -291,7 +291,7 @@ func TestCheckConstraint_DropReferencedColumnRejected(t *testing.T) {
 }
 
 func TestCheckConstraint_SurvivesReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "check_reopen.zdb")
+	dbPath := filepath.Join(t.TempDir(), "check_reopen.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

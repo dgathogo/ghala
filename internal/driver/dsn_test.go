@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
-// Contract tests for the DSN parser. A ZenithDB DSN is a filesystem path or
+// Contract tests for the DSN parser. A Ghala DSN is a filesystem path or
 // ":memory:", optionally carrying the busy_timeout query option. Unknown query
 // options are rejected rather than silently ignored — a caller must never be
 // left believing an unsupported option took effect.
@@ -19,11 +19,11 @@ func TestParseDSN_PathAndMemory(t *testing.T) {
 		dsn      string
 		wantPath string
 	}{
-		{name: "absolute path", dsn: "/path/to/data.zdb", wantPath: "/path/to/data.zdb"},
-		{name: "relative path", dsn: "data.zdb", wantPath: "data.zdb"},
+		{name: "absolute path", dsn: "/path/to/data.ghala", wantPath: "/path/to/data.ghala"},
+		{name: "relative path", dsn: "data.ghala", wantPath: "data.ghala"},
 		{name: "memory", dsn: ":memory:", wantPath: ":memory:"},
-		{name: "surrounding whitespace trimmed", dsn: "  data.zdb  ", wantPath: "data.zdb"},
-		{name: "path containing spaces", dsn: "/tmp/my data.zdb", wantPath: "/tmp/my data.zdb"},
+		{name: "surrounding whitespace trimmed", dsn: "  data.ghala  ", wantPath: "data.ghala"},
+		{name: "path containing spaces", dsn: "/tmp/my data.ghala", wantPath: "/tmp/my data.ghala"},
 	}
 
 	for _, tt := range tests {
@@ -58,12 +58,12 @@ func TestParseDSN_RejectsQueryOptions(t *testing.T) {
 	// Every DSN with an unknown query option is rejected: silently ignoring
 	// one would mislead the caller.
 	dsns := []string{
-		"data.zdb?foo=bar",
-		"data.zdb?x=1&y=2",
-		"data.zdb?",
+		"data.ghala?foo=bar",
+		"data.ghala?x=1&y=2",
+		"data.ghala?",
 		":memory:?foo=1",
-		"data.zdb?busy_timeout=abc",
-		"data.zdb?busy_timeout=-1s",
+		"data.ghala?busy_timeout=abc",
+		"data.ghala?busy_timeout=-1s",
 	}
 
 	for _, dsn := range dsns {
@@ -85,11 +85,11 @@ func TestParseDSN_BusyTimeout(t *testing.T) {
 		dsn  string
 		want time.Duration
 	}{
-		{name: "duration with unit", dsn: "data.zdb?busy_timeout=100ms", want: 100 * time.Millisecond},
-		{name: "bare integer means milliseconds", dsn: "data.zdb?busy_timeout=250", want: 250 * time.Millisecond},
-		{name: "seconds", dsn: "data.zdb?busy_timeout=2s", want: 2 * time.Second},
+		{name: "duration with unit", dsn: "data.ghala?busy_timeout=100ms", want: 100 * time.Millisecond},
+		{name: "bare integer means milliseconds", dsn: "data.ghala?busy_timeout=250", want: 250 * time.Millisecond},
+		{name: "seconds", dsn: "data.ghala?busy_timeout=2s", want: 2 * time.Second},
 		{name: "memory dsn with option", dsn: ":memory:?busy_timeout=1s", want: 1 * time.Second},
-		{name: "path with spaces and option", dsn: "/tmp/my data.zdb?busy_timeout=1s", want: 1 * time.Second},
+		{name: "path with spaces and option", dsn: "/tmp/my data.ghala?busy_timeout=1s", want: 1 * time.Second},
 	}
 
 	for _, tt := range tests {
@@ -111,13 +111,13 @@ func TestParseDSN_Durability(t *testing.T) {
 		dsn  string
 		want engine.Durability
 	}{
-		{name: "process-crash", dsn: "data.zdb?durability=process-crash", want: engine.DurabilityProcessCrash},
-		{name: "os-crash", dsn: "data.zdb?durability=os-crash", want: engine.DurabilityOSCrash},
-		{name: "power-loss", dsn: "data.zdb?durability=power-loss", want: engine.DurabilityPowerLoss},
-		{name: "omitted means zero", dsn: "data.zdb", want: engine.DurabilityProcessCrash},
+		{name: "process-crash", dsn: "data.ghala?durability=process-crash", want: engine.DurabilityProcessCrash},
+		{name: "os-crash", dsn: "data.ghala?durability=os-crash", want: engine.DurabilityOSCrash},
+		{name: "power-loss", dsn: "data.ghala?durability=power-loss", want: engine.DurabilityPowerLoss},
+		{name: "omitted means zero", dsn: "data.ghala", want: engine.DurabilityProcessCrash},
 		{
 			name: "combined with busy_timeout",
-			dsn:  "data.zdb?busy_timeout=1s&durability=power-loss",
+			dsn:  "data.ghala?busy_timeout=1s&durability=power-loss",
 			want: engine.DurabilityPowerLoss,
 		},
 	}
@@ -135,13 +135,13 @@ func TestParseDSN_Durability(t *testing.T) {
 }
 
 func TestParseDSN_InvalidDurability(t *testing.T) {
-	if _, err := ParseDSN("data.zdb?durability=full"); !errors.Is(err, ErrUnsupportedDSNOption) {
+	if _, err := ParseDSN("data.ghala?durability=full"); !errors.Is(err, ErrUnsupportedDSNOption) {
 		t.Fatalf("invalid durability error = %v, want %v", err, ErrUnsupportedDSNOption)
 	}
 }
 
 func TestParseDSN_NoOptionMeansZero(t *testing.T) {
-	cfg, err := ParseDSN("data.zdb")
+	cfg, err := ParseDSN("data.ghala")
 	if err != nil {
 		t.Fatalf("ParseDSN: %v", err)
 	}
@@ -154,13 +154,13 @@ func TestParseDSN_NoOptionMeansZero(t *testing.T) {
 // rejection instead of opening a database under a mangled path.
 func TestDriverOpen_RejectsQueryOptions(t *testing.T) {
 	d := &Driver{}
-	if _, err := d.Open("data.zdb?foo=bar"); !errors.Is(err, ErrUnsupportedDSNOption) {
+	if _, err := d.Open("data.ghala?foo=bar"); !errors.Is(err, ErrUnsupportedDSNOption) {
 		t.Fatalf("Driver.Open error = %v, want ErrUnsupportedDSNOption", err)
 	}
 }
 
 func TestParseDSN_BufferPoolOptions(t *testing.T) {
-	cfg, err := ParseDSN("data.zdb?buffer_pool_frames=64&max_buffer_pool_frames=256")
+	cfg, err := ParseDSN("data.ghala?buffer_pool_frames=64&max_buffer_pool_frames=256")
 	if err != nil {
 		t.Fatalf("ParseDSN returned error: %v", err)
 	}
@@ -169,10 +169,10 @@ func TestParseDSN_BufferPoolOptions(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"data.zdb?buffer_pool_frames=0",
-		"data.zdb?buffer_pool_frames=-8",
-		"data.zdb?buffer_pool_frames=abc",
-		"data.zdb?max_buffer_pool_frames=0",
+		"data.ghala?buffer_pool_frames=0",
+		"data.ghala?buffer_pool_frames=-8",
+		"data.ghala?buffer_pool_frames=abc",
+		"data.ghala?max_buffer_pool_frames=0",
 	} {
 		if _, err := ParseDSN(bad); !errors.Is(err, ErrUnsupportedDSNOption) {
 			t.Fatalf("ParseDSN(%q) err = %v, want ErrUnsupportedDSNOption", bad, err)

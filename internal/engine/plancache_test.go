@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
+	"ghala.dev/internal/exec"
 )
 
 // fakeOp is a stand-in exec.Operator for exercising planCache directly.

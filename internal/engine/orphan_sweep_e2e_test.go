@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/page"
 )
 
 // Contract: a checkpoint must never reclaim a page a live table still
@@ -15,7 +15,7 @@ import (
 // orphans at reopen and then zeroed by the next checkpoint, losing their rows.
 func TestOrphanSweep_DoesNotZeroLiveChainPages(t *testing.T) {
 	withoutSync(t)
-	dbPath := filepath.Join(t.TempDir(), "orphan_chain.zdb")
+	dbPath := filepath.Join(t.TempDir(), "orphan_chain.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

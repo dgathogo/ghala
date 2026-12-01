@@ -3,8 +3,8 @@ package exec
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/table"
 )
 
 // Contract tests for the index-only probe (T2.4): when every projected inner

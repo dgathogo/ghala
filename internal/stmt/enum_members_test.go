@@ -3,7 +3,7 @@ package stmt
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
+	"ghala.dev/internal/catalog"
 )
 
 // Contract: a CREATE ENUM flows its declared member values into the catalog

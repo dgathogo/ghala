@@ -8,8 +8,8 @@ import (
 	"os"
 	"sync"
 
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // MaxWALFrameSize is the maximum size of a WAL frame (WALFrameHeaderSize header + page.PageSize payload).

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/stmt"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/stmt"
 )
 
 // executeAlterDropColumn drops a column from a table, rewriting every live row

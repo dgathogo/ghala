@@ -3,7 +3,7 @@ package exec
 import (
 	"slices"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 type compiledInKind uint8

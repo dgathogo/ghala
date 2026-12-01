@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/storage"
 )
 
 func TestAdminSentinels_BeginWhileTransactionActive(t *testing.T) {
@@ -192,7 +192,7 @@ func withoutSync(t *testing.T) {
 // to the checkpoint; TestDurability_CommitBarrier covers that.
 func TestCommitFsyncsWAL(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "commit_sync.zdb")
+	dbPath := filepath.Join(dir, "commit_sync.ghala")
 
 	var walSyncs atomic.Int64
 	orig := storage.SyncFile
@@ -287,7 +287,7 @@ func TestEngine_DDLAutoCommit(t *testing.T) {
 
 func TestEngine_OverflowChurnReclaimsAndRollbackSafe(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "churn_reclaim.zdb")
+	dbPath := filepath.Join(dir, "churn_reclaim.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

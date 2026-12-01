@@ -106,7 +106,7 @@ func (c *Conn) CheckNamedValue(nv *driver.NamedValue) error {
 		}
 	}
 
-	// 9. Base primitive scalar types and custom types supported by ZenithDB
+	// 9. Base primitive scalar types and custom types supported by Ghala
 	switch v := nv.Value.(type) {
 	case int:
 		nv.Value = int64(v)
@@ -155,7 +155,7 @@ func structToMap(rv reflect.Value) (map[string]any, error) {
 			continue
 		}
 		name := strings.ToLower(sf.Name)
-		tag := sf.Tag.Get("zenithdb")
+		tag := sf.Tag.Get("ghala")
 		if tag != "" {
 			name = strings.ToLower(tag)
 		}

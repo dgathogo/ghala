@@ -49,33 +49,33 @@ linters:
           files:
             - "**/internal/prql/**"
           deny:
-            - pkg: github.com/dgathogo/zenithdb/internal/catalog
+            - pkg: ghala.dev/internal/catalog
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/encoding
+            - pkg: ghala.dev/internal/encoding
               desc: "use ir.Type; map to encoding.TypeID at the exec boundary"
-            - pkg: github.com/dgathogo/zenithdb/internal/page
+            - pkg: ghala.dev/internal/page
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/storage
+            - pkg: ghala.dev/internal/storage
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/wal
+            - pkg: ghala.dev/internal/wal
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/index
+            - pkg: ghala.dev/internal/index
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/buffer
+            - pkg: ghala.dev/internal/buffer
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/table
+            - pkg: ghala.dev/internal/table
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/composite
+            - pkg: ghala.dev/internal/composite
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/telemetry
+            - pkg: ghala.dev/internal/telemetry
               desc: "the language front-end must not depend on storage"
-            - pkg: github.com/dgathogo/zenithdb/internal/exec
+            - pkg: ghala.dev/internal/exec
               desc: "the language front-end must not depend on the backend"
-            - pkg: github.com/dgathogo/zenithdb/internal/stmt
+            - pkg: ghala.dev/internal/stmt
               desc: "the language front-end must not depend on the backend"
-            - pkg: github.com/dgathogo/zenithdb/internal/engine
+            - pkg: ghala.dev/internal/engine
               desc: "the language front-end must not depend on the backend"
-            - pkg: github.com/dgathogo/zenithdb/internal/driver
+            - pkg: ghala.dev/internal/driver
               desc: "the language front-end must not depend on the backend"
         frontend-io-free:
           files:
@@ -103,15 +103,15 @@ linters:
             - "**/internal/informationschema/**"
             - "**/internal/jsonb/**"
           deny:
-            - pkg: github.com/dgathogo/zenithdb/internal/prql/ast
+            - pkg: ghala.dev/internal/prql/ast
               desc: "the backend consumes the prql facade, not the AST"
-            - pkg: github.com/dgathogo/zenithdb/internal/prql/lexer
+            - pkg: ghala.dev/internal/prql/lexer
               desc: "the backend consumes the prql facade, not the lexer"
-            - pkg: github.com/dgathogo/zenithdb/internal/prql/parser
+            - pkg: ghala.dev/internal/prql/parser
               desc: "the backend consumes the prql facade, not the parser"
-            - pkg: github.com/dgathogo/zenithdb/internal/prql/sema
+            - pkg: ghala.dev/internal/prql/sema
               desc: "the backend consumes the prql facade, not sema"
-            - pkg: github.com/dgathogo/zenithdb/internal/prql/ir
+            - pkg: ghala.dev/internal/prql/ir
               desc: "the backend consumes the prql facade; ir types are re-exported there"
         json-v2-only:
           list-mode: lax
@@ -176,12 +176,12 @@ formatters:
       sections:
         - standard
         - default
-        - Prefix(github.com/dgathogo/zenithdb)
+        - Prefix(ghala.dev)
       custom-order: true
     gofumpt:
       extra:
         group-params: true
-      module-path: github.com/dgathogo/zenithdb
+      module-path: ghala.dev
     golines:
       max-len: 120
 

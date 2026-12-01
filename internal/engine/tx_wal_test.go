@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/table"
 )
 
 // Contract tests for transactional DML WAL atomicity and DDL auto-commit:
@@ -33,7 +33,7 @@ import (
 
 func TestTxWAL_DropAutoCommits(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "droprollback.zdb")
+	dbPath := filepath.Join(dir, "droprollback.ghala")
 	ctx := context.Background()
 
 	// Session 1: table A with a row on disk.
@@ -86,7 +86,7 @@ func TestTxWAL_DropAutoCommits(t *testing.T) {
 
 func TestTxWAL_CreateAutoCommits(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "createrollback.zdb")
+	dbPath := filepath.Join(dir, "createrollback.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -119,7 +119,7 @@ func TestTxWAL_CreateAutoCommits(t *testing.T) {
 
 func TestTxWAL_InsertRollbackLeavesNoGhosts(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "insertrollback.zdb")
+	dbPath := filepath.Join(dir, "insertrollback.ghala")
 	ctx := context.Background()
 
 	// Session 1: table with one committed row.
@@ -173,7 +173,7 @@ func TestTxWAL_InsertRollbackLeavesNoGhosts(t *testing.T) {
 
 func TestTxWAL_DDLCommitsAndFollowingDMLAutocommits(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "mixed.zdb")
+	dbPath := filepath.Join(dir, "mixed.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -214,7 +214,7 @@ func TestTxWAL_DDLCommitsAndFollowingDMLAutocommits(t *testing.T) {
 
 func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "commitpath.zdb")
+	dbPath := filepath.Join(dir, "commitpath.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)
@@ -257,7 +257,7 @@ func TestTxWAL_CommitPathSurvivesReopen(t *testing.T) {
 
 func TestTxWAL_CopyPageImageAndMultiPageFraming(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "walcopy.zdb")
+	dbPath := filepath.Join(dir, "walcopy.ghala")
 	ctx := context.Background()
 
 	db, err := Open(dbPath)

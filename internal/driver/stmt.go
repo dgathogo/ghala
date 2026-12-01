@@ -5,7 +5,7 @@ import (
 	"database/sql/driver"
 	"sync/atomic"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 // Stmt implements driver.Stmt, driver.StmtExecContext, and driver.StmtQueryContext.

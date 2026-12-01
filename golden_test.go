@@ -1,4 +1,4 @@
-package zenith
+package ghala
 
 import (
 	"context"
@@ -8,14 +8,14 @@ import (
 )
 
 type readmeAddress struct {
-	Street string `zenithdb:"street"`
-	Zip    int64  `zenithdb:"zip"`
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
 }
 
 type readmeUser struct {
-	ID       int64         `zenithdb:"id"`
-	Name     string        `zenithdb:"name"`
-	Location readmeAddress `zenithdb:"location"`
+	ID       int64         `ghala:"id"`
+	Name     string        `ghala:"name"`
+	Location readmeAddress `ghala:"location"`
 }
 
 // TestGoldenE2E_ReadmeWorkflow tests the exact README flow end-to-end:
@@ -27,7 +27,7 @@ type readmeUser struct {
 // 6. Persistence: close and reopen with rows intact
 func TestGoldenE2E_ReadmeWorkflow(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "readme_golden.zdb")
+	dbPath := filepath.Join(dir, "readme_golden.ghala")
 
 	// 1. Open database and execute DDL
 	db, err := Open(dbPath)

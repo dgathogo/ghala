@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	zenith "github.com/dgathogo/zenithdb"
+	"ghala.dev"
 )
 
 func runSoakSuite(ctx context.Context, cfg suiteConfig) error {
@@ -29,17 +29,17 @@ func runSoakSuite(ctx context.Context, cfg suiteConfig) error {
 		sampleEvery = soakDur
 	}
 
-	fmt.Printf("=== Long-Running Soak & Chaos Suite (ZenithDB) ===\n")
+	fmt.Printf("=== Long-Running Soak & Chaos Suite (Ghala) ===\n")
 	fmt.Printf("duration=%s sample=%s durability=%s\n", soakDur, sampleEvery, cfg.durability)
 
-	dir, err := os.MkdirTemp("", "zenith-soak-")
+	dir, err := os.MkdirTemp("", "ghala-soak-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	dbPath := filepath.Join(dir, "soak.zdb")
-	db, err := openEngineConfigured(ctx, "zenith", dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
+	dbPath := filepath.Join(dir, "soak.ghala")
+	db, err := openEngineConfigured(ctx, "ghala", dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
 	if err != nil {
 		return err
 	}
@@ -156,14 +156,14 @@ checkpoint
 				switch worker % 3 {
 				case 0:
 					id := rng.Intn(keySpace) + 1
-					qerr = drainQuery(soakCtx, db, "zenith", "",
+					qerr = drainQuery(soakCtx, db, "ghala", "",
 						`from soak_rows | filter id == $1 | select { id, grp, body }`, id)
 				case 1:
 					grp := rng.Intn(32)
-					qerr = drainQuery(soakCtx, db, "zenith", "",
+					qerr = drainQuery(soakCtx, db, "ghala", "",
 						`from soak_rows | filter grp == $1 | select { id, grp } | take 25`, grp)
 				default:
-					qerr = drainQuery(soakCtx, db, "zenith", "",
+					qerr = drainQuery(soakCtx, db, "ghala", "",
 						`from soak_rows | group {grp} (aggregate { n = count })`)
 				}
 				if qerr != nil {
@@ -304,7 +304,7 @@ checkpoint
 					recordErr("checkpoint", cerr)
 					return
 				}
-				bPath := filepath.Join(dir, fmt.Sprintf("soak_backup_%d.zdb", seq))
+				bPath := filepath.Join(dir, fmt.Sprintf("soak_backup_%d.ghala", seq))
 				if _, berr := db.ExecContext(soakCtx, `backup to $1`, bPath); berr != nil {
 					recordErr("backup", berr)
 					return
@@ -372,14 +372,14 @@ doneSampling:
 		return fmt.Errorf("close db after soak: %w", err)
 	}
 
-	if _, err := zenith.VerifyFile(dbPath); err != nil {
+	if _, err := ghala.VerifyFile(dbPath); err != nil {
 		return fmt.Errorf("VerifyFile(main db) after soak: %w", err)
 	}
 	backupMu.Lock()
 	snap := latestBackup
 	backupMu.Unlock()
 	if snap != "" {
-		if _, err := zenith.VerifyFile(snap); err != nil {
+		if _, err := ghala.VerifyFile(snap); err != nil {
 			return fmt.Errorf("VerifyFile(backup %s) after soak: %w", snap, err)
 		}
 	}

@@ -13,9 +13,9 @@ import (
 
 func TestDriver_ColumnDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "defaults.zdb")
+	dbPath := filepath.Join(tmpDir, "defaults.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestDriver_ColumnDefaults(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	db, err = sql.Open("zenith", dbPath)
+	db, err = sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

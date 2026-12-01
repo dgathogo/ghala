@@ -1,4 +1,4 @@
-// Package prql is the public API for ZenithDB's PRQL front-end.
+// Package prql is the public API for Ghala's PRQL front-end.
 //
 // It is the single seam between the language front-end and the backend. The
 // backend depends on this package alone: it compiles source text into resolved
@@ -7,9 +7,9 @@
 package prql
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/sema"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/sema"
 )
 
 // SchemaProvider gives the front-end access to table column names, types, and

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
-	"github.com/dgathogo/zenithdb/internal/prql/parser"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/token"
 )
 
 type fakeProvider map[string][]ir.Column
@@ -582,7 +582,7 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 	if _, ok := resolve(`f"id={id}"`).(*ir.FString); !ok {
 		t.Error("f-string did not resolve to *ir.FString")
 	}
-	// ZenithDB has no SQL surface, so an s-string lowers to the same
+	// Ghala has no SQL surface, so an s-string lowers to the same
 	// interpolated-text value as an f-string (see the roadmap's 4.8 note).
 	if _, ok := resolve(`s"id={id}"`).(*ir.FString); !ok {
 		t.Error("s-string did not resolve to *ir.FString")

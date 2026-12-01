@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 // FuzzRecoverDatabase drives the real corruption attack surface end to end:
@@ -105,13 +105,13 @@ var (
 // directory. Unique names keep the global registry from colliding across execs.
 func recoverFuzzPath() string {
 	recoverFuzzDirOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "zenithdb-fuzz-recover-")
+		dir, err := os.MkdirTemp("", "ghala-fuzz-recover-")
 		if err != nil {
 			panic(err)
 		}
 		recoverFuzzDir = dir
 	})
-	return filepath.Join(recoverFuzzDir, fmt.Sprintf("db-%d.zdb", recoverFuzzCounter.Add(1)))
+	return filepath.Join(recoverFuzzDir, fmt.Sprintf("db-%d.ghala", recoverFuzzCounter.Add(1)))
 }
 
 // buildRecoverySeed produces a valid database image and a non-empty companion
@@ -120,7 +120,7 @@ func recoverFuzzPath() string {
 func buildRecoverySeed(t testing.TB) (dbImage, walImage []byte) {
 	t.Helper()
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "seed.zdb")
+	dbPath := filepath.Join(dir, "seed.ghala")
 
 	db, err := GetOrCreateWithOptions(dbPath, Options{Durability: DurabilityOSCrash})
 	if err != nil {

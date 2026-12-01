@@ -6,10 +6,10 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/informationschema"
-	"github.com/dgathogo/zenithdb/internal/telemetry"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/informationschema"
+	"ghala.dev/internal/telemetry"
 )
 
 // Tests ANSI information_schema Virtual Tables:

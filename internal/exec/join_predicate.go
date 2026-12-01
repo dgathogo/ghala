@@ -1,8 +1,8 @@
 package exec
 
 import (
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 )
 
 // joinOperand is one side of a compiled join conjunct: a column of the outer or

@@ -8,9 +8,9 @@ import (
 	"math"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/composite"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/composite"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 )
 
 // DefaultHashJoinBuildLimit caps the number of build-side rows a hash join
@@ -19,7 +19,7 @@ const DefaultHashJoinBuildLimit = 1_000_000
 
 // ErrHashJoinMemoryLimit is returned by HashJoinOperator.Init when the build
 // side exceeds the configured row limit.
-var ErrHashJoinMemoryLimit = errors.New("zenithdb: hash join build side exceeds row limit")
+var ErrHashJoinMemoryLimit = errors.New("ghala: hash join build side exceeds row limit")
 
 // joinKey pairs an outer key with the inner key it must equal. A bare column key
 // uses outerIdx/innerIdx (innerIdx indexes the inner tuple; outerIdx the outer

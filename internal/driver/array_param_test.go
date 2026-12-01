@@ -13,9 +13,9 @@ import (
 
 func TestDriver_ArrayParamIn(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "array_param.zdb")
+	dbPath := filepath.Join(tmpDir, "array_param.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -83,9 +83,9 @@ func TestDriver_ArrayParamIn(t *testing.T) {
 // json column as a JSON array.
 func TestDriver_ArrayParamJSON(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "array_json.zdb")
+	dbPath := filepath.Join(tmpDir, "array_json.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

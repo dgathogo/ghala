@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TypeID represents ZenithDB's primitive and user-defined type identifiers.
+// TypeID represents Ghala's primitive and user-defined type identifiers.
 type TypeID uint16
 
 const (
@@ -52,7 +52,7 @@ const (
 	FirstUserTypeID TypeID = 100
 )
 
-// Fixed byte sizes for ZenithDB primitive types.
+// Fixed byte sizes for Ghala primitive types.
 const (
 	// IntSize is the on-disk size in bytes for INT / BIGINT (Int64 Little-Endian).
 	IntSize = 8

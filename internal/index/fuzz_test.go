@@ -9,8 +9,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/page"
 )
 
 // sentinelIndexErr reports whether err is an acceptable outcome for hostile bytes.

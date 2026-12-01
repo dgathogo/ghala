@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
+	"ghala.dev/internal/engine"
 )
 
 func TestDriver_OuterJoins(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "joins.zdb")
+	dbPath := filepath.Join(t.TempDir(), "joins.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -77,9 +77,9 @@ aggregate { n = count this }
 }
 
 func TestDriver_SetOperations(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "setop.zdb")
+	dbPath := filepath.Join(t.TempDir(), "setop.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -124,20 +124,20 @@ func TestDriver_SetOperations(t *testing.T) {
 }
 
 type userScanTarget struct {
-	ID       int64       `zenithdb:"id"`
-	Name     string      `zenithdb:"name"`
-	Location testAddress `zenithdb:"location"`
+	ID       int64       `ghala:"id"`
+	Name     string      `ghala:"name"`
+	Location testAddress `ghala:"location"`
 }
 
 type testAddress struct {
-	Street string `zenithdb:"street"`
-	Zip    int64  `zenithdb:"zip"`
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
 }
 
 func TestScanStruct_WholeCompositeScan(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "scan_composite.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "scan_composite.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open db error: %v", err)
 	}
@@ -190,8 +190,8 @@ insert people [
 
 func TestDriver_AdminSentinelIdentity(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "sentinels.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "sentinels.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}

@@ -39,7 +39,7 @@ func jsonSeed(t *testing.T, dbPath string) {
 }
 
 func TestJSON_InsertArrayAndMapLiterals(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "json.zdb")
+	dbPath := filepath.Join(t.TempDir(), "json.ghala")
 	jsonSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -71,7 +71,7 @@ func TestJSON_InsertArrayAndMapLiterals(t *testing.T) {
 }
 
 func TestJSON_RoundTripsAcrossReopen(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "json_roundtrip.zdb")
+	dbPath := filepath.Join(t.TempDir(), "json_roundtrip.ghala")
 	jsonSeed(t, dbPath)
 
 	db, err := Open(dbPath)
@@ -104,7 +104,7 @@ func TestJSON_RoundTripsAcrossReopen(t *testing.T) {
 
 // Invalid JSON is rejected loudly at insert; the table keeps its prior rows.
 func TestJSON_InvalidJSONRejected(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "json_invalid.zdb")
+	dbPath := filepath.Join(t.TempDir(), "json_invalid.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -121,7 +121,7 @@ func TestJSON_InvalidJSONRejected(t *testing.T) {
 }
 
 func TestJSON_StreamingOverflowAndCachedParity(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "json_overflow.zdb")
+	dbPath := filepath.Join(t.TempDir(), "json_overflow.ghala")
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)

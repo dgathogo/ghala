@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // nodeStat is the measured cost of one operator during an `explain analyze` run.

@@ -3,7 +3,7 @@ package ast
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/prql/token"
 )
 
 // Contract tests for the full-language AST surface. The AST must model the whole

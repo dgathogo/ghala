@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // collectFirstColumn drains a plan and returns the first column of each row.

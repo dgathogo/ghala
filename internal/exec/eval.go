@@ -8,9 +8,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/prql/token"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 )
 
 // EvalContext provides execution context for evaluating resolved IR expressions.

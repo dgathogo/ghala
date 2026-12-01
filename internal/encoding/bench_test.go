@@ -137,7 +137,7 @@ func BenchmarkDecodeTimestampTZ(b *testing.B) {
 }
 
 func BenchmarkEncodeJSONBColumn(b *testing.B) {
-	raw := []byte(`{"id": 42, "name": "ZenithDB", "active": true}`)
+	raw := []byte(`{"id": 42, "name": "Ghala", "active": true}`)
 	dst := make([]byte, 256)
 
 	b.ReportAllocs()
@@ -150,7 +150,7 @@ func BenchmarkEncodeJSONBColumn(b *testing.B) {
 }
 
 func BenchmarkDecodeJSONBColumn(b *testing.B) {
-	raw := []byte(`{"id": 42, "name": "ZenithDB", "active": true}`)
+	raw := []byte(`{"id": 42, "name": "Ghala", "active": true}`)
 	dst := make([]byte, 256)
 	n, err := EncodeJSONBColumn(dst, raw)
 	if err != nil {
@@ -168,7 +168,7 @@ func BenchmarkDecodeJSONBColumn(b *testing.B) {
 }
 
 func BenchmarkEncodeVarchar(b *testing.B) {
-	s := "ZenithDB variable-length string column benchmark"
+	s := "Ghala variable-length string column benchmark"
 	needed := VarcharEncodedSize(s)
 	buf := make([]byte, needed)
 
@@ -181,7 +181,7 @@ func BenchmarkEncodeVarchar(b *testing.B) {
 }
 
 func BenchmarkDecodeVarchar(b *testing.B) {
-	s := "ZenithDB variable-length string column benchmark"
+	s := "Ghala variable-length string column benchmark"
 	needed := VarcharEncodedSize(s)
 	buf := make([]byte, needed)
 	_, _ = EncodeVarchar(buf, s)
@@ -196,7 +196,7 @@ func BenchmarkDecodeVarchar(b *testing.B) {
 }
 
 func BenchmarkDecodeVarcharBytes(b *testing.B) {
-	s := "ZenithDB variable-length string column benchmark"
+	s := "Ghala variable-length string column benchmark"
 	needed := VarcharEncodedSize(s)
 	buf := make([]byte, needed)
 	_, _ = EncodeVarchar(buf, s)

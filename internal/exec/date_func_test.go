@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
 )
 
 // Contract: the date.* scalar functions evaluate correctly, propagate NULL, and

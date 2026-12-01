@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/page"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/page"
 )
 
 // ErrIntegrityViolation indicates a physical table heap, overflow chain, or
 // index tree disagrees with logical table invariants.
-var ErrIntegrityViolation = errors.New("zenithdb: table integrity violation")
+var ErrIntegrityViolation = errors.New("ghala: table integrity violation")
 
 // VerifyOverflowChains validates the table's heap page chain, page CRCs,
 // slot integrity, and every reachable v4 overflow chain. It returns the set of

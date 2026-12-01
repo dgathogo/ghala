@@ -11,8 +11,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
 )
 
 func TestDML_UpdateUnknownColumnSentinel(t *testing.T) {

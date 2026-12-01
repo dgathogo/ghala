@@ -4,8 +4,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/index"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
 )
 
 // newDistinctTable builds a one-column table with a live non-unique index on k,

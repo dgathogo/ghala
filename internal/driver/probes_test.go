@@ -21,14 +21,14 @@ func (a customValuerAddress) DatabaseValue() (map[string]any, error) {
 }
 
 type plainAddress struct {
-	Street string `zenithdb:"street"`
-	Zip    int64  `zenithdb:"zip"`
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
 }
 
 func TestNamedValueChecker_IntegrationProbes(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "probes.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "probes.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open db failed: %v", err)
 	}

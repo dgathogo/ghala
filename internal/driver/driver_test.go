@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/engine"
-	"github.com/dgathogo/zenithdb/internal/page"
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/engine"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/storage"
 )
 
 // Tests driver integration & programmatic Go API:
@@ -21,9 +21,9 @@ import (
 
 func TestDriverRegistrationAndOpen(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.zdb")
+	dbPath := filepath.Join(tmpDir, "test.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open failed: %v", err)
 	}
@@ -49,9 +49,9 @@ func TestDriverRegistrationAndOpen(t *testing.T) {
 
 func TestDriverExecutePRQL(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "prql.zdb")
+	dbPath := filepath.Join(tmpDir, "prql.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -132,9 +132,9 @@ create table users { id = int primary_key, name = text not_null, role = UserRole
 
 func TestDriverAggregateGroupCount(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "agg.zdb")
+	dbPath := filepath.Join(tmpDir, "agg.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -185,9 +185,9 @@ func TestDriverAggregateGroupCount(t *testing.T) {
 
 func TestDriverTransactions(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "tx.zdb")
+	dbPath := filepath.Join(tmpDir, "tx.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -247,9 +247,9 @@ func TestDriverTransactions(t *testing.T) {
 
 func TestDriverPreparedStatements(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "stmt.zdb")
+	dbPath := filepath.Join(tmpDir, "stmt.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -294,9 +294,9 @@ func TestDriverPreparedStatements(t *testing.T) {
 
 func TestDriverTransactionRollbackUpdateDelete(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "tx_revert.zdb")
+	dbPath := filepath.Join(tmpDir, "tx_revert.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -352,9 +352,9 @@ func removeDatabaseForTest(path string) {
 
 func TestDriverCleanup(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cleanup.zdb")
+	dbPath := filepath.Join(tmpDir, "cleanup.ghala")
 
-	db, _ := sql.Open("zenith", dbPath)
+	db, _ := sql.Open("ghala", dbPath)
 	_ = db.Ping()
 	_ = db.Close()
 
@@ -363,9 +363,9 @@ func TestDriverCleanup(t *testing.T) {
 
 func TestDriverErrors(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "err.zdb")
+	dbPath := filepath.Join(tmpDir, "err.ghala")
 
-	db, err := sql.Open("zenith", dbPath)
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open error: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestDriverErrors(t *testing.T) {
 
 func TestDriverDirectEdgeCases(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "direct.zdb")
+	dbPath := filepath.Join(tmpDir, "direct.ghala")
 
 	d := &Driver{}
 	// 1. Invalid DSN
@@ -462,8 +462,8 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 	// Tests thread safety under concurrent reader and writer operations.
 	// Must pass clean execution with the Go race detector enabled.
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "concurrent.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "concurrent.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -509,8 +509,8 @@ func TestDriverConcurrentReadWrite(t *testing.T) {
 
 func TestDriver_ConstraintViolation(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "constraints.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "constraints.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -545,8 +545,8 @@ func TestDriver_ConstraintViolation(t *testing.T) {
 // RowsAffected counts only the inserted row.
 func TestDriver_InsertOnConflictDoNothing(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "upsert.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "upsert.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -611,8 +611,8 @@ func TestDriver_InsertOnConflictDoNothing(t *testing.T) {
 // `excluded` qualifier.
 func TestDriver_InsertOnConflictDoUpdate(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "upsert-update.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "upsert-update.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -653,8 +653,8 @@ func TestDriver_InsertOnConflictDoUpdate(t *testing.T) {
 // leaves the row untouched and reports zero affected rows.
 func TestDriver_InsertOnConflictDoUpdateWhere(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "upsert-where.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "upsert-where.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -707,8 +707,8 @@ func TestDriver_InsertOnConflictDoUpdateWhere(t *testing.T) {
 // end-to-end through database/sql: the affected rows come back as a result set.
 func TestDriver_Returning(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "returning.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "returning.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -798,8 +798,8 @@ func scanIDName(t *testing.T, rows *sql.Rows) [][2]any {
 // back into a []byte destination.
 func TestDriver_BlobColumn(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "blob.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "blob.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -828,8 +828,8 @@ func TestDriver_BlobColumn(t *testing.T) {
 // unique index end-to-end: the colliding row is updated via `excluded`.
 func TestDriver_InsertOnConflictUniqueIndex(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "upsert-unique.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "upsert-unique.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -872,8 +872,8 @@ func TestDriver_InsertOnConflictUniqueIndex(t *testing.T) {
 // that omits the column gets a generated, increasing value.
 func TestDriver_AutoIncrement(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "autoincrement.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "autoincrement.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -929,8 +929,8 @@ func TestDriver_AutoIncrement(t *testing.T) {
 // end-to-end: a full-key collision is rejected, a partial-key row is not.
 func TestDriver_CompositePrimaryKey(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "composite_pk.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "composite_pk.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -960,8 +960,8 @@ func TestDriver_CompositePrimaryKey(t *testing.T) {
 
 func TestDriver_CreateIfNotExists(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "if_not_exists.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "if_not_exists.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -994,8 +994,8 @@ func TestDriver_CreateIfNotExists(t *testing.T) {
 
 func TestDriverAdminStatements(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "admin.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "admin.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open error: %v", err)
 	}
@@ -1041,11 +1041,11 @@ func TestDriverAdminStatements(t *testing.T) {
 
 func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "persist.zdb")
+	dbPath := filepath.Join(tmpDir, "persist.ghala")
 
 	// Phase 1: Open, create schema, close
 	{
-		db, err := sql.Open("zenith", dbPath)
+		db, err := sql.Open("ghala", dbPath)
 		if err != nil {
 			t.Fatalf("open 1 failed: %v", err)
 		}
@@ -1070,7 +1070,7 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 
 	// Phase 2: Reopen same database file, verify table exists in catalog and can be queried
 	{
-		db, err := sql.Open("zenith", dbPath)
+		db, err := sql.Open("ghala", dbPath)
 		if err != nil {
 			t.Fatalf("reopen failed: %v", err)
 		}
@@ -1088,8 +1088,8 @@ func TestDriver_PersistenceAcrossRestarts(t *testing.T) {
 
 func TestDriver_CheckpointerIntegration(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "checkpointer.zdb")
-	db, err := sql.Open("zenith", dbPath)
+	dbPath := filepath.Join(tmpDir, "checkpointer.ghala")
+	db, err := sql.Open("ghala", dbPath)
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
@@ -1142,8 +1142,8 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 	// guarantee is exercised sequentially - tx A rolls back, then tx B's
 	// committed rows survive intact.
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "tx_isolation.zdb")
-	db, err := sql.Open("zenith", dbPath+"?busy_timeout=50ms")
+	dbPath := filepath.Join(tmpDir, "tx_isolation.ghala")
+	db, err := sql.Open("ghala", dbPath+"?busy_timeout=50ms")
 	if err != nil {
 		t.Fatalf("open failed: %v", err)
 	}
@@ -1217,7 +1217,7 @@ func TestDriver_TransactionRollbackIsolation(t *testing.T) {
 // Contract: closing a sql.DB releases the underlying engine.Database so
 // :memory: state is freed and file locks are released for subsequent opens.
 func TestDriver_CloseReleasesDatabaseAndMemoryState(t *testing.T) {
-	db1, err := sql.Open("zenith", ":memory:")
+	db1, err := sql.Open("ghala", ":memory:")
 	if err != nil {
 		t.Fatalf("open 1: %v", err)
 	}
@@ -1228,7 +1228,7 @@ func TestDriver_CloseReleasesDatabaseAndMemoryState(t *testing.T) {
 		t.Fatalf("close 1: %v", err)
 	}
 
-	db2, err := sql.Open("zenith", ":memory:")
+	db2, err := sql.Open("ghala", ":memory:")
 	if err != nil {
 		t.Fatalf("open 2: %v", err)
 	}
@@ -1243,8 +1243,8 @@ func TestDriver_CloseReleasesDatabaseAndMemoryState(t *testing.T) {
 // transaction, releasing the writer lock so subsequent connections can write.
 func TestDriver_ConnCloseRollsBackUncommittedAdminBegin(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "reset_tx.zdb")
-	db, err := sql.Open("zenith", path)
+	path := filepath.Join(t.TempDir(), "reset_tx.ghala")
+	db, err := sql.Open("ghala", path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

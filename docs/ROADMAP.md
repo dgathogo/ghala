@@ -1,9 +1,9 @@
-# ZenithDB Roadmap to v1.0
+# Ghala Roadmap to v1.0
 
 > **Updated:** 2026-11-30 · **Current Release:** `v0.2.0`  
 > **Scope:** High-level guiding roadmap to `v1.0.0`. All prior planning, audit, and optimization docs have been superseded and archived under `docs/archive/`.
 
-ZenithDB is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded relational database powered by **PRQL** and Go's `database/sql`. Every milestone prioritizes general-purpose reliability, query power, and operational maturity without overfitting to any single application. Minor release boundaries across `v0.3`–`v0.9` remain flexible and may be rebalanced as priorities evolve.
+Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded relational database powered by **PRQL** and Go's `database/sql`. Every milestone prioritizes general-purpose reliability, query power, and operational maturity without overfitting to any single application. Minor release boundaries across `v0.3`–`v0.9` remain flexible and may be rebalanced as priorities evolve.
 
 ---
 
@@ -70,7 +70,7 @@ To avoid backwards-incompatible format breaks after `v1.0` (while keeping freedo
 - **Extensible catalog entries:** Support optional tagged metadata (or canonical DDL text) in catalog records so new column, index, or view attributes never invalidate older catalog layouts.
 - **Reserved per-page trailing bytes:** Reserve configurable trailing bytes per page (`ReservedBytesPerPage`) so page-level encryption or stronger checksums drop in cleanly without redefining slotted pages.
 - **Per-index & independent WAL versioning:** Version indexes independently so new index formats only trigger index rebuilds rather than full-database migrations, keep the transient WAL versioned separately from base files, and preserve per-row format tag dispatch.
-- **Cross-version CI fixtures:** Starting at the `v0.9` freeze, open, query, mutate, and verify golden `.zdb` fixtures from every prior frozen release on every CI run.
+- **Cross-version CI fixtures:** Starting at the `v0.9` freeze, open, query, mutate, and verify golden `.ghala` fixtures from every prior frozen release on every CI run.
 
 ---
 
@@ -88,7 +88,7 @@ Non-format contracts that must be settled before `v1.0` (targeted across `v0.3`�
 ## Continuous `v1.0` Quality Gates
 
 - **Fuzzing & Correctness:** Continuous fuzzing of the PRQL parser/lowerer, row/page codecs, B+Tree operations, and WAL recovery; differential query oracle testing against SQLite; zero data races (`-race`); and full structural integrity checks on every test and soak DB.
-- **Cross-Version Format Compatibility:** Automated CI checks opening, reading, writing, and integrity-verifying golden `.zdb` fixtures from every prior frozen release.
+- **Cross-Version Format Compatibility:** Automated CI checks opening, reading, writing, and integrity-verifying golden `.ghala` fixtures from every prior frozen release.
 - **Metric Hillclimbing (Latency, Memory & Space):** Tracked `p50`/`p99`/`p99.9` query and commit latency, bulk throughput, heap allocations, and disk space amplification across `10k`/`70k`, churn, cold-cache, large-transaction, and FTS5 suites — eliminating performance regressions and tail-latency spikes.
 - **Durability & Chaos:** Automated process-crash (`SIGKILL`), torn-write, and I/O fault-injection testing paired with long-running soak workloads showing zero corruption, data loss, or goroutine/fd leaks.
 - **Operational & API Readiness:** Complete `database/sql` compliance, working CLI and dump/restore workflows, verified format versioning, and accurate user documentation.

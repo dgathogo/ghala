@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/storage"
+	"ghala.dev/internal/storage"
 )
 
 func TestFaultIO_ReadFailuresMaxPagesTornWriteAndBitFlip(t *testing.T) {

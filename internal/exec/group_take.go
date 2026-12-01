@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/dgathogo/zenithdb/internal/prql"
+	"ghala.dev/internal/prql"
 )
 
 // GroupTakeOperator partitions child tuples by Keys and retains the first N rows

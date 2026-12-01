@@ -3,11 +3,11 @@ package stmt
 import (
 	"fmt"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/exec"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
 )
 
 // checkPredicate is a compiled CHECK constraint: the column it was declared on

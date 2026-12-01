@@ -3,13 +3,13 @@ package sema
 import (
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/prql/ast"
-	"github.com/dgathogo/zenithdb/internal/prql/ir"
+	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/ir"
 )
 
 // typeRegistry maps a PRQL type name to the front-end type. It mirrors the
 // stdlib registry's shape: a name → value table built once, covering PRQL's
-// `std.types` names plus the ZenithDB extensions. Declared composite and enum
+// `std.types` names plus the Ghala extensions. Declared composite and enum
 // types are not here — they live in the catalog, so an unknown name resolves to
 // ir.TypeUnknown rather than failing.
 var typeRegistry = buildTypeRegistry()
@@ -37,7 +37,7 @@ func buildTypeRegistry() map[string]ir.Type {
 	add(ir.TypeRange, "range")
 	add(ir.TypeUnknown, "func", "relation", "transform")
 
-	// ZenithDB extensions. `jsonb` is the storage encoding of `json`, not a
+	// Ghala extensions. `jsonb` is the storage encoding of `json`, not a
 	// separate front-end name.
 	add(ir.TypeUUID, "uuid")
 	add(ir.TypeJSON, "json")

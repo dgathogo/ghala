@@ -3,11 +3,11 @@ package stmt
 import (
 	"testing"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
-	"github.com/dgathogo/zenithdb/internal/typemap"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
+	"ghala.dev/internal/typemap"
 )
 
 func newStmtFuzzFixture(tb testing.TB) (*catalog.Catalog, *MockTableProvider) {

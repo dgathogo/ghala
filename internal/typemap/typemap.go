@@ -11,15 +11,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgathogo/zenithdb/internal/catalog"
-	"github.com/dgathogo/zenithdb/internal/encoding"
-	"github.com/dgathogo/zenithdb/internal/prql"
-	"github.com/dgathogo/zenithdb/internal/table"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/table"
 )
 
 // ErrUnimplemented indicates a construct the backend cannot execute yet. It is
 // the boundary gate for abstract types that have no concrete storage encoding.
-var ErrUnimplemented = errors.New("zenithdb: not implemented")
+var ErrUnimplemented = errors.New("ghala: not implemented")
 
 // ToStorage maps an abstract IR type to a concrete storage TypeID. For a
 // user-defined type (prql.TypeUnknown with a declared name) it resolves the

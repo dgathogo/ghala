@@ -10,7 +10,7 @@ import (
 // openPKTestDB creates a table with a primary key and seeds three rows.
 func openPKTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("zenith", path)
+	db, err := sql.Open("ghala", path)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -29,7 +29,7 @@ func openPKTestDB(t *testing.T, path string) *sql.DB {
 // TestPrimaryKeyIndexLookup pins that a primary-key equality predicate is served
 // by an index scan rather than a full table scan.
 func TestPrimaryKeyIndexLookup(t *testing.T) {
-	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.zdb"))
+	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.ghala"))
 
 	var plan string
 	if err := db.QueryRow(`explain from stations | filter stationuuid == "b"`).Scan(&plan); err != nil {
@@ -51,7 +51,7 @@ func TestPrimaryKeyIndexLookup(t *testing.T) {
 // TestPrimaryKeyIndexMaintained pins that the primary-key index tracks inserts
 // and deletes, so a lookup never returns a stale row or misses a new one.
 func TestPrimaryKeyIndexMaintained(t *testing.T) {
-	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.zdb"))
+	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.ghala"))
 
 	if _, err := db.Exec(`from stations | filter stationuuid == "b" | delete`); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -79,9 +79,9 @@ func TestPrimaryKeyIndexMaintained(t *testing.T) {
 // TestPrimaryKeyIndexRecovery pins that the primary-key index is rebuilt from
 // the catalog on reopen, so a lookup stays an index scan across restarts.
 func TestPrimaryKeyIndexRecovery(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pk.zdb")
+	path := filepath.Join(t.TempDir(), "pk.ghala")
 
-	db, err := sql.Open("zenith", path)
+	db, err := sql.Open("ghala", path)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestPrimaryKeyIndexRecovery(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	db2, err := sql.Open("zenith", path)
+	db2, err := sql.Open("ghala", path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestPrimaryKeyIndexRecovery(t *testing.T) {
 // TestPrimaryKeyIndexDropRejected pins that the implicit primary-key index
 // cannot be dropped: it is not a user index.
 func TestPrimaryKeyIndexDropRejected(t *testing.T) {
-	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.zdb"))
+	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.ghala"))
 
 	if _, err := db.Exec(`drop index pk_stations`); err == nil {
 		t.Fatal("drop index pk_stations = nil error, want a rejection")
@@ -130,7 +130,7 @@ func TestPrimaryKeyIndexDropRejected(t *testing.T) {
 // TestPrimaryKeyIndexComposite pins that a composite primary key is served by an
 // index scan on its leading column.
 func TestPrimaryKeyIndexComposite(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "pk.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "pk.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestPrimaryKeyIndexComposite(t *testing.T) {
 // TestPrimaryKeyIndexDropTable pins that dropping a table drops its implicit
 // primary-key index, so the table can be recreated.
 func TestPrimaryKeyIndexDropTable(t *testing.T) {
-	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.zdb"))
+	db := openPKTestDB(t, filepath.Join(t.TempDir(), "pk.ghala"))
 
 	if _, err := db.Exec(`drop table stations`); err != nil {
 		t.Fatalf("drop table: %v", err)
@@ -183,7 +183,7 @@ func TestPrimaryKeyIndexDropTable(t *testing.T) {
 // check is scoped to the implicit index: a user index that shares the name on a
 // table without a primary key can still be dropped.
 func TestPrimaryKeyIndexNameNotReservedForUserIndex(t *testing.T) {
-	db, err := sql.Open("zenith", filepath.Join(t.TempDir(), "pk.zdb"))
+	db, err := sql.Open("ghala", filepath.Join(t.TempDir(), "pk.ghala"))
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
