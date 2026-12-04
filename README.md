@@ -99,8 +99,12 @@ option is rejected at open rather than silently ignored.
 
 | Option | Values | Default | Meaning |
 |:---|:---|:---|:---|
-| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long a writer waits for the write gate before failing with `ghala.ErrDatabaseBusy`. |
+| `mode` | `rw`, `ro` | `rw` | Open read-write (`rw`) or read-only (`ro`: takes a shared OS lock, replays any uncheckpointed WAL into an in-memory overlay with zero disk writes, and rejects mutations with `ghala.ErrReadOnly`). |
+| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long writers or readers wait on the gate or write lock before failing with `ghala.ErrDatabaseBusy`. |
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | How strongly a commit is persisted before it returns. |
+| `buffer_pool_frames` | Positive integer | `1024` | Initial/base buffer-pool capacity in 8 KiB frames (default 8 MiB). |
+| `max_buffer_pool_frames` | Positive integer | `16384` | Maximum transient buffer-pool capacity in 8 KiB frames during large transactions (default 128 MiB). |
+| `staged_row_limit` | Positive integer | `10000000` | Maximum live staged rows held in memory by a single write transaction. |
 
 ```go
 // Defaults: fastest, durability deferred to the next checkpoint.
@@ -108,6 +112,12 @@ db, _ := ghala.Open("./data.ghala")
 
 // Survive power loss at the cost of an fsync per commit.
 db, _ := ghala.Open("./data.ghala?durability=power-loss&busy_timeout=2s")
+
+// Read-only handle (shared OS lock, in-memory WAL overlay, zero disk writes).
+ro, _ := ghala.Open("./data.ghala?mode=ro")
+
+// Read-only transaction holding only the shared reader gate (does not block on writerMu).
+tx, _ := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 ```
 
 #### Durability modes
@@ -304,7 +314,13 @@ from users | filter age >= min_age
 #     whole relation in its current order (a preceding `sort` sets the order)
 from users | sort { id } | derive { rn = row_number, total = sum age }
 
-# 14. Bulk-load CSV: `from_csv` reads a file, `from_text format:csv` reads inline
+# 14. JSON path extraction: `json.get path doc` queries `json` or `text` documents
+from bench_docs
+filter (json.get "$.kind" meta) == "large"
+derive { kind = json.get "$.kind" meta, score = json.get "$.nested.score" meta }
+select { id, kind, score }
+
+# 15. Bulk-load CSV: `from_csv` reads a file, `from_text format:csv` reads inline
 #     data. The schema is inferred and `sep:`/`header:` override the delimiter
 #     (default `,`) and the header row. The table is then queried like any other.
 create table stations from_csv "stations.csv" sep:";"
@@ -399,6 +415,12 @@ create table files {
 create table sessions {
   id = uuid primary_key,
   user_id = int not_null
+}
+
+# JSON: a `json` column stores binary JSONB payloads queryable via `json.get`
+create table bench_docs {
+  id = int primary_key,
+  meta = json
 }
 
 # Secondary Index
@@ -518,11 +540,14 @@ and must run outside a transaction.
 ### EXPLAIN
 
 Prefix a pipeline with `explain` to get its textual execution plan (the chosen
-scan, filters, joins, aggregates, and an estimated cost) as a one-column result
-instead of running it:
+scan, filters, joins, aggregates, and estimated cost) as a one-column result
+without running it, or use `explain analyze` to execute the pipeline and report
+estimated and actual per-operator row counts, execution counters, and
+inclusive/self elapsed time:
 
 ```prql
 explain from users | filter name == "Alice" | select { id }
+explain analyze from users | filter name == "Alice" | select { id }
 ```
 
 ---
@@ -625,12 +650,18 @@ share a group key and a join key, matching `==`.
 
 * **Single writer.** All DDL, DML, and administrative mutations are serialized
   behind a database-level writer mutex (`writerMu`) with configurable `busy_timeout`.
-* **Concurrent readers.** Reads take a shared database gate and stream directly
-  from pinned buffer-pool pages.
-* **Single process.** The engine takes an exclusive OS-level file lock on open, so
-  a second process attempting to open the same database file fails with
-  `ErrDatabaseLocked` rather than risking corruption. Within one process, multiple
-  `sql.Open` calls for the same absolute path share a single engine instance.
+* **Concurrent readers.** Reads and read-only transactions (`BeginTx` with
+  `TxOptions{ReadOnly: true}`) take the shared database gate (without waiting on
+  `writerMu`) and stream directly from pinned buffer-pool pages.
+* **File locking & read-only opens.** Opening a database read-write takes an
+  exclusive OS-level file lock, while `?mode=ro` takes a shared OS lock so
+  multiple read-only processes can open an uncontended file concurrently with
+  zero disk writes (any uncheckpointed WAL is replayed into an in-memory overlay).
+  Conflicting processes fail with `ErrDatabaseLocked`. Within one process,
+  multiple read-write `sql.Open` calls for the same path share one engine instance,
+  and opening `?mode=ro` on a path already open read-write attaches a read-only
+  session (while opening read-write in the same process on a path already open
+  read-only fails with `ErrDatabaseLocked`).
 
 ### Storage Limits
 
@@ -669,17 +700,18 @@ Ghala exports standard sentinel errors for exact `errors.Is()` comparisons (avai
 * `ghala.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
 * `ghala.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
 * `ghala.ErrDatabaseClosed`: Executing operations on a closed database instance.
-* `ghala.ErrDatabaseLocked`: Opening a database file that another process already holds open.
+* `ghala.ErrDatabaseLocked`: Opening a database file that another process (or a conflicting open mode in the same process) already holds open.
 * `ghala.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
 * `ghala.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
 * `ghala.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
-* `ghala.ErrDatabaseBusy`: A writer waited longer than `busy_timeout` for the write lock or exclusive gate.
+* `ghala.ErrDatabaseBusy`: A writer or reader waited longer than `busy_timeout` for the write lock or database gate.
 * `ghala.ErrRowsInvalidated`: A row stream was invalidated by its transaction ending or starting a new statement.
 * `ghala.ErrSavepointNotFound`: Rolling back or releasing an unknown savepoint.
 * `ghala.ErrSavepointExists`: Creating a duplicate savepoint name in the same transaction.
 * `ghala.ErrImportSource`: Invalid or unreadable CSV import source.
 * `ghala.ErrBackupUnsupported`: Online backup is not supported for this database (`:memory:`).
 * `ghala.ErrInvalidBackupPath`: Invalid backup destination path.
+* `ghala.ErrReadOnly`: Write, DDL, or mutating admin statement attempted on a read-only database handle or read-only transaction.
 
 For offline or embedded verification, `ghala.VerifyFile(path)` returns a `*ghala.IntegrityReport` validating headers, CRC32 checksums, B+Tree structure, heap/index bijection, overflow chains, foreign keys, and page ownership accounting.
 

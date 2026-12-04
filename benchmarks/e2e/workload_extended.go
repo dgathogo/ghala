@@ -81,6 +81,9 @@ func extendedWorkload(stations []station) []benchCase {
 
 		offsetPaginateSQLite = `SELECT stationuuid, votes FROM stations ORDER BY votes DESC, stationuuid ASC LIMIT 50 OFFSET 500`
 		offsetPaginateGhala  = `from stations | sort {-votes, stationuuid} | select { stationuuid, votes } | take 501..550`
+
+		antiFacetSQLite = `SELECT st.tag, COUNT(*) FROM station_tags st LEFT JOIN blocks b ON st.stationuuid = b.stationuuid WHERE b.stationuuid IS NULL GROUP BY st.tag ORDER BY COUNT(*) DESC, st.tag ASC LIMIT 200`
+		antiFacetGhala  = `from station_tags | join side:left blocks (stationuuid == blocks.stationuuid) | filter blocks.stationuuid == null | group {tag} (aggregate {n = count}) | sort {-n, tag} | take 200`
 	)
 
 	cteSQLite := fmt.Sprintf(
@@ -694,6 +697,46 @@ func extendedWorkload(stations []station) []benchCase {
 				return inTx + "\n--\n" + after, nil
 			},
 		},
+		{
+			name: "anti_join_facet_empty", kind: kAggregate,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				return clearBlocks(ctx, db, engine)
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				return drainQuery(ctx, db, engine, antiFacetSQLite, antiFacetGhala)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, antiFacetSQLite, antiFacetGhala), nil
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := clearBlocks(ctx, db, engine); err != nil {
+					return "", err
+				}
+				return canonicalQuery(ctx, db, engine, antiFacetSQLite, antiFacetGhala)
+			},
+		},
+		{
+			name: "anti_join_facet_nonempty", kind: kAggregate,
+			reset: func(ctx context.Context, db *sql.DB, engine string) error {
+				return seedBlocks(ctx, db, engine, stations, min(50, max(1, n/20)))
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				return drainQuery(ctx, db, engine, antiFacetSQLite, antiFacetGhala)
+			},
+			explain: func(engine string) (string, []any) {
+				return explainQuery(engine, antiFacetSQLite, antiFacetGhala), nil
+			},
+			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
+				if err := seedBlocks(ctx, db, engine, stations, min(50, max(1, n/20))); err != nil {
+					return "", err
+				}
+				res, err := canonicalQuery(ctx, db, engine, antiFacetSQLite, antiFacetGhala)
+				if cerr := clearBlocks(ctx, db, engine); cerr != nil && err == nil {
+					return "", cerr
+				}
+				return res, err
+			},
+		},
 	}
 }
 
@@ -954,6 +997,36 @@ func seedJSONDocs(ctx context.Context, db *sql.DB, engine, tableName string) err
 	bigDoc := big.String()
 	for i := 201; i <= 205; i++ {
 		if _, err := stmt.ExecContext(ctx, i, bigDoc); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func clearBlocks(ctx context.Context, db *sql.DB, engine string) error {
+	return execQuery(ctx, db, engine, `DELETE FROM blocks`, `from blocks | delete`)
+}
+
+func seedBlocks(ctx context.Context, db *sql.DB, engine string, stations []station, count int) error {
+	if err := clearBlocks(ctx, db, engine); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, pick(engine,
+		`INSERT INTO blocks (stationuuid, reason) VALUES (?, 'bench')`,
+		`insert blocks [ { stationuuid = $1, reason = "bench" } ]`,
+	))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	limit := min(count, len(stations))
+	for i := range limit {
+		if _, err := stmt.ExecContext(ctx, stations[i].UUID); err != nil {
 			return err
 		}
 	}

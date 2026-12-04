@@ -646,6 +646,12 @@ func printPlans(ctx context.Context, cases []benchCase, dbs map[string]*sql.DB, 
 			if c.ghalaOnly && e != "ghala" {
 				continue
 			}
+			if c.reset != nil {
+				if err := c.reset(ctx, dbs[e], e); err != nil {
+					fmt.Printf("\n--- %s [%s] ---\nERROR reset: %v\n", c.name, e, err)
+					continue
+				}
+			}
 			query, args := c.explain(e)
 			fmt.Printf("\n--- %s [%s] ---\n", c.name, e)
 			rows, err := dbs[e].QueryContext(ctx, query, args...)

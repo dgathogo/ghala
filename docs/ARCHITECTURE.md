@@ -65,7 +65,7 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   commit mark. Rollback discards the workspace — nothing was applied. Staged
   rows live in the Go heap with no spill, so a workspace caps live staged rows
   at `table.DefaultStagedRowLimit` (10M; `ErrWorkspaceFull` past it), tunable per
-  database via `engine.Options.StagedRowLimit`. The buffer pool starts at
+  database via `engine.Options.StagedRowLimit` (DSN `staged_row_limit`). The buffer pool starts at
   `defaultBufferPoolFrames` (1,024 frames = 8 MiB) and may grow dynamically up
   to `defaultMaxBufferPoolFrames` (16,384 frames = 128 MiB) when a single
   transaction's working set exceeds base capacity, shrinking back once dirty
@@ -109,6 +109,15 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   reader gate, then frames the bootstrap page, the data pages, and the table's
   catalog pages under one TxID with a single commit mark (see
   `internal/wal/CRASH_RECOVERY_MATRIX.md`, invariant 6).
+- **Read-only mode & read-only transactions.** Opening with `mode=ro` acquires
+  a shared OS file lock (`LOCK_SH`), disables background checkpoints, and replays
+  any uncheckpointed WAL frames and post-recovery slot cleanup into an in-memory
+  overlay (`readOnlyOverlayIO`) with zero disk writes (zero-filling sparse
+  unwritten gap pages below `maxPage` and reconciling `FreeListHead` in memory).
+  Read-only handles/sessions and read-only transactions (`TxOptions{ReadOnly: true}`
+  / `BeginReadOnlyTx`, which hold the shared reader gate rather than `writerMu`)
+  reject DML, DDL, and mutating admin statements with `ErrReadOnly`, and
+  API-opened read-only transactions also reject admin `commit`/`rollback`.
 
 ## Storage & on-disk format
 
@@ -163,6 +172,27 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   to the disjunction's columns) when a text index covers them.
 - Bump `storage.FileVersion` whenever the row/catalog layout changes or the base
   type set grows, so an incompatible file is refused at open.
+
+## Query execution fast paths
+
+- **`HashAntiJoinOperator` & empty-build `IndexGroupCount`.** A `LEFT JOIN`
+  followed by a filter over a proven non-null inner `R.<col> == null` check
+  rewrites in `internal/exec/planner.go` to `HashAntiJoinOperator`
+  (`internal/exec/hash_anti_join.go`). When paired with `group {<indexed_col>} (aggregate {n = count})`
+  over a qualifying outer `TableScanOperator` index, `IndexGroupCountOperator`
+  (`internal/exec/index_group_count.go`) wraps `HashAntiJoinOperator` (`AntiJoin`)
+  and runs `AntiJoin.initBuild` first: if the matchable build side `R` is empty
+  and no workspace overlay is active, it scans `tree.CountByKey` over the B+Tree
+  without reading the outer heap; otherwise it falls back to streaming
+  `HashAggregateOperator` over `AntiJoin` (reusing the prepared build hash
+  table).
+- **Batch-aware single-key `HashAggregateOperator`.** Grouped aggregates over
+  one bare pathless column key whose assignments are restricted to `count`,
+  `sum`, `min`, `max`, and `average` over bare columns run on flat unboxed
+  accumulators with typed `string`/`int64` group maps (`internal/exec/aggregate_fast.go`),
+  consuming whole-page row batches via `BatchesPage`/`NextBatch` and
+  transparently migrating accumulated state to the generic `appendGroupKey` map
+  whenever heterogeneous or non-`string`/`int64` keys arrive.
 
 ## Boundaries (enforced by depguard in `.golangci.yml`)
 

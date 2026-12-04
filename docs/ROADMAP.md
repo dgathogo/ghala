@@ -1,6 +1,6 @@
 # Ghala Roadmap to v1.0
 
-> **Updated:** 2026-11-30 · **Current Release:** `v0.2.0`  
+> **Updated:** 2026-12-03 · **Current Release:** `v0.3.0`  
 > **Scope:** High-level guiding roadmap to `v1.0.0`. All prior planning, audit, and optimization docs have been superseded and archived under `docs/archive/`.
 
 Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded relational database powered by **PRQL** and Go's `database/sql`. Every milestone prioritizes general-purpose reliability, query power, and operational maturity without overfitting to any single application. Minor release boundaries across `v0.3`–`v0.9` remain flexible and may be rebalanced as priorities evolve.
@@ -107,8 +107,8 @@ Non-format contracts that must be settled before `v1.0` (targeted across `v0.3`�
 | Version | Theme | Status | Primary Outcome |
 |:---|:---|:---|:---|
 | **`v0.2.0`** | Foundation baseline | Shipped | Core storage, WAL recovery, staged tx, PRQL DDL/DML, secondary & trigram indexes |
-| **`v0.3.0`** | Write & query speed | Next | Batch-sorted writes, Big-Endian trigram leapfrog, anti-join, read-only mode |
-| **`v0.4.0`** | Native FTS5-equivalent | Planned | Tokenized word index, prefix/multi-word search, `BM25` ranking, sub-ms latency |
+| **`v0.3.0`** | Write & query speed | Shipped | Batch-sorted writes, Big-Endian trigram leapfrog, anti-join, read-only mode |
+| **`v0.4.0`** | Native FTS5-equivalent | Next | Tokenized word index, prefix/multi-word search, `BM25` ranking, sub-ms latency |
 | **`v0.5.0`** | Storage reclamation | Planned | Churn page reclamation, `vacuum`/`compact`, unbounded tx eviction, overflow tuning |
 | **`v0.6.0`** | Relational & migrations | Planned | Expression/partial indexes, covering scans, `OR` union, subqueries, transactional DDL |
 | **`v0.7.0`** | Tooling & local-first | Planned | CLI/REPL, dump/restore, `embed.FS` reads, snapshot reads, commit/change hooks |
