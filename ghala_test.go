@@ -85,6 +85,38 @@ func TestGhala_SentinelErrors(t *testing.T) {
 	if ErrDatabaseLocked == nil {
 		t.Error("expected non-nil ErrDatabaseLocked")
 	}
+	if ErrReadOnly == nil {
+		t.Error("expected non-nil ErrReadOnly")
+	}
+}
+
+func TestGhala_ReadOnlyModeSentinel(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ro_root.ghala")
+	rw, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open rw: %v", err)
+	}
+	if _, err := rw.Exec(`create table t { id = int primary_key }`); err != nil {
+		_ = rw.Close()
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := rw.Exec(`insert t [ { id = 1 } ]`); err != nil {
+		_ = rw.Close()
+		t.Fatalf("insert: %v", err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("close rw: %v", err)
+	}
+
+	ro, err := Open(dbPath + "?mode=ro")
+	if err != nil {
+		t.Fatalf("Open ro: %v", err)
+	}
+	defer func() { _ = ro.Close() }()
+
+	if _, err := ro.Exec(`insert t [ { id = 2 } ]`); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("write on ?mode=ro = %v, want ErrReadOnly", err)
+	}
 }
 
 func TestGhala_VerifyFile(t *testing.T) {

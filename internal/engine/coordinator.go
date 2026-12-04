@@ -407,6 +407,7 @@ func (db *Database) queryReturning(
 	query string,
 	params []any,
 	activeTx **Tx,
+	readOnly bool,
 ) (exec.Operator, bool, error) {
 	if db.IsClosed() {
 		return nil, false, ErrDatabaseClosed
@@ -440,7 +441,7 @@ func (db *Database) queryReturning(
 	}
 
 	var ret dmlReturning
-	if _, err := db.executeSingleStmt(ctx, activeTx, lowered, params, nil, &ret); err != nil {
+	if _, err := db.executeSingleStmtWithMode(ctx, activeTx, lowered, params, nil, &ret, readOnly); err != nil {
 		return nil, true, err
 	}
 	op, err := returningOperator(ret.columns, ret.rows)

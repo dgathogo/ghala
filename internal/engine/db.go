@@ -80,10 +80,35 @@ func GetOrCreate(cleanPath string) (*Database, error) {
 }
 
 // GetOrCreateWithOptions returns an existing open Database for cleanPath, or
-// opens a new one configured by opts. When the database is already open the
-// existing instance is returned and opts are ignored: the first opener's
-// configuration wins for the lifetime of the instance.
+// opens a new one configured by opts. When the database is already open with a
+// matching mode, the existing instance is returned and opts are ignored. If an
+// already-open database has a different read-only mode, ErrDatabaseLocked is
+// returned (callers sharing an open RW database for read-only work should use
+// db.NewReadOnlySession or BeginTx with ReadOnly).
 func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
+	return getOrCreateWithOptions(cleanPath, opts, false)
+}
+
+// OpenSessionWithOptions opens a Session configured by opts, allowing a
+// read-only driver connection in the same process to share an already-open RW
+// instance via a read-only Session while rejecting RW opens against an RO
+// instance with ErrDatabaseLocked.
+func OpenSessionWithOptions(cleanPath string, opts Options) (*Session, error) {
+	db, err := getOrCreateWithOptions(cleanPath, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	var sess *Session
+	if opts.ReadOnly {
+		sess = db.NewReadOnlySession()
+	} else {
+		sess = db.NewSession()
+	}
+	_ = db.Release()
+	return sess, nil
+}
+
+func getOrCreateWithOptions(cleanPath string, opts Options, allowROShareRW bool) (*Database, error) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 
@@ -95,13 +120,23 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		}
 	}
 
-	if db, exists := registry[targetPath]; exists && !db.IsClosed() {
-		db.Acquire()
-		return db, nil
+	ephemeralRO := targetPath == ":memory:" && opts.ReadOnly
+	if !ephemeralRO {
+		if db, exists := registry[targetPath]; exists && !db.IsClosed() {
+			if db.readOnly && !opts.ReadOnly {
+				return nil, ErrDatabaseLocked
+			}
+			if !db.readOnly && opts.ReadOnly && !allowROShareRW {
+				return nil, ErrDatabaseLocked
+			}
+			db.Acquire()
+			return db, nil
+		}
 	}
 
 	var walWriter *wal.Writer
 	var fm *storage.FileManager
+	var readIO storage.IO
 	var checkpointer *wal.Checkpointer
 	var dirtySrc *engineDirtySource
 	var headerRef *storage.Header0
@@ -119,7 +154,13 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	baseFrames := bufferPoolFramesOrDefault(opts)
 	var recoveredFreePages []uint32
 	if targetPath != ":memory:" {
-		rec, err := recoverFileDatabase(targetPath, metrics, baseFrames)
+		var rec *recoveredStartup
+		var err error
+		if opts.ReadOnly {
+			rec, err = recoverFileDatabaseReadOnly(targetPath, metrics, baseFrames)
+		} else {
+			rec, err = recoverFileDatabase(targetPath, metrics, baseFrames)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +168,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		provider = rec.provider
 		walWriter = rec.walWriter
 		fm = rec.fm
+		readIO = rec.readIO
 		pool = rec.pool
 		checkpointer = rec.checkpointer
 		dirtySrc = rec.dirtySrc
@@ -162,7 +204,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 	// checkpoint sweep reclaims them.
 	live := collectLivePages(cat, provider)
 	watermark := deriveNextUserPageID(durableWatermark, filePageCount, live)
-	if headerRef != nil && headerRef.NextUserPageID < watermark {
+	if !opts.ReadOnly && headerRef != nil && headerRef.NextUserPageID < watermark {
 		headerRef.NextUserPageID = watermark
 	}
 
@@ -172,6 +214,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		provider:       provider,
 		walWriter:      walWriter,
 		fm:             fm,
+		readIO:         readIO,
 		pool:           pool,
 		checkpointer:   checkpointer,
 		header:         headerRef,
@@ -186,6 +229,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		stagedRowLimit: stagedRowLimitOrDefault(opts),
 		basePoolFrames: baseFrames,
 		durability:     opts.Durability,
+		readOnly:       opts.ReadOnly,
 		commitGroup:    newCommitGroup(),
 	}
 	// Wire the per-database collector to the engine's observable seams: the
@@ -211,7 +255,9 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		db.provider.info.SetMetrics(metrics)
 	}
 	// Reuse the complete live-page set collected above to recover the freelist
-	// and register unswept orphans.
+	// and register unswept orphans in memory (read-only instances skip write/
+	// allocator wiring, so VerifyIntegrity sees the full recovered page state
+	// with zero disk writes).
 	if len(recoveredFreePages) > 0 {
 		freeSet := make(map[uint32]struct{}, len(recoveredFreePages))
 		for _, pg := range recoveredFreePages {
@@ -230,44 +276,46 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 			db.orphans.Orphan(pg)
 		}
 	}
-	// Wire loaded tables, index trees, and the system catalog to the engine's
-	// page allocator for heap overflow, index splits, and catalog continuation
-	// pages, and wire tables to the buffer pool that backs their heap pages.
-	alloc := func() (uint32, error) {
-		return db.allocateUserPage(), nil
-	}
-	if db.cat != nil {
-		db.cat.SetPageAllocator(alloc)
-		db.cat.SetDeferBaseSync(opts.Durability == DurabilityProcessCrash)
-	}
-	if db.provider != nil {
-		db.provider.mu.RLock()
-		for _, tbl := range db.provider.tables {
-			tbl.SetPool(pool)
-			tbl.SetHeapAllocator(alloc)
-			for _, idx := range tbl.Indexes() {
-				if tree := tbl.IndexTree(idx.Name); tree != nil {
-					tree.SetAllocator(alloc)
-				}
-			}
+	if !db.readOnly {
+		// Wire loaded tables, index trees, and the system catalog to the engine's
+		// page allocator for heap overflow, index splits, and catalog continuation
+		// pages, and wire tables to the buffer pool that backs their heap pages.
+		alloc := func() (uint32, error) {
+			return db.allocateUserPage(), nil
 		}
-		db.provider.mu.RUnlock()
-	}
-	// Durability tripwire: the pool must never write a page image whose WAL
-	// frame is not yet fsynced. During an online backup, the durable watermark
-	// is additionally clamped to the backup snapshot LSN so post-snapshot
-	// mutations stay in the WAL/pool and never overwrite the base file while it
-	// is being copied.
-	if pool != nil && walWriter != nil {
-		pool.SetDurableLSNProvider(func() uint64 {
-			d := walWriter.DurableLSN()
-			if db.activeBackups.Load() > 0 {
-				if freeze := db.backupFreezeLSN.Load(); freeze < d {
-					return freeze
+		if db.cat != nil {
+			db.cat.SetPageAllocator(alloc)
+			db.cat.SetDeferBaseSync(opts.Durability == DurabilityProcessCrash)
+		}
+		if db.provider != nil {
+			db.provider.mu.RLock()
+			for _, tbl := range db.provider.tables {
+				tbl.SetPool(pool)
+				tbl.SetHeapAllocator(alloc)
+				for _, idx := range tbl.Indexes() {
+					if tree := tbl.IndexTree(idx.Name); tree != nil {
+						tree.SetAllocator(alloc)
+					}
 				}
 			}
-			return d
-		})
+			db.provider.mu.RUnlock()
+		}
+		// Durability tripwire: the pool must never write a page image whose WAL
+		// frame is not yet fsynced. During an online backup, the durable watermark
+		// is additionally clamped to the backup snapshot LSN so post-snapshot
+		// mutations stay in the WAL/pool and never overwrite the base file while it
+		// is being copied.
+		if pool != nil && walWriter != nil {
+			pool.SetDurableLSNProvider(func() uint64 {
+				d := walWriter.DurableLSN()
+				if db.activeBackups.Load() > 0 {
+					if freeze := db.backupFreezeLSN.Load(); freeze < d {
+						return freeze
+					}
+				}
+				return d
+			})
+		}
 	}
 	db.nextTxID.Store(startTxID)
 	db.connCount.Store(1)
@@ -286,7 +334,9 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		go db.backgroundCheckpointLoop()
 	}
 
-	registry[targetPath] = db
+	if !ephemeralRO {
+		registry[targetPath] = db
+	}
 	return db, nil
 }
 
@@ -302,6 +352,7 @@ type Database struct {
 	provider           *sharedTableProvider
 	walWriter          *wal.Writer
 	fm                 *storage.FileManager
+	readIO             storage.IO
 	pool               *buffer.Pool
 	checkpointer       *wal.Checkpointer
 	bgCheckpointCh     chan struct{}
@@ -312,6 +363,7 @@ type Database struct {
 	bgCheckpointCancel context.CancelFunc
 	closing            atomic.Bool
 	closed             bool
+	readOnly           bool
 	connCount          atomic.Int64
 	nextTxID           atomic.Uint32
 
@@ -480,8 +532,8 @@ func (db *Database) closeLocked() error {
 
 	// Flush heap pages and index trees of tables that still exist in the
 	// catalog. A dropped table must not have its stale image written back over
-	// the sweep.
-	if db.provider != nil {
+	// the sweep. Read-only instances never write or sync on close.
+	if !db.readOnly && db.provider != nil {
 		db.provider.mu.RLock()
 		for name, tbl := range db.provider.tables {
 			if _, live := db.cat.GetTableByName(name); !live {

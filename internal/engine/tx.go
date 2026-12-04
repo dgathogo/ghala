@@ -59,10 +59,13 @@ type Tx struct {
 	ws         *table.Workspace
 	stagedProv table.Provider
 
-	onRollback    []func()
-	onCommit      []func()
-	closed        bool
-	autoCommitted bool
+	onRollback      []func()
+	onCommit        []func()
+	closed          bool
+	autoCommitted   bool
+	readOnly        bool
+	apiOpened       bool
+	releaseReadGate func()
 
 	// savepoints is the stack of named savepoints created by `savepoint <name>`
 	// in this transaction. Each captures the workspace's staged state so
@@ -103,6 +106,9 @@ func (tx *Tx) Savepoint(name string) error {
 	if tx.closed {
 		return ErrTxClosed
 	}
+	if tx.readOnly {
+		return ErrReadOnly
+	}
 	for _, s := range tx.savepoints {
 		if s.name == name {
 			return ErrSavepointExists
@@ -120,6 +126,9 @@ func (tx *Tx) RollbackTo(name string) error {
 	defer tx.mu.Unlock()
 	if tx.closed {
 		return ErrTxClosed
+	}
+	if tx.readOnly {
+		return ErrReadOnly
 	}
 	idx := -1
 	for i, v := range slices.Backward(tx.savepoints) {
@@ -140,6 +149,9 @@ func (tx *Tx) RollbackTo(name string) error {
 // transaction's staged state: the writer's statements and queries read and
 // write through it, while every other reader sees committed state only.
 func (tx *Tx) stagedProvider() table.Provider {
+	if tx.readOnly {
+		return tx.db.provider
+	}
 	if tx.stagedProv != nil {
 		return tx.stagedProv
 	}
@@ -411,6 +423,9 @@ func (tx *Tx) Commit() error {
 	if tx.closed {
 		return ErrTxClosed
 	}
+	if tx.readOnly {
+		return tx.finishReadOnlyLocked()
+	}
 
 	// The transaction's open read streams die here, BEFORE the apply burst:
 	// their cursors hold table read locks for their scan lifetime, and the
@@ -481,7 +496,24 @@ func (tx *Tx) Rollback() error {
 	if tx.closed {
 		return ErrTxClosed
 	}
+	if tx.readOnly {
+		return tx.finishReadOnlyLocked()
+	}
 	tx.rollbackLocked()
+	return nil
+}
+
+// finishReadOnlyLocked ends a read-only transaction, invalidating open read
+// streams before releasing the shared read gate. The caller holds tx.mu.
+func (tx *Tx) finishReadOnlyLocked() error {
+	tx.closed = true
+	close(tx.done)
+	tx.invalidatePlans()
+	tx.db.metrics.DecActiveTx()
+	if tx.releaseReadGate != nil {
+		tx.releaseReadGate()
+		tx.releaseReadGate = nil
+	}
 	return nil
 }
 
@@ -534,6 +566,9 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	if db.IsClosed() {
 		return nil, ErrDatabaseClosed
 	}
+	if db.readOnly {
+		return nil, ErrReadOnly
+	}
 	if err := exec.CheckContext(ctx); err != nil {
 		return nil, err
 	}
@@ -545,7 +580,46 @@ func (db *Database) BeginTx(ctx context.Context) (*Tx, error) {
 	_ = release // writer-slot ownership transfers to the new transaction
 
 	txID := db.nextTxID.Add(1)
-	return db.beginTxWithID(txID), nil
+	tx := db.beginTxWithID(txID)
+	tx.apiOpened = true
+	return tx, nil
+}
+
+// BeginReadOnlyTx starts a read-only transaction holding the shared read gate
+// for its lifetime (no writer mutex). Concurrent read-only transactions run in
+// parallel and see a consistent serializable snapshot; writers may continue to
+// stage concurrently and wait only at commit apply.
+func (db *Database) BeginReadOnlyTx(ctx context.Context) (*Tx, error) {
+	return db.beginReadOnlyTx(ctx, true)
+}
+
+func (db *Database) beginReadOnlyTx(ctx context.Context, apiOpened bool) (*Tx, error) {
+	if db.IsClosed() {
+		return nil, ErrDatabaseClosed
+	}
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, err
+	}
+
+	releaseGate, err := db.gate.acquireReadContext(ctx, db.busyTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if db.IsClosed() {
+		releaseGate()
+		return nil, ErrDatabaseClosed
+	}
+
+	tx := &Tx{
+		db:              db,
+		txID:            db.nextTxID.Add(1),
+		readOnly:        true,
+		apiOpened:       apiOpened,
+		releaseReadGate: releaseGate,
+		done:            make(chan struct{}),
+	}
+	db.metrics.IncActiveTx()
+	return tx, nil
 }
 
 // beginTxWithID constructs a transaction. The caller must already hold the
@@ -584,6 +658,6 @@ func (tx *Tx) Exec(ctx context.Context, query string, params ...any) (int64, err
 		return affected, err
 	}
 	current := tx
-	affected, _, err := tx.db.ExecStatements(ctx, &current, query, params)
+	affected, _, err := tx.db.execStatements(ctx, &current, query, params, tx.readOnly || tx.db.readOnly)
 	return affected, err
 }

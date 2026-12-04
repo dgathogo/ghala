@@ -216,6 +216,30 @@ func RecoverWALFile(path string) (*Recovery, error) {
 	return rec, nil
 }
 
+// AnalyzeWALFileReadOnly inspects a WAL file on disk without modifying or
+// truncating it. Missing WAL files return an empty Recovery.
+func AnalyzeWALFileReadOnly(path string) (*Recovery, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &Recovery{truncatedOffset: -1}, nil
+		}
+		return nil, fmt.Errorf("open WAL file read-only: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat WAL file: %w", err)
+	}
+
+	rec, err := analyzeWALStream(f, fi.Size())
+	if err != nil {
+		return nil, fmt.Errorf("read WAL file: %w", err)
+	}
+	return rec, nil
+}
+
 // ShouldReplay determines whether a frame should be replayed during Pass 2 (Redo).
 //
 // A frame is replayed only if its TxID was committed in Pass 1, and only Page Write frames
@@ -250,7 +274,7 @@ func (r *Recovery) Redo(walBuf []byte, io storage.IO) (int, error) {
 
 		if frame.IsPageWrite() && r.IsCommitted(frame.TxID()) {
 			pageID := frame.PageID()
-			if pageID == 0 || int(frame.PayloadLength()) != page.PageSize {
+			if pageID == 0 || pageID == InvalidPageIDMarker || int(frame.PayloadLength()) != page.PageSize {
 				// Page 0 (Header0) is never WAL-framed, and a PageWrite frame
 				// must carry a full page image; stop replay cleanly on corrupt frames.
 				break
@@ -346,7 +370,7 @@ func (r *Recovery) RedoFile(path string, io storage.IO) (int, error) {
 
 		if frame.IsPageWrite() && r.IsCommitted(frame.TxID()) {
 			pageID := frame.PageID()
-			if pageID == 0 || payloadLen != page.PageSize {
+			if pageID == 0 || pageID == InvalidPageIDMarker || payloadLen != page.PageSize {
 				break
 			}
 			diskLSN, rerr := readVerifiedDiskLSN(io, pageID, buf[:])

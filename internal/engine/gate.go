@@ -108,6 +108,12 @@ type Options struct {
 	// The zero value is DurabilityProcessCrash (no commit barrier; durability
 	// is deferred to the next checkpoint).
 	Durability Durability
+
+	// ReadOnly opens the database in read-only mode: file opens use O_RDONLY
+	// with a shared lock, any uncheckpointed committed WAL frames are replayed
+	// into an in-memory overlay without modifying disk files, and all write/DDL
+	// operations are rejected with ErrReadOnly.
+	ReadOnly bool
 }
 
 // acquireWriterContext takes the writer-serialization mutex, honoring both

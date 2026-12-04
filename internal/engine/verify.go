@@ -71,9 +71,10 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 	}
 
 	var filePageCount uint32
-	if db.fm != nil {
+	vio := db.verifyIO()
+	if vio != nil {
 		var err error
-		filePageCount, err = verifyDiskHeaderAndCatalog(db.fm, db.cat)
+		filePageCount, err = verifyDiskHeaderAndCatalog(vio, db.cat)
 		if err != nil {
 			return rep, err
 		}
@@ -167,8 +168,9 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 	rep.PendingOrphans = len(orphanSet)
 	rep.SupersededOverflowPages = len(supersededOverflow)
 
-	if db.fm != nil {
+	if vio != nil {
 		unaccounted, err := db.verifyDiskPageCoverage(
+			vio,
 			filePageCount,
 			owners,
 			freeSet,
@@ -183,6 +185,13 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 	}
 
 	return rep, nil
+}
+
+func (db *Database) verifyIO() storage.IO {
+	if db.readIO != nil {
+		return db.readIO
+	}
+	return db.pageIO()
 }
 
 func (db *Database) snapshotProviderTables() []tableSnapshot {
@@ -213,7 +222,7 @@ func claimUserPageOwner(owners map[uint32]string, pg uint32, owner string) error
 	return claimPageOwner(owners, pg, owner)
 }
 
-func verifyDiskHeaderAndCatalog(fm *storage.FileManager, cat *catalog.Catalog) (uint32, error) {
+func verifyDiskHeaderAndCatalog(fm storage.IO, cat *catalog.Catalog) (uint32, error) {
 	pageCount, err := fm.PageCount()
 	if err != nil {
 		return 0, fmt.Errorf("%w: stat file pages: %w", ErrIntegrityViolation, err)
@@ -281,7 +290,7 @@ func verifyDiskHeaderAndCatalog(fm *storage.FileManager, cat *catalog.Catalog) (
 	return uint32(pageCount), nil
 }
 
-func verifyRawCatalogChain(fm *storage.FileManager, start, filePageCount uint32, buf []byte) error {
+func verifyRawCatalogChain(fm storage.IO, start, filePageCount uint32, buf []byte) error {
 	seen := make(map[uint32]struct{}, 4)
 	cur := start
 	for cur != 0 {
@@ -333,7 +342,8 @@ func (db *Database) verifyFreeAndOrphanPages(
 		freeSet[pg] = struct{}{}
 	}
 
-	if db.fm != nil && diskFreeHead != 0 {
+	vio := db.verifyIO()
+	if vio != nil && diskFreeHead != 0 {
 		buf := page.GetBuffer()
 		defer page.PutBuffer(buf)
 		diskSeen := make(map[uint32]struct{}, len(memFree)+4)
@@ -355,7 +365,7 @@ func (db *Database) verifyFreeAndOrphanPages(
 					owner,
 				)
 			}
-			if err := db.fm.ReadPage(cur, buf[:]); err != nil {
+			if err := vio.ReadPage(cur, buf[:]); err != nil {
 				return nil, nil, fmt.Errorf("%w: read freelist page %d: %w", ErrIntegrityViolation, pg, err)
 			}
 			sp, err := page.WrapSlottedPageValue(buf[:])
@@ -402,6 +412,7 @@ func (db *Database) verifyFreeAndOrphanPages(
 }
 
 func (db *Database) verifyDiskPageCoverage(
+	vio storage.IO,
 	filePageCount uint32,
 	owners map[uint32]string,
 	freeSet map[uint32]struct{},
@@ -443,7 +454,7 @@ func (db *Database) verifyDiskPageCoverage(
 		if _, isDirty := dirty[pg]; isDirty {
 			continue
 		}
-		if err := db.fm.ReadPage(page.ID(pg), buf[:]); err != nil {
+		if err := vio.ReadPage(page.ID(pg), buf[:]); err != nil {
 			return unaccounted, fmt.Errorf("%w: read physical page %d: %w", ErrIntegrityViolation, pg, err)
 		}
 		if isAllZeroPage(buf[:page.PageSize]) {

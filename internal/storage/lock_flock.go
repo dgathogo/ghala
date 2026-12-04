@@ -21,6 +21,18 @@ func lockFile(f *os.File) error {
 	return err
 }
 
+// lockFileShared acquires a shared, non-blocking advisory lock on f so multiple
+// read-only openers can proceed concurrently while rejecting any active
+// exclusive writer with ErrDatabaseLocked.
+func lockFileShared(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	runtime.KeepAlive(f)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrDatabaseLocked
+	}
+	return err
+}
+
 // unlockFile releases the advisory lock held on f.
 func unlockFile(f *os.File) error {
 	err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

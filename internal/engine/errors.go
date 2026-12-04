@@ -97,4 +97,8 @@ var (
 	// ErrInvalidBackupPath indicates a backup destination that is empty, cannot be
 	// resolved, or names the source database itself.
 	ErrInvalidBackupPath = errors.New("ghala: invalid backup path")
+
+	// ErrReadOnly indicates a write, DDL, or mutating administrative operation
+	// was attempted on a read-only database handle or read-only transaction.
+	ErrReadOnly = errors.New("ghala: database or transaction is read-only")
 )

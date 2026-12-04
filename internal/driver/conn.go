@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"fmt"
 
 	"ghala.dev/internal/engine"
@@ -78,15 +77,12 @@ func (c *Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
-	if opts.ReadOnly {
-		return nil, errors.New("ghala: read-only transactions are not supported")
-	}
 	switch sql.IsolationLevel(opts.Isolation) {
 	case sql.LevelDefault, sql.LevelSerializable:
 	default:
 		return nil, fmt.Errorf("ghala: unsupported isolation level %v", sql.IsolationLevel(opts.Isolation))
 	}
-	tx, err := c.session.BeginTx(ctx)
+	tx, err := c.session.BeginTxWithOptions(ctx, opts.ReadOnly)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,10 @@ var (
 	// ErrDatabaseLocked indicates the database file is already locked by another
 	// process. Concurrent multi-process access is not supported.
 	ErrDatabaseLocked = errors.New("database is locked by another process")
+
+	// ErrReadOnly indicates a write, truncate, or sync was attempted on a
+	// read-only FileManager.
+	ErrReadOnly = errors.New("storage: file is read-only")
 )
 
 // SyncFile flushes a file handle to physical media. It is a package-level
@@ -73,9 +77,10 @@ type BatchReader interface {
 
 // FileManager manages low-level file I/O operations strictly aligned on page.PageSize boundaries.
 type FileManager struct {
-	mu     sync.RWMutex
-	file   *os.File
-	closed bool
+	mu       sync.RWMutex
+	file     *os.File
+	closed   bool
+	readOnly bool
 }
 
 // OpenFileManager opens or creates a database file with standard file permissions (0600)
@@ -92,6 +97,25 @@ func OpenFileManager(path string, flag int) (*FileManager, error) {
 	}
 	return &FileManager{
 		file: f,
+	}, nil
+}
+
+// OpenFileManagerReadOnly opens an existing database file in read-only mode
+// (os.O_RDONLY, never creating a missing file) and acquires a shared advisory
+// lock on it. Multiple read-only openers may run concurrently; an active
+// exclusive writer lock causes ErrDatabaseLocked.
+func OpenFileManagerReadOnly(path string) (*FileManager, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open file manager read-only: %w", err)
+	}
+	if err := lockFileShared(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock file manager: %w", err)
+	}
+	return &FileManager{
+		file:     f,
+		readOnly: true,
 	}, nil
 }
 
@@ -170,6 +194,9 @@ func (fm *FileManager) WritePage(id page.ID, buf []byte) error {
 	if fm.closed {
 		return ErrFileClosed
 	}
+	if fm.readOnly {
+		return ErrReadOnly
+	}
 
 	offset := int64(id) * page.PageSize
 	n, err := fm.file.WriteAt(buf[:page.PageSize], offset)
@@ -208,6 +235,9 @@ func (fm *FileManager) Truncate(pageCount page.ID) error {
 	if fm.closed {
 		return ErrFileClosed
 	}
+	if fm.readOnly {
+		return ErrReadOnly
+	}
 
 	newSize := int64(pageCount) * page.PageSize
 	if err := fm.file.Truncate(newSize); err != nil {
@@ -224,6 +254,9 @@ func (fm *FileManager) Sync() error {
 
 	if fm.closed {
 		return ErrFileClosed
+	}
+	if fm.readOnly {
+		return ErrReadOnly
 	}
 
 	if err := SyncFile(fm.file); err != nil {

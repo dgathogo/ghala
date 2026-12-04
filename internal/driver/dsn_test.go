@@ -179,3 +179,33 @@ func TestParseDSN_BufferPoolOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDSN_ModeAndStagedRowLimit(t *testing.T) {
+	cfg, err := ParseDSN("data.ghala?mode=ro&staged_row_limit=5000")
+	if err != nil {
+		t.Fatalf("ParseDSN ro: %v", err)
+	}
+	if !cfg.ReadOnly || cfg.StagedRowLimit != 5000 {
+		t.Fatalf("got (ReadOnly=%v, StagedRowLimit=%d), want (true, 5000)", cfg.ReadOnly, cfg.StagedRowLimit)
+	}
+
+	cfgRW, err := ParseDSN("data.ghala?mode=rw")
+	if err != nil {
+		t.Fatalf("ParseDSN rw: %v", err)
+	}
+	if cfgRW.ReadOnly {
+		t.Fatalf("mode=rw set ReadOnly=true")
+	}
+
+	for _, bad := range []string{
+		"data.ghala?mode=xyz",
+		"data.ghala?mode=",
+		"data.ghala?staged_row_limit=0",
+		"data.ghala?staged_row_limit=-1",
+		"data.ghala?staged_row_limit=abc",
+	} {
+		if _, err := ParseDSN(bad); !errors.Is(err, ErrUnsupportedDSNOption) {
+			t.Fatalf("ParseDSN(%q) err = %v, want ErrUnsupportedDSNOption", bad, err)
+		}
+	}
+}

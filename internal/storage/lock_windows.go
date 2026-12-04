@@ -5,6 +5,7 @@ package storage
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -35,6 +36,25 @@ func lockFile(f *os.File) error {
 		0, 1, 0,
 		uintptr(unsafe.Pointer(&ol)),
 	)
+	if r1 == 0 {
+		if errors.Is(err, errorLockViolation) {
+			return ErrDatabaseLocked
+		}
+		return err
+	}
+	return nil
+}
+
+// lockFileShared acquires a shared, non-blocking lock on the first byte of f.
+func lockFileShared(f *os.File) error {
+	var ol syscall.Overlapped
+	r1, _, err := procLockFileEx.Call(
+		f.Fd(),
+		lockfileFailImmediately,
+		0, 1, 0,
+		uintptr(unsafe.Pointer(&ol)),
+	)
+	runtime.KeepAlive(f)
 	if r1 == 0 {
 		if errors.Is(err, errorLockViolation) {
 			return ErrDatabaseLocked

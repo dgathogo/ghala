@@ -95,6 +95,10 @@ var (
 
 	// ErrInvalidBackupPath indicates an invalid backup destination path.
 	ErrInvalidBackupPath = engine.ErrInvalidBackupPath
+
+	// ErrReadOnly indicates a write, DDL, or mutating admin operation was
+	// attempted on a read-only database handle or read-only transaction.
+	ErrReadOnly = engine.ErrReadOnly
 )
 
 // Open opens a Ghala database handle via database/sql.

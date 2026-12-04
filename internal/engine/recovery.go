@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"sync"
 
 	"ghala.dev/internal/buffer"
 	"ghala.dev/internal/catalog"
@@ -24,6 +25,7 @@ type recoveredStartup struct {
 	cat              *catalog.Catalog
 	provider         *sharedTableProvider
 	fm               *storage.FileManager
+	readIO           storage.IO
 	pool             *buffer.Pool
 	walWriter        *wal.Writer
 	checkpointer     *wal.Checkpointer
@@ -267,6 +269,7 @@ func recoverFileDatabase(
 		cat:              cat,
 		provider:         provider,
 		fm:               fm,
+		readIO:           fm,
 		pool:             pool,
 		walWriter:        w,
 		checkpointer:     checkpointer,
@@ -280,13 +283,240 @@ func recoverFileDatabase(
 	}, nil
 }
 
+// readOnlyOverlayIO wraps a read-only FileManager with an in-memory page map
+// populated by WAL replay at open. Once sealed, every mutating IO method fails
+// with ErrReadOnly and reads serve the overlay before falling back to disk.
+type readOnlyOverlayIO struct {
+	mu      sync.RWMutex
+	base    *storage.FileManager
+	baseCnt page.ID
+	overlay map[page.ID][]byte
+	maxPage page.ID
+	sealed  bool
+}
+
+func newReadOnlyOverlayIO(base *storage.FileManager, baseCnt page.ID) *readOnlyOverlayIO {
+	return &readOnlyOverlayIO{
+		base:    base,
+		baseCnt: baseCnt,
+		overlay: make(map[page.ID][]byte),
+		maxPage: baseCnt,
+	}
+}
+
+func (o *readOnlyOverlayIO) seal() {
+	o.mu.Lock()
+	o.sealed = true
+	o.mu.Unlock()
+}
+
+func (o *readOnlyOverlayIO) ReadPage(id page.ID, buf []byte) error {
+	if len(buf) < page.PageSize {
+		return page.ErrInvalidPageSize
+	}
+	o.mu.RLock()
+	img, ok := o.overlay[id]
+	if ok {
+		copy(buf[:page.PageSize], img)
+		o.mu.RUnlock()
+		return nil
+	}
+	sparseGap := id >= o.baseCnt && id < o.maxPage
+	o.mu.RUnlock()
+	if sparseGap {
+		clear(buf[:page.PageSize])
+		return nil
+	}
+	return o.base.ReadPage(id, buf)
+}
+
+func (o *readOnlyOverlayIO) WritePage(id page.ID, buf []byte) error {
+	if len(buf) < page.PageSize {
+		return page.ErrInvalidPageSize
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.sealed {
+		return ErrReadOnly
+	}
+	cp := make([]byte, page.PageSize)
+	copy(cp, buf[:page.PageSize])
+	o.overlay[id] = cp
+	if id < ^page.ID(0) && id+1 > o.maxPage {
+		o.maxPage = id + 1
+	}
+	return nil
+}
+
+func (o *readOnlyOverlayIO) PageCount() (page.ID, error) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return max(o.baseCnt, o.maxPage), nil
+}
+
+func (o *readOnlyOverlayIO) Truncate(page.ID) error {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if o.sealed {
+		return ErrReadOnly
+	}
+	return nil
+}
+
+func (o *readOnlyOverlayIO) Sync() error {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if o.sealed {
+		return ErrReadOnly
+	}
+	return nil
+}
+
+func (o *readOnlyOverlayIO) Close() error {
+	return nil
+}
+
+// recoverFileDatabaseReadOnly opens an existing database file read-only with a
+// shared advisory lock and replays any committed WAL frames into an in-memory
+// overlay without modifying or truncating either file on disk.
+func recoverFileDatabaseReadOnly(
+	targetPath string,
+	metrics *telemetry.Collector,
+	poolFrames int,
+) (*recoveredStartup, error) {
+	if poolFrames <= 0 {
+		poolFrames = defaultBufferPoolFrames
+	}
+
+	fm, err := storage.OpenFileManagerReadOnly(targetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	pageCount, err := fm.PageCount()
+	if err != nil {
+		_ = fm.Close()
+		return nil, err
+	}
+	if pageCount == 0 {
+		_ = fm.Close()
+		return nil, fmt.Errorf("read header0: %w", storage.ErrShortRead)
+	}
+
+	overlay := newReadOnlyOverlayIO(fm, pageCount)
+
+	buf0 := make([]byte, page.PageSize)
+	if err := overlay.ReadPage(0, buf0); err != nil {
+		_ = fm.Close()
+		return nil, fmt.Errorf("read header0: %w", err)
+	}
+	var h0 storage.Header0
+	if err := h0.Decode(buf0); err != nil {
+		_ = fm.Close()
+		return nil, fmt.Errorf("decode header0: %w", err)
+	}
+
+	walPath := targetPath + ".wal"
+	rec, err := wal.AnalyzeWALFileReadOnly(walPath)
+	if err != nil {
+		_ = fm.Close()
+		return nil, fmt.Errorf("recover wal read-only: %w", err)
+	}
+
+	replayedFrames := 0
+	if rec.FrameCount() > 0 {
+		var applied int
+		if replayWAL != nil {
+			walData, rerr := os.ReadFile(walPath)
+			if rerr != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("read wal: %w", rerr)
+			}
+			applied, err = replayWAL(walData, overlay)
+		} else {
+			applied, err = rec.RedoFile(walPath, overlay)
+		}
+		if err != nil {
+			_ = fm.Close()
+			return nil, fmt.Errorf("replay wal read-only: %w", err)
+		}
+		replayedFrames = applied
+		if applied > 0 {
+			if err := overlay.ReadPage(0, buf0); err != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("reload header0 after wal replay: %w", err)
+			}
+			var replayedH0 storage.Header0
+			if err := replayedH0.Decode(buf0); err != nil {
+				_ = fm.Close()
+				return nil, fmt.Errorf("decode header0 after wal replay: %w", err)
+			}
+			h0 = replayedH0
+		}
+	}
+	cat, err := catalog.LoadCatalog(overlay)
+	if err != nil {
+		_ = fm.Close()
+		return nil, fmt.Errorf("load catalog: %w", err)
+	}
+	provider := newSharedTableProvider(cat)
+
+	pool, err := buffer.NewPool(overlay, poolFrames)
+	if err != nil {
+		_ = fm.Close()
+		return nil, err
+	}
+	pool.SetObserver(metrics)
+
+	if err := restoreUserTables(cat, provider, pool, overlay, metrics); err != nil {
+		_ = fm.Close()
+		return nil, err
+	}
+	// Flush any dirty frames produced during RestoreChain (e.g. corrupt row slot
+	// cleanup) into the in-memory overlay map BEFORE sealing it so later
+	// buffer-pool evictions never fail with ErrReadOnly and zero disk I/O runs.
+	if err := pool.FlushAll(); err != nil {
+		_ = fm.Close()
+		return nil, err
+	}
+	overlay.seal()
+
+	totalPages, err := overlay.PageCount()
+	if err != nil {
+		_ = fm.Close()
+		return nil, err
+	}
+
+	live := collectLivePages(cat, provider)
+	durableWatermark := deriveNextUserPageID(h0.NextUserPageID, uint32(totalPages), live)
+	freePages := loadFreeList(overlay, h0.FreeListHead, uint32(totalPages), live)
+	reconciledHead := page.ID(0)
+	if len(freePages) > 0 {
+		reconciledHead = page.ID(freePages[len(freePages)-1])
+	}
+	h0.FreeListHead = reconciledHead
+
+	return &recoveredStartup{
+		cat:              cat,
+		provider:         provider,
+		fm:               fm,
+		readIO:           overlay,
+		pool:             pool,
+		header:           &h0,
+		durableWatermark: durableWatermark,
+		filePageCount:    uint32(totalPages),
+		replayedFrames:   replayedFrames,
+		freePages:        freePages,
+	}, nil
+}
+
 // loadFreeList walks the persisted PageTypeFree chain starting at head and
 // returns the reclaimed page IDs in LIFO pop order (head last so pop returns
 // head first). Any corrupt link, live page collision, checksum failure, or
 // cycle discards the broken chain so rederiveOrphans recovers all unused pages
 // cleanly at the next checkpoint.
 func loadFreeList(
-	fm *storage.FileManager,
+	fm storage.IO,
 	head page.ID,
 	filePageCount uint32,
 	live map[uint32]struct{},
@@ -341,7 +571,7 @@ func restoreUserTables(
 	cat *catalog.Catalog,
 	provider *sharedTableProvider,
 	pool *buffer.Pool,
-	fm *storage.FileManager,
+	ioStore storage.IO,
 	metrics *telemetry.Collector,
 ) error {
 	for _, tbl := range cat.Tables() {
@@ -390,7 +620,7 @@ func restoreUserTables(
 				continue
 			}
 			readFn := func(pageID uint32, buf []byte) error {
-				return fm.ReadPage(page.ID(pageID), buf)
+				return ioStore.ReadPage(page.ID(pageID), buf)
 			}
 			tree, err := index.LoadTree(catIdx.RootPageID, readFn, nil)
 			if err != nil {

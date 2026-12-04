@@ -21,6 +21,11 @@ func (db *Database) Exec(ctx context.Context, query string, params ...any) (int6
 		return 0, err
 	}
 	var nilTx *Tx
+	defer func() {
+		if nilTx != nil && !nilTx.IsClosed() {
+			_ = nilTx.Rollback()
+		}
+	}()
 	affected, _, err := db.ExecStatements(ctx, &nilTx, query, params)
 	return affected, err
 }
@@ -34,8 +39,21 @@ func (db *Database) ExecStatements(
 	query string,
 	params []any,
 ) (int64, int64, error) {
+	return db.execStatements(ctx, activeTx, query, params, db.readOnly)
+}
+
+func (db *Database) execStatements(
+	ctx context.Context,
+	activeTx **Tx,
+	query string,
+	params []any,
+	readOnly bool,
+) (int64, int64, error) {
 	if err := exec.CheckContext(ctx); err != nil {
 		return 0, 0, err
+	}
+	if activeTx != nil && *activeTx != nil && (*activeTx).readOnly {
+		readOnly = true
 	}
 
 	// A repeated statement (the dominant OLTP pattern) reuses its lowered form,
@@ -43,7 +61,7 @@ func (db *Database) ExecStatements(
 	// compilation environment.
 	epoch := db.catalogEpoch()
 	if lowered, ok := db.loweredStatements(query, epoch); ok {
-		return db.execLowered(ctx, activeTx, lowered, params)
+		return db.execLowered(ctx, activeTx, lowered, params, readOnly)
 	}
 
 	stmts, err := db.parseStatementsCached(query)
@@ -84,7 +102,7 @@ func (db *Database) ExecStatements(
 		}
 		lowered = append(lowered, l)
 		lastInsertID = 0
-		affected, err := db.executeSingleStmt(ctx, activeTx, l, params, &lastInsertID, nil)
+		affected, err := db.executeSingleStmtWithMode(ctx, activeTx, l, params, &lastInsertID, nil, readOnly)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -108,6 +126,7 @@ func (db *Database) execLowered(
 	activeTx **Tx,
 	lowered []prql.Statement,
 	params []any,
+	readOnly bool,
 ) (int64, int64, error) {
 	var totalAffected int64
 	var lastInsertID int64
@@ -116,7 +135,7 @@ func (db *Database) execLowered(
 			return 0, 0, err
 		}
 		lastInsertID = 0
-		affected, err := db.executeSingleStmt(ctx, activeTx, l, params, &lastInsertID, nil)
+		affected, err := db.executeSingleStmtWithMode(ctx, activeTx, l, params, &lastInsertID, nil, readOnly)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -175,11 +194,74 @@ func (db *Database) executeSingleStmt(
 	lastInsertID *int64,
 	ret *dmlReturning,
 ) (int64, error) {
+	return db.executeSingleStmtWithMode(ctx, activeTx, st, params, lastInsertID, ret, db.readOnly)
+}
+
+func (db *Database) executeSingleStmtWithMode(
+	ctx context.Context,
+	activeTx **Tx,
+	st prql.Statement,
+	params []any,
+	lastInsertID *int64,
+	ret *dmlReturning,
+	readOnly bool,
+) (int64, error) {
 	txID := db.nextTxID.Add(1)
 	var currentTx *Tx
 	if activeTx != nil && *activeTx != nil {
 		currentTx = *activeTx
 		txID = currentTx.txID
+	}
+
+	// A transaction that ended mid-script (its own DDL's implicit commit, or a
+	// concurrent Commit) must not silently execute further statements inside
+	// itself: heal to autocommit instead.
+	if currentTx != nil && currentTx.IsClosed() {
+		if activeTx != nil {
+			*activeTx = nil
+		}
+		currentTx = nil
+		txID = db.nextTxID.Add(1)
+	}
+
+	// Enforce read-only guards BEFORE DDL auto-commit so DDL inside a read-only
+	// transaction or on a read-only session/database fails with ErrReadOnly.
+	if currentTx != nil && currentTx.readOnly {
+		admin, ok := st.(*prql.AdminStmt)
+		if !ok {
+			return 0, ErrReadOnly
+		}
+		switch admin.Kind {
+		case "begin":
+			return 0, ErrTransactionActive
+		case "commit", "rollback":
+			if currentTx.apiOpened {
+				return 0, ErrReadOnly
+			}
+		default:
+			return 0, ErrReadOnly
+		}
+	} else if readOnly || db.readOnly {
+		admin, ok := st.(*prql.AdminStmt)
+		if !ok {
+			return 0, ErrReadOnly
+		}
+		switch admin.Kind {
+		case "begin":
+			if activeTx == nil {
+				return 0, errors.New("begin requires a session transaction")
+			}
+			newTx, err := db.beginReadOnlyTx(ctx, false)
+			if err != nil {
+				return 0, err
+			}
+			*activeTx = newTx
+			return 0, nil
+		case "commit", "rollback":
+			// Fall through to report ErrNoTransaction when no tx is active.
+		default:
+			return 0, ErrReadOnly
+		}
 	}
 
 	// DDL auto-commits: a DDL statement inside an open transaction implicitly
@@ -191,17 +273,6 @@ func (db *Database) executeSingleStmt(
 		if err := currentTx.commitForDDL(); err != nil {
 			return 0, err
 		}
-		if activeTx != nil {
-			*activeTx = nil
-		}
-		currentTx = nil
-		txID = db.nextTxID.Add(1)
-	}
-
-	// A transaction that ended mid-script (its own DDL's implicit commit, or a
-	// concurrent Commit) must not silently execute further statements inside
-	// itself: heal to autocommit instead.
-	if currentTx != nil && currentTx.IsClosed() {
 		if activeTx != nil {
 			*activeTx = nil
 		}
@@ -622,6 +693,9 @@ func (db *Database) executeSingleStmt(
 		case "begin":
 			if currentTx != nil {
 				return 0, ErrTransactionActive
+			}
+			if activeTx == nil {
+				return 0, errors.New("begin requires a session transaction")
 			}
 			// Writer-slot ownership transfers to the transaction on success: the
 			// tx releases it at Commit/Rollback.

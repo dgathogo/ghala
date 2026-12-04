@@ -22,20 +22,16 @@ func (d *Driver) Open(name string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	db, err := engine.GetOrCreateWithOptions(cfg.Path, engine.Options{
+	sess, err := engine.OpenSessionWithOptions(cfg.Path, engine.Options{
 		BusyTimeout:         cfg.BusyTimeout,
+		StagedRowLimit:      cfg.StagedRowLimit,
 		BufferPoolFrames:    cfg.BufferPoolFrames,
 		MaxBufferPoolFrames: cfg.MaxBufferPoolFrames,
 		Durability:          cfg.Durability,
+		ReadOnly:            cfg.ReadOnly,
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	sess := db.NewSession()
-	// GetOrCreateWithOptions acquired a reference and NewSession acquired one
-	// for the session; release the opener's reference so Conn.Close drops the
-	// count to zero when the last connection closes.
-	_ = db.Release()
 	return &Conn{session: sess}, nil
 }

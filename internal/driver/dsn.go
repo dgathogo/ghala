@@ -28,19 +28,27 @@ type Config struct {
 	// MaxBufferPoolFrames caps transient buffer-pool growth in frames.
 	// Zero selects the engine default.
 	MaxBufferPoolFrames int
+
+	// StagedRowLimit caps the number of live staged rows one transaction may
+	// hold. Zero selects the engine default.
+	StagedRowLimit int
+
+	// ReadOnly opens the database in read-only mode when true (mode=ro).
+	ReadOnly bool
 }
 
 // ErrUnsupportedDSNOption is returned when a DSN carries an unknown or
 // malformed query option. A Ghala DSN is a filesystem path or ":memory:",
-// optionally with busy_timeout, durability, buffer_pool_frames, or
-// max_buffer_pool_frames; anything else is rejected rather than silently
-// ignored.
+// optionally with mode, busy_timeout, durability, buffer_pool_frames,
+// max_buffer_pool_frames, or staged_row_limit; anything else is rejected rather
+// than silently ignored.
 var ErrUnsupportedDSNOption = errors.New("dsn query options are not supported")
 
 // ParseDSN parses a connection string into a Config. The DSN is a filesystem
 // path or ":memory:", optionally followed by a query component. Supported
-// options are busy_timeout, durability, buffer_pool_frames, and
-// max_buffer_pool_frames. Surrounding whitespace is trimmed.
+// options are mode, busy_timeout, durability, buffer_pool_frames,
+// max_buffer_pool_frames, and staged_row_limit. Surrounding whitespace is
+// trimmed.
 func ParseDSN(dsn string) (*Config, error) {
 	trimmed := strings.TrimSpace(dsn)
 	if trimmed == "" {
@@ -89,11 +97,35 @@ func ParseDSN(dsn string) (*Config, error) {
 				return nil, ErrUnsupportedDSNOption
 			}
 			cfg.MaxBufferPoolFrames = n
+		case "staged_row_limit":
+			n, err := parsePositiveInt(value)
+			if err != nil {
+				return nil, ErrUnsupportedDSNOption
+			}
+			cfg.StagedRowLimit = n
+		case "mode":
+			ro, err := parseMode(value)
+			if err != nil {
+				return nil, ErrUnsupportedDSNOption
+			}
+			cfg.ReadOnly = ro
 		default:
 			return nil, ErrUnsupportedDSNOption
 		}
 	}
 	return cfg, nil
+}
+
+// parseMode maps a DSN mode value ("ro" or "rw") to ReadOnly.
+func parseMode(value string) (bool, error) {
+	switch value {
+	case "ro":
+		return true, nil
+	case "rw":
+		return false, nil
+	default:
+		return false, errors.New("invalid mode")
+	}
 }
 
 // parsePositiveInt accepts a strictly positive base-10 integer.

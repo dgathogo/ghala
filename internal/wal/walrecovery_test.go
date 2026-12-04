@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"ghala.dev/internal/page"
@@ -385,5 +387,113 @@ func TestWALRecovery_ReplayIsIdempotentAndHealsTornDiskPage(t *testing.T) {
 	_ = fio.ReadPage(10, healed)
 	if !bytes.Equal(firstImg, healed) {
 		t.Fatal("torn on-disk page was not healed to exact committed WAL image")
+	}
+}
+
+func TestAnalyzeWALFileReadOnly_DoesNotModifyFile(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.wal")
+	rec, err := AnalyzeWALFileReadOnly(missing)
+	if err != nil {
+		t.Fatalf("AnalyzeWALFileReadOnly missing: %v", err)
+	}
+	if rec.FrameCount() != 0 {
+		t.Fatalf("missing FrameCount = %d, want 0", rec.FrameCount())
+	}
+
+	walPath := filepath.Join(dir, "ro.wal")
+	w, err := OpenWriter(walPath)
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	img := make([]byte, page.PageSize)
+	if _, err := w.AppendPageWrite(1, 10, img); err != nil {
+		t.Fatalf("AppendPageWrite: %v", err)
+	}
+	if err := w.Commit(1); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close writer: %v", err)
+	}
+
+	// Append torn trailing bytes and chmod 0444 to prove zero writes/truncation occur.
+	f, err := os.OpenFile(walPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	if _, err := f.Write([]byte{0xDE, 0xAD, 0xBE, 0xEF}); err != nil {
+		_ = f.Close()
+		t.Fatalf("write torn tail: %v", err)
+	}
+	_ = f.Close()
+	if err := os.Chmod(walPath, 0o444); err != nil {
+		t.Fatalf("chmod 0444: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+
+	before, err := os.ReadFile(walPath)
+	if err != nil {
+		t.Fatalf("ReadFile before: %v", err)
+	}
+
+	roRec, err := AnalyzeWALFileReadOnly(walPath)
+	if err != nil {
+		t.Fatalf("AnalyzeWALFileReadOnly: %v", err)
+	}
+	if !roRec.IsCommitted(1) || roRec.FrameCount() == 0 {
+		t.Fatalf("expected committed tx 1 in roRec, got frames=%d", roRec.FrameCount())
+	}
+
+	after, err := os.ReadFile(walPath)
+	if err != nil {
+		t.Fatalf("ReadFile after: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("AnalyzeWALFileReadOnly modified the WAL file on disk")
+	}
+
+	// Table-driven corrupt/short/uncommitted WAL cases must stop safely without modifying files.
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		wantCount int
+	}{
+		{"short header (<32B)", make([]byte, WALFrameHeaderSize-1), 0},
+		{"corrupt header CRC", func() []byte {
+			b := slices.Clone(before)
+			b[WALFrameHeaderSize-1] ^= 0xFF
+			return b
+		}(), 0},
+		{"uncommitted trailing tx", func() []byte {
+			p2 := filepath.Join(dir, "uncomm.wal")
+			w2, _ := OpenWriter(p2)
+			_, _ = w2.AppendPageWrite(99, 7, img)
+			_ = w2.Close()
+			ub, _ := os.ReadFile(p2)
+			return ub
+		}(), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, "corrupt_"+strings.ReplaceAll(tc.name, " ", "_")+".wal")
+			if err := os.WriteFile(p, tc.data, 0o444); err != nil {
+				t.Fatalf("write corrupt wal: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+			gotRec, aerr := AnalyzeWALFileReadOnly(p)
+			if aerr != nil {
+				t.Fatalf("AnalyzeWALFileReadOnly(%s): %v", tc.name, aerr)
+			}
+			if gotRec.FrameCount() != tc.wantCount {
+				t.Fatalf("FrameCount = %d, want %d", gotRec.FrameCount(), tc.wantCount)
+			}
+			if gotRec.IsCommitted(99) {
+				t.Fatal("uncommitted tx 99 must not be marked committed")
+			}
+			afterBytes, _ := os.ReadFile(p)
+			if !bytes.Equal(tc.data, afterBytes) {
+				t.Fatalf("AnalyzeWALFileReadOnly(%s) modified file", tc.name)
+			}
+		})
 	}
 }
