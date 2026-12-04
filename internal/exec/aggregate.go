@@ -38,6 +38,17 @@ type HashAggregateOperator struct {
 	// stays allocation-light; keyVals is copied only when a group is created.
 	keyBuf  []byte
 	keyVals []any
+
+	// Flat unboxed fast path for single-key count/sum/min/max/average.
+	fastKeyCol   int
+	fastSpecs    []flatAggSpec
+	fastMode     fastKeyMode
+	nullGroupIdx int
+	strIdx       map[string]int
+	intIdx       map[int64]int
+	fastKeys     []any
+	fastSlots    []flatAggSlot
+	batchTuple   Tuple
 }
 
 // aggSpec is one assignment's compiled aggregate: the accumulator factory and
@@ -84,13 +95,20 @@ func NewHashAggregateOperator(
 	for _, a := range assigns {
 		schema = append(schema, a.Name)
 	}
+	fastKeyCol, fastSpecs, fastOK := compileFastAggPlan(keys, specs, assigns)
+	if !fastOK {
+		fastSpecs = nil
+	}
 	return &HashAggregateOperator{
-		Child:       child,
-		Keys:        keys,
-		Assignments: assigns,
-		Params:      params,
-		specs:       specs,
-		schema:      schema,
+		Child:        child,
+		Keys:         keys,
+		Assignments:  assigns,
+		Params:       params,
+		specs:        specs,
+		schema:       schema,
+		fastKeyCol:   fastKeyCol,
+		fastSpecs:    fastSpecs,
+		nullGroupIdx: -1,
 	}, nil
 }
 
@@ -181,34 +199,102 @@ func (op *HashAggregateOperator) Init(ctx context.Context) error {
 		return err
 	}
 	op.evalCtx = EvalContext{Params: op.Params}
-	op.index = make(map[string]*aggGroup)
+	clear(op.groups)
 	op.groups = op.groups[:0]
 	op.cursor = 0
-	op.keyVals = make([]any, 0, len(op.Keys))
+	op.fastMode = fastKeyUnset
+	op.resetFastState()
+	clear(op.keyVals)
+	op.keyVals = op.keyVals[:0]
+	op.batchTuple = Tuple{}
+	if op.fastSpecs != nil {
+		op.index = nil
+	} else {
+		op.index = make(map[string]*aggGroup)
+		if cap(op.keyVals) < len(op.Keys) {
+			op.keyVals = make([]any, 0, len(op.Keys))
+		}
+	}
 
 	if err := op.Child.Init(ctx); err != nil {
 		return err
 	}
-	for {
-		if err := CheckContext(ctx); err != nil {
+	if BatchesPage(op.Child) {
+		if err := op.consumeChildBatches(ctx); err != nil {
 			return err
 		}
-		tuple, err := op.Child.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if err := op.accumulate(tuple); err != nil {
-			return err
-		}
+	} else if err := op.consumeChildRows(ctx); err != nil {
+		return err
 	}
 	// An ungrouped aggregate over an empty input still produces one row.
 	if len(op.Keys) == 0 && len(op.groups) == 0 {
 		op.groups = append(op.groups, &aggGroup{accs: op.newAccumulators()})
 	}
 	return nil
+}
+
+func (op *HashAggregateOperator) useFastPath() bool {
+	return op.fastSpecs != nil && op.fastMode != fastKeyMigrated
+}
+
+func (op *HashAggregateOperator) consumeChildBatches(ctx context.Context) error {
+	bo := op.Child.(BatchOperator)
+	for {
+		if err := CheckContext(ctx); err != nil {
+			return err
+		}
+		batch, err := bo.NextBatch(ctx)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if batch == nil {
+			continue
+		}
+		for i, row := range batch.Rows {
+			if op.useFastPath() {
+				if err := op.accumulateFastRow(row); err != nil {
+					return err
+				}
+				continue
+			}
+			if i < len(batch.RowIDs) {
+				op.batchTuple.RowID = batch.RowIDs[i]
+			} else {
+				op.batchTuple.RowID = 0
+			}
+			op.batchTuple.Values = row
+			if err := op.accumulate(&op.batchTuple); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (op *HashAggregateOperator) consumeChildRows(ctx context.Context) error {
+	for {
+		if err := CheckContext(ctx); err != nil {
+			return err
+		}
+		tuple, err := op.Child.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if op.useFastPath() {
+			if err := op.accumulateFastRow(tuple.Values); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := op.accumulate(tuple); err != nil {
+			return err
+		}
+	}
 }
 
 // accumulate folds one input tuple into its group, creating the group on first
@@ -276,6 +362,21 @@ func (op *HashAggregateOperator) Next(ctx context.Context) (*Tuple, error) {
 	if err := CheckContext(ctx); err != nil {
 		return nil, err
 	}
+	if op.useFastPath() {
+		if op.cursor >= len(op.fastKeys) {
+			return nil, io.EOF
+		}
+		gi := op.cursor
+		op.cursor++
+		nSpecs := len(op.fastSpecs)
+		base := gi * nSpecs
+		values := make([]any, 1+nSpecs)
+		values[0] = op.fastKeys[gi]
+		for si, spec := range op.fastSpecs {
+			values[1+si] = op.fastSlots[base+si].result(spec.kind)
+		}
+		return &Tuple{Values: values}, nil
+	}
 	if op.cursor >= len(op.groups) {
 		return nil, io.EOF
 	}
@@ -295,6 +396,12 @@ func (op *HashAggregateOperator) Close() error {
 	op.index = nil
 	op.keyBuf = nil
 	op.keyVals = nil
+	op.fastKeys = nil
+	op.fastSlots = nil
+	op.strIdx = nil
+	op.intIdx = nil
+	op.nullGroupIdx = -1
+	op.batchTuple = Tuple{}
 	return op.Child.Close()
 }
 
