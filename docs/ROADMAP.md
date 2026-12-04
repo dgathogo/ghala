@@ -50,6 +50,7 @@ Each milestone focuses on one cohesive, balanced theme rather than bundling unre
 - **Extensible format foundation:** Reset alpha file version and row format tags (`0x03`/`0x04`) to clean **File Format v1** and **Row Format v1**; add Page 0 feature-flag bitmasks and finalized magic header, dynamic catalog root directory, extensible catalog entries, `ReservedBytesPerPage`, per-index and independent transient WAL versioning, and locked sidecar filenames.
 - **Encryption at rest:** Optional pure-Go page-level encryption built cleanly on `ReservedBytesPerPage`.
 - **Pre-1.0 API & contract audit:** Export custom-binding interfaces, finalize Go scan types, complete sentinel errors, and lock DSN options and default durability semantics.
+- **Top-level DB config & option cleanup:** Audit all accumulated engine and DSN options after `v0.8` features land, evaluate exporting a typed top-level `ghala.Config` / `driver.Connector` (`sql.OpenDB`) for Go-typed settings (`io.ReaderAt`/`embed.FS`, hooks, encryption), and prune or consolidate obsolete knobs before the `v0.9.0` freeze.
 
 ### `v0.9.0` — Hardening, Fuzzing, Metric Hillclimbing & Format Freeze *(RC)*
 - **Zero new features:** Lock the v1 on-disk format and commit golden cross-version compatibility fixtures in CI.
@@ -78,7 +79,7 @@ To avoid backwards-incompatible format breaks after `v1.0` (while keeping freedo
 
 Non-format contracts that must be settled before `v1.0` (targeted across `v0.3`–`v0.8`):
 
-- **Public Go API & Driver:** Export custom-binding interfaces (`CompositeValuer`), freeze Go scan types (`uuid`, `json`, `date`, `time`, `enum`), finalize sentinel errors and `ScanStruct` tag rules, and lock DSN option names and values.
+- **Public Go API & Driver:** Export custom-binding interfaces (`CompositeValuer`), freeze Go scan types (`uuid`, `json`, `date`, `time`, `enum`), finalize sentinel errors and `ScanStruct` tag rules, evaluate exporting a typed top-level `ghala.Config` / `driver.Connector`, and audit/prune DSN option names and values.
 - **PRQL Dialect & Introspection:** Freeze extended DDL/DML syntax (`create text index`, `on conflict`, `create view`, `vacuum`), search operator contracts (`~`, `text.search`, `text.match`, `text.rank`), comparison/`NULL`/`NaN`/enum ordering rules, and `information_schema` views.
 - **Behavioral Defaults:** Land transactional DDL before `1.0` (replacing implicit DDL auto-commit), confirm the default `durability` mode, and finalize `ReadOnly` and isolation-level transaction semantics.
 - **Storage & Operational Conventions:** Lock sidecar filenames (WAL/lock), Big-Endian/memcomparable index key encodings, and keep all in-tree format specs verified against code.
