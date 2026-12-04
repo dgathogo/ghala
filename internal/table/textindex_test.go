@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"testing"
 
+	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
 	"ghala.dev/internal/page"
 )
 
@@ -173,5 +175,268 @@ func TestVisitTextIndexKeysForRow_ZeroAllocASCIIAndParity(t *testing.T) {
 	})
 	if allocs > 1 {
 		t.Fatalf("VisitTextIndexKeysForRow ASCII allocs = %.1f, want <= 1", allocs)
+	}
+}
+
+func TestTextIndexDiffForRow(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "title", "body"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt},
+			{Name: "title", TypeID: encoding.TypeVarchar},
+			{Name: "body", TypeID: encoding.TypeVarchar},
+		},
+	)
+	idx := IndexMeta{Name: "idx", Columns: []string{"title", "body"}, IsText: true}
+	rowID := page.NewRowID(7, 1)
+
+	t.Run("unchanged columns return nil diff", func(t *testing.T) {
+		row := []any{int64(1), "Smooth Jazz", "classic blues"}
+		delK, insK, err := TextIndexDiffForRow(tbl, idx, row, row, rowID)
+		if err != nil {
+			t.Fatalf("diff: %v", err)
+		}
+		if len(delK) != 0 || len(insK) != 0 {
+			t.Fatalf("got del=%d ins=%d, want 0/0", len(delK), len(insK))
+		}
+	})
+
+	t.Run("case-only change yields empty trigram diff", func(t *testing.T) {
+		oldRow := []any{int64(1), "Hello", "World"}
+		newRow := []any{int64(1), "hello", "world"}
+		delK, insK, err := TextIndexDiffForRow(tbl, idx, oldRow, newRow, rowID)
+		if err != nil {
+			t.Fatalf("diff: %v", err)
+		}
+		if len(delK) != 0 || len(insK) != 0 {
+			t.Fatalf("got del=%d ins=%d, want 0/0", len(delK), len(insK))
+		}
+	})
+
+	t.Run("one changed column skips unchanged sibling and diffs trigrams", func(t *testing.T) {
+		oldRow := []any{int64(1), "jazz band", "smooth"}
+		newRow := []any{int64(1), "jazz club", "smooth"}
+		delK, insK, err := TextIndexDiffForRow(tbl, idx, oldRow, newRow, rowID)
+		if err != nil {
+			t.Fatalf("diff: %v", err)
+		}
+		// "jazz band" -> "jazz club": shared {"jaz","azz","zz "}; removed "z b"," ba","ban","and";
+		// added "z c"," cl","clu","lub" (all ordinal 0).
+		if len(delK) != 4 || len(insK) != 4 {
+			t.Fatalf("got del=%d ins=%d, want 4/4", len(delK), len(insK))
+		}
+		for _, k := range delK {
+			if k[0] != 0 {
+				t.Fatalf("unexpected ordinal %d in delK", k[0])
+			}
+		}
+		for _, k := range insK {
+			if k[0] != 0 {
+				t.Fatalf("unexpected ordinal %d in insK", k[0])
+			}
+		}
+	})
+
+	t.Run("null and short string transitions", func(t *testing.T) {
+		// NULL -> text on col 0, text -> NULL on col 1.
+		oldRow := []any{int64(1), nil, "jazz"}
+		newRow := []any{int64(1), "rock", nil}
+		delK, insK, err := TextIndexDiffForRow(tbl, idx, oldRow, newRow, rowID)
+		if err != nil {
+			t.Fatalf("diff: %v", err)
+		}
+		if len(delK) != 2 || len(insK) != 2 {
+			t.Fatalf("got del=%d ins=%d, want 2/2", len(delK), len(insK))
+		}
+		if delK[0][0] != 1 || insK[0][0] != 0 {
+			t.Fatalf("unexpected ordinals: del=%d ins=%d", delK[0][0], insK[0][0])
+		}
+
+		// Short string (<3 bytes) -> normal string.
+		delK2, insK2, err := TextIndexDiffForRow(
+			tbl, idx,
+			[]any{int64(1), "ab", "ok"},
+			[]any{int64(1), "abcd", "ok"},
+			rowID,
+		)
+		if err != nil {
+			t.Fatalf("short diff: %v", err)
+		}
+		if len(delK2) != 0 || len(insK2) != 2 {
+			t.Fatalf("short diff got del=%d ins=%d, want 0/2", len(delK2), len(insK2))
+		}
+	})
+	t.Run("long >64 trigram spill, multi-column, and Unicode key-set parity", func(t *testing.T) {
+		makeUniqueText := func(prefix byte, n int) string {
+			b := make([]byte, 0, n*4)
+			for i := range n {
+				b = append(b, prefix, byte('a'+i%26), byte('a'+(i/26)%26), '_')
+			}
+			return string(b)
+		}
+		cases := []struct {
+			name           string
+			oldRow, newRow []any
+		}{
+			{
+				name:   "long >64 trigrams",
+				oldRow: []any{int64(1), makeUniqueText('x', 80), makeUniqueText('y', 75)},
+				newRow: []any{int64(1), makeUniqueText('x', 70) + "tail_extra", makeUniqueText('z', 72)},
+			},
+			{
+				name:   "unicode byte-length fold Kelvin and Latin",
+				oldRow: []any{int64(1), "\u212aabc_CAFÉ", "İa_world"},
+				newRow: []any{int64(1), "kabc_café_plus", "i\u0307a_world"},
+			},
+			{
+				name:   "unicode identical lower empty diff",
+				oldRow: []any{int64(1), "\u212aabc CAFÉ", "HELLO"},
+				newRow: []any{int64(1), "kabc café", "hello"},
+			},
+		}
+
+		keySet := func(keys [][]byte) map[string]struct{} {
+			m := make(map[string]struct{}, len(keys))
+			for _, k := range keys {
+				m[string(k)] = struct{}{}
+			}
+			return m
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				delK, insK, err := TextIndexDiffForRow(tbl, idx, tc.oldRow, tc.newRow, rowID)
+				if err != nil {
+					t.Fatalf("TextIndexDiffForRow: %v", err)
+				}
+				oldFull, err := TextIndexKeysForRow(tbl, idx, tc.oldRow, rowID)
+				if err != nil {
+					t.Fatalf("TextIndexKeysForRow old: %v", err)
+				}
+				newFull, err := TextIndexKeysForRow(tbl, idx, tc.newRow, rowID)
+				if err != nil {
+					t.Fatalf("TextIndexKeysForRow new: %v", err)
+				}
+				oldSet := keySet(oldFull)
+				newSet := keySet(newFull)
+				gotDel := keySet(delK)
+				gotIns := keySet(insK)
+
+				if len(gotDel) != len(delK) || len(gotIns) != len(insK) {
+					t.Fatalf("duplicate keys emitted in diff: del=%d/%d ins=%d/%d",
+						len(gotDel), len(delK), len(gotIns), len(insK))
+				}
+				wantDel := make(map[string]struct{})
+				for k := range oldSet {
+					if _, ok := newSet[k]; !ok {
+						wantDel[k] = struct{}{}
+					}
+				}
+				wantIns := make(map[string]struct{})
+				for k := range newSet {
+					if _, ok := oldSet[k]; !ok {
+						wantIns[k] = struct{}{}
+					}
+				}
+				if len(gotDel) != len(wantDel) || len(gotIns) != len(wantIns) {
+					t.Fatalf("diff size mismatch: del=%d/%d ins=%d/%d",
+						len(gotDel), len(wantDel), len(gotIns), len(wantIns))
+				}
+				for k := range wantDel {
+					if _, ok := gotDel[k]; !ok {
+						t.Fatalf("missing delete key %x", k)
+					}
+				}
+				for k := range wantIns {
+					if _, ok := gotIns[k]; !ok {
+						t.Fatalf("missing insert key %x", k)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestUpdateRows_TextIndexDiffingPreservesIndexIntegrity(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "title", "body", "count"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "title", TypeID: encoding.TypeVarchar},
+			{Name: "body", TypeID: encoding.TypeVarchar},
+			{Name: "count", TypeID: encoding.TypeInt},
+		},
+	)
+	tbl.SetRootPageID(10)
+	tbl.SetPool(newTestPool(t))
+	next := uint32(11)
+	alloc := func() (uint32, error) {
+		id := next
+		next++
+		return id, nil
+	}
+	tbl.SetHeapAllocator(alloc)
+	tree := index.NewTree(1, alloc)
+	tbl.RegisterIndex(IndexMeta{Name: "fts", Columns: []string{"title", "body"}, IsText: true}, tree)
+
+	cat := catalog.NewCatalog()
+	rowIDs, _, _, err := tbl.InsertRows([][]any{
+		{int64(1), "midnight jazz", "radio stream", int64(10)},
+		{int64(2), "morning news", "world headlines", int64(20)},
+	}, cat)
+	if err != nil {
+		t.Fatalf("InsertRows: %v", err)
+	}
+
+	// 1. Non-text column update -> text tree untouched (clear dirty first).
+	tree.ClearDirty()
+	if _, _, err := tbl.UpdateRows([]CellUpdate{
+		{RowID: rowIDs[0], ColIdx: 3, NewVal: int64(11)},
+	}, cat); err != nil {
+		t.Fatalf("UpdateRows non-text: %v", err)
+	}
+	if dirty := tree.DirtyPageIDs(); len(dirty) != 0 {
+		t.Fatalf("non-text update dirtied text tree pages: %v", dirty)
+	}
+
+	// 2. Same-value text update WITH changed int column -> enters TextIndexDiffForRow
+	// on non-noop path while leaving text tree completely untouched.
+	touched, _, err := tbl.UpdateRows([]CellUpdate{
+		{RowID: rowIDs[0], ColIdx: 1, NewVal: "midnight jazz"},
+		{RowID: rowIDs[0], ColIdx: 3, NewVal: int64(12)},
+	}, cat)
+	if err != nil {
+		t.Fatalf("UpdateRows identical text: %v", err)
+	}
+	if len(touched) == 0 {
+		t.Fatal("expected non-noop update when int column changed")
+	}
+	if dirty := tree.DirtyPageIDs(); len(dirty) != 0 {
+		t.Fatalf("identical text update dirtied text tree pages: %v", dirty)
+	}
+
+	// 3. Standalone case-only edit -> non-noop heap write with empty text diff (0 dirty pages).
+	touched, _, err = tbl.UpdateRows([]CellUpdate{
+		{RowID: rowIDs[1], ColIdx: 2, NewVal: "World Headlines"},
+	}, cat)
+	if err != nil {
+		t.Fatalf("UpdateRows case-only: %v", err)
+	}
+	if len(touched) == 0 {
+		t.Fatal("expected non-noop update on case-only edit")
+	}
+	if dirty := tree.DirtyPageIDs(); len(dirty) != 0 {
+		t.Fatalf("case-only text update dirtied text tree pages: %v", dirty)
+	}
+
+	// 4. Partial text edit on row 1.
+	if _, _, err := tbl.UpdateRows([]CellUpdate{
+		{RowID: rowIDs[0], ColIdx: 1, NewVal: "midnight blues"},
+	}, cat); err != nil {
+		t.Fatalf("UpdateRows partial text: %v", err)
+	}
+
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after diffed updates: %v", err)
 	}
 }

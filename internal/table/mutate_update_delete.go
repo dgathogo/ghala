@@ -177,18 +177,17 @@ func updateRowsLocked(
 					continue
 				}
 				if idx.IsText {
-					oldKeys, kerr := TextIndexKeysForRow(tbl, idx, oldRow, rowID)
+					delKeys, insKeys, kerr := TextIndexDiffForRow(tbl, idx, oldRow, newRow, rowID)
 					if kerr != nil {
 						return nil, nil, kerr
 					}
-					newKeys, kerr := TextIndexKeysForRow(tbl, idx, newRow, rowID)
-					if kerr != nil {
-						return nil, nil, kerr
+					if len(delKeys) == 0 && len(insKeys) == 0 {
+						continue
 					}
 					if textKeys == nil {
 						textKeys = make(map[string]textKeyPair)
 					}
-					textKeys[idx.Name] = textKeyPair{oldKeys: oldKeys, newKeys: newKeys}
+					textKeys[idx.Name] = textKeyPair{oldKeys: delKeys, newKeys: insKeys}
 					continue
 				}
 				oldKey, oldOK, err := IndexKeyForRow(tbl, cat, idx, oldRow)
@@ -348,9 +347,9 @@ func updateRowsLocked(
 		}
 	}
 
-	// Text indexes hold one entry per (trigram, row) pair, so a row's keys are
-	// deleted and re-inserted wholesale; embedding the RowID in each key makes
-	// the delete surgical (it never touches another row's entries).
+	// Text indexes hold one entry per (trigram, row) pair, so only the per-column
+	// symmetric trigram diff is deleted and inserted; embedding the RowID in each
+	// key makes deletes surgical (never touching another row's entries).
 	if anyTextTouched {
 		for _, idx := range tbl.indexes {
 			if !idx.IsText {

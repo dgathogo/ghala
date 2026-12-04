@@ -1,6 +1,8 @@
 package table
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -150,20 +152,56 @@ func VisitTextIndexKeysForRow(
 	return nil
 }
 
+type stagedTextKey struct {
+	ord byte
+	tri [3]byte
+}
+
+func cmpTrigram(a, b [3]byte) int {
+	if a[0] != b[0] {
+		return cmp.Compare(a[0], b[0])
+	}
+	if a[1] != b[1] {
+		return cmp.Compare(a[1], b[1])
+	}
+	return cmp.Compare(a[2], b[2])
+}
+
+func collectTrigramsInto(dst [][3]byte, s string) [][3]byte {
+	_ = visitTrigrams(s, func(t [3]byte) error {
+		dst = append(dst, t)
+		return nil
+	})
+	return dst
+}
+
+func materializeTextKeys(staged []stagedTextKey, rowID page.RowID) [][]byte {
+	if len(staged) == 0 {
+		return nil
+	}
+	var enc [page.RowIDSize]byte
+	_ = rowID.Encode(enc[:])
+
+	slab := make([]byte, len(staged)*textIndexKeySize)
+	keys := make([][]byte, len(staged))
+	for i, sk := range staged {
+		off := i * textIndexKeySize
+		entry := slab[off : off+textIndexKeySize : off+textIndexKeySize]
+		entry[0] = sk.ord
+		copy(entry[1:4], sk.tri[:])
+		copy(entry[4:], enc[:])
+		keys[i] = entry
+	}
+	return keys
+}
+
 // TextIndexKeysForRow returns the trigram keys a full-text index sees for a
 // row: one key per distinct trigram of each indexed column's text value, tagged
 // with the column's ordinal. A NULL or non-text value contributes no keys, so
 // the row is excluded from that column by contract.
 func TextIndexKeysForRow(v View, idx IndexMeta, row []any, rowID page.RowID) ([][]byte, error) {
-	type stagedKey struct {
-		ord byte
-		tri [3]byte
-	}
-	var stack [64]stagedKey
+	var stack [64]stagedTextKey
 	collected := stack[:0]
-
-	var enc [page.RowIDSize]byte
-	_ = rowID.Encode(enc[:])
 
 	for ordinal, col := range idx.Columns {
 		val, _, err := v.ResolveIndexedValue(row, col, nil)
@@ -176,23 +214,89 @@ func TextIndexKeysForRow(v View, idx IndexMeta, row []any, rowID page.RowID) ([]
 		}
 		ord := byte(ordinal)
 		_ = visitTrigrams(s, func(t [3]byte) error {
-			collected = append(collected, stagedKey{ord: ord, tri: t})
+			collected = append(collected, stagedTextKey{ord: ord, tri: t})
 			return nil
 		})
 	}
-	if len(collected) == 0 {
-		return nil, nil
+	return materializeTextKeys(collected, rowID), nil
+}
+
+// TextIndexDiffForRow computes the minimal trigram keys to delete and insert
+// when updating oldRow to newRow for rowID. Unchanged columns are skipped
+// without extracting trigrams, and changed columns emit only the symmetric
+// difference of their distinct trigram sets.
+func TextIndexDiffForRow(
+	v View,
+	idx IndexMeta,
+	oldRow, newRow []any,
+	rowID page.RowID,
+) (delKeys, insKeys [][]byte, err error) {
+	var delStack, insStack [64]stagedTextKey
+	delStaged := delStack[:0]
+	insStaged := insStack[:0]
+
+	var oldTriStack, newTriStack [64][3]byte
+	for ordinal, col := range idx.Columns {
+		oldVal, _, oerr := v.ResolveIndexedValue(oldRow, col, nil)
+		if oerr != nil {
+			return nil, nil, oerr
+		}
+		newVal, _, nerr := v.ResolveIndexedValue(newRow, col, nil)
+		if nerr != nil {
+			return nil, nil, nerr
+		}
+		oldStr, oldOK := oldVal.(string)
+		newStr, newOK := newVal.(string)
+		if (!oldOK && !newOK) || (oldOK && newOK && oldStr == newStr) {
+			continue
+		}
+
+		ord := byte(ordinal)
+		if !oldOK {
+			_ = visitTrigrams(newStr, func(t [3]byte) error {
+				insStaged = append(insStaged, stagedTextKey{ord: ord, tri: t})
+				return nil
+			})
+			continue
+		}
+		if !newOK {
+			_ = visitTrigrams(oldStr, func(t [3]byte) error {
+				delStaged = append(delStaged, stagedTextKey{ord: ord, tri: t})
+				return nil
+			})
+			continue
+		}
+
+		oldTris := collectTrigramsInto(oldTriStack[:0], oldStr)
+		newTris := collectTrigramsInto(newTriStack[:0], newStr)
+		slices.SortFunc(oldTris, cmpTrigram)
+		slices.SortFunc(newTris, cmpTrigram)
+
+		i, j := 0, 0
+		for i < len(oldTris) && j < len(newTris) {
+			c := cmpTrigram(oldTris[i], newTris[j])
+			switch {
+			case c < 0:
+				delStaged = append(delStaged, stagedTextKey{ord: ord, tri: oldTris[i]})
+				i++
+			case c > 0:
+				insStaged = append(insStaged, stagedTextKey{ord: ord, tri: newTris[j]})
+				j++
+			default:
+				i++
+				j++
+			}
+		}
+		for ; i < len(oldTris); i++ {
+			delStaged = append(delStaged, stagedTextKey{ord: ord, tri: oldTris[i]})
+		}
+		for ; j < len(newTris); j++ {
+			insStaged = append(insStaged, stagedTextKey{ord: ord, tri: newTris[j]})
+		}
 	}
 
-	slab := make([]byte, len(collected)*textIndexKeySize)
-	keys := make([][]byte, len(collected))
-	for i, sk := range collected {
-		off := i * textIndexKeySize
-		entry := slab[off : off+textIndexKeySize : off+textIndexKeySize]
-		entry[0] = sk.ord
-		copy(entry[1:4], sk.tri[:])
-		copy(entry[4:], enc[:])
-		keys[i] = entry
+	if len(delStaged) == 0 && len(insStaged) == 0 {
+		return nil, nil, nil
 	}
-	return keys, nil
+	return materializeTextKeys(delStaged, rowID), materializeTextKeys(insStaged, rowID), nil
 }

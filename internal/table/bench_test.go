@@ -146,6 +146,106 @@ func BenchmarkUpdateRows(b *testing.B) {
 	}
 }
 
+func BenchmarkUpdateRows_TextIndexDiff(b *testing.B) {
+	setup := func(b *testing.B) (*Table, []page.RowID, *catalog.Catalog) {
+		b.Helper()
+		tbl := NewTableWithMeta(
+			[]string{"id", "title", "body", "hits"},
+			[]ColumnMeta{
+				{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+				{Name: "title", TypeID: encoding.TypeVarchar},
+				{Name: "body", TypeID: encoding.TypeVarchar},
+				{Name: "hits", TypeID: encoding.TypeInt},
+			},
+		)
+		tbl.SetRootPageID(10)
+		p, err := newBenchPool()
+		if err != nil {
+			b.Fatalf("NewPool: %v", err)
+		}
+		tbl.SetPool(p)
+		next := uint32(11)
+		alloc := func() (uint32, error) {
+			id := next
+			next++
+			return id, nil
+		}
+		tbl.SetHeapAllocator(alloc)
+		tbl.RegisterIndex(IndexMeta{Name: "fts", Columns: []string{"title", "body"}, IsText: true},
+			index.NewTree(1, alloc))
+		cat := catalog.NewCatalog()
+		rows := make([][]any, 200)
+		for i := range rows {
+			rows[i] = []any{
+				int64(i),
+				fmt.Sprintf("Station %03d Smooth Jazz FM", i),
+				"Continuous ambient and classic jazz broadcast worldwide",
+				int64(i),
+			}
+		}
+		rowIDs, _, _, err := tbl.InsertRows(rows, cat)
+		if err != nil {
+			b.Fatalf("InsertRows: %v", err)
+		}
+		return tbl, rowIDs, cat
+	}
+
+	b.Run("unchanged_text_column", func(b *testing.B) {
+		tbl, rowIDs, cat := setup(b)
+		sameTitles := make([]string, len(rowIDs))
+		for j := range rowIDs {
+			sameTitles[j] = fmt.Sprintf("Station %03d Smooth Jazz FM", j)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			rowIdx := i % len(rowIDs)
+			rid := rowIDs[rowIdx]
+			i++
+			cells := []CellUpdate{
+				{RowID: rid, ColIdx: 1, NewVal: sameTitles[rowIdx]},
+				{RowID: rid, ColIdx: 3, NewVal: int64(i)},
+			}
+			touched, _, err := tbl.UpdateRows(cells, cat)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(touched) == 0 {
+				b.Fatal("expected non-noop update")
+			}
+		}
+	})
+
+	b.Run("partial_word_edit", func(b *testing.B) {
+		tbl, rowIDs, cat := setup(b)
+		jazzTitles := make([]string, len(rowIDs))
+		soulTitles := make([]string, len(rowIDs))
+		for j := range rowIDs {
+			jazzTitles[j] = fmt.Sprintf("Station %03d Smooth Jazz FM", j)
+			soulTitles[j] = fmt.Sprintf("Station %03d Smooth Soul FM", j)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			rowIdx := i % len(rowIDs)
+			pass := i / len(rowIDs)
+			title := soulTitles[rowIdx]
+			if pass%2 == 1 {
+				title = jazzTitles[rowIdx]
+			}
+			i++
+			cells := []CellUpdate{{RowID: rowIDs[rowIdx], ColIdx: 1, NewVal: title}}
+			touched, _, err := tbl.UpdateRows(cells, cat)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(touched) == 0 {
+				b.Fatal("expected non-noop update")
+			}
+		}
+	})
+}
+
 // BenchmarkDeleteRows measures slot deletion plus index-tree rebuild over a
 // table holding n live rows.
 func BenchmarkDeleteRows(b *testing.B) {
