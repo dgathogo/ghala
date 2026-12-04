@@ -8,8 +8,10 @@ import (
 // place by RebindParams without rebuilding the operator tree.
 func IsRebindable(op Operator) bool {
 	switch o := op.(type) {
-	case *TableScanOperator, *RowCountOperator, *IndexGroupCountOperator, *IndexDistinctOperator:
+	case *TableScanOperator, *RowCountOperator, *IndexDistinctOperator:
 		return true
+	case *IndexGroupCountOperator:
+		return o.AntiJoin == nil
 	case *ProjectOperator:
 		return IsRebindable(o.Child)
 	case *FilterOperator:
@@ -45,8 +47,10 @@ func IsRebindable(op Operator) bool {
 // table scan), leaving the caller to build a fresh plan for the new binding.
 func RebindParams(op Operator, params []any) bool {
 	switch o := op.(type) {
-	case *TableScanOperator, *RowCountOperator, *IndexGroupCountOperator, *IndexDistinctOperator:
+	case *TableScanOperator, *RowCountOperator, *IndexDistinctOperator:
 		return true
+	case *IndexGroupCountOperator:
+		return o.AntiJoin == nil
 	case *ProjectOperator:
 		if !RebindParams(o.Child, params) {
 			return false

@@ -165,24 +165,11 @@ func NewHashJoinOperator(
 
 	outerLen := len(outer.Schema())
 	innerLen := len(inner.Schema())
-	for _, k := range keys {
-		if k.outerExpr == nil && (k.outerIdx < 0 || k.outerIdx >= outerLen) {
-			return nil, fmt.Errorf("hash join outer key index %d is out of range", k.outerIdx)
-		}
-		if k.innerExpr == nil && (k.innerIdx < 0 || k.innerIdx >= innerLen) {
-			return nil, fmt.Errorf("hash join inner key index %d is out of range", k.innerIdx)
-		}
+	if err := validateJoinKeys(keys, outerLen, innerLen); err != nil {
+		return nil, err
 	}
 
-	combinedSchema := make([]string, 0, outerLen+innerLen)
-	combinedSchema = append(combinedSchema, outer.Schema()...)
-	for _, col := range inner.Schema() {
-		if strings.Contains(col, ".") {
-			combinedSchema = append(combinedSchema, col)
-		} else {
-			combinedSchema = append(combinedSchema, innerTable+"."+col)
-		}
-	}
+	combinedSchema := buildJoinSchema(outer.Schema(), inner.Schema(), innerTable)
 
 	return &HashJoinOperator{
 		Outer:        outer,
@@ -197,6 +184,31 @@ func NewHashJoinOperator(
 		residual:     residual,
 		buildIsOuter: chooseBuildSide(outer, inner),
 	}, nil
+}
+
+func validateJoinKeys(keys []joinKey, outerLen, innerLen int) error {
+	for _, k := range keys {
+		if k.outerExpr == nil && (k.outerIdx < 0 || k.outerIdx >= outerLen) {
+			return fmt.Errorf("hash join outer key index %d is out of range", k.outerIdx)
+		}
+		if k.innerExpr == nil && (k.innerIdx < 0 || k.innerIdx >= innerLen) {
+			return fmt.Errorf("hash join inner key index %d is out of range", k.innerIdx)
+		}
+	}
+	return nil
+}
+
+func buildJoinSchema(outerSchema, innerSchema []string, innerTable string) []string {
+	combinedSchema := make([]string, 0, len(outerSchema)+len(innerSchema))
+	combinedSchema = append(combinedSchema, outerSchema...)
+	for _, col := range innerSchema {
+		if strings.Contains(col, ".") {
+			combinedSchema = append(combinedSchema, col)
+		} else {
+			combinedSchema = append(combinedSchema, innerTable+"."+col)
+		}
+	}
+	return combinedSchema
 }
 
 // Init consumes the chosen build side into the hash table and leaves the other
@@ -682,8 +694,19 @@ func andAll(conjuncts []prql.Expr) prql.Expr {
 // against tup, with the inner side's frame offset set so a reference into the
 // combined frame resolves against the inner tuple.
 func (op *HashJoinOperator) appendJoinKeys(b []byte, tup *Tuple, inner bool) ([]byte, bool, error) {
-	for _, k := range op.keys {
-		v, err := op.joinKeyValue(k, tup, inner)
+	return appendJoinKeysFor(op.keys, &op.keyCtx, op.outerWidth, b, tup, inner)
+}
+
+func appendJoinKeysFor(
+	keys []joinKey,
+	keyCtx *EvalContext,
+	outerWidth int,
+	b []byte,
+	tup *Tuple,
+	inner bool,
+) ([]byte, bool, error) {
+	for _, k := range keys {
+		v, err := joinKeyValueFor(k, keyCtx, outerWidth, tup, inner)
 		if err != nil {
 			return b, false, err
 		}
@@ -698,21 +721,27 @@ func (op *HashJoinOperator) appendJoinKeys(b []byte, tup *Tuple, inner bool) ([]
 	return b, true, nil
 }
 
-// joinKeyValue resolves one key's value against a tuple: a bare column reads its
-// index, a computed key evaluates its expression against the tuple.
-func (op *HashJoinOperator) joinKeyValue(k joinKey, tup *Tuple, inner bool) (any, error) {
+// joinKeyValueFor resolves one key's value against a tuple: a bare column reads
+// its index, a computed key evaluates its expression against the tuple.
+func joinKeyValueFor(
+	k joinKey,
+	keyCtx *EvalContext,
+	outerWidth int,
+	tup *Tuple,
+	inner bool,
+) (any, error) {
 	if inner {
 		if k.innerExpr != nil {
-			op.keyCtx.Tuple = tup
-			op.keyCtx.FrameOffset = op.outerWidth
-			return Eval(k.innerExpr, &op.keyCtx)
+			keyCtx.Tuple = tup
+			keyCtx.FrameOffset = outerWidth
+			return Eval(k.innerExpr, keyCtx)
 		}
 		return tup.Values[k.innerIdx], nil
 	}
 	if k.outerExpr != nil {
-		op.keyCtx.Tuple = tup
-		op.keyCtx.FrameOffset = 0
-		return Eval(k.outerExpr, &op.keyCtx)
+		keyCtx.Tuple = tup
+		keyCtx.FrameOffset = 0
+		return Eval(k.outerExpr, keyCtx)
 	}
 	return tup.Values[k.outerIdx], nil
 }

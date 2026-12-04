@@ -342,6 +342,7 @@ func buildPlanInternal(
 				}
 			}
 			var innerOp Operator
+			var innerView table.View
 			if t.Relation != nil {
 				subOp, err := BuildPlanWithSessions(t.Relation, provider, params, sessions)
 				if err != nil {
@@ -349,10 +350,11 @@ func buildPlanInternal(
 				}
 				innerOp = subOp
 			} else {
-				innerView, err := provider.GetTable(t.Table)
+				iv, err := provider.GetTable(t.Table)
 				if err != nil {
 					return nil, err
 				}
+				innerView = iv
 				innerScan := NewTableScanOperator(t.Table, innerView)
 				innerScan.Project = projections.innerProjection(t.Table)
 				innerScan.Sessions = sessions
@@ -361,6 +363,15 @@ func buildPlanInternal(
 			prefix := t.Table
 			if t.Alias != "" {
 				prefix = t.Alias
+			}
+			if antiOp, handled, err := tryBuildAntiJoin(
+				currentOp, innerOp, innerView, prefix, t, idx, matchedFilterIdx,
+				p.Transforms, consumed, view, params, sessions,
+			); err != nil {
+				return nil, err
+			} else if handled {
+				currentOp = antiOp
+				break
 			}
 			joinOp, err := buildJoinOperator(
 				currentOp,
@@ -506,6 +517,13 @@ func applySessions(op Operator, sessions *table.SessionSet) {
 		}
 	case *IndexGroupCountOperator:
 		o.Sessions = sessions
+		if o.AntiJoin != nil {
+			applySessions(o.AntiJoin.Outer, sessions)
+			applySessions(o.AntiJoin.Inner, sessions)
+		}
+	case *HashAntiJoinOperator:
+		applySessions(o.Outer, sessions)
+		applySessions(o.Inner, sessions)
 	case *IndexDistinctOperator:
 		o.Sessions = sessions
 	case *IndexJoinOperator:
@@ -971,6 +989,134 @@ func canPushOuterFilter(side string) bool {
 	default:
 		return false
 	}
+}
+
+// tryBuildAntiJoin rewrites `join side:left R (on) | filter R.<col> == null`
+// into a HashAntiJoinOperator when at least one inner-NULL conjunct checks an
+// inner column that is proven non-NULL on matched rows (either an equi-join key
+// or a NOT NULL base-table column). Extra conjuncts are partitioned into
+// outer-only filters pushed before the anti-join and residual filters above it.
+func tryBuildAntiJoin(
+	outer Operator,
+	inner Operator,
+	innerView table.View,
+	prefix string,
+	joinT *prql.Join,
+	joinIdx int,
+	matchedFilterIdx int,
+	transforms []prql.Transform,
+	consumed map[int]bool,
+	outerView table.View,
+	params []any,
+	sessions *table.SessionSet,
+) (Operator, bool, error) {
+	if !strings.EqualFold(joinT.Side, "left") {
+		return nil, false, nil
+	}
+	nextIdx := joinIdx + 1
+	for nextIdx < len(transforms) && consumed[nextIdx] {
+		nextIdx++
+	}
+	if nextIdx >= len(transforms) || nextIdx == matchedFilterIdx {
+		return nil, false, nil
+	}
+	ft, ok := transforms[nextIdx].(*prql.Filter)
+	if !ok || ft.Predicate == nil {
+		return nil, false, nil
+	}
+	outerWidth := len(outer.Schema())
+	innerWidth := len(inner.Schema())
+	keys, residual, hasEqui := equiJoinKeys(joinT.On, outerWidth, innerWidth)
+	if !hasEqui {
+		return nil, false, nil
+	}
+
+	conjuncts := flattenAnd(ft.Predicate)
+	matchedNullCheck := false
+	var outerExtra, postExtra []prql.Expr
+	for _, c := range conjuncts {
+		if isProvenNonNullInnerNullCheck(c, outerWidth, innerWidth, keys, innerView) {
+			matchedNullCheck = true
+			continue
+		}
+		if refsOnlyOuter(c, outerWidth) {
+			outerExtra = append(outerExtra, c)
+		} else {
+			postExtra = append(postExtra, c)
+		}
+	}
+	if !matchedNullCheck {
+		return nil, false, nil
+	}
+
+	consumed[nextIdx] = true
+	outerMatchesView := outerView != nil && scanView(outer) == outerView
+	if len(outerExtra) > 0 {
+		outerPred := andAll(outerExtra)
+		if outerMatchesView {
+			var err error
+			outerPred, err = rewriteEnumLiterals(outerPred, outerView.ColumnMeta())
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		outer = NewFilterOperator(outer, outerPred, params)
+	}
+
+	antiOp, err := NewHashAntiJoinOperator(outer, inner, prefix, keys, residual, params)
+	if err != nil {
+		return nil, false, err
+	}
+	applySessions(antiOp, sessions)
+
+	var result Operator = antiOp
+	if len(postExtra) > 0 {
+		postPred := andAll(postExtra)
+		if outerMatchesView {
+			var err error
+			postPred, err = rewriteEnumLiterals(postPred, outerView.ColumnMeta())
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		result = NewFilterOperator(result, postPred, params)
+	}
+	return result, true, nil
+}
+
+// isProvenNonNullInnerNullCheck reports whether c tests `R.<col> == null` on a
+// bare inner column that cannot be NULL in any matched join pair (either it is
+// an equi-join key or the base inner column is declared NOT NULL).
+func isProvenNonNullInnerNullCheck(
+	c prql.Expr,
+	outerWidth, innerWidth int,
+	keys []joinKey,
+	innerView table.View,
+) bool {
+	isNull, ok := c.(*prql.IsNull)
+	if !ok || isNull.Not {
+		return false
+	}
+	ref, ok := isNull.Expr.(*prql.ColumnRef)
+	if !ok || len(ref.Path) != 0 {
+		return false
+	}
+	localIdx := ref.Index - outerWidth
+	if localIdx < 0 || localIdx >= innerWidth {
+		return false
+	}
+	for _, k := range keys {
+		if k.innerExpr == nil && k.innerIdx == localIdx {
+			return true
+		}
+	}
+	if innerView != nil {
+		metas := innerView.ColumnMeta()
+		if localIdx < len(metas) && !metas[localIdx].IsNullable {
+			return true
+		}
+	}
+	return false
 }
 
 // refsOnlyOuter reports whether every column reference in pred names an outer

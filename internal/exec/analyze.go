@@ -122,6 +122,14 @@ func instrument(op Operator, prof *profiler) (Operator, *analyzeNode) {
 	case *HashJoinOperator:
 		o.Outer = wrap(o.Outer)
 		o.Inner = wrap(o.Inner)
+	case *HashAntiJoinOperator:
+		o.Outer = wrap(o.Outer)
+		o.Inner = wrap(o.Inner)
+	case *IndexGroupCountOperator:
+		if o.AntiJoin != nil {
+			o.AntiJoin.Outer = wrap(o.AntiJoin.Outer)
+			o.AntiJoin.Inner = wrap(o.AntiJoin.Inner)
+		}
 	case *IndexJoinOperator:
 		// The inner side is probed through its index, not streamed, so only the
 		// outer spine is instrumented.
@@ -282,6 +290,8 @@ func describeOperator(op Operator) string {
 			label += " [build outer]"
 		}
 		return label + joinCostLabel(o)
+	case *HashAntiJoinOperator:
+		return fmt.Sprintf("HashAntiJoin on %s%s", o.InnerTable, joinCostLabel(o))
 	case *IndexJoinOperator:
 		label := fmt.Sprintf("IndexJoin (%s) on %s.%s", o.Side, o.InnerTable, o.indexName)
 		if o.rangeKey != nil {
@@ -325,6 +335,12 @@ func describeOperator(op Operator) string {
 		}
 		return "JoinCount"
 	case *IndexGroupCountOperator:
+		if o.AntiJoin != nil {
+			return fmt.Sprintf(
+				"IndexGroupCount(%s.%s) [anti-join on %s]",
+				o.TableName, o.IndexName, o.AntiJoin.InnerTable,
+			)
+		}
 		return fmt.Sprintf("IndexGroupCount(%s.%s)", o.TableName, o.IndexName)
 	case *IndexDistinctOperator:
 		dir := "ASC"
@@ -362,6 +378,8 @@ func joinCostLabel(op Operator) string {
 	var strategy joinStrategy
 	switch o := op.(type) {
 	case *HashJoinOperator:
+		outer, inner, keys, strategy = o.Outer, o.Inner, o.keys, joinStrategyHash
+	case *HashAntiJoinOperator:
 		outer, inner, keys, strategy = o.Outer, o.Inner, o.keys, joinStrategyHash
 	case *IndexJoinOperator:
 		outer, inner, strategy = o.Outer, o.Inner, joinStrategyIndex
@@ -428,6 +446,8 @@ func firstChild(op Operator) Operator {
 	case *NestedLoopJoinOperator:
 		return o.Outer
 	case *HashJoinOperator:
+		return o.Outer
+	case *HashAntiJoinOperator:
 		return o.Outer
 	case *IndexJoinOperator:
 		return o.Outer

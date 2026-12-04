@@ -68,6 +68,8 @@ func hasJSONBColumns(op Operator) bool {
 		return hasJSONBColumns(o.Left)
 	case *HashJoinOperator:
 		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
+	case *HashAntiJoinOperator:
+		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
 	case *NestedLoopJoinOperator:
 		return hasJSONBColumns(o.Outer) || hasJSONBColumns(o.Inner)
 	case *IndexJoinOperator:
@@ -164,6 +166,8 @@ func collectJSONBColumns(op Operator, out map[int]bool) {
 	case *SetOpOperator:
 		collectJSONBColumns(o.Left, out)
 	case *HashJoinOperator:
+		collectJoinJSONBColumns(o.Outer, o.Inner, out)
+	case *HashAntiJoinOperator:
 		collectJoinJSONBColumns(o.Outer, o.Inner, out)
 	case *NestedLoopJoinOperator:
 		collectJoinJSONBColumns(o.Outer, o.Inner, out)

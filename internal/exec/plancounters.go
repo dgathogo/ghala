@@ -52,6 +52,11 @@ func (op *HashJoinOperator) Counters() OpCounters {
 	return OpCounters{BuildRows: op.buildRowCount, ProbeRows: op.probeRows}
 }
 
+// Counters reports the hash anti-join's build and probe rows.
+func (op *HashAntiJoinOperator) Counters() OpCounters {
+	return OpCounters{BuildRows: op.buildRowCount, ProbeRows: op.probeRows}
+}
+
 // Counters reports the text scan's decoded candidates.
 func (op *TextScanOperator) Counters() OpCounters {
 	return OpCounters{CandidatesDecoded: op.candidatesDecoded}

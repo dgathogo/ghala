@@ -118,6 +118,8 @@ func estimateRows(op Operator) (int, bool) {
 		return cappedAdd(left, right), leftOK && rightOK
 	case *HashJoinOperator:
 		return estimateJoinRows(o.Outer, o.Inner, o.keys)
+	case *HashAntiJoinOperator:
+		return estimateRows(o.Outer)
 	case *NestedLoopJoinOperator:
 		return estimateJoinRows(o.Outer, o.Inner, nil)
 	case *IndexJoinOperator:
@@ -530,6 +532,11 @@ func columnDistinct(op Operator, colIdx int) (int, bool) {
 		return columnDistinct(o.child, colIdx)
 	case *HashJoinOperator:
 		return joinColumnDistinct(o.Outer, o.Inner, colIdx)
+	case *HashAntiJoinOperator:
+		if colIdx >= len(o.Outer.Schema()) {
+			return 1, true
+		}
+		return columnDistinct(o.Outer, colIdx)
 	case *NestedLoopJoinOperator:
 		return joinColumnDistinct(o.Outer, o.Inner, colIdx)
 	case *IndexJoinOperator:

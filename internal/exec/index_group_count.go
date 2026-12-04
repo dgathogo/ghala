@@ -28,6 +28,7 @@ type IndexGroupCountOperator struct {
 	Assignments []prql.Assignment
 	Params      []any
 	Sessions    *table.SessionSet
+	AntiJoin    *HashAntiJoinOperator
 
 	table     table.View
 	keyMeta   index.KeyMeta
@@ -40,15 +41,32 @@ type IndexGroupCountOperator struct {
 
 // matchIndexGroupCount builds an IndexGroupCountOperator when a grouped
 // aggregate groups on a single non-null, key-covered-safe indexed column and
-// computes pure row counts (`count` or `count this`).
+// computes pure row counts (`count` or `count this`). It also matches a
+// HashAntiJoinOperator directly over a qualifying TableScanOperator, delegating
+// to the B+Tree CountByKey fast path at Init whenever the anti-join build side
+// has zero matchable rows.
 func matchIndexGroupCount(
 	currentOp Operator,
 	keys []prql.Assignment,
 	assigns []prql.Assignment,
 	params []any,
 ) (*IndexGroupCountOperator, bool) {
-	ts, ok := currentOp.(*TableScanOperator)
-	if !ok || ts.table == nil || len(keys) != 1 || len(assigns) == 0 {
+	var anti *HashAntiJoinOperator
+	var ts *TableScanOperator
+	switch o := currentOp.(type) {
+	case *TableScanOperator:
+		ts = o
+	case *HashAntiJoinOperator:
+		scan, ok := o.Outer.(*TableScanOperator)
+		if !ok {
+			return nil, false
+		}
+		anti = o
+		ts = scan
+	default:
+		return nil, false
+	}
+	if ts == nil || ts.table == nil || len(keys) != 1 || len(assigns) == 0 {
 		return nil, false
 	}
 	ref, ok := keys[0].Value.(*prql.ColumnRef)
@@ -84,6 +102,7 @@ func matchIndexGroupCount(
 		Keys:        keys,
 		Assignments: assigns,
 		Params:      params,
+		AntiJoin:    anti,
 		table:       ts.table,
 		keyMeta:     metas[ref.Index].KeyMeta(),
 		keyColIdx:   ref.Index,
@@ -105,28 +124,48 @@ func (op *IndexGroupCountOperator) Init(ctx context.Context) error {
 	if op.table == nil {
 		return nil
 	}
+	if op.AntiJoin != nil {
+		if err := op.AntiJoin.initBuild(ctx); err != nil {
+			return err
+		}
+	}
 	view := op.table
 	if op.Sessions != nil {
 		view = op.Sessions.Bind(op.table)
 	}
 	_, isOverlay := op.table.(table.IndexOverlay)
 	tree := view.IndexTree(op.IndexName)
-	if isOverlay || tree == nil {
-		scan := NewTableScanOperator(op.TableName, op.table)
-		scan.Sessions = op.Sessions
-		project := make([]bool, len(op.table.Schema()))
-		if op.keyColIdx >= 0 && op.keyColIdx < len(project) {
-			project[op.keyColIdx] = true
+	useFallback := isOverlay || tree == nil || (op.AntiJoin != nil && !op.AntiJoin.RightEmpty())
+	if useFallback {
+		var child Operator
+		if op.AntiJoin != nil {
+			// op.AntiJoin.buildPrepared is already true from initBuild above,
+			// so HashAggregateOperator.Init will probe Outer without rebuilding R.
+			child = op.AntiJoin
+		} else {
+			scan := NewTableScanOperator(op.TableName, op.table)
+			scan.Sessions = op.Sessions
+			project := make([]bool, len(op.table.Schema()))
+			if op.keyColIdx >= 0 && op.keyColIdx < len(project) {
+				project[op.keyColIdx] = true
+			}
+			scan.Project = project
+			child = scan
 		}
-		scan.Project = project
-		ha, err := NewHashAggregateOperator(scan, op.Keys, op.Assignments, op.Params)
+		ha, err := NewHashAggregateOperator(child, op.Keys, op.Assignments, op.Params)
 		if err != nil {
+			if op.AntiJoin != nil {
+				op.AntiJoin.buildPrepared = false
+			}
 			return err
 		}
 		op.fallback = ha
 		return op.fallback.Init(ctx)
 	}
 
+	if op.AntiJoin != nil {
+		op.AntiJoin.buildPrepared = false
+	}
 	op.probes++
 	return tree.CountByKey(func(key []byte, count int64) error {
 		if err := CheckContext(ctx); err != nil {
@@ -170,6 +209,9 @@ func (op *IndexGroupCountOperator) Close() error {
 		op.fallback = nil
 		return err
 	}
+	if op.AntiJoin != nil {
+		return op.AntiJoin.Close()
+	}
 	return nil
 }
 
@@ -181,5 +223,10 @@ func (op *IndexGroupCountOperator) Schema() []string {
 
 // Counters reports the index scan probe performed by IndexGroupCountOperator.
 func (op *IndexGroupCountOperator) Counters() OpCounters {
-	return OpCounters{IndexProbes: op.probes}
+	c := OpCounters{IndexProbes: op.probes}
+	if op.AntiJoin != nil {
+		c.BuildRows = op.AntiJoin.buildRowCount
+		c.ProbeRows = op.AntiJoin.probeRows
+	}
+	return c
 }
