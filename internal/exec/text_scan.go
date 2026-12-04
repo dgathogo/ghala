@@ -75,31 +75,9 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 		return op.scanFallback(ctx)
 	}
 
-	// Scope every trigram probe to this column's ordinal, so a query on one
-	// column never matches another indexed column's trigrams.
-	prefix := []byte{byte(op.ColOrdinal)}
-	candidates := make(map[page.RowID]struct{})
-	for i, t := range trigrams {
-		lo := make([]byte, 0, len(prefix)+len(t))
-		lo = append(lo, prefix...)
-		lo = append(lo, t[:]...)
-		hi := prefixUpperBound(lo)
-		ids, err := tree.LookupRange(lo, hi, true, false)
-		if err != nil {
-			return err
-		}
-		set := make(map[page.RowID]struct{}, len(ids))
-		for _, id := range ids {
-			set[id] = struct{}{}
-		}
-		if i == 0 {
-			candidates = set
-		} else {
-			candidates = intersectRowIDs(candidates, set)
-		}
-		if len(candidates) == 0 {
-			break
-		}
+	ordered, err := leapfrogTextColumn(ctx, nil, tree, op.ColOrdinal, trigrams)
+	if err != nil {
+		return err
 	}
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
@@ -108,16 +86,12 @@ func (op *TextScanOperator) Init(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, id := range staged {
-			candidates[id] = struct{}{}
+		if len(staged) > 0 {
+			ordered = append(ordered, staged...)
+			slices.Sort(ordered)
+			ordered = slices.Compact(ordered)
 		}
 	}
-
-	ordered := make([]page.RowID, 0, len(candidates))
-	for id := range candidates {
-		ordered = append(ordered, id)
-	}
-	slices.Sort(ordered)
 
 	for _, id := range ordered {
 		if err := CheckContext(ctx); err != nil {
@@ -176,20 +150,6 @@ func (op *TextScanOperator) verify(tup *Tuple) bool {
 	}
 	s, ok := val.(string)
 	return ok && containsFold(s, op.Needle)
-}
-
-// intersectRowIDs returns the RowIDs present in both sets.
-func intersectRowIDs(a, b map[page.RowID]struct{}) map[page.RowID]struct{} {
-	if len(a) > len(b) {
-		a, b = b, a
-	}
-	out := make(map[page.RowID]struct{}, len(a))
-	for id := range a {
-		if _, ok := b[id]; ok {
-			out[id] = struct{}{}
-		}
-	}
-	return out
 }
 
 func (op *TextScanOperator) Next(ctx context.Context) (*Tuple, error) {

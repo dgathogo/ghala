@@ -2,6 +2,7 @@ package table
 
 import (
 	"cmp"
+	"encoding/binary"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,11 +12,15 @@ import (
 
 const textIndexKeySize = 1 + 3 + page.RowIDSize
 
+func encodeTextRowID(dst []byte, rowID page.RowID) {
+	binary.BigEndian.PutUint64(dst[:page.RowIDSize], uint64(rowID))
+}
+
 func textIndexKey(colOrdinal int, t [3]byte, rowID page.RowID) []byte {
 	key := make([]byte, textIndexKeySize)
 	key[0] = byte(colOrdinal)
 	copy(key[1:], t[:])
-	_ = rowID.Encode(key[4:])
+	encodeTextRowID(key[4:], rowID)
 	return key
 }
 
@@ -131,7 +136,7 @@ func VisitTextIndexKeysForRow(
 	visit func(key []byte) error,
 ) error {
 	var key [textIndexKeySize]byte
-	_ = rowID.Encode(key[4:])
+	encodeTextRowID(key[4:], rowID)
 	for ordinal, col := range idx.Columns {
 		val, _, err := v.ResolveIndexedValue(row, col, nil)
 		if err != nil {
@@ -180,7 +185,7 @@ func materializeTextKeys(staged []stagedTextKey, rowID page.RowID) [][]byte {
 		return nil
 	}
 	var enc [page.RowIDSize]byte
-	_ = rowID.Encode(enc[:])
+	encodeTextRowID(enc[:], rowID)
 
 	slab := make([]byte, len(staged)*textIndexKeySize)
 	keys := make([][]byte, len(staged))

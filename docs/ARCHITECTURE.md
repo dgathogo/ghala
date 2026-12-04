@@ -114,7 +114,7 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
 
 - Page size 8192; all I/O is whole pages at `offset = int64(pageID) * PageSize`.
 - **Page 0** (`internal/storage/header0.go`, 64 B, little-endian): magic 0–15
-  (`"GHALA_DB_FORMAT_"`), version 16–17 (`storage.FileVersion`, currently 13),
+  (`"GHALA_DB_FORMAT_"`), version 16–17 (`storage.FileVersion`, currently 14),
   pageSize 18–19, CRC32-IEEE 20–23 (zeroed in calc), `TotalPageCount` 24–27,
   `CheckpointLSN` 28–35 (`uint64`), `NextUserPageID` 36–39, `FreeListHead` 40–43,
   reserved 44–63.
@@ -134,7 +134,8 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   reserved (24–31). Every frame carries the real `TxID`; recovery stops at the
   first corrupt frame and truncates.
 - Little-endian everywhere on disk; the only big-endian encodings are
-  memcomparable B+Tree keys (`internal/index/keyencoding.go`).
+  memcomparable B+Tree keys (`internal/index/keyencoding.go`) and the trailing
+  `rowID` suffix of full-text trigram index keys (`internal/table/textindex.go`).
 - **Index trees are durable and crash-consistent.** Index pages live only in
   memory (the `index.Tree`), not in the buffer pool. They reach the base file
   two ways: the checkpoint writes every tree page (`engineDirtySource` reports
@@ -144,7 +145,9 @@ driver / root → engine → prql · exec · stmt → table · catalog · index 
   built tree before its commit mark. Without both, a crash either lost the tree
   or left it stale relative to the replayed heap.
 - **Full-text (trigram) index keys** are `[columnOrdinal:1][trigram:3][rowID:8]`
-  (`internal/table/textindex.go`). The ordinal scopes a trigram to its column, so
+  (`internal/table/textindex.go`), with `rowID` encoded in big-endian byte order
+  so each trigram's posting list streams in ascending `RowID` order for
+  monotonic B+Tree leapfrog seeks. The ordinal scopes a trigram to its column, so
   a `col ~ "needle"` query on one column of a multi-column text index never
   matches a sibling column's trigrams; the RowID makes each entry unique and
   surgically deletable. `create text index <n> on <t> { c1, c2, … }` indexes every

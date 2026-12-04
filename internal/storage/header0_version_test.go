@@ -22,11 +22,11 @@ import (
 
 func TestHeader0_FileVersionTracksPhysicalFormat(t *testing.T) {
 	// The file version advances whenever the physical layout or the base type
-	// set changes. It last advanced when a composite index key gained a NULL
-	// sentinel: an older build would treat the new key as corrupt, so it must
-	// refuse the file rather than serve wrong matches.
-	if FileVersion != 13 {
-		t.Fatalf("FileVersion = %d, want 13", FileVersion)
+	// set changes. Version 14 stores full-text trigram RowID suffixes in
+	// big-endian order: an older build would seek or interpret text-index keys
+	// wrongly, so it must refuse the file rather than serve wrong matches.
+	if FileVersion != 14 {
+		t.Fatalf("FileVersion = %d, want 14", FileVersion)
 	}
 }
 

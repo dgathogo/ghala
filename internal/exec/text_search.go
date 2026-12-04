@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"ghala.dev/internal/index"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/table"
 )
@@ -98,98 +97,44 @@ func (op *TextSearchOperator) Init(ctx context.Context) error {
 
 	// Union the per-column candidate sets: a row is a candidate when any searched
 	// column contains every needle trigram.
-	var colScratch, probeScratch []page.RowID
+	var colScratch []page.RowID
+	mergedCols := 0
 	for _, col := range op.Columns {
 		ordinal, ok := indexOrdinal(idx.Columns, col)
 		if !ok {
 			continue
 		}
-		colIDs, err := op.columnCandidates(tree, ordinal, trigrams, &colScratch, &probeScratch)
+		colIDs, err := leapfrogTextColumn(ctx, colScratch, tree, ordinal, trigrams)
 		if err != nil {
 			return err
 		}
-		op.candidates = append(op.candidates, colIDs...)
+		colScratch = colIDs
+		if len(colIDs) > 0 {
+			op.candidates = append(op.candidates, colIDs...)
+			mergedCols++
+		}
 	}
 
 	// A workspace overlay proposes staged rows the committed tree cannot see.
+	hadStaged := false
 	if ov, ok := op.bound.(table.IndexOverlay); ok {
 		for _, col := range op.Columns {
 			staged, err := ov.StagedTextCandidates(op.IndexName, col, op.Needle)
 			if err != nil {
 				return err
 			}
-			op.candidates = append(op.candidates, staged...)
+			if len(staged) > 0 {
+				op.candidates = append(op.candidates, staged...)
+				hadStaged = true
+			}
 		}
 	}
 
-	if len(op.candidates) > 1 {
+	if (mergedCols > 1 || hadStaged) && len(op.candidates) > 1 {
 		slices.Sort(op.candidates)
 		op.candidates = slices.Compact(op.candidates)
 	}
 	return nil
-}
-
-// columnCandidates returns the sorted distinct RowIDs whose value in the given
-// column ordinal contains every needle trigram: the intersection of the
-// trigram row sets, scoped to that column by its ordinal prefix.
-func (op *TextSearchOperator) columnCandidates(
-	tree *index.Tree,
-	ordinal int,
-	trigrams [][3]byte,
-	candidates *[]page.RowID,
-	probe *[]page.RowID,
-) ([]page.RowID, error) {
-	var lo [4]byte
-	var hiBuf [4]byte
-	lo[0] = byte(ordinal)
-	acc := (*candidates)[:0]
-	for i, t := range trigrams {
-		copy(lo[1:4], t[:])
-		hi := prefixUpperBoundInto(hiBuf[:0], lo[:])
-		ids, err := tree.LookupRangeInto((*probe)[:0], lo[:], hi, true, false)
-		*probe = ids
-		if err != nil {
-			return nil, err
-		}
-		if len(ids) == 0 {
-			*candidates = acc[:0]
-			return nil, nil
-		}
-		if len(ids) > 1 {
-			slices.Sort(ids)
-			ids = slices.Compact(ids)
-			*probe = ids
-		}
-		if i == 0 {
-			acc = append(acc[:0], ids...)
-		} else {
-			acc = intersectSortedRowIDs(acc, ids)
-		}
-		if len(acc) == 0 {
-			break
-		}
-	}
-	*candidates = acc
-	return acc, nil
-}
-
-// intersectSortedRowIDs computes the sorted intersection in place in dst.
-func intersectSortedRowIDs(dst, other []page.RowID) []page.RowID {
-	out := dst[:0]
-	i, j := 0, 0
-	for i < len(dst) && j < len(other) {
-		switch {
-		case dst[i] < other[j]:
-			i++
-		case other[j] < dst[i]:
-			j++
-		default:
-			out = append(out, dst[i])
-			i++
-			j++
-		}
-	}
-	return out
 }
 
 func (op *TextSearchOperator) buildScanProj() []bool {

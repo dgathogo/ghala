@@ -22,8 +22,9 @@ const (
 	// page layout, index key layout) or the set of base types grows (an older
 	// build cannot interpret the new type's catalog entries), so files written by
 	// an incompatible build are refused at open instead of failing mid-query on
-	// a stale image.
-	FileVersion = 13
+	// a stale image. Version 14 stores full-text trigram RowID suffixes in
+	// big-endian order for monotonic B+Tree leapfrog seeks.
+	FileVersion = 14
 
 	// ReservedPageCount is the total number of reserved system pages: the Page 0
 	// header, then the five system catalog pages (sys_tables, sys_columns,

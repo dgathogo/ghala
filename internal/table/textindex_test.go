@@ -440,3 +440,28 @@ func TestUpdateRows_TextIndexDiffingPreservesIndexIntegrity(t *testing.T) {
 		t.Fatalf("VerifyIndexes after diffed updates: %v", err)
 	}
 }
+
+func TestTextIndexKey_BigEndianRowIDOrder(t *testing.T) {
+	tri := [3]byte{'a', 'b', 'c'}
+	rids := []page.RowID{
+		page.NewRowID(1, 0),
+		page.NewRowID(1, 255),
+		page.NewRowID(1, 256),
+		page.NewRowID(2, 0),
+		page.NewRowID(255, 65535),
+		page.NewRowID(256, 0),
+	}
+	for i := 1; i < len(rids); i++ {
+		if rids[i-1] >= rids[i] {
+			t.Fatalf("test fixture RowIDs not strictly ascending at %d: %v >= %v", i, rids[i-1], rids[i])
+		}
+		kPrev := textIndexKey(0, tri, rids[i-1])
+		kCurr := textIndexKey(0, tri, rids[i])
+		if bytes.Compare(kPrev, kCurr) >= 0 {
+			t.Fatalf(
+				"expected bytes.Compare(key(%v), key(%v)) < 0 for big-endian RowID suffix",
+				rids[i-1], rids[i],
+			)
+		}
+	}
+}
