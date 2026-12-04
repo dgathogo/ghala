@@ -1,6 +1,8 @@
 package table
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -474,36 +476,138 @@ func insertRowsLocked(
 		return rowIDs, touched, undo, err
 	}
 
-	for i, row := range rows {
-		for _, idx := range tbl.indexes {
-			tree := tbl.indexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			if idx.IsText {
-				rowID := rowIDs[i]
-				if kerr := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func(k []byte) error {
-					return tree.Insert(k, rowID)
-				}); kerr != nil {
-					return rowIDs, touched, undo, kerr
+	if len(rows) >= batchSortThreshold {
+		if ierr := insertBatchIndexesLocked(tbl, cat, rows, rowIDs); ierr != nil {
+			return rowIDs, touched, undo, ierr
+		}
+	} else {
+		for i, row := range rows {
+			for _, idx := range tbl.indexes {
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
 				}
-				continue
-			}
-			key, ok, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
-			if err != nil {
-				return rowIDs, touched, undo, err
-			}
-			keyBuf = key
-			if (!ok && len(idx.Columns) == 1) || key == nil {
-				continue
-			}
-			if err := tree.Insert(key, rowIDs[i]); err != nil {
-				return rowIDs, touched, undo, err
+				if idx.IsText {
+					rowID := rowIDs[i]
+					if kerr := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func(k []byte) error {
+						return tree.Insert(k, rowID)
+					}); kerr != nil {
+						return rowIDs, touched, undo, kerr
+					}
+					continue
+				}
+				key, ok, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
+				if err != nil {
+					return rowIDs, touched, undo, err
+				}
+				keyBuf = key
+				if (!ok && len(idx.Columns) == 1) || key == nil {
+					continue
+				}
+				if err := tree.Insert(key, rowIDs[i]); err != nil {
+					return rowIDs, touched, undo, err
+				}
 			}
 		}
 	}
 	tbl.noteAutoIncrementLocked(rows)
 	return rowIDs, touched, undo, nil
+}
+
+const batchSortThreshold = 16
+
+func cmpBulkEntry(a, b index.BulkEntry) int {
+	if c := bytes.Compare(a.Key, b.Key); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.RowID, b.RowID)
+}
+
+func sortBulkEntries(entries []index.BulkEntry) {
+	if len(entries) > 1 {
+		slices.SortFunc(entries, cmpBulkEntry)
+	}
+}
+
+func insertBatchIndexesLocked(
+	tbl *Table,
+	cat *catalog.Catalog,
+	rows [][]any,
+	rowIDs []page.RowID,
+) error {
+	var keyBuf []byte
+	type keySpan struct {
+		off int
+		ln  int
+		rid page.RowID
+	}
+	for _, idx := range tbl.indexes {
+		tree := tbl.indexTrees[idx.Name]
+		if tree == nil {
+			continue
+		}
+		if idx.IsText {
+			var slab []byte
+			var rids []page.RowID
+			for i, row := range rows {
+				rowID := rowIDs[i]
+				if err := VisitTextIndexKeysForRow(tbl, idx, row, rowID, func(k []byte) error {
+					slab = append(slab, k...)
+					rids = append(rids, rowID)
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			if len(rids) == 0 {
+				continue
+			}
+			entries := make([]index.BulkEntry, len(rids))
+			for j, rid := range rids {
+				off := j * textIndexKeySize
+				entries[j] = index.BulkEntry{
+					Key:   slab[off : off+textIndexKeySize : off+textIndexKeySize],
+					RowID: rid,
+				}
+			}
+			sortBulkEntries(entries)
+			if err := tree.InsertSorted(entries); err != nil {
+				return err
+			}
+			continue
+		}
+
+		var slab []byte
+		spans := make([]keySpan, 0, len(rows))
+		for i, row := range rows {
+			key, ok, err := IndexKeyForRowInto(keyBuf[:0], tbl, cat, idx, row)
+			if err != nil {
+				return err
+			}
+			keyBuf = key
+			if (!ok && len(idx.Columns) == 1) || key == nil {
+				continue
+			}
+			off := len(slab)
+			slab = append(slab, key...)
+			spans = append(spans, keySpan{off: off, ln: len(key), rid: rowIDs[i]})
+		}
+		if len(spans) == 0 {
+			continue
+		}
+		entries := make([]index.BulkEntry, len(spans))
+		for j, sp := range spans {
+			entries[j] = index.BulkEntry{
+				Key:   slab[sp.off : sp.off+sp.ln : sp.off+sp.ln],
+				RowID: sp.rid,
+			}
+		}
+		sortBulkEntries(entries)
+		if err := tree.InsertSorted(entries); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func encodeInsertPayloads(meta []ColumnMeta, rows [][]any) ([][]byte, error) {

@@ -2,11 +2,14 @@ package table
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/composite"
 	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
+	"ghala.dev/internal/page"
 )
 
 // Contract tests for row serialization of composite columns:
@@ -223,5 +226,118 @@ func TestInferTypeID(t *testing.T) {
 				t.Fatalf("inferTypeID(%T) = %d, want %d", tc.val, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTable_BatchSortedInsertUpdateDeleteIndexes(t *testing.T) {
+	tbl := NewTableWithMeta(
+		[]string{"id", "code", "tag", "title", "body"},
+		[]ColumnMeta{
+			{Name: "id", TypeID: encoding.TypeInt, IsPrimary: true},
+			{Name: "code", TypeID: encoding.TypeVarchar},
+			{Name: "tag", TypeID: encoding.TypeVarchar, IsNullable: true},
+			{Name: "title", TypeID: encoding.TypeVarchar},
+			{Name: "body", TypeID: encoding.TypeVarchar},
+		},
+	)
+	tbl.SetRootPageID(10)
+	tbl.SetPool(newTestPool(t))
+	next := uint32(11)
+	alloc := func() (uint32, error) {
+		id := next
+		next++
+		return id, nil
+	}
+	tbl.SetHeapAllocator(alloc)
+	tbl.RegisterIndex(IndexMeta{Name: "pk", Columns: []string{"id"}, IsUnique: true}, index.NewTree(1, alloc))
+	tbl.RegisterIndex(IndexMeta{Name: "uq_code", Columns: []string{"code"}, IsUnique: true}, index.NewTree(2, alloc))
+	tbl.RegisterIndex(IndexMeta{Name: "idx_tag", Columns: []string{"tag"}}, index.NewTree(3, alloc))
+	tbl.RegisterIndex(IndexMeta{Name: "fts", Columns: []string{"title", "body"}, IsText: true}, index.NewTree(4, alloc))
+
+	cat := catalog.NewCatalog()
+
+	// 1. Bulk insert >= batchSortThreshold into fresh-empty trees (reverse PK order).
+	const total = 120
+	rows := make([][]any, total)
+	for i := range total {
+		id := total - i
+		var tag any = fmt.Sprintf("tag_%d", id%5)
+		if id%7 == 0 {
+			tag = nil
+		}
+		rows[i] = []any{
+			int64(id),
+			fmt.Sprintf("C%04d", id),
+			tag,
+			fmt.Sprintf("Track %03d", id),
+			"ambient soundscape",
+		}
+	}
+	rowIDs, _, _, err := tbl.InsertRows(rows, cat)
+	if err != nil {
+		t.Fatalf("bulk InsertRows #1: %v", err)
+	}
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after bulk insert #1: %v", err)
+	}
+
+	// 2. Second bulk insert into populated trees.
+	more := make([][]any, 40)
+	for i := range more {
+		id := total + 40 - i
+		more[i] = []any{
+			int64(id),
+			fmt.Sprintf("C%04d", id),
+			"extra",
+			fmt.Sprintf("Extra %03d", id),
+			"live session",
+		}
+	}
+	moreIDs, _, _, err := tbl.InsertRows(more, cat)
+	if err != nil {
+		t.Fatalf("bulk InsertRows #2: %v", err)
+	}
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after bulk insert #2: %v", err)
+	}
+
+	// 3. Unique constraint violation mid-batch must leave trees untouched.
+	badBatch := make([][]any, 20)
+	for i := range badBatch {
+		badBatch[i] = []any{int64(1000 + i), fmt.Sprintf("BAD%03d", i), "x", "bad", "row"}
+	}
+	badBatch[15][1] = "C0001"
+	if _, _, _, err := tbl.InsertRows(badBatch, cat); !errors.Is(err, ErrConstraintViolation) {
+		t.Fatalf("expected ErrConstraintViolation, got %v", err)
+	}
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after rejected insert: %v", err)
+	}
+
+	// 4. Bulk update >= batchSortThreshold across unique, non-unique, and text cols.
+	cells := make([]CellUpdate, 0, 120)
+	for i := range 40 {
+		cells = append(cells,
+			CellUpdate{RowID: rowIDs[i], ColIdx: 1, NewVal: fmt.Sprintf("U%04d", i)},
+			CellUpdate{RowID: rowIDs[i], ColIdx: 2, NewVal: fmt.Sprintf("tag_u_%d", i%3)},
+			CellUpdate{RowID: rowIDs[i], ColIdx: 3, NewVal: fmt.Sprintf("Updated %03d", i)},
+		)
+	}
+	if _, _, err := tbl.UpdateRows(cells, cat); err != nil {
+		t.Fatalf("bulk UpdateRows: %v", err)
+	}
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after bulk update: %v", err)
+	}
+
+	// 5. Bulk delete >= batchSortThreshold.
+	delIDs := make([]page.RowID, 0, 50)
+	delIDs = append(delIDs, moreIDs[:30]...)
+	delIDs = append(delIDs, rowIDs[:20]...)
+	if _, _, err := tbl.DeleteRows(delIDs, cat); err != nil {
+		t.Fatalf("bulk DeleteRows: %v", err)
+	}
+	if err := tbl.VerifyIndexes(cat); err != nil {
+		t.Fatalf("VerifyIndexes after bulk delete: %v", err)
 	}
 }

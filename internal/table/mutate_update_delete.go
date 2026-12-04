@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/composite"
 	"ghala.dev/internal/encoding"
+	"ghala.dev/internal/index"
 	"ghala.dev/internal/page"
 )
 
@@ -297,50 +299,105 @@ func updateRowsLocked(
 	// All checks passed. Apply index tree updates:
 	// First, delete vacated old keys across all modified rows.
 	if anyIndexTouched {
-		for _, idx := range tbl.indexes {
-			if idx.IsText {
-				continue
-			}
-			tree := tbl.indexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			for i := range prepared {
-				pu := &prepared[i]
-				info, touches := pu.keys[idx.Name]
-				if !touches || info.oldKey == nil {
+		if len(prepared) >= batchSortThreshold {
+			var delEntries, insEntries []index.BulkEntry
+			for _, idx := range tbl.indexes {
+				if idx.IsText {
 					continue
 				}
-				if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
-					if err := tree.DeleteEntry(info.oldKey, pu.rowID); err != nil {
-						_ = rebuildAllIndexesLocked(tbl, cat)
-						return touched, undo, err
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				delEntries = delEntries[:0]
+				for i := range prepared {
+					pu := &prepared[i]
+					info, touches := pu.keys[idx.Name]
+					if !touches || info.oldKey == nil {
+						continue
+					}
+					if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
+						delEntries = append(delEntries, index.BulkEntry{Key: info.oldKey, RowID: pu.rowID})
+					}
+				}
+				sortBulkEntries(delEntries)
+				if err := tree.DeleteEntrySorted(delEntries); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
+					return touched, undo, err
+				}
+			}
+
+			for _, idx := range tbl.indexes {
+				if idx.IsText {
+					continue
+				}
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				insEntries = insEntries[:0]
+				for i := range prepared {
+					pu := &prepared[i]
+					info, touches := pu.keys[idx.Name]
+					if !touches || info.newKey == nil {
+						continue
+					}
+					if info.oldKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
+						insEntries = append(insEntries, index.BulkEntry{Key: info.newKey, RowID: pu.rowID})
+					}
+				}
+				sortBulkEntries(insEntries)
+				if err := tree.InsertSorted(insEntries); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
+					return touched, undo, err
+				}
+			}
+		} else {
+			for _, idx := range tbl.indexes {
+				if idx.IsText {
+					continue
+				}
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				for i := range prepared {
+					pu := &prepared[i]
+					info, touches := pu.keys[idx.Name]
+					if !touches || info.oldKey == nil {
+						continue
+					}
+					if info.newKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
+						if err := tree.DeleteEntry(info.oldKey, pu.rowID); err != nil {
+							_ = rebuildAllIndexesLocked(tbl, cat)
+							return touched, undo, err
+						}
 					}
 				}
 			}
-		}
 
-		// Second, insert newly established keys across all modified rows.
-		for _, idx := range tbl.indexes {
-			if idx.IsText {
-				continue
-			}
-			tree := tbl.indexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			for i := range prepared {
-				pu := &prepared[i]
-				info, touches := pu.keys[idx.Name]
-				if !touches || info.newKey == nil {
+			// Second, insert newly established keys across all modified rows.
+			for _, idx := range tbl.indexes {
+				if idx.IsText {
 					continue
 				}
-				if info.oldKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
-					if err := tree.Insert(info.newKey, pu.rowID); err != nil {
-						// Restore all index trees from committed heap state so a
-						// partial failure before heap writes leaves no corrupt tree.
-						_ = rebuildAllIndexesLocked(tbl, cat)
-						return touched, undo, err
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				for i := range prepared {
+					pu := &prepared[i]
+					info, touches := pu.keys[idx.Name]
+					if !touches || info.newKey == nil {
+						continue
+					}
+					if info.oldKey == nil || !bytes.Equal(info.oldKey, info.newKey) {
+						if err := tree.Insert(info.newKey, pu.rowID); err != nil {
+							// Restore all index trees from committed heap state so a
+							// partial failure before heap writes leaves no corrupt tree.
+							_ = rebuildAllIndexesLocked(tbl, cat)
+							return touched, undo, err
+						}
 					}
 				}
 			}
@@ -351,30 +408,69 @@ func updateRowsLocked(
 	// symmetric trigram diff is deleted and inserted; embedding the RowID in each
 	// key makes deletes surgical (never touching another row's entries).
 	if anyTextTouched {
-		for _, idx := range tbl.indexes {
-			if !idx.IsText {
-				continue
-			}
-			tree := tbl.indexTrees[idx.Name]
-			if tree == nil {
-				continue
-			}
-			for i := range prepared {
-				pu := &prepared[i]
-				pair, touches := pu.textKeys[idx.Name]
-				if !touches {
+		if len(prepared) >= batchSortThreshold {
+			var delKeys [][]byte
+			var insEntries []index.BulkEntry
+			for _, idx := range tbl.indexes {
+				if !idx.IsText {
 					continue
 				}
-				for _, k := range pair.oldKeys {
-					if err := tree.Delete(k); err != nil {
-						_ = rebuildAllIndexesLocked(tbl, cat)
-						return touched, undo, err
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				delKeys = delKeys[:0]
+				insEntries = insEntries[:0]
+				for i := range prepared {
+					pu := &prepared[i]
+					pair, touches := pu.textKeys[idx.Name]
+					if !touches {
+						continue
+					}
+					delKeys = append(delKeys, pair.oldKeys...)
+					for _, k := range pair.newKeys {
+						insEntries = append(insEntries, index.BulkEntry{Key: k, RowID: pu.rowID})
 					}
 				}
-				for _, k := range pair.newKeys {
-					if err := tree.Insert(k, pu.rowID); err != nil {
-						_ = rebuildAllIndexesLocked(tbl, cat)
-						return touched, undo, err
+				if len(delKeys) > 1 {
+					slices.SortFunc(delKeys, bytes.Compare)
+				}
+				if err := tree.DeleteSorted(delKeys); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
+					return touched, undo, err
+				}
+				sortBulkEntries(insEntries)
+				if err := tree.InsertSorted(insEntries); err != nil {
+					_ = rebuildAllIndexesLocked(tbl, cat)
+					return touched, undo, err
+				}
+			}
+		} else {
+			for _, idx := range tbl.indexes {
+				if !idx.IsText {
+					continue
+				}
+				tree := tbl.indexTrees[idx.Name]
+				if tree == nil {
+					continue
+				}
+				for i := range prepared {
+					pu := &prepared[i]
+					pair, touches := pu.textKeys[idx.Name]
+					if !touches {
+						continue
+					}
+					for _, k := range pair.oldKeys {
+						if err := tree.Delete(k); err != nil {
+							_ = rebuildAllIndexesLocked(tbl, cat)
+							return touched, undo, err
+						}
+					}
+					for _, k := range pair.newKeys {
+						if err := tree.Insert(k, pu.rowID); err != nil {
+							_ = rebuildAllIndexesLocked(tbl, cat)
+							return touched, undo, err
+						}
 					}
 				}
 			}
@@ -529,6 +625,14 @@ func deleteRowsLocked(
 		}
 	}
 
+	batchIndexes := hasLiveIndexes && len(rowIDs) >= batchSortThreshold
+	var textSlabs [][]byte
+	var secDeletes [][]index.BulkEntry
+	if batchIndexes {
+		textSlabs = make([][]byte, len(tbl.indexes))
+		secDeletes = make([][]index.BulkEntry, len(tbl.indexes))
+	}
+
 	touched := make([]page.ID, 0, len(rowIDs))
 	undo := make([]RowUndo, 0, len(rowIDs))
 	seen := make(map[page.ID]bool, len(rowIDs))
@@ -553,12 +657,93 @@ func deleteRowsLocked(
 			touched = append(touched, rowID.PageID())
 		}
 		if hasLiveIndexes {
-			if err := deleteRowFromIndexesLocked(tbl, cat, rowID, oldRow); err != nil {
+			if batchIndexes {
+				if err := collectRowDeletesLocked(tbl, cat, rowID, oldRow, textSlabs, secDeletes); err != nil {
+					return touched, undo, err
+				}
+			} else if err := deleteRowFromIndexesLocked(tbl, cat, rowID, oldRow); err != nil {
 				return touched, undo, err
 			}
 		}
 	}
+	if batchIndexes {
+		if err := flushBatchIndexDeletesLocked(tbl, textSlabs, secDeletes); err != nil {
+			return touched, undo, err
+		}
+	}
 	return touched, undo, nil
+}
+
+func collectRowDeletesLocked(
+	tbl *Table,
+	cat *catalog.Catalog,
+	rowID page.RowID,
+	oldRow []any,
+	textSlabs [][]byte,
+	secDeletes [][]index.BulkEntry,
+) error {
+	for i, idx := range tbl.indexes {
+		if tbl.indexTrees[idx.Name] == nil {
+			continue
+		}
+		if idx.IsText {
+			if err := VisitTextIndexKeysForRow(tbl, idx, oldRow, rowID, func(k []byte) error {
+				textSlabs[i] = append(textSlabs[i], k...)
+				return nil
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		oldKey, oldOK, err := IndexKeyForRow(tbl, cat, idx, oldRow)
+		if err != nil {
+			return err
+		}
+		if (oldOK || len(idx.Columns) > 1) && oldKey != nil {
+			secDeletes[i] = append(secDeletes[i], index.BulkEntry{Key: oldKey, RowID: rowID})
+		}
+	}
+	return nil
+}
+
+func flushBatchIndexDeletesLocked(
+	tbl *Table,
+	textSlabs [][]byte,
+	secDeletes [][]index.BulkEntry,
+) error {
+	for i, idx := range tbl.indexes {
+		tree := tbl.indexTrees[idx.Name]
+		if tree == nil {
+			continue
+		}
+		if idx.IsText {
+			slab := textSlabs[i]
+			if len(slab) == 0 {
+				continue
+			}
+			n := len(slab) / textIndexKeySize
+			delKeys := make([][]byte, n)
+			for j := range n {
+				off := j * textIndexKeySize
+				delKeys[j] = slab[off : off+textIndexKeySize : off+textIndexKeySize]
+			}
+			if len(delKeys) > 1 {
+				slices.SortFunc(delKeys, bytes.Compare)
+			}
+			if err := tree.DeleteSorted(delKeys); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(secDeletes[i]) == 0 {
+			continue
+		}
+		sortBulkEntries(secDeletes[i])
+		if err := tree.DeleteEntrySorted(secDeletes[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deleteRowFromIndexesLocked removes a single deleted row's entries from every

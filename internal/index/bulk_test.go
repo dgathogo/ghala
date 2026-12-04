@@ -3,6 +3,7 @@ package index
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -207,4 +208,271 @@ func TestIndexTree_BuildTreeSorted_MultiLevelAndBorrow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIndexTree_SortedBatchOperations(t *testing.T) {
+	makeAlloc := func(start uint32) func() (uint32, error) {
+		next := start
+		return func() (uint32, error) {
+			id := next
+			next++
+			return id, nil
+		}
+	}
+	makeKey := func(v int) []byte {
+		k := make([]byte, 32)
+		binary.BigEndian.PutUint64(k[:8], uint64(v)^0x8000000000000000)
+		copy(k[8:], "0123456789abcdef01234567")
+		return k
+	}
+
+	t.Run("IsFreshEmpty and ReplaceFromSorted dirty tracking", func(t *testing.T) {
+		tree := NewTree(5, makeAlloc(10))
+		if !tree.IsFreshEmpty() {
+			t.Fatal("new tree must report IsFreshEmpty=true")
+		}
+
+		entries := make([]BulkEntry, 600)
+		for i := range entries {
+			entries[i] = BulkEntry{Key: makeKey(i * 2), RowID: page.RowID(i + 1)}
+		}
+		if err := tree.InsertSorted(entries); err != nil {
+			t.Fatalf("InsertSorted on fresh empty: %v", err)
+		}
+		if tree.IsFreshEmpty() {
+			t.Fatal("populated tree must report IsFreshEmpty=false")
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+
+		wantPages := tree.PageIDs()
+		if len(wantPages) <= 1 {
+			t.Fatalf("expected multi-page tree, got %d pages", len(wantPages))
+		}
+		dirty := tree.DirtyPageIDs()
+		cpDirty := tree.CheckpointDirtyPageIDs()
+		if len(dirty) != len(wantPages) || len(cpDirty) != len(wantPages) {
+			t.Fatalf("dirty=%d cpDirty=%d, want %d", len(dirty), len(cpDirty), len(wantPages))
+		}
+
+		// Clearing a multi-page tree must NOT report IsFreshEmpty (retired pages exist).
+		if err := tree.Clear(); err != nil {
+			t.Fatalf("Clear: %v", err)
+		}
+		if tree.IsFreshEmpty() {
+			t.Fatal("cleared multi-page tree must report IsFreshEmpty=false")
+		}
+		if err := tree.ReplaceFromSorted(entries[:20]); err == nil {
+			t.Fatal("expected ReplaceFromSorted to refuse non-fresh tree")
+		}
+	})
+
+	t.Run("InsertSorted DeleteSorted DeleteEntrySorted on populated multi-leaf tree", func(t *testing.T) {
+		tree := NewTree(5, makeAlloc(20))
+
+		// Seed initial 400 keys via InsertSorted (fresh-empty bulk build).
+		seed := make([]BulkEntry, 400)
+		for i := range seed {
+			seed[i] = BulkEntry{Key: makeKey(i * 4), RowID: page.RowID(i + 1)}
+		}
+		if err := tree.InsertSorted(seed); err != nil {
+			t.Fatalf("seed InsertSorted: %v", err)
+		}
+
+		// Interleave odd keys + duplicates via InsertSorted (strictly ascending key order).
+		more := make([]BulkEntry, 0, 450)
+		for i := range 400 {
+			if i%20 == 0 {
+				// Duplicate key with second RowID (4*i <= 4*i+2).
+				more = append(more, BulkEntry{Key: makeKey(i * 4), RowID: page.RowID(2000 + i)})
+			}
+			more = append(more, BulkEntry{Key: makeKey(i*4 + 2), RowID: page.RowID(1000 + i)})
+		}
+		if err := tree.InsertSorted(more); err != nil {
+			t.Fatalf("populated InsertSorted: %v", err)
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify after populated InsertSorted: %v", err)
+		}
+
+		// DeleteEntrySorted removes ONLY the targeted duplicate RowID, leaving sibling intact.
+		var delEntries []BulkEntry
+		for i := 0; i < 400; i += 20 {
+			delEntries = append(delEntries, BulkEntry{
+				Key:   makeKey(i * 4),
+				RowID: page.RowID(2000 + i),
+			})
+		}
+		if err := tree.DeleteEntrySorted(delEntries); err != nil {
+			t.Fatalf("DeleteEntrySorted: %v", err)
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify after DeleteEntrySorted: %v", err)
+		}
+		for i := 0; i < 400; i += 20 {
+			ids, lerr := tree.LookupAll(makeKey(i * 4))
+			if lerr != nil || len(ids) != 1 || ids[0] != page.RowID(i+1) {
+				t.Fatalf("LookupAll(%d) = (%v, %v), want [%d]", i*4, ids, lerr, i+1)
+			}
+		}
+
+		// DeleteSorted removes every odd key batch cleanly across multiple leaves.
+		delKeys := make([][]byte, 400)
+		for i := range delKeys {
+			delKeys[i] = makeKey(i*4 + 2)
+		}
+		if err := tree.DeleteSorted(delKeys); err != nil {
+			t.Fatalf("DeleteSorted: %v", err)
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify after DeleteSorted: %v", err)
+		}
+		if tree.Count() != 400 {
+			t.Fatalf("Count after DeleteSorted = %d, want 400", tree.Count())
+		}
+	})
+
+	t.Run("post-delete leaf boundary gap does not violate interior separator", func(t *testing.T) {
+		tree := NewTree(5, makeAlloc(20))
+		// Build a multi-leaf tree where each leaf has >= 10 keys.
+		seed := make([]BulkEntry, 1200)
+		for i := range seed {
+			seed[i] = BulkEntry{Key: makeKey(i * 10), RowID: page.RowID(i + 1)}
+		}
+		if err := tree.InsertSorted(seed); err != nil {
+			t.Fatalf("seed InsertSorted: %v", err)
+		}
+		if len(tree.pages) < 3 || len(tree.parents) == 0 {
+			t.Fatalf(
+				"expected multi-leaf tree with parents, got pages=%d parents=%d",
+				len(tree.pages), len(tree.parents),
+			)
+		}
+		// Delete first key of leaf 1 (the separator key held in parents[0]).
+		sepKey, _, err := tree.pages[1].bp.GetLeaf(0)
+		if err != nil {
+			t.Fatalf("GetLeaf(1,0): %v", err)
+		}
+		sepKeyCopy := append([]byte(nil), sepKey...)
+		if err := tree.Delete(sepKeyCopy); err != nil {
+			t.Fatalf("Delete sepKey: %v", err)
+		}
+
+		// Now insert a key strictly less than leaf 0's end (sets leafHint = 0),
+		// followed by keys sitting between sepKey (excluded) and leaf 1's new first key.
+		// Decode key numeric base from seed pattern and insert +1/+2 just past sepKey.
+		leaf0Last, _, err := tree.pages[0].bp.GetLeaf(tree.pages[0].bp.Count() - 1)
+		if err != nil {
+			t.Fatalf("GetLeaf(0,last): %v", err)
+		}
+		batch := []BulkEntry{
+			{Key: append([]byte(nil), leaf0Last...), RowID: page.RowID(9001)},
+			{Key: sepKeyCopy, RowID: page.RowID(9002)},
+		}
+		// Also insert an interior key right at sepKey with modified last byte +1 before nextFirst.
+		gapKey := append([]byte(nil), sepKeyCopy...)
+		gapKey[len(gapKey)-1]++
+		batch = append(batch, BulkEntry{Key: gapKey, RowID: page.RowID(9003)})
+
+		if err := tree.InsertSorted(batch); err != nil {
+			t.Fatalf("InsertSorted across gap: %v", err)
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify after gap InsertSorted: %v", err)
+		}
+		// Deleting gapKey via DeleteSorted / DeleteEntrySorted must leave zero ghost entries.
+		if err := tree.Delete(gapKey); err != nil {
+			t.Fatalf("Delete(gapKey): %v", err)
+		}
+		if ids, lerr := tree.LookupAll(gapKey); lerr != nil || len(ids) != 0 {
+			t.Fatalf("ghost gapKey remained after Delete: ids=%v err=%v", ids, lerr)
+		}
+		if err := tree.Verify(); err != nil {
+			t.Fatalf("Verify after Delete(gapKey): %v", err)
+		}
+	})
+
+	t.Run("oversized and wide keys and mid-build alloc failure never leak or corrupt", func(t *testing.T) {
+		var allocatedCount int
+		failingAlloc := func(limit int) func() (uint32, error) {
+			next := uint32(100)
+			return func() (uint32, error) {
+				if allocatedCount >= limit {
+					return 0, errors.New("injected alloc failure")
+				}
+				allocatedCount++
+				id := next
+				next++
+				return id, nil
+			}
+		}
+
+		// 1. Oversized key fails BEFORE allocating any page.
+		treeOver := NewTree(1, failingAlloc(100))
+		treeOver.pages[0].bp.SetPageLSN(77)
+		entriesOver := make([]BulkEntry, 20)
+		for i := range 19 {
+			entriesOver[i] = BulkEntry{Key: makeKey(i), RowID: page.RowID(i + 1)}
+		}
+		big := make([]byte, page.MaxRowSize)
+		big[0] = 'z'
+		entriesOver[19] = BulkEntry{Key: big, RowID: page.RowID(20)}
+		if err := treeOver.ReplaceFromSorted(entriesOver); !errors.Is(err, page.ErrRowTooLarge) {
+			t.Fatalf("expected ErrRowTooLarge, got %v", err)
+		}
+		if allocatedCount != 0 {
+			t.Fatalf("oversized key pre-check leaked %d alloc calls", allocatedCount)
+		}
+
+		// 2. Alloc failure mid-ReplaceFromSorted retains allocated pages in retired (no leaked IDs) & preserves PageLSN.
+		allocatedCount = 0
+		treeFail := NewTree(2, failingAlloc(2))
+		treeFail.pages[0].bp.SetPageLSN(55)
+		wide := make([]BulkEntry, 20)
+		for i := range 20 {
+			k := make([]byte, 3000)
+			k[0] = byte('a' + i)
+			wide[i] = BulkEntry{Key: k, RowID: page.RowID(i + 1)}
+		}
+		if err := treeFail.ReplaceFromSorted(wide); err == nil {
+			t.Fatal("expected alloc failure")
+		}
+		if ids := treeFail.PageIDs(); len(ids) != 1+allocatedCount {
+			t.Fatalf("PageIDs() = %d, want 1+%d (no leaked pages)", len(ids), allocatedCount)
+		}
+		if treeFail.pages[0].bp.PageLSN() != 55 {
+			t.Fatalf("PageLSN lost on failed ReplaceFromSorted: got %d", treeFail.pages[0].bp.PageLSN())
+		}
+
+		// 3. Odd count of 4100-byte keys (exceeds 2-per-page B+Tree node invariant) fails loudly
+		// without creating an empty parent page, while 2800-byte multi-parent keys succeed.
+		treeTooWide := NewTree(3, makeAlloc(500))
+		wide17 := make([]BulkEntry, 17)
+		for i := range 17 {
+			k := make([]byte, 4100)
+			k[0] = byte('a' + i)
+			wide17[i] = BulkEntry{Key: k, RowID: page.RowID(i + 1)}
+		}
+		if err := treeTooWide.InsertSorted(wide17); err == nil {
+			t.Fatal("expected error for 4100-byte keys that cannot fit 2 entries per split page")
+		}
+		if _, err := BuildTreeSorted(4, makeAlloc(600), wide17); !errors.Is(err, page.ErrRowTooLarge) {
+			t.Fatalf("expected ErrRowTooLarge for 4100-byte BuildTreeSorted, got %v", err)
+		}
+
+		treeOddMulti := NewTree(5, makeAlloc(700))
+		odd2800 := make([]BulkEntry, 17)
+		for i := range 17 {
+			k := make([]byte, 2800)
+			k[0] = byte('a' + i)
+			odd2800[i] = BulkEntry{Key: k, RowID: page.RowID(i + 1)}
+		}
+		if err := treeOddMulti.InsertSorted(odd2800); err != nil {
+			t.Fatalf("InsertSorted odd2800: %v", err)
+		}
+		if err := treeOddMulti.Verify(); err != nil {
+			t.Fatalf("Verify odd2800: %v", err)
+		}
+	})
 }
