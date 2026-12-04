@@ -27,6 +27,9 @@ type writerLock struct {
 }
 
 func (l *writerLock) lock(ctx context.Context, timeout time.Duration, onBusy func()) (func(), error) {
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	if !l.locked {
 		l.locked = true
@@ -107,12 +110,6 @@ type Options struct {
 	Durability Durability
 }
 
-// acquireWriter takes the writer-serialization mutex, bounding the wait by
-// the busy timeout.
-func (db *Database) acquireWriter() (func(), error) {
-	return db.acquireWriterContext(context.Background())
-}
-
 // acquireWriterContext takes the writer-serialization mutex, honoring both
 // ctx cancellation and the database's busy timeout.
 func (db *Database) acquireWriterContext(ctx context.Context) (func(), error) {
@@ -156,6 +153,9 @@ func (g *writeGate) acquireWrite(timeout time.Duration) (func(), error) {
 // acquireWriteContext takes the exclusive gate, honoring both ctx cancellation
 // and the busy timeout.
 func (g *writeGate) acquireWriteContext(ctx context.Context, timeout time.Duration) (func(), error) {
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, err
+	}
 	g.mu.Lock()
 	if !g.writer && g.readers == 0 {
 		g.writer = true
@@ -217,17 +217,46 @@ func (g *writeGate) releaseWrite() {
 	g.mu.Unlock()
 }
 
-// acquireRead takes the shared gate. Readers block until no writer holds or
-// awaits the gate; the returned release function must be called exactly once.
-func (g *writeGate) acquireRead() (release func()) {
+// acquireReadContext takes the shared gate, honoring both ctx cancellation
+// and the busy timeout. Readers wait until no writer holds or awaits the gate;
+// the returned release function must be called exactly once.
+func (g *writeGate) acquireReadContext(ctx context.Context, timeout time.Duration) (func(), error) {
+	if err := exec.CheckContext(ctx); err != nil {
+		return nil, err
+	}
 	g.mu.Lock()
+	if !g.writer && g.waitingWriters == 0 {
+		g.readers++
+		if g.releaseReadFn == nil {
+			g.releaseReadFn = g.releaseRead
+		}
+		fn := g.releaseReadFn
+		g.mu.Unlock()
+		return fn, nil
+	}
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timerC = timer.C
+	}
 	for g.writer || g.waitingWriters > 0 {
 		if g.notify == nil {
 			g.notify = make(chan struct{})
 		}
 		ch := g.notify
 		g.mu.Unlock()
-		<-ch
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timerC:
+			if g.onBusy != nil {
+				g.onBusy()
+			}
+			return nil, ErrDatabaseBusy
+		}
 		g.mu.Lock()
 	}
 	g.readers++
@@ -236,7 +265,7 @@ func (g *writeGate) acquireRead() (release func()) {
 	}
 	fn := g.releaseReadFn
 	g.mu.Unlock()
-	return fn
+	return fn, nil
 }
 
 func (g *writeGate) releaseRead() {

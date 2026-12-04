@@ -162,7 +162,11 @@ func (db *Database) query(
 	// epoch, race-free metadata reads, and no stale plan-cache poisoning.
 	var gateRelease func()
 	if holdGate {
-		gateRelease = db.gate.acquireRead()
+		var gerr error
+		gateRelease, gerr = db.gate.acquireReadContext(ctx, db.busyTimeout)
+		if gerr != nil {
+			return nil, gerr
+		}
 	}
 	releaseOnErr := func() {
 		if gateRelease != nil {
@@ -422,7 +426,10 @@ func (db *Database) queryReturning(
 
 	var lowered prql.Statement
 	if activeTx == nil || *activeTx == nil {
-		release := db.gate.acquireRead()
+		release, gerr := db.gate.acquireReadContext(ctx, db.busyTimeout)
+		if gerr != nil {
+			return nil, true, gerr
+		}
 		lowered, err = prql.NewCompiler().Lower(stmts[0], typemap.NewSchemaProvider(db.provider, db.cat))
 		release()
 	} else {

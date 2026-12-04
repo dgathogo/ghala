@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -46,7 +47,10 @@ func (db *Database) VerifyIntegrity() (*IntegrityReport, error) {
 		return nil, ErrDatabaseClosed
 	}
 
-	release := db.gate.acquireRead()
+	release, err := db.gate.acquireReadContext(context.Background(), db.busyTimeout)
+	if err != nil {
+		return nil, err
+	}
 	defer release()
 
 	if db.IsClosed() {

@@ -1,5 +1,11 @@
 package engine
 
+import (
+	"context"
+
+	"ghala.dev/internal/exec"
+)
+
 // Checkpoint entry points. All three (passive sweep, admin forced checkpoint,
 // shutdown checkpoint) share one guard: while a write transaction is open,
 // checkpoints are skipped. With staged writes the open transaction's changes
@@ -60,6 +66,9 @@ func (db *Database) triggerPassiveCheckpoint() {
 
 func (db *Database) stopBackgroundCheckpointer() {
 	db.closing.Store(true)
+	if db.bgCheckpointCancel != nil {
+		db.bgCheckpointCancel()
+	}
 	if db.bgCheckpointStop == nil {
 		return
 	}
@@ -84,23 +93,35 @@ func (db *Database) backgroundCheckpointLoop() {
 	}
 }
 
-func (db *Database) acquireCheckpointSnap() (func(), bool) {
+func (db *Database) acquireCheckpointSnapContext(ctx context.Context) (func(), bool, error) {
 	if db.closing.Load() || db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	release := db.gate.acquireRead()
+	release, err := db.gate.acquireReadContext(ctx, db.busyTimeout)
+	if err != nil {
+		return nil, false, err
+	}
 	if db.closing.Load() || db.activeTxs.Load() > 0 || db.activeBackups.Load() > 0 {
 		release()
-		return nil, false
+		return nil, false, nil
 	}
-	return release, true
+	return release, true, nil
+}
+
+func (db *Database) acquireCheckpointSnapPassive() (func(), bool) {
+	ctx := db.bgCheckpointCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rel, ok, _ := db.acquireCheckpointSnapContext(ctx)
+	return rel, ok
 }
 
 func (db *Database) runAsyncPassiveCheckpoint() {
 	if db.checkpointer == nil || db.closing.Load() {
 		return
 	}
-	ran, snapLSN, _ := db.checkpointer.SnapshotAndFlush(false, db.acquireCheckpointSnap)
+	ran, snapLSN, _ := db.checkpointer.SnapshotAndFlush(false, db.acquireCheckpointSnapPassive)
 	if !ran {
 		return
 	}
@@ -113,15 +134,30 @@ func (db *Database) runAsyncPassiveCheckpoint() {
 }
 
 func (db *Database) runForcedCheckpoint() error {
+	return db.runForcedCheckpointContext(context.Background())
+}
+
+func (db *Database) runForcedCheckpointContext(ctx context.Context) error {
+	if err := exec.CheckContext(ctx); err != nil {
+		return err
+	}
 	if db.IsClosed() {
 		return ErrDatabaseClosed
 	}
 	if db.checkpointer == nil {
 		return db.forcedCheckpoint()
 	}
-	ran, _, err := db.checkpointer.SnapshotAndFlush(true, db.acquireCheckpointSnap)
+	var snapErr error
+	ran, _, err := db.checkpointer.SnapshotAndFlush(true, func() (func(), bool) {
+		rel, ok, serr := db.acquireCheckpointSnapContext(ctx)
+		snapErr = serr
+		return rel, ok
+	})
 	if err != nil {
 		return err
+	}
+	if snapErr != nil {
+		return snapErr
 	}
 	if ran && db.activeBackups.Load() == 0 && !db.closing.Load() {
 		db.sweepOrphans()

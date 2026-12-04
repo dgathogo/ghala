@@ -65,7 +65,10 @@ func (db *Database) ExecStatements(
 		}
 		var l prql.Statement
 		if activeTx == nil || *activeTx == nil {
-			release := db.gate.acquireRead()
+			release, gerr := db.gate.acquireReadContext(ctx, db.busyTimeout)
+			if gerr != nil {
+				return 0, 0, gerr
+			}
 			l, err = compiler.Lower(stmt, schema)
 			release()
 		} else {
@@ -560,7 +563,7 @@ func (db *Database) executeSingleStmt(
 	case *prql.AdminStmt:
 		switch s.Kind {
 		case "checkpoint":
-			return 0, db.runForcedCheckpoint()
+			return 0, db.runForcedCheckpointContext(ctx)
 
 		case "backup":
 			// A backup checkpoints and copies the base file, so it must run in
@@ -582,14 +585,17 @@ func (db *Database) executeSingleStmt(
 				}
 				dest = p
 			}
-			return 0, db.backupTo(dest)
+			return 0, db.backupToContext(ctx, dest)
 
 		case "flush":
 			// Hold the shared reader gate across flush (lock order: gate ->
 			// db.mu) so flush never syncs WAL frames or flushes pages belonging
 			// to an uncommitted apply burst, while still permitting flush while
 			// another transaction is only staging in its workspace.
-			releaseGate := db.gate.acquireRead()
+			releaseGate, gerr := db.gate.acquireReadContext(ctx, db.busyTimeout)
+			if gerr != nil {
+				return 0, gerr
+			}
 			defer releaseGate()
 			db.mu.Lock()
 			defer db.mu.Unlock()

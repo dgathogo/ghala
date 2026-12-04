@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -278,6 +279,7 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 		dirtySrc.activeTxs = &db.activeTxs
 	}
 	if db.checkpointer != nil {
+		db.bgCheckpointCtx, db.bgCheckpointCancel = context.WithCancel(context.Background())
 		db.bgCheckpointCh = make(chan struct{}, 1)
 		db.bgCheckpointStop = make(chan struct{})
 		db.bgCheckpointDone = make(chan struct{})
@@ -294,22 +296,24 @@ func GetOrCreateWithOptions(cleanPath string, opts Options) (*Database, error) {
 
 // Database represents shared database state across connections.
 type Database struct {
-	mu               sync.RWMutex
-	path             string
-	cat              *catalog.Catalog
-	provider         *sharedTableProvider
-	walWriter        *wal.Writer
-	fm               *storage.FileManager
-	pool             *buffer.Pool
-	checkpointer     *wal.Checkpointer
-	bgCheckpointCh   chan struct{}
-	bgCheckpointStop chan struct{}
-	bgCheckpointDone chan struct{}
-	bgCheckpointOnce sync.Once
-	closing          atomic.Bool
-	closed           bool
-	connCount        atomic.Int64
-	nextTxID         atomic.Uint32
+	mu                 sync.RWMutex
+	path               string
+	cat                *catalog.Catalog
+	provider           *sharedTableProvider
+	walWriter          *wal.Writer
+	fm                 *storage.FileManager
+	pool               *buffer.Pool
+	checkpointer       *wal.Checkpointer
+	bgCheckpointCh     chan struct{}
+	bgCheckpointStop   chan struct{}
+	bgCheckpointDone   chan struct{}
+	bgCheckpointOnce   sync.Once
+	bgCheckpointCtx    context.Context
+	bgCheckpointCancel context.CancelFunc
+	closing            atomic.Bool
+	closed             bool
+	connCount          atomic.Int64
+	nextTxID           atomic.Uint32
 
 	// activeTxs counts open write transactions. While it is non-zero, the
 	// checkpointer does not run: the open transaction's changes are staged in

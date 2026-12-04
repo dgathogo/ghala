@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"ghala.dev/internal/exec"
 )
 
 // backupTo writes a consistent online snapshot of the database to dest without
@@ -16,6 +19,13 @@ import (
 // concurrent writers keep committing to the WAL and buffer pool while io.CopyN
 // streams the immutable snapshot to dest.
 func (db *Database) backupTo(dest string) error {
+	return db.backupToContext(context.Background(), dest)
+}
+
+func (db *Database) backupToContext(ctx context.Context, dest string) error {
+	if err := exec.CheckContext(ctx); err != nil {
+		return err
+	}
 	if db.path == ":memory:" || db.fm == nil {
 		return ErrBackupUnsupported
 	}
@@ -30,7 +40,7 @@ func (db *Database) backupTo(dest string) error {
 		return fmt.Errorf("%w: destination is the source database", ErrInvalidBackupPath)
 	}
 
-	release, err := db.acquireWriter()
+	release, err := db.acquireWriterContext(ctx)
 	if err != nil {
 		return err
 	}
