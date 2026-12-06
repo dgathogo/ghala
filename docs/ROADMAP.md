@@ -52,14 +52,13 @@ The clean-sheet `v1-core` design rests on seven locked architectural decisions:
 ### Legacy Alpha Baseline *(Superseded by `arch/v1-core`)*
 - **`v0.2.0` & `v0.3.0`** *(Shipped on `main`)* — Initial slotted-page, heap-staged `Workspace`, in-memory B+Tree, and `[]any` Volcano prototype; established the PRQL front-end, test/golden suites, and SQLite E2E benchmark baseline.
 
-### Phase 0 — Format v1 Spec, Formal Grammar & DST Harness
-- Freeze the Format v1 binary specification (Page 0 header, 32-byte universal page envelope, `CRC32C`, `ReservedBytesPerPage`, WAL frame layout, and Row Format v1).
-- Document the formal Ghala-PRQL DDL/DML grammar extension rules so statements share one consistent syntax and option convention.
-- Build `internal/vfs` and the deterministic simulation harness (`simvfs`: deterministic PRNG, simulated torn writes, `SIGKILL` crash cut, fsync barrier tracking).
+### Phase 0 — High-Level Architecture Contracts, VFS & DST Harness
+- Establish high-level architectural contracts in `docs/FORMAT_V1.md` (superblock flags, 8 KiB page envelope, `CRC32C`, `ReservedBytesPerPage` + encryption model, MVCC WAL & recovery principles, Row/TOAST & clustered B+Tree principles) and `docs/PRQL_GRAMMAR.md` (currently implemented PRQL/DDL/DML grammar + canonical DDL and `v1.0` extension conventions). Exact byte layouts and new grammar clauses are pinned just-in-time by the phases that implement and verify them.
+- Build `internal/vfs` (OS, `:memory:`, `embed.FS`/`io.ReaderAt`) and the deterministic simulation harness (`internal/vfs/simvfs`: deterministic PRNG, 3-tier durability, sector-granular torn writes, `SIGKILL`/OS/power-loss crash cuts, fault injection, virtual clock).
 
-### Phase 1 — Core Storage (`vfs`, `page`, `pager`, `record`, `btree`)
-- Implement `internal/vfs` (disk, `:memory:`, `fs.FS`/`io.ReaderAt`, page-level AEAD encryption decorator), `internal/page`, and `internal/pager` (single Clock buffer pool, page-level MVCC WAL, WAL-Index, savepoint truncation, group commit, background checkpointer, transactional freelist).
-- Implement `internal/record` (`O(1)` column offsets, compact integer encodings, per-column TOAST overflow, `initialDefault` support) and `internal/btree` (clustered table B+Tree, secondary/unique/covering B+Trees, page merge/rebalance, structural `Verify`).
+### Phase 1 — Core Storage (`page`, `pager`, `record`, `btree`) & Format v1 Binary Pin
+- Pin exact Format v1 binary layouts in `docs/PHASE_1_PLAN.md` and `docs/FORMAT_V1.md` alongside implementation and `simvfs` DST verification.
+- Implement `internal/page`, `internal/pager` (single Clock buffer pool, page-level MVCC WAL, WAL-Index, savepoint truncation, group commit, background checkpointer, transactional freelist, AES-256-GCM encryption), `internal/record` (`O(1)` column offsets, compact integer encodings, per-column TOAST overflow, `initialDefault` support), and `internal/btree` (clustered table B+Tree, secondary/unique/covering B+Trees, page merge/rebalance, structural `Verify`).
 - **Exit gate:** Randomized DST crash/power-loss and concurrent snapshot-reader/writer runs pass with zero corruption; unbounded 10M-row transactions execute within bounded pool RAM.
 
 ### Phase 2 — Transactional Catalog & Native Go API (`catalog`, `db`, `driver`)
@@ -96,7 +95,7 @@ The clean-sheet `v1-core` design rests on seven locked architectural decisions:
 
 Every phase (`Phase 0` through `Phase 6`) follows the same disciplined loop—no exceptions:
 
-1. **Phase Design Doc (`docs/PHASE_<N>_PLAN.md`):** Write a detailed specification covering package layout, public/internal interfaces, binary layouts, concurrency/durability invariants, edge cases, and small, self-contained implementation slices.
+1. **Phase Design Doc (`docs/PHASE_<N>_PLAN.md`):** Write a detailed specification covering only what that phase implements and verifies (package layout, interfaces, invariants, edge cases, and small self-contained slices). Cross-phase specs (`docs/FORMAT_V1.md`, `docs/PRQL_GRAMMAR.md`) begin as high-level architectural contracts in Phase 0 and have their concrete byte-level and grammar sections pinned as each implementing phase ships and passes tests/DST.
 2. **Design Adversarial Review Loop (max 3 rounds):** Audit the design doc with a fresh, independent read-only reviewer each round (given only the design doc and specs). Fix every **Blocking** and **Major** issue and re-review up to **3 rounds**. If Blocking/Major issues remain after round 3, **stop and reevaluate everything** before writing any code.
 3. **Red-Green Implementation:** Build the phase in small, self-contained TDD slices (failing table-driven/DST/property tests first → minimal, allocation-conscious implementation).
 4. **Implementation Adversarial Review Loop (max 3 rounds):** Audit the implementation with a fresh, independent read-only reviewer each round (given only the `git diff`, touched files, and specs). Fix every **Blocking** and **Major** finding (with regression tests) and re-review up to **3 rounds**. If issues remain after round 3, **stop and reevaluate everything**.
@@ -145,8 +144,8 @@ Rather than deferring extensibility to `v0.8.0`, Format v1 establishes every lon
 | Phase / Version | Theme | Status | Primary Outcome |
 | :--- | :--- | :--- | :--- |
 | **`v0.2`–`v0.3`** | Legacy alpha baseline | Shipped (`main`) | Initial prototype, PRQL front-end, golden/E2E & SQLite benchmark baselines |
-| **Phase 0** | Spec & DST harness | Next (`arch/v1-core`) | Format v1 spec, formal DDL/DML grammar, `internal/vfs` + `simvfs` crash harness |
-| **Phase 1** | Core storage | Planned | Unified `Pager` + MVCC WAL, clustered `btree`, `O(1)` `record` + per-column TOAST |
+| **Phase 0** | High-level contracts, VFS & DST | Next (`arch/v1-core`) | High-level Format v1 & PRQL grammar contracts, `internal/vfs` + `simvfs` crash harness |
+| **Phase 1** | Core storage & Format v1 pin | Planned | Pin Format v1 binary layouts, unified `Pager` + MVCC WAL, clustered `btree`, `record` + TOAST |
 | **Phase 2** | Catalog & Go API | Planned | `sys_schema` B+Tree, transactional DDL, `*ghala.DB`, snapshot reads, encryption, `embed.FS` |
 | **Phase 3** | Optimizer, exec & cutover | Planned | Logical optimizer (`plan`), vectorized `Chunk` (`exec`), E2E parity, legacy delete & bench audit |
 | **Phase 4 (`v0.4`)** | Native FTS | Planned | `internal/fts` + `internal/ftsindex` on `Pager`, BM25F, Block-Max WAND, `search` & `~` |
