@@ -40,3 +40,5 @@ perf/
 docs/*
 !docs/ROADMAP.md
 !docs/ARCHITECTURE.md
+!docs/FORMAT_V1.md
+!docs/PRQL_GRAMMAR.md
