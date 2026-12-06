@@ -1,0 +1,385 @@
+package vfs
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+)
+
+const (
+	osFileMode = 0o600
+	osDirMode  = 0o700
+)
+
+// OSFS implements FS backed by the host operating system filesystem.
+type OSFS struct{}
+
+var _ FS = (*OSFS)(nil)
+
+// NewOSFS returns a VFS backed by the host operating system filesystem.
+func NewOSFS() *OSFS {
+	return &OSFS{}
+}
+
+type osFileInfo struct {
+	size     int64
+	readOnly bool
+}
+
+func (i osFileInfo) Size() int64    { return i.size }
+func (i osFileInfo) ReadOnly() bool { return i.readOnly }
+
+// Open opens or creates a file on the OS filesystem according to opts.
+// When both Truncate and Lock are specified, the advisory lock is acquired
+// before truncating so contended opens never wipe another holder's file.
+func (fs *OSFS) Open(name string, opts OpenOptions) (File, error) {
+	if name == "" {
+		return nil, fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	if err := ValidateOpenOptions(opts); err != nil {
+		return nil, err
+	}
+
+	flags := os.O_RDWR
+	if opts.ReadOnly {
+		flags = os.O_RDONLY
+	}
+	if opts.Create {
+		flags |= os.O_CREATE
+		if opts.Exclusive {
+			flags |= os.O_EXCL
+		}
+	}
+
+	f, err := os.OpenFile(name, flags, osFileMode)
+	if err != nil {
+		return nil, mapOSError(err)
+	}
+
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, mapOSError(err)
+	}
+	if fi.IsDir() {
+		_ = f.Close()
+		return nil, ErrIsDir
+	}
+
+	if opts.Lock != LockNone {
+		if err := lockFileOS(f, opts.Lock); err != nil {
+			_ = f.Close()
+			return nil, mapOSError(err)
+		}
+	}
+
+	if opts.Truncate {
+		if err := f.Truncate(0); err != nil {
+			if opts.Lock != LockNone {
+				_ = unlockFileOS(f)
+			}
+			_ = f.Close()
+			return nil, mapOSError(err)
+		}
+	}
+
+	return &OSFile{
+		file:     f,
+		readOnly: opts.ReadOnly,
+		held:     opts.Lock,
+	}, nil
+}
+
+// Stat returns size and read-only metadata for the named regular file.
+func (fs *OSFS) Stat(name string) (FileInfo, error) {
+	if name == "" {
+		return nil, fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	fi, err := os.Stat(name)
+	if err != nil {
+		return nil, mapOSError(err)
+	}
+	if fi.IsDir() {
+		return nil, ErrIsDir
+	}
+	return osFileInfo{
+		size:     fi.Size(),
+		readOnly: fi.Mode().Perm()&0o200 == 0,
+	}, nil
+}
+
+// Remove deletes the named regular file.
+func (fs *OSFS) Remove(name string) error {
+	if name == "" {
+		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	fi, err := os.Stat(name)
+	if err != nil {
+		return mapOSError(err)
+	}
+	if fi.IsDir() {
+		return ErrIsDir
+	}
+	return mapOSError(os.Remove(name))
+}
+
+// Rename atomically renames oldPath to newPath, replacing an existing regular file.
+func (fs *OSFS) Rename(oldPath, newPath string) error {
+	if oldPath == "" || newPath == "" {
+		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	cleanOld := filepath.Clean(oldPath)
+	cleanNew := filepath.Clean(newPath)
+
+	oldFi, err := os.Stat(cleanOld)
+	if err != nil {
+		return mapOSError(err)
+	}
+	if oldFi.IsDir() {
+		return ErrIsDir
+	}
+	if cleanOld == cleanNew {
+		return nil
+	}
+
+	newFi, err := os.Stat(cleanNew)
+	if err == nil {
+		if newFi.IsDir() {
+			return ErrIsDir
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return mapOSError(err)
+	}
+
+	return mapOSError(os.Rename(cleanOld, cleanNew))
+}
+
+// SyncDir flushes directory metadata for dir to disk.
+func (fs *OSFS) SyncDir(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return mapOSError(err)
+	}
+	if !fi.IsDir() {
+		return ErrNotDir
+	}
+	return syncDirOS(dir)
+}
+
+// MkdirAll creates dir and any missing parent directories.
+func (fs *OSFS) MkdirAll(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	return mapOSError(os.MkdirAll(dir, osDirMode))
+}
+
+// OSFile is an open File backed by *os.File.
+type OSFile struct {
+	mu       sync.RWMutex
+	file     *os.File
+	readOnly bool
+	held     LockMode
+	closed   bool
+}
+
+var _ File = (*OSFile)(nil)
+
+// ReadAt reads up to len(p) bytes starting at byte offset off.
+func (f *OSFile) ReadAt(p []byte, off int64) (int, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	if f.closed {
+		return 0, ErrClosed
+	}
+	if off < 0 {
+		return 0, ErrInvalidOffset
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := f.file.ReadAt(p, off)
+	if err != nil {
+		return n, mapOSError(err)
+	}
+	return n, nil
+}
+
+// WriteAt writes len(p) bytes starting at byte offset off.
+func (f *OSFile) WriteAt(p []byte, off int64) (int, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	if f.closed {
+		return 0, ErrClosed
+	}
+	if f.readOnly {
+		return 0, ErrReadOnly
+	}
+	if off < 0 {
+		return 0, ErrInvalidOffset
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := f.file.WriteAt(p, off)
+	if err != nil {
+		return n, mapOSError(err)
+	}
+	return n, nil
+}
+
+// Size returns the current file size in bytes.
+func (f *OSFile) Size() (int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	if f.closed {
+		return 0, ErrClosed
+	}
+	fi, err := f.file.Stat()
+	if err != nil {
+		return 0, mapOSError(err)
+	}
+	return fi.Size(), nil
+}
+
+// Truncate resizes the file to size bytes.
+func (f *OSFile) Truncate(size int64) error {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	if f.closed {
+		return ErrClosed
+	}
+	if f.readOnly {
+		return ErrReadOnly
+	}
+	if size < 0 {
+		return ErrInvalidSize
+	}
+	return mapOSError(f.file.Truncate(size))
+}
+
+// Sync flushes file data according to mode.
+func (f *OSFile) Sync(mode SyncMode) error {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	if f.closed {
+		return ErrClosed
+	}
+	if f.readOnly {
+		return ErrReadOnly
+	}
+	if !mode.Valid() {
+		return fmt.Errorf("%w: unknown sync mode %d", ErrInvalidOptions, mode)
+	}
+	if mode == SyncOS {
+		return mapOSError(syncOSCache(f.file))
+	}
+	return mapOSError(syncFullMedia(f.file))
+}
+
+// Lock acquires a non-blocking advisory lock on the file.
+func (f *OSFile) Lock(mode LockMode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.closed {
+		return ErrClosed
+	}
+	if !mode.Valid() {
+		return fmt.Errorf("%w: unknown lock mode %d", ErrInvalidOptions, mode)
+	}
+	if f.readOnly && mode == LockExclusive {
+		return ErrReadOnly
+	}
+	if mode == LockNone {
+		return f.unlockLocked()
+	}
+	if f.held == mode {
+		return nil
+	}
+	if f.held != LockNone {
+		return ErrNotSupported
+	}
+	if err := lockFileOS(f.file, mode); err != nil {
+		return mapOSError(err)
+	}
+	f.held = mode
+	return nil
+}
+
+// Unlock releases any advisory lock held by this handle.
+func (f *OSFile) Unlock() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.closed {
+		return ErrClosed
+	}
+	return f.unlockLocked()
+}
+
+func (f *OSFile) unlockLocked() error {
+	if f.held == LockNone {
+		return nil
+	}
+	err := unlockFileOS(f.file)
+	if err != nil {
+		return mapOSError(err)
+	}
+	f.held = LockNone
+	return nil
+}
+
+// ReadOnly reports whether this handle was opened read-only.
+func (f *OSFile) ReadOnly() bool {
+	return f.readOnly
+}
+
+// Close releases any held advisory lock and closes the underlying file handle.
+func (f *OSFile) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.closed {
+		return nil
+	}
+	f.closed = true
+	if f.held != LockNone {
+		_ = unlockFileOS(f.file)
+		f.held = LockNone
+	}
+	return mapOSError(f.file.Close())
+}
+
+func mapOSError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: %w", ErrNotExist, err)
+	case errors.Is(err, os.ErrExist):
+		return fmt.Errorf("%w: %w", ErrExist, err)
+	case errors.Is(err, os.ErrClosed):
+		return fmt.Errorf("%w: %w", ErrClosed, err)
+	case errors.Is(err, syscall.EISDIR):
+		return fmt.Errorf("%w: %w", ErrIsDir, err)
+	case errors.Is(err, syscall.ENOTDIR):
+		return fmt.Errorf("%w: %w", ErrNotDir, err)
+	case errors.Is(err, syscall.ENOSPC):
+		return fmt.Errorf("%w: %w", ErrNoSpace, err)
+	default:
+		return err
+	}
+}

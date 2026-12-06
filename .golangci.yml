@@ -69,6 +69,10 @@ linters:
               desc: "the language front-end must not depend on storage"
             - pkg: ghala.dev/internal/telemetry
               desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/vfs
+              desc: "the language front-end must not depend on storage/vfs"
+            - pkg: ghala.dev/internal/vfs/simvfs
+              desc: "the language front-end must not depend on storage/vfs"
             - pkg: ghala.dev/internal/exec
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/stmt
@@ -102,6 +106,7 @@ linters:
             - "**/internal/typemap/**"
             - "**/internal/informationschema/**"
             - "**/internal/jsonb/**"
+            - "**/internal/vfs/**"
           deny:
             - pkg: ghala.dev/internal/prql/ast
               desc: "the backend consumes the prql facade, not the AST"
@@ -113,6 +118,19 @@ linters:
               desc: "the backend consumes the prql facade, not sema"
             - pkg: ghala.dev/internal/prql/ir
               desc: "the backend consumes the prql facade; ir types are re-exported there"
+        vfs-stdlib-only:
+          list-mode: strict
+          files:
+            - "**/internal/vfs/*.go"
+          allow:
+            - $gostd
+        simvfs-stdlib-plus-vfs:
+          list-mode: strict
+          files:
+            - "**/internal/vfs/simvfs/*.go"
+          allow:
+            - $gostd
+            - ghala.dev/internal/vfs
         json-v2-only:
           list-mode: lax
           files:
