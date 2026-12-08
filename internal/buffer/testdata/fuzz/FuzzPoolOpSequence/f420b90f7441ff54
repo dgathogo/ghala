@@ -1,2 +1,0 @@
-go test fuzz v1
-[]byte("C00C00C00$70100C00")

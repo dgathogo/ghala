@@ -49,35 +49,35 @@ linters:
           files:
             - "**/internal/prql/**"
           deny:
-            - pkg: ghala.dev/internal/catalog
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/encoding
-              desc: "use ir.Type; map to encoding.TypeID at the exec boundary"
-            - pkg: ghala.dev/internal/page
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/storage
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/wal
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/index
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/buffer
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/table
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/composite
-              desc: "the language front-end must not depend on storage"
-            - pkg: ghala.dev/internal/telemetry
-              desc: "the language front-end must not depend on storage"
             - pkg: ghala.dev/internal/vfs
               desc: "the language front-end must not depend on storage/vfs"
             - pkg: ghala.dev/internal/vfs/simvfs
               desc: "the language front-end must not depend on storage/vfs"
+            - pkg: ghala.dev/internal/page
+              desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/pager
+              desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/record
+              desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/btree
+              desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/catalog
+              desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/fts
+              desc: "the language front-end must not depend on fts/storage"
+            - pkg: ghala.dev/internal/ftsindex
+              desc: "the language front-end must not depend on fts/storage"
+            - pkg: ghala.dev/internal/telemetry
+              desc: "the language front-end must not depend on backend telemetry"
+            - pkg: ghala.dev/internal/plan
+              desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/exec
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/stmt
               desc: "the language front-end must not depend on the backend"
-            - pkg: ghala.dev/internal/engine
+            - pkg: ghala.dev/internal/db
+              desc: "the language front-end must not depend on the backend"
+            - pkg: ghala.dev/internal/informationschema
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/driver
               desc: "the language front-end must not depend on the backend"
@@ -89,24 +89,22 @@ linters:
               desc: "the language front-end must not perform filesystem I/O"
         backend-seam:
           files:
+            - "**/internal/vfs/**"
+            - "**/internal/page/**"
+            - "**/internal/pager/**"
+            - "**/internal/record/**"
+            - "**/internal/btree/**"
+            - "**/internal/catalog/**"
+            - "**/internal/plan/**"
             - "**/internal/exec/**"
             - "**/internal/stmt/**"
-            - "**/internal/engine/**"
-            - "**/internal/driver/**"
-            - "**/internal/table/**"
-            - "**/internal/catalog/**"
-            - "**/internal/index/**"
-            - "**/internal/buffer/**"
-            - "**/internal/storage/**"
-            - "**/internal/wal/**"
-            - "**/internal/page/**"
-            - "**/internal/encoding/**"
-            - "**/internal/telemetry/**"
-            - "**/internal/composite/**"
-            - "**/internal/typemap/**"
+            - "**/internal/db/**"
             - "**/internal/informationschema/**"
+            - "**/internal/driver/**"
+            - "**/internal/fts/**"
+            - "**/internal/ftsindex/**"
+            - "**/internal/telemetry/**"
             - "**/internal/jsonb/**"
-            - "**/internal/vfs/**"
           deny:
             - pkg: ghala.dev/internal/prql/ast
               desc: "the backend consumes the prql facade, not the AST"
