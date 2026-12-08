@@ -9,13 +9,13 @@ not enter the engine's dependency graph.
 
 ```bash
 cd benchmarks/e2e
-go run . -n 10000                       # both engines, writes benchmarks/data/<machine>.json
-go run . -engine ghala -n 70000        # Ghala only, larger catalog
+go run . -n 10000                       # both engines, prints tables
+go run . -n 10000 -out run.json         # save JSON report for offline comparison
+go run . -engine ghala -n 70000         # Ghala only, larger catalog
 go run . -verify                        # differential-check dual-engine cases against SQLite
 go run . -explain                       # print each read case's plan before measuring
 go run . -filter window                 # run only matching cases (name or kind substring)
 go run . -compare old.json -with new.json  # compare two saved JSON reports offline
-go run . -out -                         # print only, write no JSON file
 ```
 
 ### Flags
@@ -23,7 +23,7 @@ go run . -out -                         # print only, write no JSON file
 | Flag | Default | Meaning |
 |:---|:---|:---|
 | `-n` | `10000` | stations to load |
-| `-engine` | `both` | `both`, `sqlite`, `ghala`, `cgosqlite`, or `ghala,cgosqlite` |
+| `-engine` | `both` | `both`, `sqlite`, or `ghala` |
 | `-suite` | `default` | `default`, `scale`, `cold`, `ycsb`, `churn`, `open`, `durability`, `largetx`, or `soak` |
 | `-scales` | `10000,100000,500000` | comma-separated row counts for `-suite=scale` |
 | `-pool-frames` | `64` | constrained buffer-pool frames (`8 KiB/frame`) for `-suite=cold` |
@@ -45,7 +45,7 @@ go run . -out -                         # print only, write no JSON file
 | `-with` | `""` | second JSON report to compare against `-compare` without running benchmarks |
 | `-cpuprofile` | `""` | write a CPU profile of the measurement loop to this file |
 | `-memprofile` | `""` | write a heap profile after the measurement loop to this file |
-| `-out` | `../data/<machine>.json` | results file; `-` prints only |
+| `-out` | `-` | results file path (`-` prints only) |
 
 `-durability` and `-sqlite-sync` compare both engines at equivalent persistence
 guarantees; defaults select `process-crash` on Ghala and `NORMAL` (WAL mode)
@@ -76,15 +76,6 @@ go run . -suite open -wal-mb 1,10,50 -out -
 go run . -suite durability -matrix-concurrency 1,4,8,16 -iters 50 -out -
 go run . -suite largetx -largetx-rows 10000,50000 -out -
 go run . -suite soak -soak-duration 10m -soak-sample 30s -out -
-```
-
-## Optional C `libsqlite3` Reference Backend
-
-Default builds stay strictly `CGO_ENABLED=0`. To calibrate pure-Go `modernc.org/sqlite` overhead against native C `libsqlite3`:
-
-```bash
-cd benchmarks/e2e
-CGO_ENABLED=1 go run -tags cgosqlite . -engine ghala,cgosqlite -n 2000 -verify -out -
 ```
 
 ## Verification and measurement

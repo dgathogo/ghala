@@ -47,30 +47,13 @@ func openEngineConfigured(
 		err error
 	)
 	switch engine {
-	case "sqlite", "cgosqlite":
+	case "sqlite":
 		dsn := path + "?_foreign_keys=1&_busy_timeout=5000&_synchronous=" + sqliteSync + "&_journal_mode=WAL"
-		driverName := engine
-		db, err = sql.Open(driverName, dsn)
+		db, err = sql.Open("sqlite", dsn)
 		if err != nil {
 			return nil, err
 		}
-		if engine == "cgosqlite" {
-			// Ensure PRAGMAs execute cleanly on the pooled connection.
-			db.SetMaxOpenConns(1)
-			for _, pragma := range []string{
-				"PRAGMA foreign_keys = ON",
-				"PRAGMA busy_timeout = 5000",
-				"PRAGMA journal_mode = WAL",
-				"PRAGMA synchronous = " + sqliteSync,
-			} {
-				if _, perr := db.ExecContext(ctx, pragma); perr != nil {
-					_ = db.Close()
-					return nil, perr
-				}
-			}
-		}
 		if poolFrames > 0 {
-			// Each Ghala frame is 8 KiB; negative cache_size sets SQLite's page cache in KiB.
 			cacheKiB := poolFrames * 8
 			if _, perr := db.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size = -%d", cacheKiB)); perr != nil {
 				_ = db.Close()

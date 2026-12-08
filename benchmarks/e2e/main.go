@@ -16,8 +16,8 @@
 //	go run . -engine ghala -n 70000
 //	go run . -verify
 //
-// Results are written to benchmarks/data/<machine>.json unless -out overrides
-// the path; pass -out - to print only.
+// Results are printed to stdout by default; pass -out <file.json> to save a
+// machine-readable report for offline -compare / -with comparison.
 package main
 
 import (
@@ -44,7 +44,7 @@ const loadBatch = 500
 
 func main() {
 	n := flag.Int("n", 10000, "number of stations to load")
-	engine := flag.String("engine", "both", "engine to run: both, sqlite, ghala, cgosqlite, or ghala,cgosqlite")
+	engine := flag.String("engine", "both", "engine to run: both, sqlite, or ghala")
 	iters := flag.Int("iters", 200, "measured iterations per case")
 	warmup := flag.Int("warmup", 20, "warmup iterations per case")
 	concurrency := flag.Int("concurrency", 1, "concurrent workers per case")
@@ -59,7 +59,7 @@ func main() {
 	with := flag.String("with", "", "second JSON file to compare against -compare without running benchmarks")
 	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
-	out := flag.String("out", "", "results file path (default: ../data/<machine>.json; '-' prints only)")
+	out := flag.String("out", "-", "results file path ('-' prints only)")
 	suite := flag.String("suite", "default",
 		"benchmark suite: default, scale, cold, ycsb, churn, open, durability, largetx, soak")
 	scales := flag.String("scales", "10000,100000,500000", "comma-separated row counts for -suite=scale")
@@ -213,15 +213,11 @@ func main() {
 		}
 	}
 
-	if *out != "-" {
-		path := *out
-		if path == "" {
-			path = filepath.Join(dataDir(), machineName()+".json")
-		}
-		if err := writeReportFile(path, rep); err != nil {
+	if *out != "-" && *out != "" {
+		if err := writeReportFile(*out, rep); err != nil {
 			log.Fatalf("write results: %v", err)
 		}
-		fmt.Printf("\nwrote %s\n", path)
+		fmt.Printf("\nwrote %s\n", *out)
 	}
 }
 
@@ -245,12 +241,10 @@ func parseEngines(s string) ([]string, error) {
 	switch s {
 	case "both":
 		return []string{"sqlite", "ghala"}, nil
-	case "sqlite", "ghala", "cgosqlite":
+	case "sqlite", "ghala":
 		return []string{s}, nil
-	case "ghala,cgosqlite", "cgosqlite,ghala":
-		return []string{"cgosqlite", "ghala"}, nil
 	default:
-		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, ghala, cgosqlite, or ghala,cgosqlite", s)
+		return nil, fmt.Errorf("invalid -engine %q: want both, sqlite, or ghala", s)
 	}
 }
 
@@ -843,18 +837,7 @@ func ms(d time.Duration) float64 {
 	return float64(d.Nanoseconds()) / 1e6
 }
 
-// dataDir resolves benchmarks/data relative to this source file, so the default
-// output path does not depend on the working directory.
-func dataDir() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return filepath.Join("..", "data")
-	}
-	return filepath.Join(filepath.Dir(file), "..", "data")
-}
-
-// machineName is a filesystem-safe identifier for the current machine, used as
-// the default results filename.
+// machineName is a filesystem-safe identifier for the current machine.
 func machineName() string {
 	if model := cpuModel(); model != "" {
 		return runtime.GOOS + "-" + runtime.GOARCH + "-" + slug(model)
