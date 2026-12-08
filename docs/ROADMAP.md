@@ -78,8 +78,8 @@ The clean-sheet `v1-core` design rests on seven locked architectural decisions:
 
 ### Phase 5 — Public `*ghala.DB` API, `database/sql` Adapter & Legacy Cutover (`ghala`, `internal/db`, `internal/driver`, `internal/informationschema`)
 - Implement `internal/db` and root `package ghala` (`*ghala.DB`, functional `Option`s, `WriteTx`, non-blocking `ReadTx` snapshots, zero-alloc `ScanStruct`, online `Backup`, `VerifyFile`, `?mode=ro` & `embed.FS` zero-write opens, commit/change hooks) plus `internal/informationschema` and the thin `internal/driver` (`database/sql` `driver.Connector`).
-- **Cutover:** Migrate preserved E2E/golden/driver tests and `benchmarks/e2e` queries to the cleaned `v1.0` PRQL grammar, switch root `ghala` onto the new stack, delete all replaced legacy packages (`storage`, `buffer`, `wal`, `encoding`, `index`, `table`, `composite`, legacy `catalog`/`engine`/`exec`), and remove obsolete microbenchmarks.
-- **Exit gate:** 100% of E2E, golden, and `database/sql` compliance suites pass on the new engine; `benchmarks/e2e` confirms major latency and allocation gains over `v0.3.0`.
+- **Cutover:** Migrate preserved E2E/golden/driver tests to the cleaned `v1.0` PRQL grammar, convert the ~55 dual-engine SQL-vs-PRQL query variations in `benchmarks/e2e` into a fast un-timed `go test` differential SQLite correctness oracle (`oracle_test.go`), switch root `ghala` onto the new stack, and delete all replaced legacy packages (`storage`, `buffer`, `wal`, `encoding`, `index`, `table`, `composite`, legacy `catalog`/`engine`/`exec`).
+- **Exit gate:** 100% of E2E, golden, `database/sql` compliance, and SQLite differential oracle tests pass on the new engine.
 
 ### Phase 6 — Advanced Relational Optimizer (`internal/plan` extensions)
 - Add persisted views (`create [or replace] view`) and view expansion.
@@ -98,7 +98,9 @@ The clean-sheet `v1-core` design rests on seven locked architectural decisions:
 
 ### Phase 9 (`v0.9.0` → `v1.0.0`) — Fuzzing Campaign, Proper Workload Benchmarks & Format Freeze
 - **Dedicated Fuzzing Campaign:** Continuous fuzzing across the PRQL parser/lowerer, `record`/B+Tree/FTS binary codecs, MVCC WAL recovery, and differential SQLite query oracle testing.
-- **Proper End-to-End Workload Benchmark Suite:** Curated workload suite measuring `p50`/`p99`/`p99.9` latency, bulk/concurrent throughput, heap allocations, RSS, and disk space amplification against SQLite & FTS5, followed by targeted metric hillclimbing.
+- **Proper End-to-End Workload Benchmark Suite:**
+  - **Primary suite (native `*ghala.DB`):** Measure `p50`/`p99`/`p99.9` latency, bulk/concurrent throughput, heap allocations, RSS, and disk space amplification directly on `*ghala.DB` (`Query`, `ScanStruct`, `ReadTx`/`WriteTx`, MVCC reader-under-writer latency, constrained 32 MiB pool, large-tx bounded WAL/RAM, FTS, struct/enum columns), plus a single `driver_overhead` pair isolating `database/sql` adapter cost.
+  - **Compact external anchor (~12 dual-engine SQLite/FTS5 cases):** Keep timed `modernc.org/sqlite` comparison strictly on a small, high-signal physical anchor table (`pk_point`, `index_range`, `ycsb`, `autocommit_insert`, `batch_insert_1k`, `upsert_batch`, `scan_filter_project`, `group_agg`, `hash_join`, `jsonb_extract_filter`, `fts_bm25_top_k` vs. SQLite FTS5, and `churn_space_amp`), followed by targeted metric hillclimbing.
 - **Format & API Freeze:** Lock Format v1 and public Go API, commit golden cross-version `.ghala` compatibility fixtures in CI, run multi-hour chaos and `-race` soak validation, sync all documentation, and tag **`v1.0.0`**.
 
 ---
@@ -124,9 +126,10 @@ Once all phase plans are approved, execute `Phase 1` through `Phase 9` sequentia
 
 ## Testing & Benchmarking Strategy
 
-- **Audit and prune microbenchmarks as we go:** Remove low-value legacy microbenchmarks as legacy packages are retired rather than porting them blindly.
-- **Correctness during buildout (Phases 1–8):** Rely on unit tests, property/state-machine tests, `simvfs` DST crash/concurrency matrices, `-race`, `VerifyFile`, and E2E suites.
-- **Dedicated Fuzzing & Proper Benchmark Campaign at the end (Phase 9):** Comprehensive fuzz targets (differential SQLite oracle, codec/recovery fuzzers) and realistic end-to-end workload benchmarks driving final `v1.0.0` hillclimbing.
+- **No low-value microbenchmarks or checked-in machine JSON bloat:** Legacy internal microbenchmarks, checked-in `v0.3` machine JSON baselines, custom CGo `libsqlite3` bindings, and artificial `Rollback()` write loops are removed.
+- **SQLite stays isolated in `benchmarks/e2e` in two narrow roles:** (1) an un-timed `go test` differential correctness oracle (and Phase 9 differential query fuzzer), and (2) a compact ~12-case external reality-check anchor table (including FTS5). Native `*ghala.DB` workloads serve as the primary performance and allocation gate.
+- **Correctness during buildout (Phases 1–8):** Rely on unit tests, property/state-machine tests, `simvfs` DST crash/concurrency matrices, `-race`, `VerifyFile`, differential oracle tests, and E2E suites.
+- **Dedicated Fuzzing & Proper Benchmark Campaign at the end (Phase 9):** Comprehensive fuzz targets (differential SQLite oracle, codec/recovery fuzzers), `-race`/chaos soak runs, and the native `*ghala.DB` + 12-case SQLite/FTS5 anchor workload benchmarks driving final `v1.0.0` hillclimbing.
 
 ---
 
