@@ -1,85 +1,92 @@
 # Ghala-PRQL Formal Grammar & Dialect Contract
 
-> **Status:** High-Level Grammar Contract (Phase 0)  
-> **Scope:** Documents the **currently implemented** grammar parsed by `internal/prql/parser` (`[Implemented]`) alongside syntax conventions and normalization principles for **`v1.0` extensions** (`[Planned v1.0]`, pinned in Phases 2–5).
+> **Status:** Target `v1.0` Grammar Contract (Updated Post-Audit)  
+> **Scope:** Defines the cohesive **Target `v1.0` Ghala-PRQL Grammar** (enforced starting in **Phase 3**, with FTS/Ops extensions added in **Phases 6–8**) alongside an explicit **Phase 3 Parser Migration Delta** against the legacy `v0.3` parser in `internal/prql/parser`.
 
 ---
 
-## 1. Lexical Conventions & EBNF Notation
+## 1. Design Principles & Lexical Conventions
 
-- **EBNF metacharacters:** `[ ... ]` denotes optional items, `{ ... }` denotes zero or more repetitions, `( ... )` groups alternatives, `|` separates alternatives, and `'...'` quotes literal tokens (including literal `'['`, `']'`, `'{'`, `'}'`, `'('`, `')'`).
+- **PRQL-native consistency (zero SQLisms):**
+  - Filtering always uses `filter <expr>` (never SQL `where`).
+  - Mutations project affected rows via standard PRQL pipes: `... | returning { ... }`.
+  - `=` is strictly for field, column, binding, type, and view assignments (`{ a = 1 }`, `id = int`, `create type T = { ... }`, `create view v = (...)`).
+  - `:` is strictly for named transform and statement options (`side:left`, `sep:";"`, `header:true`, `tokenizer:words`, `on:{title, body}`).
+  - Multi-word constraint keywords use `snake_case` consistently (`primary_key`, `not_null`).
+- **EBNF notation:** `[ ... ]` optional, `{ ... }` zero or more repetitions, `( ... )` grouping, `|` alternative, `'...'` literal token (quoting literal `'['`, `']'`, `'{'`, `'}'`, `'('`, `')'`).
 - **Identifiers & parameters:**
-  - `ident` — unquoted identifier or keyword accepted in identifier position (`isIdentLike`), or backtick-quoted `` `...` `` identifier.
+  - `ident` — unquoted identifier (or non-reserved keyword in identifier position), or backtick-quoted `` `...` `` identifier.
   - `dotted_ident` — `ident { '.' ident }`.
   - `param` — `$` followed by a positive integer (`$1`, `$2`, ...).
-- **Comments & separators:** `#` begins a line comment; `;` and newlines separate top-level statements; an optional leading `prql ...` configuration header is skipped.
+- **Comments & separators:** `#` starts a line comment; `;` and newlines separate top-level statements; an optional leading `prql ...` header is skipped.
 
 ---
 
-## 2. Top-Level Statements `[Implemented]`
+## 2. Target `v1.0` Top-Level Statements
 
 ```ebnf
 script         ::= [ prql_header ] { sep } [ statement { sep statement } ] { sep } ;
 statement      ::= ddl_stmt
                  | dml_stmt
                  | explain_stmt
-                 | decl_stmt
+                 | let_stmt
                  | tx_admin_stmt
                  | pipeline_stmt ;
 
-explain_stmt   ::= 'explain' [ 'analyze' ] ( pipeline_stmt | decl_stmt pipeline_stmt ) ;
-decl_stmt      ::= 'let' ident [ '<' type_expr '>' ] '=' expr
-                 | 'module' ident [ '{' { statement } '}' ]
-                 | 'import' dotted_ident [ 'as' ident ]
-                 | 'internal' ident '=' expr
-                 | 'type' ident '=' type_expr
-                 | 'enum' ident enum_body ;
+explain_stmt   ::= 'explain' [ 'analyze' ] ( pipeline_stmt | { let_stmt sep } pipeline_stmt ) ;
+let_stmt       ::= 'let' ident [ '<' type_expr '>' ] '=' expr ;
 ```
 
-*(Note: `func` and `case` at statement start dispatch through `pipeline_stmt` as pipeline expressions; `explain [analyze]` may precede `let`, `module`, `import`, `type`, or `enum` declarations leading up to a pipeline.)*
+*(Note: `func` and `case` at statement start dispatch through `pipeline_stmt` as pipeline/function declarations.)*
 
 ---
 
-## 3. DDL Grammar
-
-### 3.1 Implemented DDL `[Implemented]`
+## 3. Target `v1.0` DDL Grammar
 
 ```ebnf
 ddl_stmt       ::= create_enum
                  | create_type
                  | create_table
+                 | create_view
                  | create_index
                  | alter_table
                  | drop_stmt ;
 
-create_enum    ::= 'create' 'enum' ident enum_body ;
-enum_body      ::= '{' [ enum_member { ',' enum_member } [ ',' ] ] '}' ;
+create_enum    ::= 'create' 'enum' ident '{' enum_member { ',' enum_member } [ ',' ] '}' ;
 enum_member    ::= ident '=' [ '-' ] int_lit ;   (* value constrained at sema/DDL to int16 [-32768, 32767] *)
 
-create_type    ::= 'create' 'type' ident type_expr ;
-type_expr      ::= ident
-                 | '[' type_expr ']'
-                 | '{' [ type_field { ',' type_field } [ ',' ] ] '}'
-                 | 'func' type_expr '->' type_expr ;
-type_field     ::= [ ident '=' ] type_expr ;
+create_type    ::= 'create' 'type' ident '=' struct_type ;
+struct_type    ::= '{' struct_field { ',' struct_field } [ ',' ] '}' ;
+struct_field   ::= ident '=' type_expr ;
+type_expr      ::= ident | struct_type ;
 
 create_table   ::= 'create' 'table' [ 'if' 'not' 'exists' ] ident
-                   ( '{' [ table_item { ',' table_item } [ ',' ] ] '}' | csv_import ) ;
+                   ( '{' table_item { ',' table_item } [ ',' ] '}' | csv_import ) ;
 table_item     ::= col_def | table_pk ;
-table_pk       ::= 'primary' 'key' '{' [ dotted_ident { ',' dotted_ident } [ ',' ] ] '}' ;
+table_pk       ::= 'primary_key' '{' dotted_ident { ',' dotted_ident } [ ',' ] '}' ;
 col_def        ::= ident '=' type_expr { col_attr } ;
 col_attr       ::= 'primary_key'
                  | 'autoincrement'
                  | 'not_null'
                  | 'unique'
-                 | 'default' func_apply_expr
-                 | 'check' func_apply_expr
+                 | 'default' atom_or_paren_expr
+                 | 'check' '(' expr ')'
                  | 'references' dotted_ident '(' dotted_ident ')' [ 'on' 'delete' fk_action ] ;
 fk_action      ::= 'cascade' | 'restrict' | 'set' 'null' | 'no' 'action' ;
 csv_import     ::= ( 'from_csv' | 'from_text' ) expr ;
 
-create_index   ::= 'create' [ 'unique' | 'text' ] 'index' [ 'if' 'not' 'exists' ]
-                   ident 'on' dotted_ident '{' [ dotted_ident { ',' dotted_ident } [ ',' ] ] '}' ;
+(* Views — Phase 6 *)
+create_view    ::= 'create' [ 'or' 'replace' ] 'view' [ 'if' 'not' 'exists' ]
+                   ident '=' '(' pipeline ')' ;   (* 'or replace' and 'if not exists' mutually exclusive *)
+
+(* Secondary & Text Indexes — Core Phase 3; expression keys & 'include' Phase 6; 'tokenizer:' Phase 7 *)
+create_index   ::= 'create' [ 'unique' ] 'index' [ 'if' 'not' 'exists' ]
+                   ident 'on' dotted_ident '{' index_key { ',' index_key } [ ',' ] '}'
+                   [ 'include' '{' ident { ',' ident } [ ',' ] '}' ]
+                 | 'create' 'text' 'index' [ 'if' 'not' 'exists' ]
+                   ident 'on' dotted_ident '{' ident { ',' ident } [ ',' ] '}'
+                   [ 'tokenizer:' ( 'words' | 'trigram' ) ] ;
+index_key      ::= dotted_ident | '(' expr ')' ;
 
 alter_table    ::= 'alter' 'table' ident
                    ( 'add' col_def
@@ -87,67 +94,78 @@ alter_table    ::= 'alter' 'table' ident
                    | 'rename' 'to' ident
                    | 'rename' [ 'column' ] ident 'to' ident ) ;
 
-drop_stmt      ::= 'drop' ( 'table' | 'index' | 'type' | 'enum' ) ident ;
+drop_stmt      ::= 'drop' ( 'table' | 'view' | 'index' | 'type' | 'enum' )
+                   [ 'if' 'exists' ] ident ;
 ```
-
-*(Note: Empty `enum_body` or `create_table` bodies parse syntactically and are rejected by semantic/DDL validation; `create text index` parses `dotted_ident` entries and restricts them to top-level `text` columns in sema.)*
-
-### 3.2 Planned `v1.0` DDL Extensions `[Planned v1.0 — Pinned in Phases 2–5]`
-
-- **Views (Phase 2/3):** `create [or replace] view ['if' 'not' 'exists'] ident '=' '(' pipeline ')'` (`or replace` and `if not exists` are mutually exclusive) and `drop view [if exists] ident`.
-- **Richer Indexes (Phase 3):** `create ['unique'] index ... '{' index_key { ',' index_key } '}' ['include' '{' ident { ',' ident } '}'] ['where' expr]`, where `index_key ::= dotted_ident | '(' expr ')'`.
-- **Full-Text Tokenizer Clause (Phase 4):** `create text index ... [ 'tokenizer:' ( 'words' | 'trigram' ) ]`.
-- **Idempotent Drops (Phase 2/3):** `drop ( 'table' | 'view' | 'index' | 'type' | 'enum' ) [ 'if' 'exists' ] ident`.
 
 ---
 
-## 4. DML, Query & Transaction/Admin Grammar
-
-### 4.1 Implemented DML & Transaction/Admin `[Implemented]`
+## 4. Target `v1.0` DML, Query Extensions & Transaction/Admin Grammar
 
 ```ebnf
-dml_stmt       ::= insert_stmt | pipeline_dml ;
+dml_stmt       ::= insert_stmt [ '|' returning ]
+                 | pipeline '|' 'insert' dotted_ident [ on_conflict ] [ '|' returning ]
+                 | pipeline '|' 'update' assignments [ '|' returning ]
+                 | pipeline '|' 'delete' [ '|' returning ] ;
 
 insert_stmt    ::= 'insert' dotted_ident '[' [ row_tuple { ',' row_tuple } [ ',' ] ] ']'
-                   [ on_conflict ] [ returning ] ;
+                   [ on_conflict ] ;
 row_tuple      ::= '{' [ field_assign { ',' field_assign } [ ',' ] ] '}' ;
-field_assign   ::= dotted_ident ( ':' | '=' ) expr ;
+field_assign   ::= dotted_ident '=' expr ;
+assignments    ::= '{' field_assign { ',' field_assign } [ ',' ] '}' ;
 
-pipeline_dml   ::= pipeline '|' 'insert' dotted_ident [ on_conflict ] [ returning ]
-                 | pipeline '|' 'update' assignments [ returning ]
-                 | pipeline '|' 'delete' [ returning ] ;
-assignments    ::= '{' [ field_assign { ',' field_assign } [ ',' ] ] '}'
-                 | field_assign ;
+on_conflict    ::= 'on' 'conflict' [ conflict_target ] 'do'
+                   ( 'nothing' | 'update' assignments [ 'filter' expr ] ) ;
+conflict_target::= dotted_ident | '{' dotted_ident { ',' dotted_ident } [ ',' ] '}' ;
 
-on_conflict    ::= 'on' 'conflict' [ dotted_ident ] 'do'
-                   ( 'nothing' | 'update' assignments [ 'where' expr ] ) ;
 returning      ::= 'returning' '{' tuple_item { ',' tuple_item } [ ',' ] '}' ;
 
-tx_admin_stmt  ::= 'begin'
+(* Joins — 'semi' & 'anti' added in Phase 3/4 alongside 'inner' | 'left' | 'right' | 'full' *)
+join_transform ::= 'join' [ 'side:' ( 'inner' | 'left' | 'right' | 'full' | 'semi' | 'anti' ) ]
+                   relation_ref expr ;
+
+(* Full-Text Search transform — Phase 7 *)
+search_xform   ::= 'search' expr
+                   [ 'on:' ( ident | '{' ident { ',' ident } '}' ) ]
+                   [ 'weights:' '{' ident '=' num_lit { ',' ident '=' num_lit } '}' ]
+                   [ 'score:' ident ]
+                   [ 'index:' ident ]
+                   [ 'mode:' ( 'forgiving' | 'strict' ) ] ;
+
+tx_admin_stmt  ::= 'begin' [ 'read' 'only' ]
                  | 'commit'
                  | 'savepoint' ident
+                 | 'release' [ 'savepoint' ] ident
                  | 'rollback' [ 'to' ident ]
                  | 'checkpoint'
-                 | 'flush' [ ident ]
-                 | 'backup' 'to' ( string_lit | param ) ;
+                 | 'backup' 'to' ( string_lit | param )
+                 | 'vacuum' ;   (* 'vacuum' added in Phase 8 *)
 ```
-
-*(Note on current parser: unbraced `update` assignments and `on conflict ... do update ... [where ...]` currently parse expressions at `precLowest`, so terminating them cleanly before a trailing `returning` clause is deferred to Phase 3.)*
-
-### 4.2 Planned `v1.0` Query, DML & Admin Extensions `[Planned v1.0 — Pinned in Phases 2–5]`
-
-- **Composite `on conflict` target (Phase 3):** `on conflict '{' dotted_ident { ',' dotted_ident } '}' do ...`.
-- **Trailing `returning` stop-boundary rule (Phase 3):** Unbraced `update col = <expr>`, `on conflict ... do update <col> = <expr>`, and `on conflict ... do update ... where <expr>` terminate expression parsing before a top-level `returning` token.
-- **Full-text `search` transform (Phase 4):** `search <expr> [on:(col | '{' col { ',' col } '}')] [weights:'{' col '=' num { ',' col '=' num } '}'] [score:ident] [index:ident] [mode:(forgiving | strict)]`.
-- **Snapshot read tx, savepoint release, `vacuum` (Phases 2–5):** `begin 'read' 'only'`, `release ['savepoint'] ident`, `vacuum`.
 
 ---
 
 ## 5. Canonical DDL Normalization Principles (`sys_schema`)
 
-Every persistent schema object stored in `sys_schema` carries canonical DDL text satisfying idempotent semantic equivalence `Canonical(Parse(Canonical(stmt))) == Canonical(stmt)`:
+Every persistent schema object stored in `sys_schema` carries canonical DDL text satisfying idempotent equivalence `Canonical(Parse(Canonical(stmt))) == Canonical(stmt)`:
 
-1. **Statement form:** Always emit `create ...` (never bare `type` or `enum`); strip transient modifiers (`if not exists`, `or replace`).
-2. **Keywords & case:** Keywords are lowercase; identifiers preserve their declared case and are backtick-quoted iff they match a Ghala/PRQL keyword or contain characters outside `[A-Za-z0-9_]` or begin with a digit.
-3. **Normalized table columns & constraints:** Columns emit in `ColumnID` order with normalized attribute order (`not_null`, `primary_key`, `autoincrement`, `unique`, `default (<expr>)`, `references <table>(<col>) [on delete <action>]`, `check (<expr>)`), parenthesizing expressions to preserve precedence, followed by any table-level `primary key { ... }`.
+1. **Statement form:** Always emit `create enum`, `create type ... = { ... }`, `create table`, `create [unique|text] index`, or `create view ... = (...)`; strip transient modifiers (`if not exists`, `or replace`).
+2. **Keywords & case:** Keywords are lowercase; identifiers preserve declared case and are backtick-quoted iff they match a reserved/statement keyword, contain characters outside `[A-Za-z0-9_]`, or start with a digit.
+3. **Normalized table columns & constraints:** Columns emit in `ColumnID` order with normalized attribute order (`not_null`, `primary_key`, `autoincrement`, `unique`, `default (<expr>)`, `references <table>(<col>) [on delete <action>]`, `check (<expr>)`), followed by any table-level `primary_key { ... }`.
 4. **CSV imports:** `create table ... from_csv` / `from_text` materializes into a standard `create table <name> { ... }` schema in `sys_schema`.
+
+---
+
+## 6. Phase 3 Parser Migration Delta (From Current `v0.3` `internal/prql/parser`)
+
+Until Phase 3 updates `internal/prql`, the legacy `v0.3` parser in `internal/prql/parser/{parser_ddl,parser_dml,parser_declarations,parser_types}.go` still reflects the pre-audit forms below:
+
+| Construct | Current `v0.3` Parser (`internal/prql/parser`) | Target `v1.0` Parser (Updated in Phase 3+) |
+| :--- | :--- | :--- |
+| Upsert guard | `on conflict [<col>] do update ... where <expr>` | `on conflict [<col> \| {<cols>}] do update { ... } filter <expr>` |
+| `returning` | Unpiped `... returning { ... }` | Piped `... \| returning { ... }` |
+| Field / update assign | Accepts `:` or `=` (`update a = 1` unbraced allowed) | Strictly `=`, braced `{ a = 1 }` in `update` and `row_tuple` |
+| Type / Enum DDL | `create type T { ... }` + bare `type T = ...` / `enum E { ... }` | Single form `create type T = { ... }` and `create enum E { ... }` |
+| Table-level PK & CHECK | `primary key { ... }`, `check <func_apply_expr>` | `primary_key { ... }`, `check (<expr>)` |
+| Join sides | `inner`, `left`, `right`, `full` | Adds `semi` and `anti` |
+| Legacy admin & dead AST | `flush [target]`, `module`, `import`, `internal`, `into`, `s"..."` | Removed |
+| New DDL / Admin | Not yet parsed | `drop ... if exists`, `begin read only`, `release` (Phase 3); `create view`, index `include`/expr keys (Phase 6); `tokenizer:`, `search` (Phase 7); `vacuum` (Phase 8) |
