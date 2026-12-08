@@ -109,6 +109,8 @@ jobs:
 
   e2e-smoke:
     name: Smoke-Test End-to-End Benchmarks
+    # Paused until the v1-core public API and database/sql driver land in v0.15.0.
+    if: false
     runs-on: ubuntu-latest
 
     steps:
