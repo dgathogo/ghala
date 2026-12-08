@@ -20,6 +20,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
+          cache: false
 
       - name: Run Go Tests with Coverage
         run: |
@@ -72,6 +73,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
+          cache: false
 
       - name: Replay committed fuzz corpora
         run: |
@@ -93,6 +95,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
+          cache: false
 
       - name: Run every benchmark once
         run: |
@@ -116,6 +119,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'go.mod'
+          cache: false
 
       - name: Build and differential-check the e2e suite
         working-directory: benchmarks/e2e

@@ -758,39 +758,25 @@ golangci-lint run --timeout=5m
 CI enforces a minimum total coverage of **75%** and replays all committed fuzz
 corpora on every push and pull request.
 
-### Benchmarking
+### Benchmarking & Profiling
 
-Benchmarks live in `*_bench_test.go` files and use `b.Loop()` with
-`b.ReportAllocs()`. CI smoke-tests every benchmark once (`-benchtime=1x`) to
-catch ones that stop compiling or error at runtime; it does not gate on
-performance, because benchmark numbers are machine-specific.
-
-A committed baseline (`benchmarks/baseline.txt`) and `scripts/bench.sh` provide
-a **local** regression gate — run it on the machine that produced the baseline:
+End-to-end benchmarks live in [`benchmarks/e2e`](benchmarks/e2e/README.md) as a
+separate Go module (keeping SQLite comparison harnesses out of the engine's
+zero-dependency `go.mod`).
 
 ```bash
-# Compare the whole suite against the baseline (benchstat)
-./scripts/bench.sh
-
-# Fail on a >10% regression
-./scripts/bench.sh --threshold 10
-
-# Regenerate the baseline after an intentional change
-./scripts/bench.sh --update
+# Run the differential end-to-end smoke suite against SQLite
+cd benchmarks/e2e && go run . -n 1000 -iters 3 -warmup 1 -verify -explain -out -
 
 # Profile a package and open the CPU/memory dashboard
-./scripts/profile.sh table
+./scripts/profile.sh vfs
 
 # A/B-compare two profiled runs in the dashboard (base vs new)
-go run scripts/dashboard.go perf/run/catalog/base perf/run/catalog/new
+go run scripts/dashboard.go perf/run/base perf/run/new
 ```
 
-- The gate uses `benchstat` (pinned as a `go.mod` tool) and needs `-count=10`
-  or more; a single `-count=1` run is too noisy to draw conclusions from.
-- Hold `GOMAXPROCS` fixed between the runs you compare, and run on an idle
-  machine.
-- `b.Loop()` resets the timer before the loop, so setup above the loop is not
-  measured; `b.ReportAllocs()` is still required for allocation stats.
+- Hold `GOMAXPROCS` fixed between runs you compare, and run on an idle machine.
+- When writing Go benchmarks, use `for b.Loop()` with `b.ReportAllocs()`.
 - `./scripts/profile.sh --count N` raises the sample count; `--trace` adds an
   execution trace (off by default).
 
