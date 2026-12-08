@@ -1,13 +1,7 @@
 name: release
 
-# Tagged releases re-run the full gate on the tagged commit, then publish a
-# GitHub release with generated notes. A Go module is consumed by tag, so the
-# release artifact is the tag itself; this workflow gates it and records it.
-# `workflow_dispatch` runs the gate without publishing, so the path can be
-# exercised on demand.
+# Automatic tag-push release publishing is paused until public releases are enabled.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 # The reusable lint workflow posts PR annotations; keep the permissions it
