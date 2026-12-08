@@ -1,7 +1,7 @@
 # Ghala-PRQL Formal Grammar & Dialect Contract
 
-> **Status:** Target `v1.0` Grammar Contract (Updated Post-Audit)  
-> **Scope:** Defines the cohesive **Target `v1.0` Ghala-PRQL Grammar** (enforced starting in **Phase 3**, with FTS/Ops extensions added in **Phases 6–8**) alongside an explicit **Phase 3 Parser Migration Delta** against the legacy `v0.3` parser in `internal/prql/parser`.
+> **Status:** Target `v1.0` Grammar Contract & Frozen DDL Type Limits  
+> **Scope:** Defines the cohesive **Target `v1.0` Ghala-PRQL Grammar** (enforced starting in **Phase 5**, with FTS/Ops extensions wired in **Phases 12–15**) alongside an explicit **Phase 5 Parser Migration Delta** against the legacy `v0.3` parser in `internal/prql/parser`.
 
 ---
 
@@ -75,11 +75,11 @@ col_attr       ::= 'primary_key'
 fk_action      ::= 'cascade' | 'restrict' | 'set' 'null' | 'no' 'action' ;
 csv_import     ::= ( 'from_csv' | 'from_text' ) expr ;
 
-(* Views — Phase 6 *)
+(* Views — Phase 12 *)
 create_view    ::= 'create' [ 'or' 'replace' ] 'view' [ 'if' 'not' 'exists' ]
                    ident '=' '(' pipeline ')' ;   (* 'or replace' and 'if not exists' mutually exclusive *)
 
-(* Secondary & Text Indexes — Core Phase 3; expression keys & 'include' Phase 6; 'tokenizer:' Phase 7 *)
+(* Secondary & Text Indexes — Core Phase 5/6; expression keys & 'include' Phase 12; 'tokenizer:' Phase 14 *)
 create_index   ::= 'create' [ 'unique' ] 'index' [ 'if' 'not' 'exists' ]
                    ident 'on' dotted_ident '{' index_key { ',' index_key } [ ',' ] '}'
                    [ 'include' '{' ident { ',' ident } [ ',' ] '}' ]
@@ -97,6 +97,11 @@ alter_table    ::= 'alter' 'table' ident
 drop_stmt      ::= 'drop' ( 'table' | 'view' | 'index' | 'type' | 'enum' )
                    [ 'if' 'exists' ] ident ;
 ```
+
+### Frozen DDL & Type-System Limits
+- **`enum` ordinal domain:** Explicit integer values in `create enum` are constrained at semantic/DDL validation time to signed **`int16` (`[-32,768 .. 32,767]`, max `65,536` members)**.
+- **Table column count (`MaxColumns`):** A table (`create table` / `alter table ... add`) may declare at most **`2,048` columns**.
+- **Composite `Struct` serialized size (`MaxStructBytes`):** A `create type` struct value is capped at **`65,535` bytes (`64 KiB - 1`)** serialized size (matching nested Row Format v1 `uint16` `EndOffsets`).
 
 ---
 
@@ -120,11 +125,11 @@ conflict_target::= dotted_ident | '{' dotted_ident { ',' dotted_ident } [ ',' ] 
 
 returning      ::= 'returning' '{' tuple_item { ',' tuple_item } [ ',' ] '}' ;
 
-(* Joins — 'semi' & 'anti' added in Phase 3/4 alongside 'inner' | 'left' | 'right' | 'full' *)
+(* Joins — 'semi' & 'anti' added in Phase 5/9 alongside 'inner' | 'left' | 'right' | 'full' *)
 join_transform ::= 'join' [ 'side:' ( 'inner' | 'left' | 'right' | 'full' | 'semi' | 'anti' ) ]
                    relation_ref expr ;
 
-(* Full-Text Search transform — Phase 7 *)
+(* Full-Text Search transform — Phase 14 *)
 search_xform   ::= 'search' expr
                    [ 'on:' ( ident | '{' ident { ',' ident } '}' ) ]
                    [ 'weights:' '{' ident '=' num_lit { ',' ident '=' num_lit } '}' ]
@@ -139,7 +144,7 @@ tx_admin_stmt  ::= 'begin' [ 'read' 'only' ]
                  | 'rollback' [ 'to' ident ]
                  | 'checkpoint'
                  | 'backup' 'to' ( string_lit | param )
-                 | 'vacuum' ;   (* 'vacuum' added in Phase 8 *)
+                 | 'vacuum' ;   (* 'vacuum' wired in Phase 15 *)
 ```
 
 ---
@@ -155,11 +160,11 @@ Every persistent schema object stored in `sys_schema` carries canonical DDL text
 
 ---
 
-## 6. Phase 3 Parser Migration Delta (From Current `v0.3` `internal/prql/parser`)
+## 6. Phase 5 Parser Migration Delta (From Current `v0.3` `internal/prql/parser`)
 
-Until Phase 3 updates `internal/prql`, the legacy `v0.3` parser in `internal/prql/parser/{parser_ddl,parser_dml,parser_declarations,parser_types}.go` still reflects the pre-audit forms below:
+Until Phase 5 updates `internal/prql`, the legacy `v0.3` parser in `internal/prql/parser/{parser_ddl,parser_dml,parser_declarations,parser_types}.go` still reflects the pre-audit forms below:
 
-| Construct | Current `v0.3` Parser (`internal/prql/parser`) | Target `v1.0` Parser (Updated in Phase 3+) |
+| Construct | Current `v0.3` Parser (`internal/prql/parser`) | Target `v1.0` Parser (Updated in Phase 5) |
 | :--- | :--- | :--- |
 | Upsert guard | `on conflict [<col>] do update ... where <expr>` | `on conflict [<col> \| {<cols>}] do update { ... } filter <expr>` |
 | `returning` | Unpiped `... returning { ... }` | Piped `... \| returning { ... }` |
@@ -168,4 +173,4 @@ Until Phase 3 updates `internal/prql`, the legacy `v0.3` parser in `internal/prq
 | Table-level PK & CHECK | `primary key { ... }`, `check <func_apply_expr>` | `primary_key { ... }`, `check (<expr>)` |
 | Join sides | `inner`, `left`, `right`, `full` | Adds `semi` and `anti` |
 | Legacy admin & dead AST | `flush [target]`, `module`, `import`, `internal`, `into`, `s"..."` | Removed |
-| New DDL / Admin | Not yet parsed | `drop ... if exists`, `begin read only`, `release` (Phase 3); `create view`, index `include`/expr keys (Phase 6); `tokenizer:`, `search` (Phase 7); `vacuum` (Phase 8) |
+| New DDL / Admin | Not yet parsed | `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |
