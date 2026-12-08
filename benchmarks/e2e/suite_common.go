@@ -7,8 +7,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,32 +14,23 @@ import (
 )
 
 type suiteConfig struct {
-	engines           []string
-	n                 int
-	iters             int
-	warmup            int
-	concurrency       int
-	durability        string
-	sqliteSync        string
-	scales            []int
-	poolFrames        int
-	churnOps          int
-	walMB             []int
-	matrixConcurrency []int
-	largeTxRows       []int
-	soakDuration      time.Duration
-	soakSample        time.Duration
+	engines     []string
+	n           int
+	iters       int
+	warmup      int
+	concurrency int
+	durability  string
+	sqliteSync  string
+	churnOps    int
 }
 
 func isSQLiteDialect(engine string) bool {
 	return engine != "ghala"
 }
 
-func openEngineConfigured(
-	ctx context.Context,
-	engine, path, durability, sqliteSync string,
-	poolFrames, maxPoolFrames int,
-) (*sql.DB, error) {
+// openEngine opens one engine handle. SQLite runs in WAL mode with the requested
+// synchronous level; Ghala takes its durability mode through the DSN.
+func openEngine(ctx context.Context, engine, path, durability, sqliteSync string) (*sql.DB, error) {
 	var (
 		db  *sql.DB
 		err error
@@ -53,22 +42,8 @@ func openEngineConfigured(
 		if err != nil {
 			return nil, err
 		}
-		if poolFrames > 0 {
-			cacheKiB := poolFrames * 8
-			if _, perr := db.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size = -%d", cacheKiB)); perr != nil {
-				_ = db.Close()
-				return nil, perr
-			}
-		}
 	case "ghala":
-		dsn := path + "?durability=" + durability
-		if poolFrames > 0 {
-			dsn += fmt.Sprintf("&buffer_pool_frames=%d", poolFrames)
-		}
-		if maxPoolFrames > 0 {
-			dsn += fmt.Sprintf("&max_buffer_pool_frames=%d", maxPoolFrames)
-		}
-		db, err = ghala.Open(dsn)
+		db, err = ghala.Open(path + "?durability=" + durability)
 		if err != nil {
 			return nil, err
 		}
@@ -80,25 +55,6 @@ func openEngineConfigured(
 		return nil, err
 	}
 	return db, nil
-}
-
-func parseIntCSV(s string) ([]int, error) {
-	var out []int
-	for part := range strings.SplitSeq(s, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
-			continue
-		}
-		v, err := strconv.Atoi(trimmed)
-		if err != nil || v <= 0 {
-			return nil, fmt.Errorf("invalid positive integer list entry %q in %q", trimmed, s)
-		}
-		out = append(out, v)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("empty integer list %q", s)
-	}
-	return out, nil
 }
 
 func dbFileBytes(basePath string) int64 {
@@ -128,20 +84,6 @@ func heapInuseBytes() uint64 {
 	return ms.HeapInuse
 }
 
-func heapAllocBytes() uint64 {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	return ms.HeapAlloc
-}
-
-func openFDCount() int {
-	entries, err := os.ReadDir("/dev/fd")
-	if err != nil {
-		return -1
-	}
-	return len(entries)
-}
-
 func readGhalaTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
 	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric_name, value }`)
 	if err != nil {
@@ -160,67 +102,27 @@ func readGhalaTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, erro
 	return out, rows.Err()
 }
 
-func copyFileBytes(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	//nolint:gosec // benchmark harness copies temporary database files inside os.MkdirTemp
-	return os.WriteFile(dst, data, 0o600)
-}
-
-func measureLoop(
-	warmup, iters int,
-	reset func() error,
-	fn func(i int) error,
-) (stats, error) {
+func measureLoop(warmup, iters int, fn func(i int) error) (stats, error) {
 	for i := range warmup {
-		if reset != nil {
-			if err := reset(); err != nil {
-				return stats{}, err
-			}
-		}
 		if err := fn(i); err != nil {
 			return stats{}, err
 		}
 	}
 	durs := make([]time.Duration, iters)
 	var m0, m1 runtime.MemStats
-	if reset == nil {
-		runtime.GC()
-		runtime.ReadMemStats(&m0)
-	}
-	var totalAllocs, totalBytes uint64
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
 	for i := range iters {
-		if reset != nil {
-			if err := reset(); err != nil {
-				return stats{}, err
-			}
-			var mb, ma runtime.MemStats
-			runtime.ReadMemStats(&mb)
-			start := time.Now()
-			err := fn(i)
-			durs[i] = time.Since(start)
-			runtime.ReadMemStats(&ma)
-			if err != nil {
-				return stats{}, err
-			}
-			totalAllocs += ma.Mallocs - mb.Mallocs
-			totalBytes += ma.TotalAlloc - mb.TotalAlloc
-		} else {
-			start := time.Now()
-			err := fn(i)
-			durs[i] = time.Since(start)
-			if err != nil {
-				return stats{}, err
-			}
+		start := time.Now()
+		err := fn(i)
+		durs[i] = time.Since(start)
+		if err != nil {
+			return stats{}, err
 		}
 	}
-	if reset == nil {
-		runtime.ReadMemStats(&m1)
-		totalAllocs = m1.Mallocs - m0.Mallocs
-		totalBytes = m1.TotalAlloc - m0.TotalAlloc
-	}
+	runtime.ReadMemStats(&m1)
+	totalAllocs := m1.Mallocs - m0.Mallocs
+	totalBytes := m1.TotalAlloc - m0.TotalAlloc
 	slices.Sort(durs)
 	var sum time.Duration
 	for _, d := range durs {
@@ -237,15 +139,4 @@ func measureLoop(
 		out.bytesPerOp = totalBytes / uint64(iters)
 	}
 	return out, nil
-}
-
-func percentilePermille(sorted []time.Duration, pm int) time.Duration {
-	if len(sorted) == 0 {
-		return 0
-	}
-	idx := len(sorted) * pm / 1000
-	if idx >= len(sorted) {
-		idx = len(sorted) - 1
-	}
-	return sorted[idx]
 }

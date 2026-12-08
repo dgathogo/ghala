@@ -60,16 +60,8 @@ func main() {
 	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "-", "results file path ('-' prints only)")
-	suite := flag.String("suite", "default",
-		"benchmark suite: default, scale, cold, ycsb, churn, open, durability, largetx, soak")
-	scales := flag.String("scales", "10000,100000,500000", "comma-separated row counts for -suite=scale")
-	poolFrames := flag.Int("pool-frames", 64, "constrained buffer-pool frames (8 KiB/frame) for -suite=cold")
+	suite := flag.String("suite", "default", "benchmark suite: default, ycsb, or churn")
 	churnOps := flag.Int("churn-ops", 50000, "mixed insert/update/delete ops for -suite=churn")
-	walMB := flag.String("wal-mb", "1,10,50", "comma-separated WAL MiB tiers for -suite=open")
-	matrixConc := flag.String("matrix-concurrency", "1,4,8,16", "comma-separated writer counts for -suite=durability")
-	largeTxRows := flag.String("largetx-rows", "10000,50000", "comma-separated row counts for -suite=largetx")
-	soakDur := flag.Duration("soak-duration", 10*time.Minute, "run duration for -suite=soak")
-	soakSample := flag.Duration("soak-sample", 30*time.Second, "telemetry sample interval for -suite=soak")
 	flag.Parse()
 
 	if *compare != "" && *with != "" {
@@ -91,38 +83,15 @@ func main() {
 	}
 
 	if *suite != "default" {
-		scaleList, perr := parseIntCSV(*scales)
-		if perr != nil {
-			log.Fatalf("invalid -scales: %v", perr)
-		}
-		walList, perr := parseIntCSV(*walMB)
-		if perr != nil {
-			log.Fatalf("invalid -wal-mb: %v", perr)
-		}
-		concList, perr := parseIntCSV(*matrixConc)
-		if perr != nil {
-			log.Fatalf("invalid -matrix-concurrency: %v", perr)
-		}
-		txRowsList, perr := parseIntCSV(*largeTxRows)
-		if perr != nil {
-			log.Fatalf("invalid -largetx-rows: %v", perr)
-		}
 		scfg := suiteConfig{
-			engines:           engines,
-			n:                 *n,
-			iters:             *iters,
-			warmup:            *warmup,
-			concurrency:       *concurrency,
-			durability:        *durability,
-			sqliteSync:        *sqliteSync,
-			scales:            scaleList,
-			poolFrames:        *poolFrames,
-			churnOps:          *churnOps,
-			walMB:             walList,
-			matrixConcurrency: concList,
-			largeTxRows:       txRowsList,
-			soakDuration:      *soakDur,
-			soakSample:        *soakSample,
+			engines:     engines,
+			n:           *n,
+			iters:       *iters,
+			warmup:      *warmup,
+			concurrency: *concurrency,
+			durability:  *durability,
+			sqliteSync:  *sqliteSync,
+			churnOps:    *churnOps,
 		}
 		if rerr := runSuite(context.Background(), *suite, scfg); rerr != nil {
 			log.Fatalf("suite %s: %v", *suite, rerr)
@@ -248,35 +217,14 @@ func parseEngines(s string) ([]string, error) {
 	}
 }
 
-// openEngine opens one engine handle. SQLite runs in WAL mode with the requested
-// synchronous level; Ghala takes its durability mode through the DSN.
-func openEngine(ctx context.Context, engine, path, durability, sqliteSync string) (*sql.DB, error) {
-	return openEngineConfigured(ctx, engine, path, durability, sqliteSync, 0, 0)
-}
-
 func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 	switch name {
-	case "scale":
-		return runScaleSuite(ctx, cfg)
-	case "cold":
-		return runColdSuite(ctx, cfg)
 	case "ycsb":
 		return runYCSBSuite(ctx, cfg)
 	case "churn":
 		return runChurnSuite(ctx, cfg)
-	case "open":
-		return runOpenSuite(ctx, cfg)
-	case "durability":
-		return runDurabilitySuite(ctx, cfg)
-	case "largetx":
-		return runLargeTxSuite(ctx, cfg)
-	case "soak":
-		return runSoakSuite(ctx, cfg)
 	default:
-		return fmt.Errorf(
-			"unknown -suite %q (want default, scale, cold, ycsb, churn, open, durability, largetx, or soak)",
-			name,
-		)
+		return fmt.Errorf("unknown -suite %q (want default, ycsb, or churn)", name)
 	}
 }
 

@@ -103,8 +103,6 @@ func extendedWorkload(stations []station) []benchCase {
 
 	const fkTmpUUID = "fk-tmp-station-000"
 	var updateCommitIDs engineIDs
-	var updateMultiIDs engineIDs
-	var deleteMultiIDs engineIDs
 
 	return []benchCase{
 		// --- Tier 1: committed mutations, upserts, bulk, FK, savepoints -----
@@ -566,138 +564,6 @@ func extendedWorkload(stations []station) []benchCase {
 		queryCase("prefix_starts_with", kScan, prefixStartsSQLite, prefixStartsGhala),
 		queryCase("offset_paginate", kScan, offsetPaginateSQLite, offsetPaginateGhala),
 		{
-			name: "update_multi_row", kind: kLookup,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				ids, err := seedScratch(ctx, db, engine, 1000)
-				if err != nil {
-					return err
-				}
-				updateMultiIDs.set(engine, ids)
-				return nil
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				ids := updateMultiIDs.get(engine)
-				off := (i * 50) % (len(ids) - 50)
-				lo, hi := ids[off], ids[off+49]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`UPDATE bench_scratch SET n = ? WHERE id BETWEEN ? AND ?`,
-					`from bench_scratch | filter id >= $1 && id <= $2 | update { n = $3 }`,
-					50,
-					multiUpdateArgs(engine, lo, hi, int64(i+20000))...,
-				); err != nil {
-					return err
-				}
-				return tx.Rollback()
-			},
-			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				ids, err := seedScratch(ctx, db, engine, 100)
-				if err != nil {
-					return "", err
-				}
-				lo, hi := ids[0], ids[49]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return "", err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`UPDATE bench_scratch SET n = ? WHERE id BETWEEN ? AND ?`,
-					`from bench_scratch | filter id >= $1 && id <= $2 | update { n = $3 }`,
-					50,
-					multiUpdateArgs(engine, lo, hi, int64(999))...,
-				); err != nil {
-					return "", err
-				}
-				inTx, err := canonicalQuery(ctx, tx, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				if err := tx.Rollback(); err != nil {
-					return "", err
-				}
-				after, err := canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				return inTx + "\n--\n" + after, nil
-			},
-		},
-		{
-			name: "delete_multi_row", kind: kLookup,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				ids, err := seedScratch(ctx, db, engine, 1000)
-				if err != nil {
-					return err
-				}
-				deleteMultiIDs.set(engine, ids)
-				return nil
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				ids := deleteMultiIDs.get(engine)
-				off := (i * 50) % (len(ids) - 50)
-				lo, hi := ids[off], ids[off+49]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`DELETE FROM bench_scratch WHERE id BETWEEN ? AND ?`,
-					`from bench_scratch | filter id >= $1 && id <= $2 | delete`,
-					50,
-					lo, hi,
-				); err != nil {
-					return err
-				}
-				return tx.Rollback()
-			},
-			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				ids, err := seedScratch(ctx, db, engine, 100)
-				if err != nil {
-					return "", err
-				}
-				lo, hi := ids[0], ids[49]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return "", err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`DELETE FROM bench_scratch WHERE id BETWEEN ? AND ?`,
-					`from bench_scratch | filter id >= $1 && id <= $2 | delete`,
-					50,
-					lo, hi,
-				); err != nil {
-					return "", err
-				}
-				inTx, err := canonicalQuery(ctx, tx, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				if err := tx.Rollback(); err != nil {
-					return "", err
-				}
-				after, err := canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				return inTx + "\n--\n" + after, nil
-			},
-		},
-		{
 			name: "anti_join_facet_empty", kind: kAggregate,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return clearBlocks(ctx, db, engine)
@@ -753,13 +619,6 @@ func queryCase(name string, k kind, sqliteQuery, ghalaQuery string) benchCase {
 			return canonicalQuery(ctx, db, engine, sqliteQuery, ghalaQuery)
 		},
 	}
-}
-
-func multiUpdateArgs(engine string, lo, hi, val int64) []any {
-	if isSQLiteDialect(engine) {
-		return []any{val, lo, hi}
-	}
-	return []any{lo, hi, val}
 }
 
 func buildUpsertBatch(n, valueOffset int) (sqliteStmt, ghalaStmt string, insertArgs []any) {

@@ -106,7 +106,7 @@ func runChurnEngine(
 	initRows, ops int,
 ) (churnReport, error) {
 	dbPath := filepath.Join(dir, eng+"_churn.ghala")
-	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
+	db, err := openEngine(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync)
 	if err != nil {
 		return churnReport{}, err
 	}
@@ -353,7 +353,7 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 	}
 	trackHeap()
 
-	sortSt, err := measureLoop(1, 5, nil, func(i int) error {
+	sortSt, err := measureLoop(1, 5, func(i int) error {
 		return drainQuery(ctx, db, eng,
 			`SELECT id, bucket FROM churn_items ORDER BY body`,
 			`from churn_items | sort { body } | select { id, bucket }`)
@@ -364,7 +364,7 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 	}
 	trackHeap()
 
-	joinSt, err := measureLoop(1, 5, nil, func(i int) error {
+	joinSt, err := measureLoop(1, 5, func(i int) error {
 		return drainQuery(ctx, db, eng,
 			`SELECT c.id, d.label FROM churn_items c JOIN churn_dim d ON c.bucket = d.bucket`,
 			`from churn_items | join churn_dim (==bucket) | select { id = churn_items.id, label = churn_dim.label }`)
@@ -435,7 +435,7 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 }
 
 func measureChurnScan(ctx context.Context, db *sql.DB, eng string) (stats, error) {
-	return measureLoop(2, 8, nil, func(i int) error {
+	return measureLoop(2, 8, func(i int) error {
 		return drainQuery(ctx, db, eng,
 			`SELECT id, bucket FROM churn_items`,
 			`from churn_items | select { id, bucket }`)
@@ -443,7 +443,7 @@ func measureChurnScan(ctx context.Context, db *sql.DB, eng string) (stats, error
 }
 
 func measureChurnRange(ctx context.Context, db *sql.DB, eng string, bucketMod int) (stats, error) {
-	return measureLoop(5, 30, nil, func(i int) error {
+	return measureLoop(5, 30, func(i int) error {
 		return drainQuery(ctx, db, eng,
 			`SELECT id FROM churn_items WHERE bucket = ? LIMIT 30`,
 			`from churn_items | filter bucket == $1 | select { id } | take 30`,

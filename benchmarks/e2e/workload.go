@@ -132,8 +132,6 @@ func workload(stations []station) []benchCase {
 	var (
 		prepMu    sync.Mutex
 		prepStmts = map[string]*sql.Stmt{}
-		updateIDs engineIDs
-		deleteIDs engineIDs
 	)
 	prepareOnce := func(ctx context.Context, db *sql.DB, engine, sqliteSQL, ghalaSQL string) (*sql.Stmt, error) {
 		prepMu.Lock()
@@ -247,128 +245,6 @@ func workload(stations []station) []benchCase {
 				return canonicalQuery(ctx, db, engine,
 					`SELECT stationuuid, n FROM bench_scratch`,
 					`from bench_scratch | select { stationuuid, n }`)
-			},
-		},
-		{
-			name: "update_one", kind: kLookup,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				ids, err := seedScratch(ctx, db, engine, 1000)
-				if err != nil {
-					return err
-				}
-				updateIDs.set(engine, ids)
-				return nil
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				ids := updateIDs.get(engine)
-				id := ids[i%len(ids)]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`UPDATE bench_scratch SET n = ? WHERE id = ?`,
-					`from bench_scratch | filter id == $1 | update { n = $2 }`,
-					1,
-					updateArgsForID(engine, id, int64(i+10000))...,
-				); err != nil {
-					return err
-				}
-				return tx.Rollback()
-			},
-			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if _, err := seedScratch(ctx, db, engine, 10); err != nil {
-					return "", err
-				}
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return "", err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if _, err := tx.ExecContext(ctx, pick(engine,
-					`UPDATE bench_scratch SET n = ? WHERE stationuuid = ?`,
-					`from bench_scratch | filter stationuuid == $1 | update { n = $2 }`,
-				), pickArgs(engine, "scratch-000000", int64(999))...); err != nil {
-					return "", err
-				}
-				inTx, err := canonicalQuery(ctx, tx, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				if err := tx.Rollback(); err != nil {
-					return "", err
-				}
-				after, err := canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				return inTx + "\n--\n" + after, nil
-			},
-		},
-		{
-			name: "delete_one", kind: kLookup,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				ids, err := seedScratch(ctx, db, engine, 1000)
-				if err != nil {
-					return err
-				}
-				deleteIDs.set(engine, ids)
-				return nil
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				ids := deleteIDs.get(engine)
-				id := ids[i%len(ids)]
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if err := execExpectRows(ctx, tx, engine,
-					`DELETE FROM bench_scratch WHERE id = ?`,
-					`from bench_scratch | filter id == $1 | delete`,
-					1,
-					id,
-				); err != nil {
-					return err
-				}
-				return tx.Rollback()
-			},
-			verify: func(ctx context.Context, db *sql.DB, engine string) (string, error) {
-				if _, err := seedScratch(ctx, db, engine, 10); err != nil {
-					return "", err
-				}
-				tx, err := db.BeginTx(ctx, nil)
-				if err != nil {
-					return "", err
-				}
-				defer func() { _ = tx.Rollback() }()
-				if _, err := tx.ExecContext(ctx, pick(engine,
-					`DELETE FROM bench_scratch WHERE stationuuid = ?`,
-					`from bench_scratch | filter stationuuid == $1 | delete`,
-				), "scratch-000000"); err != nil {
-					return "", err
-				}
-				inTx, err := canonicalQuery(ctx, tx, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				if err := tx.Rollback(); err != nil {
-					return "", err
-				}
-				after, err := canonicalQuery(ctx, db, engine,
-					`SELECT stationuuid, n FROM bench_scratch`,
-					`from bench_scratch | select { stationuuid, n }`)
-				if err != nil {
-					return "", err
-				}
-				return inTx + "\n--\n" + after, nil
 			},
 		},
 		{

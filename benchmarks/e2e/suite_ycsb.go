@@ -129,7 +129,7 @@ func measureYCSBEngine(
 	stations []station,
 ) ([]ycsbMetric, error) {
 	dbPath := filepath.Join(dir, eng+"_ycsb.ghala")
-	db, err := openEngineConfigured(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync, 0, 0)
+	db, err := openEngine(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func measureYCSBEngine(
 			}
 		}
 		start := time.Now()
-		st, err := measureLoop(cfg.warmup, iters, nil, func(i int) error {
+		st, err := measureLoop(cfg.warmup, iters, func(i int) error {
 			return opFn(i, keys[i%len(keys)])
 		})
 		if err != nil {
@@ -320,7 +320,7 @@ func measureYCSBEngine(
 			prqQ: `from bench_skew | join bench_skew_dim (this.unif_key == that.k) | select { id = bench_skew.id, label = bench_skew_dim.label }`,
 		},
 	} {
-		st, err := measureLoop(min(cfg.warmup, 3), analIters, nil, func(i int) error {
+		st, err := measureLoop(min(cfg.warmup, 3), analIters, func(i int) error {
 			return drainQuery(ctx, db, eng, spec.sqlQ, spec.prqQ)
 		})
 		if err != nil {
