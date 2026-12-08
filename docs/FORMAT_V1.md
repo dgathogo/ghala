@@ -1,7 +1,7 @@
-# Ghala Format v1 Architectural Specification
+# Ghala Format v1 Specification
 
-> **Status:** High-Level Architectural Contract & Frozen Structural Limits  
-> **Note:** Cross-phase architectural invariants and physical/cryptographic limits are frozen here. Concrete byte-offset tables are pinned and verified alongside **`docs/PHASE_1_PLAN.md`** (`page`, `pager`, MVCC WAL), **`docs/PHASE_3_PLAN.md`** (`record`, TOAST, memcomparable keys), **`docs/PHASE_4_PLAN.md`** (`btree`), and **`docs/PHASE_13_PLAN.md`** (`ftsindex`).
+> **Status:** Format v1 Architectural Contract & Structural Limits  
+> **Scope:** Defines the on-disk file layout principles, durability invariants, encryption model, and frozen structural limits for Ghala Format v1. Subsystem byte-offset tables (`page`, `pager`, `record`, `btree`, `ftsindex`) are recorded here as each storage subsystem is finalized.
 
 ---
 
@@ -32,7 +32,7 @@ Given a base database path `<db>`:
 
 ---
 
-## 3. Page 0 Superblock & Compatibility Flags *(Byte Offsets Pinned in Phase 1)*
+## 3. Page 0 Superblock & Compatibility Flags
 
 - Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`: `Magic = "GHALA01\x00"`, `FormatMajor = 1`, `PageSize = 8192`, `ReservedBytesPerPage`, `HeaderFlags`, `ReadCompatFlags`, `WriteCompatFlags`, `DBSalt != 0`, `KDFSalt`, `KeyVerifier`, `PrefixCRC32C`) from **two 4 KiB-isolated 512-byte ping-pong mutable slots** (`512..1023` and `4096..4607`) so `<db>` Page 0 is tear-proof across 512 B and 4096 B sector power-loss crashes.
 - **Compatibility bitmasks:**
@@ -42,7 +42,7 @@ Given a base database path `<db>`:
 
 ---
 
-## 4. Universal Page Envelope, MVCC WAL & Recovery Principles *(Byte Offsets Pinned in Phases 1–2)*
+## 4. Universal Page Envelope, MVCC WAL & Recovery Principles
 
 - Every non-superblock page (`1 <= PageID <= 0xFFFFFFFE`) shares a 32-byte envelope (`Kind`, `Flags`, `Reserved`, `CRC32C`, `PageLSN`, 16-byte `TypeHeader`) followed by payload up to `UsableSize` and optional `ReservedTail`.
 - **8192-byte Dual 4 KiB-Isolated Ping-Pong WAL Header:** `<db>-wal` begins with an `8192`-byte header isolating two 48-byte header slots in separate 4 KiB sectors (`0..47` and `4096..4143`), followed by 48-byte-headed WAL frames starting at page-aligned byte offset `8192`.
@@ -55,7 +55,7 @@ Given a base database path `<db>`:
 
 ---
 
-## 5. Row Format v1, TOAST & Clustered B+Tree Principles *(Layouts Pinned in Phases 3–4)*
+## 5. Row Format v1, TOAST & Clustered B+Tree Principles
 
 - **Header-Lean Row Format v1 (`internal/record`):**
   - Layout: `[FormatTag:1][Flags:1][ColCount:2][NullBitmap:ceil(ColCount/8)][ToastBitmap:ceil(ColCount/8) (present iff Flags & FlagHasToast != 0)][EndOffsets: 2*ColCount][Payload]`.

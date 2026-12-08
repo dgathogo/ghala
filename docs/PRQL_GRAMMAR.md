@@ -1,7 +1,7 @@
-# Ghala-PRQL Formal Grammar & Dialect Contract
+# Ghala-PRQL Formal Grammar & Dialect Specification
 
-> **Status:** Target `v1.0` Grammar Contract & Frozen DDL Type Limits  
-> **Scope:** Defines the cohesive **Target `v1.0` Ghala-PRQL Grammar** (enforced starting in **Phase 5**, with FTS/Ops extensions wired in **Phases 12–15**) alongside an explicit **Phase 5 Parser Migration Delta** against the legacy `v0.3` parser in `internal/prql/parser`.
+> **Status:** `v1.0` Grammar Contract & Frozen DDL Type Limits  
+> **Scope:** Defines the formal `v1.0` Ghala-PRQL grammar for DDL, DML, relational/search queries, transaction control, canonical DDL normalization, and type-system limits.
 
 ---
 
@@ -22,7 +22,7 @@
 
 ---
 
-## 2. Target `v1.0` Top-Level Statements
+## 2. Top-Level Statements
 
 ```ebnf
 script         ::= [ prql_header ] { sep } [ statement { sep statement } ] { sep } ;
@@ -41,7 +41,7 @@ let_stmt       ::= 'let' ident [ '<' type_expr '>' ] '=' expr ;
 
 ---
 
-## 3. Target `v1.0` DDL Grammar
+## 3. DDL Grammar & Type-System Limits
 
 ```ebnf
 ddl_stmt       ::= create_enum
@@ -53,7 +53,7 @@ ddl_stmt       ::= create_enum
                  | drop_stmt ;
 
 create_enum    ::= 'create' 'enum' ident '{' enum_member { ',' enum_member } [ ',' ] '}' ;
-enum_member    ::= ident '=' [ '-' ] int_lit ;   (* value constrained at sema/DDL to int16 [-32768, 32767] *)
+enum_member    ::= ident '=' [ '-' ] int_lit ;
 
 create_type    ::= 'create' 'type' ident '=' struct_type ;
 struct_type    ::= '{' struct_field { ',' struct_field } [ ',' ] '}' ;
@@ -75,11 +75,9 @@ col_attr       ::= 'primary_key'
 fk_action      ::= 'cascade' | 'restrict' | 'set' 'null' | 'no' 'action' ;
 csv_import     ::= ( 'from_csv' | 'from_text' ) expr ;
 
-(* Views — Phase 12 *)
 create_view    ::= 'create' [ 'or' 'replace' ] 'view' [ 'if' 'not' 'exists' ]
                    ident '=' '(' pipeline ')' ;   (* 'or replace' and 'if not exists' mutually exclusive *)
 
-(* Secondary & Text Indexes — Core Phase 5/6; expression keys & 'include' Phase 12; 'tokenizer:' Phase 14 *)
 create_index   ::= 'create' [ 'unique' ] 'index' [ 'if' 'not' 'exists' ]
                    ident 'on' dotted_ident '{' index_key { ',' index_key } [ ',' ] '}'
                    [ 'include' '{' ident { ',' ident } [ ',' ] '}' ]
@@ -105,7 +103,7 @@ drop_stmt      ::= 'drop' ( 'table' | 'view' | 'index' | 'type' | 'enum' )
 
 ---
 
-## 4. Target `v1.0` DML, Query Extensions & Transaction/Admin Grammar
+## 4. DML, Query Extensions & Transaction/Admin Grammar
 
 ```ebnf
 dml_stmt       ::= insert_stmt [ '|' returning ]
@@ -125,11 +123,9 @@ conflict_target::= dotted_ident | '{' dotted_ident { ',' dotted_ident } [ ',' ] 
 
 returning      ::= 'returning' '{' tuple_item { ',' tuple_item } [ ',' ] '}' ;
 
-(* Joins — 'semi' & 'anti' added in Phase 5/9 alongside 'inner' | 'left' | 'right' | 'full' *)
 join_transform ::= 'join' [ 'side:' ( 'inner' | 'left' | 'right' | 'full' | 'semi' | 'anti' ) ]
                    relation_ref expr ;
 
-(* Full-Text Search transform — Phase 14 *)
 search_xform   ::= 'search' expr
                    [ 'on:' ( ident | '{' ident { ',' ident } '}' ) ]
                    [ 'weights:' '{' ident '=' num_lit { ',' ident '=' num_lit } '}' ]
@@ -144,7 +140,7 @@ tx_admin_stmt  ::= 'begin' [ 'read' 'only' ]
                  | 'rollback' [ 'to' ident ]
                  | 'checkpoint'
                  | 'backup' 'to' ( string_lit | param )
-                 | 'vacuum' ;   (* 'vacuum' wired in Phase 15 *)
+                 | 'vacuum' ;
 ```
 
 ---
@@ -160,11 +156,9 @@ Every persistent schema object stored in `sys_schema` carries canonical DDL text
 
 ---
 
-## 6. Phase 5 Parser Migration Delta (From Current `v0.3` `internal/prql/parser`)
+## 6. Grammar Migration Delta from `v0.3`
 
-Until Phase 5 updates `internal/prql`, the legacy `v0.3` parser in `internal/prql/parser/{parser_ddl,parser_dml,parser_declarations,parser_types}.go` still reflects the pre-audit forms below:
-
-| Construct | Current `v0.3` Parser (`internal/prql/parser`) | Target `v1.0` Parser (Updated in Phase 5) |
+| Construct | Legacy `v0.3` Grammar | `v1.0` Grammar |
 | :--- | :--- | :--- |
 | Upsert guard | `on conflict [<col>] do update ... where <expr>` | `on conflict [<col> \| {<cols>}] do update { ... } filter <expr>` |
 | `returning` | Unpiped `... returning { ... }` | Piped `... \| returning { ... }` |
@@ -173,4 +167,4 @@ Until Phase 5 updates `internal/prql`, the legacy `v0.3` parser in `internal/prq
 | Table-level PK & CHECK | `primary key { ... }`, `check <func_apply_expr>` | `primary_key { ... }`, `check (<expr>)` |
 | Join sides | `inner`, `left`, `right`, `full` | Adds `semi` and `anti` |
 | Legacy admin & dead AST | `flush [target]`, `module`, `import`, `internal`, `into`, `s"..."` | Removed |
-| New DDL / Admin | Not yet parsed | `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |
+| Added DDL / Admin | Not present in `v0.3` | `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |
