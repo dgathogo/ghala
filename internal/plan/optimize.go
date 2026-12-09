@@ -1,0 +1,1610 @@
+package plan
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/record"
+	"ghala.dev/internal/valcmp"
+)
+
+func optimizeLogical(node LogicalNode, opts OptimizeOptions) (LogicalNode, error) {
+	folded, err := foldAndSimplify(node, opts)
+	if err != nil {
+		return nil, err
+	}
+	pushed := pushDownOperators(folded)
+	return propagateEmpty(pushed), nil
+}
+
+func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error) {
+	if node == nil {
+		return nil, nil
+	}
+	switch n := node.(type) {
+	case *LogicalScan, *LogicalVirtualScan, *LogicalEmpty:
+		return n, nil
+	case *LogicalValues:
+		rows := make([][]prql.Expr, len(n.Rows))
+		for r, row := range n.Rows {
+			newRow := make([]prql.Expr, len(row))
+			for c, e := range row {
+				fe, err := foldExpr(e, opts.Folder, 0)
+				if err != nil {
+					return nil, err
+				}
+				newRow[c] = fe
+			}
+			rows[r] = newRow
+		}
+		cp := *n
+		cp.Rows = rows
+		return &cp, nil
+	case *LogicalFilter:
+		in, err := foldAndSimplify(n.Input, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+		}
+		foldedPred, err := foldExpr(n.Predicate, opts.Folder, 0)
+		if err != nil {
+			return nil, err
+		}
+		conjuncts := splitConjuncts(foldedPred)
+		kept := make([]prql.Expr, 0, len(conjuncts))
+		for _, c := range conjuncts {
+			b, isBool, isNull := evalBoolConst(c)
+			if isNull || (isBool && !b) {
+				if allErrorFreeExprs(kept) {
+					return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+				}
+				kept = append(kept, c)
+				continue
+			}
+			if isBool && b {
+				continue
+			}
+			if simplified, drop, empty := simplifyFilterAtom(c, in); empty {
+				if allErrorFreeExprs(kept) {
+					return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+				}
+				kept = append(kept, simplified)
+			} else if drop {
+				continue
+			} else {
+				kept = append(kept, simplified)
+			}
+		}
+		if len(kept) == 0 {
+			return in, nil
+		}
+		return &LogicalFilter{
+			Input:     in,
+			Predicate: joinConjuncts(kept),
+		}, nil
+	case *LogicalProject:
+		in, err := foldAndSimplify(n.Input, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Columns)}, nil
+		}
+		exprs := make([]prql.Expr, len(n.Exprs))
+		for i, e := range n.Exprs {
+			fe, err := foldExpr(e, opts.Folder, 0)
+			if err != nil {
+				return nil, err
+			}
+			exprs[i] = fe
+		}
+		cp := *n
+		cp.Input = in
+		cp.Exprs = exprs
+		return &cp, nil
+	case *LogicalSort:
+		in, err := foldAndSimplify(n.Input, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+		}
+		cp := *n
+		cp.Input = in
+		return &cp, nil
+	case *LogicalLimit:
+		in, err := foldAndSimplify(n.Input, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+		}
+		if n.HasLimit && n.Limit == 0 && n.StartExpr == nil && n.EndExpr == nil {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+		}
+		cp := *n
+		cp.Input = in
+		return &cp, nil
+	default:
+		return node, nil
+	}
+}
+
+func simplifyFilterAtom(e prql.Expr, input LogicalNode) (out prql.Expr, drop, empty bool) {
+	if isNull, ok := e.(*prql.IsNull); ok {
+		if ref, ok := isNull.Expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+			if nullable, known := columnNullability(input, ref.Index); known && !nullable {
+				if isNull.Not {
+					return e, true, false
+				}
+				return e, false, true
+			}
+		}
+	}
+	if bin, ok := e.(*prql.Binary); ok {
+		if isNullLiteralExpr(bin.Left) || isNullLiteralExpr(bin.Right) {
+			switch bin.Op {
+			case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+				return e, false, true
+			}
+		}
+	}
+	return e, false, false
+}
+
+func isNullLiteralExpr(e prql.Expr) bool {
+	lit, ok := e.(*prql.Literal)
+	return ok && (lit.Type == prql.TypeNull || lit.Value == nil)
+}
+
+func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
+	switch n := node.(type) {
+	case *LogicalScan:
+		if n.Table != nil && colIdx >= 0 && colIdx < len(n.Table.Columns) {
+			return n.Table.Columns[colIdx].Nullable, true
+		}
+	case *LogicalProject:
+		if colIdx >= 0 && colIdx < len(n.Exprs) {
+			if ref, ok := n.Exprs[colIdx].(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+				return columnNullability(n.Input, ref.Index)
+			}
+		}
+	case *LogicalFilter:
+		return columnNullability(n.Input, colIdx)
+	case *LogicalSort:
+		return columnNullability(n.Input, colIdx)
+	case *LogicalLimit:
+		return columnNullability(n.Input, colIdx)
+	}
+	return true, false
+}
+
+func pushDownOperators(node LogicalNode) LogicalNode {
+	if node == nil {
+		return nil
+	}
+	switch n := node.(type) {
+	case *LogicalFilter:
+		in := pushDownOperators(n.Input)
+		return pushFilterDown(n.Predicate, in)
+	case *LogicalProject:
+		in := pushDownOperators(n.Input)
+		cp := *n
+		cp.Input = in
+		return &cp
+	case *LogicalSort:
+		in := pushDownOperators(n.Input)
+		cp := *n
+		cp.Input = in
+		return &cp
+	case *LogicalLimit:
+		in := pushDownOperators(n.Input)
+		return pushLimitDown(n, in)
+	default:
+		return n
+	}
+}
+
+func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
+	if pred == nil {
+		return input
+	}
+	switch in := input.(type) {
+	case *LogicalEmpty:
+		return in
+	case *LogicalSort:
+		pushed := pushFilterDown(pred, in.Input)
+		cp := *in
+		cp.Input = pushed
+		return &cp
+	case *LogicalFilter:
+		merged := append(splitConjuncts(in.Predicate), splitConjuncts(pred)...)
+		return pushFilterDown(joinConjuncts(merged), in.Input)
+	case *LogicalProject:
+		conjuncts := splitConjuncts(pred)
+		var pushable, stay []prql.Expr
+		for _, c := range conjuncts {
+			if rewritten, ok := rewriteExprThroughProject(c, in.Exprs); ok {
+				pushable = append(pushable, rewritten)
+			} else {
+				stay = append(stay, c)
+			}
+		}
+		child := in.Input
+		if len(pushable) > 0 {
+			child = pushFilterDown(joinConjuncts(pushable), child)
+		}
+		proj := *in
+		proj.Input = child
+		if len(stay) == 0 {
+			return &proj
+		}
+		return &LogicalFilter{
+			Input:     &proj,
+			Predicate: joinConjuncts(stay),
+		}
+	default:
+		return &LogicalFilter{
+			Input:     input,
+			Predicate: pred,
+		}
+	}
+}
+
+func pushLimitDown(lim *LogicalLimit, input LogicalNode) LogicalNode {
+	switch in := input.(type) {
+	case *LogicalEmpty:
+		return in
+	case *LogicalLimit:
+		if composed, ok := composeLimits(in, lim); ok {
+			return composed
+		}
+	case *LogicalProject:
+		// Project is 1-to-1 per row: pushing Limit below Project enables Limit+Sort -> TopN
+		// and avoids computing projections on rows discarded by Offset/Limit.
+		pushed := pushLimitDown(lim, in.Input)
+		cp := *in
+		cp.Input = pushed
+		return &cp
+	}
+	cp := *lim
+	cp.Input = input
+	return &cp
+}
+
+func composeLimits(inner, outer *LogicalLimit) (LogicalNode, bool) {
+	if inner.StartExpr != nil || inner.EndExpr != nil || outer.StartExpr != nil || outer.EndExpr != nil {
+		return nil, false
+	}
+	if inner.Offset > math.MaxInt64-outer.Offset {
+		return nil, false
+	}
+	newOff := inner.Offset + outer.Offset
+	if !inner.HasLimit {
+		return &LogicalLimit{
+			Input:    inner.Input,
+			Offset:   newOff,
+			Limit:    outer.Limit,
+			HasLimit: outer.HasLimit,
+		}, true
+	}
+	if inner.Limit <= outer.Offset {
+		return &LogicalEmpty{Columns: cloneColumns(inner.Schema())}, true
+	}
+	rem := inner.Limit - outer.Offset
+	newLim := rem
+	if outer.HasLimit && outer.Limit < rem {
+		newLim = outer.Limit
+	}
+	if newLim <= 0 {
+		return &LogicalEmpty{Columns: cloneColumns(inner.Schema())}, true
+	}
+	return &LogicalLimit{
+		Input:    inner.Input,
+		Offset:   newOff,
+		Limit:    newLim,
+		HasLimit: true,
+	}, true
+}
+
+func propagateEmpty(node LogicalNode) LogicalNode {
+	if node == nil {
+		return nil
+	}
+	switch n := node.(type) {
+	case *LogicalFilter:
+		in := propagateEmpty(n.Input)
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}
+		}
+		cp := *n
+		cp.Input = in
+		return &cp
+	case *LogicalProject:
+		in := propagateEmpty(n.Input)
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Columns)}
+		}
+		cp := *n
+		cp.Input = in
+		return &cp
+	case *LogicalSort:
+		in := propagateEmpty(n.Input)
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}
+		}
+		cp := *n
+		cp.Input = in
+		return &cp
+	case *LogicalLimit:
+		in := propagateEmpty(n.Input)
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}
+		}
+		if n.HasLimit && n.Limit == 0 && n.StartExpr == nil && n.EndExpr == nil {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}
+		}
+		cp := *n
+		cp.Input = in
+		return &cp
+	default:
+		return n
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Access path selection, range bound narrowing, Sort elimination & TopN fusion
+// ---------------------------------------------------------------------------
+
+type predComparison struct {
+	conjIdx    int
+	colIdx     int
+	op         valcmp.CompareOp
+	rhs        prql.Expr
+	rhsVal     record.Value
+	hasVal     bool
+	isParam    bool
+	subsumable bool
+	groupParts int
+	enumID     int
+}
+
+type colBoundState struct {
+	colIdx        int
+	colName       string
+	recType       record.Type
+	nullable      bool
+	lower         BoundEndpoint
+	upper         BoundEndpoint
+	subsumedConjs []int
+	appliedParts  map[int]int
+	requiredParts map[int]int
+	isExact       bool
+	empty         bool
+}
+
+type colMeta struct {
+	name     string
+	typ      prql.Type
+	nullable bool
+	enumID   int
+}
+
+func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
+	if node == nil {
+		return nil, nil
+	}
+	switch n := node.(type) {
+	case *LogicalEmpty:
+		return &PhysicalEmpty{Columns: cloneColumns(n.Columns)}, nil
+	case *LogicalScan:
+		return planTableAccess(n, nil, nil, opts)
+	case *LogicalVirtualScan:
+		return &PhysicalVirtualScan{
+			VirtualTable:  n.VirtualTable,
+			Alias:         n.Alias,
+			Columns:       cloneColumns(n.Columns),
+			ProjectedCols: slices.Clone(n.ProjectedCols),
+		}, nil
+	case *LogicalValues:
+		return &PhysicalValues{
+			Columns:       cloneColumns(n.Columns),
+			Rows:          n.Rows,
+			ProjectedCols: slices.Clone(n.ProjectedCols),
+		}, nil
+	case *LogicalFilter:
+		return planFilterStack(n, nil, opts)
+	case *LogicalSort:
+		return planSortStack(n, opts)
+	case *LogicalProject:
+		in, err := toPhysical(n.Input, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*PhysicalEmpty); ok {
+			return &PhysicalEmpty{Columns: cloneColumns(n.Columns)}, nil
+		}
+		return &PhysicalProject{
+			Input:   in,
+			Columns: cloneColumns(n.Columns),
+			Exprs:   slices.Clone(n.Exprs),
+			Names:   slices.Clone(n.Names),
+		}, nil
+	case *LogicalLimit:
+		return planLimitNode(n, opts)
+	default:
+		return nil, fmt.Errorf("%w: unexpected logical node %T", ErrInvalidPlan, node)
+	}
+}
+
+func planLimitNode(n *LogicalLimit, opts OptimizeOptions) (PhysicalNode, error) {
+	if n.HasLimit && n.Limit == 0 && n.StartExpr == nil && n.EndExpr == nil {
+		return &PhysicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+	}
+	if sortNode, ok := n.Input.(*LogicalSort); ok {
+		in, err := planSortStack(sortNode, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := in.(*PhysicalEmpty); ok {
+			return &PhysicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+		}
+		if physSort, ok := in.(*PhysicalSort); ok &&
+			n.HasLimit && n.Limit > 0 && n.StartExpr == nil && n.EndExpr == nil &&
+			n.Offset <= math.MaxInt64-n.Limit {
+			return &PhysicalTopN{
+				Input:   physSort.Input,
+				OrderBy: physSort.OrderBy,
+				Offset:  n.Offset,
+				Limit:   n.Limit,
+			}, nil
+		}
+		return &PhysicalLimit{
+			Input:     in,
+			Offset:    n.Offset,
+			Limit:     n.Limit,
+			HasLimit:  n.HasLimit,
+			StartExpr: n.StartExpr,
+			EndExpr:   n.EndExpr,
+		}, nil
+	}
+	in, err := toPhysical(n.Input, opts)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := in.(*PhysicalEmpty); ok {
+		return &PhysicalEmpty{Columns: cloneColumns(n.Schema())}, nil
+	}
+	return &PhysicalLimit{
+		Input:     in,
+		Offset:    n.Offset,
+		Limit:     n.Limit,
+		HasLimit:  n.HasLimit,
+		StartExpr: n.StartExpr,
+		EndExpr:   n.EndExpr,
+	}, nil
+}
+
+func planSortStack(s *LogicalSort, opts OptimizeOptions) (PhysicalNode, error) {
+	// Check if input is Filter->Scan or Scan, or Project->(Filter->)Scan.
+	switch in := s.Input.(type) {
+	case *LogicalScan:
+		return planTableAccess(in, nil, s.OrderBy, opts)
+	case *LogicalFilter:
+		if scan, ok := in.Input.(*LogicalScan); ok {
+			return planTableAccess(scan, in, s.OrderBy, opts)
+		}
+	case *LogicalProject:
+		// Check if sort keys map cleanly to columns below Project so index/PK scan can eliminate Sort.
+		mappedOrder, ok := mapSortThroughProject(s.OrderBy, in)
+		if ok {
+			switch sub := in.Input.(type) {
+			case *LogicalScan:
+				phys, err := planTableAccess(sub, nil, mappedOrder, opts)
+				if err != nil {
+					return nil, err
+				}
+				return wrapProjectIfSortEliminated(phys, in, s.OrderBy)
+			case *LogicalFilter:
+				if scan, ok := sub.Input.(*LogicalScan); ok {
+					phys, err := planTableAccess(scan, sub, mappedOrder, opts)
+					if err != nil {
+						return nil, err
+					}
+					return wrapProjectIfSortEliminated(phys, in, s.OrderBy)
+				}
+			}
+		}
+	}
+
+	in, err := toPhysical(s.Input, opts)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := in.(*PhysicalEmpty); ok {
+		return &PhysicalEmpty{Columns: cloneColumns(s.Schema())}, nil
+	}
+	return &PhysicalSort{
+		Input:   in,
+		OrderBy: slices.Clone(s.OrderBy),
+	}, nil
+}
+
+func wrapProjectIfSortEliminated(
+	phys PhysicalNode,
+	proj *LogicalProject,
+	origOrder []prql.SortField,
+) (PhysicalNode, error) {
+	if _, ok := phys.(*PhysicalEmpty); ok {
+		return &PhysicalEmpty{Columns: cloneColumns(proj.Columns)}, nil
+	}
+	if sortNode, hasSort := phys.(*PhysicalSort); hasSort {
+		// Sort was not eliminated; place Sort above Project using original OrderBy.
+		return &PhysicalSort{
+			Input: &PhysicalProject{
+				Input:   sortNode.Input,
+				Columns: cloneColumns(proj.Columns),
+				Exprs:   slices.Clone(proj.Exprs),
+				Names:   slices.Clone(proj.Names),
+			},
+			OrderBy: slices.Clone(origOrder),
+		}, nil
+	}
+	return &PhysicalProject{
+		Input:   phys,
+		Columns: cloneColumns(proj.Columns),
+		Exprs:   slices.Clone(proj.Exprs),
+		Names:   slices.Clone(proj.Names),
+	}, nil
+}
+
+func mapSortThroughProject(fields []prql.SortField, proj *LogicalProject) ([]prql.SortField, bool) {
+	out := make([]prql.SortField, len(fields))
+	for i, f := range fields {
+		rewritten, ok := rewriteExprThroughProject(f.Expr, proj.Exprs)
+		if !ok {
+			return nil, false
+		}
+		out[i] = prql.SortField{Expr: rewritten, Desc: f.Desc}
+	}
+	return out, true
+}
+
+func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, opts OptimizeOptions) (PhysicalNode, error) {
+	switch in := f.Input.(type) {
+	case *LogicalScan:
+		return planTableAccess(in, f, orderBy, opts)
+	case *LogicalVirtualScan, *LogicalValues:
+		metas := metasFromColumns(in.Schema(), in)
+		conjuncts := splitConjuncts(f.Predicate)
+		_, emptyIdx := buildColumnBounds(conjuncts, metas, opts.Folder)
+		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
+			return &PhysicalEmpty{Columns: cloneColumns(f.Schema())}, nil
+		}
+		physIn, err := toPhysical(in, opts)
+		if err != nil {
+			return nil, err
+		}
+		return &PhysicalFilter{
+			Input:     physIn,
+			Predicate: f.Predicate,
+		}, nil
+	default:
+		physIn, err := toPhysical(in, opts)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := physIn.(*PhysicalEmpty); ok {
+			return &PhysicalEmpty{Columns: cloneColumns(f.Schema())}, nil
+		}
+		return &PhysicalFilter{
+			Input:     physIn,
+			Predicate: f.Predicate,
+		}, nil
+	}
+}
+
+func metasFromColumns(cols []prql.Column, node LogicalNode) []colMeta {
+	metas := make([]colMeta, len(cols))
+	tblScan, isTbl := node.(*LogicalScan)
+	for i, c := range cols {
+		nullable := true
+		if isTbl && tblScan.Table != nil && i < len(tblScan.Table.Columns) {
+			nullable = tblScan.Table.Columns[i].Nullable
+		}
+		metas[i] = colMeta{
+			name:     c.Name,
+			typ:      c.Type,
+			nullable: nullable,
+			enumID:   c.EnumID,
+		}
+	}
+	return metas
+}
+
+func planTableAccess(
+	scan *LogicalScan,
+	filter *LogicalFilter,
+	orderBy []prql.SortField,
+	opts OptimizeOptions,
+) (PhysicalNode, error) {
+	tbl := scan.Table
+	metas := metasFromColumns(scan.Columns, scan)
+
+	var conjuncts []prql.Expr
+	if filter != nil {
+		conjuncts = splitConjuncts(filter.Predicate)
+	}
+
+	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, opts.Folder)
+	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
+		return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
+	}
+
+	// Score candidate access paths:
+	// 1. Clustered table scan (possibly bounded on PK, possibly reversed for Sort).
+	type candidate struct {
+		score         int
+		isTable       bool
+		index         *catalog.IndexDef
+		pkRange       *ColumnRange
+		keyBounds     []ColumnRange
+		subsumedConjs map[int]bool
+		reverse       bool
+		sortMatches   bool
+		tieName       string
+	}
+
+	var candidates []candidate
+
+	// Evaluate clustered table scan candidate.
+	pkCand := candidate{
+		isTable:       true,
+		subsumedConjs: make(map[int]bool),
+		tieName:       "",
+	}
+	if tbl.ClusteredPK && len(tbl.PKColumns) == 1 {
+		_, pkIdx, ok := tbl.Column(tbl.PKColumns[0])
+		if ok {
+			if bs, hasBound := boundsByCol[pkIdx]; hasBound && (bs.lower.IsSet || bs.upper.IsSet) {
+				cr := bs.toColumnRange()
+				pkCand.pkRange = &cr
+				for _, ci := range bs.resolvedSubsumedConjs() {
+					pkCand.subsumedConjs[ci] = true
+				}
+				pkCand.score = scoreRangeCand(true, true, &cr)
+			}
+			if len(orderBy) > 0 {
+				if rev, matched := matchClusteredPKSort(orderBy, pkIdx); matched {
+					pkCand.sortMatches = true
+					pkCand.reverse = rev
+					pkCand.score += 10
+					if pkCand.score == 10 {
+						// Unbounded clustered PK scan beats unbounded secondary index sort elimination.
+						pkCand.score = 50
+					}
+				}
+			}
+		}
+	}
+	candidates = append(candidates, pkCand)
+
+	// Evaluate every non-expression IndexDef candidate.
+	for i := range tbl.Indexes {
+		idxDef := &tbl.Indexes[i]
+		keyColIdxs, ok := resolveSimpleIndexKeys(tbl, idxDef)
+		if !ok || len(keyColIdxs) == 0 {
+			continue
+		}
+
+		var keyBounds []ColumnRange
+		subsumed := make(map[int]bool)
+		allStaticExact := len(keyColIdxs) > 0
+		staticExactCols := 0
+		paramExactCols := 0
+		hasRange := false
+		exactPrefixLen := 0
+
+		for _, colIdx := range keyColIdxs {
+			bs, hasBound := boundsByCol[colIdx]
+			if !hasBound || (!bs.lower.IsSet && !bs.upper.IsSet) {
+				allStaticExact = false
+				break
+			}
+			cr := bs.toColumnRange()
+			keyBounds = append(keyBounds, cr)
+			for _, ci := range bs.resolvedSubsumedConjs() {
+				subsumed[ci] = true
+			}
+			isCompleteExact := cr.IsExact && cr.Lower.IsSet && cr.Upper.IsSet
+			if isCompleteExact && cr.Lower.Expr == nil && cr.Upper.Expr == nil {
+				exactPrefixLen++
+				staticExactCols++
+			} else if isCompleteExact && cr.Lower.Expr != nil && cr.Upper.Expr != nil {
+				exactPrefixLen++
+				paramExactCols++
+				allStaticExact = false
+			} else {
+				allStaticExact = false
+				hasRange = true
+				break
+			}
+		}
+
+		cand := candidate{
+			isTable:       false,
+			index:         idxDef,
+			keyBounds:     keyBounds,
+			subsumedConjs: subsumed,
+			tieName:       idxDef.Name,
+		}
+		if len(keyBounds) > 0 {
+			allParamExact := idxDef.Unique && paramExactCols == len(keyColIdxs) && len(keyBounds) == len(keyColIdxs)
+			cand.score = scoreIndexCand(
+				idxDef.Unique && allStaticExact && len(keyBounds) == len(keyColIdxs),
+				allParamExact,
+				idxDef.Unique, staticExactCols, paramExactCols, hasRange, keyBounds,
+			)
+		}
+		if len(orderBy) > 0 {
+			if rev, matched := matchIndexSort(orderBy, keyColIdxs, exactPrefixLen, boundsByCol, metas); matched {
+				cand.sortMatches = true
+				cand.reverse = rev
+				cand.score += 10
+				if cand.score == 10 {
+					// Unbounded index scan solely for Sort elimination.
+					cand.score = 40
+				}
+			}
+		}
+		if cand.score > 0 {
+			candidates = append(candidates, cand)
+		}
+	}
+
+	best := candidates[0]
+	for _, c := range candidates[1:] {
+		if c.score > best.score || (c.score == best.score && c.tieName < best.tieName) {
+			best = c
+		}
+	}
+
+	var root PhysicalNode
+	if best.isTable {
+		root = &PhysicalTableScan{
+			Table:         tbl,
+			Alias:         scan.Alias,
+			Columns:       cloneColumns(scan.Columns),
+			ProjectedCols: slices.Clone(scan.ProjectedCols),
+			RowKeyRange:   best.pkRange,
+			Reverse:       best.reverse,
+		}
+	} else {
+		root = &PhysicalIndexScan{
+			Table:         tbl,
+			Index:         best.index,
+			Alias:         scan.Alias,
+			Columns:       cloneColumns(scan.Columns),
+			ProjectedCols: slices.Clone(scan.ProjectedCols),
+			KeyBounds:     best.keyBounds,
+			Reverse:       best.reverse,
+		}
+	}
+
+	// Retain residual predicates not completely subsumed by the chosen scan bounds.
+	var residual []prql.Expr
+	for i, conj := range conjuncts {
+		if !best.subsumedConjs[i] {
+			residual = append(residual, conj)
+		}
+	}
+	if len(residual) > 0 {
+		root = &PhysicalFilter{
+			Input:     root,
+			Predicate: joinConjuncts(residual),
+		}
+	}
+	if len(orderBy) > 0 && !best.sortMatches {
+		root = &PhysicalSort{
+			Input:   root,
+			OrderBy: slices.Clone(orderBy),
+		}
+	}
+	return root, nil
+}
+
+func scoreRangeCand(isClusteredPK, isPK bool, cr *ColumnRange) int {
+	if cr == nil {
+		return 0
+	}
+	isStatic := cr.Lower.Expr == nil && cr.Upper.Expr == nil
+	if cr.IsExact && cr.Lower.IsSet && cr.Upper.IsSet {
+		if isClusteredPK && isStatic {
+			return 1000
+		}
+		if isClusteredPK && cr.Lower.Expr != nil && cr.Upper.Expr != nil {
+			return 800
+		}
+		if isPK && cr.Lower.Expr != nil && cr.Upper.Expr != nil {
+			return 400
+		}
+	}
+	bothBounded := cr.Lower.IsSet && cr.Upper.IsSet
+	base := 150
+	if isClusteredPK {
+		base = 200
+	}
+	if !isStatic {
+		base = 100
+		if isClusteredPK {
+			base = 120
+		}
+	}
+	if bothBounded {
+		base += 50
+	}
+	return base
+}
+
+func scoreIndexCand(
+	fullUniqueStaticExact, fullUniqueParamExact, isUnique bool,
+	staticExact, paramExact int,
+	hasRange bool,
+	bounds []ColumnRange,
+) int {
+	if fullUniqueStaticExact {
+		return 900
+	}
+	if fullUniqueParamExact {
+		return 700
+	}
+	if staticExact > 0 {
+		score := 500 + 100*staticExact + 50*paramExact
+		if hasRange {
+			score += 25
+		}
+		if isUnique {
+			score += 5
+		}
+		return score
+	}
+	if paramExact > 0 {
+		score := 300 + 50*paramExact
+		if hasRange {
+			score += 25
+		}
+		if isUnique {
+			score += 5
+		}
+		return score
+	}
+	if len(bounds) == 1 {
+		b := bounds[0]
+		isStatic := b.Lower.Expr == nil && b.Upper.Expr == nil
+		score := 150
+		if !isStatic {
+			score = 100
+		}
+		if b.Lower.IsSet && b.Upper.IsSet {
+			score += 50
+		}
+		if isUnique {
+			score += 5
+		}
+		return score
+	}
+	return 0
+}
+
+func resolveSimpleIndexKeys(tbl *catalog.TableDef, idx *catalog.IndexDef) ([]int, bool) {
+	out := make([]int, len(idx.Keys))
+	for i, k := range idx.Keys {
+		if k.Expr != nil || k.ExprText != "" || len(k.Segments) > 1 {
+			return nil, false
+		}
+		name := k.ColumnName
+		if len(k.Segments) == 1 {
+			name = k.Segments[0]
+		}
+		_, colIdx, ok := tbl.Column(name)
+		if !ok {
+			return nil, false
+		}
+		out[i] = colIdx
+	}
+	return out, true
+}
+
+func matchClusteredPKSort(orderBy []prql.SortField, pkIdx int) (reverse, matched bool) {
+	if len(orderBy) != 1 {
+		return false, false
+	}
+	ref, ok := orderBy[0].Expr.(*prql.ColumnRef)
+	if !ok || len(ref.Path) > 0 || ref.Index != pkIdx {
+		return false, false
+	}
+	return orderBy[0].Desc, true
+}
+
+func matchIndexSort(
+	orderBy []prql.SortField,
+	keyColIdxs []int,
+	exactPrefixLen int,
+	boundsByCol map[int]*colBoundState,
+	metas []colMeta,
+) (reverse, matched bool) {
+	if len(orderBy) == 0 {
+		return false, false
+	}
+	exactSet := make(map[int]bool, exactPrefixLen)
+	for i := 0; i < exactPrefixLen && i < len(keyColIdxs); i++ {
+		exactSet[keyColIdxs[i]] = true
+	}
+
+	// Collect non-exact sort keys in order; skip leading exact-bound keys.
+	var dirSet bool
+	var wantDesc bool
+	nextKeyPos := exactPrefixLen
+	for _, sf := range orderBy {
+		ref, ok := sf.Expr.(*prql.ColumnRef)
+		if !ok || len(ref.Path) > 0 {
+			return false, false
+		}
+		if exactSet[ref.Index] {
+			continue
+		}
+		if nextKeyPos >= len(keyColIdxs) || keyColIdxs[nextKeyPos] != ref.Index {
+			return false, false
+		}
+		if !dirSet {
+			dirSet = true
+			wantDesc = sf.Desc
+		} else if sf.Desc != wantDesc {
+			return false, false
+		}
+		if wantDesc && metas[ref.Index].nullable {
+			// Reverse index scan places NULLs first if index is NullsFirst=false,
+			// so only eliminate DESC sort on nullable columns if bounded non-null.
+			bs := boundsByCol[ref.Index]
+			if bs == nil || (!bs.lower.IsSet && !bs.upper.IsSet) {
+				return false, false
+			}
+		}
+		nextKeyPos++
+	}
+	return wantDesc, true
+}
+
+func buildColumnBounds(
+	conjuncts []prql.Expr,
+	metas []colMeta,
+	folder ConstantFolder,
+) (map[int]*colBoundState, int) {
+	bounds := make(map[int]*colBoundState)
+	for ci, conj := range conjuncts {
+		atoms := extractComparisons(ci, conj, metas, folder)
+		for _, atom := range atoms {
+			if atom.colIdx < 0 || atom.colIdx >= len(metas) {
+				continue
+			}
+			recType, ok := prqlTypeToRecordType(metas[atom.colIdx].typ)
+			if !ok || !recType.KeyOrderable() {
+				continue
+			}
+			bs := bounds[atom.colIdx]
+			if bs == nil {
+				bs = &colBoundState{
+					colIdx:        atom.colIdx,
+					colName:       metas[atom.colIdx].name,
+					recType:       recType,
+					nullable:      metas[atom.colIdx].nullable,
+					appliedParts:  make(map[int]int),
+					requiredParts: make(map[int]int),
+				}
+				bounds[atom.colIdx] = bs
+			}
+			if atom.conjIdx >= 0 && atom.groupParts > 0 {
+				bs.requiredParts[atom.conjIdx] = atom.groupParts
+			}
+			applyComparisonToBound(bs, atom)
+			if bs.empty {
+				return nil, ci
+			}
+		}
+	}
+	return bounds, -1
+}
+
+func extractComparisons(conjIdx int, e prql.Expr, metas []colMeta, folder ConstantFolder) []predComparison {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *prql.Binary:
+		op, isCmp := tokenToCompareOp(ex.Op)
+		if !isCmp {
+			return nil
+		}
+		return makeComparisonPair(conjIdx, op, ex.Left, ex.Right, metas, folder, 1)
+	case *prql.Call:
+		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+			if op, isCmp := tokenToCompareOp(tok); isCmp {
+				return makeComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, metas, folder, 1)
+			}
+		}
+		if ex.Func == "std.in" && len(ex.Args) == 2 {
+			if rng, ok := ex.Args[0].Value.(*prql.Range); ok {
+				if ref, ok := ex.Args[1].Value.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+					var parts []predComparison
+					reqParts := 0
+					if rng.Start != nil {
+						reqParts++
+						parts = append(
+							parts,
+							makeComparisonPair(conjIdx, valcmp.OpGte, ref, rng.Start, metas, folder, 0)...)
+					}
+					if rng.End != nil {
+						reqParts++
+						parts = append(
+							parts,
+							makeComparisonPair(conjIdx, valcmp.OpLte, ref, rng.End, metas, folder, 0)...)
+					}
+					allStatic := reqParts > 0 && len(parts) == reqParts
+					for _, p := range parts {
+						if p.isParam || !p.hasVal {
+							allStatic = false
+							break
+						}
+					}
+					for i := range parts {
+						parts[i].groupParts = reqParts
+						parts[i].subsumable = allStatic
+					}
+					return parts
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func makeComparisonPair(
+	conjIdx int,
+	op valcmp.CompareOp,
+	left, right prql.Expr,
+	metas []colMeta,
+	folder ConstantFolder,
+	groupParts int,
+) []predComparison {
+	if ref, ok := left.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+		if cmp, ok := buildSingleComparison(conjIdx, ref.Index, op, right, metas, folder, groupParts); ok {
+			return []predComparison{cmp}
+		}
+	}
+	if ref, ok := right.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+		if cmp, ok := buildSingleComparison(
+			conjIdx,
+			ref.Index,
+			flipCompareOp(op),
+			left,
+			metas,
+			folder,
+			groupParts,
+		); ok {
+			return []predComparison{cmp}
+		}
+	}
+	return nil
+}
+
+func buildSingleComparison(
+	conjIdx, colIdx int,
+	op valcmp.CompareOp,
+	rhs prql.Expr,
+	metas []colMeta,
+	folder ConstantFolder,
+	groupParts int,
+) (predComparison, bool) {
+	if colIdx < 0 || colIdx >= len(metas) {
+		return predComparison{}, false
+	}
+	if _, isParam := rhs.(*prql.Param); isParam {
+		return predComparison{
+			conjIdx:    conjIdx,
+			colIdx:     colIdx,
+			op:         op,
+			rhs:        rhs,
+			isParam:    true,
+			subsumable: false,
+			groupParts: groupParts,
+			enumID:     metas[colIdx].enumID,
+		}, true
+	}
+	if val, ok, err := exprToRecordValue(rhs, folder); err == nil && ok {
+		return predComparison{
+			conjIdx:    conjIdx,
+			colIdx:     colIdx,
+			op:         op,
+			rhs:        rhs,
+			rhsVal:     val,
+			hasVal:     true,
+			subsumable: true,
+			groupParts: groupParts,
+			enumID:     metas[colIdx].enumID,
+		}, true
+	}
+	return predComparison{}, false
+}
+
+func tokenToCompareOp(tok token.Type) (valcmp.CompareOp, bool) {
+	switch tok {
+	case token.TokenEq:
+		return valcmp.OpEq, true
+	case token.TokenNeq:
+		return valcmp.OpNeq, true
+	case token.TokenLt:
+		return valcmp.OpLt, true
+	case token.TokenLte:
+		return valcmp.OpLte, true
+	case token.TokenGt:
+		return valcmp.OpGt, true
+	case token.TokenGte:
+		return valcmp.OpGte, true
+	default:
+		return 0, false
+	}
+}
+
+func flipCompareOp(op valcmp.CompareOp) valcmp.CompareOp {
+	switch op {
+	case valcmp.OpLt:
+		return valcmp.OpGt
+	case valcmp.OpLte:
+		return valcmp.OpGte
+	case valcmp.OpGt:
+		return valcmp.OpLt
+	case valcmp.OpGte:
+		return valcmp.OpLte
+	default:
+		return op
+	}
+}
+
+func applyComparisonToBound(bs *colBoundState, cmp predComparison) {
+	if cmp.op == valcmp.OpNeq {
+		if cmp.hasVal && cmp.rhsVal.IsNull() {
+			bs.empty = true
+		}
+		return
+	}
+	if cmp.isParam {
+		applyParamBound(bs, cmp)
+		return
+	}
+	if !cmp.hasVal {
+		return
+	}
+	if cmp.rhsVal.IsNull() {
+		// Any SQL comparison (=, <, <=, >, >=) against NULL yields UNKNOWN -> empty filter.
+		bs.empty = true
+		return
+	}
+
+	if bs.recType == record.TypeInt {
+		nb, err := valcmp.NarrowNumericBound(cmp.op, cmp.rhsVal)
+		if err != nil {
+			return
+		}
+		switch nb.Kind {
+		case valcmp.BoundEmpty:
+			bs.empty = true
+		case valcmp.BoundAll:
+			return
+		case valcmp.BoundExact:
+			v := record.IntValue(*nb.Lower)
+			okL := tightenStaticBound(bs, true, v, true, cmp.conjIdx, cmp.subsumable)
+			okU := tightenStaticBound(bs, false, v, true, cmp.conjIdx, false)
+			if cmp.subsumable && (okL || okU) && cmp.conjIdx >= 0 {
+				bs.appliedParts[cmp.conjIdx]++
+			}
+		case valcmp.BoundRange:
+			applied := false
+			if nb.Lower != nil {
+				if tightenStaticBound(
+					bs,
+					true,
+					record.IntValue(*nb.Lower),
+					nb.LowerInclusive,
+					cmp.conjIdx,
+					cmp.subsumable,
+				) {
+					applied = true
+				}
+			}
+			if nb.Upper != nil {
+				if tightenStaticBound(
+					bs,
+					false,
+					record.IntValue(*nb.Upper),
+					nb.UpperInclusive,
+					cmp.conjIdx,
+					cmp.subsumable,
+				) {
+					applied = true
+				}
+			}
+			if cmp.subsumable && applied && cmp.conjIdx >= 0 {
+				bs.appliedParts[cmp.conjIdx]++
+			}
+		}
+		checkStaticBoundConsistency(bs)
+		return
+	}
+
+	val := cmp.rhsVal
+	if bs.recType == record.TypeFloat && val.Type() == record.TypeInt {
+		i := val.Int64()
+		f := float64(i)
+		if f >= -0x1p63 && f < 0x1p63 && int64(f) == i {
+			val = record.FloatValue(f)
+		} else if cmp.op == valcmp.OpEq {
+			bs.empty = true
+			return
+		} else {
+			// Outside exact float64 integers: do not risk rounding drift.
+			return
+		}
+	}
+	if val.Type() != bs.recType {
+		return
+	}
+
+	switch cmp.op {
+	case valcmp.OpEq:
+		okL := tightenStaticBound(bs, true, val, true, cmp.conjIdx, cmp.subsumable)
+		okU := tightenStaticBound(bs, false, val, true, cmp.conjIdx, false)
+		if cmp.subsumable && (okL || okU) && cmp.conjIdx >= 0 {
+			bs.appliedParts[cmp.conjIdx]++
+		}
+	case valcmp.OpGt, valcmp.OpGte:
+		if tightenStaticBound(bs, true, val, cmp.op == valcmp.OpGte, cmp.conjIdx, cmp.subsumable) && cmp.subsumable &&
+			cmp.conjIdx >= 0 {
+			bs.appliedParts[cmp.conjIdx]++
+		}
+	case valcmp.OpLt, valcmp.OpLte:
+		if tightenStaticBound(bs, false, val, cmp.op == valcmp.OpLte, cmp.conjIdx, cmp.subsumable) && cmp.subsumable &&
+			cmp.conjIdx >= 0 {
+			bs.appliedParts[cmp.conjIdx]++
+		}
+	}
+	checkStaticBoundConsistency(bs)
+}
+
+func applyParamBound(bs *colBoundState, cmp predComparison) {
+	// Parameterized bounds always retain their residual predicate so Rebind/runtime
+	// handles NULL params and float narrowing accurately.
+	switch cmp.op {
+	case valcmp.OpEq:
+		if !bs.lower.IsSet && !bs.upper.IsSet {
+			bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+			bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+			bs.isExact = true
+		} else {
+			if !bs.lower.IsSet {
+				bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+			}
+			if !bs.upper.IsSet {
+				bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+			}
+			bs.isExact = false
+		}
+	case valcmp.OpGt, valcmp.OpGte:
+		if !bs.lower.IsSet {
+			bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: cmp.op == valcmp.OpGte, IsSet: true}
+			bs.isExact = false
+		}
+	case valcmp.OpLt, valcmp.OpLte:
+		if !bs.upper.IsSet {
+			bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: cmp.op == valcmp.OpLte, IsSet: true}
+			bs.isExact = false
+		}
+	}
+}
+
+func tightenStaticBound(
+	bs *colBoundState,
+	isLower bool,
+	val record.Value,
+	incl bool,
+	conjIdx int,
+	recordSubsumed bool,
+) bool {
+	ep := &bs.upper
+	if isLower {
+		ep = &bs.lower
+	}
+	if !ep.IsSet || ep.Expr != nil {
+		*ep = BoundEndpoint{Value: val, Inclusive: incl, IsSet: true}
+		bs.isExact = false
+		if recordSubsumed && conjIdx >= 0 {
+			bs.subsumedConjs = append(bs.subsumedConjs, conjIdx)
+		}
+		return true
+	}
+	c, err := valcmp.CompareOrder(val, ep.Value, valcmp.OrderOptions{})
+	if err != nil {
+		return false
+	}
+	if recordSubsumed && conjIdx >= 0 {
+		bs.subsumedConjs = append(bs.subsumedConjs, conjIdx)
+	}
+	tighter := (isLower && c > 0) || (!isLower && c < 0) || (c == 0 && !incl && ep.Inclusive)
+	if tighter {
+		*ep = BoundEndpoint{Value: val, Inclusive: incl, IsSet: true}
+		bs.isExact = false
+	}
+	return true
+}
+
+func (bs *colBoundState) resolvedSubsumedConjs() []int {
+	if len(bs.subsumedConjs) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(bs.subsumedConjs))
+	for _, ci := range bs.subsumedConjs {
+		req := bs.requiredParts[ci]
+		if req > 0 && bs.appliedParts[ci] < req {
+			continue
+		}
+		out = append(out, ci)
+	}
+	return out
+}
+
+func checkStaticBoundConsistency(bs *colBoundState) {
+	if !bs.lower.IsSet || !bs.upper.IsSet || bs.lower.Expr != nil || bs.upper.Expr != nil {
+		bs.isExact = false
+		return
+	}
+	c, err := valcmp.CompareOrder(bs.lower.Value, bs.upper.Value, valcmp.OrderOptions{})
+	if err != nil {
+		return
+	}
+	if c > 0 || (c == 0 && (!bs.lower.Inclusive || !bs.upper.Inclusive)) {
+		bs.empty = true
+		return
+	}
+	if c == 0 && bs.lower.Inclusive && bs.upper.Inclusive {
+		bs.isExact = true
+	}
+}
+
+func (bs *colBoundState) toColumnRange() ColumnRange {
+	return ColumnRange{
+		ColumnName: bs.colName,
+		ColumnIdx:  bs.colIdx,
+		Type:       bs.recType,
+		Lower:      bs.lower,
+		Upper:      bs.upper,
+		IsExact:    bs.isExact,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Top-down Column Pruning (TOAST-skipping) & Index Reindexing
+// ---------------------------------------------------------------------------
+
+func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
+	if node == nil {
+		return nil, nil
+	}
+	switch n := node.(type) {
+	case *PhysicalEmpty:
+		return n, identityMap(len(n.Columns))
+
+	case *PhysicalTableScan:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalIndexScan:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalVirtualScan:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalValues:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		newRows := make([][]prql.Expr, len(n.Rows))
+		for ri, row := range n.Rows {
+			prunedRow := make([]prql.Expr, len(projOrdinals))
+			for ci, origOrd := range projOrdinals {
+				if int(origOrd) < len(row) {
+					prunedRow[ci] = row[origOrd]
+				}
+			}
+			newRows[ri] = prunedRow
+		}
+		cp := *n
+		cp.Columns = keptCols
+		cp.Rows = newRows
+		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalFilter:
+		inCols := len(n.Input.Schema())
+		childNeed := make([]bool, inCols)
+		copy(childNeed, needed)
+		collectExprColRefs(n.Predicate, childNeed)
+		newIn, childMap := pruneAndReindex(n.Input, childNeed)
+		return &PhysicalFilter{
+			Input:     newIn,
+			Predicate: remapExprCols(n.Predicate, childMap),
+		}, childMap
+
+	case *PhysicalSort:
+		inCols := len(n.Input.Schema())
+		childNeed := make([]bool, inCols)
+		copy(childNeed, needed)
+		for _, sf := range n.OrderBy {
+			collectExprColRefs(sf.Expr, childNeed)
+		}
+		newIn, childMap := pruneAndReindex(n.Input, childNeed)
+		newOrder := make([]prql.SortField, len(n.OrderBy))
+		for i, sf := range n.OrderBy {
+			newOrder[i] = prql.SortField{
+				Expr: remapExprCols(sf.Expr, childMap),
+				Desc: sf.Desc,
+			}
+		}
+		return &PhysicalSort{
+			Input:   newIn,
+			OrderBy: newOrder,
+		}, childMap
+
+	case *PhysicalTopN:
+		inCols := len(n.Input.Schema())
+		childNeed := make([]bool, inCols)
+		copy(childNeed, needed)
+		for _, sf := range n.OrderBy {
+			collectExprColRefs(sf.Expr, childNeed)
+		}
+		newIn, childMap := pruneAndReindex(n.Input, childNeed)
+		newOrder := make([]prql.SortField, len(n.OrderBy))
+		for i, sf := range n.OrderBy {
+			newOrder[i] = prql.SortField{
+				Expr: remapExprCols(sf.Expr, childMap),
+				Desc: sf.Desc,
+			}
+		}
+		return &PhysicalTopN{
+			Input:   newIn,
+			OrderBy: newOrder,
+			Offset:  n.Offset,
+			Limit:   n.Limit,
+		}, childMap
+
+	case *PhysicalLimit:
+		newIn, childMap := pruneAndReindex(n.Input, needed)
+		return &PhysicalLimit{
+			Input:     newIn,
+			Offset:    n.Offset,
+			Limit:     n.Limit,
+			HasLimit:  n.HasLimit,
+			StartExpr: n.StartExpr,
+			EndExpr:   n.EndExpr,
+		}, childMap
+
+	case *PhysicalProject:
+		inCols := len(n.Input.Schema())
+		childNeed := make([]bool, inCols)
+		for i, e := range n.Exprs {
+			if i < len(needed) && needed[i] {
+				collectExprColRefs(e, childNeed)
+			}
+		}
+		newIn, childMap := pruneAndReindex(n.Input, childNeed)
+
+		// Narrow Project outputs to only what upstream needed.
+		outMap := make([]int, len(n.Columns))
+		for i := range outMap {
+			outMap[i] = -1
+		}
+		var outCols []prql.Column
+		var outExprs []prql.Expr
+		var outNames []string
+		for i := range n.Columns {
+			if i < len(needed) && !needed[i] {
+				continue
+			}
+			outMap[i] = len(outCols)
+			outCols = append(outCols, cloneColumn(n.Columns[i]))
+			outExprs = append(outExprs, remapExprCols(n.Exprs[i], childMap))
+			if i < len(n.Names) {
+				outNames = append(outNames, n.Names[i])
+			} else {
+				outNames = append(outNames, n.Columns[i].Name)
+			}
+		}
+		proj := &PhysicalProject{
+			Input:   newIn,
+			Columns: outCols,
+			Exprs:   outExprs,
+			Names:   outNames,
+		}
+		if isIdentityProject(proj) {
+			return newIn, outMap
+		}
+		return proj, outMap
+
+	default:
+		return node, identityMap(len(node.Schema()))
+	}
+}
+
+func pruneScanCols(cols []prql.Column, origProj []uint16, needed []bool) ([]prql.Column, []uint16, []int) {
+	colMap := make([]int, len(cols))
+	for i := range colMap {
+		colMap[i] = -1
+	}
+	keptCols := make([]prql.Column, 0, len(cols))
+	projOrdinals := make([]uint16, 0, len(cols))
+	for i, c := range cols {
+		if i < len(needed) && !needed[i] {
+			continue
+		}
+		colMap[i] = len(keptCols)
+		keptCols = append(keptCols, cloneColumn(c))
+		if i < len(origProj) {
+			projOrdinals = append(projOrdinals, origProj[i])
+		} else {
+			projOrdinals = append(projOrdinals, uint16(i))
+		}
+	}
+	slices.Sort(projOrdinals)
+	return keptCols, projOrdinals, colMap
+}
+
+func identityMap(n int) []int {
+	m := make([]int, n)
+	for i := range n {
+		m[i] = i
+	}
+	return m
+}
+
+func isIdentityProject(p *PhysicalProject) bool {
+	inCols := p.Input.Schema()
+	if len(p.Exprs) != len(inCols) || len(p.Columns) != len(inCols) {
+		return false
+	}
+	for i, e := range p.Exprs {
+		ref, ok := e.(*prql.ColumnRef)
+		if !ok || len(ref.Path) > 0 || ref.Index != i {
+			return false
+		}
+		if !strings.EqualFold(p.Columns[i].Name, inCols[i].Name) {
+			return false
+		}
+	}
+	return true
+}

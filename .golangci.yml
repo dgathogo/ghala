@@ -194,6 +194,19 @@ linters:
           allow:
             - $gostd
             - ghala.dev/internal/record
+        plan-layering:
+          list-mode: strict
+          files:
+            - "**/internal/plan/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/page
+            - ghala.dev/internal/record
+            - ghala.dev/internal/valcmp
+            - ghala.dev/internal/catalog
+            - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/fts
         exec-layering:
           list-mode: strict
           files:

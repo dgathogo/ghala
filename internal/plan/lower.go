@@ -1,0 +1,327 @@
+package plan
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
+)
+
+const maxSubqueryDepth = 64
+
+func lowerPipeline(
+	p *prql.Pipeline,
+	opts OptimizeOptions,
+	visited map[*prql.Pipeline]bool,
+	depth int,
+) (LogicalNode, error) {
+	if p == nil {
+		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPlan)
+	}
+	if visited[p] {
+		return nil, fmt.Errorf("%w: recursive pipeline reference", ErrCyclicPlan)
+	}
+	if depth > maxSubqueryDepth {
+		return nil, fmt.Errorf("%w: subquery nesting exceeds %d", ErrCyclicPlan, maxSubqueryDepth)
+	}
+	visited[p] = true
+	defer delete(visited, p)
+
+	var node LogicalNode
+	var err error
+
+	switch {
+	case p.Relation != nil:
+		cols := cloneColumns(p.Relation.Columns)
+		projCols := make([]uint16, len(cols))
+		for i := range projCols {
+			projCols[i] = uint16(i)
+		}
+		node = &LogicalValues{
+			Columns:       cols,
+			Rows:          p.Relation.Rows,
+			ProjectedCols: projCols,
+		}
+	case p.Subquery != nil:
+		node, err = lowerPipeline(p.Subquery, opts, visited, depth+1)
+		if err != nil {
+			return nil, err
+		}
+	case p.Source != "":
+		node, err = lowerNamedSource(p.Source, p.SourceAlias, opts)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("%w: pipeline has no source", ErrInvalidPlan)
+	}
+
+	for _, t := range p.Transforms {
+		node, err = lowerTransform(node, t, opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return node, nil
+}
+
+func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, error) {
+	if vt, ok := catalog.LookupVirtualTable(source); ok {
+		cols := cloneColumns(vt.Columns)
+		projCols := make([]uint16, len(cols))
+		for i := range projCols {
+			projCols[i] = uint16(i)
+		}
+		return &LogicalVirtualScan{
+			VirtualTable:  vt,
+			Alias:         alias,
+			Columns:       cols,
+			ProjectedCols: projCols,
+		}, nil
+	}
+	if opts.Catalog == nil {
+		return nil, fmt.Errorf("%w: nil catalog for table %q", ErrInvalidPlan, source)
+	}
+	if tbl, ok := opts.Catalog.Table(source); ok {
+		cols, err := opts.Catalog.Schema(source)
+		if err != nil {
+			return nil, err
+		}
+		projCols := make([]uint16, len(cols))
+		for i := range projCols {
+			projCols[i] = uint16(i)
+		}
+		return &LogicalScan{
+			Table:         tbl,
+			Alias:         alias,
+			Columns:       cloneColumns(cols),
+			ProjectedCols: projCols,
+		}, nil
+	}
+	if _, isView := opts.Catalog.View(source); isView {
+		return nil, fmt.Errorf("%w: view %q expansion is not yet supported", ErrUnsupported, source)
+	}
+	return nil, fmt.Errorf("%w: %w (%s)", ErrNotFound, catalog.ErrNotFound, source)
+}
+
+func lowerTransform(input LogicalNode, tr prql.Transform, opts OptimizeOptions) (LogicalNode, error) {
+	switch t := tr.(type) {
+	case *prql.Filter:
+		return &LogicalFilter{
+			Input:     input,
+			Predicate: t.Predicate,
+		}, nil
+	case *prql.Select:
+		inCols := input.Schema()
+		outCols := make([]prql.Column, len(t.Fields))
+		for i, f := range t.Fields {
+			var segs []string
+			if i < len(t.Segments) {
+				segs = t.Segments[i]
+			}
+			var name string
+			if i < len(t.Names) {
+				name = t.Names[i]
+			}
+			outCols[i] = columnForExpr(f, name, segs, inCols)
+		}
+		return &LogicalProject{
+			Input:   input,
+			Columns: outCols,
+			Exprs:   slices.Clone(t.Fields),
+			Names:   slices.Clone(t.Names),
+		}, nil
+	case *prql.Derive:
+		return lowerDerive(input, t)
+	case *prql.Sort:
+		return &LogicalSort{
+			Input:   input,
+			OrderBy: slices.Clone(t.Fields),
+		}, nil
+	case *prql.Take:
+		return lowerTake(input, t, opts.Folder)
+	case *prql.Join, *prql.Aggregate, *prql.Group, *prql.SetOp, *prql.Window, *prql.SearchTransform:
+		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
+	default:
+		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)
+	}
+}
+
+func lowerDerive(input LogicalNode, d *prql.Derive) (LogicalNode, error) {
+	curNode := input
+	curCols := cloneColumns(curNode.Schema())
+	exprs, names, dirty := initProjectBatch(curCols)
+
+	for _, a := range d.Assignments {
+		if exprUsesDirtyOrRowRef(a.Value, dirty) {
+			curNode = &LogicalProject{
+				Input:   curNode,
+				Columns: curCols,
+				Exprs:   exprs,
+				Names:   names,
+			}
+			curCols = cloneColumns(curCols)
+			exprs, names, dirty = initProjectBatch(curCols)
+		}
+
+		segs := a.Segments
+		if len(segs) == 0 && a.Name != "" {
+			segs = []string{a.Name}
+		}
+		col := columnForExpr(a.Value, a.Name, segs, curCols)
+		idx := findColumnBySegments(curCols, segs)
+		if idx >= 0 {
+			exprs[idx] = a.Value
+			curCols[idx] = col
+			names[idx] = col.Name
+			dirty[idx] = true
+		} else {
+			exprs = append(exprs, a.Value)
+			curCols = append(curCols, col)
+			names = append(names, col.Name)
+			dirty = append(dirty, true)
+		}
+	}
+
+	return &LogicalProject{
+		Input:   curNode,
+		Columns: curCols,
+		Exprs:   exprs,
+		Names:   names,
+	}, nil
+}
+
+func initProjectBatch(cols []prql.Column) (exprs []prql.Expr, names []string, dirty []bool) {
+	exprs = make([]prql.Expr, len(cols))
+	names = make([]string, len(cols))
+	dirty = make([]bool, len(cols))
+	for i, c := range cols {
+		exprs[i] = &prql.ColumnRef{
+			Index:    i,
+			Name:     c.Name,
+			Segments: slices.Clone(c.Segments),
+			Type:     c.Type,
+			TypeName: c.TypeName,
+			EnumID:   c.EnumID,
+		}
+		names[i] = c.Name
+	}
+	return exprs, names, dirty
+}
+
+func exprUsesDirtyOrRowRef(e prql.Expr, dirty []bool) bool {
+	found := false
+	hasDirty := slices.Contains(dirty, true)
+	walkExpr(e, func(node prql.Expr) bool {
+		switch ex := node.(type) {
+		case *prql.ColumnRef:
+			if ex.Index >= 0 && ex.Index < len(dirty) && dirty[ex.Index] {
+				found = true
+				return false
+			}
+		case *prql.RowRef:
+			if hasDirty {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func findColumnBySegments(cols []prql.Column, segs []string) int {
+	if len(segs) == 0 {
+		return -1
+	}
+	for i, c := range cols {
+		cSegs := c.Segments
+		if len(cSegs) == 0 && c.Name != "" {
+			cSegs = []string{c.Name}
+		}
+		if len(cSegs) != len(segs) {
+			continue
+		}
+		match := true
+		for j := range segs {
+			if !strings.EqualFold(cSegs[j], segs[j]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func lowerTake(input LogicalNode, t *prql.Take, folder ConstantFolder) (LogicalNode, error) {
+	startVal, startConst, startNull, err := foldIntBound(t.Start, folder)
+	if err != nil {
+		return nil, err
+	}
+	endVal, endConst, endNull, err := foldIntBound(t.End, folder)
+	if err != nil {
+		return nil, err
+	}
+	if startNull || endNull {
+		return &LogicalEmpty{Columns: cloneColumns(input.Schema())}, nil
+	}
+
+	if (t.Start == nil || startConst) && (t.End == nil || endConst) {
+		if t.End != nil && endVal <= 0 {
+			return &LogicalEmpty{Columns: cloneColumns(input.Schema())}, nil
+		}
+		startOneBased := int64(1)
+		if t.Start != nil && startVal > 1 {
+			startOneBased = startVal
+		}
+		offset := startOneBased - 1
+		if t.End == nil {
+			return &LogicalLimit{
+				Input:    input,
+				Offset:   offset,
+				HasLimit: false,
+			}, nil
+		}
+		if endVal < startOneBased {
+			return &LogicalEmpty{Columns: cloneColumns(input.Schema())}, nil
+		}
+		diff := endVal - startOneBased
+		if diff == math.MaxInt64 {
+			return &LogicalLimit{
+				Input:    input,
+				Offset:   offset,
+				HasLimit: false,
+			}, nil
+		}
+		return &LogicalLimit{
+			Input:    input,
+			Offset:   offset,
+			Limit:    diff + 1,
+			HasLimit: true,
+		}, nil
+	}
+
+	var startExpr prql.Expr
+	var offset int64
+	if t.Start != nil {
+		if startConst {
+			if startVal > 1 {
+				offset = startVal - 1
+			}
+		} else {
+			startExpr = t.Start
+		}
+	}
+	return &LogicalLimit{
+		Input:     input,
+		Offset:    offset,
+		StartExpr: startExpr,
+		EndExpr:   t.End,
+	}, nil
+}

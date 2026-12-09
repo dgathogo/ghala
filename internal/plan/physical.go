@@ -1,0 +1,343 @@
+package plan
+
+import (
+	"fmt"
+	"strings"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/record"
+)
+
+// ConstantFolder evaluates pure deterministic scalar expressions at plan time.
+type ConstantFolder interface {
+	FoldConst(expr prql.Expr) (record.Value, bool, error)
+}
+
+// OptimizeOptions configures query planning and constant folding.
+type OptimizeOptions struct {
+	Catalog *catalog.Catalog
+	Folder  ConstantFolder
+}
+
+// PhysicalPlan is the optimized executable physical plan and output metadata.
+type PhysicalPlan struct {
+	Root      PhysicalNode
+	Schema    []prql.Column
+	IsExplain bool
+	IsAnalyze bool
+}
+
+// Explain formats the physical plan tree deterministically for inspection and EXPLAIN.
+func (p *PhysicalPlan) Explain() string {
+	if p == nil || p.Root == nil {
+		return "<nil>"
+	}
+	var b strings.Builder
+	writeExplainTree(&b, p.Root, 0)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// String returns Explain().
+func (p *PhysicalPlan) String() string {
+	return p.Explain()
+}
+
+// PhysicalNode is an operator node in the executable physical query plan.
+type PhysicalNode interface {
+	Schema() []prql.Column
+	Children() []PhysicalNode
+	Explain() string
+	physicalNode()
+}
+
+// BoundEndpoint describes one side (lower or upper) of a B+Tree scan range.
+// When Expr is non-nil, the bound is parameterized and evaluated on Rebind.
+type BoundEndpoint struct {
+	Value     record.Value
+	Expr      prql.Expr
+	Inclusive bool
+	IsSet     bool
+}
+
+// ColumnRange represents a narrowed [Lower, Upper] range on a single key column.
+type ColumnRange struct {
+	ColumnName string
+	ColumnIdx  int
+	Type       record.Type
+	Lower      BoundEndpoint
+	Upper      BoundEndpoint
+	IsExact    bool
+}
+
+// PhysicalTableScan scans a clustered table B+Tree with optional RowKey bounds and column pruning.
+type PhysicalTableScan struct {
+	Table         *catalog.TableDef
+	Alias         string
+	Columns       []prql.Column
+	ProjectedCols []uint16
+	RowKeyRange   *ColumnRange
+	Reverse       bool
+}
+
+func (n *PhysicalTableScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalTableScan) Children() []PhysicalNode { return nil }
+func (*PhysicalTableScan) physicalNode()              {}
+func (n *PhysicalTableScan) Explain() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "TableScan(%s, cols=[%s]", tableNameOrEmpty(n.Table), joinColNames(n.Columns))
+	if n.RowKeyRange != nil {
+		fmt.Fprintf(&b, ", pk=%s", formatColumnRange(*n.RowKeyRange))
+	}
+	if n.Reverse {
+		b.WriteString(", dir=desc")
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// PhysicalIndexScan scans a secondary or PK-backing B+Tree index with prefix bounds.
+type PhysicalIndexScan struct {
+	Table         *catalog.TableDef
+	Index         *catalog.IndexDef
+	Alias         string
+	Columns       []prql.Column
+	ProjectedCols []uint16
+	KeyBounds     []ColumnRange
+	Reverse       bool
+}
+
+func (n *PhysicalIndexScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalIndexScan) Children() []PhysicalNode { return nil }
+func (*PhysicalIndexScan) physicalNode()              {}
+func (n *PhysicalIndexScan) Explain() string {
+	var b strings.Builder
+	fmt.Fprintf(
+		&b,
+		"IndexScan(%s via %s, cols=[%s]",
+		tableNameOrEmpty(n.Table),
+		indexNameOrEmpty(n.Index),
+		joinColNames(n.Columns),
+	)
+	if len(n.KeyBounds) > 0 {
+		parts := make([]string, len(n.KeyBounds))
+		for i, kb := range n.KeyBounds {
+			parts[i] = formatColumnRange(kb)
+		}
+		fmt.Fprintf(&b, ", bounds=[%s]", strings.Join(parts, ", "))
+	}
+	if n.Reverse {
+		b.WriteString(", dir=desc")
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// PhysicalVirtualScan scans an information_schema.* virtual table with column pruning.
+type PhysicalVirtualScan struct {
+	VirtualTable  *catalog.VirtualTableDef
+	Alias         string
+	Columns       []prql.Column
+	ProjectedCols []uint16
+}
+
+func (n *PhysicalVirtualScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalVirtualScan) Children() []PhysicalNode { return nil }
+func (*PhysicalVirtualScan) physicalNode()              {}
+func (n *PhysicalVirtualScan) Explain() string {
+	name := ""
+	if n.VirtualTable != nil {
+		name = n.VirtualTable.Name
+	}
+	return fmt.Sprintf("VirtualScan(%s, cols=[%s])", name, joinColNames(n.Columns))
+}
+
+// PhysicalValues emits rows from an inline relation literal.
+type PhysicalValues struct {
+	Columns       []prql.Column
+	Rows          [][]prql.Expr
+	ProjectedCols []uint16
+}
+
+func (n *PhysicalValues) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalValues) Children() []PhysicalNode { return nil }
+func (*PhysicalValues) physicalNode()              {}
+func (n *PhysicalValues) Explain() string {
+	return fmt.Sprintf("Values(rows=%d)", len(n.Rows))
+}
+
+// PhysicalFilter filters rows from Input using residual Predicate.
+type PhysicalFilter struct {
+	Input     PhysicalNode
+	Predicate prql.Expr
+}
+
+func (n *PhysicalFilter) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalFilter) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalFilter) physicalNode()              {}
+func (n *PhysicalFilter) Explain() string {
+	return fmt.Sprintf("Filter(%s)", formatExprSafe(n.Predicate))
+}
+
+// PhysicalProject evaluates Exprs over Input to produce Columns.
+type PhysicalProject struct {
+	Input   PhysicalNode
+	Columns []prql.Column
+	Exprs   []prql.Expr
+	Names   []string
+}
+
+func (n *PhysicalProject) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalProject) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalProject) physicalNode()              {}
+func (n *PhysicalProject) Explain() string {
+	return fmt.Sprintf("Project(cols=[%s])", joinColNames(n.Columns))
+}
+
+// PhysicalSort sorts Input rows by OrderBy.
+type PhysicalSort struct {
+	Input   PhysicalNode
+	OrderBy []prql.SortField
+}
+
+func (n *PhysicalSort) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalSort) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalSort) physicalNode()              {}
+func (n *PhysicalSort) Explain() string {
+	return fmt.Sprintf("Sort(%s)", formatSortFields(n.OrderBy))
+}
+
+// PhysicalTopN maintains a bounded heap of Offset+Limit rows ordered by OrderBy.
+type PhysicalTopN struct {
+	Input   PhysicalNode
+	OrderBy []prql.SortField
+	Offset  int64
+	Limit   int64
+}
+
+func (n *PhysicalTopN) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalTopN) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalTopN) physicalNode()              {}
+func (n *PhysicalTopN) Explain() string {
+	return fmt.Sprintf("TopN(offset=%d, limit=%d, %s)", n.Offset, n.Limit, formatSortFields(n.OrderBy))
+}
+
+// PhysicalLimit slices Input rows by Offset and optional Limit (or runtime bound expressions).
+type PhysicalLimit struct {
+	Input     PhysicalNode
+	Offset    int64
+	Limit     int64
+	HasLimit  bool
+	StartExpr prql.Expr
+	EndExpr   prql.Expr
+}
+
+func (n *PhysicalLimit) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalLimit) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalLimit) physicalNode()              {}
+func (n *PhysicalLimit) Explain() string {
+	return fmt.Sprintf("Limit(offset=%d, limit=%d, hasLimit=%v)", n.Offset, n.Limit, n.HasLimit)
+}
+
+// PhysicalEmpty emits zero rows with Columns schema.
+type PhysicalEmpty struct {
+	Columns []prql.Column
+}
+
+func (n *PhysicalEmpty) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalEmpty) Children() []PhysicalNode { return nil }
+func (*PhysicalEmpty) physicalNode()              {}
+func (n *PhysicalEmpty) Explain() string {
+	return fmt.Sprintf("Empty(cols=[%s])", joinColNames(n.Columns))
+}
+
+func writeExplainTree(b *strings.Builder, node PhysicalNode, depth int) {
+	for range depth {
+		b.WriteString("  ")
+	}
+	b.WriteString(node.Explain())
+	b.WriteByte('\n')
+	for _, ch := range node.Children() {
+		if ch != nil {
+			writeExplainTree(b, ch, depth+1)
+		}
+	}
+}
+
+func tableNameOrEmpty(t *catalog.TableDef) string {
+	if t == nil {
+		return ""
+	}
+	return t.Name
+}
+
+func indexNameOrEmpty(idx *catalog.IndexDef) string {
+	if idx == nil {
+		return ""
+	}
+	return idx.Name
+}
+
+func joinColNames(cols []prql.Column) string {
+	if len(cols) == 0 {
+		return ""
+	}
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func formatExprSafe(e prql.Expr) string {
+	if e == nil {
+		return "<nil>"
+	}
+	s, err := prql.FormatExpr(e)
+	if err != nil {
+		return fmt.Sprintf("%T", e)
+	}
+	return s
+}
+
+func formatSortFields(fields []prql.SortField) string {
+	parts := make([]string, len(fields))
+	for i, f := range fields {
+		dir := "ASC"
+		if f.Desc {
+			dir = "DESC"
+		}
+		parts[i] = formatExprSafe(f.Expr) + " " + dir
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatColumnRange(cr ColumnRange) string {
+	if cr.IsExact {
+		return fmt.Sprintf("%s=%s", cr.ColumnName, formatBoundEndpoint(cr.Lower))
+	}
+	lo := "(-inf"
+	if cr.Lower.IsSet {
+		br := "("
+		if cr.Lower.Inclusive {
+			br = "["
+		}
+		lo = br + formatBoundEndpoint(cr.Lower)
+	}
+	hi := "+inf)"
+	if cr.Upper.IsSet {
+		br := ")"
+		if cr.Upper.Inclusive {
+			br = "]"
+		}
+		hi = formatBoundEndpoint(cr.Upper) + br
+	}
+	return fmt.Sprintf("%s:%s,%s", cr.ColumnName, lo, hi)
+}
+
+func formatBoundEndpoint(ep BoundEndpoint) string {
+	if ep.Expr != nil {
+		return formatExprSafe(ep.Expr)
+	}
+	return formatIntBoundDebug(ep.Value)
+}
