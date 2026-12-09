@@ -121,6 +121,8 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 		return numberLiteral(lit.Value)
 	case token.TokenString:
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
+	case token.TokenBlob:
+		return nil, unimplemented("blob literals")
 	case token.TokenDate:
 		typ, err := classifyDateLiteral(lit.Value)
 		if err != nil {

@@ -19,20 +19,21 @@ const (
 	TokenQuotedIdent // `quoted identifier`
 	TokenParam
 	TokenFString // f"…" interpolated string
-	TokenSString // s"…" SQL escape hatch (parsed; rejected by the backend)
+	TokenBlob    // x"…" / x'…' hex byte-string literal
 
 	// Punctuation & Delimiters
-	TokenPipe   // |
-	TokenLBrack // [
-	TokenRBrack // ]
-	TokenLBrace // {
-	TokenRBrace // }
-	TokenLParen // (
-	TokenRParen // )
-	TokenColon  // :
-	TokenComma  // ,
-	TokenDot    // .
-	TokenRange  // ..
+	TokenPipe      // |
+	TokenSemicolon // ;
+	TokenLBrack    // [
+	TokenRBrack    // ]
+	TokenLBrace    // {
+	TokenRBrace    // }
+	TokenLParen    // (
+	TokenRParen    // )
+	TokenColon     // :
+	TokenComma     // ,
+	TokenDot       // .
+	TokenRange     // ..
 
 	// Operators
 	TokenEq       // ==
@@ -115,10 +116,12 @@ func (t Type) String() string {
 		return "PARAM"
 	case TokenFString:
 		return "FSTRING"
-	case TokenSString:
-		return "SSTRING"
+	case TokenBlob:
+		return "BLOB"
 	case TokenPipe:
 		return "PIPE"
+	case TokenSemicolon:
+		return "SEMICOLON"
 	case TokenLBrack:
 		return "LBRACK"
 	case TokenRBrack:
@@ -191,15 +194,10 @@ func (t Type) String() string {
 // keywords maps lowercased keywords to true. Transform names are not keywords;
 // they are resolved by name in sema.
 var keywords = map[string]bool{
-	// PRQL declarations. The parser encodes them faithfully; whether the engine
-	// can execute them is decided later, in sema.
-	"let":      true,
-	"into":     true,
-	"case":     true,
-	"func":     true,
-	"module":   true,
-	"import":   true,
-	"internal": true,
+	// PRQL declarations.
+	"let":  true,
+	"case": true,
+	"func": true,
 
 	// DDL statements
 	"create":  true,
@@ -219,9 +217,10 @@ var keywords = map[string]bool{
 	"commit":     true,
 	"rollback":   true,
 	"savepoint":  true,
-	"flush":      true,
+	"release":    true,
 	"checkpoint": true,
 	"backup":     true,
+	"vacuum":     true,
 
 	// Logical & Literal constants
 	"true":  true,

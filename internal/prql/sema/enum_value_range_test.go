@@ -14,8 +14,7 @@ import (
 
 func enumWithValue(v int64) ast.Statement {
 	return &ast.CreateEnumStmt{
-		Create: true,
-		Name:   "grade",
+		Name: "grade",
 		Members: []ast.EnumMember{
 			{Name: "a", Value: v},
 		},

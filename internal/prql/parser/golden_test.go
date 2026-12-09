@@ -106,11 +106,6 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		for _, p := range n.Parts {
 			child(p)
 		}
-	case *ast.SStringExpr:
-		line("SStringExpr")
-		for _, p := range n.Parts {
-			child(p)
-		}
 	case ast.FStringPart:
 		if n.Expr == nil {
 			line("Text %q", n.Text)
@@ -179,9 +174,6 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("CaseBranch")
 		child(n.Condition)
 		child(n.Value)
-	case *ast.IntoExpr:
-		line("IntoExpr name=%s", n.Name)
-		child(n.Value)
 	case *ast.FuncExpr:
 		line("FuncExpr")
 		for _, p := range n.Params {
@@ -241,28 +233,17 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			child(p)
 		}
 		child(n.Body)
-	case *ast.ModuleStmt:
-		line("ModuleStmt name=%s", n.Name)
-		for _, d := range n.Decls {
-			child(d)
-		}
-	case *ast.ImportStmt:
-		if n.Alias == "" {
-			line("ImportStmt path=%s", n.Path)
-		} else {
-			line("ImportStmt path=%s alias=%s", n.Path, n.Alias)
-		}
-	case *ast.InternalStmt:
-		line("InternalStmt name=%s", n.Name)
-		child(n.Value)
 	case *ast.CreateTypeStmt:
-		line("CreateTypeStmt name=%s create=%t", n.Name, n.Create)
+		line("CreateTypeStmt name=%s", n.Name)
 		child(n.Type)
 	case *ast.CreateEnumStmt:
-		line("CreateEnumStmt name=%s create=%t", n.Name, n.Create)
+		line("CreateEnumStmt name=%s", n.Name)
 		for _, m := range n.Members {
 			child(m)
 		}
+	case *ast.CreateViewStmt:
+		line("CreateViewStmt name=%s or_replace=%t if_not_exists=%t", n.Name, n.OrReplace, n.IfNotExists)
+		child(n.Query)
 	case ast.EnumMember:
 		line("EnumMember name=%s value=%d", n.Name, n.Value)
 	case *ast.CreateTableStmt:
@@ -287,14 +268,32 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case *ast.CreateIndexStmt:
 		line("CreateIndexStmt name=%s table=%s unique=%t text=%t columns=%s if_not_exists=%t",
 			n.Name, n.Table, n.Unique, n.Text, strings.Join(n.Columns, ","), n.IfNotExists)
+		for _, k := range n.Keys {
+			if k.Expr != nil {
+				line("IndexKeyExpr text=%q", k.ExprText)
+				child(k.Expr)
+			}
+		}
+		if len(n.Include) > 0 {
+			inc := make([]string, len(n.Include))
+			for i, id := range n.Include {
+				inc[i] = id.Name
+			}
+			line("Include columns=%s", strings.Join(inc, ","))
+		}
+		if n.Tokenizer != "" {
+			line("Tokenizer value=%s", n.Tokenizer)
+		}
 	case *ast.DropTableStmt:
-		line("DropTableStmt name=%s", n.Name)
+		line("DropTableStmt name=%s if_exists=%t", n.Name, n.IfExists)
+	case *ast.DropViewStmt:
+		line("DropViewStmt name=%s if_exists=%t", n.Name, n.IfExists)
 	case *ast.DropIndexStmt:
-		line("DropIndexStmt name=%s", n.Name)
+		line("DropIndexStmt name=%s if_exists=%t", n.Name, n.IfExists)
 	case *ast.DropTypeStmt:
-		line("DropTypeStmt name=%s", n.Name)
+		line("DropTypeStmt name=%s if_exists=%t", n.Name, n.IfExists)
 	case *ast.DropEnumStmt:
-		line("DropEnumStmt name=%s", n.Name)
+		line("DropEnumStmt name=%s if_exists=%t", n.Name, n.IfExists)
 	case *ast.InsertStmt:
 		line("InsertStmt table=%s", n.Table)
 		if n.Conflict != nil {
@@ -302,9 +301,9 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			for _, a := range n.Conflict.Assignments {
 				child(a)
 			}
-			if n.Conflict.Where != nil {
-				line("ConflictWhere")
-				child(n.Conflict.Where)
+			if n.Conflict.Filter != nil {
+				line("ConflictFilter")
+				child(n.Conflict.Filter)
 			}
 		}
 		for _, r := range n.Rows {
@@ -357,10 +356,14 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("CheckpointStmt")
 	case *ast.BackupStmt:
 		line("BackupStmt path=%s", n.Path)
-	case *ast.FlushStmt:
-		line("FlushStmt target=%s", n.Target)
+	case *ast.VacuumStmt:
+		line("VacuumStmt")
 	case *ast.BeginStmt:
-		line("BeginStmt")
+		if n.ReadOnly {
+			line("BeginStmt read_only=true")
+		} else {
+			line("BeginStmt")
+		}
 	case *ast.CommitStmt:
 		line("CommitStmt")
 	case *ast.RollbackStmt:
@@ -371,6 +374,8 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		}
 	case *ast.SavepointStmt:
 		line("SavepointStmt name=%s", n.Name)
+	case *ast.ReleaseStmt:
+		line("ReleaseStmt name=%s", n.Name)
 
 	default:
 		line("UNHANDLED %T", node)

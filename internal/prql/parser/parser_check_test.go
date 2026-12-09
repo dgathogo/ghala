@@ -13,8 +13,8 @@ import (
 
 func TestParseColumnCheck(t *testing.T) {
 	stmt, err := ParseDDL(`create table t {
-		age = int check age >= 0 && age <= 150,
-		name = text check name != ''
+		age = int check (age >= 0 && age <= 150),
+		name = text check (name != '')
 	}`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -35,7 +35,7 @@ func TestParseColumnCheck(t *testing.T) {
 }
 
 func TestParseColumnMultipleChecks(t *testing.T) {
-	stmt, err := ParseDDL(`create table t { age = int check age >= 0 check age <= 150 }`)
+	stmt, err := ParseDDL(`create table t { age = int check (age >= 0) check (age <= 150) }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestParseColumnMultipleChecks(t *testing.T) {
 }
 
 func TestParseColumnCheckFollowedByAttribute(t *testing.T) {
-	stmt, err := ParseDDL(`create table t { age = int check age >= 0 not_null }`)
+	stmt, err := ParseDDL(`create table t { age = int check (age >= 0) not_null }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -66,7 +66,8 @@ func TestParseColumnCheckFollowedByAttribute(t *testing.T) {
 func TestParseColumnCheckErrors(t *testing.T) {
 	for _, input := range []string{
 		`create table t { age = int check }`,
-		`create table t { age = int check age >= }`,
+		`create table t { age = int check age >= 0 }`,
+		`create table t { age = int check (age >= ) }`,
 	} {
 		if _, err := ParseDDL(input); err == nil {
 			t.Errorf("parse %q succeeded, want error", input)

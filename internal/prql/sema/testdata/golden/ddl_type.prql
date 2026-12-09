@@ -1,1 +1,1 @@
-create type Address { street = text, zip = int }
+create type Address = { street = text, zip = int }

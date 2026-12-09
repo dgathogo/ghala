@@ -15,7 +15,7 @@ import (
 
 func TestParseCreateTypeBody(t *testing.T) {
 	stmt, err := ParseDDL(`
-create type Address {
+create type Address = {
   Street = string,
   City = string,
   Zip = int64

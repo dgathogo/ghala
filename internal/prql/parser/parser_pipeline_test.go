@@ -726,18 +726,12 @@ func TestParsePipelineErrors(t *testing.T) {
 	}
 }
 
-// TestDeclarationKeywordsParse checks that PRQL declaration keywords are parsed
-// into the full-language AST rather than rejected at parse time. Capability is a
-// backend decision, so the parser accepts them. The same words remain usable as
-// backtick-quoted identifiers.
+// TestDeclarationKeywordsParse checks that v1.0 declaration keywords parse
+// and removed v0.3 keywords are rejected.
 func TestDeclarationKeywordsParse(t *testing.T) {
 	accepted := []string{
 		"let x = 5",
 		"func f x -> x",
-		"module m",
-		"import x",
-		"internal x = 1",
-		"from t | into y",
 		"from t | derive { x = case [a => 1] }",
 		"from t | filter (case [a => 1])",
 	}
@@ -749,7 +743,7 @@ func TestDeclarationKeywordsParse(t *testing.T) {
 		})
 	}
 
-	// The same words are ordinary identifiers when backtick-quoted.
+	// Reserved/keyword words remain ordinary identifiers when backtick-quoted.
 	for _, input := range []string{
 		"from t | select { `case`, `let`, `into` }",
 		"from t | derive { `loop` = 1 }",

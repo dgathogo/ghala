@@ -41,30 +41,6 @@ func TestASTDeclarationNodes(t *testing.T) {
 	if fn.Pos() != pos {
 		t.Errorf("func stmt pos mismatch: %v", fn.Pos())
 	}
-
-	// module name { decls } and module name (file reference).
-	mod := &ModuleStmt{Name: "my_playlists", Decls: []Statement{let}, Position: pos}
-	mod.statementNode()
-	if mod.Pos() != pos {
-		t.Errorf("module pos mismatch: %v", mod.Pos())
-	}
-	fileMod := &ModuleStmt{Name: "sales", Position: pos}
-	fileMod.statementNode()
-	if fileMod.Decls != nil {
-		t.Errorf("file module should have no declarations")
-	}
-
-	imp := &ImportStmt{Path: "foo.bar", Alias: "baz", Position: pos}
-	imp.statementNode()
-	if imp.Pos() != pos {
-		t.Errorf("import pos mismatch: %v", imp.Pos())
-	}
-
-	internal := &InternalStmt{Name: "x", Value: body, Position: pos}
-	internal.statementNode()
-	if internal.Pos() != pos {
-		t.Errorf("internal pos mismatch: %v", internal.Pos())
-	}
 }
 
 func TestASTExpressionNodes(t *testing.T) {
@@ -84,23 +60,6 @@ func TestASTExpressionNodes(t *testing.T) {
 	cse.exprNode()
 	if cse.Pos() != pos {
 		t.Errorf("case pos mismatch: %v", cse.Pos())
-	}
-
-	// s"…" reuses the f-string part model (literal text + interpolated idents).
-	sstr := &SStringExpr{
-		Parts:    []FStringPart{{Text: "AVG("}, {Expr: cond}, {Text: ")"}},
-		Position: pos,
-	}
-	sstr.exprNode()
-	if sstr.Pos() != pos {
-		t.Errorf("s-string pos mismatch: %v", sstr.Pos())
-	}
-
-	// expr into name
-	into := &IntoExpr{Value: cond, Name: "first_50", Position: pos}
-	into.exprNode()
-	if into.Pos() != pos {
-		t.Errorf("into pos mismatch: %v", into.Pos())
 	}
 
 	// x y -> body / func x y -> body
@@ -182,29 +141,5 @@ func TestTypeExprString(t *testing.T) {
 	fn := &FuncType{Param: intT, Ret: &NamedType{Name: "float", Position: pos}, Position: pos}
 	if got := fn.String(); got != "func int -> float" {
 		t.Errorf("FuncType.String() = %q, want %q", got, "func int -> float")
-	}
-}
-
-func TestASTDeclarationVerb(t *testing.T) {
-	pos := token.Pos{Offset: 1, Line: 1, Column: 2}
-
-	// A bare `type` / `enum` is a pure PRQL declaration; `create` marks a
-	// catalog mutation. The verb is the side-effect marker.
-	bare := &CreateTypeStmt{Name: "address", Position: pos}
-	if bare.Create {
-		t.Error("a bare type declaration must not be marked create")
-	}
-	ddl := &CreateTypeStmt{Name: "address", Create: true, Position: pos}
-	if !ddl.Create {
-		t.Error("a create type declaration must be marked create")
-	}
-
-	bareEnum := &CreateEnumStmt{Name: "userrole", Position: pos}
-	if bareEnum.Create {
-		t.Error("a bare enum declaration must not be marked create")
-	}
-	ddlEnum := &CreateEnumStmt{Name: "userrole", Create: true, Position: pos}
-	if !ddlEnum.Create {
-		t.Error("a create enum declaration must be marked create")
 	}
 }

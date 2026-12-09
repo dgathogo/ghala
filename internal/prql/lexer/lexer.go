@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -9,6 +10,14 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/prql/token"
+)
+
+const (
+	// MaxQueryBytes is the default maximum input size (1 MiB) accepted by the
+	// lexer and parser for interactive queries and scripts.
+	MaxQueryBytes = 1 << 20
+	// MaxIdentBytes is the maximum decoded UTF-8 byte length of an identifier.
+	MaxIdentBytes = 128
 )
 
 var (
@@ -21,15 +30,24 @@ var (
 	ErrInvalidDate = errors.New("invalid date literal")
 	// ErrInvalidEscape is returned when a string escape sequence is malformed.
 	ErrInvalidEscape = errors.New("invalid escape sequence")
-	// ErrInputTooLarge is returned when the source exceeds the largest byte
-	// offset a token.Pos can address. Positions store offsets in an int32, so a
-	// source at or above 2 GiB would overflow them.
+	// ErrInputTooLarge is returned when the source exceeds the configured byte
+	// limit (default MaxQueryBytes, capped at math.MaxInt32 for int32 Pos offsets).
 	ErrInputTooLarge = errors.New("input exceeds maximum source size")
+	// ErrIdentTooLong is returned when a decoded identifier exceeds MaxIdentBytes.
+	ErrIdentTooLong = errors.New("identifier exceeds maximum length of 128 bytes")
+	// ErrEmptyIdent is returned when a backtick-quoted identifier is empty (``).
+	ErrEmptyIdent = errors.New("empty quoted identifier")
+	// ErrInvalidBlob is returned when a hex blob literal x"..." / x'...' contains
+	// non-hex characters or an odd number of hex digits.
+	ErrInvalidBlob = errors.New("invalid hex blob literal")
+	// ErrRemovedSyntax is returned when removed v0.3 lexical syntax (such as s"...")
+	// is encountered.
+	ErrRemovedSyntax = errors.New("removed v0.3 syntax is not supported in v1.0")
 )
 
-// maxSourceSize is the largest source the lexer accepts. It is a variable so
-// tests can lower it without allocating a multi-gigabyte string.
-var maxSourceSize = math.MaxInt32
+// maxSourceSize is the default source cap enforced by NewLexer and TokenizeAll.
+// It is a variable so tests can lower it without allocating large strings.
+var maxSourceSize = MaxQueryBytes
 
 // Lexer converts PRQL source text into a stream of tokens.
 type Lexer struct {
@@ -39,22 +57,39 @@ type Lexer struct {
 	ch           rune // current rune under inspection
 	line         int  // current 1-based line
 	col          int  // current 1-based column
-	nestingDepth int  // nesting depth of [], {}, ()
+	bracketDepth int  // nesting depth of [] and {} (suppresses newlines)
 	spaceBefore  bool // inline whitespace was skipped before the current token
-	tooLarge     bool // input exceeds maxSourceSize; every NextToken errors
+	tooLarge     bool // input exceeds limit; every NextToken errors
 }
 
-// NewLexer initializes a Lexer for the given input string. An input larger than
-// maxSourceSize yields a Lexer whose NextToken returns ErrInputTooLarge.
+// NewLexer initializes a Lexer enforcing the default MaxQueryBytes limit.
 func NewLexer(input string) *Lexer {
+	return NewLexerWithLimit(input, maxSourceSize)
+}
+
+// NewLexerWithLimit initializes a Lexer enforcing maxBytes (clamped to
+// math.MaxInt32 so token.Pos offsets never overflow; maxBytes <= 0 uses the
+// default MaxQueryBytes).
+func NewLexerWithLimit(input string, maxBytes int) *Lexer {
+	limit := effectiveByteLimit(maxBytes)
 	l := &Lexer{
 		input:    input,
 		line:     1,
 		col:      0,
-		tooLarge: len(input) > maxSourceSize,
+		tooLarge: len(input) > limit,
 	}
 	l.readRune()
 	return l
+}
+
+func effectiveByteLimit(maxBytes int) int {
+	if maxBytes <= 0 {
+		return maxSourceSize
+	}
+	if maxBytes > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return maxBytes
 }
 
 // readRune advances the reading position by one rune.
@@ -135,9 +170,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			continue
 		}
 
-		// If newline occurs outside bracket/brace nesting, emit token.TokenNewline
+		// If newline occurs outside []/{} nesting, emit token.TokenNewline.
+		// Newlines inside (...) are preserved so multi-line pipelines inside
+		// parenthesized groups (e.g. create view v = (...)) can separate steps.
 		if l.ch == '\n' {
-			if l.nestingDepth > 0 {
+			if l.bracketDepth > 0 {
 				l.readRune()
 				continue
 			}
@@ -179,39 +216,39 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		l.readRune()
 		return token.Token{Type: token.TokenPipe, Literal: "|", Pos: startPos}, nil
 
+	case ';':
+		l.readRune()
+		return token.Token{Type: token.TokenSemicolon, Literal: ";", Pos: startPos}, nil
+
 	case '[':
-		l.nestingDepth++
+		l.bracketDepth++
 		l.readRune()
 		return token.Token{Type: token.TokenLBrack, Literal: "[", Pos: startPos}, nil
 
 	case ']':
-		if l.nestingDepth > 0 {
-			l.nestingDepth--
+		if l.bracketDepth > 0 {
+			l.bracketDepth--
 		}
 		l.readRune()
 		return token.Token{Type: token.TokenRBrack, Literal: "]", Pos: startPos}, nil
 
 	case '{':
-		l.nestingDepth++
+		l.bracketDepth++
 		l.readRune()
 		return token.Token{Type: token.TokenLBrace, Literal: "{", Pos: startPos}, nil
 
 	case '}':
-		if l.nestingDepth > 0 {
-			l.nestingDepth--
+		if l.bracketDepth > 0 {
+			l.bracketDepth--
 		}
 		l.readRune()
 		return token.Token{Type: token.TokenRBrace, Literal: "}", Pos: startPos}, nil
 
 	case '(':
-		l.nestingDepth++
 		l.readRune()
 		return token.Token{Type: token.TokenLParen, Literal: "(", Pos: startPos}, nil
 
 	case ')':
-		if l.nestingDepth > 0 {
-			l.nestingDepth--
-		}
 		l.readRune()
 		return token.Token{Type: token.TokenRParen, Literal: ")", Pos: startPos}, nil
 
@@ -347,9 +384,13 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		if l.pos == idStart {
 			return token.Token{Type: token.TokenIllegal, Literal: "$", Pos: startPos}, nil
 		}
+		paramName := l.input[idStart:l.pos]
+		if len(paramName) > MaxIdentBytes {
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrIdentTooLong
+		}
 		return token.Token{
 			Type:    token.TokenParam,
-			Literal: l.input[idStart:l.pos],
+			Literal: paramName,
 			Pos:     startPos,
 		}, nil
 
@@ -387,6 +428,12 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		}
 		ident := l.input[identStart:l.pos]
 		l.readRune() // consume closing backtick
+		if len(ident) == 0 {
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrEmptyIdent
+		}
+		if len(ident) > MaxIdentBytes {
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrIdentTooLong
+		}
 		return token.Token{Type: token.TokenQuotedIdent, Literal: ident, Pos: startPos}, nil
 
 	case '\'', '"':
@@ -397,25 +444,35 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		return token.Token{Type: token.TokenString, Literal: strLit, Pos: startPos}, nil
 	}
 
-	// Prefixed strings: r"…" (raw), f"…" (interpolated), s"…" (SQL). The
-	// prefix must be immediately followed by a quote, so `f "x"` is still a
-	// call to `f` with a string argument.
-	if (l.ch == 'r' || l.ch == 'f' || l.ch == 's') &&
+	// Prefixed literals: r"…" (raw), f"…" (interpolated), x"…" (hex blob).
+	// s"…" is rejected cleanly as removed v0.3 syntax. The prefix must be
+	// immediately followed by a quote, so `f "x"` is still a call to `f`.
+	if (l.ch == 'r' || l.ch == 'f' || l.ch == 'x' || l.ch == 's') &&
 		(l.peekRune() == '\'' || l.peekRune() == '"') {
 		prefix := l.ch
 		l.readRune() // consume the prefix
+		if prefix == 's' {
+			return token.Token{
+				Type:    token.TokenIllegal,
+				Literal: "s",
+				Pos:     startPos,
+			}, fmt.Errorf("%w: s-string SQL escape literals", ErrRemovedSyntax)
+		}
+		if prefix == 'x' {
+			body, err := l.readBlob(l.ch)
+			if err != nil {
+				return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
+			}
+			return token.Token{Type: token.TokenBlob, Literal: body, Pos: startPos}, nil
+		}
 		body, err := l.readString(l.ch, prefix == 'r')
 		if err != nil {
 			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
 		}
-		switch prefix {
-		case 'f':
+		if prefix == 'f' {
 			return token.Token{Type: token.TokenFString, Literal: body, Pos: startPos}, nil
-		case 's':
-			return token.Token{Type: token.TokenSString, Literal: body, Pos: startPos}, nil
-		default:
-			return token.Token{Type: token.TokenString, Literal: body, Pos: startPos}, nil
 		}
+		return token.Token{Type: token.TokenString, Literal: body, Pos: startPos}, nil
 	}
 
 	if isDigit(l.ch) {
@@ -433,6 +490,9 @@ func (l *Lexer) nextToken() (token.Token, error) {
 				lower = strings.ToLower(identLit)
 				break
 			}
+		}
+		if len(identLit) > MaxIdentBytes || len(lower) > MaxIdentBytes {
+			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrIdentTooLong
 		}
 		tokType := token.LookupKeyword(lower)
 		return token.Token{Type: tokType, Literal: lower, Pos: startPos}, nil
@@ -528,6 +588,30 @@ func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 			}
 			l.readRune() // consume the escaped character
 			continue
+		}
+		l.readRune()
+	}
+}
+
+// readBlob scans a hex byte-string literal x"..." or x'...' containing zero or
+// more pairs of hexadecimal digits [0-9A-Fa-f].
+func (l *Lexer) readBlob(quote rune) (string, error) {
+	l.readRune() // consume opening quote
+	start := l.pos
+	for {
+		if l.ch == 0 {
+			return "", ErrUnterminatedString
+		}
+		if l.ch == quote {
+			body := l.input[start:l.pos]
+			l.readRune() // consume closing quote
+			if len(body)%2 != 0 {
+				return "", fmt.Errorf("%w: odd number of hex digits", ErrInvalidBlob)
+			}
+			return body, nil
+		}
+		if !isHexDigit(l.ch) {
+			return "", fmt.Errorf("%w: invalid hex character %q", ErrInvalidBlob, l.ch)
 		}
 		l.readRune()
 	}
@@ -716,6 +800,11 @@ func TokenizeAll(input string) ([]token.Token, error) {
 	return TokenizeInto(nil, input)
 }
 
+// TokenizeAllWithLimit tokenizes input using a custom maximum byte limit.
+func TokenizeAllWithLimit(input string, maxBytes int) ([]token.Token, error) {
+	return TokenizeIntoWithLimit(nil, input, maxBytes)
+}
+
 // TokenizeInto appends the non-EOF tokens of input to dst and returns the
 // result, or the first encountered error. It reuses dst's backing array when it
 // has capacity, so a caller that parses repeatedly (for example a parser
@@ -723,18 +812,26 @@ func TokenizeAll(input string) ([]token.Token, error) {
 // The returned slice aliases dst and is only valid until the next call that
 // reuses the same buffer.
 func TokenizeInto(dst []token.Token, input string) ([]token.Token, error) {
-	l := NewLexer(input)
+	return TokenizeIntoWithLimit(dst, input, maxSourceSize)
+}
+
+// TokenizeIntoWithLimit appends the non-EOF tokens of input to dst, enforcing
+// maxBytes instead of the default MaxQueryBytes limit.
+func TokenizeIntoWithLimit(dst []token.Token, input string, maxBytes int) ([]token.Token, error) {
+	l := NewLexerWithLimit(input, maxBytes)
 	if l.tooLarge {
 		return nil, ErrInputTooLarge
 	}
 	// Capacity hint: tokens average ~4 input bytes (identifiers 3-5, operators
 	// 1-2, plus separating whitespace), so len/4 covers realistic queries with
 	// no slice growth; the +14 covers short, delimiter-dense inputs such as
-	// tuple/array literals. Preallocating avoids repeated slice-growth copies
-	// during scanning.
+	// tuple/array literals. Cap the preallocation at the default query hint so
+	// large custom-limit blobs (for example TOASTed dump literals) do not reserve
+	// gigabytes for a handful of tokens.
+	hint := min(len(input)/4+14, maxSourceSize/4+14)
 	dst = dst[:0]
-	if cap(dst) < len(input)/4+14 {
-		dst = make([]token.Token, 0, len(input)/4+14)
+	if cap(dst) < hint {
+		dst = make([]token.Token, 0, hint)
 	}
 	for {
 		tok, err := l.NextToken()

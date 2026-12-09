@@ -1,13 +1,9 @@
 LetStmt name=x
   LiteralExpr type=NUMBER value="1"
 
-ModuleStmt name=my_playlists
-  LetStmt name=y
-    LiteralExpr type=NUMBER value="2"
-
-ModuleStmt name=sales
-
-ImportStmt path=foo.bar alias=baz
-
-InternalStmt name=z
-  LiteralExpr type=NUMBER value="3"
+LetStmt name=f
+  FuncExpr
+    FuncParam name=x
+    BinaryExpr op=PLUS
+      IdentExpr name=x
+      LiteralExpr type=NUMBER value="1"

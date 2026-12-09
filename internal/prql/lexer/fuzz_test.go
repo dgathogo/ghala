@@ -27,7 +27,12 @@ func drainLexer(tb testing.TB, input string) {
 			validErr := errors.Is(err, ErrUnterminatedString) ||
 				errors.Is(err, ErrUnterminatedQuotedIdent) ||
 				errors.Is(err, ErrInvalidDate) ||
-				errors.Is(err, ErrInvalidEscape)
+				errors.Is(err, ErrInvalidEscape) ||
+				errors.Is(err, ErrInputTooLarge) ||
+				errors.Is(err, ErrIdentTooLong) ||
+				errors.Is(err, ErrEmptyIdent) ||
+				errors.Is(err, ErrInvalidBlob) ||
+				errors.Is(err, ErrRemovedSyntax)
 			if !validErr {
 				tb.Fatalf("unexpected error type %T: %v", err, err)
 			}
@@ -76,7 +81,7 @@ func FuzzNextToken(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	// Single-byte sweep: every rune boundary the lexer switches on.
-	for _, b := range []byte{'|', '[', ']', '{', '}', '(', ')', ':', ',', '.', '=', '!', '<', '>', '&', '+', '-', '*', '/', '%', '$', '@', '`', '\'', '"', '#', '\\', 0x00, 0xFF} {
+	for _, b := range []byte{'|', ';', '[', ']', '{', '}', '(', ')', ':', ',', '.', '=', '!', '<', '>', '&', '+', '-', '*', '/', '%', '$', '@', '`', '\'', '"', '#', '\\', 0x00, 0xFF} {
 		f.Add([]byte{b})
 	}
 
@@ -112,7 +117,7 @@ func FuzzTokenizeAll(f *testing.F) {
 	for _, s := range seeds {
 		f.Add([]byte(s))
 	}
-	for _, b := range []byte{'|', '[', ']', '{', '}', '(', ')', ':', ',', '.', '=', '!', '<', '>', '&', '+', '-', '*', '/', '%', '$', '@', '`', '\'', '"', '#', '\\', 0x00, 0xFF} {
+	for _, b := range []byte{'|', ';', '[', ']', '{', '}', '(', ')', ':', ',', '.', '=', '!', '<', '>', '&', '+', '-', '*', '/', '%', '$', '@', '`', '\'', '"', '#', '\\', 0x00, 0xFF} {
 		f.Add([]byte{b})
 	}
 

@@ -1,9 +1,11 @@
 CheckpointStmt
 
-FlushStmt target=indexes
-
 BeginStmt
+
+BeginStmt read_only=true
 
 CommitStmt
 
 RollbackStmt
+
+VacuumStmt

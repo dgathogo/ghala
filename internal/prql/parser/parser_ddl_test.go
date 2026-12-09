@@ -24,9 +24,6 @@ func TestParseCreateEnum(t *testing.T) {
 	if enumStmt.Name != "userrole" {
 		t.Errorf("got name %q, want 'userrole'", enumStmt.Name)
 	}
-	if !enumStmt.Create {
-		t.Error("a create enum declaration must be marked create")
-	}
 	if len(enumStmt.Members) != 3 {
 		t.Fatalf("expected 3 members, got %d", len(enumStmt.Members))
 	}
@@ -44,7 +41,7 @@ func TestParseCreateEnum(t *testing.T) {
 
 func TestParseCreateType(t *testing.T) {
 	input := `
-create type Address {
+create type Address = {
   street = string,
   city = string,
   zip = int64
@@ -62,9 +59,6 @@ create type Address {
 
 	if typeStmt.Name != "address" {
 		t.Errorf("got name %q, want 'address'", typeStmt.Name)
-	}
-	if !typeStmt.Create {
-		t.Error("a create type declaration must be marked create")
 	}
 	tup, ok := typeStmt.Type.(*ast.TupleType)
 	if !ok {

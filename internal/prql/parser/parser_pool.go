@@ -7,6 +7,10 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
+// maxPooledTokens bounds the capacity of token slices retained in tokenBufPool
+// so oversized custom-limit scripts do not pin large backing arrays in the pool.
+const maxPooledTokens = lexer.MaxQueryBytes/4 + 14
+
 // tokenBufPool recycles token slices across parses. Parsing consumes the tokens
 // and the resulting AST retains only token.Pos values and strings (never the
 // token slice itself), so the slice is dead once parsing returns and can be
@@ -14,14 +18,34 @@ import (
 // allocation in the parser's profile — from the steady-state hot path.
 var tokenBufPool = sync.Pool{New: func() any { return new([]token.Token) }}
 
-// acquireTokens tokenizes input into a pooled buffer and returns the tokens
-// together with the buffer to hand back to tokenBufPool once parsing is
-// complete. The tokens are only valid until the buffer is returned.
+// releaseTokens returns bufp to tokenBufPool when its capacity is within maxPooledTokens.
+func releaseTokens(bufp *[]token.Token) {
+	if bufp == nil || cap(*bufp) > maxPooledTokens {
+		return
+	}
+	tokenBufPool.Put(bufp)
+}
+
+// acquireTokens tokenizes input into a pooled buffer using the default limit.
 func acquireTokens(input string) ([]token.Token, *[]token.Token, error) {
+	return acquireTokensWithLimit(input, 0)
+}
+
+// acquireTokensWithLimit tokenizes input into a pooled buffer, enforcing
+// maxBytes (or the default MaxQueryBytes when maxBytes <= 0).
+func acquireTokensWithLimit(input string, maxBytes int) ([]token.Token, *[]token.Token, error) {
 	bufp := tokenBufPool.Get().(*[]token.Token)
-	tokens, err := lexer.TokenizeInto(*bufp, input)
+	var (
+		tokens []token.Token
+		err    error
+	)
+	if maxBytes <= 0 {
+		tokens, err = lexer.TokenizeInto(*bufp, input)
+	} else {
+		tokens, err = lexer.TokenizeIntoWithLimit(*bufp, input, maxBytes)
+	}
 	if err != nil {
-		tokenBufPool.Put(bufp)
+		releaseTokens(bufp)
 		return nil, nil, err
 	}
 	*bufp = tokens

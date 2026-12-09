@@ -55,12 +55,12 @@ func TestColumnTypes_FuncRejected(t *testing.T) {
 func TestColumnTypes_CompositeFieldGated(t *testing.T) {
 	// The tuple body IS the composite type body; the gate applies to each
 	// field's type, not to the body itself.
-	err := lowerDDL(t, `create type address { street = text, tags = [int] }`)
+	err := lowerDDL(t, `create type address = { street = text, tags = [int] }`)
 	if !errors.Is(err, ErrUnsupportedColumnType) {
 		t.Fatalf("array composite field err = %v, want ErrUnsupportedColumnType", err)
 	}
 
-	err = lowerDDL(t, `create type address { street = text, inner = { x = int } }`)
+	err = lowerDDL(t, `create type address = { street = text, inner = { x = int } }`)
 	if !errors.Is(err, ErrUnsupportedColumnType) {
 		t.Fatalf("tuple composite field err = %v, want ErrUnsupportedColumnType", err)
 	}
@@ -70,7 +70,7 @@ func TestColumnTypes_CompositeFieldGated(t *testing.T) {
 func TestColumnTypes_NamedTypesAccepted(t *testing.T) {
 	for _, input := range []string{
 		`create table t { id = int, name = text, level = tier }`,
-		`create type address { street = text, zip = int }`,
+		`create type address = { street = text, zip = int }`,
 	} {
 		if err := lowerDDL(t, input); err != nil {
 			t.Errorf("%q: unexpected error %v", input, err)

@@ -60,16 +60,32 @@ func LowerStatementEnv(
 		return lowerImportTable(st)
 	case *ast.CreateIndexStmt:
 		return lowerCreateIndex(st)
+	case *ast.CreateViewStmt:
+		return nil, unimplemented("views")
 	case *ast.AlterTableStmt:
 		return lowerAlterTable(st)
 
 	case *ast.DropTableStmt:
+		if st.IfExists {
+			return nil, unimplemented("drop if exists")
+		}
 		return &ir.DropStmt{Kind: "table", Name: st.Name}, nil
+	case *ast.DropViewStmt:
+		return nil, unimplemented("views")
 	case *ast.DropIndexStmt:
+		if st.IfExists {
+			return nil, unimplemented("drop if exists")
+		}
 		return &ir.DropStmt{Kind: "index", Name: st.Name}, nil
 	case *ast.DropTypeStmt:
+		if st.IfExists {
+			return nil, unimplemented("drop if exists")
+		}
 		return &ir.DropStmt{Kind: "type", Name: st.Name}, nil
 	case *ast.DropEnumStmt:
+		if st.IfExists {
+			return nil, unimplemented("drop if exists")
+		}
 		return &ir.DropStmt{Kind: "enum", Name: st.Name}, nil
 
 	case *ast.InsertStmt:
@@ -83,9 +99,12 @@ func LowerStatementEnv(
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
 	case *ast.BackupStmt:
 		return &ir.AdminStmt{Kind: "backup", Name: st.Path, ParamIndex: st.ParamIndex}, nil
-	case *ast.FlushStmt:
-		return &ir.AdminStmt{Kind: "flush"}, nil
+	case *ast.VacuumStmt:
+		return nil, unimplemented("vacuum")
 	case *ast.BeginStmt:
+		if st.ReadOnly {
+			return nil, unimplemented("read-only transactions")
+		}
 		return &ir.AdminStmt{Kind: "begin"}, nil
 	case *ast.CommitStmt:
 		return &ir.AdminStmt{Kind: "commit"}, nil
@@ -96,6 +115,8 @@ func LowerStatementEnv(
 		return &ir.AdminStmt{Kind: "rollback"}, nil
 	case *ast.SavepointStmt:
 		return &ir.AdminStmt{Kind: "savepoint", Name: st.Name}, nil
+	case *ast.ReleaseStmt:
+		return nil, unimplemented("release savepoint")
 
 	default:
 		return nil, unimplemented(describeStmt(stmt))
@@ -107,14 +128,6 @@ func describeStmt(stmt ast.Statement) string {
 	switch stmt.(type) {
 	case *ast.FuncStmt:
 		return "func declarations"
-	case *ast.ModuleStmt:
-		return "module declarations"
-	case *ast.ImportStmt:
-		return "import declarations"
-	case *ast.InternalStmt:
-		return "internal declarations"
-	case *ast.IntoExpr:
-		return "into bindings"
 	default:
 		return fmt.Sprintf("statement %T", stmt)
 	}
@@ -217,9 +230,6 @@ func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline,
 }
 
 func lowerCreateType(st *ast.CreateTypeStmt) (ir.Statement, error) {
-	if !st.Create {
-		return nil, unimplemented("bare type declarations")
-	}
 	fields, err := lowerTypeFields(st.Type)
 	if err != nil {
 		return nil, err
@@ -285,9 +295,6 @@ func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
 const maxEnumMembers = 1000
 
 func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
-	if !st.Create {
-		return nil, unimplemented("bare enum declarations")
-	}
 	if len(st.Members) > maxEnumMembers {
 		return nil, fmt.Errorf(
 			"%w: %d members, maximum is %d",
@@ -458,6 +465,14 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 }
 
 func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
+	if st.Name == "" || len(st.Include) > 0 || st.Tokenizer != "" {
+		return nil, unimplemented("extended v1.0 index options")
+	}
+	for _, k := range st.Keys {
+		if k.Expr != nil {
+			return nil, unimplemented("expression index keys")
+		}
+	}
 	return &ir.CreateIndexStmt{
 		Name:        st.Name,
 		Table:       st.Table,
@@ -561,6 +576,9 @@ func lowerInsertConflict(
 	if st.Conflict == nil {
 		return nil
 	}
+	if len(st.Conflict.Targets) > 1 {
+		return unimplemented("composite on conflict target")
+	}
 	if tableCols != nil {
 		if err := validateConflictTarget(st.Conflict.Target, tableCols, st.Table); err != nil {
 			return err
@@ -576,8 +594,8 @@ func lowerInsertConflict(
 			return err
 		}
 		clause.Assignments = assignments
-		if st.Conflict.Where != nil {
-			where, err := s.lowerConflictWhere(st.Conflict.Where, tableCols, st.Table)
+		if st.Conflict.Filter != nil {
+			where, err := s.lowerConflictWhere(st.Conflict.Filter, tableCols, st.Table)
 			if err != nil {
 				return err
 			}

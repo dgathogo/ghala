@@ -6,52 +6,12 @@ import (
 	"ghala.dev/internal/prql/ast"
 )
 
-// Contract tests for s-strings, type expressions, and type annotations. These
-// are grammar, not capability: the parser encodes them faithfully and the
-// backend decides what runs.
+// Contract tests for type expressions and type annotations.
 
-func TestParseSString(t *testing.T) {
-	expr, err := ParseExpr(`s"AVG({col})"`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	sstr, ok := expr.(*ast.SStringExpr)
-	if !ok {
-		t.Fatalf("expected *ast.SStringExpr, got %T", expr)
-	}
-	if len(sstr.Parts) != 3 {
-		t.Fatalf("parts = %#v, want 3", sstr.Parts)
-	}
-	if sstr.Parts[0].Text != "AVG(" || sstr.Parts[0].Expr != nil {
-		t.Errorf("part 0 = %#v, want literal text AVG(", sstr.Parts[0])
-	}
-	if sstr.Parts[1].Expr == nil {
-		t.Errorf("part 1 = %#v, want an interpolation", sstr.Parts[1])
-	}
-	if sstr.Parts[2].Text != ")" {
-		t.Errorf("part 2 = %#v, want literal text )", sstr.Parts[2])
-	}
-}
-
-func TestParseSStringBraces(t *testing.T) {
-	// `{{` and `}}` are literal braces, as in f-strings.
-	expr, err := ParseExpr(`s"regexp_contains(title, '([a-z0-9]*-){{2,}}')"`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	sstr := expr.(*ast.SStringExpr)
-	if len(sstr.Parts) != 1 || sstr.Parts[0].Expr != nil {
-		t.Fatalf("parts = %#v, want a single literal part", sstr.Parts)
-	}
-	if sstr.Parts[0].Text != "regexp_contains(title, '([a-z0-9]*-){2,}')" {
-		t.Errorf("text = %q", sstr.Parts[0].Text)
-	}
-}
-
-func TestParseSStringErrors(t *testing.T) {
-	for _, input := range []string{`s"{a + b}"`, `s"{unclosed"`, `s"stray }"`} {
+func TestParseSStringRejected(t *testing.T) {
+	for _, input := range []string{`s"AVG({col})"`, `s'select 1'`} {
 		if _, err := ParseExpr(input); err == nil {
-			t.Errorf("expected error for %q", input)
+			t.Errorf("expected error for removed s-string %q", input)
 		}
 	}
 }

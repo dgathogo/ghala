@@ -239,17 +239,17 @@ func TestLowerInsert_OnConflictDoUpdateWhere(t *testing.T) {
 	}{
 		{
 			name:      "boolean guard",
-			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where name != excluded.name`,
+			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } filter name != excluded.name`,
 			wantWhere: true,
 		},
 		{
 			name:      "excluded in guard",
-			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where excluded.name == "b"`,
+			query:     `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } filter excluded.name == "b"`,
 			wantWhere: true,
 		},
 		{
 			name:    "non-boolean guard",
-			query:   `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } where name`,
+			query:   `insert users [ { id = 1, name = "a" } ] on conflict id do update { name = excluded.name } filter name`,
 			wantErr: ErrInvalidArgument,
 		},
 	}

@@ -7,10 +7,7 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-// Contract tests for parsing PRQL declarations. The parser must encode the full
-// grammar — `let`, `func`, `module`, `import`, `internal`, `into`, and `case` —
-// rather than rejecting them as unimplemented. Capability is decided later, in
-// the backend.
+// Contract tests for parsing PRQL v1.0 declarations (`let`, `func`, `case`).
 
 func TestParseLetDeclaration(t *testing.T) {
 	stmt, err := ParseStatement("let x = 1")
@@ -90,97 +87,6 @@ func TestParseFuncParamDefaults(t *testing.T) {
 	}
 }
 
-func TestParseModule(t *testing.T) {
-	stmt, err := ParseStatement("module my_playlists { let x = 1 }")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	mod, ok := stmt.(*ast.ModuleStmt)
-	if !ok {
-		t.Fatalf("expected *ast.ModuleStmt, got %T", stmt)
-	}
-	if mod.Name != "my_playlists" {
-		t.Errorf("name = %q, want %q", mod.Name, "my_playlists")
-	}
-	if len(mod.Decls) != 1 {
-		t.Fatalf("decls = %#v, want one declaration", mod.Decls)
-	}
-	if _, ok := mod.Decls[0].(*ast.LetStmt); !ok {
-		t.Errorf("decl = %T, want *ast.LetStmt", mod.Decls[0])
-	}
-
-	// A module without a body references a module loaded from a file.
-	stmt, err = ParseStatement("module sales")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	fileMod := stmt.(*ast.ModuleStmt)
-	if fileMod.Name != "sales" || fileMod.Decls != nil {
-		t.Fatalf("got %#v, want a bodyless module named sales", fileMod)
-	}
-}
-
-func TestParseImport(t *testing.T) {
-	stmt, err := ParseStatement("import foo.bar")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	imp, ok := stmt.(*ast.ImportStmt)
-	if !ok {
-		t.Fatalf("expected *ast.ImportStmt, got %T", stmt)
-	}
-	if imp.Path != "foo.bar" || imp.Alias != "" {
-		t.Fatalf("got %#v, want path foo.bar with no alias", imp)
-	}
-
-	stmt, err = ParseStatement("import foo.bar as baz")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	imp = stmt.(*ast.ImportStmt)
-	if imp.Path != "foo.bar" || imp.Alias != "baz" {
-		t.Fatalf("got %#v, want path foo.bar aliased baz", imp)
-	}
-}
-
-func TestParseInternal(t *testing.T) {
-	stmt, err := ParseStatement("internal x = 1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	internal, ok := stmt.(*ast.InternalStmt)
-	if !ok {
-		t.Fatalf("expected *ast.InternalStmt, got %T", stmt)
-	}
-	if internal.Name != "x" {
-		t.Errorf("name = %q, want %q", internal.Name, "x")
-	}
-	if _, ok := internal.Value.(*ast.LiteralExpr); !ok {
-		t.Errorf("value = %T, want *ast.LiteralExpr", internal.Value)
-	}
-}
-
-func TestParseInto(t *testing.T) {
-	stmt, err := ParseStatement("from employees | take 5 into first_50")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	into, ok := stmt.(*ast.IntoExpr)
-	if !ok {
-		t.Fatalf("expected *ast.IntoExpr, got %T", stmt)
-	}
-	if into.Name != "first_50" {
-		t.Errorf("name = %q, want %q", into.Name, "first_50")
-	}
-	pipe, ok := into.Value.(*ast.PipelineStmt)
-	if !ok {
-		t.Fatalf("value = %T, want *ast.PipelineStmt", into.Value)
-	}
-	if len(pipe.Calls) != 2 {
-		t.Errorf("pipeline has %d calls, want 2", len(pipe.Calls))
-	}
-}
-
 func TestParseCase(t *testing.T) {
 	expr, err := ParseExpr(`case [city == "Calgary" => 0, true => 500]`)
 	if err != nil {
@@ -198,26 +104,6 @@ func TestParseCase(t *testing.T) {
 	}
 	if _, ok := cse.Branches[1].Condition.(*ast.LiteralExpr); !ok {
 		t.Errorf("branch 1 condition = %T, want *ast.LiteralExpr", cse.Branches[1].Condition)
-	}
-}
-
-func TestParseDeclarationsAreNotRejected(t *testing.T) {
-	// The parser must accept these declarations as valid PRQL; capability
-	// gating is a backend decision, not a parse-time one.
-	inputs := []string{
-		"let x = 1",
-		"let f = x -> x",
-		"module m { let x = 1 }",
-		"module m",
-		"import foo.bar",
-		"internal x = 1",
-		"from t | take 1 into y",
-		"case [true => 1]",
-	}
-	for _, input := range inputs {
-		if _, err := ParseStatement(input); err != nil {
-			t.Errorf("ParseStatement(%q) = %v, want nil", input, err)
-		}
 	}
 }
 
@@ -244,11 +130,10 @@ func TestParseDeclarationErrors(t *testing.T) {
 		{"let missing name", "let = 1"},
 		{"let missing equals", "let x 1"},
 		{"let missing value", "let x ="},
-		{"module missing name", "module"},
-		{"module unclosed brace", "module m { let x = 1"},
-		{"import missing path", "import"},
-		{"import missing alias", "import foo as"},
-		{"internal missing equals", "internal x 1"},
+		{"module rejected", "module m"},
+		{"import rejected", "import foo.bar"},
+		{"internal rejected", "internal x = 1"},
+		{"into rejected", "from t | take 1 into y"},
 		{"func missing arrow", "func x"},
 		{"case missing bracket", "case x"},
 		{"case missing arrow", "case [a == 1]"},

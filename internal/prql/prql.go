@@ -36,31 +36,33 @@ func (c *Compiler) Lower(stmt ParsedStatement, schema SchemaProvider) (Statement
 	return sema.LowerStatementEnv(stmt.node, schema, c.env)
 }
 
+// MaxQueryBytes is the default maximum query/script input size (1 MiB).
+const MaxQueryBytes = parser.MaxQueryBytes
+
 // ParsedStatement is an opaque parsed PRQL statement. It is the only handle the
 // backend holds between parsing and lowering; the underlying AST is private to
 // the front-end.
 type ParsedStatement struct{ node ast.Statement }
 
-// ReturnsRows reports whether the parsed statement is a DML statement carrying a
-// `returning` clause, which produces a result set rather than only an
-// affected-row count.
+// ReturnsRows reports whether the parsed statement produces a result set
+// (read pipelines including `explain`, and DML statements with `| returning`).
 func (s ParsedStatement) ReturnsRows() bool {
-	switch st := s.node.(type) {
-	case *ast.InsertStmt:
-		return len(st.Returning) > 0
-	case *ast.UpdateStmt:
-		return len(st.Returning) > 0
-	case *ast.DeleteStmt:
-		return len(st.Returning) > 0
+	if s.node == nil {
+		return false
 	}
-	return false
+	return s.node.ReturnsRows()
 }
 
-// ParseStatements splits raw PRQL text into opaque parsed statements. The
-// backend drives lowering one statement at a time so that DDL executed by an
-// earlier statement is visible to the schema resolution of a later one.
+// ParseStatements splits raw PRQL text into opaque parsed statements enforcing
+// the default MaxQueryBytes limit.
 func ParseStatements(input string) ([]ParsedStatement, error) {
-	nodes, err := parser.ParseStatements(input)
+	return ParseStatementsWithLimit(input, 0)
+}
+
+// ParseStatementsWithLimit splits raw PRQL text into opaque parsed statements,
+// enforcing maxBytes instead of MaxQueryBytes (values <= 0 use MaxQueryBytes).
+func ParseStatementsWithLimit(input string, maxBytes int) ([]ParsedStatement, error) {
+	nodes, err := parser.ParseStatementsWithLimit(input, maxBytes)
 	if err != nil {
 		return nil, err
 	}

@@ -10,12 +10,12 @@ import (
 )
 
 // enumWithMembers constructs an enum AST node with n members.
-func enumWithMembers(n int, create bool) *ast.CreateEnumStmt {
+func enumWithMembers(n int) *ast.CreateEnumStmt {
 	members := make([]ast.EnumMember, n)
 	for i := range members {
 		members[i] = ast.EnumMember{Name: fmt.Sprintf("m%d", i), Value: int64(i)}
 	}
-	return &ast.CreateEnumStmt{Name: "Status", Members: members, Create: create}
+	return &ast.CreateEnumStmt{Name: "Status", Members: members}
 }
 
 // TestLowerEnumMemberLimit confirms that an enum declaration with up to 1,000
@@ -36,7 +36,7 @@ func TestLowerEnumMemberLimit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt := enumWithMembers(tt.memberCount, true)
+			stmt := enumWithMembers(tt.memberCount)
 			out, err := LowerStatement(stmt, usersProvider())
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
@@ -55,15 +55,5 @@ func TestLowerEnumMemberLimit(t *testing.T) {
 				t.Errorf("got %d members, want %d", len(enumStmt.Members), tt.memberCount)
 			}
 		})
-	}
-}
-
-// TestLowerBareEnumRejected confirms that a bare enum declaration (without the
-// create keyword) is rejected at the lowering seam with ErrUnimplemented.
-func TestLowerBareEnumRejected(t *testing.T) {
-	stmt := enumWithMembers(3, false)
-	_, err := LowerStatement(stmt, usersProvider())
-	if !errors.Is(err, ErrUnimplemented) {
-		t.Fatalf("LowerStatement got err = %v, want ErrUnimplemented", err)
 	}
 }

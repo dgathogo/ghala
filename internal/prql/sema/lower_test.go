@@ -39,7 +39,7 @@ func TestLowerStatementPipeline(t *testing.T) {
 }
 
 func TestLowerStatementCreateType(t *testing.T) {
-	out, ok := lower(t, `create type Address { street = text, zip = int }`).(*ir.CreateTypeStmt)
+	out, ok := lower(t, `create type Address = { street = text, zip = int }`).(*ir.CreateTypeStmt)
 	if !ok {
 		t.Fatalf("got %T, want *ir.CreateTypeStmt", out)
 	}
@@ -182,7 +182,7 @@ func TestLowerAlterRename(t *testing.T) {
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
 	out, ok := lower(
 		t,
-		`create table station_tags { stationuuid = text, tag = text, primary key {stationuuid, tag} }`,
+		`create table station_tags { stationuuid = text, tag = text, primary_key {stationuuid, tag} }`,
 	).(*ir.CreateTableStmt)
 	if !ok {
 		t.Fatalf("got %T, want *ir.CreateTableStmt", out)
@@ -192,8 +192,8 @@ func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
 	}
 
 	for _, query := range []string{
-		`create table t { a = text, primary key {b} }`,
-		`create table t { a = text primary_key, primary key {a} }`,
+		`create table t { a = text, primary_key {b} }`,
+		`create table t { a = text primary_key, primary_key {a} }`,
 	} {
 		stmt, err := parser.ParseStatement(query)
 		if err != nil {
@@ -290,7 +290,6 @@ func TestLowerStatementAdmin(t *testing.T) {
 		kind  string
 	}{
 		{"checkpoint", "checkpoint"},
-		{"flush indexes", "flush"},
 		{"begin", "begin"},
 		{"commit", "commit"},
 		{"rollback", "rollback"},
@@ -310,10 +309,10 @@ func TestLowerStatementUnimplemented(t *testing.T) {
 	// as a syntax error.
 	for _, input := range []string{
 		"let f = func x:1 -> x",
-		"module m",
-		"import foo.bar",
-		"internal x = 1",
-		"from users | take 1 into y",
+		"vacuum",
+		"create view v = (from users)",
+		"drop view v",
+		"from users | search \"abc\"",
 	} {
 		stmt, err := parser.ParseStatement(input)
 		if err != nil {
@@ -348,7 +347,6 @@ func TestResolveExprUnimplementedNodes(t *testing.T) {
 	pos := token.Pos{Line: 1, Column: 1}
 	exprs := []ast.Expr{
 		&ast.FuncExpr{Position: pos},
-		&ast.IntoExpr{Position: pos},
 	}
 	for _, e := range exprs {
 		_, err := ResolveExpr(e, nil)

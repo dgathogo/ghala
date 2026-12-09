@@ -173,16 +173,15 @@ func TestParseStatements_ThenLower(t *testing.T) {
 }
 
 // TestBareDeclarations_Rejected confirms bare type and bare enum declarations are
-// capability-gated at lowering time and return ErrUnimplemented.
+// rejected in PRQL v1.0.
 func TestBareDeclarations_Rejected(t *testing.T) {
 	queries := []string{
 		`type Address = { street = text }`,
 		`enum UserRole { admin = 0, member = 1 }`,
 	}
 	for _, q := range queries {
-		_, err := prql.Compile(q, seamSchema())
-		if !errors.Is(err, prql.ErrUnimplemented) {
-			t.Errorf("Compile(%q) err = %v, want ErrUnimplemented", q, err)
+		if _, err := prql.Compile(q, seamSchema()); err == nil {
+			t.Errorf("Compile(%q) succeeded, want error", q)
 		}
 	}
 }
@@ -191,7 +190,7 @@ func TestBareDeclarations_Rejected(t *testing.T) {
 // and TypeField definitions so the backend can map user types by identity.
 func TestTypeName_Carried(t *testing.T) {
 	stmts, err := prql.Compile(`
-create type Address { street = text, zip = int }
+create type Address = { street = text, zip = int }
 create table users { id = int, location = Address }
 `, seamSchema())
 	if err != nil {

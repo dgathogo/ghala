@@ -1,2 +1,2 @@
-enum UserRole { admin = 0, member = 1, guest = 2 }
+create enum UserRole { admin = 0, member = 1, guest = 2 }
 create enum Status { active = 1, inactive = 0 }

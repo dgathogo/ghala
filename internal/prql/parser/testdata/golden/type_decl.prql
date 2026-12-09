@@ -1,3 +1,2 @@
-type Address = { street = text, zip = int }
-create type Point { x = float, y = float }
-type array_of_int = [int]
+create type Address = { street = text, zip = int }
+create type Point = { x = float, y = float }

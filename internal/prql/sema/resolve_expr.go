@@ -302,12 +302,6 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 	case *ast.FStringExpr:
 		return s.resolveInterpolatedString(ex.Parts)
 
-	case *ast.SStringExpr:
-		// Ghala has no SQL surface, so an s-string cannot carry raw SQL the
-		// way PRQL's does. It lowers to the same interpolated-text value as an
-		// f-string, so `s"{name} is {id}"` still builds a string.
-		return s.resolveInterpolatedString(ex.Parts)
-
 	case *ast.ArrayExpr:
 		items := make([]ir.Expr, len(ex.Items))
 		for i, it := range ex.Items {
@@ -442,8 +436,6 @@ func describeExprNode(e ast.Expr) string {
 		return "case expressions"
 	case *ast.FuncExpr:
 		return "function definitions"
-	case *ast.IntoExpr:
-		return "into bindings"
 	default:
 		return fmt.Sprintf("expression %T", e)
 	}

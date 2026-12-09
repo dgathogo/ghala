@@ -125,11 +125,13 @@ func FuzzParseStatement(f *testing.F) {
 		"drop table t",
 		"insert t [ { id = 1 } ]",
 		"checkpoint",
-		"flush indexes",
+		"vacuum",
 		"begin",
+		"begin read only",
 		"commit",
 		"rollback",
 		"savepoint s1",
+		"release savepoint s1",
 		"rollback to s1",
 		`backup to "snap.ghala"`,
 		"explain analyze from users",
@@ -169,8 +171,9 @@ func FuzzParseDDL(f *testing.F) {
 		"create enum UserRole { admin = 0, member = 1, guest = 2 }",
 		"create enum E { }",
 		"create enum E { unclosed",
-		"create type Address { street = text, zip = int }",
-		"create type T { }",
+		"create type Address = { street = text, zip = int }",
+		"create type T = { }",
+		"create view v = (from users | take 5)",
 		"create index idx on users { location.zip }",
 		"create index idx users { x }",
 		"create text index idx_name on users { name }",
@@ -215,8 +218,7 @@ func FuzzParseDML(f *testing.F) {
 		"rollback to s1",
 		`backup to "snap.ghala"`,
 		"checkpoint",
-		"flush indexes",
-		"flush",
+		"vacuum",
 		"begin insert t [ { id = 99 } ] rollback",
 		"insert t [ { x = 1 } ] ; insert t [ { x = 2 } ]",
 	}
@@ -235,11 +237,12 @@ func FuzzParseDML(f *testing.F) {
 		stmts, err := ParseStatements(input)
 		if err == nil && len(stmts) == 0 {
 			// Zero statements from a non-empty token stream is valid only when
-			// every token is a separator (pipe/newline); any other token must
+			// every token is a separator (pipe/newline/semicolon); any other token must
 			// have produced a statement or an error — never be silently dropped.
 			if toks, tokErr := lexer.TokenizeAll(input); tokErr == nil {
 				for _, tok := range toks {
-					if tok.Type != token.TokenPipe && tok.Type != token.TokenNewline {
+					if tok.Type != token.TokenPipe && tok.Type != token.TokenNewline &&
+						tok.Type != token.TokenSemicolon {
 						t.Fatalf("ParseStatements dropped %v token %q without error for input %q",
 							tok.Type, tok.Literal, input)
 					}

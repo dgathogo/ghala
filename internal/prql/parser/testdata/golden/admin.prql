@@ -1,5 +1,6 @@
 checkpoint
-flush indexes
 begin
+begin read only
 commit
 rollback
+vacuum

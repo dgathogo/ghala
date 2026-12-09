@@ -1,17 +1,13 @@
-CreateTypeStmt name=address create=false
+CreateTypeStmt name=address
   TupleType
     TypeField name=street
       NamedType name=text
     TypeField name=zip
       NamedType name=int
 
-CreateTypeStmt name=point create=true
+CreateTypeStmt name=point
   TupleType
     TypeField name=x
       NamedType name=float
     TypeField name=y
       NamedType name=float
-
-CreateTypeStmt name=array_of_int create=false
-  ArrayType
-    NamedType name=int

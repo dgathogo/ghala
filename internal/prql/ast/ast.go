@@ -21,7 +21,14 @@ type Expr interface {
 // Statement represents any PRQL statement (Pipeline, DDL, DML, Transaction).
 type Statement interface {
 	Node
+	ReturnsRows() bool
 	statementNode()
+}
+
+// Ident records an identifier segment together with backtick-quoting provenance.
+type Ident struct {
+	Name   string
+	Quoted bool
 }
 
 // -------------------------------------------------------------------------
@@ -31,6 +38,7 @@ type Statement interface {
 // IdentExpr represents an identifier or column reference.
 type IdentExpr struct {
 	Name     string
+	Quoted   bool
 	Position token.Pos
 }
 
@@ -76,8 +84,10 @@ func (e *ArrayExpr) exprNode()      {}
 
 // TupleField is a named or positional field of a tuple literal.
 type TupleField struct {
-	Name  string // "" for a positional field
-	Value Expr
+	Name       string // "" for a positional field
+	NameQuoted bool
+	Segments   []Ident
+	Value      Expr
 }
 
 // TupleExpr represents a tuple literal `{a = 1, b}`.
@@ -136,6 +146,7 @@ func (e *BinaryExpr) exprNode()      {}
 type FieldAccessExpr struct {
 	Parent   Expr
 	Field    string
+	Quoted   bool
 	Position token.Pos
 }
 
@@ -174,33 +185,25 @@ func (e *FieldAccessExpr) DottedName() string {
 // Alias is the name bound to a positional argument (`f x = expr`), as in
 // `from e = employees` or `derive x = 5`; it is empty when there is none.
 type CallArg struct {
-	Name  string
-	Alias string
-	Value Expr
+	Name          string
+	NameQuoted    bool
+	Alias         string
+	AliasQuoted   bool
+	AliasSegments []Ident
+	Value         Expr
 }
 
 // CallExpr represents a function invocation using PRQL's whitespace
 // application syntax (e.g. `sum salary`, `count this`, `math.round 2 x`).
 type CallExpr struct {
-	Func     string
-	Args     []CallArg
-	Position token.Pos
+	Func         string
+	FuncSegments []Ident
+	Args         []CallArg
+	Position     token.Pos
 }
 
 func (e *CallExpr) Pos() token.Pos { return e.Position }
 func (e *CallExpr) exprNode()      {}
-
-// SStringExpr represents an s-string literal (`s"AVG({col})"`). Its parts use
-// the same model as an f-string: literal text (Expr == nil) or an interpolated
-// identifier. An s-string inserts raw SQL, so it is parsed faithfully but the
-// backend reports it unimplemented.
-type SStringExpr struct {
-	Parts    []FStringPart
-	Position token.Pos
-}
-
-func (e *SStringExpr) Pos() token.Pos { return e.Position }
-func (e *SStringExpr) exprNode()      {}
 
 // CaseBranch is one arm of a `case` expression: a condition and the value
 // returned when it is the first to hold.
@@ -219,25 +222,11 @@ type CaseExpr struct {
 func (e *CaseExpr) Pos() token.Pos { return e.Position }
 func (e *CaseExpr) exprNode()      {}
 
-// IntoExpr represents `expr into name`, which binds the preceding pipeline
-// expression to a name (PRQL's postfix variable declaration).
-type IntoExpr struct {
-	Value    Expr
-	Name     string
-	Position token.Pos
-}
-
-func (e *IntoExpr) Pos() token.Pos { return e.Position }
-func (e *IntoExpr) exprNode()      {}
-
-// statementNode lets an `into` binding stand as a statement: at the top level it
-// names the whole preceding pipeline, which is a declaration rather than a query.
-func (e *IntoExpr) statementNode() {}
-
 // FuncParam is one parameter of a function definition. Default is nil when the
 // parameter has no default value.
 type FuncParam struct {
 	Name       string
+	Quoted     bool
 	Annotation *TypeAnnotation
 	Default    Expr
 }
@@ -269,6 +258,7 @@ type TypeExpr interface {
 // NamedType is a type named by an identifier (`int`, `text`, `Address`).
 type NamedType struct {
 	Name     string
+	Quoted   bool
 	Position token.Pos
 }
 
@@ -289,8 +279,9 @@ func (e *ArrayType) String() string { return "[" + e.Elem.String() + "]" }
 // TypeField is a named or positional field of a tuple type or a composite type
 // declaration.
 type TypeField struct {
-	Name string // "" for a positional field
-	Type TypeExpr
+	Name   string // "" for a positional field
+	Quoted bool
+	Type   TypeExpr
 }
 
 // TupleType is a tuple type `{a = int, b = text}`.
@@ -359,12 +350,9 @@ type PipelineStmt struct {
 	Analyze bool
 }
 
-func (s *PipelineStmt) Pos() token.Pos { return s.Position }
-func (s *PipelineStmt) statementNode() {}
-
-// exprNode lets a pipeline stand as an expression, so an `into` binding can name
-// the whole pipeline it follows.
-func (s *PipelineStmt) exprNode() {}
+func (s *PipelineStmt) Pos() token.Pos    { return s.Position }
+func (s *PipelineStmt) ReturnsRows() bool { return true }
+func (s *PipelineStmt) statementNode()    {}
 
 // HasTransforms reports whether a pipeline has any steps after the leading
 // `from`.
@@ -372,10 +360,12 @@ func (s *PipelineStmt) HasTransforms() bool {
 	return len(s.Calls) > 1
 }
 
-// Assignment represents a named expression in a `derive`/`select`/`update`.
+// Assignment represents a named expression in a `derive`/`select`/`update`/`returning`.
 type Assignment struct {
-	Name  string
-	Value Expr
+	Name       string
+	NameQuoted bool
+	Segments   []Ident
+	Value      Expr
 }
 
 // -------------------------------------------------------------------------
@@ -386,58 +376,28 @@ type Assignment struct {
 // annotated (`let name <t> = expr`). The value may itself be a FuncExpr.
 type LetStmt struct {
 	Name       string
+	Quoted     bool
 	Annotation *TypeAnnotation
 	Value      Expr
 	Position   token.Pos
 }
 
-func (s *LetStmt) Pos() token.Pos { return s.Position }
-func (s *LetStmt) statementNode() {}
+func (s *LetStmt) Pos() token.Pos    { return s.Position }
+func (s *LetStmt) ReturnsRows() bool { return false }
+func (s *LetStmt) statementNode()    {}
 
 // FuncStmt represents a named function declaration `func name params -> body`.
 type FuncStmt struct {
 	Name     string
+	Quoted   bool
 	Params   []FuncParam
 	Body     Expr
 	Position token.Pos
 }
 
-func (s *FuncStmt) Pos() token.Pos { return s.Position }
-func (s *FuncStmt) statementNode() {}
-
-// ModuleStmt represents a `module` declaration. A module with Decls is an inline
-// namespace (`module name { … }`); a module without them references a module
-// loaded from a file (`module name`).
-type ModuleStmt struct {
-	Name     string
-	Decls    []Statement
-	Position token.Pos
-}
-
-func (s *ModuleStmt) Pos() token.Pos { return s.Position }
-func (s *ModuleStmt) statementNode() {}
-
-// ImportStmt represents an `import` declaration. Path is the dotted module path
-// and Alias is the local name it is bound to (empty when there is none).
-type ImportStmt struct {
-	Path     string
-	Alias    string
-	Position token.Pos
-}
-
-func (s *ImportStmt) Pos() token.Pos { return s.Position }
-func (s *ImportStmt) statementNode() {}
-
-// InternalStmt represents an `internal` declaration, which binds a name that is
-// visible to the compiler but not to user code.
-type InternalStmt struct {
-	Name     string
-	Value    Expr
-	Position token.Pos
-}
-
-func (s *InternalStmt) Pos() token.Pos { return s.Position }
-func (s *InternalStmt) statementNode() {}
+func (s *FuncStmt) Pos() token.Pos    { return s.Position }
+func (s *FuncStmt) ReturnsRows() bool { return false }
+func (s *FuncStmt) statementNode()    {}
 
 // -------------------------------------------------------------------------
 // Extended DDL Nodes
@@ -446,41 +406,39 @@ func (s *InternalStmt) statementNode() {}
 // EnumMember is one named member of an enum declaration, with its explicit
 // integer value.
 type EnumMember struct {
-	Name  string
-	Value int64
+	Name   string
+	Quoted bool
+	Value  int64
 }
 
-// CreateEnumStmt represents an enum declaration. A bare `enum Name { … }` is a
-// pure PRQL declaration (Create is false); `create enum Name { … }` persists it
-// to the catalog (Create is true). Members are named with explicit integer
-// values, following PRQL.
+// CreateEnumStmt represents `create enum Name { member = [-]int, ... }`.
 type CreateEnumStmt struct {
 	Name     string
+	Quoted   bool
 	Members  []EnumMember
-	Create   bool
 	Position token.Pos
 }
 
-func (s *CreateEnumStmt) Pos() token.Pos { return s.Position }
-func (s *CreateEnumStmt) statementNode() {}
+func (s *CreateEnumStmt) Pos() token.Pos    { return s.Position }
+func (s *CreateEnumStmt) ReturnsRows() bool { return false }
+func (s *CreateEnumStmt) statementNode()    {}
 
-// CreateTypeStmt represents a composite type declaration. A bare
-// `type Name = <type>` is a pure PRQL declaration (Create is false);
-// `create type Name { … }` persists it to the catalog (Create is true). Type is
-// the declared type expression, following PRQL's body syntax.
+// CreateTypeStmt represents `create type Name = { field = type_expr, ... }`.
 type CreateTypeStmt struct {
 	Name     string
+	Quoted   bool
 	Type     TypeExpr
-	Create   bool
 	Position token.Pos
 }
 
-func (s *CreateTypeStmt) Pos() token.Pos { return s.Position }
-func (s *CreateTypeStmt) statementNode() {}
+func (s *CreateTypeStmt) Pos() token.Pos    { return s.Position }
+func (s *CreateTypeStmt) ReturnsRows() bool { return false }
+func (s *CreateTypeStmt) statementNode()    {}
 
 // ColumnDef represents a column definition in a table.
 type ColumnDef struct {
 	Name          string
+	Quoted        bool
 	Type          TypeExpr
 	PrimaryKey    bool
 	NotNull       bool
@@ -490,7 +448,7 @@ type ColumnDef struct {
 	Default Expr
 	// References is the `references <table>(<col>)` constraint, or nil.
 	References *ForeignKey
-	// Check is the parsed `check <expr>` predicate, or nil when the column has
+	// Check is the parsed `check (<expr>)` predicate, or nil when the column has
 	// none. CheckText is its source text, stored verbatim so the predicate can
 	// be re-parsed after a restart.
 	Check     Expr
@@ -501,136 +459,195 @@ type ColumnDef struct {
 // constraint. OnDelete is the lowercased action ("", "cascade", "restrict",
 // "set null", or "no action"); empty means the default (no action).
 type ForeignKey struct {
-	Table    string
-	Column   string
-	OnDelete string
+	Table          string
+	TableSegments  []Ident
+	Column         string
+	ColumnSegments []Ident
+	OnDelete       string
 }
 
 // RenameAction is an `alter table … rename` action: a table rename (Column ==
 // "") or a column rename.
 type RenameAction struct {
 	// Column is the column to rename, or "" for a table rename.
-	Column string
+	Column       string
+	ColumnQuoted bool
 	// To is the new name.
-	To string
+	To       string
+	ToQuoted bool
 }
 
 // AlterTableStmt represents `alter table Name add col = type [attrs]`,
-// `alter table Name drop column col`, or `alter table Name rename …`.
+// `alter table Name drop [column] col`, or `alter table Name rename …`.
 type AlterTableStmt struct {
-	Table string
-	Add   *ColumnDef
+	Table       string
+	TableQuoted bool
+	Add         *ColumnDef
 	// Drop names a column to drop; empty when the statement adds a column.
-	Drop string
+	Drop       string
+	DropQuoted bool
 	// Rename, when non-nil, is a `rename to <new>` (table) or
-	// `rename column <c> to <new>` (column) action.
+	// `rename [column] <c> to <new>` (column) action.
 	Rename   *RenameAction
 	Position token.Pos
 }
 
-func (s *AlterTableStmt) Pos() token.Pos { return s.Position }
-func (s *AlterTableStmt) statementNode() {}
+func (s *AlterTableStmt) Pos() token.Pos    { return s.Position }
+func (s *AlterTableStmt) ReturnsRows() bool { return false }
+func (s *AlterTableStmt) statementNode()    {}
 
 // CreateTableStmt represents `create table [if not exists] Name { col = type …, … }`.
 type CreateTableStmt struct {
 	Name    string
+	Quoted  bool
 	Columns []ColumnDef
-	// PrimaryKey is a table-level `primary key { a, b }` constraint, or nil.
-	PrimaryKey []string
+	// PrimaryKey is a table-level `primary_key { a, b }` constraint, or nil.
+	PrimaryKey         []string
+	PrimaryKeySegments [][]Ident
 	// IfNotExists makes the statement a no-op when the table already exists.
 	IfNotExists bool
 	Position    token.Pos
 }
 
-func (s *CreateTableStmt) Pos() token.Pos { return s.Position }
-func (s *CreateTableStmt) statementNode() {}
+func (s *CreateTableStmt) Pos() token.Pos    { return s.Position }
+func (s *CreateTableStmt) ReturnsRows() bool { return false }
+func (s *CreateTableStmt) statementNode()    {}
 
-// ImportTableStmt represents `create table [if not exists] Name from_csv "<path>"
-// [sep:…] [header:…]` or `… from_text format:csv "<data>" [sep:…] [header:…]`: a
-// create-table whose schema is inferred from a CSV source and whose rows are
-// loaded from it. Source is the parsed `from_csv`/`from_text` call. The
-// front-end performs no I/O; the backend reads the source at execution time.
+// ImportTableStmt represents `create table [if not exists] Name from_csv "<path>"`
+// or `… from_text format:csv "<data>"`.
 type ImportTableStmt struct {
 	Name        string
+	Quoted      bool
 	Source      *CallExpr
 	IfNotExists bool
 	Position    token.Pos
 }
 
-func (s *ImportTableStmt) Pos() token.Pos { return s.Position }
-func (s *ImportTableStmt) statementNode() {}
+func (s *ImportTableStmt) Pos() token.Pos    { return s.Position }
+func (s *ImportTableStmt) ReturnsRows() bool { return false }
+func (s *ImportTableStmt) statementNode()    {}
 
-// CreateIndexStmt represents `create [unique] [text] index [if not exists] Name on Table { col1, col2 }`.
-type CreateIndexStmt struct {
-	Name    string
-	Table   string
-	Columns []string
-	Unique  bool
-	// Text marks a full-text (trigram) index over a single text column.
-	Text bool
-	// IfNotExists makes the statement a no-op when the index already exists.
+// CreateViewStmt represents `create [or replace] view [if not exists] Name = ( pipeline )`.
+type CreateViewStmt struct {
+	Name        string
+	Quoted      bool
+	Query       *PipelineStmt
+	OrReplace   bool
 	IfNotExists bool
 	Position    token.Pos
 }
 
-func (s *CreateIndexStmt) Pos() token.Pos { return s.Position }
-func (s *CreateIndexStmt) statementNode() {}
+func (s *CreateViewStmt) Pos() token.Pos    { return s.Position }
+func (s *CreateViewStmt) ReturnsRows() bool { return false }
+func (s *CreateViewStmt) statementNode()    {}
 
-// DropTableStmt represents `drop table Name`.
+// IndexKey is a single key item in a B+Tree index: either a dotted column path
+// or a parenthesized scalar expression.
+type IndexKey struct {
+	Column   string
+	Segments []Ident
+	Expr     Expr
+	ExprText string
+}
+
+// CreateIndexStmt represents `create [unique] index [if not exists] [Name] on Table { ... } [include { ... }]`
+// or `create text index [if not exists] [Name] on Table { ... } [tokenizer:(words|trigram)]`.
+type CreateIndexStmt struct {
+	Name          string
+	NameQuoted    bool
+	Table         string
+	TableSegments []Ident
+	Columns       []string
+	Keys          []IndexKey
+	Include       []Ident
+	Unique        bool
+	Text          bool
+	Tokenizer     string
+	IfNotExists   bool
+	Position      token.Pos
+}
+
+func (s *CreateIndexStmt) Pos() token.Pos    { return s.Position }
+func (s *CreateIndexStmt) ReturnsRows() bool { return false }
+func (s *CreateIndexStmt) statementNode()    {}
+
+// DropTableStmt represents `drop table [if exists] Name`.
 type DropTableStmt struct {
 	Name     string
+	Quoted   bool
+	IfExists bool
 	Position token.Pos
 }
 
-func (s *DropTableStmt) Pos() token.Pos { return s.Position }
-func (s *DropTableStmt) statementNode() {}
+func (s *DropTableStmt) Pos() token.Pos    { return s.Position }
+func (s *DropTableStmt) ReturnsRows() bool { return false }
+func (s *DropTableStmt) statementNode()    {}
 
-// DropIndexStmt represents `drop index Name`.
+// DropViewStmt represents `drop view [if exists] Name`.
+type DropViewStmt struct {
+	Name     string
+	Quoted   bool
+	IfExists bool
+	Position token.Pos
+}
+
+func (s *DropViewStmt) Pos() token.Pos    { return s.Position }
+func (s *DropViewStmt) ReturnsRows() bool { return false }
+func (s *DropViewStmt) statementNode()    {}
+
+// DropIndexStmt represents `drop index [if exists] Name`.
 type DropIndexStmt struct {
 	Name     string
+	Quoted   bool
+	IfExists bool
 	Position token.Pos
 }
 
-func (s *DropIndexStmt) Pos() token.Pos { return s.Position }
-func (s *DropIndexStmt) statementNode() {}
+func (s *DropIndexStmt) Pos() token.Pos    { return s.Position }
+func (s *DropIndexStmt) ReturnsRows() bool { return false }
+func (s *DropIndexStmt) statementNode()    {}
 
-// DropTypeStmt represents `drop type Name`.
+// DropTypeStmt represents `drop type [if exists] Name`.
 type DropTypeStmt struct {
 	Name     string
+	Quoted   bool
+	IfExists bool
 	Position token.Pos
 }
 
-func (s *DropTypeStmt) Pos() token.Pos { return s.Position }
-func (s *DropTypeStmt) statementNode() {}
+func (s *DropTypeStmt) Pos() token.Pos    { return s.Position }
+func (s *DropTypeStmt) ReturnsRows() bool { return false }
+func (s *DropTypeStmt) statementNode()    {}
 
-// DropEnumStmt represents `drop enum Name`.
+// DropEnumStmt represents `drop enum [if exists] Name`.
 type DropEnumStmt struct {
 	Name     string
+	Quoted   bool
+	IfExists bool
 	Position token.Pos
 }
 
-func (s *DropEnumStmt) Pos() token.Pos { return s.Position }
-func (s *DropEnumStmt) statementNode() {}
+func (s *DropEnumStmt) Pos() token.Pos    { return s.Position }
+func (s *DropEnumStmt) ReturnsRows() bool { return false }
+func (s *DropEnumStmt) statementNode()    {}
 
 // -------------------------------------------------------------------------
 // Extended DML Nodes
 // -------------------------------------------------------------------------
 
 // RowValue maps column names to expressions for an inserted row.
+// OrderedFields preserves field order and per-segment quoting provenance.
 type RowValue struct {
-	Fields map[string]Expr
+	Fields        map[string]Expr
+	OrderedFields []Assignment
 }
 
-// InsertStmt represents `insert Table [ { col = val, … }, … ]`. The bracketed
-// list is a PRQL relation literal — an array of row tuples, the same shape
-// `from` accepts — so the rows are written exactly as they would be in
-// `from [ … ]`, and `insert` reads as "insert these rows".
-//
-// Conflict, when non-nil, is an `on conflict … do nothing` clause: a row that
-// would collide with an existing primary key is skipped instead of failing.
+// InsertStmt represents `insert Table [ { col = val, … }, … ]` or
+// `from … | insert Table`.
 type InsertStmt struct {
-	Table string
-	Rows  []RowValue
+	Table         string
+	TableSegments []Ident
+	Rows          []RowValue
 	// Source is the `from … | insert target` pipeline whose rows are inserted,
 	// or nil for a row-literal insert.
 	Source   *PipelineStmt
@@ -641,23 +658,23 @@ type InsertStmt struct {
 }
 
 // ConflictClause describes an `on conflict [<target>] do nothing|update` clause.
-// Target is the conflict-target column, or "" for a bare `on conflict` (any
-// primary-key collision). Action is "nothing" or "update"; Assignments holds
-// the `do update { … }` body. Where, when non-nil, is the optional guard on a
-// `do update` clause: the update is applied only when it evaluates true.
+// Target is the single-column conflict-target string (when len(Targets) == 1),
+// while Targets preserves discrete segment paths for single or composite targets.
 type ConflictClause struct {
 	Target      string
+	Targets     [][]Ident
 	Action      string
 	Assignments []Assignment
-	Where       Expr
+	Filter      Expr
 	Position    token.Pos
 }
 
-func (s *InsertStmt) Pos() token.Pos { return s.Position }
-func (s *InsertStmt) statementNode() {}
+func (s *InsertStmt) Pos() token.Pos    { return s.Position }
+func (s *InsertStmt) ReturnsRows() bool { return len(s.Returning) > 0 }
+func (s *InsertStmt) statementNode()    {}
 
 // UpdateStmt represents a pipeline-driven update:
-// `from Table | filter <expr> | update { col: val }`
+// `from Table | filter <expr> | update { col = val }`
 type UpdateStmt struct {
 	Source      PipelineStmt
 	Assignments []Assignment
@@ -666,8 +683,9 @@ type UpdateStmt struct {
 	Position  token.Pos
 }
 
-func (s *UpdateStmt) Pos() token.Pos { return s.Position }
-func (s *UpdateStmt) statementNode() {}
+func (s *UpdateStmt) Pos() token.Pos    { return s.Position }
+func (s *UpdateStmt) ReturnsRows() bool { return len(s.Returning) > 0 }
+func (s *UpdateStmt) statementNode()    {}
 
 // DeleteStmt represents a pipeline-driven delete:
 // `from Table | filter <expr> | delete`
@@ -678,8 +696,9 @@ type DeleteStmt struct {
 	Position  token.Pos
 }
 
-func (s *DeleteStmt) Pos() token.Pos { return s.Position }
-func (s *DeleteStmt) statementNode() {}
+func (s *DeleteStmt) Pos() token.Pos    { return s.Position }
+func (s *DeleteStmt) ReturnsRows() bool { return len(s.Returning) > 0 }
+func (s *DeleteStmt) statementNode()    {}
 
 // -------------------------------------------------------------------------
 // Administrative & Transaction Statements
@@ -690,61 +709,78 @@ type CheckpointStmt struct {
 	Position token.Pos
 }
 
-func (s *CheckpointStmt) Pos() token.Pos { return s.Position }
-func (s *CheckpointStmt) statementNode() {}
+func (s *CheckpointStmt) Pos() token.Pos    { return s.Position }
+func (s *CheckpointStmt) ReturnsRows() bool { return false }
+func (s *CheckpointStmt) statementNode()    {}
 
-// BackupStmt represents `backup to "<path>"`: a consistent online snapshot of
-// the database written to Path. When ParamIndex is non-zero the path comes from
-// a bound parameter instead of a literal.
+// BackupStmt represents `backup to "<path>"` or `backup to $param`.
 type BackupStmt struct {
 	Path       string
 	ParamIndex int
 	Position   token.Pos
 }
 
-func (s *BackupStmt) Pos() token.Pos { return s.Position }
-func (s *BackupStmt) statementNode() {}
+func (s *BackupStmt) Pos() token.Pos    { return s.Position }
+func (s *BackupStmt) ReturnsRows() bool { return false }
+func (s *BackupStmt) statementNode()    {}
 
-// FlushStmt represents `flush indexes` or `flush`.
-type FlushStmt struct {
-	Target   string // "indexes" or ""
+// VacuumStmt represents `vacuum`.
+type VacuumStmt struct {
 	Position token.Pos
 }
 
-func (s *FlushStmt) Pos() token.Pos { return s.Position }
-func (s *FlushStmt) statementNode() {}
+func (s *VacuumStmt) Pos() token.Pos    { return s.Position }
+func (s *VacuumStmt) ReturnsRows() bool { return false }
+func (s *VacuumStmt) statementNode()    {}
 
-// BeginStmt represents `begin`.
+// BeginStmt represents `begin [read only]`.
 type BeginStmt struct {
+	ReadOnly bool
 	Position token.Pos
 }
 
-func (s *BeginStmt) Pos() token.Pos { return s.Position }
-func (s *BeginStmt) statementNode() {}
+func (s *BeginStmt) Pos() token.Pos    { return s.Position }
+func (s *BeginStmt) ReturnsRows() bool { return false }
+func (s *BeginStmt) statementNode()    {}
 
 // CommitStmt represents `commit`.
 type CommitStmt struct {
 	Position token.Pos
 }
 
-func (s *CommitStmt) Pos() token.Pos { return s.Position }
-func (s *CommitStmt) statementNode() {}
+func (s *CommitStmt) Pos() token.Pos    { return s.Position }
+func (s *CommitStmt) ReturnsRows() bool { return false }
+func (s *CommitStmt) statementNode()    {}
 
-// RollbackStmt represents `rollback` or `rollback to <name>`. To is empty for
-// a full rollback and names the savepoint for a partial one.
+// RollbackStmt represents `rollback` or `rollback to <name>`.
 type RollbackStmt struct {
 	To       string
+	ToQuoted bool
 	Position token.Pos
 }
 
-func (s *RollbackStmt) Pos() token.Pos { return s.Position }
-func (s *RollbackStmt) statementNode() {}
+func (s *RollbackStmt) Pos() token.Pos    { return s.Position }
+func (s *RollbackStmt) ReturnsRows() bool { return false }
+func (s *RollbackStmt) statementNode()    {}
 
 // SavepointStmt represents `savepoint <name>`.
 type SavepointStmt struct {
 	Name     string
+	Quoted   bool
 	Position token.Pos
 }
 
-func (s *SavepointStmt) Pos() token.Pos { return s.Position }
-func (s *SavepointStmt) statementNode() {}
+func (s *SavepointStmt) Pos() token.Pos    { return s.Position }
+func (s *SavepointStmt) ReturnsRows() bool { return false }
+func (s *SavepointStmt) statementNode()    {}
+
+// ReleaseStmt represents `release [savepoint] <name>`.
+type ReleaseStmt struct {
+	Name     string
+	Quoted   bool
+	Position token.Pos
+}
+
+func (s *ReleaseStmt) Pos() token.Pos    { return s.Position }
+func (s *ReleaseStmt) ReturnsRows() bool { return false }
+func (s *ReleaseStmt) statementNode()    {}

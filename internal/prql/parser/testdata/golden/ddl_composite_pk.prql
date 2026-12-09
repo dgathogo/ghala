@@ -1,5 +1,5 @@
 create table station_tags {
   stationuuid = text not_null,
   tag = text not_null,
-  primary key {stationuuid, tag}
+  primary_key {stationuuid, tag}
 }

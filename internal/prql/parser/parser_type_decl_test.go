@@ -6,13 +6,10 @@ import (
 	"ghala.dev/internal/prql/ast"
 )
 
-// Contract tests for `type` / `enum` declarations. A bare `type` / `enum` is a
-// pure PRQL declaration; `create type` / `create enum` is the Ghala DDL verb
-// that persists to the catalog. The body follows PRQL: `{ … }` with `=`
-// separators, and enum members carry explicit integer values.
+// Contract tests for `create type` / `create enum` declarations in PRQL v1.0.
 
-func TestParseBareTypeDeclaration(t *testing.T) {
-	stmt, err := ParseStatement("type Address = { street = text, zip = int }")
+func TestParseCreateTypeDeclaration(t *testing.T) {
+	stmt, err := ParseDDL("create type Address = { street = text, zip = int }")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -21,34 +18,6 @@ func TestParseBareTypeDeclaration(t *testing.T) {
 		t.Fatalf("expected *ast.CreateTypeStmt, got %T", stmt)
 	}
 	if typ.Name != "address" {
-		t.Errorf("name = %q, want %q", typ.Name, "address")
-	}
-	if typ.Create {
-		t.Error("a bare type declaration must not be marked create")
-	}
-	tup, ok := typ.Type.(*ast.TupleType)
-	if !ok {
-		t.Fatalf("type = %T, want *ast.TupleType", typ.Type)
-	}
-	if len(tup.Fields) != 2 || tup.Fields[0].Name != "street" ||
-		tup.Fields[0].Type.String() != "text" {
-		t.Fatalf("fields = %#v, want street = text and zip = int", tup.Fields)
-	}
-	if tup.Fields[1].Name != "zip" || tup.Fields[1].Type.String() != "int" {
-		t.Fatalf("field 1 = %#v, want zip = int", tup.Fields[1])
-	}
-}
-
-func TestParseCreateTypeDeclaration(t *testing.T) {
-	stmt, err := ParseDDL("create type Address { street = text, zip = int }")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	typ, ok := stmt.(*ast.CreateTypeStmt)
-	if !ok {
-		t.Fatalf("expected *ast.CreateTypeStmt, got %T", stmt)
-	}
-	if typ.Name != "address" || !typ.Create {
 		t.Fatalf("got %#v, want a create type declaration named address", typ)
 	}
 	tup, ok := typ.Type.(*ast.TupleType)
@@ -61,24 +30,8 @@ func TestParseCreateTypeDeclaration(t *testing.T) {
 	}
 }
 
-func TestParseTypeAlias(t *testing.T) {
-	// A bare `type` may alias any type expression, not just a tuple.
-	stmt, err := ParseStatement("type array_of_int = [int]")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	typ := stmt.(*ast.CreateTypeStmt)
-	arr, ok := typ.Type.(*ast.ArrayType)
-	if !ok {
-		t.Fatalf("type = %T, want *ast.ArrayType", typ.Type)
-	}
-	if elem, ok := arr.Elem.(*ast.NamedType); !ok || elem.Name != "int" {
-		t.Fatalf("elem = %#v, want named int", arr.Elem)
-	}
-}
-
-func TestParseBareEnumDeclaration(t *testing.T) {
-	stmt, err := ParseStatement("enum UserRole { admin = 0, member = 1, guest = 2 }")
+func TestParseCreateEnumDeclaration(t *testing.T) {
+	stmt, err := ParseDDL("create enum UserRole { admin = 0, member = 1, neg = -1 }")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -87,40 +40,11 @@ func TestParseBareEnumDeclaration(t *testing.T) {
 		t.Fatalf("expected *ast.CreateEnumStmt, got %T", stmt)
 	}
 	if enum.Name != "userrole" {
-		t.Errorf("name = %q, want %q", enum.Name, "userrole")
-	}
-	if enum.Create {
-		t.Error("a bare enum declaration must not be marked create")
-	}
-	want := []ast.EnumMember{
-		{Name: "admin", Value: 0},
-		{Name: "member", Value: 1},
-		{Name: "guest", Value: 2},
-	}
-	if len(enum.Members) != len(want) {
-		t.Fatalf("members = %#v, want %#v", enum.Members, want)
-	}
-	for i, w := range want {
-		if enum.Members[i] != w {
-			t.Errorf("member %d = %#v, want %#v", i, enum.Members[i], w)
-		}
-	}
-}
-
-func TestParseCreateEnumDeclaration(t *testing.T) {
-	stmt, err := ParseDDL("create enum UserRole { admin = 0, member = 1 }")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	enum, ok := stmt.(*ast.CreateEnumStmt)
-	if !ok {
-		t.Fatalf("expected *ast.CreateEnumStmt, got %T", stmt)
-	}
-	if enum.Name != "userrole" || !enum.Create {
 		t.Fatalf("got %#v, want a create enum declaration named userrole", enum)
 	}
-	if len(enum.Members) != 2 || enum.Members[1].Name != "member" || enum.Members[1].Value != 1 {
-		t.Fatalf("members = %#v, want admin = 0 and member = 1", enum.Members)
+	if len(enum.Members) != 3 || enum.Members[1].Name != "member" || enum.Members[1].Value != 1 ||
+		enum.Members[2].Value != -1 {
+		t.Fatalf("members = %#v, want admin = 0, member = 1, neg = -1", enum.Members)
 	}
 }
 
@@ -130,14 +54,15 @@ func TestParseTypeDeclErrors(t *testing.T) {
 		input string
 		ddl   bool
 	}{
-		{"bare type missing equals", "type Address { street = text }", false},
-		{"bare type missing name", "type = { a = int }", false},
-		{"bare type missing body", "type Address =", false},
-		{"create type missing body", "create type Address", true},
-		{"create type unclosed body", "create type Address { street = text", true},
-		{"bare enum missing body", "enum UserRole", false},
-		{"enum member missing value", "enum UserRole { admin }", false},
-		{"enum member non-integer value", "enum UserRole { admin = text }", false},
+		{"bare type rejected", "type Address = { street = text }", false},
+		{"bare enum rejected", "enum UserRole { admin = 0 }", false},
+		{"create type missing equals", "create type Address { street = text }", true},
+		{"create type missing body", "create type Address =", true},
+		{"create type non-struct body", "create type Address = int", true},
+		{"create type unnamed field", "create type Address = { text }", true},
+		{"create type unclosed body", "create type Address = { street = text", true},
+		{"enum member missing value", "create enum UserRole { admin }", true},
+		{"enum member non-integer value", "create enum UserRole { admin = text }", true},
 		{"create enum unclosed body", "create enum UserRole { admin = 0", true},
 	}
 	for _, tt := range tests {

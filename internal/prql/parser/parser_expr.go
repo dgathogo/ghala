@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/lexer"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -31,13 +32,12 @@ func (e *ParseError) Error() string {
 const (
 	precLowest         int = iota // entry sentinel: parse a full expression
 	precArrow                     // -> (function definition)
-	precInto                      // into (postfix variable binding)
 	precPipe                      // | (expression-level pipe)
 	precFuncApply                 // whitespace function application
 	precOr                        // ||
 	precAnd                       // &&
 	precCoalesce                  // ??
-	precCompare                   // == != < <= > >= ~=
+	precCompare                   // == != < <= > >= ~= ~
 	precAdditive                  // + -
 	precMultiplicative            // * / // %
 	precPow                       // ** (right-associative)
@@ -46,13 +46,21 @@ const (
 	precMember                    // .
 )
 
-const maxExprDepth = 500
+const (
+	// MaxQueryBytes is the default query/script input size cap (1 MiB).
+	MaxQueryBytes = lexer.MaxQueryBytes
+	// MaxASTDepth is the maximum expression, parenthesized group, and type
+	// nesting depth permitted by the parser.
+	MaxASTDepth = 128
+)
 
 // Parser parses PRQL tokens into AST nodes.
 type Parser struct {
 	tokens       []token.Token
 	pos          int
 	depth        int
+	parenDepth   int
+	maxDepth     int
 	source       string         // original input, for capturing source spans
 	params       map[string]int // named parameter -> positional index
 	nextParam    int
@@ -61,13 +69,29 @@ type Parser struct {
 }
 
 func NewParser(tokens []token.Token) *Parser {
-	return &Parser{tokens: tokens, pos: 0}
+	return &Parser{tokens: tokens, pos: 0, maxDepth: MaxASTDepth}
+}
+
+// NewParserWithLimit builds a Parser enforcing maxDepth instead of the default
+// MaxASTDepth (values <= 0 default to MaxASTDepth).
+func NewParserWithLimit(tokens []token.Token, maxDepth int) *Parser {
+	if maxDepth <= 0 {
+		maxDepth = MaxASTDepth
+	}
+	return &Parser{tokens: tokens, pos: 0, maxDepth: maxDepth}
 }
 
 // newParser builds a parser that retains the source text, so constructs that
-// store their source verbatim (a column CHECK predicate) can slice it.
+// store their source verbatim (a column CHECK or expression index predicate) can slice it.
 func newParser(tokens []token.Token, source string) *Parser {
-	return &Parser{tokens: tokens, pos: 0, source: source}
+	return &Parser{tokens: tokens, pos: 0, maxDepth: MaxASTDepth, source: source}
+}
+
+func (p *Parser) maxASTDepth() int {
+	if p.maxDepth > 0 {
+		return p.maxDepth
+	}
+	return MaxASTDepth
 }
 
 func (p *Parser) cur() token.Token {
@@ -95,10 +119,6 @@ func (p *Parser) peek() token.Token {
 		return token.Token{Type: token.TokenEOF}
 	}
 	return p.tokens[p.pos+1]
-}
-
-func (p *Parser) curPrecedence() int {
-	return p.precedenceOf(p.cur())
 }
 
 func (p *Parser) precedenceOf(tok token.Token) int {
@@ -130,10 +150,6 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		return precRange
 	case token.TokenDot:
 		return precMember
-	case token.TokenKeyword:
-		if tok.Literal == "into" {
-			return precInto
-		}
 	}
 	if startsExpr(tok) {
 		return precFuncApply
@@ -146,7 +162,7 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 func startsExpr(tok token.Token) bool {
 	switch tok.Type {
 	case token.TokenIdentifier, token.TokenNumber, token.TokenString, token.TokenDate,
-		token.TokenQuotedIdent, token.TokenParam, token.TokenFString, token.TokenSString,
+		token.TokenBlob, token.TokenQuotedIdent, token.TokenParam, token.TokenFString,
 		token.TokenLBrack, token.TokenLBrace, token.TokenLParen, token.TokenNot, token.TokenRange:
 		return true
 	case token.TokenKeyword:
@@ -227,7 +243,7 @@ func ParseExpr(input string) (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer tokenBufPool.Put(bufp)
+	defer releaseTokens(bufp)
 	if len(tokens) == 0 {
 		return nil, &ParseError{Pos: token.Pos{Line: 1, Column: 1}, Msg: "empty expression"}
 	}
@@ -250,8 +266,11 @@ func ParseExpr(input string) (ast.Expr, error) {
 func (p *Parser) ParseExpression(precedence int) (ast.Expr, error) {
 	p.depth++
 	defer func() { p.depth-- }()
-	if p.depth > maxExprDepth {
+	if p.depth > p.maxASTDepth() {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "maximum expression nesting depth exceeded"}
+	}
+	if p.parenDepth > 0 {
+		p.skipNewlines()
 	}
 
 	tok := p.cur()
@@ -271,27 +290,98 @@ func (p *Parser) ParseExpression(precedence int) (ast.Expr, error) {
 		return nil, err
 	}
 
-	for p.cur().Type != token.TokenEOF && precedence < p.curPrecedence() {
+	return p.parseInfixLoop(left, precedence)
+}
+
+func (p *Parser) parseInfixLoop(left ast.Expr, precedence int) (ast.Expr, error) {
+	dotDepth := 0
+	return p.parseInfixLoopDepth(left, precedence, &dotDepth)
+}
+
+func (p *Parser) parseInfixLoopDepth(
+	left ast.Expr,
+	precedence int,
+	dotDepth *int,
+) (ast.Expr, error) {
+	for p.cur().Type != token.TokenEOF {
+		tok := p.cur()
+		if tok.Type == token.TokenNewline {
+			if p.parenDepth == 0 {
+				break
+			}
+			next, n := p.peekPastNewlines()
+			if !isInfixContinuation(next) || precedence >= p.precedenceOf(next) {
+				break
+			}
+			p.pos += n
+			tok = p.cur()
+		}
+		if precedence >= p.precedenceOf(tok) {
+			break
+		}
+		if tok.Type == token.TokenDot {
+			*dotDepth++
+			if p.depth+*dotDepth > p.maxASTDepth() {
+				return nil, &ParseError{
+					Pos: tok.Pos,
+					Msg: "maximum expression nesting depth exceeded",
+				}
+			}
+		} else {
+			*dotDepth = 0
+		}
+		var err error
 		left, err = p.parseInfix(left)
 		if err != nil {
 			return nil, err
 		}
 	}
-
 	return left, nil
+}
+
+func (p *Parser) peekPastNewlines() (token.Token, int) {
+	n := 0
+	for p.pos+n < len(p.tokens) && p.tokens[p.pos+n].Type == token.TokenNewline {
+		n++
+	}
+	if p.pos+n >= len(p.tokens) {
+		return token.Token{Type: token.TokenEOF}, n
+	}
+	return p.tokens[p.pos+n], n
+}
+
+func (p *Parser) skipNewlines() bool {
+	skipped := false
+	for p.cur().Type == token.TokenNewline {
+		p.advance()
+		skipped = true
+	}
+	return skipped
+}
+
+func isInfixContinuation(tok token.Token) bool {
+	switch tok.Type {
+	case token.TokenOr, token.TokenAnd, token.TokenCoalesce,
+		token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
+		token.TokenRegex, token.TokenTilde,
+		token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenIntDiv, token.TokenPercent,
+		token.TokenPow, token.TokenDot:
+		return true
+	}
+	return false
 }
 
 func (p *Parser) parsePrefix() (ast.Expr, error) {
 	tok := p.cur()
 
 	switch tok.Type {
-	case token.TokenNumber, token.TokenString, token.TokenDate:
+	case token.TokenNumber, token.TokenString, token.TokenDate, token.TokenBlob:
 		p.advance()
 		return &ast.LiteralExpr{Type: tok.Type, Value: tok.Literal, Position: tok.Pos}, nil
 
 	case token.TokenQuotedIdent:
 		p.advance()
-		return &ast.IdentExpr{Name: tok.Literal, Position: tok.Pos}, nil
+		return &ast.IdentExpr{Name: tok.Literal, Quoted: true, Position: tok.Pos}, nil
 
 	case token.TokenLBrack:
 		return p.parseArrayLiteral()
@@ -309,14 +399,6 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 			return nil, err
 		}
 		return &ast.FStringExpr{Parts: parts, Position: tok.Pos}, nil
-
-	case token.TokenSString:
-		p.advance()
-		parts, err := parseFStringParts(tok.Literal, tok.Pos, "s-string")
-		if err != nil {
-			return nil, err
-		}
-		return &ast.SStringExpr{Parts: parts, Position: tok.Pos}, nil
 
 	case token.TokenParam:
 		p.advance()
@@ -366,20 +448,88 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 		return &ast.UnaryExpr{Op: tok.Type, Expr: sub, Position: tok.Pos}, nil
 
 	case token.TokenLParen:
-		p.advance()
-		sub, err := p.ParseExpression(precLowest)
-		if err != nil {
-			return nil, err
-		}
-		if p.cur().Type != token.TokenRParen {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected closing parenthesis ')'"}
-		}
-		p.advance()
-		return sub, nil
+		return p.parseParenExpr()
 
 	default:
 		return nil, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("unexpected token %q", tok.Literal)}
 	}
+}
+
+func (p *Parser) parseParenExpr() (ast.Expr, error) {
+	sub, _, _, err := p.parseParenBody("expected closing parenthesis ')'")
+	return sub, err
+}
+
+// parseParenBody parses a parenthesized expression or multi-line pipeline,
+// returning the parsed expression along with the byte offsets of its first
+// non-newline token and closing ')'.
+func (p *Parser) parseParenBody(closeMsg string) (ast.Expr, int, int, error) {
+	openPos := p.advance().Pos // consume '('
+	p.parenDepth++
+	defer func() { p.parenDepth-- }()
+	p.skipNewlines()
+	if p.cur().Type == token.TokenRParen {
+		return nil, 0, 0, &ParseError{Pos: p.cur().Pos, Msg: "empty parenthesized expression"}
+	}
+	start := int(p.cur().Pos.Offset)
+	sub, err := p.ParseExpression(precLowest)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	dotDepth := 0
+	for {
+		hasNL := p.skipNewlines()
+		if p.cur().Type == token.TokenRParen {
+			break
+		}
+		if p.cur().Type == token.TokenPipe {
+			dotDepth = 0
+			pipePos := p.advance().Pos
+			p.skipNewlines()
+			rhs, err := p.ParseExpression(precPipe)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			sub, err = applyPipe(sub, rhs, pipePos)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			continue
+		}
+		if !hasNL {
+			break
+		}
+		if isInfixContinuation(p.cur()) {
+			sub, err = p.parseInfixLoopDepth(sub, precLowest, &dotDepth)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			continue
+		}
+		if startsExpr(p.cur()) {
+			dotDepth = 0
+			nlPos := p.cur().Pos
+			rhs, err := p.ParseExpression(precPipe)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			sub, err = applyPipe(sub, rhs, nlPos)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			continue
+		}
+		break
+	}
+	if p.cur().Type != token.TokenRParen {
+		return nil, 0, 0, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("%s (opening '(' at %s)", closeMsg, openPos),
+		}
+	}
+	end := int(p.cur().Pos.Offset)
+	p.advance() // consume ')'
+	return sub, start, end, nil
 }
 
 func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
@@ -396,7 +546,12 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected identifier after '.'"}
 		}
 		identTok := p.advance()
-		return &ast.FieldAccessExpr{Parent: left, Field: identTok.Literal, Position: tok.Pos}, nil
+		return &ast.FieldAccessExpr{
+			Parent:   left,
+			Field:    identTok.Literal,
+			Quoted:   identTok.Type == token.TokenQuotedIdent,
+			Position: tok.Pos,
+		}, nil
 	}
 
 	// Expression-level pipe: `x | f a` applies `f a` to `x` as its last
@@ -408,16 +563,6 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 			return nil, err
 		}
 		return applyPipe(left, rhs, tok.Pos)
-	}
-
-	// Postfix variable binding: `expr into name` names the preceding expression.
-	if tok.Type == token.TokenKeyword && tok.Literal == "into" {
-		p.advance() // consume 'into'
-		name, err := p.parseIdentName("expected a name after 'into'")
-		if err != nil {
-			return nil, err
-		}
-		return &ast.IntoExpr{Value: left, Name: name, Position: tok.Pos}, nil
 	}
 
 	// Range: `start..end`, with either bound optional. PRQL's lexer marks a
@@ -444,14 +589,14 @@ func (p *Parser) parseInfix(left ast.Expr) (ast.Expr, error) {
 	// Whitespace function application: a (possibly module-qualified) name
 	// followed by an expression.
 	if startsExpr(tok) {
-		name, ok := callName(left)
+		name, segs, ok := callName(left)
 		if !ok {
 			return nil, &ParseError{
 				Pos: tok.Pos,
 				Msg: fmt.Sprintf("unexpected token %q", tok.Literal),
 			}
 		}
-		return p.parseCall(name, left.Pos())
+		return p.parseCall(name, segs, left.Pos())
 	}
 
 	// Binary operators
@@ -487,39 +632,64 @@ func (p *Parser) parseRangePrefix() (ast.Expr, error) {
 // call or a bare function name.
 func applyPipe(left, right ast.Expr, pos token.Pos) (ast.Expr, error) {
 	if call, ok := right.(*ast.CallExpr); ok {
+		if call.Func == "into" {
+			return nil, &ParseError{Pos: pos, Msg: "'into' is not supported in PRQL v1.0"}
+		}
 		call.Args = append(call.Args, ast.CallArg{Value: left})
 		return call, nil
 	}
-	name, ok := callName(right)
+	name, segs, ok := callName(right)
 	if !ok {
 		return nil, &ParseError{Pos: pos, Msg: "the right side of a pipe must be a function call"}
 	}
-	return &ast.CallExpr{Func: name, Args: []ast.CallArg{{Value: left}}, Position: pos}, nil
+	if name == "into" && len(segs) == 1 && !segs[0].Quoted {
+		return nil, &ParseError{Pos: pos, Msg: "'into' is not supported in PRQL v1.0"}
+	}
+	return &ast.CallExpr{
+		Func:         name,
+		FuncSegments: segs,
+		Args:         []ast.CallArg{{Value: left}},
+		Position:     pos,
+	}, nil
 }
 
 // parseCall parses the whitespace-separated argument list of a function call.
 // Arguments are parsed at precFuncApply, so a nested call must be parenthesized
 // (`f (g x)`, not `f g x`). A named argument is `name:value`; a positional
 // argument may carry an alias (`name = value`), as in `from e = employees`.
-func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
+func (p *Parser) parseCall(name string, segs []ast.Ident, pos token.Pos) (ast.Expr, error) {
 	var args []ast.CallArg
 	for startsExpr(p.cur()) {
-		if p.cur().Type == token.TokenIdentifier && p.peek().Type == token.TokenColon {
-			argName := p.advance().Literal
+		if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "into" && len(args) > 0 {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "'into' is not supported in PRQL v1.0"}
+		}
+		if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
+			p.peek().Type == token.TokenColon {
+			tok := p.advance()
 			p.advance() // consume ':'
 			val, err := p.ParseExpression(precFuncApply)
 			if err != nil {
 				return nil, err
 			}
-			args = append(args, ast.CallArg{Name: argName, Value: val})
+			args = append(args, ast.CallArg{
+				Name:       tok.Literal,
+				NameQuoted: tok.Type == token.TokenQuotedIdent,
+				Value:      val,
+			})
 			continue
 		}
-		if name, ok := p.tryDottedAssign(); ok {
+		if aliasSegs, alias, ok := p.tryDottedAssign(); ok {
 			val, err := p.ParseExpression(precFuncApply)
 			if err != nil {
 				return nil, err
 			}
-			args = append(args, ast.CallArg{Alias: name, Value: val})
+			aliasQuoted := len(aliasSegs) == 1 && aliasSegs[0].Quoted
+			args = append(args, ast.CallArg{
+				Alias:         alias,
+				AliasQuoted:   aliasQuoted,
+				AliasSegments: aliasSegs,
+				Value:         val,
+			})
 			continue
 		}
 		val, err := p.ParseExpression(precFuncApply)
@@ -528,7 +698,7 @@ func (p *Parser) parseCall(name string, pos token.Pos) (ast.Expr, error) {
 		}
 		args = append(args, ast.CallArg{Value: val})
 	}
-	return &ast.CallExpr{Func: name, Args: args, Position: pos}, nil
+	return &ast.CallExpr{Func: name, FuncSegments: segs, Args: args, Position: pos}, nil
 }
 
 // parseArrayLiteral parses an array literal `[a, b, c]`.
@@ -584,12 +754,18 @@ func (p *Parser) parseTupleLiteral() (ast.Expr, error) {
 // parseTupleField parses one tuple item: `name = expr` (named, possibly dotted)
 // or a bare expression (positional).
 func (p *Parser) parseTupleField() (ast.TupleField, error) {
-	if name, ok := p.tryDottedAssign(); ok {
+	if segs, name, ok := p.tryDottedAssign(); ok {
 		val, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return ast.TupleField{}, err
 		}
-		return ast.TupleField{Name: name, Value: val}, nil
+		nameQuoted := len(segs) == 1 && segs[0].Quoted
+		return ast.TupleField{
+			Name:       name,
+			NameQuoted: nameQuoted,
+			Segments:   segs,
+			Value:      val,
+		}, nil
 	}
 	val, err := p.ParseExpression(precPipe)
 	if err != nil {
@@ -599,49 +775,65 @@ func (p *Parser) parseTupleField() (ast.TupleField, error) {
 }
 
 // tryDottedAssign parses a (possibly dotted) name followed by `=`, consuming
-// both, and returns the name. It restores the position and reports false when
-// the tokens do not form `name =`, so callers can fall back to parsing an
-// expression. The name is only built once the `=` is seen, so the common
-// non-assignment path allocates nothing.
-func (p *Parser) tryDottedAssign() (string, bool) {
+// both, and returns its segments and joined name. It restores the position and
+// reports false when the tokens do not form `name =`, so callers can fall back
+// to parsing an expression. The name is only built once the `=` is seen, so the
+// common non-assignment path allocates nothing.
+func (p *Parser) tryDottedAssign() ([]ast.Ident, string, bool) {
 	if !isIdentLike(p.cur()) {
-		return "", false
+		return nil, "", false
 	}
 	save := p.pos
 	p.advance()
+	segCount := 1
 	for p.cur().Type == token.TokenDot {
 		p.advance()
 		if !isIdentLike(p.cur()) {
 			p.pos = save
-			return "", false
+			return nil, "", false
 		}
 		p.advance()
+		segCount++
 	}
 	if p.cur().Type != token.TokenAssign {
 		p.pos = save
-		return "", false
+		return nil, "", false
 	}
 	p.advance() // consume '='
 
+	segs := make([]ast.Ident, 0, segCount)
 	var b strings.Builder
 	for i := save; i < p.pos-1; i++ {
-		if p.tokens[i].Type == token.TokenDot {
+		tok := p.tokens[i]
+		if tok.Type == token.TokenDot {
 			b.WriteByte('.')
 			continue
 		}
-		b.WriteString(p.tokens[i].Literal)
+		segs = append(segs, ast.Ident{
+			Name:   tok.Literal,
+			Quoted: tok.Type == token.TokenQuotedIdent,
+		})
+		b.WriteString(tok.Literal)
 	}
-	return b.String(), true
+	return segs, b.String(), true
+}
+
+// parseIdent consumes an identifier-like token, returning its name and quoting
+// provenance, or reporting msg when the current token is not identifier-like.
+func (p *Parser) parseIdent(msg string) (ast.Ident, error) {
+	if !isIdentLike(p.cur()) {
+		return ast.Ident{}, &ParseError{Pos: p.cur().Pos, Msg: msg}
+	}
+	tok := p.advance()
+	return ast.Ident{Name: tok.Literal, Quoted: tok.Type == token.TokenQuotedIdent}, nil
 }
 
 // parseIdentName consumes an identifier-like token (a plain identifier, a
 // keyword used as a name, or a backtick-quoted identifier), reporting msg when
 // the current token is not one.
 func (p *Parser) parseIdentName(msg string) (string, error) {
-	if !isIdentLike(p.cur()) {
-		return "", &ParseError{Pos: p.cur().Pos, Msg: msg}
-	}
-	return p.advance().Literal, nil
+	id, err := p.parseIdent(msg)
+	return id.Name, err
 }
 
 // lambdaAhead reports whether a top-level `->` lies ahead before the current
@@ -668,7 +860,8 @@ func (p *Parser) lambdaAhead() bool {
 			if depth == 0 {
 				return true
 			}
-		case token.TokenNewline, token.TokenPipe, token.TokenEOF:
+		case token.TokenNewline, token.TokenSemicolon, token.TokenPipe,
+			token.TokenComma, token.TokenFatArrow, token.TokenEOF:
 			if depth == 0 {
 				return false
 			}
@@ -720,7 +913,8 @@ func (p *Parser) parseFuncExpr() (ast.Expr, error) {
 func (p *Parser) parseFuncParams() ([]ast.FuncParam, error) {
 	var params []ast.FuncParam
 	for p.cur().Type != token.TokenArrow {
-		if p.cur().Type == token.TokenEOF || p.cur().Type == token.TokenNewline {
+		if p.cur().Type == token.TokenEOF || p.cur().Type == token.TokenNewline ||
+			p.cur().Type == token.TokenSemicolon {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
 		}
 		if !isIdentLike(p.cur()) {
@@ -729,7 +923,9 @@ func (p *Parser) parseFuncParams() ([]ast.FuncParam, error) {
 				Msg: "expected a parameter name in function definition",
 			}
 		}
-		name := p.advance().Literal
+		tok := p.advance()
+		name := tok.Literal
+		quoted := tok.Type == token.TokenQuotedIdent
 
 		var ann *ast.TypeAnnotation
 		if p.cur().Type == token.TokenLt {
@@ -749,7 +945,12 @@ func (p *Parser) parseFuncParams() ([]ast.FuncParam, error) {
 				return nil, err
 			}
 		}
-		params = append(params, ast.FuncParam{Name: name, Annotation: ann, Default: def})
+		params = append(params, ast.FuncParam{
+			Name:       name,
+			Quoted:     quoted,
+			Annotation: ann,
+			Default:    def,
+		})
 	}
 	return params, nil
 }
@@ -865,19 +1066,45 @@ func isPlainIdent(s string) bool {
 	return s != ""
 }
 
-// callName returns the dotted name of a function-call head, which may be a bare
-// identifier or a module-qualified name such as `math.round`.
-func callName(e ast.Expr) (string, bool) {
-	switch ex := e.(type) {
-	case *ast.IdentExpr:
-		return ex.Name, true
-	case *ast.FieldAccessExpr:
-		parent, ok := callName(ex.Parent)
-		if !ok {
-			return "", false
+// callName returns the dotted name and segments of a function-call head,
+// which may be a bare identifier or a module-qualified name such as `math.round`.
+func callName(e ast.Expr) (string, []ast.Ident, bool) {
+	if id, ok := e.(*ast.IdentExpr); ok {
+		return id.Name, []ast.Ident{{Name: id.Name, Quoted: id.Quoted}}, true
+	}
+	count := 0
+	cur := e
+	for {
+		switch ex := cur.(type) {
+		case *ast.FieldAccessExpr:
+			count++
+			cur = ex.Parent
+		case *ast.IdentExpr:
+			count++
+			segs := make([]ast.Ident, count)
+			cur = e
+			for i := count - 1; i > 0; i-- {
+				fa := cur.(*ast.FieldAccessExpr)
+				segs[i] = ast.Ident{Name: fa.Field, Quoted: fa.Quoted}
+				cur = fa.Parent
+			}
+			segs[0] = ast.Ident{Name: ex.Name, Quoted: ex.Quoted}
+
+			totalLen := count - 1
+			for _, seg := range segs {
+				totalLen += len(seg.Name)
+			}
+			var b strings.Builder
+			b.Grow(totalLen)
+			for i, seg := range segs {
+				if i > 0 {
+					b.WriteByte('.')
+				}
+				b.WriteString(seg.Name)
+			}
+			return b.String(), segs, true
+		default:
+			return "", nil, false
 		}
-		return parent + "." + ex.Field, true
-	default:
-		return "", false
 	}
 }

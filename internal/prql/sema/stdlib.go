@@ -47,7 +47,7 @@ func buildStdlib() map[string]Func {
 	add(FuncTransform,
 		"from", "select", "filter", "derive", "sort", "take", "join",
 		"aggregate", "group", "window", "append", "remove", "intersect", "loop",
-		"from_text", "from_csv")
+		"search", "from_text", "from_csv")
 
 	// Aggregate and window functions.
 	add(FuncAggregate,

@@ -582,11 +582,6 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 	if _, ok := resolve(`f"id={id}"`).(*ir.FString); !ok {
 		t.Error("f-string did not resolve to *ir.FString")
 	}
-	// Ghala has no SQL surface, so an s-string lowers to the same
-	// interpolated-text value as an f-string (see the roadmap's 4.8 note).
-	if _, ok := resolve(`s"id={id}"`).(*ir.FString); !ok {
-		t.Error("s-string did not resolve to *ir.FString")
-	}
 	if _, ok := resolve(`[1, 2, 3]`).(*ir.Array); !ok {
 		t.Error("array did not resolve to *ir.Array")
 	}

@@ -195,12 +195,6 @@ func TestASTNodes(t *testing.T) {
 		t.Errorf("checkpoint pos mismatch: %v", chk.Pos())
 	}
 
-	fl := &FlushStmt{Target: "indexes", Position: pos}
-	fl.statementNode()
-	if fl.Pos() != pos {
-		t.Errorf("flush pos mismatch: %v", fl.Pos())
-	}
-
 	beg := &BeginStmt{Position: pos}
 	beg.statementNode()
 	if beg.Pos() != pos {

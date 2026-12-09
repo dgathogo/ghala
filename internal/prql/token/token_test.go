@@ -18,8 +18,9 @@ func TestTypeString(t *testing.T) {
 		{TokenQuotedIdent, "QUOTED_IDENT"},
 		{TokenParam, "PARAM"},
 		{TokenFString, "FSTRING"},
-		{TokenSString, "SSTRING"},
+		{TokenBlob, "BLOB"},
 		{TokenPipe, "PIPE"},
+		{TokenSemicolon, "SEMICOLON"},
 		{TokenLBrack, "LBRACK"},
 		{TokenRBrack, "RBRACK"},
 		{TokenLBrace, "LBRACE"},
@@ -79,17 +80,14 @@ func TestTokenString(t *testing.T) {
 
 func TestLookupKeyword(t *testing.T) {
 	keywords := []string{
-		// Declarations (recognized, not implemented).
+		// Declarations.
 		"let",
-		"into",
 		"case",
 		"func",
-		"module",
-		"import",
-		"internal",
 		// DDL/DML/admin extensions.
 		"create",
 		"alter",
+		"explain",
 		"drop",
 		"enum",
 		"type",
@@ -99,8 +97,11 @@ func TestLookupKeyword(t *testing.T) {
 		"begin",
 		"commit",
 		"rollback",
-		"flush",
+		"savepoint",
+		"release",
 		"checkpoint",
+		"backup",
+		"vacuum",
 		// Literals and qualifiers.
 		"true",
 		"false",
@@ -114,12 +115,13 @@ func TestLookupKeyword(t *testing.T) {
 		}
 	}
 
-	// Transforms and the other non-keywords are ordinary identifiers.
+	// Transforms, removed v0.3 keywords, and the other non-keywords are ordinary identifiers.
 	identifiers := []string{
 		"users", "id", "in", "and", "or", "not", "is", "as", "side",
 		"from", "filter", "select", "derive", "sort", "take", "join",
-		"group", "aggregate", "window", "append", "remove", "intersect", "loop",
-		"table", "index", "on", "primary_key", "not_null", "unique",
+		"group", "aggregate", "window", "append", "remove", "intersect", "loop", "search",
+		"table", "view", "index", "on", "primary_key", "not_null", "unique",
+		"into", "module", "import", "internal", "flush",
 	}
 	for _, id := range identifiers {
 		if got := LookupKeyword(id); got != TokenIdentifier {

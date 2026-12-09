@@ -13,32 +13,64 @@ func ParseDML(input string) (ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer tokenBufPool.Put(bufp)
+	defer releaseTokens(bufp)
 	p := newParser(tokens, input)
-	return p.ParseDML()
+	stmt, err := p.ParseDML()
+	if err != nil {
+		return nil, err
+	}
+	p.skipStatementTerminators()
+	if p.cur().Type != token.TokenEOF {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after DML statement", p.cur().Literal),
+		}
+	}
+	return stmt, nil
 }
 
 // ParseStatement is the top-level parser for any PRQL statement (Pipeline, DDL, DML).
 func ParseStatement(input string) (ast.Statement, error) {
-	tokens, bufp, err := acquireTokens(input)
-	if err != nil {
-		return nil, err
-	}
-	defer tokenBufPool.Put(bufp)
-	p := newParser(tokens, input)
-	return p.ParseStatement()
+	return ParseStatementWithLimit(input, 0)
 }
 
-// ParseStatements parses one or more PRQL statements from the input string.
-// An input whose tokens are all separators (pipes/newlines/comments) yields a
-// nil error with zero statements; any non-separator token is either parsed
-// into a statement or reported as an error — tokens are never silently dropped.
-func ParseStatements(input string) ([]ast.Statement, error) {
-	tokens, bufp, err := acquireTokens(input)
+// ParseStatementWithLimit parses a single PRQL statement using a custom input
+// byte limit (values <= 0 use the default MaxQueryBytes).
+func ParseStatementWithLimit(input string, maxBytes int) (ast.Statement, error) {
+	tokens, bufp, err := acquireTokensWithLimit(input, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer tokenBufPool.Put(bufp)
+	defer releaseTokens(bufp)
+	p := newParser(tokens, input)
+	stmt, err := p.ParseStatement()
+	if err != nil {
+		return nil, err
+	}
+	p.skipStatementTerminators()
+	if p.cur().Type != token.TokenEOF {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after statement", p.cur().Literal),
+		}
+	}
+	return stmt, nil
+}
+
+// ParseStatements parses one or more PRQL statements from the input string
+// enforcing the default MaxQueryBytes limit.
+func ParseStatements(input string) ([]ast.Statement, error) {
+	return ParseStatementsWithLimit(input, 0)
+}
+
+// ParseStatementsWithLimit parses one or more PRQL statements enforcing maxBytes
+// instead of the default MaxQueryBytes limit (values <= 0 use MaxQueryBytes).
+func ParseStatementsWithLimit(input string, maxBytes int) ([]ast.Statement, error) {
+	tokens, bufp, err := acquireTokensWithLimit(input, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseTokens(bufp)
 	p := newParser(tokens, input)
 	var (
 		stmts          []ast.Statement
@@ -76,7 +108,7 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 		}
 		if pendingExplain {
 			switch s := stmt.(type) {
-			case *ast.LetStmt, *ast.ModuleStmt, *ast.ImportStmt, *ast.CreateTypeStmt, *ast.CreateEnumStmt:
+			case *ast.LetStmt:
 			case *ast.PipelineStmt:
 				s.Explain = true
 				s.Analyze = pendingAnalyze
@@ -94,7 +126,7 @@ func ParseStatements(input string) ([]ast.Statement, error) {
 }
 
 // explainPrefixedDecl reports whether the parser sits on `explain [analyze]`
-// immediately followed by a compile-time declaration keyword.
+// immediately followed by a `let` declaration.
 func (p *Parser) explainPrefixedDecl() bool {
 	if p.cur().Type != token.TokenKeyword || p.cur().Literal != "explain" {
 		return false
@@ -107,15 +139,7 @@ func (p *Parser) explainPrefixedDecl() bool {
 			next = token.Token{Type: token.TokenEOF}
 		}
 	}
-	if next.Type != token.TokenKeyword {
-		return false
-	}
-	switch next.Literal {
-	case "let", "module", "import", "type", "enum":
-		return true
-	default:
-		return false
-	}
+	return next.Type == token.TokenKeyword && next.Literal == "let"
 }
 
 // ParseStatement parses any top-level statement based on the leading keyword.
@@ -139,37 +163,48 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 			return p.parseInsert()
 		case "let":
 			return p.parseLet()
-		case "module":
-			return p.parseModule()
-		case "import":
-			return p.parseImport()
-		case "internal":
-			return p.parseInternal()
-		case "type":
-			return p.parseTypeDecl()
-		case "enum":
-			return p.parseEnumDecl()
+		case "type", "enum":
+			return nil, &ParseError{
+				Pos: tok.Pos,
+				Msg: fmt.Sprintf(
+					"bare %q declaration is not supported in PRQL v1.0; use 'create %s'",
+					tok.Literal,
+					tok.Literal,
+				),
+			}
 		case "case", "func":
 			// Expression keywords: a bare `case`/`func` is a pipeline expression.
 			return p.parseFromStatement()
 		case "checkpoint":
-			return p.parseCheckpoint(), nil
+			return p.parseCheckpoint()
 		case "backup":
 			return p.parseBackup()
-		case "flush":
-			return p.parseFlush(), nil
+		case "vacuum":
+			return p.parseVacuum()
 		case "begin":
-			return p.parseBegin(), nil
+			return p.parseBegin()
 		case "commit":
-			return p.parseCommit(), nil
+			return p.parseCommit()
 		case "rollback":
 			return p.parseRollback()
 		case "savepoint":
 			return p.parseSavepoint()
+		case "release":
+			return p.parseRelease()
 		default:
 			return nil, &ParseError{
 				Pos: tok.Pos,
 				Msg: fmt.Sprintf("unrecognized statement keyword %q", tok.Literal),
+			}
+		}
+	}
+
+	if tok.Type == token.TokenIdentifier {
+		switch tok.Literal {
+		case "module", "import", "internal", "flush", "into":
+			return nil, &ParseError{
+				Pos: tok.Pos,
+				Msg: fmt.Sprintf("%q is not supported in PRQL v1.0", tok.Literal),
 			}
 		}
 	}
@@ -192,7 +227,7 @@ func (p *Parser) ParseDML() (ast.Statement, error) {
 	if tok.Type == token.TokenKeyword && tok.Literal == "insert" {
 		return p.parseInsert()
 	}
-	if isIdentLike(tok) && tok.Literal == "from" {
+	if tok.Type == token.TokenIdentifier && tok.Literal == "from" {
 		return p.parseFromStatement()
 	}
 	return nil, &ParseError{
@@ -207,7 +242,7 @@ func (p *Parser) ParseDML() (ast.Statement, error) {
 func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 	startPos := p.advance().Pos // consume 'insert'
 
-	table, err := p.parseDottedIdentifier()
+	tableSegs, table, err := p.parseDottedIdent()
 	if err != nil {
 		return nil, err
 	}
@@ -249,77 +284,135 @@ func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 		return nil, err
 	}
 
-	returning, err := p.parseReturningClause()
+	returning, err := p.parsePipedReturningClause()
 	if err != nil {
 		return nil, err
 	}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after insert", p.cur().Literal),
+		}
+	}
 
 	return &ast.InsertStmt{
-		Table:     table,
-		Rows:      rows,
-		Conflict:  conflict,
-		Returning: returning,
-		Position:  startPos,
+		Table:         table,
+		TableSegments: tableSegs,
+		Rows:          rows,
+		Conflict:      conflict,
+		Returning:     returning,
+		Position:      startPos,
 	}, nil
 }
 
 // parseConflictClause parses an optional `on conflict [<target>] do nothing` or
-// `on conflict [<target>] do update { … }` clause after an insert's row list. It
-// returns nil when no `on` follows, so a plain insert is unaffected.
+// `on conflict [<target>] do update { … } [filter <expr>]` clause.
 func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
-	if !isIdentLike(p.cur()) || p.cur().Literal != "on" {
+	if !isUnquotedWord(p.cur(), "on") {
 		return nil, nil
 	}
 	pos := p.advance().Pos // consume 'on'
 
-	if !isIdentLike(p.cur()) || p.cur().Literal != "conflict" {
+	if !isUnquotedWord(p.cur(), "conflict") {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'conflict' after 'on'"}
 	}
 	p.advance() // consume 'conflict'
 
-	// Optional conflict target: a bare `on conflict` or `on conflict <col>`.
-	target := ""
-	if isIdentLike(p.cur()) && p.cur().Literal != "do" {
-		name, err := p.parseDottedIdentifier()
+	var (
+		target  string
+		targets [][]ast.Ident
+	)
+	if p.cur().Type == token.TokenLBrace {
+		p.advance() // consume '{'
+		for {
+			if p.cur().Type == token.TokenRBrace {
+				p.advance()
+				break
+			}
+			if p.cur().Type == token.TokenEOF {
+				return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in on conflict target"}
+			}
+			segs, name, err := p.parseDottedIdent()
+			if err != nil {
+				return nil, err
+			}
+			targets = append(targets, segs)
+			if len(targets) == 1 {
+				target = name
+			} else {
+				target = ""
+			}
+			if p.cur().Type == token.TokenComma {
+				p.advance()
+				continue
+			}
+			if p.cur().Type == token.TokenRBrace {
+				p.advance()
+				break
+			}
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected ',' or '}' in on conflict target",
+			}
+		}
+		if len(targets) == 0 {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "on conflict target list requires at least one column",
+			}
+		}
+	} else if isIdentLike(p.cur()) && !isUnquotedWord(p.cur(), "do") {
+		segs, name, err := p.parseDottedIdent()
 		if err != nil {
 			return nil, err
 		}
 		target = name
+		targets = [][]ast.Ident{segs}
 	}
 
-	if !isIdentLike(p.cur()) || p.cur().Literal != "do" {
+	if !isUnquotedWord(p.cur(), "do") {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'do' in on conflict clause"}
 	}
 	p.advance() // consume 'do'
 
-	if !isIdentLike(p.cur()) {
+	if !isIdentLike(p.cur()) || p.cur().Type == token.TokenQuotedIdent {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'nothing' or 'update' after 'do'"}
 	}
 	switch action := p.cur().Literal; action {
 	case "nothing":
 		p.advance() // consume 'nothing'
-		return &ast.ConflictClause{Target: target, Action: "nothing", Position: pos}, nil
+		return &ast.ConflictClause{
+			Target:   target,
+			Targets:  targets,
+			Action:   "nothing",
+			Position: pos,
+		}, nil
 	case "update":
 		p.advance() // consume 'update'
 		assignments, err := p.parseUpdateAssignments()
 		if err != nil {
 			return nil, err
 		}
-		// Optional `where <expr>` guard: the update applies only when the
-		// predicate holds over the existing row (with `excluded` available).
-		var where ast.Expr
-		if isIdentLike(p.cur()) && p.cur().Literal == "where" {
-			p.advance() // consume 'where'
-			where, err = p.ParseExpression(precLowest)
+		var filterExpr ast.Expr
+		if isUnquotedWord(p.cur(), "where") {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected 'filter' (not SQL 'where') in on conflict do update",
+			}
+		}
+		if isUnquotedWord(p.cur(), "filter") {
+			p.advance() // consume 'filter'
+			filterExpr, err = p.ParseExpression(precPipe)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return &ast.ConflictClause{
 			Target:      target,
+			Targets:     targets,
 			Action:      "update",
 			Assignments: assignments,
-			Where:       where,
+			Filter:      filterExpr,
 			Position:    pos,
 		}, nil
 	default:
@@ -330,12 +423,23 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 	}
 }
 
-// parseReturningClause parses an optional `returning { … }` clause after a DML
-// statement. Each item is a bare column (`id`) or an aliased expression
-// (`upper = text.upper(name)`). It returns nil when no `returning` follows.
-func (p *Parser) parseReturningClause() ([]ast.Assignment, error) {
-	if !isIdentLike(p.cur()) || p.cur().Literal != "returning" {
+// parsePipedReturningClause parses an optional `| returning { … }` clause
+// after a DML statement, peeking across line breaks (never `;`) so multi-line
+// DML pipelines attach cleanly. Legacy unpiped `returning` is rejected by the
+// caller's trailing-token check.
+func (p *Parser) parsePipedReturningClause() ([]ast.Assignment, error) {
+	idx := p.pos
+	for idx < len(p.tokens) && p.tokens[idx].Type == token.TokenNewline {
+		idx++
+	}
+	if idx >= len(p.tokens) || p.tokens[idx].Type != token.TokenPipe {
 		return nil, nil
+	}
+	p.pos = idx
+	p.advance() // consume '|'
+	p.skipNewlines()
+	if !isUnquotedWord(p.cur(), "returning") {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'returning' after '|'"}
 	}
 	p.advance() // consume 'returning'
 
@@ -367,6 +471,7 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 	p.advance() // consume '{'
 
 	fields := make(map[string]ast.Expr)
+	var ordered []ast.Assignment
 	for {
 		if p.cur().Type == token.TokenRBrace {
 			p.advance()
@@ -376,24 +481,30 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 			return ast.RowValue{}, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in row value"}
 		}
 
-		fieldName, err := p.parseDottedIdentifier()
+		segs, fieldName, err := p.parseDottedIdent()
 		if err != nil {
 			return ast.RowValue{}, err
 		}
 
-		if p.cur().Type != token.TokenColon && p.cur().Type != token.TokenAssign {
+		if p.cur().Type != token.TokenAssign {
 			return ast.RowValue{}, &ParseError{
 				Pos: p.cur().Pos,
-				Msg: "expected ':' or '=' after field name",
+				Msg: "expected '=' after field name",
 			}
 		}
-		p.advance() // consume ':' or '='
+		p.advance() // consume '='
 
-		val, err := p.ParseExpression(precLowest)
+		val, err := p.ParseExpression(precPipe)
 		if err != nil {
 			return ast.RowValue{}, err
 		}
 		fields[fieldName] = val
+		ordered = append(ordered, ast.Assignment{
+			Name:       fieldName,
+			NameQuoted: len(segs) == 1 && segs[0].Quoted,
+			Segments:   segs,
+			Value:      val,
+		})
 
 		if p.cur().Type == token.TokenComma {
 			p.advance()
@@ -409,17 +520,12 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 		}
 	}
 
-	return ast.RowValue{Fields: fields}, nil
+	return ast.RowValue{Fields: fields, OrderedFields: ordered}, nil
 }
 
-// parseFromStatement parses a pipeline that may end in a DML transform
-// (`update`/`delete`). It returns an UpdateStmt/DeleteStmt in that case, and the
-// plain pipeline otherwise.
-// parseExplainStatement parses `explain [analyze] <pipeline>`: it consumes the
-// keyword (and the optional `analyze` modifier) and marks the following pipeline
-// statement as an explain.
+// parseExplainStatement parses `explain [analyze] <pipeline>`.
 func (p *Parser) parseExplainStatement() (ast.Statement, error) {
-	p.advance() // consume 'explain'
+	explainPos := p.advance().Pos // consume 'explain'
 	analyze := false
 	if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "analyze" {
 		p.advance()
@@ -429,11 +535,13 @@ func (p *Parser) parseExplainStatement() (ast.Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ps, ok := stmt.(*ast.PipelineStmt); ok {
-		ps.Explain = true
-		ps.Analyze = analyze
+	ps, ok := stmt.(*ast.PipelineStmt)
+	if !ok {
+		return nil, &ParseError{Pos: explainPos, Msg: "explain requires a query pipeline"}
 	}
-	return stmt, nil
+	ps.Explain = true
+	ps.Analyze = analyze
+	return ps, nil
 }
 
 func (p *Parser) parseFromStatement() (ast.Statement, error) {
@@ -442,29 +550,13 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		return nil, err
 	}
 
-	// `into` names the whole preceding pipeline, turning it into a declaration.
-	if p.atInto() {
-		intoPos := p.advance().Pos // consume 'into'
-		name, err := p.parseIdentName("expected a name after 'into'")
-		if err != nil {
-			return nil, err
-		}
-		if !p.atStatementEnd() {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: fmt.Sprintf("unexpected token %q after into", p.cur().Literal),
-			}
-		}
-		return &ast.IntoExpr{Value: pipe, Name: name, Position: intoPos}, nil
-	}
-
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "update" {
 		updatePos := p.advance().Pos // consume 'update'
 		assignments, err := p.parseUpdateAssignments()
 		if err != nil {
 			return nil, err
 		}
-		returning, err := p.parseReturningClause()
+		returning, err := p.parsePipedReturningClause()
 		if err != nil {
 			return nil, err
 		}
@@ -484,7 +576,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "delete" {
 		deletePos := p.advance().Pos // consume 'delete'
-		returning, err := p.parseReturningClause()
+		returning, err := p.parsePipedReturningClause()
 		if err != nil {
 			return nil, err
 		}
@@ -504,7 +596,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 	// `from source | … | insert target` inserts the pipeline's rows into target.
 	if p.cur().Type == token.TokenKeyword && p.cur().Literal == "insert" {
 		insertPos := p.advance().Pos // consume 'insert'
-		table, err := p.parseDottedIdentifier()
+		tableSegs, table, err := p.parseDottedIdent()
 		if err != nil {
 			return nil, err
 		}
@@ -512,7 +604,7 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		returning, err := p.parseReturningClause()
+		returning, err := p.parsePipedReturningClause()
 		if err != nil {
 			return nil, err
 		}
@@ -523,11 +615,12 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 			}
 		}
 		return &ast.InsertStmt{
-			Table:     table,
-			Source:    pipe,
-			Conflict:  conflict,
-			Returning: returning,
-			Position:  insertPos,
+			Table:         table,
+			TableSegments: tableSegs,
+			Source:        pipe,
+			Conflict:      conflict,
+			Returning:     returning,
+			Position:      insertPos,
 		}, nil
 	}
 
@@ -535,44 +628,39 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 }
 
 func (p *Parser) parseUpdateAssignments() ([]ast.Assignment, error) {
+	if p.cur().Type != token.TokenLBrace {
+		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '{' before update assignments"}
+	}
+	p.advance() // consume '{'
+
 	var assignments []ast.Assignment
-
-	if p.cur().Type == token.TokenLBrace {
-		p.advance() // consume '{'
-		for {
-			if p.cur().Type == token.TokenRBrace {
-				p.advance()
-				break
-			}
-			if p.cur().Type == token.TokenEOF {
-				return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in update statement"}
-			}
-
-			assign, err := p.parseUpdateAssignment()
-			if err != nil {
-				return nil, err
-			}
-			assignments = append(assignments, assign)
-
-			if p.cur().Type == token.TokenComma {
-				p.advance()
-				continue
-			}
-			if p.cur().Type == token.TokenRBrace {
-				p.advance()
-				break
-			}
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: "expected ',' or '}' in update assignments",
-			}
+	for {
+		if p.cur().Type == token.TokenRBrace {
+			p.advance()
+			break
 		}
-	} else {
+		if p.cur().Type == token.TokenEOF {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in update statement"}
+		}
+
 		assign, err := p.parseUpdateAssignment()
 		if err != nil {
 			return nil, err
 		}
 		assignments = append(assignments, assign)
+
+		if p.cur().Type == token.TokenComma {
+			p.advance()
+			continue
+		}
+		if p.cur().Type == token.TokenRBrace {
+			p.advance()
+			break
+		}
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected ',' or '}' in update assignments",
+		}
 	}
 
 	if len(assignments) == 0 {
@@ -583,79 +671,120 @@ func (p *Parser) parseUpdateAssignments() ([]ast.Assignment, error) {
 }
 
 func (p *Parser) parseUpdateAssignment() (ast.Assignment, error) {
-	name, err := p.parseDottedIdentifier()
+	segs, name, err := p.parseDottedIdent()
 	if err != nil {
 		return ast.Assignment{}, err
 	}
 
-	if p.cur().Type != token.TokenColon && p.cur().Type != token.TokenAssign {
+	if p.cur().Type != token.TokenAssign {
 		return ast.Assignment{}, &ParseError{
 			Pos: p.cur().Pos,
-			Msg: "expected ':' or '=' after field name in update",
+			Msg: "expected '=' after field name in update",
 		}
 	}
-	p.advance() // consume ':' or '='
+	p.advance() // consume '='
 
-	val, err := p.ParseExpression(precLowest)
+	val, err := p.ParseExpression(precPipe)
 	if err != nil {
 		return ast.Assignment{}, err
 	}
 
-	return ast.Assignment{Name: name, Value: val}, nil
+	return ast.Assignment{
+		Name:       name,
+		NameQuoted: len(segs) == 1 && segs[0].Quoted,
+		Segments:   segs,
+		Value:      val,
+	}, nil
 }
 
-func (p *Parser) parseCheckpoint() *ast.CheckpointStmt {
+func (p *Parser) parseCheckpoint() (*ast.CheckpointStmt, error) {
 	pos := p.advance().Pos // consume 'checkpoint'
-	return &ast.CheckpointStmt{Position: pos}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after checkpoint", p.cur().Literal),
+		}
+	}
+	return &ast.CheckpointStmt{Position: pos}, nil
 }
 
-// parseBackup parses `backup to "<path>"`. The path must be a string literal so
-// it can carry separators and spaces.
+// parseBackup parses `backup to "<path>"` or `backup to $param`.
 func (p *Parser) parseBackup() (ast.Statement, error) {
 	pos := p.advance().Pos // consume 'backup'
-	if !isIdentLike(p.cur()) || p.cur().Literal != "to" {
+	if !isUnquotedWord(p.cur(), "to") {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'to' after 'backup'"}
 	}
 	p.advance() // consume 'to'
+	var stmt ast.Statement
 	switch p.cur().Type {
 	case token.TokenString:
 		path := p.advance().Literal
 		if path == "" {
 			return nil, &ParseError{Pos: pos, Msg: "backup path must not be empty"}
 		}
-		return &ast.BackupStmt{Path: path, Position: pos}, nil
+		stmt = &ast.BackupStmt{Path: path, Position: pos}
 	case token.TokenParam:
 		tok := p.advance()
 		idx, err := p.paramIndex(tok.Literal)
 		if err != nil {
 			return nil, &ParseError{Pos: tok.Pos, Msg: err.Error()}
 		}
-		return &ast.BackupStmt{ParamIndex: idx, Position: pos}, nil
+		stmt = &ast.BackupStmt{ParamIndex: idx, Position: pos}
 	default:
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
 			Msg: "expected a string path or parameter after 'backup to'",
 		}
 	}
-}
-
-func (p *Parser) parseFlush() *ast.FlushStmt {
-	pos := p.advance().Pos // consume 'flush'
-	target := ""
-	if p.cur().Type == token.TokenKeyword || p.cur().Type == token.TokenIdentifier {
-		target = p.advance().Literal
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after backup", p.cur().Literal),
+		}
 	}
-	return &ast.FlushStmt{Target: target, Position: pos}
+	return stmt, nil
 }
 
-func (p *Parser) parseBegin() *ast.BeginStmt {
+func (p *Parser) parseVacuum() (*ast.VacuumStmt, error) {
+	pos := p.advance().Pos // consume 'vacuum'
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after vacuum", p.cur().Literal),
+		}
+	}
+	return &ast.VacuumStmt{Position: pos}, nil
+}
+
+func (p *Parser) parseBegin() (ast.Statement, error) {
 	pos := p.advance().Pos // consume 'begin'
-	return &ast.BeginStmt{Position: pos}
+	readOnly := false
+	if isUnquotedWord(p.cur(), "read") {
+		p.advance() // consume 'read'
+		if !isUnquotedWord(p.cur(), "only") {
+			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected 'only' after 'begin read'"}
+		}
+		p.advance() // consume 'only'
+		readOnly = true
+	}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after begin", p.cur().Literal),
+		}
+	}
+	return &ast.BeginStmt{ReadOnly: readOnly, Position: pos}, nil
 }
 
-func (p *Parser) parseCommit() *ast.CommitStmt {
+func (p *Parser) parseCommit() (*ast.CommitStmt, error) {
 	pos := p.advance().Pos // consume 'commit'
-	return &ast.CommitStmt{Position: pos}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after commit", p.cur().Literal),
+		}
+	}
+	return &ast.CommitStmt{Position: pos}, nil
 }
 
 func (p *Parser) parseRollback() (ast.Statement, error) {
@@ -663,13 +792,20 @@ func (p *Parser) parseRollback() (ast.Statement, error) {
 	stmt := &ast.RollbackStmt{Position: pos}
 	// `rollback to <name>` unwinds to a named savepoint; a bare `rollback`
 	// discards the whole transaction.
-	if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "to" {
+	if isUnquotedWord(p.cur(), "to") {
 		p.advance() // consume 'to'
-		name, err := p.parseIdentName("expected a savepoint name after 'rollback to'")
+		id, err := p.parseIdent("expected a savepoint name after 'rollback to'")
 		if err != nil {
 			return nil, err
 		}
-		stmt.To = name
+		stmt.To = id.Name
+		stmt.ToQuoted = id.Quoted
+	}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after rollback", p.cur().Literal),
+		}
 	}
 	return stmt, nil
 }
@@ -677,9 +813,34 @@ func (p *Parser) parseRollback() (ast.Statement, error) {
 // parseSavepoint parses `savepoint <name>`.
 func (p *Parser) parseSavepoint() (ast.Statement, error) {
 	pos := p.advance().Pos // consume 'savepoint'
-	name, err := p.parseIdentName("expected a savepoint name after 'savepoint'")
+	id, err := p.parseIdent("expected a savepoint name after 'savepoint'")
 	if err != nil {
 		return nil, err
 	}
-	return &ast.SavepointStmt{Name: name, Position: pos}, nil
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after savepoint", p.cur().Literal),
+		}
+	}
+	return &ast.SavepointStmt{Name: id.Name, Quoted: id.Quoted, Position: pos}, nil
+}
+
+// parseRelease parses `release [savepoint] <name>`.
+func (p *Parser) parseRelease() (ast.Statement, error) {
+	pos := p.advance().Pos // consume 'release'
+	if isUnquotedWord(p.cur(), "savepoint") {
+		p.advance() // consume optional 'savepoint'
+	}
+	id, err := p.parseIdent("expected a savepoint name after 'release'")
+	if err != nil {
+		return nil, err
+	}
+	if !p.atStatementEnd() {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: fmt.Sprintf("unexpected token %q after release", p.cur().Literal),
+		}
+	}
+	return &ast.ReleaseStmt{Name: id.Name, Quoted: id.Quoted, Position: pos}, nil
 }

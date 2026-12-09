@@ -20,27 +20,27 @@ func TestLowerReturning(t *testing.T) {
 	}{
 		{
 			name:      "insert bare columns",
-			query:     `insert users [ { id = 1, name = "a" } ] returning { id, name }`,
+			query:     `insert users [ { id = 1, name = "a" } ] | returning { id, name }`,
 			wantNames: []string{"id", "name"},
 		},
 		{
 			name:      "insert aliased expression",
-			query:     `insert users [ { id = 1, name = "a" } ] returning { id, upper = text.upper(name) }`,
+			query:     `insert users [ { id = 1, name = "a" } ] | returning { id, upper = text.upper(name) }`,
 			wantNames: []string{"id", "upper"},
 		},
 		{
 			name:      "update",
-			query:     `from users | filter id == 1 | update { name = "b" } returning { id }`,
+			query:     `from users | filter id == 1 | update { name = "b" } | returning { id }`,
 			wantNames: []string{"id"},
 		},
 		{
 			name:      "delete",
-			query:     `from users | filter id == 1 | delete returning { id, name }`,
+			query:     `from users | filter id == 1 | delete | returning { id, name }`,
 			wantNames: []string{"id", "name"},
 		},
 		{
 			name:    "unknown column",
-			query:   `insert users [ { id = 1 } ] returning { bogus }`,
+			query:   `insert users [ { id = 1 } ] | returning { bogus }`,
 			wantErr: ErrColumnNotFound,
 		},
 	}

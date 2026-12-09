@@ -10,7 +10,7 @@ import (
 // Tests Extended DML: insert, pipeline update, pipeline delete
 
 func TestParseInsertSingleRow(t *testing.T) {
-	input := `insert users [ { id: $1, name: "Alice", role: "admin" } ]`
+	input := `insert users [ { id = $1, name = "Alice", role = "admin" } ]`
 	stmt, err := ParseDML(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -44,8 +44,8 @@ func TestParseInsertSingleRow(t *testing.T) {
 func TestParseInsertMultipleRows(t *testing.T) {
 	input := `
 insert users [
-  { id: 1, name: "Alice" },
-  { id: 2, name: "Bob" }
+  { id = 1, name = "Alice" },
+  { id = 2, name = "Bob" }
 ]
 `
 	stmt, err := ParseDML(input)
@@ -202,12 +202,12 @@ func TestParseInsertOnConflictDoUpdate(t *testing.T) {
 	}
 }
 
-// TestParseInsertOnConflictDoUpdateWhere covers the optional `where` guard on a
-// `do update` clause: it parses into Conflict.Where, and a `do update` without
+// TestParseInsertOnConflictDoUpdateFilter covers the optional `filter` guard on a
+// `do update` clause: it parses into Conflict.Filter, and a `do update` without
 // one leaves it nil.
-func TestParseInsertOnConflictDoUpdateWhere(t *testing.T) {
+func TestParseInsertOnConflictDoUpdateFilter(t *testing.T) {
 	stmt, err := ParseStatement(
-		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value } where value != excluded.value`,
+		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value } filter value != excluded.value`,
 	)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -216,19 +216,19 @@ func TestParseInsertOnConflictDoUpdateWhere(t *testing.T) {
 	if !ok {
 		t.Fatalf("got %T, want *ast.InsertStmt", stmt)
 	}
-	if ins.Conflict == nil || ins.Conflict.Where == nil {
-		t.Fatalf("Conflict = %#v, want a where predicate", ins.Conflict)
+	if ins.Conflict == nil || ins.Conflict.Filter == nil {
+		t.Fatalf("Conflict = %#v, want a filter predicate", ins.Conflict)
 	}
 
-	// A `do update` without a where leaves it nil.
+	// A `do update` without a filter leaves it nil.
 	plain, err := ParseStatement(
 		`insert settings [ { key = $1, value = $2 } ] on conflict key do update { value = excluded.value }`,
 	)
 	if err != nil {
 		t.Fatalf("parse plain: %v", err)
 	}
-	if w := plain.(*ast.InsertStmt).Conflict.Where; w != nil {
-		t.Errorf("Conflict.Where = %v, want nil", w)
+	if w := plain.(*ast.InsertStmt).Conflict.Filter; w != nil {
+		t.Errorf("Conflict.Filter = %v, want nil", w)
 	}
 }
 
@@ -241,7 +241,8 @@ func TestParseInsertOnConflictErrors(t *testing.T) {
 		`insert users [ { id = 1 } ] on conflict id do`,
 		`insert users [ { id = 1 } ] on conflict id do bogus`,
 		`insert users [ { id = 1 } ] on conflict id do update`,
-		`insert users [ { id = 1 } ] on conflict id do update { id = 1 } where`,
+		`insert users [ { id = 1 } ] on conflict id do update { id = 1 } filter`,
+		`insert users [ { id = 1 } ] on conflict id do update { id = 1 } where id > 0`,
 	}
 	for _, input := range inputs {
 		if _, err := ParseStatement(input); err == nil {
@@ -250,13 +251,13 @@ func TestParseInsertOnConflictErrors(t *testing.T) {
 	}
 }
 
-// TestParseReturning covers the optional `returning { … }` clause on insert,
+// TestParseReturning covers the optional `| returning { … }` clause on insert,
 // update, and delete: bare columns and aliased expressions, and the absence of
 // the clause.
 func TestParseReturning(t *testing.T) {
 	t.Run("insert bare and aliased", func(t *testing.T) {
 		stmt, err := ParseStatement(
-			`insert users [ { id = 1, name = "a" } ] returning { id, upper = text.upper(name) }`,
+			`insert users [ { id = 1, name = "a" } ] | returning { id, upper = text.upper(name) }`,
 		)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
@@ -278,7 +279,7 @@ func TestParseReturning(t *testing.T) {
 
 	t.Run("update", func(t *testing.T) {
 		stmt, err := ParseStatement(
-			`from users | filter id == 1 | update { name = "b" } returning { id, name }`,
+			`from users | filter id == 1 | update { name = "b" } | returning { id, name }`,
 		)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
@@ -293,7 +294,7 @@ func TestParseReturning(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		stmt, err := ParseStatement(`from users | filter id == 1 | delete returning { id }`)
+		stmt, err := ParseStatement(`from users | filter id == 1 | delete | returning { id }`)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -320,11 +321,13 @@ func TestParseReturning(t *testing.T) {
 // TestParseReturningErrors covers malformed `returning` clauses.
 func TestParseReturningErrors(t *testing.T) {
 	inputs := []string{
-		`insert users [ { id = 1 } ] returning`,
-		`insert users [ { id = 1 } ] returning {`,
-		`insert users [ { id = 1 } ] returning { }`,
-		`insert users [ { id = 1 } ] returning { id`,
-		`from users | delete returning`,
+		`insert users [ { id = 1 } ] | returning`,
+		`insert users [ { id = 1 } ] | returning {`,
+		`insert users [ { id = 1 } ] | returning { }`,
+		`insert users [ { id = 1 } ] | returning { id`,
+		`insert users [ { id = 1 } ] returning { id }`,
+		`from users | delete | returning`,
+		`from users | delete returning { id }`,
 	}
 	for _, input := range inputs {
 		if _, err := ParseStatement(input); err == nil {
@@ -334,7 +337,7 @@ func TestParseReturningErrors(t *testing.T) {
 }
 
 func TestParseUpdatePipeline(t *testing.T) {
-	input := `from users | filter id == $1 | update { status: "inactive", updated_at: @2026-09-15 }`
+	input := `from users | filter id == $1 | update { status = "inactive", updated_at = @2026-09-15 }`
 	stmt, err := ParseDML(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -402,7 +405,7 @@ func TestParseStatementUnified(t *testing.T) {
 	}
 
 	// Insert
-	stmt, err = ParseStatement(`insert users [ { id: 1 } ]`)
+	stmt, err = ParseStatement(`insert users [ { id = 1 } ]`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Insert stmt, got %v, err: %v", stmt, err)
 	}
@@ -411,7 +414,7 @@ func TestParseStatementUnified(t *testing.T) {
 	}
 
 	// Update
-	stmt, err = ParseStatement(`from users | filter id == 1 | update { status: "active" }`)
+	stmt, err = ParseStatement(`from users | filter id == 1 | update { status = "active" }`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Update stmt, got %v, err: %v", stmt, err)
 	}
@@ -525,28 +528,11 @@ func TestParseAdminStatements(t *testing.T) {
 			},
 		},
 		{
-			name:  "flush indexes",
-			input: "flush indexes",
+			name:  "vacuum",
+			input: "vacuum",
 			validate: func(t *testing.T, stmt ast.Statement) {
-				fl, ok := stmt.(*ast.FlushStmt)
-				if !ok {
-					t.Fatalf("expected *ast.FlushStmt, got %T", stmt)
-				}
-				if fl.Target != "indexes" {
-					t.Errorf("expected target 'indexes', got %q", fl.Target)
-				}
-			},
-		},
-		{
-			name:  "flush",
-			input: "flush",
-			validate: func(t *testing.T, stmt ast.Statement) {
-				fl, ok := stmt.(*ast.FlushStmt)
-				if !ok {
-					t.Fatalf("expected *ast.FlushStmt, got %T", stmt)
-				}
-				if fl.Target != "" {
-					t.Errorf("expected empty target, got %q", fl.Target)
+				if _, ok := stmt.(*ast.VacuumStmt); !ok {
+					t.Fatalf("expected *ast.VacuumStmt, got %T", stmt)
 				}
 			},
 		},
@@ -598,7 +584,7 @@ func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
 	// Separator-only and comment-only inputs legitimately yield zero statements.
 	// Note "||" is a single token.TokenOr (logical OR), not two pipes, so it is NOT a
 	// separator — it belongs in the rejected list below.
-	for _, input := range []string{"", "   ", "\n\n", "# just a comment", "|", "| | |", "\n|\n"} {
+	for _, input := range []string{"", "   ", "\n\n", "# just a comment", "|", ";", "| ; |", "\n|\n"} {
 		stmts, err := ParseStatements(input)
 		if err != nil {
 			t.Errorf("ParseStatements(%q) unexpected error: %v", input, err)

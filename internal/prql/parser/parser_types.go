@@ -29,7 +29,7 @@ func (p *Parser) parseTypeAnnotation() (*ast.TypeAnnotation, error) {
 // tuple type `{a = T, U}`, or a function type `func T -> U`.
 func (p *Parser) parseTypeExpr() (ast.TypeExpr, error) {
 	p.depth++
-	if p.depth > maxExprDepth {
+	if p.depth > p.maxASTDepth() {
 		p.depth--
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "maximum type nesting depth exceeded"}
 	}
@@ -49,7 +49,11 @@ func (p *Parser) parseTypeExpr() (ast.TypeExpr, error) {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected a type name"}
 	}
 	tok := p.advance()
-	return &ast.NamedType{Name: tok.Literal, Position: tok.Pos}, nil
+	return &ast.NamedType{
+		Name:     tok.Literal,
+		Quoted:   tok.Type == token.TokenQuotedIdent,
+		Position: tok.Pos,
+	}, nil
 }
 
 // parseArrayType parses an array type `[T]`.
@@ -76,16 +80,21 @@ func (p *Parser) parseTupleType() (ast.TypeExpr, error) {
 			return nil, &ParseError{Pos: pos, Msg: "unclosed '{' in tuple type"}
 		}
 
-		var name string
+		var (
+			name   string
+			quoted bool
+		)
 		if isIdentLike(p.cur()) && p.peek().Type == token.TokenAssign {
-			name = p.advance().Literal
+			tok := p.advance()
+			name = tok.Literal
+			quoted = tok.Type == token.TokenQuotedIdent
 			p.advance() // consume '='
 		}
 		typ, err := p.parseTypeExpr()
 		if err != nil {
 			return nil, err
 		}
-		fields = append(fields, ast.TypeField{Name: name, Type: typ})
+		fields = append(fields, ast.TypeField{Name: name, Quoted: quoted, Type: typ})
 
 		if p.cur().Type == token.TokenComma {
 			p.advance()
@@ -96,6 +105,9 @@ func (p *Parser) parseTupleType() (ast.TypeExpr, error) {
 		}
 	}
 	p.advance() // consume '}'
+	if len(fields) == 0 {
+		return nil, &ParseError{Pos: pos, Msg: "struct type requires at least one field"}
+	}
 	return &ast.TupleType{Fields: fields, Position: pos}, nil
 }
 

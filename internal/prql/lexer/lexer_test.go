@@ -540,7 +540,7 @@ func TestLexerStringForms(t *testing.T) {
 		{"raw", `r"\\\t"`, token.TokenString, `\\\t`},
 		{"raw quote", `r"it's"`, token.TokenString, "it's"},
 		{"fstring", `f"{a} {b}"`, token.TokenFString, "{a} {b}"},
-		{"sstring", `s"version()"`, token.TokenSString, "version()"},
+		{"blob", `x"deadbeef"`, token.TokenBlob, "deadbeef"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

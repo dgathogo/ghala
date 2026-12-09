@@ -1,7 +1,7 @@
-DropTableStmt name=users
+DropTableStmt name=users if_exists=false
 
-DropIndexStmt name=idx
+DropIndexStmt name=idx if_exists=false
 
-DropTypeStmt name=address
+DropTypeStmt name=address if_exists=false
 
-DropEnumStmt name=userrole
+DropEnumStmt name=userrole if_exists=false
