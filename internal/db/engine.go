@@ -1,0 +1,510 @@
+package db
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/informationschema"
+	"ghala.dev/internal/pager"
+	"ghala.dev/internal/record"
+	"ghala.dev/internal/stmt"
+	"ghala.dev/internal/telemetry"
+	"ghala.dev/internal/vfs"
+)
+
+// Engine defaults.
+const (
+	DefaultBusyTimeout   = 5 * time.Second
+	DefaultPlanCacheSize = 256
+)
+
+// CommitInfo reports metadata about a committed write transaction to CommitHook.
+type CommitInfo struct {
+	SchemaChanged bool
+	Duration      time.Duration
+}
+
+// NamedParam binds a Go value to a named PRQL parameter ($name).
+type NamedParam struct {
+	Name  string
+	Value any
+}
+
+// ExecResult summarizes the row mutation outcome of Exec or Session.Execute.
+type ExecResult struct {
+	RowsAffected int64
+	LastInsertID int64
+}
+
+// Stats reports live storage, plan cache, and engine telemetry counters.
+type Stats struct {
+	Pager            pager.Stats
+	PlanCacheHits    uint64
+	PlanCacheMisses  uint64
+	PlanCacheEntries int
+	Telemetry        []telemetry.Metric
+}
+
+// Options configures db.Open, db.OpenReaderAt, and db.VerifyFile.
+type Options struct {
+	FS                    vfs.FS
+	EmbedFS               fs.FS
+	ReaderAt              io.ReaderAt
+	ReaderSize            int64
+	ReadOnly              bool
+	NoCreate              bool
+	EncryptionKey         []byte
+	ReservedBytes         uint16
+	CacheSizeBytes        int64
+	WorkMemBytes          int64
+	MaxValueBytes         uint32
+	MaxWALSizeBytes       int64
+	Durability            pager.DurabilityMode
+	AutoCheckpointPages   uint32
+	DisableAutoCheckpoint bool
+	BusyTimeout           time.Duration
+	NoBusyTimeout         bool
+	PlanCacheSize         int
+	CommitHook            func(CommitInfo)
+	Logger                *slog.Logger
+	Now                   func() time.Time
+	FTSHooks              stmt.FTSHooks
+	TextIndexVerifier     IndexVerifierFunc
+}
+
+type activeBatch struct {
+	txID        uint64
+	wcat        *catalog.WriteCatalog
+	baseEpoch   uint64
+	startTime   time.Time
+	commitFired bool
+}
+
+// Engine coordinates storage, catalog snapshots, plan caching, query/statement
+// execution, transactions, sessions, and telemetry for a single database.
+type Engine struct {
+	pager             *pager.Pager
+	catMgr            *catalog.Manager
+	telemetry         *telemetry.Collector
+	planCache         *planCache
+	extFS             vfs.FS
+	readOnly          bool
+	workMemBytes      int64
+	maxValueBytes     uint32
+	busyTimeout       time.Duration
+	noBusyTimeout     bool
+	planCacheSize     int
+	commitHook        func(CommitInfo)
+	logger            *slog.Logger
+	nowFn             func() time.Time
+	ftsHooks          stmt.FTSHooks
+	textIndexVerifier IndexVerifierFunc
+
+	closed  atomic.Bool
+	closeMu sync.Mutex
+
+	batchMu     sync.Mutex
+	activeBatch *activeBatch
+}
+
+func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Options, error) {
+	if opts.EmbedFS != nil && opts.ReaderAt != nil {
+		return opts, fmt.Errorf("%w: EmbedFS and ReaderAt cannot both be set", ErrInvalidArgument)
+	}
+	if isReaderAt {
+		if opts.ReaderAt == nil {
+			return opts, fmt.Errorf("%w: nil ReaderAt", ErrInvalidArgument)
+		}
+		if opts.ReaderSize < 0 {
+			return opts, fmt.Errorf("%w: negative ReaderSize %d", ErrInvalidArgument, opts.ReaderSize)
+		}
+		if opts.NoCreate {
+			return opts, fmt.Errorf("%w: NoCreate cannot be set with OpenReaderAt", ErrInvalidArgument)
+		}
+		opts.ReadOnly = true
+	} else {
+		if path == "" {
+			return opts, fmt.Errorf("%w: empty database path", ErrInvalidArgument)
+		}
+		if path == ":memory:" {
+			if opts.EmbedFS != nil || opts.ReaderAt != nil || opts.ReadOnly || opts.NoCreate {
+				return opts, fmt.Errorf(
+					"%w: :memory: database cannot be ReadOnly, NoCreate, EmbedFS, or ReaderAt",
+					ErrInvalidArgument,
+				)
+			}
+		}
+		if opts.EmbedFS != nil {
+			if opts.NoCreate {
+				return opts, fmt.Errorf("%w: EmbedFS cannot be combined with NoCreate", ErrInvalidArgument)
+			}
+			opts.ReadOnly = true
+		}
+		if opts.ReadOnly && opts.NoCreate {
+			return opts, fmt.Errorf("%w: ReadOnly and NoCreate cannot both be set", ErrInvalidArgument)
+		}
+	}
+
+	if opts.WorkMemBytes < 0 {
+		return opts, fmt.Errorf("%w: negative WorkMemBytes %d", ErrInvalidArgument, opts.WorkMemBytes)
+	}
+	if opts.WorkMemBytes == 0 {
+		opts.WorkMemBytes = exec.DefaultWorkMemBytes
+	}
+	if opts.MaxValueBytes == 0 {
+		opts.MaxValueBytes = record.DefaultMaxValueBytes
+	} else if opts.MaxValueBytes > record.MaxAllowedValueBytes {
+		return opts, fmt.Errorf(
+			"%w: MaxValueBytes %d exceeds %d",
+			ErrInvalidArgument,
+			opts.MaxValueBytes,
+			record.MaxAllowedValueBytes,
+		)
+	}
+	if opts.CacheSizeBytes < 0 {
+		return opts, fmt.Errorf("%w: negative CacheSizeBytes %d", ErrInvalidArgument, opts.CacheSizeBytes)
+	}
+	if opts.MaxWALSizeBytes < 0 {
+		return opts, fmt.Errorf("%w: negative MaxWALSizeBytes %d", ErrInvalidArgument, opts.MaxWALSizeBytes)
+	}
+	if !opts.Durability.Valid() {
+		return opts, fmt.Errorf("%w: invalid DurabilityMode %d", ErrInvalidArgument, opts.Durability)
+	}
+	if opts.BusyTimeout < 0 {
+		return opts, fmt.Errorf("%w: negative BusyTimeout %s", ErrInvalidArgument, opts.BusyTimeout)
+	}
+	if !opts.NoBusyTimeout && opts.BusyTimeout == 0 {
+		opts.BusyTimeout = DefaultBusyTimeout
+	}
+	if opts.PlanCacheSize == 0 {
+		opts.PlanCacheSize = DefaultPlanCacheSize
+	} else if opts.PlanCacheSize < 0 {
+		opts.PlanCacheSize = 0
+	}
+	if len(opts.EncryptionKey) != 0 && len(opts.EncryptionKey) != 32 {
+		return opts, fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return opts, nil
+}
+
+// Open opens or creates a database at path (or an isolated in-memory database when path == ":memory:").
+func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if opts.ReaderAt != nil {
+		return OpenReaderAt(ctx, opts.ReaderAt, opts.ReaderSize, opts)
+	}
+	normOpts, err := validateAndNormalizeOptions(path, opts, false)
+	if err != nil {
+		return nil, err
+	}
+
+	extFS := normOpts.FS
+	if extFS == nil {
+		extFS = vfs.NewOSFS()
+	}
+
+	var dbFS vfs.FS
+	dbPath := path
+	switch {
+	case path == ":memory:":
+		dbFS = vfs.NewMemFS()
+		dbPath = "memory.db"
+	case normOpts.EmbedFS != nil:
+		dbFS = vfs.FromFS(normOpts.EmbedFS)
+	default:
+		dbFS = extFS
+	}
+
+	p, err := pager.Open(ctx, dbPath, pager.Options{
+		FS:                    dbFS,
+		ReadOnly:              normOpts.ReadOnly,
+		NoCreate:              normOpts.NoCreate,
+		EncryptionKey:         normOpts.EncryptionKey,
+		ReservedBytes:         normOpts.ReservedBytes,
+		CacheSizeBytes:        normOpts.CacheSizeBytes,
+		Durability:            normOpts.Durability,
+		AutoCheckpointPages:   normOpts.AutoCheckpointPages,
+		DisableAutoCheckpoint: normOpts.DisableAutoCheckpoint,
+		MaxWALSizeBytes:       normOpts.MaxWALSizeBytes,
+		Now:                   normOpts.Now,
+	})
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return initEngineFromPager(ctx, p, extFS, normOpts)
+}
+
+// OpenReaderAt opens a read-only database backed by r with byte length size.
+func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) (*Engine, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	opts.ReaderAt = r
+	opts.ReaderSize = size
+	normOpts, err := validateAndNormalizeOptions("", opts, true)
+	if err != nil {
+		return nil, err
+	}
+
+	extFS := normOpts.FS
+	if extFS == nil {
+		extFS = vfs.NewOSFS()
+	}
+	p, err := pager.OpenReaderAt(r, size, normOpts.EncryptionKey, normOpts.CacheSizeBytes)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	return initEngineFromPager(ctx, p, extFS, normOpts)
+}
+
+func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts Options) (*Engine, error) {
+	var mgr *catalog.Manager
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		var lerr error
+		mgr, lerr = catalog.Load(ctx, rtx)
+		return lerr
+	}); err != nil {
+		_ = p.Close()
+		return nil, NormalizeError(err)
+	}
+
+	return &Engine{
+		pager:             p,
+		catMgr:            mgr,
+		telemetry:         telemetry.NewCollector(),
+		planCache:         newPlanCache(opts.PlanCacheSize),
+		extFS:             extFS,
+		readOnly:          opts.ReadOnly || p.ReadOnly(),
+		workMemBytes:      opts.WorkMemBytes,
+		maxValueBytes:     opts.MaxValueBytes,
+		busyTimeout:       opts.BusyTimeout,
+		noBusyTimeout:     opts.NoBusyTimeout,
+		planCacheSize:     opts.PlanCacheSize,
+		commitHook:        opts.CommitHook,
+		logger:            opts.Logger,
+		nowFn:             opts.Now,
+		ftsHooks:          opts.FTSHooks,
+		textIndexVerifier: opts.TextIndexVerifier,
+	}, nil
+}
+
+// VerifyFile opens path read-only and performs full 100%-page-accounting structural verification.
+func VerifyFile(ctx context.Context, path string, opts Options) (VerifyReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return VerifyReport{}, err
+	}
+	if path == "" || path == ":memory:" {
+		return VerifyReport{}, fmt.Errorf("%w: VerifyFile requires a persistent database path", ErrInvalidArgument)
+	}
+	opts.ReadOnly = true
+	opts.NoCreate = false
+	opts.DisableAutoCheckpoint = true
+
+	eng, err := Open(ctx, path, opts)
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	rep, verr := eng.Verify(ctx, VerifyOptions{
+		MaxValueBytes:     opts.MaxValueBytes,
+		TextIndexVerifier: opts.TextIndexVerifier,
+	})
+	cerr := eng.Close()
+	if verr != nil {
+		return rep, verr
+	}
+	return rep, cerr
+}
+
+func (e *Engine) checkOpen() error {
+	if e == nil || e.closed.Load() {
+		return ErrClosed
+	}
+	return nil
+}
+
+func (e *Engine) now() time.Time {
+	if e != nil && e.nowFn != nil {
+		return e.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Close closes the underlying pager and releases engine resources.
+func (e *Engine) Close() error {
+	if e == nil {
+		return nil
+	}
+	e.closeMu.Lock()
+	defer e.closeMu.Unlock()
+	if e.closed.Load() {
+		return nil
+	}
+	err := e.pager.Close()
+	if err != nil {
+		return NormalizeError(err)
+	}
+	e.closed.Store(true)
+	return nil
+}
+
+// ReadOnly reports whether the engine was opened in read-only mode.
+func (e *Engine) ReadOnly() bool {
+	return e != nil && e.readOnly
+}
+
+// Catalog returns the latest committed *catalog.Catalog snapshot.
+func (e *Engine) Catalog() *catalog.Catalog {
+	if e == nil || e.catMgr == nil {
+		return nil
+	}
+	return e.catMgr.Latest()
+}
+
+// Pager returns the underlying *pager.Pager.
+func (e *Engine) Pager() *pager.Pager {
+	if e == nil {
+		return nil
+	}
+	return e.pager
+}
+
+// Stats returns a live snapshot of pager, plan-cache, and telemetry statistics.
+func (e *Engine) Stats() Stats {
+	if e == nil || e.pager == nil {
+		return Stats{}
+	}
+	hits, misses, entries := e.planCache.stats()
+	return Stats{
+		Pager:            e.pager.Stats(),
+		PlanCacheHits:    hits,
+		PlanCacheMisses:  misses,
+		PlanCacheEntries: entries,
+		Telemetry:        e.telemetry.Snapshot(),
+	}
+}
+
+// Verify performs structural verification inside a consistent snapshot.
+func (e *Engine) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+	if err := e.checkOpen(); err != nil {
+		return VerifyReport{}, err
+	}
+	if opts.MaxValueBytes == 0 {
+		opts.MaxValueBytes = e.maxValueBytes
+	}
+	if opts.TextIndexVerifier == nil {
+		opts.TextIndexVerifier = e.textIndexVerifier
+	}
+	var cat *catalog.Catalog
+	if opts.Tx == nil {
+		cat = e.catMgr.Latest()
+	}
+	return VerifyDatabase(ctx, e.pager, cat, opts)
+}
+
+// Checkpoint flushes committed WAL frames to the base database file.
+func (e *Engine) Checkpoint(ctx context.Context, mode pager.CheckpointMode) (pager.CheckpointResult, error) {
+	if err := e.checkOpen(); err != nil {
+		return pager.CheckpointResult{}, err
+	}
+	if e.readOnly {
+		return pager.CheckpointResult{}, ErrReadOnly
+	}
+	res, err := e.pager.Checkpoint(ctx, mode)
+	if err != nil {
+		return res, NormalizeError(err)
+	}
+	return res, nil
+}
+
+// Backup writes an online consistent snapshot of the database to dstPath.
+func (e *Engine) Backup(ctx context.Context, dstPath string) error {
+	if err := e.checkOpen(); err != nil {
+		return err
+	}
+	if err := e.pager.BackupTo(ctx, e.extFS, dstPath); err != nil {
+		return NormalizeError(err)
+	}
+	return nil
+}
+
+// Vacuum is not yet implemented (scheduled for v0.19.0).
+func (e *Engine) Vacuum(ctx context.Context) error {
+	if err := e.checkOpen(); err != nil {
+		return err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if e.readOnly {
+		return ErrReadOnly
+	}
+	return fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+}
+
+func (e *Engine) newExecContext(
+	txReader pager.PageReader,
+	cat *catalog.Catalog,
+	params exec.Params,
+) *exec.ExecContext {
+	return &exec.ExecContext{
+		PageReader: txReader,
+		Catalog:    cat,
+		Mem:        exec.NewMemoryAccount(e.workMemBytes, nil),
+		Params:     params,
+		VirtualTables: informationschema.NewProvider(
+			e.telemetry,
+			func(ctx context.Context, tableName string) (int64, bool, error) {
+				return catalog.ReadSequenceWatermark(ctx, txReader, tableName)
+			},
+		),
+		Now:           e.now(),
+		MaxValueBytes: e.maxValueBytes,
+	}
+}
+
+func (e *Engine) newStmtContext(
+	rw pager.PageReadWriter,
+	wcat *catalog.WriteCatalog,
+	params exec.Params,
+) *stmt.StmtContext {
+	return &stmt.StmtContext{
+		RW:     rw,
+		WCat:   wcat,
+		Mem:    exec.NewMemoryAccount(e.workMemBytes, nil),
+		Params: params,
+		VirtualTables: informationschema.NewProvider(
+			e.telemetry,
+			func(ctx context.Context, tableName string) (int64, bool, error) {
+				return catalog.ReadSequenceWatermark(ctx, rw, tableName)
+			},
+		),
+		FS:            e.extFS,
+		Now:           e.now(),
+		MaxValueBytes: e.maxValueBytes,
+		FTSHooks:      e.ftsHooks,
+	}
+}

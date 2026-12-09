@@ -717,6 +717,7 @@ func (s *CheckpointStmt) statementNode()    {}
 type BackupStmt struct {
 	Path       string
 	ParamIndex int
+	ParamName  string
 	Position   token.Pos
 }
 

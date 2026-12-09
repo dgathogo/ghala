@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
@@ -78,9 +79,24 @@ func VerifyDatabase(
 		}
 		defer func() { _ = rtx.Close() }()
 		tx = rtx
+	} else if isNilPageReader(tx) {
+		return VerifyReport{}, fmt.Errorf("%w: nil transaction", ErrTxState)
 	}
 
 	return verifyWithTx(ctx, p, tx, cat, maxValBytes, opts.TextIndexVerifier)
+}
+
+func isNilPageReader(tx pager.PageReader) bool {
+	if tx == nil {
+		return true
+	}
+	v := reflect.ValueOf(tx)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 type pageAccountant struct {

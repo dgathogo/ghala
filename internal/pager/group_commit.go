@@ -12,6 +12,8 @@ const maxGroupBatchSize = 64
 
 type updateReq struct {
 	ctx      context.Context
+	acqCtx   context.Context
+	noWait   bool
 	fn       func(rw PageReadWriter) error
 	claimed  bool
 	leading  bool
@@ -24,8 +26,29 @@ type updateReq struct {
 // Concurrent callers share a single leader-owned WriteTx and one WAL sync while
 // isolating per-callback failures and unreleased page pins via savepoints.
 func (p *Pager) Update(ctx context.Context, fn func(rw PageReadWriter) error) error {
+	return p.UpdateWithLockWait(ctx, ctx, false, fn)
+}
+
+// UpdateWithLockWait executes fn inside a group-committed write transaction using
+// acquireCtx (or immediate non-blocking check when noWait is true) solely for lock/batch
+// acquisition, while ctx governs callback execution after acquisition.
+func (p *Pager) UpdateWithLockWait(
+	ctx context.Context,
+	acquireCtx context.Context,
+	noWait bool,
+	fn func(rw PageReadWriter) error,
+) error {
 	if err := checkContext(ctx); err != nil {
 		return err
+	}
+	if acquireCtx == nil {
+		acquireCtx = ctx
+	}
+	if err := checkContext(acquireCtx); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrBusy
 	}
 	if fn == nil {
 		return fmt.Errorf("%w: nil Update callback", vfs.ErrInvalidOptions)
@@ -48,10 +71,12 @@ func (p *Pager) Update(ctx context.Context, fn func(rw PageReadWriter) error) er
 	}
 
 	req := &updateReq{
-		ctx:  ctx,
-		fn:   fn,
-		lead: make(chan struct{}, 1),
-		done: make(chan error, 1),
+		ctx:    ctx,
+		acqCtx: acquireCtx,
+		noWait: noWait,
+		fn:     fn,
+		lead:   make(chan struct{}, 1),
+		done:   make(chan error, 1),
 	}
 
 	p.batchMu.Lock()
@@ -61,16 +86,20 @@ func (p *Pager) Update(ctx context.Context, fn func(rw PageReadWriter) error) er
 		p.batchMu.Unlock()
 		return p.runUpdateLeader(req)
 	}
+	if noWait {
+		p.batchMu.Unlock()
+		return ErrBusy
+	}
 	p.pendingUpdates = append(p.pendingUpdates, req)
 	p.batchMu.Unlock()
 
-	if ctx != nil {
+	if acquireCtx != nil {
 		select {
 		case <-req.lead:
 			return p.runUpdateLeader(req)
 		case err := <-req.done:
 			return err
-		case <-ctx.Done():
+		case <-acquireCtx.Done():
 			p.batchMu.Lock()
 			if req.claimed {
 				p.batchMu.Unlock()
@@ -79,11 +108,17 @@ func (p *Pager) Update(ctx context.Context, fn func(rw PageReadWriter) error) er
 			if req.leading {
 				p.batchMu.Unlock()
 				p.handoffUpdateLeader()
-				return ctx.Err()
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return ErrBusy
 			}
 			req.canceled = true
 			p.batchMu.Unlock()
-			return ctx.Err()
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrBusy
 		}
 	}
 
@@ -136,18 +171,65 @@ func (p *Pager) handoffUpdateLeader() {
 	p.batchLeaderActive = false
 }
 
-func (p *Pager) acquireUpdateWriteTx(ctx context.Context) (*WriteTx, error) {
+func (p *Pager) acquireWriteSem(ctx, acqCtx context.Context, noWait bool) error {
+	if noWait {
+		if !tryAcquireSem(p.writeSem) {
+			return ErrBusy
+		}
+		return nil
+	}
+	waitCtx := acqCtx
+	if waitCtx == nil {
+		waitCtx = ctx
+	}
+	if waitCtx != nil {
+		select {
+		case p.writeSem <- struct{}{}:
+			return nil
+		case <-waitCtx.Done():
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrBusy
+		}
+	}
+	p.writeSem <- struct{}{}
+	return nil
+}
+
+func (p *Pager) acquireUpdateWriteTx(req *updateReq) (*WriteTx, error) {
 	for {
-		if err := checkContext(ctx); err != nil {
+		if err := checkContext(req.ctx); err != nil {
+			return nil, err
+		}
+		if err := checkContext(req.acqCtx); err != nil {
+			if cerr := checkContext(req.ctx); cerr != nil {
+				return nil, cerr
+			}
+			return nil, ErrBusy
+		}
+		if err := p.acquireWriteSem(req.ctx, req.acqCtx, req.noWait); err != nil {
 			return nil, err
 		}
 		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
-			if err := p.enforceMaxWALSize(ctx); err != nil {
+			<-p.writeSem
+			if req.noWait {
+				return nil, ErrWALSizeLimitExceeded
+			}
+			waitCtx := req.acqCtx
+			if waitCtx == nil {
+				waitCtx = req.ctx
+			}
+			if err := p.enforceMaxWALSize(waitCtx); err != nil {
+				if req.ctx != nil && req.ctx.Err() != nil {
+					return nil, req.ctx.Err()
+				}
+				if req.acqCtx != nil && req.acqCtx.Err() != nil {
+					return nil, ErrBusy
+				}
 				return nil, err
 			}
-		}
-		if err := acquireSem(ctx, p.writeSem); err != nil {
-			return nil, err
+			continue
 		}
 
 		p.stateMu.Lock()
@@ -262,7 +344,7 @@ func (p *Pager) executeBatchCallback(tx *WriteTx, r *updateReq) (cbErr, fatalErr
 }
 
 func (p *Pager) runUpdateLeader(req *updateReq) error {
-	tx, err := p.acquireUpdateWriteTx(req.ctx)
+	tx, err := p.acquireUpdateWriteTx(req)
 	if err != nil {
 		p.handoffUpdateLeader()
 		return err

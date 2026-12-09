@@ -100,7 +100,12 @@ func LowerStatementEnv(
 	case *ast.CheckpointStmt:
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
 	case *ast.BackupStmt:
-		return &ir.AdminStmt{Kind: "backup", Name: st.Path, ParamIndex: st.ParamIndex}, nil
+		return &ir.AdminStmt{
+			Kind:       "backup",
+			Name:       st.Path,
+			ParamIndex: st.ParamIndex,
+			ParamName:  st.ParamName,
+		}, nil
 	case *ast.VacuumStmt:
 		return &ir.VacuumStmt{}, nil
 	case *ast.BeginStmt:

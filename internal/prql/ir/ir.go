@@ -786,6 +786,7 @@ type AdminStmt struct {
 	// ParamIndex, when non-zero, names the 1-based bound parameter that supplies
 	// the statement's argument (the backup destination path).
 	ParamIndex int
+	ParamName  string
 }
 
 func (*AdminStmt) statementNode()    {}

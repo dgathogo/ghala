@@ -1,6 +1,8 @@
 package sema
 
 import (
+	"maps"
+
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
 )
@@ -76,4 +78,28 @@ func (e *Env) bindScalar(name string, v ir.Expr) {
 // bindRelation records a relation binding.
 func (e *Env) bindRelation(name string, p *ir.Pipeline) {
 	e.relations[name] = p
+}
+
+// Clone returns a shallow copy of e with independent binding maps.
+func (e *Env) Clone() *Env {
+	if e == nil {
+		return NewEnv()
+	}
+	scalars := maps.Clone(e.scalars)
+	if scalars == nil {
+		scalars = make(map[string]ir.Expr)
+	}
+	relations := maps.Clone(e.relations)
+	if relations == nil {
+		relations = make(map[string]*ir.Pipeline)
+	}
+	funcs := maps.Clone(e.funcs)
+	if funcs == nil {
+		funcs = make(map[string]*userFunc)
+	}
+	return &Env{
+		scalars:   scalars,
+		relations: relations,
+		funcs:     funcs,
+	}
 }

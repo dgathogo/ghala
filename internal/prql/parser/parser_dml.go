@@ -729,7 +729,7 @@ func (p *Parser) parseBackup() (ast.Statement, error) {
 		if err != nil {
 			return nil, &ParseError{Pos: tok.Pos, Msg: err.Error()}
 		}
-		stmt = &ast.BackupStmt{ParamIndex: idx, Position: pos}
+		stmt = &ast.BackupStmt{ParamIndex: idx, ParamName: tok.Literal, Position: pos}
 	default:
 		return nil, &ParseError{
 			Pos: p.cur().Pos,

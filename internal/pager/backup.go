@@ -16,6 +16,12 @@ import (
 // Backup writes a self-contained, checkpointed online snapshot of the database
 // to dstPath at a consistent ReadTx snapshot while bypassing the buffer pool.
 func (p *Pager) Backup(ctx context.Context, dstPath string) error {
+	return p.BackupTo(ctx, nil, dstPath)
+}
+
+// BackupTo writes a self-contained, checkpointed online snapshot of the database
+// to dstPath on dstFS (defaulting to the pager's FS or OSFS when nil).
+func (p *Pager) BackupTo(ctx context.Context, dstFS vfs.FS, dstPath string) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
@@ -37,16 +43,20 @@ func (p *Pager) Backup(ctx context.Context, dstPath string) error {
 		return broken
 	}
 
-	dstFS := fsys
 	if dstFS == nil {
-		dstFS = vfs.NewOSFS()
+		dstFS = fsys
+		if dstFS == nil {
+			dstFS = vfs.NewOSFS()
+		}
 	}
 
-	if dbPath != "" {
+	_, srcIsOS := fsys.(*vfs.OSFS)
+	_, dstIsOS := dstFS.(*vfs.OSFS)
+	if dbPath != "" && (dstFS == fsys || (srcIsOS && dstIsOS)) {
 		if err := validateBackupDestPaths(dstFS, dbPath, dstPath); err != nil {
 			return err
 		}
-	} else if _, isOS := dstFS.(*vfs.OSFS); !isOS {
+	} else if !dstIsOS {
 		if clean, err := vfs.CleanVirtualPath(dstPath); err != nil || clean == "." {
 			return fmt.Errorf("%w: invalid backup destination path %q", vfs.ErrInvalidOptions, dstPath)
 		}

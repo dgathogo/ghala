@@ -8,6 +8,7 @@ import "errors"
 var (
 	ErrClosed               = errors.New("pager: closed")
 	ErrReadOnly             = errors.New("pager: read-only pager")
+	ErrBusy                 = errors.New("pager: write gate is busy")
 	ErrPagerBroken          = errors.New("pager: fenced after fatal I/O sync failure")
 	ErrCorruptWAL           = errors.New("pager: corrupt write-ahead log")
 	ErrWALMismatch          = errors.New("pager: write-ahead log does not match base file")

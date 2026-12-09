@@ -44,6 +44,7 @@ var (
 	ErrAlreadyExists        = errors.New("db: object already exists")
 	ErrInvalidArgument      = errors.New("db: invalid argument")
 	ErrTxState              = errors.New("db: invalid transaction state")
+	ErrUnimplemented        = errors.New("db: not yet implemented")
 )
 
 var canonicalSentinels = []error{
@@ -65,6 +66,28 @@ var canonicalSentinels = []error{
 	ErrAlreadyExists,
 	ErrInvalidArgument,
 	ErrTxState,
+	ErrUnimplemented,
+}
+
+var highPrioritySentinels = []error{
+	ErrCorrupt,
+	ErrClosed,
+	ErrLocked,
+	ErrInvalidKey,
+	ErrKeyRotationRequired,
+	ErrReadOnly,
+	ErrMemoryLimitExceeded,
+	ErrWALSizeLimitExceeded,
+	ErrTxState,
+}
+
+func isHighPrioritySentinel(err error) bool {
+	for _, s := range highPrioritySentinels {
+		if errors.Is(err, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // SyntaxError describes a PRQL lexical or parser syntax error with source location context.
@@ -142,7 +165,7 @@ type errMappingRule struct {
 var errorMappingTable = []errMappingRule{
 	{
 		canonical: ErrLocked,
-		targets:   []error{vfs.ErrLocked},
+		targets:   []error{vfs.ErrLocked, pager.ErrBusy},
 	},
 	{
 		canonical: ErrInvalidKey,
@@ -375,6 +398,10 @@ func NormalizeQueryError(err error, source string) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	norm := NormalizeError(err)
+	if isHighPrioritySentinel(norm) {
+		return norm
+	}
 	if synErr, ok := errors.AsType[*SyntaxError](err); ok && synErr != nil {
 		return err
 	}
@@ -384,7 +411,14 @@ func NormalizeQueryError(err error, source string) error {
 	if syn := tryParseSyntaxError(err, source); syn != nil {
 		return syn
 	}
-	norm := NormalizeError(err)
+	if synErr, ok := errors.AsType[*SyntaxError](norm); ok && synErr != nil {
+		if synErr.Source == "" && source != "" {
+			cp := *synErr
+			cp.Source = source
+			return &cp
+		}
+		return synErr
+	}
 	if semErr, ok := errors.AsType[*SemanticError](norm); ok && semErr != nil {
 		if semErr.Source == "" && source != "" {
 			cp := *semErr

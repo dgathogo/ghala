@@ -720,6 +720,16 @@ func (p *Pager) View(ctx context.Context, fn func(tx *ReadTx) error) error {
 
 // BeginWrite acquires writer serialization and starts a read-write transaction.
 func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
+	return p.beginWriteInternal(ctx, false)
+}
+
+// TryBeginWrite attempts to acquire writer serialization without blocking,
+// returning ErrBusy immediately if any writer or checkpoint holds the write gate.
+func (p *Pager) TryBeginWrite(ctx context.Context) (*WriteTx, error) {
+	return p.beginWriteInternal(ctx, true)
+}
+
+func (p *Pager) beginWriteInternal(ctx context.Context, noWait bool) (*WriteTx, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -744,20 +754,18 @@ func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		if err := checkContext(ctx); err != nil {
 			return nil, err
 		}
+		if err := p.acquireWriteSem(ctx, ctx, noWait); err != nil {
+			return nil, err
+		}
 		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+			<-p.writeSem
+			if noWait {
+				return nil, ErrWALSizeLimitExceeded
+			}
 			if err := p.enforceMaxWALSize(ctx); err != nil {
 				return nil, err
 			}
-		}
-
-		if ctx != nil {
-			select {
-			case p.writeSem <- struct{}{}:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		} else {
-			p.writeSem <- struct{}{}
+			continue
 		}
 
 		p.stateMu.Lock()

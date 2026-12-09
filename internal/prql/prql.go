@@ -32,6 +32,14 @@ type Compiler struct{ env *Env }
 // NewCompiler returns a compiler with a fresh environment.
 func NewCompiler() *Compiler { return &Compiler{env: NewEnv()} }
 
+// Clone returns an independent copy of c with a cloned compilation environment.
+func (c *Compiler) Clone() *Compiler {
+	if c == nil {
+		return NewCompiler()
+	}
+	return &Compiler{env: c.env.Clone()}
+}
+
 // Lower lowers one parsed statement against the compiler's environment.
 func (c *Compiler) Lower(stmt ParsedStatement, schema SchemaProvider) (Statement, error) {
 	return sema.LowerStatementEnv(stmt.node, schema, c.env)

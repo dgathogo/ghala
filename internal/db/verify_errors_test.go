@@ -593,3 +593,89 @@ insert articles [{ id = 1, title = "hello", body = "world" }]
 		t.Fatalf("recovered accounting mismatch: %d != %d", accounted, rep.TotalPages)
 	}
 }
+
+func TestNormalizeQueryError_HighPrioritySentinelsNotWrapped(t *testing.T) {
+	highPriority := []struct {
+		name string
+		raw  error
+		want error
+	}{
+		{"corrupt", fmt.Errorf("syntax error at line 1, column 1: %w", page.ErrCorruptPage), db.ErrCorrupt},
+		{"closed", fmt.Errorf("sema: %w", pager.ErrClosed), db.ErrClosed},
+		{"locked", fmt.Errorf("syntax error at line 2, column 3: %w", vfs.ErrLocked), db.ErrLocked},
+		{"invalid key", fmt.Errorf("sema: %w", page.ErrInvalidKey), db.ErrInvalidKey},
+		{"key rotation", fmt.Errorf("sema: %w", page.ErrKeyRotationRequired), db.ErrKeyRotationRequired},
+		{"read only", fmt.Errorf("sema: %w", pager.ErrReadOnly), db.ErrReadOnly},
+		{"memory limit", fmt.Errorf("sema: %w", exec.ErrMemoryLimitExceeded), db.ErrMemoryLimitExceeded},
+		{"wal limit", fmt.Errorf("sema: %w", pager.ErrWALSizeLimitExceeded), db.ErrWALSizeLimitExceeded},
+		{"tx state", fmt.Errorf("sema: %w", pager.ErrTxClosed), db.ErrTxState},
+	}
+	for _, tc := range highPriority {
+		t.Run(tc.name, func(t *testing.T) {
+			got := db.NormalizeQueryError(tc.raw, "from t")
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("NormalizeQueryError = %v, want errors.Is(..., %v)", got, tc.want)
+			}
+			if synErr, ok := errors.AsType[*db.SyntaxError](got); ok && synErr != nil {
+				t.Fatalf("high-priority sentinel %v must not be wrapped in *SyntaxError: %v", tc.want, got)
+			}
+			if semErr, ok := errors.AsType[*db.SemanticError](got); ok && semErr != nil {
+				t.Fatalf("high-priority sentinel %v must not be wrapped in *SemanticError: %v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestVerifyDatabase_TypedNilTxAndEncryptedDB(t *testing.T) {
+	ctx := t.Context()
+	fsys := vfs.NewMemFS()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	p, err := pager.Open(ctx, "enc.db", pager.Options{
+		FS:            fsys,
+		EncryptionKey: key,
+		ReservedBytes: page.MinEncryptedReserve,
+	})
+	if err != nil {
+		t.Fatalf("pager.Open(encrypted): %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	// Typed-nil ReadTx / WriteTx must return ErrTxState without panicking.
+	var nilRTX *pager.ReadTx
+	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{Tx: nilRTX}); !errors.Is(err, db.ErrTxState) {
+		t.Fatalf("typed-nil ReadTx err = %v, want db.ErrTxState", err)
+	}
+	var nilWTX *pager.WriteTx
+	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{Tx: nilWTX}); !errors.Is(err, db.ErrTxState) {
+		t.Fatalf("typed-nil WriteTx err = %v, want db.ErrTxState", err)
+	}
+
+	var mgr *catalog.Manager
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		var lerr error
+		mgr, lerr = catalog.Load(ctx, rtx)
+		return lerr
+	}); err != nil {
+		t.Fatalf("catalog.Load: %v", err)
+	}
+	execStmtPRQL(t, ctx, p, mgr, `
+create table secrets { id = int primary_key, tag = text, body = text }
+create index idx_secrets_tag on secrets { tag }
+insert secrets [
+  { id = 1, tag = "k1", body = "`+strings.Repeat("secret-", 1500)+`" },
+  { id = 2, tag = "k2", body = "short" }
+]
+`)
+	rep, err := db.VerifyDatabase(ctx, p, mgr.Latest(), db.VerifyOptions{})
+	if err != nil {
+		t.Fatalf("VerifyDatabase(encrypted): %v", err)
+	}
+	accounted := 1 + rep.FreePages + rep.SchemaPages + rep.TablePages +
+		rep.IndexPages + rep.ToastPages + rep.TextIndexPages
+	if uint32(accounted) != rep.TotalPages || rep.VerifiedTables != 1 || rep.ToastPages == 0 {
+		t.Fatalf("unexpected encrypted VerifyReport: %+v", rep)
+	}
+}
