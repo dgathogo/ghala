@@ -1,0 +1,1296 @@
+package ghala_test
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"ghala.dev"
+	"ghala.dev/internal/db"
+)
+
+func TestOpenAndOptionsValidation(t *testing.T) {
+	ctx := t.Context()
+
+	// Invalid option checks.
+	invalidCases := []struct {
+		name string
+		path string
+		opts []ghala.Option
+		want error
+	}{
+		{"empty path", "", nil, ghala.ErrInvalidArgument},
+		{"negative cache", ":memory:", []ghala.Option{ghala.WithCacheSize(-1)}, ghala.ErrInvalidArgument},
+		{"negative workmem", ":memory:", []ghala.Option{ghala.WithWorkMem(-1)}, ghala.ErrInvalidArgument},
+		{"negative max wal", ":memory:", []ghala.Option{ghala.WithMaxWALSize(-1)}, ghala.ErrInvalidArgument},
+		{"oversize max val", ":memory:", []ghala.Option{ghala.WithMaxValueBytes(^uint32(0))}, ghala.ErrInvalidArgument},
+		{"negative busy timeout", ":memory:", []ghala.Option{
+			ghala.WithBusyTimeout(-time.Millisecond),
+		}, ghala.ErrInvalidArgument},
+		{"invalid durability", ":memory:", []ghala.Option{
+			ghala.WithDurability(ghala.DurabilityMode(99)),
+		}, ghala.ErrInvalidArgument},
+		{"negative plan cache", ":memory:", []ghala.Option{ghala.WithPlanCacheSize(-1)}, ghala.ErrInvalidArgument},
+		{"nil fs", ":memory:", []ghala.Option{ghala.WithFS(nil)}, ghala.ErrInvalidArgument},
+		{"nil embed fs", ":memory:", []ghala.Option{ghala.WithEmbedFS(nil)}, ghala.ErrInvalidArgument},
+		{"nil readerat", ":memory:", []ghala.Option{ghala.WithReaderAt(nil, 0)}, ghala.ErrInvalidArgument},
+		{"negative reader size", ":memory:", []ghala.Option{
+			ghala.WithReaderAt(bytes.NewReader(nil), -1),
+		}, ghala.ErrInvalidArgument},
+		{"short encryption key", ":memory:", []ghala.Option{
+			ghala.WithEncryption([]byte("short")),
+		}, ghala.ErrInvalidKey},
+		{"readonly+nocreate", filepath.Join(t.TempDir(), "a.db"), []ghala.Option{
+			ghala.WithReadOnly(true), ghala.WithNoCreate(true),
+		}, ghala.ErrInvalidArgument},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ghala.OpenWithContext(ctx, tc.path, tc.opts...); !errors.Is(err, tc.want) {
+				t.Fatalf("OpenWithContext(%q) err = %v, want %v", tc.path, err, tc.want)
+			}
+		})
+	}
+
+	if _, err := ghala.OpenReaderAt(nil, 0); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("OpenReaderAt(nil) err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.VerifyFile(ctx, ":memory:"); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("VerifyFile(:memory:) err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.VerifyFile(ctx, "x.db", ghala.WithCacheSize(-1)); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("VerifyFile(invalid opt) err = %v, want ErrInvalidArgument", err)
+	}
+	if !ghala.DurabilityPowerLoss.Valid() || ghala.DurabilityMode(5).Valid() {
+		t.Fatal("unexpected DurabilityMode.Valid result")
+	}
+	if !ghala.CheckpointRestart.Valid() || ghala.CheckpointMode(5).Valid() {
+		t.Fatal("unexpected CheckpointMode.Valid result")
+	}
+}
+
+func TestOpenFileEncryptedBackupReaderAtEmbedFSAndVerify(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "main.ghala")
+	key := bytes.Repeat([]byte{0x42}, 32)
+	fixedNow := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	var commits atomic.Int64
+	logger := slog.New(slog.DiscardHandler)
+
+	d, err := ghala.Open(
+		dbPath,
+		nil,
+		ghala.WithDurability(ghala.DurabilityOSCrash),
+		ghala.WithCacheSize(2<<20),
+		ghala.WithWorkMem(2<<20),
+		ghala.WithMaxWALSize(8<<20),
+		ghala.WithMaxValueBytes(1<<20),
+		ghala.WithBusyTimeout(0),
+		ghala.WithAutoCheckpoint(100),
+		ghala.WithDisableAutoCheckpoint(false),
+		ghala.WithEncryption(key),
+		ghala.WithReservedBytes(64),
+		ghala.WithPlanCacheSize(0), // disables plan cache
+		ghala.WithCommitHook(func(info ghala.CommitInfo) {
+			commits.Add(1)
+		}),
+		ghala.WithLogger(logger),
+		ghala.WithNow(func() time.Time { return fixedNow }),
+	)
+	if err != nil {
+		t.Fatalf("Open encrypted: %v", err)
+	}
+	if d.ReadOnly() {
+		t.Fatal("expected read-write DB")
+	}
+
+	if _, err := d.Exec(ctx, `create table docs { id = int primary_key, body = text not_null }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := d.Exec(ctx, `insert docs [{ id = $1, body = $2 }]`, 1, "hello"); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if commits.Load() < 2 {
+		t.Fatalf("commit hook count = %d, want >= 2", commits.Load())
+	}
+
+	// Plan cache disabled via WithPlanCacheSize(0).
+	var body string
+	if err := d.QueryRow(ctx, `from docs | filter id == $1 | select { body }`, 1).Scan(&body); err != nil {
+		t.Fatalf("QueryRow: %v", err)
+	}
+	if body != "hello" {
+		t.Fatalf("body = %q, want hello", body)
+	}
+	if st := d.Stats(); st.PlanCacheEntries != 0 {
+		t.Fatalf("PlanCacheEntries = %d, want 0 when disabled", st.PlanCacheEntries)
+	}
+
+	// Checkpoint & Verify & Backup.
+	ckpt, err := d.Checkpoint(ctx, ghala.CheckpointRestart)
+	if err != nil {
+		t.Fatalf("Checkpoint(Restart): %v", err)
+	}
+	if !ckpt.WALReset {
+		t.Fatal("expected WALReset on CheckpointRestart")
+	}
+	if _, err := d.Checkpoint(ctx, ghala.CheckpointMode(99)); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("invalid CheckpointMode err = %v, want ErrInvalidArgument", err)
+	}
+
+	rep, err := d.Verify(ctx)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if rep.VerifiedTables != 1 {
+		t.Fatalf("VerifiedTables = %d, want 1", rep.VerifiedTables)
+	}
+
+	bkpPath := filepath.Join(dir, "backup.ghala")
+	if err := d.Backup(ctx, bkpPath); err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Wrong encryption key -> ErrInvalidKey (identical to db.ErrInvalidKey).
+	wrongKey := bytes.Repeat([]byte{0x99}, 32)
+	if _, err := ghala.Open(
+		dbPath,
+		ghala.WithEncryption(wrongKey),
+		ghala.WithNoCreate(true),
+	); !errors.Is(
+		err,
+		ghala.ErrInvalidKey,
+	) ||
+		!errors.Is(err, db.ErrInvalidKey) {
+		t.Fatalf("wrong key err = %v, want ErrInvalidKey", err)
+	}
+
+	// VerifyFile on encrypted backup.
+	frep, err := ghala.VerifyFile(ctx, bkpPath, ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("VerifyFile: %v", err)
+	}
+	if frep.VerifiedTables != 1 {
+		t.Fatalf("VerifyFile VerifiedTables = %d, want 1", frep.VerifiedTables)
+	}
+
+	// OpenReaderAt + WithReaderAt.
+	raw, err := os.ReadFile(bkpPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	raDB, err := ghala.OpenReaderAt(bytes.NewReader(raw), int64(len(raw)), ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("OpenReaderAt: %v", err)
+	}
+	if !raDB.ReadOnly() {
+		t.Fatal("OpenReaderAt should be ReadOnly")
+	}
+	if err := raDB.QueryRow(ctx, `from docs | select { body }`).Scan(&body); err != nil || body != "hello" {
+		t.Fatalf("OpenReaderAt QueryRow body=%q err=%v", body, err)
+	}
+	if _, err := raDB.Exec(ctx, `insert docs [{ id = 2, body = "no" }]`); !errors.Is(err, ghala.ErrReadOnly) {
+		t.Fatalf("OpenReaderAt write err = %v, want ErrReadOnly", err)
+	}
+	_ = raDB.Close()
+
+	// Open with WithReaderAt.
+	raDB2, err := ghala.Open("", ghala.WithReaderAt(bytes.NewReader(raw), int64(len(raw))), ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("Open(WithReaderAt): %v", err)
+	}
+	_ = raDB2.Close()
+
+	// WithEmbedFS and WithFS.
+	efs := fstest.MapFS{"snap.ghala": &fstest.MapFile{Data: raw}}
+	embDB, err := ghala.Open("snap.ghala", ghala.WithEmbedFS(efs), ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("Open(WithEmbedFS): %v", err)
+	}
+	if !embDB.ReadOnly() {
+		t.Fatal("WithEmbedFS should force ReadOnly")
+	}
+	_ = embDB.Close()
+
+	fsDB, err := ghala.Open("snap.ghala", ghala.WithFS(efs), ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("Open(WithFS): %v", err)
+	}
+	if !fsDB.ReadOnly() {
+		t.Fatal("WithFS should force ReadOnly")
+	}
+	_ = fsDB.Close()
+}
+
+func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:", ghala.WithBusyTimeout(2*time.Second), ghala.WithDisableAutoCheckpoint(true))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table users {
+			id = int primary_key,
+			name = text not_null,
+			email = text unique
+		}
+	`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	// Prepared statement lifecycle.
+	if _, err := d.Prepare(ctx, "   "); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("Prepare empty err = %v, want ErrInvalidArgument", err)
+	}
+	insStmt, err := d.Prepare(ctx, `insert users [{ id = $id, name = $name, email = $email }]`)
+	if err != nil {
+		t.Fatalf("Prepare insert: %v", err)
+	}
+	res, err := insStmt.Exec(ctx,
+		ghala.NamedParam{Name: "id", Value: 1},
+		ghala.NamedParam{Name: "name", Value: "Alice"},
+		ghala.NamedParam{Name: "email", Value: "a@example.com"},
+	)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("Stmt.Exec res=%+v err=%v", res, err)
+	}
+
+	selStmt, err := d.Prepare(ctx, `from users | filter id == $1 | select { id, name }`)
+	if err != nil {
+		t.Fatalf("Prepare select: %v", err)
+	}
+	var gotID int64
+	var gotName string
+	if err := selStmt.QueryRow(ctx, 1).Scan(&gotID, &gotName); err != nil || gotID != 1 || gotName != "Alice" {
+		t.Fatalf("Stmt.QueryRow got=(%d, %q) err=%v", gotID, gotName, err)
+	}
+	r, err := selStmt.Query(ctx, 1)
+	if err != nil {
+		t.Fatalf("Stmt.Query: %v", err)
+	}
+	_ = r.Close()
+
+	if err := insStmt.Close(); err != nil {
+		t.Fatalf("Stmt.Close: %v", err)
+	}
+	if _, err := insStmt.Exec(ctx, 2, "Bob", "b@example.com"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("closed Stmt.Exec err = %v, want ErrClosed", err)
+	}
+	if _, err := insStmt.Query(ctx, 2); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("closed Stmt.Query err = %v, want ErrClosed", err)
+	}
+	if err := insStmt.QueryRow(ctx, 2).Err(); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("closed Stmt.QueryRow err = %v, want ErrClosed", err)
+	}
+	_ = selStmt.Close()
+
+	// Canonical error aliasing (Unique, NotNull, SyntaxError, SemanticError, ErrNoRows).
+	if _, err := d.Exec(ctx, `insert users [{ id = 2, name = "A2", email = "a@example.com" }]`); !errors.Is(
+		err,
+		ghala.ErrUniqueViolation,
+	) || !errors.Is(err, db.ErrUniqueViolation) {
+		t.Fatalf("unique violation err = %v, want ErrUniqueViolation", err)
+	}
+	if _, err := d.Exec(ctx, `insert users [{ id = 2, name = null, email = "b@example.com" }]`); !errors.Is(
+		err,
+		ghala.ErrNotNullViolation,
+	) || !errors.Is(err, db.ErrNotNullViolation) {
+		t.Fatalf("not null violation err = %v, want ErrNotNullViolation", err)
+	}
+	if _, err := d.Query(ctx, `from users | filter (`); err == nil {
+		t.Fatal("expected syntax error")
+	} else if synErr, ok := errors.AsType[*ghala.SyntaxError](err); !ok || synErr == nil {
+		t.Fatalf("expected *ghala.SyntaxError, got %T: %v", err, err)
+	}
+	if _, err := d.Query(ctx, `from nonexistent_table`); err == nil {
+		t.Fatal("expected semantic error")
+	} else if semErr, ok := errors.AsType[*ghala.SemanticError](err); !ok || semErr == nil {
+		t.Fatalf("expected *ghala.SemanticError, got %T: %v", err, err)
+	}
+
+	// QueryRow ErrNoRows (aliased to sql.ErrNoRows) and double-Scan guard.
+	row := d.QueryRow(ctx, `from users | filter id == 999 | select { id }`)
+	if row.Err() != nil {
+		t.Fatalf("QueryRow pre-Scan Err = %v, want nil", row.Err())
+	}
+	if err := row.Scan(&gotID); !errors.Is(err, ghala.ErrNoRows) || !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("QueryRow missing row err = %v, want ErrNoRows", err)
+	}
+	if err := row.Scan(&gotID); !errors.Is(err, ghala.ErrNoRows) {
+		t.Fatalf("QueryRow second Scan err = %v, want ErrNoRows", err)
+	}
+
+	// WriteTx + Savepoint + RollbackTo + ReleaseSavepoint + Verify + Commit/Rollback.
+	wtx, err := d.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, err := wtx.Exec(ctx, `insert users [{ id = 2, name = "Bob", email = "b@example.com" }]`); err != nil {
+		t.Fatalf("wtx insert: %v", err)
+	}
+	if err := wtx.Savepoint(ctx, "sp1"); err != nil {
+		t.Fatalf("Savepoint: %v", err)
+	}
+	if _, err := wtx.Exec(ctx, `insert users [{ id = 3, name = "Carol", email = "c@example.com" }]`); err != nil {
+		t.Fatalf("wtx insert 3: %v", err)
+	}
+	if err := wtx.RollbackTo(ctx, "sp1"); err != nil {
+		t.Fatalf("RollbackTo: %v", err)
+	}
+	if err := wtx.ReleaseSavepoint("sp1"); err != nil {
+		t.Fatalf("ReleaseSavepoint: %v", err)
+	}
+	var cnt int64
+	if err := wtx.QueryRow(ctx, `from users | aggregate { c = count this }`).Scan(&cnt); err != nil || cnt != 2 {
+		t.Fatalf("wtx QueryRow count=%d err=%v", cnt, err)
+	}
+	if rep, err := wtx.Verify(ctx); err != nil || rep.VerifiedTables != 1 {
+		t.Fatalf("wtx Verify rep=%+v err=%v", rep, err)
+	}
+	if err := wtx.Commit(ctx); err != nil {
+		t.Fatalf("wtx Commit: %v", err)
+	}
+
+	// Rollback test.
+	wtx2, err := d.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite 2: %v", err)
+	}
+	if _, err := wtx2.Exec(ctx, `insert users [{ id = 4, name = "Dave", email = "d@example.com" }]`); err != nil {
+		t.Fatalf("wtx2 insert: %v", err)
+	}
+	if err := wtx2.Rollback(); err != nil {
+		t.Fatalf("wtx2 Rollback: %v", err)
+	}
+
+	// Update + View + BeginRead MVCC.
+	if err := d.Update(ctx, func(tx *ghala.WriteTx) error {
+		_, uerr := tx.Exec(ctx, `insert users [{ id = 5, name = "Eve", email = "e@example.com" }]`)
+		return uerr
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	rtx, err := d.BeginRead(ctx)
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	if _, err := rtx.Exec(ctx, `insert users [{ id = 6, name = "X", email = "x@example.com" }]`); !errors.Is(
+		err,
+		ghala.ErrReadOnly,
+	) {
+		t.Fatalf("rtx write err = %v, want ErrReadOnly", err)
+	}
+	if err := rtx.QueryRow(ctx, `from users | filter id == 5 | select { name }`).Scan(&gotName); err != nil ||
+		gotName != "Eve" {
+		t.Fatalf("rtx QueryRow name=%q err=%v", gotName, err)
+	}
+	if rep, err := rtx.Verify(ctx); err != nil || rep.VerifiedTables != 1 {
+		t.Fatalf("rtx Verify rep=%+v err=%v", rep, err)
+	}
+	if err := rtx.Close(); err != nil {
+		t.Fatalf("rtx Close: %v", err)
+	}
+
+	if err := d.View(ctx, func(tx *ghala.ReadTx) error {
+		return tx.QueryRow(ctx, `from users | aggregate { c = count this }`).Scan(&cnt)
+	}); err != nil || cnt != 3 {
+		t.Fatalf("View count=%d err=%v", cnt, err)
+	}
+
+	// Session: Execute, InTx, interactive begin/commit, let bindings.
+	sess := d.NewSession()
+	defer func() { _ = sess.Close() }()
+
+	if inTx, ro := sess.InTx(); inTx || ro {
+		t.Fatalf("initial InTx = (%v, %v), want (false, false)", inTx, ro)
+	}
+	sRows, _, err := sess.Execute(ctx, `begin`)
+	if err != nil || sRows != nil {
+		t.Fatalf("session begin rows=%v err=%v", sRows, err)
+	}
+	if inTx, ro := sess.InTx(); !inTx || ro {
+		t.Fatalf("after begin InTx = (%v, %v), want (true, false)", inTx, ro)
+	}
+	if _, sRes, err := sess.Execute(
+		ctx,
+		`insert users [{ id = 6, name = "Frank", email = "f@example.com" }]`,
+	); err != nil ||
+		sRes.RowsAffected != 1 {
+		t.Fatalf("session insert res=%+v err=%v", sRes, err)
+	}
+	if _, _, err := sess.Execute(ctx, `commit`); err != nil {
+		t.Fatalf("session commit: %v", err)
+	}
+	sRows, _, err = sess.Execute(ctx, `from users | filter id == 6 | select { name }`)
+	if err != nil || sRows == nil {
+		t.Fatalf("session select rows=%v err=%v", sRows, err)
+	}
+	if !sRows.Next() || sRows.Scan(&gotName) != nil || gotName != "Frank" {
+		t.Fatalf("session scan gotName=%q err=%v", gotName, sRows.Err())
+	}
+	_ = sRows.Close()
+}
+
+func TestNilSafetyAndClosedGuards(t *testing.T) {
+	ctx := t.Context()
+
+	var nilDB *ghala.DB
+	if err := nilDB.Close(); err != nil {
+		t.Fatalf("nilDB.Close = %v", err)
+	}
+	if nilDB.ReadOnly() {
+		t.Fatal("nilDB.ReadOnly = true")
+	}
+	_ = nilDB.Stats()
+	if _, err := nilDB.Exec(ctx, "from t"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Exec = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.Query(ctx, "from t"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Query = %v, want ErrClosed", err)
+	}
+	if err := nilDB.QueryRow(ctx, "from t").Err(); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.QueryRow = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.Prepare(ctx, "from t"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Prepare = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.BeginRead(ctx); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.BeginRead = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.BeginWrite(ctx); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.BeginWrite = %v, want ErrClosed", err)
+	}
+	if err := nilDB.View(ctx, func(*ghala.ReadTx) error { return nil }); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.View = %v, want ErrClosed", err)
+	}
+	if err := nilDB.Update(ctx, func(*ghala.WriteTx) error { return nil }); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Update = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.Checkpoint(ctx, ghala.CheckpointPassive); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Checkpoint = %v, want ErrClosed", err)
+	}
+	if err := nilDB.Backup(ctx, "b.db"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Backup = %v, want ErrClosed", err)
+	}
+	if _, err := nilDB.Verify(ctx); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Verify = %v, want ErrClosed", err)
+	}
+
+	nilSess := nilDB.NewSession()
+	if inTx, ro := nilSess.InTx(); inTx || ro {
+		t.Fatal("nilSess.InTx should be false")
+	}
+	if _, _, err := nilSess.Execute(ctx, "from t"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilSess.Execute = %v, want ErrClosed", err)
+	}
+	if err := nilSess.Close(); err != nil {
+		t.Fatalf("nilSess.Close = %v", err)
+	}
+
+	var nilRTx *ghala.ReadTx
+	if _, err := nilRTx.Query(ctx, "from t"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilRTx.Query = %v", err)
+	}
+	if err := nilRTx.QueryRow(ctx, "from t").Err(); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilRTx.QueryRow = %v", err)
+	}
+	if _, err := nilRTx.Exec(ctx, "from t"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilRTx.Exec = %v", err)
+	}
+	if _, err := nilRTx.Verify(ctx); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilRTx.Verify = %v", err)
+	}
+	if err := nilRTx.Close(); err != nil {
+		t.Fatalf("nilRTx.Close = %v", err)
+	}
+
+	var nilWTx *ghala.WriteTx
+	if _, err := nilWTx.Query(ctx, "from t"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Query = %v", err)
+	}
+	if err := nilWTx.QueryRow(ctx, "from t").Err(); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.QueryRow = %v", err)
+	}
+	if _, err := nilWTx.Exec(ctx, "from t"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Exec = %v", err)
+	}
+	if err := nilWTx.Savepoint(ctx, "s"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Savepoint = %v", err)
+	}
+	if err := nilWTx.RollbackTo(ctx, "s"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.RollbackTo = %v", err)
+	}
+	if err := nilWTx.ReleaseSavepoint("s"); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.ReleaseSavepoint = %v", err)
+	}
+	if _, err := nilWTx.Verify(ctx); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Verify = %v", err)
+	}
+	if err := nilWTx.Commit(ctx); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Commit = %v", err)
+	}
+	if err := nilWTx.Rollback(); !errors.Is(err, ghala.ErrTxState) {
+		t.Fatalf("nilWTx.Rollback = %v", err)
+	}
+
+	var nilRows *ghala.Rows
+	if nilRows.Columns() != nil || nilRows.ColumnTypes() != nil || nilRows.Next() || nilRows.Err() != nil ||
+		nilRows.Close() != nil {
+		t.Fatal("unexpected non-nil behavior on nil Rows")
+	}
+	if err := nilRows.Scan(); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("nilRows.Scan = %v", err)
+	}
+	if err := ghala.ScanStruct(nilRows, &struct{}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("ScanStruct(nil) = %v", err)
+	}
+
+	var nilRow *ghala.Row
+	if nilRow.Err() != nil {
+		t.Fatal("nilRow.Err != nil")
+	}
+	if err := nilRow.Scan(); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("nilRow.Scan = %v", err)
+	}
+}
+
+type embeddedBase struct {
+	ID int64 `ghala:"id"`
+}
+
+type addressStruct struct {
+	Street string `ghala:"street"`
+	Zip    int64  `ghala:"zip"`
+}
+
+type userNestedStruct struct {
+	embeddedBase
+	Name     string        `ghala:"name"`
+	Role     int16         `ghala:"role"`
+	Location addressStruct `ghala:"location"`
+	Ignored  string        `ghala:"-"`
+}
+
+type userPtrNestedStruct struct {
+	ID       int64          `ghala:"id"`
+	Location *addressStruct `ghala:"location"`
+}
+
+func TestScanTypesAndScanStructNestedDottedAndComposite(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create enum UserRole { admin = 0, member = 1 }
+		create type Address = { street = text, zip = int }
+		create table users {
+			id = int primary_key,
+			name = text not_null,
+			role = UserRole,
+			score = float,
+			active = bool,
+			raw = blob,
+			meta = json,
+			created = timestamp,
+			location = Address
+		}
+	`); err != nil {
+		t.Fatalf("DDL: %v", err)
+	}
+
+	ts := time.Date(2026, 7, 1, 8, 30, 0, 0, time.UTC)
+	if _, err := d.Exec(ctx, `
+		insert users [
+			{
+				id = 1,
+				name = "Jane",
+				role = UserRole.member,
+				score = 98.5,
+				active = true,
+				raw = $1,
+				meta = '{"k":"v"}',
+				created = $2,
+				location.street = "123 Main",
+				location.zip = 95110
+			},
+			{
+				id = 2,
+				name = "NullLoc",
+				role = UserRole.admin,
+				score = 10.0,
+				active = false,
+				raw = null,
+				meta = null,
+				created = $2,
+				location = null
+			}
+		]
+	`, []byte{0xde, 0xad}, ts); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	// 1. README dotted projection into nested struct + ColumnTypes.
+	rows, err := d.Query(ctx, `
+		from users
+		filter location.zip == $1
+		select { id, name, role, location.street, location.zip }
+	`, 95110)
+	if err != nil {
+		t.Fatalf("Query dotted: %v", err)
+	}
+	cts := rows.ColumnTypes()
+	if len(cts) != 5 || cts[0].Name != "id" || cts[0].TypeName != "int" || cts[3].Name != "location.street" {
+		_ = rows.Close()
+		t.Fatalf("unexpected ColumnTypes: %+v", cts)
+	}
+	if !rows.Next() {
+		_ = rows.Close()
+		t.Fatalf("expected row, err=%v", rows.Err())
+	}
+	var u userNestedStruct
+	u.Ignored = "keep"
+	if err := ghala.ScanStruct(rows, &u); err != nil {
+		_ = rows.Close()
+		t.Fatalf("ScanStruct dotted: %v", err)
+	}
+	if u.ID != 1 || u.Name != "Jane" || u.Role != 1 || u.Location.Street != "123 Main" || u.Location.Zip != 95110 ||
+		u.Ignored != "keep" {
+		_ = rows.Close()
+		t.Fatalf("unexpected scanned struct: %+v", u)
+	}
+	_ = rows.Close()
+
+	// 2. Dotted projection into pointer nested struct (*addressStruct) including all-NULL row.
+	rows, err = d.Query(ctx, `from users | sort id | select { id, location.street, location.zip }`)
+	if err != nil {
+		t.Fatalf("Query ptr dotted: %v", err)
+	}
+	var ptrUsers []userPtrNestedStruct
+	for rows.Next() {
+		var pu userPtrNestedStruct
+		if err := rows.ScanStruct(&pu); err != nil {
+			_ = rows.Close()
+			t.Fatalf("ScanStruct ptr dotted: %v", err)
+		}
+		ptrUsers = append(ptrUsers, pu)
+	}
+	_ = rows.Close()
+	if len(ptrUsers) != 2 || ptrUsers[0].Location == nil || ptrUsers[0].Location.Zip != 95110 ||
+		ptrUsers[1].Location != nil {
+		t.Fatalf("unexpected ptr dotted results: %+v", ptrUsers)
+	}
+
+	// 3. Whole TypeStruct column into nested struct and *addressStruct.
+	var pu1 userPtrNestedStruct
+	if err := d.QueryRow(ctx, `from users | filter id == 1 | select { id, location }`).ScanStruct(&pu1); err != nil {
+		t.Fatalf("QueryRow.ScanStruct composite 1: %v", err)
+	}
+	if pu1.Location == nil || pu1.Location.Street != "123 Main" || pu1.Location.Zip != 95110 {
+		t.Fatalf("unexpected composite 1: %+v", pu1)
+	}
+	pu2 := userPtrNestedStruct{Location: &addressStruct{Street: "stale"}}
+	if err := d.QueryRow(ctx, `from users | filter id == 2 | select { id, location }`).ScanStruct(&pu2); err != nil {
+		t.Fatalf("QueryRow.ScanStruct composite 2: %v", err)
+	}
+	if pu2.Location != nil {
+		t.Fatalf("expected nil Location for NULL composite, got %+v", pu2.Location)
+	}
+
+	// 4. All scalar / nullable / JSON / blob / sql.Scanner / time.Time types via Scan and ScanStruct.
+	type fullRow struct {
+		ID      int64          `ghala:"id"`
+		Name    sql.NullString `ghala:"name"`
+		Score   float64        `ghala:"score"`
+		Active  bool           `ghala:"active"`
+		Raw     []byte         `ghala:"raw"`
+		Meta    string         `ghala:"meta"`
+		Created time.Time      `ghala:"created"`
+		Extra   any            `ghala:"location"`
+	}
+	var fr fullRow
+	if err := d.QueryRow(ctx, `from users | filter id == 1`).ScanStruct(&fr); err != nil {
+		t.Fatalf("ScanStruct fullRow: %v", err)
+	}
+	if fr.ID != 1 || !fr.Name.Valid || fr.Name.String != "Jane" || fr.Score != 98.5 || !fr.Active ||
+		!bytes.Equal(fr.Raw, []byte{0xde, 0xad}) || fr.Meta != `{"k": "v"}` || !fr.Created.Equal(ts) ||
+		fr.Extra == nil {
+		t.Fatalf("unexpected fullRow: %+v", fr)
+	}
+
+	// Scan with nullable pointer **byte / *string / *sql.NullString.
+	var ns sql.NullString
+	var rawPtr *[]byte
+	var metaAny any
+	if err := d.QueryRow(ctx, `from users | filter id == 2 | select { name, raw, meta }`).Scan(
+		&ns, &rawPtr, &metaAny,
+	); err != nil {
+		t.Fatalf("Scan nullable: %v", err)
+	}
+	if !ns.Valid || ns.String != "NullLoc" || rawPtr != nil || metaAny != nil {
+		t.Fatalf("unexpected nullable scan: ns=%+v rawPtr=%v metaAny=%v", ns, rawPtr, metaAny)
+	}
+
+	// Invalid ScanStruct targets.
+	if err := d.QueryRow(ctx, `from users | filter id == 1 | select { id }`).ScanStruct(nil); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("ScanStruct(nil) err = %v", err)
+	}
+	var notStruct int64
+	if err := d.QueryRow(ctx, `from users | filter id == 1 | select { id }`).ScanStruct(&notStruct); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("ScanStruct(*int64) err = %v", err)
+	}
+}
+
+func TestScanStructZeroAllocSteadyState(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create type Coords = { lat = float, lon = float }
+		create table points {
+			id = int primary_key,
+			flag = bool not_null,
+			val = float not_null,
+			coords = Coords not_null
+		}
+	`); err != nil {
+		t.Fatalf("DDL: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		insert points [
+			{ id = 1, flag = true, val = 1.5, coords.lat = 37.3, coords.lon = -121.9 },
+			{ id = 2, flag = false, val = 2.5, coords.lat = 40.7, coords.lon = -74.0 }
+		]
+	`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	type coords struct {
+		Lat float64 `ghala:"lat"`
+		Lon float64 `ghala:"lon"`
+	}
+	type point struct {
+		ID     int64   `ghala:"id"`
+		Flag   bool    `ghala:"flag"`
+		Val    float64 `ghala:"val"`
+		Coords coords  `ghala:"coords"`
+	}
+
+	rows, err := d.Query(ctx, `from points | sort id | select { id, flag, val, coords.lat, coords.lon }`)
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		t.Fatalf("expected first row, err=%v", rows.Err())
+	}
+	var p point
+	// Warm up cache on first row.
+	if err := rows.ScanStruct(&p); err != nil {
+		t.Fatalf("warmup ScanStruct: %v", err)
+	}
+	if !rows.Next() {
+		t.Fatalf("expected second row, err=%v", rows.Err())
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := rows.ScanStruct(&p); err != nil {
+			t.Fatalf("steady ScanStruct: %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("ScanStruct steady-state allocs = %.1f, want 0", allocs)
+	}
+	if p.ID != 2 || p.Flag || p.Val != 2.5 || p.Coords.Lat != 40.7 || p.Coords.Lon != -74.0 {
+		t.Fatalf("unexpected point: %+v", p)
+	}
+
+	// Also prove TypeStruct composite column ScanStruct is 0 allocs in steady state.
+	compRows, err := d.Query(ctx, `from points | sort id | select { id, flag, val, coords }`)
+	if err != nil {
+		t.Fatalf("Query composite: %v", err)
+	}
+	defer func() { _ = compRows.Close() }()
+	if !compRows.Next() {
+		t.Fatal("expected composite row 1")
+	}
+	if err := compRows.ScanStruct(&p); err != nil {
+		t.Fatalf("warmup composite ScanStruct: %v", err)
+	}
+	if !compRows.Next() {
+		t.Fatal("expected composite row 2")
+	}
+	compAllocs := testing.AllocsPerRun(100, func() {
+		if err := compRows.ScanStruct(&p); err != nil {
+			t.Fatalf("steady composite ScanStruct: %v", err)
+		}
+	})
+	if compAllocs != 0 {
+		t.Fatalf("composite ScanStruct steady-state allocs = %.1f, want 0", compAllocs)
+	}
+	if p.ID != 2 || p.Coords.Lat != 40.7 || p.Coords.Lon != -74.0 {
+		t.Fatalf("unexpected composite point: %+v", p)
+	}
+}
+
+func TestScanAllTypesAndErrorPaths(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create enum Status { active = 0, paused = 1 }
+		create type Pair = { x = int, y = int }
+		create table rich {
+			id = int primary_key,
+			st = Status,
+			d = date,
+			tm = time,
+			ts = timestamp,
+			u = uuid,
+			j = json,
+			p = Pair,
+			txt = text,
+			raw = blob,
+			b = bool,
+			f = float
+		}
+		insert rich [
+			{
+				id = 1,
+				st = Status.paused,
+				d = "2026-05-01",
+				tm = "12:30:00",
+				ts = "2026-05-01T12:30:00Z",
+				u = "01020304-0506-0708-090a-0b0c0d0e0f10",
+				j = "{\"a\":1}",
+				p = { x = 3, y = 4 },
+				txt = "hi",
+				raw = x"abcd",
+				b = true,
+				f = 1.5
+			},
+			{
+				id = 2,
+				st = null,
+				d = null,
+				tm = null,
+				ts = null,
+				u = null,
+				j = null,
+				p = null,
+				txt = null,
+				raw = null,
+				b = null,
+				f = null
+			}
+		]
+	`); err != nil {
+		t.Fatalf("setup rich: %v", err)
+	}
+
+	type shadowBase struct {
+		ID int64 `ghala:"id"`
+	}
+	type pair struct {
+		X int `ghala:"x"`
+		Y int `ghala:"y"`
+	}
+	type richStruct struct {
+		shadowBase
+		ID      uint64        `ghala:"id,omitempty"`
+		Skipped int           `ghala:"-,omitempty"`
+		St      int16         `ghala:"st"`
+		D       time.Time     `ghala:"d"`
+		Tm      time.Duration `ghala:"tm"`
+		Ts      time.Time     `ghala:"ts"`
+		U       [16]byte      `ghala:"u"`
+		J       string        `ghala:"j"`
+		P       pair          `ghala:"p"`
+		Txt     string        `ghala:"txt"`
+		Raw     []byte        `ghala:"raw"`
+		B       bool          `ghala:"b"`
+		F       float32       `ghala:"f"`
+	}
+
+	var rs richStruct
+	if err := d.QueryRow(ctx, `from rich | filter id == 1`).ScanStruct(&rs); err != nil {
+		t.Fatalf("ScanStruct rich: %v", err)
+	}
+	wantUUID := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	if rs.ID != 1 || rs.St != 1 || rs.D.Format("2006-01-02") != "2026-05-01" ||
+		rs.Tm != 12*time.Hour+30*time.Minute || rs.U != wantUUID || rs.J != `{"a": 1}` ||
+		rs.P.X != 3 || rs.P.Y != 4 || rs.Txt != "hi" || !bytes.Equal(rs.Raw, []byte{0xab, 0xcd}) ||
+		!rs.B || rs.F != 1.5 {
+		t.Fatalf("unexpected richStruct: %+v", rs)
+	}
+
+	// Second query exercises cached structPlan across distinct *Rows.
+	var rsAgain richStruct
+	if err := d.QueryRow(ctx, `from rich | filter id == 1`).ScanStruct(&rsAgain); err != nil || rsAgain.ID != 1 {
+		t.Fatalf("cached ScanStruct err=%v rs=%+v", err, rsAgain)
+	}
+
+	// Direct Scan across date, time, uuid (as [16]byte, string, []byte), json ([]byte), int, float64, any.
+	var (
+		scanInt  int
+		scanDate time.Time
+		scanDur  time.Duration
+		scanUUID [16]byte
+		scanUStr string
+		scanUByt []byte
+		scanJSON []byte
+		scanF64  float64
+		scanAny  any
+	)
+	if err := d.QueryRow(ctx, `from rich | filter id == 1 | select { id, d, tm, u, u, u, j, f, p }`).Scan(
+		&scanInt, &scanDate, &scanDur, &scanUUID, &scanUStr, &scanUByt, &scanJSON, &scanF64, &scanAny,
+	); err != nil {
+		t.Fatalf("Scan rich: %v", err)
+	}
+	if scanInt != 1 || scanUUID != wantUUID || scanUStr != "01020304-0506-0708-090a-0b0c0d0e0f10" ||
+		!bytes.Equal(scanUByt, wantUUID[:]) || string(scanJSON) != `{"a": 1}` || scanF64 != 1.5 || scanAny == nil {
+		t.Fatalf("unexpected direct Scan values: int=%d u=%q j=%q f=%v", scanInt, scanUStr, scanJSON, scanF64)
+	}
+
+	// Scan error paths.
+	rows, err := d.Query(ctx, `from rich | filter id == 2`)
+	if err != nil {
+		t.Fatalf("Query row 2: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	// Scan before Next -> ErrInvalidArgument.
+	if err := rows.Scan(&scanInt); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("Scan before Next err = %v", err)
+	}
+	if !rows.Next() {
+		t.Fatal("expected row 2")
+	}
+	if err := rows.Scan(&scanInt); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("wrong dest count err = %v", err)
+	}
+	// Scan NULL into non-nullable fields and type mismatches.
+	var b bool
+	var i64 int64
+	var f64 float64
+	var str string
+	var tm time.Time
+	var dur time.Duration
+	var u16 [16]byte
+	if err := rows.Scan(nil); err == nil {
+		t.Fatal("expected nil dest error")
+	}
+	for _, fn := range []func() error{
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { b }`).Scan(&b) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { st }`).Scan(&i64) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { f }`).Scan(&f64) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { txt }`).Scan(&str) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { ts }`).Scan(&tm) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { tm }`).Scan(&dur) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 2 | select { u }`).Scan(&u16) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { txt }`).Scan(&b) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { txt }`).Scan(&i64) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { txt }`).Scan(&f64) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&str) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&tm) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&dur) },
+		func() error { return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&u16) },
+		func() error {
+			var bs []byte
+			return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&bs)
+		},
+		func() error {
+			var bad chan int
+			return d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).Scan(&bad)
+		},
+	} {
+		if err := fn(); !errors.Is(err, ghala.ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument, got %v", err)
+		}
+	}
+
+	// ScanStruct error paths: NULL into non-pointer struct, overflow, unsupported field type.
+	if err := d.QueryRow(ctx, `from rich | filter id == 2 | select { p }`).ScanStruct(&struct {
+		P pair `ghala:"p"`
+	}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("NULL into non-ptr struct err = %v", err)
+	}
+	if err := d.QueryRow(ctx, `from rich | filter id == 1 | select { id }`).ScanStruct(&struct {
+		ID chan int `ghala:"id"`
+	}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("unsupported struct field err = %v", err)
+	}
+	if err := d.QueryRow(ctx, `select { n = 999 }`).ScanStruct(&struct {
+		N int8 `ghala:"n"`
+	}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("int8 overflow err = %v", err)
+	}
+	if err := d.QueryRow(ctx, `select { n = -1 }`).ScanStruct(&struct {
+		N uint64 `ghala:"n"`
+	}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("negative uint64 err = %v", err)
+	}
+}
+
+type uuidScanner struct {
+	got []byte
+}
+
+func (u *uuidScanner) Scan(src any) error {
+	b, ok := src.([]byte)
+	if !ok {
+		return errors.New("expected []byte for UUID")
+	}
+	u.got = b
+	return nil
+}
+
+type ExportedEmbedded struct {
+	ID int64 `ghala:"id"`
+}
+
+type unexportedEmbeddedPtr struct {
+	ID int64 `ghala:"id"`
+}
+
+type unexportedTaggedEmbedded struct {
+	Hidden int64 `ghala:"hidden"`
+}
+
+func TestPublicAPISurfaceAndNestedPointers(t *testing.T) {
+	ctx := t.Context()
+
+	// All exported public structs belong to package ghala (zero internal/* aliases).
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[ghala.Stats](),
+		reflect.TypeFor[ghala.PagerStats](),
+		reflect.TypeFor[ghala.Metric](),
+		reflect.TypeFor[ghala.ExecResult](),
+		reflect.TypeFor[ghala.CommitInfo](),
+		reflect.TypeFor[ghala.VerifyReport](),
+		reflect.TypeFor[ghala.NamedParam](),
+		reflect.TypeFor[ghala.SyntaxError](),
+		reflect.TypeFor[ghala.SemanticError](),
+	} {
+		if typ.PkgPath() != "ghala.dev" {
+			t.Fatalf("type %s has PkgPath %q, want \"ghala.dev\"", typ.Name(), typ.PkgPath())
+		}
+	}
+
+	// WithEncryption eagerly clones key before Open.
+	dir := t.TempDir()
+	encPath := filepath.Join(dir, "enc.ghala")
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	encOpt := ghala.WithEncryption(key)
+	clear(key) // mutate caller slice before Open
+	ed, err := ghala.Open(encPath, encOpt)
+	if err != nil {
+		t.Fatalf("Open after caller key clear: %v", err)
+	}
+	if _, err := ed.Exec(ctx, `create table k { id = int primary_key }`); err != nil {
+		_ = ed.Close()
+		t.Fatalf("enc DDL: %v", err)
+	}
+	if err := ed.Close(); err != nil {
+		t.Fatalf("enc Close: %v", err)
+	}
+	// Re-open with the original key pattern (0x5a) to confirm it was preserved.
+	ed2, err := ghala.Open(encPath, ghala.WithEncryption(bytes.Repeat([]byte{0x5a}, 32)), ghala.WithNoCreate(true))
+	if err != nil {
+		t.Fatalf("reopen encrypted with original key: %v", err)
+	}
+	_ = ed2.Close()
+
+	// Prepare after Close returns ErrClosed.
+	if _, err := ed.Prepare(ctx, "from k"); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("Prepare after Close err = %v, want ErrClosed", err)
+	}
+
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table nested_tbl {
+			id = int primary_key,
+			name = text,
+			u = uuid
+		}
+		insert nested_tbl [
+			{ id = 1, name = "a", u = "01020304-0506-0708-090a-0b0c0d0e0f10" },
+			{ id = 2, name = null, u = null }
+		]
+	`); err != nil {
+		t.Fatalf("DDL/insert: %v", err)
+	}
+
+	// Multi-level pointer-to-struct in dotted projections.
+	type innerPtr struct {
+		Name *string `ghala:"name"`
+	}
+	type outerPtr struct {
+		Inner *innerPtr `ghala:"inner"`
+	}
+	type rootPtr struct {
+		ID    int64     `ghala:"id"`
+		Outer *outerPtr `ghala:"outer"`
+	}
+	rows, err := d.Query(ctx, `from nested_tbl | sort id | select { id, outer.inner.name = name }`)
+	if err != nil {
+		t.Fatalf("Query multi-ptr: %v", err)
+	}
+	var gotMulti []rootPtr
+	for rows.Next() {
+		var r rootPtr
+		if err := rows.ScanStruct(&r); err != nil {
+			_ = rows.Close()
+			t.Fatalf("ScanStruct multi-ptr: %v", err)
+		}
+		gotMulti = append(gotMulti, r)
+	}
+	_ = rows.Close()
+	if len(gotMulti) != 2 || gotMulti[0].Outer == nil || gotMulti[0].Outer.Inner == nil ||
+		gotMulti[0].Outer.Inner.Name == nil || *gotMulti[0].Outer.Inner.Name != "a" ||
+		gotMulti[1].Outer != nil {
+		t.Fatalf("unexpected multi-ptr result: %+v", gotMulti)
+	}
+
+	// Rows.Scan rejects non-Scanner/non-Time struct; ScanStruct rejects scalar into struct.
+	type plainStruct struct{ X int }
+	var ps plainStruct
+	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { id }`).Scan(&ps); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("Scan(&plainStruct) err = %v, want ErrInvalidArgument", err)
+	}
+	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { id }`).ScanStruct(&struct {
+		ID plainStruct `ghala:"id"`
+	}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("ScanStruct scalar into struct err = %v, want ErrInvalidArgument", err)
+	}
+
+	// Exported embedded pointer struct & tagged/unexported embedded pointer struct.
+	type embPtrHolder struct {
+		*ExportedEmbedded
+		unexportedTaggedEmbedded `       ghala:"bad"`
+		Name                     string `ghala:"name"`
+	}
+	var ep embPtrHolder
+	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { id, name }`).ScanStruct(&ep); err != nil {
+		t.Fatalf("ScanStruct exported embedded ptr: %v", err)
+	}
+	if ep.ExportedEmbedded == nil || ep.ID != 1 || ep.Name != "a" {
+		t.Fatalf("unexpected embPtrHolder: %+v", ep)
+	}
+	type unexpPtrHolder struct {
+		*unexportedEmbeddedPtr
+		Name string `ghala:"name"`
+	}
+	var up unexpPtrHolder
+	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { id, name }`).ScanStruct(&up); err != nil {
+		t.Fatalf("ScanStruct unexported embedded ptr: %v", err)
+	}
+	if up.unexportedEmbeddedPtr != nil || up.Name != "a" {
+		t.Fatalf("unexpected unexpPtrHolder: %+v", up)
+	}
+
+	// UUID in recordValueToAny returns []byte for sql.Scanner & *any.
+	var us uuidScanner
+	var uAny any
+	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { u, u }`).Scan(&us, &uAny); err != nil {
+		t.Fatalf("Scan UUID scanner/any: %v", err)
+	}
+	if len(us.got) != 16 {
+		t.Fatalf("uuidScanner got len=%d, want 16", len(us.got))
+	}
+	if _, ok := uAny.([]byte); !ok {
+		t.Fatalf("uAny type = %T, want []byte", uAny)
+	}
+
+	// Alternating two destination struct types on the same *Rows.
+	type altA struct {
+		ID int64 `ghala:"id"`
+	}
+	type altB struct {
+		ID   int64   `ghala:"id"`
+		Name *string `ghala:"name"`
+	}
+	altRows, err := d.Query(ctx, `from nested_tbl | sort id | select { id, name }`)
+	if err != nil {
+		t.Fatalf("Query alt: %v", err)
+	}
+	if !altRows.Next() {
+		t.Fatal("expected alt row 1")
+	}
+	var a altA
+	if err := altRows.ScanStruct(&a); err != nil || a.ID != 1 {
+		_ = altRows.Close()
+		t.Fatalf("altA err=%v a=%+v", err, a)
+	}
+	if !altRows.Next() {
+		t.Fatal("expected alt row 2")
+	}
+	var b altB
+	if err := altRows.ScanStruct(&b); err != nil || b.ID != 2 || b.Name != nil {
+		_ = altRows.Close()
+		t.Fatalf("altB err=%v b=%+v", err, b)
+	}
+	_ = altRows.Close()
+
+	// Concurrent ScanStruct goroutines under -race.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 10 {
+				var out altB
+				if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { id, name }`).
+					ScanStruct(&out); err != nil {
+					t.Errorf("concurrent ScanStruct: %v", err)
+					return
+				}
+				if out.ID != 1 || out.Name == nil || *out.Name != "a" {
+					t.Errorf("concurrent ScanStruct unexpected: %+v", out)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}

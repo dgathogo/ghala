@@ -1,0 +1,489 @@
+package ghala
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
+
+	"ghala.dev/internal/db"
+	"ghala.dev/internal/pager"
+)
+
+// DB is the primary handle to an open Ghala database.
+type DB struct {
+	eng    *db.Engine
+	closed atomic.Bool
+}
+
+// Session tracks persistent `let` bindings and interactive transactions across Execute calls.
+type Session struct {
+	s *db.Session
+}
+
+// ReadTx is a non-blocking MVCC snapshot read transaction.
+type ReadTx struct {
+	tx *db.ReadTx
+}
+
+// WriteTx is a serialized read-write database transaction.
+type WriteTx struct {
+	tx *db.WriteTx
+}
+
+// Stmt is a prepared PRQL statement bound to a DB.
+type Stmt struct {
+	db     *DB
+	prql   string
+	closed atomic.Bool
+}
+
+// Open opens or creates a database at path (or ":memory:" for an isolated in-memory database).
+func Open(path string, opts ...Option) (*DB, error) {
+	return OpenWithContext(context.Background(), path, opts...)
+}
+
+// OpenWithContext opens or creates a database at path using ctx.
+func OpenWithContext(ctx context.Context, path string, opts ...Option) (*DB, error) {
+	cfg, err := buildDBOptions(opts)
+	defer clear(cfg.EncryptionKey)
+	if err != nil {
+		return nil, err
+	}
+	eng, err := db.Open(ctx, path, cfg)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &DB{eng: eng}, nil
+}
+
+// OpenReaderAt opens a read-only database backed by r with byte length size.
+func OpenReaderAt(r io.ReaderAt, size int64, opts ...Option) (*DB, error) {
+	cfg, err := buildDBOptions(opts)
+	defer clear(cfg.EncryptionKey)
+	if err != nil {
+		return nil, err
+	}
+	eng, err := db.OpenReaderAt(context.Background(), r, size, cfg)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &DB{eng: eng}, nil
+}
+
+// VerifyFile opens path read-only and performs full-page-accounting structural verification.
+func VerifyFile(ctx context.Context, path string, opts ...Option) (VerifyReport, error) {
+	cfg, err := buildDBOptions(opts)
+	defer clear(cfg.EncryptionKey)
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	rep, err := db.VerifyFile(ctx, path, cfg)
+	if err != nil {
+		return VerifyReport{}, mapError(err)
+	}
+	return convertVerifyReport(rep), nil
+}
+
+func (d *DB) checkOpen() error {
+	if d == nil || d.eng == nil || d.closed.Load() {
+		return ErrClosed
+	}
+	return nil
+}
+
+func translateArgs(args []any) []any {
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case NamedParam, *NamedParam:
+			out := make([]any, len(args))
+			copy(out[:i], args[:i])
+			for j := i; j < len(args); j++ {
+				switch a := args[j].(type) {
+				case NamedParam:
+					out[j] = db.NamedParam{Name: a.Name, Value: a.Value}
+				case *NamedParam:
+					if a != nil {
+						out[j] = db.NamedParam{Name: a.Name, Value: a.Value}
+					}
+				default:
+					out[j] = args[j]
+				}
+			}
+			_ = v
+			return out
+		}
+	}
+	return args
+}
+
+// Exec executes one or more PRQL statements autocommitted.
+func (d *DB) Exec(ctx context.Context, prql string, args ...any) (ExecResult, error) {
+	if err := d.checkOpen(); err != nil {
+		return ExecResult{}, err
+	}
+	res, err := d.eng.Exec(ctx, prql, translateArgs(args)...)
+	return convertExecResult(res), mapError(err)
+}
+
+// Query executes a row-producing PRQL query autocommitted.
+func (d *DB) Query(ctx context.Context, prql string, args ...any) (*Rows, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	rows, err := d.eng.Query(ctx, prql, translateArgs(args)...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &Rows{rows: rows}, nil
+}
+
+// QueryRow executes a row-producing PRQL query expected to return at most one row.
+func (d *DB) QueryRow(ctx context.Context, prql string, args ...any) *Row {
+	rows, err := d.Query(ctx, prql, args...)
+	return &Row{rows: rows, err: err}
+}
+
+// Prepare validates that prql is non-empty and binds it to d for repeated execution.
+func (d *DB) Prepare(ctx context.Context, prql string) (*Stmt, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(prql) == "" {
+		return nil, fmt.Errorf("%w: empty query", ErrInvalidArgument)
+	}
+	return &Stmt{db: d, prql: prql}, nil
+}
+
+// NewSession creates a stateful session tracking `let` bindings and interactive transactions.
+func (d *DB) NewSession() *Session {
+	if err := d.checkOpen(); err != nil {
+		return &Session{}
+	}
+	return &Session{s: d.eng.NewSession()}
+}
+
+// BeginRead starts a non-blocking MVCC read-only snapshot transaction.
+func (d *DB) BeginRead(ctx context.Context) (*ReadTx, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	rtx, err := d.eng.BeginRead(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &ReadTx{tx: rtx}, nil
+}
+
+// View executes fn inside a managed read-only snapshot transaction.
+func (d *DB) View(ctx context.Context, fn func(*ReadTx) error) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: nil View callback", ErrInvalidArgument)
+	}
+	return mapError(d.eng.View(ctx, func(rtx *db.ReadTx) error {
+		return fn(&ReadTx{tx: rtx})
+	}))
+}
+
+// BeginWrite starts an explicit serialized read-write transaction.
+func (d *DB) BeginWrite(ctx context.Context) (*WriteTx, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	wtx, err := d.eng.BeginWrite(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &WriteTx{tx: wtx}, nil
+}
+
+// Update executes fn inside a group-commit-eligible write transaction.
+func (d *DB) Update(ctx context.Context, fn func(*WriteTx) error) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: nil Update callback", ErrInvalidArgument)
+	}
+	return mapError(d.eng.Update(ctx, func(wtx *db.WriteTx) error {
+		return fn(&WriteTx{tx: wtx})
+	}))
+}
+
+// Checkpoint flushes committed WAL frames to the base database file.
+func (d *DB) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error) {
+	if err := d.checkOpen(); err != nil {
+		return CheckpointResult{}, err
+	}
+	if !mode.Valid() {
+		return CheckpointResult{}, fmt.Errorf("%w: invalid checkpoint mode %d", ErrInvalidArgument, mode)
+	}
+	res, err := d.eng.Checkpoint(ctx, pager.CheckpointMode(mode))
+	if err != nil {
+		return CheckpointResult{}, mapError(err)
+	}
+	return CheckpointResult{
+		Mode:              CheckpointMode(res.Mode),
+		SafeCommitLSN:     res.SafeCommitLSN,
+		PagesCheckpointed: res.PagesCheckpointed,
+		WALReset:          res.WALReset,
+		WALGeneration:     res.WALGeneration,
+		WALSizeBytes:      res.WALSizeBytes,
+	}, nil
+}
+
+// Backup writes an online consistent snapshot of the database to dstPath.
+func (d *DB) Backup(ctx context.Context, dstPath string) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	return mapError(d.eng.Backup(ctx, dstPath))
+}
+
+// Verify performs full-page-accounting structural verification of the database.
+func (d *DB) Verify(ctx context.Context) (VerifyReport, error) {
+	return d.VerifyWithOptions(ctx, VerifyOptions{})
+}
+
+// VerifyWithOptions performs structural verification configured by opts.
+func (d *DB) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+	if err := d.checkOpen(); err != nil {
+		return VerifyReport{}, err
+	}
+	rep, err := d.eng.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	if err != nil {
+		return VerifyReport{}, mapError(err)
+	}
+	return convertVerifyReport(rep), nil
+}
+
+// Stats returns live storage, plan-cache, and engine telemetry statistics.
+func (d *DB) Stats() Stats {
+	if d == nil || d.eng == nil || d.closed.Load() {
+		return Stats{}
+	}
+	return convertStats(d.eng.Stats())
+}
+
+// ReadOnly reports whether the database was opened in read-only mode.
+func (d *DB) ReadOnly() bool {
+	return d != nil && d.eng != nil && !d.closed.Load() && d.eng.ReadOnly()
+}
+
+// Close closes the database and releases its resources.
+func (d *DB) Close() error {
+	if d == nil || d.eng == nil {
+		return nil
+	}
+	err := d.eng.Close()
+	if err == nil {
+		d.closed.Store(true)
+	}
+	return mapError(err)
+}
+
+// Execute runs one or more PRQL statements in the session environment and transaction state.
+func (s *Session) Execute(ctx context.Context, prql string, args ...any) (*Rows, ExecResult, error) {
+	if s == nil || s.s == nil {
+		return nil, ExecResult{}, ErrClosed
+	}
+	rows, res, err := s.s.Execute(ctx, prql, translateArgs(args)...)
+	if err != nil {
+		return nil, convertExecResult(res), mapError(err)
+	}
+	if rows == nil {
+		return nil, convertExecResult(res), nil
+	}
+	return &Rows{rows: rows}, convertExecResult(res), nil
+}
+
+// InTx reports whether the session has an open transaction and whether it is read-only.
+func (s *Session) InTx() (inTx, readOnly bool) {
+	if s == nil || s.s == nil {
+		return false, false
+	}
+	return s.s.InTx()
+}
+
+// Close rolls back any dangling transaction and closes the session.
+func (s *Session) Close() error {
+	if s == nil || s.s == nil {
+		return nil
+	}
+	return mapError(s.s.Close())
+}
+
+// Query executes a read query against the ReadTx snapshot.
+func (tx *ReadTx) Query(ctx context.Context, prql string, args ...any) (*Rows, error) {
+	if tx == nil || tx.tx == nil {
+		return nil, ErrTxState
+	}
+	rows, err := tx.tx.Query(ctx, prql, translateArgs(args)...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &Rows{rows: rows}, nil
+}
+
+// QueryRow executes a single-row read query against the ReadTx snapshot.
+func (tx *ReadTx) QueryRow(ctx context.Context, prql string, args ...any) *Row {
+	rows, err := tx.Query(ctx, prql, args...)
+	return &Row{rows: rows, err: err}
+}
+
+// Exec rejects mutating or transaction-control statements inside ReadTx.
+func (tx *ReadTx) Exec(ctx context.Context, prql string, args ...any) (ExecResult, error) {
+	if tx == nil || tx.tx == nil {
+		return ExecResult{}, ErrTxState
+	}
+	res, err := tx.tx.Exec(ctx, prql, translateArgs(args)...)
+	return convertExecResult(res), mapError(err)
+}
+
+// Verify verifies the database as of this ReadTx snapshot.
+func (tx *ReadTx) Verify(ctx context.Context) (VerifyReport, error) {
+	return tx.VerifyWithOptions(ctx, VerifyOptions{})
+}
+
+// VerifyWithOptions verifies the database as of this ReadTx snapshot using opts.
+func (tx *ReadTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+	if tx == nil || tx.tx == nil {
+		return VerifyReport{}, ErrTxState
+	}
+	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	if err != nil {
+		return VerifyReport{}, mapError(err)
+	}
+	return convertVerifyReport(rep), nil
+}
+
+// Close finishes the read transaction and releases pins.
+func (tx *ReadTx) Close() error {
+	if tx == nil || tx.tx == nil {
+		return nil
+	}
+	return mapError(tx.tx.Close())
+}
+
+// Query executes a read query or row-returning DML within this WriteTx.
+func (tx *WriteTx) Query(ctx context.Context, prql string, args ...any) (*Rows, error) {
+	if tx == nil || tx.tx == nil {
+		return nil, ErrTxState
+	}
+	rows, err := tx.tx.Query(ctx, prql, translateArgs(args)...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &Rows{rows: rows}, nil
+}
+
+// QueryRow executes a single-row query within this WriteTx.
+func (tx *WriteTx) QueryRow(ctx context.Context, prql string, args ...any) *Row {
+	rows, err := tx.Query(ctx, prql, args...)
+	return &Row{rows: rows, err: err}
+}
+
+// Exec executes DML, DDL, or savepoint statements within this WriteTx.
+func (tx *WriteTx) Exec(ctx context.Context, prql string, args ...any) (ExecResult, error) {
+	if tx == nil || tx.tx == nil {
+		return ExecResult{}, ErrTxState
+	}
+	res, err := tx.tx.Exec(ctx, prql, translateArgs(args)...)
+	return convertExecResult(res), mapError(err)
+}
+
+// Savepoint creates a named savepoint spanning storage and catalog state.
+func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
+	if tx == nil || tx.tx == nil {
+		return ErrTxState
+	}
+	return mapError(tx.tx.Savepoint(ctx, name))
+}
+
+// RollbackTo rolls back storage and catalog state to savepoint name.
+func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
+	if tx == nil || tx.tx == nil {
+		return ErrTxState
+	}
+	return mapError(tx.tx.RollbackTo(ctx, name))
+}
+
+// ReleaseSavepoint discards savepoint name and any newer savepoints.
+func (tx *WriteTx) ReleaseSavepoint(name string) error {
+	if tx == nil || tx.tx == nil {
+		return ErrTxState
+	}
+	return mapError(tx.tx.ReleaseSavepoint(name))
+}
+
+// Verify verifies the database as of this WriteTx's uncommitted state.
+func (tx *WriteTx) Verify(ctx context.Context) (VerifyReport, error) {
+	return tx.VerifyWithOptions(ctx, VerifyOptions{})
+}
+
+// VerifyWithOptions verifies the database as of this WriteTx's uncommitted state using opts.
+func (tx *WriteTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+	if tx == nil || tx.tx == nil {
+		return VerifyReport{}, ErrTxState
+	}
+	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	if err != nil {
+		return VerifyReport{}, mapError(err)
+	}
+	return convertVerifyReport(rep), nil
+}
+
+// Commit commits the write transaction durably to the WAL.
+func (tx *WriteTx) Commit(ctx context.Context) error {
+	if tx == nil || tx.tx == nil {
+		return ErrTxState
+	}
+	return mapError(tx.tx.Commit(ctx))
+}
+
+// Rollback aborts the write transaction and releases writer serialization.
+func (tx *WriteTx) Rollback() error {
+	if tx == nil || tx.tx == nil {
+		return ErrTxState
+	}
+	return mapError(tx.tx.Rollback())
+}
+
+// Exec executes the prepared statement autocommitted.
+func (s *Stmt) Exec(ctx context.Context, args ...any) (ExecResult, error) {
+	if s == nil || s.db == nil || s.closed.Load() {
+		return ExecResult{}, ErrClosed
+	}
+	return s.db.Exec(ctx, s.prql, args...)
+}
+
+// Query executes the prepared statement and returns its result rows.
+func (s *Stmt) Query(ctx context.Context, args ...any) (*Rows, error) {
+	if s == nil || s.db == nil || s.closed.Load() {
+		return nil, ErrClosed
+	}
+	return s.db.Query(ctx, s.prql, args...)
+}
+
+// QueryRow executes the prepared statement and returns at most one row.
+func (s *Stmt) QueryRow(ctx context.Context, args ...any) *Row {
+	rows, err := s.Query(ctx, args...)
+	return &Row{rows: rows, err: err}
+}
+
+// Close closes the prepared statement.
+func (s *Stmt) Close() error {
+	if s != nil {
+		s.closed.Store(true)
+	}
+	return nil
+}
