@@ -197,3 +197,16 @@ Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`) fr
 | `36..39` | 4 B | `TxDigest` | `uint32` on `Commit` (`0` otherwise): `CRC32C` over `(LE64(uint64(walOffset)) \|\| LE32(HeaderCRC32C) \|\| LE32(PayloadCRC32C))` across every non-unwound `Page` frame of `TxID` in ascending `walOffset` order |
 | `40..43` | 4 B | `PayloadCRC32C` | `Page`: `CRC32C(LE64(DBSalt) \|\| LE64(WALGeneration) \|\| onDiskPage[0:8192])`; control frames: `0` |
 | `44..47` | 4 B | `HeaderCRC32C` | `CRC32C(LE64(DBSalt) \|\| LE64(WALGeneration) \|\| frameHdr[0:44])` |
+
+### 7.6 Overflow Page Layout (`KindOverflow = 5`)
+
+Every out-of-line TOAST or overflow chain page (`Kind = 5`, `Flags = 0`, `Reserved = 0`) uses the standard 32-byte envelope followed by `ChunkBytes` payload bytes:
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..3` | `16..19` | 4 B | `NextOverflowPageID` | `uint32` LE: `0` on the final chunk (`ChainSeq == ChunkCount - 1`), else `1 <= id < TotalPages` (`id != SchemaRootPageID`) |
+| `4..5` | `20..21` | 2 B | `ChunkBytes` | `uint16` LE: `1 <= ChunkBytes <= UsableSize - 32` (`7,904 .. 8,160` bytes) |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `ChainSeq` | `uint32` LE: `0`-based chunk sequence number (`0 .. ChunkCount - 1`) |
+| `12..15` | `28..31` | 4 B | `Reserved2` | `uint32` LE: `0` on write; non-zero rejected on read |
+| — | `32..32+ChunkBytes-1` | `ChunkBytes` | `Payload` | Raw slice of the TOASTed value; unused tail bytes in `[32+ChunkBytes .. UsableSize)` are zeroed on write |

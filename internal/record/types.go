@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"math"
 
 	"ghala.dev/internal/page"
 )
@@ -15,17 +16,22 @@ const (
 	RowFormatVersion uint8 = 1
 	FlagHasToast     uint8 = 1 << 0
 
-	MaxColumns            int    = 2048
-	MaxStructBytes        int    = 65535
-	MaxStructDepth        int    = 32
-	MaxJSONBDepth         int    = 1024
-	ToastPointerSize      int    = 20
-	MaxOverflowChunkBytes int    = page.PageSize - page.EnvelopeSize
-	MaxIndexKeyBytes      int    = 1900
-	MaxTimeNanos          int64  = 86_400_000_000_000
-	MaxTimestampNanos     uint32 = 999_999_999
-	MaxTimezoneOffsetSec  int    = 86_340
-	CanonicalNaNBits      uint64 = 0x7ff8000000000000
+	MaxColumns               int    = 2048
+	MaxStructBytes           int    = 65535
+	MaxStructDepth           int    = 32
+	MaxJSONBDepth            int    = 1024
+	ToastPointerSize         int    = 20
+	MinUsableSize            int    = page.PageSize - page.MaxEncryptedReserve
+	MaxOverflowChunkBytes    int    = page.PageSize - page.EnvelopeSize
+	DefaultInlineTargetBytes int    = 1900
+	DefaultMaxValueBytes     uint32 = 256 * 1024 * 1024
+	MaxAllowedValueBytes     uint32 = math.MaxInt32
+	MaxIndexKeyBytes         int    = 1900
+	MaxKeyColumns            int    = 32
+	MaxTimeNanos             int64  = 86_400_000_000_000
+	MaxTimestampNanos        uint32 = 999_999_999
+	MaxTimezoneOffsetSec     int    = 86_340
+	CanonicalNaNBits         uint64 = 0x7ff8000000000000
 )
 
 var castagnoliTable = crc32.MakeTable(crc32.Castagnoli)
@@ -49,6 +55,9 @@ var (
 	ErrStructDepthExceeded      = errors.New("record: nested struct depth exceeds limit")
 	ErrToastInStruct            = errors.New("record: TOAST pointers are forbidden inside struct fields")
 	ErrUnsupportedRecordVersion = errors.New("record: unsupported row format version")
+	ErrInvalidKeySpec           = errors.New("record: invalid index key specification")
+	ErrUnsupportedKeyType       = errors.New("record: column type cannot be encoded as B+Tree key")
+	ErrCorruptKey               = errors.New("record: corrupt memcomparable index key")
 )
 
 // Type identifies the logical storage type of a column or Value.

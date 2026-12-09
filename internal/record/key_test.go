@@ -1,0 +1,591 @@
+package record
+
+import (
+	"bytes"
+	"errors"
+	"math"
+	"slices"
+	"sync"
+	"testing"
+)
+
+func mustTimeKey(t *testing.T, nanos int64) Value {
+	t.Helper()
+	v, err := TimeValue(nanos)
+	if err != nil {
+		t.Fatalf("TimeValue(%d): %v", nanos, err)
+	}
+	return v
+}
+
+func mustTSKey(t *testing.T, sec int64, nsec uint32) Value {
+	t.Helper()
+	v, err := TimestampValue(sec, nsec)
+	if err != nil {
+		t.Fatalf("TimestampValue(%d, %d): %v", sec, nsec, err)
+	}
+	return v
+}
+
+func assertValuesEqualForKey(t *testing.T, spec KeyColumnSpec, got, want Value) {
+	t.Helper()
+	if want.IsNull() {
+		if !got.IsNull() {
+			t.Fatalf("got %+v, want NULL", got)
+		}
+		return
+	}
+	if got.IsNull() || got.Type() != spec.Type {
+		t.Fatalf("got type %v (null=%v), want %v", got.Type(), got.IsNull(), spec.Type)
+	}
+	switch spec.Type {
+	case TypeBool:
+		if got.Bool() != want.Bool() {
+			t.Fatalf("bool %v != %v", got.Bool(), want.Bool())
+		}
+	case TypeInt:
+		if got.Int64() != want.Int64() {
+			t.Fatalf("int %d != %d", got.Int64(), want.Int64())
+		}
+	case TypeFloat:
+		gBits := math.Float64bits(got.Float64())
+		wBits := math.Float64bits(canonicalFloat64(want.Float64()))
+		if gBits != wBits {
+			t.Fatalf("float bits %#x != %#x", gBits, wBits)
+		}
+	case TypeText:
+		if got.Text() != want.Text() {
+			t.Fatalf("text %q != %q", got.Text(), want.Text())
+		}
+	case TypeBlob:
+		if !bytes.Equal(got.Bytes(), want.Bytes()) {
+			t.Fatalf("blob %x != %x", got.Bytes(), want.Bytes())
+		}
+	case TypeDate:
+		if got.DateDays() != want.DateDays() {
+			t.Fatalf("date %d != %d", got.DateDays(), want.DateDays())
+		}
+	case TypeTime:
+		if got.TimeNanos() != want.TimeNanos() {
+			t.Fatalf("time %d != %d", got.TimeNanos(), want.TimeNanos())
+		}
+	case TypeTimestamp:
+		gs, gn := got.Timestamp()
+		ws, wn := want.Timestamp()
+		if gs != ws || gn != wn {
+			t.Fatalf("ts (%d,%d) != (%d,%d)", gs, gn, ws, wn)
+		}
+	case TypeUUID:
+		if got.UUID() != want.UUID() {
+			t.Fatalf("uuid %x != %x", got.UUID(), want.UUID())
+		}
+	case TypeEnum:
+		if got.Enum() != want.Enum() {
+			t.Fatalf("enum %d != %d", got.Enum(), want.Enum())
+		}
+	}
+}
+
+func TestKeyOrderIsomorphismAndRoundTripAllTypes(t *testing.T) {
+	// Ordered strictly in ascending logical order for each type (excluding NULL).
+	typeCase := []struct {
+		name   string
+		typ    Type
+		enumID int
+		asc    []Value
+	}{
+		{
+			name: "bool",
+			typ:  TypeBool,
+			asc:  []Value{BoolValue(false), BoolValue(true)},
+		},
+		{
+			name: "int",
+			typ:  TypeInt,
+			asc: []Value{
+				IntValue(math.MinInt64),
+				IntValue(-1 << 32),
+				IntValue(-1),
+				IntValue(0),
+				IntValue(1),
+				IntValue(1 << 32),
+				IntValue(math.MaxInt64),
+			},
+		},
+		{
+			name: "float",
+			typ:  TypeFloat,
+			asc: []Value{
+				FloatValue(math.Inf(-1)),
+				FloatValue(-math.MaxFloat64),
+				FloatValue(-1.5),
+				FloatValue(-math.SmallestNonzeroFloat64),
+				FloatValue(0),
+				FloatValue(math.SmallestNonzeroFloat64),
+				FloatValue(1.5),
+				FloatValue(math.MaxFloat64),
+				FloatValue(math.Inf(1)),
+				FloatValue(math.NaN()),
+			},
+		},
+		{
+			name: "text",
+			typ:  TypeText,
+			asc: []Value{
+				TextValue(""),
+				TextValue("\x00"),
+				TextValue("\x00\x00"),
+				TextValue("\x00\x01"),
+				TextValue("\x00\x7f"),
+				TextValue("\x01"),
+				TextValue("a"),
+				TextValue("a\x00"),
+				TextValue("a\x00\x00"),
+				TextValue("a\x00b"),
+				TextValue("a\x01"),
+				TextValue("ab"),
+				TextValue("héllo 🌍"),
+			},
+		},
+		{
+			name: "blob",
+			typ:  TypeBlob,
+			asc: []Value{
+				BlobValue(nil),
+				BlobValue([]byte{0x00}),
+				BlobValue([]byte{0x00, 0x00}),
+				BlobValue([]byte{0x00, 0x01}),
+				BlobValue([]byte{0x00, 0xff}),
+				BlobValue([]byte{0x00, 0xff, 0x00}),
+				BlobValue([]byte{0x01}),
+				BlobValue([]byte{0xfe}),
+				BlobValue([]byte{0xff}),
+				BlobValue([]byte{0xff, 0x00}),
+			},
+		},
+		{
+			name: "date",
+			typ:  TypeDate,
+			asc: []Value{
+				DateValue(math.MinInt32),
+				DateValue(-1),
+				DateValue(0),
+				DateValue(20432),
+				DateValue(math.MaxInt32),
+			},
+		},
+		{
+			name: "time",
+			typ:  TypeTime,
+			asc: []Value{
+				mustTimeKey(t, 0),
+				mustTimeKey(t, 1),
+				mustTimeKey(t, 43_200_000_000_000),
+				mustTimeKey(t, MaxTimeNanos-1),
+			},
+		},
+		{
+			name: "timestamp",
+			typ:  TypeTimestamp,
+			asc: []Value{
+				mustTSKey(t, math.MinInt64, 0),
+				mustTSKey(t, -1000, 0),
+				mustTSKey(t, -1000, 999_999_999),
+				mustTSKey(t, 0, 0),
+				mustTSKey(t, 0, 1),
+				mustTSKey(t, 1700000000, 123456789),
+				mustTSKey(t, math.MaxInt64, MaxTimestampNanos),
+			},
+		},
+		{
+			name: "uuid",
+			typ:  TypeUUID,
+			asc: []Value{
+				UUIDValue([16]byte{}),
+				UUIDValue([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}),
+				UUIDValue([16]byte{1}),
+				UUIDValue([16]byte{
+					0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+					0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+				}),
+			},
+		},
+		{
+			name:   "enum",
+			typ:    TypeEnum,
+			enumID: 9,
+			asc: []Value{
+				EnumValue(math.MinInt16),
+				EnumValue(-1),
+				EnumValue(0),
+				EnumValue(1),
+				EnumValue(math.MaxInt16),
+			},
+		},
+	}
+
+	combos := []struct {
+		desc       bool
+		nullsFirst bool
+	}{
+		{false, true},
+		{false, false},
+		{true, true},
+		{true, false},
+	}
+
+	for _, tc := range typeCase {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cb := range combos {
+				spec := []KeyColumnSpec{{
+					Type:       tc.typ,
+					Desc:       cb.desc,
+					NullsFirst: cb.nullsFirst,
+					EnumID:     tc.enumID,
+				}}
+
+				// Build expected logical order combining NULL and tc.asc.
+				ordered := make([]Value, 0, len(tc.asc)+1)
+				if cb.nullsFirst {
+					ordered = append(ordered, NullValue())
+				}
+				if !cb.desc {
+					ordered = append(ordered, tc.asc...)
+				} else {
+					for _, v := range slices.Backward(tc.asc) {
+						ordered = append(ordered, v)
+					}
+				}
+				if !cb.nullsFirst {
+					ordered = append(ordered, NullValue())
+				}
+
+				encoded := make([][]byte, len(ordered))
+				for i, v := range ordered {
+					k, err := EncodeKey([]byte("pfx:"), spec, []Value{v})
+					if err != nil {
+						t.Fatalf("EncodeKey(%v): %v", v, err)
+					}
+					if string(k[:4]) != "pfx:" {
+						t.Fatalf("EncodeKey clobbered dst prefix")
+					}
+					encoded[i] = k[4:]
+
+					dec, err := DecodeKey(encoded[i], spec, nil)
+					if err != nil {
+						t.Fatalf("DecodeKey(%v): %v", v, err)
+					}
+					if len(dec) != 1 {
+						t.Fatalf("DecodeKey len = %d", len(dec))
+					}
+					assertValuesEqualForKey(t, spec[0], dec[0], v)
+				}
+
+				for i := range encoded {
+					for j := range encoded {
+						cmp := bytes.Compare(encoded[i], encoded[j])
+						wantCmp := 0
+						if i < j {
+							wantCmp = -1
+						} else if i > j {
+							wantCmp = 1
+						}
+						if cmp != wantCmp {
+							t.Fatalf(
+								"desc=%v nullsFirst=%v idx(%d,%d) cmp=%d want %d",
+								cb.desc,
+								cb.nullsFirst,
+								i,
+								j,
+								cmp,
+								wantCmp,
+							)
+						}
+						tcmp, err := CompareKeyTuples(spec, []Value{ordered[i]}, []Value{ordered[j]})
+						if err != nil {
+							t.Fatalf("CompareKeyTuples: %v", err)
+						}
+						if tcmp != wantCmp {
+							t.Fatalf("CompareKeyTuples(%d,%d)=%d want %d", i, j, tcmp, wantCmp)
+						}
+					}
+				}
+			}
+		})
+	}
+
+	// Verify -0.0 == +0.0 and signaling NaN == quiet NaN under EncodeKey.
+	fSpec := []KeyColumnSpec{{Type: TypeFloat, Desc: false, NullsFirst: true}}
+	negZero, err := EncodeKey(nil, fSpec, []Value{FloatValue(math.Copysign(0, -1))})
+	if err != nil {
+		t.Fatalf("EncodeKey -0.0: %v", err)
+	}
+	posZero, err := EncodeKey(nil, fSpec, []Value{FloatValue(0)})
+	if err != nil {
+		t.Fatalf("EncodeKey +0.0: %v", err)
+	}
+	if !bytes.Equal(negZero, posZero) {
+		t.Fatalf("-0.0 != +0.0 in key encoding")
+	}
+	sNaN, err := EncodeKey(nil, fSpec, []Value{FloatValue(math.Float64frombits(0x7ff0000000000001))})
+	if err != nil {
+		t.Fatalf("EncodeKey sNaN: %v", err)
+	}
+	qNaN, err := EncodeKey(nil, fSpec, []Value{FloatValue(math.NaN())})
+	if err != nil {
+		t.Fatalf("EncodeKey qNaN: %v", err)
+	}
+	if !bytes.Equal(sNaN, qNaN) {
+		t.Fatalf("sNaN != qNaN in key encoding")
+	}
+}
+
+func TestCompositeKeyTieBreakingAndLimitsAndHostileDecode(t *testing.T) {
+	specs := []KeyColumnSpec{
+		{Type: TypeText, Desc: false, NullsFirst: true},
+		{Type: TypeInt, Desc: true, NullsFirst: false},
+		{Type: TypeBlob, Desc: true, NullsFirst: true},
+	}
+	tuples := [][]Value{
+		{NullValue(), IntValue(10), BlobValue([]byte{1})},
+		{TextValue("a"), IntValue(100), NullValue()},
+		{TextValue("a"), IntValue(100), BlobValue([]byte{0x02})},
+		{TextValue("a"), IntValue(100), BlobValue([]byte{0x01})},
+		{TextValue("a"), IntValue(5), BlobValue([]byte{0xff})},
+		{TextValue("a"), NullValue(), BlobValue([]byte{0x01})},
+		{TextValue("a\x00"), IntValue(100), BlobValue([]byte{0x01})},
+	}
+
+	keys := make([][]byte, len(tuples))
+	for i, tup := range tuples {
+		k, err := EncodeKey(nil, specs, tup)
+		if err != nil {
+			t.Fatalf("EncodeKey(%d): %v", i, err)
+		}
+		keys[i] = k
+		dec, err := DecodeKey(k, specs, nil)
+		if err != nil {
+			t.Fatalf("DecodeKey(%d): %v", i, err)
+		}
+		for c := range specs {
+			assertValuesEqualForKey(t, specs[c], dec[c], tup[c])
+		}
+	}
+	for i := 1; i < len(keys); i++ {
+		if bytes.Compare(keys[i-1], keys[i]) >= 0 {
+			t.Fatalf("composite key %d not strictly < %d", i-1, i)
+		}
+	}
+
+	// Exact MaxIndexKeyBytes (1900) boundary: 1 byte null prefix + 1897 'a' + 2 byte terminator = 1900.
+	bSpec := []KeyColumnSpec{{Type: TypeBlob, Desc: false, NullsFirst: true}}
+	maxOK, err := EncodeKey(nil, bSpec, []Value{BlobValue(bytes.Repeat([]byte{'a'}, 1897))})
+	if err != nil || len(maxOK) != MaxIndexKeyBytes {
+		t.Fatalf("1900B key err=%v len=%d", err, len(maxOK))
+	}
+	dstPrefix := []byte("keep")
+	tooBig, err := EncodeKey(dstPrefix, bSpec, []Value{BlobValue(bytes.Repeat([]byte{'a'}, 1898))})
+	if !errors.Is(err, ErrIndexKeyTooLarge) || !bytes.Equal(tooBig, dstPrefix) {
+		t.Fatalf("1901B key err=%v dst=%q", err, tooBig)
+	}
+
+	// Invalid specs & operands.
+	if _, err := EncodeKey(nil, nil, nil); !errors.Is(err, ErrInvalidKeySpec) {
+		t.Fatalf("empty specs = %v", err)
+	}
+	for _, badType := range []Type{TypeJSON, TypeStruct} {
+		if _, err := EncodeKey(
+			nil,
+			[]KeyColumnSpec{{Type: badType}},
+			[]Value{NullValue()},
+		); !errors.Is(
+			err,
+			ErrTypeMismatch,
+		) {
+			t.Fatalf("non-orderable %v = %v, want ErrTypeMismatch", badType, err)
+		}
+	}
+	ptrVal, err := ToastValue(TypeText, ToastPointer{FirstPageID: 2, TotalByteLen: 100, ChunkCount: 1})
+	if err != nil {
+		t.Fatalf("ToastValue: %v", err)
+	}
+	if _, err := EncodeKey(
+		nil,
+		[]KeyColumnSpec{{Type: TypeText}},
+		[]Value{ptrVal},
+	); !errors.Is(
+		err,
+		ErrInvalidArgument,
+	) {
+		t.Fatalf("ToastValue in key = %v", err)
+	}
+	if _, err := EncodeKey(
+		nil,
+		[]KeyColumnSpec{{Type: TypeText}},
+		[]Value{TextValue("\xff")},
+	); !errors.Is(
+		err,
+		ErrInvalidUTF8,
+	) {
+		t.Fatalf("invalid UTF-8 in key = %v", err)
+	}
+	tSpec := []KeyColumnSpec{{Type: TypeText, Desc: false, NullsFirst: true}}
+	if _, err := EncodeKey(
+		nil,
+		tSpec,
+		[]Value{TextValue(string(bytes.Repeat([]byte{'a'}, 2000)))},
+	); !errors.Is(
+		err,
+		ErrIndexKeyTooLarge,
+	) {
+		t.Fatalf("oversize text key = %v, want ErrIndexKeyTooLarge", err)
+	}
+	if _, err := CompareKeyTuples(tSpec, []Value{TextValue("a")}, nil); !errors.Is(err, ErrSchemaMismatch) {
+		t.Fatalf("CompareKeyTuples len mismatch = %v", err)
+	}
+
+	// Hostile DecodeKey cases.
+	hostileCases := []struct {
+		name  string
+		specs []KeyColumnSpec
+		raw   []byte
+	}{
+		{
+			name:  "over_max_bytes",
+			specs: bSpec,
+			raw:   make([]byte, MaxIndexKeyBytes+1),
+		},
+		{
+			name:  "wrong_null_marker_nulls_first",
+			specs: []KeyColumnSpec{{Type: TypeInt, NullsFirst: true}},
+			raw:   []byte{0x02},
+		},
+		{
+			name:  "wrong_null_marker_nulls_last",
+			specs: []KeyColumnSpec{{Type: TypeInt, NullsFirst: false}},
+			raw:   []byte{0x00},
+		},
+		{
+			name:  "bad_null_marker_0x03",
+			specs: []KeyColumnSpec{{Type: TypeInt, NullsFirst: true}},
+			raw:   []byte{0x03},
+		},
+		{
+			name:  "truncated_int",
+			specs: []KeyColumnSpec{{Type: TypeInt, NullsFirst: true}},
+			raw:   []byte{0x01, 0x80, 0x00},
+		},
+		{
+			name:  "bad_bool_byte",
+			specs: []KeyColumnSpec{{Type: TypeBool, NullsFirst: true}},
+			raw:   []byte{0x01, 0x02},
+		},
+		{
+			name:  "non_canonical_neg_zero",
+			specs: []KeyColumnSpec{{Type: TypeFloat, NullsFirst: true}},
+			raw:   []byte{0x01, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		},
+		{
+			name:  "non_canonical_nan",
+			specs: []KeyColumnSpec{{Type: TypeFloat, NullsFirst: true}},
+			raw:   []byte{0x01, 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+		},
+		{
+			name:  "bad_escape_asc",
+			specs: []KeyColumnSpec{{Type: TypeBlob, NullsFirst: true}},
+			raw:   []byte{0x01, 'a', 0x00, 0x01},
+		},
+		{
+			name:  "lone_zero_eof_asc",
+			specs: []KeyColumnSpec{{Type: TypeBlob, NullsFirst: true}},
+			raw:   []byte{0x01, 'a', 0x00},
+		},
+		{
+			name:  "missing_term_desc",
+			specs: []KeyColumnSpec{{Type: TypeBlob, Desc: true, NullsFirst: true}},
+			raw:   []byte{0x01, ^byte('a')},
+		},
+		{
+			name:  "invalid_utf8_in_text_key",
+			specs: []KeyColumnSpec{{Type: TypeText, NullsFirst: true}},
+			raw:   []byte{0x01, 0xff, 0x00, 0x00},
+		},
+		{
+			name:  "time_out_of_range",
+			specs: []KeyColumnSpec{{Type: TypeTime, NullsFirst: true}},
+			raw:   []byte{0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		},
+		{
+			name:  "timestamp_nsec_out_of_range",
+			specs: []KeyColumnSpec{{Type: TypeTimestamp, NullsFirst: true}},
+			raw:   []byte{0x01, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x3b, 0x9a, 0xca, 0x00},
+		},
+		{
+			name:  "trailing_garbage",
+			specs: []KeyColumnSpec{{Type: TypeBool, NullsFirst: true}},
+			raw:   []byte{0x01, 0x01, 0xaa},
+		},
+	}
+	for _, hc := range hostileCases {
+		t.Run(hc.name, func(t *testing.T) {
+			dst := []Value{IntValue(1)}
+			got, err := DecodeKey(tornBytes(hc.raw), hc.specs, dst)
+			if !errors.Is(err, ErrCorruptKey) {
+				t.Fatalf("DecodeKey(%s) = %v, want ErrCorruptKey", hc.name, err)
+			}
+			if len(got) != 1 || got[0].Int64() != 1 {
+				t.Fatalf("DecodeKey(%s) failed to rollback dst", hc.name)
+			}
+		})
+	}
+
+	// RowKey helpers.
+	for _, rk := range []int64{math.MinInt64, -1, 0, 1, math.MaxInt64} {
+		enc := AppendRowKey(nil, rk)
+		if len(enc) != 8 {
+			t.Fatalf("RowKey len = %d", len(enc))
+		}
+		got, err := DecodeRowKey(enc)
+		if err != nil || got != rk {
+			t.Fatalf("DecodeRowKey(%d) = (%d, %v)", rk, got, err)
+		}
+	}
+	if _, err := DecodeRowKey([]byte{1, 2, 3}); !errors.Is(err, ErrCorruptKey) {
+		t.Fatalf("short RowKey = %v", err)
+	}
+}
+
+func TestKeyConcurrentRace(t *testing.T) {
+	specs := []KeyColumnSpec{
+		{Type: TypeText, Desc: false, NullsFirst: true},
+		{Type: TypeInt, Desc: true, NullsFirst: false},
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for g := range 8 {
+		wg.Go(func() {
+			vals := []Value{TextValue("user\x00key"), IntValue(int64(g))}
+			for range 50 {
+				k, err := EncodeKey(nil, specs, vals)
+				if err != nil {
+					errs <- err
+					return
+				}
+				dec, err := DecodeKey(k, specs, nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if dec[0].Text() != vals[0].Text() || dec[1].Int64() != vals[1].Int64() {
+					errs <- errors.New("decoded mismatch")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent race error: %v", err)
+	}
+}
