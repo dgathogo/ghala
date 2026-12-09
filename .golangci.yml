@@ -143,6 +143,15 @@ linters:
             - $gostd
             - ghala.dev/internal/vfs
             - ghala.dev/internal/page
+        record-layering:
+          list-mode: strict
+          files:
+            - "**/internal/record/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/jsonb
         json-v2-only:
           list-mode: lax
           files:
