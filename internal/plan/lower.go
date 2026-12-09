@@ -12,23 +12,35 @@ import (
 
 const maxSubqueryDepth = 64
 
+// MaxViewExpansionDepth bounds recursive persisted view expansion depth.
+const MaxViewExpansionDepth = 16
+
+type lowerState struct {
+	visited   map[*prql.Pipeline]bool
+	depth     int
+	viewStack []string
+	viewDepth int
+}
+
 func lowerPipeline(
 	p *prql.Pipeline,
 	opts OptimizeOptions,
-	visited map[*prql.Pipeline]bool,
-	depth int,
+	st lowerState,
 ) (LogicalNode, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPlan)
 	}
-	if visited[p] {
+	if st.visited == nil {
+		st.visited = make(map[*prql.Pipeline]bool)
+	}
+	if st.visited[p] {
 		return nil, fmt.Errorf("%w: recursive pipeline reference", ErrCyclicPlan)
 	}
-	if depth > maxSubqueryDepth {
+	if st.depth > maxSubqueryDepth {
 		return nil, fmt.Errorf("%w: subquery nesting exceeds %d", ErrCyclicPlan, maxSubqueryDepth)
 	}
-	visited[p] = true
-	defer delete(visited, p)
+	st.visited[p] = true
+	defer delete(st.visited, p)
 
 	if opts.IncludeRowKey && pipelineBlocksRowKey(p) {
 		opts.IncludeRowKey = false
@@ -50,12 +62,14 @@ func lowerPipeline(
 			ProjectedCols: projCols,
 		}
 	case p.Subquery != nil:
-		node, err = lowerPipeline(p.Subquery, opts, visited, depth+1)
+		subSt := st
+		subSt.depth++
+		node, err = lowerPipeline(p.Subquery, opts, subSt)
 		if err != nil {
 			return nil, err
 		}
 	case p.Source != "":
-		node, err = lowerNamedSource(p.Source, p.SourceAlias, opts)
+		node, err = lowerNamedSource(p.Source, p.SourceAlias, opts, st)
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +78,7 @@ func lowerPipeline(
 	}
 
 	for _, t := range p.Transforms {
-		node, err = lowerTransform(node, t, opts, visited, depth)
+		node, err = lowerTransform(node, t, opts, st)
 		if err != nil {
 			return nil, err
 		}
@@ -98,7 +112,7 @@ func pipelineBlocksRowKey(p *prql.Pipeline) bool {
 	return false
 }
 
-func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, error) {
+func lowerNamedSource(source, alias string, opts OptimizeOptions, st lowerState) (LogicalNode, error) {
 	if vt, ok := catalog.LookupVirtualTable(source); ok {
 		cols := cloneColumns(vt.Columns)
 		projCols := make([]uint16, len(cols))
@@ -140,18 +154,106 @@ func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, 
 			ProjectedCols: projCols,
 		}, nil
 	}
-	if _, isView := opts.Catalog.View(source); isView {
-		return nil, fmt.Errorf("%w: view %q expansion is not yet supported", ErrUnsupported, source)
+	if v, isView := opts.Catalog.View(source); isView {
+		return expandViewSource(v, alias, opts, st)
 	}
 	return nil, fmt.Errorf("%w: %w (%s)", ErrNotFound, catalog.ErrNotFound, source)
+}
+
+func expandViewSource(v *catalog.ViewDef, alias string, opts OptimizeOptions, st lowerState) (LogicalNode, error) {
+	lowerName := strings.ToLower(v.Name)
+	if slices.Contains(st.viewStack, lowerName) {
+		return nil, fmt.Errorf("%w: cyclic view reference %q", ErrCyclicPlan, v.Name)
+	}
+	if st.viewDepth >= MaxViewExpansionDepth {
+		return nil, fmt.Errorf("%w: view expansion depth exceeds %d", ErrCyclicPlan, MaxViewExpansionDepth)
+	}
+	vp, err := prql.CompileQuery(v.CanonicalQuery, opts.Catalog)
+	if err != nil {
+		return nil, err
+	}
+	nextStack := append(slices.Clone(st.viewStack), lowerName)
+	subSt := lowerState{
+		visited:   make(map[*prql.Pipeline]bool),
+		depth:     0,
+		viewStack: nextStack,
+		viewDepth: st.viewDepth + 1,
+	}
+	node, err := lowerPipeline(vp, baseOpts(opts), subSt)
+	if err != nil {
+		return nil, err
+	}
+	return alignExpandedViewNode(node, v, alias)
+}
+
+func alignExpandedViewNode(node LogicalNode, v *catalog.ViewDef, alias string) (LogicalNode, error) {
+	if scan, ok := node.(*LogicalScan); ok && alias != "" {
+		cp := *scan
+		cp.Alias = alias
+		node = &cp
+	}
+	if len(v.Columns) == 0 {
+		return node, nil
+	}
+	schema := node.Schema()
+	if len(schema) != len(v.Columns) {
+		return nil, fmt.Errorf(
+			"%w: view %q schema length %d != %d",
+			ErrInvalidPlan,
+			v.Name,
+			len(schema),
+			len(v.Columns),
+		)
+	}
+	needsAlign := false
+	for i := range schema {
+		if !strings.EqualFold(schema[i].Name, v.Columns[i].Name) ||
+			schema[i].Type != v.Columns[i].Type ||
+			schema[i].TypeName != v.Columns[i].TypeName ||
+			schema[i].EnumID != v.Columns[i].EnumID {
+			needsAlign = true
+			break
+		}
+	}
+	if !needsAlign {
+		return node, nil
+	}
+	aligned := cloneColumns(v.Columns)
+	if proj, ok := node.(*LogicalProject); ok {
+		cp := *proj
+		cp.Columns = aligned
+		cp.Names = make([]string, len(aligned))
+		for i, c := range aligned {
+			cp.Names[i] = c.Name
+		}
+		return &cp, nil
+	}
+	exprs := make([]prql.Expr, len(aligned))
+	names := make([]string, len(aligned))
+	for i, c := range aligned {
+		exprs[i] = &prql.ColumnRef{
+			Index:    i,
+			Name:     c.Name,
+			Segments: slices.Clone(c.Segments),
+			Type:     c.Type,
+			TypeName: c.TypeName,
+			EnumID:   c.EnumID,
+		}
+		names[i] = c.Name
+	}
+	return &LogicalProject{
+		Input:   node,
+		Columns: aligned,
+		Exprs:   exprs,
+		Names:   names,
+	}, nil
 }
 
 func lowerTransform(
 	input LogicalNode,
 	tr prql.Transform,
 	opts OptimizeOptions,
-	visited map[*prql.Pipeline]bool,
-	depth int,
+	st lowerState,
 ) (LogicalNode, error) {
 	switch t := tr.(type) {
 	case *prql.Filter:
@@ -210,7 +312,7 @@ func lowerTransform(
 	case *prql.Take:
 		return lowerTake(input, t, opts.Folder)
 	case *prql.Join:
-		return lowerJoin(input, t, baseOpts(opts), visited, depth)
+		return lowerJoin(input, t, baseOpts(opts), st)
 	case *prql.Aggregate:
 		return lowerAggregate(input, nil, t, false)
 	case *prql.Group:
@@ -225,7 +327,7 @@ func lowerTransform(
 	case *prql.Window:
 		return lowerWindow(input, nil, t, opts.IncludeRowKey)
 	case *prql.SetOp:
-		return lowerSetOp(input, t, baseOpts(opts), visited, depth)
+		return lowerSetOp(input, t, baseOpts(opts), st)
 	case *prql.SearchTransform:
 		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
 	default:

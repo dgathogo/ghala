@@ -448,8 +448,8 @@ func rewriteFilterForWindow(c prql.Expr, win *LogicalWindow) (prql.Expr, bool) {
 	return rewritten, true
 }
 
-func planWindowNode(n *LogicalWindow, opts OptimizeOptions) (PhysicalNode, error) {
-	in, err := toPhysical(n.Child, opts)
+func planWindowNode(n *LogicalWindow, pctx physCtx) (PhysicalNode, error) {
+	in, err := toPhysical(n.Child, pctx)
 	if err != nil {
 		return nil, err
 	}

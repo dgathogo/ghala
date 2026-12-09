@@ -593,10 +593,10 @@ func TestExec_IndexScanAnd16FramePool(t *testing.T) {
 		}
 	}
 
-	// Unique index lookup fast-path on email.
+	// Unique index lookup fast-path on email (id is clustered RowKey -> IndexOnlyScan).
 	uniqRows, _, uniqPhys := runQuery(t, db, `from users | filter email == "user0250@example.com" | select { id }`, nil)
-	if !strings.Contains(uniqPhys.Explain(), "IndexScan") {
-		t.Fatalf("expected IndexScan for unique email, got:\n%s", uniqPhys.Explain())
+	if !strings.Contains(uniqPhys.Explain(), "IndexOnlyScan") {
+		t.Fatalf("expected IndexOnlyScan for unique email -> id, got:\n%s", uniqPhys.Explain())
 	}
 	if len(uniqRows) != 1 || uniqRows[0][0].Int64() != 250 {
 		t.Fatalf("unique email lookup = %v, want [250]", uniqRows)
@@ -1278,12 +1278,12 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Static >1900B bound subsumed by optimizer (email pruned from ProjectedCols!).
+		// Static >1900B bound subsumed by optimizer (email pruned from ProjectedCols -> IndexOnlyScan for id).
 		cpStaticGt, staticPhys := compileAndBuild(
 			t, db.cat, fmt.Sprintf(`from users | filter email > %q | select { id }`, longMid),
 		)
-		if !strings.Contains(staticPhys.Explain(), "IndexScan") {
-			t.Fatalf("expected IndexScan for static long bound, got:\n%s", staticPhys.Explain())
+		if !strings.Contains(staticPhys.Explain(), "IndexOnlyScan") {
+			t.Fatalf("expected IndexOnlyScan for static long bound, got:\n%s", staticPhys.Explain())
 		}
 		if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
 			op, err := cpStaticGt.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat})
@@ -1786,4 +1786,376 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 			t.Fatalf("maxInt64 offset Limit = %v, want empty", got)
 		}
 	})
+}
+
+type tableForbidPageReader struct {
+	inner     pager.PageReader
+	forbidIDs map[page.ID]bool
+	reads     int64
+}
+
+func (r *tableForbidPageReader) ReadPage(ctx context.Context, id page.ID) (pager.PageView, error) {
+	if r.forbidIDs[id] {
+		return pager.PageView{}, fmt.Errorf("unexpected primary table page read %d during IndexOnlyScan", id)
+	}
+	r.reads++
+	return r.inner.ReadPage(ctx, id)
+}
+
+func (r *tableForbidPageReader) UsableSize() int                 { return r.inner.UsableSize() }
+func (r *tableForbidPageReader) TotalPages() uint32              { return r.inner.TotalPages() }
+func (r *tableForbidPageReader) Superblock() page.SuperblockMeta { return r.inner.Superblock() }
+
+func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
+	ctx := t.Context()
+	p := openTestPager(t, 4*1024*1024)
+
+	var tblRoot, idxOrgCovRoot, idxEmailUniqueCovRoot, idxScoreCovRoot, idxTruncTextRoot page.ID
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		tb, err := btree.CreateTable(ctx, rw)
+		if err != nil {
+			return err
+		}
+		tblRoot = tb.Root
+		i1, err := btree.CreateIndex(ctx, rw, false)
+		if err != nil {
+			return err
+		}
+		idxOrgCovRoot = i1.Root
+		i2, err := btree.CreateIndex(ctx, rw, true)
+		if err != nil {
+			return err
+		}
+		idxEmailUniqueCovRoot = i2.Root
+		i3, err := btree.CreateIndex(ctx, rw, false)
+		if err != nil {
+			return err
+		}
+		idxScoreCovRoot = i3.Root
+		i4, err := btree.CreateIndex(ctx, rw, false)
+		if err != nil {
+			return err
+		}
+		idxTruncTextRoot = i4.Root
+		return nil
+	}); err != nil {
+		t.Fatalf("create btrees: %v", err)
+	}
+
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddEnum(catalog.EnumDef{
+		Name: "Role",
+		Members: []prql.EnumMember{
+			{Name: "guest", Value: 0},
+			{Name: "admin", Value: 1},
+		},
+	}); err != nil {
+		t.Fatalf("AddEnum: %v", err)
+	}
+	if err := b.AddType(catalog.CompositeDef{
+		Name: "Addr",
+		Fields: []catalog.CompositeFieldDef{
+			{FieldID: 1, Name: "city", Type: prql.TypeText},
+			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+		},
+	}); err != nil {
+		t.Fatalf("AddComposite: %v", err)
+	}
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "cov_tbl",
+		RootPageID:  tblRoot,
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
+			{Name: "score", Type: prql.TypeFloat, Nullable: true},
+			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", Nullable: true},
+			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr", Nullable: true},
+			{Name: "bio", Type: prql.TypeText, Nullable: true},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	for _, idx := range []catalog.IndexDef{
+		{
+			Name:       "idx_cov_org",
+			TableName:  "cov_tbl",
+			RootPageID: idxOrgCovRoot,
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "org_id"}},
+			Include:    []string{"email", "score", "role", "addr"},
+		},
+		{
+			Name:       "idx_cov_email_u",
+			TableName:  "cov_tbl",
+			RootPageID: idxEmailUniqueCovRoot,
+			Unique:     true,
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "email"}},
+			Include:    []string{"org_id", "score"},
+		},
+		{
+			Name:       "idx_cov_score",
+			TableName:  "cov_tbl",
+			RootPageID: idxScoreCovRoot,
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "score"}},
+			Include:    []string{"score"},
+		},
+		{
+			Name:       "idx_cov_email_range",
+			TableName:  "cov_tbl",
+			RootPageID: idxTruncTextRoot,
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "email"}},
+		},
+	} {
+		if err := b.AddIndex(idx); err != nil {
+			t.Fatalf("AddIndex %s: %v", idx.Name, err)
+		}
+	}
+	if err := b.AddView(catalog.ViewDef{
+		Name:           "v_cov_users",
+		CanonicalQuery: `from cov_tbl | filter org_id >= 1 | select { uid = id, org_id, email, score, bio }`,
+	}); err != nil {
+		t.Fatalf("AddView: %v", err)
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build catalog: %v", err)
+	}
+
+	tblDef, _ := cat.Table("cov_tbl")
+	recSchema := tblDef.RecordSchema()
+	roleCol := recSchema.Column(4)
+	addrCol := recSchema.Column(5)
+	incOrgSchema, err := record.NewSchema([]record.ColumnSpec{
+		recSchema.Column(2), recSchema.Column(3), roleCol, addrCol,
+	})
+	if err != nil {
+		t.Fatalf("incOrgSchema: %v", err)
+	}
+	incEmailSchema, err := record.NewSchema([]record.ColumnSpec{
+		recSchema.Column(1), recSchema.Column(3),
+	})
+	if err != nil {
+		t.Fatalf("incEmailSchema: %v", err)
+	}
+	incScoreSchema, err := record.NewSchema([]record.ColumnSpec{
+		recSchema.Column(3),
+	})
+	if err != nil {
+		t.Fatalf("incScoreSchema: %v", err)
+	}
+
+	negZero := math.Copysign(0, -1)
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		btTbl := btree.Table{Root: tblRoot}
+		btOrg := btree.Index{Root: idxOrgCovRoot}
+		btEmailU := btree.Index{Root: idxEmailUniqueCovRoot, Unique: true}
+		btScore := btree.Index{Root: idxScoreCovRoot}
+		btEmailR := btree.Index{Root: idxTruncTextRoot}
+
+		type seedRow struct {
+			id    int64
+			org   int64
+			email string
+			score record.Value
+			role  record.Value
+			addr  record.Value
+		}
+		seeds := []seedRow{
+			{
+				id: 1, org: 10, email: "a@x.com",
+				score: record.FloatValue(negZero),
+				role:  record.EnumValue(1),
+				addr:  record.StructValue([]record.Value{record.TextValue("NBO"), record.IntValue(100)}),
+			},
+			{
+				id: 2, org: 10, email: "b@x.com",
+				score: record.NullValue(),
+				role:  record.NullValue(),
+				addr:  record.NullValue(),
+			},
+			{
+				id: 3, org: 20, email: "c@x.com",
+				score: record.FloatValue(9.5),
+				role:  record.EnumValue(0),
+				addr:  record.StructValue([]record.Value{record.TextValue("NYC"), record.NullValue()}),
+			},
+		}
+		for _, s := range seeds {
+			bio := "bio-" + strings.Repeat("z", 18000)
+			rowVals := []record.Value{
+				record.IntValue(s.id),
+				record.IntValue(s.org),
+				record.TextValue(s.email),
+				s.score,
+				s.role,
+				s.addr,
+				record.TextValue(bio),
+			}
+			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes)
+			if err != nil {
+				return err
+			}
+			if err := btTbl.Insert(ctx, rw, s.id, rb); err != nil {
+				return err
+			}
+
+			kOrg, _ := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Type: record.TypeInt}},
+				[]record.Value{record.IntValue(s.org)},
+			)
+			incOrg, err := record.EncodeRow(nil, incOrgSchema, []record.Value{
+				record.TextValue(s.email), s.score, s.role, s.addr,
+			})
+			if err != nil {
+				return err
+			}
+			if err := btOrg.Insert(ctx, rw, kOrg, false, s.id, incOrg); err != nil {
+				return err
+			}
+
+			kEmail, _ := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Type: record.TypeText}},
+				[]record.Value{record.TextValue(s.email)},
+			)
+			incEmail, err := record.EncodeRow(nil, incEmailSchema, []record.Value{
+				record.IntValue(s.org), s.score,
+			})
+			if err != nil {
+				return err
+			}
+			if err := btEmailU.Insert(ctx, rw, kEmail, false, s.id, incEmail); err != nil {
+				return err
+			}
+			if err := btEmailR.Insert(ctx, rw, kEmail, false, s.id, nil); err != nil {
+				return err
+			}
+
+			kScore, _ := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Type: record.TypeFloat}},
+				[]record.Value{s.score},
+			)
+			incScore, err := record.EncodeRow(nil, incScoreSchema, []record.Value{s.score})
+			if err != nil {
+				return err
+			}
+			if err := btScore.Insert(ctx, rw, kScore, s.score.IsNull(), s.id, incScore); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed cov_tbl: %v", err)
+	}
+
+	runNoTableReads := func(
+		query string,
+		params exec.Params,
+		checkRebind exec.Params,
+	) ([][]record.Value, exec.Operator) {
+		t.Helper()
+		cp, phys := compileAndBuild(t, cat, query)
+		if !strings.Contains(phys.Explain(), "IndexOnlyScan(") {
+			t.Fatalf("%q: expected IndexOnlyScan in physical plan, got:\n%s", query, phys.Explain())
+		}
+		var rows [][]record.Value
+		var op exec.Operator
+		err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			forbid := &tableForbidPageReader{
+				inner:     rtx,
+				forbidIDs: map[page.ID]bool{tblRoot: true},
+			}
+			var err error
+			op, err = cp.NewExecution(&exec.ExecContext{
+				PageReader: forbid,
+				Catalog:    cat,
+				Params:     params,
+			})
+			if err != nil {
+				return err
+			}
+			rows = collectAllRows(t, op)
+			if checkRebind != nil {
+				if err := op.Rebind(checkRebind); err != nil {
+					return err
+				}
+				_ = collectAllRows(t, op)
+			}
+			if rtx.PinnedCount() != 0 {
+				return fmt.Errorf("pin leak: %d", rtx.PinnedCount())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%q failed: %v", query, err)
+		}
+		return rows, op
+	}
+
+	// 1. Covering INCLUDE with NULLs, -0.0 float, Enum, Composite struct, and Clustered PK via RowKey.
+	rows1, op1 := runNoTableReads(
+		`from cov_tbl | filter org_id == 10 | sort id | select { id, org_id, email, score, role, addr }`,
+		nil,
+		nil,
+	)
+	if len(rows1) != 2 {
+		t.Fatalf("rows1 len = %d, want 2: %v", len(rows1), rows1)
+	}
+	if rows1[0][0].Int64() != 1 || rows1[0][2].Text() != "a@x.com" ||
+		rows1[0][3].Float64() != 0.0 || rows1[0][4].Enum() != 1 ||
+		rows1[0][5].StructFields()[0].Text() != "NBO" {
+		t.Fatalf("row 0 mismatch: %#v", rows1[0])
+	}
+	if rows1[1][0].Int64() != 2 || !rows1[1][3].IsNull() || !rows1[1][4].IsNull() || !rows1[1][5].IsNull() {
+		t.Fatalf("row 1 NULLs mismatch: %#v", rows1[1])
+	}
+	if op1.Explain().Name != "IndexOnlyScan" && !strings.Contains(op1.Explain().String(), "IndexOnlyScan") {
+		t.Fatalf("expected IndexOnlyScan in exec Explain(), got %s", op1.Explain().String())
+	}
+
+	// 2. Unique exact lookup + Rebind + Reverse + Limit.
+	rows2, _ := runNoTableReads(
+		`from cov_tbl | filter email == $1 | select { id, org_id, email, score }`,
+		exec.Params{record.TextValue("a@x.com")},
+		exec.Params{record.TextValue("c@x.com")},
+	)
+	if len(rows2) != 1 || rows2[0][0].Int64() != 1 || rows2[0][1].Int64() != 10 {
+		t.Fatalf("unique exact IndexOnlyScan mismatch: %v", rows2)
+	}
+
+	// 3. Reverse scan on Float INCLUDE index preserving exact float values.
+	rows3, _ := runNoTableReads(
+		`from cov_tbl | filter score >= -1.0 | sort {-score} | take 2 | select { id, score }`,
+		nil,
+		nil,
+	)
+	if len(rows3) != 2 || rows3[0][0].Int64() != 3 || rows3[0][1].Float64() != 9.5 ||
+		rows3[1][0].Int64() != 1 || rows3[1][1].Float64() != 0.0 {
+		t.Fatalf("reverse float INCLUDE IndexOnlyScan mismatch: %v", rows3)
+	}
+
+	// 4. Truncated long-string bound (> 1900 bytes) on key-only IndexOnlyScan without reading table.
+	longBound := "b" + strings.Repeat("x", 2500)
+	rows4, _ := runNoTableReads(
+		`from cov_tbl | filter email > $1 | select { id, email }`,
+		exec.Params{record.TextValue(longBound)},
+		nil,
+	)
+	if len(rows4) != 1 || rows4[0][1].Text() != "c@x.com" {
+		t.Fatalf("truncated bound IndexOnlyScan mismatch: %v", rows4)
+	}
+
+	// 5. View execution skips TOAST column `bio` when outer query only projects `email`.
+	dbView := &testDB{pager: p, cat: cat}
+	vRows, _, vPhys := runQuery(t, dbView, `from v_cov_users | filter uid == 1 | select { email }`, nil)
+	if len(vRows) != 1 || vRows[0][0].Text() != "a@x.com" {
+		t.Fatalf("view execution mismatch: %v", vRows)
+	}
+	if strings.Contains(vPhys.Explain(), "bio") {
+		t.Fatalf("expected bio TOAST column pruned through view, got:\n%s", vPhys.Explain())
+	}
 }

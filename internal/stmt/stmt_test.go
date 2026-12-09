@@ -1934,3 +1934,38 @@ insert nc_upd [ { k = 2, v = 2 } ];
 		t.Fatalf("updated non-clustered autoincrement did not advance sequence past 50: %v", ncRows)
 	}
 }
+
+func TestViewDMLRejectedCleanly(t *testing.T) {
+	h := newHarness(t)
+	h.execScript(`
+create table vd_base { id = int primary_key, name = text };
+insert vd_base [ { id = 1, name = "alice" } ];
+create view vd_view = (from vd_base | select { id, name });
+`)
+
+	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
+		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
+		if err != nil {
+			return err
+		}
+		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}
+		dmlCases := []string{
+			`insert vd_view [ { id = 2, name = "bob" } ]`,
+			`from vd_view | filter id == 1 | update { name = "x" }`,
+			`from vd_view | filter id == 1 | delete`,
+		}
+		for _, src := range dmlCases {
+			stmts, err := prql.Compile(src, wcat.Current())
+			if err != nil {
+				return fmt.Errorf("compile %q: %w", src, err)
+			}
+			if _, _, err := stmt.ExecuteDML(t.Context(), sctx, stmts[0]); !errors.Is(err, stmt.ErrInvalidArgument) {
+				return fmt.Errorf("%q: err = %w, want ErrInvalidArgument", src, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("view DML rejection check failed: %v", err)
+	}
+}

@@ -2,6 +2,7 @@ package plan_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -688,15 +689,14 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	// View and SearchTransform return ErrUnsupported.
-	if _, err := plan.OptimizeQuery(
+	// View expands cleanly while SearchTransform still returns ErrUnsupported.
+	if physView, err := plan.OptimizeQuery(
 		&prql.Pipeline{Source: "v_docs"},
 		plan.OptimizeOptions{Catalog: cat},
-	); !errors.Is(
-		err,
-		plan.ErrUnsupported,
-	) {
-		t.Fatalf("view err = %v, want ErrUnsupported", err)
+	); err != nil {
+		t.Fatalf("view err = %v, want nil", err)
+	} else if findScan(physView.Root) == nil {
+		t.Fatalf("expected scan under expanded view")
 	}
 	pSearch := compilePipeline(t, cat, `from docs | search "hello"`)
 	if _, err := plan.OptimizeQuery(pSearch, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrUnsupported) {
@@ -1426,4 +1426,291 @@ func TestOptimizeIncludeRowKeyEdgeCases(t *testing.T) {
 			t.Fatalf("expected trailing __ghala_row_key in window schema, got %v", phys.Schema)
 		}
 	})
+}
+
+func TestOptimizeQuery_ViewExpansion(t *testing.T) {
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "users",
+		RootPageID:  page.ID(2),
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "bio", Type: prql.TypeText, Nullable: true},
+			{Name: "age", Type: prql.TypeInt, Nullable: false},
+			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
+			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable users: %v", err)
+	}
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "orders",
+		RootPageID:  page.ID(3),
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "user_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "total", Type: prql.TypeInt, Nullable: false},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable orders: %v", err)
+	}
+	if err := b.AddView(catalog.ViewDef{
+		Name:           "v_adults",
+		CanonicalQuery: `from users | filter age >= 18 | select { uid = id, email, org_id, age, bio }`,
+	}); err != nil {
+		t.Fatalf("AddView v_adults: %v", err)
+	}
+	if err := b.AddView(catalog.ViewDef{
+		Name:           "v_org_emails",
+		CanonicalQuery: `from v_adults | filter org_id > 0 | select { uid, email, org_id }`,
+	}); err != nil {
+		t.Fatalf("AddView v_org_emails: %v", err)
+	}
+
+	// Build a chain of 17 nested views (v1..v17) to test MaxViewExpansionDepth=16 boundary.
+	for i := 1; i <= plan.MaxViewExpansionDepth+1; i++ {
+		src := "users"
+		if i > 1 {
+			src = fmt.Sprintf("v_depth_%d", i-1)
+		}
+		if err := b.AddView(catalog.ViewDef{
+			Name:           fmt.Sprintf("v_depth_%d", i),
+			CanonicalQuery: fmt.Sprintf("from %s | select { id, email }", src),
+		}); err != nil {
+			t.Fatalf("AddView v_depth_%d: %v", i, err)
+		}
+	}
+
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build catalog: %v", err)
+	}
+
+	// 1. Single view: predicate pushdown to PK + TOAST-skipping column pruning.
+	p1 := compilePipeline(t, cat, `from v_adults | filter uid == 5 | select { email }`)
+	phys1, err := plan.OptimizeQuery(p1, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}, IncludeRowKey: true})
+	if err != nil {
+		t.Fatalf("OptimizeQuery v_adults: %v", err)
+	}
+	tscan, ok := findScan(phys1.Root).(*plan.PhysicalTableScan)
+	if !ok {
+		t.Fatalf("scan = %T, want *PhysicalTableScan\n%s", findScan(phys1.Root), phys1.Explain())
+	}
+	if tscan.RowKeyRange == nil || !tscan.RowKeyRange.IsExact || tscan.RowKeyRange.Lower.Value.Int64() != 5 {
+		t.Fatalf("expected PK range 5 pushed through view, got %+v", tscan.RowKeyRange)
+	}
+	// Only age (2, residual view filter) and email (3, output) needed; bio (1) and id (0) pruned.
+	if !slices.Equal(tscan.ProjectedCols, []uint16{2, 3}) {
+		t.Fatalf("ProjectedCols = %v, want [2 3] (bio TOAST skipped)", tscan.ProjectedCols)
+	}
+	for _, c := range phys1.Schema {
+		if c.Name == "__ghala_row_key" {
+			t.Fatalf("IncludeRowKey must not leak through expanded view")
+		}
+	}
+
+	// 2. Aliased view + nested view-on-view + join + self-join of view.
+	queries := []string{
+		`from x = v_adults | filter x.uid == 7 | select { x.email }`,
+		`from v_org_emails | filter uid == 9 | select { email }`,
+		`from orders | join side:inner v_adults (orders.user_id == v_adults.uid) | select { orders.id, v_adults.email }`,
+		`from v_org_emails | join side:inner rhs = v_org_emails (v_org_emails.uid == rhs.uid) | select { v_org_emails.email }`,
+	}
+	for _, q := range queries {
+		p := compilePipeline(t, cat, q)
+		phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery(%q): %v", q, err)
+		}
+		if phys.Explain() == "" {
+			t.Fatalf("empty Explain for %q", q)
+		}
+	}
+
+	// 3. Depth == 16 succeeds; depth == 17 fails with ErrCyclicPlan.
+	p16 := compilePipeline(t, cat, fmt.Sprintf("from v_depth_%d | select { id }", plan.MaxViewExpansionDepth))
+	if _, err := plan.OptimizeQuery(p16, plan.OptimizeOptions{Catalog: cat}); err != nil {
+		t.Fatalf("depth %d failed: %v", plan.MaxViewExpansionDepth, err)
+	}
+	p17 := compilePipeline(t, cat, fmt.Sprintf("from v_depth_%d | select { id }", plan.MaxViewExpansionDepth+1))
+	if _, err := plan.OptimizeQuery(p17, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrCyclicPlan) {
+		t.Fatalf("depth %d err = %v, want ErrCyclicPlan", plan.MaxViewExpansionDepth+1, err)
+	}
+}
+
+func TestOptimizeQuery_CoveringIndexOnlyScan(t *testing.T) {
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddEnum(catalog.EnumDef{
+		Name: "Status",
+		Members: []prql.EnumMember{
+			{Name: "active", Value: 0},
+			{Name: "disabled", Value: 1},
+		},
+	}); err != nil {
+		t.Fatalf("AddEnum: %v", err)
+	}
+	if err := b.AddType(catalog.CompositeDef{
+		Name: "Addr",
+		Fields: []catalog.CompositeFieldDef{
+			{FieldID: 1, Name: "city", Type: prql.TypeText},
+			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+		},
+	}); err != nil {
+		t.Fatalf("AddComposite: %v", err)
+	}
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "accounts",
+		RootPageID:  page.ID(2),
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "email", Type: prql.TypeText, Nullable: false},
+			{Name: "bio", Type: prql.TypeText, Nullable: true},
+			{Name: "score", Type: prql.TypeFloat, Nullable: true},
+			{Name: "status", Type: prql.TypeEnum, TypeName: "Status", Nullable: false},
+			{Name: "active", Type: prql.TypeBool, Nullable: false},
+			{Name: "d", Type: prql.TypeDate, Nullable: false},
+			{Name: "tm", Type: prql.TypeTime, Nullable: false},
+			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
+			{Name: "uid", Type: prql.TypeUUID, Nullable: false},
+			{Name: "raw", Type: prql.TypeBlob, Nullable: false},
+			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr", Nullable: true},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable accounts: %v", err)
+	}
+	for _, idx := range []catalog.IndexDef{
+		// Non-covering index alphabetically before covering index on org_id.
+		{
+			Name:       "idx_accounts_org_a",
+			TableName:  "accounts",
+			RootPageID: page.ID(3),
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "org_id"}},
+		},
+		{
+			Name:       "idx_accounts_org_cov",
+			TableName:  "accounts",
+			RootPageID: page.ID(4),
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "org_id"}},
+			Include:    []string{"email", "score", "meta", "addr"},
+		},
+		{
+			Name:       "idx_accounts_score_only",
+			TableName:  "accounts",
+			RootPageID: page.ID(5),
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "score"}},
+		},
+		{
+			Name:       "idx_accounts_status",
+			TableName:  "accounts",
+			RootPageID: page.ID(6),
+			Keys:       []catalog.IndexKeyDef{{ColumnName: "status"}},
+		},
+		{
+			Name:       "idx_accounts_multi_lossless",
+			TableName:  "accounts",
+			RootPageID: page.ID(7),
+			Keys: []catalog.IndexKeyDef{
+				{ColumnName: "active"},
+				{ColumnName: "d"},
+				{ColumnName: "tm"},
+				{ColumnName: "ts"},
+				{ColumnName: "uid"},
+				{ColumnName: "raw"},
+			},
+		},
+	} {
+		if err := b.AddIndex(idx); err != nil {
+			t.Fatalf("AddIndex %s: %v", idx.Name, err)
+		}
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// 1. Covering index gets bonus over non-covering index and upgrades to IndexOnlyScan.
+	pCov := compilePipeline(
+		t, cat, `from accounts | filter org_id == 7 | select { id, org_id, email, score, meta, addr }`,
+	)
+	physCov, err := plan.OptimizeQuery(pCov, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pCov: %v", err)
+	}
+	isCov, ok := findScan(physCov.Root).(*plan.PhysicalIndexScan)
+	if !ok || isCov.Index == nil || isCov.Index.Name != "idx_accounts_org_cov" || !isCov.IndexOnly {
+		t.Fatalf("expected IndexOnlyScan via idx_accounts_org_cov, got:\n%s", physCov.Explain())
+	}
+	if !strings.Contains(physCov.Explain(), "IndexOnlyScan(") {
+		t.Fatalf("Explain() = %q, want IndexOnlyScan(", physCov.Explain())
+	}
+
+	// 2. Selecting un-included TOAST column bio keeps IndexOnly=false.
+	pNonCov := compilePipeline(t, cat, `from accounts | filter org_id == 7 | select { email, bio }`)
+	physNonCov, err := plan.OptimizeQuery(pNonCov, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pNonCov: %v", err)
+	}
+	isNonCov, ok := findScan(physNonCov.Root).(*plan.PhysicalIndexScan)
+	if !ok || isNonCov.IndexOnly {
+		t.Fatalf("expected non-covering IndexScan, got:\n%s", physNonCov.Explain())
+	}
+	if !strings.Contains(physNonCov.Explain(), "IndexScan(") {
+		t.Fatalf("Explain() = %q, want IndexScan(", physNonCov.Explain())
+	}
+
+	// 3. Float key WITHOUT INCLUDE must NOT be IndexOnlyScan (lossy -0.0/NaN).
+	pFloat := compilePipeline(t, cat, `from accounts | filter score > 1.5 | select { score }`)
+	physFloat, err := plan.OptimizeQuery(pFloat, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pFloat: %v", err)
+	}
+	isFloat, ok := findScan(physFloat.Root).(*plan.PhysicalIndexScan)
+	if !ok || isFloat.IndexOnly {
+		t.Fatalf("float key without INCLUDE must NOT be IndexOnlyScan, got:\n%s", physFloat.Explain())
+	}
+
+	// 4. Lossless Enum key + clustered PK -> IndexOnlyScan.
+	pEnum := compilePipeline(t, cat, `from accounts | filter status == Status.active | select { id, status }`)
+	physEnum, err := plan.OptimizeQuery(pEnum, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pEnum: %v", err)
+	}
+	isEnum, ok := findScan(physEnum.Root).(*plan.PhysicalIndexScan)
+	if !ok || !isEnum.IndexOnly {
+		t.Fatalf("enum key + PK should be IndexOnlyScan, got:\n%s", physEnum.Explain())
+	}
+
+	// 5. All lossless key types (bool, date, time, timestamp, uuid, blob) -> IndexOnlyScan.
+	pLossless := compilePipeline(
+		t,
+		cat,
+		`from accounts | filter active == true | select { id, active, d, tm, ts, uid, raw }`,
+	)
+	physLossless, err := plan.OptimizeQuery(pLossless, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pLossless: %v", err)
+	}
+	isLossless, ok := findScan(physLossless.Root).(*plan.PhysicalIndexScan)
+	if !ok || !isLossless.IndexOnly {
+		t.Fatalf("all lossless key types should be IndexOnlyScan, got:\n%s", physLossless.Explain())
+	}
+
+	// 6. Count(*) over filtered secondary index (0 ProjectedCols) -> IndexOnlyScan.
+	pCnt := compilePipeline(t, cat, `from accounts | filter org_id == 7 | aggregate { n = count }`)
+	physCnt, err := plan.OptimizeQuery(pCnt, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pCnt: %v", err)
+	}
+	isCnt, ok := findScan(physCnt.Root).(*plan.PhysicalIndexScan)
+	if !ok || !isCnt.IndexOnly {
+		t.Fatalf("0-col count over index should be IndexOnlyScan, got:\n%s", physCnt.Explain())
+	}
 }

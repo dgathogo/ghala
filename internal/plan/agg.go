@@ -439,8 +439,8 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 	return expandKeys(mid)
 }
 
-func planAggregateNode(n *LogicalAggregate, opts OptimizeOptions) (PhysicalNode, error) {
-	in, err := toPhysical(n.Child, opts)
+func planAggregateNode(n *LogicalAggregate, pctx physCtx) (PhysicalNode, error) {
+	in, err := toPhysical(n.Child, pctx)
 	if err != nil {
 		return nil, err
 	}

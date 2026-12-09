@@ -8,7 +8,7 @@ func OptimizeQuery(p *prql.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error
 		return nil, ErrInvalidPlan
 	}
 
-	logical, err := lowerPipeline(p, opts, make(map[*prql.Pipeline]bool), 0)
+	logical, err := lowerPipeline(p, opts, lowerState{visited: make(map[*prql.Pipeline]bool)})
 	if err != nil {
 		return nil, err
 	}
@@ -18,7 +18,8 @@ func OptimizeQuery(p *prql.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error
 		return nil, err
 	}
 
-	physRoot, err := toPhysical(optLogical, opts)
+	scanNeeded := collectLogicalScanNeeded(optLogical)
+	physRoot, err := toPhysicalWithNeed(optLogical, opts, scanNeeded)
 	if err != nil {
 		return nil, err
 	}
@@ -29,6 +30,7 @@ func OptimizeQuery(p *prql.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error
 		rootNeeded[i] = true
 	}
 	prunedRoot, _ := pruneAndReindex(physRoot, rootNeeded)
+	markCoveringIndexScans(prunedRoot)
 
 	outSchema := cloneColumns(prunedRoot.Schema())
 	if len(p.Columns) == len(outSchema) {

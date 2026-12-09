@@ -274,6 +274,80 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 		t.Fatalf("FK delete mismatch:\nwant: %s\ngSQL: %s\ngNat: %s", wantAfterDel, gotAfterDelSQL, gotAfterDelNat)
 	}
 
+	// Persisted views (simple, nested, joined) + covering INCLUDE IndexOnlyScan parity.
+	execBoth(
+		`CREATE VIEW v_eng AS SELECT id, name, salary FROM emp WHERE dept_id = 1`,
+		`create view v_eng = (from emp | filter dept_id == 1 | select { id, name, salary })`,
+	)
+	execBoth(
+		`CREATE VIEW v_high_eng AS SELECT id, name, salary FROM v_eng WHERE salary >= 100`,
+		`create view v_high_eng = (from v_eng | filter salary >= 100 | select { id, name, salary })`,
+	)
+	execBoth(
+		`CREATE INDEX idx_emp_dept_cov ON emp(dept_id, name, salary)`,
+		`create index idx_emp_dept_cov on emp { dept_id } include { name, salary }`,
+	)
+
+	v016Queries := []struct {
+		name string
+		sq   string
+		prql string
+	}{
+		{
+			name: "view_nested_filter_sort",
+			sq:   `SELECT id, name, salary FROM v_high_eng ORDER BY salary DESC, id ASC`,
+			prql: `from v_high_eng | sort {-salary, id} | select { id, name, salary }`,
+		},
+		{
+			name: "view_aliased_join",
+			sq:   `SELECT v.name, d.name FROM v_eng v JOIN depts d ON d.id = 1 ORDER BY v.id`,
+			prql: `from v = v_eng | join depts (depts.id == 1) | sort {v.id} | select { v.name, depts.name }`,
+		},
+		{
+			name: "covering_include_index_query",
+			sq:   `SELECT id, name, salary FROM emp WHERE dept_id = 1 ORDER BY id`,
+			prql: `from emp | filter dept_id == 1 | sort id | select { id, name, salary }`,
+		},
+	}
+	for _, tc := range v016Queries {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := canonicalSQLRows(ctx, sqDB, tc.sq)
+			if err != nil {
+				t.Fatalf("sqlite %s: %v", tc.name, err)
+			}
+			gotSQL, err := canonicalSQLRows(ctx, gSQL, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala SQL %s: %v", tc.name, err)
+			}
+			gotNat, err := canonicalNativeRows(ctx, gNative, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala native %s: %v", tc.name, err)
+			}
+			if want != gotSQL || want != gotNat {
+				t.Fatalf("%s mismatch:\nwant:\n%s\ngSQL:\n%s\ngNat:\n%s", tc.name, want, gotSQL, gotNat)
+			}
+		})
+	}
+
+	// Verify EXPLAIN shows IndexOnlyScan for covering INCLUDE query.
+	var explainLines []string
+	expRows, err := gNative.Query(ctx, `explain from emp | filter dept_id == 1 | select { id, name, salary }`)
+	if err != nil {
+		t.Fatalf("explain covering query: %v", err)
+	}
+	for expRows.Next() {
+		var line string
+		if err := expRows.Scan(&line); err != nil {
+			_ = expRows.Close()
+			t.Fatalf("scan explain: %v", err)
+		}
+		explainLines = append(explainLines, line)
+	}
+	_ = expRows.Close()
+	if expText := strings.Join(explainLines, "\n"); !strings.Contains(expText, "IndexOnlyScan") {
+		t.Fatalf("expected IndexOnlyScan in EXPLAIN output, got:\n%s", expText)
+	}
+
 	// Close handles and verify structural integrity with VerifyFile.
 	if err := gSQL.Close(); err != nil {
 		t.Fatalf("gSQL.Close: %v", err)

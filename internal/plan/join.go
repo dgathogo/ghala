@@ -30,8 +30,7 @@ func lowerJoin(
 	left LogicalNode,
 	j *prql.Join,
 	opts OptimizeOptions,
-	visited map[*prql.Pipeline]bool,
-	depth int,
+	st lowerState,
 ) (LogicalNode, error) {
 	if j == nil || !isValidJoinSide(j.Side) {
 		return nil, fmt.Errorf("%w: invalid join node", ErrInvalidPlan)
@@ -42,9 +41,11 @@ func lowerJoin(
 	)
 	switch {
 	case j.Relation != nil:
-		right, err = lowerPipeline(j.Relation, opts, visited, depth+1)
+		subSt := st
+		subSt.depth++
+		right, err = lowerPipeline(j.Relation, opts, subSt)
 	case j.Table != "":
-		right, err = lowerNamedSource(j.Table, j.Alias, opts)
+		right, err = lowerNamedSource(j.Table, j.Alias, opts, st)
 	default:
 		return nil, fmt.Errorf("%w: join missing right relation", ErrInvalidPlan)
 	}
@@ -1023,7 +1024,7 @@ func tryPlanIndexNestedLoopJoin(
 	j *LogicalJoin,
 	equi []JoinKeyPair,
 	residual prql.Expr,
-	opts OptimizeOptions,
+	pctx physCtx,
 ) (PhysicalNode, bool, error) {
 	if len(equi) == 0 {
 		return nil, false, nil
@@ -1093,6 +1094,29 @@ func tryPlanIndexNestedLoopJoin(
 		if idxDef.Unique && len(matchedIdxs) == len(keyCols) {
 			score = 900
 		}
+		if pctx.scanNeeded != nil {
+			rightNeed := slices.Clone(pctx.scanNeeded[rightScan])
+			if len(rightNeed) == len(rightScan.Columns) {
+				collectExprColRefs(rightPred, rightNeed)
+				lLen := len(j.Left.Schema())
+				rLen := len(j.Right.Schema())
+				lDummy := make([]bool, lLen)
+				collectExprColRefsSplit(residual, lLen, lDummy, rightNeed)
+				usedSet := make(map[int]bool, len(matchedIdxs))
+				for _, ei := range matchedIdxs {
+					usedSet[ei] = true
+				}
+				for ei, kp := range equi {
+					if !usedSet[ei] && len(rightNeed) == rLen {
+						collectExprColRefs(kp.RightExpr, rightNeed)
+					}
+				}
+				candProj := filterProjectedCols(rightScan.ProjectedCols, rightNeed)
+				if isIndexCovering(tbl, idxDef, candProj) {
+					score += 8
+				}
+			}
+		}
 		if score > best.score || (score == best.score && !best.isClustered &&
 			best.index != nil && idxDef.Name < best.index.Name) {
 			best = matchCand{
@@ -1108,7 +1132,7 @@ func tryPlanIndexNestedLoopJoin(
 		return nil, false, nil
 	}
 
-	leftPhys, err := toPhysical(j.Left, opts)
+	leftPhys, err := toPhysical(j.Left, pctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1210,22 +1234,22 @@ func nonNilExprs(exprs ...prql.Expr) []prql.Expr {
 	return out
 }
 
-func planJoinNode(j *LogicalJoin, opts OptimizeOptions) (PhysicalNode, error) {
+func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 	lLen := len(j.Left.Schema())
 	rLen := len(j.Right.Schema())
 	equi, residual := splitJoinCondition(j.On, lLen, rLen)
 
-	if inlj, used, err := tryPlanIndexNestedLoopJoin(j, equi, residual, opts); err != nil {
+	if inlj, used, err := tryPlanIndexNestedLoopJoin(j, equi, residual, pctx); err != nil {
 		return nil, err
 	} else if used {
 		return inlj, nil
 	}
 
-	leftPhys, err := toPhysical(j.Left, opts)
+	leftPhys, err := toPhysical(j.Left, pctx)
 	if err != nil {
 		return nil, err
 	}
-	rightPhys, err := toPhysical(j.Right, opts)
+	rightPhys, err := toPhysical(j.Right, pctx)
 	if err != nil {
 		return nil, err
 	}

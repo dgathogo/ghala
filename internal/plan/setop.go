@@ -148,8 +148,7 @@ func lowerSetOp(
 	left LogicalNode,
 	s *prql.SetOp,
 	opts OptimizeOptions,
-	visited map[*prql.Pipeline]bool,
-	depth int,
+	st lowerState,
 ) (LogicalNode, error) {
 	if s == nil || s.Relation == nil || !isValidSetOpKind(s.Kind) {
 		return nil, fmt.Errorf("%w: invalid setop node", ErrInvalidPlan)
@@ -157,7 +156,9 @@ func lowerSetOp(
 	if s.ByName && s.Kind != "append" {
 		return nil, fmt.Errorf("%w: by:name is only supported on append", ErrInvalidPlan)
 	}
-	right, err := lowerPipeline(s.Relation, opts, visited, depth+1)
+	subSt := st
+	subSt.depth++
+	right, err := lowerPipeline(s.Relation, opts, subSt)
 	if err != nil {
 		return nil, err
 	}
@@ -534,12 +535,12 @@ func rewriteFilterForSetOpBranch(
 	return rewrite(c)
 }
 
-func planSetOpNode(n *LogicalSetOp, opts OptimizeOptions) (PhysicalNode, error) {
-	leftPhys, err := toPhysical(n.Left, opts)
+func planSetOpNode(n *LogicalSetOp, pctx physCtx) (PhysicalNode, error) {
+	leftPhys, err := toPhysical(n.Left, pctx)
 	if err != nil {
 		return nil, err
 	}
-	rightPhys, err := toPhysical(n.Right, opts)
+	rightPhys, err := toPhysical(n.Right, pctx)
 	if err != nil {
 		return nil, err
 	}

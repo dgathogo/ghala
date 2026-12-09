@@ -27,6 +27,9 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 	cat := st.sctx.WCat.Current()
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
+		if _, isView := cat.View(s.Table); isView {
+			return nil, ExecResult{}, fmt.Errorf("%w: cannot insert into view %q", ErrInvalidArgument, s.Table)
+		}
 		return nil, ExecResult{}, fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
 	}
 	tablePRQL := tablePRQLColumns(cat, tbl)
@@ -1365,6 +1368,9 @@ func resolvePipelineTargetTable(cat *catalog.Catalog, p *prql.Pipeline) (*catalo
 	}
 	tbl, ok := cat.Table(cur.Source)
 	if !ok {
+		if _, isView := cat.View(cur.Source); isView {
+			return nil, "", fmt.Errorf("%w: view %q is not updatable", ErrInvalidArgument, cur.Source)
+		}
 		return nil, "", fmt.Errorf("%w: table %q", ErrNotFound, cur.Source)
 	}
 	return tbl, cur.SourceAlias, nil

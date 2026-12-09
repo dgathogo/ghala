@@ -110,6 +110,7 @@ type PhysicalIndexScan struct {
 	ProjectedCols []uint16
 	KeyBounds     []ColumnRange
 	Reverse       bool
+	IndexOnly     bool
 }
 
 func (n *PhysicalIndexScan) Schema() []prql.Column    { return n.Columns }
@@ -117,9 +118,14 @@ func (n *PhysicalIndexScan) Children() []PhysicalNode { return nil }
 func (*PhysicalIndexScan) physicalNode()              {}
 func (n *PhysicalIndexScan) Explain() string {
 	var b strings.Builder
+	scanKind := "IndexScan"
+	if n.IndexOnly {
+		scanKind = "IndexOnlyScan"
+	}
 	fmt.Fprintf(
 		&b,
-		"IndexScan(%s via %s, cols=[%s]",
+		"%s(%s via %s, cols=[%s]",
+		scanKind,
 		tableNameOrEmpty(n.Table),
 		indexNameOrEmpty(n.Index),
 		joinColNames(n.Columns),

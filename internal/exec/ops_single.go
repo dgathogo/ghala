@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -1118,20 +1119,55 @@ func (o *tableScanOp) Rebind(params Params) error {
 // IndexScan Operator (batched RowKey lookup for 16-frame deadlock safety)
 // ---------------------------------------------------------------------------
 
+type indexOnlyColSource uint8
+
+const (
+	idxColRowKey indexOnlyColSource = iota
+	idxColKey
+	idxColInclude
+)
+
+type indexOnlyColMapping struct {
+	source indexOnlyColSource
+	pos    int
+}
+
+func isLosslessKeyRecordType(t record.Type) bool {
+	switch t {
+	case record.TypeBool,
+		record.TypeInt,
+		record.TypeText,
+		record.TypeBlob,
+		record.TypeDate,
+		record.TypeTime,
+		record.TypeTimestamp,
+		record.TypeUUID,
+		record.TypeEnum:
+		return true
+	default:
+		return false
+	}
+}
+
 type compiledIndexScan struct {
-	table       *catalog.TableDef
-	index       *catalog.IndexDef
-	recSchema   *record.Schema
-	keySpecs    []record.KeyColumnSpec
-	keyColIdxs  []int
-	projInts    []int
-	recProjInts []int
-	rowKeyPos   int
-	outSchema   []ColumnType
-	prqlCols    []prql.Column
-	keyBounds   []compiledColRange
-	reverse     bool
-	explainStr  string
+	table        *catalog.TableDef
+	index        *catalog.IndexDef
+	recSchema    *record.Schema
+	keySpecs     []record.KeyColumnSpec
+	keyColIdxs   []int
+	projInts     []int
+	recProjInts  []int
+	rowKeyPos    int
+	outSchema    []ColumnType
+	prqlCols     []prql.Column
+	keyBounds    []compiledColRange
+	reverse      bool
+	indexOnly    bool
+	needKey      bool
+	needInclude  bool
+	incSchema    *record.Schema
+	indexOnlyMap []indexOnlyColMapping
+	explainStr   string
 }
 
 func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error) {
@@ -1174,20 +1210,90 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		}
 		bounds[i] = cb
 	}
+	var (
+		needKey      bool
+		needInclude  bool
+		incSchema    *record.Schema
+		indexOnlyMap []indexOnlyColMapping
+	)
+	if n.IndexOnly {
+		var incColIdxs []int
+		if len(n.Index.Include) > 0 {
+			incSpecs := make([]record.ColumnSpec, len(n.Index.Include))
+			incColIdxs = make([]int, len(n.Index.Include))
+			for i, incName := range n.Index.Include {
+				_, colIdx, ok := n.Table.Column(incName)
+				if !ok {
+					return nil, fmt.Errorf(
+						"%w: index %s include column %q not found",
+						ErrInvalidArgument,
+						n.Index.Name,
+						incName,
+					)
+				}
+				incColIdxs[i] = colIdx
+				incSpecs[i] = recSchema.Column(colIdx)
+			}
+			incSchema, err = record.NewSchema(incSpecs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		isClusteredPKCol := func(colIdx int) bool {
+			return n.Table.ClusteredPK && len(n.Table.PKColumns) == 1 &&
+				colIdx >= 0 && colIdx < len(n.Table.Columns) &&
+				n.Table.Columns[colIdx].Type == prql.TypeInt &&
+				strings.EqualFold(n.Table.Columns[colIdx].Name, n.Table.PKColumns[0])
+		}
+		indexOnlyMap = make([]indexOnlyColMapping, len(n.ProjectedCols))
+		for i, ord := range n.ProjectedCols {
+			if ord == plan.RowKeyColumn {
+				indexOnlyMap[i] = indexOnlyColMapping{source: idxColRowKey}
+				continue
+			}
+			colIdx := int(ord)
+			if isClusteredPKCol(colIdx) {
+				indexOnlyMap[i] = indexOnlyColMapping{source: idxColRowKey}
+				continue
+			}
+			if incPos := slices.Index(incColIdxs, colIdx); incPos >= 0 {
+				indexOnlyMap[i] = indexOnlyColMapping{source: idxColInclude, pos: incPos}
+				needInclude = true
+				continue
+			}
+			if keyPos := slices.Index(keyColIdxs, colIdx); keyPos >= 0 &&
+				isLosslessKeyRecordType(recSchema.Column(colIdx).Type) {
+				indexOnlyMap[i] = indexOnlyColMapping{source: idxColKey, pos: keyPos}
+				needKey = true
+				continue
+			}
+			return nil, fmt.Errorf(
+				"%w: IndexOnlyScan column %d not covered by index %s",
+				ErrInvalidArgument,
+				ord,
+				n.Index.Name,
+			)
+		}
+	}
 	return &compiledIndexScan{
-		table:       n.Table,
-		index:       n.Index,
-		recSchema:   recSchema,
-		keySpecs:    specs,
-		keyColIdxs:  keyColIdxs,
-		projInts:    projInts,
-		recProjInts: recProjInts,
-		rowKeyPos:   rowKeyPos,
-		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
-		prqlCols:    clonePRQLCols(n.Columns),
-		keyBounds:   bounds,
-		reverse:     n.Reverse,
-		explainStr:  n.Explain(),
+		table:        n.Table,
+		index:        n.Index,
+		recSchema:    recSchema,
+		keySpecs:     specs,
+		keyColIdxs:   keyColIdxs,
+		projInts:     projInts,
+		recProjInts:  recProjInts,
+		rowKeyPos:    rowKeyPos,
+		outSchema:    tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:     clonePRQLCols(n.Columns),
+		keyBounds:    bounds,
+		reverse:      n.Reverse,
+		indexOnly:    n.IndexOnly,
+		needKey:      needKey,
+		needInclude:  needInclude,
+		incSchema:    incSchema,
+		indexOnlyMap: indexOnlyMap,
+		explainStr:   n.Explain(),
 	}, nil
 }
 
@@ -1610,6 +1716,8 @@ type indexScanOp struct {
 	rkBatch    []int64
 	outChunk   *Chunk
 	valBuf     []record.Value
+	keyBuf     []record.Value
+	incBuf     []record.Value
 	uniqueDone bool
 	indexEOF   bool
 }
@@ -1640,9 +1748,11 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 		Unique:        o.tmpl.index.Unique,
 		MaxValueBytes: o.env.maxValueBytes,
 	}
-	o.table = btree.Table{
-		Root:          o.tmpl.table.RootPageID,
-		MaxValueBytes: o.env.maxValueBytes,
+	if !o.tmpl.indexOnly {
+		o.table = btree.Table{
+			Root:          o.tmpl.table.RootPageID,
+			MaxValueBytes: o.env.maxValueBytes,
+		}
 	}
 
 	kr, err := resolveIndexKeyRange(o.tmpl, o.evalContext(nil))
@@ -1753,26 +1863,7 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context) error {
 	return nil
 }
 
-func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (bool, error) {
-	tc := o.keyRange.truncCheck
-	if tc == nil {
-		return true, nil
-	}
-	cell, err := record.ProjectColumn(rowBytes, o.tmpl.recSchema, tc.colIdx)
-	if err != nil {
-		return false, err
-	}
-	colSpec := o.tmpl.recSchema.Column(tc.colIdx)
-	val, err := record.DecodeCell(cell, colSpec)
-	if err != nil {
-		return false, err
-	}
-	if val.IsToast() {
-		val, err = record.DetoastValue(ctx, &o.reader, colSpec, val, o.env.maxValueBytes)
-		if err != nil {
-			return false, err
-		}
-	}
+func compareTruncCheckValue(tc *truncatedBoundCheck, val record.Value) (bool, error) {
 	opts := valcmp.CompareOptions{LeftEnumID: tc.enumID, RightEnumID: tc.enumID}
 	if tc.hasLo {
 		tri, c, err := valcmp.Compare3VLWithOptions(val, tc.loVal, opts)
@@ -1795,6 +1886,156 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 	return true, nil
 }
 
+func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (bool, error) {
+	tc := o.keyRange.truncCheck
+	if tc == nil {
+		return true, nil
+	}
+	cell, err := record.ProjectColumn(rowBytes, o.tmpl.recSchema, tc.colIdx)
+	if err != nil {
+		return false, err
+	}
+	colSpec := o.tmpl.recSchema.Column(tc.colIdx)
+	val, err := record.DecodeCell(cell, colSpec)
+	if err != nil {
+		return false, err
+	}
+	if val.IsToast() {
+		val, err = record.DetoastValue(ctx, &o.reader, colSpec, val, o.env.maxValueBytes)
+		if err != nil {
+			return false, err
+		}
+	}
+	return compareTruncCheckValue(tc, val)
+}
+
+func (o *indexScanOp) matchesTruncCheckFromKey(keyVals []record.Value) (bool, error) {
+	tc := o.keyRange.truncCheck
+	if tc == nil {
+		return true, nil
+	}
+	kPos := slices.Index(o.tmpl.keyColIdxs, tc.colIdx)
+	if kPos < 0 || kPos >= len(keyVals) {
+		return false, fmt.Errorf("%w: truncated check column %d missing from index key", ErrInvalidArgument, tc.colIdx)
+	}
+	return compareTruncCheckValue(tc, keyVals[kPos])
+}
+
+func (o *indexScanOp) appendIndexOnlyRow(rk int64, keyBytes, incBytes []byte) (bool, error) {
+	var err error
+	if o.tmpl.needKey || o.keyRange.truncCheck != nil {
+		o.keyBuf, err = record.DecodeKey(keyBytes, o.tmpl.keySpecs, o.keyBuf[:0])
+		if err != nil {
+			return false, err
+		}
+	}
+	if o.keyRange.truncCheck != nil {
+		match, err := o.matchesTruncCheckFromKey(o.keyBuf)
+		if err != nil {
+			return false, err
+		}
+		if !match {
+			return false, nil
+		}
+	}
+	if o.tmpl.needInclude {
+		if o.tmpl.incSchema == nil {
+			return false, fmt.Errorf("%w: IndexOnlyScan missing include schema", ErrInvalidArgument)
+		}
+		o.incBuf, err = record.DecodeRow(incBytes, o.tmpl.incSchema, o.incBuf[:0])
+		if err != nil {
+			return false, err
+		}
+	}
+	vals := o.valBuf[:len(o.tmpl.indexOnlyMap)]
+	for i, m := range o.tmpl.indexOnlyMap {
+		switch m.source {
+		case idxColRowKey:
+			vals[i] = record.IntValue(rk)
+		case idxColKey:
+			vals[i] = o.keyBuf[m.pos]
+		case idxColInclude:
+			vals[i] = o.incBuf[m.pos]
+		}
+	}
+	prevBytes := o.outChunk.EstimatedBytes()
+	if err := o.outChunk.AppendRow(vals); err != nil {
+		return false, err
+	}
+	if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+		o.stats.AllocBytes += curBytes - prevBytes
+	}
+	return true, nil
+}
+
+func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
+	for !o.indexEOF {
+		cur, err := o.index.OpenCursor(ctx, &o.reader)
+		if err != nil {
+			return nil, err
+		}
+		ok, err := o.positionIndexCursor(ctx, cur)
+		if err != nil {
+			_ = cur.Close()
+			return nil, err
+		}
+		if !ok {
+			_ = cur.Close()
+			o.indexEOF = true
+			return nil, nil
+		}
+
+		for o.outChunk.Len < DefaultBatchSize && cur.Valid() {
+			k := cur.Key()
+			if !o.indexKeyInRange(k) {
+				o.indexEOF = true
+				break
+			}
+			rk := cur.RowKey()
+			o.hasResume = true
+			o.resumeKey = append(o.resumeKey[:0], k...)
+			o.resumeRK = rk
+
+			var incBytes []byte
+			if o.tmpl.needInclude {
+				incBytes, err = cur.Include(ctx)
+				if err != nil {
+					_ = cur.Close()
+					return nil, err
+				}
+			}
+			if _, err := o.appendIndexOnlyRow(rk, k, incBytes); err != nil {
+				_ = cur.Close()
+				return nil, err
+			}
+
+			var stepOK bool
+			if !o.tmpl.reverse {
+				stepOK, err = cur.Next(ctx)
+			} else {
+				stepOK, err = cur.Prev(ctx)
+			}
+			if err != nil {
+				_ = cur.Close()
+				return nil, err
+			}
+			if !stepOK {
+				o.indexEOF = true
+				break
+			}
+		}
+		if err := cur.Close(); err != nil {
+			return nil, err
+		}
+		if o.outChunk.LogicalLen() > 0 {
+			o.stats.RowsOut += int64(o.outChunk.LogicalLen())
+			o.stats.ChunksOut++
+			return o.outChunk, nil
+		}
+	}
+	return nil, nil
+}
+
 func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 	start := time.Now()
 	defer func() {
@@ -1815,9 +2056,18 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, nil
 		}
 		o.uniqueDone = true
-		rk, _, found, err := o.index.LookupUnique(ctx, &o.reader, o.keyRange.exactKey)
+		rk, incBytes, found, err := o.index.LookupUnique(ctx, &o.reader, o.keyRange.exactKey)
 		if err != nil || !found {
 			return nil, err
+		}
+		if o.tmpl.indexOnly {
+			added, err := o.appendIndexOnlyRow(rk, o.keyRange.exactKey, incBytes)
+			if err != nil || !added {
+				return nil, err
+			}
+			o.stats.RowsOut++
+			o.stats.ChunksOut++
+			return o.outChunk, nil
 		}
 		rowBytes, tblFound, err := o.table.Get(ctx, &o.reader, rk)
 		if err != nil {
@@ -1841,6 +2091,10 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 		o.stats.RowsOut++
 		o.stats.ChunksOut++
 		return o.outChunk, nil
+	}
+
+	if o.tmpl.indexOnly {
+		return o.nextIndexOnlyBatch(ctx)
 	}
 
 	for !o.indexEOF {
@@ -1896,6 +2150,8 @@ func (o *indexScanOp) Close() error {
 		o.outChunk = nil
 	}
 	o.rkBatch = o.rkBatch[:0]
+	o.keyBuf = o.keyBuf[:0]
+	o.incBuf = o.incBuf[:0]
 	o.hasResume = false
 	o.closed = true
 	return nil
@@ -1904,7 +2160,11 @@ func (o *indexScanOp) Close() error {
 func (o *indexScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
 func (o *indexScanOp) Children() []Operator { return nil }
 func (o *indexScanOp) Explain() ExplainNode {
-	return o.buildExplain("IndexScan", o.tmpl.explainStr, nil)
+	name := "IndexScan"
+	if o.tmpl.indexOnly {
+		name = "IndexOnlyScan"
+	}
+	return o.buildExplain(name, o.tmpl.explainStr, nil)
 }
 func (o *indexScanOp) Stats() OperatorStats { return o.snapshotStats() }
 func (o *indexScanOp) Rebind(params Params) error {

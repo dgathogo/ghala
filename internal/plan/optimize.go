@@ -479,7 +479,20 @@ type colMeta struct {
 	enumID   int
 }
 
-func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
+type physCtx struct {
+	opts       OptimizeOptions
+	scanNeeded map[*LogicalScan][]bool
+}
+
+func toPhysicalWithNeed(
+	node LogicalNode,
+	opts OptimizeOptions,
+	scanNeeded map[*LogicalScan][]bool,
+) (PhysicalNode, error) {
+	return toPhysical(node, physCtx{opts: opts, scanNeeded: scanNeeded})
+}
+
+func toPhysical(node LogicalNode, pctx physCtx) (PhysicalNode, error) {
 	if node == nil {
 		return nil, nil
 	}
@@ -487,7 +500,7 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 	case *LogicalEmpty:
 		return &PhysicalEmpty{Columns: cloneColumns(n.Columns)}, nil
 	case *LogicalScan:
-		return planTableAccess(n, nil, nil, opts)
+		return planTableAccess(n, nil, nil, pctx)
 	case *LogicalVirtualScan:
 		return &PhysicalVirtualScan{
 			VirtualTable:  n.VirtualTable,
@@ -502,11 +515,11 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 			ProjectedCols: slices.Clone(n.ProjectedCols),
 		}, nil
 	case *LogicalFilter:
-		return planFilterStack(n, nil, opts)
+		return planFilterStack(n, nil, pctx)
 	case *LogicalSort:
-		return planSortStack(n, opts)
+		return planSortStack(n, pctx)
 	case *LogicalProject:
-		in, err := toPhysical(n.Input, opts)
+		in, err := toPhysical(n.Input, pctx)
 		if err != nil {
 			return nil, err
 		}
@@ -520,26 +533,26 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 			Names:   slices.Clone(n.Names),
 		}, nil
 	case *LogicalLimit:
-		return planLimitNode(n, opts)
+		return planLimitNode(n, pctx)
 	case *LogicalJoin:
-		return planJoinNode(n, opts)
+		return planJoinNode(n, pctx)
 	case *LogicalAggregate:
-		return planAggregateNode(n, opts)
+		return planAggregateNode(n, pctx)
 	case *LogicalWindow:
-		return planWindowNode(n, opts)
+		return planWindowNode(n, pctx)
 	case *LogicalSetOp:
-		return planSetOpNode(n, opts)
+		return planSetOpNode(n, pctx)
 	default:
 		return nil, fmt.Errorf("%w: unexpected logical node %T", ErrInvalidPlan, node)
 	}
 }
 
-func planLimitNode(n *LogicalLimit, opts OptimizeOptions) (PhysicalNode, error) {
+func planLimitNode(n *LogicalLimit, pctx physCtx) (PhysicalNode, error) {
 	if n.HasLimit && n.Limit == 0 && n.StartExpr == nil && n.EndExpr == nil {
 		return &PhysicalEmpty{Columns: cloneColumns(n.Schema())}, nil
 	}
 	if sortNode, ok := n.Input.(*LogicalSort); ok {
-		in, err := planSortStack(sortNode, opts)
+		in, err := planSortStack(sortNode, pctx)
 		if err != nil {
 			return nil, err
 		}
@@ -565,7 +578,7 @@ func planLimitNode(n *LogicalLimit, opts OptimizeOptions) (PhysicalNode, error) 
 			EndExpr:   n.EndExpr,
 		}, nil
 	}
-	in, err := toPhysical(n.Input, opts)
+	in, err := toPhysical(n.Input, pctx)
 	if err != nil {
 		return nil, err
 	}
@@ -582,14 +595,14 @@ func planLimitNode(n *LogicalLimit, opts OptimizeOptions) (PhysicalNode, error) 
 	}, nil
 }
 
-func planSortStack(s *LogicalSort, opts OptimizeOptions) (PhysicalNode, error) {
+func planSortStack(s *LogicalSort, pctx physCtx) (PhysicalNode, error) {
 	// Check if input is Filter->Scan or Scan, or Project->(Filter->)Scan.
 	switch in := s.Input.(type) {
 	case *LogicalScan:
-		return planTableAccess(in, nil, s.OrderBy, opts)
+		return planTableAccess(in, nil, s.OrderBy, pctx)
 	case *LogicalFilter:
 		if scan, ok := in.Input.(*LogicalScan); ok {
-			return planTableAccess(scan, in, s.OrderBy, opts)
+			return planTableAccess(scan, in, s.OrderBy, pctx)
 		}
 	case *LogicalProject:
 		// Check if sort keys map cleanly to columns below Project so index/PK scan can eliminate Sort.
@@ -597,14 +610,14 @@ func planSortStack(s *LogicalSort, opts OptimizeOptions) (PhysicalNode, error) {
 		if ok {
 			switch sub := in.Input.(type) {
 			case *LogicalScan:
-				phys, err := planTableAccess(sub, nil, mappedOrder, opts)
+				phys, err := planTableAccess(sub, nil, mappedOrder, pctx)
 				if err != nil {
 					return nil, err
 				}
 				return wrapProjectIfSortEliminated(phys, in, s.OrderBy)
 			case *LogicalFilter:
 				if scan, ok := sub.Input.(*LogicalScan); ok {
-					phys, err := planTableAccess(scan, sub, mappedOrder, opts)
+					phys, err := planTableAccess(scan, sub, mappedOrder, pctx)
 					if err != nil {
 						return nil, err
 					}
@@ -614,7 +627,7 @@ func planSortStack(s *LogicalSort, opts OptimizeOptions) (PhysicalNode, error) {
 		}
 	}
 
-	in, err := toPhysical(s.Input, opts)
+	in, err := toPhysical(s.Input, pctx)
 	if err != nil {
 		return nil, err
 	}
@@ -667,18 +680,18 @@ func mapSortThroughProject(fields []prql.SortField, proj *LogicalProject) ([]prq
 	return out, true
 }
 
-func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, opts OptimizeOptions) (PhysicalNode, error) {
+func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, pctx physCtx) (PhysicalNode, error) {
 	switch in := f.Input.(type) {
 	case *LogicalScan:
-		return planTableAccess(in, f, orderBy, opts)
+		return planTableAccess(in, f, orderBy, pctx)
 	case *LogicalVirtualScan, *LogicalValues:
 		metas := metasFromColumns(in.Schema(), in)
 		conjuncts := splitConjuncts(f.Predicate)
-		_, emptyIdx := buildColumnBounds(conjuncts, metas, opts.Folder)
+		_, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
 		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
 			return &PhysicalEmpty{Columns: cloneColumns(f.Schema())}, nil
 		}
-		physIn, err := toPhysical(in, opts)
+		physIn, err := toPhysical(in, pctx)
 		if err != nil {
 			return nil, err
 		}
@@ -687,7 +700,7 @@ func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, opts OptimizeOp
 			Predicate: f.Predicate,
 		}, nil
 	default:
-		physIn, err := toPhysical(in, opts)
+		physIn, err := toPhysical(in, pctx)
 		if err != nil {
 			return nil, err
 		}
@@ -723,7 +736,7 @@ func planTableAccess(
 	scan *LogicalScan,
 	filter *LogicalFilter,
 	orderBy []prql.SortField,
-	opts OptimizeOptions,
+	pctx physCtx,
 ) (PhysicalNode, error) {
 	tbl := scan.Table
 	metas := metasFromColumns(scan.Columns, scan)
@@ -733,10 +746,12 @@ func planTableAccess(
 		conjuncts = splitConjuncts(filter.Predicate)
 	}
 
-	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, opts.Folder)
+	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
 	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
 		return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
 	}
+
+	upstreamNeed := pctx.scanNeeded[scan]
 
 	// Score candidate access paths:
 	// 1. Clustered table scan (possibly bounded on PK, possibly reversed for Sort).
@@ -855,6 +870,12 @@ func planTableAccess(
 			}
 		}
 		if cand.score > 0 {
+			covering := candIsCovering(
+				tbl, idxDef, scan, upstreamNeed, conjuncts, cand.subsumedConjs, orderBy, cand.sortMatches,
+			)
+			if covering {
+				cand.score += 8
+			}
 			candidates = append(candidates, cand)
 		}
 	}
@@ -1727,4 +1748,306 @@ func isIdentityProject(p *PhysicalProject) bool {
 		}
 	}
 	return true
+}
+
+func candIsCovering(
+	tbl *catalog.TableDef,
+	idx *catalog.IndexDef,
+	scan *LogicalScan,
+	upstreamNeed []bool,
+	conjuncts []prql.Expr,
+	subsumed map[int]bool,
+	orderBy []prql.SortField,
+	sortMatches bool,
+) bool {
+	if len(upstreamNeed) != len(scan.Columns) {
+		return isIndexCovering(tbl, idx, scan.ProjectedCols)
+	}
+	candNeed := slices.Clone(upstreamNeed)
+	for ci, conj := range conjuncts {
+		if !subsumed[ci] {
+			collectExprColRefs(conj, candNeed)
+		}
+	}
+	if len(orderBy) > 0 && !sortMatches {
+		for _, sf := range orderBy {
+			collectExprColRefs(sf.Expr, candNeed)
+		}
+	}
+	candProj := filterProjectedCols(scan.ProjectedCols, candNeed)
+	return isIndexCovering(tbl, idx, candProj)
+}
+
+func filterProjectedCols(origProj []uint16, needed []bool) []uint16 {
+	var out []uint16
+	for i, ord := range origProj {
+		if i >= len(needed) || needed[i] {
+			out = append(out, ord)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func isLosslessIndexKeyType(t prql.Type) bool {
+	switch t {
+	case prql.TypeBool,
+		prql.TypeInt,
+		prql.TypeText,
+		prql.TypeBlob,
+		prql.TypeDate,
+		prql.TypeTime,
+		prql.TypeTimestamp,
+		prql.TypeUUID,
+		prql.TypeEnum:
+		return true
+	default:
+		return false
+	}
+}
+
+func indexKeyColIndex(tbl *catalog.TableDef, k catalog.IndexKeyDef) (int, bool) {
+	if tbl == nil || k.Expr != nil || k.ExprText != "" || len(k.Segments) > 1 {
+		return -1, false
+	}
+	name := k.ColumnName
+	if len(k.Segments) == 1 {
+		name = k.Segments[0]
+	}
+	_, colIdx, ok := tbl.Column(name)
+	return colIdx, ok
+}
+
+func isIndexCovering(tbl *catalog.TableDef, idx *catalog.IndexDef, projCols []uint16) bool {
+	if tbl == nil || idx == nil {
+		return false
+	}
+	for _, ord := range projCols {
+		if ord == RowKeyColumn {
+			continue
+		}
+		if int(ord) >= len(tbl.Columns) {
+			return false
+		}
+		col := tbl.Columns[ord]
+		if tbl.ClusteredPK && len(tbl.PKColumns) == 1 && col.Type == prql.TypeInt &&
+			strings.EqualFold(col.Name, tbl.PKColumns[0]) {
+			continue
+		}
+		covered := false
+		for _, inc := range idx.Include {
+			if strings.EqualFold(inc, col.Name) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		if isLosslessIndexKeyType(col.Type) {
+			for _, k := range idx.Keys {
+				if keyColIdx, ok := indexKeyColIndex(tbl, k); ok && keyColIdx == int(ord) {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+func markCoveringIndexScans(node PhysicalNode) {
+	if node == nil {
+		return
+	}
+	if iscan, ok := node.(*PhysicalIndexScan); ok {
+		iscan.IndexOnly = isIndexCovering(iscan.Table, iscan.Index, iscan.ProjectedCols)
+		return
+	}
+	for _, ch := range node.Children() {
+		markCoveringIndexScans(ch)
+	}
+}
+
+func collectLogicalScanNeeded(root LogicalNode) map[*LogicalScan][]bool {
+	out := make(map[*LogicalScan][]bool)
+	if root == nil {
+		return out
+	}
+	rootCols := len(root.Schema())
+	rootNeed := make([]bool, rootCols)
+	for i := range rootNeed {
+		rootNeed[i] = true
+	}
+	collectLogicalScanNeededRec(root, rootNeed, out)
+	return out
+}
+
+func recordScanNeed(out map[*LogicalScan][]bool, scan *LogicalScan, needed []bool) {
+	existing, ok := out[scan]
+	if !ok {
+		cp := make([]bool, len(scan.Columns))
+		copy(cp, needed)
+		out[scan] = cp
+		return
+	}
+	for i := 0; i < len(existing) && i < len(needed); i++ {
+		if needed[i] {
+			existing[i] = true
+		}
+	}
+}
+
+func collectLogicalScanNeededRec(node LogicalNode, needed []bool, out map[*LogicalScan][]bool) {
+	if node == nil {
+		return
+	}
+	switch n := node.(type) {
+	case *LogicalScan:
+		recordScanNeed(out, n, needed)
+	case *LogicalFilter:
+		if scan, ok := n.Input.(*LogicalScan); ok {
+			recordScanNeed(out, scan, needed)
+			return
+		}
+		childNeed := make([]bool, len(n.Input.Schema()))
+		copy(childNeed, needed)
+		collectExprColRefs(n.Predicate, childNeed)
+		collectLogicalScanNeededRec(n.Input, childNeed, out)
+	case *LogicalSort:
+		switch in := n.Input.(type) {
+		case *LogicalScan:
+			recordScanNeed(out, in, needed)
+			return
+		case *LogicalFilter:
+			if scan, ok := in.Input.(*LogicalScan); ok {
+				recordScanNeed(out, scan, needed)
+				return
+			}
+		}
+		childNeed := make([]bool, len(n.Input.Schema()))
+		copy(childNeed, needed)
+		for _, sf := range n.OrderBy {
+			collectExprColRefs(sf.Expr, childNeed)
+		}
+		collectLogicalScanNeededRec(n.Input, childNeed, out)
+	case *LogicalLimit:
+		collectLogicalScanNeededRec(n.Input, needed, out)
+	case *LogicalProject:
+		childNeed := make([]bool, len(n.Input.Schema()))
+		for i, e := range n.Exprs {
+			if i < len(needed) && needed[i] {
+				collectExprColRefs(e, childNeed)
+			}
+		}
+		collectLogicalScanNeededRec(n.Input, childNeed, out)
+	case *LogicalJoin:
+		lLen := len(n.Left.Schema())
+		rLen := len(n.Right.Schema())
+		leftNeed := make([]bool, lLen)
+		rightNeed := make([]bool, rLen)
+		copy(leftNeed, needed[:min(len(needed), lLen)])
+		if n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+			for i := 0; i < rLen && lLen+i < len(needed); i++ {
+				rightNeed[i] = needed[lLen+i]
+			}
+		}
+		collectExprColRefsSplit(n.On, lLen, leftNeed, rightNeed)
+		collectLogicalScanNeededRec(n.Left, leftNeed, out)
+		collectLogicalScanNeededRec(n.Right, rightNeed, out)
+	case *LogicalAggregate:
+		childNeed := make([]bool, len(n.Child.Schema()))
+		for _, gk := range n.GroupKeys {
+			collectExprColRefs(gk.Value, childNeed)
+		}
+		intermNeed := make([]bool, len(n.GroupKeys)+len(n.Aggs))
+		if len(n.PostExprs) > 0 {
+			for i, e := range n.PostExprs {
+				if i < len(needed) && !needed[i] {
+					continue
+				}
+				collectExprColRefs(e, intermNeed)
+			}
+		} else {
+			for i := range intermNeed {
+				if i >= len(needed) || needed[i] {
+					intermNeed[i] = true
+				}
+			}
+		}
+		for aIdx, agg := range n.Aggs {
+			if !intermNeed[len(n.GroupKeys)+aIdx] || isRowCountAgg(agg) {
+				continue
+			}
+			for _, arg := range agg.Args {
+				collectExprColRefs(arg.Value, childNeed)
+			}
+		}
+		collectLogicalScanNeededRec(n.Child, childNeed, out)
+	case *LogicalWindow:
+		inCols := len(n.Child.Schema())
+		childNeed := make([]bool, inCols)
+		for _, pk := range n.PartitionKeys {
+			collectExprColRefs(pk.Value, childNeed)
+		}
+		for _, sf := range n.OrderBy {
+			collectExprColRefs(sf.Expr, childNeed)
+		}
+		callNeed := make([]bool, len(n.Calls))
+		for i, wout := range n.Outputs {
+			if i < len(needed) && !needed[i] {
+				continue
+			}
+			if wout.InputCol >= 0 && wout.InputCol < inCols {
+				childNeed[wout.InputCol] = true
+			}
+			if wout.CallIdx >= 0 && wout.CallIdx < len(n.Calls) {
+				callNeed[wout.CallIdx] = true
+			}
+			if wout.ScalarExpr != nil {
+				collectExprColRefs(wout.ScalarExpr, childNeed)
+			}
+		}
+		for cIdx, c := range n.Calls {
+			if !callNeed[cIdx] || isRowCountWindowCall(c) {
+				continue
+			}
+			for _, arg := range c.Args {
+				collectExprColRefs(arg.Value, childNeed)
+			}
+		}
+		collectLogicalScanNeededRec(n.Child, childNeed, out)
+	case *LogicalSetOp:
+		numOut := len(n.Columns)
+		outNeed := make([]bool, numOut)
+		if n.Kind == "remove" || n.Kind == "intersect" {
+			for i := range outNeed {
+				outNeed[i] = true
+			}
+		} else {
+			for i := range outNeed {
+				if i < len(needed) && needed[i] {
+					outNeed[i] = true
+				}
+			}
+		}
+		leftNeed := make([]bool, len(n.Left.Schema()))
+		rightNeed := make([]bool, len(n.Right.Schema()))
+		for i := range numOut {
+			if !outNeed[i] {
+				continue
+			}
+			if n.LeftMap[i] >= 0 && n.LeftMap[i] < len(leftNeed) {
+				leftNeed[n.LeftMap[i]] = true
+			}
+			if n.RightMap[i] >= 0 && n.RightMap[i] < len(rightNeed) {
+				rightNeed[n.RightMap[i]] = true
+			}
+		}
+		collectLogicalScanNeededRec(n.Left, leftNeed, out)
+		collectLogicalScanNeededRec(n.Right, rightNeed, out)
+	}
 }
