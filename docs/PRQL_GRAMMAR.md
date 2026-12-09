@@ -14,11 +14,12 @@
   - `:` is strictly for named transform and statement options (`side:left`, `sep:";"`, `header:true`, `tokenizer:words`, `on:{title, body}`).
   - Multi-word constraint keywords use `snake_case` consistently (`primary_key`, `not_null`).
 - **EBNF notation:** `[ ... ]` optional, `{ ... }` zero or more repetitions, `( ... )` grouping, `|` alternative, `'...'` literal token (quoting literal `'['`, `']'`, `'{'`, `'}'`, `'('`, `')'`).
-- **Identifiers & parameters:**
-  - `ident` — unquoted identifier (or non-reserved keyword in identifier position), or backtick-quoted `` `...` `` identifier.
+- **Identifiers, literals & parameters:**
+  - `ident` — unquoted identifier (or non-reserved keyword in identifier position), or backtick-quoted `` `...` `` identifier (`1..128` decoded UTF-8 bytes).
   - `dotted_ident` — `ident { '.' ident }`.
+  - `blob_lit` — hex byte-string literal `x"..."` or `x'...'` containing zero or more pairs of hexadecimal digits `[0-9A-Fa-f]` (even digit count; canonical form `x"<lowercase-hex>"`, lowering to `blob`).
   - `param` — `$` followed by a positive integer (`$1`, `$2`, ...).
-- **Comments & separators:** `#` starts a line comment; `;` and newlines separate top-level statements; an optional leading `prql ...` header is skipped.
+- **Comments, separators & input limits:** `#` starts a line comment; `;` and newlines separate top-level statements; an optional leading `prql ...` header is skipped. Interactive query/script compilation enforces a default `1 MiB` input cap (`MaxQueryBytes`), while streaming dump/restore statement scanning scales its per-statement ceiling with `MaxValueBytes` to accommodate TOASTed literals.
 
 ---
 
@@ -79,10 +80,10 @@ create_view    ::= 'create' [ 'or' 'replace' ] 'view' [ 'if' 'not' 'exists' ]
                    ident '=' '(' pipeline ')' ;   (* 'or replace' and 'if not exists' mutually exclusive *)
 
 create_index   ::= 'create' [ 'unique' ] 'index' [ 'if' 'not' 'exists' ]
-                   ident 'on' dotted_ident '{' index_key { ',' index_key } [ ',' ] '}'
+                   [ ident ] 'on' dotted_ident '{' index_key { ',' index_key } [ ',' ] '}'
                    [ 'include' '{' ident { ',' ident } [ ',' ] '}' ]
                  | 'create' 'text' 'index' [ 'if' 'not' 'exists' ]
-                   ident 'on' dotted_ident '{' ident { ',' ident } [ ',' ] '}'
+                   [ ident ] 'on' dotted_ident '{' ident { ',' ident } [ ',' ] '}'
                    [ 'tokenizer:' ( 'words' | 'trigram' ) ] ;
 index_key      ::= dotted_ident | '(' expr ')' ;
 
@@ -167,4 +168,4 @@ Every persistent schema object stored in `sys_schema` carries canonical DDL text
 | Table-level PK & CHECK | `primary key { ... }`, `check <func_apply_expr>` | `primary_key { ... }`, `check (<expr>)` |
 | Join sides | `inner`, `left`, `right`, `full` | Adds `semi` and `anti` |
 | Legacy admin & dead AST | `flush [target]`, `module`, `import`, `internal`, `into`, `s"..."` | Removed |
-| Added DDL / Admin | Not present in `v0.3` | `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |
+| Added DDL / Admin / Literals | Not present in `v0.3` | `x"..."` hex `blob` literal, `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |
