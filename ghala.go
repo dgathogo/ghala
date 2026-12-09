@@ -2,12 +2,15 @@ package ghala
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"ghala.dev/internal/db"
+	"ghala.dev/internal/driver"
 	"ghala.dev/internal/pager"
 )
 
@@ -15,6 +18,8 @@ import (
 type DB struct {
 	eng    *db.Engine
 	closed atomic.Bool
+	sqlMu  sync.Mutex
+	sqlDB  *sql.DB
 }
 
 // Session tracks persistent `let` bindings and interactive transactions across Execute calls.
@@ -70,6 +75,53 @@ func OpenReaderAt(r io.ReaderAt, size int64, opts ...Option) (*DB, error) {
 		return nil, mapError(err)
 	}
 	return &DB{eng: eng}, nil
+}
+
+// OpenSQL opens a database/sql handle at path (with optional DSN query parameters and Option overrides).
+func OpenSQL(path string, opts ...Option) (*sql.DB, error) {
+	cleanPath, cfg, err := driver.ParseDSN(path)
+	defer func() { clear(cfg.EncryptionKey) }()
+	if err != nil {
+		return nil, mapError(err)
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		prevKey := cfg.EncryptionKey
+		if err := opt.apply(&cfg); err != nil {
+			clear(prevKey)
+			return nil, err
+		}
+		if len(prevKey) > 0 && (len(cfg.EncryptionKey) == 0 || &prevKey[0] != &cfg.EncryptionKey[0]) {
+			clear(prevKey)
+		}
+	}
+	eng, err := db.Open(context.Background(), cleanPath, cfg)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return sql.OpenDB(driver.NewEngineConnector(eng, true)), nil
+}
+
+// SQLDB returns a shared *sql.DB adapter backed by d without transferring ownership of d.
+// The returned *sql.DB is lazily initialized once and closed automatically when d.Close() runs.
+func (d *DB) SQLDB() *sql.DB {
+	if d == nil {
+		return nil
+	}
+	d.sqlMu.Lock()
+	defer d.sqlMu.Unlock()
+	if d.eng == nil || d.closed.Load() {
+		sdb := sql.OpenDB(driver.NewEngineConnector(nil, false))
+		_ = sdb.Close()
+		return sdb
+	}
+	if d.sqlDB != nil {
+		return d.sqlDB
+	}
+	d.sqlDB = sql.OpenDB(driver.NewEngineConnector(d.eng, false))
+	return d.sqlDB
 }
 
 // VerifyFile opens path read-only and performs full-page-accounting structural verification.
@@ -283,6 +335,12 @@ func (d *DB) ReadOnly() bool {
 func (d *DB) Close() error {
 	if d == nil || d.eng == nil {
 		return nil
+	}
+	d.sqlMu.Lock()
+	defer d.sqlMu.Unlock()
+	if d.sqlDB != nil {
+		_ = d.sqlDB.Close()
+		d.sqlDB = nil
 	}
 	err := d.eng.Close()
 	if err == nil {

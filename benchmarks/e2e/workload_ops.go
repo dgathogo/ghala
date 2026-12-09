@@ -49,7 +49,7 @@ func opsWorkload(stations []station) []benchCase {
 		}
 		if openRecPath != "" {
 			_ = os.Remove(openRecPath)
-			_ = os.Remove(openRecPath + ".wal")
+			_ = os.Remove(openRecPath + "-wal")
 			openRecPath = ""
 		}
 	}
@@ -233,7 +233,7 @@ func opsWorkload(stations []station) []benchCase {
 				}
 				recDir = dir
 				seedPath := filepath.Join(dir, "seed.ghala")
-				seedDB, err := ghala.Open(seedPath + "?durability=os-crash")
+				seedDB, err := ghala.OpenSQL(seedPath + "?durability=os-crash")
 				if err != nil {
 					return err
 				}
@@ -264,7 +264,7 @@ func opsWorkload(stations []station) []benchCase {
 					_ = seedDB.Close()
 					return err
 				}
-				recWALBytes, err = os.ReadFile(seedPath + ".wal")
+				recWALBytes, err = os.ReadFile(seedPath + "-wal")
 				if err != nil {
 					_ = holdTx.Rollback()
 					_ = seedDB.Close()
@@ -280,14 +280,14 @@ func opsWorkload(stations []station) []benchCase {
 				if err := os.WriteFile(p, recDBBytes, 0o600); err != nil {
 					return err
 				}
-				if err := os.WriteFile(p+".wal", recWALBytes, 0o600); err != nil {
+				if err := os.WriteFile(p+"-wal", recWALBytes, 0o600); err != nil {
 					return err
 				}
 				openRecPath = p
 				return nil
 			},
 			run: func(ctx context.Context, _ *sql.DB, _ string, i int) error {
-				rdb, err := ghala.Open(openRecPath)
+				rdb, err := ghala.OpenSQL(openRecPath)
 				if err != nil {
 					return err
 				}

@@ -109,8 +109,6 @@ jobs:
 
   e2e-smoke:
     name: Smoke-Test End-to-End Benchmarks
-    # Paused until the v1-core public API and database/sql driver land in v0.15.0.
-    if: false
     runs-on: ubuntu-latest
 
     steps:
@@ -133,4 +131,5 @@ jobs:
           # now rejects, via the differential check against SQLite. -explain also
           # exercises `explain analyze` end to end.
           go build ./...
+          go test -race -count=1 ./...
           go run . -n 1000 -iters 3 -warmup 1 -verify -explain -out -

@@ -173,7 +173,68 @@ create table bench_ddl_pop {
 		return tx.Commit()
 	}
 
-	return []benchCase{
+	var (
+		nativeDir string
+		nativeDB  *ghala.DB
+	)
+
+	ensureNativeRichDB := func(ctx context.Context) error {
+		if nativeDB != nil {
+			return nil
+		}
+		dir, err := os.MkdirTemp("", "ghala-e2e-native-")
+		if err != nil {
+			return err
+		}
+		nativeDir = dir
+		dbPath := filepath.Join(dir, "native.ghala")
+		d, err := ghala.Open(dbPath, ghala.WithDurability(ghala.DurabilityProcessCrash))
+		if err != nil {
+			return err
+		}
+		if _, err := d.Exec(ctx, `
+			create enum StationTier { bronze = 0, silver = 1, gold = 2 }
+			create type GeoPoint = { lat = float, lon = float }
+			create table bench_rich {
+				id = int primary_key,
+				tier = StationTier not_null,
+				loc = GeoPoint not_null,
+				raw = blob not_null,
+				created = timestamp not_null default date.now
+			}
+		`); err != nil {
+			_ = d.Close()
+			return err
+		}
+		tiers := []string{"StationTier.bronze", "StationTier.silver", "StationTier.gold"}
+		blob := []byte("0123456789abcdef0123456789abcdef")
+		if err := d.Update(ctx, func(tx *ghala.WriteTx) error {
+			for i := range 500 {
+				q := fmt.Sprintf(
+					`insert bench_rich [ { id = $1, tier = %s, loc = { lat = $2, lon = $3 }, raw = $4 } ]`,
+					tiers[i%len(tiers)],
+				)
+				if _, err := tx.Exec(
+					ctx,
+					q,
+					i+1,
+					-1.29+float64(i)*0.001,
+					36.82+float64(i)*0.001,
+					blob,
+				); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			_ = d.Close()
+			return err
+		}
+		nativeDB = d
+		return nil
+	}
+
+	cases := []benchCase{
 		{
 			name: "csv_import_bulk", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
@@ -222,11 +283,11 @@ create table bench_ddl_pop {
 		},
 		{
 			name: "scan_struct_composite_enum", kind: kFeature, ghalaOnly: true,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedRichTypes(ctx, db)
+			reset: func(ctx context.Context, _ *sql.DB, _ string) error {
+				return ensureNativeRichDB(ctx)
 			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				rows, err := db.QueryContext(ctx,
+			run: func(ctx context.Context, _ *sql.DB, _ string, _ int) error {
+				rows, err := nativeDB.Query(ctx,
 					`from bench_rich | select { id, tier, loc.lat, loc.lon }`)
 				if err != nil {
 					return err
@@ -234,11 +295,21 @@ create table bench_ddl_pop {
 				defer func() { _ = rows.Close() }()
 				var dst richRowStruct
 				for rows.Next() {
-					if err := ghala.ScanStruct(rows, &dst); err != nil {
+					if err := rows.ScanStruct(&dst); err != nil {
 						return err
 					}
 				}
 				return rows.Err()
+			},
+			cleanup: func() {
+				if nativeDB != nil {
+					_ = nativeDB.Close()
+					nativeDB = nil
+				}
+				if nativeDir != "" {
+					_ = os.RemoveAll(nativeDir)
+					nativeDir = ""
+				}
 			},
 		},
 		{
@@ -281,16 +352,6 @@ create table bench_ddl_pop {
 			},
 		},
 		{
-			name: "ddl_create_fts_populated", kind: kFeature, ghalaOnly: true,
-			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedPopulatedDDL(ctx, db, engine, "idx_ddl_pop_fts")
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				_, err := db.ExecContext(ctx, `create text index idx_ddl_pop_fts on bench_ddl_pop { name, tags }`)
-				return err
-			},
-		},
-		{
 			name: "ddl_alter_table_add_drop", kind: kFeature,
 			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
 				if isSQLiteDialect(engine) {
@@ -321,8 +382,21 @@ create table bench_ddl_pop {
 			name: "telemetry_query_overhead", kind: kFeature, ghalaOnly: true,
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return drainQuery(ctx, db, engine, "",
-					`from information_schema.telemetry | select { metric_name, value }`)
+					`from information_schema.telemetry | select { metric, value }`)
 			},
 		},
 	}
+	if enableFTS {
+		cases = append(cases, benchCase{
+			name: "ddl_create_fts_populated", kind: kFeature, ghalaOnly: true,
+			resetEach: func(ctx context.Context, db *sql.DB, engine string) error {
+				return seedPopulatedDDL(ctx, db, engine, "idx_ddl_pop_fts")
+			},
+			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+				_, err := db.ExecContext(ctx, `create text index idx_ddl_pop_fts on bench_ddl_pop { name, tags }`)
+				return err
+			},
+		})
+	}
+	return cases
 }

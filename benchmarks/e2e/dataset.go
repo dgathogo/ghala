@@ -124,6 +124,9 @@ CREATE TABLE bench_overflow (
 );
 `
 
+// enableFTS gates full-text search schema/workloads until v0.18.0.
+const enableFTS = false
+
 // ghalaSchema is the same schema in PRQL DDL.
 const ghalaSchema = `
 create table stations {
@@ -152,13 +155,13 @@ create index idx_stations_name on stations { name }
 create table station_tags {
   stationuuid = text not_null references stations(stationuuid) on delete cascade,
   tag = text not_null,
-  primary key {stationuuid, tag}
+  primary_key {stationuuid, tag}
 }
 create index idx_station_tags_tag on station_tags { tag }
 create table station_languages {
   stationuuid = text not_null references stations(stationuuid) on delete cascade,
   language = text not_null,
-  primary key {stationuuid, language}
+  primary_key {stationuuid, language}
 }
 create index idx_station_languages_language on station_languages { language }
 create table history {
@@ -195,14 +198,8 @@ create table bench_overflow {
   id = int primary_key,
   payload = text not_null
 }
-create table stations_fts {
-  stationuuid = text primary_key,
-  name = text not_null,
-  tags = text not_null default ''
-}
-create text index idx_stations_fts on stations_fts { name, tags }
 create enum StationTier { bronze = 0, silver = 1, gold = 2 }
-create type GeoPoint { lat = float, lon = float }
+create type GeoPoint = { lat = float, lon = float }
 create table bench_rich {
   id = int primary_key,
   tier = StationTier not_null,
@@ -210,4 +207,13 @@ create table bench_rich {
   raw = blob not_null,
   created = timestamp not_null default date.now
 }
+`
+
+const ghalaFTSSchema = `
+create table stations_fts {
+  stationuuid = text primary_key,
+  name = text not_null,
+  tags = text not_null default ''
+}
+create text index idx_stations_fts on stations_fts { name, tags }
 `

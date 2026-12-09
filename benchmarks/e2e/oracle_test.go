@@ -1,0 +1,353 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"ghala.dev"
+)
+
+func TestDifferentialSQLiteOracle(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	sqlitePath := filepath.Join(dir, "oracle_sqlite.db")
+	ghalaSQLPath := filepath.Join(dir, "oracle_ghala_sql.ghala")
+	ghalaNativePath := filepath.Join(dir, "oracle_ghala_native.ghala")
+
+	sqDB, err := sql.Open("sqlite", sqlitePath+"?_foreign_keys=1&_journal_mode=WAL")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = sqDB.Close() }()
+
+	gSQL, err := ghala.OpenSQL(ghalaSQLPath + "?durability=process-crash")
+	if err != nil {
+		t.Fatalf("ghala.OpenSQL: %v", err)
+	}
+	defer func() { _ = gSQL.Close() }()
+
+	gNative, err := ghala.Open(ghalaNativePath, ghala.WithDurability(ghala.DurabilityProcessCrash))
+	if err != nil {
+		t.Fatalf("ghala.Open: %v", err)
+	}
+	defer func() { _ = gNative.Close() }()
+
+	const sqliteDDL = `
+		CREATE TABLE depts (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE
+		);
+		CREATE TABLE emp (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			dept_id INTEGER NOT NULL REFERENCES depts(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			salary INTEGER NOT NULL CHECK (salary > 0),
+			code TEXT UNIQUE
+		);
+		CREATE TABLE bonuses (
+			emp_id INTEGER PRIMARY KEY,
+			amount INTEGER NOT NULL
+		);
+	`
+	const ghalaDDL = `
+		create table depts {
+			id = int primary_key,
+			name = text not_null unique
+		}
+		create table emp {
+			id = int primary_key autoincrement,
+			dept_id = int not_null references depts(id) on delete cascade,
+			name = text not_null,
+			salary = int not_null check (salary > 0),
+			code = text unique
+		}
+		create table bonuses {
+			emp_id = int primary_key,
+			amount = int not_null
+		}
+	`
+	if _, err := sqDB.ExecContext(ctx, sqliteDDL); err != nil {
+		t.Fatalf("sqlite DDL: %v", err)
+	}
+	if _, err := gSQL.ExecContext(ctx, ghalaDDL); err != nil {
+		t.Fatalf("ghala SQL DDL: %v", err)
+	}
+	if _, err := gNative.Exec(ctx, ghalaDDL); err != nil {
+		t.Fatalf("ghala native DDL: %v", err)
+	}
+
+	execBoth := func(sqStmt, gStmt string, args ...any) {
+		t.Helper()
+		if _, err := sqDB.ExecContext(ctx, sqStmt, args...); err != nil {
+			t.Fatalf("sqlite exec %q: %v", sqStmt, err)
+		}
+		if _, err := gSQL.ExecContext(ctx, gStmt, args...); err != nil {
+			t.Fatalf("ghala SQL exec %q: %v", gStmt, err)
+		}
+		if _, err := gNative.Exec(ctx, gStmt, args...); err != nil {
+			t.Fatalf("ghala native exec %q: %v", gStmt, err)
+		}
+	}
+
+	// Seed departments & employees.
+	execBoth(
+		`INSERT INTO depts (id, name) VALUES (1, 'eng'), (2, 'sales'), (3, 'ops')`,
+		`insert depts [{ id = 1, name = "eng" }, { id = 2, name = "sales" }, { id = 3, name = "ops" }]`,
+	)
+	execBoth(
+		`INSERT INTO emp (dept_id, name, salary, code) VALUES (1, 'alice', 120, 'e1'), (1, 'bob', 100, 'e2'), (2, 'carol', 90, 'e3'), (2, 'dave', 110, 'e4')`,
+		`insert emp [{ dept_id = 1, name = "alice", salary = 120, code = "e1" }, { dept_id = 1, name = "bob", salary = 100, code = "e2" }, { dept_id = 2, name = "carol", salary = 90, code = "e3" }, { dept_id = 2, name = "dave", salary = 110, code = "e4" }]`,
+	)
+	execBoth(
+		`INSERT INTO bonuses (emp_id, amount) VALUES (1, 15), (3, 10)`,
+		`insert bonuses [{ emp_id = 1, amount = 15 }, { emp_id = 3, amount = 10 }]`,
+	)
+
+	// Constraint parity: CHECK, UNIQUE, FK.
+	if _, err := gSQL.ExecContext(ctx, `insert emp [{ dept_id = 1, name = "bad", salary = 0, code = "e9" }]`); !errors.Is(
+		err,
+		ghala.ErrCheckViolation,
+	) {
+		t.Fatalf("CHECK violation SQL err = %v, want ErrCheckViolation", err)
+	}
+	if _, err := gNative.Exec(ctx, `insert emp [{ dept_id = 1, name = "bad", salary = 0, code = "e9" }]`); !errors.Is(
+		err,
+		ghala.ErrCheckViolation,
+	) {
+		t.Fatalf("CHECK violation native err = %v, want ErrCheckViolation", err)
+	}
+	if _, err := gSQL.ExecContext(ctx, `insert emp [{ dept_id = 1, name = "dup", salary = 50, code = "e1" }]`); !errors.Is(
+		err,
+		ghala.ErrUniqueViolation,
+	) {
+		t.Fatalf("UNIQUE violation SQL err = %v, want ErrUniqueViolation", err)
+	}
+	if _, err := gNative.Exec(ctx, `insert emp [{ dept_id = 999, name = "nofk", salary = 50, code = "e8" }]`); !errors.Is(
+		err,
+		ghala.ErrForeignKeyViolation,
+	) {
+		t.Fatalf("FK violation native err = %v, want ErrForeignKeyViolation", err)
+	}
+
+	// ON CONFLICT DO NOTHING and DO UPDATE + RETURNING.
+	execBoth(
+		`INSERT INTO bonuses (emp_id, amount) VALUES (1, 999), (2, 20) ON CONFLICT(emp_id) DO NOTHING`,
+		`insert bonuses [{ emp_id = 1, amount = 999 }, { emp_id = 2, amount = 20 }] on conflict do nothing`,
+	)
+	execBoth(
+		`INSERT INTO bonuses (emp_id, amount) VALUES (1, 25) ON CONFLICT(emp_id) DO UPDATE SET amount = bonuses.amount + excluded.amount`,
+		`insert bonuses [{ emp_id = 1, amount = 25 }] on conflict emp_id do update { amount = bonuses.amount + excluded.amount }`,
+	)
+
+	// RETURNING parity on UPDATE.
+	sqRet, err := canonicalSQLRows(ctx, sqDB, `UPDATE emp SET salary = salary + 10 WHERE dept_id = 2 RETURNING id, salary`)
+	if err != nil {
+		t.Fatalf("sqlite returning: %v", err)
+	}
+	gSQLRet, err := canonicalSQLRows(ctx, gSQL, `from emp | filter dept_id == 2 | update { salary = salary + 10 } | returning { id, salary }`)
+	if err != nil {
+		t.Fatalf("ghala SQL returning: %v", err)
+	}
+	gNatRet, err := canonicalNativeRows(ctx, gNative, `from emp | filter dept_id == 2 | update { salary = salary + 10 } | returning { id, salary }`)
+	if err != nil {
+		t.Fatalf("ghala native returning: %v", err)
+	}
+	if sqRet != gSQLRet || sqRet != gNatRet {
+		t.Fatalf("RETURNING mismatch:\nsqlite: %s\ngSQL:   %s\ngNat:   %s", sqRet, gSQLRet, gNatRet)
+	}
+
+	// Differential read queries: joins, aggregates, windows, set ops.
+	queries := []struct {
+		name  string
+		sq    string
+		prql  string
+		args  []any
+	}{
+		{
+			name: "inner_join_agg",
+			sq:   `SELECT d.name, COUNT(*), SUM(e.salary) FROM depts d JOIN emp e ON d.id = e.dept_id GROUP BY d.name ORDER BY d.name`,
+			prql: `from depts | join emp (depts.id == emp.dept_id) | derive { dname = depts.name } | group { dname } (aggregate { n = count, tot = sum emp.salary }) | sort { dname }`,
+		},
+		{
+			name: "left_join_coalesce",
+			sq:   `SELECT e.name, COALESCE(b.amount, 0) FROM emp e LEFT JOIN bonuses b ON e.id = b.emp_id ORDER BY e.id`,
+			prql: `from emp | join side:left bonuses (emp.id == bonuses.emp_id) | derive { amt = coalesce bonuses.amount 0 } | sort {emp.id} | select { emp.name, amt }`,
+		},
+		{
+			name: "window_rank_and_lag",
+			sq:   `SELECT name, ROW_NUMBER() OVER (PARTITION BY dept_id ORDER BY salary DESC, id ASC), COALESCE(LAG(salary) OVER (ORDER BY id), 0) FROM emp ORDER BY id`,
+			prql: `from emp | sort {-salary, id} | group {dept_id} (derive { rn = row_number }) | sort {id} | derive { prev = coalesce (lag salary) 0 } | select { name, rn, prev }`,
+		},
+		{
+			name: "set_ops_append_remove_intersect",
+			sq:   `SELECT id FROM emp WHERE dept_id = 1 UNION ALL SELECT id FROM emp WHERE salary >= 110`,
+			prql: "let a = (from emp | filter dept_id == 1 | select { id })\nlet b = (from emp | filter salary >= 110 | select { id })\nfrom a | append b",
+		},
+		{
+			name: "set_intersect",
+			sq:   `SELECT id FROM emp WHERE dept_id = 1 INTERSECT SELECT id FROM emp WHERE salary >= 110`,
+			prql: "let a = (from emp | filter dept_id == 1 | select { id })\nlet b = (from emp | filter salary >= 110 | select { id })\nfrom a | intersect b",
+		},
+		{
+			name: "set_remove",
+			sq:   `SELECT id FROM emp WHERE salary >= 100 EXCEPT SELECT id FROM emp WHERE dept_id = 2`,
+			prql: "let a = (from emp | filter salary >= 100 | select { id })\nlet b = (from emp | filter dept_id == 2 | select { id })\nfrom a | remove b",
+		},
+		{
+			name: "parameterized_filter",
+			sq:   `SELECT name, salary FROM emp WHERE dept_id = ? AND salary >= ?`,
+			prql: `from emp | filter dept_id == $1 && salary >= $2 | select { name, salary }`,
+			args: []any{1, 100},
+		},
+	}
+
+	for _, tc := range queries {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := canonicalSQLRows(ctx, sqDB, tc.sq, tc.args...)
+			if err != nil {
+				t.Fatalf("sqlite %s: %v", tc.name, err)
+			}
+			gotSQL, err := canonicalSQLRows(ctx, gSQL, tc.prql, tc.args...)
+			if err != nil {
+				t.Fatalf("ghala SQL %s: %v", tc.name, err)
+			}
+			gotNat, err := canonicalNativeRows(ctx, gNative, tc.prql, tc.args...)
+			if err != nil {
+				t.Fatalf("ghala native %s: %v", tc.name, err)
+			}
+			if want != gotSQL || want != gotNat {
+				t.Fatalf("%s mismatch:\nwant:\n%s\ngSQL:\n%s\ngNat:\n%s", tc.name, want, gotSQL, gotNat)
+			}
+		})
+	}
+
+	// Transactions: savepoint + rollback + MVCC ReadOnly isolation.
+	wtxSQL, err := gSQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx write SQL: %v", err)
+	}
+	if _, err := wtxSQL.ExecContext(ctx, `insert depts [{ id = 10, name = "temp" }]`); err != nil {
+		_ = wtxSQL.Rollback()
+		t.Fatalf("wtxSQL insert: %v", err)
+	}
+	rtxSQL, err := gSQL.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		_ = wtxSQL.Rollback()
+		t.Fatalf("BeginTx ReadOnly SQL: %v", err)
+	}
+	var cnt int64
+	if err := rtxSQL.QueryRowContext(ctx, `from depts | aggregate { n = count }`).Scan(&cnt); err != nil || cnt != 3 {
+		_ = rtxSQL.Rollback()
+		_ = wtxSQL.Rollback()
+		t.Fatalf("ReadOnly snapshot count = (%d, %v), want (3, nil)", cnt, err)
+	}
+	_ = rtxSQL.Commit()
+	_ = wtxSQL.Rollback()
+
+	// FK cascade delete parity.
+	execBoth(
+		`DELETE FROM depts WHERE id = 2`,
+		`from depts | filter id == 2 | delete`,
+	)
+	wantAfterDel, err := canonicalSQLRows(ctx, sqDB, `SELECT id, name FROM emp`)
+	if err != nil {
+		t.Fatalf("sqlite after FK delete: %v", err)
+	}
+	gotAfterDelSQL, err := canonicalSQLRows(ctx, gSQL, `from emp | select { id, name }`)
+	if err != nil {
+		t.Fatalf("ghala SQL after FK delete: %v", err)
+	}
+	gotAfterDelNat, err := canonicalNativeRows(ctx, gNative, `from emp | select { id, name }`)
+	if err != nil {
+		t.Fatalf("ghala native after FK delete: %v", err)
+	}
+	if wantAfterDel != gotAfterDelSQL || wantAfterDel != gotAfterDelNat {
+		t.Fatalf("FK delete mismatch:\nwant: %s\ngSQL: %s\ngNat: %s", wantAfterDel, gotAfterDelSQL, gotAfterDelNat)
+	}
+
+	// Close handles and verify structural integrity with VerifyFile.
+	if err := gSQL.Close(); err != nil {
+		t.Fatalf("gSQL.Close: %v", err)
+	}
+	if err := gNative.Close(); err != nil {
+		t.Fatalf("gNative.Close: %v", err)
+	}
+	if rep, err := ghala.VerifyFile(ctx, ghalaSQLPath); err != nil {
+		t.Fatalf("VerifyFile(ghalaSQLPath): %v (rep=%+v)", err, rep)
+	}
+	if rep, err := ghala.VerifyFile(ctx, ghalaNativePath); err != nil {
+		t.Fatalf("VerifyFile(ghalaNativePath): %v (rep=%+v)", err, rep)
+	}
+}
+
+func canonicalSQLRows(ctx context.Context, db *sql.DB, query string, args ...any) (string, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		return "", err
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	var lines []string
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		for _, v := range vals {
+			fmt.Fprintf(&sb, "%v|", v)
+		}
+		lines = append(lines, sb.String())
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n"), nil
+}
+
+func canonicalNativeRows(ctx context.Context, db *ghala.DB, query string, args ...any) (string, error) {
+	rows, err := db.Query(ctx, query, args...)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	cols := rows.Columns()
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	var lines []string
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		for _, v := range vals {
+			fmt.Fprintf(&sb, "%v|", v)
+		}
+		lines = append(lines, sb.String())
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n"), nil
+}

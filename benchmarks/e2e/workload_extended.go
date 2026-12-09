@@ -68,7 +68,7 @@ func extendedWorkload(stations []station) []benchCase {
 		ftsIndexedGhala = `from stations_fts | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
 
 		distinctCountrySQLite = `SELECT DISTINCT country FROM stations ORDER BY country`
-		distinctCountryGhala  = `from stations | group {country} (take 1) | sort {country} | select { country }`
+		distinctCountryGhala  = `from stations | group {country} (aggregate { n = count }) | sort {country} | select { country }`
 
 		groupHighCardSQLite = `SELECT country, language, COUNT(*), AVG(clickcount) FROM stations GROUP BY country, language ORDER BY country, language LIMIT 100`
 		groupHighCardGhala  = `from stations | group {country, language} (aggregate { n = count, avg_clicks = average clickcount }) | sort {country, language} | take 100`
@@ -104,7 +104,7 @@ func extendedWorkload(stations []station) []benchCase {
 	const fkTmpUUID = "fk-tmp-station-000"
 	var updateCommitIDs engineIDs
 
-	return []benchCase{
+	cases := []benchCase{
 		// --- Tier 1: committed mutations, upserts, bulk, FK, savepoints -----
 		{
 			name: "update_commit", kind: kLookup,
@@ -440,27 +440,6 @@ func extendedWorkload(stations []station) []benchCase {
 
 		// --- Tier 2: Ghala-specific features, JSONB, rich types, overflow -
 		{
-			name: "fts_text_search", kind: kFeature, ghalaOnly: true,
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, "", ftsGhala)
-			},
-			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, "", ftsGhala), nil
-			},
-		},
-		{
-			name: "fts_indexed_search", kind: kFeature, ghalaOnly: true,
-			reset: func(ctx context.Context, db *sql.DB, engine string) error {
-				return seedStationsFTS(ctx, db, stations)
-			},
-			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
-				return drainQuery(ctx, db, engine, "", ftsIndexedGhala)
-			},
-			explain: func(engine string) (string, []any) {
-				return explainQuery(engine, "", ftsIndexedGhala), nil
-			},
-		},
-		{
 			name: "docs_text_small_and_large", kind: kFeature,
 			reset: func(ctx context.Context, db *sql.DB, engine string) error {
 				return seedJSONDocs(ctx, db, engine, "bench_text_docs")
@@ -525,11 +504,11 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 			run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 				return drainQuery(ctx, db, engine, "",
-					`from bench_rich | filter tier == "gold" | select { id, tier, loc.lat, loc.lon, raw }`)
+					`from bench_rich | filter tier == StationTier.gold | select { id, tier, loc.lat, loc.lon, raw }`)
 			},
 			explain: func(engine string) (string, []any) {
 				return explainQuery(engine, "",
-					`from bench_rich | filter tier == "gold" | select { id, tier, loc.lat, loc.lon, raw }`), nil
+					`from bench_rich | filter tier == StationTier.gold | select { id, tier, loc.lat, loc.lon, raw }`), nil
 			},
 		},
 		{
@@ -604,6 +583,32 @@ func extendedWorkload(stations []station) []benchCase {
 			},
 		},
 	}
+	if enableFTS {
+		cases = append(cases,
+			benchCase{
+				name: "fts_text_search", kind: kFeature, ghalaOnly: true,
+				run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+					return drainQuery(ctx, db, engine, "", ftsGhala)
+				},
+				explain: func(engine string) (string, []any) {
+					return explainQuery(engine, "", ftsGhala), nil
+				},
+			},
+			benchCase{
+				name: "fts_indexed_search", kind: kFeature, ghalaOnly: true,
+				reset: func(ctx context.Context, db *sql.DB, engine string) error {
+					return seedStationsFTS(ctx, db, stations)
+				},
+				run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
+					return drainQuery(ctx, db, engine, "", ftsIndexedGhala)
+				},
+				explain: func(engine string) (string, []any) {
+					return explainQuery(engine, "", ftsIndexedGhala), nil
+				},
+			},
+		)
+	}
+	return cases
 }
 
 func queryCase(name string, k kind, sqliteQuery, ghalaQuery string) benchCase {
@@ -896,22 +901,27 @@ func seedRichTypes(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `from bench_rich | delete`); err != nil {
 		return err
 	}
-	tiers := []string{"bronze", "silver", "gold"}
+	tiers := []string{"StationTier.bronze", "StationTier.silver", "StationTier.gold"}
 	blob := []byte("0123456789abcdef0123456789abcdef")
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.PrepareContext(ctx,
-		`insert bench_rich [ { id = $1, tier = $2, loc.lat = $3, loc.lon = $4, raw = $5 } ]`)
-	if err != nil {
-		return err
+	stmts := make([]*sql.Stmt, len(tiers))
+	for tIdx, tier := range tiers {
+		st, err := tx.PrepareContext(ctx, fmt.Sprintf(
+			`insert bench_rich [ { id = $1, tier = %s, loc = { lat = $2, lon = $3 }, raw = $4 } ]`, tier))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = st.Close() }()
+		stmts[tIdx] = st
 	}
-	defer func() { _ = stmt.Close() }()
 	for i := range 500 {
-		if _, err := stmt.ExecContext(
-			ctx, i+1, tiers[i%len(tiers)], -1.29+float64(i)*0.001, 36.82+float64(i)*0.001, blob,
+		st := stmts[i%len(tiers)]
+		if _, err := st.ExecContext(
+			ctx, i+1, -1.29+float64(i)*0.001, 36.82+float64(i)*0.001, blob,
 		); err != nil {
 			return err
 		}

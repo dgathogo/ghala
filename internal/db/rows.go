@@ -2,18 +2,27 @@ package db
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 )
 
-const secondsPerDay = 86_400
+const (
+	secondsPerDay  = 86_400
+	nanosPerSecond = 1_000_000_000
+	nanosPerMinute = 60 * nanosPerSecond
+	nanosPerHour   = 60 * nanosPerMinute
+)
 
 // Rows streams or iterates query result rows.
 type Rows struct {
@@ -165,6 +174,140 @@ func (r *Rows) PRQLColumns() []prql.Column {
 		return nil
 	}
 	return clonePRQLCols(r.prqlCols)
+}
+
+// ColumnTypeInfo returns the type name and nullability of column index.
+func (r *Rows) ColumnTypeInfo(index int) (typeName string, nullable, ok bool) {
+	if r == nil || index < 0 || index >= len(r.colTypes) {
+		return "", false, false
+	}
+	return r.colTypes[index].Type.String(), r.colTypes[index].Nullable, true
+}
+
+// ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
+func (r *Rows) ScanDriverRow(dst []driver.Value) error {
+	if r == nil || !r.hasRow {
+		return fmt.Errorf("%w: no current row", ErrInvalidArgument)
+	}
+	if len(dst) != len(r.rowBuf) {
+		return fmt.Errorf(
+			"%w: ScanDriverRow expected %d destination arguments, got %d",
+			ErrInvalidArgument,
+			len(r.rowBuf),
+			len(dst),
+		)
+	}
+	for i, val := range r.rowBuf {
+		v, err := recordValueToDriverValue(val)
+		if err != nil {
+			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
+		}
+		dst[i] = v
+	}
+	return nil
+}
+
+func recordValueToDriverValue(val record.Value) (driver.Value, error) {
+	if val.IsNull() {
+		return nil, nil
+	}
+	switch val.Type() {
+	case record.TypeBool:
+		return val.Bool(), nil
+	case record.TypeInt:
+		return val.Int64(), nil
+	case record.TypeFloat:
+		return val.Float64(), nil
+	case record.TypeText:
+		return val.Text(), nil
+	case record.TypeBlob:
+		return slices.Clone(val.Bytes()), nil
+	case record.TypeJSON:
+		b, err := jsonb.ToJSON(val.Bytes())
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
+	case record.TypeDate:
+		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC(), nil
+	case record.TypeTime:
+		return formatTimeNanos(val.TimeNanos()), nil
+	case record.TypeTimestamp:
+		sec, nsec := val.Timestamp()
+		return time.Unix(sec, int64(nsec)).UTC(), nil
+	case record.TypeUUID:
+		u := val.UUID()
+		return slices.Clone(u[:]), nil
+	case record.TypeEnum:
+		return int64(val.Enum()), nil
+	case record.TypeStruct:
+		anyVal, err := recordValueToStructJSONAny(val)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(anyVal)
+	default:
+		return nil, nil
+	}
+}
+
+func recordValueToStructJSONAny(val record.Value) (any, error) {
+	if val.IsNull() {
+		return nil, nil
+	}
+	switch val.Type() {
+	case record.TypeBool:
+		return val.Bool(), nil
+	case record.TypeInt:
+		return val.Int64(), nil
+	case record.TypeFloat:
+		return val.Float64(), nil
+	case record.TypeText:
+		return val.Text(), nil
+	case record.TypeBlob:
+		return slices.Clone(val.Bytes()), nil
+	case record.TypeJSON:
+		return jsonb.ToJSONString(val.Bytes())
+	case record.TypeDate:
+		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC().Format(time.DateOnly), nil
+	case record.TypeTime:
+		return formatTimeNanos(val.TimeNanos()), nil
+	case record.TypeTimestamp:
+		sec, nsec := val.Timestamp()
+		return time.Unix(sec, int64(nsec)).UTC().Format(time.RFC3339Nano), nil
+	case record.TypeUUID:
+		u := val.UUID()
+		return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16]), nil
+	case record.TypeEnum:
+		return int64(val.Enum()), nil
+	case record.TypeStruct:
+		fields := val.StructFields()
+		out := make([]any, len(fields))
+		for i, f := range fields {
+			v, err := recordValueToStructJSONAny(f)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	default:
+		return nil, nil
+	}
+}
+
+func formatTimeNanos(nanos int64) string {
+	h := nanos / nanosPerHour
+	rem := nanos % nanosPerHour
+	m := rem / nanosPerMinute
+	rem %= nanosPerMinute
+	s := rem / nanosPerSecond
+	ns := rem % nanosPerSecond
+	if ns == 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	frac := strings.TrimRight(fmt.Sprintf("%09d", ns), "0")
+	return fmt.Sprintf("%02d:%02d:%02d.%s", h, m, s, frac)
 }
 
 // Next advances to the next row, returning false on EOF or error.

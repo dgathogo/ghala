@@ -233,6 +233,9 @@ func applySchema(ctx context.Context, db *sql.DB, engine string) error {
 	schema := sqliteSchema
 	if engine == "ghala" {
 		schema = ghalaSchema
+		if enableFTS {
+			schema += ghalaFTSSchema
+		}
 	}
 	_, err := db.ExecContext(ctx, schema)
 	return err

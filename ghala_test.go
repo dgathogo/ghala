@@ -1294,3 +1294,121 @@ func TestPublicAPISurfaceAndNestedPointers(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestOpenSQLAndDBSQLDB(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "opensql.ghala")
+
+	// OpenSQL with DSN query params + Option overrides.
+	sqlDB, err := ghala.OpenSQL(
+		dbPath+"?durability=os-crash&busy_timeout=1s",
+		ghala.WithCacheSize(2<<20),
+	)
+	if err != nil {
+		t.Fatalf("OpenSQL: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `create table t { id = int primary_key, v = text }`); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `insert t [{ id = $1, v = $2 }]`, 1, "one"); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("insert: %v", err)
+	}
+	var got string
+	if err := sqlDB.QueryRowContext(ctx, `from t | filter id == $1 | select { v }`, 1).Scan(&got); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("select: %v", err)
+	}
+	if got != "one" {
+		_ = sqlDB.Close()
+		t.Fatalf("got = %q, want one", got)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("OpenSQL Close: %v", err)
+	}
+
+	// Reopen via ghala.Open (proves OpenSQL.Close released the exclusive lock & closed the engine).
+	d, err := ghala.Open(dbPath, ghala.WithNoCreate(true))
+	if err != nil {
+		t.Fatalf("ghala.Open after OpenSQL.Close: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	// (*DB).SQLDB() shares d without double-closing on sqlDB.Close() or d.Close().
+	sdb1 := d.SQLDB()
+	sdb2 := d.SQLDB()
+	if sdb1 == nil || sdb1 != sdb2 {
+		t.Fatalf("expected cached non-nil *sql.DB, got %v / %v", sdb1, sdb2)
+	}
+	if _, err := sdb1.ExecContext(ctx, `insert t [{ id = $1, v = $2 }]`, 2, "two"); err != nil {
+		t.Fatalf("SQLDB insert: %v", err)
+	}
+	if err := sdb1.QueryRowContext(ctx, `from t | filter id == 2 | select { v }`).Scan(&got); err != nil ||
+		got != "two" {
+		t.Fatalf("SQLDB select = (%q, %v), want (two, nil)", got, err)
+	}
+	// Closing sdb1 leaves d open.
+	if err := sdb1.Close(); err != nil {
+		t.Fatalf("sdb1.Close: %v", err)
+	}
+	var nativeGot string
+	if err := d.QueryRow(ctx, `from t | filter id == 2 | select { v }`).Scan(&nativeGot); err != nil ||
+		nativeGot != "two" {
+		t.Fatalf("native query after sdb1.Close = (%q, %v)", nativeGot, err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("d.Close: %v", err)
+	}
+
+	// OpenSQL with DSN encryption_key overridden by WithEncryption Option.
+	encPath := filepath.Join(t.TempDir(), "enc_override.ghala")
+	dsnKeyHex := "0000000000000000000000000000000000000000000000000000000000000001"
+	optKey := bytes.Repeat([]byte{0x7e}, 32)
+	encDB, err := ghala.OpenSQL(encPath+"?encryption_key="+dsnKeyHex, ghala.WithEncryption(optKey))
+	if err != nil {
+		t.Fatalf("OpenSQL WithEncryption override: %v", err)
+	}
+	if _, err := encDB.ExecContext(ctx, `create table k { id = int primary_key }`); err != nil {
+		_ = encDB.Close()
+		t.Fatalf("encDB DDL: %v", err)
+	}
+	if err := encDB.Close(); err != nil {
+		t.Fatalf("encDB.Close: %v", err)
+	}
+	// Reopen with optKey confirms optKey won over DSN key.
+	reopenDB, err := ghala.Open(encPath, ghala.WithEncryption(optKey), ghala.WithNoCreate(true))
+	if err != nil {
+		t.Fatalf("reopen encrypted with optKey: %v", err)
+	}
+	_ = reopenDB.Close()
+}
+
+func TestDB_ConcurrentCloseAndSQLDB(t *testing.T) {
+	ctx := t.Context()
+	for range 25 {
+		d, err := ghala.Open(":memory:")
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var (
+			wg  sync.WaitGroup
+			sdb *sql.DB
+		)
+		wg.Go(func() {
+			sdb = d.SQLDB()
+		})
+		wg.Go(func() {
+			if cerr := d.Close(); cerr != nil {
+				t.Errorf("Close: %v", cerr)
+			}
+		})
+		wg.Wait()
+		if sdb != nil {
+			if err := sdb.PingContext(ctx); err == nil {
+				_ = sdb.Close()
+				t.Fatal("SQLDB returned live *sql.DB after concurrent DB.Close()")
+			}
+		}
+	}
+}

@@ -394,7 +394,7 @@ CREATE TABLE churn_dim (bucket INTEGER PRIMARY KEY, label TEXT NOT NULL);
 
 	verified := false
 	if eng == "ghala" {
-		if _, verr := ghala.VerifyFile(dbPath); verr != nil {
+		if _, verr := ghala.VerifyFile(ctx, dbPath); verr != nil {
 			return churnReport{}, fmt.Errorf("post-churn VerifyFile failed: %w", verr)
 		}
 		verified = true

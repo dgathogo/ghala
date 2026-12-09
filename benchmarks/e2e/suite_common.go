@@ -43,7 +43,7 @@ func openEngine(ctx context.Context, engine, path, durability, sqliteSync string
 			return nil, err
 		}
 	case "ghala":
-		db, err = ghala.Open(path + "?durability=" + durability)
+		db, err = ghala.OpenSQL(path + "?durability=" + durability)
 		if err != nil {
 			return nil, err
 		}
@@ -85,7 +85,7 @@ func heapInuseBytes() uint64 {
 }
 
 func readGhalaTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
-	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric_name, value }`)
+	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric, value }`)
 	if err != nil {
 		return nil, err
 	}

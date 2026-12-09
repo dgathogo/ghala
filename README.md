@@ -3,7 +3,7 @@
 [![Go Reference](https://pkg.go.dev/badge/ghala.dev.svg)](https://pkg.go.dev/ghala.dev)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-Ghala is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides an embedded engine through Go’s standard `database/sql/driver` interface, backed by an 8KB slotted-page architecture, Write-Ahead Logging (WAL) for ACID durability, and a Clock-eviction Buffer Pool Manager with Single-Writer Multi-Reader (SWMR) concurrency.
+Ghala is a lightweight, zero-dependency, local-first embedded relational database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with an extended DDL/DML grammar, offering ergonomic linear query pipelines, native nested struct access, and first-class declarative types and enums. It provides both a native Go API (`*ghala.DB`) and a standard `database/sql/driver` interface (`ghala.OpenSQL` / `sql.Open("ghala", dsn)`), backed by an 8 KiB B+Tree page architecture (Format v1), MVCC Write-Ahead Logging (WAL) for ACID durability, and a Clock-eviction Buffer Pool Manager with Single-Writer Multi-Reader (SWMR) concurrency.
 
 > **Status: alpha.** Not yet recommended for production use — APIs and the on-disk format may change.
 
@@ -15,11 +15,11 @@ Ghala is a lightweight, zero-dependency, local-first embedded relational databas
 recommended for production use. The API, the query-language surface, and the
 on-disk format may change between releases without a migration path.
 
-That said, the storage engine, PRQL surface, and `database/sql` driver are
-implemented and exercised by unit, fuzz, and race-enabled tests; CI enforces a
+That said, the storage engine, PRQL surface, native Go API, and `database/sql` driver are
+implemented and exercised by unit, fuzz, differential oracle, and race-enabled tests; CI enforces a
 minimum coverage threshold and replays committed fuzz corpora on every change.
-The on-disk row format (alpha inline/overflow format; resets to v1 at 1.0) and the crash-recovery protocol are specified and
-pinned by tests.
+The on-disk Format v1 layout and crash-recovery guarantees are specified in
+[`docs/FORMAT_V1.md`](docs/FORMAT_V1.md) and pinned by deterministic simulation tests.
 
 ---
 
@@ -47,14 +47,14 @@ pinned by tests.
 ## Key Features
 
 * **Pure Go Execution:** Operates strictly using the standard library with `CGO_ENABLED=0`.
-* **Slotted-Page Architecture:** 8KB fixed-size disk pages with self-contained row offsets, in-place payload compaction with stable RowIDs, and memory-arena-backed catalog metadata.
-* **ACID & Crash-Resilient:** Append-only Write-Ahead Logging (WAL) with CRC32-IEEE checksums, single-writer multi-reader concurrency gate, and two-pass crash recovery (Analysis + Redo).
-* **Buffer Pool Manager:** Disk-backed Clock eviction page frame pool with transaction pin awareness and durable-LSN flush gating.
-* **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to Volcano execution iterators with zero query-shape inversion.
-* **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum { … }`), composite types (`create type { … }`), and tables (`create table { … }`), plus pipelined mutations (`insert`, `update`, `delete`) and CSV bulk-load into a table (`create table … from_csv` / `from_text format:csv`).
-* **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `driver.ScanStruct`.
-* **Native Secondary Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, durable across reopen. Equality and range predicates on an indexed column — and `text.starts_with` on an indexed text column — resolve through the index; a multi-column index serves leading-column probes, composite equality-prefix range scans, and ordered prefix/top-N scans. A full-text (trigram) index over one or more text columns serves `col ~ "needle"` substring search, and `text.search "needle"` searches every text column at once.
-* **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry`.
+* **Format v1 B+Tree Storage:** 8 KiB fixed-size disk pages with dual ping-pong superblocks, CRC32C page checksums, optional AES-256-GCM page encryption, Row Format v1 with `O(1)` column projection and per-column TOAST overflow chains, and clustered Table + secondary/covering (`INCLUDE`) Index B+Trees.
+* **ACID & Crash-Resilient:** MVCC Write-Ahead Logging (`<db>-wal`) with dual ping-pong WAL headers, non-blocking snapshot readers alongside a serialized writer with group commit, and savepoint support.
+* **Buffer Pool Manager:** Fixed-budget Clock eviction page frame pool with transaction pin awareness and durable-LSN flush gating.
+* **PRQL Pipelined Query Engine:** Queries flow linearly (`from` → `filter` → `derive` → `select` → `take`), mapping 1:1 to vectorized Volcano execution operators.
+* **Extended Declarative DDL & DML:** Native declarative syntax for custom enums (`create enum E { … }`), composite types (`create type T = { … }`), tables (`create table T { … }`), and views (`create view V = (…)`), plus pipelined mutations (`insert`, `update`, `delete`, `on conflict`, `| returning`) and CSV bulk-load (`create table … from_csv` / `from_text format:csv`).
+* **Native Struct Scanning:** Seamlessly scan flat or deeply nested composite query results directly into tagged Go structs using `rows.ScanStruct(&dst)` / `ghala.ScanStruct(rows, &dst)`.
+* **Native Secondary & Covering Indexes:** Synchronous B+Tree index maintenance with unique-constraint enforcement, `INCLUDE` covering columns, and expression indexes. Equality and range predicates on indexed columns — and `text.starts_with` on indexed text columns — resolve through the index.
+* **Local Telemetry & Observability:** Zero outbound network calls; introspect live engine performance metrics directly using PRQL queries over `information_schema.telemetry` or `db.Stats()`.
 
 ---
 
@@ -73,20 +73,23 @@ pinned by tests.
 go get ghala.dev
 ```
 
-### Connection String
+### Connection String & Open APIs
 
-The DSN is a filesystem path, or `:memory:` for a transient in-memory database:
+Ghala provides two Go entry points:
+
+- **Native API (`*ghala.DB`):** `ghala.Open(path, opts...)`, `ghala.OpenReaderAt(r, size, opts...)`
+- **`database/sql` API (`*sql.DB`):** `ghala.OpenSQL(dsn, opts...)`, `sql.Open("ghala", dsn)`, or `db.SQLDB()` on an already-open `*ghala.DB`
+
+The path/DSN is a filesystem path, or `:memory:` for an isolated transient in-memory database:
 
 | DSN | Meaning |
 |:---|:---|
 | `./data.ghala` | Open or create a database file (created if absent). |
 | `:memory:` | Transient in-memory database; nothing is persisted. |
 
-Within a single process, multiple `sql.Open` calls for the same absolute path
-share one underlying engine instance.
+Because Ghala enforces single-writer / multi-reader advisory OS locks (`ErrLocked` on conflicting `rw` opens), use `(*ghala.DB).SQLDB()` when sharing one open database instance with `database/sql`.
 
-Options are appended to the DSN as a query string (see
-[Configuration](#configuration)):
+Options can be passed via `ghala.With*` functional options or appended to a `database/sql` DSN as a query string (see [Configuration](#configuration)):
 
 ```
 ./data.ghala?busy_timeout=2s&durability=power-loss
@@ -94,30 +97,38 @@ Options are appended to the DSN as a query string (see
 
 ### Configuration
 
-Open-time options are passed as DSN query parameters. An unknown or malformed
+Open-time options are passed as `ghala.Option` values or DSN query parameters. An unknown or malformed
 option is rejected at open rather than silently ignored.
 
-| Option | Values | Default | Meaning |
+| DSN Option | Values | Default | Equivalent `ghala.Option` |
 |:---|:---|:---|:---|
-| `mode` | `rw`, `ro` | `rw` | Open read-write (`rw`) or read-only (`ro`: takes a shared OS lock, replays any uncheckpointed WAL into an in-memory overlay with zero disk writes, and rejects mutations with `ghala.ErrReadOnly`). |
-| `busy_timeout` | Go duration (`5000ms`, `2s`) or bare milliseconds | `5s` | How long writers or readers wait on the gate or write lock before failing with `ghala.ErrDatabaseBusy`. |
-| `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | How strongly a commit is persisted before it returns. |
-| `buffer_pool_frames` | Positive integer | `1024` | Initial/base buffer-pool capacity in 8 KiB frames (default 8 MiB). |
-| `max_buffer_pool_frames` | Positive integer | `16384` | Maximum transient buffer-pool capacity in 8 KiB frames during large transactions (default 128 MiB). |
-| `staged_row_limit` | Positive integer | `10000000` | Maximum live staged rows held in memory by a single write transaction. |
+| `mode` | `rw`, `ro` | `rw` | `ghala.WithReadOnly(bool)` |
+| `no_create` | `true`, `false` | `false` | `ghala.WithNoCreate(bool)` |
+| `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | `ghala.WithDurability(mode)` |
+| `busy_timeout` | Go duration (`5000ms`, `2s`), bare ms, or `0` | `5s` | `ghala.WithBusyTimeout(d)` |
+| `cache_size` | Non-negative byte size (`33554432`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
+| `work_mem` | Non-negative byte size | `16 MiB` | `ghala.WithWorkMem(bytes)` |
+| `max_wal_size` | Non-negative byte size (`0` = unbounded) | `0` | `ghala.WithMaxWALSize(bytes)` |
+| `max_value_bytes` | Positive `uint32` byte limit | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
+| `auto_checkpoint` | Page threshold (`0` disables) | default threshold | `ghala.WithAutoCheckpoint(pages)` |
+| `disable_auto_checkpoint` | `true`, `false` | `false` | `ghala.WithDisableAutoCheckpoint(bool)` |
+| `plan_cache_size` | Integer (`0`/`-1` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
+| `reserved_bytes` | `uint16` per-page reserve | `0` (`64` encrypted) | `ghala.WithReservedBytes(n)` |
+| `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
 ```go
-// Defaults: fastest, durability deferred to the next checkpoint.
+// Native *ghala.DB (default: process-crash durability).
 db, _ := ghala.Open("./data.ghala")
 
-// Survive power loss at the cost of an fsync per commit.
-db, _ := ghala.Open("./data.ghala?durability=power-loss&busy_timeout=2s")
+// Survive power loss via database/sql.
+sqlDB, _ := ghala.OpenSQL("./data.ghala?durability=power-loss&busy_timeout=2s")
 
-// Read-only handle (shared OS lock, in-memory WAL overlay, zero disk writes).
-ro, _ := ghala.Open("./data.ghala?mode=ro")
+// Read-only handle (shared OS lock, zero disk writes).
+ro, _ := ghala.Open("./data.ghala", ghala.WithReadOnly(true))
 
-// Read-only transaction holding only the shared reader gate (does not block on writerMu).
-tx, _ := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+// Non-blocking MVCC read-only transaction (both native and database/sql).
+rtx, _ := db.BeginRead(ctx)
+sqlTx, _ := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 ```
 
 #### Durability modes
@@ -141,13 +152,13 @@ consistent. This matches SQLite's `synchronous=NORMAL` in WAL mode. Choose
 
 ### Usage Example
 
-Ghala plugs directly into Go’s standard `database/sql` package. `ghala.Open`
-is a thin convenience wrapper around `sql.Open("ghala", dsn)`:
+Use `*ghala.DB` directly for native `ScanStruct`, `ReadTx`/`WriteTx`, and engine operations, or `ghala.OpenSQL` / `db.SQLDB()` for standard `database/sql`:
 
 ```go
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 
@@ -166,8 +177,9 @@ type User struct {
 }
 
 func main() {
-	// Open or create a Ghala database file.
-	// Equivalent to sql.Open("ghala", "./data.ghala").
+	ctx := context.Background()
+
+	// Open or create a Ghala database file (use ghala.OpenSQL for *sql.DB).
 	db, err := ghala.Open("./data.ghala")
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
@@ -175,10 +187,10 @@ func main() {
 	defer db.Close()
 
 	// 1. Create enum, composite type, and table using PRQL extended DDL
-	_, err = db.Exec(`
+	_, err = db.Exec(ctx, `
 		create enum UserRole { admin = 0, member = 1, guest = 2 }
 
-		create type Address {
+		create type Address = {
 			street = text,
 			zip = int
 		}
@@ -195,9 +207,9 @@ func main() {
 	}
 
 	// 2. Insert records using positional parameters
-	_, err = db.Exec(`
+	_, err = db.Exec(ctx, `
 		insert users [
-			{ id = $1, name = "Jane Doe", role = UserRole.admin, location.street = "123 Main St", location.zip = 95110 }
+			{ id = $1, name = "Jane Doe", role = UserRole.admin, location = { street = "123 Main St", zip = 95110 } }
 		]
 	`, 1)
 	if err != nil {
@@ -205,7 +217,7 @@ func main() {
 	}
 
 	// 3. Query fields using a PRQL pipeline with dot notation
-	rows, err := db.Query(`
+	rows, err := db.Query(ctx, `
 		from users
 		filter location.zip == $1
 		select { id, name, location.street, location.zip }
@@ -220,7 +232,7 @@ func main() {
 	for rows.Next() {
 		var u User
 		// Automatically scan into flat or nested structs using ghala tags
-		if err := ghala.ScanStruct(rows, &u); err != nil {
+		if err := rows.ScanStruct(&u); err != nil {
 			log.Fatalf("scan failed: %v", err)
 		}
 		fmt.Printf("User: %d | Name: %s | Street: %s | Zip: %d\n", u.ID, u.Name, u.Location.Street, u.Location.Zip)
@@ -332,33 +344,26 @@ from stations | filter id > 1
 Ghala provides first-class schema introspection views queryable directly with PRQL:
 
 ```prql
-# 1. Inspect table schemas (logical columns remain intact, not prematurely decomposed)
+# 1. Inspect table schemas
 from information_schema.columns
 filter table_name == "users"
-select { column_name, ordinal_position, data_type, type_category, is_nullable }
+select { column_name, ordinal_position, data_type, is_nullable }
 sort { ordinal_position }
 
-# 2. Inspect composite struct definitions and subfields
-from information_schema.attributes
-filter udt_name == "Address"
-select { attribute_name, data_type, ordinal_position, is_nullable }
-sort { ordinal_position }
-
-# 3. Inspect custom enum variants and 0-based index values
-from information_schema.enums
+# 2. Inspect custom enum variants and ordinal values
+from information_schema.enum_values
 filter enum_name == "UserRole"
-select { value_index, value_string }
-sort { value_index }
+select { ordinal, member_name }
+sort { ordinal }
 
-# 4. List all base tables
+# 3. List all base tables
 from information_schema.tables
 filter table_type == "BASE TABLE"
 select { table_name }
 
-# 5. Query live engine performance metrics and memory stats
+# 4. Query live engine performance metrics
 from information_schema.telemetry
-filter metric_type == "gauge"
-select { metric_name, value }
+select { metric, value }
 ```
 
 ### Extended DDL (Schema Definition)
@@ -372,7 +377,7 @@ create enum UserRole {
 }
 
 # Composite / Struct type definition
-create type Address {
+create type Address = {
   street = text,
   city = text,
   zip = int
@@ -400,7 +405,7 @@ create table playlists {
 create table station_tags {
   stationuuid = text not_null,
   tag = text not_null,
-  primary key {stationuuid, tag}
+  primary_key {stationuuid, tag}
 }
 
 # Binary data: a `blob` column stores arbitrary bytes (not UTF-8-validated),
@@ -493,7 +498,7 @@ insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = e
 # Upsert with a guard: the update applies only when the predicate holds over the
 # existing row (with `excluded.<col>` available). A false or NULL guard skips the
 # row without error.
-insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name } where name != excluded.name
+insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name } filter name != excluded.name
 
 # The conflict target may be a primary key or a single-column unique index.
 insert users [ { id = $1, email = "a@x" } ] on conflict email do nothing
@@ -512,9 +517,9 @@ from src | insert dst on conflict do nothing
 # RETURNING: a DML statement may project the affected rows into a result set.
 # Read it with db.Query (Exec executes and discards the rows). The projection
 # may be bare columns or expressions over the affected row.
-insert users [ { id = $1, name = "Alice" } ] returning { id, name }
-from users | filter id == $1 | update { status = "inactive" } returning { id, status }
-from users | filter id == $1 | delete returning { id }
+insert users [ { id = $1, name = "Alice" } ] | returning { id, name }
+from users | filter id == $1 | update { status = "inactive" } | returning { id, status }
+from users | filter id == $1 | delete | returning { id }
 ```
 
 Bulk writes are the fast path: a single multi-row `insert` (or upsert) indexes
@@ -525,11 +530,14 @@ of thousands of rows per second.
 
 ```prql
 checkpoint
-flush indexes
 backup to "snapshot.ghala"
 begin
+begin read only
 commit
 rollback
+savepoint sp1
+rollback to sp1
+release sp1
 ```
 
 `backup to <path>` writes a consistent snapshot: it freezes writers, checkpoints
@@ -558,8 +566,8 @@ Ghala includes zero-dependency, local-only telemetry. No external requests or ba
 
 ```prql
 from information_schema.telemetry
-filter metric_name == "pages_read_total" || metric_name == "goroutines_active"
-select { metric_name, value, metric_type }
+filter metric == "pool_hits_total" || metric == "tx_committed_total"
+select { metric, value }
 ```
 
 ---
@@ -648,88 +656,63 @@ share a group key and a join key, matching `==`.
 
 ### Concurrency
 
-* **Single writer.** All DDL, DML, and administrative mutations are serialized
-  behind a database-level writer mutex (`writerMu`) with configurable `busy_timeout`.
-* **Concurrent readers.** Reads and read-only transactions (`BeginTx` with
-  `TxOptions{ReadOnly: true}`) take the shared database gate (without waiting on
-  `writerMu`) and stream directly from pinned buffer-pool pages.
-* **File locking & read-only opens.** Opening a database read-write takes an
-  exclusive OS-level file lock, while `?mode=ro` takes a shared OS lock so
-  multiple read-only processes can open an uncontended file concurrently with
-  zero disk writes (any uncheckpointed WAL is replayed into an in-memory overlay).
-  Conflicting processes fail with `ErrDatabaseLocked`. Within one process,
-  multiple read-write `sql.Open` calls for the same path share one engine instance,
-  and opening `?mode=ro` on a path already open read-write attaches a read-only
-  session (while opening read-write in the same process on a path already open
-  read-only fails with `ErrDatabaseLocked`).
+* **Single writer.** All DDL and DML mutations are serialized behind the pager write lock with configurable `busy_timeout`.
+* **Concurrent MVCC readers.** Reads and read-only transactions (`db.BeginRead(ctx)` or `sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})`) take non-blocking MVCC snapshots without waiting on writers.
+* **File locking & read-only opens.** Opening a database read-write takes an exclusive OS-level file lock, while `WithReadOnly(true)` / `?mode=ro` takes a shared OS lock so multiple read-only processes can open an uncontended file concurrently with zero disk writes. Conflicting opens fail with `ghala.ErrLocked`.
 
 ### Storage Limits
 
-* **Row size:** a single encoded row must fit in **8100 bytes** inline; a larger
-  row is split across overflow pages (see
-  [`internal/encoding/ROW_FORMAT.md`](internal/encoding/ROW_FORMAT.md) §2.4). An
-  indexed value that overflows is still rejected.
-* **File size:** the page count is a 32-bit value, capping a database file at
-  roughly **32 TiB** (2³² × 8 KiB).
+* **Columns per table:** up to `2,048` columns (`MaxColumns`).
+* **Composite struct size:** up to `65,535` bytes serialized (`MaxStructBytes`).
+* **TOASTed value size:** up to `256 MiB` by default (configurable via `WithMaxValueBytes` / `max_value_bytes`).
+* **Index key size:** up to `1,900` bytes (`MaxIndexKeyBytes`; larger keys fail with `ghala.ErrIndexKeyTooLarge`).
+* **File size:** 32-bit page count at 8 KiB per page, capping a database file at roughly `32 TiB`.
 
 ### Durability
 
-* Durability is provided by the WAL. The per-commit barrier is configurable via
-  the `durability` DSN option (see [Configuration](#configuration)): the default
-  (`process-crash`) defers the barrier to the next checkpoint, while
-  `power-loss` flushes every commit to physical media.
-* In-memory databases (`:memory:`) are transient by definition and are not
-  recovered on restart.
+* Durability is provided by `<db>-wal`. The per-commit barrier is configurable via `WithDurability` / `durability`: the default (`process-crash`) defers the barrier to the next checkpoint, while `power-loss` flushes every commit to physical media.
+* In-memory databases (`:memory:`) are transient by definition and are not recovered on restart.
 
 ---
 
 ## Errors & Sentinel Types
 
-Ghala exports standard sentinel errors for exact `errors.Is()` comparisons (available directly from `ghala`):
+Ghala exports canonical sentinel errors and diagnostic types for `errors.Is()` / `errors.As()` comparisons across both `*ghala.DB` and `database/sql`:
 
-* `ghala.ErrConstraintViolation`: Primary key or unique index constraint collision.
-* `ghala.ErrRowTooLarge`: Binary payload size exceeds the 8100-byte page boundary limit.
-* `ghala.ErrTableNotFound`: Reference to an undefined table.
-* `ghala.ErrColumnNotFound`: Reference to an unknown column or invalid struct field.
-* `ghala.ErrTypeMismatch`: Incompatible data type in an expression, comparison, or assignment.
-* `ghala.ErrUnknownType`: Reference to an undeclared type or enum in a schema definition.
-* `ghala.ErrInvalidEnumLabel`: Assigning or comparing a string label not present in the declared enum.
-* `ghala.ErrTypeInUse`: Attempting to drop an enum or composite type that is still referenced by a table or composite field.
-* `ghala.ErrSchemaMismatch`: Row or file schema does not match the catalog layout.
-* `ghala.ErrCorruptedRow`: Row binary record payload failed validation or structural bounds.
-* `ghala.ErrCorruptedCatalog`: System catalog slotted page corruption detected.
-* `ghala.ErrTxClosed`: Executing operations on a transaction that has already committed or rolled back.
-* `ghala.ErrDatabaseClosed`: Executing operations on a closed database instance.
-* `ghala.ErrDatabaseLocked`: Opening a database file that another process (or a conflicting open mode in the same process) already holds open.
-* `ghala.ErrTransactionActive`: An admin `begin` while a transaction is already open on the session.
-* `ghala.ErrNoTransaction`: An admin `commit` or `rollback` without an open transaction on the session.
-* `ghala.ErrUnsupportedAdminStmt`: An unrecognized admin statement kind.
-* `ghala.ErrDatabaseBusy`: A writer or reader waited longer than `busy_timeout` for the write lock or database gate.
-* `ghala.ErrRowsInvalidated`: A row stream was invalidated by its transaction ending or starting a new statement.
-* `ghala.ErrSavepointNotFound`: Rolling back or releasing an unknown savepoint.
-* `ghala.ErrSavepointExists`: Creating a duplicate savepoint name in the same transaction.
-* `ghala.ErrImportSource`: Invalid or unreadable CSV import source.
-* `ghala.ErrBackupUnsupported`: Online backup is not supported for this database (`:memory:`).
-* `ghala.ErrInvalidBackupPath`: Invalid backup destination path.
-* `ghala.ErrReadOnly`: Write, DDL, or mutating admin statement attempted on a read-only database handle or read-only transaction.
+* `ghala.ErrLocked`: Database file or write gate is locked / busy timeout exceeded.
+* `ghala.ErrReadOnly`: Write, DDL, or mutating statement attempted on a read-only database or read-only transaction.
+* `ghala.ErrClosed`: Operation attempted on a closed database, statement, or session.
+* `ghala.ErrCorrupt`: Database file, WAL, or page structure corruption detected.
+* `ghala.ErrInvalidKey`: Invalid or missing 32-byte encryption key.
+* `ghala.ErrKeyRotationRequired`: Encrypted $2^{32}$ page-write nonce budget exhausted.
+* `ghala.ErrUniqueViolation`: Primary key or unique index constraint collision.
+* `ghala.ErrForeignKeyViolation`: Foreign key constraint violation.
+* `ghala.ErrCheckViolation`: `CHECK` constraint violation.
+* `ghala.ErrNotNullViolation`: `NOT NULL` constraint violation.
+* `ghala.ErrMemoryLimitExceeded`: Query operator `WorkMem` or buffer pool limit exceeded.
+* `ghala.ErrWALSizeLimitExceeded`: Configured `MaxWALSize` backpressure limit exceeded.
+* `ghala.ErrIndexKeyTooLarge`: Encoded index key exceeds the 1,900-byte limit.
+* `ghala.ErrValueTooLarge`: Value exceeds `MaxValueBytes` or `MaxStructBytes`.
+* `ghala.ErrNotFound`: Referenced table, column, index, view, type, key, or file not found.
+* `ghala.ErrAlreadyExists`: Object or file already exists.
+* `ghala.ErrInvalidArgument`: Invalid option, DSN, parameter, type, or argument.
+* `ghala.ErrTxState`: Invalid transaction or savepoint state.
+* `ghala.ErrUnimplemented`: Parsed PRQL feature not implemented by the execution engine.
+* `ghala.ErrNoRows`: `QueryRow` returned no rows (alias of `sql.ErrNoRows`).
+* `*ghala.SyntaxError`, `*ghala.SemanticError`: PRQL lexical/parser (`Line`, `Column`) and semantic diagnostic errors.
 
-For offline or embedded verification, `ghala.VerifyFile(path)` returns a `*ghala.IntegrityReport` validating headers, CRC32 checksums, B+Tree structure, heap/index bijection, overflow chains, foreign keys, and page ownership accounting.
+For offline or embedded verification, `ghala.VerifyFile(ctx, path, opts...)` returns a `ghala.VerifyReport` validating Page 0, freelist, `sys_schema`, B+Tree structure, TOAST chains, and 100% page ownership accounting.
 
 ---
 
 ## Design Documentation
 
-The project roadmap, architecture, and internal specifications live alongside the code:
+The project roadmap, architecture, and specifications live alongside the code:
 
-* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — as-built engine layering,
-  concurrency model, transaction staging, and storage invariants.
-* [`docs/ROADMAP.md`](docs/ROADMAP.md) — high-level milestones and quality gates
-  on the road to `v1.0.0`.
-* [`internal/encoding/ROW_FORMAT.md`](internal/encoding/ROW_FORMAT.md) — the
-  on-disk row binary format: layout, type encodings, and validation rules.
-* [`internal/wal/CRASH_RECOVERY_MATRIX.md`](internal/wal/CRASH_RECOVERY_MATRIX.md) —
-  the crash-recovery matrix across the catalog, WAL, heap pages, and secondary
-  indexes, plus the two-pass (Analysis + Redo) invariants.
+* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — as-built engine layering, concurrency model, and storage invariants.
+* [`docs/FORMAT_V1.md`](docs/FORMAT_V1.md) — on-disk Format v1 page, WAL, row, TOAST, and B+Tree byte layouts.
+* [`docs/PRQL_GRAMMAR.md`](docs/PRQL_GRAMMAR.md) — formal Ghala-PRQL grammar and DDL type limits.
+* [`docs/ROADMAP.md`](docs/ROADMAP.md) — release milestones and quality gates on the road to `v1.0.0`.
 
 ---
 
