@@ -155,7 +155,7 @@ func coerceAndValidateValue(
 ) (record.Value, error) {
 	if val.IsNull() {
 		if !nullable {
-			return record.Value{}, ErrNullConstraint
+			return record.Value{}, ErrNotNullViolation
 		}
 		return record.NullValue(), nil
 	}

@@ -21,18 +21,26 @@ import (
 	"ghala.dev/internal/vfs"
 )
 
+// MaxFKCascadeDepth bounds recursive ON DELETE CASCADE traversal depth.
+const MaxFKCascadeDepth = 32
+
 // Sentinel errors returned by internal/stmt.
 var (
-	ErrInvalidArgument = errors.New("stmt: invalid argument")
-	ErrUnimplemented   = errors.New("stmt: unimplemented statement")
-	ErrUniqueViolation = errors.New("stmt: unique constraint violation")
-	ErrNullConstraint  = record.ErrNullConstraint
-	ErrNotFound        = catalog.ErrNotFound
+	ErrInvalidArgument     = errors.New("stmt: invalid argument")
+	ErrUnimplemented       = errors.New("stmt: unimplemented statement")
+	ErrConstraintViolation = errors.New("stmt: constraint violation")
+	ErrNotNullViolation    = fmt.Errorf("%w: %w", ErrConstraintViolation, record.ErrNullConstraint)
+	ErrCheckViolation      = fmt.Errorf("%w: check constraint failed", ErrConstraintViolation)
+	ErrForeignKeyViolation = fmt.Errorf("%w: foreign key constraint failed", ErrConstraintViolation)
+	ErrUniqueViolation     = fmt.Errorf("%w: %w", ErrConstraintViolation, btree.ErrDuplicateKey)
+	ErrNullConstraint      = record.ErrNullConstraint
+	ErrNotFound            = catalog.ErrNotFound
 )
 
 var stmtSavepointSeq atomic.Uint64
 
 // ExecResult summarizes the row mutation outcome of ExecuteDML.
+// RowsAffected counts primary statement affected rows.
 type ExecResult struct {
 	RowsAffected int64
 	LastInsertID int64
@@ -75,6 +83,8 @@ type execState struct {
 	mem           *exec.MemoryAccount
 	now           time.Time
 	maxValueBytes uint32
+	checkCache    map[string]compiledTableChecks
+	fkCache       map[string][]incomingFK
 }
 
 func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, error) {

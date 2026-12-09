@@ -351,7 +351,7 @@ func insertOneRow(
 			continue
 		}
 		if plainVals[i].IsNull() && !col.Nullable {
-			return fmt.Errorf("%w: column %s.%s", ErrNullConstraint, tbl.Name, col.Name)
+			return fmt.Errorf("%w: column %s.%s", ErrNotNullViolation, tbl.Name, col.Name)
 		}
 	}
 
@@ -369,7 +369,7 @@ func insertOneRow(
 			return fmt.Errorf("%w: clustered PK column not found on %q", ErrNotFound, tbl.Name)
 		}
 		if plainVals[pkIdx].IsNull() {
-			return fmt.Errorf("%w: primary key %s.%s", ErrNullConstraint, tbl.Name, tbl.PKColumns[0])
+			return fmt.Errorf("%w: primary key %s.%s", ErrNotNullViolation, tbl.Name, tbl.PKColumns[0])
 		}
 		rowKey = plainVals[pkIdx].Int64()
 		hasRowKey = true
@@ -380,6 +380,9 @@ func insertOneRow(
 			return err
 		}
 		rowKey = seq
+	}
+	if err := validateTableChecks(st, cat, tbl, tablePRQL, plainVals); err != nil {
+		return err
 	}
 
 	tblBT := btree.Table{Root: tbl.RootPageID, MaxValueBytes: st.maxValueBytes}
@@ -414,6 +417,9 @@ func insertOneRow(
 		if err := idxBT.Insert(st.ctx, st.sctx.RW, kBytes, hasNull, rowKey, incBytes); err != nil {
 			return wrapDuplicateErr(err)
 		}
+	}
+	if err := validateChildForeignKeys(st, cat, tbl, plainVals); err != nil {
+		return err
 	}
 	if st.sctx.FTSHooks != nil {
 		if err := st.sctx.FTSHooks.OnInsert(st.ctx, tbl, rowKey, plainVals); err != nil {
@@ -579,7 +585,7 @@ func handleInsertConflict(
 
 	updatedRK, err := applyRowUpdate(
 		st, cat, tbl, tablePRQL, tblBT, targetRK, oldRowBytes, oldRawVals, newVals,
-		retAssigns, nil, nil, nil, retBuilder, res,
+		retAssigns, nil, nil, nil, retBuilder, false, res,
 	)
 	if err != nil {
 		return false, err
@@ -682,7 +688,7 @@ func executeUpdate(st *execState, s *prql.UpdateStmt) (exec.Operator, ExecResult
 
 		if _, err := applyRowUpdate(
 			st, cat, tbl, tablePRQL, tblBT, tgt.rowKey, oldRowBytes, oldRawVals, newVals,
-			s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, &res,
+			s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, false, &res,
 		); err != nil {
 			return nil, ExecResult{}, err
 		}
@@ -714,11 +720,12 @@ func applyRowUpdate(
 	origins []targetColOrigin,
 	pipelineRow []record.Value,
 	retBuilder *returningBuilder,
+	skipChildFKCheck bool,
 	res *ExecResult,
 ) (int64, error) {
 	for i, col := range tbl.Columns {
 		if newVals[i].IsNull() && !col.Nullable {
-			return 0, fmt.Errorf("%w: column %s.%s", ErrNullConstraint, tbl.Name, col.Name)
+			return 0, fmt.Errorf("%w: column %s.%s", ErrNotNullViolation, tbl.Name, col.Name)
 		}
 	}
 
@@ -729,9 +736,12 @@ func applyRowUpdate(
 			return 0, fmt.Errorf("%w: clustered PK column not found on %q", ErrNotFound, tbl.Name)
 		}
 		if newVals[pkIdx].IsNull() {
-			return 0, fmt.Errorf("%w: primary key %s.%s", ErrNullConstraint, tbl.Name, tbl.PKColumns[0])
+			return 0, fmt.Errorf("%w: primary key %s.%s", ErrNotNullViolation, tbl.Name, tbl.PKColumns[0])
 		}
 		newRowKey = newVals[pkIdx].Int64()
+	}
+	if err := validateTableChecks(st, cat, tbl, tablePRQL, newVals); err != nil {
+		return 0, err
 	}
 	for i, col := range tbl.Columns {
 		if col.AutoIncrement && !newVals[i].IsNull() &&
@@ -783,6 +793,14 @@ func applyRowUpdate(
 		}
 		if err := tblBT.Insert(st.ctx, st.sctx.RW, newRowKey, newRowBytes); err != nil {
 			return 0, wrapDuplicateErr(err)
+		}
+	}
+	if err := validateParentKeyUpdateRestrict(st, cat, tbl, oldRawVals, newVals); err != nil {
+		return 0, err
+	}
+	if !skipChildFKCheck {
+		if err := validateChildForeignKeys(st, cat, tbl, newVals); err != nil {
+			return 0, err
 		}
 	}
 
@@ -876,73 +894,19 @@ func executeDelete(st *execState, s *prql.DeleteStmt) (exec.Operator, ExecResult
 	}
 
 	tblBT := btree.Table{Root: tbl.RootPageID, MaxValueBytes: st.maxValueBytes}
+	fkState := newCascadeDeleteState()
 	var res ExecResult
 	for _, tgt := range targets {
-		oldRowBytes, found, err := tblBT.Get(st.ctx, st.sctx.RW, tgt.rowKey)
+		deleted, err := deleteOneTableRow(
+			st, cat, tbl, tablePRQL, tblBT, tgt.rowKey,
+			s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, 0, fkState,
+		)
 		if err != nil {
 			return nil, ExecResult{}, err
 		}
-		if !found {
-			continue
+		if deleted {
+			res.RowsAffected++
 		}
-		oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), nil)
-		if err != nil {
-			return nil, ExecResult{}, err
-		}
-		oldToasts, err := record.InspectToastPointers(oldRowBytes, tbl.RecordSchema())
-		if err != nil {
-			return nil, ExecResult{}, err
-		}
-
-		if retBuilder != nil {
-			retRow, err := buildReturningRow(
-				st,
-				tbl,
-				oldRawVals,
-				s.Returning,
-				s.Pipeline.Columns,
-				origins,
-				tgt.pipelineRow,
-			)
-			if err != nil {
-				return nil, ExecResult{}, err
-			}
-			if err := retBuilder.addRow(retRow); err != nil {
-				return nil, ExecResult{}, err
-			}
-		}
-
-		if st.sctx.FTSHooks != nil {
-			oldFull, err := detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, st.maxValueBytes)
-			if err != nil {
-				return nil, ExecResult{}, err
-			}
-			if err := st.sctx.FTSHooks.OnDelete(st.ctx, tbl, tgt.rowKey, oldFull); err != nil {
-				return nil, ExecResult{}, err
-			}
-		}
-
-		for i := range tbl.Indexes {
-			idx := &tbl.Indexes[i]
-			kBytes, hasNull, _, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, oldRawVals)
-			if err != nil {
-				return nil, ExecResult{}, err
-			}
-			idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
-			if _, err := idxBT.Delete(st.ctx, st.sctx.RW, kBytes, hasNull, tgt.rowKey); err != nil {
-				return nil, ExecResult{}, err
-			}
-		}
-
-		if _, err := tblBT.Delete(st.ctx, st.sctx.RW, tgt.rowKey); err != nil {
-			return nil, ExecResult{}, err
-		}
-		for _, tc := range oldToasts {
-			if err := record.FreeToast(st.ctx, st.sctx.RW, tc.Pointer); err != nil {
-				return nil, ExecResult{}, err
-			}
-		}
-		res.RowsAffected++
 	}
 
 	if retBuilder != nil {
@@ -954,6 +918,87 @@ func executeDelete(st *execState, s *prql.DeleteStmt) (exec.Operator, ExecResult
 		return op, res, nil
 	}
 	return nil, res, nil
+}
+
+func deleteOneTableRow(
+	st *execState,
+	cat *catalog.Catalog,
+	tbl *catalog.TableDef,
+	tablePRQL []prql.Column,
+	tblBT btree.Table,
+	rowKey int64,
+	returningAssigns []prql.Assignment,
+	pipeCols []prql.Column,
+	origins []targetColOrigin,
+	pipelineRow []record.Value,
+	retBuilder *returningBuilder,
+	depth int,
+	fkState *cascadeDeleteState,
+) (bool, error) {
+	oldRowBytes, found, err := tblBT.Get(st.ctx, st.sctx.RW, rowKey)
+	if err != nil || !found {
+		return false, err
+	}
+	fkState.markVisited(tbl.Name, rowKey)
+
+	oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), nil)
+	if err != nil {
+		return false, err
+	}
+	oldToasts, err := record.InspectToastPointers(oldRowBytes, tbl.RecordSchema())
+	if err != nil {
+		return false, err
+	}
+
+	if retBuilder != nil {
+		retRow, err := buildReturningRow(st, tbl, oldRawVals, returningAssigns, pipeCols, origins, pipelineRow)
+		if err != nil {
+			return false, err
+		}
+		if err := retBuilder.addRow(retRow); err != nil {
+			return false, err
+		}
+	}
+
+	refVals, err := detoastIncomingRefCols(st, cat, tbl, oldRawVals)
+	if err != nil {
+		return false, err
+	}
+
+	if st.sctx.FTSHooks != nil {
+		oldFull, err := detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, st.maxValueBytes)
+		if err != nil {
+			return false, err
+		}
+		if err := st.sctx.FTSHooks.OnDelete(st.ctx, tbl, rowKey, oldFull); err != nil {
+			return false, err
+		}
+	}
+
+	for i := range tbl.Indexes {
+		idx := &tbl.Indexes[i]
+		kBytes, hasNull, _, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, oldRawVals)
+		if err != nil {
+			return false, err
+		}
+		idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
+		if _, err := idxBT.Delete(st.ctx, st.sctx.RW, kBytes, hasNull, rowKey); err != nil {
+			return false, err
+		}
+	}
+
+	if _, err := tblBT.Delete(st.ctx, st.sctx.RW, rowKey); err != nil {
+		return false, err
+	}
+	for _, tc := range oldToasts {
+		if err := record.FreeToast(st.ctx, st.sctx.RW, tc.Pointer); err != nil {
+			return false, err
+		}
+	}
+	if err := handleParentDeleteFKs(st, cat, tbl, refVals, depth, fkState); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func buildReturningRow(
@@ -1294,7 +1339,11 @@ func resolveRowKeyFromPipelineRow(
 		if err != nil {
 			return 0, false, err
 		}
-		rk, _, ok, err := (btree.Index{Root: idx.RootPageID, Unique: true}).LookupUnique(st.ctx, st.sctx.RW, kBytes)
+		rk, _, ok, err := (btree.Index{
+			Root:          idx.RootPageID,
+			Unique:        true,
+			MaxValueBytes: st.maxValueBytes,
+		}).LookupUnique(st.ctx, st.sctx.RW, kBytes)
 		if err != nil {
 			return 0, false, err
 		}
