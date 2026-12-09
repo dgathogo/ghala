@@ -129,6 +129,12 @@ linters:
           allow:
             - $gostd
             - ghala.dev/internal/vfs
+        page-stdlib-only:
+          list-mode: strict
+          files:
+            - "**/internal/page/**"
+          allow:
+            - $gostd
         json-v2-only:
           list-mode: lax
           files:

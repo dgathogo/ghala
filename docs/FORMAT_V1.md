@@ -83,3 +83,117 @@ The limits below are fixed by Format v1's binary widths, page geometry, and cryp
 | **B+Tree index key** | `MaxIndexKeyBytes` | **`1,900 B`** | Guarantees interior B+Tree node fanout `>= 4` with inline separator keys at `MinUsableSize = 7,936 B` |
 | **AES-256-GCM key budget** | Max encrypted page writes per salt pair | **`2^32` writes (~32 TiB written)** | NIST SP 800-38D 96-bit random nonce bound per `(KDFSalt, DBSalt)`; rotated automatically by `VACUUM` |
 | **Cross-process locking** | Concurrent OS processes on `<db>` | **`1 rw` OR `N ro` processes** | Whole-file advisory locks on `<db>` (no `-shm` lock-free cross-process reader sidecar) |
+
+---
+
+## 7. Storage Binary Byte-Offset Tables
+
+All multi-byte integer fields in the storage layouts below are **little-endian**. Checksums use Castagnoli `CRC32C`.
+
+### 7.1 Page 0 Superblock Layout (`PageID == 0`, `8,192` bytes)
+
+Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`) from two 4 KiB-isolated 512-byte ping-pong mutable slots. Unused padding regions (`128..511`, `1024..4095`, `4608..8191`) are zeroed on full page writes and ignored on read so sector tears or bit-rot in unused padding never invalidate an intact prefix and slot.
+
+| Page 0 Byte Range | Size | Purpose |
+| :--- | :---: | :--- |
+| `0 .. 127` | 128 B | **Immutable Unencrypted Prefix** (sealed once at DB creation, preserved verbatim on open) |
+| `128 .. 511` | 384 B | Unused padding (`0x00` on write, ignored on read; isolates `0..511` in 512 B sector 0) |
+| `512 .. 1023` | 512 B | **Mutable Superblock Slot 0** (first 4 KiB page `[0..4095]`, 512 B sector 1; holds odd `MetaSeq`: `1, 3, 5, ...`) |
+| `1024 .. 4095` | 3072 B | Unused padding (`0x00` on write, ignored on read) |
+| `4096 .. 4607` | 512 B | **Mutable Superblock Slot 1** (second 4 KiB page `[4096..8191]`, 512 B sector 8; holds even `MetaSeq`: `2, 4, 6, ...`) |
+| `4608 .. 8191` | 3584 B | Unused padding (`0x00` on write, ignored on read) |
+
+#### A. Immutable Unencrypted Prefix (`0 .. 127`)
+
+| Offset | Size | Field | Spec / Validation |
+| :---: | :---: | :--- | :--- |
+| `0..7` | 8 B | `Magic` | `"GHALA01\x00"` |
+| `8..9` | 2 B | `FormatMajor` | `uint16 = 1` |
+| `10..11` | 2 B | `PageSize` | `uint16 = 8192` |
+| `12..13` | 2 B | `ReservedBytesPerPage` | `uint16`: `0` if plaintext; `28..256` if encrypted |
+| `14..15` | 2 B | `HeaderFlags` | `uint16`: bit `0` = `HeaderFlagEncrypted (1 << 0)` |
+| `16..19` | 4 B | `ReadCompatFlags` | `uint32`: bit `0` = `ReadCompatEncrypted (1 << 0)` |
+| `20..23` | 4 B | `WriteCompatFlags` | `uint32`: `0` in initial Format v1 |
+| `24..31` | 8 B | `DBSalt` | `uint64 != 0` |
+| `32..63` | 32 B | `KDFSalt` | `[32]byte` (must be all `0x00` if plaintext) |
+| `64..107` | 44 B | `KeyVerifier` | Plaintext: `[44]byte{0}`. Encrypted: `[Ciphertext:16B][Tag:16B][Nonce:12B]` sealing `"GHALA01-VERIFIER"` under `verifierKey` with `AAD = Page0[0:64]` |
+| `108..123` | 16 B | `ReservedImmutable` | `[16]byte` (`0x00` on creation; preserved verbatim on open) |
+| `124..127` | 4 B | `PrefixCRC32C` | `uint32 = CRC32C(Page0[0:124])` |
+
+#### B. Mutable Superblock Slots (`Slot 0` at `512..1023`, `Slot 1` at `4096..4607`, 512 B each)
+
+| Slot Offset | Size | Field | Spec / Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `SlotCRC32C` | `CRC32C(byte(slotIdx) \|\| RawPrefix[0:128] \|\| slotPlaintext[4:484])` |
+| `4..11` | 8 B | `MetaSeq` | `1 <= MetaSeq < math.MaxUint64`; must satisfy `int((MetaSeq - 1) % 2) == slotIdx` |
+| `12..19` | 8 B | `CheckpointLSN` | `CheckpointLSN < math.MaxUint64` (`0` at DB creation) |
+| `20..27` | 8 B | `WALGeneration` | `1 <= WALGeneration < math.MaxUint64` (`1` at DB creation) |
+| `28..31` | 4 B | `TotalPages` | `uint32` (`1 <= TotalPages <= MaxTotalPages`) |
+| `32..35` | 4 B | `SchemaRootPageID` | `uint32` (`0` or `1 <= id < TotalPages`) |
+| `36..43` | 8 B | `SchemaEpoch` | `uint64` (`< math.MaxUint64`) |
+| `44..47` | 4 B | `FreeListHead` | `uint32` (`0` or `1 <= id < TotalPages`) |
+| `48..51` | 4 B | `FreeListTotalPages` | `uint32`: `(FreeListHead == 0) == (FreeListTotalPages == 0)` and `FreeListTotalPages < TotalPages` |
+| `52..59` | 8 B | `EncryptedPageWrites` | `uint64`: `0` when plaintext; `1 <= val <= 2^32` when encrypted |
+| `60..483` | 424 B | `ReservedMutable` | `[424]byte` (`0x00` on write; covered by `SlotCRC32C` on read) |
+| `484..511` | 28 B | `SlotAEADTail` | Plaintext: `[28]byte{0}`. Encrypted: `[Tag:16B][Nonce:12B]` sealing `slot[0:484]` under `pageKey` with `AAD = "GHALA01-SB-SLOT" \|\| byte(slotIdx) \|\| RawPrefix[0:128]` |
+
+### 7.2 Universal 32-Byte Page Envelope (`1 <= PageID <= 0xFFFFFFFE`)
+
+| Offset | Size | Field | Description |
+| :---: | :---: | :--- | :--- |
+| `0` | 1 B | `Kind` | `1=TableLeaf`, `2=TableInterior`, `3=IndexLeaf`, `4=IndexInterior`, `5=Overflow`, `6=FreeListTrunk`, `7=FTSSegment`, `8=FTSManifest` |
+| `1` | 1 B | `Flags` | `uint8` kind-specific flags |
+| `2..3` | 2 B | `Reserved` | `uint16` (`0`; non-zero rejected on read and seal) |
+| `4..7` | 4 B | `CRC32C` | `CRC32C(LE32(uint32(PageID)) \|\| LE64(DBSalt) \|\| buf[0:4] \|\| buf[8:UsableSize])` |
+| `8..15` | 8 B | `PageLSN` | `uint64` WAL LSN that produced this page image |
+| `16..31` | 16 B | `TypeHeader` | `[16]byte` kind-owned header |
+| `32..UsableSize-1` | `UsableSize-32` | `Payload` | `7,904 .. 8,160` bytes |
+| `UsableSize..8191` | `ReservedBytesPerPage` | `ReservedTail` | Plaintext: `0` B. Encrypted: `[Tag:16B][Nonce:12B]` at `[UsableSize .. UsableSize+28]`, followed by `ReservedBytesPerPage-28` zero-padded bytes |
+
+### 7.3 FreeList Trunk Page Layout (`KindFreeListTrunk = 6`)
+
+| Offset | Size | Field | Description |
+| :---: | :---: | :--- | :--- |
+| `0` | 1 B | `Kind` | `6` (`KindFreeListTrunk`) |
+| `1` | 1 B | `Flags` | `0` (non-zero rejected) |
+| `2..3` | 2 B | `Reserved` | `0` (non-zero rejected) |
+| `16..19` | 4 B | `NextTrunkPageID` | `TypeHeader[0..3]`: `0` if tail trunk, else `1 <= id <= 0xFFFFFFFE` (`0xFFFFFFFF` rejected) |
+| `20..23` | 4 B | `EntryCount` | `TypeHeader[4..7]`: `uint32 <= (UsableSize - 32) / 4` |
+| `24..31` | 8 B | `Reserved` | `TypeHeader[8..15]`: `[8]byte{0}` (non-zero rejected) |
+| `32..32+4*EntryCount-1` | `4*EntryCount` B | `Entries` | `EntryCount` little-endian `uint32` free leaf `PageID`s (`1 <= id <= 0xFFFFFFFE`) |
+
+### 7.4 Dual-Slot Ping-Pong WAL Header (`8,192` bytes)
+
+- **WAL Header Slot 0:** bytes `0 .. 47` (`48..4095` zero-padded; holds odd `WALGeneration`: `1, 3, 5, ...`).
+- **WAL Header Slot 1:** bytes `4096 .. 4143` (`4144..8191` zero-padded; holds even `WALGeneration`: `2, 4, 6, ...`).
+
+| Slot Offset | Size | Field | Spec / Validation |
+| :---: | :---: | :--- | :--- |
+| `0..7` | 8 B | `Magic` | `"GHALAWAL"` |
+| `8..9` | 2 B | `WALFormatVersion` | `uint16 = 1` |
+| `10..11` | 2 B | `PageSize` | `uint16 = 8192` |
+| `12..15` | 4 B | `Flags` | `uint32`: bit `0` = `WALFlagEncrypted (1 << 0)` |
+| `16..23` | 8 B | `DBSalt` | `uint64 != 0` |
+| `24..31` | 8 B | `WALGeneration` | `1 <= WALGeneration < math.MaxUint64`; must satisfy `int((WALGeneration - 1) % 2) == slotIdx` |
+| `32..39` | 8 B | `BaseCheckpointLSN` | `BaseCheckpointLSN < math.MaxUint64` (`firstFrameLSN = BaseCheckpointLSN + 1`) |
+| `40..43` | 4 B | `Reserved` | `uint32 = 0` |
+| `44..47` | 4 B | `HeaderCRC32C` | `CRC32C(byte(slotIdx) \|\| slot[0:44])` |
+
+### 7.5 48-Byte WAL Frame Header (`offset >= 8192`)
+
+- `Page` (`FrameType = 1`) is `48 + 8192 = 8,240` bytes (`0 <= PageID <= 0xFFFFFFFE`).
+- Control frames (`Commit = 2`, `RollbackTo = 3`, `Abort = 4`) are `48` bytes (`PayloadSize = 0`, `PageID = 0xFFFFFFFF`).
+
+| Offset | Size | Field | Spec / Validation |
+| :---: | :---: | :--- | :--- |
+| `0` | 1 B | `FrameType` | `1=Page`, `2=Commit`, `3=RollbackTo`, `4=Abort` |
+| `1` | 1 B | `FrameFlags` | `uint8 = 0` (non-zero invalid) |
+| `2..3` | 2 B | `Reserved` | `uint16 = 0` (non-zero invalid) |
+| `4..7` | 4 B | `PageID` | `0..0xFFFFFFFE` iff `Page`; `0xFFFFFFFF` iff control frame |
+| `8..15` | 8 B | `LSN` | `uint64 < math.MaxUint64` |
+| `16..23` | 8 B | `TxID` | `1 <= TxID < math.MaxUint64` |
+| `24..31` | 8 B | `Aux64` | `RollbackTo`: `RollbackTargetLSN < LSN`. `Commit`: `EncryptedPageWrites` (`0` if plaintext; `<= 2^32` if encrypted). `0` on `Page` / `Abort` |
+| `32..35` | 4 B | `DBTotalPages` | `uint32 >= 1` on `Commit` (authoritative post-tx `TotalPages`); `0` otherwise |
+| `36..39` | 4 B | `TxDigest` | `uint32` on `Commit` (`0` otherwise): `CRC32C` over `(LE64(uint64(walOffset)) \|\| LE32(HeaderCRC32C) \|\| LE32(PayloadCRC32C))` across every non-unwound `Page` frame of `TxID` in ascending `walOffset` order |
+| `40..43` | 4 B | `PayloadCRC32C` | `Page`: `CRC32C(LE64(DBSalt) \|\| LE64(WALGeneration) \|\| onDiskPage[0:8192])`; control frames: `0` |
+| `44..47` | 4 B | `HeaderCRC32C` | `CRC32C(LE64(DBSalt) \|\| LE64(WALGeneration) \|\| frameHdr[0:44])` |
