@@ -21,41 +21,55 @@ import (
 
 // Pager coordinates Format v1 database and WAL I/O, SWMR snapshots, and the Clock buffer pool.
 type Pager struct {
-	fs               vfs.FS
-	dbFile           vfs.File
-	walFile          vfs.File
-	sb               *page.Superblock
-	cipher           *page.Cipher
-	encryptionKey    []byte
-	pool             *bufferPool
-	walIndex         *WALIndex
-	usableSize       int
-	reservedBytes    uint16
-	readOnly         bool
-	durability       DurabilityMode
-	walGen           uint64
-	nowFn            func() time.Time
-	writeSem         chan struct{}
-	stateMu          sync.RWMutex
-	closed           bool
-	brokenErr        error
-	activeWriteTx    *WriteTx
-	readerHead       *ReadTx
-	readerTail       *ReadTx
-	nextTxID         uint64
-	nextLSN          uint64
-	walWriteOffset   int64
-	availCount       uint32
-	pendingCount     uint32
-	pendingFree      []pendingFreeBatch
-	pendingSet       map[page.ID]uint64
-	freeBitmap       freeBitmap
-	freeBitmapLoaded bool
+	fs                  vfs.FS
+	dbFile              vfs.File
+	walFile             vfs.File
+	sb                  *page.Superblock
+	cipher              *page.Cipher
+	encryptionKey       []byte
+	pool                *bufferPool
+	walIndex            *WALIndex
+	usableSize          int
+	reservedBytes       uint16
+	readOnly            bool
+	durability          DurabilityMode
+	walGen              uint64
+	nowFn               func() time.Time
+	autoCkptPages       uint32
+	disableAutoCkpt     bool
+	maxWALSizeBytes     int64
+	resetThresholdBytes int64
+	ckptSem             chan struct{}
+	writeSem            chan struct{}
+	stateMu             sync.RWMutex
+	closing             bool
+	closed              bool
+	brokenErr           error
+	diskMeta            page.SuperblockMeta
+	activeWriteTx       *WriteTx
+	readerHead          *ReadTx
+	readerTail          *ReadTx
+	readersZeroCh       chan struct{}
+	nextTxID            uint64
+	nextLSN             uint64
+	walWriteOffset      int64
+	availCount          uint32
+	pendingCount        uint32
+	pendingFree         []pendingFreeBatch
+	pendingSet          map[page.ID]uint64
+	freeBitmap          freeBitmap
+	freeBitmapLoaded    bool
 
-	activeReaders      atomic.Int64
-	walSizeBytes       atomic.Int64
-	inPlaceSlotReuses  atomic.Uint64
-	walFramesCommitted atomic.Uint64
+	autoCkptWakeCh chan struct{}
+	bgCtx          context.Context
+	bgCancel       context.CancelFunc
+	bgDone         chan struct{}
+
+	activeReaders        atomic.Int64
+	walSizeBytes         atomic.Int64
+	inPlaceSlotReuses    atomic.Uint64
+	walFramesCommitted   atomic.Uint64
+	checkpointsCompleted atomic.Uint64
 }
 
 func validateOpenOptions(dbPath string, opts Options) error {
@@ -404,27 +418,40 @@ func newPagerInstance(
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	autoCkptPages := opts.AutoCheckpointPages
+	if autoCkptPages == 0 {
+		autoCkptPages = DefaultAutoCheckpointPages
+	}
+	resetThresholdBytes := int64(WALHeaderSize) +
+		int64(autoCkptPages)*int64(WALFrameHeaderSize+page.PageSize)
+
 	_, latestMeta := rec.walIndex.LatestSnapshot()
 	p := &Pager{
-		fs:             fsys,
-		dbFile:         dbFile,
-		walFile:        walFile,
-		sb:             sb,
-		cipher:         cipher,
-		encryptionKey:  bytes.Clone(opts.EncryptionKey),
-		walIndex:       rec.walIndex,
-		usableSize:     sb.UsableSize(),
-		reservedBytes:  sb.ReservedBytesPerPage,
-		readOnly:       readOnly,
-		durability:     opts.Durability,
-		walGen:         sb.Meta.WALGeneration,
-		nowFn:          nowFn,
-		writeSem:       make(chan struct{}, 1),
-		nextTxID:       rec.nextTxID,
-		nextLSN:        rec.nextLSN,
-		walWriteOffset: rec.walWriteOffset,
-		availCount:     latestMeta.FreeListTotalPages,
-		pendingSet:     make(map[page.ID]uint64),
+		fs:                  fsys,
+		dbFile:              dbFile,
+		walFile:             walFile,
+		sb:                  sb,
+		cipher:              cipher,
+		encryptionKey:       bytes.Clone(opts.EncryptionKey),
+		walIndex:            rec.walIndex,
+		usableSize:          sb.UsableSize(),
+		reservedBytes:       sb.ReservedBytesPerPage,
+		readOnly:            readOnly,
+		durability:          opts.Durability,
+		walGen:              sb.Meta.WALGeneration,
+		nowFn:               nowFn,
+		autoCkptPages:       autoCkptPages,
+		disableAutoCkpt:     readOnly || opts.DisableAutoCheckpoint,
+		maxWALSizeBytes:     opts.MaxWALSizeBytes,
+		resetThresholdBytes: resetThresholdBytes,
+		ckptSem:             make(chan struct{}, 1),
+		writeSem:            make(chan struct{}, 1),
+		diskMeta:            sb.Meta,
+		nextTxID:            rec.nextTxID,
+		nextLSN:             rec.nextLSN,
+		walWriteOffset:      rec.walWriteOffset,
+		availCount:          latestMeta.FreeListTotalPages,
+		pendingSet:          make(map[page.ID]uint64),
 	}
 	p.walSizeBytes.Store(rec.walSizeBytes)
 
@@ -439,6 +466,14 @@ func newPagerInstance(
 		return nil, err
 	}
 	p.pool = pool
+
+	if !p.disableAutoCkpt {
+		p.autoCkptWakeCh = make(chan struct{}, 1)
+		p.bgCtx, p.bgCancel = context.WithCancel(context.Background())
+		p.bgDone = make(chan struct{})
+		go p.autoCheckpointLoop()
+		p.maybeWakeAutoCheckpoint()
+	}
 	return p, nil
 }
 
@@ -590,7 +625,7 @@ func (p *Pager) Stats() Stats {
 		PinnedFrames:         p.pool.pinnedFrames.Load(),
 		OldestReaderLSN:      oldestLSN,
 		OldestReaderAge:      oldestAge,
-		CheckpointsCompleted: 0,
+		CheckpointsCompleted: p.checkpointsCompleted.Load(),
 		FreePagesAvailable:   availCount,
 		FreePagesPending:     pendingCount,
 	}
@@ -600,7 +635,7 @@ func (p *Pager) Stats() Stats {
 func (p *Pager) BeginRead() (*ReadTx, error) {
 	startedAt := p.nowFn()
 	p.stateMu.Lock()
-	if p.closed {
+	if p.closed || p.closing {
 		p.stateMu.Unlock()
 		return nil, ErrClosed
 	}
@@ -627,6 +662,7 @@ func (p *Pager) BeginRead() (*ReadTx, error) {
 	} else {
 		p.readerHead = tx
 		p.readerTail = tx
+		p.readersZeroCh = make(chan struct{})
 	}
 	p.activeReaders.Add(1)
 	p.stateMu.Unlock()
@@ -649,8 +685,13 @@ func (p *Pager) unlinkReader(tx *ReadTx) {
 	tx.prevReader = nil
 	tx.nextReader = nil
 	p.activeReaders.Add(-1)
+	if p.readerHead == nil && p.readersZeroCh != nil {
+		close(p.readersZeroCh)
+		p.readersZeroCh = nil
+	}
 	p.promotePendingFreeLocked()
 	p.stateMu.Unlock()
+	p.maybeWakeAutoCheckpoint()
 }
 
 // View runs fn inside a managed read-only snapshot transaction.
@@ -677,7 +718,7 @@ func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
 	}
 
 	p.stateMu.RLock()
-	closed := p.closed
+	closed := p.closed || p.closing
 	readOnly := p.readOnly
 	broken := p.brokenErr
 	p.stateMu.RUnlock()
@@ -692,61 +733,77 @@ func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		return nil, broken
 	}
 
-	if ctx != nil {
-		select {
-		case p.writeSem <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	for {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
 		}
-	} else {
-		p.writeSem <- struct{}{}
-	}
+		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+			if err := p.enforceMaxWALSize(ctx); err != nil {
+				return nil, err
+			}
+		}
 
-	p.stateMu.Lock()
-	if p.closed {
-		p.stateMu.Unlock()
-		<-p.writeSem
-		return nil, ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
-		p.stateMu.Unlock()
-		<-p.writeSem
-		return nil, err
-	}
-	if p.nextTxID == math.MaxUint64 {
-		p.stateMu.Unlock()
-		<-p.writeSem
-		return nil, ErrCounterExhausted
-	}
+		if ctx != nil {
+			select {
+			case p.writeSem <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		} else {
+			p.writeSem <- struct{}{}
+		}
 
-	p.promotePendingFreeLocked()
-	txID := p.nextTxID
-	p.nextTxID++
-	baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
+		p.stateMu.Lock()
+		if p.closed || p.closing {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, ErrClosed
+		}
+		if p.brokenErr != nil {
+			err := p.brokenErr
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, err
+		}
+		if p.nextTxID == math.MaxUint64 {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, ErrCounterExhausted
+		}
+		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			continue
+		}
 
-	tx := &WriteTx{
-		pager:             p,
-		id:                txID,
-		state:             txActive,
-		baseSnapshotLSN:   baseSnapLSN,
-		startMeta:         baseMeta,
-		meta:              baseMeta,
-		preTxTotalPages:   baseMeta.TotalPages,
-		startLSN:          p.nextLSN,
-		nextLSN:           p.nextLSN,
-		walStartOffset:    p.walWriteOffset,
-		walWriteOffset:    p.walWriteOffset,
-		txSlots:           make(map[page.ID][]int),
-		freedPreTx:        make(map[page.ID]struct{}),
-		freedCurrent:      make(map[page.ID]struct{}),
-		freedNew:          make(map[page.ID]struct{}),
-		allocatedFromBase: make(map[page.ID]struct{}),
+		p.promotePendingFreeLocked()
+		txID := p.nextTxID
+		p.nextTxID++
+		baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
+
+		tx := &WriteTx{
+			pager:             p,
+			id:                txID,
+			state:             txActive,
+			baseSnapshotLSN:   baseSnapLSN,
+			startMeta:         baseMeta,
+			meta:              baseMeta,
+			preTxTotalPages:   baseMeta.TotalPages,
+			startLSN:          p.nextLSN,
+			nextLSN:           p.nextLSN,
+			walStartOffset:    p.walWriteOffset,
+			walWriteOffset:    p.walWriteOffset,
+			txSlots:           make(map[page.ID][]int),
+			freedPreTx:        make(map[page.ID]struct{}),
+			freedCurrent:      make(map[page.ID]struct{}),
+			freedNew:          make(map[page.ID]struct{}),
+			allocatedFromBase: make(map[page.ID]struct{}),
+		}
+		tx.pins.init(p.pool)
+		p.activeWriteTx = tx
+		p.stateMu.Unlock()
+		return tx, nil
 	}
-	tx.pins.init(p.pool)
-	p.activeWriteTx = tx
-	p.stateMu.Unlock()
-	return tx, nil
 }
 
 // Close flushes pending durability barriers if applicable and closes underlying files.
@@ -756,10 +813,30 @@ func (p *Pager) Close() error {
 		p.stateMu.Unlock()
 		return nil
 	}
+	if p.closing {
+		p.stateMu.Unlock()
+		return ErrClosed
+	}
 	if p.activeReaders.Load() > 0 || p.activeWriteTx != nil {
 		p.stateMu.Unlock()
 		return ErrTxActive
 	}
+	p.closing = true
+	bgCancel := p.bgCancel
+	bgDone := p.bgDone
+	p.stateMu.Unlock()
+
+	if bgCancel != nil {
+		bgCancel()
+	}
+	if bgDone != nil {
+		<-bgDone
+	}
+
+	p.ckptSem <- struct{}{}
+	p.writeSem <- struct{}{}
+
+	p.stateMu.Lock()
 	p.closed = true
 	broken := p.brokenErr != nil
 	p.stateMu.Unlock()
@@ -782,5 +859,8 @@ func (p *Pager) Close() error {
 		recordErr(p.dbFile.Close())
 	}
 	clear(p.encryptionKey)
+
+	<-p.writeSem
+	<-p.ckptSem
 	return firstErr
 }

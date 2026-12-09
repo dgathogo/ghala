@@ -22,24 +22,55 @@ func (m DurabilityMode) Valid() bool {
 	return m <= DurabilityPowerLoss
 }
 
+// CheckpointMode controls WAL checkpointing and generation reset behavior.
+type CheckpointMode uint8
+
+const (
+	// CheckpointPassive flushes committed WAL frames up to minActiveReaderSnapshotLSN
+	// into the base database file and updates Page 0 without blocking writers or active readers.
+	CheckpointPassive CheckpointMode = iota
+	// CheckpointRestart runs Stage 1, drains activeReaders == 0 at latestCommittedLSN,
+	// advances WALGeneration + 1, and truncates the WAL to WALHeaderSize.
+	CheckpointRestart
+)
+
+// Valid reports whether m is a defined CheckpointMode.
+func (m CheckpointMode) Valid() bool {
+	return m <= CheckpointRestart
+}
+
+// CheckpointResult reports the outcome of a Pager.Checkpoint execution.
+type CheckpointResult struct {
+	Mode              CheckpointMode
+	SafeCommitLSN     uint64
+	PagesCheckpointed uint32
+	WALReset          bool
+	WALGeneration     uint64
+	WALSizeBytes      int64
+}
+
 // Buffer pool and WAL geometry constants.
 const (
-	WALHeaderSize         = page.WALHeaderSize
-	WALFrameHeaderSize    = page.WALFrameHeaderSize
-	DefaultCacheSizeBytes = 32 * 1024 * 1024 // 4,096 frames
-	MinCacheFrames        = 16               // 128 KiB
+	WALHeaderSize              = page.WALHeaderSize
+	WALFrameHeaderSize         = page.WALFrameHeaderSize
+	DefaultCacheSizeBytes      = 32 * 1024 * 1024 // 4,096 frames
+	MinCacheFrames             = 16               // 128 KiB
+	DefaultAutoCheckpointPages = uint32(1000)
 )
 
 // Options configures Pager.Open.
 type Options struct {
-	FS             vfs.FS
-	ReadOnly       bool
-	NoCreate       bool
-	EncryptionKey  []byte
-	ReservedBytes  uint16
-	CacheSizeBytes int64
-	Durability     DurabilityMode
-	Now            func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
+	FS                    vfs.FS
+	ReadOnly              bool
+	NoCreate              bool
+	EncryptionKey         []byte
+	ReservedBytes         uint16
+	CacheSizeBytes        int64
+	Durability            DurabilityMode
+	AutoCheckpointPages   uint32
+	DisableAutoCheckpoint bool
+	MaxWALSizeBytes       int64
+	Now                   func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
 }
 
 // Stats reports live buffer-pool, WAL, and reader telemetry.

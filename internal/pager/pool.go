@@ -936,3 +936,17 @@ func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
 		s.refBit.Store(false)
 	}
 }
+
+func (p *bufferPool) resetForCheckpoint(resetLSN uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.slots {
+		s := &p.slots[i]
+		if s.dirtyTxID == 0 {
+			s.slotLSN = 0
+			if !s.loading && s.pageID != 0 && s.versionLSN > resetLSN {
+				s.versionLSN = resetLSN
+			}
+		}
+	}
+}

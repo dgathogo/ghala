@@ -718,7 +718,7 @@ func (p *Pager) VerifyFreeList(ctx context.Context, tx PageReader) ([]page.ID, e
 	}
 
 	p.stateMu.RLock()
-	closed := p.closed
+	closed := p.closed || p.closing
 	broken := p.brokenErr
 	activeWTx := p.activeWriteTx
 	p.stateMu.RUnlock()

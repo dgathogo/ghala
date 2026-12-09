@@ -234,6 +234,9 @@ func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) 
 	if tx.nextLSN > math.MaxUint64-3 {
 		return 0, ErrCounterExhausted
 	}
+	if err := tx.pager.checkWALAppendLimit(tx.walWriteOffset + int64(len(tx.frameScratch))); err != nil {
+		return 0, err
+	}
 	appendedLSN := tx.nextLSN
 
 	hdrCRC, payloadCRC, err := tx.encodePageFrameScratch(id, appendedLSN, buf)
@@ -555,6 +558,7 @@ func (tx *WriteTx) Rollback() error {
 
 	tx.pager.walSizeBytes.Store(tx.walStartOffset)
 	tx.finishRolledBack()
+	tx.pager.maybeWakeAutoCheckpoint()
 	return nil
 }
 
@@ -591,6 +595,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 			fn()
 		}
 		<-tx.pager.writeSem
+		tx.pager.maybeWakeAutoCheckpoint()
 		return nil
 	}
 
@@ -645,6 +650,9 @@ func (tx *WriteTx) appendPage0FrameIfNeeded() error {
 	if tx.nextLSN >= math.MaxUint64-1 {
 		return ErrCounterExhausted
 	}
+	if err := tx.pager.checkWALAppendLimit(tx.walWriteOffset + int64(len(tx.frameScratch))); err != nil {
+		return err
+	}
 
 	p := tx.pager
 	p0LSN := tx.nextLSN
@@ -693,6 +701,9 @@ func (tx *WriteTx) appendPage0FrameIfNeeded() error {
 func (tx *WriteTx) appendCommitFrame() (uint64, error) {
 	if tx.nextLSN == math.MaxUint64 {
 		return 0, ErrCounterExhausted
+	}
+	if err := tx.pager.checkWALAppendLimit(tx.walWriteOffset + WALFrameHeaderSize); err != nil {
+		return 0, err
 	}
 	p := tx.pager
 	commitLSN := tx.nextLSN
@@ -804,5 +815,6 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		fn()
 	}
 	<-p.writeSem
+	p.maybeWakeAutoCheckpoint()
 	return nil
 }
