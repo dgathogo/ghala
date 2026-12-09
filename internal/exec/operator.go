@@ -1,0 +1,296 @@
+package exec
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/pager"
+	"ghala.dev/internal/plan"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/record"
+)
+
+// OperatorStats tracks per-operator execution counters and resource usage.
+type OperatorStats struct {
+	RowsIn       int64
+	RowsOut      int64
+	ChunksOut    int64
+	PagesRead    int64
+	AllocBytes   int64
+	PeakMemBytes int64
+	Duration     time.Duration
+}
+
+// ExplainNode describes one operator in an execution plan tree, optionally annotated with runtime stats.
+type ExplainNode struct {
+	Name     string
+	Detail   string
+	Children []ExplainNode
+	Stats    *OperatorStats
+}
+
+// Format renders n and its descendants deterministically; when analyze is true, runtime Stats are included.
+func (n ExplainNode) Format(analyze bool) string {
+	var b strings.Builder
+	writeExplainNode(&b, n, 0, analyze)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// String renders n without runtime analyze stats.
+func (n ExplainNode) String() string {
+	return n.Format(false)
+}
+
+func writeExplainNode(b *strings.Builder, node ExplainNode, depth int, analyze bool) {
+	for range depth {
+		b.WriteString("  ")
+	}
+	b.WriteString(node.Name)
+	if node.Detail != "" {
+		b.WriteByte('(')
+		b.WriteString(node.Detail)
+		b.WriteByte(')')
+	}
+	if analyze && node.Stats != nil {
+		fmt.Fprintf(
+			b,
+			" [rows_in=%d, rows_out=%d, chunks=%d, pages=%d, alloc=%d, peak_mem=%d, time=%s]",
+			node.Stats.RowsIn,
+			node.Stats.RowsOut,
+			node.Stats.ChunksOut,
+			node.Stats.PagesRead,
+			node.Stats.AllocBytes,
+			node.Stats.PeakMemBytes,
+			node.Stats.Duration,
+		)
+	}
+	b.WriteByte('\n')
+	for _, ch := range node.Children {
+		writeExplainNode(b, ch, depth+1, analyze)
+	}
+}
+
+// VirtualCursor streams columnar batches from a virtual table (e.g. information_schema.*).
+type VirtualCursor interface {
+	Next(ctx context.Context, dst *Chunk) (bool, error)
+	Close() error
+}
+
+// VirtualTableProvider opens VirtualCursors for information_schema.* relations.
+type VirtualTableProvider interface {
+	OpenVirtual(ctx context.Context, cat *catalog.Catalog, name string, cols []uint16) (VirtualCursor, error)
+}
+
+// ExecContext supplies per-execution storage, catalog, memory, parameter, and clock state.
+//
+//nolint:revive // matches execution context API naming
+type ExecContext struct {
+	PageReader    pager.PageReader
+	Catalog       *catalog.Catalog
+	Mem           *MemoryAccount
+	Params        Params
+	VirtualTables VirtualTableProvider
+	Now           time.Time
+	MaxValueBytes uint32
+}
+
+// Operator is a Volcano-style vectorized execution operator instantiated for a single query run.
+// Next returns (nil, nil) at EOF; non-nil errors are always propagated.
+// Close is idempotent and releases all MemoryAccount reservations and B+Tree page pins.
+type Operator interface {
+	Open(ctx context.Context) error
+	Next(ctx context.Context) (*Chunk, error)
+	Close() error
+	Schema() []ColumnType
+	Children() []Operator
+	Explain() ExplainNode
+	Stats() OperatorStats
+	Rebind(params Params) error
+}
+
+type execEnv struct {
+	pageReader    pager.PageReader
+	cat           *catalog.Catalog
+	rootMem       *MemoryAccount
+	virtualTables VirtualTableProvider
+	now           time.Time
+	maxValueBytes uint32
+}
+
+type compiledNode interface {
+	schema() []ColumnType
+	prqlSchema() []prql.Column
+	instantiate(env *execEnv, params Params) (Operator, error)
+}
+
+// CompiledPlan is an immutable, goroutine-safe physical execution template built from a plan.PhysicalPlan.
+type CompiledPlan struct {
+	root        compiledNode
+	schema      []ColumnType
+	prqlCols    []prql.Column
+	explainText string
+	isExplain   bool
+	isAnalyze   bool
+}
+
+// Build validates and compiles p into an immutable, cacheable *CompiledPlan.
+func Build(p *plan.PhysicalPlan) (*CompiledPlan, error) {
+	if p == nil || p.Root == nil {
+		return nil, fmt.Errorf("%w: nil physical plan", ErrInvalidArgument)
+	}
+	root, err := compilePhysicalNode(p.Root)
+	if err != nil {
+		return nil, err
+	}
+	var outCols []prql.Column
+	if len(p.Schema) > 0 {
+		outCols = clonePRQLCols(p.Schema)
+	} else {
+		outCols = clonePRQLCols(root.prqlSchema())
+	}
+	return &CompiledPlan{
+		root:        root,
+		schema:      cloneColumnTypes(root.schema()),
+		prqlCols:    outCols,
+		explainText: p.Explain(),
+		isExplain:   p.IsExplain,
+		isAnalyze:   p.IsAnalyze,
+	}, nil
+}
+
+// NewExecution instantiates an isolated per-run Operator tree from cp using ectx.
+func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
+	if cp == nil || cp.root == nil {
+		return nil, fmt.Errorf("%w: nil compiled plan", ErrInvalidArgument)
+	}
+	var src ExecContext
+	if ectx != nil {
+		src = *ectx
+	}
+	now := src.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	maxValBytes := src.MaxValueBytes
+	if maxValBytes == 0 {
+		maxValBytes = record.DefaultMaxValueBytes
+	} else if maxValBytes > record.MaxAllowedValueBytes {
+		return nil, fmt.Errorf(
+			"%w: maxValueBytes %d exceeds %d",
+			ErrInvalidArgument,
+			maxValBytes,
+			record.MaxAllowedValueBytes,
+		)
+	}
+	rootMem := src.Mem
+	if rootMem == nil {
+		rootMem = NewMemoryAccount(DefaultWorkMemBytes, nil)
+	}
+	env := &execEnv{
+		pageReader:    src.PageReader,
+		cat:           src.Catalog,
+		rootMem:       rootMem,
+		virtualTables: src.VirtualTables,
+		now:           now,
+		maxValueBytes: maxValBytes,
+	}
+	return cp.root.instantiate(env, slices.Clone(src.Params))
+}
+
+// Schema returns a copy of the output ColumnTypes produced by cp.
+func (cp *CompiledPlan) Schema() []ColumnType {
+	if cp == nil || len(cp.schema) == 0 {
+		return nil
+	}
+	return cloneColumnTypes(cp.schema)
+}
+
+// PRQLSchema returns the PRQL output columns associated with cp.
+func (cp *CompiledPlan) PRQLSchema() []prql.Column {
+	if cp == nil || len(cp.prqlCols) == 0 {
+		return nil
+	}
+	return clonePRQLCols(cp.prqlCols)
+}
+
+// Explain returns the static physical plan representation captured when cp was built.
+func (cp *CompiledPlan) Explain() string {
+	if cp == nil {
+		return "<nil>"
+	}
+	return cp.explainText
+}
+
+// IsExplain reports whether the source pipeline requested EXPLAIN output.
+func (cp *CompiledPlan) IsExplain() bool {
+	return cp != nil && cp.isExplain
+}
+
+// IsAnalyze reports whether the source pipeline requested EXPLAIN ANALYZE output.
+func (cp *CompiledPlan) IsAnalyze() bool {
+	return cp != nil && cp.isAnalyze
+}
+
+func cloneColumnTypes(cols []ColumnType) []ColumnType {
+	if len(cols) == 0 {
+		return nil
+	}
+	out := make([]ColumnType, len(cols))
+	for i := range cols {
+		out[i] = cols[i].clone()
+	}
+	return out
+}
+
+func clonePRQLCols(cols []prql.Column) []prql.Column {
+	if len(cols) == 0 {
+		return nil
+	}
+	out := make([]prql.Column, len(cols))
+	for i, c := range cols {
+		c.Segments = slices.Clone(c.Segments)
+		c.Fields = clonePRQLCols(c.Fields)
+		out[i] = c
+	}
+	return out
+}
+
+func columnTypesFromPRQL(cols []prql.Column) []ColumnType {
+	if len(cols) == 0 {
+		return nil
+	}
+	out := make([]ColumnType, len(cols))
+	for i, c := range cols {
+		out[i] = prqlColumnToColumnType(c)
+	}
+	return out
+}
+
+func prqlColumnToColumnType(c prql.Column) ColumnType {
+	rt := irTypeToRecordType(c.Type)
+	if rt == record.TypeStruct {
+		fields := columnTypesFromPRQL(c.Fields)
+		if len(fields) == 0 {
+			return ColumnType{Type: record.TypeBool, Nullable: true}
+		}
+		return ColumnType{
+			Type:         record.TypeStruct,
+			Nullable:     true,
+			StructFields: fields,
+		}
+	}
+	if !rt.ValidColumnType() {
+		return ColumnType{Type: record.TypeBool, Nullable: true}
+	}
+	return ColumnType{
+		Type:     rt,
+		Nullable: true,
+		EnumID:   c.EnumID,
+	}
+}

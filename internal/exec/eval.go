@@ -452,6 +452,14 @@ func (e *ExprEvaluator) EvalFilterWithContext(
 	return out, nil
 }
 
+func (e *ExprEvaluator) evalRow(ectx *EvalContext) (record.Value, error) {
+	if e == nil || e.root == nil {
+		return record.Value{}, fmt.Errorf("%w: nil evaluator", ErrInvalidArgument)
+	}
+	runCtx := normalizeBatchContext(ectx, e.schema)
+	return evalScalarCompiled(e.root, runCtx, e.rc)
+}
+
 func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) *EvalContext {
 	out := &EvalContext{
 		Now:    time.Now().UTC(),
