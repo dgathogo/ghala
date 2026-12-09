@@ -31,6 +31,7 @@ type txFrameRec struct {
 
 type savepointRec struct {
 	name           string
+	internal       bool
 	targetLSN      uint64
 	walOffset      int64
 	walRecLen      int
@@ -128,6 +129,7 @@ func (tx *ReadTx) closeManaged() {
 type WriteTx struct {
 	pager             *Pager
 	id                uint64
+	managed           bool
 	state             writeTxState
 	baseSnapshotLSN   uint64
 	startMeta         page.SuperblockMeta
@@ -439,6 +441,9 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 
 	spIdx := -1
 	for i, sp := range slices.Backward(tx.savepoints) {
+		if sp.internal {
+			break
+		}
 		if sp.name == name {
 			spIdx = i
 			break
@@ -447,7 +452,41 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	if spIdx < 0 {
 		return ErrNoSuchSavepoint
 	}
+	return tx.rollbackToSavepointIdx(ctx, spIdx)
+}
 
+func (tx *WriteTx) pushInternalSavepoint() int {
+	spIdx := len(tx.savepoints)
+	tx.savepoints = append(tx.savepoints, savepointRec{
+		internal:       true,
+		targetLSN:      tx.nextLSN - 1,
+		walOffset:      tx.walWriteOffset,
+		walRecLen:      len(tx.walRecords),
+		meta:           tx.meta,
+		onCommitLen:    len(tx.onCommitFns),
+		freelistOpsLen: len(tx.freelistOps),
+	})
+	return spIdx
+}
+
+func (tx *WriteTx) popInternalSavepoint(spIdx int) {
+	if spIdx >= 0 && spIdx <= len(tx.savepoints) {
+		tx.savepoints = tx.savepoints[:spIdx]
+	}
+}
+
+func (tx *WriteTx) rollbackToInternalSavepoint(spIdx int) error {
+	if err := tx.rollbackToSavepointIdx(context.Background(), spIdx); err != nil {
+		return err
+	}
+	tx.popInternalSavepoint(spIdx)
+	return nil
+}
+
+func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	sp := tx.savepoints[spIdx]
 	tx.savepoints = tx.savepoints[:spIdx+1]
 	tx.pager.pool.discardDirtySlots(tx.id, sp.targetLSN, false)
@@ -497,6 +536,9 @@ func (tx *WriteTx) ReleaseSavepoint(name string) error {
 		return err
 	}
 	for i, sp := range slices.Backward(tx.savepoints) {
+		if sp.internal {
+			break
+		}
 		if sp.name == name {
 			tx.savepoints = tx.savepoints[:i]
 			return nil
@@ -522,6 +564,13 @@ func (tx *WriteTx) finishRolledBack() {
 
 // Rollback discards all uncommitted changes and releases writer serialization.
 func (tx *WriteTx) Rollback() error {
+	if tx == nil || tx.managed {
+		return ErrTxClosed
+	}
+	return tx.rollbackInternal()
+}
+
+func (tx *WriteTx) rollbackInternal() error {
 	if tx == nil {
 		return ErrTxClosed
 	}
@@ -564,6 +613,13 @@ func (tx *WriteTx) Rollback() error {
 
 // Commit durably commits all transaction changes to the WAL and publishes the snapshot.
 func (tx *WriteTx) Commit(ctx context.Context) error {
+	if tx == nil || tx.state != txActive || tx.managed {
+		return ErrTxClosed
+	}
+	return tx.commitInternal(ctx)
+}
+
+func (tx *WriteTx) commitInternal(ctx context.Context) error {
 	if tx == nil || tx.state != txActive {
 		return ErrTxClosed
 	}
@@ -575,7 +631,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	}
 
 	if err := checkContext(ctx); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := tx.rollbackInternal(); rbErr != nil {
 			return rbErr
 		}
 		return err
@@ -600,7 +656,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	}
 
 	unwindErr := func(err error) error {
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := tx.rollbackInternal(); rbErr != nil {
 			return rbErr
 		}
 		return err

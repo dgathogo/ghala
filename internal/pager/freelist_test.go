@@ -777,7 +777,7 @@ func TestAllocPageActivePinGuardAndErrorUnwind(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
-	// Major #1 guard: pinning freeID (ids[1]) or curTrunk (ids[0]) via ReadPage/WritePage before AllocPage
+	// Active-pin guard: pinning freeID (ids[1]) or curTrunk (ids[0]) via ReadPage/WritePage before AllocPage
 	// MUST return ErrPinnedPages without corrupting pool or freelist state!
 	tx, err = p.BeginWrite(ctx)
 	if err != nil {

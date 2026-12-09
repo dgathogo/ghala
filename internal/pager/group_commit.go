@@ -1,0 +1,327 @@
+package pager
+
+import (
+	"context"
+	"fmt"
+	"math"
+
+	"ghala.dev/internal/vfs"
+)
+
+const maxGroupBatchSize = 64
+
+type updateReq struct {
+	ctx      context.Context
+	fn       func(rw PageReadWriter) error
+	claimed  bool
+	leading  bool
+	canceled bool
+	lead     chan struct{}
+	done     chan error
+}
+
+// Update executes fn inside a batched, group-committed write transaction.
+// Concurrent callers share a single leader-owned WriteTx and one WAL sync while
+// isolating per-callback failures and unreleased page pins via savepoints.
+func (p *Pager) Update(ctx context.Context, fn func(rw PageReadWriter) error) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: nil Update callback", vfs.ErrInvalidOptions)
+	}
+
+	p.stateMu.RLock()
+	closed := p.closed || p.closing
+	readOnly := p.readOnly
+	broken := p.brokenErr
+	p.stateMu.RUnlock()
+
+	if closed {
+		return ErrClosed
+	}
+	if readOnly {
+		return ErrReadOnly
+	}
+	if broken != nil {
+		return broken
+	}
+
+	req := &updateReq{
+		ctx:  ctx,
+		fn:   fn,
+		lead: make(chan struct{}, 1),
+		done: make(chan error, 1),
+	}
+
+	p.batchMu.Lock()
+	if !p.batchLeaderActive {
+		p.batchLeaderActive = true
+		req.leading = true
+		p.batchMu.Unlock()
+		return p.runUpdateLeader(req)
+	}
+	p.pendingUpdates = append(p.pendingUpdates, req)
+	p.batchMu.Unlock()
+
+	if ctx != nil {
+		select {
+		case <-req.lead:
+			return p.runUpdateLeader(req)
+		case err := <-req.done:
+			return err
+		case <-ctx.Done():
+			p.batchMu.Lock()
+			if req.claimed {
+				p.batchMu.Unlock()
+				return <-req.done
+			}
+			if req.leading {
+				p.batchMu.Unlock()
+				p.handoffUpdateLeader()
+				return ctx.Err()
+			}
+			req.canceled = true
+			p.batchMu.Unlock()
+			return ctx.Err()
+		}
+	}
+
+	select {
+	case <-req.lead:
+		return p.runUpdateLeader(req)
+	case err := <-req.done:
+		return err
+	}
+}
+
+func (p *Pager) handoffUpdateLeader() {
+	var fatalErr error
+	p.stateMu.RLock()
+	if p.brokenErr != nil {
+		fatalErr = p.brokenErr
+	} else if p.closed || p.closing {
+		fatalErr = ErrClosed
+	}
+	p.stateMu.RUnlock()
+
+	p.batchMu.Lock()
+	defer p.batchMu.Unlock()
+
+	if fatalErr != nil {
+		for _, w := range p.pendingUpdates {
+			if !w.canceled {
+				w.claimed = true
+				w.done <- fatalErr
+			}
+		}
+		clear(p.pendingUpdates)
+		p.pendingUpdates = nil
+		p.batchLeaderActive = false
+		return
+	}
+
+	for len(p.pendingUpdates) > 0 {
+		next := p.pendingUpdates[0]
+		p.pendingUpdates[0] = nil
+		p.pendingUpdates = p.pendingUpdates[1:]
+		if next.canceled {
+			continue
+		}
+		next.leading = true
+		next.lead <- struct{}{}
+		return
+	}
+	p.pendingUpdates = nil
+	p.batchLeaderActive = false
+}
+
+func (p *Pager) acquireUpdateWriteTx(ctx context.Context) (*WriteTx, error) {
+	for {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
+		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+			if err := p.enforceMaxWALSize(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if err := acquireSem(ctx, p.writeSem); err != nil {
+			return nil, err
+		}
+
+		p.stateMu.Lock()
+		if p.closed || p.closing {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, ErrClosed
+		}
+		if p.brokenErr != nil {
+			err := p.brokenErr
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, err
+		}
+		if p.nextTxID == math.MaxUint64 {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			return nil, ErrCounterExhausted
+		}
+		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+			p.stateMu.Unlock()
+			<-p.writeSem
+			continue
+		}
+		tx := p.startWriteTxLocked(true)
+		p.stateMu.Unlock()
+		return tx, nil
+	}
+}
+
+func (p *Pager) claimUpdateBatch(leader *updateReq) []*updateReq {
+	batch := make([]*updateReq, 1, maxGroupBatchSize)
+	batch[0] = leader
+
+	p.batchMu.Lock()
+	idx := 0
+	for idx < len(p.pendingUpdates) && len(batch) < maxGroupBatchSize {
+		w := p.pendingUpdates[idx]
+		idx++
+		if w.canceled {
+			continue
+		}
+		w.claimed = true
+		batch = append(batch, w)
+	}
+	if idx > 0 {
+		rem := copy(p.pendingUpdates, p.pendingUpdates[idx:])
+		clear(p.pendingUpdates[rem:])
+		p.pendingUpdates = p.pendingUpdates[:rem]
+	}
+	p.batchMu.Unlock()
+	return batch
+}
+
+func (p *Pager) checkBatchCallbackLimit(r *updateReq) error {
+	if err := checkContext(r.ctx); err != nil {
+		return err
+	}
+	if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
+		p.stateMu.RLock()
+		hasReaders := p.activeReaders.Load() > 0
+		p.stateMu.RUnlock()
+		if hasReaders {
+			return ErrWALSizeLimitExceeded
+		}
+	}
+	return nil
+}
+
+func (p *Pager) executeBatchCallback(tx *WriteTx, r *updateReq) (cbErr, fatalErr error) {
+	if err := p.checkBatchCallbackLimit(r); err != nil {
+		return err, nil
+	}
+
+	spIdx := tx.pushInternalSavepoint()
+	cbErr = r.fn(tx)
+	if tx.PinnedCount() > 0 {
+		tx.pins.releaseAll()
+		if cbErr == nil {
+			cbErr = ErrPinnedPages
+		}
+	}
+	if cbErr == nil {
+		cbErr = checkContext(r.ctx)
+	}
+	if cbErr == nil {
+		flushCtx := r.ctx
+		if flushCtx == nil {
+			flushCtx = context.Background()
+		}
+		if err := p.pool.flushAllDirty(flushCtx, tx.id); err != nil {
+			cbErr = err
+		} else {
+			for i := range tx.walRecords {
+				if tx.walRecords[i].torn {
+					cbErr = ErrCorruptWAL
+					break
+				}
+			}
+		}
+	}
+
+	if cbErr != nil {
+		if rbErr := tx.rollbackToInternalSavepoint(spIdx); rbErr != nil {
+			return cbErr, rbErr
+		}
+		return cbErr, nil
+	}
+
+	tx.popInternalSavepoint(spIdx)
+	return nil, nil
+}
+
+func (p *Pager) runUpdateLeader(req *updateReq) error {
+	tx, err := p.acquireUpdateWriteTx(req.ctx)
+	if err != nil {
+		p.handoffUpdateLeader()
+		return err
+	}
+
+	batch := p.claimUpdateBatch(req)
+	survived := make([]bool, len(batch))
+	notified := make([]bool, len(batch))
+	survivingCount := 0
+	var leaderErr error
+	hasLeaderErr := false
+
+	for k, r := range batch {
+		cbErr, fatalErr := p.executeBatchCallback(tx, r)
+		if fatalErr != nil {
+			for j := range batch {
+				if j > 0 && !notified[j] {
+					batch[j].done <- fatalErr
+					notified[j] = true
+				}
+			}
+			p.handoffUpdateLeader()
+			if hasLeaderErr {
+				return leaderErr
+			}
+			return fatalErr
+		}
+		if cbErr != nil {
+			if k == 0 {
+				leaderErr = cbErr
+				hasLeaderErr = true
+			} else {
+				r.done <- cbErr
+				notified[k] = true
+			}
+			continue
+		}
+		survived[k] = true
+		survivingCount++
+	}
+
+	if survivingCount == 0 {
+		rbErr := tx.rollbackInternal()
+		p.handoffUpdateLeader()
+		if hasLeaderErr {
+			return leaderErr
+		}
+		return rbErr
+	}
+
+	commitErr := tx.commitInternal(context.Background())
+	for k, r := range batch {
+		if k > 0 && survived[k] {
+			r.done <- commitErr
+		}
+	}
+	p.handoffUpdateLeader()
+	if survived[0] {
+		return commitErr
+	}
+	return leaderErr
+}

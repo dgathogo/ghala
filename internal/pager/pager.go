@@ -22,6 +22,7 @@ import (
 // Pager coordinates Format v1 database and WAL I/O, SWMR snapshots, and the Clock buffer pool.
 type Pager struct {
 	fs                  vfs.FS
+	dbPath              string
 	dbFile              vfs.File
 	walFile             vfs.File
 	sb                  *page.Superblock
@@ -59,6 +60,10 @@ type Pager struct {
 	pendingSet          map[page.ID]uint64
 	freeBitmap          freeBitmap
 	freeBitmapLoaded    bool
+
+	batchMu           sync.Mutex
+	batchLeaderActive bool
+	pendingUpdates    []*updateReq
 
 	autoCkptWakeCh chan struct{}
 	bgCtx          context.Context
@@ -209,7 +214,7 @@ func openReadOnly(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
 		return nil, err
 	}
 
-	return newPagerInstance(fsys, dbFile, walFile, sb, cipher, opts, rec, true)
+	return newPagerInstance(fsys, dbPath, dbFile, walFile, sb, cipher, opts, rec, true)
 }
 
 func openReadWrite(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
@@ -334,7 +339,7 @@ func openReadWrite(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
 		return nil, err
 	}
 
-	return newPagerInstance(fsys, dbFile, walFile, sb, cipher, opts, rec, false)
+	return newPagerInstance(fsys, dbPath, dbFile, walFile, sb, cipher, opts, rec, false)
 }
 
 func openExclusiveCreate(fsys vfs.FS, filePath string, lock vfs.LockMode, allowCreate bool) (vfs.File, bool, error) {
@@ -396,7 +401,7 @@ func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeByte
 		CacheSizeBytes: cacheSizeBytes,
 	}
 	rec := emptyRecoveredWAL(sb, cipher, 0)
-	p, err := newPagerInstance(nil, dbFile, nil, sb, cipher, opts, rec, true)
+	p, err := newPagerInstance(nil, "", dbFile, nil, sb, cipher, opts, rec, true)
 	if err != nil {
 		_ = dbFile.Close()
 		return nil, err
@@ -406,6 +411,7 @@ func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeByte
 
 func newPagerInstance(
 	fsys vfs.FS,
+	dbPath string,
 	dbFile vfs.File,
 	walFile vfs.File,
 	sb *page.Superblock,
@@ -428,6 +434,7 @@ func newPagerInstance(
 	_, latestMeta := rec.walIndex.LatestSnapshot()
 	p := &Pager{
 		fs:                  fsys,
+		dbPath:              dbPath,
 		dbFile:              dbFile,
 		walFile:             walFile,
 		sb:                  sb,
@@ -776,34 +783,40 @@ func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
 			continue
 		}
 
-		p.promotePendingFreeLocked()
-		txID := p.nextTxID
-		p.nextTxID++
-		baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
-
-		tx := &WriteTx{
-			pager:             p,
-			id:                txID,
-			state:             txActive,
-			baseSnapshotLSN:   baseSnapLSN,
-			startMeta:         baseMeta,
-			meta:              baseMeta,
-			preTxTotalPages:   baseMeta.TotalPages,
-			startLSN:          p.nextLSN,
-			nextLSN:           p.nextLSN,
-			walStartOffset:    p.walWriteOffset,
-			walWriteOffset:    p.walWriteOffset,
-			txSlots:           make(map[page.ID][]int),
-			freedPreTx:        make(map[page.ID]struct{}),
-			freedCurrent:      make(map[page.ID]struct{}),
-			freedNew:          make(map[page.ID]struct{}),
-			allocatedFromBase: make(map[page.ID]struct{}),
-		}
-		tx.pins.init(p.pool)
-		p.activeWriteTx = tx
+		tx := p.startWriteTxLocked(false)
 		p.stateMu.Unlock()
 		return tx, nil
 	}
+}
+
+func (p *Pager) startWriteTxLocked(managed bool) *WriteTx {
+	p.promotePendingFreeLocked()
+	txID := p.nextTxID
+	p.nextTxID++
+	baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
+
+	tx := &WriteTx{
+		pager:             p,
+		id:                txID,
+		managed:           managed,
+		state:             txActive,
+		baseSnapshotLSN:   baseSnapLSN,
+		startMeta:         baseMeta,
+		meta:              baseMeta,
+		preTxTotalPages:   baseMeta.TotalPages,
+		startLSN:          p.nextLSN,
+		nextLSN:           p.nextLSN,
+		walStartOffset:    p.walWriteOffset,
+		walWriteOffset:    p.walWriteOffset,
+		txSlots:           make(map[page.ID][]int),
+		freedPreTx:        make(map[page.ID]struct{}),
+		freedCurrent:      make(map[page.ID]struct{}),
+		freedNew:          make(map[page.ID]struct{}),
+		allocatedFromBase: make(map[page.ID]struct{}),
+	}
+	tx.pins.init(p.pool)
+	p.activeWriteTx = tx
+	return tx
 }
 
 // Close flushes pending durability barriers if applicable and closes underlying files.
