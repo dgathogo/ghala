@@ -1104,25 +1104,7 @@ func (t Table) rebalanceAfterDelete(
 		if parentID == t.Root {
 			if pHdr.cellCount == 0 {
 				onlyChild := pHdr.auxID1
-				vChild, err := rw.ReadPage(ctx, onlyChild)
-				if err != nil {
-					wParent.Release()
-					return wrapPageErr(err)
-				}
-				if err := wParent.SetKind(vChild.Kind()); err != nil {
-					vChild.Release()
-					wParent.Release()
-					return err
-				}
-				wParent.SetFlags(vChild.Flags())
-				copy(wParent.TypeHeader(), vChild.TypeHeader())
-				copy(wParent.Payload(), vChild.Payload())
-				vChild.Release()
-				wParent.Release()
-				if err := rw.FreePage(ctx, freedPage); err != nil {
-					return err
-				}
-				return rw.FreePage(ctx, onlyChild)
+				return collapseSingleChildRoot(ctx, rw, wParent, freedPage, onlyChild)
 			}
 			wParent.Release()
 			return rw.FreePage(ctx, freedPage)
@@ -1184,6 +1166,9 @@ func rebalanceLeaves(
 	if err != nil {
 		return false, 0, err
 	}
+	if lHdr.auxID2 != rightID || rHdr.auxID1 != leftID {
+		return false, 0, ErrCorruptTree
+	}
 
 	var bufL, bufR [page.PageSize]byte
 	srcL := bufL[:payloadLen]
@@ -1193,6 +1178,19 @@ func rebalanceLeaves(
 
 	nL := int(lHdr.cellCount)
 	nR := int(rHdr.cellCount)
+	if nL > 0 && nR > 0 {
+		lastLeftKey, _, _, _, err := readLeafCellAt(srcL, lHdr, nL-1)
+		if err != nil {
+			return false, 0, err
+		}
+		firstRightKey, _, _, _, err := readLeafCellAt(srcR, rHdr, 0)
+		if err != nil {
+			return false, 0, err
+		}
+		if lastLeftKey >= firstRightKey {
+			return false, 0, ErrCorruptTree
+		}
+	}
 	var refsBuf [maxLeafCellsPerPage*2 + 2]leafCellSrc
 	nTotal := 0
 	for i := range nL {
@@ -1349,6 +1347,24 @@ func rebalanceInteriors(
 
 	nL := int(lHdr.cellCount)
 	nR := int(rHdr.cellCount)
+	if nL > 0 {
+		_, lLastSep, err := readInteriorCellAt(wLeft.Payload(), lHdr, nL-1, leftID, rootID, totalPages)
+		if err != nil {
+			return false, 0, err
+		}
+		if lLastSep >= parentSep {
+			return false, 0, ErrCorruptTree
+		}
+	}
+	if nR > 0 {
+		_, rFirstSep, err := readInteriorCellAt(wRight.Payload(), rHdr, 0, rightID, rootID, totalPages)
+		if err != nil {
+			return false, 0, err
+		}
+		if parentSep >= rFirstSep {
+			return false, 0, ErrCorruptTree
+		}
+	}
 	totalKeys := nL + 1 + nR
 	var keys [maxInteriorCellsPerPage*2 + 2]int64
 	var children [maxInteriorCellsPerPage*2 + 3]page.ID
@@ -1447,19 +1463,58 @@ func (t Table) Drop(ctx context.Context, rw pager.PageReadWriter) error {
 		return err
 	}
 	return withInternalSavepoint(ctx, rw, func() error {
-		return t.dropInternal(ctx, rw, payloadLen)
+		return dropBTree(ctx, rw, t.Root, payloadLen, false)
 	})
 }
 
-func (t Table) dropInternal(ctx context.Context, rw pager.PageReadWriter, payloadLen int) error {
+func collapseSingleChildRoot(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	wRoot pager.WritablePage,
+	freedPage, onlyChild page.ID,
+) error {
+	vChild, err := rw.ReadPage(ctx, onlyChild)
+	if err != nil {
+		wRoot.Release()
+		return wrapPageErr(err)
+	}
+	if err := wRoot.SetKind(vChild.Kind()); err != nil {
+		vChild.Release()
+		wRoot.Release()
+		return err
+	}
+	wRoot.SetFlags(vChild.Flags())
+	copy(wRoot.TypeHeader(), vChild.TypeHeader())
+	copy(wRoot.Payload(), vChild.Payload())
+	vChild.Release()
+	wRoot.Release()
+	if err := rw.FreePage(ctx, freedPage); err != nil {
+		return err
+	}
+	return rw.FreePage(ctx, onlyChild)
+}
+
+func dropBTree(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	root page.ID,
+	payloadLen int,
+	isIndex bool,
+) error {
 	totalPages := rw.TotalPages()
+	leafKind := page.KindTableLeaf
+	intKind := page.KindTableInterior
+	if isIndex {
+		leafKind = page.KindIndexLeaf
+		intKind = page.KindIndexInterior
+	}
 
 	type dropNode struct {
 		id    page.ID
 		depth int
 	}
 	stack := make([]dropNode, 1, 32)
-	stack[0] = dropNode{id: t.Root, depth: 1}
+	stack[0] = dropNode{id: root, depth: 1}
 	visited := make(map[page.ID]struct{}, 32)
 
 	for len(stack) > 0 {
@@ -1479,32 +1534,58 @@ func (t Table) dropInternal(ctx context.Context, rw pager.PageReadWriter, payloa
 			return wrapPageErr(err)
 		}
 		kind := v.Kind()
+		if kind != leafKind && kind != intKind {
+			v.Release()
+			return ErrCorruptTree
+		}
 		hdr, err := readSlottedHeader(kind, v.Flags(), v.TypeHeader(), payloadLen, curr.id, totalPages)
 		if err != nil {
 			v.Release()
 			return err
 		}
 
-		if kind == page.KindTableLeaf {
+		if kind == leafKind {
 			pl := v.Payload()
-			if _, err := validateLeafFull(pl, hdr); err != nil {
-				v.Release()
-				return err
-			}
 			var toasts []record.ToastPointer
-			for i := range int(hdr.cellCount) {
-				_, flags, data, _, err := readLeafCellAt(pl, hdr, i)
-				if err != nil {
+			if isIndex {
+				if _, err := validateIndexLeafFull(pl, hdr); err != nil {
 					v.Release()
 					return err
 				}
-				if flags == cellFlagOverflow {
-					ptr, err := record.DecodeToastPointer(data)
+				for i := range int(hdr.cellCount) {
+					_, _, flags, inc, _, err := readIndexLeafCellAt(pl, hdr, i)
 					if err != nil {
 						v.Release()
 						return err
 					}
-					toasts = append(toasts, ptr)
+					if flags&indexFlagOverflow != 0 {
+						ptr, err := record.DecodeToastPointer(inc)
+						if err != nil {
+							v.Release()
+							return err
+						}
+						toasts = append(toasts, ptr)
+					}
+				}
+			} else {
+				if _, err := validateLeafFull(pl, hdr); err != nil {
+					v.Release()
+					return err
+				}
+				for i := range int(hdr.cellCount) {
+					_, flags, data, _, err := readLeafCellAt(pl, hdr, i)
+					if err != nil {
+						v.Release()
+						return err
+					}
+					if flags == cellFlagOverflow {
+						ptr, err := record.DecodeToastPointer(data)
+						if err != nil {
+							v.Release()
+							return err
+						}
+						toasts = append(toasts, ptr)
+					}
 				}
 			}
 			v.Release()
@@ -1525,17 +1606,32 @@ func (t Table) dropInternal(ctx context.Context, rw pager.PageReadWriter, payloa
 			return ErrDepthExceeded
 		}
 		pl := v.Payload()
-		if err := validateInteriorFull(pl, hdr, curr.id, t.Root, totalPages); err != nil {
-			v.Release()
-			return err
-		}
-		for i := range int(hdr.cellCount) {
-			cid, _, err := readInteriorCellAt(pl, hdr, i, curr.id, t.Root, totalPages)
-			if err != nil {
+		if isIndex {
+			if _, err := validateIndexInteriorFull(pl, hdr, curr.id, root, totalPages); err != nil {
 				v.Release()
 				return err
 			}
-			stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
+			for i := range int(hdr.cellCount) {
+				cid, _, _, _, err := readIndexInteriorCellAt(pl, hdr, i, curr.id, root, totalPages)
+				if err != nil {
+					v.Release()
+					return err
+				}
+				stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
+			}
+		} else {
+			if err := validateInteriorFull(pl, hdr, curr.id, root, totalPages); err != nil {
+				v.Release()
+				return err
+			}
+			for i := range int(hdr.cellCount) {
+				cid, _, err := readInteriorCellAt(pl, hdr, i, curr.id, root, totalPages)
+				if err != nil {
+					v.Release()
+					return err
+				}
+				stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
+			}
 		}
 		stack = append(stack, dropNode{id: hdr.auxID1, depth: curr.depth + 1})
 		v.Release()

@@ -256,3 +256,56 @@ Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to a fixe
 | `4..11` | 8 B | `SeparatorKey` | `int64` separator key stored as `uint64` LE |
 
 At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a `TableInterior` page holds up to `564` separator cells (`565` child pointers, far exceeding the minimum fanout of `4`).
+
+### 7.8 Secondary, Unique & Covering Index B+Tree Page Layouts (`KindIndexLeaf = 3`, `KindIndexInterior = 4`)
+
+Secondary, unique, and covering (`INCLUDE`) index B+Tree pages (`Flags = 0`, `Reserved = 0`) use the same slotted-page structure inside `Payload` (`[32 .. UsableSize-1]`, length `PayloadLen = UsableSize - 32`, `7,904 .. 8,160` bytes) and `MaxTreeDepth = 32` bound as Table B+Tree pages.
+
+- **Key domain & total order:** Keys are unsigned lexicographic memcomparable byte slices (`0 <= KeyLen <= MaxIndexKeyBytes = 1,900`). Every B+Tree entry carries `(Key, RowKey)` ordered lexicographically by `Key` (`bytes.Compare`) with ties broken by signed `int64` `RowKey`.
+- **Unique vs. non-unique & `NULL` disambiguation:** Non-unique indexes order and store entries by `(Key, RowKey)`. Unique indexes set `HasNullKey` (`CellFlags` bit `1`) whenever any indexed column is `NULL` so multiple `NULL`-containing tuples coexist cleanly ordered by `(Key, RowKey)`, whereas entries without `HasNullKey` enforce uniqueness on `Key` alone.
+
+#### A. Index Leaf Page (`KindIndexLeaf = 3`)
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..1` | `16..17` | 2 B | `CellCount` | `uint16` LE: number of live slots (`2*CellCount <= CellContentStart`) |
+| `2..3` | `18..19` | 2 B | `CellContentStart` | `uint16` LE: payload-relative start of cell area (`<= PayloadLen`) |
+| `4..5` | `20..21` | 2 B | `FragmentedFree` | `uint16` LE: reclaimed gap bytes inside `[CellContentStart .. PayloadLen)` |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `PrevLeaf` | `uint32` LE `PageID`: `0` on leftmost leaf, else `1 <= id < TotalPages` (`id != SelfID`, `PrevLeaf != NextLeaf` when non-zero) |
+| `12..15` | `28..31` | 4 B | `NextLeaf` | `uint32` LE `PageID`: `0` on rightmost leaf, else `1 <= id < TotalPages` (`id != SelfID`, `PrevLeaf != NextLeaf` when non-zero) |
+
+Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to an index leaf cell in strictly ascending `(Key, RowKey)` order:
+
+| Cell Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..1` | 2 B | `KeyLen` | `uint16` LE: `0 <= KeyLen <= 1,900` (`MaxIndexKeyBytes`) |
+| `2..9` | 8 B | `RowKey` | `int64` clustered table row key stored as `uint64` LE |
+| `10` | 1 B | `CellFlags` | Bit `0` (`0x01`): `IncludeOverflow` (`0 = InlineInclude`, `1 = OverflowToastPointer`); bit `1` (`0x02`): `HasNullKey`; bits `2..7` must be `0` (`> 3` rejected) |
+| `11..12` | 2 B | `IncludeLen` | `uint16` LE: inline `INCLUDE` byte length (`13 + KeyLen + IncludeLen <= 1,900` when `IncludeLen > 0` and `IncludeOverflow = 0`), or `20` (`ToastPointerSize`) when `IncludeOverflow = 1` |
+| `13..13+KeyLen-1` | `KeyLen` B | `Key` | Unsigned lexicographic memcomparable key bytes |
+| `13+KeyLen..13+KeyLen+IncludeLen-1` | `IncludeLen` B | `IncludePayload` | Raw inline `INCLUDE` bytes (`IncludeOverflow = 0`) or 20-byte `ToastPointer` (`IncludeOverflow = 1`) |
+
+When `IncludePayload` is non-empty and `13 + KeyLen + len(include) > 1,900` (`MaxInlineCellSize`), the entire `INCLUDE` payload is written out-of-line to a `KindOverflow` chain referenced by its 20-byte `ToastPointer`. At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a worst-case leaf cell (`KeyLen = 1,900` plus a 20-byte `ToastPointer` = `1,933` B + `2` B slot = `1,935` B) fits `floor(7,904 / 1,935) = 4` cells per leaf page (`4 × 1,935 = 7,740 <= 7,904`).
+
+#### B. Index Interior Page (`KindIndexInterior = 4`)
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..1` | `16..17` | 2 B | `CellCount` | `uint16` LE: number of separator cells (`CellCount + 1` total children) |
+| `2..3` | `18..19` | 2 B | `CellContentStart` | `uint16` LE: payload-relative start of cell area (`<= PayloadLen`) |
+| `4..5` | `20..21` | 2 B | `FragmentedFree` | `uint16` LE: reclaimed gap bytes inside `[CellContentStart .. PayloadLen)` |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `RightChild` | `uint32` LE `PageID`: `1 <= id < TotalPages` (subtree for entries `>= (SeparatorKey[CellCount-1], SeparatorRowKey[CellCount-1])`) |
+| `12..15` | `28..31` | 4 B | `Reserved2` | `uint32` LE: `0` on write; non-zero rejected on read |
+
+Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to a variable-length interior separator cell in strictly ascending `(SeparatorKey, SeparatorRowKey)` order:
+
+| Cell Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `LeftChild` | `uint32` LE `PageID`: `1 <= id < TotalPages` (subtree for entries `< (SeparatorKey, SeparatorRowKey)`) |
+| `4..5` | 2 B | `KeyLen` | `uint16` LE: `0 <= KeyLen <= 1,900` (`MaxIndexKeyBytes`) |
+| `6..13` | 8 B | `SeparatorRowKey` | `int64` separator row key stored as `uint64` LE |
+| `14..14+KeyLen-1` | `KeyLen` B | `SeparatorKey` | Unsigned lexicographic memcomparable separator key bytes |
+
+At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a worst-case interior separator cell (`KeyLen = 1,900`) occupies `14 + 1,900 = 1,914` B (`+ 2` B slot = `1,916` B), yielding `floor(7,904 / 1,916) = 4` separator cells (`4 × 1,916 = 7,664 <= 7,904`, `240` B spare) and `5` child pointers, strictly satisfying the Format v1 minimum interior fanout of `4` across all `ReservedBytesPerPage` settings (`0` and `28..256`).
