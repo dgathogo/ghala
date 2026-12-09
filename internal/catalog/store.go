@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"ghala.dev/internal/btree"
@@ -1241,12 +1242,38 @@ func encodeCatalogRows(cat *Catalog) ([]sysRow, error) {
 	return rows, nil
 }
 
+var sysSavepointSeq atomic.Uint64
+
 func writeCatalogToSysSchema(ctx context.Context, rw pager.PageReadWriter, cat *Catalog) (*Catalog, error) {
 	rows, err := encodeCatalogRows(cat)
 	if err != nil {
 		return nil, err
 	}
 
+	sp := fmt.Sprintf("__ghala_sys_%d", sysSavepointSeq.Add(1))
+	if err := rw.Savepoint(ctx, sp); err != nil {
+		return nil, err
+	}
+	committed, err := writeCatalogRowsToSysSchema(ctx, rw, cat, rows)
+	if err != nil {
+		_ = rw.RollbackTo(context.WithoutCancel(ctx), sp)
+		_ = rw.ReleaseSavepoint(sp)
+		return nil, err
+	}
+	if err := rw.ReleaseSavepoint(sp); err != nil {
+		_ = rw.RollbackTo(context.WithoutCancel(ctx), sp)
+		_ = rw.ReleaseSavepoint(sp)
+		return nil, err
+	}
+	return committed, nil
+}
+
+func writeCatalogRowsToSysSchema(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	cat *Catalog,
+	rows []sysRow,
+) (*Catalog, error) {
 	sb := rw.Superblock()
 	sysRoot := sb.SchemaRootPageID
 	var existingKeys []int64

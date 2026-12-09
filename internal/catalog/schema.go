@@ -677,9 +677,14 @@ func BuilderFromCatalog(cat *Catalog, newEpoch uint64) *Builder {
 	return b
 }
 
+const maxIdentBytes = 128
+
 func checkValidObjectName(name string) error {
 	if name == "" {
 		return fmt.Errorf("%w: empty object name", ErrInvalidSchema)
+	}
+	if len(name) > maxIdentBytes {
+		return fmt.Errorf("%w: identifier %q exceeds %d bytes", ErrInvalidSchema, name, maxIdentBytes)
 	}
 	if strings.HasPrefix(strings.ToLower(name), "information_schema.") {
 		return fmt.Errorf("%w: reserved schema prefix in %q", ErrInvalidSchema, name)
@@ -823,8 +828,8 @@ func (b *Builder) buildEnums(cat *Catalog) error {
 		}
 		seenMembers := make(map[string]struct{}, len(e.Members))
 		for _, m := range e.Members {
-			if m.Name == "" {
-				return fmt.Errorf("%w: empty member name in enum %q", ErrInvalidSchema, e.Name)
+			if m.Name == "" || len(m.Name) > maxIdentBytes {
+				return fmt.Errorf("%w: invalid member name %q in enum %q", ErrInvalidSchema, m.Name, e.Name)
 			}
 			mk := strings.ToLower(m.Name)
 			if _, dup := seenMembers[mk]; dup {
@@ -918,8 +923,8 @@ func resolveCompositeDef(cat *Catalog, d CompositeDef) (*CompositeDef, bool, err
 	irFields := make([]prql.TypeField, len(d.Fields))
 
 	for i, f := range d.Fields {
-		if f.Name == "" {
-			return nil, false, fmt.Errorf("%w: empty field name in type %q", ErrInvalidSchema, d.Name)
+		if f.Name == "" || len(f.Name) > maxIdentBytes {
+			return nil, false, fmt.Errorf("%w: invalid field name %q in type %q", ErrInvalidSchema, f.Name, d.Name)
 		}
 		fk := strings.ToLower(f.Name)
 		if _, dup := seenFields[fk]; dup {
@@ -992,6 +997,9 @@ func resolveTypeRef(
 			return typ, typeName, 0, false, nil
 		}
 	}
+	if typ == prql.TypeEnum || typ == prql.TypeComposite {
+		return prql.TypeUnknown, "", 0, false, fmt.Errorf("type %s requires a declared TypeName", typ)
+	}
 	if _, ok := prqlTypeToRecordType(typ); !ok {
 		return prql.TypeUnknown, "", 0, false, fmt.Errorf("unsupported column type %s (%q)", typ, typeName)
 	}
@@ -1042,8 +1050,8 @@ func buildValidatedTable(cat *Catalog, t TableDef) (*TableDef, error) {
 	var maxColID uint32
 	for i := range tbl.Columns {
 		col := &tbl.Columns[i]
-		if col.Name == "" {
-			return nil, fmt.Errorf("%w: empty column name in table %q", ErrInvalidSchema, tbl.Name)
+		if col.Name == "" || len(col.Name) > maxIdentBytes {
+			return nil, fmt.Errorf("%w: invalid column name %q in table %q", ErrInvalidSchema, col.Name, tbl.Name)
 		}
 		ck := strings.ToLower(col.Name)
 		if _, dup := seenCols[ck]; dup {
@@ -1076,6 +1084,10 @@ func buildValidatedTable(cat *Catalog, t TableDef) (*TableDef, error) {
 		col.EnumID = enumID
 		if col.PrimaryKey {
 			col.Nullable = false
+		}
+		if col.HasInitialDefault && !col.Nullable && col.InitialDefault.IsNull() {
+			return nil, fmt.Errorf("%w: non-nullable column %s.%s cannot have NULL InitialDefault",
+				ErrInvalidSchema, tbl.Name, col.Name)
 		}
 		if col.AutoIncrement {
 			if !col.PrimaryKey || col.Type != prql.TypeInt {
@@ -1184,8 +1196,11 @@ func validateTableColumnCheck(cat *Catalog, tbl *TableDef, targetIdx int) (strin
 	}
 	b.WriteString(" }")
 	stmts, err := prql.Compile(b.String(), cat)
-	if err != nil || len(stmts) != 1 {
+	if err != nil {
 		return "", fmt.Errorf("invalid check expression %q: %w", tbl.Columns[targetIdx].CheckText, err)
+	}
+	if len(stmts) != 1 {
+		return "", fmt.Errorf("invalid check expression %q", tbl.Columns[targetIdx].CheckText)
 	}
 	ct, ok := stmts[0].(*prql.CreateTableStmt)
 	if !ok || targetIdx >= len(ct.Columns) {
@@ -1401,8 +1416,11 @@ func compileDefaultExpr(cat *Catalog, typeName, exprText string) (prql.Expr, err
 	}
 	src := fmt.Sprintf("create table __def_probe { c = %s default (%s) }", prql.FormatIdent(typeName), exprText)
 	stmts, err := prql.Compile(src, cat)
-	if err != nil || len(stmts) != 1 {
+	if err != nil {
 		return nil, fmt.Errorf("invalid default expression %q: %w", exprText, err)
+	}
+	if len(stmts) != 1 {
+		return nil, fmt.Errorf("invalid default expression %q", exprText)
 	}
 	ct, ok := stmts[0].(*prql.CreateTableStmt)
 	if !ok || len(ct.Columns) != 1 || ct.Columns[0].Default == nil {
@@ -1605,8 +1623,11 @@ func validateIndexColumnPath(cat *Catalog, tbl *TableDef, colName string, segs [
 func compileIndexKeyExpr(cat *Catalog, tbl *TableDef, exprText string) (prql.Expr, string, error) {
 	src := fmt.Sprintf("create index __idx_probe on %s { (%s) }", prql.FormatIdent(tbl.Name), exprText)
 	stmts, err := prql.Compile(src, cat)
-	if err != nil || len(stmts) != 1 {
+	if err != nil {
 		return nil, "", fmt.Errorf("compile expression key: %w", err)
+	}
+	if len(stmts) != 1 {
+		return nil, "", fmt.Errorf("expression key %q did not lower cleanly", exprText)
 	}
 	ci, ok := stmts[0].(*prql.CreateIndexStmt)
 	if !ok || len(ci.Keys) != 1 || ci.Keys[0].Expr == nil {
