@@ -8,6 +8,7 @@ package prql
 
 import (
 	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/format"
 	"ghala.dev/internal/prql/parser"
 	"ghala.dev/internal/prql/sema"
 )
@@ -79,6 +80,22 @@ func ParseStatementsWithLimit(input string, maxBytes int) ([]ParsedStatement, er
 // instead be driven with a single Compiler.
 func Lower(stmt ParsedStatement, schema SchemaProvider) (Statement, error) {
 	return sema.LowerStatement(stmt.node, schema)
+}
+
+// FormatIdent formats an identifier preserving declared case, backtick-quoting
+// when required for lossless round-tripping through the PRQL lexer and parser.
+func FormatIdent(ident string) string {
+	return format.FormatIdent(ident)
+}
+
+// FormatExpr formats a resolved IR expression into deterministic PRQL source text.
+func FormatExpr(expr Expr) (string, error) {
+	return format.FormatExpr(expr)
+}
+
+// FormatCanonicalDDL formats a persistent DDL statement into canonical PRQL DDL.
+func FormatCanonicalDDL(stmt Statement) (string, error) {
+	return format.FormatCanonicalDDL(stmt)
 }
 
 // Compile parses and lowers every statement in query, in order, against schema.

@@ -61,6 +61,10 @@ func TestComparisonTypeRule(t *testing.T) {
 		`from t | filter ts == d`, // timestamp vs date
 		`from t | filter d == ts`, // date vs timestamp
 		`from t | filter s == b`,  // text vs bool
+		`from t | derive { x = "v=" + 1 }`,
+		`from t | derive { x = "a" + "b" }`,
+		`from t | derive { x = b + 1 }`,
+		`from t | derive { x = d + 1 }`,
 	}
 	for _, q := range rejected {
 		t.Run("rejected/"+q, func(t *testing.T) {

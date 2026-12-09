@@ -170,6 +170,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	// append each user assignment (dropping temporary __win_* columns).
 	outFields := make([]ir.Expr, len(s.columns))
 	outNames := make([]string, len(s.columns))
+	outSegs := make([][]string, len(s.columns))
 	outCols := append([]ir.Column(nil), s.columns...)
 	for i, c := range s.columns {
 		cSegs := effectiveSegments(c)
@@ -183,6 +184,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 			EnumID:     c.EnumID,
 		}
 		outNames[i] = c.Name
+		outSegs[i] = cSegs
 	}
 	for i, name := range finalNames {
 		col := s.columnForSegments(finalExprs[i], name, finalSegs[i])
@@ -191,10 +193,12 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 		} else if idx >= 0 {
 			outFields[idx] = finalExprs[i]
 			outNames[idx] = name
+			outSegs[idx] = finalSegs[i]
 			outCols[idx] = col
 		} else {
 			outFields = append(outFields, finalExprs[i])
 			outNames = append(outNames, name)
+			outSegs = append(outSegs, finalSegs[i])
 			outCols = append(outCols, col)
 		}
 	}
@@ -209,7 +213,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	}
 	return []ir.Transform{
 		&ir.Window{Assignments: winAssigns},
-		&ir.Select{Fields: outFields, Names: outNames},
+		&ir.Select{Fields: outFields, Names: outNames, Segments: outSegs},
 	}, next, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/format"
 	"ghala.dev/internal/prql/ir"
 )
 
@@ -528,9 +529,11 @@ func lowerAlterTable(st *ast.AlterTableStmt, provider SchemaProvider) (ir.Statem
 	if st.Add.Check != nil && (hasExisting || provider == nil) {
 		newCheckCol := checkColumnFromDef(col, typ, provider)
 		checkCols := append(existingCols, newCheckCol)
-		if err := validateColumnCheck(*st.Add, checkCols, provider); err != nil {
+		checkText, err := validateColumnCheck(*st.Add, checkCols, provider)
+		if err != nil {
 			return nil, err
 		}
+		col.CheckText = checkText
 	}
 	return &ir.AlterTableStmt{Table: st.Table, TableSegments: tblSegs, Add: &col}, nil
 }
@@ -609,8 +612,12 @@ func lowerCreateTable(st *ast.CreateTableStmt, provider SchemaProvider) (ir.Stat
 		checkCols[i] = checkColumnFromDef(cols[i], types[i], provider)
 	}
 	for i := range cols {
-		if err := validateColumnCheck(st.Columns[i], checkCols, provider); err != nil {
+		checkText, err := validateColumnCheck(st.Columns[i], checkCols, provider)
+		if err != nil {
 			return nil, err
+		}
+		if st.Columns[i].Check != nil {
+			cols[i].CheckText = checkText
 		}
 	}
 
@@ -650,11 +657,16 @@ func lowerCreateView(
 	if err != nil {
 		return nil, err
 	}
+	canonQuery, err := format.FormatPipeline(p)
+	if err != nil {
+		return nil, err
+	}
 	return &ir.CreateViewStmt{
-		Name:        st.Name,
-		Pipeline:    p,
-		OrReplace:   st.OrReplace,
-		IfNotExists: st.IfNotExists,
+		Name:           st.Name,
+		Pipeline:       p,
+		CanonicalQuery: canonQuery,
+		OrReplace:      st.OrReplace,
+		IfNotExists:    st.IfNotExists,
 	}, nil
 }
 
@@ -786,18 +798,18 @@ func lowerCreateIndex(
 			if err := validateIndexExpr(resolved); err != nil {
 				return nil, err
 			}
-			exprKey := strings.ToLower(strings.TrimSpace(k.ExprText))
-			if exprKey == "" {
-				exprKey = fmt.Sprintf("%#v", resolved)
+			exprText, err := format.FormatExpr(resolved)
+			if err != nil {
+				return nil, err
 			}
-			dupKey := "expr:" + exprKey
+			dupKey := "expr:" + strings.ToLower(exprText)
 			if _, dup := seenKeys[dupKey]; dup {
-				return nil, fmt.Errorf("%w: duplicate index expression key %q", ErrDuplicateName, k.ExprText)
+				return nil, fmt.Errorf("%w: duplicate index expression key %q", ErrDuplicateName, exprText)
 			}
 			seenKeys[dupKey] = struct{}{}
 			keys = append(keys, ir.IndexKey{
 				Expr:     resolved,
-				ExprText: k.ExprText,
+				ExprText: exprText,
 			})
 			continue
 		}
@@ -1607,25 +1619,25 @@ func checkColumnFromDef(col ir.ColumnDef, t ir.Type, provider SchemaProvider) ir
 	}
 }
 
-func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider SchemaProvider) error {
+func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider SchemaProvider) (string, error) {
 	if col.Check == nil {
-		return nil
+		return "", nil
 	}
 	checkScope := &scope{provider: provider, columns: checkCols}
 	resolved, err := checkScope.resolveExpr(col.Check)
 	if err != nil {
-		return fmt.Errorf(
+		return "", fmt.Errorf(
 			"%w: check constraint on column %q: %w",
 			ErrInvalidArgument, col.Name, err,
 		)
 	}
 	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
-		return fmt.Errorf(
+		return "", fmt.Errorf(
 			"%w: check constraint on column %q must be boolean, got %s",
 			ErrInvalidArgument, col.Name, t,
 		)
 	}
-	return nil
+	return format.FormatExpr(resolved)
 }
 
 func (s *scope) coerceAndCheckTargetType(

@@ -40,7 +40,7 @@ func TestLowerCheckConstraint(t *testing.T) {
 	if got, want := ct.Columns[0].CheckText, "age >= 0 && age <= 150"; got != want {
 		t.Errorf("age check text = %q, want %q", got, want)
 	}
-	if got, want := ct.Columns[1].CheckText, "name != ''"; got != want {
+	if got, want := ct.Columns[1].CheckText, `name != ""`; got != want {
 		t.Errorf("name check text = %q, want %q", got, want)
 	}
 }

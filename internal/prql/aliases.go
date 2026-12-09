@@ -1,6 +1,7 @@
 package prql
 
 import (
+	"ghala.dev/internal/prql/format"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/sema"
 )
@@ -145,8 +146,9 @@ const (
 	MaxExpandedASTNodes = sema.MaxExpandedASTNodes
 )
 
-// Sentinel errors re-exported from sema for backend callers.
+// Sentinel errors re-exported from sema/format for backend callers.
 var (
+	ErrNotDDL                = format.ErrNotDDL
 	ErrUnimplemented         = sema.ErrUnimplemented
 	ErrEnumMemberLimit       = sema.ErrEnumMemberLimit
 	ErrEnumValueOutOfRange   = sema.ErrEnumValueOutOfRange

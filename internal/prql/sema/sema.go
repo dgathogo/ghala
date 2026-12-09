@@ -262,6 +262,7 @@ func resolveFromWithCount(
 					return nil, nil, err
 				}
 				p.Subquery = rel
+				p.SourceAlias = v.Name
 				cols = rel.Columns
 				sourceName = v.Name
 				break
@@ -296,6 +297,10 @@ func resolveFromWithCount(
 	// references; the planner still reads the real relation.
 	if arg.Alias != "" && sourceName != "" {
 		sourceName = arg.Alias
+		p.SourceAlias = arg.Alias
+	} else if arg.Alias != "" {
+		sourceName = arg.Alias
+		p.SourceAlias = arg.Alias
 	}
 
 	return p, &scope{
@@ -631,6 +636,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	}
 	fields := make([]ir.Expr, len(assigns))
 	names := make([]string, len(assigns))
+	segsList := make([][]string, len(assigns))
 	cols := make([]ir.Column, len(assigns))
 	for i, a := range assigns {
 		e, err := s.resolveExpr(a.Value)
@@ -653,6 +659,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		}
 		fields[i] = e
 		names[i] = name
+		segsList[i] = segs
 		cols[i] = s.columnForSegments(e, name, segs)
 	}
 	next := &scope{
@@ -663,7 +670,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		sourceCols:  cols,
 		inlineCount: s.inlineCount,
 	}
-	return &ir.Select{Fields: fields, Names: names}, next, nil
+	return &ir.Select{Fields: fields, Names: names, Segments: segsList}, next, nil
 }
 
 func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {

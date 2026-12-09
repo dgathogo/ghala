@@ -265,6 +265,7 @@ func (s *scope) resolveAggregateWithOffset(
 	baseAggs := make([]ir.Assignment, 0, len(assigns))
 	finalFields := make([]ir.Expr, len(assigns))
 	finalNames := make([]string, len(assigns))
+	finalSegs := make([][]string, len(assigns))
 	finalCols := make([]ir.Column, len(assigns))
 
 	lowerAggExpr := func(e ast.Expr) (ir.Expr, bool, error) {
@@ -299,7 +300,7 @@ func (s *scope) resolveAggregateWithOffset(
 				case *ast.ParamExpr:
 					return &ir.Param{Name: ex.Name, Index: ex.Index, Type: ir.TypeUnknown}, false, nil
 				case *ast.FieldAccessExpr:
-					if idents, ok := fieldAccessIdents(ex); ok && !idents[0].Quoted {
+					if idents, ok := fieldAccessIdents(ex); ok {
 						if _, colErr := s.resolveColumnIdents(idents); colErr == nil {
 							return nil, false, unimplemented("non-aggregate expression in `aggregate`")
 						}
@@ -308,9 +309,11 @@ func (s *scope) resolveAggregateWithOffset(
 						} else if ok {
 							return ref, false, nil
 						}
-						if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
-							res, err := s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
-							return res, false, err
+						if !idents[0].Quoted {
+							if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
+								res, err := s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
+								return res, false, err
+							}
 						}
 					}
 					return nil, false, unimplemented("non-aggregate expression in `aggregate`")
@@ -351,6 +354,7 @@ func (s *scope) resolveAggregateWithOffset(
 		}
 		finalFields[i] = expr
 		finalNames[i] = name
+		finalSegs[i] = segs
 		finalCols[i] = s.columnForSegments(expr, name, segs)
 	}
 
@@ -363,7 +367,7 @@ func (s *scope) resolveAggregateWithOffset(
 	}
 	return []ir.Transform{
 		&ir.Aggregate{Assignments: baseAggs},
-		&ir.Select{Fields: finalFields, Names: finalNames},
+		&ir.Select{Fields: finalFields, Names: finalNames, Segments: finalSegs},
 	}, next, nil
 }
 
@@ -531,6 +535,7 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 				if sel, ok := trs[1].(*ir.Select); ok {
 					fullFields := make([]ir.Expr, 0, len(keyCols)+len(sel.Fields))
 					fullNames := make([]string, 0, len(keyCols)+len(sel.Names))
+					fullSegs := make([][]string, 0, len(keyCols)+len(sel.Segments))
 					for i, kc := range keyCols {
 						kSegs := effectiveSegments(kc)
 						fullFields = append(fullFields, &ir.ColumnRef{
@@ -543,10 +548,12 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 							EnumID:     kc.EnumID,
 						})
 						fullNames = append(fullNames, kc.Name)
+						fullSegs = append(fullSegs, kSegs)
 					}
 					fullFields = append(fullFields, sel.Fields...)
 					fullNames = append(fullNames, sel.Names...)
-					emitted = append(emitted, &ir.Select{Fields: fullFields, Names: fullNames})
+					fullSegs = append(fullSegs, sel.Segments...)
+					emitted = append(emitted, &ir.Select{Fields: fullFields, Names: fullNames, Segments: fullSegs})
 				}
 			}
 			cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
@@ -830,6 +837,7 @@ func aggregateColumnName(e ast.Expr) string {
 func (s *scope) resolveSelectExclude(excluded [][]string) (ir.Transform, *scope, error) {
 	fields := make([]ir.Expr, 0, len(s.columns))
 	names := make([]string, 0, len(s.columns))
+	segsList := make([][]string, 0, len(s.columns))
 	cols := make([]ir.Column, 0, len(s.columns))
 	for i, c := range s.columns {
 		cSegs := effectiveSegments(c)
@@ -846,6 +854,7 @@ func (s *scope) resolveSelectExclude(excluded [][]string) (ir.Transform, *scope,
 			EnumID:     c.EnumID,
 		})
 		names = append(names, c.Name)
+		segsList = append(segsList, cSegs)
 		cols = append(cols, c)
 	}
 	next := &scope{
@@ -856,7 +865,7 @@ func (s *scope) resolveSelectExclude(excluded [][]string) (ir.Transform, *scope,
 		sourceCols:  columnSetOf(cols, s.sourceCols),
 		inlineCount: s.inlineCount,
 	}
-	return &ir.Select{Fields: fields, Names: names}, next, nil
+	return &ir.Select{Fields: fields, Names: names, Segments: segsList}, next, nil
 }
 
 // isExcludedSegments reports whether colSegs matches any discrete exclusion path.

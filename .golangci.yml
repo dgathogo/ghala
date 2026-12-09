@@ -116,6 +116,17 @@ linters:
               desc: "the backend consumes the prql facade, not sema"
             - pkg: ghala.dev/internal/prql/ir
               desc: "the backend consumes the prql facade; ir types are re-exported there"
+            - pkg: ghala.dev/internal/prql/format
+              desc: "the backend consumes the prql facade, not format"
+        format-layering:
+          list-mode: strict
+          files:
+            - "**/internal/prql/format/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/prql/ast
+            - ghala.dev/internal/prql/ir
         vfs-stdlib-only:
           list-mode: strict
           files:

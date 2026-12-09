@@ -203,6 +203,19 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 		t.Errorf("quoted `date`.now without column: err = %v, want ErrColumnNotFound", err)
 	}
 
+	// 4b. Quoted declared enum `UserRole`.admin resolves cleanly after visible columns.
+	stmt, err = parser.ParsePipeline("from users | select { `UserRole`.admin }")
+	if err != nil {
+		t.Fatalf("parse quoted enum: %v", err)
+	}
+	pEnum, err := Resolve(stmt, prov)
+	if err != nil {
+		t.Fatalf("resolve quoted enum: %v", err)
+	}
+	if _, ok := pEnum.Transforms[0].(*ir.Select).Fields[0].(*ir.EnumRef); !ok {
+		t.Errorf("quoted `UserRole`.admin resolved to %T, want *ir.EnumRef", pEnum.Transforms[0].(*ir.Select).Fields[0])
+	}
+
 	// 5. DML segments: InsertStmt.ColumnSegments, Assignment.Segments, AlterTableStmt segments.
 	insAst, err := parser.ParseStatement(`insert users [ { id = 1, addr.city = "NYC" } ]`)
 	if err != nil {
@@ -494,6 +507,11 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 	if intTr.Kind != "intersect" || intTr.Relation == nil || intTr.Relation.Source != "users" {
 		t.Errorf("view intersect = %#v, want intersect with inlined active_users", intTr)
 	}
+	if cv.CanonicalQuery == "" || strings.Contains(cv.CanonicalQuery, "from active_users |") ||
+		strings.Contains(cv.CanonicalQuery, "append active_users") ||
+		strings.Contains(cv.CanonicalQuery, "top_users") || strings.Contains(cv.CanonicalQuery, "min_id") {
+		t.Errorf("CreateViewStmt.CanonicalQuery not populated/inlined: %q", cv.CanonicalQuery)
+	}
 	// Window expression inlining produced an *ir.Window!
 	hasWin := false
 	for _, tr := range cv.Pipeline.Transforms {
@@ -663,8 +681,8 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 	}
 	idx2 := idxIR2.(*ir.CreateIndexStmt)
 	if idx2.Name == "" || !idx2.Unique || len(idx2.Keys) != 1 || idx2.Keys[0].Expr == nil ||
-		idx2.Keys[0].ExprText == "" {
-		t.Errorf("idx2 = %+v", idx2)
+		idx2.Keys[0].ExprText != "text.lower email" {
+		t.Errorf("idx2 = %+v, want ExprText=\"text.lower email\"", idx2)
 	}
 
 	tidxAst, err := parser.ParseStatement(`create text index on docs { title, body } tokenizer:trigram`)

@@ -394,7 +394,7 @@ func (p *Parser) parsePrefix() (ast.Expr, error) {
 
 	case token.TokenFString:
 		p.advance()
-		parts, err := parseFStringParts(tok.Literal, tok.Pos, "f-string")
+		parts, err := p.parseFStringParts(tok.Literal, tok.Pos, "f-string")
 		if err != nil {
 			return nil, err
 		}
@@ -994,11 +994,11 @@ func (p *Parser) parseCaseExpr() (ast.Expr, error) {
 	return &ast.CaseExpr{Branches: branches, Position: pos}, nil
 }
 
-// parseFStringParts splits an f-string or s-string body into literal text and
-// interpolated identifiers. `{{` and `}}` are literal braces; `{name}`
-// interpolates the plain identifier name, matching PRQL's restriction to
-// variable names. kind names the string form in error messages.
-func parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPart, error) {
+// parseFStringParts splits an f-string body into literal text and
+// interpolated expressions. `{{` and `}}` are literal braces; `{expr}`
+// interpolates either a plain identifier (fast path) or an expression parsed
+// under the enclosing parser's depth and parameter state.
+func (p *Parser) parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPart, error) {
 	var parts []ast.FStringPart
 	var text strings.Builder
 	flush := func() {
@@ -1015,24 +1015,25 @@ func parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPa
 				i += 2
 				continue
 			}
-			end := strings.IndexByte(body[i:], '}')
-			if end < 0 {
+			endIdx, ok := scanFStringInterpolationEnd(body, i+1)
+			if !ok {
 				return nil, &ParseError{Pos: pos, Msg: "unterminated interpolation in " + kind}
 			}
-			name := body[i+1 : i+end]
-			if !isPlainIdent(name) {
-				return nil, &ParseError{
-					Pos: pos,
-					Msg: fmt.Sprintf(
-						"invalid %s interpolation %q: expected a variable name",
-						kind,
-						name,
-					),
-				}
+			inner := body[i+1 : endIdx]
+			if strings.TrimSpace(inner) == "" {
+				return nil, &ParseError{Pos: pos, Msg: "empty interpolation in " + kind}
 			}
 			flush()
-			parts = append(parts, ast.FStringPart{Expr: &ast.IdentExpr{Name: name, Position: pos}})
-			i += end + 1
+			if isPlainIdent(inner) {
+				parts = append(parts, ast.FStringPart{Expr: &ast.IdentExpr{Name: inner, Position: pos}})
+			} else {
+				expr, err := p.parseInterpolatedExpr(inner, pos)
+				if err != nil {
+					return nil, err
+				}
+				parts = append(parts, ast.FStringPart{Expr: expr})
+			}
+			i = endIdx + 1
 		case '}':
 			if i+1 < len(body) && body[i+1] == '}' {
 				text.WriteByte('}')
@@ -1049,8 +1050,92 @@ func parseFStringParts(body string, pos token.Pos, kind string) ([]ast.FStringPa
 	return parts, nil
 }
 
-// isPlainIdent reports whether s is a plain identifier. PRQL f-string
-// interpolations may only contain variable names, not whole expressions.
+func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (ast.Expr, error) {
+	if p.depth+1 > p.maxASTDepth() {
+		return nil, &ParseError{Pos: pos, Msg: "maximum expression nesting depth exceeded"}
+	}
+	tokens, bufp, err := acquireTokens(inner)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseTokens(bufp)
+	if len(tokens) == 0 {
+		return nil, &ParseError{Pos: pos, Msg: "empty interpolation in f-string"}
+	}
+	child := &Parser{
+		tokens:       tokens,
+		depth:        p.depth,
+		maxDepth:     p.maxASTDepth(),
+		source:       inner,
+		params:       p.params,
+		nextParam:    p.nextParam,
+		numericParam: p.numericParam,
+		namedParam:   p.namedParam,
+	}
+	expr, err := child.ParseExpression(precLowest)
+	if err != nil {
+		return nil, err
+	}
+	if child.cur().Type != token.TokenEOF {
+		return nil, &ParseError{
+			Pos: child.cur().Pos,
+			Msg: fmt.Sprintf("unexpected extra token %q in f-string interpolation", child.cur().Literal),
+		}
+	}
+	p.params = child.params
+	p.nextParam = child.nextParam
+	p.numericParam = child.numericParam
+	p.namedParam = child.namedParam
+	return expr, nil
+}
+
+func scanFStringInterpolationEnd(body string, start int) (int, bool) {
+	depth := 1
+	for i := start; i < len(body); {
+		switch body[i] {
+		case '{':
+			depth++
+			i++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i, true
+			}
+			i++
+		case '`':
+			i++
+			for i < len(body) && body[i] != '`' {
+				i++
+			}
+			if i >= len(body) {
+				return 0, false
+			}
+			i++
+		case '\'', '"':
+			q := body[i]
+			i++
+			for i < len(body) && body[i] != q {
+				if body[i] == '\\' {
+					i++
+					if i >= len(body) {
+						return 0, false
+					}
+				}
+				i++
+			}
+			if i >= len(body) {
+				return 0, false
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return 0, false
+}
+
+// isPlainIdent reports whether s is a plain identifier suitable for the fast
+// path of f-string interpolation parsing.
 func isPlainIdent(s string) bool {
 	for i, r := range s {
 		if i == 0 {

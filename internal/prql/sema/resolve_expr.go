@@ -721,14 +721,6 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		if colErr == nil {
 			return colRes, nil
 		}
-		if idents[0].Quoted {
-			// A backtick-quoted root explicitly names a column/relation, never an
-			// enum type or built-in prefix.
-			if errors.Is(colErr, errScalarFieldAccess) {
-				return nil, fmt.Errorf("%w: %q", ErrFieldNotFound, dottedPath(ex))
-			}
-			return nil, colErr
-		}
 		if !errors.Is(colErr, ErrColumnNotFound) && !errors.Is(colErr, errScalarFieldAccess) {
 			return nil, colErr
 		}
@@ -737,6 +729,14 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 			return nil, err
 		} else if ok {
 			return ref, nil
+		}
+		if idents[0].Quoted {
+			// A backtick-quoted root that is not a visible column or declared
+			// enum must not fall through to built-in nullary functions.
+			if errors.Is(colErr, errScalarFieldAccess) {
+				return nil, fmt.Errorf("%w: %q", ErrFieldNotFound, dottedPath(ex))
+			}
+			return nil, colErr
 		}
 		// A nullary stdlib function is written bare (`date.now`), so the parser
 		// yields a field access rather than a call. Resolve it as a call.
@@ -1485,8 +1485,15 @@ func (s *scope) resolveColumnIdents(idents []ast.Ident) (ir.Expr, error) {
 			if cols == nil {
 				cols = s.columns
 			}
-			subRootQuoted := pathNeedsRootQuoted(idents[1:], s.provider)
-			return resolveInColumnsSegments(cols, segs[1:], display, 0, subRootQuoted, s.provider)
+			res, err := resolveInColumnsSegments(cols, segs[1:], display, 0, false, s.provider)
+			if err != nil {
+				return nil, err
+			}
+			if cr, ok := res.(*ir.ColumnRef); ok {
+				cr.Segments = append([]string{"this"}, cr.Segments...)
+				cr.RootQuoted = false
+			}
+			return res, nil
 		case "that":
 			if s.thatCols == nil {
 				return nil, fmt.Errorf(
@@ -1494,8 +1501,15 @@ func (s *scope) resolveColumnIdents(idents []ast.Ident) (ir.Expr, error) {
 					ErrInvalidQualifier,
 				)
 			}
-			subRootQuoted := pathNeedsRootQuoted(idents[1:], s.provider)
-			return resolveInColumnsSegments(s.thatCols, segs[1:], display, s.thatOffset, subRootQuoted, s.provider)
+			res, err := resolveInColumnsSegments(s.thatCols, segs[1:], display, s.thatOffset, false, s.provider)
+			if err != nil {
+				return nil, err
+			}
+			if cr, ok := res.(*ir.ColumnRef); ok {
+				cr.Segments = append([]string{"that"}, cr.Segments...)
+				cr.RootQuoted = false
+			}
+			return res, nil
 		case "excluded":
 			if s.excludedCols == nil {
 				return nil, fmt.Errorf(
@@ -1549,7 +1563,7 @@ func (s *scope) resolveColumnIdents(idents []ast.Ident) (ir.Expr, error) {
 // declared enum whose member is unknown is a hard error.
 func (s *scope) resolveEnumRef(ex *ast.FieldAccessExpr) (ir.Expr, bool, error) {
 	parent, ok := ex.Parent.(*ast.IdentExpr)
-	if !ok || s.provider == nil || parent.Quoted {
+	if !ok || s.provider == nil {
 		return nil, false, nil
 	}
 	ref, found, err := resolveEnumMemberByName(s.provider, parent.Name, ex.Field)

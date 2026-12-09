@@ -420,14 +420,40 @@ func (s *scope) coerceMatch(left, right ir.Expr) (ir.Expr, ir.Expr, error) {
 	return left, right, nil
 }
 
-// coerceComparison enforces the comparison type rule: the two operands must be in
-// the same type family and (for enums/composites) share declared type identity.
+// isArithmeticOp reports whether op is an arithmetic operator whose operands
+// must be numeric (or unknown/null).
+func isArithmeticOp(op token.Type) bool {
+	switch op {
+	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash,
+		token.TokenIntDiv, token.TokenPercent, token.TokenPow:
+		return true
+	default:
+		return false
+	}
+}
+
+func isArithmeticOperandType(t ir.Type) bool {
+	return t == ir.TypeUnknown || t == ir.TypeNull || isNumericType(t)
+}
+
+// coerceComparison enforces type rules for comparisons, matches, coalesces, and
+// arithmetic operators.
 func (s *scope) coerceComparison(op token.Type, left, right ir.Expr) (ir.Expr, ir.Expr, error) {
 	if op == token.TokenTilde || op == token.TokenRegex {
 		return s.coerceMatch(left, right)
 	}
 	if op == token.TokenCoalesce {
 		return s.coerceCoalesce(left, right)
+	}
+	if isArithmeticOp(op) {
+		lt, rt := exprType(left), exprType(right)
+		if !isArithmeticOperandType(lt) || !isArithmeticOperandType(rt) {
+			return nil, nil, fmt.Errorf(
+				"%w: arithmetic operator %s requires numeric operands, got %s and %s",
+				ErrTypeMismatch, op, lt, rt,
+			)
+		}
+		return left, right, nil
 	}
 	if !isComparisonOp(op) {
 		return left, right, nil

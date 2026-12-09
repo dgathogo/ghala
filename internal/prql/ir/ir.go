@@ -129,6 +129,7 @@ type Column struct {
 type Pipeline struct {
 	Source         string
 	SourceSegments []string
+	SourceAlias    string
 	Relation       *Relation
 	Subquery       *Pipeline
 	Columns        []Column
@@ -155,10 +156,11 @@ type Transform interface{ transformNode() }
 // Filter keeps the rows for which Predicate is true.
 type Filter struct{ Predicate Expr }
 
-// Select projects Fields, naming them Names.
+// Select projects Fields, naming them Names and preserving discrete Segments.
 type Select struct {
-	Fields []Expr
-	Names  []string
+	Fields   []Expr
+	Names    []string
+	Segments [][]string
 }
 
 // Derive appends Assignments to the input columns.

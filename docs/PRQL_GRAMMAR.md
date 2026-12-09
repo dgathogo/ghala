@@ -151,7 +151,7 @@ tx_admin_stmt  ::= 'begin' [ 'read' 'only' ]
 Every persistent schema object stored in `sys_schema` carries canonical DDL text satisfying idempotent equivalence `Canonical(Parse(Canonical(stmt))) == Canonical(stmt)`:
 
 1. **Statement form:** Always emit `create enum`, `create type ... = { ... }`, `create table`, `create [unique|text] index`, or `create view ... = (...)`; strip transient modifiers (`if not exists`, `or replace`).
-2. **Keywords & case:** Keywords are lowercase; identifiers preserve declared case and are backtick-quoted iff they match a reserved/statement keyword, contain characters outside `[A-Za-z0-9_]`, or start with a digit.
+2. **Keywords & case:** Keywords are lowercase; identifiers preserve declared case and are backtick-quoted iff they match a reserved/statement keyword, contain uppercase letters or characters outside `[a-z0-9_]`, are empty, or start with a digit (so `Parse(FormatIdent(s))` preserves exact declared case across unquoted case-folding).
 3. **Normalized table columns & constraints:** Columns emit in `ColumnID` order with normalized attribute order (`not_null`, `primary_key`, `autoincrement`, `unique`, `default (<expr>)`, `references <table>(<col>) [on delete <action>]`, `check (<expr>)`), followed by any table-level `primary_key { ... }`.
 4. **CSV imports:** `create table ... from_csv` / `from_text` materializes into a standard `create table <name> { ... }` schema in `sys_schema`.
 

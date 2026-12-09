@@ -1,6 +1,9 @@
 package prql
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFacadeEntryPoints(t *testing.T) {
 	stmts, err := ParseStatements("begin\ncommit")
@@ -76,5 +79,20 @@ func TestRenameColumnInExpr(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStatementScannerShrinksOversizedBuffer(t *testing.T) {
+	bigPrefix := `insert t [ { b = x"` + strings.Repeat("aa", 32*1024) + `" } ]`
+	smallTail := "\nbegin\ncommit\n"
+	sc := NewStatementScanner(strings.NewReader(bigPrefix+smallTail), 128*1024)
+	if !sc.Scan() {
+		t.Fatalf("big scan err=%v", sc.Err())
+	}
+	if !sc.Scan() || sc.Text() != "begin" {
+		t.Fatalf("tail scan 1 got %q, err=%v", sc.Text(), sc.Err())
+	}
+	if cap(sc.buf) > 32*1024 {
+		t.Errorf("scanner retained oversized buffer cap %d after small statement", cap(sc.buf))
 	}
 }

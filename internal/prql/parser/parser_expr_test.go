@@ -125,9 +125,26 @@ func TestParseFStringBraces(t *testing.T) {
 }
 
 func TestParseFStringErrors(t *testing.T) {
-	for _, input := range []string{`f"{a + b}"`, `f"{unclosed"`, `f"stray }"`} {
+	for _, input := range []string{`f"{}"`, `f"{+}"`, `f"{unclosed"`, `f"stray }"`} {
 		if _, err := ParseExpr(input); err == nil {
 			t.Errorf("expected error for %q", input)
+		}
+	}
+}
+
+func TestParseFStringExpressions(t *testing.T) {
+	for _, input := range []string{
+		`f"{a + b}"`,
+		"f\"hi {`first name`}\"",
+		`f"{ { a = 1 } }"`,
+		`f"x={a ?? \"y\"}"`,
+	} {
+		expr, err := ParseExpr(input)
+		if err != nil {
+			t.Fatalf("ParseExpr(%q) err = %v", input, err)
+		}
+		if _, ok := expr.(*ast.FStringExpr); !ok {
+			t.Fatalf("ParseExpr(%q) = %T, want *ast.FStringExpr", input, expr)
 		}
 	}
 }
