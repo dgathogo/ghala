@@ -559,6 +559,11 @@ func estLogicalCard(node LogicalNode) int64 {
 		default:
 			return min(l, r)
 		}
+	case *LogicalAggregate:
+		if len(n.GroupKeys) == 0 {
+			return 1
+		}
+		return max(estLogicalCard(n.Child)/estCardFilterDivisor, 1)
 	default:
 		return estCardScanDefault
 	}
@@ -703,6 +708,10 @@ func reorderInnerJoins(node LogicalNode) LogicalNode {
 	case *LogicalLimit:
 		cp := *n
 		cp.Input = reorderInnerJoins(n.Input)
+		return &cp
+	case *LogicalAggregate:
+		cp := *n
+		cp.Child = reorderInnerJoins(n.Child)
 		return &cp
 	case *LogicalJoin:
 		if n.Side != prql.JoinInner {

@@ -61,6 +61,10 @@ func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 		return compileIndexNestedLoopJoinNode(n)
 	case *plan.PhysicalNestedLoopJoin:
 		return compileNestedLoopJoinNode(n)
+	case *plan.PhysicalSimpleAggregate:
+		return compileSimpleAggregateNode(n)
+	case *plan.PhysicalHashAggregate:
+		return compileHashAggregateNode(n)
 	default:
 		return nil, fmt.Errorf("%w: unsupported physical operator %T", ErrUnimplemented, node)
 	}

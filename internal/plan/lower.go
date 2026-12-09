@@ -121,6 +121,13 @@ func lowerTransform(
 			Predicate: t.Predicate,
 		}, nil
 	case *prql.Select:
+		if agg, isAgg := input.(*LogicalAggregate); isAgg {
+			if fused, ok, err := fuseSelectIntoAggregate(agg, t); err != nil {
+				return nil, err
+			} else if ok {
+				return fused, nil
+			}
+		}
 		inCols := input.Schema()
 		outCols := make([]prql.Column, len(t.Fields))
 		for i, f := range t.Fields {
@@ -151,7 +158,15 @@ func lowerTransform(
 		return lowerTake(input, t, opts.Folder)
 	case *prql.Join:
 		return lowerJoin(input, t, opts, visited, depth)
-	case *prql.Aggregate, *prql.Group, *prql.SetOp, *prql.Window, *prql.SearchTransform:
+	case *prql.Aggregate:
+		return lowerAggregate(input, nil, t, false)
+	case *prql.Group:
+		aggBody, ok := t.Body.(*prql.Aggregate)
+		if !ok {
+			return nil, fmt.Errorf("%w: group body %T is not supported", ErrUnsupported, t.Body)
+		}
+		return lowerAggregate(input, t.Keys, aggBody, true)
+	case *prql.SetOp, *prql.Window, *prql.SearchTransform:
 		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
 	default:
 		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)

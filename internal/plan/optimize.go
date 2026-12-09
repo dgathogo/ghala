@@ -137,6 +137,8 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		return &cp, nil
 	case *LogicalJoin:
 		return foldJoin(n, opts)
+	case *LogicalAggregate:
+		return foldAggregate(n, opts)
 	default:
 		return node, nil
 	}
@@ -220,6 +222,11 @@ func pushDownOperators(node LogicalNode) LogicalNode {
 		return pushLimitDown(n, in)
 	case *LogicalJoin:
 		return pushFilterIntoJoin(nil, n)
+	case *LogicalAggregate:
+		in := pushDownOperators(n.Child)
+		cp := *n
+		cp.Child = in
+		return &cp
 	default:
 		return n
 	}
@@ -245,10 +252,12 @@ func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
 		var pushable, stay []prql.Expr
 		for _, c := range conjuncts {
 			if rewritten, ok := rewriteExprThroughProject(c, in.Exprs); ok {
-				pushable = append(pushable, rewritten)
-			} else {
-				stay = append(stay, c)
+				if len(stay) == 0 || (isPureErrorFreeExpr(c) && isPureErrorFreeExpr(rewritten)) {
+					pushable = append(pushable, rewritten)
+					continue
+				}
 			}
+			stay = append(stay, c)
 		}
 		child := in.Input
 		if len(pushable) > 0 {
@@ -265,6 +274,8 @@ func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
 		}
 	case *LogicalJoin:
 		return pushFilterIntoJoin(splitConjuncts(pred), in)
+	case *LogicalAggregate:
+		return pushFilterIntoAggregate(pred, in)
 	default:
 		return &LogicalFilter{
 			Input:     input,
@@ -371,6 +382,14 @@ func propagateEmpty(node LogicalNode) LogicalNode {
 		return &cp
 	case *LogicalJoin:
 		return propagateEmptyJoin(n)
+	case *LogicalAggregate:
+		in := propagateEmpty(n.Child)
+		if _, ok := in.(*LogicalEmpty); ok && len(n.GroupKeys) >= 1 {
+			return &LogicalEmpty{Columns: cloneColumns(n.OutputCols)}
+		}
+		cp := *n
+		cp.Child = in
+		return &cp
 	default:
 		return n
 	}
@@ -458,6 +477,8 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 		return planLimitNode(n, opts)
 	case *LogicalJoin:
 		return planJoinNode(n, opts)
+	case *LogicalAggregate:
+		return planAggregateNode(n, opts)
 	default:
 		return nil, fmt.Errorf("%w: unexpected logical node %T", ErrInvalidPlan, node)
 	}
@@ -1579,6 +1600,27 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 		return pruneIndexNestedLoopJoin(n, needed)
 	case *PhysicalNestedLoopJoin:
 		return pruneNestedLoopJoin(n, needed)
+	case *PhysicalSimpleAggregate:
+		newIn, _, newAggs, newPost, newCols, outMap := pruneAggregateNode(
+			n.Input, nil, n.Aggs, n.PostExprs, n.OutputCols, needed,
+		)
+		return &PhysicalSimpleAggregate{
+			Input:      newIn,
+			Aggs:       newAggs,
+			PostExprs:  newPost,
+			OutputCols: newCols,
+		}, outMap
+	case *PhysicalHashAggregate:
+		newIn, newKeys, newAggs, newPost, newCols, outMap := pruneAggregateNode(
+			n.Input, n.GroupKeys, n.Aggs, n.PostExprs, n.OutputCols, needed,
+		)
+		return &PhysicalHashAggregate{
+			Input:      newIn,
+			GroupKeys:  newKeys,
+			Aggs:       newAggs,
+			PostExprs:  newPost,
+			OutputCols: newCols,
+		}, outMap
 
 	default:
 		return node, identityMap(len(node.Schema()))

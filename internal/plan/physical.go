@@ -341,6 +341,74 @@ func (n *PhysicalNestedLoopJoin) Explain() string {
 	return fmt.Sprintf("NestedLoopJoin(side=%s, cond=%s)", n.Side, formatExprSafe(n.Residual))
 }
 
+// PhysicalSimpleAggregate executes ungrouped scalar aggregation over Input,
+// always emitting exactly 1 row even when Input yields 0 rows.
+type PhysicalSimpleAggregate struct {
+	Input      PhysicalNode
+	Aggs       []AggregateCall
+	PostExprs  []prql.Expr
+	OutputCols []prql.Column
+}
+
+func (n *PhysicalSimpleAggregate) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalSimpleAggregate) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalSimpleAggregate) physicalNode()              {}
+func (n *PhysicalSimpleAggregate) Explain() string {
+	return fmt.Sprintf("SimpleAggregate(aggs=[%s], cols=[%s])", formatAggCalls(n.Aggs), joinColNames(n.OutputCols))
+}
+
+// PhysicalHashAggregate executes WorkMem-bounded grouped hash aggregation over Input.
+type PhysicalHashAggregate struct {
+	Input      PhysicalNode
+	GroupKeys  []prql.Assignment
+	Aggs       []AggregateCall
+	PostExprs  []prql.Expr
+	OutputCols []prql.Column
+}
+
+func (n *PhysicalHashAggregate) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalHashAggregate) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalHashAggregate) physicalNode()              {}
+func (n *PhysicalHashAggregate) Explain() string {
+	return fmt.Sprintf(
+		"HashAggregate(keys=[%s], aggs=[%s], cols=[%s])",
+		formatGroupKeys(n.GroupKeys),
+		formatAggCalls(n.Aggs),
+		joinColNames(n.OutputCols),
+	)
+}
+
+func formatGroupKeys(keys []prql.Assignment) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = formatExprSafe(k.Value)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatAggCalls(aggs []AggregateCall) string {
+	if len(aggs) == 0 {
+		return ""
+	}
+	parts := make([]string, len(aggs))
+	for i, a := range aggs {
+		fn := strings.TrimPrefix(a.Func, "std.")
+		if len(a.Args) == 0 {
+			parts[i] = fn + "()"
+			continue
+		}
+		argParts := make([]string, len(a.Args))
+		for j, arg := range a.Args {
+			argParts[j] = formatExprSafe(arg.Value)
+		}
+		parts[i] = fmt.Sprintf("%s(%s)", fn, strings.Join(argParts, ", "))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func formatJoinKeys(keys []JoinKeyPair) string {
 	if len(keys) == 0 {
 		return ""

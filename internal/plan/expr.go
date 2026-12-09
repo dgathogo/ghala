@@ -905,10 +905,23 @@ func exprTypeIdentity(
 	case *prql.Unary:
 		return ex.Type, "", 0, nil
 	case *prql.Binary:
+		if ex.Op == token.TokenSlash || ex.Op == token.TokenPow {
+			return prql.TypeFloat, "", 0, nil
+		}
 		return ex.Type, "", 0, nil
 	case *prql.IsNull:
 		return prql.TypeBool, "", 0, nil
 	case *prql.Call:
+		switch ex.Func {
+		case "std.min", "std.max":
+			if len(ex.Args) == 1 {
+				return exprTypeIdentity(ex.Args[0].Value, schema)
+			}
+		case "std.concat_array":
+			if ex.Type == prql.TypeUnknown {
+				return prql.TypeJSON, "", 0, nil
+			}
+		}
 		return ex.Type, "", 0, nil
 	case *prql.FString:
 		return prql.TypeText, "", 0, nil

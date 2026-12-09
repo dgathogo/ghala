@@ -145,10 +145,8 @@ func TestOptimizeQuery_NilAndUnsupported(t *testing.T) {
 		t.Fatalf("cyclic pipeline err = %v, want ErrCyclicPlan", err)
 	}
 
-	// Unsupported aggregate / window / setop / search transforms.
+	// Unsupported window / setop / search transforms.
 	unsupportedQueries := []string{
-		`from users | aggregate { n = count this }`,
-		`from users | group { org_id } (aggregate { n = count this })`,
 		`from users | append users`,
 		`from users | derive { rn = row_number }`,
 	}

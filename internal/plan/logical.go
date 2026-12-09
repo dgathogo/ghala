@@ -118,6 +118,33 @@ func (n *LogicalJoin) Schema() []prql.Column   { return n.Columns }
 func (n *LogicalJoin) Children() []LogicalNode { return []LogicalNode{n.Left, n.Right} }
 func (*LogicalJoin) logicalNode()              {}
 
+// AggregateCall describes one aggregate function invocation inside LogicalAggregate
+// or physical aggregate nodes.
+type AggregateCall struct {
+	Name     string
+	Segments []string
+	Func     string
+	Args     []prql.CallArg
+	Type     prql.Type
+	TypeName string
+	EnumID   int
+	Fields   []prql.Column
+}
+
+// LogicalAggregate groups Child by GroupKeys (empty for scalar aggregation),
+// evaluates Aggs, and evaluates PostExprs into OutputCols.
+type LogicalAggregate struct {
+	Child      LogicalNode
+	GroupKeys  []prql.Assignment
+	Aggs       []AggregateCall
+	PostExprs  []prql.Expr
+	OutputCols []prql.Column
+}
+
+func (n *LogicalAggregate) Schema() []prql.Column   { return n.OutputCols }
+func (n *LogicalAggregate) Children() []LogicalNode { return []LogicalNode{n.Child} }
+func (*LogicalAggregate) logicalNode()              {}
+
 func cloneColumns(cols []prql.Column) []prql.Column {
 	if len(cols) == 0 {
 		return nil
