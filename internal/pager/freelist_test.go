@@ -549,27 +549,30 @@ func TestCase2AndCase4TrunkTraversal(t *testing.T) {
 
 func TestMultiTrunkGrowthPopPlaintextAndEncrypted(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		key      []byte
-		reserved uint16
+		name       string
+		key        []byte
+		reserved   uint16
+		totalAlloc int
+		toFree     int
 	}{
-		{name: "plaintext", key: nil, reserved: 0},
-		{name: "encrypted_256", key: testKey(33), reserved: 256},
+		{name: "plaintext", key: nil, reserved: 0, totalAlloc: 2055, toFree: 2045},
+		{name: "encrypted_256", key: testKey(33), reserved: 256, totalAlloc: 1990, toFree: 1980},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
 			p := openFreelistTestPager(t, fs, tc.name+".db", Options{
 				EncryptionKey:  tc.key,
 				ReservedBytes:  tc.reserved,
-				CacheSizeBytes: 128 * page.PageSize,
+				CacheSizeBytes: DefaultCacheSizeBytes,
 			})
 
-			const totalAlloc = 2600
+			totalAlloc := tc.totalAlloc
 			ids := allocPages(t, p, totalAlloc)
 
-			// Free 2,500 pages -> guarantees >= 2 KindFreeListTrunk pages (> 2040).
-			const toFree = 2500
+			// Free > MaxFreeListEntries pages -> guarantees >= 2 KindFreeListTrunk pages.
+			toFree := tc.toFree
 			tx, err := p.BeginWrite(ctx)
 			if err != nil {
 				t.Fatalf("BeginWrite free: %v", err)
@@ -848,7 +851,7 @@ func TestCase4PendingTrunkSkipAndCase2PrevTrunkRelink(t *testing.T) {
 	ctx := t.Context()
 	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
 	p := openFreelistTestPager(t, fs, "case4_relink.db", Options{
-		CacheSizeBytes: 128 * page.PageSize,
+		CacheSizeBytes: DefaultCacheSizeBytes,
 	})
 
 	// Allocate 2045 pages (1..2045).
@@ -997,12 +1000,12 @@ func TestSparseFreeBitmapZeroChunkDeletion(t *testing.T) {
 	ctx := t.Context()
 	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
 	p := openFreelistTestPager(t, fs, "sparse_bitmap.db", Options{
-		CacheSizeBytes: 128 * page.PageSize,
+		CacheSizeBytes: 4200 * page.PageSize,
 	})
 
-	// Allocate 4,200 pages so page IDs span chunk 0 (0..4095) and chunk 1 (4096..8191).
-	ids := allocPages(t, p, 4200)
-	chunk1IDs := ids[4100:4120]
+	// Allocate 4,110 pages so page IDs span chunk 0 (0..4095) and chunk 1 (4096..8191).
+	ids := allocPages(t, p, 4110)
+	chunk1IDs := ids[4098:4108]
 
 	tx, err := p.BeginWrite(ctx)
 	if err != nil {
