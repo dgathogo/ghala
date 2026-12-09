@@ -247,6 +247,41 @@ linters:
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex
+        informationschema-layering:
+          list-mode: strict
+          files:
+            - "**/internal/informationschema/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/record
+            - ghala.dev/internal/catalog
+            - ghala.dev/internal/exec
+            - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/telemetry
+        db-layering:
+          list-mode: strict
+          files:
+            - "**/internal/db/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/vfs
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/record
+            - ghala.dev/internal/valcmp
+            - ghala.dev/internal/btree
+            - ghala.dev/internal/catalog
+            - ghala.dev/internal/plan
+            - ghala.dev/internal/exec
+            - ghala.dev/internal/stmt
+            - ghala.dev/internal/informationschema
+            - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/jsonb
+            - ghala.dev/internal/fts
+            - ghala.dev/internal/ftsindex
+            - ghala.dev/internal/telemetry
         json-v2-only:
           list-mode: lax
           files:

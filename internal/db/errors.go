@@ -1,0 +1,480 @@
+// Package db provides the internal database engine coordinator, canonical error
+// taxonomy, and 100%-page-accounting structural database verification.
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"ghala.dev/internal/btree"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/pager"
+	"ghala.dev/internal/plan"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/record"
+	"ghala.dev/internal/stmt"
+	"ghala.dev/internal/vfs"
+)
+
+// Canonical sentinel errors surfaced by internal/db and aliased by package ghala.
+var (
+	ErrLocked = errors.New(
+		"db: database is locked by another writer or process; retry, increase busy timeout, or use a read-only transaction",
+	)
+	ErrReadOnly             = errors.New("db: database or transaction is read-only")
+	ErrClosed               = errors.New("db: database or transaction is closed")
+	ErrCorrupt              = errors.New("db: database file or page structure is corrupt")
+	ErrInvalidKey           = errors.New("db: invalid or missing encryption key")
+	ErrKeyRotationRequired  = errors.New("db: encrypted page write budget exhausted; vacuum required")
+	ErrUniqueViolation      = errors.New("db: unique constraint violation")
+	ErrForeignKeyViolation  = errors.New("db: foreign key constraint violation")
+	ErrCheckViolation       = errors.New("db: check constraint violation")
+	ErrNotNullViolation     = errors.New("db: not-null constraint violation")
+	ErrMemoryLimitExceeded  = errors.New("db: work memory limit exceeded")
+	ErrWALSizeLimitExceeded = errors.New("db: WAL size limit exceeded")
+	ErrIndexKeyTooLarge     = errors.New("db: index key exceeds maximum byte length")
+	ErrValueTooLarge        = errors.New("db: value exceeds maximum byte length")
+	ErrNotFound             = errors.New("db: object or key not found")
+	ErrAlreadyExists        = errors.New("db: object already exists")
+	ErrInvalidArgument      = errors.New("db: invalid argument")
+	ErrTxState              = errors.New("db: invalid transaction state")
+)
+
+var canonicalSentinels = []error{
+	ErrLocked,
+	ErrReadOnly,
+	ErrClosed,
+	ErrCorrupt,
+	ErrInvalidKey,
+	ErrKeyRotationRequired,
+	ErrUniqueViolation,
+	ErrForeignKeyViolation,
+	ErrCheckViolation,
+	ErrNotNullViolation,
+	ErrMemoryLimitExceeded,
+	ErrWALSizeLimitExceeded,
+	ErrIndexKeyTooLarge,
+	ErrValueTooLarge,
+	ErrNotFound,
+	ErrAlreadyExists,
+	ErrInvalidArgument,
+	ErrTxState,
+}
+
+// SyntaxError describes a PRQL lexical or parser syntax error with source location context.
+type SyntaxError struct {
+	Line    int
+	Column  int
+	Message string
+	Source  string
+	Err     error
+}
+
+// Error implements error.
+func (e *SyntaxError) Error() string {
+	if e.Line > 0 && e.Column > 0 {
+		return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Line, e.Column, e.Message)
+	}
+	if e.Message != "" {
+		return "syntax error: " + e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "syntax error"
+}
+
+// Unwrap returns the underlying cause error.
+func (e *SyntaxError) Unwrap() error {
+	return e.Err
+}
+
+// SemanticError describes a PRQL semantic or planning diagnostic error.
+type SemanticError struct {
+	Message string
+	Source  string
+	Err     error
+}
+
+// Error implements error.
+func (e *SemanticError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "semantic error"
+}
+
+// Unwrap returns the underlying cause error.
+func (e *SemanticError) Unwrap() error {
+	return e.Err
+}
+
+type canonicalError struct {
+	sentinel error
+	cause    error
+}
+
+func (e *canonicalError) Error() string {
+	if errors.Is(e.sentinel, ErrLocked) {
+		return fmt.Sprintf("%s (%v)", e.sentinel.Error(), e.cause)
+	}
+	return fmt.Sprintf("%s: %v", e.sentinel.Error(), e.cause)
+}
+
+func (e *canonicalError) Unwrap() []error {
+	return []error{e.sentinel, e.cause}
+}
+
+type errMappingRule struct {
+	canonical error
+	targets   []error
+}
+
+var errorMappingTable = []errMappingRule{
+	{
+		canonical: ErrLocked,
+		targets:   []error{vfs.ErrLocked},
+	},
+	{
+		canonical: ErrInvalidKey,
+		targets:   []error{page.ErrInvalidKey},
+	},
+	{
+		canonical: ErrKeyRotationRequired,
+		targets:   []error{page.ErrKeyRotationRequired},
+	},
+	{
+		canonical: ErrReadOnly,
+		targets:   []error{vfs.ErrReadOnly, pager.ErrReadOnly},
+	},
+	{
+		canonical: ErrClosed,
+		targets:   []error{vfs.ErrClosed, pager.ErrClosed, btree.ErrCursorClosed},
+	},
+	{
+		canonical: ErrCorrupt,
+		targets: []error{
+			page.ErrInvalidMagic,
+			page.ErrUnsupportedFormat,
+			page.ErrCorruptSuperblock,
+			page.ErrCorruptPage,
+			page.ErrInvalidPageID,
+			page.ErrInvalidPageKind,
+			page.ErrCorruptWAL,
+			page.ErrUnsupportedWAL,
+			page.ErrCounterExhausted,
+			pager.ErrCorruptWAL,
+			pager.ErrWALMismatch,
+			pager.ErrCorruptFreeList,
+			pager.ErrPagerBroken,
+			pager.ErrCounterExhausted,
+			pager.ErrDoubleFree,
+			record.ErrCorruptRecord,
+			record.ErrCorruptToast,
+			record.ErrCorruptKey,
+			record.ErrUnsupportedRecordVersion,
+			btree.ErrCorruptTree,
+			btree.ErrDepthExceeded,
+			catalog.ErrCorruptCatalog,
+			jsonb.ErrInvalidJSONB,
+		},
+	},
+	{
+		canonical: ErrUniqueViolation,
+		targets:   []error{stmt.ErrUniqueViolation, btree.ErrDuplicateKey},
+	},
+	{
+		canonical: ErrForeignKeyViolation,
+		targets:   []error{stmt.ErrForeignKeyViolation},
+	},
+	{
+		canonical: ErrCheckViolation,
+		targets:   []error{stmt.ErrCheckViolation},
+	},
+	{
+		canonical: ErrNotNullViolation,
+		targets:   []error{stmt.ErrNotNullViolation, record.ErrNullConstraint},
+	},
+	{
+		canonical: ErrMemoryLimitExceeded,
+		targets:   []error{exec.ErrMemoryLimitExceeded, pager.ErrBufferPoolExhausted},
+	},
+	{
+		canonical: ErrWALSizeLimitExceeded,
+		targets:   []error{pager.ErrWALSizeLimitExceeded},
+	},
+	{
+		canonical: ErrIndexKeyTooLarge,
+		targets:   []error{record.ErrIndexKeyTooLarge},
+	},
+	{
+		canonical: ErrValueTooLarge,
+		targets: []error{
+			record.ErrValueTooLarge,
+			record.ErrStructTooLarge,
+			btree.ErrValueTooLarge,
+			jsonb.ErrVarLengthTooLarge,
+		},
+	},
+	{
+		canonical: ErrTxState,
+		targets: []error{
+			pager.ErrTxClosed,
+			pager.ErrTxActive,
+			pager.ErrNoSuchSavepoint,
+			pager.ErrPinnedPages,
+		},
+	},
+	{
+		canonical: ErrNotFound,
+		targets: []error{
+			vfs.ErrNotExist,
+			catalog.ErrNotFound,
+			plan.ErrNotFound,
+			btree.ErrKeyNotFound,
+			jsonb.ErrKeyNotFound,
+		},
+	},
+	{
+		canonical: ErrAlreadyExists,
+		targets: []error{
+			vfs.ErrExist,
+			catalog.ErrAlreadyExists,
+			prql.ErrDuplicateName,
+		},
+	},
+	{
+		canonical: ErrInvalidArgument,
+		targets: []error{
+			vfs.ErrInvalidOptions,
+			vfs.ErrInvalidOffset,
+			vfs.ErrInvalidSize,
+			vfs.ErrNotSupported,
+			page.ErrInvalidReserve,
+			pager.ErrInvalidPageID,
+			pager.ErrDatabaseFull,
+			record.ErrTypeMismatch,
+			record.ErrTooManyColumns,
+			record.ErrSchemaMismatch,
+			record.ErrInvalidColumnIndex,
+			record.ErrInvalidArgument,
+			record.ErrInvalidUTF8,
+			record.ErrInvalidJSONB,
+			record.ErrValueOutOfRange,
+			record.ErrStructDepthExceeded,
+			record.ErrToastInStruct,
+			record.ErrInvalidKeySpec,
+			record.ErrUnsupportedKeyType,
+			btree.ErrInvalidArgument,
+			catalog.ErrInvalidArgument,
+			catalog.ErrInvalidSchema,
+			catalog.ErrTypeCycle,
+			catalog.ErrDependency,
+			catalog.ErrSequenceOverflow,
+			plan.ErrUnsupported,
+			plan.ErrInvalidPlan,
+			plan.ErrCyclicPlan,
+			exec.ErrInvalidArgument,
+			exec.ErrRowOutOfBounds,
+			exec.ErrDivisionByZero,
+			exec.ErrOverflow,
+			exec.ErrEvalDepth,
+			exec.ErrUnimplemented,
+			exec.ErrNonConstant,
+			stmt.ErrInvalidArgument,
+			stmt.ErrUnimplemented,
+			stmt.ErrConstraintViolation,
+			jsonb.ErrInvalidJSON,
+			jsonb.ErrIndexOutOfBounds,
+			jsonb.ErrNotAnObject,
+			jsonb.ErrNotAnArray,
+			jsonb.ErrBufferTooSmall,
+			jsonb.ErrInvalidUTF8,
+			jsonb.ErrInvalidJSONPath,
+			prql.ErrNotDDL,
+			prql.ErrUnimplemented,
+			prql.ErrEnumMemberLimit,
+			prql.ErrEnumValueOutOfRange,
+			prql.ErrUnknownField,
+			prql.ErrFieldNotFound,
+			prql.ErrColumnNotFound,
+			prql.ErrAmbiguousColumn,
+			prql.ErrUnsupportedColumnType,
+			prql.ErrNotQuery,
+			prql.ErrTypeMismatch,
+			prql.ErrColumnLimitExceeded,
+			prql.ErrInvalidArgument,
+			prql.ErrInvalidLiteral,
+		},
+	},
+}
+
+func hasCanonicalSentinel(err error) bool {
+	for _, s := range canonicalSentinels {
+		if errors.Is(err, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeError maps storage, record, catalog, planner, execution, and PRQL errors
+// onto canonical db.Err* sentinels while preserving underlying causes for errors.Is.
+func NormalizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if synErr, ok := errors.AsType[*SyntaxError](err); ok && synErr != nil {
+		return err
+	}
+	if semErr, ok := errors.AsType[*SemanticError](err); ok && semErr != nil {
+		return err
+	}
+	if hasCanonicalSentinel(err) {
+		return err
+	}
+
+	for _, rule := range errorMappingTable {
+		for _, target := range rule.targets {
+			if errors.Is(err, target) {
+				return &canonicalError{sentinel: rule.canonical, cause: err}
+			}
+		}
+	}
+
+	if syn := tryParseSyntaxError(err, ""); syn != nil {
+		return syn
+	}
+	if isSemanticError(err) {
+		return &SemanticError{
+			Message: err.Error(),
+			Err:     &canonicalError{sentinel: ErrInvalidArgument, cause: err},
+		}
+	}
+	return err
+}
+
+// NormalizeQueryError maps errors produced while parsing, lowering, or planning source text
+// into *SyntaxError, *SemanticError, or canonical db.Err* sentinels.
+func NormalizeQueryError(err error, source string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if synErr, ok := errors.AsType[*SyntaxError](err); ok && synErr != nil {
+		return err
+	}
+	if semErr, ok := errors.AsType[*SemanticError](err); ok && semErr != nil {
+		return err
+	}
+	if syn := tryParseSyntaxError(err, source); syn != nil {
+		return syn
+	}
+	norm := NormalizeError(err)
+	if semErr, ok := errors.AsType[*SemanticError](norm); ok && semErr != nil {
+		if semErr.Source == "" && source != "" {
+			cp := *semErr
+			cp.Source = source
+			return &cp
+		}
+		return semErr
+	}
+	if isSemanticError(err) || errors.Is(norm, ErrNotFound) || errors.Is(norm, ErrAlreadyExists) {
+		return &SemanticError{
+			Message: err.Error(),
+			Source:  source,
+			Err:     norm,
+		}
+	}
+	return norm
+}
+
+var lexerErrorMessages = []string{
+	"unterminated string literal",
+	"unterminated quoted identifier",
+	"invalid date literal",
+	"invalid escape sequence",
+	"input exceeds maximum source size",
+	"identifier exceeds maximum length of 128 bytes",
+	"empty quoted identifier",
+	"invalid hex blob literal",
+	"removed v0.3 syntax is not supported in v1.0",
+}
+
+func tryParseSyntaxError(err error, source string) *SyntaxError {
+	msg := err.Error()
+	const prefix = "syntax error at line "
+	if _, rest, ok := strings.Cut(msg, prefix); ok {
+		if linePart, afterCol, ok := strings.Cut(rest, ", column "); ok {
+			lineNum, lerr := strconv.Atoi(linePart)
+			if colPart, errMsg, ok := strings.Cut(afterCol, ": "); lerr == nil && ok {
+				colNum, cerr := strconv.Atoi(colPart)
+				if cerr == nil {
+					return &SyntaxError{
+						Line:    lineNum,
+						Column:  colNum,
+						Message: errMsg,
+						Source:  source,
+						Err:     &canonicalError{sentinel: ErrInvalidArgument, cause: err},
+					}
+				}
+			}
+		}
+	}
+	for _, lexMsg := range lexerErrorMessages {
+		if strings.Contains(msg, lexMsg) {
+			return &SyntaxError{
+				Line:    1,
+				Column:  1,
+				Message: msg,
+				Source:  source,
+				Err:     &canonicalError{sentinel: ErrInvalidArgument, cause: err},
+			}
+		}
+	}
+	return nil
+}
+
+var semanticSentinels = []error{
+	prql.ErrUnimplemented,
+	prql.ErrEnumMemberLimit,
+	prql.ErrEnumValueOutOfRange,
+	prql.ErrUnknownField,
+	prql.ErrFieldNotFound,
+	prql.ErrColumnNotFound,
+	prql.ErrAmbiguousColumn,
+	prql.ErrUnsupportedColumnType,
+	prql.ErrNotQuery,
+	prql.ErrTypeMismatch,
+	prql.ErrColumnLimitExceeded,
+	prql.ErrDuplicateName,
+	prql.ErrInvalidArgument,
+	prql.ErrInvalidLiteral,
+	plan.ErrUnsupported,
+	plan.ErrInvalidPlan,
+	plan.ErrCyclicPlan,
+	plan.ErrNotFound,
+}
+
+func isSemanticError(err error) bool {
+	for _, target := range semanticSentinels {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return strings.Contains(err.Error(), "sema: ")
+}
