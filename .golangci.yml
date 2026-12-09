@@ -135,6 +135,14 @@ linters:
             - "**/internal/page/**"
           allow:
             - $gostd
+        pager-layering:
+          list-mode: strict
+          files:
+            - "**/internal/pager/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/vfs
+            - ghala.dev/internal/page
         json-v2-only:
           list-mode: lax
           files:
