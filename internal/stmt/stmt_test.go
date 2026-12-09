@@ -940,22 +940,21 @@ func TestJoinUpdateDeleteAndFTSHooksAndErrorPaths(t *testing.T) {
 			t.Fatal("expected flush error")
 		}
 
-		// Verify CreateIndex on populated table returns ErrUnimplemented and rolls back cleanly.
+		// Verify CreateIndex on populated table and AlterTable ADD succeed cleanly.
 		idxStmts, err := prql.Compile(`create index idx_pop on children { pid }`, wcat.Current())
 		if err != nil {
 			return err
 		}
-		if err := stmt.ExecuteDDL(t.Context(), sctx, idxStmts[0]); !errors.Is(err, stmt.ErrUnimplemented) {
-			t.Fatalf("populated create index err = %v, want ErrUnimplemented", err)
+		if err := stmt.ExecuteDDL(t.Context(), sctx, idxStmts[0]); err != nil {
+			t.Fatalf("populated create index err = %v", err)
 		}
 
-		// Verify AlterTable ADD returns ErrUnimplemented cleanly.
 		addStmts, err := prql.Compile(`alter table children add extra = text`, wcat.Current())
 		if err != nil {
 			return err
 		}
-		if err := stmt.ExecuteDDL(t.Context(), sctx, addStmts[0]); !errors.Is(err, stmt.ErrUnimplemented) {
-			t.Fatalf("alter add err = %v, want ErrUnimplemented", err)
+		if err := stmt.ExecuteDDL(t.Context(), sctx, addStmts[0]); err != nil {
+			t.Fatalf("alter add err = %v", err)
 		}
 		return nil
 	})
@@ -1164,23 +1163,20 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 			t.Fatalf("tight WorkMem spool err = %v", err)
 		}
 
-		// Alter rename & ImportTableStmt -> ErrUnimplemented.
+		// Alter rename succeeds & empty ImportTableStmt returns csv error.
 		renSt, err := prql.Compile(`alter table pos_dst rename to pos_dst2`, wcat.Current())
 		if err != nil {
 			return err
 		}
-		if err := stmt.ExecuteDDL(t.Context(), sctx, renSt[0]); !errors.Is(err, stmt.ErrUnimplemented) {
+		if err := stmt.ExecuteDDL(t.Context(), sctx, renSt[0]); err != nil {
 			t.Fatalf("alter rename err = %v", err)
 		}
 		if err := stmt.ExecuteDDL(
 			t.Context(),
 			sctx,
 			&prql.ImportTableStmt{Name: "imp"},
-		); !errors.Is(
-			err,
-			stmt.ErrUnimplemented,
-		) {
-			t.Fatalf("import table err = %v", err)
+		); err == nil {
+			t.Fatal("empty import table expected error")
 		}
 		return nil
 	})

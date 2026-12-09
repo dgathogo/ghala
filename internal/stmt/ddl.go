@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	ddlToastBatchLimit = 256
-	ddlRowBatchLimit   = 64
+	ddlToastBatchLimit         = 256
+	ddlRowBatchLimit           = 64
+	indexBackfillEntryOverhead = 64
 )
 
 func executeDDL(st *execState, stmt prql.Statement) error {
@@ -53,9 +54,15 @@ func executeDDL(st *execState, stmt prql.Statement) error {
 		if s.Drop != "" {
 			return dropColumnDDL(st, s.Table, s.Drop)
 		}
-		return fmt.Errorf("%w: alter table add/rename is not yet implemented", ErrUnimplemented)
+		if s.Rename != nil {
+			return renameAlterDDL(st, s)
+		}
+		if s.Add != nil {
+			return addColumnDDL(st, s)
+		}
+		return fmt.Errorf("%w: alter table requires add, drop, or rename", ErrInvalidArgument)
 	case *prql.ImportTableStmt:
-		return fmt.Errorf("%w: from_csv/from_text import is not yet implemented", ErrUnimplemented)
+		return importTableDDL(st, s)
 	default:
 		return fmt.Errorf("%w: %T is not a DDL statement", ErrInvalidArgument, stmt)
 	}
@@ -93,30 +100,20 @@ func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 		}
 	}
 
-	if _, err := st.sctx.WCat.CreateIndex(st.ctx, s); err != nil {
+	idxDef, err := st.sctx.WCat.CreateIndex(st.ctx, s)
+	if err != nil {
 		return err
 	}
 	if alreadyExisted {
 		return nil
 	}
 
-	tbl, ok := st.sctx.WCat.Current().Table(s.Table)
+	cat := st.sctx.WCat.Current()
+	tbl, ok := cat.Table(s.Table)
 	if !ok {
 		return fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
 	}
-	cur, err := (btree.Table{Root: tbl.RootPageID, MaxValueBytes: st.maxValueBytes}).OpenCursor(st.ctx, st.sctx.RW)
-	if err != nil {
-		return err
-	}
-	hasRows, err := cur.First(st.ctx)
-	_ = cur.Close()
-	if err != nil {
-		return err
-	}
-	if hasRows {
-		return fmt.Errorf("%w: create index backfill on populated table %q", ErrUnimplemented, tbl.Name)
-	}
-	return nil
+	return backfillIndex(st, cat, tbl, idxDef)
 }
 
 func dropIndexDDL(st *execState, name string, ifExists bool) error {
