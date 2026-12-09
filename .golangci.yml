@@ -59,6 +59,8 @@ linters:
               desc: "the language front-end must not depend on storage"
             - pkg: ghala.dev/internal/record
               desc: "the language front-end must not depend on storage"
+            - pkg: ghala.dev/internal/valcmp
+              desc: "the language front-end must not depend on backend comparison"
             - pkg: ghala.dev/internal/btree
               desc: "the language front-end must not depend on storage"
             - pkg: ghala.dev/internal/catalog
@@ -93,6 +95,7 @@ linters:
             - "**/internal/page/**"
             - "**/internal/pager/**"
             - "**/internal/record/**"
+            - "**/internal/valcmp/**"
             - "**/internal/btree/**"
             - "**/internal/catalog/**"
             - "**/internal/plan/**"
@@ -184,6 +187,32 @@ linters:
             - ghala.dev/internal/btree
             - ghala.dev/internal/prql
             - ghala.dev/internal/prql/token
+        valcmp-layering:
+          list-mode: strict
+          files:
+            - "**/internal/valcmp/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/record
+        exec-layering:
+          list-mode: strict
+          files:
+            - "**/internal/exec/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/record
+            - ghala.dev/internal/valcmp
+            - ghala.dev/internal/btree
+            - ghala.dev/internal/catalog
+            - ghala.dev/internal/plan
+            - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/jsonb
+            - ghala.dev/internal/fts
+            - ghala.dev/internal/ftsindex
+            - ghala.dev/internal/telemetry
         json-v2-only:
           list-mode: lax
           files:
