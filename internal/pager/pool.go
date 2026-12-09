@@ -40,6 +40,7 @@ type bufferPool struct {
 	usableSize          int
 	maxDirtyFrames      int
 	dirtyUnflushedCount int
+	reservedBlindSlots  int
 
 	loadPage loadPageFn
 	walLoad  walLoadFn
@@ -221,8 +222,8 @@ func (p *bufferPool) spillSlotLocked(ctx context.Context, txID uint64, idx int32
 	return nil
 }
 
-func (p *bufferPool) preDrainMaxDirtyLocked(ctx context.Context, txID uint64) error {
-	for p.dirtyUnflushedCount >= p.maxDirtyFrames {
+func (p *bufferPool) preDrainDirtyForLocked(ctx context.Context, txID uint64, neededDirty int) error {
+	for p.dirtyUnflushedCount+p.reservedBlindSlots+neededDirty > p.maxDirtyFrames {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -235,6 +236,136 @@ func (p *bufferPool) preDrainMaxDirtyLocked(ctx context.Context, txID uint64) er
 		}
 	}
 	return nil
+}
+
+func (p *bufferPool) reserveBlindSlot(ctx context.Context, txID uint64, neededDirty int) (int32, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.preDrainDirtyForLocked(ctx, txID, neededDirty); err != nil {
+		return -1, err
+	}
+	idx, err := p.acquireVictimForWriterLocked(ctx, txID)
+	if err != nil {
+		return -1, err
+	}
+	p.reservedBlindSlots++
+	return idx, nil
+}
+
+func (p *bufferPool) reserveTwoBlindSlots(ctx context.Context, txID uint64, neededDirty int) (int32, int32, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.preDrainDirtyForLocked(ctx, txID, neededDirty); err != nil {
+		return -1, -1, err
+	}
+	first, err := p.acquireVictimForWriterLocked(ctx, txID)
+	if err != nil {
+		return -1, -1, err
+	}
+	p.reservedBlindSlots++
+	second, err := p.acquireVictimForWriterLocked(ctx, txID)
+	if err != nil {
+		p.reservedBlindSlots--
+		p.releaseLoadingSlotLocked(first)
+		return -1, -1, err
+	}
+	p.reservedBlindSlots++
+	return first, second, nil
+}
+
+func (p *bufferPool) releaseLoadingSlotLocked(vIdx int32) {
+	s := &p.slots[vIdx]
+	s.loading = false
+	s.pageID = 0
+	s.versionLSN = 0
+	s.dirtyTxID = 0
+	s.slotLSN = 0
+	s.needsWALFlush = false
+	s.detached = false
+	p.decPinLocked(s)
+}
+
+func (p *bufferPool) releaseReservedBlindSlot(vIdx int32) {
+	p.mu.Lock()
+	if p.reservedBlindSlots > 0 {
+		p.reservedBlindSlots--
+	}
+	p.releaseLoadingSlotLocked(vIdx)
+	p.mu.Unlock()
+}
+
+func (p *bufferPool) installBlindOverwriteSlot(
+	txID uint64,
+	targetID page.ID,
+	dstSlotIdx int32,
+	kind page.Kind,
+	pinResult bool,
+	pins *pinTable,
+	initFn func(usable []byte),
+) (WritablePage, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if existingIdx, ok := p.pageMap[targetID]; ok {
+		old := &p.slots[existingIdx]
+		if old.dirtyTxID == 0 {
+			old.detached = true
+		} else {
+			if old.pinCount != 0 || old.loading || old.flushing {
+				if p.reservedBlindSlots > 0 {
+					p.reservedBlindSlots--
+				}
+				p.releaseLoadingSlotLocked(dstSlotIdx)
+				return WritablePage{}, ErrPinnedPages
+			}
+			if old.needsWALFlush {
+				old.needsWALFlush = false
+				p.dirtyUnflushedCount--
+			}
+			old.pageID = 0
+			old.versionLSN = 0
+			old.dirtyTxID = 0
+			old.slotLSN = 0
+			old.detached = false
+			old.refBit.Store(false)
+		}
+	}
+
+	if p.reservedBlindSlots > 0 {
+		p.reservedBlindSlots--
+	}
+	dstSlot := &p.slots[dstSlotIdx]
+	dstSlot.loading = false
+	dstSlot.pageID = targetID
+	dstSlot.dirtyTxID = txID
+	dstSlot.versionLSN = 0
+	dstSlot.slotLSN = 0
+	dstSlot.needsWALFlush = true
+	dstSlot.detached = false
+	dstSlot.refBit.Store(true)
+	p.dirtyUnflushedCount++
+	p.pageMap[targetID] = dstSlotIdx
+
+	_ = page.InitEnvelope(&dstSlot.data, p.usableSize, kind, 0)
+	if initFn != nil {
+		initFn(dstSlot.data[:p.usableSize])
+	}
+	if pinResult {
+		return p.makeWritablePageLocked(pins, dstSlotIdx, targetID), nil
+	}
+	p.decPinLocked(dstSlot)
+	return WritablePage{}, nil
+}
+
+func (p *bufferPool) scrubDirtySlotIfPresent(txID uint64, id page.ID, kind page.Kind) {
+	p.mu.Lock()
+	if idx, ok := p.pageMap[id]; ok {
+		s := &p.slots[idx]
+		if s.dirtyTxID == txID && s.needsWALFlush && !s.loading && !s.flushing {
+			_ = page.InitEnvelope(&s.data, p.usableSize, kind, 0)
+		}
+	}
+	p.mu.Unlock()
 }
 
 func (p *bufferPool) acquireVictimForWriterLocked(ctx context.Context, txID uint64) (int32, error) {
@@ -523,8 +654,8 @@ func (p *bufferPool) writerWritePage(
 		}
 	}
 
-	if p.dirtyUnflushedCount >= p.maxDirtyFrames {
-		if err := p.preDrainMaxDirtyLocked(ctx, txID); err != nil {
+	if p.dirtyUnflushedCount+p.reservedBlindSlots >= p.maxDirtyFrames {
+		if err := p.preDrainDirtyForLocked(ctx, txID, 1); err != nil {
 			p.mu.Unlock()
 			return WritablePage{}, err
 		}
@@ -685,8 +816,8 @@ func (p *bufferPool) writerAllocPage(
 	}
 
 	p.mu.Lock()
-	if p.dirtyUnflushedCount >= p.maxDirtyFrames {
-		if err := p.preDrainMaxDirtyLocked(ctx, txID); err != nil {
+	if p.dirtyUnflushedCount+p.reservedBlindSlots >= p.maxDirtyFrames {
+		if err := p.preDrainDirtyForLocked(ctx, txID, 1); err != nil {
 			p.mu.Unlock()
 			return WritablePage{}, err
 		}

@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"time"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -38,20 +39,26 @@ type Options struct {
 	ReservedBytes  uint16
 	CacheSizeBytes int64
 	Durability     DurabilityMode
+	Now            func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
 }
 
 // Stats reports live buffer-pool, WAL, and reader telemetry.
 type Stats struct {
-	CacheHits           uint64
-	CacheMisses         uint64
-	CacheEvictions      uint64
-	DirtySpills         uint64
-	InPlaceSlotReuses   uint64
-	WALFramesCommitted  uint64
-	EncryptedPageWrites uint64
-	WALSizeBytes        int64
-	ActiveReaders       int64
-	PinnedFrames        int64
+	CacheHits            uint64
+	CacheMisses          uint64
+	CacheEvictions       uint64
+	DirtySpills          uint64
+	InPlaceSlotReuses    uint64
+	WALFramesCommitted   uint64
+	EncryptedPageWrites  uint64
+	WALSizeBytes         int64
+	ActiveReaders        int64
+	PinnedFrames         int64
+	OldestReaderLSN      uint64
+	OldestReaderAge      time.Duration
+	CheckpointsCompleted uint64
+	FreePagesAvailable   uint32
+	FreePagesPending     uint32
 }
 
 // PageReader provides read-only snapshot access to database pages and superblock metadata.

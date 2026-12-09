@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -29,12 +30,13 @@ type txFrameRec struct {
 }
 
 type savepointRec struct {
-	name        string
-	targetLSN   uint64
-	walOffset   int64
-	walRecLen   int
-	meta        page.SuperblockMeta
-	onCommitLen int
+	name           string
+	targetLSN      uint64
+	walOffset      int64
+	walRecLen      int
+	meta           page.SuperblockMeta
+	onCommitLen    int
+	freelistOpsLen int
 }
 
 // ReadTx is a non-blocking snapshot read transaction. A single ReadTx instance
@@ -43,6 +45,9 @@ type ReadTx struct {
 	pager       *Pager
 	snapshotLSN uint64
 	meta        page.SuperblockMeta
+	startedAt   time.Time
+	prevReader  *ReadTx
+	nextReader  *ReadTx
 	pins        pinTable
 	managed     bool
 	closed      bool
@@ -106,8 +111,7 @@ func (tx *ReadTx) Close() error {
 		return nil
 	}
 	tx.closed = true
-	tx.pins.releaseAll()
-	tx.pager.activeReaders.Add(-1)
+	tx.pager.unlinkReader(tx)
 	return nil
 }
 
@@ -116,8 +120,7 @@ func (tx *ReadTx) closeManaged() {
 		return
 	}
 	tx.closed = true
-	tx.pins.releaseAll()
-	tx.pager.activeReaders.Add(-1)
+	tx.pager.unlinkReader(tx)
 }
 
 // WriteTx is the single active serialized read-write transaction. A single WriteTx
@@ -129,6 +132,7 @@ type WriteTx struct {
 	baseSnapshotLSN   uint64
 	startMeta         page.SuperblockMeta
 	meta              page.SuperblockMeta
+	preTxTotalPages   uint32
 	startLSN          uint64
 	nextLSN           uint64
 	walStartOffset    int64
@@ -138,6 +142,11 @@ type WriteTx struct {
 	txSlots           map[page.ID][]int
 	savepoints        []savepointRec
 	onCommitFns       []func()
+	freedPreTx        map[page.ID]struct{}
+	freedCurrent      map[page.ID]struct{}
+	freedNew          map[page.ID]struct{}
+	allocatedFromBase map[page.ID]struct{}
+	freelistOps       []freelistUndoOp
 	pins              pinTable
 	frameScratch      [WALFrameHeaderSize + page.PageSize]byte
 }
@@ -329,7 +338,7 @@ func (tx *WriteTx) WritePage(ctx context.Context, id page.ID) (WritablePage, err
 	)
 }
 
-// AllocPage allocates and pins a new page initialized with kind.
+// AllocPage allocates and pins a page initialized with kind, reusing available freelist pages first.
 func (tx *WriteTx) AllocPage(ctx context.Context, kind page.Kind) (WritablePage, error) {
 	if err := checkContext(ctx); err != nil {
 		return WritablePage{}, err
@@ -337,10 +346,13 @@ func (tx *WriteTx) AllocPage(ctx context.Context, kind page.Kind) (WritablePage,
 	if err := tx.checkActive(); err != nil {
 		return WritablePage{}, err
 	}
-	return tx.pager.pool.writerAllocPage(ctx, tx.id, &tx.meta.TotalPages, &tx.pins, kind)
+	if !kind.ValidEnvelopeKind() {
+		return WritablePage{}, page.ErrInvalidPageKind
+	}
+	return tx.allocPageFromFreelist(ctx, kind)
 }
 
-// FreePage releases an allocated page (reclamation wired in v0.6.0).
+// FreePage frees page id into the transaction's freelist, preserving MVCC snapshot isolation.
 func (tx *WriteTx) FreePage(ctx context.Context, id page.ID) error {
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -348,10 +360,7 @@ func (tx *WriteTx) FreePage(ctx context.Context, id page.ID) error {
 	if err := tx.checkActive(); err != nil {
 		return err
 	}
-	if id == page.SuperblockPageID || uint32(id) >= tx.meta.TotalPages {
-		return ErrInvalidPageID
-	}
-	return nil
+	return tx.freePageImpl(ctx, id)
 }
 
 // SetSchemaMeta updates the catalog schema root page ID and schema epoch.
@@ -367,6 +376,15 @@ func (tx *WriteTx) SetSchemaMeta(ctx context.Context, schemaRoot page.ID, schema
 	}
 	if schemaEpoch == math.MaxUint64 {
 		return ErrCounterExhausted
+	}
+	if schemaRoot != 0 && (tx.meta.FreeListTotalPages > 0 || tx.startMeta.FreeListTotalPages > 0 ||
+		len(tx.freedCurrent) > 0) {
+		if err := tx.pager.ensureFreeBitmapLoaded(ctx); err != nil {
+			return err
+		}
+		if tx.isFreeInTx(schemaRoot) {
+			return ErrInvalidPageID
+		}
 	}
 	tx.meta.SchemaRootPageID = schemaRoot
 	tx.meta.SchemaEpoch = schemaEpoch
@@ -393,12 +411,13 @@ func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 		}
 	}
 	tx.savepoints = append(tx.savepoints, savepointRec{
-		name:        name,
-		targetLSN:   tx.nextLSN - 1,
-		walOffset:   tx.walWriteOffset,
-		walRecLen:   len(tx.walRecords),
-		meta:        tx.meta,
-		onCommitLen: len(tx.onCommitFns),
+		name:           name,
+		targetLSN:      tx.nextLSN - 1,
+		walOffset:      tx.walWriteOffset,
+		walRecLen:      len(tx.walRecords),
+		meta:           tx.meta,
+		onCommitLen:    len(tx.onCommitFns),
+		freelistOpsLen: len(tx.freelistOps),
 	})
 	return nil
 }
@@ -448,6 +467,7 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	tx.meta = sp.meta
 	clear(tx.onCommitFns[sp.onCommitLen:])
 	tx.onCommitFns = tx.onCommitFns[:sp.onCommitLen]
+	tx.undoFreelistOpsTo(sp.freelistOpsLen)
 
 	prevWriteOff := tx.walWriteOffset
 	tx.walWriteOffset = sp.walOffset
@@ -517,6 +537,7 @@ func (tx *WriteTx) Rollback() error {
 	tx.savepoints = nil
 	tx.walRecords = nil
 	clear(tx.txSlots)
+	tx.resetFreelistState()
 
 	tx.walWriteOffset = tx.walStartOffset
 	tx.nextLSN = tx.startLSN
@@ -557,7 +578,8 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	}
 
 	// Empty fast-path: zero WAL writes or syncs.
-	if len(tx.walRecords) == 0 && !tx.pager.pool.hasDirtyForTx(tx.id) && tx.meta == tx.startMeta {
+	if len(tx.walRecords) == 0 && !tx.pager.pool.hasDirtyForTx(tx.id) && tx.meta == tx.startMeta &&
+		len(tx.freedCurrent) == 0 && len(tx.allocatedFromBase) == 0 {
 		callbacks := tx.onCommitFns
 		tx.onCommitFns = nil
 		tx.savepoints = nil
@@ -757,10 +779,12 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		p.activeWriteTx = nil
 		p.stateMu.Unlock()
 		p.pool.discardDirtySlots(tx.id, 0, true)
+		tx.resetFreelistState()
 		tx.state = txRolledBack
 		<-p.writeSem
 		return err
 	}
+	p.publishFreelistCommitLocked(commitLSN, tx)
 	p.pool.commitSlots(tx.id, committedMap)
 	p.nextLSN = tx.nextLSN
 	p.walWriteOffset = tx.walWriteOffset
@@ -774,6 +798,7 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 	tx.savepoints = nil
 	tx.walRecords = nil
 	clear(tx.txSlots)
+	tx.resetFreelistState()
 
 	for _, fn := range callbacks {
 		fn()

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -20,27 +21,36 @@ import (
 
 // Pager coordinates Format v1 database and WAL I/O, SWMR snapshots, and the Clock buffer pool.
 type Pager struct {
-	fs             vfs.FS
-	dbFile         vfs.File
-	walFile        vfs.File
-	sb             *page.Superblock
-	cipher         *page.Cipher
-	encryptionKey  []byte
-	pool           *bufferPool
-	walIndex       *WALIndex
-	usableSize     int
-	reservedBytes  uint16
-	readOnly       bool
-	durability     DurabilityMode
-	walGen         uint64
-	writeSem       chan struct{}
-	stateMu        sync.RWMutex
-	closed         bool
-	brokenErr      error
-	activeWriteTx  *WriteTx
-	nextTxID       uint64
-	nextLSN        uint64
-	walWriteOffset int64
+	fs               vfs.FS
+	dbFile           vfs.File
+	walFile          vfs.File
+	sb               *page.Superblock
+	cipher           *page.Cipher
+	encryptionKey    []byte
+	pool             *bufferPool
+	walIndex         *WALIndex
+	usableSize       int
+	reservedBytes    uint16
+	readOnly         bool
+	durability       DurabilityMode
+	walGen           uint64
+	nowFn            func() time.Time
+	writeSem         chan struct{}
+	stateMu          sync.RWMutex
+	closed           bool
+	brokenErr        error
+	activeWriteTx    *WriteTx
+	readerHead       *ReadTx
+	readerTail       *ReadTx
+	nextTxID         uint64
+	nextLSN          uint64
+	walWriteOffset   int64
+	availCount       uint32
+	pendingCount     uint32
+	pendingFree      []pendingFreeBatch
+	pendingSet       map[page.ID]uint64
+	freeBitmap       freeBitmap
+	freeBitmapLoaded bool
 
 	activeReaders      atomic.Int64
 	walSizeBytes       atomic.Int64
@@ -390,6 +400,11 @@ func newPagerInstance(
 	rec recoveredWAL,
 	readOnly bool,
 ) (*Pager, error) {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	_, latestMeta := rec.walIndex.LatestSnapshot()
 	p := &Pager{
 		fs:             fsys,
 		dbFile:         dbFile,
@@ -403,10 +418,13 @@ func newPagerInstance(
 		readOnly:       readOnly,
 		durability:     opts.Durability,
 		walGen:         sb.Meta.WALGeneration,
+		nowFn:          nowFn,
 		writeSem:       make(chan struct{}, 1),
 		nextTxID:       rec.nextTxID,
 		nextLSN:        rec.nextLSN,
 		walWriteOffset: rec.walWriteOffset,
+		availCount:     latestMeta.FreeListTotalPages,
+		pendingSet:     make(map[page.ID]uint64),
 	}
 	p.walSizeBytes.Store(rec.walSizeBytes)
 
@@ -538,22 +556,49 @@ func (p *Pager) ReservedBytesPerPage() uint16 {
 
 // Stats returns a snapshot of buffer pool, WAL, and reader telemetry.
 func (p *Pager) Stats() Stats {
+	p.stateMu.RLock()
+	activeReaders := p.activeReaders.Load()
+	availCount := p.availCount
+	pendingCount := p.pendingCount
+	var oldestLSN uint64
+	var oldestStartedAt time.Time
+	hasOldest := p.readerHead != nil
+	if hasOldest {
+		oldestLSN = p.readerHead.snapshotLSN
+		oldestStartedAt = p.readerHead.startedAt
+	}
+	p.stateMu.RUnlock()
+
+	var oldestAge time.Duration
+	if hasOldest && activeReaders > 0 {
+		now := p.nowFn()
+		if age := now.Sub(oldestStartedAt); age > 0 {
+			oldestAge = age
+		}
+	}
+
 	return Stats{
-		CacheHits:           p.pool.hits.Load(),
-		CacheMisses:         p.pool.misses.Load(),
-		CacheEvictions:      p.pool.evictions.Load(),
-		DirtySpills:         p.pool.dirtySpills.Load(),
-		InPlaceSlotReuses:   p.inPlaceSlotReuses.Load(),
-		WALFramesCommitted:  p.walFramesCommitted.Load(),
-		EncryptedPageWrites: p.cipher.EncryptedWrites(),
-		WALSizeBytes:        p.walSizeBytes.Load(),
-		ActiveReaders:       p.activeReaders.Load(),
-		PinnedFrames:        p.pool.pinnedFrames.Load(),
+		CacheHits:            p.pool.hits.Load(),
+		CacheMisses:          p.pool.misses.Load(),
+		CacheEvictions:       p.pool.evictions.Load(),
+		DirtySpills:          p.pool.dirtySpills.Load(),
+		InPlaceSlotReuses:    p.inPlaceSlotReuses.Load(),
+		WALFramesCommitted:   p.walFramesCommitted.Load(),
+		EncryptedPageWrites:  p.cipher.EncryptedWrites(),
+		WALSizeBytes:         p.walSizeBytes.Load(),
+		ActiveReaders:        activeReaders,
+		PinnedFrames:         p.pool.pinnedFrames.Load(),
+		OldestReaderLSN:      oldestLSN,
+		OldestReaderAge:      oldestAge,
+		CheckpointsCompleted: 0,
+		FreePagesAvailable:   availCount,
+		FreePagesPending:     pendingCount,
 	}
 }
 
 // BeginRead starts a non-blocking snapshot read transaction.
 func (p *Pager) BeginRead() (*ReadTx, error) {
+	startedAt := p.nowFn()
 	p.stateMu.Lock()
 	if p.closed {
 		p.stateMu.Unlock()
@@ -565,16 +610,47 @@ func (p *Pager) BeginRead() (*ReadTx, error) {
 		return nil, err
 	}
 	snapLSN, meta := p.walIndex.LatestSnapshot()
-	p.activeReaders.Add(1)
-	p.stateMu.Unlock()
-
+	if p.readerTail != nil && startedAt.Before(p.readerTail.startedAt) {
+		startedAt = p.readerTail.startedAt
+	}
 	tx := &ReadTx{
 		pager:       p,
 		snapshotLSN: snapLSN,
 		meta:        meta,
+		startedAt:   startedAt,
 	}
 	tx.pins.init(p.pool)
+	if p.readerTail != nil {
+		tx.prevReader = p.readerTail
+		p.readerTail.nextReader = tx
+		p.readerTail = tx
+	} else {
+		p.readerHead = tx
+		p.readerTail = tx
+	}
+	p.activeReaders.Add(1)
+	p.stateMu.Unlock()
 	return tx, nil
+}
+
+func (p *Pager) unlinkReader(tx *ReadTx) {
+	tx.pins.releaseAll()
+	p.stateMu.Lock()
+	if tx.prevReader != nil {
+		tx.prevReader.nextReader = tx.nextReader
+	} else if p.readerHead == tx {
+		p.readerHead = tx.nextReader
+	}
+	if tx.nextReader != nil {
+		tx.nextReader.prevReader = tx.prevReader
+	} else if p.readerTail == tx {
+		p.readerTail = tx.prevReader
+	}
+	tx.prevReader = nil
+	tx.nextReader = nil
+	p.activeReaders.Add(-1)
+	p.promotePendingFreeLocked()
+	p.stateMu.Unlock()
 }
 
 // View runs fn inside a managed read-only snapshot transaction.
@@ -644,22 +720,28 @@ func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		return nil, ErrCounterExhausted
 	}
 
+	p.promotePendingFreeLocked()
 	txID := p.nextTxID
 	p.nextTxID++
 	baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
 
 	tx := &WriteTx{
-		pager:           p,
-		id:              txID,
-		state:           txActive,
-		baseSnapshotLSN: baseSnapLSN,
-		startMeta:       baseMeta,
-		meta:            baseMeta,
-		startLSN:        p.nextLSN,
-		nextLSN:         p.nextLSN,
-		walStartOffset:  p.walWriteOffset,
-		walWriteOffset:  p.walWriteOffset,
-		txSlots:         make(map[page.ID][]int),
+		pager:             p,
+		id:                txID,
+		state:             txActive,
+		baseSnapshotLSN:   baseSnapLSN,
+		startMeta:         baseMeta,
+		meta:              baseMeta,
+		preTxTotalPages:   baseMeta.TotalPages,
+		startLSN:          p.nextLSN,
+		nextLSN:           p.nextLSN,
+		walStartOffset:    p.walWriteOffset,
+		walWriteOffset:    p.walWriteOffset,
+		txSlots:           make(map[page.ID][]int),
+		freedPreTx:        make(map[page.ID]struct{}),
+		freedCurrent:      make(map[page.ID]struct{}),
+		freedNew:          make(map[page.ID]struct{}),
+		allocatedFromBase: make(map[page.ID]struct{}),
 	}
 	tx.pins.init(p.pool)
 	p.activeWriteTx = tx
