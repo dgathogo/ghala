@@ -122,7 +122,7 @@ func TestV1LimitsAndRemovedSyntax(t *testing.T) {
 	}
 }
 
-func TestV1Round1_TokenizeCapWithLargeLimit(t *testing.T) {
+func TestV1TokenizeCapWithLargeLimit(t *testing.T) {
 	// A 2 MiB hex blob literal contains only 1 token; capacity hint must be
 	// capped at MaxQueryBytes/4+14 rather than scaling linearly with len(input).
 	big := `x"` + strings.Repeat("aa", 1024*1024) + `"`

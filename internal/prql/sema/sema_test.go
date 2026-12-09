@@ -23,6 +23,12 @@ func (f fakeProvider) Schema(name string) ([]ir.Column, error) {
 // Enum reports no declared enums by default.
 func (f fakeProvider) Enum(string) (ir.EnumType, bool) { return ir.EnumType{}, false }
 
+// UniqueConstraints returns no unique constraints by default.
+func (f fakeProvider) UniqueConstraints(string) ([][]string, bool) { return nil, false }
+
+// Composite returns no declared composites by default.
+func (f fakeProvider) Composite(string) ([]ir.Column, bool) { return nil, false }
+
 func usersProvider() fakeProvider {
 	return fakeProvider{
 		"users": {

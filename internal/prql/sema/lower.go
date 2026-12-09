@@ -2,12 +2,24 @@ package sema
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"sort"
 	"strings"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+)
+
+const (
+	// MaxColumns is the frozen maximum number of columns in a table or fields
+	// in a composite type.
+	MaxColumns = 2048
+	// MaxEnumMembers is the frozen maximum number of members in an enum
+	// (matching signed int16 ordinals [-32768 .. 32767]).
+	MaxEnumMembers = 65536
+	// MaxIndexKeys is the maximum number of key expressions/columns in an index.
+	MaxIndexKeys = 32
 )
 
 // unimplemented wraps ErrUnimplemented with a description of what is not
@@ -39,73 +51,59 @@ func LowerStatementEnv(
 	if env == nil {
 		env = NewEnv()
 	}
+	inlineCount := new(int)
 	switch st := stmt.(type) {
 	case *ast.PipelineStmt:
-		p, err := resolvePipeline(st, provider, env)
+		p, err := resolvePipelineWithCount(st, provider, env, inlineCount)
 		if err != nil {
 			return nil, err
 		}
 		return &ir.PipelineStmt{Pipeline: p}, nil
 
 	case *ast.LetStmt:
-		return lowerLet(st, provider, env)
+		return lowerLet(st, provider, env, inlineCount)
 
 	case *ast.CreateTypeStmt:
-		return lowerCreateType(st)
+		return lowerCreateType(st, provider)
 	case *ast.CreateEnumStmt:
 		return lowerCreateEnum(st)
 	case *ast.CreateTableStmt:
-		return lowerCreateTable(st)
+		return lowerCreateTable(st, provider)
 	case *ast.ImportTableStmt:
 		return lowerImportTable(st)
-	case *ast.CreateIndexStmt:
-		return lowerCreateIndex(st)
 	case *ast.CreateViewStmt:
-		return nil, unimplemented("views")
+		return lowerCreateView(st, provider, env, inlineCount)
+	case *ast.CreateIndexStmt:
+		return lowerCreateIndex(st, provider, env, inlineCount)
 	case *ast.AlterTableStmt:
-		return lowerAlterTable(st)
+		return lowerAlterTable(st, provider)
 
 	case *ast.DropTableStmt:
-		if st.IfExists {
-			return nil, unimplemented("drop if exists")
-		}
-		return &ir.DropStmt{Kind: "table", Name: st.Name}, nil
+		return &ir.DropStmt{Kind: "table", Name: st.Name, IfExists: st.IfExists}, nil
 	case *ast.DropViewStmt:
-		return nil, unimplemented("views")
+		return &ir.DropViewStmt{Name: st.Name, IfExists: st.IfExists}, nil
 	case *ast.DropIndexStmt:
-		if st.IfExists {
-			return nil, unimplemented("drop if exists")
-		}
-		return &ir.DropStmt{Kind: "index", Name: st.Name}, nil
+		return &ir.DropStmt{Kind: "index", Name: st.Name, IfExists: st.IfExists}, nil
 	case *ast.DropTypeStmt:
-		if st.IfExists {
-			return nil, unimplemented("drop if exists")
-		}
-		return &ir.DropStmt{Kind: "type", Name: st.Name}, nil
+		return &ir.DropStmt{Kind: "type", Name: st.Name, IfExists: st.IfExists}, nil
 	case *ast.DropEnumStmt:
-		if st.IfExists {
-			return nil, unimplemented("drop if exists")
-		}
-		return &ir.DropStmt{Kind: "enum", Name: st.Name}, nil
+		return &ir.DropStmt{Kind: "enum", Name: st.Name, IfExists: st.IfExists}, nil
 
 	case *ast.InsertStmt:
-		return lowerInsert(st, provider, env)
+		return lowerInsert(st, provider, env, inlineCount)
 	case *ast.UpdateStmt:
-		return lowerUpdate(st, provider, env)
+		return lowerUpdate(st, provider, env, inlineCount)
 	case *ast.DeleteStmt:
-		return lowerDelete(st, provider, env)
+		return lowerDelete(st, provider, env, inlineCount)
 
 	case *ast.CheckpointStmt:
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
 	case *ast.BackupStmt:
 		return &ir.AdminStmt{Kind: "backup", Name: st.Path, ParamIndex: st.ParamIndex}, nil
 	case *ast.VacuumStmt:
-		return nil, unimplemented("vacuum")
+		return &ir.VacuumStmt{}, nil
 	case *ast.BeginStmt:
-		if st.ReadOnly {
-			return nil, unimplemented("read-only transactions")
-		}
-		return &ir.AdminStmt{Kind: "begin"}, nil
+		return &ir.BeginStmt{ReadOnly: st.ReadOnly}, nil
 	case *ast.CommitStmt:
 		return &ir.AdminStmt{Kind: "commit"}, nil
 	case *ast.RollbackStmt:
@@ -116,7 +114,7 @@ func LowerStatementEnv(
 	case *ast.SavepointStmt:
 		return &ir.AdminStmt{Kind: "savepoint", Name: st.Name}, nil
 	case *ast.ReleaseStmt:
-		return nil, unimplemented("release savepoint")
+		return &ir.ReleaseStmt{Name: st.Name}, nil
 
 	default:
 		return nil, unimplemented(describeStmt(stmt))
@@ -134,16 +132,18 @@ func describeStmt(stmt ast.Statement) string {
 }
 
 // lowerLet lowers a `let` binding into the compilation environment and returns a
-// marker statement. The value is either a relation — a `from` pipeline or a
-// relation literal — or a scalar expression resolved against an empty column set
-// (so it may reference earlier bindings, parameters, and enum members, but not
-// pipeline columns).
-func lowerLet(st *ast.LetStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+// marker statement.
+func lowerLet(
+	st *ast.LetStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
 	if fn, ok := st.Value.(*ast.FuncExpr); ok {
 		return lowerFuncLet(st.Name, fn, env)
 	}
 
-	p, ok, err := relationValue(st.Value, provider, env)
+	p, ok, err := relationValue(st.Value, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
@@ -152,19 +152,21 @@ func lowerLet(st *ast.LetStmt, provider SchemaProvider, env *Env) (ir.Statement,
 		return &ir.LetStmt{Name: st.Name, Relation: true}, nil
 	}
 
-	scalarScope := &scope{provider: provider, env: env}
+	scalarBudget := MaxExpandedASTNodes
+	scalarScope := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: &scalarBudget}
 	v, err := scalarScope.resolveExpr(st.Value)
 	if err != nil {
+		return nil, err
+	}
+	budget := MaxExpandedASTNodes
+	if err := chargeIRExpr(v, &budget); err != nil {
 		return nil, err
 	}
 	env.bindScalar(st.Name, v)
 	return &ir.LetStmt{Name: st.Name}, nil
 }
 
-// lowerFuncLet binds a user-defined function. The body is stored unresolved so
-// its free identifiers resolve against the caller's scope at each call site.
-// The first slice supports positional parameters only: defaults, named
-// arguments, and recursion are rejected.
+// lowerFuncLet binds a user-defined function.
 func lowerFuncLet(name string, fn *ast.FuncExpr, env *Env) (ir.Statement, error) {
 	if _, ok := lookupFunc(name); ok {
 		return nil, fmt.Errorf(
@@ -192,9 +194,35 @@ func lowerFuncLet(name string, fn *ast.FuncExpr, env *Env) (ir.Statement, error)
 }
 
 // relationValue reports whether a `let` value is a relation, returning its
-// resolved pipeline. A value is a relation when it is a `from`-rooted pipeline
-// or a relation literal (an array of tuples, not an array of scalars).
-func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline, bool, error) {
+// resolved pipeline.
+func relationValue(
+	e ast.Expr,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (*ir.Pipeline, bool, error) {
+	if call, ok := e.(*ast.CallExpr); ok && env != nil {
+		if _, isUF := env.lookupUserFunc(call.Func); isUF {
+			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+			expanded, err := helper.expandUserFuncsAST(call)
+			if err != nil {
+				return nil, false, err
+			}
+			e = expanded
+		}
+	} else if id, ok := e.(*ast.IdentExpr); ok && !id.Quoted && env != nil {
+		if _, isRel := env.relation(id.Name); !isRel {
+			if uf, isUF := env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {
+				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+				expanded, err := helper.expandUserFuncsAST(id)
+				if err != nil {
+					return nil, false, err
+				}
+				e = expanded
+			}
+		}
+	}
+
 	switch v := e.(type) {
 	case *ast.ArrayExpr:
 		if len(v.Items) == 0 {
@@ -203,19 +231,25 @@ func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline,
 		if _, isTuple := v.Items[0].(*ast.TupleExpr); !isTuple {
 			return nil, false, nil
 		}
-		rel, err := resolveRelation(v.Items, env)
+		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
 		if err != nil {
 			return nil, false, err
 		}
 		return &ir.Pipeline{Relation: rel, Columns: rel.Columns}, true, nil
 
+	case *ast.IdentExpr:
+		if !v.Quoted && env != nil {
+			if rel, ok := env.relation(v.Name); ok {
+				return rel, true, nil
+			}
+		}
+		return nil, false, nil
+
 	case *ast.CallExpr:
-		// flattenPipelineExpr succeeds only for a `from`-rooted transform chain;
-		// any other call shape is a scalar expression, not a relation.
-		calls, err := flattenPipelineExpr(v)
+		calls, err := flattenPipelineExprWithScope(v, &scope{provider: provider, env: env, inlineCount: inlineCount})
 		if err == nil && len(calls) > 0 {
 			if head, ok := calls[0].(*ast.CallExpr); ok && isFromCall(head) {
-				p, err := resolvePipelineCalls(calls, provider, env)
+				p, err := resolvePipelineCallsWithCount(calls, provider, env, inlineCount)
 				if err != nil {
 					return nil, false, err
 				}
@@ -229,17 +263,71 @@ func relationValue(e ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline,
 	}
 }
 
-func lowerCreateType(st *ast.CreateTypeStmt) (ir.Statement, error) {
-	fields, err := lowerTypeFields(st.Type)
+func lowerCreateType(st *ast.CreateTypeStmt, provider SchemaProvider) (ir.Statement, error) {
+	tup, ok := st.Type.(*ast.TupleType)
+	if !ok {
+		return nil, fmt.Errorf("%w: create type %q requires a struct body", ErrInvalidArgument, st.Name)
+	}
+	if len(tup.Fields) == 0 {
+		return nil, fmt.Errorf("%w: create type %q requires at least one field", ErrInvalidArgument, st.Name)
+	}
+	if len(tup.Fields) > MaxColumns {
+		return nil, fmt.Errorf(
+			"%w: type %q has %d fields, maximum is %d",
+			ErrColumnLimitExceeded, st.Name, len(tup.Fields), MaxColumns,
+		)
+	}
+	fields, err := lowerTypeFields(tup)
 	if err != nil {
 		return nil, err
+	}
+	seen := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		if f.Name == "" {
+			return nil, fmt.Errorf("%w: create type %q fields must be named", ErrInvalidArgument, st.Name)
+		}
+		key := strings.ToLower(f.Name)
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate field %q in type %q", ErrDuplicateName, f.Name, st.Name)
+		}
+		seen[key] = struct{}{}
+		if f.Type == ir.TypeUnknown && f.TypeName != "" {
+			if strings.EqualFold(f.TypeName, st.Name) {
+				return nil, fmt.Errorf("%w: recursive composite type %q", ErrInvalidArgument, st.Name)
+			}
+			if provider != nil {
+				visited := map[string]bool{strings.ToLower(st.Name): true}
+				if err := checkTypeCycle(f.TypeName, provider, visited); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return &ir.CreateTypeStmt{Name: st.Name, Fields: fields}, nil
 }
 
-// lowerTypeFields resolves the fields of a composite type body. A body that is
-// not a tuple type has no fields. Each field's type is gated: arrays, tuples,
-// and function types are not column types.
+func checkTypeCycle(typeName string, provider SchemaProvider, visited map[string]bool) error {
+	key := strings.ToLower(typeName)
+	if visited[key] {
+		return fmt.Errorf("%w: cyclic composite type reference involving %q", ErrInvalidArgument, typeName)
+	}
+	fields, ok := provider.Composite(typeName)
+	if !ok {
+		return nil
+	}
+	visited[key] = true
+	defer delete(visited, key)
+	for _, f := range fields {
+		if f.TypeName != "" && (f.Type == ir.TypeComposite || f.Type == ir.TypeUnknown) {
+			if err := checkTypeCycle(f.TypeName, provider, visited); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// lowerTypeFields resolves the fields of a composite type body.
 func lowerTypeFields(typ ast.TypeExpr) ([]ir.TypeField, error) {
 	tup, ok := typ.(*ast.TupleType)
 	if !ok {
@@ -260,11 +348,7 @@ func lowerTypeFields(typ ast.TypeExpr) ([]ir.TypeField, error) {
 	return fields, nil
 }
 
-// columnTypeName resolves a column or composite-field type expression. Array,
-// tuple, and function types are rejected with ErrUnsupportedColumnType and a
-// message naming the supported alternative; a named type resolves through the
-// registry (declared user types cross as TypeUnknown + name for the backend
-// to resolve by identity).
+// columnTypeName resolves a column or composite-field type expression.
 func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
 	switch typ.(type) {
 	case *ast.ArrayType:
@@ -290,21 +374,23 @@ func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
 	}
 }
 
-// maxEnumMembers is the hard bound on enum size. Enum values are stored as
-// 16-bit indices, so a declaration cannot exceed the addressable range.
-const maxEnumMembers = 1000
-
 func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
-	if len(st.Members) > maxEnumMembers {
+	if len(st.Members) > MaxEnumMembers {
 		return nil, fmt.Errorf(
 			"%w: %d members, maximum is %d",
 			ErrEnumMemberLimit,
 			len(st.Members),
-			maxEnumMembers,
+			MaxEnumMembers,
 		)
 	}
 	members := make([]ir.EnumMember, len(st.Members))
+	seenNames := make(map[string]struct{}, len(st.Members))
 	for i, m := range st.Members {
+		key := strings.ToLower(m.Name)
+		if _, dup := seenNames[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate enum member %q", ErrDuplicateName, m.Name)
+		}
+		seenNames[key] = struct{}{}
 		if m.Value < math.MinInt16 || m.Value > math.MaxInt16 {
 			return nil, fmt.Errorf(
 				"%w: member %q has value %d",
@@ -319,26 +405,50 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 }
 
 // lowerColumnDef resolves one column definition: its type, default expression,
-// and foreign key. A default is a constant expression, resolved against no
-// columns so a column reference is rejected.
-func lowerColumnDef(c ast.ColumnDef) (ir.ColumnDef, ir.Type, error) {
+// and foreign key.
+func lowerColumnDef(c ast.ColumnDef, provider SchemaProvider) (ir.ColumnDef, ir.Type, error) {
 	typ, typeName, err := columnTypeName(c.Name, c.Type)
 	if err != nil {
 		return ir.ColumnDef{}, ir.TypeUnknown, err
 	}
 	var def ir.Expr
 	if c.Default != nil {
-		def, err = ResolveExpr(c.Default, nil)
+		sc := &scope{provider: provider}
+		def, err = sc.resolveExpr(c.Default)
+		if err != nil {
+			return ir.ColumnDef{}, ir.TypeUnknown, err
+		}
+		resolvedTyp := typ
+		resolvedEnumID := 0
+		if typeName != "" && provider != nil {
+			if et, isEnum := provider.Enum(typeName); isEnum {
+				resolvedTyp = ir.TypeEnum
+				resolvedEnumID = et.ID
+			} else if _, isComp := provider.Composite(typeName); isComp {
+				resolvedTyp = ir.TypeComposite
+			}
+		}
+		def, err = sc.coerceAndCheckTargetType(def, resolvedTyp, typeName, resolvedEnumID, "default for column "+c.Name)
 		if err != nil {
 			return ir.ColumnDef{}, ir.TypeUnknown, err
 		}
 	}
 	var ref *ir.ForeignKey
 	if c.References != nil {
+		tblSegs := identsToStrings(c.References.TableSegments)
+		if len(tblSegs) == 0 && c.References.Table != "" {
+			tblSegs = []string{c.References.Table}
+		}
+		colSegs := identsToStrings(c.References.ColumnSegments)
+		if len(colSegs) == 0 && c.References.Column != "" {
+			colSegs = []string{c.References.Column}
+		}
 		ref = &ir.ForeignKey{
-			Table:    c.References.Table,
-			Column:   c.References.Column,
-			OnDelete: c.References.OnDelete,
+			Table:          c.References.Table,
+			TableSegments:  tblSegs,
+			Column:         c.References.Column,
+			ColumnSegments: colSegs,
+			OnDelete:       c.References.OnDelete,
 		}
 	}
 	return ir.ColumnDef{
@@ -355,42 +465,104 @@ func lowerColumnDef(c ast.ColumnDef) (ir.ColumnDef, ir.Type, error) {
 	}, typ, nil
 }
 
-func lowerAlterTable(st *ast.AlterTableStmt) (ir.Statement, error) {
+func lowerAlterTable(st *ast.AlterTableStmt, provider SchemaProvider) (ir.Statement, error) {
+	tblSegs := []string{st.Table}
 	if st.Rename != nil {
+		var colSegs []string
+		if st.Rename.Column != "" {
+			colSegs = []string{st.Rename.Column}
+		}
+		var toSegs []string
+		if st.Rename.To != "" {
+			toSegs = []string{st.Rename.To}
+		}
 		return &ir.AlterTableStmt{
-			Table:  st.Table,
-			Rename: &ir.RenameAction{Column: st.Rename.Column, To: st.Rename.To},
+			Table:         st.Table,
+			TableSegments: tblSegs,
+			Rename: &ir.RenameAction{
+				Column:         st.Rename.Column,
+				ColumnSegments: colSegs,
+				To:             st.Rename.To,
+				ToSegments:     toSegs,
+			},
 		}, nil
 	}
 	if st.Drop != "" {
-		return &ir.AlterTableStmt{Table: st.Table, Drop: st.Drop}, nil
+		return &ir.AlterTableStmt{
+			Table:         st.Table,
+			TableSegments: tblSegs,
+			Drop:          st.Drop,
+			DropSegments:  []string{st.Drop},
+		}, nil
 	}
 	if st.Add == nil {
 		return nil, fmt.Errorf("%w: alter table requires an action", ErrInvalidArgument)
 	}
-	col, _, err := lowerColumnDef(*st.Add)
+	var existingCols []ir.Column
+	hasExisting := false
+	if provider != nil {
+		existing, schemaErr := provider.Schema(st.Table)
+		if schemaErr == nil {
+			hasExisting = true
+			if len(existing)+1 > MaxColumns {
+				return nil, fmt.Errorf(
+					"%w: table %q exceeds maximum %d columns",
+					ErrColumnLimitExceeded, st.Table, MaxColumns,
+				)
+			}
+			if hasColumn(existing, st.Add.Name) {
+				return nil, fmt.Errorf(
+					"%w: column %q already exists in table %q",
+					ErrDuplicateName, st.Add.Name, st.Table,
+				)
+			}
+			existingCols = enrichColumns(existing, provider)
+		} else if !isSchemaNotFoundErr(schemaErr) {
+			return nil, schemaErr
+		}
+	}
+	col, typ, err := lowerColumnDef(*st.Add, provider)
 	if err != nil {
 		return nil, err
 	}
-	return &ir.AlterTableStmt{Table: st.Table, Add: &col}, nil
+	if st.Add.Check != nil && (hasExisting || provider == nil) {
+		newCheckCol := checkColumnFromDef(col, typ, provider)
+		checkCols := append(existingCols, newCheckCol)
+		if err := validateColumnCheck(*st.Add, checkCols, provider); err != nil {
+			return nil, err
+		}
+	}
+	return &ir.AlterTableStmt{Table: st.Table, TableSegments: tblSegs, Add: &col}, nil
 }
 
-func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
+func lowerCreateTable(st *ast.CreateTableStmt, provider SchemaProvider) (ir.Statement, error) {
+	if len(st.Columns) == 0 {
+		return nil, fmt.Errorf("%w: create table %q requires at least one column", ErrInvalidArgument, st.Name)
+	}
+	if len(st.Columns) > MaxColumns {
+		return nil, fmt.Errorf(
+			"%w: table %q has %d columns, maximum is %d",
+			ErrColumnLimitExceeded, st.Name, len(st.Columns), MaxColumns,
+		)
+	}
 	cols := make([]ir.ColumnDef, len(st.Columns))
 	types := make([]ir.Type, len(st.Columns))
 	byName := make(map[string]int, len(st.Columns))
 	for i, c := range st.Columns {
-		col, typ, err := lowerColumnDef(c)
+		key := strings.ToLower(c.Name)
+		if _, dup := byName[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate column %q in table %q", ErrDuplicateName, c.Name, st.Name)
+		}
+		col, typ, err := lowerColumnDef(c, provider)
 		if err != nil {
 			return nil, err
 		}
 		cols[i] = col
 		types[i] = typ
-		byName[strings.ToLower(c.Name)] = i
+		byName[key] = i
 	}
 
-	// Fold a table-level `primary key { … }` into the named columns; the
-	// executor and catalog see only per-column primary-key flags.
+	// Fold a table-level `primary_key { … }` into the named columns.
 	for _, name := range st.PrimaryKey {
 		idx, ok := byName[strings.ToLower(name)]
 		if !ok {
@@ -431,59 +603,409 @@ func lowerCreateTable(st *ast.CreateTableStmt) (ir.Statement, error) {
 		}
 	}
 
-	// Resolve every CHECK predicate against the table's columns so a bad
-	// predicate fails at DDL time, not on the first write. The predicate must
-	// be boolean (an unknown type is permissive).
+	// Resolve every CHECK predicate against the table's columns.
 	checkCols := make([]ir.Column, len(cols))
 	for i := range cols {
-		checkCols[i] = ir.Column{Name: cols[i].Name, Type: types[i]}
+		checkCols[i] = checkColumnFromDef(cols[i], types[i], provider)
 	}
 	for i := range cols {
-		if st.Columns[i].Check == nil {
-			continue
+		if err := validateColumnCheck(st.Columns[i], checkCols, provider); err != nil {
+			return nil, err
 		}
-		resolved, err := ResolveExpr(st.Columns[i].Check, checkCols)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"%w: check constraint on column %q: %w",
-				ErrInvalidArgument, cols[i].Name, err,
-			)
-		}
-		if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
-			return nil, fmt.Errorf(
-				"%w: check constraint on column %q must be boolean, got %s",
-				ErrInvalidArgument, cols[i].Name, t,
-			)
-		}
+	}
+
+	pkSegs := make([][]string, len(st.PrimaryKeySegments))
+	for i, segs := range st.PrimaryKeySegments {
+		pkSegs[i] = identsToStrings(segs)
 	}
 
 	return &ir.CreateTableStmt{
+		Name:               st.Name,
+		NameSegments:       []string{st.Name},
+		Columns:            cols,
+		PrimaryKeySegments: pkSegs,
+		IfNotExists:        st.IfNotExists,
+	}, nil
+}
+
+func lowerCreateView(
+	st *ast.CreateViewStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
+	if st.OrReplace && st.IfNotExists {
+		return nil, fmt.Errorf(
+			"%w: 'or replace' and 'if not exists' are mutually exclusive in 'create view'",
+			ErrInvalidArgument,
+		)
+	}
+	if st.Name == "" {
+		return nil, fmt.Errorf("%w: create view requires a name", ErrInvalidArgument)
+	}
+	if st.Query == nil || st.Query.Explain {
+		return nil, fmt.Errorf("%w: create view requires a non-explain pipeline", ErrInvalidArgument)
+	}
+	p, err := resolvePipelineWithCount(st.Query, provider, env, inlineCount)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.CreateViewStmt{
 		Name:        st.Name,
-		Columns:     cols,
+		Pipeline:    p,
+		OrReplace:   st.OrReplace,
 		IfNotExists: st.IfNotExists,
 	}, nil
 }
 
-func lowerCreateIndex(st *ast.CreateIndexStmt) (ir.Statement, error) {
-	if st.Name == "" || len(st.Include) > 0 || st.Tokenizer != "" {
-		return nil, unimplemented("extended v1.0 index options")
+func lowerCreateIndex(
+	st *ast.CreateIndexStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
+	keyCount := len(st.Keys)
+	if keyCount == 0 {
+		keyCount = len(st.Columns)
 	}
-	for _, k := range st.Keys {
-		if k.Expr != nil {
-			return nil, unimplemented("expression index keys")
+	if keyCount == 0 {
+		return nil, fmt.Errorf("%w: index requires at least one key", ErrInvalidArgument)
+	}
+	if keyCount > MaxIndexKeys {
+		return nil, fmt.Errorf(
+			"%w: index has %d keys, maximum is %d",
+			ErrColumnLimitExceeded, keyCount, MaxIndexKeys,
+		)
+	}
+	if len(st.Include) > MaxColumns {
+		return nil, fmt.Errorf(
+			"%w: index include has %d columns, maximum is %d",
+			ErrColumnLimitExceeded, len(st.Include), MaxColumns,
+		)
+	}
+
+	tokenizer := st.Tokenizer
+	if st.Text {
+		if st.Unique {
+			return nil, fmt.Errorf("%w: text index cannot be unique", ErrInvalidArgument)
+		}
+		if len(st.Include) > 0 {
+			return nil, fmt.Errorf("%w: text index cannot have include columns", ErrInvalidArgument)
+		}
+		if tokenizer == "" {
+			tokenizer = "words"
+		} else if tokenizer != "words" && tokenizer != "trigram" {
+			return nil, fmt.Errorf("%w: invalid text index tokenizer %q", ErrInvalidArgument, tokenizer)
+		}
+	} else if tokenizer != "" {
+		return nil, fmt.Errorf("%w: tokenizer option is only valid on text indexes", ErrInvalidArgument)
+	}
+
+	include := make([]string, len(st.Include))
+	includeSegs := make([][]string, len(st.Include))
+	seenInc := make(map[string]struct{}, len(st.Include))
+	for i, inc := range st.Include {
+		key := strings.ToLower(inc.Name)
+		if _, dup := seenInc[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate include column %q", ErrDuplicateName, inc.Name)
+		}
+		seenInc[key] = struct{}{}
+		include[i] = inc.Name
+		includeSegs[i] = []string{inc.Name}
+	}
+
+	var (
+		tableCols []ir.Column
+		schemaErr error
+	)
+	if provider != nil {
+		tableCols, schemaErr = provider.Schema(st.Table)
+		if schemaErr == nil {
+			tableCols = enrichColumns(tableCols, provider)
+			for _, inc := range st.Include {
+				idx, _, err := lookupColumnSegments(tableCols, []string{inc.Name})
+				if err != nil {
+					return nil, err
+				}
+				if idx < 0 {
+					return nil, fmt.Errorf(
+						"%w: include column %q not found in table %q",
+						ErrColumnNotFound, inc.Name, st.Table,
+					)
+				}
+			}
+		} else if !isSchemaNotFoundErr(schemaErr) {
+			return nil, schemaErr
 		}
 	}
+
+	rawKeys := st.Keys
+	if len(rawKeys) == 0 {
+		rawKeys = make([]ast.IndexKey, len(st.Columns))
+		for i, colName := range st.Columns {
+			rawKeys[i] = ast.IndexKey{
+				Column:   colName,
+				Segments: []ast.Ident{{Name: colName}},
+			}
+		}
+	}
+
+	keys := make([]ir.IndexKey, 0, keyCount)
+	cols := make([]string, 0, len(rawKeys))
+	seenKeys := make(map[string]struct{}, len(rawKeys))
+	for _, k := range rawKeys {
+		if k.Expr != nil {
+			if st.Text {
+				return nil, fmt.Errorf("%w: text index cannot use expression keys", ErrInvalidArgument)
+			}
+			if provider != nil && schemaErr != nil {
+				return nil, schemaErr
+			}
+			sc := &scope{
+				provider:    provider,
+				env:         env,
+				columns:     tableCols,
+				source:      st.Table,
+				sourceCols:  tableCols,
+				inlineCount: inlineCount,
+			}
+			expandedExpr, err := sc.expandUserFuncsAST(k.Expr)
+			if err != nil {
+				return nil, err
+			}
+			if isWindowCall(expandedExpr) {
+				return nil, fmt.Errorf(
+					"%w: index expression key cannot contain aggregates or window functions",
+					ErrInvalidArgument,
+				)
+			}
+			resolved, err := sc.resolveExpr(expandedExpr)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateIndexExpr(resolved); err != nil {
+				return nil, err
+			}
+			exprKey := strings.ToLower(strings.TrimSpace(k.ExprText))
+			if exprKey == "" {
+				exprKey = fmt.Sprintf("%#v", resolved)
+			}
+			dupKey := "expr:" + exprKey
+			if _, dup := seenKeys[dupKey]; dup {
+				return nil, fmt.Errorf("%w: duplicate index expression key %q", ErrDuplicateName, k.ExprText)
+			}
+			seenKeys[dupKey] = struct{}{}
+			keys = append(keys, ir.IndexKey{
+				Expr:     resolved,
+				ExprText: k.ExprText,
+			})
+			continue
+		}
+
+		segs := identsToStrings(k.Segments)
+		if len(segs) == 0 && k.Column != "" {
+			segs = []string{k.Column}
+		}
+		dupKey := "col:" + strings.ToLower(strings.Join(segs, "\x00"))
+		if _, dup := seenKeys[dupKey]; dup {
+			return nil, fmt.Errorf("%w: duplicate index key column %q", ErrDuplicateName, joinStrings(segs))
+		}
+		seenKeys[dupKey] = struct{}{}
+
+		if provider != nil && schemaErr == nil {
+			resolved, err := resolveInColumnsSegments(tableCols, segs, joinStrings(segs), 0, false, provider)
+			if err != nil {
+				return nil, err
+			}
+			if st.Text && exprType(resolved) != ir.TypeText {
+				return nil, fmt.Errorf(
+					"%w: text index key column %q must have text type, got %s",
+					ErrTypeMismatch, joinStrings(segs), exprType(resolved),
+				)
+			}
+		}
+		keys = append(keys, ir.IndexKey{
+			Column:   k.Column,
+			Segments: segs,
+		})
+		cols = append(cols, k.Column)
+	}
+
+	name := st.Name
+	if name == "" {
+		name = synthesizeIndexName(st.Table, keys, st.Unique, st.Text)
+	}
+	tblSegs := identsToStrings(st.TableSegments)
+	if len(tblSegs) == 0 && st.Table != "" {
+		tblSegs = []string{st.Table}
+	}
+
 	return &ir.CreateIndexStmt{
-		Name:        st.Name,
-		Table:       st.Table,
-		Columns:     st.Columns,
-		Unique:      st.Unique,
-		Text:        st.Text,
-		IfNotExists: st.IfNotExists,
+		Name:            name,
+		Table:           st.Table,
+		TableSegments:   tblSegs,
+		Columns:         cols,
+		Keys:            keys,
+		Include:         include,
+		IncludeSegments: includeSegs,
+		Unique:          st.Unique,
+		IsText:          st.Text,
+		Tokenizer:       tokenizer,
+		IfNotExists:     st.IfNotExists,
 	}, nil
 }
 
-func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
+func validateIndexExpr(e ir.Expr) error {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *ir.Param:
+		return fmt.Errorf("%w: index expression key cannot contain bound parameters", ErrInvalidArgument)
+	case *ir.RowRef, *ir.ExcludedRef:
+		return fmt.Errorf("%w: index expression key cannot reference whole rows", ErrInvalidArgument)
+	case *ir.Unary:
+		return validateIndexExpr(ex.Expr)
+	case *ir.Binary:
+		if err := validateIndexExpr(ex.Left); err != nil {
+			return err
+		}
+		return validateIndexExpr(ex.Right)
+	case *ir.IsNull:
+		return validateIndexExpr(ex.Expr)
+	case *ir.Call:
+		if fn, ok := lookupFunc(ex.Func); ok {
+			if fn.Kind == FuncAggregate {
+				return fmt.Errorf(
+					"%w: index expression key cannot contain aggregate/window function %q",
+					ErrInvalidArgument, ex.Func,
+				)
+			}
+			if fn.Kind == FuncTransform {
+				return fmt.Errorf(
+					"%w: index expression key cannot contain subquery/transform %q",
+					ErrInvalidArgument, ex.Func,
+				)
+			}
+		}
+		if ex.Func == "std.date.now" {
+			return fmt.Errorf(
+				"%w: index expression key must be deterministic (cannot use date.now)",
+				ErrInvalidArgument,
+			)
+		}
+		for _, a := range ex.Args {
+			if err := validateIndexExpr(a.Value); err != nil {
+				return err
+			}
+		}
+	case *ir.FString:
+		for _, p := range ex.Parts {
+			if err := validateIndexExpr(p.Expr); err != nil {
+				return err
+			}
+		}
+	case *ir.Array:
+		for _, it := range ex.Items {
+			if err := validateIndexExpr(it); err != nil {
+				return err
+			}
+		}
+	case *ir.Tuple:
+		for _, f := range ex.Fields {
+			if err := validateIndexExpr(f.Value); err != nil {
+				return err
+			}
+		}
+	case *ir.Range:
+		if err := validateIndexExpr(ex.Start); err != nil {
+			return err
+		}
+		return validateIndexExpr(ex.End)
+	case *ir.Case:
+		for _, br := range ex.Branches {
+			if err := validateIndexExpr(br.Condition); err != nil {
+				return err
+			}
+			if err := validateIndexExpr(br.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func synthesizeIndexName(table string, keys []ir.IndexKey, unique, text bool) string {
+	prefix := "idx"
+	if text {
+		prefix = "tidx"
+	} else if unique {
+		prefix = "uidx"
+	}
+
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(prefix))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.ToLower(table)))
+
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteByte('_')
+	b.WriteString(sanitizeIdentPart(table))
+
+	hasExpr := false
+	for _, k := range keys {
+		_, _ = h.Write([]byte{0})
+		if k.Expr != nil {
+			hasExpr = true
+			_, _ = h.Write([]byte("expr:"))
+			_, _ = h.Write([]byte(k.ExprText))
+			b.WriteString("_expr")
+			continue
+		}
+		colPart := strings.Join(k.Segments, "_")
+		if colPart == "" {
+			colPart = k.Column
+		}
+		_, _ = h.Write([]byte(strings.ToLower(colPart)))
+		b.WriteByte('_')
+		b.WriteString(sanitizeIdentPart(colPart))
+	}
+
+	candidate := b.String()
+	const maxIdent = 128
+	if hasExpr || len(candidate) > maxIdent {
+		suffix := fmt.Sprintf("_%08x", h.Sum32())
+		if len(candidate)+len(suffix) > maxIdent {
+			candidate = candidate[:maxIdent-len(suffix)]
+		}
+		candidate += suffix
+	}
+	return candidate
+}
+
+func sanitizeIdentPart(s string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "x"
+	}
+	return b.String()
+}
+
+func lowerInsert(
+	st *ast.InsertStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
 	var tableCols []ir.Column
 	if provider != nil {
 		var err error
@@ -491,26 +1013,40 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Stat
 		if err != nil {
 			return nil, err
 		}
+		tableCols = enrichColumns(tableCols, provider)
 	}
 
-	s := &scope{provider: provider, env: env}
+	tblSegs := identsToStrings(st.TableSegments)
+	if len(tblSegs) == 0 && st.Table != "" {
+		tblSegs = []string{st.Table}
+	}
+
+	s := &scope{provider: provider, env: env, inlineCount: inlineCount}
 
 	// `from … | insert target`: the pipeline's output columns are the target
 	// columns, positionally.
 	if st.Source != nil {
-		src, err := resolvePipelineCalls(st.Source.Calls, provider, env)
+		src, err := resolvePipelineCallsWithCount(st.Source.Calls, provider, env, inlineCount)
 		if err != nil {
 			return nil, err
 		}
 		columns := make([]string, len(src.Columns))
+		colSegs := make([][]string, len(src.Columns))
 		for i, c := range src.Columns {
 			columns[i] = c.Name
+			colSegs[i] = effectiveSegments(c)
 		}
-		out := &ir.InsertStmt{Table: st.Table, Columns: columns, Source: src}
+		out := &ir.InsertStmt{
+			Table:          st.Table,
+			TableSegments:  tblSegs,
+			Columns:        columns,
+			ColumnSegments: colSegs,
+			Source:         src,
+		}
 		if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 			return nil, err
 		}
-		ret, err := lowerReturning(st.Returning, tableCols, provider, env)
+		ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount)
 		if err != nil {
 			return nil, err
 		}
@@ -518,31 +1054,70 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Stat
 		return out, nil
 	}
 
+	type colMeta struct {
+		name string
+		segs []string
+	}
 	resolved := make([]map[string]ir.Expr, len(st.Rows))
 	seen := make(map[string]bool, 8)
-	columns := make([]string, 0, 8)
+	colMetas := make([]colMeta, 0, 8)
 
 	for i, row := range st.Rows {
-		fields := make(map[string]ir.Expr, len(row.Fields))
-		for name, e := range row.Fields {
+		fields := make(map[string]ir.Expr, len(row.Fields)+len(row.OrderedFields))
+		ordered := row.OrderedFields
+		if len(ordered) == 0 && len(row.Fields) > 0 {
+			ordered = make([]ast.Assignment, 0, len(row.Fields))
+			for name, e := range row.Fields {
+				ordered = append(ordered, ast.Assignment{Name: name, Value: e})
+			}
+		}
+		for _, f := range ordered {
+			segs := identsToStrings(f.Segments)
+			if len(segs) == 0 && f.Name != "" {
+				segs = []string{f.Name}
+			}
+			var targetCol *ir.Column
 			if tableCols != nil {
-				if err := validateInsertField(name, e, tableCols, st.Table); err != nil {
+				var err error
+				targetCol, err = validateInsertFieldSegments(segs, f.Name, f.Value, tableCols, st.Table, provider)
+				if err != nil {
 					return nil, err
 				}
 			}
-			r, err := s.resolveExpr(e)
+			r, err := s.resolveExpr(f.Value)
 			if err != nil {
 				return nil, err
 			}
-			fields[name] = r
-			if !seen[name] {
-				seen[name] = true
-				columns = append(columns, name)
+			if targetCol != nil {
+				r, err = s.coerceAndCheckTargetType(
+					r,
+					targetCol.Type,
+					targetCol.TypeName,
+					targetCol.EnumID,
+					"column "+f.Name,
+				)
+				if err != nil {
+					return nil, err
+				}
+			}
+			fields[f.Name] = r
+			if !seen[f.Name] {
+				seen[f.Name] = true
+				colMetas = append(colMetas, colMeta{name: f.Name, segs: segs})
 			}
 		}
 		resolved[i] = fields
 	}
-	sort.Strings(columns)
+	sort.Slice(colMetas, func(i, j int) bool {
+		return colMetas[i].name < colMetas[j].name
+	})
+
+	columns := make([]string, len(colMetas))
+	colSegs := make([][]string, len(colMetas))
+	for i, m := range colMetas {
+		columns[i] = m.name
+		colSegs[i] = m.segs
+	}
 
 	rows := make([][]ir.Expr, len(resolved))
 	for i, fields := range resolved {
@@ -553,11 +1128,17 @@ func lowerInsert(st *ast.InsertStmt, provider SchemaProvider, env *Env) (ir.Stat
 		rows[i] = row
 	}
 
-	out := &ir.InsertStmt{Table: st.Table, Columns: columns, Rows: rows}
+	out := &ir.InsertStmt{
+		Table:          st.Table,
+		TableSegments:  tblSegs,
+		Columns:        columns,
+		ColumnSegments: colSegs,
+		Rows:           rows,
+	}
 	if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 		return nil, err
 	}
-	ret, err := lowerReturning(st.Returning, tableCols, provider, env)
+	ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
@@ -576,15 +1157,21 @@ func lowerInsertConflict(
 	if st.Conflict == nil {
 		return nil
 	}
-	if len(st.Conflict.Targets) > 1 {
-		return unimplemented("composite on conflict target")
+	targets := make([][]string, 0, len(st.Conflict.Targets))
+	for _, segs := range st.Conflict.Targets {
+		targets = append(targets, identsToStrings(segs))
 	}
-	if tableCols != nil {
-		if err := validateConflictTarget(st.Conflict.Target, tableCols, st.Table); err != nil {
-			return err
-		}
+	if len(targets) == 0 && st.Conflict.Target != "" {
+		targets = [][]string{{st.Conflict.Target}}
 	}
-	clause := &ir.ConflictClause{Target: st.Conflict.Target}
+
+	if err := validateConflictTargets(targets, tableCols, st.Table, s.provider); err != nil {
+		return err
+	}
+	clause := &ir.ConflictClause{
+		Target:  st.Conflict.Target,
+		Targets: targets,
+	}
 	switch st.Conflict.Action {
 	case "nothing":
 		clause.DoNothing = true
@@ -599,7 +1186,7 @@ func lowerInsertConflict(
 			if err != nil {
 				return err
 			}
-			clause.Where = where
+			clause.Filter = where
 		}
 	default:
 		return fmt.Errorf(
@@ -612,41 +1199,52 @@ func lowerInsertConflict(
 	return nil
 }
 
-// lowerConflictAssignments resolves the `do update { … }` body. Each assignment
-// target must name a table column, and the value is resolved with the
-// `excluded.<col>` qualifier enabled so it can reference the proposed row.
+// lowerConflictAssignments resolves the `do update { … }` body.
 func (s *scope) lowerConflictAssignments(
 	assignments []ast.Assignment,
 	tableCols []ir.Column,
 	tableName string,
 ) ([]ir.Assignment, error) {
-	// The existing row is the assignment context: bare references resolve to
-	// its columns, and `excluded.<col>` to the proposed row.
 	s.columns = tableCols
 	s.source = tableName
 	s.excludedCols = tableCols
 	out := make([]ir.Assignment, 0, len(assignments))
 	for _, a := range assignments {
-		if tableCols != nil && !hasColumn(tableCols, a.Name) {
-			return nil, fmt.Errorf(
-				"%w: column %q not found in table %q",
-				ErrColumnNotFound,
-				a.Name,
-				tableName,
-			)
+		segs := identsToStrings(a.Segments)
+		if len(segs) == 0 && a.Name != "" {
+			segs = []string{a.Name}
+		}
+		var targetCol *ir.Column
+		if tableCols != nil {
+			var err error
+			targetCol, err = validateInsertFieldSegments(segs, a.Name, a.Value, tableCols, tableName, s.provider)
+			if err != nil {
+				return nil, err
+			}
 		}
 		v, err := s.resolveExpr(a.Value)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ir.Assignment{Name: a.Name, Value: v})
+		if targetCol != nil {
+			v, err = s.coerceAndCheckTargetType(
+				v,
+				targetCol.Type,
+				targetCol.TypeName,
+				targetCol.EnumID,
+				"column "+a.Name,
+			)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, ir.Assignment{Name: a.Name, Segments: segs, Value: v})
 	}
 	return out, nil
 }
 
-// lowerConflictWhere resolves the optional `where` guard on a `do update`
-// clause. It is resolved in the same context as the assignments — the existing
-// row, with `excluded.<col>` enabled — and must be boolean.
+// lowerConflictWhere resolves the optional `filter` guard on a `do update`
+// clause.
 func (s *scope) lowerConflictWhere(
 	where ast.Expr,
 	tableCols []ir.Column,
@@ -661,7 +1259,7 @@ func (s *scope) lowerConflictWhere(
 	}
 	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
 		return nil, fmt.Errorf(
-			"%w: on conflict where must be boolean, got %s",
+			"%w: on conflict filter must be boolean, got %s",
 			ErrInvalidArgument, t,
 		)
 	}
@@ -678,155 +1276,400 @@ func hasColumn(cols []ir.Column, name string) bool {
 	return false
 }
 
-// validateConflictTarget checks that an `on conflict <target>` clause names a
-// primary-key column or a unique-index column of the target table. A bare
-// `on conflict` (empty target) is always valid.
-func validateConflictTarget(target string, tableCols []ir.Column, tableName string) error {
-	if target == "" {
+// validateConflictTargets validates single or composite `on conflict` targets
+// against table columns and SchemaProvider.UniqueConstraints.
+func validateConflictTargets(
+	targets [][]string,
+	tableCols []ir.Column,
+	tableName string,
+	provider SchemaProvider,
+) error {
+	if len(targets) == 0 {
 		return nil
 	}
-	for idx := range tableCols {
-		if strings.EqualFold(tableCols[idx].Name, target) {
-			if !tableCols[idx].PrimaryKey && !tableCols[idx].Unique {
+
+	targetKeys := make([]string, len(targets))
+	seen := make(map[string]struct{}, len(targets))
+	for i, segs := range targets {
+		key := strings.ToLower(joinStrings(segs))
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("%w: duplicate conflict target column %q", ErrDuplicateName, joinStrings(segs))
+		}
+		seen[key] = struct{}{}
+		targetKeys[i] = key
+		if tableCols != nil {
+			if _, err := resolveInColumnsSegments(tableCols, segs, joinStrings(segs), 0, false, provider); err != nil {
 				return fmt.Errorf(
-					"%w: conflict target %q is not a primary key or unique index of table %q",
-					ErrUnimplemented,
-					target,
+					"%w: conflict target %q not found in table %q",
+					ErrColumnNotFound,
+					joinStrings(segs),
 					tableName,
 				)
 			}
-			return nil
 		}
 	}
-	return fmt.Errorf("%w: conflict target %q not found in table %q", ErrColumnNotFound, target, tableName)
-}
 
-// validateInsertField checks that an insert field name matches the table schema,
-// verifying composite column leaves and rejecting undeclared fields.
-func validateInsertField(
-	name string,
-	expr ast.Expr,
-	tableCols []ir.Column,
-	tableName string,
-) error {
-	// Direct column match first (handles bare columns as well as flattened dotted column names).
-	var directCol *ir.Column
-	for idx := range tableCols {
-		if strings.EqualFold(tableCols[idx].Name, name) {
-			directCol = &tableCols[idx]
-			break
-		}
-	}
-	if directCol != nil {
-		if tup, ok := expr.(*ast.TupleExpr); ok && len(directCol.Fields) > 0 {
-			for _, tf := range tup.Fields {
-				leafFound := false
-				for idx := range directCol.Fields {
-					if strings.EqualFold(directCol.Fields[idx].Name, tf.Name) {
-						leafFound = true
-						break
-					}
-				}
-				if !leafFound {
-					return fmt.Errorf(
-						"%w: field %q not found in composite column %q",
-						ErrUnknownField,
-						tf.Name,
-						directCol.Name,
-					)
+	if provider != nil {
+		if constraints, ok := provider.UniqueConstraints(tableName); ok {
+			for _, uc := range constraints {
+				if constraintSetMatches(uc, targetKeys) {
+					return nil
 				}
 			}
+			if len(targets) == 1 {
+				return fmt.Errorf(
+					"%w: conflict target %q is not a primary key or unique index of table %q",
+					ErrUnimplemented, joinStrings(targets[0]), tableName,
+				)
+			}
+			return fmt.Errorf(
+				"%w: composite conflict target %v does not match any unique constraint of table %q",
+				ErrInvalidArgument, targetKeys, tableName,
+			)
 		}
+	}
+
+	if tableCols == nil {
 		return nil
 	}
 
-	if strings.Contains(name, ".") {
-		parts := strings.Split(name, ".")
-		parentName := parts[0]
+	if len(targets) == 1 {
+		targetSegs := targets[0]
+		targetDisp := joinStrings(targetSegs)
+		for idx := range tableCols {
+			if segmentsEqualFold(effectiveSegments(tableCols[idx]), targetSegs) {
+				if !tableCols[idx].PrimaryKey && !tableCols[idx].Unique {
+					return fmt.Errorf(
+						"%w: conflict target %q is not a primary key or unique index of table %q",
+						ErrUnimplemented, targetDisp, tableName,
+					)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: conflict target %q not found in table %q", ErrColumnNotFound, targetDisp, tableName)
+	}
+
+	// Fallback when SchemaProvider doesn't populate UniqueConstraints: match
+	// composite primary key columns.
+	var pkColsSegs [][]string
+	for idx := range tableCols {
+		if tableCols[idx].PrimaryKey {
+			pkColsSegs = append(pkColsSegs, effectiveSegments(tableCols[idx]))
+		}
+	}
+	if len(pkColsSegs) > 1 && constraintSegmentSetMatches(pkColsSegs, targets) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: composite conflict target %v does not match any unique constraint of table %q",
+		ErrInvalidArgument, targetKeys, tableName,
+	)
+}
+
+func constraintSegmentSetMatches(constraintSegs, targetSegs [][]string) bool {
+	if len(constraintSegs) != len(targetSegs) {
+		return false
+	}
+	used := make([]bool, len(targetSegs))
+	for _, cs := range constraintSegs {
+		matched := false
+		for j, ts := range targetSegs {
+			if !used[j] && segmentsEqualFold(cs, ts) {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func constraintSetMatches(constraint, targetKeys []string) bool {
+	if len(constraint) != len(targetKeys) {
+		return false
+	}
+	set := make(map[string]struct{}, len(constraint))
+	for _, c := range constraint {
+		set[strings.ToLower(c)] = struct{}{}
+	}
+	if len(set) != len(targetKeys) {
+		return false
+	}
+	for _, k := range targetKeys {
+		if _, ok := set[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// validateInsertFieldSegments validates an insert field path against tableCols
+// using discrete segments, returning the resolved leaf column if found.
+func validateInsertFieldSegments(
+	segs []string,
+	displayName string,
+	expr ast.Expr,
+	tableCols []ir.Column,
+	tableName string,
+	provider SchemaProvider,
+) (*ir.Column, error) {
+	if len(segs) == 0 {
+		segs = []string{displayName}
+	}
+	// Exact 1-segment or column-segment match first (e.g. quoted `a.b`).
+	if idx, col, err := lookupColumnSegments(tableCols, segs); err != nil {
+		return nil, err
+	} else if idx >= 0 {
+		if tup, ok := expr.(*ast.TupleExpr); ok {
+			if len(col.Fields) == 0 && col.TypeName != "" && provider != nil {
+				if fields, ok := provider.Composite(col.TypeName); ok {
+					col.Fields = fields
+				}
+			}
+			if len(col.Fields) > 0 {
+				for _, tf := range tup.Fields {
+					leafFound := false
+					for idx := range col.Fields {
+						if strings.EqualFold(col.Fields[idx].Name, tf.Name) {
+							leafFound = true
+							break
+						}
+					}
+					if !leafFound {
+						return nil, fmt.Errorf(
+							"%w: field %q not found in composite column %q",
+							ErrUnknownField, tf.Name, col.Name,
+						)
+					}
+				}
+			}
+		}
+		return &col, nil
+	}
+
+	if len(segs) > 1 {
+		parentName := segs[0]
 		var parentCol *ir.Column
 		for idx := range tableCols {
 			if strings.EqualFold(tableCols[idx].Name, parentName) {
-				parentCol = &tableCols[idx]
+				c := tableCols[idx]
+				parentCol = &c
 				break
 			}
 		}
 		if parentCol == nil {
-			return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, parentName, tableName)
+			return nil, fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, parentName, tableName)
 		}
-
-		curr := parentCol
-		for _, part := range parts[1:] {
+		curr := *parentCol
+		for _, part := range segs[1:] {
+			if len(curr.Fields) == 0 && curr.TypeName != "" && provider != nil {
+				if fields, ok := provider.Composite(curr.TypeName); ok {
+					curr.Fields = fields
+				}
+			}
 			if len(curr.Fields) == 0 {
-				return fmt.Errorf("%w: column %q is not composite", ErrUnknownField, curr.Name)
+				return nil, fmt.Errorf("%w: column %q is not composite", ErrUnknownField, curr.Name)
 			}
 			var found *ir.Column
 			for idx := range curr.Fields {
 				if strings.EqualFold(curr.Fields[idx].Name, part) {
-					found = &curr.Fields[idx]
+					c := curr.Fields[idx]
+					found = &c
 					break
 				}
 			}
 			if found == nil {
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"%w: field %q not found in composite %q",
-					ErrUnknownField,
-					part,
-					curr.Name,
+					ErrUnknownField, part, curr.Name,
 				)
 			}
-			curr = found
+			curr = *found
 		}
-		return nil
+		return &curr, nil
 	}
 
-	return fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, name, tableName)
+	return nil, fmt.Errorf("%w: column %q in table %q", ErrColumnNotFound, displayName, tableName)
 }
 
-func lowerUpdate(st *ast.UpdateStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
-	p, err := resolvePipeline(&st.Source, provider, env)
+func lowerUpdate(
+	st *ast.UpdateStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
+	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
+	sc := &scope{provider: provider, env: env, columns: p.Columns, inlineCount: inlineCount}
 	assigns := make([]ir.Assignment, len(st.Assignments))
 	for i, a := range st.Assignments {
-		v, err := ResolveExpr(a.Value, p.Columns)
+		segs := identsToStrings(a.Segments)
+		if len(segs) == 0 && a.Name != "" {
+			segs = []string{a.Name}
+		}
+		targetCol, err := resolveTargetColumnIfPresent(segs, a.Value, p.Columns, provider)
 		if err != nil {
 			return nil, err
 		}
-		assigns[i] = ir.Assignment{Name: a.Name, Value: v}
+		v, err := sc.resolveExpr(a.Value)
+		if err != nil {
+			return nil, err
+		}
+		if targetCol != nil {
+			v, err = sc.coerceAndCheckTargetType(
+				v,
+				targetCol.Type,
+				targetCol.TypeName,
+				targetCol.EnumID,
+				"column "+a.Name,
+			)
+			if err != nil {
+				return nil, err
+			}
+		}
+		assigns[i] = ir.Assignment{Name: a.Name, Segments: segs, Value: v}
 	}
-	ret, err := lowerReturning(st.Returning, p.Columns, provider, env)
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
 	return &ir.UpdateStmt{Pipeline: p, Assignments: assigns, Returning: ret}, nil
 }
 
-func lowerDelete(st *ast.DeleteStmt, provider SchemaProvider, env *Env) (ir.Statement, error) {
-	p, err := resolvePipeline(&st.Source, provider, env)
+func resolveTargetColumnIfPresent(
+	segs []string,
+	expr ast.Expr,
+	cols []ir.Column,
+	provider SchemaProvider,
+) (*ir.Column, error) {
+	if len(cols) == 0 || len(segs) == 0 {
+		return nil, nil
+	}
+	if idx, _, err := lookupColumnSegments(cols, segs); err != nil {
+		return nil, err
+	} else if idx >= 0 {
+		return validateInsertFieldSegments(segs, joinStrings(segs), expr, cols, "", provider)
+	}
+	if len(segs) > 1 && hasColumn(cols, segs[0]) {
+		return validateInsertFieldSegments(segs, joinStrings(segs), expr, cols, "", provider)
+	}
+	return nil, nil
+}
+
+func lowerDelete(
+	st *ast.DeleteStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (ir.Statement, error) {
+	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
-	ret, err := lowerReturning(st.Returning, p.Columns, provider, env)
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
 	return &ir.DeleteStmt{Pipeline: p, Returning: ret}, nil
 }
 
+// isSchemaNotFoundErr reports whether a SchemaProvider.Schema error is a
+// missing-table error rather than an underlying I/O or catalog failure.
+func isSchemaNotFoundErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
+func checkColumnFromDef(col ir.ColumnDef, t ir.Type, provider SchemaProvider) ir.Column {
+	var fields []ir.Column
+	enumID := 0
+	if t == ir.TypeUnknown && col.TypeName != "" && provider != nil {
+		if et, ok := provider.Enum(col.TypeName); ok {
+			t = ir.TypeEnum
+			enumID = et.ID
+		} else if flds, ok := provider.Composite(col.TypeName); ok {
+			t = ir.TypeComposite
+			fields = flds
+		}
+	}
+	return ir.Column{
+		Name:     col.Name,
+		Segments: []string{col.Name},
+		Type:     t,
+		TypeName: col.TypeName,
+		EnumID:   enumID,
+		Fields:   fields,
+	}
+}
+
+func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider SchemaProvider) error {
+	if col.Check == nil {
+		return nil
+	}
+	checkScope := &scope{provider: provider, columns: checkCols}
+	resolved, err := checkScope.resolveExpr(col.Check)
+	if err != nil {
+		return fmt.Errorf(
+			"%w: check constraint on column %q: %w",
+			ErrInvalidArgument, col.Name, err,
+		)
+	}
+	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
+		return fmt.Errorf(
+			"%w: check constraint on column %q must be boolean, got %s",
+			ErrInvalidArgument, col.Name, t,
+		)
+	}
+	return nil
+}
+
+func (s *scope) coerceAndCheckTargetType(
+	val ir.Expr,
+	targetType ir.Type,
+	targetTypeName string,
+	targetEnumID int,
+	targetLabel string,
+) (ir.Expr, error) {
+	if targetType == ir.TypeUnknown {
+		return val, nil
+	}
+	if coerced, ok, err := s.coerceOperandTo(val, targetType, targetTypeName, targetEnumID); err != nil {
+		return nil, err
+	} else if ok {
+		val = coerced
+	}
+	vt, vName, vEnumID := exprTypeIdentity(val)
+	if targetType == ir.TypeComposite && vt == ir.TypeTuple {
+		return val, nil
+	}
+	if !sameTypeFamily(vt, targetType) ||
+		!sameTypeIdentity(vt, vName, vEnumID, targetType, targetTypeName, targetEnumID, s.provider) {
+		return nil, fmt.Errorf(
+			"%w: %s expects %s, got %s",
+			ErrTypeMismatch, targetLabel, targetType, vt,
+		)
+	}
+	return val, nil
+}
+
 // lowerReturning resolves a DML statement's `returning` projection against the
-// affected row's columns. A bare field infers its name from the value; an
-// unknown column is rejected.
+// affected row's columns.
 func lowerReturning(
 	assigns []ast.Assignment,
 	cols []ir.Column,
 	provider SchemaProvider,
 	env *Env,
+	inlineCount *int,
 ) ([]ir.Assignment, error) {
 	if len(assigns) == 0 {
 		return nil, nil
 	}
-	s := &scope{provider: provider, env: env, columns: cols}
+	s := &scope{provider: provider, env: env, columns: cols, inlineCount: inlineCount}
 	out := make([]ir.Assignment, len(assigns))
 	for i, a := range assigns {
 		e, err := s.resolveExpr(a.Value)
@@ -834,13 +1677,20 @@ func lowerReturning(
 			return nil, err
 		}
 		name := a.Name
+		var segs []string
 		if name == "" {
 			name, err = s.inferName(a.Value)
 			if err != nil {
 				return nil, err
 			}
+			segs = s.inferSegments(a.Value, name)
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
+			}
 		}
-		out[i] = ir.Assignment{Name: name, Value: e}
+		out[i] = ir.Assignment{Name: name, Segments: segs, Value: e}
 	}
 	return out, nil
 }

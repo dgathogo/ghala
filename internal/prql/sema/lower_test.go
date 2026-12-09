@@ -206,12 +206,12 @@ func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
 }
 
 func TestLowerStatementCreateIndex(t *testing.T) {
-	out, ok := lower(t, `create unique index idx on users { email }`).(*ir.CreateIndexStmt)
+	out, ok := lower(t, `create unique index idx on users { name }`).(*ir.CreateIndexStmt)
 	if !ok {
 		t.Fatalf("got %T, want *ir.CreateIndexStmt", out)
 	}
 	if out.Name != "idx" || out.Table != "users" || !out.Unique || len(out.Columns) != 1 {
-		t.Fatalf("index = %#v, want unique idx on users(email)", out)
+		t.Fatalf("index = %#v, want unique idx on users(name)", out)
 	}
 }
 
@@ -290,7 +290,6 @@ func TestLowerStatementAdmin(t *testing.T) {
 		kind  string
 	}{
 		{"checkpoint", "checkpoint"},
-		{"begin", "begin"},
 		{"commit", "commit"},
 		{"rollback", "rollback"},
 	} {
@@ -302,6 +301,15 @@ func TestLowerStatementAdmin(t *testing.T) {
 			t.Errorf("%q: kind = %q, want %q", tc.input, out.Kind, tc.kind)
 		}
 	}
+
+	bg, ok := lower(t, "begin").(*ir.BeginStmt)
+	if !ok || bg.ReadOnly {
+		t.Fatalf("begin: got %#v, want *ir.BeginStmt{ReadOnly:false}", bg)
+	}
+	bgRO, ok := lower(t, "begin read only").(*ir.BeginStmt)
+	if !ok || !bgRO.ReadOnly {
+		t.Fatalf("begin read only: got %#v, want *ir.BeginStmt{ReadOnly:true}", bgRO)
+	}
 }
 
 func TestLowerStatementUnimplemented(t *testing.T) {
@@ -309,10 +317,7 @@ func TestLowerStatementUnimplemented(t *testing.T) {
 	// as a syntax error.
 	for _, input := range []string{
 		"let f = func x:1 -> x",
-		"vacuum",
-		"create view v = (from users)",
-		"drop view v",
-		"from users | search \"abc\"",
+		"from users | loop (take 1)",
 	} {
 		stmt, err := parser.ParseStatement(input)
 		if err != nil {

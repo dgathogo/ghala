@@ -2,6 +2,7 @@ package sema
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"ghala.dev/internal/prql/ast"
@@ -38,6 +39,22 @@ func isWindowCall(e ast.Expr) bool {
 				return true
 			}
 		}
+	case *ast.FStringExpr:
+		for _, p := range ex.Parts {
+			if isWindowCall(p.Expr) {
+				return true
+			}
+		}
+	case *ast.TupleExpr:
+		for _, f := range ex.Fields {
+			if isWindowCall(f.Value) {
+				return true
+			}
+		}
+	case *ast.ArrayExpr:
+		return slices.ContainsFunc(ex.Items, isWindowCall)
+	case *ast.RangeExpr:
+		return isWindowCall(ex.Start) || isWindowCall(ex.End)
 	}
 	return false
 }
@@ -85,67 +102,59 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	winCols := append([]ir.Column(nil), s.columns...)
 	finalExprs := make([]ir.Expr, len(assigns))
 	finalNames := make([]string, len(assigns))
+	finalSegs := make([][]string, len(assigns))
 
-	var lowerComposite func(e ast.Expr) (ir.Expr, error)
-	lowerComposite = func(e ast.Expr) (ir.Expr, error) {
-		if isDirectWindowCall(e) {
-			callExpr, err := s.resolveWindowExpr(e)
-			if err != nil {
-				return nil, err
-			}
-			synName := fmt.Sprintf("__win_%d", len(winAssigns))
-			idx := len(winCols)
-			winAssigns = append(winAssigns, ir.Assignment{Name: synName, Value: callExpr})
-			winCols = append(winCols, columnFor(callExpr, synName))
-			return &ir.ColumnRef{Index: idx, Name: synName, Type: exprType(callExpr)}, nil
-		}
-		switch ex := e.(type) {
-		case *ast.BinaryExpr:
-			l, err := lowerComposite(ex.Left)
-			if err != nil {
-				return nil, err
-			}
-			r, err := lowerComposite(ex.Right)
-			if err != nil {
-				return nil, err
-			}
-			return &ir.Binary{Op: ex.Op, Left: l, Right: r, Type: binaryType(ex.Op, l, r)}, nil
-		case *ast.UnaryExpr:
-			inner, err := lowerComposite(ex.Expr)
-			if err != nil {
-				return nil, err
-			}
-			return &ir.Unary{Op: ex.Op, Expr: inner, Type: unaryType(ex.Op, inner)}, nil
-		case *ast.CaseExpr:
-			branches := make([]ir.CaseBranch, len(ex.Branches))
-			var typ ir.Type
-			for i, br := range ex.Branches {
-				c, err := lowerComposite(br.Condition)
+	lowerComposite := func(e ast.Expr) (ir.Expr, error) {
+		resolved, _, err := s.resolveCompositeExpr(
+			e,
+			func(leaf ast.Expr) (ir.Expr, bool, error) {
+				if !isDirectWindowCall(leaf) {
+					return nil, false, nil
+				}
+				callExpr, err := s.resolveWindowExpr(leaf)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
-				v, err := lowerComposite(br.Value)
-				if err != nil {
-					return nil, err
-				}
-				branches[i] = ir.CaseBranch{Condition: c, Value: v}
-				if typ == ir.TypeUnknown {
-					typ = exprType(v)
-				}
-			}
-			return &ir.Case{Branches: branches, Type: typ}, nil
-		default:
-			return s.resolveExpr(e)
-		}
+				synName := fmt.Sprintf("__win_%d", len(winAssigns))
+				idx := len(winCols)
+				winAssigns = append(winAssigns, ir.Assignment{
+					Name:     synName,
+					Segments: []string{synName},
+					Value:    callExpr,
+				})
+				col := s.columnForSegments(callExpr, synName, []string{synName})
+				winCols = append(winCols, col)
+				return &ir.ColumnRef{
+					Index:    idx,
+					Name:     synName,
+					Segments: []string{synName},
+					Type:     col.Type,
+					TypeName: col.TypeName,
+					EnumID:   col.EnumID,
+				}, true, nil
+			},
+			func(node ast.Expr) (ir.Expr, bool, error) {
+				ex, err := s.resolveExpr(node)
+				return ex, false, err
+			},
+		)
+		return resolved, err
 	}
 
 	for i, a := range assigns {
 		name := a.Name
+		var segs []string
 		if name == "" {
 			var err error
 			name, err = s.inferName(a.Value)
 			if err != nil {
 				return nil, nil, err
+			}
+			segs = s.inferSegments(a.Value, name)
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
 			}
 		}
 		expr, err := lowerComposite(a.Value)
@@ -154,6 +163,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 		}
 		finalExprs[i] = expr
 		finalNames[i] = name
+		finalSegs[i] = segs
 	}
 
 	// Build final Select: start from original input columns, then replace or
@@ -162,12 +172,23 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	outNames := make([]string, len(s.columns))
 	outCols := append([]ir.Column(nil), s.columns...)
 	for i, c := range s.columns {
-		outFields[i] = &ir.ColumnRef{Index: i, Name: c.Name, Type: c.Type}
+		cSegs := effectiveSegments(c)
+		outFields[i] = &ir.ColumnRef{
+			Index:      i,
+			Name:       c.Name,
+			Segments:   cSegs,
+			RootQuoted: segsNeedsRootQuoted(cSegs, s.provider),
+			Type:       c.Type,
+			TypeName:   c.TypeName,
+			EnumID:     c.EnumID,
+		}
 		outNames[i] = c.Name
 	}
 	for i, name := range finalNames {
-		col := columnFor(finalExprs[i], name)
-		if idx := indexOfColumnFold(outCols, name); idx >= 0 {
+		col := s.columnForSegments(finalExprs[i], name, finalSegs[i])
+		if idx, _, err := lookupColumnSegments(outCols, finalSegs[i]); err != nil {
+			return nil, nil, err
+		} else if idx >= 0 {
 			outFields[idx] = finalExprs[i]
 			outNames[idx] = name
 			outCols[idx] = col
@@ -179,11 +200,12 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	}
 
 	next := &scope{
-		provider:   s.provider,
-		env:        s.env,
-		columns:    outCols,
-		source:     s.source,
-		sourceCols: s.sourceCols,
+		provider:    s.provider,
+		env:         s.env,
+		columns:     outCols,
+		source:      s.source,
+		sourceCols:  s.sourceCols,
+		inlineCount: s.inlineCount,
 	}
 	return []ir.Transform{
 		&ir.Window{Assignments: winAssigns},
@@ -201,31 +223,41 @@ func (s *scope) resolveWindowDerive(assigns []ast.Assignment) (ir.Transform, *sc
 	cols := append([]ir.Column(nil), s.columns...)
 	for i, a := range assigns {
 		name := a.Name
+		var segs []string
 		if name == "" {
 			var err error
 			name, err = s.inferName(a.Value)
 			if err != nil {
 				return nil, nil, err
 			}
+			segs = s.inferSegments(a.Value, name)
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
+			}
 		}
 		e, err := s.resolveWindowExpr(a.Value)
 		if err != nil {
 			return nil, nil, err
 		}
-		out[i] = ir.Assignment{Name: name, Value: e}
-		col := columnFor(e, name)
-		if idx := indexOfColumnFold(cols, name); idx >= 0 {
+		out[i] = ir.Assignment{Name: name, Segments: segs, Value: e}
+		col := s.columnForSegments(e, name, segs)
+		if idx, _, err := lookupColumnSegments(cols, segs); err != nil {
+			return nil, nil, err
+		} else if idx >= 0 {
 			cols[idx] = col
 		} else {
 			cols = append(cols, col)
 		}
 	}
 	next := &scope{
-		provider:   s.provider,
-		env:        s.env,
-		columns:    cols,
-		source:     s.source,
-		sourceCols: s.sourceCols,
+		provider:    s.provider,
+		env:         s.env,
+		columns:     cols,
+		source:      s.source,
+		sourceCols:  s.sourceCols,
+		inlineCount: s.inlineCount,
 	}
 	return &ir.Window{Assignments: out}, next, nil
 }

@@ -1,10 +1,14 @@
 package sema
 
 import (
+	"encoding/hex"
+	"encoding/json/jsontext"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
@@ -74,12 +78,7 @@ func dottedPathDeep(fa *ast.FieldAccessExpr) string {
 			cur = nil
 		}
 	}
-	total := len(parts) - 1 // separators
-	for _, p := range parts {
-		total += len(p)
-	}
 	var b strings.Builder
-	b.Grow(total)
 	for i, part := range slices.Backward(parts) {
 		if i != len(parts)-1 {
 			b.WriteByte('.')
@@ -87,6 +86,52 @@ func dottedPathDeep(fa *ast.FieldAccessExpr) string {
 		b.WriteString(part)
 	}
 	return b.String()
+}
+
+// fieldAccessIdents collects discrete identifier segments from root to leaf.
+// It returns false if the root is a non-identifier expression.
+func fieldAccessIdents(fa *ast.FieldAccessExpr) ([]ast.Ident, bool) {
+	var rev []ast.Ident
+	var cur ast.Expr = fa
+	for cur != nil {
+		switch e := cur.(type) {
+		case *ast.FieldAccessExpr:
+			rev = append(rev, ast.Ident{Name: e.Field, Quoted: e.Quoted})
+			cur = e.Parent
+		case *ast.IdentExpr:
+			rev = append(rev, ast.Ident{Name: e.Name, Quoted: e.Quoted})
+			cur = nil
+		default:
+			return nil, false
+		}
+	}
+	out := make([]ast.Ident, len(rev))
+	for i := range rev {
+		out[i] = rev[len(rev)-1-i]
+	}
+	return out, true
+}
+
+func identsToStrings(idents []ast.Ident) []string {
+	if len(idents) == 0 {
+		return nil
+	}
+	out := make([]string, len(idents))
+	for i, id := range idents {
+		out[i] = id.Name
+	}
+	return out
+}
+
+func exprIdents(e ast.Expr) ([]ast.Ident, bool) {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return []ast.Ident{{Name: ex.Name, Quoted: ex.Quoted}}, true
+	case *ast.FieldAccessExpr:
+		return fieldAccessIdents(ex)
+	default:
+		return nil, false
+	}
 }
 
 func exprName(e ast.Expr) (string, error) {
@@ -108,11 +153,36 @@ func (s *scope) inferName(e ast.Expr) (string, error) {
 		return "", err
 	}
 	if s.source != "" {
+		if idents, ok := exprIdents(e); ok {
+			if len(idents) > 1 && strings.EqualFold(idents[0].Name, s.source) {
+				return joinStrings(identsToStrings(idents[1:])), nil
+			}
+			return name, nil
+		}
 		if rest, ok := strings.CutPrefix(name, s.source+"."); ok {
 			return rest, nil
 		}
 	}
 	return name, nil
+}
+
+// inferSegments derives discrete output column segments for an unaliased
+// select/derive field, stripping a leading source qualifier when present.
+func (s *scope) inferSegments(e ast.Expr, fallbackName string) []string {
+	if idents, ok := exprIdents(e); ok && len(idents) > 0 {
+		if s.source != "" && len(idents) > 1 && strings.EqualFold(idents[0].Name, s.source) {
+			return identsToStrings(idents[1:])
+		}
+		return identsToStrings(idents)
+	}
+	if fallbackName == "" {
+		return nil
+	}
+	return []string{fallbackName}
+}
+
+func joinStrings(segs []string) string {
+	return strings.Join(segs, ".")
 }
 
 func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
@@ -122,7 +192,15 @@ func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
 	case token.TokenString:
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	case token.TokenBlob:
-		return nil, unimplemented("blob literals")
+		data, err := hex.DecodeString(lit.Value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid hex blob literal: %w", ErrInvalidLiteral, err)
+		}
+		return &ir.BlobLit{
+			Data: data,
+			Hex:  hex.EncodeToString(data),
+			Type: ir.TypeBlob,
+		}, nil
 	case token.TokenDate:
 		typ, err := classifyDateLiteral(lit.Value)
 		if err != nil {
@@ -190,6 +268,8 @@ func exprType(e ir.Expr) ir.Type {
 		return ex.Type
 	case *ir.Literal:
 		return ex.Type
+	case *ir.BlobLit:
+		return ex.Type
 	case *ir.Param:
 		return ex.Type
 	case *ir.Unary:
@@ -221,6 +301,50 @@ func exprType(e ir.Expr) ir.Type {
 	}
 }
 
+func exprTypeIdentity(e ir.Expr) (ir.Type, string, int) {
+	switch ex := e.(type) {
+	case *ir.ColumnRef:
+		return ex.Type, ex.TypeName, ex.EnumID
+	case *ir.ExcludedRef:
+		return ex.Type, ex.TypeName, ex.EnumID
+	case *ir.Param:
+		return ex.Type, ex.TypeName, ex.EnumID
+	case *ir.EnumRef:
+		return ex.Type, ex.TypeName, ex.EnumID
+	case *ir.BlobLit:
+		return ex.Type, "", 0
+	case *ir.Literal:
+		return ex.Type, "", 0
+	case *ir.Binary:
+		if ex.Op == token.TokenCoalesce {
+			lt, ln, le := exprTypeIdentity(ex.Left)
+			if lt != ir.TypeNull && lt != ir.TypeUnknown {
+				return lt, ln, le
+			}
+			return exprTypeIdentity(ex.Right)
+		}
+		return ex.Type, "", 0
+	case *ir.Call:
+		switch ex.Func {
+		case "std.min", "std.max", "std.first", "std.last", "std.lag", "std.lead":
+			if len(ex.Args) == 1 {
+				return exprTypeIdentity(ex.Args[0].Value)
+			}
+		}
+		return ex.Type, "", 0
+	case *ir.Case:
+		for _, br := range ex.Branches {
+			vt, vn, ve := exprTypeIdentity(br.Value)
+			if vt != ir.TypeNull && vt != ir.TypeUnknown {
+				return vt, vn, ve
+			}
+		}
+		return ex.Type, "", 0
+	default:
+		return exprType(e), "", 0
+	}
+}
+
 func unaryType(op token.Type, operand ir.Expr) ir.Type {
 	switch op {
 	case token.TokenNot:
@@ -245,8 +369,14 @@ func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 		token.TokenRegex,
 		token.TokenTilde:
 		return ir.TypeBool
+	case token.TokenCoalesce:
+		lt, rt := exprType(left), exprType(right)
+		if lt != ir.TypeNull && lt != ir.TypeUnknown {
+			return lt
+		}
+		return rt
 	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
-		token.TokenIntDiv, token.TokenPow, token.TokenCoalesce:
+		token.TokenIntDiv, token.TokenPow:
 		lt, rt := exprType(left), exprType(right)
 		if lt == rt {
 			return lt
@@ -268,29 +398,105 @@ func isComparisonOp(op token.Type) bool {
 	}
 }
 
+// coerceMatch validates and coerces operands of `~` and `~=` (`text ~ text -> bool`).
+func (s *scope) coerceMatch(left, right ir.Expr) (ir.Expr, ir.Expr, error) {
+	if p, ok := left.(*ir.Param); ok && p.Type == ir.TypeUnknown {
+		cp := *p
+		cp.Type = ir.TypeText
+		left = &cp
+	}
+	if p, ok := right.(*ir.Param); ok && p.Type == ir.TypeUnknown {
+		cp := *p
+		cp.Type = ir.TypeText
+		right = &cp
+	}
+	lt, rt := exprType(left), exprType(right)
+	if lt != ir.TypeUnknown && lt != ir.TypeNull && lt != ir.TypeText {
+		return nil, nil, fmt.Errorf("%w: text match requires text operands, got %s", ErrTypeMismatch, lt)
+	}
+	if rt != ir.TypeUnknown && rt != ir.TypeNull && rt != ir.TypeText {
+		return nil, nil, fmt.Errorf("%w: text match requires text operands, got %s", ErrTypeMismatch, rt)
+	}
+	return left, right, nil
+}
+
 // coerceComparison enforces the comparison type rule: the two operands must be in
-// the same type family. int and float are one numeric family; every other type is
-// its own family. A literal or parameter operand is first coerced to the other
-// operand's type when the coercion is well defined (a text literal to a temporal
-// column, a date literal to a timestamp), so `ts == "2026-09-15"` keeps working
-// while `text_col == ts_col` is rejected. A cross-family comparison is an error.
-func coerceComparison(op token.Type, left, right ir.Expr) (ir.Expr, ir.Expr, error) {
+// the same type family and (for enums/composites) share declared type identity.
+func (s *scope) coerceComparison(op token.Type, left, right ir.Expr) (ir.Expr, ir.Expr, error) {
+	if op == token.TokenTilde || op == token.TokenRegex {
+		return s.coerceMatch(left, right)
+	}
+	if op == token.TokenCoalesce {
+		return s.coerceCoalesce(left, right)
+	}
 	if !isComparisonOp(op) {
 		return left, right, nil
 	}
-	lt, rt := exprType(left), exprType(right)
+	lt, lName, lEnumID := exprTypeIdentity(left)
+	rt, rName, rEnumID := exprTypeIdentity(right)
 	if isCoercibleOperand(left) && rt != ir.TypeUnknown {
-		if c, ok := coerceOperand(left, rt); ok {
-			left, lt = c, rt
+		c, ok, err := s.coerceOperandTo(left, rt, rName, rEnumID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			left = c
+			lt, lName, lEnumID = exprTypeIdentity(left)
 		}
 	}
 	if isCoercibleOperand(right) && lt != ir.TypeUnknown {
-		if c, ok := coerceOperand(right, lt); ok {
-			right, rt = c, lt
+		c, ok, err := s.coerceOperandTo(right, lt, lName, lEnumID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			right = c
+			rt, rName, rEnumID = exprTypeIdentity(right)
 		}
 	}
 	if !sameTypeFamily(lt, rt) {
 		return nil, nil, fmt.Errorf("%w: cannot compare %s with %s", ErrTypeMismatch, lt, rt)
+	}
+	if !sameTypeIdentity(lt, lName, lEnumID, rt, rName, rEnumID, s.provider) {
+		return nil, nil, fmt.Errorf(
+			"%w: cannot compare %s (%s) with %s (%s)",
+			ErrTypeMismatch, lt, lName, rt, rName,
+		)
+	}
+	return left, right, nil
+}
+
+func (s *scope) coerceCoalesce(left, right ir.Expr) (ir.Expr, ir.Expr, error) {
+	lt, lName, lEnumID := exprTypeIdentity(left)
+	rt, rName, rEnumID := exprTypeIdentity(right)
+	if isCoercibleOperand(left) && rt != ir.TypeUnknown && rt != ir.TypeNull {
+		c, ok, err := s.coerceOperandTo(left, rt, rName, rEnumID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			left = c
+			lt, lName, lEnumID = exprTypeIdentity(left)
+		}
+	}
+	if isCoercibleOperand(right) && lt != ir.TypeUnknown && lt != ir.TypeNull {
+		c, ok, err := s.coerceOperandTo(right, lt, lName, lEnumID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			right = c
+			rt, rName, rEnumID = exprTypeIdentity(right)
+		}
+	}
+	if !sameTypeFamily(lt, rt) {
+		return nil, nil, fmt.Errorf("%w: cannot coalesce %s with %s", ErrTypeMismatch, lt, rt)
+	}
+	if !sameTypeIdentity(lt, lName, lEnumID, rt, rName, rEnumID, s.provider) {
+		return nil, nil, fmt.Errorf(
+			"%w: cannot coalesce %s (%s) with %s (%s)",
+			ErrTypeMismatch, lt, lName, rt, rName,
+		)
 	}
 	return left, right, nil
 }
@@ -306,36 +512,168 @@ func isCoercibleOperand(e ir.Expr) bool {
 	}
 }
 
-// coerceOperand retypes a literal or parameter to the target type when the
-// coercion is well defined, returning the retyped expression. An operand whose
-// type is not yet known (a bare parameter) takes the target type. The value is
-// left as written; the executor parses a temporal value from its string form.
-func coerceOperand(e ir.Expr, to ir.Type) (ir.Expr, bool) {
-	from := exprType(e)
+// coerceOperandTo retypes a literal or parameter to the target type (and
+// enum/composite identity) when the coercion is well defined, validating literal
+// syntax/domain and resolving enum string literals to *ir.EnumRef at compile time.
+func (s *scope) coerceOperandTo(
+	e ir.Expr,
+	to ir.Type,
+	toName string,
+	toEnumID int,
+) (ir.Expr, bool, error) {
+	from, fromName, fromEnumID := exprTypeIdentity(e)
 	if from == to {
-		return e, true
+		if p, ok := e.(*ir.Param); ok && (p.TypeName == "" || p.EnumID == 0) {
+			cp := *p
+			if cp.TypeName == "" {
+				cp.TypeName = toName
+			}
+			if cp.EnumID == 0 {
+				cp.EnumID = toEnumID
+			}
+			return &cp, true, nil
+		}
+		_ = fromName
+		_ = fromEnumID
+		return e, true, nil
 	}
 	if from != ir.TypeUnknown && !coercibleType(from, to) {
-		return nil, false
+		return nil, false, nil
 	}
 	switch v := e.(type) {
 	case *ir.Literal:
+		if str, ok := v.Value.(string); ok {
+			if to == ir.TypeEnum {
+				if toName != "" && s.provider != nil {
+					ref, found, err := resolveEnumMemberByName(s.provider, toName, str)
+					if err != nil {
+						return nil, false, err
+					}
+					if found {
+						return ref, true, nil
+					}
+				}
+				// Without provider enum metadata, keep typed literal as fallback.
+				lit := *v
+				lit.Type = to
+				return &lit, true, nil
+			}
+			if err := validateCoercedLiteral(str, to); err != nil {
+				return nil, false, err
+			}
+		}
 		lit := *v
 		lit.Type = to
-		return &lit, true
+		return &lit, true, nil
 	case *ir.Param:
 		p := *v
 		p.Type = to
-		return &p, true
+		p.TypeName = toName
+		p.EnumID = toEnumID
+		return &p, true, nil
 	default:
-		return nil, false
+		return nil, false, nil
 	}
 }
 
+func resolveEnumMemberByName(provider SchemaProvider, enumName, memberName string) (*ir.EnumRef, bool, error) {
+	et, ok := provider.Enum(enumName)
+	if !ok {
+		return nil, false, nil
+	}
+	for i, m := range et.Members {
+		if strings.EqualFold(m.Name, memberName) {
+			if m.Value < int64(math.MinInt16) || m.Value > int64(math.MaxInt16) {
+				return nil, true, fmt.Errorf(
+					"%w: member %q of enum %q has value %d outside the 16-bit range",
+					ErrInvalidLiteral, m.Name, enumName, m.Value,
+				)
+			}
+			return &ir.EnumRef{
+				EnumID:   et.ID,
+				TypeName: enumName,
+				Member:   m.Name,
+				Index:    i,
+				Value:    int16(m.Value),
+				Type:     ir.TypeEnum,
+			}, true, nil
+		}
+	}
+	return nil, true, fmt.Errorf(
+		"%w: %w: %q is not a member of enum %q",
+		ErrInvalidLiteral, ErrFieldNotFound, memberName, enumName,
+	)
+}
+
+func validateCoercedLiteral(s string, to ir.Type) error {
+	switch to {
+	case ir.TypeDate:
+		if _, err := time.Parse(dateOnlyLayout, s); err == nil {
+			return nil
+		}
+		if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return nil
+		}
+		return fmt.Errorf("%w: %q is not a valid date", ErrInvalidLiteral, s)
+	case ir.TypeTime:
+		for _, layout := range timeOfDayLayouts {
+			if _, err := time.Parse(layout, s); err == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %q is not a valid time", ErrInvalidLiteral, s)
+	case ir.TypeTimestamp:
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			if _, off := t.Zone(); off >= -86340 && off <= 86340 {
+				return nil
+			}
+		}
+		if _, err := time.Parse(dateOnlyLayout, s); err == nil {
+			return nil
+		}
+		for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+			if _, err := time.Parse(layout, s); err == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %q is not a valid timestamp", ErrInvalidLiteral, s)
+	case ir.TypeUUID:
+		if !isValidUUID(s) {
+			return fmt.Errorf("%w: %q is not a valid uuid", ErrInvalidLiteral, s)
+		}
+		return nil
+	case ir.TypeJSON:
+		trimmed := strings.TrimSpace(s)
+		if len(trimmed) == 0 || !jsontext.Value(trimmed).IsValid() {
+			return fmt.Errorf("%w: %q is not valid json", ErrInvalidLiteral, s)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func isValidUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 // coercibleType reports whether a value of type from can be coerced to type to
-// for a comparison. Only well-defined widenings are allowed: a text value to a
-// temporal type (parsed at evaluation), a date to a timestamp or back, and a text
-// label to an enum column (resolved to the declared member at plan build time).
+// for a comparison.
 func coercibleType(from, to ir.Type) bool {
 	switch to {
 	case ir.TypeTimestamp:
@@ -343,6 +681,10 @@ func coercibleType(from, to ir.Type) bool {
 	case ir.TypeDate:
 		return from == ir.TypeText || from == ir.TypeTimestamp
 	case ir.TypeTime:
+		return from == ir.TypeText
+	case ir.TypeUUID:
+		return from == ir.TypeText
+	case ir.TypeJSON:
 		return from == ir.TypeText
 	case ir.TypeEnum:
 		return from == ir.TypeText
@@ -365,11 +707,92 @@ func sameTypeFamily(a, b ir.Type) bool {
 	return a == b
 }
 
+func sameTypeIdentity(
+	lt ir.Type, lName string, lEnumID int,
+	rt ir.Type, rName string, rEnumID int,
+	provider SchemaProvider,
+) bool {
+	if lt != rt {
+		return true
+	}
+	switch lt {
+	case ir.TypeEnum:
+		if lEnumID == 0 && lName != "" && provider != nil {
+			if et, ok := provider.Enum(lName); ok {
+				lEnumID = et.ID
+			}
+		}
+		if rEnumID == 0 && rName != "" && provider != nil {
+			if et, ok := provider.Enum(rName); ok {
+				rEnumID = et.ID
+			}
+		}
+		if lEnumID != 0 && rEnumID != 0 {
+			return lEnumID == rEnumID
+		}
+		if lName != "" && rName != "" {
+			return strings.EqualFold(lName, rName)
+		}
+		return true
+	case ir.TypeComposite:
+		if lName != "" && rName != "" {
+			return strings.EqualFold(lName, rName)
+		}
+		return true
+	default:
+		return true
+	}
+}
+
 // isNumericType reports whether t is an integer or floating-point type.
 func isNumericType(t ir.Type) bool {
 	return t == ir.TypeInt || t == ir.TypeFloat
 }
 
 func columnFor(e ir.Expr, name string) ir.Column {
-	return ir.Column{Name: name, Type: exprType(e)}
+	t, typeName, enumID := exprTypeIdentity(e)
+	return ir.Column{
+		Name:     name,
+		Segments: []string{name},
+		Type:     t,
+		TypeName: typeName,
+		EnumID:   enumID,
+	}
+}
+
+func (s *scope) columnForSegments(e ir.Expr, name string, segs []string) ir.Column {
+	t, typeName, enumID := exprTypeIdentity(e)
+	if len(segs) == 0 && name != "" {
+		segs = []string{name}
+	}
+	col := ir.Column{
+		Name:     name,
+		Segments: segs,
+		Type:     t,
+		TypeName: typeName,
+		EnumID:   enumID,
+	}
+	if t == ir.TypeComposite {
+		switch ex := e.(type) {
+		case *ir.ColumnRef:
+			if ex.Index >= 0 && ex.Index < len(s.columns) {
+				src := s.columns[ex.Index]
+				for _, fid := range ex.Path {
+					for _, f := range src.Fields {
+						if f.FieldID == fid {
+							src = f
+							break
+						}
+					}
+				}
+				col.Fields = src.Fields
+			}
+		}
+		if len(col.Fields) == 0 && typeName != "" && s.provider != nil {
+			if fields, ok := s.provider.Composite(typeName); ok {
+				col.Fields = fields
+			}
+		}
+	}
+	return col
 }

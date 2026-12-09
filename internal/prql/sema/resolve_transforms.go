@@ -33,11 +33,11 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 			}
 			normalized := strings.ToLower(id.Name)
 			switch normalized {
-			case "inner", "left", "right", "full":
+			case ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti:
 				side = normalized
 			default:
 				return nil, nil, fmt.Errorf(
-					"%w: unsupported join side %q (want inner, left, right, or full)",
+					"%w: unsupported join side %q (want inner, left, right, full, semi, or anti)",
 					ErrInvalidArgument, id.Name,
 				)
 			}
@@ -72,42 +72,54 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	case *ast.CallExpr, *ast.ArrayExpr:
 		isCTEOrSub = true
 	case *ast.IdentExpr:
-		if _, ok := s.env.relation(rv.Name); ok {
-			isCTEOrSub = true
-			table = rv.Name
+		if !rv.Quoted && s.env != nil {
+			if _, ok := s.env.relation(rv.Name); ok {
+				isCTEOrSub = true
+				table = rv.Name
+			} else if uf, ok := s.env.lookupUserFunc(rv.Name); ok && len(uf.params) == 0 {
+				isCTEOrSub = true
+				table = rv.Name
+			}
 		}
 	}
+	var prefixSegs []string
 	if isCTEOrSub {
-		relPipe, inner, err = resolveRelationArg(*relArg, s.provider, s.env)
+		relPipe, inner, err = resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount)
 		if err != nil {
 			return nil, nil, err
 		}
-		if table == "" {
+		if relArg.Alias != "" {
 			table = relArg.Alias
 		}
 		if table == "" {
 			table = "that"
 		}
+		prefixSegs = []string{table}
 	} else {
-		table, err = exprName(relArg.Value)
+		relIdents, ok := exprIdents(relArg.Value)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: cannot determine a name for %T", ErrInvalidArgument, relArg.Value)
+		}
+		prefixSegs = identsToStrings(relIdents)
+		table = joinStrings(prefixSegs)
+		rawCols, err := s.provider.Schema(table)
 		if err != nil {
 			return nil, nil, err
 		}
-		inner, err = s.provider.Schema(table)
-		if err != nil {
-			return nil, nil, err
-		}
+		inner = enrichColumns(rawCols, s.provider)
 	}
-	prefix := table
 	if relArg.Alias != "" {
-		prefix = relArg.Alias
+		prefixSegs = []string{relArg.Alias}
 	}
 	prefixed := make([]ir.Column, len(inner))
 	for i, c := range inner {
 		prefixed[i] = c
-		if !strings.Contains(c.Name, ".") {
-			prefixed[i].Name = prefix + "." + c.Name
-		}
+		cSegs := effectiveSegments(c)
+		segs := make([]string, 0, len(prefixSegs)+len(cSegs))
+		segs = append(segs, prefixSegs...)
+		segs = append(segs, cSegs...)
+		prefixed[i].Segments = segs
+		prefixed[i].Name = joinStrings(segs)
 	}
 
 	combined := make([]ir.Column, 0, len(s.columns)+len(prefixed))
@@ -115,26 +127,32 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	combined = append(combined, prefixed...)
 
 	onScope := &scope{
-		provider:   s.provider,
-		env:        s.env,
-		columns:    combined,
-		source:     s.source,
-		sourceCols: s.sourceCols,
-		thisCols:   s.columns,
-		thatCols:   inner,
-		thatOffset: len(s.columns),
+		provider:    s.provider,
+		env:         s.env,
+		columns:     combined,
+		source:      s.source,
+		sourceCols:  s.sourceCols,
+		thisCols:    s.columns,
+		thatCols:    inner,
+		thatOffset:  len(s.columns),
+		inlineCount: s.inlineCount,
 	}
 	on, err := resolveJoinCondition(onScope, condArg.Value)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	outCols := combined
+	if side == ir.JoinSemi || side == ir.JoinAnti {
+		outCols = s.columns
+	}
 	joined := &scope{
-		provider:   s.provider,
-		env:        s.env,
-		columns:    combined,
-		source:     s.source,
-		sourceCols: s.sourceCols,
+		provider:    s.provider,
+		env:         s.env,
+		columns:     outCols,
+		source:      s.source,
+		sourceCols:  s.sourceCols,
+		inlineCount: s.inlineCount,
 	}
 	return &ir.Join{
 		Table:    table,
@@ -201,6 +219,13 @@ func (s *scope) resolveAggregateWithOffset(
 			ErrInvalidArgument,
 		)
 	}
+	for i := range assigns {
+		expanded, err := s.expandUserFuncsAST(assigns[i].Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		assigns[i].Value = expanded
+	}
 
 	hasComposite := false
 	for _, a := range assigns {
@@ -218,13 +243,20 @@ func (s *scope) resolveAggregateWithOffset(
 				return nil, nil, err
 			}
 			name := a.Name
+			var segs []string
 			if name == "" {
 				name = aggregateColumnName(a.Value)
+				segs = []string{name}
+			} else {
+				segs = identsToStrings(a.Segments)
+				if len(segs) == 0 {
+					segs = []string{name}
+				}
 			}
-			out[i] = ir.Assignment{Name: name, Value: val}
-			cols[i] = columnFor(val, name)
+			out[i] = ir.Assignment{Name: name, Segments: segs, Value: val}
+			cols[i] = s.columnForSegments(val, name, segs)
 		}
-		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols}
+		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols, inlineCount: s.inlineCount}
 		return []ir.Transform{&ir.Aggregate{Assignments: out}}, next, nil
 	}
 
@@ -235,63 +267,67 @@ func (s *scope) resolveAggregateWithOffset(
 	finalNames := make([]string, len(assigns))
 	finalCols := make([]ir.Column, len(assigns))
 
-	var lowerAggExpr func(e ast.Expr) (ir.Expr, bool, error)
-	lowerAggExpr = func(e ast.Expr) (ir.Expr, bool, error) {
-		if isDirectWindowCall(e) {
-			aggVal, err := s.resolveAggregateExpr(e)
-			if err != nil {
-				return nil, false, err
-			}
-			synName := fmt.Sprintf("__agg_%d", len(baseAggs))
-			idx := keyOffset + len(baseAggs)
-			baseAggs = append(baseAggs, ir.Assignment{Name: synName, Value: aggVal})
-			return &ir.ColumnRef{Index: idx, Name: synName, Type: exprType(aggVal)}, true, nil
-		}
-		switch ex := e.(type) {
-		case *ast.BinaryExpr:
-			l, lHas, err := lowerAggExpr(ex.Left)
-			if err != nil {
-				return nil, false, err
-			}
-			r, rHas, err := lowerAggExpr(ex.Right)
-			if err != nil {
-				return nil, false, err
-			}
-			return &ir.Binary{Op: ex.Op, Left: l, Right: r, Type: binaryType(ex.Op, l, r)}, lHas || rHas, nil
-		case *ast.UnaryExpr:
-			inner, has, err := lowerAggExpr(ex.Expr)
-			if err != nil {
-				return nil, false, err
-			}
-			return &ir.Unary{Op: ex.Op, Expr: inner, Type: unaryType(ex.Op, inner)}, has, nil
-		case *ast.LiteralExpr:
-			lit, err := literal(ex)
-			return lit, false, err
-		case *ast.ParamExpr:
-			return &ir.Param{Name: ex.Name, Type: ir.TypeUnknown}, false, nil
-		case *ast.CaseExpr:
-			branches := make([]ir.CaseBranch, len(ex.Branches))
-			has := false
-			var typ ir.Type
-			for i, br := range ex.Branches {
-				c, ch, err := lowerAggExpr(br.Condition)
+	lowerAggExpr := func(e ast.Expr) (ir.Expr, bool, error) {
+		return s.resolveCompositeExpr(
+			e,
+			func(leaf ast.Expr) (ir.Expr, bool, error) {
+				if !isDirectWindowCall(leaf) {
+					return nil, false, nil
+				}
+				aggVal, err := s.resolveAggregateExpr(leaf)
 				if err != nil {
 					return nil, false, err
 				}
-				v, vh, err := lowerAggExpr(br.Value)
-				if err != nil {
-					return nil, false, err
+				synName := fmt.Sprintf("__agg_%d", len(baseAggs))
+				idx := keyOffset + len(baseAggs)
+				baseAggs = append(baseAggs, ir.Assignment{Name: synName, Segments: []string{synName}, Value: aggVal})
+				typ, typeName, enumID := exprTypeIdentity(aggVal)
+				return &ir.ColumnRef{
+					Index:    idx,
+					Name:     synName,
+					Segments: []string{synName},
+					Type:     typ,
+					TypeName: typeName,
+					EnumID:   enumID,
+				}, true, nil
+			},
+			func(node ast.Expr) (ir.Expr, bool, error) {
+				switch ex := node.(type) {
+				case *ast.LiteralExpr:
+					lit, err := literal(ex)
+					return lit, false, err
+				case *ast.ParamExpr:
+					return &ir.Param{Name: ex.Name, Index: ex.Index, Type: ir.TypeUnknown}, false, nil
+				case *ast.FieldAccessExpr:
+					if idents, ok := fieldAccessIdents(ex); ok && !idents[0].Quoted {
+						if _, colErr := s.resolveColumnIdents(idents); colErr == nil {
+							return nil, false, unimplemented("non-aggregate expression in `aggregate`")
+						}
+						if ref, ok, err := s.resolveEnumRef(ex); err != nil {
+							return nil, false, err
+						} else if ok {
+							return ref, false, nil
+						}
+						if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
+							res, err := s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
+							return res, false, err
+						}
+					}
+					return nil, false, unimplemented("non-aggregate expression in `aggregate`")
+				case *ast.IdentExpr:
+					if !ex.Quoted && s.env != nil {
+						if idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name}); err == nil && idx < 0 {
+							if bound, ok := s.env.scalar(ex.Name); ok {
+								return bound, false, nil
+							}
+						}
+					}
+					return nil, false, unimplemented("non-aggregate expression in `aggregate`")
+				default:
+					return nil, false, unimplemented("non-aggregate expression in `aggregate`")
 				}
-				has = has || ch || vh
-				branches[i] = ir.CaseBranch{Condition: c, Value: v}
-				if typ == ir.TypeUnknown {
-					typ = exprType(v)
-				}
-			}
-			return &ir.Case{Branches: branches, Type: typ}, has, nil
-		default:
-			return nil, false, unimplemented("non-aggregate expression in `aggregate`")
-		}
+			},
+		)
 	}
 
 	for i, a := range assigns {
@@ -303,15 +339,28 @@ func (s *scope) resolveAggregateWithOffset(
 			return nil, nil, unimplemented("non-aggregate expression in `aggregate`")
 		}
 		name := a.Name
+		var segs []string
 		if name == "" {
 			name = aggregateColumnName(a.Value)
+			segs = []string{name}
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
+			}
 		}
 		finalFields[i] = expr
 		finalNames[i] = name
-		finalCols[i] = columnFor(expr, name)
+		finalCols[i] = s.columnForSegments(expr, name, segs)
 	}
 
-	next := &scope{provider: s.provider, env: s.env, columns: finalCols, sourceCols: finalCols}
+	next := &scope{
+		provider:    s.provider,
+		env:         s.env,
+		columns:     finalCols,
+		sourceCols:  finalCols,
+		inlineCount: s.inlineCount,
+	}
 	return []ir.Transform{
 		&ir.Aggregate{Assignments: baseAggs},
 		&ir.Select{Fields: finalFields, Names: finalNames},
@@ -349,14 +398,21 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 				return nil, nil, err
 			}
 			name := a.Name
+			var segs []string
 			if name == "" {
 				name, err = sc.inferName(a.Value)
 				if err != nil {
 					return nil, nil, err
 				}
+				segs = sc.inferSegments(a.Value, name)
+			} else {
+				segs = identsToStrings(a.Segments)
+				if len(segs) == 0 {
+					segs = []string{name}
+				}
 			}
-			keys[i] = ir.Assignment{Name: name, Value: e}
-			keyCols[i] = columnFor(e, name)
+			keys[i] = ir.Assignment{Name: name, Segments: segs, Value: e}
+			keyCols[i] = sc.columnForSegments(e, name, segs)
 		}
 		return keys, keyCols, nil
 	}
@@ -415,11 +471,12 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 					emitted = append(emitted, trs[1:]...)
 				}
 				work = &scope{
-					provider:   work.provider,
-					env:        work.env,
-					columns:    bodyScope.columns,
-					source:     work.source,
-					sourceCols: work.sourceCols,
+					provider:    work.provider,
+					env:         work.env,
+					columns:     bodyScope.columns,
+					source:      work.source,
+					sourceCols:  work.sourceCols,
+					inlineCount: work.inlineCount,
 				}
 				grouped = true
 			} else {
@@ -446,11 +503,12 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 				emitted = append(emitted, trs[1:]...)
 			}
 			work = &scope{
-				provider:   work.provider,
-				env:        work.env,
-				columns:    bodyScope.columns,
-				source:     work.source,
-				sourceCols: work.sourceCols,
+				provider:    work.provider,
+				env:         work.env,
+				columns:     bodyScope.columns,
+				source:      work.source,
+				sourceCols:  work.sourceCols,
+				inlineCount: work.inlineCount,
 			}
 			grouped = true
 
@@ -474,7 +532,16 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 					fullFields := make([]ir.Expr, 0, len(keyCols)+len(sel.Fields))
 					fullNames := make([]string, 0, len(keyCols)+len(sel.Names))
 					for i, kc := range keyCols {
-						fullFields = append(fullFields, &ir.ColumnRef{Index: i, Name: kc.Name, Type: kc.Type})
+						kSegs := effectiveSegments(kc)
+						fullFields = append(fullFields, &ir.ColumnRef{
+							Index:      i,
+							Name:       kc.Name,
+							Segments:   kSegs,
+							RootQuoted: segsNeedsRootQuoted(kSegs, work.provider),
+							Type:       kc.Type,
+							TypeName:   kc.TypeName,
+							EnumID:     kc.EnumID,
+						})
 						fullNames = append(fullNames, kc.Name)
 					}
 					fullFields = append(fullFields, sel.Fields...)
@@ -485,7 +552,13 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 			cols := make([]ir.Column, 0, len(keyCols)+len(bodyScope.columns))
 			cols = append(cols, keyCols...)
 			cols = append(cols, bodyScope.columns...)
-			work = &scope{provider: work.provider, env: work.env, columns: cols, sourceCols: cols}
+			work = &scope{
+				provider:    work.provider,
+				env:         work.env,
+				columns:     cols,
+				sourceCols:  cols,
+				inlineCount: work.inlineCount,
+			}
 			grouped = true
 
 		case "std.take":
@@ -564,7 +637,7 @@ func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	if relArg == nil {
 		return nil, nil, fmt.Errorf("%w: append requires a relation", ErrInvalidArgument)
 	}
-	rel, cols, err := resolveRelationArg(*relArg, s.provider, s.env)
+	rel, cols, err := resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -579,7 +652,13 @@ func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) 
 		return &ir.SetOp{Kind: "append", Relation: rel}, s, nil
 	case "name":
 		merged := mergeColumns(s.columns, cols)
-		next := &scope{provider: s.provider, env: s.env, columns: merged, sourceCols: merged}
+		next := &scope{
+			provider:    s.provider,
+			env:         s.env,
+			columns:     merged,
+			sourceCols:  merged,
+			inlineCount: s.inlineCount,
+		}
 		return &ir.SetOp{Kind: "append", Relation: rel, ByName: true}, next, nil
 	default:
 		return nil, nil, fmt.Errorf(
@@ -595,7 +674,7 @@ func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *sc
 	if len(call.Args) != 1 || call.Args[0].Name != "" {
 		return nil, nil, fmt.Errorf("%w: %s takes one relation", ErrInvalidArgument, kind)
 	}
-	rel, cols, err := resolveRelationArg(call.Args[0], s.provider, s.env)
+	rel, cols, err := resolveRelationArgWithCount(call.Args[0], s.provider, s.env, s.inlineCount)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -608,15 +687,23 @@ func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *sc
 	return &ir.SetOp{Kind: kind, Relation: rel}, s, nil
 }
 
-// resolveRelationArg lowers a relation argument (a table name, a relation
+// resolveRelationArgWithCount lowers a relation argument (a table name, a relation
 // literal, or a parenthesized pipeline) into an IR pipeline plus its columns.
-func resolveRelationArg(arg ast.CallArg, provider SchemaProvider, env *Env) (*ir.Pipeline, []ir.Column, error) {
+func resolveRelationArgWithCount(
+	arg ast.CallArg,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (*ir.Pipeline, []ir.Column, error) {
 	arg.Name = ""
-	p, scope, err := resolveFrom(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider, env)
+	p, sc, err := resolveFromWithCount(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider, env, inlineCount)
 	if err != nil {
 		return nil, nil, err
 	}
-	return p, scope.columns, nil
+	if p.Source == "" && p.Relation == nil && p.Subquery != nil && len(p.Transforms) == 0 {
+		return p.Subquery, sc.columns, nil
+	}
+	return p, sc.columns, nil
 }
 
 // mergeColumns returns the union of two column lists, left-first, matching by
@@ -740,43 +827,65 @@ func aggregateColumnName(e ast.Expr) string {
 
 // resolveSelectExclude resolves `select !{ … }`: it keeps every visible column
 // except those named in the exclusion list, projecting them in order.
-func (s *scope) resolveSelectExclude(excluded []string) (ir.Transform, *scope, error) {
+func (s *scope) resolveSelectExclude(excluded [][]string) (ir.Transform, *scope, error) {
 	fields := make([]ir.Expr, 0, len(s.columns))
 	names := make([]string, 0, len(s.columns))
 	cols := make([]ir.Column, 0, len(s.columns))
 	for i, c := range s.columns {
-		if s.isExcluded(c.Name, excluded) {
+		cSegs := effectiveSegments(c)
+		if s.isExcludedSegments(cSegs, excluded) {
 			continue
 		}
-		fields = append(fields, &ir.ColumnRef{Index: i, Name: c.Name, Type: c.Type})
+		fields = append(fields, &ir.ColumnRef{
+			Index:      i,
+			Name:       c.Name,
+			Segments:   cSegs,
+			RootQuoted: segsNeedsRootQuoted(cSegs, s.provider),
+			Type:       c.Type,
+			TypeName:   c.TypeName,
+			EnumID:     c.EnumID,
+		})
 		names = append(names, c.Name)
 		cols = append(cols, c)
 	}
 	next := &scope{
-		provider:   s.provider,
-		env:        s.env,
-		columns:    cols,
-		source:     s.source,
-		sourceCols: columnSetOf(cols, s.sourceCols),
+		provider:    s.provider,
+		env:         s.env,
+		columns:     cols,
+		source:      s.source,
+		sourceCols:  columnSetOf(cols, s.sourceCols),
+		inlineCount: s.inlineCount,
 	}
 	return &ir.Select{Fields: fields, Names: names}, next, nil
 }
 
-// isExcluded reports whether the column name matches any exclusion path. A path
-// ending in `.*` excludes a whole relation: columns prefixed with `rel.`, and —
-// when `rel` is the starting relation — its (unprefixed) source columns.
-func (s *scope) isExcluded(name string, paths []string) bool {
+// isExcludedSegments reports whether colSegs matches any discrete exclusion path.
+func (s *scope) isExcludedSegments(colSegs []string, paths [][]string) bool {
 	for _, p := range paths {
-		if prefix, ok := strings.CutSuffix(p, ".*"); ok {
-			if strings.EqualFold(name, prefix) || strings.HasPrefix(name, prefix+".") {
+		if len(p) >= 2 && p[len(p)-1] == "*" {
+			prefix := p[:len(p)-1]
+			if len(colSegs) > len(prefix) && segmentsEqualFold(colSegs[:len(prefix)], prefix) {
 				return true
 			}
-			if strings.EqualFold(prefix, s.source) && columnContainsFold(s.sourceCols, name) {
+			if segmentsEqualFold(colSegs, prefix) {
+				return true
+			}
+			if len(prefix) == 1 && strings.EqualFold(prefix[0], s.source) &&
+				columnSegmentsContainsFold(s.sourceCols, colSegs) {
 				return true
 			}
 			continue
 		}
-		if strings.EqualFold(name, p) {
+		if segmentsEqualFold(colSegs, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func columnSegmentsContainsFold(cols []ir.Column, segs []string) bool {
+	for _, c := range cols {
+		if segmentsEqualFold(effectiveSegments(c), segs) {
 			return true
 		}
 	}
@@ -810,4 +919,301 @@ func columnSetOf(cols, prev []ir.Column) []ir.Column {
 		}
 	}
 	return out
+}
+
+// resolveSearch lowers a `search` full-text transform:
+// `search <expr> [on:...] [weights:...] [score:...] [index:...] [mode:...]`.
+func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) {
+	var (
+		queryArg *ast.CallArg
+		on       []string
+		hasOn    bool
+		weights  []ir.SearchWeight
+		hasW     bool
+		score    string
+		hasScore bool
+		index    string
+		hasIndex bool
+		mode     = "forgiving"
+		hasMode  bool
+	)
+
+	for i := range call.Args {
+		a := &call.Args[i]
+		switch a.Name {
+		case "":
+			if a.Alias != "" {
+				return nil, nil, fmt.Errorf("%w: `search` query cannot be aliased", ErrInvalidArgument)
+			}
+			if queryArg != nil {
+				return nil, nil, fmt.Errorf("%w: `search` takes one query expression", ErrInvalidArgument)
+			}
+			queryArg = a
+		case "on":
+			if hasOn {
+				return nil, nil, fmt.Errorf("%w: duplicate `on:` option in `search`", ErrInvalidArgument)
+			}
+			hasOn = true
+			cols, err := parseSearchOn(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+			on = cols
+		case "weights":
+			if hasW {
+				return nil, nil, fmt.Errorf("%w: duplicate `weights:` option in `search`", ErrInvalidArgument)
+			}
+			hasW = true
+			ws, err := parseSearchWeights(a.Value)
+			if err != nil {
+				return nil, nil, err
+			}
+			weights = ws
+		case "score":
+			if hasScore {
+				return nil, nil, fmt.Errorf("%w: duplicate `score:` option in `search`", ErrInvalidArgument)
+			}
+			hasScore = true
+			id, ok := a.Value.(*ast.IdentExpr)
+			if !ok || id.Name == "" {
+				return nil, nil, fmt.Errorf("%w: `search score:` must be a column identifier", ErrInvalidArgument)
+			}
+			score = id.Name
+		case "index":
+			if hasIndex {
+				return nil, nil, fmt.Errorf("%w: duplicate `index:` option in `search`", ErrInvalidArgument)
+			}
+			hasIndex = true
+			id, ok := a.Value.(*ast.IdentExpr)
+			if !ok || id.Name == "" {
+				return nil, nil, fmt.Errorf("%w: `search index:` must be an index identifier", ErrInvalidArgument)
+			}
+			index = id.Name
+		case "mode":
+			if hasMode {
+				return nil, nil, fmt.Errorf("%w: duplicate `mode:` option in `search`", ErrInvalidArgument)
+			}
+			hasMode = true
+			id, ok := a.Value.(*ast.IdentExpr)
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: `search mode:` must be `forgiving` or `strict`", ErrInvalidArgument)
+			}
+			m := strings.ToLower(id.Name)
+			if m != "forgiving" && m != "strict" {
+				return nil, nil, fmt.Errorf(
+					"%w: invalid search mode %q (want forgiving or strict)",
+					ErrInvalidArgument,
+					id.Name,
+				)
+			}
+			mode = m
+		default:
+			return nil, nil, fmt.Errorf("%w: unknown search option %q", ErrInvalidArgument, a.Name)
+		}
+	}
+
+	if queryArg == nil {
+		return nil, nil, fmt.Errorf("%w: `search` requires a query expression", ErrInvalidArgument)
+	}
+	qExpr, err := s.resolveExpr(queryArg.Value)
+	if err != nil {
+		return nil, nil, err
+	}
+	if p, ok := qExpr.(*ir.Param); ok && p.Type == ir.TypeUnknown {
+		cp := *p
+		cp.Type = ir.TypeText
+		qExpr = &cp
+	}
+	if qt := exprType(qExpr); qt != ir.TypeText && qt != ir.TypeUnknown {
+		return nil, nil, fmt.Errorf("%w: `search` query must be text, got %s", ErrTypeMismatch, qt)
+	}
+
+	var onCols []ir.ColumnRef
+	if len(s.columns) > 0 && len(on) > 0 {
+		onCols = make([]ir.ColumnRef, len(on))
+		for i, colName := range on {
+			idx, col, err := lookupColumnSegments(s.columns, []string{colName})
+			if err != nil {
+				return nil, nil, err
+			}
+			if idx < 0 {
+				return nil, nil, fmt.Errorf("%w: search column %q", ErrColumnNotFound, colName)
+			}
+			if col.Type != ir.TypeUnknown && col.Type != ir.TypeText {
+				return nil, nil, fmt.Errorf(
+					"%w: search column %q must be text, got %s",
+					ErrTypeMismatch,
+					colName,
+					col.Type,
+				)
+			}
+			onCols[i] = ir.ColumnRef{
+				Index:    idx,
+				Name:     col.Name,
+				Segments: effectiveSegments(col),
+				Type:     col.Type,
+				TypeName: col.TypeName,
+				EnumID:   col.EnumID,
+			}
+		}
+	}
+
+	if len(weights) > 0 {
+		onSet := make(map[string]struct{}, len(on))
+		for _, c := range on {
+			onSet[strings.ToLower(c)] = struct{}{}
+		}
+		for _, w := range weights {
+			if len(on) > 0 {
+				if _, ok := onSet[strings.ToLower(w.Column)]; !ok {
+					return nil, nil, fmt.Errorf(
+						"%w: weight column %q is not in `on:` list",
+						ErrInvalidArgument,
+						w.Column,
+					)
+				}
+			} else if len(s.columns) > 0 {
+				idx, col, err := lookupColumnSegments(s.columns, []string{w.Column})
+				if err != nil {
+					return nil, nil, err
+				}
+				if idx < 0 {
+					return nil, nil, fmt.Errorf("%w: search weight column %q", ErrColumnNotFound, w.Column)
+				}
+				if col.Type != ir.TypeUnknown && col.Type != ir.TypeText {
+					return nil, nil, fmt.Errorf(
+						"%w: search column %q must be text, got %s",
+						ErrTypeMismatch,
+						w.Column,
+						col.Type,
+					)
+				}
+			}
+		}
+	}
+
+	next := s
+	if score != "" {
+		cols := append([]ir.Column(nil), s.columns...)
+		scoreCol := ir.Column{
+			Name:     score,
+			Segments: []string{score},
+			Type:     ir.TypeFloat,
+		}
+		if idx := indexOfColumnFold(cols, score); idx >= 0 {
+			cols[idx] = scoreCol
+		} else {
+			cols = append(cols, scoreCol)
+		}
+		next = &scope{
+			provider:    s.provider,
+			env:         s.env,
+			columns:     cols,
+			source:      s.source,
+			sourceCols:  s.sourceCols,
+			inlineCount: s.inlineCount,
+		}
+	}
+
+	return &ir.SearchTransform{
+		Query:   qExpr,
+		On:      on,
+		OnCols:  onCols,
+		Weights: weights,
+		Score:   score,
+		Index:   index,
+		Mode:    mode,
+	}, next, nil
+}
+
+func parseSearchOn(e ast.Expr) ([]string, error) {
+	switch ex := e.(type) {
+	case *ast.IdentExpr:
+		return []string{ex.Name}, nil
+	case *ast.TupleExpr:
+		if len(ex.Fields) == 0 {
+			return nil, fmt.Errorf("%w: `search on:` requires at least one column", ErrInvalidArgument)
+		}
+		cols := make([]string, len(ex.Fields))
+		seen := make(map[string]struct{}, len(ex.Fields))
+		for i, f := range ex.Fields {
+			if f.Name != "" {
+				return nil, fmt.Errorf("%w: `search on:` fields must not be named", ErrInvalidArgument)
+			}
+			id, ok := f.Value.(*ast.IdentExpr)
+			if !ok {
+				return nil, fmt.Errorf("%w: `search on:` elements must be column identifiers", ErrInvalidArgument)
+			}
+			key := strings.ToLower(id.Name)
+			if _, dup := seen[key]; dup {
+				return nil, fmt.Errorf("%w: duplicate column %q in `search on:`", ErrDuplicateName, id.Name)
+			}
+			seen[key] = struct{}{}
+			cols[i] = id.Name
+		}
+		return cols, nil
+	default:
+		return nil, fmt.Errorf("%w: `search on:` must be an identifier or tuple of identifiers", ErrInvalidArgument)
+	}
+}
+
+func parseSearchWeights(e ast.Expr) ([]ir.SearchWeight, error) {
+	tup, ok := e.(*ast.TupleExpr)
+	if !ok || len(tup.Fields) == 0 {
+		return nil, fmt.Errorf("%w: `search weights:` must be a non-empty tuple", ErrInvalidArgument)
+	}
+	weights := make([]ir.SearchWeight, len(tup.Fields))
+	seen := make(map[string]struct{}, len(tup.Fields))
+	for i, f := range tup.Fields {
+		if f.Name == "" || len(f.Segments) > 1 {
+			return nil, fmt.Errorf(
+				"%w: `search weights:` entries must be single-segment `col = weight`",
+				ErrInvalidArgument,
+			)
+		}
+		key := strings.ToLower(f.Name)
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate column %q in `search weights:`", ErrDuplicateName, f.Name)
+		}
+		seen[key] = struct{}{}
+
+		lit, ok := f.Value.(*ast.LiteralExpr)
+		if !ok {
+			return nil, fmt.Errorf(
+				"%w: `search weights:` value for %q must be a positive number",
+				ErrInvalidArgument,
+				f.Name,
+			)
+		}
+		v, err := literal(lit)
+		if err != nil {
+			return nil, err
+		}
+		l, ok := v.(*ir.Literal)
+		if !ok {
+			return nil, fmt.Errorf(
+				"%w: `search weights:` value for %q must be a positive number",
+				ErrInvalidArgument,
+				f.Name,
+			)
+		}
+		var w float64
+		switch n := l.Value.(type) {
+		case int64:
+			w = float64(n)
+		case float64:
+			w = n
+		default:
+			return nil, fmt.Errorf(
+				"%w: `search weights:` value for %q must be a positive number",
+				ErrInvalidArgument,
+				f.Name,
+			)
+		}
+		if w <= 0 {
+			return nil, fmt.Errorf("%w: `search weights:` weight for %q must be positive", ErrInvalidArgument, f.Name)
+		}
+		weights[i] = ir.SearchWeight{Column: f.Name, Weight: w}
+	}
+	return weights, nil
 }

@@ -200,6 +200,17 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 		child(n.Pipeline)
 	case *ir.AdminStmt:
 		line("AdminStmt kind=%s", n.Kind)
+	case *ir.BeginStmt:
+		line("BeginStmt read_only=%t", n.ReadOnly)
+	case *ir.VacuumStmt:
+		line("VacuumStmt")
+	case *ir.ReleaseStmt:
+		line("ReleaseStmt name=%s", n.Name)
+	case *ir.CreateViewStmt:
+		line("CreateViewStmt name=%s or_replace=%t if_not_exists=%t", n.Name, n.OrReplace, n.IfNotExists)
+		child(n.Pipeline)
+	case *ir.DropViewStmt:
+		line("DropViewStmt name=%s if_exists=%t", n.Name, n.IfExists)
 	case *ir.LetStmt:
 		line("LetStmt name=%s relation=%t", n.Name, n.Relation)
 
@@ -291,12 +302,17 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 	case *ir.SetOp:
 		line("SetOp kind=%s by_name=%t", n.Kind, n.ByName)
 		child(n.Relation)
+	case *ir.SearchTransform:
+		line("SearchTransform mode=%s score=%s index=%s", n.Mode, n.Score, n.Index)
+		child(n.Query)
 
 	// Expressions.
 	case *ir.ColumnRef:
 		line("ColumnRef index=%d name=%s type=%s path=%v", n.Index, n.Name, n.Type, n.Path)
 	case *ir.Literal:
 		line("Literal type=%s value=%s", n.Type, formatValue(n.Value))
+	case *ir.BlobLit:
+		line("BlobLit hex=%s", n.Hex)
 	case *ir.Param:
 		line("Param name=%s index=%d type=%s", n.Name, n.Index, n.Type)
 	case *ir.Unary:

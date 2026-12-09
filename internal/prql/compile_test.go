@@ -31,6 +31,9 @@ func (f fakeSchema) Enum(name string) (prql.EnumType, bool) {
 	return prql.EnumType{}, false
 }
 
+func (f fakeSchema) UniqueConstraints(string) ([][]string, bool) { return nil, false }
+func (f fakeSchema) Composite(string) ([]prql.Column, bool)      { return nil, false }
+
 func seamSchema() prql.SchemaProvider {
 	return fakeSchema{
 		"users": {
@@ -157,18 +160,19 @@ func TestParseStatements_ThenLower(t *testing.T) {
 	if len(stmts) != 2 {
 		t.Fatalf("got %d statements, want 2", len(stmts))
 	}
-	for i, wantKind := range []string{"begin", "commit"} {
-		lowered, err := prql.Lower(stmts[i], seamSchema())
-		if err != nil {
-			t.Fatalf("Lower(%d) error: %v", i, err)
-		}
-		admin, ok := lowered.(*prql.AdminStmt)
-		if !ok {
-			t.Fatalf("statement %d = %T, want *prql.AdminStmt", i, lowered)
-		}
-		if admin.Kind != wantKind {
-			t.Errorf("admin.Kind = %q, want %q", admin.Kind, wantKind)
-		}
+	lowered0, err := prql.Lower(stmts[0], seamSchema())
+	if err != nil {
+		t.Fatalf("Lower(0) error: %v", err)
+	}
+	if bg, ok := lowered0.(*prql.BeginStmt); !ok || bg.ReadOnly {
+		t.Fatalf("statement 0 = %#v, want *prql.BeginStmt{ReadOnly:false}", lowered0)
+	}
+	lowered1, err := prql.Lower(stmts[1], seamSchema())
+	if err != nil {
+		t.Fatalf("Lower(1) error: %v", err)
+	}
+	if admin, ok := lowered1.(*prql.AdminStmt); !ok || admin.Kind != "commit" {
+		t.Fatalf("statement 1 = %#v, want *prql.AdminStmt{Kind:commit}", lowered1)
 	}
 }
 
@@ -234,5 +238,43 @@ func TestEnumMemberRef_Resolves(t *testing.T) {
 	}
 	if ref.EnumID != 42 || ref.Member != "admin" || ref.Index != 0 {
 		t.Errorf("enum ref = %#v, want EnumID=42, Member=admin, Index=0", ref)
+	}
+}
+
+func TestV1CompileSeamLowering(t *testing.T) {
+	stmts, err := prql.Compile(`
+		let min_id = 1
+		create view v_users = (from users | filter id >= min_id | select { id, name })
+		begin read only
+		release sp1
+		vacuum
+		drop view if exists v_users
+		from users | filter name ~ "ali" | join side:anti users (==id)
+	`, seamSchema())
+	if err != nil {
+		t.Fatalf("Compile error: %v", err)
+	}
+	if len(stmts) != 6 {
+		t.Fatalf("got %d statements, want 6", len(stmts))
+	}
+	cv, ok := stmts[0].(*prql.CreateViewStmt)
+	if !ok || cv.ReturnsRows() {
+		t.Fatalf("stmt 0 = %T, want *prql.CreateViewStmt with ReturnsRows() == false", stmts[0])
+	}
+	bg, ok := stmts[1].(*prql.BeginStmt)
+	if !ok || !bg.ReadOnly || bg.ReturnsRows() {
+		t.Fatalf("stmt 1 = %#v, want *prql.BeginStmt{ReadOnly:true}", stmts[1])
+	}
+	if _, ok := stmts[2].(*prql.ReleaseStmt); !ok {
+		t.Fatalf("stmt 2 = %T, want *prql.ReleaseStmt", stmts[2])
+	}
+	if _, ok := stmts[3].(*prql.VacuumStmt); !ok {
+		t.Fatalf("stmt 3 = %T, want *prql.VacuumStmt", stmts[3])
+	}
+	if dv, ok := stmts[4].(*prql.DropViewStmt); !ok || !dv.IfExists {
+		t.Fatalf("stmt 4 = %#v, want *prql.DropViewStmt{IfExists:true}", stmts[4])
+	}
+	if !stmts[5].ReturnsRows() {
+		t.Errorf("stmt 5 ReturnsRows() = false, want true")
 	}
 }

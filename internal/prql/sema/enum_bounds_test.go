@@ -3,23 +3,25 @@ package sema
 import (
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
 )
 
-// enumWithMembers constructs an enum AST node with n members.
+// enumWithMembers constructs an enum AST node with n members using valid int16 values.
 func enumWithMembers(n int) *ast.CreateEnumStmt {
 	members := make([]ast.EnumMember, n)
 	for i := range members {
-		members[i] = ast.EnumMember{Name: fmt.Sprintf("m%d", i), Value: int64(i)}
+		val := min(int64(math.MinInt16)+int64(i), math.MaxInt16)
+		members[i] = ast.EnumMember{Name: fmt.Sprintf("m%d", i), Value: val}
 	}
 	return &ast.CreateEnumStmt{Name: "Status", Members: members}
 }
 
-// TestLowerEnumMemberLimit confirms that an enum declaration with up to 1,000
-// members is lowered into an ir.CreateEnumStmt, while an enum exceeding 1,000
+// TestLowerEnumMemberLimit confirms that an enum declaration with up to 65,536
+// members is lowered into an ir.CreateEnumStmt, while an enum exceeding 65,536
 // members is rejected with ErrEnumMemberLimit.
 func TestLowerEnumMemberLimit(t *testing.T) {
 	tests := []struct {
@@ -29,9 +31,8 @@ func TestLowerEnumMemberLimit(t *testing.T) {
 	}{
 		{name: "empty enum", memberCount: 0, wantErr: nil},
 		{name: "single member", memberCount: 1, wantErr: nil},
-		{name: "boundary limit 1000", memberCount: 1000, wantErr: nil},
-		{name: "over limit 1001", memberCount: 1001, wantErr: ErrEnumMemberLimit},
-		{name: "excessive 2000", memberCount: 2000, wantErr: ErrEnumMemberLimit},
+		{name: "boundary limit 65536", memberCount: MaxEnumMembers, wantErr: nil},
+		{name: "over limit 65537", memberCount: MaxEnumMembers + 1, wantErr: ErrEnumMemberLimit},
 	}
 
 	for _, tt := range tests {

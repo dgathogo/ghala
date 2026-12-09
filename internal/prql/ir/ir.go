@@ -89,16 +89,30 @@ func (t Type) String() string {
 	}
 }
 
-// Column is a resolved column: a name, a type, and — for composite columns —
-// the ordered fields reachable by dotted access. FieldID is the durable
-// identifier of this field within its parent composite (opaque to the
-// front-end; supplied by the schema provider) and is what a ColumnRef path
-// stores so the executor can address the field in a materialized value.
+// Join side constants supported by ir.Join.Side.
+const (
+	JoinInner = "inner"
+	JoinLeft  = "left"
+	JoinRight = "right"
+	JoinFull  = "full"
+	JoinSemi  = "semi"
+	JoinAnti  = "anti"
+)
+
+// Column is a resolved column: a name, discrete identifier segments, a type,
+// declared type identity (TypeName / EnumID), and — for composite columns — the
+// ordered fields reachable by dotted access. FieldID is the durable identifier
+// of this field within its parent composite (opaque to the front-end; supplied
+// by the schema provider) and is what a ColumnRef path stores so the executor
+// can address the field in a materialized value.
 type Column struct {
-	Name    string
-	Type    Type
-	FieldID int
-	Fields  []Column
+	Name     string
+	Segments []string
+	Type     Type
+	TypeName string
+	EnumID   int
+	FieldID  int
+	Fields   []Column
 	// PrimaryKey reports whether the column is the table's primary key.
 	// It is populated by the schema provider for top-level columns and is
 	// false for composite leaves.
@@ -113,11 +127,12 @@ type Column struct {
 // Subquery is set: Source names a table to scan, Relation is an inline relation
 // literal, and Subquery is a nested pipeline.
 type Pipeline struct {
-	Source     string
-	Relation   *Relation
-	Subquery   *Pipeline
-	Columns    []Column
-	Transforms []Transform
+	Source         string
+	SourceSegments []string
+	Relation       *Relation
+	Subquery       *Pipeline
+	Columns        []Column
+	Transforms     []Transform
 	// Explain marks an `explain` pipeline: the engine returns the plan text
 	// instead of executing it.
 	Explain bool
@@ -232,21 +247,40 @@ type WindowFrame struct {
 	End   *float64
 }
 
-func (*Filter) transformNode()    {}
-func (*Select) transformNode()    {}
-func (*Derive) transformNode()    {}
-func (*Sort) transformNode()      {}
-func (*Take) transformNode()      {}
-func (*Join) transformNode()      {}
-func (*Aggregate) transformNode() {}
-func (*Group) transformNode()     {}
-func (*SetOp) transformNode()     {}
-func (*Window) transformNode()    {}
+// SearchWeight pairs a column name with its BM25F boost weight in SearchTransform.
+type SearchWeight struct {
+	Column string
+	Weight float64
+}
 
-// Assignment is a named expression in a derive.
+// SearchTransform represents a resolved `search` full-text query transform.
+type SearchTransform struct {
+	Query   Expr
+	On      []string
+	OnCols  []ColumnRef
+	Weights []SearchWeight
+	Score   string
+	Index   string
+	Mode    string
+}
+
+func (*Filter) transformNode()          {}
+func (*Select) transformNode()          {}
+func (*Derive) transformNode()          {}
+func (*Sort) transformNode()            {}
+func (*Take) transformNode()            {}
+func (*Join) transformNode()            {}
+func (*Aggregate) transformNode()       {}
+func (*Group) transformNode()           {}
+func (*SetOp) transformNode()           {}
+func (*Window) transformNode()          {}
+func (*SearchTransform) transformNode() {}
+
+// Assignment is a named expression in a derive, select, update, or returning clause.
 type Assignment struct {
-	Name  string
-	Value Expr
+	Name     string
+	Segments []string
+	Value    Expr
 }
 
 // SortField is an ordering key.
@@ -259,12 +293,18 @@ type SortField struct {
 type Expr interface{ exprNode() }
 
 // ColumnRef references a column by its index in the input schema, with an
-// optional path into a composite value. Name is retained for diagnostics.
+// optional path into a composite value. Name and Segments are retained for
+// diagnostics and canonical unparsing; RootQuoted records whether a 2+-segment
+// path root was backtick-quoted or collides with built-in/enum prefixes.
 type ColumnRef struct {
-	Index int
-	Path  []int
-	Name  string
-	Type  Type
+	Index      int
+	Path       []int
+	Name       string
+	Segments   []string
+	RootQuoted bool
+	Type       Type
+	TypeName   string
+	EnumID     int
 }
 
 // ExcludedRef references a column of the proposed row in an `on conflict … do
@@ -272,10 +312,14 @@ type ColumnRef struct {
 // statement's proposed row rather than the existing row the assignment is
 // otherwise evaluated over.
 type ExcludedRef struct {
-	Index int
-	Path  []int
-	Name  string
-	Type  Type
+	Index      int
+	Path       []int
+	Name       string
+	Segments   []string
+	RootQuoted bool
+	Type       Type
+	TypeName   string
+	EnumID     int
 }
 
 // Literal is a constant value.
@@ -284,12 +328,23 @@ type Literal struct {
 	Type  Type
 }
 
+// BlobLit is a decoded hex byte-string literal (`x"..."` or `x'...'`).
+// Data holds the raw decoded bytes and Hex holds the canonical lowercase hex.
+type BlobLit struct {
+	Data []byte
+	Hex  string
+	Type Type
+}
+
 // Param is a parameter, bound positionally by Index (assigned by first
-// appearance). Name is retained for diagnostics.
+// appearance). Name is retained for diagnostics; TypeName and EnumID preserve
+// declared enum/composite identity when coerced.
 type Param struct {
-	Name  string
-	Index int
-	Type  Type
+	Name     string
+	Index    int
+	Type     Type
+	TypeName string
+	EnumID   int
 }
 
 // Unary is a unary operation.
@@ -348,8 +403,12 @@ type Array struct {
 
 // TupleField is a resolved tuple field. Name is empty for a positional field.
 type TupleField struct {
-	Name  string
-	Value Expr
+	Name     string
+	Segments []string
+	Value    Expr
+	Type     Type
+	TypeName string
+	EnumID   int
 }
 
 // Tuple is an anonymous tuple literal.
@@ -383,11 +442,12 @@ type RowRef struct {
 // the backend needs no member-table lookup to materialize it. Index and
 // Member are retained for diagnostics.
 type EnumRef struct {
-	EnumID int
-	Member string
-	Index  int
-	Value  int16
-	Type   Type
+	EnumID   int
+	TypeName string
+	Member   string
+	Index    int
+	Value    int16
+	Type     Type
 }
 
 // Case is a `case [ cond => value, ... ]` expression: the first branch whose
@@ -406,6 +466,7 @@ type CaseBranch struct {
 func (*ColumnRef) exprNode()   {}
 func (*ExcludedRef) exprNode() {}
 func (*Literal) exprNode()     {}
+func (*BlobLit) exprNode()     {}
 func (*Param) exprNode()       {}
 func (*Unary) exprNode()       {}
 func (*Binary) exprNode()      {}
@@ -425,12 +486,16 @@ func (*Case) exprNode()        {}
 
 // Statement is a resolved top-level statement. It is the sema ↔ exec seam: the
 // front-end lowers every statement the engine can execute into one of these.
-type Statement interface{ statementNode() }
+type Statement interface {
+	statementNode()
+	ReturnsRows() bool
+}
 
 // PipelineStmt is a resolved query pipeline.
 type PipelineStmt struct{ Pipeline *Pipeline }
 
-func (*PipelineStmt) statementNode() {}
+func (*PipelineStmt) statementNode()    {}
+func (*PipelineStmt) ReturnsRows() bool { return true }
 
 // TypeField is a resolved field of a composite type declaration. TypeName is
 // the declared type name as written (e.g. "text", "Address"); the backend maps
@@ -447,7 +512,8 @@ type CreateTypeStmt struct {
 	Fields []TypeField
 }
 
-func (*CreateTypeStmt) statementNode() {}
+func (*CreateTypeStmt) statementNode()    {}
+func (*CreateTypeStmt) ReturnsRows() bool { return false }
 
 // EnumMember is a resolved enum member: a name and its explicit value.
 type EnumMember struct {
@@ -469,7 +535,8 @@ type CreateEnumStmt struct {
 	Members []EnumMember
 }
 
-func (*CreateEnumStmt) statementNode() {}
+func (*CreateEnumStmt) statementNode()    {}
+func (*CreateEnumStmt) ReturnsRows() bool { return false }
 
 // ColumnDef is a resolved column definition. TypeName is the declared type name
 // as written (e.g. "int", "UserRole"); the backend maps it to a concrete
@@ -496,19 +563,24 @@ type ColumnDef struct {
 // ForeignKey is a resolved column-level foreign-key constraint. OnDelete is the
 // lowercased action ("", "cascade", "restrict", "set null", or "no action").
 type ForeignKey struct {
-	Table    string
-	Column   string
-	OnDelete string
+	Table          string
+	TableSegments  []string
+	Column         string
+	ColumnSegments []string
+	OnDelete       string
 }
 
 // CreateTableStmt is a resolved table declaration.
 type CreateTableStmt struct {
-	Name        string
-	Columns     []ColumnDef
-	IfNotExists bool
+	Name               string
+	NameSegments       []string
+	Columns            []ColumnDef
+	PrimaryKeySegments [][]string
+	IfNotExists        bool
 }
 
-func (*CreateTableStmt) statementNode() {}
+func (*CreateTableStmt) statementNode()    {}
+func (*CreateTableStmt) ReturnsRows() bool { return false }
 
 // CSVSource is the external CSV input of an ImportTableStmt. The front-end
 // records the source; the backend reads and parses it, infers the schema, and
@@ -535,48 +607,92 @@ type ImportTableStmt struct {
 	IfNotExists bool
 }
 
-func (*ImportTableStmt) statementNode() {}
+func (*ImportTableStmt) statementNode()    {}
+func (*ImportTableStmt) ReturnsRows() bool { return false }
+
+// CreateViewStmt is a resolved view declaration.
+type CreateViewStmt struct {
+	Name           string
+	Pipeline       *Pipeline
+	CanonicalQuery string
+	OrReplace      bool
+	IfNotExists    bool
+}
+
+func (*CreateViewStmt) statementNode()    {}
+func (*CreateViewStmt) ReturnsRows() bool { return false }
+
+// DropViewStmt is a resolved `drop view [if exists] <name>` statement.
+type DropViewStmt struct {
+	Name     string
+	IfExists bool
+}
+
+func (*DropViewStmt) statementNode()    {}
+func (*DropViewStmt) ReturnsRows() bool { return false }
 
 // RenameAction is a resolved `alter table … rename` action: a table rename
 // (Column == "") or a column rename.
 type RenameAction struct {
-	Column string
-	To     string
+	Column         string
+	ColumnSegments []string
+	To             string
+	ToSegments     []string
 }
 
 // AlterTableStmt is a resolved schema change. Add is the column to append.
 type AlterTableStmt struct {
-	Table string
-	Add   *ColumnDef
+	Table         string
+	TableSegments []string
+	Add           *ColumnDef
 	// Drop names a column to drop; empty when the statement adds a column.
-	Drop string
+	Drop         string
+	DropSegments []string
 	// Rename, when non-nil, is a table or column rename.
 	Rename *RenameAction
 }
 
-func (*AlterTableStmt) statementNode() {}
+func (*AlterTableStmt) statementNode()    {}
+func (*AlterTableStmt) ReturnsRows() bool { return false }
+
+// IndexKey is a single resolved key item in a B+Tree index: either a column
+// path or a scalar expression.
+type IndexKey struct {
+	Column   string
+	Segments []string
+	Expr     Expr
+	ExprText string
+}
 
 // CreateIndexStmt is a resolved index declaration.
 type CreateIndexStmt struct {
-	Name    string
-	Table   string
-	Columns []string
-	Unique  bool
-	// Text marks a full-text (trigram) index over a single text column.
-	Text        bool
+	Name            string
+	Table           string
+	TableSegments   []string
+	Columns         []string
+	Keys            []IndexKey
+	Include         []string
+	IncludeSegments [][]string
+	Unique          bool
+	// IsText marks a full-text index over one or more text columns.
+	IsText      bool
+	Tokenizer   string
 	IfNotExists bool
 }
 
-func (*CreateIndexStmt) statementNode() {}
+func (*CreateIndexStmt) statementNode()    {}
+func (*CreateIndexStmt) ReturnsRows() bool { return false }
 
 // DropStmt is a resolved drop of a named object. Kind is one of "table",
 // "index", "type", or "enum".
 type DropStmt struct {
-	Kind string
-	Name string
+	Kind     string
+	Name     string
+	IfExists bool
 }
 
-func (*DropStmt) statementNode() {}
+func (*DropStmt) statementNode()    {}
+func (*DropStmt) ReturnsRows() bool { return false }
 
 // InsertStmt is a resolved insert: a table, the canonical column order, and the
 // rows to add. Columns are the field names as written (a top-level column or a
@@ -584,9 +700,11 @@ func (*DropStmt) statementNode() {}
 // is the expression for Columns[j]; a nil entry means the field was omitted for
 // that row.
 type InsertStmt struct {
-	Table   string
-	Columns []string
-	Rows    [][]Expr
+	Table          string
+	TableSegments  []string
+	Columns        []string
+	ColumnSegments [][]string
+	Rows           [][]Expr
 	// Source is the pipeline whose rows are inserted (`from … | insert t`), or
 	// nil for a row-literal insert. When set, Columns are the pipeline's output
 	// columns and Rows is nil.
@@ -597,19 +715,22 @@ type InsertStmt struct {
 }
 
 // ConflictClause is a resolved `on conflict …` clause. Target is the
-// conflict-target column, or "" for a bare `on conflict` (any primary-key
-// collision). DoNothing is true for `do nothing`; otherwise the clause is
-// `do update` and Assignments holds its body. Where, when non-nil, is the
-// optional guard: the update is applied only when it evaluates true over the
-// existing row (with `excluded.<col>` referencing the proposed row).
+// single-column conflict-target string, Targets preserves discrete segment
+// paths for single or composite targets, and empty Targets means a bare `on
+// conflict`. DoNothing is true for `do nothing`; otherwise the clause is `do
+// update` and Assignments holds its body. Filter, when non-nil, is the optional
+// guard: the update is applied only when it evaluates true over the existing
+// row (with `excluded.<col>` referencing the proposed row).
 type ConflictClause struct {
 	Target      string
+	Targets     [][]string
 	DoNothing   bool
 	Assignments []Assignment
-	Where       Expr
+	Filter      Expr
 }
 
-func (*InsertStmt) statementNode() {}
+func (*InsertStmt) statementNode()      {}
+func (s *InsertStmt) ReturnsRows() bool { return s != nil && len(s.Returning) > 0 }
 
 // UpdateStmt is a resolved pipeline-driven update.
 type UpdateStmt struct {
@@ -619,7 +740,8 @@ type UpdateStmt struct {
 	Returning []Assignment
 }
 
-func (*UpdateStmt) statementNode() {}
+func (*UpdateStmt) statementNode()      {}
+func (s *UpdateStmt) ReturnsRows() bool { return s != nil && len(s.Returning) > 0 }
 
 // DeleteStmt is a resolved pipeline-driven delete.
 type DeleteStmt struct {
@@ -628,12 +750,34 @@ type DeleteStmt struct {
 	Returning []Assignment
 }
 
-func (*DeleteStmt) statementNode() {}
+func (*DeleteStmt) statementNode()      {}
+func (s *DeleteStmt) ReturnsRows() bool { return s != nil && len(s.Returning) > 0 }
+
+// VacuumStmt is a resolved `vacuum` statement.
+type VacuumStmt struct{}
+
+func (*VacuumStmt) statementNode()    {}
+func (*VacuumStmt) ReturnsRows() bool { return false }
+
+// BeginStmt is a resolved `begin [read only]` statement.
+type BeginStmt struct {
+	ReadOnly bool
+}
+
+func (*BeginStmt) statementNode()    {}
+func (*BeginStmt) ReturnsRows() bool { return false }
+
+// ReleaseStmt is a resolved `release [savepoint] <name>` statement.
+type ReleaseStmt struct {
+	Name string
+}
+
+func (*ReleaseStmt) statementNode()    {}
+func (*ReleaseStmt) ReturnsRows() bool { return false }
 
 // AdminStmt is a resolved administrative or transaction statement. Kind is one
-// of "checkpoint", "flush", "begin", "commit", or "rollback".
-// AdminStmt is a session/transaction control statement. Name carries the
-// savepoint name for the "savepoint" and "rollback_to" kinds.
+// of "checkpoint", "backup", "commit", "rollback", "savepoint", or
+// "rollback_to".
 type AdminStmt struct {
 	Kind string
 	Name string
@@ -642,7 +786,8 @@ type AdminStmt struct {
 	ParamIndex int
 }
 
-func (*AdminStmt) statementNode() {}
+func (*AdminStmt) statementNode()    {}
+func (*AdminStmt) ReturnsRows() bool { return false }
 
 // LetStmt is a resolved `let` binding: a compile-time name for a scalar
 // expression or a relation. It is never executed — lowering records the binding
@@ -658,4 +803,5 @@ type LetStmt struct {
 	Func bool
 }
 
-func (*LetStmt) statementNode() {}
+func (*LetStmt) statementNode()    {}
+func (*LetStmt) ReturnsRows() bool { return false }

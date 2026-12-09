@@ -18,13 +18,20 @@ type (
 	CreateEnumStmt  = ir.CreateEnumStmt
 	CreateTableStmt = ir.CreateTableStmt
 	ImportTableStmt = ir.ImportTableStmt
+	CreateViewStmt  = ir.CreateViewStmt
+	DropViewStmt    = ir.DropViewStmt
 	AlterTableStmt  = ir.AlterTableStmt
+	RenameAction    = ir.RenameAction
 	CreateIndexStmt = ir.CreateIndexStmt
+	IndexKey        = ir.IndexKey
 	DropStmt        = ir.DropStmt
 	InsertStmt      = ir.InsertStmt
 	ConflictClause  = ir.ConflictClause
 	UpdateStmt      = ir.UpdateStmt
 	DeleteStmt      = ir.DeleteStmt
+	VacuumStmt      = ir.VacuumStmt
+	BeginStmt       = ir.BeginStmt
+	ReleaseStmt     = ir.ReleaseStmt
 	AdminStmt       = ir.AdminStmt
 	LetStmt         = ir.LetStmt
 )
@@ -47,6 +54,7 @@ type (
 // IR expression types re-exported from ir.
 type (
 	Literal     = ir.Literal
+	BlobLit     = ir.BlobLit
 	ColumnRef   = ir.ColumnRef
 	ExcludedRef = ir.ExcludedRef
 	Param       = ir.Param
@@ -69,17 +77,29 @@ type (
 
 // IR transform types re-exported from ir.
 type (
-	Transform = ir.Transform
-	Select    = ir.Select
-	Filter    = ir.Filter
-	Derive    = ir.Derive
-	Take      = ir.Take
-	Sort      = ir.Sort
-	Join      = ir.Join
-	Aggregate = ir.Aggregate
-	Group     = ir.Group
-	SetOp     = ir.SetOp
-	Window    = ir.Window
+	Transform       = ir.Transform
+	Select          = ir.Select
+	Filter          = ir.Filter
+	Derive          = ir.Derive
+	Take            = ir.Take
+	Sort            = ir.Sort
+	Join            = ir.Join
+	Aggregate       = ir.Aggregate
+	Group           = ir.Group
+	SetOp           = ir.SetOp
+	Window          = ir.Window
+	SearchTransform = ir.SearchTransform
+	SearchWeight    = ir.SearchWeight
+)
+
+// Join side constants re-exported from ir.
+const (
+	JoinInner = ir.JoinInner
+	JoinLeft  = ir.JoinLeft
+	JoinRight = ir.JoinRight
+	JoinFull  = ir.JoinFull
+	JoinSemi  = ir.JoinSemi
+	JoinAnti  = ir.JoinAnti
 )
 
 // Window frame types re-exported from ir.
@@ -116,6 +136,15 @@ const (
 	TypeComposite = ir.TypeComposite
 )
 
+// Re-exported front-end limits from sema.
+const (
+	MaxColumns          = sema.MaxColumns
+	MaxEnumMembers      = sema.MaxEnumMembers
+	MaxIndexKeys        = sema.MaxIndexKeys
+	MaxInlineExpansions = sema.MaxInlineExpansions
+	MaxExpandedASTNodes = sema.MaxExpandedASTNodes
+)
+
 // Sentinel errors re-exported from sema for backend callers.
 var (
 	ErrUnimplemented         = sema.ErrUnimplemented
@@ -124,7 +153,12 @@ var (
 	ErrUnknownField          = sema.ErrUnknownField
 	ErrFieldNotFound         = sema.ErrFieldNotFound
 	ErrColumnNotFound        = sema.ErrColumnNotFound
+	ErrAmbiguousColumn       = sema.ErrAmbiguousColumn
 	ErrUnsupportedColumnType = sema.ErrUnsupportedColumnType
 	ErrNotQuery              = sema.ErrNotQuery
 	ErrTypeMismatch          = sema.ErrTypeMismatch
+	ErrColumnLimitExceeded   = sema.ErrColumnLimitExceeded
+	ErrDuplicateName         = sema.ErrDuplicateName
+	ErrInvalidArgument       = sema.ErrInvalidArgument
+	ErrInvalidLiteral        = sema.ErrInvalidLiteral
 )

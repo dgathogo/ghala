@@ -16,16 +16,24 @@ import (
 )
 
 // SchemaProvider supplies the resolved schema of a named relation and the
-// declared enum types. The engine adapts its catalog to this interface; the
-// front-end never imports the catalog.
+// declared enum/composite types and unique constraints. The engine adapts its
+// catalog to this interface; the front-end never imports the catalog.
 type SchemaProvider interface {
 	// Schema returns the columns of the named relation, or an error if the
 	// relation is unknown.
 	Schema(name string) ([]ir.Column, error)
 
+	// UniqueConstraints returns the primary-key and single/multi-column unique
+	// key column sets for the named table, for `on conflict` validation.
+	UniqueConstraints(table string) ([][]string, bool)
+
 	// Enum returns a declared enum type by name. ok is false if the name is not
 	// a declared enum.
 	Enum(name string) (ir.EnumType, bool)
+
+	// Composite returns the declared fields of a composite type by name. ok is
+	// false if the name is not a declared composite type.
+	Composite(name string) ([]ir.Column, bool)
 }
 
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
@@ -40,13 +48,25 @@ func resolvePipeline(
 	provider SchemaProvider,
 	env *Env,
 ) (*ir.Pipeline, error) {
+	return resolvePipelineWithCount(stmt, provider, env, new(int))
+}
+
+func resolvePipelineWithCount(
+	stmt *ast.PipelineStmt,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (*ir.Pipeline, error) {
 	if stmt == nil {
 		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPipeline)
 	}
 	if provider == nil {
 		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
 	}
-	p, err := resolvePipelineCalls(stmt.Calls, provider, env)
+	if inlineCount == nil {
+		inlineCount = new(int)
+	}
+	p, err := resolvePipelineCallsWithCount(stmt.Calls, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
@@ -55,22 +75,27 @@ func resolvePipeline(
 	return p, nil
 }
 
-// resolvePipelineCalls lowers a flat list of pipeline calls into an IR pipeline.
-// The first call must be `from`, which establishes the source relation; the rest
-// are transforms resolved by name.
-func resolvePipelineCalls(calls []ast.Expr, provider SchemaProvider, env *Env) (*ir.Pipeline, error) {
+func resolvePipelineCallsWithCount(
+	calls []ast.Expr,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (*ir.Pipeline, error) {
 	if provider == nil {
 		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
 	}
 	if len(calls) == 0 {
 		return nil, fmt.Errorf("%w: empty pipeline", ErrInvalidPipeline)
 	}
+	if inlineCount == nil {
+		inlineCount = new(int)
+	}
 
 	head, ok := calls[0].(*ast.CallExpr)
 	if !ok || !isFromCall(head) {
 		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
-	p, scope, err := resolveFrom(head, provider, env)
+	p, scope, err := resolveFromWithCount(head, provider, env, inlineCount)
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +175,12 @@ func windowNeedsOrder(assigns []ir.Assignment) bool {
 	return false
 }
 
-// resolveFrom lowers a `from` call into the source of an IR pipeline: a table
-// (optionally aliased), an inline relation literal, or a subquery.
-func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pipeline, *scope, error) {
+func resolveFromWithCount(
+	call *ast.CallExpr,
+	provider SchemaProvider,
+	env *Env,
+	inlineCount *int,
+) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
 		return nil, nil, fmt.Errorf(
 			"%w: `from` takes one argument, got %d",
@@ -168,14 +196,40 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pip
 			arg.Name,
 		)
 	}
+	if inlineCount == nil {
+		inlineCount = new(int)
+	}
 
 	p := &ir.Pipeline{}
 	var cols []ir.Column
 	sourceName := ""
 
-	switch v := arg.Value.(type) {
+	val := arg.Value
+	if callVal, ok := val.(*ast.CallExpr); ok && env != nil {
+		if _, isUF := env.lookupUserFunc(callVal.Func); isUF {
+			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+			expanded, err := helper.expandUserFuncsAST(callVal)
+			if err != nil {
+				return nil, nil, err
+			}
+			val = expanded
+		}
+	} else if idVal, ok := val.(*ast.IdentExpr); ok && !idVal.Quoted && env != nil {
+		if _, isRel := env.relation(idVal.Name); !isRel {
+			if uf, isUF := env.lookupUserFunc(idVal.Name); isUF && len(uf.params) == 0 {
+				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+				expanded, err := helper.expandUserFuncsAST(idVal)
+				if err != nil {
+					return nil, nil, err
+				}
+				val = expanded
+			}
+		}
+	}
+
+	switch v := val.(type) {
 	case *ast.ArrayExpr:
-		rel, err := resolveRelation(v.Items, env)
+		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -183,11 +237,15 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pip
 		cols = rel.Columns
 
 	case *ast.CallExpr:
-		inner, err := flattenPipelineExpr(v)
+		inner, err := flattenPipelineExprWithScope(v, &scope{
+			provider:    provider,
+			env:         env,
+			inlineCount: inlineCount,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
-		sub, err := resolvePipelineCalls(inner, provider, env)
+		sub, err := resolvePipelineCallsWithCount(inner, provider, env, inlineCount)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -195,19 +253,29 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pip
 		cols = sub.Columns
 
 	case *ast.IdentExpr:
-		// A `let`-bound relation shadows a table of the same name: the local
-		// binding is inlined as a subquery.
-		if rel, ok := env.relation(v.Name); ok {
-			p.Subquery = rel
-			cols = rel.Columns
-			sourceName = v.Name
-			break
+		// A `let`-bound relation shadows a table of the same name when unquoted:
+		// the local binding is inlined as a subquery.
+		if !v.Quoted {
+			if rel, ok := env.relation(v.Name); ok {
+				helper := &scope{inlineCount: inlineCount}
+				if err := helper.bumpInlineCount(); err != nil {
+					return nil, nil, err
+				}
+				p.Subquery = rel
+				cols = rel.Columns
+				sourceName = v.Name
+				break
+			}
 		}
 		p.Source = v.Name
+		p.SourceSegments = []string{v.Name}
 		sourceName = v.Name
 
 	case *ast.FieldAccessExpr:
 		p.Source = dottedPath(v)
+		if idents, ok := fieldAccessIdents(v); ok {
+			p.SourceSegments = identsToStrings(idents)
+		}
 		sourceName = p.Source
 
 	default:
@@ -222,7 +290,7 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pip
 		if err != nil {
 			return nil, nil, err
 		}
-		cols = c
+		cols = enrichColumns(c, provider)
 	}
 	// An alias (`from e = employees`) replaces the source name for qualified
 	// references; the planner still reads the real relation.
@@ -231,19 +299,54 @@ func resolveFrom(call *ast.CallExpr, provider SchemaProvider, env *Env) (*ir.Pip
 	}
 
 	return p, &scope{
-		provider:   provider,
-		columns:    cols,
-		source:     sourceName,
-		sourceCols: cols,
-		env:        env,
+		provider:    provider,
+		columns:     cols,
+		source:      sourceName,
+		sourceCols:  cols,
+		env:         env,
+		inlineCount: inlineCount,
 	}, nil
 }
 
-// flattenPipelineExpr lowers a nested call chain — the result of parsing a
-// parenthesized pipeline such as `from (from x | take 1)` — into a flat list of
-// pipeline calls. The outermost call is the last transform, and its final
-// positional argument is the input pipeline.
-func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
+func enrichColumns(cols []ir.Column, provider SchemaProvider) []ir.Column {
+	if len(cols) == 0 {
+		return cols
+	}
+	out := make([]ir.Column, len(cols))
+	for i, c := range cols {
+		out[i] = c
+		if len(out[i].Segments) == 0 && out[i].Name != "" {
+			out[i].Segments = []string{out[i].Name}
+		}
+		if provider != nil {
+			if out[i].Type == ir.TypeEnum && out[i].EnumID == 0 && out[i].TypeName != "" {
+				if et, ok := provider.Enum(out[i].TypeName); ok {
+					out[i].EnumID = et.ID
+				}
+			}
+			if out[i].Type == ir.TypeComposite && len(out[i].Fields) == 0 && out[i].TypeName != "" {
+				if fields, ok := provider.Composite(out[i].TypeName); ok {
+					out[i].Fields = fields
+				}
+			}
+		}
+	}
+	return out
+}
+
+// flattenPipelineExprWithScope lowers a nested call chain — the result of
+// parsing a parenthesized pipeline such as `from (from x | take 1)` or
+// `from (user_fn 5 | filter id > 0)` — into a flat list of pipeline calls.
+func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
+	if id, ok := e.(*ast.IdentExpr); ok && !id.Quoted && s != nil && s.env != nil {
+		if uf, isUF := s.env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {
+			expanded, err := s.expandUserFuncsAST(id)
+			if err != nil {
+				return nil, err
+			}
+			return flattenPipelineExprWithScope(expanded, s)
+		}
+	}
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return nil, fmt.Errorf(
@@ -254,6 +357,15 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 	}
 	if isFromCall(call) {
 		return []ast.Expr{call}, nil
+	}
+	if s != nil && s.env != nil {
+		if _, isUF := s.env.lookupUserFunc(call.Func); isUF {
+			expanded, err := s.expandUserFuncsAST(call)
+			if err != nil {
+				return nil, err
+			}
+			return flattenPipelineExprWithScope(expanded, s)
+		}
 	}
 	if len(call.Args) == 0 {
 		return nil, fmt.Errorf(
@@ -270,7 +382,7 @@ func flattenPipelineExpr(e ast.Expr) ([]ast.Expr, error) {
 			call.Func,
 		)
 	}
-	inner, err := flattenPipelineExpr(last.Value)
+	inner, err := flattenPipelineExprWithScope(last.Value, s)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +414,7 @@ func describeExpr(e ast.Expr) string {
 // an ir.Relation. Rows must be tuples with the same named fields in the same
 // order; field values are resolved against an empty scope, so they may be
 // literals or parameters but not column references.
-func resolveRelation(rows []ast.Expr, env *Env) (*ir.Relation, error) {
+func resolveRelationWithCount(rows []ast.Expr, env *Env, inlineCount *int) (*ir.Relation, error) {
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("%w: must have at least one row", ErrInvalidRelation)
 	}
@@ -318,7 +430,7 @@ func resolveRelation(rows []ast.Expr, env *Env) (*ir.Relation, error) {
 		names[i] = f.Name
 	}
 
-	empty := &scope{env: env}
+	empty := &scope{env: env, inlineCount: inlineCount}
 	out := &ir.Relation{Rows: make([][]ir.Expr, len(rows))}
 	for ri, rowExpr := range rows {
 		tup, ok := rowExpr.(*ast.TupleExpr)
@@ -401,6 +513,11 @@ type scope struct {
 	// inlineCount bounds total function inlining expansions across a resolution
 	// to prevent exponential AST blowup.
 	inlineCount *int
+	// shadowedFuncs tracks inner lambda parameter names that shadow outer
+	// `let` functions during AST expansion.
+	shadowedFuncs map[string]bool
+	// scalarBudget bounds total expanded IR nodes when resolving `let` scalars.
+	scalarBudget *int
 }
 
 // resolveCallMulti resolves a transform call that may desugar into one or more
@@ -460,6 +577,8 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		return s.resolveSetOp(call, "remove")
 	case "std.intersect":
 		return s.resolveSetOp(call, "intersect")
+	case "std.search":
+		return s.resolveSearch(call)
 	default:
 		return nil, nil, unimplemented(fn.Name)
 	}
@@ -519,17 +638,31 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 			return nil, nil, err
 		}
 		name := a.Name
+		var segs []string
 		if name == "" {
 			name, err = s.inferName(a.Value)
 			if err != nil {
 				return nil, nil, err
 			}
+			segs = s.inferSegments(a.Value, name)
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
+			}
 		}
 		fields[i] = e
 		names[i] = name
-		cols[i] = columnFor(e, name)
+		cols[i] = s.columnForSegments(e, name, segs)
 	}
-	next := &scope{provider: s.provider, env: s.env, columns: cols, source: s.source, sourceCols: cols}
+	next := &scope{
+		provider:    s.provider,
+		env:         s.env,
+		columns:     cols,
+		source:      s.source,
+		sourceCols:  cols,
+		inlineCount: s.inlineCount,
+	}
 	return &ir.Select{Fields: fields, Names: names}, next, nil
 }
 
@@ -537,6 +670,13 @@ func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 	assigns, err := assignmentsFromArgs(call.Args)
 	if err != nil {
 		return nil, nil, err
+	}
+	for i := range assigns {
+		expanded, err := s.expandUserFuncsAST(assigns[i].Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		assigns[i].Value = expanded
 	}
 	// PRQL interprets an aggregate used in `derive` as a window function, not an
 	// aggregation. A derive that contains one is lowered to ir.Window (plus a
@@ -551,25 +691,41 @@ func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 	work.columns = append([]ir.Column(nil), s.columns...)
 	for i, a := range assigns {
 		name := a.Name
+		var segs []string
 		if name == "" {
 			name, err = work.inferName(a.Value)
 			if err != nil {
 				return nil, nil, err
+			}
+			segs = work.inferSegments(a.Value, name)
+		} else {
+			segs = identsToStrings(a.Segments)
+			if len(segs) == 0 {
+				segs = []string{name}
 			}
 		}
 		e, err := work.resolveExpr(a.Value)
 		if err != nil {
 			return nil, nil, err
 		}
-		out[i] = ir.Assignment{Name: name, Value: e}
-		col := columnFor(e, name)
-		if idx := indexOfColumnFold(work.columns, name); idx >= 0 {
+		out[i] = ir.Assignment{Name: name, Segments: segs, Value: e}
+		col := work.columnForSegments(e, name, segs)
+		if idx, _, err := lookupColumnSegments(work.columns, segs); err != nil {
+			return nil, nil, err
+		} else if idx >= 0 {
 			work.columns[idx] = col
 		} else {
 			work.columns = append(work.columns, col)
 		}
 	}
-	next := &scope{provider: s.provider, env: s.env, columns: work.columns, source: s.source, sourceCols: s.sourceCols}
+	next := &scope{
+		provider:    s.provider,
+		env:         s.env,
+		columns:     work.columns,
+		source:      s.source,
+		sourceCols:  s.sourceCols,
+		inlineCount: s.inlineCount,
+	}
 	return []ir.Transform{&ir.Derive{Assignments: out}}, next, nil
 }
 
@@ -603,38 +759,35 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 		)
 	}
 	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
-		t, err := resolveTakeRange(rng)
+		t, err := resolveTakeRange(rng, s.env)
 		if err != nil {
 			return nil, nil, err
 		}
 		return t, s, nil
 	}
 	// `take n` selects the first n rows: an open start with n as the end.
-	end, err := resolveTakeBound(call.Args[0].Value)
+	end, err := resolveTakeBound(call.Args[0].Value, s.env)
 	if err != nil {
 		return nil, nil, err
 	}
 	return &ir.Take{End: end}, s, nil
 }
 
-// resolveTakeRange lowers a `take start..end` range into a Take transform. The
-// bounds are kept as expressions; the offset/limit arithmetic and the range
-// validation happen when the plan is built, so a parameterized bound can be
-// checked once it is bound.
-func resolveTakeRange(rng *ast.RangeExpr) (*ir.Take, error) {
+// resolveTakeRange lowers a `take start..end` range into a Take transform.
+func resolveTakeRange(rng *ast.RangeExpr, env *Env) (*ir.Take, error) {
 	if rng.Start == nil && rng.End == nil {
 		return nil, fmt.Errorf("%w: take range must have a start or an end", ErrInvalidArgument)
 	}
 	t := &ir.Take{}
 	if rng.Start != nil {
-		start, err := resolveTakeBound(rng.Start)
+		start, err := resolveTakeBound(rng.Start, env)
 		if err != nil {
 			return nil, err
 		}
 		t.Start = start
 	}
 	if rng.End != nil {
-		end, err := resolveTakeBound(rng.End)
+		end, err := resolveTakeBound(rng.End, env)
 		if err != nil {
 			return nil, err
 		}
@@ -643,10 +796,8 @@ func resolveTakeRange(rng *ast.RangeExpr) (*ir.Take, error) {
 	return t, nil
 }
 
-// resolveTakeBound resolves a `take` bound to an integer expression. A bound is
-// an integer literal or a parameter; it may not reference columns, because
-// `take` counts rows rather than reading them.
-func resolveTakeBound(e ast.Expr) (ir.Expr, error) {
+// resolveTakeBound resolves a `take` bound to an integer expression.
+func resolveTakeBound(e ast.Expr, env *Env) (ir.Expr, error) {
 	switch ex := e.(type) {
 	case *ast.LiteralExpr:
 		lit, err := literal(ex)
@@ -662,6 +813,21 @@ func resolveTakeBound(e ast.Expr) (ir.Expr, error) {
 		return lit, nil
 	case *ast.ParamExpr:
 		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
+	case *ast.IdentExpr:
+		if !ex.Quoted && env != nil {
+			if v, ok := env.scalar(ex.Name); ok {
+				if l, ok := v.(*ir.Literal); ok && l.Type == ir.TypeInt {
+					return l, nil
+				}
+				if p, ok := v.(*ir.Param); ok {
+					return p, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf(
+			"%w: take bound must be an integer literal or parameter",
+			ErrInvalidLiteral,
+		)
 	default:
 		return nil, fmt.Errorf(
 			"%w: take bound must be an integer literal or parameter",
@@ -688,7 +854,7 @@ func assignmentsFromArgs(args []ast.CallArg) ([]ast.Assignment, error) {
 		if a.Name != "" {
 			return nil, fmt.Errorf("%w: unexpected named argument %q", ErrInvalidArgument, a.Name)
 		}
-		out[i] = ast.Assignment{Name: a.Alias, Value: a.Value}
+		out[i] = ast.Assignment{Name: a.Alias, Segments: a.AliasSegments, Value: a.Value}
 	}
 	return out, nil
 }
@@ -716,18 +882,18 @@ func fieldExprs(args []ast.CallArg) ([]ast.Expr, error) {
 	return out, nil
 }
 
-// exclusionPaths extracts the column paths of a `select !{ … }` tuple.
-func exclusionPaths(tup *ast.TupleExpr) ([]string, error) {
-	out := make([]string, len(tup.Fields))
+// exclusionPaths extracts the discrete column segment paths of a `select !{ … }` tuple.
+func exclusionPaths(tup *ast.TupleExpr) ([][]string, error) {
+	out := make([][]string, len(tup.Fields))
 	for i, f := range tup.Fields {
 		if f.Name != "" {
 			return nil, fmt.Errorf("%w: `select !` fields must not be named", ErrInvalidArgument)
 		}
-		p, err := exprName(f.Value)
-		if err != nil {
-			return nil, err
+		idents, ok := exprIdents(f.Value)
+		if !ok {
+			return nil, fmt.Errorf("%w: cannot determine a name for %T", ErrInvalidArgument, f.Value)
 		}
-		out[i] = p
+		out[i] = identsToStrings(idents)
 	}
 	return out, nil
 }

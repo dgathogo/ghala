@@ -276,8 +276,8 @@ func TestLowerInsert_OnConflictDoUpdateWhere(t *testing.T) {
 			if ins.Conflict == nil {
 				t.Fatal("Conflict is nil")
 			}
-			if got := ins.Conflict.Where != nil; got != tt.wantWhere {
-				t.Errorf("Conflict.Where present = %t, want %t", got, tt.wantWhere)
+			if got := ins.Conflict.Filter != nil; got != tt.wantWhere {
+				t.Errorf("Conflict.Filter present = %t, want %t", got, tt.wantWhere)
 			}
 		})
 	}

@@ -22,6 +22,7 @@ func TestTypeString(t *testing.T) {
 		{TypeArray, "array"},
 		{TypeTuple, "tuple"},
 		{TypeRange, "range"},
+		{TypeBlob, "blob"},
 	}
 	for _, tt := range tests {
 		if got := tt.typ.String(); got != tt.want {
@@ -42,7 +43,9 @@ func TestTypeString(t *testing.T) {
 func TestNodeInterfaces(t *testing.T) {
 	exprs := []Expr{
 		&ColumnRef{},
+		&ExcludedRef{},
 		&Literal{},
+		&BlobLit{},
 		&Param{},
 		&Unary{},
 		&Binary{},
@@ -53,6 +56,8 @@ func TestNodeInterfaces(t *testing.T) {
 		&Tuple{},
 		&Range{},
 		&RowRef{},
+		&EnumRef{},
+		&Case{},
 	}
 	for _, e := range exprs {
 		if e == nil {
@@ -67,6 +72,11 @@ func TestNodeInterfaces(t *testing.T) {
 		&Sort{},
 		&Take{},
 		&Join{},
+		&Aggregate{},
+		&Group{},
+		&SetOp{},
+		&Window{},
+		&SearchTransform{},
 	}
 	for _, tr := range transforms {
 		if tr == nil {
@@ -80,16 +90,55 @@ func TestNodeInterfaces(t *testing.T) {
 		&CreateEnumStmt{},
 		&CreateTableStmt{},
 		&ImportTableStmt{},
+		&CreateViewStmt{},
+		&DropViewStmt{},
+		&AlterTableStmt{},
 		&CreateIndexStmt{},
 		&DropStmt{},
 		&InsertStmt{},
 		&UpdateStmt{},
 		&DeleteStmt{},
+		&VacuumStmt{},
+		&BeginStmt{},
+		&ReleaseStmt{},
 		&AdminStmt{},
+		&LetStmt{},
 	}
 	for _, s := range stmts {
 		if s == nil {
 			t.Errorf("nil statement node")
+		}
+	}
+}
+
+func TestStatementReturnsRows(t *testing.T) {
+	ret := []Assignment{{Name: "id", Value: &ColumnRef{Name: "id"}}}
+	tests := []struct {
+		name string
+		stmt Statement
+		want bool
+	}{
+		{"pipeline", &PipelineStmt{Pipeline: &Pipeline{Source: "users"}}, true},
+		{"explain pipeline", &PipelineStmt{Pipeline: &Pipeline{Source: "users", Explain: true}}, true},
+		{"insert plain", &InsertStmt{Table: "users"}, false},
+		{"insert returning", &InsertStmt{Table: "users", Returning: ret}, true},
+		{"update plain", &UpdateStmt{}, false},
+		{"update returning", &UpdateStmt{Returning: ret}, true},
+		{"delete plain", &DeleteStmt{}, false},
+		{"delete returning", &DeleteStmt{Returning: ret}, true},
+		{"create table", &CreateTableStmt{Name: "t"}, false},
+		{"create view", &CreateViewStmt{Name: "v"}, false},
+		{"drop view", &DropViewStmt{Name: "v"}, false},
+		{"drop stmt", &DropStmt{Kind: "table", Name: "t"}, false},
+		{"vacuum", &VacuumStmt{}, false},
+		{"begin", &BeginStmt{ReadOnly: true}, false},
+		{"release", &ReleaseStmt{Name: "s1"}, false},
+		{"admin", &AdminStmt{Kind: "commit"}, false},
+		{"let", &LetStmt{Name: "x"}, false},
+	}
+	for _, tt := range tests {
+		if got := tt.stmt.ReturnsRows(); got != tt.want {
+			t.Errorf("%s: ReturnsRows() = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

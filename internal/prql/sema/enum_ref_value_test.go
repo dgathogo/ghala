@@ -41,6 +41,9 @@ func (declaredEnumProvider) Enum(name string) (ir.EnumType, bool) {
 	return ir.EnumType{}, false
 }
 
+func (declaredEnumProvider) UniqueConstraints(string) ([][]string, bool) { return nil, false }
+func (declaredEnumProvider) Composite(string) ([]ir.Column, bool)        { return nil, false }
+
 func findEnumRef(t *testing.T, row []ir.Expr) *ir.EnumRef {
 	t.Helper()
 	for _, e := range row {

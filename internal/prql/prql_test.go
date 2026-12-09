@@ -8,15 +8,26 @@ func TestFacadeEntryPoints(t *testing.T) {
 		t.Fatalf("ParseStatements: got %d statements, err %v", len(stmts), err)
 	}
 
-	for _, s := range stmts {
-		lowered, err := Lower(s, nil)
-		if err != nil {
-			t.Fatalf("Lower: %v", err)
-		}
-		if _, ok := lowered.(*AdminStmt); !ok {
-			t.Errorf("Lower: got %T, want *AdminStmt", lowered)
-		}
+	if bg, ok := loweredBegin(t, stmts[0]); !ok || bg.ReadOnly {
+		t.Errorf("Lower(begin): got %#v, want *BeginStmt{ReadOnly:false}", bg)
 	}
+	l1, err := Lower(stmts[1], nil)
+	if err != nil {
+		t.Fatalf("Lower(commit): %v", err)
+	}
+	if admin, ok := l1.(*AdminStmt); !ok || admin.Kind != "commit" {
+		t.Errorf("Lower(commit): got %#v, want *AdminStmt{Kind:commit}", l1)
+	}
+}
+
+func loweredBegin(t *testing.T, s ParsedStatement) (*BeginStmt, bool) {
+	t.Helper()
+	l, err := Lower(s, nil)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
+	}
+	b, ok := l.(*BeginStmt)
+	return b, ok
 }
 
 // TestFacadeAliases confirms the re-exported type aliases resolve to the

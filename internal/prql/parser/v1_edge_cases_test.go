@@ -10,7 +10,7 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-func TestV1Round1_CallNameIterativeAndDepth(t *testing.T) {
+func TestV1CallNameIterativeAndDepth(t *testing.T) {
 	// 1. callName must be iterative with O(1) string builder allocations, not O(N^2) recursive concats.
 	var expr ast.Expr = &ast.IdentExpr{Name: "a"}
 	for range 500 {
@@ -36,7 +36,7 @@ func TestV1Round1_CallNameIterativeAndDepth(t *testing.T) {
 	}
 }
 
-func TestV1Round1_StatementEndEnforcement(t *testing.T) {
+func TestV1StatementEndEnforcement(t *testing.T) {
 	badMulti := []string{
 		`begin readonly`,
 		`rollback sp1`,
@@ -85,7 +85,7 @@ func TestV1Round1_StatementEndEnforcement(t *testing.T) {
 	}
 }
 
-func TestV1Round1_MultilineReturning(t *testing.T) {
+func TestV1MultilineReturning(t *testing.T) {
 	queries := []string{
 		"from users\n| filter id == 1\n| update { name = \"x\" }\n| returning { id }",
 		"insert users [ { id = 1 } ]\n| returning { id }",
@@ -116,7 +116,7 @@ func TestV1Round1_MultilineReturning(t *testing.T) {
 	}
 }
 
-func TestV1Round1_MultilineParenPipelines(t *testing.T) {
+func TestV1MultilineParenPipelines(t *testing.T) {
 	for _, expr := range []string{
 		"(from users\n filter a == 1 | take 5)",
 		"(from users\n | filter a == 1 | take 5)",
@@ -137,7 +137,7 @@ func TestV1Round1_MultilineParenPipelines(t *testing.T) {
 	}
 }
 
-func TestV1Round1_PoolCapAfterLargeDump(t *testing.T) {
+func TestV1PoolCapAfterLargeDump(t *testing.T) {
 	// A huge multi-statement script that grows the token slice past MaxQueryBytes/4+14
 	// must not park that oversized slice in tokenBufPool.
 	maxCap := lexer.MaxQueryBytes/4 + 14
@@ -157,7 +157,7 @@ func TestV1Round1_PoolCapAfterLargeDump(t *testing.T) {
 	}
 }
 
-func TestV1Round1_CaseLinearTime(t *testing.T) {
+func TestV1CaseLinearTime(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("case [")
 	for range 40000 {
@@ -180,15 +180,15 @@ func TestV1Round1_CaseLinearTime(t *testing.T) {
 	}
 }
 
-func TestV1Round1_Minors(t *testing.T) {
-	// Minor #1: TokenMinus and TokenEq in multiline paren continuation.
+func TestV1ParserEdgeCases(t *testing.T) {
+	// TokenMinus and TokenEq in multiline paren continuation.
 	for _, expr := range []string{"(a\n - b)", "(a\n == b)"} {
 		if _, err := ParseExpr(expr); err != nil {
 			t.Errorf("ParseExpr(%q) err = %v", expr, err)
 		}
 	}
 
-	// Minor #2: multiline check (...) in column definition.
+	// Multiline check (...) in column definition.
 	stmt, err := ParseDDL("create table t { age = int check (\n age >= 0\n && age <= 150\n) }")
 	if err != nil {
 		t.Fatalf("multiline check err = %v", err)
@@ -197,7 +197,7 @@ func TestV1Round1_Minors(t *testing.T) {
 		t.Fatal("expected parsed Check AST on multiline check")
 	}
 
-	// Minor #3: quoted contextual keywords (`column`, `do`).
+	// Quoted contextual keywords (`column`, `do`).
 	s1, err := ParseDDL("alter table t drop `column`")
 	if err != nil {
 		t.Fatalf("alter drop `column` err = %v", err)
@@ -221,7 +221,7 @@ func TestV1Round1_Minors(t *testing.T) {
 		t.Fatalf("conflict = %#v, want quoted target 'do'", ins.Conflict)
 	}
 
-	// Minor #4: create index on on { id } disambiguation.
+	// `create index on on { id }` disambiguation.
 	idx1, err := ParseDDL("create index on on { id }")
 	if err != nil {
 		t.Fatalf("create index on on err = %v", err)
@@ -244,12 +244,12 @@ func TestV1Round1_Minors(t *testing.T) {
 		t.Fatalf("got Name=%q Table=%q, want Name=on Table=t", ci.Name, ci.Table)
 	}
 
-	// Minor #5: reject duplicate primary_key { ... } in create table.
+	// Reject duplicate `primary_key { ... }` in `create table`.
 	if _, err := ParseDDL("create table t { a = int, b = int, primary_key { a }, primary_key { b } }"); err == nil {
 		t.Error("expected error for duplicate primary_key { ... } clause")
 	}
 
-	// Minor #6: create type depth limit & non-empty enum/type/table bodies.
+	// `create type` depth limit & non-empty enum/type/table bodies.
 	deepType := "create type T = " + strings.Repeat("{ a = ", MaxASTDepth) + "int" + strings.Repeat(" }", MaxASTDepth)
 	if _, err := ParseDDL(deepType); err == nil {
 		t.Error("expected MaxASTDepth error for 128-deep create type")

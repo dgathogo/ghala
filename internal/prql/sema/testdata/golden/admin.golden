@@ -1,6 +1,6 @@
 AdminStmt kind=checkpoint
 
-AdminStmt kind=begin
+BeginStmt read_only=false
 
 AdminStmt kind=commit
 

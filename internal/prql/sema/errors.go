@@ -77,4 +77,11 @@ var (
 	// ErrNotQuery indicates a query script that is not a set of `let` bindings
 	// followed by a single pipeline.
 	ErrNotQuery = errors.New("sema: query may contain only `let` bindings and a final pipeline")
+
+	// ErrColumnLimitExceeded indicates a table, composite type, or index
+	// exceeding the frozen column/key limit.
+	ErrColumnLimitExceeded = errors.New("sema: column limit exceeded")
+
+	// ErrDuplicateName indicates a duplicate column, field, or member name.
+	ErrDuplicateName = errors.New("sema: duplicate name")
 )
