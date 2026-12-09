@@ -104,6 +104,20 @@ func (n *LogicalEmpty) Schema() []prql.Column   { return n.Columns }
 func (n *LogicalEmpty) Children() []LogicalNode { return nil }
 func (*LogicalEmpty) logicalNode()              {}
 
+// LogicalJoin combines Left and Right relations under Side and optional On predicate.
+type LogicalJoin struct {
+	Left      LogicalNode
+	Right     LogicalNode
+	Side      string
+	On        prql.Expr
+	Columns   []prql.Column
+	RightCols []prql.Column
+}
+
+func (n *LogicalJoin) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalJoin) Children() []LogicalNode { return []LogicalNode{n.Left, n.Right} }
+func (*LogicalJoin) logicalNode()              {}
+
 func cloneColumns(cols []prql.Column) []prql.Column {
 	if len(cols) == 0 {
 		return nil

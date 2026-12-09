@@ -60,7 +60,7 @@ func lowerPipeline(
 	}
 
 	for _, t := range p.Transforms {
-		node, err = lowerTransform(node, t, opts)
+		node, err = lowerTransform(node, t, opts, visited, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -107,7 +107,13 @@ func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, 
 	return nil, fmt.Errorf("%w: %w (%s)", ErrNotFound, catalog.ErrNotFound, source)
 }
 
-func lowerTransform(input LogicalNode, tr prql.Transform, opts OptimizeOptions) (LogicalNode, error) {
+func lowerTransform(
+	input LogicalNode,
+	tr prql.Transform,
+	opts OptimizeOptions,
+	visited map[*prql.Pipeline]bool,
+	depth int,
+) (LogicalNode, error) {
 	switch t := tr.(type) {
 	case *prql.Filter:
 		return &LogicalFilter{
@@ -143,7 +149,9 @@ func lowerTransform(input LogicalNode, tr prql.Transform, opts OptimizeOptions) 
 		}, nil
 	case *prql.Take:
 		return lowerTake(input, t, opts.Folder)
-	case *prql.Join, *prql.Aggregate, *prql.Group, *prql.SetOp, *prql.Window, *prql.SearchTransform:
+	case *prql.Join:
+		return lowerJoin(input, t, opts, visited, depth)
+	case *prql.Aggregate, *prql.Group, *prql.SetOp, *prql.Window, *prql.SearchTransform:
 		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
 	default:
 		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)

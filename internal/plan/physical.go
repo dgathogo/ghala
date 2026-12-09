@@ -251,6 +251,107 @@ func (n *PhysicalEmpty) Explain() string {
 	return fmt.Sprintf("Empty(cols=[%s])", joinColNames(n.Columns))
 }
 
+// JoinKeyPair represents one equijoin equality predicate LeftExpr == RightExpr.
+type JoinKeyPair struct {
+	LeftExpr    prql.Expr
+	RightExpr   prql.Expr
+	LeftEnumID  int
+	RightEnumID int
+}
+
+// PhysicalHashJoin executes a WorkMem-bounded vectorized hash join.
+type PhysicalHashJoin struct {
+	Left      PhysicalNode
+	Right     PhysicalNode
+	Side      string
+	EquiKeys  []JoinKeyPair
+	Residual  prql.Expr
+	BuildLeft bool
+	Columns   []prql.Column
+}
+
+func (n *PhysicalHashJoin) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalHashJoin) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
+func (*PhysicalHashJoin) physicalNode()              {}
+func (n *PhysicalHashJoin) Explain() string {
+	buildSide := "right"
+	if n.BuildLeft {
+		buildSide = "left"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "HashJoin(side=%s, keys=[%s], build=%s", n.Side, formatJoinKeys(n.EquiKeys), buildSide)
+	if n.Residual != nil {
+		fmt.Fprintf(&b, ", residual=%s", formatExprSafe(n.Residual))
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// PhysicalIndexNestedLoopJoin probes Right via PK or IndexDef lookup for each Left row.
+type PhysicalIndexNestedLoopJoin struct {
+	Left        PhysicalNode
+	Right       PhysicalNode
+	Side        string
+	LookupKeys  []prql.Expr
+	ParamOffset int
+	RightIndex  *catalog.IndexDef
+	Residual    prql.Expr
+	Columns     []prql.Column
+}
+
+func (n *PhysicalIndexNestedLoopJoin) Schema() []prql.Column { return n.Columns }
+func (n *PhysicalIndexNestedLoopJoin) Children() []PhysicalNode {
+	return []PhysicalNode{n.Left, n.Right}
+}
+func (*PhysicalIndexNestedLoopJoin) physicalNode() {}
+func (n *PhysicalIndexNestedLoopJoin) Explain() string {
+	idxName := "pk"
+	if n.RightIndex != nil {
+		idxName = n.RightIndex.Name
+	}
+	lkParts := make([]string, len(n.LookupKeys))
+	for i, k := range n.LookupKeys {
+		lkParts[i] = formatExprSafe(k)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "IndexNestedLoopJoin(side=%s, index=%s, lookup=[%s]", n.Side, idxName, strings.Join(lkParts, ", "))
+	if n.Residual != nil {
+		fmt.Fprintf(&b, ", residual=%s", formatExprSafe(n.Residual))
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+// PhysicalNestedLoopJoin executes a WorkMem-bounded nested loop join.
+type PhysicalNestedLoopJoin struct {
+	Left     PhysicalNode
+	Right    PhysicalNode
+	Side     string
+	Residual prql.Expr
+	Columns  []prql.Column
+}
+
+func (n *PhysicalNestedLoopJoin) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalNestedLoopJoin) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
+func (*PhysicalNestedLoopJoin) physicalNode()              {}
+func (n *PhysicalNestedLoopJoin) Explain() string {
+	if n.Residual == nil {
+		return fmt.Sprintf("NestedLoopJoin(side=%s)", n.Side)
+	}
+	return fmt.Sprintf("NestedLoopJoin(side=%s, cond=%s)", n.Side, formatExprSafe(n.Residual))
+}
+
+func formatJoinKeys(keys []JoinKeyPair) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = formatExprSafe(k.LeftExpr) + " == " + formatExprSafe(k.RightExpr)
+	}
+	return strings.Join(parts, ", ")
+}
+
 func writeExplainTree(b *strings.Builder, node PhysicalNode, depth int) {
 	for range depth {
 		b.WriteString("  ")

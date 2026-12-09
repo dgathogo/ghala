@@ -19,7 +19,8 @@ func optimizeLogical(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		return nil, err
 	}
 	pushed := pushDownOperators(folded)
-	return propagateEmpty(pushed), nil
+	propagated := propagateEmpty(pushed)
+	return reorderInnerJoins(propagated), nil
 }
 
 func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error) {
@@ -134,6 +135,8 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		cp := *n
 		cp.Input = in
 		return &cp, nil
+	case *LogicalJoin:
+		return foldJoin(n, opts)
 	default:
 		return node, nil
 	}
@@ -172,6 +175,10 @@ func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
 		if n.Table != nil && colIdx >= 0 && colIdx < len(n.Table.Columns) {
 			return n.Table.Columns[colIdx].Nullable, true
 		}
+	case *LogicalValues:
+		if colIdx >= 0 && colIdx < len(n.Columns) {
+			return valuesColNullability(n.Rows, colIdx)
+		}
 	case *LogicalProject:
 		if colIdx >= 0 && colIdx < len(n.Exprs) {
 			if ref, ok := n.Exprs[colIdx].(*prql.ColumnRef); ok && len(ref.Path) == 0 {
@@ -184,6 +191,8 @@ func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
 		return columnNullability(n.Input, colIdx)
 	case *LogicalLimit:
 		return columnNullability(n.Input, colIdx)
+	case *LogicalJoin:
+		return joinColNullability(n, colIdx)
 	}
 	return true, false
 }
@@ -209,6 +218,8 @@ func pushDownOperators(node LogicalNode) LogicalNode {
 	case *LogicalLimit:
 		in := pushDownOperators(n.Input)
 		return pushLimitDown(n, in)
+	case *LogicalJoin:
+		return pushFilterIntoJoin(nil, n)
 	default:
 		return n
 	}
@@ -252,6 +263,8 @@ func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
 			Input:     &proj,
 			Predicate: joinConjuncts(stay),
 		}
+	case *LogicalJoin:
+		return pushFilterIntoJoin(splitConjuncts(pred), in)
 	default:
 		return &LogicalFilter{
 			Input:     input,
@@ -356,6 +369,8 @@ func propagateEmpty(node LogicalNode) LogicalNode {
 		cp := *n
 		cp.Input = in
 		return &cp
+	case *LogicalJoin:
+		return propagateEmptyJoin(n)
 	default:
 		return n
 	}
@@ -441,6 +456,8 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 		}, nil
 	case *LogicalLimit:
 		return planLimitNode(n, opts)
+	case *LogicalJoin:
+		return planJoinNode(n, opts)
 	default:
 		return nil, fmt.Errorf("%w: unexpected logical node %T", ErrInvalidPlan, node)
 	}
@@ -1555,6 +1572,13 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 			return newIn, outMap
 		}
 		return proj, outMap
+
+	case *PhysicalHashJoin:
+		return pruneHashJoin(n, needed)
+	case *PhysicalIndexNestedLoopJoin:
+		return pruneIndexNestedLoopJoin(n, needed)
+	case *PhysicalNestedLoopJoin:
+		return pruneNestedLoopJoin(n, needed)
 
 	default:
 		return node, identityMap(len(node.Schema()))
