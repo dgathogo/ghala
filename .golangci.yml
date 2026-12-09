@@ -152,6 +152,15 @@ linters:
             - ghala.dev/internal/page
             - ghala.dev/internal/pager
             - ghala.dev/internal/jsonb
+        btree-layering:
+          list-mode: strict
+          files:
+            - "**/internal/btree/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/record
         json-v2-only:
           list-mode: lax
           files:

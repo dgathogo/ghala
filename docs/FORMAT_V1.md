@@ -210,3 +210,49 @@ Every out-of-line TOAST or overflow chain page (`Kind = 5`, `Flags = 0`, `Reserv
 | `8..11` | `24..27` | 4 B | `ChainSeq` | `uint32` LE: `0`-based chunk sequence number (`0 .. ChunkCount - 1`) |
 | `12..15` | `28..31` | 4 B | `Reserved2` | `uint32` LE: `0` on write; non-zero rejected on read |
 | — | `32..32+ChunkBytes-1` | `ChunkBytes` | `Payload` | Raw slice of the TOASTed value; unused tail bytes in `[32+ChunkBytes .. UsableSize)` are zeroed on write |
+
+### 7.7 Clustered Table B+Tree Page Layouts (`KindTableLeaf = 1`, `KindTableInterior = 2`)
+
+Both table B+Tree page kinds (`Flags = 0`, `Reserved = 0`) share a uniform slotted-page layout inside `Payload` (`[32 .. UsableSize-1]`, length `PayloadLen = UsableSize - 32`, `7,904 .. 8,160` bytes): a little-endian `uint16` `SlotDirectory` growing upward from payload offset `0` (`2 * CellCount` bytes) and packed variable- or fixed-size cells growing downward from `PayloadLen` starting at `CellContentStart`. Tree depth is bounded by `MaxTreeDepth = 32`.
+
+#### A. Table Leaf Page (`KindTableLeaf = 1`)
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..1` | `16..17` | 2 B | `CellCount` | `uint16` LE: number of live slots (`2*CellCount <= CellContentStart`) |
+| `2..3` | `18..19` | 2 B | `CellContentStart` | `uint16` LE: payload-relative start of cell area (`<= PayloadLen`) |
+| `4..5` | `20..21` | 2 B | `FragmentedFree` | `uint16` LE: reclaimed gap bytes inside `[CellContentStart .. PayloadLen)` |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `PrevLeaf` | `uint32` LE `PageID`: `0` on leftmost leaf, else `1 <= id < TotalPages` |
+| `12..15` | `28..31` | 4 B | `NextLeaf` | `uint32` LE `PageID`: `0` on rightmost leaf, else `1 <= id < TotalPages` |
+
+Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to a leaf cell in strictly ascending `Key` order:
+
+| Cell Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..7` | 8 B | `Key` | `int64` clustered row key stored as `uint64` LE |
+| `8` | 1 B | `CellFlags` | `0 = InlineRow`, `1 = OverflowToastPointer`; values `> 1` rejected |
+| `9..10` | 2 B | `PayloadLen` | `uint16` LE: `0 <= PayloadLen <= 1900` (`MaxInlineCellSize`) when `CellFlags = 0`; `20` (`ToastPointerSize`) when `CellFlags = 1` |
+| `11..11+PayloadLen-1` | `PayloadLen` B | `CellPayload` | Raw inline row bytes (`CellFlags = 0`) or 20-byte `ToastPointer` (`CellFlags = 1`) |
+
+At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), up to `4` maximum-size inline cells (`4 × (11 + 1900 + 2) = 7,652 <= 7,904`) fit on one leaf page. Rows exceeding `1,900` B fall back automatically to whole-row out-of-line `KindOverflow` chains referenced by the 20-byte `ToastPointer`.
+
+#### B. Table Interior Page (`KindTableInterior = 2`)
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..1` | `16..17` | 2 B | `CellCount` | `uint16` LE: number of separator cells (`CellCount + 1` total children) |
+| `2..3` | `18..19` | 2 B | `CellContentStart` | `uint16` LE: payload-relative start of cell area (`<= PayloadLen`) |
+| `4..5` | `20..21` | 2 B | `FragmentedFree` | `uint16` LE: reclaimed gap bytes inside `[CellContentStart .. PayloadLen)` |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `RightChild` | `uint32` LE `PageID`: `1 <= id < TotalPages` (subtree for keys `>= SeparatorKey[CellCount-1]`) |
+| `12..15` | `28..31` | 4 B | `Reserved2` | `uint32` LE: `0` on write; non-zero rejected on read |
+
+Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to a fixed `12`-byte interior cell in strictly ascending `SeparatorKey` order:
+
+| Cell Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `LeftChild` | `uint32` LE `PageID`: `1 <= id < TotalPages` (subtree for keys `< SeparatorKey`) |
+| `4..11` | 8 B | `SeparatorKey` | `int64` separator key stored as `uint64` LE |
+
+At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a `TableInterior` page holds up to `564` separator cells (`565` child pointers, far exceeding the minimum fanout of `4`).
