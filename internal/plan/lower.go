@@ -30,6 +30,10 @@ func lowerPipeline(
 	visited[p] = true
 	defer delete(visited, p)
 
+	if opts.IncludeRowKey && pipelineBlocksRowKey(p) {
+		opts.IncludeRowKey = false
+	}
+
 	var node LogicalNode
 	var err error
 
@@ -68,6 +72,32 @@ func lowerPipeline(
 	return node, nil
 }
 
+const rowKeyColName = "__ghala_row_key"
+
+func baseOpts(opts OptimizeOptions) OptimizeOptions {
+	opts.IncludeRowKey = false
+	return opts
+}
+
+func pipelineBlocksRowKey(p *prql.Pipeline) bool {
+	for cur := p; cur != nil; cur = cur.Subquery {
+		if cur.Relation != nil {
+			return true
+		}
+		for _, tr := range cur.Transforms {
+			switch t := tr.(type) {
+			case *prql.Join, *prql.SetOp, *prql.Aggregate:
+				return true
+			case *prql.Group:
+				if _, isWin := t.Body.(*prql.Window); !isWin {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, error) {
 	if vt, ok := catalog.LookupVirtualTable(source); ok {
 		cols := cloneColumns(vt.Columns)
@@ -94,10 +124,19 @@ func lowerNamedSource(source, alias string, opts OptimizeOptions) (LogicalNode, 
 		for i := range projCols {
 			projCols[i] = uint16(i)
 		}
+		cloned := cloneColumns(cols)
+		if opts.IncludeRowKey {
+			cloned = append(cloned, prql.Column{
+				Name:     rowKeyColName,
+				Segments: []string{rowKeyColName},
+				Type:     prql.TypeInt,
+			})
+			projCols = append(projCols, RowKeyColumn)
+		}
 		return &LogicalScan{
 			Table:         tbl,
 			Alias:         alias,
-			Columns:       cloneColumns(cols),
+			Columns:       cloned,
 			ProjectedCols: projCols,
 		}, nil
 	}
@@ -130,6 +169,8 @@ func lowerTransform(
 		}
 		inCols := input.Schema()
 		outCols := make([]prql.Column, len(t.Fields))
+		exprs := slices.Clone(t.Fields)
+		names := slices.Clone(t.Names)
 		for i, f := range t.Fields {
 			var segs []string
 			if i < len(t.Segments) {
@@ -141,14 +182,26 @@ func lowerTransform(
 			}
 			outCols[i] = columnForExpr(f, name, segs, inCols)
 		}
+		if opts.IncludeRowKey && len(inCols) > 0 && inCols[len(inCols)-1].Name == rowKeyColName {
+			rkIdx := len(inCols) - 1
+			rkCol := cloneColumn(inCols[rkIdx])
+			outCols = append(outCols, rkCol)
+			exprs = append(exprs, &prql.ColumnRef{
+				Index:    rkIdx,
+				Name:     rowKeyColName,
+				Segments: []string{rowKeyColName},
+				Type:     prql.TypeInt,
+			})
+			names = append(names, rowKeyColName)
+		}
 		return &LogicalProject{
 			Input:   input,
 			Columns: outCols,
-			Exprs:   slices.Clone(t.Fields),
-			Names:   slices.Clone(t.Names),
+			Exprs:   exprs,
+			Names:   names,
 		}, nil
 	case *prql.Derive:
-		return lowerDerive(input, t)
+		return lowerDerive(input, t, opts.IncludeRowKey)
 	case *prql.Sort:
 		return &LogicalSort{
 			Input:   input,
@@ -157,7 +210,7 @@ func lowerTransform(
 	case *prql.Take:
 		return lowerTake(input, t, opts.Folder)
 	case *prql.Join:
-		return lowerJoin(input, t, opts, visited, depth)
+		return lowerJoin(input, t, baseOpts(opts), visited, depth)
 	case *prql.Aggregate:
 		return lowerAggregate(input, nil, t, false)
 	case *prql.Group:
@@ -165,14 +218,14 @@ func lowerTransform(
 		case *prql.Aggregate:
 			return lowerAggregate(input, t.Keys, body, true)
 		case *prql.Window:
-			return lowerWindow(input, t.Keys, body)
+			return lowerWindow(input, t.Keys, body, opts.IncludeRowKey)
 		default:
 			return nil, fmt.Errorf("%w: group body %T is not supported", ErrUnsupported, t.Body)
 		}
 	case *prql.Window:
-		return lowerWindow(input, nil, t)
+		return lowerWindow(input, nil, t, opts.IncludeRowKey)
 	case *prql.SetOp:
-		return lowerSetOp(input, t, opts, visited, depth)
+		return lowerSetOp(input, t, baseOpts(opts), visited, depth)
 	case *prql.SearchTransform:
 		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
 	default:
@@ -180,10 +233,11 @@ func lowerTransform(
 	}
 }
 
-func lowerDerive(input LogicalNode, d *prql.Derive) (LogicalNode, error) {
+func lowerDerive(input LogicalNode, d *prql.Derive, includeRowKey bool) (LogicalNode, error) {
 	curNode := input
 	curCols := cloneColumns(curNode.Schema())
 	exprs, names, dirty := initProjectBatch(curCols)
+	hasRK := includeRowKey && len(curCols) > 0 && curCols[len(curCols)-1].Name == rowKeyColName
 
 	for _, a := range d.Assignments {
 		if exprUsesDirtyOrRowRef(a.Value, dirty) {
@@ -202,12 +256,22 @@ func lowerDerive(input LogicalNode, d *prql.Derive) (LogicalNode, error) {
 			segs = []string{a.Name}
 		}
 		col := columnForExpr(a.Value, a.Name, segs, curCols)
-		idx := findColumnBySegments(curCols, segs)
+		searchCols := curCols
+		if hasRK {
+			searchCols = curCols[:len(curCols)-1]
+		}
+		idx := findColumnBySegments(searchCols, segs)
 		if idx >= 0 {
 			exprs[idx] = a.Value
 			curCols[idx] = col
 			names[idx] = col.Name
 			dirty[idx] = true
+		} else if hasRK {
+			pos := len(curCols) - 1
+			exprs = slices.Insert(exprs, pos, a.Value)
+			curCols = slices.Insert(curCols, pos, col)
+			names = slices.Insert(names, pos, col.Name)
+			dirty = slices.Insert(dirty, pos, true)
 		} else {
 			exprs = append(exprs, a.Value)
 			curCols = append(curCols, col)

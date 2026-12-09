@@ -203,15 +203,28 @@ func (c *countingPageReader) Superblock() page.SuperblockMeta {
 	return c.inner.Superblock()
 }
 
-func projectedColsToInts(cols []uint16, totalCols int) ([]int, error) {
-	out := make([]int, len(cols))
+func splitProjectedCols(cols []uint16, totalCols int) (allInts, recInts []int, rowKeyPos int, err error) {
+	allInts = make([]int, len(cols))
+	recInts = make([]int, 0, len(cols))
+	rowKeyPos = -1
 	for i, c := range cols {
-		if int(c) >= totalCols {
-			return nil, fmt.Errorf("%w: projected column %d out of range [0..%d)", ErrInvalidArgument, c, totalCols)
+		if c == plan.RowKeyColumn {
+			allInts[i] = -1
+			rowKeyPos = i
+			continue
 		}
-		out[i] = int(c)
+		if int(c) >= totalCols {
+			return nil, nil, -1, fmt.Errorf(
+				"%w: projected column %d out of range [0..%d)",
+				ErrInvalidArgument,
+				c,
+				totalCols,
+			)
+		}
+		allInts[i] = int(c)
+		recInts = append(recInts, int(c))
 	}
-	return out, nil
+	return allInts, recInts, rowKeyPos, nil
 }
 
 func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []uint16) []ColumnType {
@@ -220,6 +233,10 @@ func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []
 		return out
 	}
 	for i, ord := range proj {
+		if ord == plan.RowKeyColumn {
+			out[i].Nullable = false
+			continue
+		}
 		if int(ord) < len(tbl.Columns) {
 			out[i].Nullable = tbl.Columns[ord].Nullable
 		}
@@ -230,26 +247,37 @@ func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []
 func decodeProjectedRowIntoChunk(
 	ctx context.Context,
 	r pager.PageReader,
+	rowKey int64,
 	rowBytes []byte,
 	recSchema *record.Schema,
-	colIdxs []int,
+	recColIdxs []int,
+	rowKeyPos int,
 	maxValBytes uint32,
 	valBuf []record.Value,
 	dst *Chunk,
 ) ([]record.Value, error) {
-	vals, err := record.ProjectColumns(rowBytes, recSchema, colIdxs, valBuf[:0])
-	if err != nil {
-		return valBuf, err
-	}
-	for i, colIdx := range colIdxs {
-		if !vals[i].IsToast() {
-			continue
-		}
-		resolved, err := record.DetoastValue(ctx, r, recSchema.Column(colIdx), vals[i], maxValBytes)
+	var vals []record.Value
+	if len(recColIdxs) > 0 {
+		var err error
+		vals, err = record.ProjectColumns(rowBytes, recSchema, recColIdxs, valBuf[:0])
 		if err != nil {
-			return vals, err
+			return valBuf, err
 		}
-		vals[i] = resolved
+		for i, colIdx := range recColIdxs {
+			if !vals[i].IsToast() {
+				continue
+			}
+			resolved, err := record.DetoastValue(ctx, r, recSchema.Column(colIdx), vals[i], maxValBytes)
+			if err != nil {
+				return vals, err
+			}
+			vals[i] = resolved
+		}
+	} else {
+		vals = valBuf[:0]
+	}
+	if rowKeyPos >= 0 {
+		vals = slices.Insert(vals, rowKeyPos, record.IntValue(rowKey))
 	}
 	if err := dst.AppendRow(vals); err != nil {
 		return vals, err
@@ -696,15 +724,17 @@ func (o *virtualScanOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledTableScan struct {
-	table      *catalog.TableDef
-	recSchema  *record.Schema
-	projInts   []int
-	outSchema  []ColumnType
-	prqlCols   []prql.Column
-	hasRange   bool
-	pkRange    compiledColRange
-	reverse    bool
-	explainStr string
+	table       *catalog.TableDef
+	recSchema   *record.Schema
+	projInts    []int
+	recProjInts []int
+	rowKeyPos   int
+	outSchema   []ColumnType
+	prqlCols    []prql.Column
+	hasRange    bool
+	pkRange     compiledColRange
+	reverse     bool
+	explainStr  string
 }
 
 func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error) {
@@ -712,18 +742,20 @@ func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error)
 		return nil, fmt.Errorf("%w: TableScan missing table or record schema", ErrInvalidArgument)
 	}
 	recSchema := n.Table.RecordSchema()
-	projInts, err := projectedColsToInts(n.ProjectedCols, recSchema.NumColumns())
+	projInts, recProjInts, rowKeyPos, err := splitProjectedCols(n.ProjectedCols, recSchema.NumColumns())
 	if err != nil {
 		return nil, err
 	}
 	c := &compiledTableScan{
-		table:      n.Table,
-		recSchema:  recSchema,
-		projInts:   projInts,
-		outSchema:  tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
-		prqlCols:   clonePRQLCols(n.Columns),
-		reverse:    n.Reverse,
-		explainStr: n.Explain(),
+		table:       n.Table,
+		recSchema:   recSchema,
+		projInts:    projInts,
+		recProjInts: recProjInts,
+		rowKeyPos:   rowKeyPos,
+		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:    clonePRQLCols(n.Columns),
+		reverse:     n.Reverse,
+		explainStr:  n.Explain(),
 	}
 	if n.RowKeyRange != nil {
 		cr, err := compileColumnRange(*n.RowKeyRange)
@@ -978,8 +1010,8 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 			}
 			prevBytes := o.outChunk.EstimatedBytes()
 			vb, err := decodeProjectedRowIntoChunk(
-				ctx, &o.reader, rowBytes, o.tmpl.recSchema, o.tmpl.projInts,
-				o.env.maxValueBytes, o.valBuf, o.outChunk,
+				ctx, &o.reader, o.bounds.lower, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
 			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
@@ -1019,8 +1051,8 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		prevBytes := o.outChunk.EstimatedBytes()
 		vb, err := decodeProjectedRowIntoChunk(
-			ctx, &o.reader, rowBytes, o.tmpl.recSchema, o.tmpl.projInts,
-			o.env.maxValueBytes, o.valBuf, o.outChunk,
+			ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
 		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
@@ -1087,17 +1119,19 @@ func (o *tableScanOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledIndexScan struct {
-	table      *catalog.TableDef
-	index      *catalog.IndexDef
-	recSchema  *record.Schema
-	keySpecs   []record.KeyColumnSpec
-	keyColIdxs []int
-	projInts   []int
-	outSchema  []ColumnType
-	prqlCols   []prql.Column
-	keyBounds  []compiledColRange
-	reverse    bool
-	explainStr string
+	table       *catalog.TableDef
+	index       *catalog.IndexDef
+	recSchema   *record.Schema
+	keySpecs    []record.KeyColumnSpec
+	keyColIdxs  []int
+	projInts    []int
+	recProjInts []int
+	rowKeyPos   int
+	outSchema   []ColumnType
+	prqlCols    []prql.Column
+	keyBounds   []compiledColRange
+	reverse     bool
+	explainStr  string
 }
 
 func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error) {
@@ -1105,7 +1139,7 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		return nil, fmt.Errorf("%w: IndexScan missing table or index", ErrInvalidArgument)
 	}
 	recSchema := n.Table.RecordSchema()
-	projInts, err := projectedColsToInts(n.ProjectedCols, recSchema.NumColumns())
+	projInts, recProjInts, rowKeyPos, err := splitProjectedCols(n.ProjectedCols, recSchema.NumColumns())
 	if err != nil {
 		return nil, err
 	}
@@ -1141,17 +1175,19 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		bounds[i] = cb
 	}
 	return &compiledIndexScan{
-		table:      n.Table,
-		index:      n.Index,
-		recSchema:  recSchema,
-		keySpecs:   specs,
-		keyColIdxs: keyColIdxs,
-		projInts:   projInts,
-		outSchema:  tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
-		prqlCols:   clonePRQLCols(n.Columns),
-		keyBounds:  bounds,
-		reverse:    n.Reverse,
-		explainStr: n.Explain(),
+		table:       n.Table,
+		index:       n.Index,
+		recSchema:   recSchema,
+		keySpecs:    specs,
+		keyColIdxs:  keyColIdxs,
+		projInts:    projInts,
+		recProjInts: recProjInts,
+		rowKeyPos:   rowKeyPos,
+		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:    clonePRQLCols(n.Columns),
+		keyBounds:   bounds,
+		reverse:     n.Reverse,
+		explainStr:  n.Explain(),
 	}, nil
 }
 
@@ -1792,8 +1828,8 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		prevBytes := o.outChunk.EstimatedBytes()
 		vb, err := decodeProjectedRowIntoChunk(
-			ctx, &o.reader, rowBytes, o.tmpl.recSchema, o.tmpl.projInts,
-			o.env.maxValueBytes, o.valBuf, o.outChunk,
+			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
 		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
@@ -1834,8 +1870,8 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			}
 			prevBytes := o.outChunk.EstimatedBytes()
 			vb, err := decodeProjectedRowIntoChunk(
-				ctx, &o.reader, rowBytes, o.tmpl.recSchema, o.tmpl.projInts,
-				o.env.maxValueBytes, o.valBuf, o.outChunk,
+				ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
 			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {

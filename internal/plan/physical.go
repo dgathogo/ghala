@@ -2,12 +2,16 @@ package plan
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 )
+
+// RowKeyColumn is the synthetic ProjectedCols sentinel requesting the clustered int64 RowKey.
+const RowKeyColumn uint16 = math.MaxUint16
 
 // ConstantFolder evaluates pure deterministic scalar expressions at plan time.
 type ConstantFolder interface {
@@ -16,8 +20,9 @@ type ConstantFolder interface {
 
 // OptimizeOptions configures query planning and constant folding.
 type OptimizeOptions struct {
-	Catalog *catalog.Catalog
-	Folder  ConstantFolder
+	Catalog       *catalog.Catalog
+	Folder        ConstantFolder
+	IncludeRowKey bool
 }
 
 // PhysicalPlan is the optimized executable physical plan and output metadata.

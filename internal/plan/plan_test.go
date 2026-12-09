@@ -1288,3 +1288,142 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestOptimizeIncludeRowKeyEdgeCases(t *testing.T) {
+	b := catalog.NewBuilder(1, page.ID(1))
+	for _, tbl := range []catalog.TableDef{
+		{
+			Name:        "lhs",
+			RootPageID:  page.ID(10),
+			ClusteredPK: true,
+			PKColumns:   []string{"id"},
+			Columns: []catalog.ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "k", Type: prql.TypeInt, Nullable: false},
+				{Name: "val", Type: prql.TypeInt, Nullable: false},
+			},
+		},
+		{
+			Name:        "rhs",
+			RootPageID:  page.ID(20),
+			ClusteredPK: true,
+			PKColumns:   []string{"id"},
+			Columns: []catalog.ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "k", Type: prql.TypeInt, Nullable: false},
+				{Name: "label", Type: prql.TypeText, Nullable: false},
+			},
+		},
+		{
+			Name:        "custom_rk",
+			RootPageID:  page.ID(30),
+			ClusteredPK: true,
+			PKColumns:   []string{"id"},
+			Columns: []catalog.ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "v", Type: prql.TypeInt, Nullable: false},
+				{Name: "__ghala_row_key", Type: prql.TypeInt, Nullable: false},
+			},
+		},
+	} {
+		if err := b.AddTable(tbl); err != nil {
+			t.Fatalf("AddTable(%s): %v", tbl.Name, err)
+		}
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	t.Run("join_ignores_include_row_key", func(t *testing.T) {
+		p := compilePipeline(t, cat, `from lhs | join rhs (lhs.k == rhs.k) | select { lhs.id, rhs.label }`)
+		physNoRK, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery(noRK): %v", err)
+		}
+		physWithRK, err := plan.OptimizeQuery(
+			p,
+			plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}, IncludeRowKey: true},
+		)
+		if err != nil {
+			t.Fatalf("OptimizeQuery(withRK): %v", err)
+		}
+		if len(physWithRK.Schema) != len(physNoRK.Schema) {
+			t.Fatalf(
+				"join schema len = %d, want %d (explain:\n%s)",
+				len(physWithRK.Schema),
+				len(physNoRK.Schema),
+				physWithRK.Explain(),
+			)
+		}
+		if physWithRK.Explain() != physNoRK.Explain() {
+			t.Fatalf(
+				"join plan differed with IncludeRowKey:\ngot:\n%s\nwant:\n%s",
+				physWithRK.Explain(),
+				physNoRK.Explain(),
+			)
+		}
+	})
+
+	t.Run("setop_ignores_include_row_key", func(t *testing.T) {
+		p := compilePipeline(t, cat, `from lhs | select { id, val } | append (from rhs | select { id, val = k })`)
+		physNoRK, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery(noRK): %v", err)
+		}
+		physWithRK, err := plan.OptimizeQuery(
+			p,
+			plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}, IncludeRowKey: true},
+		)
+		if err != nil {
+			t.Fatalf("OptimizeQuery(withRK): %v", err)
+		}
+		if len(physWithRK.Schema) != len(physNoRK.Schema) || physWithRK.Explain() != physNoRK.Explain() {
+			t.Fatalf(
+				"setop plan differed with IncludeRowKey:\ngot:\n%s\nwant:\n%s",
+				physWithRK.Explain(),
+				physNoRK.Explain(),
+			)
+		}
+	})
+
+	t.Run("user_col_named_row_key_preserved_in_derive", func(t *testing.T) {
+		p := compilePipeline(
+			t,
+			cat,
+			`from custom_rk | derive { x = 1 } | derive { y = __ghala_row_key + 10 }`,
+		)
+		phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery: %v", err)
+		}
+		if len(phys.Schema) != 5 {
+			t.Fatalf("schema len = %d, want 5 (%v)", len(phys.Schema), phys.Schema)
+		}
+		proj, ok := phys.Root.(*plan.PhysicalProject)
+		if !ok {
+			t.Fatalf("expected *PhysicalProject root, got %T", phys.Root)
+		}
+		if len(proj.Names) != 5 || proj.Names[2] != "__ghala_row_key" {
+			t.Fatalf("proj.Names = %v, want __ghala_row_key at index 2", proj.Names)
+		}
+	})
+
+	t.Run("window_preserves_trailing_row_key", func(t *testing.T) {
+		p := compilePipeline(
+			t,
+			cat,
+			`from lhs | group { k } (sort { id } | derive { rn = row_number })`,
+		)
+		phys, err := plan.OptimizeQuery(
+			p,
+			plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}, IncludeRowKey: true},
+		)
+		if err != nil {
+			t.Fatalf("OptimizeQuery(window): %v", err)
+		}
+		if len(phys.Schema) < 2 || phys.Schema[len(phys.Schema)-1].Name != "__ghala_row_key" {
+			t.Fatalf("expected trailing __ghala_row_key in window schema, got %v", phys.Schema)
+		}
+	})
+}

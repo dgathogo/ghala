@@ -144,7 +144,12 @@ func findWindowOutputBySegments(outputs []WindowOutput, segs []string) int {
 	return findColumnBySegments(cols, segs)
 }
 
-func lowerWindow(input LogicalNode, keys []prql.Assignment, win *prql.Window) (*LogicalWindow, error) {
+func lowerWindow(
+	input LogicalNode,
+	keys []prql.Assignment,
+	win *prql.Window,
+	includeRowKey bool,
+) (*LogicalWindow, error) {
 	if win == nil || len(win.Assignments) == 0 {
 		return nil, fmt.Errorf("%w: window requires at least one assignment", ErrInvalidPlan)
 	}
@@ -153,6 +158,7 @@ func lowerWindow(input LogicalNode, keys []prql.Assignment, win *prql.Window) (*
 	}
 
 	inSchema := input.Schema()
+	hasRK := includeRowKey && len(inSchema) > 0 && inSchema[len(inSchema)-1].Name == rowKeyColName
 	keyAssigns := make([]prql.Assignment, len(keys))
 	for i, k := range keys {
 		if k.Value == nil {
@@ -252,8 +258,14 @@ func lowerWindow(input LogicalNode, keys []prql.Assignment, win *prql.Window) (*
 		}
 
 	placeOutput:
-		if idx := findWindowOutputBySegments(outputs, segs); idx >= 0 {
+		searchEnd := len(outputs)
+		if hasRK && searchEnd > 0 {
+			searchEnd--
+		}
+		if idx := findWindowOutputBySegments(outputs[:searchEnd], segs); idx >= 0 {
 			outputs[idx] = outEntry
+		} else if hasRK && len(outputs) > 0 {
+			outputs = slices.Insert(outputs, len(outputs)-1, outEntry)
 		} else {
 			outputs = append(outputs, outEntry)
 		}
