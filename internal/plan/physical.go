@@ -378,6 +378,106 @@ func (n *PhysicalHashAggregate) Explain() string {
 	)
 }
 
+// PhysicalWindow executes WorkMem-bounded partitioned/framed window computations over Input.
+type PhysicalWindow struct {
+	Input         PhysicalNode
+	PartitionKeys []prql.Assignment
+	OrderBy       []prql.SortField
+	Frame         *prql.WindowFrame
+	Calls         []WindowCall
+	Outputs       []WindowOutput
+	OutputCols    []prql.Column
+}
+
+func (n *PhysicalWindow) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalWindow) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
+func (*PhysicalWindow) physicalNode()              {}
+func (n *PhysicalWindow) Explain() string {
+	var parts []string
+	if len(n.PartitionKeys) > 0 {
+		parts = append(parts, fmt.Sprintf("part=[%s]", formatGroupKeys(n.PartitionKeys)))
+	}
+	if len(n.OrderBy) > 0 {
+		parts = append(parts, fmt.Sprintf("order=[%s]", formatSortFields(n.OrderBy)))
+	}
+	if n.Frame != nil {
+		parts = append(parts, "frame="+formatWindowFrame(n.Frame))
+	}
+	parts = append(parts, fmt.Sprintf("calls=[%s]", formatWindowCalls(n.Calls)))
+	parts = append(parts, fmt.Sprintf("cols=[%s]", joinColNames(n.OutputCols)))
+	return fmt.Sprintf("Window(%s)", strings.Join(parts, ", "))
+}
+
+// PhysicalSetOp executes append (streaming UNION ALL), remove (WorkMem EXCEPT ALL),
+// or intersect (WorkMem INTERSECT ALL) over Left and Right.
+type PhysicalSetOp struct {
+	Kind     string
+	ByName   bool
+	Left     PhysicalNode
+	Right    PhysicalNode
+	LeftMap  []int
+	RightMap []int
+	Columns  []prql.Column
+}
+
+func (n *PhysicalSetOp) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalSetOp) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
+func (*PhysicalSetOp) physicalNode()              {}
+func (n *PhysicalSetOp) Explain() string {
+	name := "SetOp"
+	switch n.Kind {
+	case "append":
+		name = "Append"
+	case "remove":
+		name = "Remove"
+	case "intersect":
+		name = "Intersect"
+	}
+	if n.ByName {
+		return fmt.Sprintf("%s(by=name, cols=[%s])", name, joinColNames(n.Columns))
+	}
+	return fmt.Sprintf("%s(cols=[%s])", name, joinColNames(n.Columns))
+}
+
+func formatWindowFrame(f *prql.WindowFrame) string {
+	if f == nil {
+		return ""
+	}
+	kind := "rows"
+	if f.Kind == prql.FrameRange {
+		kind = "range"
+	}
+	startStr := ""
+	if f.Start != nil {
+		startStr = fmt.Sprintf("%g", *f.Start)
+	}
+	endStr := ""
+	if f.End != nil {
+		endStr = fmt.Sprintf("%g", *f.End)
+	}
+	return fmt.Sprintf("%s:%s..%s", kind, startStr, endStr)
+}
+
+func formatWindowCalls(calls []WindowCall) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	parts := make([]string, len(calls))
+	for i, c := range calls {
+		fn := strings.TrimPrefix(c.Func, "std.")
+		if len(c.Args) == 0 {
+			parts[i] = fn + "()"
+			continue
+		}
+		argParts := make([]string, len(c.Args))
+		for j, a := range c.Args {
+			argParts[j] = formatExprSafe(a.Value)
+		}
+		parts[i] = fmt.Sprintf("%s(%s)", fn, strings.Join(argParts, ", "))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func formatGroupKeys(keys []prql.Assignment) string {
 	if len(keys) == 0 {
 		return ""

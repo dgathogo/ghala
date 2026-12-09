@@ -145,6 +145,59 @@ func (n *LogicalAggregate) Schema() []prql.Column   { return n.OutputCols }
 func (n *LogicalAggregate) Children() []LogicalNode { return []LogicalNode{n.Child} }
 func (*LogicalAggregate) logicalNode()              {}
 
+// WindowCall describes one window function invocation inside LogicalWindow or PhysicalWindow.
+type WindowCall struct {
+	Name     string
+	Segments []string
+	Func     string
+	Args     []prql.CallArg
+	Type     prql.Type
+	TypeName string
+	EnumID   int
+	Fields   []prql.Column
+}
+
+// WindowOutput maps one output column of LogicalWindow / PhysicalWindow to either
+// a pass-through child column (InputCol >= 0), a computed window call (CallIdx >= 0),
+// or a pure scalar expression over the child row (ScalarExpr != nil).
+type WindowOutput struct {
+	Column     prql.Column
+	InputCol   int
+	CallIdx    int
+	ScalarExpr prql.Expr
+}
+
+// LogicalWindow partitions Child by PartitionKeys, orders each partition by OrderBy,
+// and computes window Calls and Outputs under optional Frame.
+type LogicalWindow struct {
+	Child         LogicalNode
+	PartitionKeys []prql.Assignment
+	OrderBy       []prql.SortField
+	Frame         *prql.WindowFrame
+	Calls         []WindowCall
+	Outputs       []WindowOutput
+	OutputCols    []prql.Column
+}
+
+func (n *LogicalWindow) Schema() []prql.Column   { return n.OutputCols }
+func (n *LogicalWindow) Children() []LogicalNode { return []LogicalNode{n.Child} }
+func (*LogicalWindow) logicalNode()              {}
+
+// LogicalSetOp combines Left and Right under Kind ("append", "remove", "intersect").
+type LogicalSetOp struct {
+	Kind     string
+	ByName   bool
+	Left     LogicalNode
+	Right    LogicalNode
+	LeftMap  []int
+	RightMap []int
+	Columns  []prql.Column
+}
+
+func (n *LogicalSetOp) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalSetOp) Children() []LogicalNode { return []LogicalNode{n.Left, n.Right} }
+func (*LogicalSetOp) logicalNode()              {}
+
 func cloneColumns(cols []prql.Column) []prql.Column {
 	if len(cols) == 0 {
 		return nil

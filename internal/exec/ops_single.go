@@ -65,6 +65,10 @@ func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 		return compileSimpleAggregateNode(n)
 	case *plan.PhysicalHashAggregate:
 		return compileHashAggregateNode(n)
+	case *plan.PhysicalWindow:
+		return compileWindowNode(n)
+	case *plan.PhysicalSetOp:
+		return compileSetOpNode(n)
 	default:
 		return nil, fmt.Errorf("%w: unsupported physical operator %T", ErrUnimplemented, node)
 	}

@@ -564,6 +564,21 @@ func estLogicalCard(node LogicalNode) int64 {
 			return 1
 		}
 		return max(estLogicalCard(n.Child)/estCardFilterDivisor, 1)
+	case *LogicalWindow:
+		return estLogicalCard(n.Child)
+	case *LogicalSetOp:
+		l := estLogicalCard(n.Left)
+		r := estLogicalCard(n.Right)
+		switch n.Kind {
+		case "append":
+			return l + r
+		case "remove":
+			return l
+		case "intersect":
+			return min(l, r)
+		default:
+			return l + r
+		}
 	default:
 		return estCardScanDefault
 	}
@@ -712,6 +727,15 @@ func reorderInnerJoins(node LogicalNode) LogicalNode {
 	case *LogicalAggregate:
 		cp := *n
 		cp.Child = reorderInnerJoins(n.Child)
+		return &cp
+	case *LogicalWindow:
+		cp := *n
+		cp.Child = reorderInnerJoins(n.Child)
+		return &cp
+	case *LogicalSetOp:
+		cp := *n
+		cp.Left = reorderInnerJoins(n.Left)
+		cp.Right = reorderInnerJoins(n.Right)
 		return &cp
 	case *LogicalJoin:
 		if n.Side != prql.JoinInner {

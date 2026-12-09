@@ -139,6 +139,10 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		return foldJoin(n, opts)
 	case *LogicalAggregate:
 		return foldAggregate(n, opts)
+	case *LogicalWindow:
+		return foldWindow(n, opts)
+	case *LogicalSetOp:
+		return foldSetOp(n, opts)
 	default:
 		return node, nil
 	}
@@ -195,6 +199,22 @@ func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
 		return columnNullability(n.Input, colIdx)
 	case *LogicalJoin:
 		return joinColNullability(n, colIdx)
+	case *LogicalWindow:
+		if colIdx >= 0 && colIdx < len(n.Outputs) && n.Outputs[colIdx].InputCol >= 0 {
+			return columnNullability(n.Child, n.Outputs[colIdx].InputCol)
+		}
+	case *LogicalSetOp:
+		if colIdx >= 0 && colIdx < len(n.Columns) {
+			lIdx, rIdx := n.LeftMap[colIdx], n.RightMap[colIdx]
+			if lIdx < 0 || rIdx < 0 {
+				return true, true
+			}
+			ln, lk := columnNullability(n.Left, lIdx)
+			rn, rk := columnNullability(n.Right, rIdx)
+			if lk && rk && !ln && !rn {
+				return false, true
+			}
+		}
 	}
 	return true, false
 }
@@ -226,6 +246,18 @@ func pushDownOperators(node LogicalNode) LogicalNode {
 		in := pushDownOperators(n.Child)
 		cp := *n
 		cp.Child = in
+		return &cp
+	case *LogicalWindow:
+		in := pushDownOperators(n.Child)
+		cp := *n
+		cp.Child = in
+		return &cp
+	case *LogicalSetOp:
+		l := pushDownOperators(n.Left)
+		r := pushDownOperators(n.Right)
+		cp := *n
+		cp.Left = l
+		cp.Right = r
 		return &cp
 	default:
 		return n
@@ -276,6 +308,10 @@ func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
 		return pushFilterIntoJoin(splitConjuncts(pred), in)
 	case *LogicalAggregate:
 		return pushFilterIntoAggregate(pred, in)
+	case *LogicalWindow:
+		return pushFilterIntoWindow(pred, in)
+	case *LogicalSetOp:
+		return pushFilterIntoSetOp(pred, in)
 	default:
 		return &LogicalFilter{
 			Input:     input,
@@ -390,6 +426,16 @@ func propagateEmpty(node LogicalNode) LogicalNode {
 		cp := *n
 		cp.Child = in
 		return &cp
+	case *LogicalWindow:
+		in := propagateEmpty(n.Child)
+		if _, ok := in.(*LogicalEmpty); ok {
+			return &LogicalEmpty{Columns: cloneColumns(n.OutputCols)}
+		}
+		cp := *n
+		cp.Child = in
+		return &cp
+	case *LogicalSetOp:
+		return propagateEmptySetOp(n)
 	default:
 		return n
 	}
@@ -479,6 +525,10 @@ func toPhysical(node LogicalNode, opts OptimizeOptions) (PhysicalNode, error) {
 		return planJoinNode(n, opts)
 	case *LogicalAggregate:
 		return planAggregateNode(n, opts)
+	case *LogicalWindow:
+		return planWindowNode(n, opts)
+	case *LogicalSetOp:
+		return planSetOpNode(n, opts)
 	default:
 		return nil, fmt.Errorf("%w: unexpected logical node %T", ErrInvalidPlan, node)
 	}
@@ -1621,6 +1671,10 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 			PostExprs:  newPost,
 			OutputCols: newCols,
 		}, outMap
+	case *PhysicalWindow:
+		return pruneWindowNode(n, needed)
+	case *PhysicalSetOp:
+		return pruneSetOpNode(n, needed)
 
 	default:
 		return node, identityMap(len(node.Schema()))

@@ -161,12 +161,19 @@ func lowerTransform(
 	case *prql.Aggregate:
 		return lowerAggregate(input, nil, t, false)
 	case *prql.Group:
-		aggBody, ok := t.Body.(*prql.Aggregate)
-		if !ok {
+		switch body := t.Body.(type) {
+		case *prql.Aggregate:
+			return lowerAggregate(input, t.Keys, body, true)
+		case *prql.Window:
+			return lowerWindow(input, t.Keys, body)
+		default:
 			return nil, fmt.Errorf("%w: group body %T is not supported", ErrUnsupported, t.Body)
 		}
-		return lowerAggregate(input, t.Keys, aggBody, true)
-	case *prql.SetOp, *prql.Window, *prql.SearchTransform:
+	case *prql.Window:
+		return lowerWindow(input, nil, t)
+	case *prql.SetOp:
+		return lowerSetOp(input, t, opts, visited, depth)
+	case *prql.SearchTransform:
 		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
 	default:
 		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)
