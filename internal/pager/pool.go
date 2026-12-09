@@ -739,6 +739,17 @@ func (p *bufferPool) flushAllDirty(ctx context.Context, txID uint64) error {
 	}
 }
 
+func (p *bufferPool) hasDirtyForTx(txID uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.slots {
+		if p.slots[i].dirtyTxID == txID && p.slots[i].needsWALFlush {
+			return true
+		}
+	}
+	return false
+}
+
 // commitSlots transitions committed dirty frames to clean and detaches stale clean entries.
 // Caller must hold stateMu.Lock().
 func (p *bufferPool) commitSlots(txID uint64, committed map[page.ID]uint64) {

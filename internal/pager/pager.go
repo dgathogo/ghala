@@ -1,0 +1,704 @@
+package pager
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"ghala.dev/internal/page"
+	"ghala.dev/internal/vfs"
+)
+
+// Pager coordinates Format v1 database and WAL I/O, SWMR snapshots, and the Clock buffer pool.
+type Pager struct {
+	fs             vfs.FS
+	dbFile         vfs.File
+	walFile        vfs.File
+	sb             *page.Superblock
+	cipher         *page.Cipher
+	encryptionKey  []byte
+	pool           *bufferPool
+	walIndex       *WALIndex
+	usableSize     int
+	reservedBytes  uint16
+	readOnly       bool
+	durability     DurabilityMode
+	walGen         uint64
+	writeSem       chan struct{}
+	stateMu        sync.RWMutex
+	closed         bool
+	brokenErr      error
+	activeWriteTx  *WriteTx
+	nextTxID       uint64
+	nextLSN        uint64
+	walWriteOffset int64
+
+	activeReaders      atomic.Int64
+	walSizeBytes       atomic.Int64
+	inPlaceSlotReuses  atomic.Uint64
+	walFramesCommitted atomic.Uint64
+}
+
+func validateOpenOptions(dbPath string, opts Options) error {
+	if dbPath == "" {
+		return fmt.Errorf("%w: empty dbPath", vfs.ErrInvalidOptions)
+	}
+	if opts.ReadOnly && opts.NoCreate {
+		return fmt.Errorf("%w: ReadOnly and NoCreate cannot both be set", vfs.ErrInvalidOptions)
+	}
+	if !opts.Durability.Valid() {
+		return fmt.Errorf("%w: invalid durability mode %d", vfs.ErrInvalidOptions, opts.Durability)
+	}
+	if len(opts.EncryptionKey) != 0 && len(opts.EncryptionKey) != 32 {
+		return page.ErrInvalidKey
+	}
+	if len(opts.EncryptionKey) == 0 {
+		if opts.ReservedBytes != 0 {
+			return page.ErrInvalidReserve
+		}
+	} else if opts.ReservedBytes != 0 &&
+		(opts.ReservedBytes < page.MinEncryptedReserve || opts.ReservedBytes > page.MaxEncryptedReserve) {
+		return page.ErrInvalidReserve
+	}
+	return nil
+}
+
+func wrapLockError(dbPath string, err error) error {
+	if errors.Is(err, vfs.ErrLocked) {
+		return fmt.Errorf("pager: cannot acquire advisory lock on %q (held by another process): %w", dbPath, err)
+	}
+	return err
+}
+
+func parentDir(p string) string {
+	if strings.ContainsRune(p, '\\') {
+		return filepath.Dir(p)
+	}
+	return path.Dir(p)
+}
+
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// Open opens or creates a Format v1 database at dbPath according to opts.
+func Open(ctx context.Context, dbPath string, opts Options) (*Pager, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	if err := validateOpenOptions(dbPath, opts); err != nil {
+		return nil, err
+	}
+
+	fsys := opts.FS
+	if fsys == nil {
+		fsys = vfs.NewOSFS()
+	}
+
+	if opts.ReadOnly {
+		return openReadOnly(fsys, dbPath, opts)
+	}
+	return openReadWrite(fsys, dbPath, opts)
+}
+
+func openReadOnly(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
+	dbFile, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: true, Lock: vfs.LockShared})
+	if err != nil {
+		return nil, wrapLockError(dbPath, err)
+	}
+
+	var walFile vfs.File
+	cleanup := func() {
+		if walFile != nil {
+			_ = walFile.Close()
+		}
+		if dbFile != nil {
+			_ = dbFile.Close()
+		}
+	}
+
+	dbSize, err := dbFile.Size()
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if dbSize < page.PageSize {
+		cleanup()
+		return nil, page.ErrCorruptSuperblock
+	}
+
+	var page0Buf page.Buffer
+	if err := readFullAt(dbFile, page0Buf[:], 0); err != nil {
+		cleanup()
+		if errors.Is(err, io.EOF) {
+			return nil, page.ErrCorruptSuperblock
+		}
+		return nil, err
+	}
+
+	sb, cipher, err := page.DecodeSuperblock(&page0Buf, opts.EncryptionKey, true)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if opts.ReservedBytes != 0 && opts.ReservedBytes != sb.ReservedBytesPerPage {
+		cleanup()
+		return nil, page.ErrInvalidReserve
+	}
+	if dbSize < int64(sb.Meta.TotalPages)*page.PageSize {
+		cleanup()
+		return nil, page.ErrCorruptSuperblock
+	}
+
+	walPath := dbPath + "-wal"
+	var walSize int64
+	walFile, err = fsys.Open(walPath, vfs.OpenOptions{ReadOnly: true, Lock: vfs.LockNone})
+	if err != nil {
+		if !errors.Is(err, vfs.ErrNotExist) {
+			cleanup()
+			return nil, err
+		}
+		walFile = nil
+	} else {
+		walSize, err = walFile.Size()
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+	}
+
+	rec, err := recoverWAL(walFile, walSize, sb, cipher, true)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	return newPagerInstance(fsys, dbFile, walFile, sb, cipher, opts, rec, true)
+}
+
+func openReadWrite(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
+	walPath := dbPath + "-wal"
+	var dbFile, walFile vfs.File
+	var createdDB, createdWAL, initializedEmptyDB bool
+
+	cleanup := func() {
+		if initializedEmptyDB && dbFile != nil {
+			_ = dbFile.Truncate(0)
+		}
+		if walFile != nil {
+			_ = walFile.Close()
+			walFile = nil
+		}
+		if dbFile != nil {
+			_ = dbFile.Close()
+			dbFile = nil
+		}
+		if createdWAL {
+			_ = fsys.Remove(walPath)
+		}
+		if createdDB {
+			_ = fsys.Remove(dbPath)
+		}
+	}
+
+	var err error
+	dbFile, createdDB, err = openExclusiveCreate(fsys, dbPath, vfs.LockExclusive, !opts.NoCreate)
+	if err != nil {
+		return nil, wrapLockError(dbPath, err)
+	}
+
+	dbSize, err := dbFile.Size()
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	var sb *page.Superblock
+	var cipher *page.Cipher
+
+	if dbSize == 0 {
+		if opts.NoCreate {
+			cleanup()
+			return nil, page.ErrCorruptSuperblock
+		}
+		sb, cipher, err = page.NewSuperblock(opts.EncryptionKey, opts.ReservedBytes)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		var page0Buf page.Buffer
+		if err := sb.EncodeFull(&page0Buf, cipher); err != nil {
+			cleanup()
+			return nil, err
+		}
+		if !createdDB {
+			initializedEmptyDB = true
+		}
+		if err := writeFullAt(dbFile, page0Buf[:], 0); err != nil {
+			cleanup()
+			return nil, err
+		}
+	} else {
+		if dbSize < page.PageSize {
+			cleanup()
+			return nil, page.ErrCorruptSuperblock
+		}
+		var page0Buf page.Buffer
+		if err := readFullAt(dbFile, page0Buf[:], 0); err != nil {
+			cleanup()
+			if errors.Is(err, io.EOF) {
+				return nil, page.ErrCorruptSuperblock
+			}
+			return nil, err
+		}
+		sb, cipher, err = page.DecodeSuperblock(&page0Buf, opts.EncryptionKey, false)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		if opts.ReservedBytes != 0 && opts.ReservedBytes != sb.ReservedBytesPerPage {
+			cleanup()
+			return nil, page.ErrInvalidReserve
+		}
+		if dbSize < int64(sb.Meta.TotalPages)*page.PageSize {
+			cleanup()
+			return nil, page.ErrCorruptSuperblock
+		}
+	}
+
+	walFile, createdWAL, err = openExclusiveCreate(fsys, walPath, vfs.LockNone, true)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	walSize, err := walFile.Size()
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	rec, err := recoverWAL(walFile, walSize, sb, cipher, false)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	// Unconditional rw Open media durability barrier.
+	if err := dbFile.Sync(vfs.SyncFull); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := walFile.Sync(vfs.SyncFull); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := fsys.SyncDir(parentDir(dbPath)); err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	return newPagerInstance(fsys, dbFile, walFile, sb, cipher, opts, rec, false)
+}
+
+func openExclusiveCreate(fsys vfs.FS, filePath string, lock vfs.LockMode, allowCreate bool) (vfs.File, bool, error) {
+	f, err := fsys.Open(filePath, vfs.OpenOptions{ReadOnly: false, Create: false, Lock: lock})
+	if err == nil {
+		return f, false, nil
+	}
+	if !allowCreate || !errors.Is(err, vfs.ErrNotExist) {
+		return nil, false, err
+	}
+	f, err = fsys.Open(filePath, vfs.OpenOptions{ReadOnly: false, Create: true, Exclusive: true, Lock: lock})
+	if err == nil {
+		return f, true, nil
+	}
+	if errors.Is(err, vfs.ErrExist) {
+		f, err = fsys.Open(filePath, vfs.OpenOptions{ReadOnly: false, Create: false, Lock: lock})
+		return f, false, err
+	}
+	return nil, false, err
+}
+
+// OpenReaderAt opens a read-only Pager backed by r with known size and zero WAL.
+func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeBytes int64) (*Pager, error) {
+	dbFile, err := vfs.NewReaderAtFile(r, size)
+	if err != nil {
+		return nil, err
+	}
+	if len(encryptionKey) != 0 && len(encryptionKey) != 32 {
+		_ = dbFile.Close()
+		return nil, page.ErrInvalidKey
+	}
+	if size < page.PageSize {
+		_ = dbFile.Close()
+		return nil, page.ErrCorruptSuperblock
+	}
+
+	var page0Buf page.Buffer
+	if err := readFullAt(dbFile, page0Buf[:], 0); err != nil {
+		_ = dbFile.Close()
+		if errors.Is(err, io.EOF) {
+			return nil, page.ErrCorruptSuperblock
+		}
+		return nil, err
+	}
+
+	sb, cipher, err := page.DecodeSuperblock(&page0Buf, encryptionKey, true)
+	if err != nil {
+		_ = dbFile.Close()
+		return nil, err
+	}
+	if size < int64(sb.Meta.TotalPages)*page.PageSize {
+		_ = dbFile.Close()
+		return nil, page.ErrCorruptSuperblock
+	}
+
+	opts := Options{
+		ReadOnly:       true,
+		EncryptionKey:  encryptionKey,
+		CacheSizeBytes: cacheSizeBytes,
+	}
+	rec := emptyRecoveredWAL(sb, cipher, 0)
+	p, err := newPagerInstance(nil, dbFile, nil, sb, cipher, opts, rec, true)
+	if err != nil {
+		_ = dbFile.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func newPagerInstance(
+	fsys vfs.FS,
+	dbFile vfs.File,
+	walFile vfs.File,
+	sb *page.Superblock,
+	cipher *page.Cipher,
+	opts Options,
+	rec recoveredWAL,
+	readOnly bool,
+) (*Pager, error) {
+	p := &Pager{
+		fs:             fsys,
+		dbFile:         dbFile,
+		walFile:        walFile,
+		sb:             sb,
+		cipher:         cipher,
+		encryptionKey:  bytes.Clone(opts.EncryptionKey),
+		walIndex:       rec.walIndex,
+		usableSize:     sb.UsableSize(),
+		reservedBytes:  sb.ReservedBytesPerPage,
+		readOnly:       readOnly,
+		durability:     opts.Durability,
+		walGen:         sb.Meta.WALGeneration,
+		writeSem:       make(chan struct{}, 1),
+		nextTxID:       rec.nextTxID,
+		nextLSN:        rec.nextLSN,
+		walWriteOffset: rec.walWriteOffset,
+	}
+	p.walSizeBytes.Store(rec.walSizeBytes)
+
+	pool, err := newBufferPool(
+		opts.CacheSizeBytes,
+		p.usableSize,
+		p.loadPageFromStorage,
+		p.loadPageFromWAL,
+		p.spillActiveTxPage,
+	)
+	if err != nil {
+		return nil, err
+	}
+	p.pool = pool
+	return p, nil
+}
+
+func (p *Pager) loadPageFromStorage(
+	ctx context.Context,
+	id page.ID,
+	inWAL bool,
+	walLSN uint64,
+	walOffset int64,
+	dst *page.Buffer,
+) (uint64, error) {
+	if err := checkContext(ctx); err != nil {
+		return 0, err
+	}
+	if inWAL {
+		if err := readFullAt(p.walFile, dst[:], walOffset+WALFrameHeaderSize); err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0, ErrCorruptWAL
+			}
+			return 0, err
+		}
+		if err := page.OpenPage(dst, dst, id, p.sb.DBSalt, p.usableSize, p.cipher); err != nil {
+			return 0, err
+		}
+		return walLSN, nil
+	}
+
+	dbOff := int64(id) * page.PageSize
+	if err := readFullAt(p.dbFile, dst[:], dbOff); err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, page.ErrCorruptPage
+		}
+		return 0, err
+	}
+	if err := page.OpenPage(dst, dst, id, p.sb.DBSalt, p.usableSize, p.cipher); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(dst[8:16]), nil
+}
+
+func (p *Pager) loadPageFromWAL(
+	ctx context.Context,
+	id page.ID,
+	_ uint64,
+	walOffset int64,
+	dst *page.Buffer,
+) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if err := readFullAt(p.walFile, dst[:], walOffset+WALFrameHeaderSize); err != nil {
+		if errors.Is(err, io.EOF) {
+			return ErrCorruptWAL
+		}
+		return err
+	}
+	return page.OpenPage(dst, dst, id, p.sb.DBSalt, p.usableSize, p.cipher)
+}
+
+func (p *Pager) spillActiveTxPage(ctx context.Context, txID uint64, id page.ID, buf *page.Buffer) (uint64, error) {
+	p.stateMu.RLock()
+	tx := p.activeWriteTx
+	broken := p.brokenErr
+	p.stateMu.RUnlock()
+	if broken != nil {
+		return 0, broken
+	}
+	if tx == nil || tx.id != txID {
+		return 0, ErrTxClosed
+	}
+	return tx.spillPage(ctx, id, buf)
+}
+
+func (p *Pager) getBrokenErr() error {
+	p.stateMu.RLock()
+	err := p.brokenErr
+	p.stateMu.RUnlock()
+	return err
+}
+
+func (p *Pager) fenceBroken(err error) {
+	p.stateMu.Lock()
+	if p.brokenErr == nil {
+		p.brokenErr = err
+	}
+	p.stateMu.Unlock()
+}
+
+func (p *Pager) updateWALSizeMax(newSize int64) {
+	for {
+		cur := p.walSizeBytes.Load()
+		if newSize <= cur {
+			return
+		}
+		if p.walSizeBytes.CompareAndSwap(cur, newSize) {
+			return
+		}
+	}
+}
+
+// ReadOnly reports whether the pager was opened in read-only mode.
+func (p *Pager) ReadOnly() bool {
+	return p.readOnly
+}
+
+// UsableSize returns the usable byte capacity per non-superblock page.
+func (p *Pager) UsableSize() int {
+	return p.usableSize
+}
+
+// ReservedBytesPerPage returns the reserved trailing byte count per page.
+func (p *Pager) ReservedBytesPerPage() uint16 {
+	return p.reservedBytes
+}
+
+// Stats returns a snapshot of buffer pool, WAL, and reader telemetry.
+func (p *Pager) Stats() Stats {
+	return Stats{
+		CacheHits:           p.pool.hits.Load(),
+		CacheMisses:         p.pool.misses.Load(),
+		CacheEvictions:      p.pool.evictions.Load(),
+		DirtySpills:         p.pool.dirtySpills.Load(),
+		InPlaceSlotReuses:   p.inPlaceSlotReuses.Load(),
+		WALFramesCommitted:  p.walFramesCommitted.Load(),
+		EncryptedPageWrites: p.cipher.EncryptedWrites(),
+		WALSizeBytes:        p.walSizeBytes.Load(),
+		ActiveReaders:       p.activeReaders.Load(),
+		PinnedFrames:        p.pool.pinnedFrames.Load(),
+	}
+}
+
+// BeginRead starts a non-blocking snapshot read transaction.
+func (p *Pager) BeginRead() (*ReadTx, error) {
+	p.stateMu.Lock()
+	if p.closed {
+		p.stateMu.Unlock()
+		return nil, ErrClosed
+	}
+	if p.brokenErr != nil {
+		err := p.brokenErr
+		p.stateMu.Unlock()
+		return nil, err
+	}
+	snapLSN, meta := p.walIndex.LatestSnapshot()
+	p.activeReaders.Add(1)
+	p.stateMu.Unlock()
+
+	tx := &ReadTx{
+		pager:       p,
+		snapshotLSN: snapLSN,
+		meta:        meta,
+	}
+	tx.pins.init(p.pool)
+	return tx, nil
+}
+
+// View runs fn inside a managed read-only snapshot transaction.
+func (p *Pager) View(ctx context.Context, fn func(tx *ReadTx) error) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: nil View callback", vfs.ErrInvalidOptions)
+	}
+	tx, err := p.BeginRead()
+	if err != nil {
+		return err
+	}
+	tx.managed = true
+	defer tx.closeManaged()
+	return fn(tx)
+}
+
+// BeginWrite acquires writer serialization and starts a read-write transaction.
+func (p *Pager) BeginWrite(ctx context.Context) (*WriteTx, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+
+	p.stateMu.RLock()
+	closed := p.closed
+	readOnly := p.readOnly
+	broken := p.brokenErr
+	p.stateMu.RUnlock()
+
+	if closed {
+		return nil, ErrClosed
+	}
+	if readOnly {
+		return nil, ErrReadOnly
+	}
+	if broken != nil {
+		return nil, broken
+	}
+
+	if ctx != nil {
+		select {
+		case p.writeSem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else {
+		p.writeSem <- struct{}{}
+	}
+
+	p.stateMu.Lock()
+	if p.closed {
+		p.stateMu.Unlock()
+		<-p.writeSem
+		return nil, ErrClosed
+	}
+	if p.brokenErr != nil {
+		err := p.brokenErr
+		p.stateMu.Unlock()
+		<-p.writeSem
+		return nil, err
+	}
+	if p.nextTxID == math.MaxUint64 {
+		p.stateMu.Unlock()
+		<-p.writeSem
+		return nil, ErrCounterExhausted
+	}
+
+	txID := p.nextTxID
+	p.nextTxID++
+	baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
+
+	tx := &WriteTx{
+		pager:           p,
+		id:              txID,
+		state:           txActive,
+		baseSnapshotLSN: baseSnapLSN,
+		startMeta:       baseMeta,
+		meta:            baseMeta,
+		startLSN:        p.nextLSN,
+		nextLSN:         p.nextLSN,
+		walStartOffset:  p.walWriteOffset,
+		walWriteOffset:  p.walWriteOffset,
+		txSlots:         make(map[page.ID][]int),
+	}
+	tx.pins.init(p.pool)
+	p.activeWriteTx = tx
+	p.stateMu.Unlock()
+	return tx, nil
+}
+
+// Close flushes pending durability barriers if applicable and closes underlying files.
+func (p *Pager) Close() error {
+	p.stateMu.Lock()
+	if p.closed {
+		p.stateMu.Unlock()
+		return nil
+	}
+	if p.activeReaders.Load() > 0 || p.activeWriteTx != nil {
+		p.stateMu.Unlock()
+		return ErrTxActive
+	}
+	p.closed = true
+	broken := p.brokenErr != nil
+	p.stateMu.Unlock()
+
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if !p.readOnly && !broken && p.walFile != nil {
+		recordErr(p.walFile.Sync(vfs.SyncFull))
+	}
+	if p.walFile != nil {
+		recordErr(p.walFile.Close())
+	}
+	if p.dbFile != nil {
+		recordErr(p.dbFile.Unlock())
+		recordErr(p.dbFile.Close())
+	}
+	clear(p.encryptionKey)
+	return firstErr
+}

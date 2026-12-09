@@ -101,6 +101,10 @@ func (idx *WALIndex) MetaAt(snapshotLSN uint64) page.SuperblockMeta {
 	return idx.commits[i-1].meta
 }
 
+func (idx *WALIndex) setLatestEncryptedWrites(w uint64) {
+	idx.latestMeta.EncryptedPageWrites = w
+}
+
 // AppendCommittedTx records a committed transaction's metadata and page versions.
 func (idx *WALIndex) AppendCommittedTx(
 	commitLSN uint64,
