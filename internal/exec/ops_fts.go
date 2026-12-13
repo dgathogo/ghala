@@ -162,8 +162,10 @@ type ftsSearchOp struct {
 }
 
 func (o *ftsSearchOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -236,8 +238,10 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 }
 
 func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -248,21 +252,25 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
 
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
+	prevBytes := o.outChunk.EstimatedBytes()
 	end := min(o.cursor+DefaultBatchSize, len(o.hits))
 	for _, hit := range o.hits[o.cursor:end] {
 		var recVals []record.Value
 		if len(o.tmpl.recProjInts) > 0 {
 			rowBytes, found, err := o.table.Get(ctx, &o.reader, hit.RowKey)
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
 			}
 			if !found {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, fmt.Errorf("%w: FTSSearch rowKey %d missing in table", btree.ErrCorruptTree, hit.RowKey)
 			}
 			recVals, err = record.ProjectColumns(rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts, o.recValBuf[:0])
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
 			}
@@ -275,6 +283,7 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
 					ctx, &o.reader, o.tmpl.recSchema.Column(colIdx), recVals[i], o.env.maxValueBytes,
 				)
 				if err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					o.stats.PagesRead += o.reader.reads - prevReads
 					return nil, err
 				}
@@ -292,16 +301,14 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
 				o.outRowBuf[i] = recVals[sl.recPos]
 			}
 		}
-		prevBytes := o.outChunk.EstimatedBytes()
 		err := o.outChunk.AppendRow(o.outRowBuf)
-		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-			o.stats.AllocBytes += curBytes - prevBytes
-		}
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
 		}
 	}
+	addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 
 	o.cursor = end
 	o.stats.PagesRead += o.reader.reads - prevReads
@@ -423,8 +430,10 @@ type trigramScanOp struct {
 }
 
 func (o *trigramScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -529,8 +538,10 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 }
 
 func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -547,6 +558,7 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
+	prevBytes := o.outChunk.EstimatedBytes()
 	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
 	for _, rk := range o.rowKeys[o.cursor:end] {
 		if len(o.tmpl.recProjInts) == 0 {
@@ -555,12 +567,9 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 				vals = o.valBuf[:1]
 				vals[0] = record.IntValue(rk)
 			}
-			prevBytes := o.outChunk.EstimatedBytes()
 			err := o.outChunk.AppendRow(vals)
-			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-				o.stats.AllocBytes += curBytes - prevBytes
-			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
 			}
@@ -568,27 +577,27 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
 		}
 		if !found {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, fmt.Errorf("%w: TrigramScan rowKey %d missing in table", btree.ErrCorruptTree, rk)
 		}
-		prevBytes := o.outChunk.EstimatedBytes()
 		vb, err := decodeProjectedRowIntoChunk(
 			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
 			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
-		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-			o.stats.AllocBytes += curBytes - prevBytes
-		}
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
 		}
 	}
+	addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 
 	o.cursor = end
 	o.stats.PagesRead += o.reader.reads - prevReads
@@ -606,6 +615,7 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
 	}
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
+	prevBytes := o.outChunk.EstimatedBytes()
 	for o.outChunk.Len < DefaultBatchSize && o.fallbackCur != nil && o.fallbackCur.Valid() {
 		k := o.fallbackCur.Key()
 		if len(o.tmpl.recProjInts) == 0 {
@@ -614,12 +624,9 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
 				vals = o.valBuf[:1]
 				vals[0] = record.IntValue(k)
 			}
-			prevBytes := o.outChunk.EstimatedBytes()
 			err := o.outChunk.AppendRow(vals)
-			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-				o.stats.AllocBytes += curBytes - prevBytes
-			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.closeFallbackCur()
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
@@ -627,20 +634,18 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
 		} else {
 			rowBytes, err := o.fallbackCur.Value(ctx)
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.closeFallbackCur()
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
 			}
-			prevBytes := o.outChunk.EstimatedBytes()
 			vb, err := decodeProjectedRowIntoChunk(
 				ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
 				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
-			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-				o.stats.AllocBytes += curBytes - prevBytes
-			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.closeFallbackCur()
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
@@ -648,6 +653,7 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
 		}
 		ok, err := o.fallbackCur.Next(ctx)
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.closeFallbackCur()
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
@@ -658,6 +664,7 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
 			break
 		}
 	}
+	addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if o.outChunk.LogicalLen() == 0 {
 		return nil, nil

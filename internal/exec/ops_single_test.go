@@ -851,7 +851,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 		t.Fatalf("expected TopN node, got:\n%s", physTopN.Explain())
 	}
 
-	var sortPeak, topNPeak int64
+	var sortPeak, topNPeak, sortChildPeak, topNChildPeak int64
 	if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
 		memSort := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
 		opS, err := cpFullSort.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: memSort})
@@ -859,7 +859,8 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 			return err
 		}
 		fullRows := collectAllRows(t, opS)
-		sortPeak = opS.Stats().PeakMemBytes
+		sortPeak = memSort.Peak()
+		sortChildPeak = opS.Children()[0].Stats().PeakMemBytes
 
 		memTop := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
 		opT, err := cpTopN.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: memTop})
@@ -867,7 +868,8 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 			return err
 		}
 		topRows := collectAllRows(t, opT)
-		topNPeak = opT.Stats().PeakMemBytes
+		topNPeak = memTop.Peak()
+		topNChildPeak = opT.Children()[0].Stats().PeakMemBytes
 
 		if len(topRows) != 5 {
 			return fmt.Errorf("TopN len = %d, want 5", len(topRows))
@@ -884,8 +886,11 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if topNPeak >= sortPeak {
-		t.Fatalf("expected TopN PeakMemBytes (%d) < full Sort PeakMemBytes (%d)", topNPeak, sortPeak)
+	if sortPeak <= 0 || topNPeak <= 0 || topNPeak >= sortPeak {
+		t.Fatalf("expected 0 < TopN Peak (%d) < full Sort Peak (%d)", topNPeak, sortPeak)
+	}
+	if topNChildPeak >= sortChildPeak {
+		t.Fatalf("expected TopN child PeakMemBytes (%d) < Sort child PeakMemBytes (%d)", topNChildPeak, sortChildPeak)
 	}
 }
 

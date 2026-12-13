@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -478,6 +479,22 @@ func (e *ExprEvaluator) EvalFilterWithContext(
 	n := chunk.LogicalLen()
 	if n == 0 {
 		return out, nil
+	}
+	runCtx := normalizeBatchContext(ectx, e.schema)
+	var sel []uint32
+	if chunk.HasSel {
+		sel = chunk.Sel
+		if sel == nil {
+			sel = emptySelection
+		}
+		for _, idx := range sel {
+			if int(idx) >= chunk.Len {
+				return nil, ErrRowOutOfBounds
+			}
+		}
+	}
+	if fusedSel, handled, ferr := tryEvalFilterNode(ctx, e.root, chunk, sel, out, &runCtx); handled {
+		return fusedSel, ferr
 	}
 	var mem *MemoryAccount
 	if ectx != nil {
@@ -2082,7 +2099,14 @@ func evalBinaryBatch(
 		if vec, handled, err := tryEvalJSONGetCompareBatch(ctx, node, ex, chunk, sel, mem, ectx); handled {
 			return vec, err
 		}
+		if vec, handled, err := tryEvalColScalarBinaryBatch(ctx, node, ex.Op, chunk, sel, mem, ectx); handled {
+			return vec, err
+		}
 		return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
+	}
+
+	if vec, handled, err := tryEvalColScalarBinaryBatch(ctx, node, ex.Op, chunk, sel, mem, ectx); handled {
+		return vec, err
 	}
 
 	lv, err := evalBatchNode(ctx, node.children[0], chunk, sel, mem, ectx, rc)
@@ -2369,6 +2393,51 @@ func evalArithBatchVectors(
 		}
 		return out, nil
 	}
+	if lv.Type() == record.TypeFloat && rv.Type() == record.TypeFloat && op != token.TokenIntDiv {
+		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, n, mem)
+		if err != nil {
+			return nil, err
+		}
+		lf, rf := lv.Floats(), rv.Floats()
+		for i := range n {
+			if lv.IsNull(i) || rv.IsNull(i) {
+				err = out.AppendNull()
+			} else {
+				var res float64
+				switch op {
+				case token.TokenPlus:
+					res = lf[i] + rf[i]
+				case token.TokenMinus:
+					res = lf[i] - rf[i]
+				case token.TokenStar:
+					res = lf[i] * rf[i]
+				case token.TokenSlash:
+					if rf[i] == 0 {
+						out.Close()
+						return nil, ErrDivisionByZero
+					}
+					res = lf[i] / rf[i]
+				case token.TokenPercent:
+					if rf[i] == 0 {
+						out.Close()
+						return nil, ErrDivisionByZero
+					}
+					res = math.Mod(lf[i], rf[i])
+				case token.TokenPow:
+					res = math.Pow(lf[i], rf[i])
+				default:
+					out.Close()
+					return nil, fmt.Errorf("%w: unsupported arithmetic operator %s", ErrUnimplemented, op)
+				}
+				err = out.AppendValue(record.FloatValue(res))
+			}
+			if err != nil {
+				out.Close()
+				return nil, err
+			}
+		}
+		return out, nil
+	}
 
 	outType := combineColumnTypes(lv.ColumnType(), rv.ColumnType())
 	switch op {
@@ -2407,20 +2476,84 @@ func evalCompareBatchVectors(
 	if err != nil {
 		return nil, err
 	}
-	if lv.Type() == record.TypeInt && rv.Type() == record.TypeInt {
-		li, ri := lv.Ints(), rv.Ints()
-		for i := range n {
-			if lv.IsNull(i) || rv.IsNull(i) {
-				err = out.AppendNull()
-			} else {
-				err = out.AppendValue(record.BoolValue(cmpOrdered(op, li[i], ri[i])))
+	lt, rt := lv.Type(), rv.Type()
+	enumMatch := lt == record.TypeEnum && rt == record.TypeEnum &&
+		(opts.LeftEnumID == 0 || opts.RightEnumID == 0 || opts.LeftEnumID == opts.RightEnumID)
+	if lt == rt && (lt != record.TypeEnum || enumMatch) {
+		switch lt {
+		case record.TypeInt, record.TypeDate, record.TypeTime, record.TypeEnum:
+			li, ri := lv.Ints(), rv.Ints()
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					err = out.AppendValue(record.BoolValue(cmpOrdered(op, li[i], ri[i])))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
 			}
-			if err != nil {
-				out.Close()
-				return nil, err
+			return out, nil
+		case record.TypeFloat:
+			lf, rf := lv.Floats(), rv.Floats()
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					c := valcmp.CompareFloat64(lf[i], rf[i])
+					err = out.AppendValue(record.BoolValue(cmpResultToBool(op, c)))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
 			}
+			return out, nil
+		case record.TypeBool:
+			lb, rb := lv.Bools(), rv.Bools()
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					err = out.AppendValue(record.BoolValue(cmpBool(op, lb[i], rb[i])))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+			}
+			return out, nil
+		case record.TypeTimestamp:
+			ls, ln := lv.Ints(), lv.Nanos()
+			rs, rn := rv.Ints(), rv.Nanos()
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					c := cmp.Or(cmp.Compare(ls[i], rs[i]), cmp.Compare(ln[i], rn[i]))
+					err = out.AppendValue(record.BoolValue(cmpResultToBool(op, c)))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+			}
+			return out, nil
+		case record.TypeText, record.TypeBlob:
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					err = out.AppendValue(record.BoolValue(cmpBytes(op, lv.BytesAt(i), rv.BytesAt(i))))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+			}
+			return out, nil
 		}
-		return out, nil
 	}
 	for i := range n {
 		val, cerr := evalCompareBinary(op, lv.GetValue(i), rv.GetValue(i), opts, dynamicCompare)
@@ -2434,6 +2567,48 @@ func evalCompareBatchVectors(
 		}
 	}
 	return out, nil
+}
+
+func cmpBool(op token.Type, a, b bool) bool {
+	var c int
+	if a != b {
+		if a {
+			c = 1
+		} else {
+			c = -1
+		}
+	}
+	return cmpResultToBool(op, c)
+}
+
+func cmpBytes(op token.Type, a, b []byte) bool {
+	switch op {
+	case token.TokenEq:
+		return bytes.Equal(a, b)
+	case token.TokenNeq:
+		return !bytes.Equal(a, b)
+	default:
+		return cmpResultToBool(op, bytes.Compare(a, b))
+	}
+}
+
+func cmpResultToBool(op token.Type, c int) bool {
+	switch op {
+	case token.TokenEq:
+		return c == 0
+	case token.TokenNeq:
+		return c != 0
+	case token.TokenLt:
+		return c < 0
+	case token.TokenLte:
+		return c <= 0
+	case token.TokenGt:
+		return c > 0
+	case token.TokenGte:
+		return c >= 0
+	default:
+		return false
+	}
 }
 
 func cmpOrdered[T ~int64](op token.Type, a, b T) bool {
@@ -2468,6 +2643,46 @@ func evalMatchBatchVectors(
 	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
+	}
+	if lv.Type() == record.TypeText && rv.Type() == record.TypeText {
+		if op == token.TokenTilde {
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					lb, rb := lv.BytesAt(i), rv.BytesAt(i)
+					if !utf8.Valid(lb) || !utf8.Valid(rb) {
+						out.Close()
+						return nil, record.ErrInvalidUTF8
+					}
+					err = out.AppendValue(record.BoolValue(bytes.Contains(lb, rb)))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+			}
+			return out, nil
+		}
+		if op == token.TokenRegex && hasPattern && reErr == nil {
+			for i := range n {
+				if lv.IsNull(i) || rv.IsNull(i) {
+					err = out.AppendNull()
+				} else {
+					lb := lv.BytesAt(i)
+					if !utf8.Valid(lb) {
+						out.Close()
+						return nil, record.ErrInvalidUTF8
+					}
+					err = out.AppendValue(record.BoolValue(re.Match(lb)))
+				}
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+			}
+			return out, nil
+		}
 	}
 	for i := range n {
 		var val record.Value
@@ -2505,11 +2720,43 @@ func evalCaseBatch(
 		remSel[i] = uint32(physAt(sel, i))
 		remIdx[i] = i
 	}
+	var matchSel, nextSel []uint32
+	var matchIdx, nextIdx []int
 
 	for _, br := range node.branches {
 		if len(remSel) == 0 {
 			break
 		}
+		if br.cond.hasConst && !br.cond.constVal.IsToast() {
+			if !br.cond.constVal.IsNull() && br.cond.constVal.Type() != record.TypeBool {
+				return nil, fmt.Errorf(
+					"%w: case condition must be bool, got %s",
+					record.ErrTypeMismatch,
+					br.cond.constVal.Type(),
+				)
+			}
+			if br.cond.constVal.IsNull() || !br.cond.constVal.Bool() {
+				continue
+			}
+			if br.val.hasConst && !br.val.constVal.IsToast() {
+				cvVal := br.val.constVal
+				for _, outPos := range remIdx {
+					results[outPos] = cvVal
+				}
+			} else {
+				vv, err := evalBatchNode(ctx, br.val, chunk, remSel, mem, ectx, rc)
+				if err != nil {
+					return nil, err
+				}
+				for j, outPos := range remIdx {
+					results[outPos] = vv.GetValue(j)
+				}
+				vv.Close()
+			}
+			remIdx = remIdx[:0]
+			break
+		}
+
 		cv, err := evalBatchNode(ctx, br.cond, chunk, remSel, mem, ectx, rc)
 		if err != nil {
 			return nil, err
@@ -2519,33 +2766,57 @@ func evalCaseBatch(
 			return nil, fmt.Errorf("%w: case condition must be bool, got %s", record.ErrTypeMismatch, cv.Type())
 		}
 		cBools := cv.Bools()
-		matchSel := make([]uint32, 0)
-		matchIdx := make([]int, 0)
-		nextSel := make([]uint32, 0, len(remSel))
-		nextIdx := make([]int, 0, len(remSel))
-		for i := range remSel {
-			if !cv.IsNull(i) && cBools[i] {
-				matchSel = append(matchSel, remSel[i])
-				matchIdx = append(matchIdx, remIdx[i])
+		if cap(nextSel) < len(remSel) {
+			nextSel = make([]uint32, 0, len(remSel))
+			nextIdx = make([]int, 0, len(remSel))
+		} else {
+			nextSel = nextSel[:0]
+			nextIdx = nextIdx[:0]
+		}
+		constValBranch := br.val.hasConst && !br.val.constVal.IsToast()
+		var cvVal record.Value
+		if constValBranch {
+			cvVal = br.val.constVal
+			for i := range remSel {
+				if !cv.IsNull(i) && cBools[i] {
+					results[remIdx[i]] = cvVal
+				} else {
+					nextSel = append(nextSel, remSel[i])
+					nextIdx = append(nextIdx, remIdx[i])
+				}
+			}
+			cv.Close()
+		} else {
+			if cap(matchSel) < len(remSel) {
+				matchSel = make([]uint32, 0, len(remSel))
+				matchIdx = make([]int, 0, len(remSel))
 			} else {
-				nextSel = append(nextSel, remSel[i])
-				nextIdx = append(nextIdx, remIdx[i])
+				matchSel = matchSel[:0]
+				matchIdx = matchIdx[:0]
+			}
+			for i := range remSel {
+				if !cv.IsNull(i) && cBools[i] {
+					matchSel = append(matchSel, remSel[i])
+					matchIdx = append(matchIdx, remIdx[i])
+				} else {
+					nextSel = append(nextSel, remSel[i])
+					nextIdx = append(nextIdx, remIdx[i])
+				}
+			}
+			cv.Close()
+			if len(matchSel) > 0 {
+				vv, err := evalBatchNode(ctx, br.val, chunk, matchSel, mem, ectx, rc)
+				if err != nil {
+					return nil, err
+				}
+				for j, outPos := range matchIdx {
+					results[outPos] = vv.GetValue(j)
+				}
+				vv.Close()
 			}
 		}
-		cv.Close()
-
-		if len(matchSel) > 0 {
-			vv, err := evalBatchNode(ctx, br.val, chunk, matchSel, mem, ectx, rc)
-			if err != nil {
-				return nil, err
-			}
-			for j, outPos := range matchIdx {
-				results[outPos] = vv.GetValue(j)
-			}
-			vv.Close()
-		}
-		remSel = nextSel
-		remIdx = nextIdx
+		remSel, nextSel = nextSel, remSel
+		remIdx, nextIdx = nextIdx, remIdx
 	}
 
 	for _, outPos := range remIdx {
@@ -2724,6 +2995,11 @@ func evalCallBatch(
 	if fn, ok := textUnaryFuncs[ex.Func]; ok {
 		return evalTextUnaryBatch(ctx, node, ex.Func, fn, chunk, sel, mem, ectx, rc)
 	}
+	if _, ok := textPredFuncs[ex.Func]; ok && len(node.children) == 2 {
+		if vec, handled, err := evalTextPredBatch(ctx, node, ex.Func, chunk, sel, mem, ectx, rc); handled {
+			return vec, err
+		}
+	}
 	if ex.Func == "std.in" && node.inSet != nil && len(node.children) == 2 {
 		return evalInCallBatch(ctx, node, chunk, sel, mem, ectx, rc)
 	}
@@ -2731,6 +3007,631 @@ func evalCallBatch(
 		return evalJSONGetBatch(ctx, node, docVec, cp, chunk, sel, mem, ectx, rc)
 	}
 	return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
+}
+
+func directColVector(n *evalNode, chunk *Chunk) (*Vector, int, bool) {
+	ref, ok := n.expr.(*prql.ColumnRef)
+	if !ok || len(ref.Path) != 0 || ref.Index < 0 || ref.Index >= len(chunk.Cols) {
+		return nil, 0, false
+	}
+	return chunk.Cols[ref.Index], exprEnumID(ref), true
+}
+
+func resolveConstOrParam(n *evalNode, ectx *EvalContext) (record.Value, int, bool) {
+	if n.hasConst {
+		return n.constVal, exprEnumID(n.expr), true
+	}
+	if p, ok := n.expr.(*prql.Param); ok && ectx != nil {
+		v, err := coerceParamValue(p, ectx.Params)
+		if err != nil {
+			return record.Value{}, 0, false
+		}
+		return v, exprEnumID(n.expr), true
+	}
+	return record.Value{}, 0, false
+}
+
+func textPredMatchBytes(fnName string, hay, needle []byte) bool {
+	switch fnName {
+	case "std.text.contains":
+		return bytes.Contains(hay, needle)
+	case "std.text.starts_with":
+		return bytes.HasPrefix(hay, needle)
+	case "std.text.ends_with":
+		return bytes.HasSuffix(hay, needle)
+	default:
+		return false
+	}
+}
+
+func compareBytesToString(b []byte, s string) int {
+	n := min(len(b), len(s))
+	for i := range n {
+		if b[i] != s[i] {
+			if b[i] < s[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(len(b), len(s))
+}
+
+func matchColVecScalarRow(
+	colVec *Vector,
+	phys int,
+	op token.Type,
+	rhs record.Value,
+) (bool, bool) {
+	if colVec.IsNull(phys) || rhs.IsNull() {
+		return false, false
+	}
+	switch colVec.Type() {
+	case record.TypeInt, record.TypeDate, record.TypeTime:
+		var rv int64
+		switch colVec.Type() {
+		case record.TypeInt:
+			rv = rhs.Int64()
+		case record.TypeDate:
+			rv = int64(rhs.DateDays())
+		case record.TypeTime:
+			rv = rhs.TimeNanos()
+		}
+		return cmpOrdered(op, colVec.Ints()[phys], rv), true
+	case record.TypeEnum:
+		return cmpOrdered(op, colVec.Ints()[phys], int64(rhs.Enum())), true
+	case record.TypeFloat:
+		c := valcmp.CompareFloat64(colVec.Floats()[phys], rhs.Float64())
+		return cmpResultToBool(op, c), true
+	case record.TypeBool:
+		return cmpBool(op, colVec.Bools()[phys], rhs.Bool()), true
+	case record.TypeTimestamp:
+		rs, rn := rhs.Timestamp()
+		c := cmp.Or(cmp.Compare(colVec.Ints()[phys], rs), cmp.Compare(colVec.Nanos()[phys], rn))
+		return cmpResultToBool(op, c), true
+	case record.TypeText:
+		b := colVec.BytesAt(phys)
+		s := rhs.Text()
+		switch op {
+		case token.TokenEq:
+			return string(b) == s, true
+		case token.TokenNeq:
+			return string(b) != s, true
+		default:
+			return cmpResultToBool(op, compareBytesToString(b, s)), true
+		}
+	case record.TypeBlob:
+		return cmpBytes(op, colVec.BytesAt(phys), rhs.Bytes()), true
+	default:
+		return false, false
+	}
+}
+
+func isScalarComparableForFastPath(colVec *Vector, colEnumID int, rhs record.Value, rhsEnumID int) bool {
+	ct := colVec.Type()
+	switch ct {
+	case record.TypeInt, record.TypeFloat, record.TypeText, record.TypeBlob,
+		record.TypeDate, record.TypeTime, record.TypeTimestamp, record.TypeBool:
+		return rhs.IsNull() || (!rhs.IsToast() && rhs.Type() == ct)
+	case record.TypeEnum:
+		if rhs.IsNull() {
+			return true
+		}
+		if rhs.IsToast() || rhs.Type() != record.TypeEnum {
+			return false
+		}
+		return colEnumID == 0 || rhsEnumID == 0 || colEnumID == rhsEnumID
+	default:
+		return false
+	}
+}
+
+func extractDirectColScalarCompare(
+	node *evalNode,
+	op token.Type,
+	chunk *Chunk,
+	ectx *EvalContext,
+) (*Vector, token.Type, record.Value, bool) {
+	if len(node.children) != 2 {
+		return nil, 0, record.Value{}, false
+	}
+	switch op {
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		if colVec, colEnumID, ok := directColVector(node.children[0], chunk); ok {
+			if rhs, rhsEnumID, rok := resolveConstOrParam(node.children[1], ectx); rok {
+				if isScalarComparableForFastPath(colVec, colEnumID, rhs, rhsEnumID) {
+					return colVec, op, rhs, true
+				}
+			}
+		}
+		if colVec, colEnumID, ok := directColVector(node.children[1], chunk); ok {
+			if rhs, rhsEnumID, rok := resolveConstOrParam(node.children[0], ectx); rok {
+				if isScalarComparableForFastPath(colVec, colEnumID, rhs, rhsEnumID) {
+					return colVec, flipCompareToken(op), rhs, true
+				}
+			}
+		}
+	}
+	return nil, 0, record.Value{}, false
+}
+
+func tryEvalColScalarBinaryBatch(
+	ctx context.Context,
+	node *evalNode,
+	op token.Type,
+	chunk *Chunk,
+	sel []uint32,
+	mem *MemoryAccount,
+	ectx *EvalContext,
+) (*Vector, bool, error) {
+	colVec, normOp, rhs, ok := extractDirectColScalarCompare(node, op, chunk, ectx)
+	if !ok {
+		return nil, false, nil
+	}
+	n := logicalCount(chunk, sel)
+	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	if err != nil {
+		return nil, true, err
+	}
+	if rhs.IsNull() {
+		for i := range n {
+			if ctx != nil && i&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					out.Close()
+					return nil, true, err
+				}
+			}
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, true, err
+			}
+		}
+		return out, true, nil
+	}
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				out.Close()
+				return nil, true, err
+			}
+		}
+		phys := physAt(sel, i)
+		matched, valid := matchColVecScalarRow(colVec, phys, normOp, rhs)
+		var aerr error
+		if !valid {
+			aerr = out.AppendNull()
+		} else {
+			aerr = out.AppendValue(record.BoolValue(matched))
+		}
+		if aerr != nil {
+			out.Close()
+			return nil, true, aerr
+		}
+	}
+	return out, true, nil
+}
+
+func evalTextPredBatch(
+	ctx context.Context,
+	node *evalNode,
+	fnName string,
+	chunk *Chunk,
+	sel []uint32,
+	mem *MemoryAccount,
+	ectx *EvalContext,
+	rc *regexCache,
+) (*Vector, bool, error) {
+	n := logicalCount(chunk, sel)
+	if colVec, _, ok := directColVector(node.children[1], chunk); ok && colVec.Type() == record.TypeText {
+		if subVal, _, rok := resolveConstOrParam(node.children[0], ectx); rok &&
+			!subVal.IsToast() && !subVal.IsNull() &&
+			subVal.Type() == record.TypeText && utf8.ValidString(subVal.Text()) {
+			out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+			if err != nil {
+				return nil, true, err
+			}
+			needleStr := subVal.Text()
+			var stackBuf [64]byte
+			var needleBytes []byte
+			if len(needleStr) <= len(stackBuf) {
+				needleBytes = stackBuf[:copy(stackBuf[:], needleStr)]
+			} else {
+				needleBytes = []byte(needleStr)
+			}
+			for i := range n {
+				if ctx != nil && i&63 == 0 {
+					if err := ctx.Err(); err != nil {
+						out.Close()
+						return nil, true, err
+					}
+				}
+				phys := physAt(sel, i)
+				if colVec.IsNull(phys) {
+					if err := out.AppendNull(); err != nil {
+						out.Close()
+						return nil, true, err
+					}
+					continue
+				}
+				hb := colVec.BytesAt(phys)
+				if !utf8.Valid(hb) {
+					out.Close()
+					return nil, true, record.ErrInvalidUTF8
+				}
+				if err := out.AppendValue(record.BoolValue(textPredMatchBytes(fnName, hb, needleBytes))); err != nil {
+					out.Close()
+					return nil, true, err
+				}
+			}
+			return out, true, nil
+		}
+	}
+
+	lv, err := evalBatchNode(ctx, node.children[0], chunk, sel, mem, ectx, rc)
+	if err != nil {
+		return nil, true, err
+	}
+	defer lv.Close()
+	rv, err := evalBatchNode(ctx, node.children[1], chunk, sel, mem, ectx, rc)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rv.Close()
+
+	if lv.Type() != record.TypeText || rv.Type() != record.TypeText {
+		return nil, false, nil
+	}
+	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	if err != nil {
+		return nil, true, err
+	}
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				out.Close()
+				return nil, true, err
+			}
+		}
+		if lv.IsNull(i) || rv.IsNull(i) {
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, true, err
+			}
+			continue
+		}
+		lb, rb := lv.BytesAt(i), rv.BytesAt(i)
+		if !utf8.Valid(lb) || !utf8.Valid(rb) {
+			out.Close()
+			return nil, true, record.ErrInvalidUTF8
+		}
+		if err := out.AppendValue(record.BoolValue(textPredMatchBytes(fnName, rb, lb))); err != nil {
+			out.Close()
+			return nil, true, err
+		}
+	}
+	return out, true, nil
+}
+
+func isFusibleFilterNode(node *evalNode, chunk *Chunk, ectx *EvalContext) bool {
+	if node == nil {
+		return false
+	}
+	if node.hasConst {
+		return !node.constVal.IsToast() && (node.constVal.IsNull() || node.constVal.Type() == record.TypeBool)
+	}
+	switch ex := node.expr.(type) {
+	case *prql.IsNull:
+		_, _, ok := directColVector(node.children[0], chunk)
+		return ok
+	case *prql.Binary:
+		if ex.Op == token.TokenAnd {
+			return len(node.children) == 2 &&
+				isFusibleFilterNode(node.children[0], chunk, ectx) &&
+				isFusibleFilterNode(node.children[1], chunk, ectx) &&
+				(!fusibleFilterCanError(node.children[1]) || isNonNullFilterNode(node.children[0]))
+		}
+		if ex.Op == token.TokenTilde && len(node.children) == 2 {
+			colVec, _, ok := directColVector(node.children[0], chunk)
+			if !ok || colVec.Type() != record.TypeText {
+				return false
+			}
+			subVal, _, rok := resolveConstOrParam(node.children[1], ectx)
+			return rok && !subVal.IsToast() && !subVal.IsNull() &&
+				subVal.Type() == record.TypeText && utf8.ValidString(subVal.Text())
+		}
+		_, _, _, ok := extractDirectColScalarCompare(node, ex.Op, chunk, ectx)
+		return ok
+	case *prql.Call:
+		if ex.Func == "std.and" && len(node.children) == 2 {
+			return isFusibleFilterNode(node.children[0], chunk, ectx) &&
+				isFusibleFilterNode(node.children[1], chunk, ectx) &&
+				(!fusibleFilterCanError(node.children[1]) || isNonNullFilterNode(node.children[0]))
+		}
+		if op, ok := stdBinaryOps[ex.Func]; ok && len(node.children) == 2 {
+			_, _, _, cmpOK := extractDirectColScalarCompare(node, op, chunk, ectx)
+			return cmpOK
+		}
+		if _, ok := textPredFuncs[ex.Func]; ok && len(node.children) == 2 {
+			colVec, _, cok := directColVector(node.children[1], chunk)
+			if !cok || colVec.Type() != record.TypeText {
+				return false
+			}
+			subVal, _, rok := resolveConstOrParam(node.children[0], ectx)
+			return rok && !subVal.IsToast() && !subVal.IsNull() &&
+				subVal.Type() == record.TypeText && utf8.ValidString(subVal.Text())
+		}
+		if ex.Func == "std.in" && node.inSet != nil && len(node.children) == 2 {
+			colVec, enumID, ok := directColVector(node.children[1], chunk)
+			if !ok {
+				return false
+			}
+			set := node.inSet
+			if set.kind == inSetEmpty || set.kind == inSetAllNull {
+				return true
+			}
+			return set.checkCompatibleType(colVec.Type(), enumID) == nil
+		}
+	}
+	return false
+}
+
+func fusibleFilterCanError(node *evalNode) bool {
+	if node == nil || node.hasConst {
+		return false
+	}
+	switch ex := node.expr.(type) {
+	case *prql.Binary:
+		if ex.Op == token.TokenAnd && len(node.children) == 2 {
+			return fusibleFilterCanError(node.children[0]) || fusibleFilterCanError(node.children[1])
+		}
+		return ex.Op == token.TokenTilde
+	case *prql.Call:
+		if ex.Func == "std.and" && len(node.children) == 2 {
+			return fusibleFilterCanError(node.children[0]) || fusibleFilterCanError(node.children[1])
+		}
+		_, ok := textPredFuncs[ex.Func]
+		return ok
+	}
+	return false
+}
+
+func isNonNullFilterNode(node *evalNode) bool {
+	if node == nil {
+		return false
+	}
+	if node.hasConst {
+		return !node.constVal.IsToast() && !node.constVal.IsNull() && node.constVal.Type() == record.TypeBool
+	}
+	switch ex := node.expr.(type) {
+	case *prql.IsNull:
+		return true
+	case *prql.Binary:
+		return ex.Op == token.TokenAnd && len(node.children) == 2 &&
+			isNonNullFilterNode(node.children[0]) && isNonNullFilterNode(node.children[1])
+	case *prql.Call:
+		return ex.Func == "std.and" && len(node.children) == 2 &&
+			isNonNullFilterNode(node.children[0]) && isNonNullFilterNode(node.children[1])
+	}
+	return false
+}
+
+func tryEvalFilterNode(
+	ctx context.Context,
+	node *evalNode,
+	chunk *Chunk,
+	sel []uint32,
+	dstSel []uint32,
+	ectx *EvalContext,
+) ([]uint32, bool, error) {
+	if !isFusibleFilterNode(node, chunk, ectx) {
+		return nil, false, nil
+	}
+	n := logicalCount(chunk, sel)
+	out := dstSel[:0]
+
+	if node.hasConst {
+		if node.constVal.IsNull() || !node.constVal.Bool() {
+			return out, true, nil
+		}
+		for i := range n {
+			out = append(out, uint32(physAt(sel, i)))
+		}
+		return out, true, nil
+	}
+
+	switch ex := node.expr.(type) {
+	case *prql.IsNull:
+		colVec, _, _ := directColVector(node.children[0], chunk)
+		for i := range n {
+			if ctx != nil && i&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, true, err
+				}
+			}
+			phys := physAt(sel, i)
+			v := colVec.IsNull(phys)
+			if ex.Not {
+				v = !v
+			}
+			if v {
+				out = append(out, uint32(phys))
+			}
+		}
+		return out, true, nil
+	case *prql.Binary:
+		if ex.Op == token.TokenAnd {
+			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
+			if err != nil {
+				return nil, true, err
+			}
+			if len(leftOut) == 0 {
+				return leftOut, true, nil
+			}
+			return tryEvalFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
+		}
+		if ex.Op == token.TokenTilde {
+			colVec, _, _ := directColVector(node.children[0], chunk)
+			subVal, _, _ := resolveConstOrParam(node.children[1], ectx)
+			return filterTextBytesPred(ctx, colVec, chunk, sel, out, "std.text.contains", subVal.Text())
+		}
+		return filterColScalarCompare(ctx, node, ex.Op, chunk, sel, out, ectx)
+	case *prql.Call:
+		if ex.Func == "std.and" {
+			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
+			if err != nil {
+				return nil, true, err
+			}
+			if len(leftOut) == 0 {
+				return leftOut, true, nil
+			}
+			return tryEvalFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
+		}
+		if op, ok := stdBinaryOps[ex.Func]; ok {
+			return filterColScalarCompare(ctx, node, op, chunk, sel, out, ectx)
+		}
+		if _, ok := textPredFuncs[ex.Func]; ok {
+			colVec, _, _ := directColVector(node.children[1], chunk)
+			subVal, _, _ := resolveConstOrParam(node.children[0], ectx)
+			return filterTextBytesPred(ctx, colVec, chunk, sel, out, ex.Func, subVal.Text())
+		}
+		if ex.Func == "std.in" {
+			return filterCompiledInSet(ctx, node.inSet, node.children[1], chunk, sel, out)
+		}
+	}
+	return nil, false, nil
+}
+
+func filterColScalarCompare(
+	ctx context.Context,
+	node *evalNode,
+	op token.Type,
+	chunk *Chunk,
+	sel []uint32,
+	dstSel []uint32,
+	ectx *EvalContext,
+) ([]uint32, bool, error) {
+	colVec, normOp, rhs, ok := extractDirectColScalarCompare(node, op, chunk, ectx)
+	if !ok {
+		return nil, false, nil
+	}
+	out := dstSel[:0]
+	if rhs.IsNull() {
+		return out, true, nil
+	}
+	n := logicalCount(chunk, sel)
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, true, err
+			}
+		}
+		phys := physAt(sel, i)
+		if matched, valid := matchColVecScalarRow(colVec, phys, normOp, rhs); valid && matched {
+			out = append(out, uint32(phys))
+		}
+	}
+	return out, true, nil
+}
+
+func filterTextBytesPred(
+	ctx context.Context,
+	colVec *Vector,
+	chunk *Chunk,
+	sel []uint32,
+	dstSel []uint32,
+	fnName string,
+	needleStr string,
+) ([]uint32, bool, error) {
+	var stackBuf [64]byte
+	var needleBytes []byte
+	if len(needleStr) <= len(stackBuf) {
+		needleBytes = stackBuf[:copy(stackBuf[:], needleStr)]
+	} else {
+		needleBytes = []byte(needleStr)
+	}
+	out := dstSel[:0]
+	n := logicalCount(chunk, sel)
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, true, err
+			}
+		}
+		phys := physAt(sel, i)
+		if colVec.IsNull(phys) {
+			continue
+		}
+		hb := colVec.BytesAt(phys)
+		if !utf8.Valid(hb) {
+			return nil, true, record.ErrInvalidUTF8
+		}
+		if textPredMatchBytes(fnName, hb, needleBytes) {
+			out = append(out, uint32(phys))
+		}
+	}
+	return out, true, nil
+}
+
+func filterCompiledInSet(
+	ctx context.Context,
+	set *compiledInSet,
+	needleNode *evalNode,
+	chunk *Chunk,
+	sel []uint32,
+	dstSel []uint32,
+) ([]uint32, bool, error) {
+	colVec, _, _ := directColVector(needleNode, chunk)
+	out := dstSel[:0]
+	if set.kind == inSetEmpty || set.kind == inSetAllNull {
+		return out, true, nil
+	}
+	n := logicalCount(chunk, sel)
+	nt := colVec.Type()
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, true, err
+			}
+		}
+		phys := physAt(sel, i)
+		if colVec.IsNull(phys) {
+			continue
+		}
+		var hit bool
+		switch set.kind {
+		case inSetBool:
+			if colVec.bools[phys] {
+				hit = set.hasTrue
+			} else {
+				hit = set.hasFalse
+			}
+		case inSetNumeric:
+			if nt == record.TypeInt {
+				_, hit = set.intSet[colVec.ints[phys]]
+			} else {
+				hit = set.containsFloat(colVec.floats[phys])
+			}
+		case inSetText, inSetBlob:
+			_, hit = set.textSet[string(colVec.BytesAt(phys))]
+		case inSetDate:
+			_, hit = set.dateSet[int32(colVec.ints[phys])]
+		case inSetTime:
+			_, hit = set.intSet[colVec.ints[phys]]
+		case inSetTimestamp:
+			_, hit = set.tsSet[tsKey{sec: colVec.ints[phys], nsec: colVec.nanos[phys]}]
+		case inSetUUID:
+			var u [16]byte
+			start := phys * 16
+			copy(u[:], colVec.data[start:start+16])
+			_, hit = set.uuidSet[u]
+		case inSetEnum:
+			_, hit = set.enumSet[int16(colVec.ints[phys])]
+		}
+		if hit {
+			out = append(out, uint32(phys))
+		}
+	}
+	return out, true, nil
 }
 
 func compiledJSONGetCol(node *evalNode, chunk *Chunk) (*Vector, jsonb.CompiledPath, bool) {

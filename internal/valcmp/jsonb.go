@@ -124,7 +124,7 @@ func compareJSONBNumbers(a, b []byte) (int, error) {
 		if math.IsNaN(fa) || math.IsInf(fa, 0) || math.IsNaN(fb) || math.IsInf(fb, 0) {
 			return 0, record.ErrInvalidJSONB
 		}
-		return compareFloat64(fa, fb), nil
+		return CompareFloat64(fa, fb), nil
 	}
 	if a[0] == jsonbTagInt64 {
 		ia := int64(binary.LittleEndian.Uint64(a[1:9]))

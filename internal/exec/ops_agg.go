@@ -874,8 +874,10 @@ func (o *simpleAggOp) releaseStorage() {
 }
 
 func (o *simpleAggOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -975,8 +977,10 @@ func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
 }
 
 func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1257,8 +1261,10 @@ func (o *hashAggOp) releaseStorage() {
 }
 
 func (o *hashAggOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1477,8 +1483,10 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 }
 
 func (o *hashAggOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -610,8 +610,10 @@ func (o *hashJoinOp) releaseStorage() {
 }
 
 func (o *hashJoinOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -853,22 +855,17 @@ func (o *hashJoinOp) emitPairRow(probeCh *Chunk, probePhys int, buildCh *Chunk, 
 	includeRight := o.tmpl.side != prql.JoinSemi && o.tmpl.side != prql.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
-	prevBytes := o.outChunk.EstimatedBytes()
-	var err error
 	if o.tmpl.buildLeft {
-		err = appendJoinedRow(o.outChunk, buildCh, buildPhys, probeCh, probePhys, lCols, rCols, includeRight)
-	} else {
-		err = appendJoinedRow(o.outChunk, probeCh, probePhys, buildCh, buildPhys, lCols, rCols, includeRight)
+		return appendJoinedRow(o.outChunk, buildCh, buildPhys, probeCh, probePhys, lCols, rCols, includeRight)
 	}
-	if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-		o.stats.AllocBytes += curBytes - prevBytes
-	}
-	return err
+	return appendJoinedRow(o.outChunk, probeCh, probePhys, buildCh, buildPhys, lCols, rCols, includeRight)
 }
 
 func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -910,16 +907,19 @@ func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		o.outChunk.Reset()
+		prevBytes := o.outChunk.EstimatedBytes()
 		for o.unmatchedPos < len(o.entries) && o.outChunk.Len < DefaultBatchSize {
 			if !o.matchedBuild[o.unmatchedPos] {
 				e := o.entries[o.unmatchedPos]
 				if err := o.emitPairRow(nil, 0, o.buildChunks[e.batchIdx], int(e.rowIdx)); err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					o.releaseStorage()
 					return nil, err
 				}
 			}
 			o.unmatchedPos++
 		}
+		addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 		if o.outChunk.Len > 0 {
 			o.stats.RowsOut += int64(o.outChunk.Len)
 			o.stats.ChunksOut++
@@ -962,9 +962,11 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 			o.curEntry = -2
 		}
 
+		prevBytes := o.outChunk.EstimatedBytes()
 		for o.probePos < o.probeChunk.LogicalLen() {
 			if o.curEntry == -2 {
 				if err := o.initProbeRow(); err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					return err
 				}
 			}
@@ -974,6 +976,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 				next := o.entries[eIdx].next
 				matched, err := o.checkBuildEntryMatch(eIdx, resEvalCtx)
 				if err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					return err
 				}
 				if !matched {
@@ -988,6 +991,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 				case prql.JoinSemi, prql.JoinAnti:
 					if o.tmpl.side == prql.JoinSemi {
 						if err := o.emitPairRow(o.probeChunk, probePhys, nil, 0); err != nil {
+							addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 							return err
 						}
 					}
@@ -1000,10 +1004,12 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 						o.buildChunks[e.batchIdx],
 						int(e.rowIdx),
 					); err != nil {
+						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						return err
 					}
 					o.curEntry = next
 					if o.outChunk.Len >= DefaultBatchSize {
+						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						return nil
 					}
 				}
@@ -1013,6 +1019,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 				switch o.tmpl.side {
 				case prql.JoinLeft, prql.JoinFull, prql.JoinAnti:
 					if err := o.emitPairRow(o.probeChunk, probePhys, nil, 0); err != nil {
+						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						return err
 					}
 				}
@@ -1020,9 +1027,11 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 			o.probePos++
 			o.curEntry = -2
 			if o.outChunk.Len >= DefaultBatchSize {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil
 			}
 		}
+		addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 	}
 }
 
@@ -1249,8 +1258,10 @@ func (o *indexNestedLoopJoinOp) closeLeft() error {
 }
 
 func (o *indexNestedLoopJoinOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1323,8 +1334,10 @@ func (o *indexNestedLoopJoinOp) openRightLookup(ctx context.Context) (hasNull bo
 }
 
 func (o *indexNestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1688,8 +1701,10 @@ func (o *nestedLoopJoinOp) closeRight() error {
 }
 
 func (o *nestedLoopJoinOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1785,8 +1800,10 @@ func (o *nestedLoopJoinOp) emitNLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys i
 }
 
 func (o *nestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

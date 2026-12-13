@@ -231,8 +231,10 @@ func (o *appendOp) releaseStorage() {
 }
 
 func (o *appendOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -253,8 +255,10 @@ func (o *appendOp) Open(ctx context.Context) error {
 }
 
 func (o *appendOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -456,8 +460,10 @@ func (o *multisetSetOp) releaseStorage() {
 }
 
 func (o *multisetSetOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -631,8 +637,10 @@ func (o *multisetSetOp) buildRightMultiset(ctx context.Context) error {
 }
 
 func (o *multisetSetOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

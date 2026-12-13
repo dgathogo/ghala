@@ -1105,8 +1105,8 @@ func (c *Chunk) AppendRow(vals []record.Value) error {
 		return fmt.Errorf("%w: got %d values, want %d columns", record.ErrSchemaMismatch, len(vals), len(c.Cols))
 	}
 	prevLen := c.Len
-	for i, col := range c.Cols {
-		if err := col.AppendValue(vals[i]); err != nil {
+	for i, v := range vals {
+		if err := c.Cols[i].AppendValue(v); err != nil {
 			for j := range i {
 				c.Cols[j].truncate(prevLen)
 			}

@@ -566,8 +566,10 @@ func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 }
 
 func (o *valuesOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -663,8 +665,10 @@ type virtualScanOp struct {
 }
 
 func (o *virtualScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -694,8 +698,10 @@ func (o *virtualScanOp) Open(ctx context.Context) error {
 }
 
 func (o *virtualScanOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -994,8 +1000,10 @@ func (o *tableScanOp) prepareProbe() error {
 }
 
 func (o *tableScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1010,8 +1018,10 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 }
 
 func (o *tableScanOp) resetProbe(ctx context.Context, params Params) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1078,10 +1088,16 @@ func (o *tableScanOp) keyInBounds(k int64) bool {
 }
 
 func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
+	var start time.Time
+	collectStats := o.env != nil && o.env.collectStats
+	if collectStats {
+		start = time.Now()
+	}
 	defer func() {
 		o.stats.PagesRead = o.reader.reads
-		o.stats.Duration += time.Since(start)
+		if collectStats {
+			o.stats.Duration += time.Since(start)
+		}
 	}()
 
 	if err := ctx.Err(); err != nil {
@@ -1142,6 +1158,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 		batchCap = int(o.remaining)
 	}
 
+	prevBytes := o.outChunk.EstimatedBytes()
 	for o.outChunk.Len < batchCap && o.cur != nil && o.cur.Valid() {
 		k := o.cur.Key()
 		if !o.keyInBounds(k) {
@@ -1151,19 +1168,17 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		rowBytes, err := o.cur.Value(ctx)
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			_ = o.closeCursor()
 			return nil, err
 		}
-		prevBytes := o.outChunk.EstimatedBytes()
 		vb, err := decodeProjectedRowIntoChunk(
 			ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
 			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
-		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-			o.stats.AllocBytes += curBytes - prevBytes
-		}
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			_ = o.closeCursor()
 			return nil, err
 		}
@@ -1178,6 +1193,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 
 		ok, err := o.stepCursor(ctx)
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			_ = o.closeCursor()
 			return nil, err
 		}
@@ -1187,6 +1203,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 			break
 		}
 	}
+	addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 
 	if o.outChunk.LogicalLen() == 0 {
 		return nil, nil
@@ -2140,8 +2157,10 @@ func (o *indexScanOp) prepareProbe() error {
 }
 
 func (o *indexScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2156,8 +2175,10 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 }
 
 func (o *indexScanOp) resetProbe(ctx context.Context, params Params) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2420,12 +2441,8 @@ func (o *indexScanOp) appendIndexOnlyRow(rk int64, keyBytes, incBytes []byte) (b
 			vals[i] = o.incBuf[m.pos]
 		}
 	}
-	prevBytes := o.outChunk.EstimatedBytes()
 	if err := o.outChunk.AppendRow(vals); err != nil {
 		return false, err
-	}
-	if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-		o.stats.AllocBytes += curBytes - prevBytes
 	}
 	return true, nil
 }
@@ -2457,6 +2474,7 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 		}
 
 		zeroColFast := len(o.tmpl.indexOnlyMap) == 0 && o.keyRange.truncCheck == nil && !o.outChunk.HasSel
+		prevBytes := o.outChunk.EstimatedBytes()
 		for o.outChunk.Len < batchCap && cur.Valid() {
 			k := cur.Key()
 			if !o.indexKeyInRange(k) {
@@ -2473,12 +2491,14 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 				if o.tmpl.needInclude {
 					incBytes, err = cur.Include(ctx)
 					if err != nil {
+						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						_ = cur.Close()
 						return nil, err
 					}
 				}
 				added, err = o.appendIndexOnlyRow(rk, k, incBytes)
 				if err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					_ = cur.Close()
 					return nil, err
 				}
@@ -2508,6 +2528,7 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 				stepOK, err = cur.Prev(ctx)
 			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				_ = cur.Close()
 				return nil, err
 			}
@@ -2515,6 +2536,9 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 				o.indexEOF = true
 				break
 			}
+		}
+		if !zeroColFast {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 		}
 		if err := cur.Close(); err != nil {
 			return nil, err
@@ -2532,10 +2556,16 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 }
 
 func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
+	var start time.Time
+	collectStats := o.env != nil && o.env.collectStats
+	if collectStats {
+		start = time.Now()
+	}
 	defer func() {
 		o.stats.PagesRead = o.reader.reads
-		o.stats.Duration += time.Since(start)
+		if collectStats {
+			o.stats.Duration += time.Since(start)
+		}
 	}()
 
 	if err := ctx.Err(); err != nil {
@@ -2556,7 +2586,9 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		if o.tmpl.indexOnly {
+			prevBytes := o.outChunk.EstimatedBytes()
 			added, err := o.appendIndexOnlyRow(rk, o.keyRange.exactKey, incBytes)
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			if err != nil || !added {
 				return nil, err
 			}
@@ -2618,33 +2650,34 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			slices.Sort(o.rkBatch)
 		}
 
+		prevBytes := o.outChunk.EstimatedBytes()
 		for _, rk := range o.rkBatch {
 			rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil, err
 			}
 			if !found {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil, fmt.Errorf("%w: index rowKey %d missing in table", btree.ErrCorruptTree, rk)
 			}
 			if o.keyRange.truncCheck != nil {
 				match, err := o.matchesTruncCheck(ctx, rowBytes)
 				if err != nil {
+					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					return nil, err
 				}
 				if !match {
 					continue
 				}
 			}
-			prevBytes := o.outChunk.EstimatedBytes()
 			vb, err := decodeProjectedRowIntoChunk(
 				ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
 				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
-			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-				o.stats.AllocBytes += curBytes - prevBytes
-			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil, err
 			}
 			if o.tmpl.limitHint > 0 {
@@ -2655,6 +2688,7 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 				}
 			}
 		}
+		addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 		if o.outChunk.LogicalLen() > 0 {
 			if o.tmpl.batchSizeHint > 0 && o.curBatchCap < indexFetchBatchSize {
 				o.curBatchCap = min(o.curBatchCap*2, indexFetchBatchSize)
@@ -2788,8 +2822,10 @@ type indexUnionOp struct {
 }
 
 func (o *indexUnionOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2883,8 +2919,10 @@ func (o *indexUnionOp) collectRowKeys(ctx context.Context) error {
 }
 
 func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -2907,6 +2945,7 @@ func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
 
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
+	prevBytes := o.outChunk.EstimatedBytes()
 	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
 	for _, rk := range o.rowKeys[o.cursor:end] {
 		if len(o.tmpl.recProjInts) == 0 {
@@ -2915,12 +2954,9 @@ func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
 				vals = o.valBuf[:1]
 				vals[0] = record.IntValue(rk)
 			}
-			prevBytes := o.outChunk.EstimatedBytes()
 			err := o.outChunk.AppendRow(vals)
-			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-				o.stats.AllocBytes += curBytes - prevBytes
-			}
 			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
 				return nil, err
 			}
@@ -2928,27 +2964,27 @@ func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
 		}
 		if !found {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, fmt.Errorf("%w: IndexUnion rowKey %d missing in table", btree.ErrCorruptTree, rk)
 		}
-		prevBytes := o.outChunk.EstimatedBytes()
 		vb, err := decodeProjectedRowIntoChunk(
 			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
 			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
-		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
-			o.stats.AllocBytes += curBytes - prevBytes
-		}
 		if err != nil {
+			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
 			return nil, err
 		}
 	}
+	addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 	o.cursor = end
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if o.outChunk.LogicalLen() == 0 {
@@ -3051,8 +3087,10 @@ type filterOp struct {
 }
 
 func (o *filterOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -3062,8 +3100,10 @@ func (o *filterOp) Open(ctx context.Context) error {
 }
 
 func (o *filterOp) resetProbe(ctx context.Context, params Params) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -3080,8 +3120,10 @@ func (o *filterOp) releaseProbePins() error {
 }
 
 func (o *filterOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -3138,12 +3180,14 @@ func (o *filterOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledProject struct {
-	input      compiledNode
-	exprEvals  []*ExprEvaluator
-	outSchema  []ColumnType
-	prqlCols   []prql.Column
-	inPRQLCols []prql.Column
-	explainStr string
+	input           compiledNode
+	exprEvals       []*ExprEvaluator
+	passThroughCols []int
+	allPassThrough  bool
+	outSchema       []ColumnType
+	prqlCols        []prql.Column
+	inPRQLCols      []prql.Column
+	explainStr      string
 }
 
 func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
@@ -3165,20 +3209,30 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 	inTypes := inNode.schema()
 	inPRQL := inNode.prqlSchema()
 	evals := make([]*ExprEvaluator, len(n.Exprs))
+	passThroughCols := make([]int, len(n.Exprs))
+	allPassThrough := len(n.Exprs) > 0
 	for i, expr := range n.Exprs {
 		ev, err := NewExprEvaluatorWithSchema(expr, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
 		evals[i] = ev
+		if ref, ok := expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 && ref.Index >= 0 && ref.Index < len(inTypes) {
+			passThroughCols[i] = ref.Index
+		} else {
+			passThroughCols[i] = -1
+			allPassThrough = false
+		}
 	}
 	return &compiledProject{
-		input:      inNode,
-		exprEvals:  evals,
-		outSchema:  columnTypesFromPRQL(n.Columns),
-		prqlCols:   clonePRQLCols(n.Columns),
-		inPRQLCols: inPRQL,
-		explainStr: n.Explain(),
+		input:           inNode,
+		exprEvals:       evals,
+		passThroughCols: passThroughCols,
+		allPassThrough:  allPassThrough,
+		outSchema:       columnTypesFromPRQL(n.Columns),
+		prqlCols:        clonePRQLCols(n.Columns),
+		inPRQLCols:      inPRQL,
+		explainStr:      n.Explain(),
 	}, nil
 }
 
@@ -3189,10 +3243,17 @@ func (c *compiledProject) instantiate(env *execEnv, params Params) (Operator, er
 	if err != nil {
 		return nil, err
 	}
+	base := newOpBase(env, c.outSchema, params)
+	nCols := len(c.exprEvals)
 	return &projectOp{
-		opBase: newOpBase(env, c.outSchema, params),
+		opBase: base,
 		tmpl:   c,
 		child:  child,
+		outChunk: &Chunk{
+			Cols: make([]*Vector, nCols),
+			mem:  base.mem,
+		},
+		owned: make([]bool, nCols),
 	}, nil
 }
 
@@ -3201,30 +3262,59 @@ type projectOp struct {
 	tmpl     *compiledProject
 	child    Operator
 	outChunk *Chunk
+	owned    []bool
 }
 
 func (o *projectOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	o.releaseOutChunk()
+	o.releaseOwnedVectors()
 	o.startRun()
 	return o.child.Open(ctx)
 }
 
-func (o *projectOp) releaseOutChunk() {
-	if o.outChunk != nil {
-		o.outChunk.Close()
-		o.outChunk = nil
+func (o *projectOp) ensureOutChunk() {
+	nCols := len(o.tmpl.exprEvals)
+	if o.outChunk == nil {
+		o.outChunk = &Chunk{
+			Cols: make([]*Vector, nCols),
+			mem:  o.mem,
+		}
+	}
+	if len(o.owned) != nCols {
+		o.owned = make([]bool, nCols)
 	}
 }
 
+func (o *projectOp) releaseOwnedVectors() {
+	if o.outChunk == nil {
+		return
+	}
+	for i, col := range o.outChunk.Cols {
+		if i < len(o.owned) && o.owned[i] && col != nil {
+			col.Close()
+		}
+		o.outChunk.Cols[i] = nil
+		if i < len(o.owned) {
+			o.owned[i] = false
+		}
+	}
+	o.outChunk.Len = 0
+	o.outChunk.Sel = o.outChunk.Sel[:0]
+	o.outChunk.HasSel = false
+}
+
 func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -3232,7 +3322,7 @@ func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
 	if o.closed {
 		return nil, nil
 	}
-	o.releaseOutChunk()
+	o.releaseOwnedVectors()
 
 	inChunk, err := o.child.Next(ctx)
 	if err != nil {
@@ -3244,33 +3334,84 @@ func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
 
 	n := inChunk.LogicalLen()
 	o.stats.RowsIn += int64(n)
+	o.ensureOutChunk()
 
-	vecs := make([]*Vector, len(o.tmpl.exprEvals))
+	if o.tmpl.allPassThrough {
+		canBorrowAll := true
+		for _, srcIdx := range o.tmpl.passThroughCols {
+			if srcIdx < 0 || srcIdx >= len(inChunk.Cols) || inChunk.Cols[srcIdx].Len() != inChunk.Len {
+				canBorrowAll = false
+				break
+			}
+		}
+		if canBorrowAll {
+			for i, srcIdx := range o.tmpl.passThroughCols {
+				o.outChunk.Cols[i] = inChunk.Cols[srcIdx]
+				o.owned[i] = false
+			}
+			o.outChunk.Len = inChunk.Len
+			if inChunk.HasSel {
+				prevSelBytes := o.outChunk.reservedBytes
+				prevSelCap := cap(o.outChunk.Sel)
+				if err := o.outChunk.SetSelection(inChunk.Sel); err != nil {
+					o.releaseOwnedVectors()
+					return nil, err
+				}
+				if o.mem != nil {
+					if o.outChunk.reservedBytes > prevSelBytes {
+						o.stats.AllocBytes += o.outChunk.reservedBytes - prevSelBytes
+					}
+				} else if curSelCap := cap(o.outChunk.Sel); curSelCap > prevSelCap {
+					o.stats.AllocBytes += int64(curSelCap-prevSelCap) * 4
+				}
+			}
+			o.stats.RowsOut += int64(n)
+			o.stats.ChunksOut++
+			return o.outChunk, nil
+		}
+	}
+
 	evalCtx := o.evalContext(o.tmpl.inPRQLCols)
 	for i, ev := range o.tmpl.exprEvals {
+		srcIdx := -1
+		if i < len(o.tmpl.passThroughCols) {
+			srcIdx = o.tmpl.passThroughCols[i]
+		}
+		if !inChunk.HasSel && srcIdx >= 0 && srcIdx < len(inChunk.Cols) && inChunk.Cols[srcIdx].Len() == inChunk.Len {
+			o.outChunk.Cols[i] = inChunk.Cols[srcIdx]
+			o.owned[i] = false
+			continue
+		}
 		vec, err := ev.EvalBatchWithContext(ctx, inChunk, o.mem, evalCtx)
 		if err != nil {
-			for j := range i {
-				vecs[j].Close()
-			}
+			o.releaseOwnedVectors()
 			return nil, err
 		}
 		o.stats.AllocBytes += vec.EstimatedBytes()
-		vecs[i] = vec
+		o.outChunk.Cols[i] = vec
+		o.owned[i] = true
 	}
 
-	o.outChunk = &Chunk{
-		Cols: vecs,
-		Len:  n,
-		mem:  o.mem,
-	}
+	o.outChunk.Len = n
 	o.stats.RowsOut += int64(n)
 	o.stats.ChunksOut++
 	return o.outChunk, nil
 }
 
 func (o *projectOp) Close() error {
-	o.releaseOutChunk()
+	if o.outChunk != nil {
+		for i, col := range o.outChunk.Cols {
+			if i < len(o.owned) && o.owned[i] && col != nil {
+				col.Close()
+			}
+		}
+		if o.outChunk.mem != nil && o.outChunk.reservedBytes > 0 {
+			o.outChunk.mem.Release(o.outChunk.reservedBytes)
+			o.outChunk.reservedBytes = 0
+		}
+		o.outChunk = nil
+	}
+	o.owned = nil
 	o.closed = true
 	return o.child.Close()
 }
@@ -3282,7 +3423,7 @@ func (o *projectOp) Explain() ExplainNode {
 }
 func (o *projectOp) Stats() OperatorStats { return o.snapshotStats() }
 func (o *projectOp) Rebind(params Params) error {
-	o.releaseOutChunk()
+	o.releaseOwnedVectors()
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
 }
@@ -3432,8 +3573,10 @@ func (o *limitOp) resolveBounds() error {
 }
 
 func (o *limitOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -3454,8 +3597,10 @@ func (o *limitOp) Open(ctx context.Context) error {
 }
 
 func (o *limitOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -3687,8 +3832,10 @@ type sortOp struct {
 }
 
 func (o *sortOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -4044,8 +4191,10 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 }
 
 func (o *sortOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -4218,8 +4367,10 @@ type topNOp struct {
 }
 
 func (o *topNOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -4485,8 +4636,10 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 }
 
 func (o *topNOp) Next(ctx context.Context) (*Chunk, error) {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
+	if o.env != nil && o.env.collectStats {
+		start := time.Now()
+		defer func() { o.stats.Duration += time.Since(start) }()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

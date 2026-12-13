@@ -98,6 +98,7 @@ type ExecContext struct {
 	Now           time.Time
 	MaxValueBytes uint32
 	FTSCache      *ftsindex.SegmentCache
+	CollectStats  bool
 }
 
 // Operator is a Volcano-style vectorized execution operator instantiated for a single query run.
@@ -122,6 +123,7 @@ type execEnv struct {
 	now           time.Time
 	maxValueBytes uint32
 	ftsCache      *ftsindex.SegmentCache
+	collectStats  bool
 }
 
 type compiledNode interface {
@@ -207,6 +209,7 @@ func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 		now:           now,
 		maxValueBytes: maxValBytes,
 		ftsCache:      ftsCache,
+		collectStats:  cp.isAnalyze || src.CollectStats,
 	}
 	return cp.root.instantiate(env, slices.Clone(src.Params))
 }
@@ -300,5 +303,14 @@ func prqlColumnToColumnType(c prql.Column) ColumnType {
 		Type:     rt,
 		Nullable: true,
 		EnumID:   c.EnumID,
+	}
+}
+
+func addChunkAllocDelta(ch *Chunk, prevBytes int64, stats *OperatorStats) {
+	if ch == nil || stats == nil {
+		return
+	}
+	if curBytes := ch.EstimatedBytes(); curBytes > prevBytes {
+		stats.AllocBytes += curBytes - prevBytes
 	}
 }

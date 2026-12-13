@@ -308,7 +308,7 @@ func compareScalarValues(a, b record.Value, leftEnumID, rightEnumID int) (int, e
 		case at == record.TypeInt && bt == record.TypeInt:
 			return cmp.Compare(a.Int64(), b.Int64()), nil
 		case at == record.TypeFloat && bt == record.TypeFloat:
-			return compareFloat64(a.Float64(), b.Float64()), nil
+			return CompareFloat64(a.Float64(), b.Float64()), nil
 		case at == record.TypeInt && bt == record.TypeFloat:
 			return compareIntFloat(a.Int64(), b.Float64()), nil
 		default:
@@ -355,7 +355,9 @@ func compareScalarValues(a, b record.Value, leftEnumID, rightEnumID int) (int, e
 	}
 }
 
-func compareFloat64(a, b float64) int {
+// CompareFloat64 compares two float64 values using total-order semantics
+// (NaN == NaN > +Inf and -0.0 == +0.0).
+func CompareFloat64(a, b float64) int {
 	aNaN, bNaN := math.IsNaN(a), math.IsNaN(b)
 	if aNaN && bNaN {
 		return 0
