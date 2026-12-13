@@ -12,6 +12,8 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/fts"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -208,6 +210,7 @@ var errorMappingTable = []errMappingRule{
 			btree.ErrCorruptTree,
 			btree.ErrDepthExceeded,
 			catalog.ErrCorruptCatalog,
+			ftsindex.ErrCorruptIndex,
 			jsonb.ErrInvalidJSONB,
 		},
 	},
@@ -313,6 +316,14 @@ var errorMappingTable = []errMappingRule{
 			exec.ErrEvalDepth,
 			exec.ErrUnimplemented,
 			exec.ErrNonConstant,
+			fts.ErrInvalidUTF8,
+			fts.ErrInvalidTokenizer,
+			fts.ErrInvalidQuery,
+			fts.ErrInvalidMode,
+			fts.ErrInvalidRegex,
+			fts.ErrInvalidWeights,
+			ftsindex.ErrInvalidArgument,
+			ftsindex.ErrInvalidUTF8,
 			stmt.ErrInvalidArgument,
 			stmt.ErrUnimplemented,
 			stmt.ErrConstraintViolation,

@@ -12,7 +12,9 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/informationschema"
+	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
@@ -287,6 +289,11 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		return nil, NormalizeError(err)
 	}
 
+	textVerifier := opts.TextIndexVerifier
+	if textVerifier == nil {
+		textVerifier = defaultTextIndexVerifier
+	}
+
 	return &Engine{
 		pager:             p,
 		catMgr:            mgr,
@@ -303,8 +310,18 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		logger:            opts.Logger,
 		nowFn:             opts.Now,
 		ftsHooks:          opts.FTSHooks,
-		textIndexVerifier: opts.TextIndexVerifier,
+		textIndexVerifier: textVerifier,
 	}, nil
+}
+
+func defaultTextIndexVerifier(
+	ctx context.Context,
+	r pager.PageReader,
+	root page.ID,
+	_ uint32,
+) ([]page.ID, error) {
+	ids, _, err := ftsindex.Verify(ctx, r, root)
+	return ids, err
 }
 
 // VerifyFile opens path read-only and performs full 100%-page-accounting structural verification.

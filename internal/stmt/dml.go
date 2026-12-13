@@ -424,8 +424,8 @@ func insertOneRow(
 	if err := validateChildForeignKeys(st, cat, tbl, plainVals); err != nil {
 		return err
 	}
-	if st.sctx.FTSHooks != nil {
-		if err := st.sctx.FTSHooks.OnInsert(st.ctx, tbl, rowKey, plainVals); err != nil {
+	if st.ftsActive(tbl) {
+		if err := st.ftsOnInsert(tbl, rowKey, plainVals); err != nil {
 			return err
 		}
 	}
@@ -807,12 +807,12 @@ func applyRowUpdate(
 		}
 	}
 
-	if st.sctx.FTSHooks != nil {
-		oldFull, err := detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, st.maxValueBytes)
+	if st.ftsActive(tbl) {
+		oldFull, err := st.detoastForFTS(tbl, oldRawVals)
 		if err != nil {
 			return 0, err
 		}
-		newFull, err := detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), newVals, st.maxValueBytes)
+		newFull, err := st.detoastForFTS(tbl, newVals)
 		if err != nil {
 			return 0, err
 		}
@@ -826,14 +826,14 @@ func applyRowUpdate(
 			return 0, err
 		}
 		if newRowKey != oldRowKey {
-			if err := st.sctx.FTSHooks.OnDelete(st.ctx, tbl, oldRowKey, oldFull); err != nil {
+			if err := st.ftsOnDelete(tbl, oldRowKey, oldFull); err != nil {
 				return 0, err
 			}
-			if err := st.sctx.FTSHooks.OnInsert(st.ctx, tbl, newRowKey, newFull); err != nil {
+			if err := st.ftsOnInsert(tbl, newRowKey, newFull); err != nil {
 				return 0, err
 			}
 		} else {
-			if err := st.sctx.FTSHooks.OnUpdate(st.ctx, tbl, newRowKey, oldFull, newFull); err != nil {
+			if err := st.ftsOnUpdate(tbl, newRowKey, oldFull, newFull); err != nil {
 				return 0, err
 			}
 		}
@@ -968,12 +968,14 @@ func deleteOneTableRow(
 		return false, err
 	}
 
-	if st.sctx.FTSHooks != nil {
-		oldFull, err := detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, st.maxValueBytes)
+	var (
+		needFTSDelete bool
+		oldFull       []record.Value
+	)
+	if st.ftsActive(tbl) {
+		needFTSDelete = true
+		oldFull, err = st.detoastForFTS(tbl, oldRawVals)
 		if err != nil {
-			return false, err
-		}
-		if err := st.sctx.FTSHooks.OnDelete(st.ctx, tbl, rowKey, oldFull); err != nil {
 			return false, err
 		}
 	}
@@ -1000,6 +1002,11 @@ func deleteOneTableRow(
 	}
 	if err := handleParentDeleteFKs(st, cat, tbl, refVals, depth, fkState); err != nil {
 		return false, err
+	}
+	if needFTSDelete {
+		if err := st.ftsOnDelete(tbl, rowKey, oldFull); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

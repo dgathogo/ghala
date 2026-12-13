@@ -85,6 +85,7 @@ type execState struct {
 	maxValueBytes uint32
 	checkCache    map[string]compiledTableChecks
 	fkCache       map[string][]incomingFK
+	fts           *ftsStmtBuffer
 }
 
 func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, error) {
@@ -132,6 +133,11 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if st.fts != nil {
+			st.fts.release()
+		}
+	}()
 
 	sp := "__ghala_stmt_" + strconv.FormatUint(stmtSavepointSeq.Add(1), 10)
 	if err := sctx.RW.Savepoint(st.ctx, sp); err != nil {
@@ -200,6 +206,14 @@ func ExecuteDML(ctx context.Context, sctx *StmtContext, stmt prql.Statement) (ex
 		}
 		if st.sctx.FTSHooks != nil {
 			if ferr := st.sctx.FTSHooks.Flush(st.ctx, st.sctx.RW); ferr != nil {
+				if op != nil {
+					_ = op.Close()
+					op = nil
+				}
+				return ferr
+			}
+		} else if st.fts != nil {
+			if ferr := st.fts.flush(st.ctx, st.sctx.RW); ferr != nil {
 				if op != nil {
 					_ = op.Close()
 					op = nil

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"ghala.dev/internal/btree"
+	"ghala.dev/internal/ftsindex"
+	"ghala.dev/internal/page"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 )
@@ -70,9 +72,6 @@ func executeDDL(st *execState, stmt prql.Statement) error {
 
 func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 	if s.IsText {
-		if st.sctx.FTSHooks == nil {
-			return fmt.Errorf("%w: text index creation requires FTSHooks", ErrUnimplemented)
-		}
 		tbl, ok := st.sctx.WCat.Current().Table(s.Table)
 		if !ok {
 			return fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
@@ -83,7 +82,15 @@ func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 				return nil
 			}
 		}
-		rootID, err := st.sctx.FTSHooks.CreateTextIndex(st.ctx, st.sctx.RW, tbl, s)
+		var (
+			rootID page.ID
+			err    error
+		)
+		if st.sctx.FTSHooks != nil {
+			rootID, err = st.sctx.FTSHooks.CreateTextIndex(st.ctx, st.sctx.RW, tbl, s)
+		} else {
+			rootID, err = createTextIndexBuiltin(st, tbl, s)
+		}
 		if err != nil {
 			return err
 		}
@@ -132,10 +139,11 @@ func dropIndexDDL(st *execState, name string, ifExists bool) error {
 		}
 	}
 	if droppedText != nil {
-		if st.sctx.FTSHooks == nil {
-			return fmt.Errorf("%w: dropping text index %q requires FTSHooks", ErrUnimplemented, droppedText.Name)
-		}
-		if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, droppedText); err != nil {
+		if st.sctx.FTSHooks != nil {
+			if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, droppedText); err != nil {
+				return err
+			}
+		} else if err := ftsindex.Drop(st.ctx, st.sctx.RW, droppedText.RootPageID); err != nil {
 			return err
 		}
 	}
@@ -166,14 +174,11 @@ func dropTableDDL(st *execState, name string, ifExists bool) error {
 		}
 	}
 	for i := range dropped.TextIndexes {
-		if st.sctx.FTSHooks == nil {
-			return fmt.Errorf(
-				"%w: dropping text index %q requires FTSHooks",
-				ErrUnimplemented,
-				dropped.TextIndexes[i].Name,
-			)
-		}
-		if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, &dropped.TextIndexes[i]); err != nil {
+		if st.sctx.FTSHooks != nil {
+			if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, &dropped.TextIndexes[i]); err != nil {
+				return err
+			}
+		} else if err := ftsindex.Drop(st.ctx, st.sctx.RW, dropped.TextIndexes[i].RootPageID); err != nil {
 			return err
 		}
 	}
