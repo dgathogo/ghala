@@ -50,17 +50,17 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 | `no_create` | `true`, `false` | `false` | `ghala.WithNoCreate(bool)` |
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | `ghala.WithDurability(mode)` |
 | `busy_timeout` | Go duration (`5000ms`, `2s`), bare ms, or `0` | `5s` | `ghala.WithBusyTimeout(d)` |
-| `cache_size` | Non-negative byte size (`33554432`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
-| `work_mem` | Non-negative byte size | `64 MiB` | `ghala.WithWorkMem(bytes)` |
+| `cache_size` | Non-negative byte size (`0` = default `32 MiB`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
+| `work_mem` | Non-negative byte size (`0` = default `64 MiB`), or `unlimited` | `64 MiB` | `ghala.WithWorkMem(bytes)` / `ghala.WithUnlimitedWorkMem()` |
 | `max_wal_size` | Non-negative byte size (`0` = unbounded) | `0` | `ghala.WithMaxWALSize(bytes)` |
-| `max_value_bytes` | Positive `uint32` byte limit | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
-| `auto_checkpoint` | Page threshold (`0` disables) | default threshold | `ghala.WithAutoCheckpoint(pages)` |
+| `max_value_bytes` | Non-negative integer up to `2 GiB - 1` (`0` = default `256 MiB`) | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
+| `auto_checkpoint` | Page threshold (DSN/CLI `0` disables; in Go `WithAutoCheckpoint(0)` uses the `1000`-page default) | `1000` pages | `ghala.WithAutoCheckpoint(pages)` |
 | `disable_auto_checkpoint` | `true`, `false` | `false` | `ghala.WithDisableAutoCheckpoint(bool)` |
-| `plan_cache_size` | Integer (`0`/`-1` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
+| `plan_cache_size` | Non-negative integer (`0` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
 | `reserved_bytes` | `uint16` per-page reserve | `0` (`40` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
 | `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
-Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithEmbedFS`, `ghala.WithReaderAt`, `ghala.WithCommitHook`, `ghala.WithLogger`, and `ghala.WithNow`.
+Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithEmbedFS`, `ghala.WithReaderAt`, `ghala.WithCommitHook`, `ghala.WithLogger`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithDisableAutoCheckpoint(true)`.
 
 ```go
 // Native *ghala.DB (default: process-crash durability).
@@ -89,7 +89,7 @@ sqlTx, _ := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 | `os-crash` | `fsync` to the OS write cache | an OS crash |
 | `power-loss` | flush to physical media (`F_FULLFSYNC` on macOS) | power loss |
 
-Under `process-crash`, a committed transaction becomes durable once a checkpoint runs; a power loss before then can lose recent commits while leaving the database consistent (matching SQLite `synchronous=NORMAL` in WAL mode). Choose `power-loss` when no committed transaction may be lost (matching SQLite `synchronous=FULL` with `fullfsync=ON`). In-memory databases (`:memory:`) are transient by definition.
+Under `process-crash`, a committed transaction becomes durable once a checkpoint runs; a power loss before then can lose recent commits while leaving the database consistent (matching SQLite `synchronous=NORMAL` in WAL mode). Choose `power-loss` when no committed transaction may be lost (matching SQLite `synchronous=FULL` with `fullfsync=ON`). The `ghala` CLI defaults `--durability` to `os-crash` for safer standalone invocations, while the Go API and DSN default to `process-crash`. In-memory databases (`:memory:`) are transient by definition.
 
 ---
 
@@ -118,7 +118,7 @@ Ghala exposes zero-dependency local-only telemetry (`db.Stats()` or `information
 
 ```prql
 from information_schema.telemetry
-filter metric == "pool_hits_total" || metric == "tx_committed_total"
+filter metric == "tx_committed_total" || metric == "gate_busy_total"
 select { metric, value }
 ```
 
@@ -135,7 +135,7 @@ Build or install the CLI with `CGO_ENABLED=0 go install ghala.dev/cmd/ghala@late
 ghala exec --db ./data.ghala 'create table notes { id = int primary_key, body = text }; insert notes [{ id = 1, body = "hello" }];'
 ghala query --db ./data.ghala --read-only --format jsonl 'from notes | sort id'
 ghala explain --db ./data.ghala --analyze 'from notes | filter id == 1'
-ghala schema --db ./data.ghala --read-only
+ghala schema --db ./data.ghala
 
 # Database operations & maintenance
 ghala stats --db ./data.ghala --format json
@@ -144,12 +144,20 @@ ghala backup --db ./data.ghala ./data.backup.ghala
 ghala vacuum --db ./data.ghala
 ghala dump --db ./data.ghala > dump.prql
 ghala restore --db ./restored.ghala dump.prql
-ghala import-csv --db ./data.ghala --table people people.csv
+ghala import-csv --db ./data.ghala --table people --delimiter "," --commit-every 0 people.csv
 
 # Interactive REPL (Ctrl+C cancels the running query without exiting the session)
 ghala repl --db ./data.ghala
-# Dot-commands: .help, .tables, .schema, .mode <table|csv|json|jsonl>, .stats, .verify, .quit
+# Dot-commands: .help, .tables, .schema, .mode <table|csv|json|jsonl>, .timer [on|off], .explain [analyze] <q>, .examples, .stats, .verify, .quit
 ```
+
+Operational notes for `cmd/ghala` and `Restore`:
+
+* **CLI `--durability` default:** CLI subcommands default `--durability` to `os-crash` (override with `--durability process-crash` or `--durability power-loss`).
+* **Read-only inspection defaults:** `explain`, `schema`, `stats`, and `dump` default to `--read-only=true` so they inspect live databases via shared locks without waiting for an exclusive lock (pass `--read-only=false` if WAL recovery or write access is needed; `--no-create` is ignored when read-only).
+* **Encryption keys:** Prefer `--key-file <path>` (accepts raw 32-byte binary or 64-hex-character files) or `--key-stdin` (when stdin is not used by the command). `GHALA_KEY_HEX` is supported for convenience (note that environment variables can remain visible in `/proc/<pid>/environ` on Linux); `--key-hex` is legacy and visible in local process listings.
+* **`import-csv` options:** `--commit-every 0` (the default) wraps the entire import in one atomic transaction; pass `--commit-every <N>` to opt into chunked commits on huge datasets, alongside `--delimiter`, `--null-string`, `--no-header`, and `--create=false`.
+* **Large atomic `Restore`:** `DB.Restore` executes the entire dump atomically inside one `WriteTx` so cyclic foreign keys and deferred indexes never expose partial state; keep `WithMaxWALSize(0)` (default unbounded) or size `MaxWALSize` above the restore volume so large restores do not hit `ErrWALSizeLimitExceeded`.
 
 ---
 

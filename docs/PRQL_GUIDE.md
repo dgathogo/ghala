@@ -24,7 +24,7 @@ Ghala uses **PRQL (Pipelined Relational Query Language)** for queries, paired wi
 * **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
 * **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
 * **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
-* **Strict Enums & Null Semantics:** Enum members are referenced as `UserRole.admin` and validated on write and comparison (`ErrInvalidEnumLabel`). A literal `null` is a value (`null == null` is true), while column comparisons follow SQL three-valued logic (`== null` / `!= null` test parent and field nullness).
+* **Strict Enums & Null Semantics:** Enum members are referenced as `UserRole.admin` and validated on write and comparison (returning `*ghala.SemanticError` / `ghala.ErrInvalidArgument`). A literal `null` is a value (`null == null` is true), while column comparisons follow SQL three-valued logic (`== null` / `!= null` test parent and field nullness).
 
 ---
 
@@ -232,10 +232,11 @@ create table playlist_items {
   position = int not_null
 }
 
-# Schema evolution: append, drop, and rename columns or tables.
+# Schema evolution: append, drop, rename columns or tables, and reset sequences.
 alter table playlist_items add added_at = timestamp default date.now
 alter table playlist_items rename to tracks
 alter table tracks rename column added_at to created_at
+alter table playlists restart id = 100
 
 # CSV import: create a table whose schema is inferred from CSV data and load its
 # rows in one atomic statement. `from_csv` reads a file; `from_text format:csv`
@@ -325,16 +326,16 @@ explain analyze from users | filter name == "Alice" | select { id }
 
 ## Query Language Support & Caveats
 
-The parser accepts the PRQL grammar; the engine executes the documented core subset and deterministically returns `ghala.ErrUnimplemented` on parsed-but-unexecuted constructs:
+The parser accepts the core PRQL grammar; the engine executes the documented core subset and returns explicit errors (`ghala.ErrUnimplemented` for parsed-but-unexecuted PRQL features, or `ghala.ErrInvalidArgument` / `*ghala.SyntaxError` for removed or unsupported constructs):
 
-* **Some aggregate functions** — `all`, `any`, and `concat_array` are not executed. A `group` body may be an `aggregate` or a `take` (dedup / first-N-per-group); other bodies return `ErrUnimplemented`.
+* **Some aggregate functions** — `all`, `any`, and `concat_array` are not executed (`ErrUnimplemented`). A `group` body may be an `aggregate` or a `take` (dedup / first-N-per-group); other bodies return `ErrUnimplemented`.
 * **Window functions** — Aggregate or window calls in `derive` compute over the whole relation in its current order (broadcasting aggregates; supporting `row_number`, `first`, `last`, `lag`, `lead`). `window` transforms with `rows:` / `range:` / `expanding:` / `rolling:` frames, partitioning (`window` inside `group`), and `rank` / `rank_dense` are also executed.
-* **`loop`** — Parses, returns `ErrUnimplemented`.
-* **JSON/Parquet readers** — `from_text format:json`, `read_json`, and `read_parquet` are not executed (`from_csv` and `from_text format:csv` are supported).
-* **Scalar functions** — `as` and `tuple.*` functions return `ErrUnimplemented`; `math.*`, `text.*`, `date.*`, and `json.get` are implemented.
-* **Bindings** — `let` and `func` are executed (`func` calls inline at call sites); `module`, `import`, and `into` parse and return `ErrUnimplemented`.
-* **s-strings** — Lower to the same interpolated-text behavior as f-strings (there is no SQL engine below PRQL).
-* **`alter table`** — `add <col> = <type>`, `drop column <col>`, `rename to <new>`, and `rename column <c> to <new>` are supported. Added columns must be plain (`not_null` requires an empty table); dropped columns must not be keyed, unique, identity, indexed, or foreign-key columns. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
+* **`loop`** — Parses and returns `ErrUnimplemented`.
+* **JSON/Parquet readers** — `read_json`, `read_parquet`, and `create table ... from_text format:json` fail at semantic/DDL validation (`ErrInvalidArgument`); pipeline `from_text` parses and returns `ErrUnimplemented` (`create table ... from_csv` and `create table ... from_text format:csv` are supported).
+* **Scalar functions** — `as` and `tuple_*` (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`) return `ErrUnimplemented`; `math.*`, `text.*`, `date.*`, and `json.get` are implemented.
+* **Bindings** — `let` bindings (including `let name = func ...`, which inlines at call sites; parameterized defaults return `ErrUnimplemented`) are executed, while `module`, `import`, and `into` are removed in `v1.0` and rejected at parse time (`*ghala.SyntaxError`).
+* **s-strings** — Removed in `v1.0` (`s"..."` is rejected at lex time as unsupported `v0.3` syntax; use `f"..."` for interpolated text).
+* **`alter table`** — `add <col> = <type> [not_null default <expr> | unique | check (<expr>) | references ...]`, `drop column <col>`, `rename to <new>`, `rename column <c> to <new>`, and `restart <col> = <n>` (`n >= 1`, sets the next generated `autoincrement` value) are supported. Adding a `not_null` column requires a non-null `default` even on an empty table; `unique`, `check`, and `references` constraints are validated against existing rows when adding to a populated table. Dropped columns must not be keyed, unique, identity, indexed, or foreign-key columns. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
 * **Foreign keys** — Single-column `references <table>(<col>) [on delete cascade | restrict | set null | no action]` is enforced; `on update` actions and composite foreign keys are not supported.
 
 ---
@@ -346,7 +347,7 @@ A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) is defined only within a **type 
 * **Numeric** — `int` and `float` form one family (`1 == 1.0` is true).
 * **Everything else** — A value compares only with the same type (`text` with `text`, `timestamp` with `timestamp`, `bool` with `bool`, and so on).
 
-Comparing across families (such as `int == text` or `timestamp == date` between columns) fails at plan time with `ErrTypeMismatch`. A **literal or bound parameter** is coerced to the other operand's type when well defined (e.g. an RFC 3339 string literal against a `timestamp` column, or an enum member label against an `enum` column; invalid enum labels return `ErrInvalidEnumLabel`).
+Comparing across families (such as `int == text` or `timestamp == date` between columns) fails at plan time with `*ghala.SemanticError` wrapping `ghala.ErrInvalidArgument`. A **literal or bound parameter** is coerced to the other operand's type when well defined (e.g. an RFC 3339 string literal against a `timestamp` column, or an enum member label against an `enum` column; invalid enum labels fail with `*ghala.SemanticError` / `ghala.ErrInvalidArgument`).
 
 `NULL` comparisons follow SQL three-valued logic (`UNKNOWN` rather than type error). Grouping and joins share these same equality semantics (`1` and `1.0` join and group together).
 

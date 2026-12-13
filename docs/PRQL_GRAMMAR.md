@@ -41,7 +41,7 @@ explain_stmt   ::= 'explain' [ 'analyze' ] ( pipeline_stmt | { let_stmt sep } pi
 let_stmt       ::= 'let' ident [ '<' type_expr '>' ] '=' expr ;
 ```
 
-*(Note: `func` and `case` at statement start dispatch through `pipeline_stmt` as pipeline/function declarations.)*
+*(Note: `func` and `case` at statement start dispatch through `pipeline_stmt` as pipeline expressions; named functions are declared via `let`.)*
 
 ---
 
@@ -94,7 +94,8 @@ alter_table    ::= 'alter' 'table' ident
                    ( 'add' col_def
                    | 'drop' [ 'column' ] ident
                    | 'rename' 'to' ident
-                   | 'rename' [ 'column' ] ident 'to' ident ) ;
+                   | 'rename' [ 'column' ] ident 'to' ident
+                   | 'restart' ident '=' int_lit ) ;  (* int_lit >= 1 sets next autoincrement value *)
 
 drop_stmt      ::= 'drop' ( 'table' | 'view' | 'index' | 'type' | 'enum' )
                    [ 'if' 'exists' ] ident ;
