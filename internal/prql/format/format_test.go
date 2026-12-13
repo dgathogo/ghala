@@ -245,6 +245,25 @@ func TestFormatExprAllVariants(t *testing.T) {
 			`f"x={a ?? \"y\"}"`,
 		},
 		{
+			"fstring_tuple_interp",
+			&ir.FString{Parts: []ir.FStringPart{
+				{Expr: &ir.Tuple{Fields: []ir.TupleField{
+					{Name: "a", Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+				}}},
+				{Text: "}"},
+			}, Type: ir.TypeText},
+			`f"{ { a = 1 } }}}"`,
+		},
+		{
+			"fstring_literal_keyword_cols",
+			&ir.FString{Parts: []ir.FStringPart{
+				{Expr: &ir.ColumnRef{Name: "true", Segments: []string{"true"}}},
+				{Text: "/"},
+				{Expr: &ir.ColumnRef{Name: "null", Segments: []string{"null"}}},
+			}, Type: ir.TypeText},
+			"f\"{`true`}/{`null`}\"",
+		},
+		{
 			"row_ref",
 			&ir.RowRef{Which: "this", Type: ir.TypeTuple},
 			"this",
@@ -608,5 +627,69 @@ func TestFormatPipelineAllTransformsAndDepth(t *testing.T) {
 		}); err != nil {
 			t.Errorf("FormatExpr(%s) err = %v", op, err)
 		}
+	}
+
+	// FormatFString must not backslash-escape characters inside backtick identifiers.
+	for _, colName := range []string{`a"b`, `a\b`} {
+		got, err := format.FormatExpr(&ir.FString{
+			Parts: []ir.FStringPart{
+				{Expr: &ir.Binary{
+					Op:    token.TokenPlus,
+					Left:  &ir.ColumnRef{Name: colName, Segments: []string{colName}, RootQuoted: true},
+					Right: &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+				}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("FormatExpr(FString backtick %q): %v", colName, err)
+		}
+		want := "f\"{`" + colName + "` + 1}\""
+		if got != want {
+			t.Errorf("FormatExpr(FString backtick %q) = %q, want %q", colName, got, want)
+		}
+	}
+
+	// String literals containing backticks inside f-string interpolations must still escape `"` and `\`.
+	for _, tc := range []struct {
+		name string
+		expr ir.Expr
+		want string
+	}{
+		{
+			name: "two_string_lits_with_backticks",
+			expr: &ir.Call{
+				Func: "std.coalesce",
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Value: "`", Type: ir.TypeText}},
+					{Value: &ir.Literal{Value: "`", Type: ir.TypeText}},
+				},
+			},
+			want: "f\"{coalesce \\\"`\\\" \\\"`\\\"}\"",
+		},
+		{
+			name: "string_lit_with_backticks_and_quote",
+			expr: &ir.Literal{Value: "`\"`", Type: ir.TypeText},
+			want: "f\"{\\\"`\\\\\\\"`\\\"}\"",
+		},
+		{
+			name: "string_lit_with_backticks_and_backslash",
+			expr: &ir.Literal{Value: "`\\`", Type: ir.TypeText},
+			want: "f\"{\\\"`\\\\\\\\`\\\"}\"",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := format.FormatExpr(&ir.FString{
+				Parts: []ir.FStringPart{{Expr: tc.expr}},
+			})
+			if err != nil {
+				t.Fatalf("FormatExpr: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			if _, lerr := lexer.TokenizeAll(got); lerr != nil {
+				t.Errorf("TokenizeAll(%q) failed: %v", got, lerr)
+			}
+		})
 	}
 }

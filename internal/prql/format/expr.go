@@ -251,58 +251,80 @@ func isValidAtDateLiteral(s string) bool {
 
 func writeQuotedString(b *strings.Builder, s string) {
 	b.WriteByte('"')
-	writeEscapedStringBody(b, s, false)
+	writeEscapedStringBody(b, s, false, false)
 	b.WriteByte('"')
 }
 
-func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces bool) {
+func writeEscapedByte(b *strings.Builder, c byte, escapeBraces bool) {
+	switch c {
+	case '\\':
+		b.WriteString(`\\`)
+	case '"':
+		b.WriteString(`\"`)
+	case '\n':
+		b.WriteString(`\n`)
+	case '\r':
+		b.WriteString(`\r`)
+	case '\t':
+		b.WriteString(`\t`)
+	case '\b':
+		b.WriteString(`\b`)
+	case '\f':
+		b.WriteString(`\f`)
+	case '{':
+		if escapeBraces {
+			b.WriteString("{{")
+		} else {
+			b.WriteByte('{')
+		}
+	case '}':
+		if escapeBraces {
+			b.WriteString("}}")
+		} else {
+			b.WriteByte('}')
+		}
+	default:
+		if c < 0x20 || c == 0x7f {
+			fmt.Fprintf(b, `\x%02x`, c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+}
+
+func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces, skipBackticks bool) {
 	for i := 0; i < len(s); {
 		c := s[i]
-		switch c {
-		case '\\':
-			b.WriteString(`\\`)
+		if skipBackticks && c == '"' {
+			// Escape formatted `"..."` literals verbatim without triggering backtick spans on `` ` `` inside strings.
+			writeEscapedByte(b, c, escapeBraces)
 			i++
-		case '"':
-			b.WriteString(`\"`)
-			i++
-		case '\n':
-			b.WriteString(`\n`)
-			i++
-		case '\r':
-			b.WriteString(`\r`)
-			i++
-		case '\t':
-			b.WriteString(`\t`)
-			i++
-		case '\b':
-			b.WriteString(`\b`)
-			i++
-		case '\f':
-			b.WriteString(`\f`)
-			i++
-		case '{':
-			if escapeBraces {
-				b.WriteString("{{")
-			} else {
-				b.WriteByte('{')
-			}
-			i++
-		case '}':
-			if escapeBraces {
-				b.WriteString("}}")
-			} else {
-				b.WriteByte('}')
-			}
-			i++
-		default:
-			if c < 0x20 || c == 0x7f {
-				fmt.Fprintf(b, `\x%02x`, c)
+			for i < len(s) {
+				sc := s[i]
+				if sc == '\\' && i+1 < len(s) {
+					writeEscapedByte(b, '\\', escapeBraces)
+					writeEscapedByte(b, s[i+1], escapeBraces)
+					i += 2
+					continue
+				}
+				writeEscapedByte(b, sc, escapeBraces)
 				i++
-			} else {
-				b.WriteByte(c)
-				i++
+				if sc == '"' {
+					break
+				}
+			}
+			continue
+		}
+		if skipBackticks && c == '`' {
+			end := strings.IndexByte(s[i+1:], '`')
+			if end >= 0 {
+				b.WriteString(s[i : i+end+2])
+				i += end + 2
+				continue
 			}
 		}
+		writeEscapedByte(b, c, escapeBraces)
+		i++
 	}
 }
 
@@ -565,7 +587,7 @@ func formatFString(b *strings.Builder, fs *ir.FString, depth int) error {
 	b.WriteString(`f"`)
 	for _, p := range fs.Parts {
 		if p.Expr == nil {
-			writeEscapedStringBody(b, p.Text, true)
+			writeEscapedStringBody(b, p.Text, true, false)
 			continue
 		}
 		b.WriteByte('{')
@@ -576,7 +598,16 @@ func formatFString(b *strings.Builder, fs *ir.FString, depth int) error {
 			if err := formatExpr(&sub, p.Expr, precLowest, depth+1); err != nil {
 				return err
 			}
-			writeEscapedStringBody(b, sub.String(), false)
+			var esc strings.Builder
+			writeEscapedStringBody(&esc, sub.String(), false, true)
+			escStr := esc.String()
+			if strings.HasPrefix(escStr, "{") {
+				b.WriteByte(' ')
+			}
+			b.WriteString(escStr)
+			if strings.HasSuffix(escStr, "}") {
+				b.WriteByte(' ')
+			}
 		}
 		b.WriteByte('}')
 	}
@@ -590,7 +621,11 @@ func plainFStringIdent(e ir.Expr) (string, bool) {
 		return "", false
 	}
 	seg := cr.Segments[0]
-	if seg == "" || strings.EqualFold(seg, "this") || strings.EqualFold(seg, "that") {
+	if seg == "" {
+		return "", false
+	}
+	switch strings.ToLower(seg) {
+	case "true", "false", "null", "this", "that":
 		return "", false
 	}
 	for i, rn := range seg {

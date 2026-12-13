@@ -465,12 +465,16 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			}
 			return token.Token{Type: token.TokenBlob, Literal: body, Pos: startPos}, nil
 		}
+		if prefix == 'f' {
+			body, err := l.readFString(l.ch)
+			if err != nil {
+				return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
+			}
+			return token.Token{Type: token.TokenFString, Literal: body, Pos: startPos}, nil
+		}
 		body, err := l.readString(l.ch, prefix == 'r')
 		if err != nil {
 			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
-		}
-		if prefix == 'f' {
-			return token.Token{Type: token.TokenFString, Literal: body, Pos: startPos}, nil
 		}
 		return token.Token{Type: token.TokenString, Literal: body, Pos: startPos}, nil
 	}
@@ -645,74 +649,261 @@ func decodeEscapes(s string) (string, error) {
 			i++
 			continue
 		}
-		i++
-		if i >= len(s) {
-			return "", ErrUnterminatedString
+		dec, nextIdx, err := DecodeEscape(s, i)
+		if err != nil {
+			return "", err
 		}
-		switch s[i] {
-		case 'n':
-			b.WriteByte('\n')
-			i++
-		case 'r':
-			b.WriteByte('\r')
-			i++
-		case 't':
-			b.WriteByte('\t')
-			i++
-		case 'b':
-			b.WriteByte('\b')
-			i++
-		case 'f':
-			b.WriteByte('\f')
-			i++
-		case '\\':
-			b.WriteByte('\\')
-			i++
-		case '\'':
-			b.WriteByte('\'')
-			i++
-		case '"':
-			b.WriteByte('"')
-			i++
-		case 'x':
-			i++
-			if i+2 > len(s) {
-				return "", ErrInvalidEscape
-			}
-			// PRQL decodes \xhh as a code point (char::from_u32), but a byte
-			// escape that yields a non-ASCII byte has no representation in a
-			// UTF-8 string. Follow Rust instead: \xhh is a byte, and only ASCII
-			// (0x00-0x7F) is valid. Use \u{...} for higher code points.
-			v, err := strconv.ParseUint(s[i:i+2], 16, 8)
-			if err != nil || v > 0x7F {
-				return "", ErrInvalidEscape
-			}
-			b.WriteByte(byte(v))
-			i += 2
-		case 'u':
-			i++
-			if i >= len(s) || s[i] != '{' {
-				return "", ErrInvalidEscape
-			}
-			i++
-			end := strings.IndexByte(s[i:], '}')
-			if end < 0 {
-				return "", ErrInvalidEscape
-			}
-			v, err := strconv.ParseUint(s[i:i+end], 16, 32)
-			// Reject anything that is not a valid UTF-8 code point: values above
-			// U+10FFFF and the surrogate range U+D800-U+DFFF.
-			if err != nil || !utf8.ValidRune(rune(v)) {
-				return "", ErrInvalidEscape
-			}
-			b.WriteRune(rune(v))
-			i += end + 1
-		default:
-			b.WriteByte(s[i])
-			i++
-		}
+		b.WriteString(dec)
+		i = nextIdx
 	}
 	return b.String(), nil
+}
+
+// DecodeEscape decodes a single PRQL escape sequence starting at backslashIdx in s,
+// returning the decoded UTF-8 string and the byte index immediately following the escape.
+func DecodeEscape(s string, backslashIdx int) (string, int, error) {
+	i := backslashIdx + 1
+	if i >= len(s) {
+		return "", 0, ErrUnterminatedString
+	}
+	switch s[i] {
+	case 'n':
+		return "\n", i + 1, nil
+	case 'r':
+		return "\r", i + 1, nil
+	case 't':
+		return "\t", i + 1, nil
+	case 'b':
+		return "\b", i + 1, nil
+	case 'f':
+		return "\f", i + 1, nil
+	case '\\':
+		return `\`, i + 1, nil
+	case '\'':
+		return `'`, i + 1, nil
+	case '"':
+		return `"`, i + 1, nil
+	case 'x':
+		i++
+		if i+2 > len(s) {
+			return "", 0, ErrInvalidEscape
+		}
+		v, err := strconv.ParseUint(s[i:i+2], 16, 8)
+		if err != nil || v > 0x7F {
+			return "", 0, ErrInvalidEscape
+		}
+		return string(byte(v)), i + 2, nil
+	case 'u':
+		i++
+		if i >= len(s) || s[i] != '{' {
+			return "", 0, ErrInvalidEscape
+		}
+		i++
+		end := strings.IndexByte(s[i:], '}')
+		if end < 0 {
+			return "", 0, ErrInvalidEscape
+		}
+		v, err := strconv.ParseUint(s[i:i+end], 16, 32)
+		if err != nil || !utf8.ValidRune(rune(v)) {
+			return "", 0, ErrInvalidEscape
+		}
+		return string(rune(v)), i + end + 1, nil
+	default:
+		r, w := utf8.DecodeRuneInString(s[i:])
+		return string(r), i + w, nil
+	}
+}
+
+func (l *Lexer) readFString(quote rune) (string, error) {
+	delim := l.countQuoteRun(quote)
+	if delim%2 == 0 {
+		delim = 1
+	}
+	for range delim {
+		l.readRune()
+	}
+
+	var out strings.Builder
+	depth := 0
+	for {
+		if l.ch == 0 {
+			return "", ErrUnterminatedString
+		}
+		if depth == 0 {
+			if l.ch == quote && l.countQuoteRun(quote) >= delim {
+				for range delim {
+					l.readRune()
+				}
+				return out.String(), nil
+			}
+			if l.ch == '\\' {
+				dec, err := l.writeDecodedOuterEscape(&out)
+				if err != nil {
+					return "", err
+				}
+				if dec == "{" || dec == "}" {
+					// Escaped literal braces must survive parseFStringParts without starting/ending interpolations.
+					out.WriteString(dec)
+				}
+				continue
+			}
+			if l.ch == '{' {
+				out.WriteByte('{')
+				l.readRune()
+				if l.ch == '{' {
+					out.WriteByte('{')
+					l.readRune()
+				} else {
+					depth = 1
+				}
+				continue
+			}
+			if l.ch == '}' {
+				out.WriteByte('}')
+				l.readRune()
+				if l.ch == '}' {
+					out.WriteByte('}')
+					l.readRune()
+				}
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			continue
+		}
+
+		// Inside `{...}` interpolation expression: track nested braces, nested strings, backticks, comments.
+		switch l.ch {
+		case '{':
+			depth++
+			out.WriteByte('{')
+			l.readRune()
+		case '}':
+			depth--
+			out.WriteByte('}')
+			l.readRune()
+		case '#':
+			for l.ch != 0 && l.ch != '\n' {
+				out.WriteRune(l.ch)
+				l.readRune()
+			}
+		case '`':
+			out.WriteByte('`')
+			l.readRune()
+			for l.ch != 0 && l.ch != '`' {
+				out.WriteRune(l.ch)
+				l.readRune()
+			}
+			if l.ch == 0 {
+				return "", ErrUnterminatedString
+			}
+			out.WriteByte('`')
+			l.readRune()
+		case '\'', '"':
+			raw := isRawStringAt(l.input, l.pos)
+			if err := l.copyNestedStringVerbatim(&out, l.ch, raw); err != nil {
+				return "", err
+			}
+		case '\\':
+			dec, err := l.writeDecodedOuterEscape(&out)
+			if err != nil {
+				return "", err
+			}
+			if dec == `"` || dec == `'` {
+				if err := l.scanOuterEscapedNested(&out, quote, rune(dec[0])); err != nil {
+					return "", err
+				}
+			}
+		default:
+			out.WriteRune(l.ch)
+			l.readRune()
+		}
+	}
+}
+
+func isRawStringAt(s string, quotePos int) bool {
+	if quotePos == 0 || s[quotePos-1] != 'r' {
+		return false
+	}
+	if quotePos == 1 {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRuneInString(s[:quotePos-1])
+	return prev != '_' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+}
+
+func (l *Lexer) writeDecodedOuterEscape(out *strings.Builder) (string, error) {
+	dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+	if err != nil {
+		return "", err
+	}
+	for l.pos < nextIdx && l.ch != 0 {
+		l.readRune()
+	}
+	out.WriteString(dec)
+	return dec, nil
+}
+
+func (l *Lexer) copyNestedStringVerbatim(out *strings.Builder, q rune, raw bool) error {
+	nDelim := l.countQuoteRun(q)
+	if nDelim%2 == 0 {
+		nDelim = 1
+	}
+	for range nDelim {
+		out.WriteRune(q)
+		l.readRune()
+	}
+	for {
+		if l.ch == 0 {
+			return ErrUnterminatedString
+		}
+		if raw && (l.ch == '\n' || l.ch == '\r') {
+			return ErrUnterminatedString
+		}
+		if l.ch == q && l.countQuoteRun(q) >= nDelim {
+			for range nDelim {
+				out.WriteRune(q)
+				l.readRune()
+			}
+			return nil
+		}
+		if !raw && l.ch == '\\' {
+			out.WriteByte('\\')
+			l.readRune()
+			if l.ch == 0 {
+				return ErrUnterminatedString
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			continue
+		}
+		out.WriteRune(l.ch)
+		l.readRune()
+	}
+}
+
+func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ, nestedQ rune) error {
+	innerEsc := false
+	for l.ch != 0 {
+		if l.ch == '\\' {
+			dec, err := l.writeDecodedOuterEscape(out)
+			if err != nil {
+				return err
+			}
+			if !innerEsc && dec == string(nestedQ) {
+				return nil
+			}
+			innerEsc = !innerEsc && dec == `\`
+			continue
+		}
+		if l.ch == outerQ {
+			return ErrUnterminatedString
+		}
+		out.WriteRune(l.ch)
+		l.readRune()
+		innerEsc = false
+	}
+	return ErrUnterminatedString
 }
 
 // readNumber scans a numeric literal: decimal digits with optional `.` fraction

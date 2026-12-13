@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/lexer"
@@ -1065,6 +1066,7 @@ func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (ast.Expr, e
 	child := &Parser{
 		tokens:       tokens,
 		depth:        p.depth,
+		parenDepth:   1,
 		maxDepth:     p.maxASTDepth(),
 		source:       inner,
 		params:       p.params,
@@ -1076,6 +1078,7 @@ func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (ast.Expr, e
 	if err != nil {
 		return nil, err
 	}
+	child.skipNewlines()
 	if child.cur().Type != token.TokenEOF {
 		return nil, &ParseError{
 			Pos: child.cur().Pos,
@@ -1102,6 +1105,12 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 				return i, true
 			}
 			i++
+		case '#':
+			nl := strings.IndexByte(body[i:], '\n')
+			if nl < 0 {
+				return 0, false
+			}
+			i += nl + 1
 		case '`':
 			i++
 			for i < len(body) && body[i] != '`' {
@@ -1112,31 +1121,76 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 			}
 			i++
 		case '\'', '"':
-			q := body[i]
-			i++
-			for i < len(body) && body[i] != q {
-				if body[i] == '\\' {
-					i++
-					if i >= len(body) {
-						return 0, false
-					}
-				}
-				i++
-			}
-			if i >= len(body) {
+			raw := isRawInterpPrefix(body, i)
+			next, ok := skipInterpString(body, i, body[i], raw)
+			if !ok {
 				return 0, false
 			}
-			i++
+			i = next
 		default:
-			i++
+			_, w := utf8.DecodeRuneInString(body[i:])
+			i += w
 		}
 	}
 	return 0, false
 }
 
+func isRawInterpPrefix(s string, quoteIdx int) bool {
+	if quoteIdx == 0 || s[quoteIdx-1] != 'r' {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:quoteIdx-1])
+	return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+func skipInterpString(s string, start int, q byte, raw bool) (int, bool) {
+	delim := 0
+	for start+delim < len(s) && s[start+delim] == q {
+		delim++
+	}
+	if delim%2 == 0 {
+		delim = 1
+	}
+	i := start + delim
+	for i < len(s) {
+		c := s[i]
+		if raw && (c == '\n' || c == '\r') {
+			return 0, false
+		}
+		if c == q {
+			run := 0
+			for i+run < len(s) && s[i+run] == q && run < delim {
+				run++
+			}
+			if run == delim {
+				return i + delim, true
+			}
+		}
+		if !raw && c == '\\' {
+			i++
+			if i >= len(s) {
+				return 0, false
+			}
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			continue
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	return 0, false
+}
+
 // isPlainIdent reports whether s is a plain identifier suitable for the fast
-// path of f-string interpolation parsing.
+// path of f-string interpolation parsing (excluding literal/row keywords).
 func isPlainIdent(s string) bool {
+	switch strings.ToLower(s) {
+	case "", "true", "false", "null", "this", "that":
+		return false
+	}
 	for i, r := range s {
 		if i == 0 {
 			if r != '_' && !unicode.IsLetter(r) {
@@ -1148,7 +1202,7 @@ func isPlainIdent(s string) bool {
 			return false
 		}
 	}
-	return s != ""
+	return true
 }
 
 // callName returns the dotted name and segments of a function-call head,

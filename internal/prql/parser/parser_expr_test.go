@@ -137,7 +137,11 @@ func TestParseFStringExpressions(t *testing.T) {
 		`f"{a + b}"`,
 		"f\"hi {`first name`}\"",
 		`f"{ { a = 1 } }"`,
+		`f"{ { a = 1 } }}}"`,
 		`f"x={a ?? \"y\"}"`,
+		`f"{coalesce a """x}y"""}"`,
+		`f"{coalesce a r"x}y"}"`,
+		"f\"{a # }\n + 1}\"",
 	} {
 		expr, err := ParseExpr(input)
 		if err != nil {
@@ -146,6 +150,29 @@ func TestParseFStringExpressions(t *testing.T) {
 		if _, ok := expr.(*ast.FStringExpr); !ok {
 			t.Fatalf("ParseExpr(%q) = %T, want *ast.FStringExpr", input, expr)
 		}
+	}
+
+	// Literal keywords {true}, {false}, {null} must parse as LiteralExpr, not IdentExpr!
+	for _, kw := range []string{"true", "false", "null"} {
+		expr, err := ParseExpr(`f"{` + kw + `}"`)
+		if err != nil {
+			t.Fatalf("ParseExpr(%s): %v", kw, err)
+		}
+		fs := expr.(*ast.FStringExpr)
+		if len(fs.Parts) != 1 {
+			t.Fatalf("kw %s parts = %+v", kw, fs.Parts)
+		}
+		if _, ok := fs.Parts[0].Expr.(*ast.LiteralExpr); !ok {
+			t.Fatalf("f\"{%s}\" parsed as %T, want *ast.LiteralExpr", kw, fs.Parts[0].Expr)
+		}
+	}
+	// Backtick-quoted literal keyword name must still parse as IdentExpr.
+	qExpr, err := ParseExpr("f\"{`true`}\"")
+	if err != nil {
+		t.Fatalf("ParseExpr backtick true: %v", err)
+	}
+	if id, ok := qExpr.(*ast.FStringExpr).Parts[0].Expr.(*ast.IdentExpr); !ok || id.Name != "true" || !id.Quoted {
+		t.Fatalf("f\"{`true`}\" = %#v, want quoted IdentExpr(true)", qExpr)
 	}
 }
 
@@ -658,5 +685,29 @@ func TestParseExpr_RecursionDepthLimit(t *testing.T) {
 	}
 	if !strings.Contains(parseErr.Msg, "maximum expression nesting depth exceeded") {
 		t.Fatalf("unexpected error message: %q", parseErr.Msg)
+	}
+}
+
+func TestParseFStringEscapedBracesLiteral(t *testing.T) {
+	for _, tt := range []struct {
+		input string
+		want  string
+	}{
+		{`f"\x7b"`, "{"},
+		{`f"\x7d"`, "}"},
+		{`f"\x7bcol\x7d"`, "{col}"},
+		{`f"\u{7b}col\u{7d}"`, "{col}"},
+	} {
+		expr, err := ParseExpr(tt.input)
+		if err != nil {
+			t.Fatalf("ParseExpr(%s): %v", tt.input, err)
+		}
+		fs, ok := expr.(*ast.FStringExpr)
+		if !ok {
+			t.Fatalf("ParseExpr(%s) = %T, want *ast.FStringExpr", tt.input, expr)
+		}
+		if len(fs.Parts) != 1 || fs.Parts[0].Expr != nil || fs.Parts[0].Text != tt.want {
+			t.Fatalf("ParseExpr(%s) parts = %+v, want literal %q", tt.input, fs.Parts, tt.want)
+		}
 	}
 }

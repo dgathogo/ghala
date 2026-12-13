@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"ghala.dev/internal/prql/token"
@@ -540,6 +541,25 @@ func TestLexerStringForms(t *testing.T) {
 		{"raw", `r"\\\t"`, token.TokenString, `\\\t`},
 		{"raw quote", `r"it's"`, token.TokenString, "it's"},
 		{"fstring", `f"{a} {b}"`, token.TokenFString, "{a} {b}"},
+		{
+			"fstring_unescaped_nested_double",
+			`f"{coalesce name "anon"}"`,
+			token.TokenFString,
+			`{coalesce name "anon"}`,
+		},
+		{
+			"fstring_unescaped_nested_raw",
+			`f"{coalesce name r"a}b"}"`,
+			token.TokenFString,
+			`{coalesce name r"a}b"}`,
+		},
+		{
+			"fstring_unescaped_nested_triple",
+			`f"{coalesce name """a}b"""}"`,
+			token.TokenFString,
+			`{coalesce name """a}b"""}`,
+		},
+		{"fstring_tuple_and_braces", `f"{{lit}} { { a = 1 } }}}"`, token.TokenFString, `{{lit}} { { a = 1 } }}}`},
 		{"blob", `x"deadbeef"`, token.TokenBlob, "deadbeef"},
 	}
 	for _, tt := range tests {
@@ -630,5 +650,19 @@ func TestLexerEdgeCases(t *testing.T) {
 	toks, err = TokenizeAll("] } )")
 	if err != nil || len(toks) != 3 {
 		t.Errorf("unexpected tokens for closing brackets: %v, err: %v", toks, err)
+	}
+
+	// Escaped braces (\x7b / \u{7b} / \x7d / \u{7d}) at depth == 0 double as literal braces.
+	for _, expr := range []string{`f"\x7b"`, `f"\u{7b}"`, `f"\x7d"`, `f"\u{7d}"`, `f"\x7bcol\x7d"`} {
+		toks, err := TokenizeAll(expr)
+		if err != nil {
+			t.Fatalf("TokenizeAll(%s): %v", expr, err)
+		}
+		if len(toks) != 1 || toks[0].Type != token.TokenFString {
+			t.Fatalf("TokenizeAll(%s) = %v, want single TokenFString", expr, toks)
+		}
+		if !strings.Contains(toks[0].Literal, "{{") && !strings.Contains(toks[0].Literal, "}}") {
+			t.Errorf("TokenizeAll(%s).Literal = %q, want doubled literal brace", expr, toks[0].Literal)
+		}
 	}
 }

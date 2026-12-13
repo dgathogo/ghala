@@ -45,33 +45,60 @@ func RenameColumnInExpr(text, oldName, newName string) (string, error) {
 	if strings.ContainsRune(newName, '`') {
 		return "", fmt.Errorf("prql: new column name %q contains unsupported backtick", newName)
 	}
-	expr, err := parser.ParseExpr(text)
+	edits, err := computeRenameEdits(text, oldName, newName, false)
 	if err != nil {
 		return "", err
 	}
-	toks, err := lexer.TokenizeAll(text)
+	out := applyEdits(text, edits)
+	if _, err := parser.ParseExpr(out); err != nil {
+		return "", fmt.Errorf("prql: renamed expression is invalid: %w", err)
+	}
+	return out, nil
+}
+
+func computeRenameEdits(text, oldName, newName string, wrapped bool) ([]textEdit, error) {
+	parseSrc := text
+	offset := 0
+	if wrapped {
+		parseSrc = "(" + text + ")"
+		offset = 1
+	}
+	expr, err := parser.ParseExpr(parseSrc)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	toks, err := lexer.TokenizeAll(parseSrc)
+	if err != nil {
+		return nil, err
 	}
 	tokIndex := make(map[int]int, len(toks))
 	for i, tok := range toks {
 		tokIndex[int(tok.Pos.Offset)] = i
 	}
 	r := &exprRenamer{
-		text:     text,
+		text:     parseSrc,
 		toks:     toks,
 		tokIndex: tokIndex,
 		oldName:  oldName,
 		newName:  newName,
 	}
 	if err := r.walk(expr, false, nil); err != nil {
-		return "", err
+		return nil, err
 	}
-	out := applyEdits(text, r.edits)
-	if _, err := parser.ParseExpr(out); err != nil {
-		return "", fmt.Errorf("prql: renamed expression is invalid: %w", err)
+	if offset == 0 {
+		return r.edits, nil
 	}
-	return out, nil
+	shifted := make([]textEdit, 0, len(r.edits))
+	for _, ed := range r.edits {
+		if ed.start >= offset && ed.end <= offset+len(text) {
+			shifted = append(shifted, textEdit{
+				start: ed.start - offset,
+				end:   ed.end - offset,
+				repl:  ed.repl,
+			})
+		}
+	}
+	return shifted, nil
 }
 
 func (r *exprRenamer) replacement(isFieldRoot bool) string {
@@ -281,42 +308,64 @@ func (r *exprRenamer) rewriteFString(fs *ast.FStringExpr, shadowed map[string]bo
 		return nil
 	}
 	start := int(fs.Position.Offset)
-	end, ok := findFStringLiteralEnd(r.text, start)
+	end, outerQuote, delim, ok := findFStringLiteralEnd(r.text, start)
 	if !ok {
 		return fmt.Errorf("prql: cannot locate f-string end at offset %d", fs.Position.Offset)
 	}
 	raw := r.text[start:end]
+	bodyStart := 1 + delim
+	bodyEnd := len(raw) - delim
+	if bodyStart > bodyEnd {
+		return fmt.Errorf("prql: malformed f-string at offset %d", fs.Position.Offset)
+	}
 	newInterp := format.FormatIdent(r.newName)
 	if isPlainFStringRenameIdent(r.newName) {
 		newInterp = r.newName
 	}
-	repl, changed, err := r.rewriteFStringBody(raw, newInterp, shadowed)
+	rewrittenBody, changed, err := r.rewriteFStringBody(raw[bodyStart:bodyEnd], outerQuote, newInterp, shadowed)
 	if err != nil {
 		return err
 	}
 	if !changed {
 		return nil
 	}
+	repl := raw[:bodyStart] + rewrittenBody + raw[bodyEnd:]
 	r.edits = append(r.edits, textEdit{start: start, end: end, repl: repl})
 	return nil
 }
 
-func (r *exprRenamer) rewriteFStringBody(raw, newInterp string, shadowed map[string]bool) (string, bool, error) {
+func (r *exprRenamer) rewriteFStringBody(
+	raw string,
+	outerQuote byte,
+	newInterp string,
+	shadowed map[string]bool,
+) (string, bool, error) {
 	var b strings.Builder
 	b.Grow(len(raw))
 	changed := false
 	for i := 0; i < len(raw); {
+		if raw[i] == '\\' {
+			_, nextI, err := lexer.DecodeEscape(raw, i)
+			if err == nil {
+				b.WriteString(raw[i:nextI])
+				i = nextI
+				continue
+			}
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
 		if raw[i] == '{' {
 			if i+1 < len(raw) && raw[i+1] == '{' {
 				b.WriteString("{{")
 				i += 2
 				continue
 			}
-			closeIdx := findRawInterpolationClose(raw, i+1)
+			closeIdx := findRawInterpolationClose(raw, i+1, outerQuote)
 			if closeIdx >= 0 {
 				inner := raw[i+1 : closeIdx]
 				trimmed := strings.TrimSpace(inner)
-				if isPlainFStringIdentRaw(trimmed) {
+				if isPlainFStringColumnIdent(trimmed) {
 					if !shadowed[strings.ToLower(trimmed)] && strings.EqualFold(trimmed, r.oldName) {
 						b.WriteByte('{')
 						b.WriteString(newInterp)
@@ -326,17 +375,39 @@ func (r *exprRenamer) rewriteFStringBody(raw, newInterp string, shadowed map[str
 						continue
 					}
 				} else if trimmed != "" && !shadowed[strings.ToLower(r.oldName)] {
-					rewritten, err := RenameColumnInExpr(inner, r.oldName, r.newName)
+					decodedInner, origOffsets := decodeFStringOuterInterpWithMap(inner, outerQuote)
+					wrapped := strings.ContainsAny(decodedInner, "\n\r")
+					decEdits, err := computeRenameEdits(decodedInner, r.oldName, r.newName, wrapped)
 					if err != nil {
 						return "", false, err
 					}
-					if rewritten != inner {
-						b.WriteByte('{')
-						b.WriteString(rewritten)
-						b.WriteByte('}')
-						changed = true
-						i = closeIdx + 1
-						continue
+					if len(decEdits) > 0 {
+						innerEdits := make([]textEdit, 0, len(decEdits))
+						for _, ed := range decEdits {
+							if ed.start < 0 || ed.end >= len(origOffsets) || ed.end < ed.start {
+								continue
+							}
+							innerEdits = append(innerEdits, textEdit{
+								start: origOffsets[ed.start],
+								end:   origOffsets[ed.end],
+								repl:  ed.repl,
+							})
+						}
+						if len(innerEdits) > 0 {
+							outExpr := applyEdits(inner, innerEdits)
+							if strings.HasPrefix(outExpr, "{") {
+								outExpr = " " + outExpr
+							}
+							if strings.HasSuffix(outExpr, "}") {
+								outExpr += " "
+							}
+							b.WriteByte('{')
+							b.WriteString(outExpr)
+							b.WriteByte('}')
+							changed = true
+							i = closeIdx + 1
+							continue
+						}
 					}
 				}
 			}
@@ -351,7 +422,82 @@ func (r *exprRenamer) rewriteFStringBody(raw, newInterp string, shadowed map[str
 	return b.String(), changed, nil
 }
 
-func findRawInterpolationClose(raw string, start int) int {
+func isRawInterpPrefix(s string, quoteIdx int) bool {
+	if quoteIdx == 0 || s[quoteIdx-1] != 'r' {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRuneInString(s[:quoteIdx-1])
+	return prev != '_' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+}
+
+func skipNestedRawQuote(s string, start int, q byte, raw bool) (int, bool) {
+	delim := 0
+	for start+delim < len(s) && s[start+delim] == q {
+		delim++
+	}
+	if delim%2 == 0 {
+		delim = 1
+	}
+	i := start + delim
+	for i < len(s) {
+		c := s[i]
+		if raw && (c == '\n' || c == '\r') {
+			return 0, false
+		}
+		if c == q {
+			run := 0
+			for i+run < len(s) && s[i+run] == q && run < delim {
+				run++
+			}
+			if run == delim {
+				return i + delim, true
+			}
+		}
+		if !raw && c == '\\' {
+			i++
+			if i >= len(s) {
+				return 0, false
+			}
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			continue
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	return 0, false
+}
+
+func skipOuterEscapedQuoteString(s string, start int, outerQ, nestedQ byte) (int, bool) {
+	i := start
+	innerEsc := false
+	for i < len(s) {
+		if s[i] == '\\' {
+			dec, nextI, err := lexer.DecodeEscape(s, i)
+			if err != nil {
+				return 0, false
+			}
+			i = nextI
+			if !innerEsc && len(dec) == 1 && dec[0] == nestedQ {
+				return i, true
+			}
+			innerEsc = !innerEsc && dec == `\`
+			continue
+		}
+		if s[i] == outerQ {
+			return 0, false
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+		innerEsc = false
+	}
+	return 0, false
+}
+
+func findRawInterpolationClose(raw string, start int, outerQuote byte) int {
 	depth := 1
 	for i := start; i < len(raw); {
 		switch raw[i] {
@@ -364,36 +510,142 @@ func findRawInterpolationClose(raw string, start int) int {
 				return i
 			}
 			i++
+		case '#':
+			nl := strings.IndexByte(raw[i:], '\n')
+			if nl < 0 {
+				return -1
+			}
+			i += nl + 1
 		case '`':
-			i++
-			for i < len(raw) && raw[i] != '`' {
-				i++
-			}
-			if i >= len(raw) {
+			end := strings.IndexByte(raw[i+1:], '`')
+			if end < 0 {
 				return -1
 			}
-			i++
+			i += end + 2
 		case '\'', '"':
-			q := raw[i]
-			i++
-			for i < len(raw) && raw[i] != q {
-				if raw[i] == '\\' {
-					i++
-					if i >= len(raw) {
-						return -1
-					}
-				}
-				i++
-			}
-			if i >= len(raw) {
+			next, ok := skipNestedRawQuote(raw, i, raw[i], isRawInterpPrefix(raw, i))
+			if !ok {
 				return -1
 			}
-			i++
+			i = next
+		case '\\':
+			dec, nextI, err := lexer.DecodeEscape(raw, i)
+			if err != nil {
+				return -1
+			}
+			i = nextI
+			if dec == `"` || dec == `'` {
+				next, ok := skipOuterEscapedQuoteString(raw, i, outerQuote, dec[0])
+				if !ok {
+					return -1
+				}
+				i = next
+			}
 		default:
-			i++
+			_, w := utf8.DecodeRuneInString(raw[i:])
+			i += w
 		}
 	}
 	return -1
+}
+
+// decodeFStringOuterInterpWithMap decodes outer f-string escapes in inner while
+// preserving raw/unescaped nested strings and comments verbatim, and returns a
+// byte-offset table mapping each byte index in decoded (plus len(decoded)) back
+// to its corresponding source byte offset in inner.
+func decodeFStringOuterInterpWithMap(inner string, outerQuote byte) (string, []int) {
+	var b strings.Builder
+	b.Grow(len(inner))
+	origOffsets := make([]int, 0, len(inner)+1)
+	appendSpan := func(srcStart, srcEnd int) {
+		for k := srcStart; k < srcEnd; k++ {
+			b.WriteByte(inner[k])
+			origOffsets = append(origOffsets, k)
+		}
+	}
+	appendDecoded := func(dec string, srcIdx int) {
+		for range len(dec) {
+			origOffsets = append(origOffsets, srcIdx)
+		}
+		b.WriteString(dec)
+	}
+	for i := 0; i < len(inner); {
+		c := inner[i]
+		if c == '`' {
+			end := strings.IndexByte(inner[i+1:], '`')
+			if end < 0 {
+				appendSpan(i, len(inner))
+				break
+			}
+			appendSpan(i, i+end+2)
+			i += end + 2
+			continue
+		}
+		if c == '\'' || c == '"' {
+			next, ok := skipNestedRawQuote(inner, i, c, isRawInterpPrefix(inner, i))
+			if !ok {
+				appendSpan(i, len(inner))
+				break
+			}
+			appendSpan(i, next)
+			i = next
+			continue
+		}
+		if c == '#' {
+			nl := strings.IndexByte(inner[i:], '\n')
+			if nl < 0 {
+				appendSpan(i, len(inner))
+				break
+			}
+			appendSpan(i, i+nl+1)
+			i += nl + 1
+			continue
+		}
+		if c == '\\' {
+			dec, nextI, err := lexer.DecodeEscape(inner, i)
+			if err != nil {
+				appendSpan(i, i+1)
+				i++
+				continue
+			}
+			appendDecoded(dec, i)
+			i = nextI
+			if dec == `"` || dec == `'` {
+				innerEsc := false
+				for i < len(inner) {
+					if inner[i] == '\\' {
+						subDec, subNext, subErr := lexer.DecodeEscape(inner, i)
+						if subErr != nil {
+							appendSpan(i, i+1)
+							i++
+							innerEsc = false
+							continue
+						}
+						appendDecoded(subDec, i)
+						i = subNext
+						if !innerEsc && subDec == dec {
+							break
+						}
+						innerEsc = !innerEsc && subDec == `\`
+						continue
+					}
+					if inner[i] == outerQuote {
+						break
+					}
+					_, w := utf8.DecodeRuneInString(inner[i:])
+					appendSpan(i, i+w)
+					i += w
+					innerEsc = false
+				}
+			}
+			continue
+		}
+		_, w := utf8.DecodeRuneInString(inner[i:])
+		appendSpan(i, i+w)
+		i += w
+	}
+	origOffsets = append(origOffsets, len(inner))
+	return b.String(), origOffsets
 }
 
 func isPlainFStringIdentRaw(s string) bool {
@@ -414,20 +666,32 @@ func isPlainFStringIdentRaw(s string) bool {
 	return true
 }
 
-func isPlainFStringRenameIdent(s string) bool {
-	return isPlainFStringIdentRaw(s) && !strings.EqualFold(s, "this") && !strings.EqualFold(s, "that")
+func isFStringValueKeyword(s string) bool {
+	switch strings.ToLower(s) {
+	case "true", "false", "null", "this", "that":
+		return true
+	default:
+		return false
+	}
 }
 
-func findFStringLiteralEnd(text string, start int) (int, bool) {
+func isPlainFStringColumnIdent(s string) bool {
+	return isPlainFStringIdentRaw(s) && !isFStringValueKeyword(s)
+}
+
+func isPlainFStringRenameIdent(s string) bool {
+	return isPlainFStringIdentRaw(s) && !isFStringValueKeyword(s)
+}
+
+func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim int, ok bool) {
 	if start < 0 || start+2 > len(text) || text[start] != 'f' {
-		return 0, false
+		return 0, 0, 0, false
 	}
-	quote := text[start+1]
+	quote = text[start+1]
 	if quote != '\'' && quote != '"' {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	pos := start + 1
-	delim := 0
 	for pos < len(text) && text[pos] == quote {
 		delim++
 		pos++
@@ -436,31 +700,87 @@ func findFStringLiteralEnd(text string, start int) (int, bool) {
 		delim = 1
 		pos = start + 2
 	}
+	depth := 0
 	for pos < len(text) {
-		if text[pos] == '\\' {
-			pos++
-			if pos >= len(text) {
-				return 0, false
+		if depth == 0 {
+			if text[pos] == '\\' {
+				_, nextPos, err := lexer.DecodeEscape(text, pos)
+				if err != nil {
+					return 0, 0, 0, false
+				}
+				pos = nextPos
+				continue
+			}
+			if text[pos] == quote {
+				run := 0
+				p := pos
+				for p < len(text) && text[p] == quote && run < delim {
+					run++
+					p++
+				}
+				if run == delim {
+					return p, quote, delim, true
+				}
+			}
+			if text[pos] == '{' || text[pos] == '}' {
+				ch := text[pos]
+				pos++
+				if pos < len(text) && text[pos] == ch {
+					pos++
+				} else if ch == '{' {
+					depth = 1
+				}
+				continue
 			}
 			_, w := utf8.DecodeRuneInString(text[pos:])
 			pos += w
 			continue
 		}
-		if text[pos] == quote {
-			run := 0
-			p := pos
-			for p < len(text) && text[p] == quote && run < delim {
-				run++
-				p++
+
+		switch text[pos] {
+		case '{':
+			depth++
+			pos++
+		case '}':
+			depth--
+			pos++
+		case '#':
+			nl := strings.IndexByte(text[pos:], '\n')
+			if nl < 0 {
+				return 0, 0, 0, false
 			}
-			if run == delim {
-				return p, true
+			pos += nl + 1
+		case '`':
+			endBT := strings.IndexByte(text[pos+1:], '`')
+			if endBT < 0 {
+				return 0, 0, 0, false
 			}
+			pos += endBT + 2
+		case '\'', '"':
+			next, sok := skipNestedRawQuote(text, pos, text[pos], isRawInterpPrefix(text, pos))
+			if !sok {
+				return 0, 0, 0, false
+			}
+			pos = next
+		case '\\':
+			dec, nextPos, err := lexer.DecodeEscape(text, pos)
+			if err != nil {
+				return 0, 0, 0, false
+			}
+			pos = nextPos
+			if dec == `"` || dec == `'` {
+				next, sok := skipOuterEscapedQuoteString(text, pos, quote, dec[0])
+				if !sok {
+					return 0, 0, 0, false
+				}
+				pos = next
+			}
+		default:
+			_, w := utf8.DecodeRuneInString(text[pos:])
+			pos += w
 		}
-		_, w := utf8.DecodeRuneInString(text[pos:])
-		pos += w
 	}
-	return 0, false
+	return 0, 0, 0, false
 }
 
 func applyEdits(text string, edits []textEdit) string {

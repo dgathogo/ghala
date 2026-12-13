@@ -320,7 +320,15 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 				st.cur = next
 				return nil
 			}
-			next, err := s.scanQuotedString(st.cur+firstSize, firstRune == 'r')
+			var (
+				next int
+				err  error
+			)
+			if firstRune == 'f' {
+				next, err = s.scanFString(st.cur + firstSize)
+			} else {
+				next, err = s.scanQuotedString(st.cur+firstSize, firstRune == 'r')
+			}
 			if err != nil {
 				return err
 			}
@@ -371,6 +379,246 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 	return nil
 }
 
+func (s *StatementScanner) scanFString(pos int) (int, error) {
+	q, qSize, ok, err := s.peekRuneAt(pos)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, lexer.ErrUnterminatedString
+	}
+	delim := 0
+	scan := pos
+	for {
+		if err := s.checkLimit(scan); err != nil {
+			return 0, err
+		}
+		r, sz, ok, err := s.peekRuneAt(scan)
+		if err != nil {
+			return 0, err
+		}
+		if !ok || r != q {
+			break
+		}
+		delim++
+		scan += sz
+	}
+	if delim%2 == 0 {
+		delim = 1
+		pos += qSize
+	} else {
+		pos = scan
+	}
+
+	depth := 0
+	for {
+		if err := s.checkLimit(pos); err != nil {
+			return 0, err
+		}
+		r, size, ok, err := s.peekRuneAt(pos)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, lexer.ErrUnterminatedString
+		}
+		if depth == 0 {
+			if r == q {
+				run, endPos, err := s.countRunAt(pos, q, delim)
+				if err != nil {
+					return 0, err
+				}
+				if run == delim {
+					return endPos, nil
+				}
+			}
+			if r == '\\' {
+				_, nextPos, err := s.decodeEscapeAt(pos)
+				if err != nil {
+					return 0, err
+				}
+				pos = nextPos
+				continue
+			}
+			if r == '{' || r == '}' {
+				pos += size
+				nr, nsz, ok, err := s.peekRuneAt(pos)
+				if err != nil {
+					return 0, err
+				}
+				if ok && nr == r {
+					pos += nsz
+				} else if r == '{' {
+					depth = 1
+				}
+				continue
+			}
+			pos += size
+			continue
+		}
+
+		switch r {
+		case '{':
+			depth++
+			pos += size
+		case '}':
+			depth--
+			pos += size
+		case '#':
+			pos += size
+			for {
+				if err := s.checkLimit(pos); err != nil {
+					return 0, err
+				}
+				cr, csz, ok, err := s.peekRuneAt(pos)
+				if err != nil {
+					return 0, err
+				}
+				if !ok || cr == '\n' {
+					break
+				}
+				pos += csz
+			}
+		case '`':
+			pos, err = s.scanBacktickIdent(pos)
+			if err != nil {
+				return 0, err
+			}
+		case '\'', '"':
+			raw := isScannerRawPrefix(s.buf, pos)
+			pos, err = s.scanQuotedString(pos, raw)
+			if err != nil {
+				return 0, err
+			}
+		case '\\':
+			dec, nextPos, err := s.decodeEscapeAt(pos)
+			if err != nil {
+				return 0, err
+			}
+			pos = nextPos
+			if dec == `"` || dec == `'` {
+				pos, err = s.scanOuterEscapedNested(pos, q, rune(dec[0]))
+				if err != nil {
+					return 0, err
+				}
+			}
+		default:
+			pos += size
+		}
+	}
+}
+
+func (s *StatementScanner) countRunAt(pos int, q rune, limit int) (int, int, error) {
+	run := 0
+	for run < limit {
+		r, sz, ok, err := s.peekRuneAt(pos)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !ok || r != q {
+			break
+		}
+		run++
+		pos += sz
+	}
+	return run, pos, nil
+}
+
+func isScannerRawPrefix(buf []byte, quotePos int) bool {
+	if quotePos == 0 || buf[quotePos-1] != 'r' {
+		return false
+	}
+	if quotePos == 1 {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRune(buf[:quotePos-1])
+	return !isScannerIdentPart(prev)
+}
+
+func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ, nestedQ rune) (int, error) {
+	innerEsc := false
+	for {
+		if err := s.checkLimit(pos); err != nil {
+			return 0, err
+		}
+		r, size, ok, err := s.peekRuneAt(pos)
+		if err != nil {
+			return 0, err
+		}
+		if !ok || r == outerQ {
+			return 0, lexer.ErrUnterminatedString
+		}
+		if r == '\\' {
+			dec, nextPos, err := s.decodeEscapeAt(pos)
+			if err != nil {
+				return 0, err
+			}
+			pos = nextPos
+			if !innerEsc && dec == string(nestedQ) {
+				return pos, nil
+			}
+			innerEsc = !innerEsc && dec == `\`
+			continue
+		}
+		pos += size
+		innerEsc = false
+	}
+}
+
+func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
+	er, esz, ok, err := s.peekRuneAt(pos + 1)
+	if err != nil {
+		return "", 0, err
+	}
+	if !ok {
+		return "", 0, lexer.ErrUnterminatedString
+	}
+	end := pos + 1 + esz
+	switch er {
+	case 'x':
+		for range 2 {
+			_, dsz, dok, derr := s.peekRuneAt(end)
+			if derr != nil {
+				return "", 0, derr
+			}
+			if !dok {
+				return "", 0, lexer.ErrInvalidEscape
+			}
+			end += dsz
+		}
+	case 'u':
+		br, bsz, bok, berr := s.peekRuneAt(end)
+		if berr != nil {
+			return "", 0, berr
+		}
+		if !bok || br != '{' {
+			return "", 0, lexer.ErrInvalidEscape
+		}
+		end += bsz
+		for {
+			if err := s.checkLimit(end); err != nil {
+				return "", 0, err
+			}
+			cr, csz, cok, cerr := s.peekRuneAt(end)
+			if cerr != nil {
+				return "", 0, cerr
+			}
+			if !cok {
+				return "", 0, lexer.ErrInvalidEscape
+			}
+			end += csz
+			if cr == '}' {
+				break
+			}
+		}
+	}
+	dec, nextOff, decErr := lexer.DecodeEscape(string(s.buf[pos:end]), 0)
+	if decErr != nil {
+		return "", 0, decErr
+	}
+	return dec, pos + nextOff, nil
+}
+
 func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 	q, qSize, ok, err := s.peekRuneAt(pos)
 	if err != nil {
@@ -382,6 +630,9 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 	delim := 0
 	scan := pos
 	for {
+		if err := s.checkLimit(scan); err != nil {
+			return 0, err
+		}
 		r, sz, ok, err := s.peekRuneAt(scan)
 		if err != nil {
 			return 0, err

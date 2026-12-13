@@ -340,6 +340,73 @@ func TestRenameColumnInExprASTSafe(t *testing.T) {
 		{"fstring_nonplain_ident", `f"v={oldcol}"`, "oldcol", "first name", "f\"v={`first name`}\""},
 		{"fstring_complex_expr", `f"v={oldcol + 1}"`, "oldcol", "newcol", `f"v={newcol + 1}"`},
 		{"fstring_complex_quoted_target", `f"v={oldcol + 1}"`, "oldcol", "first name", "f\"v={`first name` + 1}\""},
+		{
+			"fstring_escaped_nested_quotes",
+			`f"{coalesce oldcol \"anon\"}"`,
+			"oldcol",
+			"newcol",
+			`f"{coalesce newcol \"anon\"}"`,
+		},
+		{
+			"fstring_unescaped_nested_quotes",
+			`f"{coalesce oldcol "anon"}"`,
+			"oldcol",
+			"newcol",
+			`f"{coalesce newcol "anon"}"`,
+		},
+		{"fstring_literal_kw_rename", `f"v={oldcol}"`, "oldcol", "true", "f\"v={`true`}\""},
+		{"fstring_comment_brace", "f\"{oldcol # }\n + 1}\"", "oldcol", "newcol", "f\"{newcol # }\n + 1}\""},
+		{"fstring_literal_unicode_escape", `f"\u{1F600} {oldcol}"`, "oldcol", "newcol", `f"\u{1F600} {newcol}"`},
+		{"fstring_literal_unicode_escape_match", `f"\u{CAFE}"`, "cafe", "tea", `f"\u{CAFE}"`},
+		{
+			"fstring_outer_esc_with_comment_and_raw",
+			"f\"{coalesce oldcol \\\"anon\\\" + r'a\\b' # }\n + 1}\"",
+			"oldcol",
+			"newcol",
+			"f\"{coalesce newcol \\\"anon\\\" + r'a\\b' # }\n + 1}\"",
+		},
+		{
+			"fstring_cross_quote_outer_esc_1",
+			`f"{coalesce oldcol \'anon\'}"`,
+			"oldcol",
+			"newcol",
+			`f"{coalesce newcol \'anon\'}"`,
+		},
+		{
+			"fstring_cross_quote_outer_esc_2",
+			`f'{coalesce oldcol \"anon\"}'`,
+			"oldcol",
+			"newcol",
+			`f'{coalesce newcol \"anon\"}'`,
+		},
+		{
+			"fstring_utf8_after_backslash_and_hex",
+			`f"{coalesce oldcol \"\x41é\"}"`,
+			"oldcol",
+			"newcol",
+			`f"{coalesce newcol \"\x41é\"}"`,
+		},
+		{
+			"fstring_rename_backtick_quote_complex",
+			`f"v={oldcol + 1}"`,
+			"oldcol",
+			`a"b`,
+			"f\"v={`a\"b` + 1}\"",
+		},
+		{
+			"fstring_rename_backtick_backslash_complex",
+			`f"v={oldcol + 1}"`,
+			"oldcol",
+			`a\b`,
+			"f\"v={`a\\b` + 1}\"",
+		},
+		{
+			"fstring_outer_hex_braces_preserved",
+			`f"\x7boldcol\x7d {oldcol}"`,
+			"oldcol",
+			"newcol",
+			`f"\x7boldcol\x7d {newcol}"`,
+		},
 		{"unicode_kelvin_ident", "Kelvin > 0", "kelvin", "temp", "temp > 0"},
 		{
 			"array_tuple_case_range_lambda",
@@ -477,6 +544,40 @@ insert t [ { id = 4, ` + "`a;b`" + ` = x"00ff" } ]
 	}
 	if scCont.Err() != nil || len(contStmts) != 3 {
 		t.Fatalf("line continuation scan: len=%d err=%v stmts=%q", len(contStmts), scCont.Err(), contStmts)
+	}
+
+	// End-to-end FString with unescaped nested string literal & semicolon across StatementScanner -> Compile -> Format.
+	nestedInput := `from users | select { s = f"{coalesce name "a;b"}" };` + "\n"
+	scNested := prql.NewStatementScanner(strings.NewReader(nestedInput), 0)
+	var nestedStmts []string
+	for scNested.Scan() {
+		nestedStmts = append(nestedStmts, scNested.Text())
+	}
+	wantNested := `from users | select { s = f"{coalesce name "a;b"}" }`
+	if scNested.Err() != nil || len(nestedStmts) != 1 || nestedStmts[0] != wantNested {
+		t.Fatalf("nested fstring scan = (%q, %v)", nestedStmts, scNested.Err())
+	}
+	cat := &roundTripSchema{
+		tables: map[string][]prql.Column{
+			"users": {{Name: "name", Type: prql.TypeText}},
+		},
+	}
+	if _, err := prql.CompileQuery(nestedStmts[0], cat); err != nil {
+		t.Fatalf("CompileQuery(%q): %v", nestedStmts[0], err)
+	}
+
+	// StatementScanner must decode \xhh / \u{...} escapes inside f-string depth > 0.
+	hexEscInput := `from users | select { s = f"{coalesce name \"\x22}" };` + "\n" +
+		`from users | select { s = f"{coalesce name \"\u{22}}" };` + "\n" +
+		`from users | select { s = f"{coalesce name \"\x5c\"\"}" };` + "\n" +
+		`from users | select { s = f"{coalesce name \x22};x\x22}" };` + "\n"
+	scHex := prql.NewStatementScanner(strings.NewReader(hexEscInput), 0)
+	var hexStmts []string
+	for scHex.Scan() {
+		hexStmts = append(hexStmts, scHex.Text())
+	}
+	if scHex.Err() != nil || len(hexStmts) != 4 {
+		t.Fatalf("fstring hex/unicode escape scan = (%d stmts, err=%v): %q", len(hexStmts), scHex.Err(), hexStmts)
 	}
 
 	// Nil reader returns an explicit error without panicking.
