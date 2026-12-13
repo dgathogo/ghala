@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ghala-roof" x1="20" y1="13" x2="108" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EA580C" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <path d="M20 46 L60 15 Q64 12 68 15 L108 46 Q110 49 107 52 L103 54 H25 L21 52 Q18 49 20 46 Z" fill="url(#ghala-roof)" />
+  <polygon points="28,61 100,61 97,73 31,73" fill="#64748B" />
+  <polygon points="32,78 96,78 93,90 35,90" fill="#F59E0B" />
+  <polygon points="36,95 92,95 89,107 39,107" fill="#64748B" />
+  <rect x="43" y="111" width="11" height="8" rx="3.5" fill="#EA580C" />
+  <rect x="74" y="111" width="11" height="8" rx="3.5" fill="#EA580C" />
+</svg>

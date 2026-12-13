@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 96" fill="none">
+  <defs>
+    <linearGradient id="ghala-light-roof" x1="20" y1="13" x2="108" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EA580C" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(4 4) scale(0.6875)">
+    <path d="M20 46 L60 15 Q64 12 68 15 L108 46 Q110 49 107 52 L103 54 H25 L21 52 Q18 49 20 46 Z" fill="url(#ghala-light-roof)" />
+    <polygon points="28,61 100,61 97,73 31,73" fill="#475569" />
+    <polygon points="32,78 96,78 93,90 35,90" fill="#F59E0B" />
+    <polygon points="36,95 92,95 89,107 39,107" fill="#475569" />
+    <rect x="43" y="111" width="11" height="8" rx="3.5" fill="#EA580C" />
+    <rect x="74" y="111" width="11" height="8" rx="3.5" fill="#EA580C" />
+  </g>
+  <text x="106" y="65" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="52" font-weight="700" letter-spacing="-1.5">ghala</text>
+</svg>

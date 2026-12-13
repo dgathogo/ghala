@@ -1,4 +1,10 @@
-# Ghala
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
+    <img alt="Ghala" src="docs/assets/logo-light.svg" height="56">
+  </picture>
+</p>
 
 [![Go Reference](https://pkg.go.dev/badge/ghala.dev.svg)](https://pkg.go.dev/ghala.dev)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
