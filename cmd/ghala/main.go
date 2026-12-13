@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/hex"
@@ -12,6 +14,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -35,7 +38,10 @@ var (
 type commonFlags struct {
 	dbPath                string
 	keyHex                string
+	keyFile               string
+	keyStdin              bool
 	readOnly              bool
+	defaultReadOnly       bool
 	noCreate              bool
 	durability            string
 	busyTimeout           time.Duration
@@ -115,7 +121,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if err := dispatchSubcommand(context.Background(), sub, rest, stdin, stdout, stderr); err != nil {
+	ctx := context.Background()
+	if sub != "repl" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, shutdownSignals()...)
+		defer stop()
+	}
+
+	if err := dispatchSubcommand(ctx, sub, rest, stdin, stdout, stderr); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
@@ -159,17 +172,17 @@ func dispatchSubcommand(
 	case "explain":
 		return runExplain(ctx, args, stdin, stdout, stderr)
 	case "schema":
-		return runSchema(ctx, args, stdout, stderr)
+		return runSchema(ctx, args, stdin, stdout, stderr)
 	case "stats":
-		return runStats(ctx, args, stdout, stderr)
+		return runStats(ctx, args, stdin, stdout, stderr)
 	case "verify":
-		return runVerify(ctx, args, stdout, stderr)
+		return runVerify(ctx, args, stdin, stdout, stderr)
 	case "backup":
-		return runBackup(ctx, args, stdout, stderr)
+		return runBackup(ctx, args, stdin, stdout, stderr)
 	case "vacuum":
-		return runVacuum(ctx, args, stdout, stderr)
+		return runVacuum(ctx, args, stdin, stdout, stderr)
 	case "dump":
-		return runDump(ctx, args, stdout, stderr)
+		return runDump(ctx, args, stdin, stdout, stderr)
 	case "restore":
 		return runRestore(ctx, args, stdin, stdout, stderr)
 	case "import-csv":
@@ -182,19 +195,49 @@ func dispatchSubcommand(
 	}
 }
 
-func newFlagSet(name string, allowedFormats []string, stderr io.Writer) (*flag.FlagSet, *commonFlags) {
+type stdinMode uint8
+
+const (
+	stdinNever stdinMode = iota
+	stdinAlways
+	stdinIfNoArgs
+	stdinIfMissingOrDash
+)
+
+const maxCLIKeyBytes = 4096
+
+func newFlagSet(
+	name string,
+	allowedFormats []string,
+	defaultReadOnly bool,
+	stderr io.Writer,
+) (*flag.FlagSet, *commonFlags) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := &commonFlags{
-		durability:     "os-crash",
-		allowedFormats: allowedFormats,
+		durability:      "os-crash",
+		defaultReadOnly: defaultReadOnly,
+		readOnly:        defaultReadOnly,
+		allowedFormats:  allowedFormats,
 	}
 	fs.StringVar(&cf.dbPath, "db", "", "database file path or :memory:")
-	fs.StringVar(&cf.keyHex, "key-hex", "", "64-hex-character AES-256-GCM encryption key")
-	fs.BoolVar(&cf.readOnly, "read-only", false, "open database in read-only mode")
+	fs.StringVar(
+		&cf.keyHex,
+		"key-hex",
+		"",
+		"64-hex-character AES-256-GCM encryption key (legacy; visible to local process listings)",
+	)
+	fs.StringVar(
+		&cf.keyFile,
+		"key-file",
+		"",
+		"path to encryption key file (raw 32 bytes or 64 hex characters)",
+	)
+	fs.BoolVar(&cf.keyStdin, "key-stdin", false, "read 64-hex-character encryption key line from stdin")
+	fs.BoolVar(&cf.readOnly, "read-only", defaultReadOnly, "open database in read-only mode")
 	fs.BoolVar(&cf.noCreate, "no-create", false, "require database file to already exist")
 	fs.StringVar(&cf.durability, "durability", "os-crash", "WAL durability: process-crash, os-crash, power-loss")
-	fs.DurationVar(&cf.busyTimeout, "busy-timeout", 0, "write lock wait timeout (e.g. 5s; 0 disables wait)")
+	fs.DurationVar(&cf.busyTimeout, "busy-timeout", 0, "write lock wait timeout (default 5s; explicit 0 disables wait)")
 	fs.Int64Var(&cf.cacheSize, "cache-size", 0, "buffer pool size in bytes")
 	fs.StringVar(&cf.workMem, "work-mem", "", `per-query working memory limit in bytes or "unlimited"`)
 	fs.Int64Var(&cf.maxWALSize, "max-wal-size", 0, "maximum WAL size in bytes before backpressure")
@@ -215,6 +258,8 @@ func parseCommonFlags(
 	cf *commonFlags,
 	args []string,
 	forceNoCreate bool,
+	stdin io.Reader,
+	sMode stdinMode,
 ) ([]ghala.Option, []string, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, err
@@ -233,20 +278,34 @@ func parseCommonFlags(
 		setFlags[f.Name] = true
 	})
 
-	opts := make([]ghala.Option, 0, 12)
-	if cf.keyHex != "" {
-		key, err := hex.DecodeString(cf.keyHex)
-		if err != nil || len(key) != 32 {
-			clear(key)
-			return nil, nil, errors.New("--key-hex must be 64 hexadecimal characters (32 bytes)")
-		}
-		opts = append(opts, ghala.WithEncryption(key))
-		clear(key)
+	rest := fs.Args()
+	stdinConsumed := false
+	switch sMode {
+	case stdinAlways:
+		stdinConsumed = true
+	case stdinIfNoArgs:
+		stdinConsumed = len(rest) == 0
+	case stdinIfMissingOrDash:
+		stdinConsumed = len(rest) == 0 || (len(rest) == 1 && rest[0] == "-")
 	}
-	if cf.readOnly {
+
+	opts := make([]ghala.Option, 0, 12)
+	keyOpt, hasKey, err := resolveEncryptionKey(cf, setFlags, stdin, stdinConsumed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hasKey {
+		opts = append(opts, keyOpt)
+	}
+
+	readOnly := cf.readOnly
+	if cf.defaultReadOnly && !setFlags["read-only"] && cf.dbPath == ":memory:" {
+		readOnly = false
+	}
+	if readOnly {
 		opts = append(opts, ghala.WithReadOnly(true))
 	}
-	if cf.noCreate || (forceNoCreate && !cf.readOnly) {
+	if (cf.noCreate || (forceNoCreate && cf.dbPath != ":memory:")) && !readOnly {
 		opts = append(opts, ghala.WithNoCreate(true))
 	}
 	durOpt, err := parseDurabilityFlag(cf.durability)
@@ -260,7 +319,107 @@ func parseCommonFlags(
 		return nil, nil, err
 	}
 	opts = append(opts, numOpts...)
-	return opts, fs.Args(), nil
+	return opts, rest, nil
+}
+
+func resolveEncryptionKey(
+	cf *commonFlags,
+	setFlags map[string]bool,
+	stdin io.Reader,
+	stdinConsumed bool,
+) (ghala.Option, bool, error) {
+	if setFlags["key-file"] && strings.TrimSpace(cf.keyFile) == "" {
+		return nil, false, errors.New("--key-file requires a non-empty file path")
+	}
+	if setFlags["key-hex"] && strings.TrimSpace(cf.keyHex) == "" {
+		return nil, false, errors.New("--key-hex must be 64 hexadecimal characters (32 bytes)")
+	}
+	envKeyHex := os.Getenv("GHALA_KEY_HEX")
+	hasEnvKey := strings.TrimSpace(envKeyHex) != ""
+	sources := 0
+	for _, set := range []bool{setFlags["key-hex"], setFlags["key-file"], cf.keyStdin, hasEnvKey} {
+		if set {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return nil, false, errors.New(
+			"specify at most one encryption key source (--key-file, --key-stdin, GHALA_KEY_HEX, or --key-hex)",
+		)
+	}
+	if sources == 0 {
+		return nil, false, nil
+	}
+
+	if cf.keyFile != "" {
+		f, err := openCLIInputFile(cf.keyFile)
+		if err != nil {
+			return nil, false, err
+		}
+		defer func() { _ = f.Close() }()
+		buf, err := io.ReadAll(io.LimitReader(f, maxCLIKeyBytes+1))
+		defer clear(buf)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(buf) > maxCLIKeyBytes {
+			return nil, false, fmt.Errorf("--key-file exceeds maximum size of %d bytes", maxCLIKeyBytes)
+		}
+		// Check exact 32-byte binary keys before trimming whitespace so raw 0x20/0x0a key bytes stay intact.
+		if len(buf) == 32 {
+			return ghala.WithEncryption(buf), true, nil
+		}
+		opt, err := decodeHexKeyBytes(buf, "--key-file")
+		if err != nil {
+			return nil, false, errors.New("--key-file must contain 32 raw bytes or 64 hexadecimal characters")
+		}
+		return opt, true, nil
+	}
+
+	if cf.keyStdin {
+		if stdinConsumed {
+			return nil, false, errors.New("--key-stdin cannot be used when command input is also read from stdin")
+		}
+		if stdin == nil {
+			return nil, false, errors.New("no stdin reader provided for --key-stdin")
+		}
+		br := bufio.NewReader(io.LimitReader(stdin, maxCLIKeyBytes+1))
+		line, err := br.ReadBytes('\n')
+		defer clear(line)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, false, err
+		}
+		if len(line) > maxCLIKeyBytes {
+			return nil, false, errors.New("--key-stdin line exceeds maximum length")
+		}
+		opt, err := decodeHexKeyBytes(line, "--key-stdin")
+		return opt, err == nil, err
+	}
+
+	if hasEnvKey {
+		raw := []byte(envKeyHex)
+		defer clear(raw)
+		opt, err := decodeHexKeyBytes(raw, "GHALA_KEY_HEX")
+		return opt, err == nil, err
+	}
+
+	raw := []byte(cf.keyHex)
+	defer clear(raw)
+	opt, err := decodeHexKeyBytes(raw, "--key-hex")
+	return opt, err == nil, err
+}
+
+func decodeHexKeyBytes(raw []byte, srcName string) (ghala.Option, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) != 64 {
+		return nil, fmt.Errorf("%s must be 64 hexadecimal characters (32 bytes)", srcName)
+	}
+	var key [32]byte
+	defer clear(key[:])
+	if _, err := hex.Decode(key[:], trimmed); err != nil {
+		return nil, fmt.Errorf("%s must be 64 hexadecimal characters (32 bytes)", srcName)
+	}
+	return ghala.WithEncryption(key[:]), nil
 }
 
 func parseDurabilityFlag(mode string) (ghala.Option, error) {
@@ -377,8 +536,8 @@ func readInputOrArg(rest []string, stdin io.Reader) (string, error) {
 }
 
 func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("exec", recordFormats, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	fs, cf := newFlagSet("exec", recordFormats, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfNoArgs)
 	if err != nil {
 		return err
 	}
@@ -413,8 +572,8 @@ func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 }
 
 func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("query", queryFormats, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	fs, cf := newFlagSet("query", queryFormats, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfNoArgs)
 	if err != nil {
 		return err
 	}
@@ -471,10 +630,10 @@ func prepareExplainQuery(queryText string, analyze bool) string {
 }
 
 func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("explain", nil, stderr)
+	fs, cf := newFlagSet("explain", nil, true, stderr)
 	var analyze bool
 	fs.BoolVar(&analyze, "analyze", false, "execute query and include runtime operator metrics")
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinIfNoArgs)
 	if err != nil {
 		return err
 	}
@@ -508,9 +667,9 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	return rows.Err()
 }
 
-func runSchema(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("schema", nil, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("schema", nil, true, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -557,9 +716,9 @@ type metricJSON struct {
 	Value int64  `json:"value"`
 }
 
-func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("stats", recordFormats, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("stats", recordFormats, true, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -638,9 +797,9 @@ func writeStatsJSON(st ghala.Stats, w io.Writer, pretty bool) error {
 	return err
 }
 
-func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("verify", recordFormats, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+func runVerify(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("verify", recordFormats, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -700,9 +859,9 @@ func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error
 	return err
 }
 
-func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("backup", nil, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+func runBackup(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("backup", nil, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -722,9 +881,9 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return err
 }
 
-func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("vacuum", nil, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+func runVacuum(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("vacuum", nil, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -744,9 +903,9 @@ func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return err
 }
 
-func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("dump", nil, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+func runDump(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("dump", nil, true, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
 	}
@@ -768,8 +927,8 @@ func openCLIInputFile(path string) (*os.File, error) {
 }
 
 func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("restore", nil, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	fs, cf := newFlagSet("restore", nil, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfMissingOrDash)
 	if err != nil {
 		return err
 	}
@@ -802,12 +961,12 @@ func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, std
 }
 
 func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("import-csv", nil, stderr)
+	fs, cf := newFlagSet("import-csv", nil, false, stderr)
 	var tableName string
 	var noHeader bool
 	fs.StringVar(&tableName, "table", "", "target table name")
 	fs.BoolVar(&noHeader, "no-header", false, "CSV has no header row (generates col_1..col_N)")
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfMissingOrDash)
 	if err != nil {
 		return err
 	}

@@ -17,8 +17,8 @@ import (
 )
 
 func runREPL(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("repl", queryFormats, stderr)
-	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	fs, cf := newFlagSet("repl", queryFormats, false, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinAlways)
 	if err != nil {
 		return err
 	}
