@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/prql"
@@ -296,6 +297,9 @@ type Catalog struct {
 
 	sysKeys   map[sysObjKey]int64
 	maxSysKey int64
+
+	prqlColsMu sync.RWMutex
+	prqlCols   map[string][]prql.Column
 }
 
 var _ prql.SchemaProvider = (*Catalog)(nil)
@@ -463,12 +467,31 @@ func (c *Catalog) TextIndex(name string) (*TextIndexDef, *TableDef, bool) {
 }
 
 // Schema implements prql.SchemaProvider.Schema across base tables, views, and virtual tables.
+// The returned slice references cached snapshot metadata and must be treated as read-only by callers.
 func (c *Catalog) Schema(name string) ([]prql.Column, error) {
 	if vt, ok := LookupVirtualTable(name); ok {
 		return vt.Columns, nil
 	}
 	if tbl, ok := c.Table(name); ok {
-		return c.tablePRQLColumns(tbl), nil
+		key := strings.ToLower(name)
+		c.prqlColsMu.RLock()
+		cached, hit := c.prqlCols[key]
+		c.prqlColsMu.RUnlock()
+		if hit {
+			return cached, nil
+		}
+		cols := c.tablePRQLColumns(tbl)
+		c.prqlColsMu.Lock()
+		if c.prqlCols == nil {
+			c.prqlCols = make(map[string][]prql.Column, len(c.tables))
+		}
+		if existing, dup := c.prqlCols[key]; dup {
+			c.prqlColsMu.Unlock()
+			return existing, nil
+		}
+		c.prqlCols[key] = cols
+		c.prqlColsMu.Unlock()
+		return cols, nil
 	}
 	if v, ok := c.View(name); ok {
 		return clonePRQLColumns(v.Columns), nil

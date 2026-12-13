@@ -2078,6 +2078,11 @@ func (c *Catalog) withSequenceUpdate(tableName string, newVal, seqKey, maxSysKey
 	maps.Copy(out.indexes, c.indexes)
 	maps.Copy(out.textIndexes, c.textIndexes)
 	maps.Copy(out.sysKeys, c.sysKeys)
+	c.prqlColsMu.RLock()
+	if len(c.prqlCols) > 0 {
+		out.prqlCols = maps.Clone(c.prqlCols)
+	}
+	c.prqlColsMu.RUnlock()
 	out.sysKeys[sysObjKey{kind: KindSequence, name: key}] = seqKey
 
 	updatedTbl := c.tables[key].clone()

@@ -138,7 +138,7 @@ type ExprEvaluator struct {
 	root       *evalNode
 	inputTypes []ColumnType
 	schema     []prql.Column
-	rc         *regexCache
+	rc         regexCache
 }
 
 // NewExprEvaluator compiles expr against inputTypes into a reusable ExprEvaluator.
@@ -155,11 +155,6 @@ func NewExprEvaluatorWithSchema(
 	if expr == nil {
 		return nil, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
 	}
-	rc := newRegexCache()
-	root, _, err := compileEvalNode(expr, 1, inputTypes, schema, rc)
-	if err != nil {
-		return nil, err
-	}
 	var clonedTypes []ColumnType
 	if len(inputTypes) > 0 {
 		clonedTypes = make([]ColumnType, len(inputTypes))
@@ -167,12 +162,16 @@ func NewExprEvaluatorWithSchema(
 			clonedTypes[i] = inputTypes[i].clone()
 		}
 	}
-	return &ExprEvaluator{
-		root:       root,
+	ev := &ExprEvaluator{
 		inputTypes: clonedTypes,
 		schema:     schema,
-		rc:         rc,
-	}, nil
+	}
+	root, _, err := compileEvalNode(expr, 1, inputTypes, schema, &ev.rc)
+	if err != nil {
+		return nil, err
+	}
+	ev.root = root
+	return ev, nil
 }
 
 func compileEvalNode(
@@ -385,7 +384,7 @@ func (e *ExprEvaluator) EvalBatchWithContext(
 			}
 		}
 	}
-	return evalBatchNode(ctx, e.root, chunk, sel, mem, runCtx, e.rc)
+	return evalBatchNode(ctx, e.root, chunk, sel, mem, &runCtx, &e.rc)
 }
 
 // EvalFilter evaluates a boolean predicate over the selected rows of chunk,
@@ -462,19 +461,18 @@ func (e *ExprEvaluator) evalRow(ectx *EvalContext) (record.Value, error) {
 		return record.Value{}, fmt.Errorf("%w: nil evaluator", ErrInvalidArgument)
 	}
 	runCtx := normalizeBatchContext(ectx, e.schema)
-	return evalScalarCompiled(e.root, runCtx, e.rc)
+	return evalScalarCompiled(e.root, &runCtx, &e.rc)
 }
 
-func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) *EvalContext {
-	out := &EvalContext{
-		Now:    time.Now().UTC(),
-		HasNow: true,
-		Schema: schema,
-	}
+func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) EvalContext {
 	if ectx == nil {
-		return out
+		return EvalContext{
+			Now:    time.Now().UTC(),
+			HasNow: true,
+			Schema: schema,
+		}
 	}
-	*out = *ectx
+	out := *ectx
 	if len(out.Schema) == 0 {
 		out.Schema = schema
 	}
@@ -514,12 +512,11 @@ func EvalScalarWithContext(expr prql.Expr, ectx *EvalContext) (record.Value, err
 		runCtx.Now = runCtx.Now.UTC()
 		runCtx.HasNow = true
 	}
-	rc := newRegexCache()
-	node, _, err := compileEvalNode(expr, 1, nil, runCtx.Schema, rc)
+	node, _, err := compileEvalNode(expr, 1, nil, runCtx.Schema, nil)
 	if err != nil {
 		return record.Value{}, err
 	}
-	return evalScalarCompiled(node, &runCtx, rc)
+	return evalScalarCompiled(node, &runCtx, nil)
 }
 
 // FoldConstant evaluates expr if and only if it is a pure deterministic constant expression.
@@ -527,8 +524,7 @@ func FoldConstant(expr prql.Expr) (record.Value, bool, error) {
 	if expr == nil {
 		return record.NullValue(), false, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
 	}
-	rc := newRegexCache()
-	node, pureConst, err := compileEvalNode(expr, 1, nil, nil, rc)
+	node, pureConst, err := compileEvalNode(expr, 1, nil, nil, nil)
 	if err != nil {
 		return record.NullValue(), false, err
 	}
@@ -538,7 +534,7 @@ func FoldConstant(expr prql.Expr) (record.Value, bool, error) {
 	if node.hasConst {
 		return node.constVal.Clone(), true, nil
 	}
-	val, err := evalScalarCompiled(node, &EvalContext{DisallowVolatile: true}, rc)
+	val, err := evalScalarCompiled(node, &EvalContext{DisallowVolatile: true}, nil)
 	if err != nil {
 		return record.NullValue(), false, err
 	}

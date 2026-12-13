@@ -354,7 +354,7 @@ func evaluateNamedCheckPreds(
 		if targetName != "" && !strings.EqualFold(chk.name, targetName) {
 			continue
 		}
-		v, err := exec.EvalScalarWithContext(chk.pred, ectx)
+		v, err := chk.eval.EvalRow(ectx)
 		if err != nil {
 			return err
 		}

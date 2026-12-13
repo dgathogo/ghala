@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
@@ -13,7 +14,7 @@ import (
 
 type compiledCheck struct {
 	name string
-	pred prql.Expr
+	eval *exec.ExprEvaluator
 }
 
 type compiledTableChecks struct {
@@ -22,25 +23,100 @@ type compiledTableChecks struct {
 	needAll    bool
 }
 
-func (st *execState) getTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTableChecks, error) {
-	key := strings.ToLower(tbl.Name)
-	if st.checkCache != nil {
-		if cached, ok := st.checkCache[key]; ok {
-			return cached, nil
+type cachedTableChecks struct {
+	tbl      *catalog.TableDef
+	compiled compiledTableChecks
+}
+
+// CheckCache caches compiled CHECK evaluators against the active Catalog snapshot.
+type CheckCache struct {
+	mu      sync.RWMutex
+	cat     *catalog.Catalog
+	entries map[string]cachedTableChecks
+}
+
+func tableHasChecks(tbl *catalog.TableDef) bool {
+	if tbl == nil {
+		return false
+	}
+	if len(tbl.Checks) > 0 {
+		return true
+	}
+	for i := range tbl.Columns {
+		if tbl.Columns[i].CheckText != "" {
+			return true
 		}
+	}
+	return false
+}
+
+func getTableChecksCached(
+	cat *catalog.Catalog,
+	tbl *catalog.TableDef,
+	cache *CheckCache,
+) (compiledTableChecks, error) {
+	if !tableHasChecks(tbl) {
+		return compiledTableChecks{}, nil
+	}
+	key := strings.ToLower(tbl.Name)
+	if cache != nil {
+		cache.mu.RLock()
+		if cache.cat == cat {
+			if cached, ok := cache.entries[key]; ok && cached.tbl == tbl {
+				cache.mu.RUnlock()
+				return cached.compiled, nil
+			}
+		}
+		cache.mu.RUnlock()
 	}
 	compiled, err := compileTableChecks(cat, tbl)
 	if err != nil {
 		return compiledTableChecks{}, err
 	}
-	if st.checkCache == nil {
-		st.checkCache = make(map[string]compiledTableChecks)
+	if cache != nil {
+		cache.mu.Lock()
+		if cache.cat != cat {
+			cache.cat = cat
+			cache.entries = make(map[string]cachedTableChecks)
+		} else if cache.entries == nil {
+			cache.entries = make(map[string]cachedTableChecks)
+		}
+		cache.entries[key] = cachedTableChecks{tbl: tbl, compiled: compiled}
+		cache.mu.Unlock()
 	}
-	st.checkCache[key] = compiled
+	return compiled, nil
+}
+
+func (st *execState) getTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTableChecks, error) {
+	if !tableHasChecks(tbl) {
+		return compiledTableChecks{}, nil
+	}
+	key := strings.ToLower(tbl.Name)
+	if st.checkCache != nil {
+		if cached, ok := st.checkCache[key]; ok && cached.tbl == tbl {
+			return cached.compiled, nil
+		}
+	}
+	var extCache *CheckCache
+	if st.sctx != nil {
+		extCache = st.sctx.Checks
+	}
+	compiled, err := getTableChecksCached(cat, tbl, extCache)
+	if err != nil {
+		return compiledTableChecks{}, err
+	}
+	if st.checkCache == nil {
+		st.checkCache = make(map[string]cachedTableChecks)
+	}
+	st.checkCache[key] = cachedTableChecks{tbl: tbl, compiled: compiled}
 	return compiled, nil
 }
 
 func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTableChecks, error) {
+	if !tableHasChecks(tbl) {
+		return compiledTableChecks{}, nil
+	}
+	tablePRQL, _ := cat.Schema(tbl.Name)
 	type rawCheck struct {
 		name string
 		expr string
@@ -110,9 +186,19 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 			)
 		}
 		collectReferencedCols(flt.Predicate, out.neededCols, &out.needAll)
+		ev, err := exec.NewExprEvaluatorWithSchema(flt.Predicate, nil, tablePRQL)
+		if err != nil {
+			return compiledTableChecks{}, fmt.Errorf(
+				"%w: build check evaluator %q on %s: %w",
+				catalog.ErrInvalidSchema,
+				rc.name,
+				tbl.Name,
+				err,
+			)
+		}
 		out.checks = append(out.checks, compiledCheck{
 			name: rc.name,
-			pred: flt.Predicate,
+			eval: ev,
 		})
 	}
 	return out, nil
@@ -151,7 +237,7 @@ func validateTableChecks(
 		evalRow[i] = resolved
 	}
 
-	ectx := &exec.EvalContext{
+	ectx := exec.EvalContext{
 		Row:              exec.SliceRowView(evalRow),
 		Now:              st.now,
 		HasNow:           true,
@@ -160,7 +246,7 @@ func validateTableChecks(
 		DisallowVolatile: true,
 	}
 	for _, chk := range compiled.checks {
-		v, err := exec.EvalScalarWithContext(chk.pred, ectx)
+		v, err := chk.eval.EvalRow(&ectx)
 		if err != nil {
 			return err
 		}

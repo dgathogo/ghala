@@ -97,6 +97,7 @@ type Engine struct {
 	catMgr            *catalog.Manager
 	telemetry         *telemetry.Collector
 	planCache         *planCache
+	checkCache        stmt.CheckCache
 	extFS             vfs.FS
 	readOnly          bool
 	workMemBytes      int64
@@ -525,5 +526,6 @@ func (e *Engine) newStmtContext(
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
 		FTSHooks:      e.ftsHooks,
+		Checks:        &e.checkCache,
 	}
 }

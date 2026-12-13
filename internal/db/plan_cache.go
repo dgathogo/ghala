@@ -127,9 +127,14 @@ func (s *stmtParamSpec) record(idx int, name string) {
 	if idx > s.maxIndex {
 		s.maxIndex = idx
 		if len(s.names) <= idx {
-			grown := make([]string, idx+1)
-			copy(grown, s.names)
-			s.names = grown
+			if cap(s.names) > idx {
+				s.names = s.names[:idx+1]
+			} else {
+				newCap := max(idx+1, max(8, cap(s.names)*2))
+				grown := make([]string, idx+1, newCap)
+				copy(grown, s.names)
+				s.names = grown
+			}
 		}
 	}
 	if name != "" && !isAllASCIIDigits(name) {

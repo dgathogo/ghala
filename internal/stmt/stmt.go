@@ -75,6 +75,7 @@ type StmtContext struct {
 	Now           time.Time
 	MaxValueBytes uint32
 	FTSHooks      FTSHooks
+	Checks        *CheckCache
 }
 
 type execState struct {
@@ -83,7 +84,7 @@ type execState struct {
 	mem           *exec.MemoryAccount
 	now           time.Time
 	maxValueBytes uint32
-	checkCache    map[string]compiledTableChecks
+	checkCache    map[string]cachedTableChecks
 	fkCache       map[string][]incomingFK
 	fts           *ftsStmtBuffer
 }

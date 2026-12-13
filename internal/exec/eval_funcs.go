@@ -26,12 +26,6 @@ type regexCache struct {
 	order   []string
 }
 
-func newRegexCache() *regexCache {
-	return &regexCache{
-		entries: make(map[string]*regexp.Regexp, 16),
-	}
-}
-
 func (rc *regexCache) compile(pattern string) (*regexp.Regexp, error) {
 	if len(pattern) > MaxRegexPatternBytes {
 		return nil, fmt.Errorf(
@@ -41,6 +35,13 @@ func (rc *regexCache) compile(pattern string) (*regexp.Regexp, error) {
 	}
 	if !utf8.ValidString(pattern) {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidArgument, record.ErrInvalidUTF8)
+	}
+	if rc == nil {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid regex %q: %w", ErrInvalidArgument, pattern, err)
+		}
+		return re, nil
 	}
 
 	rc.mu.Lock()
@@ -57,6 +58,9 @@ func (rc *regexCache) compile(pattern string) (*regexp.Regexp, error) {
 
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	if rc.entries == nil {
+		rc.entries = make(map[string]*regexp.Regexp, 16)
+	}
 	if existing, ok := rc.entries[pattern]; ok {
 		return existing, nil
 	}
