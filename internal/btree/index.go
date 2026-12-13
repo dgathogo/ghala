@@ -88,7 +88,7 @@ func descendIndexToLeaf(
 			v.Release()
 			return pager.PageView{}, 0, slottedHeader{}, 0, ErrDepthExceeded
 		}
-		childIdx, childID, _, err := searchIndexInterior(v.Payload(), hdr, key, rowKey, currID, root, totalPages)
+		childIdx, childID, err := searchIndexInterior(v, hdr, key, rowKey, currID, root, totalPages)
 		v.Release()
 		if err != nil {
 			return pager.PageView{}, 0, slottedHeader{}, 0, err
@@ -229,6 +229,10 @@ func (idx Index) Insert(
 		if err != nil {
 			return err
 		}
+		if _, err := ensureIndexLeafVerified(v0, h0); err != nil {
+			v0.Release()
+			return err
+		}
 		i0, _, err := searchIndexLeaf(v0.Payload(), h0, key, math.MinInt64)
 		if err != nil {
 			v0.Release()
@@ -259,6 +263,10 @@ func (idx Index) Insert(
 			if err != nil {
 				return err
 			}
+			if _, err := ensureIndexLeafVerified(view, hdr); err != nil {
+				view.Release()
+				return err
+			}
 			slotIdx, found, err = searchIndexLeaf(view.Payload(), hdr, key, rowKey)
 			view.Release()
 			if err != nil {
@@ -268,6 +276,10 @@ func (idx Index) Insert(
 	} else {
 		view, leafID, hdr, depth, err = descendIndexToLeaf(ctx, rw, idx.Root, payloadLen, key, rowKey, &path)
 		if err != nil {
+			return err
+		}
+		if _, err := ensureIndexLeafVerified(view, hdr); err != nil {
+			view.Release()
 			return err
 		}
 		slotIdx, found, err = searchIndexLeaf(view.Payload(), hdr, key, rowKey)
@@ -300,7 +312,7 @@ func (idx Index) Insert(
 			}
 			return err
 		}
-		if _, err := validateIndexLeafFull(w.Payload(), hdr); err != nil {
+		if err := ensureIndexLeafVerifiedWrite(w, hdr); err != nil {
 			w.Release()
 			return err
 		}
@@ -340,7 +352,7 @@ func (idx Index) Insert(
 			}
 			return err
 		}
-		if _, err := validateIndexLeafFull(w.Payload(), hdr); err != nil {
+		if err := ensureIndexLeafVerifiedWrite(w, hdr); err != nil {
 			w.Release()
 			return err
 		}
@@ -927,6 +939,12 @@ func (idx Index) Delete(
 		return false, err
 	}
 
+	usedBefore, err := ensureIndexLeafVerified(view, hdr)
+	if err != nil {
+		view.Release()
+		return false, err
+	}
+
 	slotIdx, found, err := searchIndexLeaf(view.Payload(), hdr, key, rowKey)
 	if err != nil || !found {
 		view.Release()
@@ -948,11 +966,7 @@ func (idx Index) Delete(
 		}
 		hasOldToast = true
 	}
-	usedBefore, err := validateIndexLeafFull(view.Payload(), hdr)
 	view.Release()
-	if err != nil {
-		return false, err
-	}
 
 	// Conservative check: any delete on a non-root leaf that may fall below minFill takes a savepoint.
 	needsRebalance := leafID != idx.Root &&
@@ -978,16 +992,12 @@ func (idx Index) Delete(
 			}
 			return err
 		}
-		if _, err := validateIndexLeafFull(wLeaf.Payload(), hdr); err != nil {
+		if err := ensureIndexLeafVerifiedWrite(wLeaf, hdr); err != nil {
 			wLeaf.Release()
 			return err
 		}
 		hdr, err = indexLeafDeleteAt(wLeaf, hdr, slotIdx)
-		if err != nil {
-			wLeaf.Release()
-			return err
-		}
-		used, err := validateIndexLeafFull(wLeaf.Payload(), hdr)
+		used := leafUsedBytes(len(wLeaf.Payload()), hdr)
 		wLeaf.Release()
 		if err != nil {
 			return err
@@ -1636,6 +1646,10 @@ func (idx Index) LookupUnique(
 	if err != nil {
 		return 0, nil, false, err
 	}
+	if _, err := ensureIndexLeafVerified(view, hdr); err != nil {
+		view.Release()
+		return 0, nil, false, err
+	}
 	slotIdx, _, err := searchIndexLeaf(view.Payload(), hdr, key, math.MinInt64)
 	if err != nil {
 		view.Release()
@@ -1827,6 +1841,10 @@ func (c *IndexCursor) descendExtreme(ctx context.Context, leftmost bool) (bool, 
 			return false, err
 		}
 		if kind == page.KindIndexLeaf {
+			if _, err := ensureIndexLeafVerified(v, hdr); err != nil {
+				v.Release()
+				return false, err
+			}
 			if hdr.cellCount == 0 {
 				v.Release()
 				if currID == c.index.Root {
@@ -1844,7 +1862,7 @@ func (c *IndexCursor) descendExtreme(ctx context.Context, leftmost bool) (bool, 
 			v.Release()
 			return false, ErrDepthExceeded
 		}
-		if _, err := validateIndexInteriorFull(v.Payload(), hdr, currID, c.index.Root, totalPages); err != nil {
+		if err := ensureIndexInteriorVerified(v, hdr, currID, c.index.Root, totalPages); err != nil {
 			v.Release()
 			return false, err
 		}
@@ -1891,6 +1909,10 @@ func (c *IndexCursor) SeekLower(ctx context.Context, key []byte, rowKey int64) (
 
 	view, leafID, hdr, _, err := descendIndexToLeaf(ctx, c.r, c.index.Root, c.payloadLen, key, rowKey, nil)
 	if err != nil {
+		return false, err
+	}
+	if _, err := ensureIndexLeafVerified(view, hdr); err != nil {
+		view.Release()
 		return false, err
 	}
 	if hdr.cellCount == 0 {

@@ -9,12 +9,15 @@ import (
 const errUseAfterRelease = "pager: use of released page view"
 
 type pinEntry struct {
-	gen      uint64
-	slotIdx  int32
-	pageID   page.ID
-	writable bool
-	active   bool
-	nextFree int32
+	gen             uint64
+	preVerified     uint64
+	pendingVerified uint64
+	snapWriteSeq    uint64
+	slotIdx         int32
+	pageID          page.ID
+	writable        bool
+	active          bool
+	nextFree        int32
 }
 
 // pinTable is owned exclusively by a single transaction instance and is never pooled across transactions;
@@ -46,6 +49,9 @@ func (pt *pinTable) acquire(slotIdx int32, pageID page.ID, writable bool) (int32
 		e := &pt.entries[idx]
 		pt.freeHead = e.nextFree
 		e.gen = gen
+		e.preVerified = 0
+		e.pendingVerified = 0
+		e.snapWriteSeq = 0
 		e.slotIdx = slotIdx
 		e.pageID = pageID
 		e.writable = writable
@@ -80,6 +86,10 @@ func (pt *pinTable) release(idx int32, gen uint64) {
 	e.active = false
 	e.gen++
 	slotIdx := e.slotIdx
+	pending := e.pendingVerified
+	e.preVerified = 0
+	e.pendingVerified = 0
+	e.snapWriteSeq = 0
 	if e.writable {
 		pt.writablePins--
 	}
@@ -87,7 +97,11 @@ func (pt *pinTable) release(idx int32, gen uint64) {
 	e.nextFree = pt.freeHead
 	pt.freeHead = idx
 	if pt.pool != nil {
-		pt.pool.unpinSlot(slotIdx)
+		if e.writable {
+			pt.pool.unpinWritableSlot(slotIdx, pending)
+		} else {
+			pt.pool.unpinSlot(slotIdx)
+		}
 	}
 }
 
@@ -97,6 +111,7 @@ func (pt *pinTable) releaseAll() {
 	}
 	for i := range pt.entries {
 		if pt.entries[i].active {
+			pt.entries[i].pendingVerified = 0
 			pt.release(int32(i), pt.entries[i].gen)
 		}
 	}
@@ -216,6 +231,37 @@ func (v PageView) RawUsable() []byte { return v.h.rawUsable() }
 // Release releases the page pin idempotently.
 func (v PageView) Release() { v.h.release() }
 
+// Verified reports whether the underlying frame holds a cached verification stamp for tag.
+// Stamps validate envelope/payload layout and must not depend on PageLSN.
+func (v PageView) Verified(tag uint32) (uint32, bool) {
+	v.h.requireLive()
+	pt := v.h.pins
+	if tag == 0 || pt.pool == nil {
+		return 0, false
+	}
+	e := &pt.entries[v.h.ticketIdx]
+	packed := pt.pool.slots[e.slotIdx].verified.Load()
+	if uint32(packed>>32) != tag {
+		return 0, false
+	}
+	return uint32(packed), true
+}
+
+// MarkVerified stores a cached verification stamp on the frame if no write intervened.
+func (v PageView) MarkVerified(tag, val uint32) {
+	v.h.requireLive()
+	pt := v.h.pins
+	if tag == 0 || pt.pool == nil || pt.hasWritablePin(v.h.pageID) {
+		return
+	}
+	e := &pt.entries[v.h.ticketIdx]
+	s := &pt.pool.slots[e.slotIdx]
+	if s.writeSeq.Load() != e.snapWriteSeq {
+		return
+	}
+	s.verified.Store((uint64(tag) << 32) | uint64(val))
+}
+
 // WritablePage is a copy-safe, liveness-checked mutable ticketed view of a pinned buffer pool page.
 type WritablePage struct {
 	h pageHandle
@@ -234,6 +280,11 @@ func (w WritablePage) SetKind(kind page.Kind) error {
 		return page.ErrInvalidPageKind
 	}
 	w.h.buf[0] = byte(kind)
+	if w.h.pins != nil {
+		e := &w.h.pins.entries[w.h.ticketIdx]
+		e.preVerified = 0
+		e.pendingVerified = 0
+	}
 	return nil
 }
 
@@ -244,6 +295,11 @@ func (w WritablePage) Flags() uint8 { return w.h.flags() }
 func (w WritablePage) SetFlags(flags uint8) {
 	w.h.requireLive()
 	w.h.buf[1] = flags
+	if w.h.pins != nil {
+		e := &w.h.pins.entries[w.h.ticketIdx]
+		e.preVerified = 0
+		e.pendingVerified = 0
+	}
 }
 
 // PageLSN returns the LSN stored in the 32-byte envelope.
@@ -257,6 +313,30 @@ func (w WritablePage) Payload() []byte { return w.h.payload() }
 
 // RawUsable returns a 3-index capacity-clamped mutable slice over [0:UsableSize].
 func (w WritablePage) RawUsable() []byte { return w.h.rawUsable() }
+
+// Verified reports whether the frame held a cached verification stamp when opened for writing.
+// Stamps validate envelope/payload layout and must not depend on PageLSN.
+func (w WritablePage) Verified(tag uint32) (uint32, bool) {
+	w.h.requireLive()
+	if tag == 0 || w.h.pins == nil {
+		return 0, false
+	}
+	pre := w.h.pins.entries[w.h.ticketIdx].preVerified
+	if uint32(pre>>32) != tag {
+		return 0, false
+	}
+	return uint32(pre), true
+}
+
+// MarkVerified records a verification stamp to apply when this sole writable pin releases cleanly.
+func (w WritablePage) MarkVerified(tag, val uint32) {
+	w.h.requireLive()
+	if tag == 0 || w.h.pins == nil {
+		return
+	}
+	e := &w.h.pins.entries[w.h.ticketIdx]
+	e.pendingVerified = (uint64(tag) << 32) | uint64(val)
+}
 
 // Release releases the page pin idempotently.
 func (w WritablePage) Release() { w.h.release() }

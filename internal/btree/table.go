@@ -110,7 +110,7 @@ func descendToLeaf(
 			v.Release()
 			return pager.PageView{}, 0, slottedHeader{}, 0, ErrDepthExceeded
 		}
-		childIdx, childID, err := searchInterior(v.Payload(), hdr, key, currID, root, totalPages)
+		childIdx, childID, err := searchInterior(v, hdr, key, currID, root, totalPages)
 		v.Release()
 		if err != nil {
 			return pager.PageView{}, 0, slottedHeader{}, 0, err
@@ -159,6 +159,10 @@ func (t Table) Get(ctx context.Context, r pager.PageReader, key int64) ([]byte, 
 
 	view, _, hdr, _, err := descendToLeaf(ctx, r, t.Root, payloadLen, key, nil)
 	if err != nil {
+		return nil, false, err
+	}
+	if _, err := ensureTableLeafVerified(view, hdr); err != nil {
+		view.Release()
 		return nil, false, err
 	}
 	idx, found, err := searchLeaf(view.Payload(), hdr, key)
@@ -223,6 +227,10 @@ func (t Table) upsert(
 	if err != nil {
 		return err
 	}
+	if _, err := ensureTableLeafVerified(view, hdr); err != nil {
+		view.Release()
+		return err
+	}
 
 	idx, found, err := searchLeaf(view.Payload(), hdr, key)
 	if err != nil {
@@ -284,7 +292,7 @@ func (t Table) upsert(
 			}
 			return err
 		}
-		if _, err := validateLeafFull(w.Payload(), hdr); err != nil {
+		if err := ensureTableLeafVerifiedWrite(w, hdr); err != nil {
 			w.Release()
 			return err
 		}
@@ -334,7 +342,7 @@ func (t Table) upsert(
 		}
 		return err
 	}
-	if _, err := validateLeafFull(w.Payload(), hdr); err != nil {
+	if err := ensureTableLeafVerifiedWrite(w, hdr); err != nil {
 		w.Release()
 		return err
 	}
@@ -876,6 +884,12 @@ func (t Table) Delete(ctx context.Context, rw pager.PageReadWriter, key int64) (
 		return false, err
 	}
 
+	usedBefore, err := ensureTableLeafVerified(view, hdr)
+	if err != nil {
+		view.Release()
+		return false, err
+	}
+
 	idx, found, err := searchLeaf(view.Payload(), hdr, key)
 	if err != nil || !found {
 		view.Release()
@@ -897,11 +911,7 @@ func (t Table) Delete(ctx context.Context, rw pager.PageReadWriter, key int64) (
 		}
 		hasOldToast = true
 	}
-	usedBefore, err := validateLeafFull(view.Payload(), hdr)
 	view.Release()
-	if err != nil {
-		return false, err
-	}
 
 	usedAfter := usedBefore - (slotSize + oldCellSize)
 	needsRebalance := leafID != t.Root && (hdr.cellCount <= 1 || usedAfter < minFillBytes(payloadLen))
@@ -926,16 +936,12 @@ func (t Table) Delete(ctx context.Context, rw pager.PageReadWriter, key int64) (
 			}
 			return err
 		}
-		if _, err := validateLeafFull(wLeaf.Payload(), hdr); err != nil {
+		if err := ensureTableLeafVerifiedWrite(wLeaf, hdr); err != nil {
 			wLeaf.Release()
 			return err
 		}
 		hdr, err = leafDeleteAt(wLeaf, hdr, idx)
-		if err != nil {
-			wLeaf.Release()
-			return err
-		}
-		used, err := validateLeafFull(wLeaf.Payload(), hdr)
+		used := leafUsedBytes(len(wLeaf.Payload()), hdr)
 		wLeaf.Release()
 		if err != nil {
 			return err
@@ -1726,6 +1732,10 @@ func (c *TableCursor) descendExtreme(ctx context.Context, leftmost bool) (bool, 
 			return false, err
 		}
 		if kind == page.KindTableLeaf {
+			if _, err := ensureTableLeafVerified(v, hdr); err != nil {
+				v.Release()
+				return false, err
+			}
 			if hdr.cellCount == 0 {
 				v.Release()
 				if currID == c.table.Root {
@@ -1743,7 +1753,7 @@ func (c *TableCursor) descendExtreme(ctx context.Context, leftmost bool) (bool, 
 			v.Release()
 			return false, ErrDepthExceeded
 		}
-		if err := validateInteriorFull(v.Payload(), hdr, currID, c.table.Root, totalPages); err != nil {
+		if err := ensureTableInteriorVerified(v, hdr, currID, c.table.Root, totalPages); err != nil {
 			v.Release()
 			return false, err
 		}
@@ -1785,6 +1795,10 @@ func (c *TableCursor) Seek(ctx context.Context, key int64) (bool, error) {
 
 	view, leafID, hdr, _, err := descendToLeaf(ctx, c.r, c.table.Root, c.payloadLen, key, nil)
 	if err != nil {
+		return false, err
+	}
+	if _, err := ensureTableLeafVerified(view, hdr); err != nil {
+		view.Release()
 		return false, err
 	}
 	if hdr.cellCount == 0 {

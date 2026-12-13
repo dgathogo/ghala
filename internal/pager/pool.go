@@ -22,6 +22,8 @@ type frameSlot struct {
 	versionLSN    uint64
 	dirtyTxID     uint64
 	slotLSN       uint64
+	verified      atomic.Uint64
+	writeSeq      atomic.Uint64
 	needsWALFlush bool
 	loading       bool
 	flushing      bool
@@ -114,6 +116,18 @@ func (p *bufferPool) unpinSlot(slotIdx int32) {
 	p.mu.Unlock()
 }
 
+func (p *bufferPool) unpinWritableSlot(slotIdx int32, pendingVerified uint64) {
+	p.mu.Lock()
+	s := &p.slots[slotIdx]
+	if pendingVerified != 0 && s.pinCount == 1 && !s.loading && !s.flushing {
+		s.verified.Store(pendingVerified)
+	} else {
+		s.verified.Store(0)
+	}
+	p.decPinLocked(s)
+	p.mu.Unlock()
+}
+
 func (p *bufferPool) dirtyCount() int {
 	p.mu.Lock()
 	c := p.dirtyUnflushedCount
@@ -123,6 +137,7 @@ func (p *bufferPool) dirtyCount() int {
 
 func (p *bufferPool) makePageViewLocked(pins *pinTable, slotIdx int32, id page.ID) PageView {
 	idx, gen := pins.acquire(slotIdx, id, false)
+	pins.entries[idx].snapWriteSeq = p.slots[slotIdx].writeSeq.Load()
 	return PageView{
 		h: pageHandle{
 			pins:       pins,
@@ -137,10 +152,17 @@ func (p *bufferPool) makePageViewLocked(pins *pinTable, slotIdx int32, id page.I
 
 func (p *bufferPool) makeWritablePageLocked(pins *pinTable, slotIdx int32, id page.ID) WritablePage {
 	idx, gen := pins.acquire(slotIdx, id, true)
+	s := &p.slots[slotIdx]
+	s.writeSeq.Add(1)
+	pre := s.verified.Swap(0)
+	if s.pinCount != 1 {
+		pre = 0
+	}
+	pins.entries[idx].preVerified = pre
 	return WritablePage{
 		h: pageHandle{
 			pins:       pins,
-			buf:        &p.slots[slotIdx].data,
+			buf:        &s.data,
 			pageID:     id,
 			ticketIdx:  idx,
 			ticketGen:  gen,
@@ -173,6 +195,7 @@ func (p *bufferPool) claimCleanVictimLocked() (int32, bool) {
 		s.versionLSN = 0
 		s.dirtyTxID = 0
 		s.slotLSN = 0
+		s.verified.Store(0)
 		s.needsWALFlush = false
 		s.detached = false
 		s.refBit.Store(false)
@@ -280,6 +303,7 @@ func (p *bufferPool) releaseLoadingSlotLocked(vIdx int32) {
 	s.versionLSN = 0
 	s.dirtyTxID = 0
 	s.slotLSN = 0
+	s.verified.Store(0)
 	s.needsWALFlush = false
 	s.detached = false
 	p.decPinLocked(s)
@@ -340,6 +364,7 @@ func (p *bufferPool) installBlindOverwriteSlot(
 	dstSlot.dirtyTxID = txID
 	dstSlot.versionLSN = 0
 	dstSlot.slotLSN = 0
+	dstSlot.verified.Store(0)
 	dstSlot.needsWALFlush = true
 	dstSlot.detached = false
 	dstSlot.refBit.Store(true)
@@ -362,6 +387,7 @@ func (p *bufferPool) scrubDirtySlotIfPresent(txID uint64, id page.ID, kind page.
 	if idx, ok := p.pageMap[id]; ok {
 		s := &p.slots[idx]
 		if s.dirtyTxID == txID && s.needsWALFlush && !s.loading && !s.flushing {
+			s.verified.Store(0)
 			_ = page.InitEnvelope(&s.data, p.usableSize, kind, 0)
 		}
 	}
@@ -394,6 +420,7 @@ func (p *bufferPool) abortLoadingSlot(vIdx int32) {
 	s.versionLSN = 0
 	s.dirtyTxID = 0
 	s.slotLSN = 0
+	s.verified.Store(0)
 	s.needsWALFlush = false
 	s.detached = false
 	p.decPinLocked(s)
@@ -794,6 +821,7 @@ func (p *bufferPool) writerWritePageTracked(
 		}
 		vSlot := &p.slots[vIdx]
 		vSlot.data = p.slots[idx].data
+		vSlot.verified.Store(p.slots[idx].verified.Load())
 		p.decPinLocked(&p.slots[idx])
 		p.slots[idx].detached = true
 		vSlot.loading = false
@@ -999,6 +1027,7 @@ func (p *bufferPool) restoreDirtySlot(
 		s := &p.slots[idx]
 		if s.dirtyTxID == txID && !s.loading && !s.flushing {
 			s.data = *buf
+			s.verified.Store(0)
 			if !s.needsWALFlush {
 				s.needsWALFlush = true
 				p.dirtyUnflushedCount++
@@ -1030,6 +1059,7 @@ func (p *bufferPool) restoreDirtySlot(
 	vSlot.dirtyTxID = txID
 	vSlot.versionLSN = 0
 	vSlot.slotLSN = prevSlotLSN
+	vSlot.verified.Store(0)
 	vSlot.needsWALFlush = true
 	vSlot.detached = false
 	vSlot.refBit.Store(true)
@@ -1067,11 +1097,13 @@ func (p *bufferPool) rollbackDirtySlots(
 			s.dirtyTxID = 0
 			s.slotLSN = 0
 			s.versionLSN = 0
+			s.verified.Store(0)
 			s.detached = false
 			s.refBit.Store(false)
 			continue
 		}
 		if s.slotLSN > spTargetLSN {
+			s.verified.Store(0)
 			if !s.needsWALFlush {
 				s.needsWALFlush = true
 				p.dirtyUnflushedCount++
@@ -1105,6 +1137,7 @@ func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
 		s.dirtyTxID = 0
 		s.slotLSN = 0
 		s.versionLSN = 0
+		s.verified.Store(0)
 		s.detached = false
 		s.refBit.Store(false)
 	}
@@ -1138,6 +1171,7 @@ func (p *bufferPool) resetAllForReplace() {
 		s.versionLSN = 0
 		s.dirtyTxID = 0
 		s.slotLSN = 0
+		s.verified.Store(0)
 		s.needsWALFlush = false
 		s.loading = false
 		s.flushing = false

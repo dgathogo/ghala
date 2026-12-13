@@ -35,7 +35,88 @@ const (
 	// Max index leaf cell + slot = 2 + 13 + 1,900 + 20 = 1,935 B -> floor(7,904 / 1,935) = 4 cells.
 	maxIndexLeafCellsPerPage     = (page.PageSize - page.EnvelopeSize) / (slotSize + indexLeafCellHeaderSize)
 	maxIndexInteriorCellsPerPage = (page.PageSize - page.EnvelopeSize) / (slotSize + indexInteriorCellHeaderSize)
+
+	tableLeafVerifyTag     uint32 = 1
+	tableInteriorVerifyTag uint32 = 2
+	indexLeafVerifyTag     uint32 = 3
+	indexInteriorVerifyTag uint32 = 4
 )
+
+func leafUsedBytes(payloadLen int, hdr slottedHeader) int {
+	return int(hdr.cellCount)*slotSize + payloadLen - int(hdr.contentStart) - int(hdr.fragFree)
+}
+
+func ensureTableLeafVerified(v pager.PageView, hdr slottedHeader) (int, error) {
+	if used, ok := v.Verified(tableLeafVerifyTag); ok {
+		return int(used), nil
+	}
+	used, err := validateLeafFull(v.Payload(), hdr)
+	if err != nil {
+		return 0, err
+	}
+	v.MarkVerified(tableLeafVerifyTag, uint32(used))
+	return used, nil
+}
+
+func ensureTableLeafVerifiedWrite(w pager.WritablePage, hdr slottedHeader) error {
+	if _, ok := w.Verified(tableLeafVerifyTag); ok {
+		return nil
+	}
+	_, err := validateLeafFull(w.Payload(), hdr)
+	return err
+}
+
+func ensureTableInteriorVerified(
+	v pager.PageView,
+	hdr slottedHeader,
+	selfID, rootID page.ID,
+	totalPages uint32,
+) error {
+	if storedRoot, ok := v.Verified(tableInteriorVerifyTag); ok && page.ID(storedRoot) == rootID {
+		return nil
+	}
+	if err := validateInteriorFull(v.Payload(), hdr, selfID, rootID, totalPages); err != nil {
+		return err
+	}
+	v.MarkVerified(tableInteriorVerifyTag, uint32(rootID))
+	return nil
+}
+
+func ensureIndexLeafVerified(v pager.PageView, hdr slottedHeader) (int, error) {
+	if used, ok := v.Verified(indexLeafVerifyTag); ok {
+		return int(used), nil
+	}
+	used, err := validateIndexLeafFull(v.Payload(), hdr)
+	if err != nil {
+		return 0, err
+	}
+	v.MarkVerified(indexLeafVerifyTag, uint32(used))
+	return used, nil
+}
+
+func ensureIndexLeafVerifiedWrite(w pager.WritablePage, hdr slottedHeader) error {
+	if _, ok := w.Verified(indexLeafVerifyTag); ok {
+		return nil
+	}
+	_, err := validateIndexLeafFull(w.Payload(), hdr)
+	return err
+}
+
+func ensureIndexInteriorVerified(
+	v pager.PageView,
+	hdr slottedHeader,
+	selfID, rootID page.ID,
+	totalPages uint32,
+) error {
+	if storedRoot, ok := v.Verified(indexInteriorVerifyTag); ok && page.ID(storedRoot) == rootID {
+		return nil
+	}
+	if _, err := validateIndexInteriorFull(v.Payload(), hdr, selfID, rootID, totalPages); err != nil {
+		return err
+	}
+	v.MarkVerified(indexInteriorVerifyTag, uint32(rootID))
+	return nil
+}
 
 type slottedHeader struct {
 	cellCount    uint16
@@ -378,15 +459,6 @@ func searchLeaf(pl []byte, hdr slottedHeader, target int64) (idx int, found bool
 		if err != nil {
 			return 0, false, err
 		}
-		if mid > 0 {
-			pk, _, _, _, err := readLeafCellAt(pl, hdr, mid-1)
-			if err != nil {
-				return 0, false, err
-			}
-			if k <= pk {
-				return 0, false, ErrCorruptTree
-			}
-		}
 		if k < target {
 			lo = mid + 1
 		} else {
@@ -406,15 +478,16 @@ func searchLeaf(pl []byte, hdr slottedHeader, target int64) (idx int, found bool
 }
 
 func searchInterior(
-	pl []byte,
+	v pager.PageView,
 	hdr slottedHeader,
 	target int64,
 	selfID, rootID page.ID,
 	totalPages uint32,
 ) (childIdx int, childID page.ID, err error) {
-	if err := validateInteriorFull(pl, hdr, selfID, rootID, totalPages); err != nil {
+	if err := ensureTableInteriorVerified(v, hdr, selfID, rootID, totalPages); err != nil {
 		return 0, 0, err
 	}
+	pl := v.Payload()
 	n := int(hdr.cellCount)
 	lo, hi := 0, n
 	for lo < hi {
@@ -487,6 +560,7 @@ func leafInsertInPlace(
 	hdr.cellCount++
 	hdr.contentStart = uint16(newContentStart)
 	writeSlottedHeader(w.TypeHeader(), hdr)
+	w.MarkVerified(tableLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 	return true, nil
 }
 
@@ -510,6 +584,7 @@ func leafReplaceInPlace(
 		clear(pl[off+newSize : off+oldSize])
 		hdr.fragFree += uint16(oldSize - newSize)
 		writeSlottedHeader(w.TypeHeader(), hdr)
+		w.MarkVerified(tableLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 		return true, nil
 	}
 
@@ -553,6 +628,7 @@ func leafReplaceInPlace(
 	hdr.contentStart = uint16(writePos)
 	hdr.fragFree = 0
 	writeSlottedHeader(w.TypeHeader(), hdr)
+	w.MarkVerified(tableLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 	return true, nil
 }
 
@@ -576,6 +652,7 @@ func leafDeleteAt(w pager.WritablePage, hdr slottedHeader, idx int) (slottedHead
 		hdr.fragFree += uint16(oldSize)
 	}
 	writeSlottedHeader(w.TypeHeader(), hdr)
+	w.MarkVerified(tableLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 	return hdr, nil
 }
 
@@ -858,15 +935,6 @@ func searchIndexLeaf(
 		if err != nil {
 			return 0, false, err
 		}
-		if mid > 0 {
-			pk, prk, _, _, _, err := readIndexLeafCellAt(pl, hdr, mid-1)
-			if err != nil {
-				return 0, false, err
-			}
-			if compareIndexEntry(k, rk, pk, prk) <= 0 {
-				return 0, false, ErrCorruptTree
-			}
-		}
 		if compareIndexEntry(k, rk, targetKey, targetRowKey) < 0 {
 			lo = mid + 1
 		} else {
@@ -886,17 +954,17 @@ func searchIndexLeaf(
 }
 
 func searchIndexInterior(
-	pl []byte,
+	v pager.PageView,
 	hdr slottedHeader,
 	targetKey []byte,
 	targetRowKey int64,
 	selfID, rootID page.ID,
 	totalPages uint32,
-) (childIdx int, childID page.ID, usedBytes int, err error) {
-	usedBytes, err = validateIndexInteriorFull(pl, hdr, selfID, rootID, totalPages)
-	if err != nil {
-		return 0, 0, 0, err
+) (childIdx int, childID page.ID, err error) {
+	if err := ensureIndexInteriorVerified(v, hdr, selfID, rootID, totalPages); err != nil {
+		return 0, 0, err
 	}
+	pl := v.Payload()
 	n := int(hdr.cellCount)
 	lo, hi := 0, n
 	for lo < hi {
@@ -910,9 +978,9 @@ func searchIndexInterior(
 	}
 	if lo < n {
 		cid, _, _, _, _ := readIndexInteriorCellAt(pl, hdr, lo, selfID, rootID, totalPages)
-		return lo, cid, usedBytes, nil
+		return lo, cid, nil
 	}
-	return n, hdr.auxID1, usedBytes, nil
+	return n, hdr.auxID1, nil
 }
 
 func compactIndexLeaf(pl []byte, hdr *slottedHeader) error {
@@ -970,6 +1038,7 @@ func indexLeafInsertInPlace(
 	hdr.cellCount++
 	hdr.contentStart = uint16(newContentStart)
 	writeSlottedHeader(w.TypeHeader(), hdr)
+	w.MarkVerified(indexLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 	return true, nil
 }
 
@@ -993,6 +1062,7 @@ func indexLeafDeleteAt(w pager.WritablePage, hdr slottedHeader, idx int) (slotte
 		hdr.fragFree += uint16(oldSize)
 	}
 	writeSlottedHeader(w.TypeHeader(), hdr)
+	w.MarkVerified(indexLeafVerifyTag, uint32(leafUsedBytes(len(pl), hdr)))
 	return hdr, nil
 }
 
