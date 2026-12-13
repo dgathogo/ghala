@@ -528,15 +528,19 @@ func splitIndexLeafNode(
 	}
 
 	bestSplit := 1
-	bestMax := totalUsed
-	leftUsed := 0
-	for i := range nTotal - 1 {
-		leftUsed += slotSize + int(refs[i].size)
-		rightUsed := totalUsed - leftUsed
-		m := max(leftUsed, rightUsed)
-		if m < bestMax {
-			bestMax = m
-			bestSplit = i + 1
+	if oldNext == 0 && slotIdx == nOld {
+		bestSplit = nTotal - 1
+	} else {
+		bestMax := totalUsed
+		leftUsed := 0
+		for i := range nTotal - 1 {
+			leftUsed += slotSize + int(refs[i].size)
+			rightUsed := totalUsed - leftUsed
+			m := max(leftUsed, rightUsed)
+			if m < bestMax {
+				bestMax = m
+				bestSplit = i + 1
+			}
 		}
 	}
 
@@ -951,7 +955,7 @@ func (idx Index) Delete(
 		return false, err
 	}
 
-	_, _, oldFlags, oldInc, _, err := readIndexLeafCellAt(view.Payload(), hdr, slotIdx)
+	_, _, oldFlags, oldInc, oldCellSize, err := readIndexLeafCellAt(view.Payload(), hdr, slotIdx)
 	if err != nil {
 		view.Release()
 		return false, err
@@ -968,9 +972,17 @@ func (idx Index) Delete(
 	}
 	view.Release()
 
-	// Conservative check: any delete on a non-root leaf that may fall below minFill takes a savepoint.
-	needsRebalance := leafID != idx.Root &&
-		(hdr.cellCount <= 1 || usedBefore < minFillBytes(payloadLen)+slotSize+indexLeafCellHeaderSize+record.MaxIndexKeyBytes)
+	usedAfter := usedBefore - (slotSize + oldCellSize)
+	mustRebalance := leafID != idx.Root && (hdr.cellCount <= 1 || usedAfter < minFillBytes(payloadLen))
+	eagerMerge, eagerPreferLeft := false, false
+	if !mustRebalance && leafID != idx.Root && usedAfter < eagerMergeTriggerBytes(payloadLen) {
+		eagerMerge, eagerPreferLeft, err = idx.canEagerMergeLeaf(
+			ctx, rw, payloadLen, path[:depth-1], usedAfter,
+		)
+		if err != nil {
+			return false, err
+		}
+	}
 
 	applyDelete := func() error {
 		wLeaf, err := rw.WritePage(ctx, leafID)
@@ -1003,9 +1015,19 @@ func (idx Index) Delete(
 			return err
 		}
 
-		if leafID != idx.Root && (hdr.cellCount == 0 || used < minFillBytes(payloadLen)) {
-			if err := idx.rebalanceAfterDelete(ctx, rw, payloadLen, path[:depth-1], leafID); err != nil {
-				return err
+		if leafID != idx.Root {
+			if hdr.cellCount == 0 || used < minFillBytes(payloadLen) {
+				if err := idx.rebalanceAfterDelete(
+					ctx, rw, payloadLen, path[:depth-1], leafID, false, false,
+				); err != nil {
+					return err
+				}
+			} else if eagerMerge && used < eagerMergeTriggerBytes(payloadLen) {
+				if err := idx.rebalanceAfterDelete(
+					ctx, rw, payloadLen, path[:depth-1], leafID, true, eagerPreferLeft,
+				); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -1017,7 +1039,7 @@ func (idx Index) Delete(
 		return nil
 	}
 
-	if hasOldToast || needsRebalance {
+	if hasOldToast || mustRebalance || eagerMerge {
 		if err := withInternalSavepoint(ctx, rw, applyDelete); err != nil {
 			return false, err
 		}
@@ -1029,12 +1051,119 @@ func (idx Index) Delete(
 	return true, nil
 }
 
+func (idx Index) canEagerMergeLeaf(
+	ctx context.Context,
+	rw pager.PageReader,
+	payloadLen int,
+	ancestors []pathEntry,
+	curUsed int,
+) (canMerge, preferLeft bool, err error) {
+	if len(ancestors) == 0 {
+		return false, false, nil
+	}
+	step := ancestors[len(ancestors)-1]
+	parentID := step.pageID
+	childIdx := step.childIdx
+	totalPages := rw.TotalPages()
+
+	vParent, err := rw.ReadPage(ctx, parentID)
+	if err != nil {
+		return false, false, wrapPageErr(err)
+	}
+	pHdr, err := readSlottedHeader(
+		vParent.Kind(), vParent.Flags(), vParent.TypeHeader(), payloadLen, parentID, totalPages,
+	)
+	if err != nil || vParent.Kind() != page.KindIndexInterior {
+		vParent.Release()
+		if err == nil {
+			err = ErrCorruptTree
+		}
+		return false, false, err
+	}
+	if err := ensureIndexInteriorVerified(vParent, pHdr, parentID, idx.Root, totalPages); err != nil {
+		vParent.Release()
+		return false, false, err
+	}
+	if pHdr.cellCount == 0 {
+		vParent.Release()
+		return false, false, ErrCorruptTree
+	}
+
+	var cands [2]struct {
+		id     page.ID
+		isLeft bool
+	}
+	nCand := 0
+	if childIdx < int(pHdr.cellCount) {
+		var rightSibID page.ID
+		if childIdx+1 < int(pHdr.cellCount) {
+			rightSibID, _, _, _, err = readIndexInteriorCellAt(
+				vParent.Payload(), pHdr, childIdx+1, parentID, idx.Root, totalPages,
+			)
+			if err != nil {
+				vParent.Release()
+				return false, false, err
+			}
+		} else {
+			rightSibID = pHdr.auxID1
+		}
+		cands[nCand] = struct {
+			id     page.ID
+			isLeft bool
+		}{id: rightSibID, isLeft: false}
+		nCand++
+	}
+	if childIdx > 0 {
+		leftSibID, _, _, _, err := readIndexInteriorCellAt(
+			vParent.Payload(), pHdr, childIdx-1, parentID, idx.Root, totalPages,
+		)
+		if err != nil {
+			vParent.Release()
+			return false, false, err
+		}
+		cands[nCand] = struct {
+			id     page.ID
+			isLeft bool
+		}{id: leftSibID, isLeft: true}
+		nCand++
+	}
+	vParent.Release()
+
+	target := eagerMergeTargetBytes(payloadLen)
+	for _, cand := range cands[:nCand] {
+		vSib, err := rw.ReadPage(ctx, cand.id)
+		if err != nil {
+			return false, false, wrapPageErr(err)
+		}
+		sHdr, err := readSlottedHeader(
+			vSib.Kind(), vSib.Flags(), vSib.TypeHeader(), payloadLen, cand.id, totalPages,
+		)
+		if err != nil || vSib.Kind() != page.KindIndexLeaf {
+			vSib.Release()
+			if err == nil {
+				err = ErrCorruptTree
+			}
+			return false, false, err
+		}
+		sibUsed, err := ensureIndexLeafVerified(vSib, sHdr)
+		vSib.Release()
+		if err != nil {
+			return false, false, err
+		}
+		if curUsed+sibUsed <= target {
+			return true, cand.isLeft, nil
+		}
+	}
+	return false, false, nil
+}
+
 func (idx Index) rebalanceAfterDelete(
 	ctx context.Context,
 	rw pager.PageReadWriter,
 	payloadLen int,
 	ancestors []pathEntry,
 	curID page.ID,
+	mergeOnly, preferLeft bool,
 ) error {
 	minFill := minFillBytes(payloadLen)
 	totalPages := rw.TotalPages()
@@ -1066,7 +1195,7 @@ func (idx Index) rebalanceAfterDelete(
 			return ErrCorruptTree
 		}
 
-		curIsLeft := childIdx < int(pHdr.cellCount)
+		curIsLeft := childIdx < int(pHdr.cellCount) && (!preferLeft || childIdx == 0)
 		var sibID page.ID
 		var sepIdx int
 		if curIsLeft {
@@ -1136,13 +1265,15 @@ func (idx Index) rebalanceAfterDelete(
 		)
 		if leftKind == page.KindIndexLeaf {
 			merged, freedPage, newSep, hasNewSep, err = rebalanceIndexLeaves(
-				ctx, rw, payloadLen, idx.Root, wParent, pHdr, sepIdx, wLeft, wRight,
+				ctx, rw, payloadLen, idx.Root, wParent, pHdr, sepIdx, wLeft, wRight, mergeOnly,
 			)
 		} else {
 			merged, freedPage, newSep, hasNewSep, err = rebalanceIndexInteriors(
 				payloadLen, idx.Root, totalPages, wParent, pHdr, sepIdx, wLeft, wRight,
 			)
 		}
+		mergeOnly = false
+		preferLeft = false
 		wRight.Release()
 		wLeft.Release()
 		if err != nil {
@@ -1224,6 +1355,7 @@ func rebalanceIndexLeaves(
 	pHdr slottedHeader,
 	sepIdx int,
 	wLeft, wRight pager.WritablePage,
+	mergeOnly bool,
 ) (merged bool, freedPage page.ID, newSep indexSep, hasNewSep bool, err error) {
 	totalPages := rw.TotalPages()
 	leftID, rightID := wLeft.ID(), wRight.ID()
@@ -1298,7 +1430,11 @@ func rebalanceIndexLeaves(
 	}
 	refs := refsBuf[:nTotal]
 
-	if lUsed+rUsed <= payloadLen {
+	mergeLimit := payloadLen
+	if mergeOnly {
+		mergeLimit = eagerMergeTargetBytes(payloadLen)
+	}
+	if lUsed+rUsed <= mergeLimit {
 		var (
 			wNext   pager.WritablePage
 			nh      slottedHeader
@@ -1348,6 +1484,13 @@ func rebalanceIndexLeaves(
 			return false, 0, indexSep{}, false, err
 		}
 		return true, rightID, indexSep{}, false, nil
+	}
+
+	if mergeOnly {
+		return false, 0, indexSep{}, false, nil
+	}
+	if rHdr.auxID2 == 0 && nR > 0 && lUsed >= minFillBytes(payloadLen) {
+		return false, 0, indexSep{}, false, nil
 	}
 
 	totalUsed := lUsed + rUsed

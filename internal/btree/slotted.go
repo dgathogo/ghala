@@ -138,6 +138,14 @@ func minFillBytes(payloadLen int) int {
 	return (payloadLen * 2) / 5
 }
 
+func eagerMergeTriggerBytes(payloadLen int) int {
+	return payloadLen / 2
+}
+
+func eagerMergeTargetBytes(payloadLen int) int {
+	return (payloadLen * 85) / 100
+}
+
 func validChildPageID(id, selfID, rootID page.ID, totalPages uint32) bool {
 	return id >= 1 && uint32(id) < totalPages && id != selfID && id != rootID
 }

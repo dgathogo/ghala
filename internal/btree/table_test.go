@@ -1918,7 +1918,7 @@ func TestCorruptHeaderAndCursorBoundaryErrors(t *testing.T) {
 	var tbl Table
 	_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
 		tbl, _ = CreateTable(ctx, rw)
-		for k := int64(10); k <= 80; k += 10 {
+		for k := int64(10); k <= 90; k += 10 {
 			_ = tbl.Insert(ctx, rw, k, makeRowPayload(k, 1800))
 		}
 		return nil
