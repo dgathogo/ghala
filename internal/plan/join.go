@@ -516,9 +516,19 @@ const (
 	estCardVirtualDefault int64 = 100
 	estCardMinFiltered    int64 = 10
 	estCardFilterDivisor  int64 = 10
+	maxEstCard            int64 = 1 << 40
 )
 
-func estLogicalCard(node LogicalNode) int64 {
+func estTableCard(tbl *catalog.TableDef, stats TableStatsProvider) int64 {
+	if stats != nil && tbl != nil {
+		if st, ok := stats(tbl); ok {
+			return min(max(st.RowCount, 1), maxEstCard)
+		}
+	}
+	return estCardScanDefault
+}
+
+func estLogicalCard(node LogicalNode, stats TableStatsProvider) int64 {
 	if node == nil {
 		return 0
 	}
@@ -530,33 +540,39 @@ func estLogicalCard(node LogicalNode) int64 {
 	case *LogicalVirtualScan:
 		return estCardVirtualDefault
 	case *LogicalScan:
-		return estCardScanDefault
+		return estTableCard(n.Table, stats)
 	case *LogicalLimit:
-		in := estLogicalCard(n.Input)
+		in := estLogicalCard(n.Input, stats)
 		if n.HasLimit && n.Limit < in {
 			return n.Limit
 		}
 		return in
 	case *LogicalProject, *LogicalSort:
-		return estLogicalCard(n.Children()[0])
+		return estLogicalCard(n.Children()[0], stats)
 	case *LogicalFilter:
-		in := estLogicalCard(n.Input)
+		in := estLogicalCard(n.Input, stats)
 		if scan, ok := n.Input.(*LogicalScan); ok {
 			if hasExactPKOrUniqueFilter(scan.Table, n.Predicate) {
 				return 1
 			}
 		}
+		if stats != nil {
+			if in <= 1 {
+				return in
+			}
+			return max(in/estCardFilterDivisor, 1)
+		}
 		return max(in/estCardFilterDivisor, estCardMinFiltered)
 	case *LogicalJoin:
-		l := estLogicalCard(n.Left)
-		r := estLogicalCard(n.Right)
+		l := estLogicalCard(n.Left, stats)
+		r := estLogicalCard(n.Right, stats)
 		switch n.Side {
 		case prql.JoinSemi, prql.JoinAnti, prql.JoinLeft:
 			return l
 		case prql.JoinRight:
 			return r
 		case prql.JoinFull:
-			return l + r
+			return min(l+r, maxEstCard)
 		default:
 			return min(l, r)
 		}
@@ -564,21 +580,21 @@ func estLogicalCard(node LogicalNode) int64 {
 		if len(n.GroupKeys) == 0 {
 			return 1
 		}
-		return max(estLogicalCard(n.Child)/estCardFilterDivisor, 1)
+		return max(estLogicalCard(n.Child, stats)/estCardFilterDivisor, 1)
 	case *LogicalWindow:
-		return estLogicalCard(n.Child)
+		return estLogicalCard(n.Child, stats)
 	case *LogicalSetOp:
-		l := estLogicalCard(n.Left)
-		r := estLogicalCard(n.Right)
+		l := estLogicalCard(n.Left, stats)
+		r := estLogicalCard(n.Right, stats)
 		switch n.Kind {
 		case "append":
-			return l + r
+			return min(l+r, maxEstCard)
 		case "remove":
 			return l
 		case "intersect":
 			return min(l, r)
 		default:
-			return l + r
+			return min(l+r, maxEstCard)
 		}
 	default:
 		return estCardScanDefault
@@ -704,65 +720,67 @@ func flattenInnerJoin(
 	return true
 }
 
-func reorderInnerJoins(node LogicalNode) LogicalNode {
+func reorderInnerJoins(node LogicalNode, stats TableStatsProvider) LogicalNode {
 	if node == nil {
 		return nil
 	}
 	switch n := node.(type) {
 	case *LogicalFilter:
 		cp := *n
-		cp.Input = reorderInnerJoins(n.Input)
+		cp.Input = reorderInnerJoins(n.Input, stats)
 		return &cp
 	case *LogicalProject:
 		cp := *n
-		cp.Input = reorderInnerJoins(n.Input)
+		cp.Input = reorderInnerJoins(n.Input, stats)
 		return &cp
 	case *LogicalSort:
 		cp := *n
-		cp.Input = reorderInnerJoins(n.Input)
+		cp.Input = reorderInnerJoins(n.Input, stats)
 		return &cp
 	case *LogicalLimit:
 		cp := *n
-		cp.Input = reorderInnerJoins(n.Input)
+		cp.Input = reorderInnerJoins(n.Input, stats)
 		return &cp
 	case *LogicalAggregate:
 		cp := *n
-		cp.Child = reorderInnerJoins(n.Child)
+		cp.Child = reorderInnerJoins(n.Child, stats)
 		return &cp
 	case *LogicalWindow:
 		cp := *n
-		cp.Child = reorderInnerJoins(n.Child)
+		cp.Child = reorderInnerJoins(n.Child, stats)
 		return &cp
 	case *LogicalSetOp:
 		cp := *n
-		cp.Left = reorderInnerJoins(n.Left)
-		cp.Right = reorderInnerJoins(n.Right)
+		cp.Left = reorderInnerJoins(n.Left, stats)
+		cp.Right = reorderInnerJoins(n.Right, stats)
 		return &cp
 	case *LogicalJoin:
 		if n.Side != prql.JoinInner {
 			cp := *n
-			cp.Left = reorderInnerJoins(n.Left)
-			cp.Right = reorderInnerJoins(n.Right)
+			cp.Left = reorderInnerJoins(n.Left, stats)
+			cp.Right = reorderInnerJoins(n.Right, stats)
 			return &cp
 		}
 		var leaves []innerJoinLeaf
 		var preds []innerJoinGlobalPred
-		if !flattenInnerJoin(n, n.Schema(), 0, &leaves, &preds) || len(leaves) < 3 {
+		if !flattenInnerJoin(n, n.Schema(), 0, &leaves, &preds) || len(leaves) < 2 {
 			cp := *n
-			cp.Left = reorderInnerJoins(n.Left)
-			cp.Right = reorderInnerJoins(n.Right)
+			cp.Left = reorderInnerJoins(n.Left, stats)
+			cp.Right = reorderInnerJoins(n.Right, stats)
 			return &cp
 		}
-		for i := range leaves {
-			leaves[i].node = reorderInnerJoins(leaves[i].node)
-		}
-		return buildOrderedInnerJoin(n, leaves, preds)
+		return buildOrderedInnerJoin(n, leaves, preds, stats)
 	default:
 		return node
 	}
 }
 
-func buildOrderedInnerJoin(orig *LogicalJoin, leaves []innerJoinLeaf, preds []innerJoinGlobalPred) LogicalNode {
+func buildOrderedInnerJoin(
+	orig *LogicalJoin,
+	leaves []innerJoinLeaf,
+	preds []innerJoinGlobalPred,
+	stats TableStatsProvider,
+) LogicalNode {
 	totalCols := len(orig.Schema())
 	colToLeaf := make([]int, totalCols)
 	for li, lf := range leaves {
@@ -786,7 +804,7 @@ func buildOrderedInnerJoin(orig *LogicalJoin, leaves []innerJoinLeaf, preds []in
 	order := make([]int, 0, len(leaves))
 	start := 0
 	for i, lf := range leaves {
-		cards[i] = estLogicalCard(lf.node)
+		cards[i] = estLogicalCard(lf.node, stats)
 		if cards[i] < cards[start] {
 			start = i
 		}
@@ -820,9 +838,12 @@ func buildOrderedInnerJoin(orig *LogicalJoin, leaves []innerJoinLeaf, preds []in
 	}
 	if isIdentityOrder {
 		cp := *orig
-		cp.Left = reorderInnerJoins(orig.Left)
-		cp.Right = reorderInnerJoins(orig.Right)
+		cp.Left = reorderInnerJoins(orig.Left, stats)
+		cp.Right = reorderInnerJoins(orig.Right, stats)
 		return &cp
+	}
+	for i := range leaves {
+		leaves[i].node = reorderInnerJoins(leaves[i].node, stats)
 	}
 
 	// Build left-deep join tree in `order` and remap predicates into each step's schema.
@@ -1036,9 +1057,11 @@ func tryPlanIndexNestedLoopJoin(
 	if !ok || rightScan.Table == nil {
 		return nil, false, nil
 	}
-	// If Right already has an exact PK/unique lookup filter and Left is large, HashJoin building on 1-row Right wins.
-	if rightPred != nil && hasExactPKOrUniqueFilter(rightScan.Table, rightPred) &&
-		estLogicalCard(j.Left) > estCardVirtualDefault {
+	// Without runtime table stats, fall back to HashJoin when Right has an exact PK/unique
+	// filter and Left is likely larger than a small lookup.
+	if pctx.opts.Stats == nil && rightPred != nil &&
+		hasExactPKOrUniqueFilter(rightScan.Table, rightPred) &&
+		estLogicalCard(j.Left, nil) > estCardVirtualDefault {
 		return nil, false, nil
 	}
 
@@ -1054,6 +1077,8 @@ func tryPlanIndexNestedLoopJoin(
 	type matchCand struct {
 		score       int
 		isClustered bool
+		isCovering  bool
+		isUnique    bool
 		index       *catalog.IndexDef
 		keyCols     []int
 		equiIdxs    []int
@@ -1066,6 +1091,8 @@ func tryPlanIndexNestedLoopJoin(
 				best = matchCand{
 					score:       1000,
 					isClustered: true,
+					isCovering:  true,
+					isUnique:    true,
 					keyCols:     []int{pkIdx},
 					equiIdxs:    []int{idxs[0]},
 				}
@@ -1091,9 +1118,11 @@ func tryPlanIndexNestedLoopJoin(
 			continue
 		}
 		score := len(matchedIdxs) * 100
-		if idxDef.Unique && len(matchedIdxs) == len(keyCols) {
+		isUnique := idxDef.Unique && len(matchedIdxs) == len(keyCols)
+		if isUnique {
 			score = 900
 		}
+		isCovering := false
 		if pctx.scanNeeded != nil {
 			rightNeed := slices.Clone(pctx.scanNeeded[rightScan])
 			if len(rightNeed) == len(rightScan.Columns) {
@@ -1114,22 +1143,68 @@ func tryPlanIndexNestedLoopJoin(
 				candProj := filterProjectedCols(rightScan.ProjectedCols, rightNeed)
 				if isIndexCovering(tbl, idxDef, candProj) {
 					score += 8
+					isCovering = true
 				}
 			}
 		}
 		if score > best.score || (score == best.score && !best.isClustered &&
 			best.index != nil && idxDef.Name < best.index.Name) {
 			best = matchCand{
-				score:    score,
-				index:    idxDef,
-				keyCols:  keyCols[:len(matchedIdxs)],
-				equiIdxs: matchedIdxs,
+				score:      score,
+				isCovering: isCovering,
+				isUnique:   isUnique,
+				index:      idxDef,
+				keyCols:    keyCols[:len(matchedIdxs)],
+				equiIdxs:   matchedIdxs,
 			}
 		}
 	}
 
 	if best.score == 0 {
 		return nil, false, nil
+	}
+
+	if pctx.opts.Stats != nil {
+		if rightStats, hasStats := pctx.opts.Stats(tbl); hasStats {
+			leftCard := min(max(estLogicalCard(j.Left, pctx.opts.Stats), 1), maxEstCard)
+			rightBaseCard := rightStats.RowCount
+			depth := min(max(rightStats.Depth, 1), 64)
+			rightOutCard := estLogicalCard(j.Right, pctx.opts.Stats)
+			if rightBaseCard == 0 && leftCard <= estCardMinFiltered {
+				// Empty inner table with selective outer (e.g. PreparedStmt before load): keep INLJ.
+				rightBaseCard = estCardScanDefault
+				depth = 2
+				if rightPred != nil && hasExactPKOrUniqueFilter(tbl, rightPred) {
+					rightOutCard = 1
+				} else {
+					rightOutCard = estCardScanDefault
+				}
+			} else {
+				rightBaseCard = min(max(rightBaseCard, 1), maxEstCard)
+			}
+
+			perProbe := int64(depth)*4 + 8
+			if !best.isClustered && !best.isCovering {
+				perProbe += 8
+			}
+			if !best.isUnique {
+				perProbe += 4
+			}
+			inljCost := leftCard * perProbe
+
+			rightScanCost := rightBaseCard * 2
+			if rightPred != nil && hasExactPKOrUniqueFilter(tbl, rightPred) {
+				rightScanCost = 16
+			}
+			buildCard := min(max(rightOutCard, 1), maxEstCard)
+			if j.Side == prql.JoinInner && leftCard < buildCard {
+				buildCard = leftCard
+			}
+			hashCost := rightScanCost + buildCard*3 + leftCard
+			if hashCost < inljCost {
+				return nil, false, nil
+			}
+		}
 	}
 
 	leftPhys, err := toPhysical(j.Left, pctx)
@@ -1268,7 +1343,8 @@ func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 	}
 
 	if len(equi) > 0 {
-		buildLeft := j.Side == prql.JoinInner && estLogicalCard(j.Left) < estLogicalCard(j.Right)
+		buildLeft := j.Side == prql.JoinInner &&
+			estLogicalCard(j.Left, pctx.opts.Stats) < estLogicalCard(j.Right, pctx.opts.Stats)
 		return &PhysicalHashJoin{
 			Left:      leftPhys,
 			Right:     rightPhys,

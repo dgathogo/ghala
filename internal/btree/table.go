@@ -2013,3 +2013,96 @@ func (c *TableCursor) Close() error {
 	c.closed = true
 	return nil
 }
+
+// TableStats holds lightweight physical size estimates for a B+Tree table.
+type TableStats struct {
+	RowCount  int64
+	LeafPages int64
+	Depth     int
+}
+
+const maxEstStat int64 = 1 << 40
+
+// EstimateStats samples the middle root-to-leaf path in O(depth) page reads to estimate
+// table row count, leaf page count, and tree depth without scanning leaves.
+func (t Table) EstimateStats(ctx context.Context, r pager.PageReader) (TableStats, error) {
+	payloadLen, err := validateRootReader(ctx, r, t.Root)
+	if err != nil {
+		return TableStats{}, err
+	}
+	totalPages := r.TotalPages()
+	currID := t.Root
+	estLeaves := int64(1)
+
+	for d := 1; d <= MaxTreeDepth; d++ {
+		if err := ctx.Err(); err != nil {
+			return TableStats{}, err
+		}
+		v, err := r.ReadPage(ctx, currID)
+		if err != nil {
+			return TableStats{}, wrapPageErr(err)
+		}
+		kind := v.Kind()
+		hdr, herr := readSlottedHeader(kind, v.Flags(), v.TypeHeader(), payloadLen, currID, totalPages)
+		if herr != nil {
+			v.Release()
+			return TableStats{}, herr
+		}
+		switch kind {
+		case page.KindTableLeaf:
+			v.Release()
+			if d == 1 {
+				return TableStats{
+					RowCount:  int64(hdr.cellCount),
+					LeafPages: 1,
+					Depth:     1,
+				}, nil
+			}
+			estRows := estLeaves * max(int64(hdr.cellCount), 1)
+			return TableStats{
+				RowCount:  min(estRows, maxEstStat),
+				LeafPages: estLeaves,
+				Depth:     d,
+			}, nil
+		case page.KindTableInterior:
+			if d == MaxTreeDepth {
+				v.Release()
+				return TableStats{}, ErrDepthExceeded
+			}
+			fanout := int64(hdr.cellCount) + 1
+			if fanout > maxEstStat/max(estLeaves, 1) {
+				estLeaves = maxEstStat
+			} else {
+				estLeaves *= fanout
+			}
+			var childID page.ID
+			if hdr.cellCount == 0 {
+				if !validChildPageID(hdr.auxID1, currID, t.Root, totalPages) {
+					v.Release()
+					return TableStats{}, ErrCorruptTree
+				}
+				childID = hdr.auxID1
+			} else {
+				var cerr error
+				childID, _, cerr = readInteriorCellAt(
+					v.Payload(),
+					hdr,
+					int(hdr.cellCount)/2,
+					currID,
+					t.Root,
+					totalPages,
+				)
+				if cerr != nil {
+					v.Release()
+					return TableStats{}, cerr
+				}
+			}
+			v.Release()
+			currID = childID
+		default:
+			v.Release()
+			return TableStats{}, ErrCorruptTree
+		}
+	}
+	return TableStats{}, ErrDepthExceeded
+}

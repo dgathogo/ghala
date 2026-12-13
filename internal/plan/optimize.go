@@ -20,7 +20,7 @@ func optimizeLogical(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 	}
 	pushed := pushDownOperators(folded)
 	propagated := propagateEmpty(pushed)
-	return reorderInnerJoins(propagated), nil
+	return reorderInnerJoins(propagated, opts.Stats), nil
 }
 
 func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error) {

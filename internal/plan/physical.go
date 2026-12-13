@@ -18,11 +18,22 @@ type ConstantFolder interface {
 	FoldConst(expr prql.Expr) (record.Value, bool, error)
 }
 
+// TableStats holds lightweight physical size estimates for a base table.
+type TableStats struct {
+	RowCount  int64
+	LeafPages int64
+	Depth     int
+}
+
+// TableStatsProvider returns lightweight size estimates for a base table when available.
+type TableStatsProvider func(tbl *catalog.TableDef) (TableStats, bool)
+
 // OptimizeOptions configures query planning and constant folding.
 type OptimizeOptions struct {
 	Catalog       *catalog.Catalog
 	Folder        ConstantFolder
 	IncludeRowKey bool
+	Stats         TableStatsProvider
 }
 
 // PhysicalPlan is the optimized executable physical plan and output metadata.

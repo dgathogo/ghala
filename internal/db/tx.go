@@ -9,8 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
@@ -945,6 +947,37 @@ func (e *Engine) runStatelessAdmin(
 	}
 }
 
+func makeTableStatsProvider(ctx context.Context, r pager.PageReader) plan.TableStatsProvider {
+	if r == nil {
+		return nil
+	}
+	var cache map[page.ID]plan.TableStats
+	return func(tbl *catalog.TableDef) (plan.TableStats, bool) {
+		if tbl == nil || tbl.RootPageID == page.SuperblockPageID {
+			return plan.TableStats{}, false
+		}
+		if cache != nil {
+			if st, ok := cache[tbl.RootPageID]; ok {
+				return st, true
+			}
+		}
+		st, err := (btree.Table{Root: tbl.RootPageID}).EstimateStats(ctx, r)
+		if err != nil {
+			return plan.TableStats{}, false
+		}
+		out := plan.TableStats{
+			RowCount:  st.RowCount,
+			LeafPages: st.LeafPages,
+			Depth:     st.Depth,
+		}
+		if cache == nil {
+			cache = make(map[page.ID]plan.TableStats, 4)
+		}
+		cache[tbl.RootPageID] = out
+		return out, true
+	}
+}
+
 func (e *Engine) executePipelineStmt(
 	ctx context.Context,
 	query string,
@@ -961,6 +994,7 @@ func (e *Engine) executePipelineStmt(
 	physPlan, err := plan.OptimizeQuery(p, plan.OptimizeOptions{
 		Catalog: cat,
 		Folder:  constantFolder{},
+		Stats:   makeTableStatsProvider(ctx, txReader),
 	})
 	if err != nil {
 		if onClose != nil {

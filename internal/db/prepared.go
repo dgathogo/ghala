@@ -10,6 +10,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/stmt"
@@ -73,13 +74,66 @@ func (e *Engine) Prepare(ctx context.Context, query string) (*PreparedStmt, erro
 		return ps, nil
 	}
 
-	if err := ps.compileLockedForCatalog(latest, parsed); err != nil {
+	if err := ps.compileLockedForCatalog(ctx, latest, parsed, nil); err != nil {
 		return nil, err
 	}
 	return ps, nil
 }
 
-func (ps *PreparedStmt) compileLockedForCatalog(cat *catalog.Catalog, parsed []prql.ParsedStatement) error {
+func (ps *PreparedStmt) optimizePreparedPipeline(
+	ctx context.Context,
+	p *prql.Pipeline,
+	cat *catalog.Catalog,
+	r pager.PageReader,
+) (*plan.PhysicalPlan, error) {
+	var stats plan.TableStatsProvider
+	if r != nil {
+		stats = makeTableStatsProvider(ctx, r)
+	} else {
+		var lazyRtx *pager.ReadTx
+		defer func() {
+			if lazyRtx != nil {
+				_ = lazyRtx.Close()
+			}
+		}()
+		var inner plan.TableStatsProvider
+		var unavailable bool
+		stats = func(tbl *catalog.TableDef) (plan.TableStats, bool) {
+			if unavailable {
+				return plan.TableStats{}, false
+			}
+			if inner == nil {
+				var err error
+				lazyRtx, err = ps.eng.pager.BeginRead()
+				if err != nil {
+					unavailable = true
+					return plan.TableStats{}, false
+				}
+				sb := lazyRtx.Superblock()
+				if sb.SchemaEpoch != cat.Epoch() || sb.SchemaRootPageID != cat.SchemaRootPageID() {
+					_ = lazyRtx.Close()
+					lazyRtx = nil
+					unavailable = true
+					return plan.TableStats{}, false
+				}
+				inner = makeTableStatsProvider(ctx, lazyRtx)
+			}
+			return inner(tbl)
+		}
+	}
+	return plan.OptimizeQuery(p, plan.OptimizeOptions{
+		Catalog: cat,
+		Folder:  constantFolder{},
+		Stats:   stats,
+	})
+}
+
+func (ps *PreparedStmt) compileLockedForCatalog(
+	ctx context.Context,
+	cat *catalog.Catalog,
+	parsed []prql.ParsedStatement,
+	r pager.PageReader,
+) error {
 	if len(parsed) != 1 || cat == nil {
 		ps.rawFallback = true
 		ps.compiled = nil
@@ -109,10 +163,7 @@ func (ps *PreparedStmt) compileLockedForCatalog(cat *catalog.Catalog, parsed []p
 			return nil
 		}
 		spec := collectStmtParams(s)
-		physPlan, err := plan.OptimizeQuery(s.Pipeline, plan.OptimizeOptions{
-			Catalog: cat,
-			Folder:  constantFolder{},
-		})
+		physPlan, err := ps.optimizePreparedPipeline(ctx, s.Pipeline, cat, r)
 		if err != nil {
 			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, ErrNotFound) {
 				ps.rawFallback = true
@@ -176,7 +227,9 @@ func (ps *PreparedStmt) compileLockedForCatalog(cat *catalog.Catalog, parsed []p
 }
 
 func (ps *PreparedStmt) ensureForCatalog(
+	ctx context.Context,
 	cat *catalog.Catalog,
+	r pager.PageReader,
 ) (uint64, *exec.CompiledPlan, *stmt.CompiledDML, stmtParamSpec, bool, error) {
 	ps.mu.RLock()
 	if ps.rawFallback {
@@ -214,7 +267,7 @@ func (ps *PreparedStmt) ensureForCatalog(
 		}
 		ps.parsed = parsed
 	}
-	if err := ps.compileLockedForCatalog(cat, ps.parsed); err != nil {
+	if err := ps.compileLockedForCatalog(ctx, cat, ps.parsed, r); err != nil {
 		return 0, nil, nil, stmtParamSpec{}, false, err
 	}
 	return ps.epoch, ps.compiled, ps.dml, ps.spec, ps.rawFallback, nil
@@ -281,7 +334,7 @@ func (ps *PreparedStmt) execAutocommit(
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
-	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ps.eng.catMgr.Latest())
+	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, ps.eng.catMgr.Latest(), nil)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
@@ -305,7 +358,7 @@ func (ps *PreparedStmt) execAutocommit(
 			return nil, ExecResult{}, NormalizeError(err)
 		}
 		if cat.Epoch() != cachedEpoch {
-			_, cp, _, spec, raw, err = ps.ensureForCatalog(cat)
+			_, cp, _, spec, raw, err = ps.ensureForCatalog(ctx, cat, rtx)
 			if err != nil {
 				_ = rtx.Close()
 				return nil, ExecResult{}, err
@@ -344,7 +397,7 @@ func (ps *PreparedStmt) execAutocommit(
 			return xerr
 		}
 		curCat := wtx.wcat.Current()
-		_, _, curDML, curSpec, curRaw, cerr := ps.ensureForCatalog(curCat)
+		_, _, curDML, curSpec, curRaw, cerr := ps.ensureForCatalog(ctx, curCat, wtx.tx)
 		if cerr != nil {
 			return cerr
 		}
@@ -421,7 +474,7 @@ func (ps *PreparedStmt) execReadTx(
 	if err != nil {
 		return nil, err
 	}
-	_, cp, cd, spec, raw, err := ps.ensureForCatalog(rtx.cat)
+	_, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, rtx.cat, rtx.tx)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +548,7 @@ func (ps *PreparedStmt) execWriteTx(
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
-	_, cp, cd, spec, raw, err := ps.ensureForCatalog(wtx.wcat.Current())
+	_, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, wtx.wcat.Current(), wtx.tx)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
