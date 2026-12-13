@@ -1683,3 +1683,113 @@ func TestPublicAPI_SentinelsUnimplementedAndGrammarHeadroom(t *testing.T) {
 		}
 	}
 }
+
+func TestWithUnlimitedWorkMem(t *testing.T) {
+	ctx := t.Context()
+
+	if _, err := ghala.Open(
+		":memory:",
+		ghala.WithUnlimitedWorkMem(),
+		ghala.WithWorkMem(1024),
+	); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("Unlimited+WorkMem err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.Open(
+		":memory:",
+		ghala.WithWorkMem(1024),
+		ghala.WithUnlimitedWorkMem(),
+	); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("WorkMem+Unlimited err = %v, want ErrInvalidArgument", err)
+	}
+	dZero, err := ghala.Open(":memory:", ghala.WithUnlimitedWorkMem(), ghala.WithWorkMem(0))
+	if err != nil {
+		t.Fatalf("Unlimited+WorkMem(0) failed: %v", err)
+	}
+	_ = dZero.Close()
+
+	// Prove a tiny WorkMemBytes fails the same sort/DML workload that UnlimitedWorkMem completes.
+	tiny, err := ghala.Open(":memory:", ghala.WithWorkMem(128))
+	if err != nil {
+		t.Fatalf("Open tiny: %v", err)
+	}
+	defer func() { _ = tiny.Close() }()
+	unlim, err := ghala.Open(":memory:", ghala.WithUnlimitedWorkMem())
+	if err != nil {
+		t.Fatalf("Open unlimited: %v", err)
+	}
+	defer func() { _ = unlim.Close() }()
+
+	setup := `create table nums { id = int primary_key, payload = text };`
+	if _, err := tiny.Exec(ctx, setup); err != nil {
+		t.Fatalf("tiny create: %v", err)
+	}
+	if _, err := unlim.Exec(ctx, setup); err != nil {
+		t.Fatalf("unlim create: %v", err)
+	}
+	for i := range 25 {
+		q := fmt.Sprintf(`insert nums [{ id = %d, payload = "%s" }]`, i, strings.Repeat("x", 128))
+		if _, err := tiny.Exec(ctx, q); err != nil {
+			t.Fatalf("tiny insert %d: %v", i, err)
+		}
+		if _, err := unlim.Exec(ctx, q); err != nil {
+			t.Fatalf("unlim insert %d: %v", i, err)
+		}
+	}
+
+	sortQuery := `from nums | sort { -id } | select { id, payload }`
+	rows, err := tiny.Query(ctx, sortQuery)
+	if err == nil {
+		for rows.Next() {
+		}
+		err = rows.Err()
+		_ = rows.Close()
+	}
+	if !errors.Is(err, ghala.ErrMemoryLimitExceeded) {
+		t.Fatalf("tiny sort err = %v, want ErrMemoryLimitExceeded", err)
+	}
+
+	uRows, err := unlim.Query(ctx, sortQuery)
+	if err != nil {
+		t.Fatalf("unlimited sort query: %v", err)
+	}
+	var count int
+	for uRows.Next() {
+		count++
+	}
+	if err := uRows.Err(); err != nil {
+		_ = uRows.Close()
+		t.Fatalf("unlimited sort rows: %v", err)
+	}
+	_ = uRows.Close()
+	if count != 25 {
+		t.Fatalf("unlimited sort rows = %d, want 25", count)
+	}
+
+	// Prove newStmtContext enforces tight WorkMem (and bypasses under WithUnlimitedWorkMem).
+	ddlStmt := `create text index idx_nums_payload on nums { payload }`
+	if _, err := tiny.Exec(ctx, ddlStmt); !errors.Is(err, ghala.ErrMemoryLimitExceeded) {
+		t.Fatalf("tiny DDL err = %v, want ErrMemoryLimitExceeded", err)
+	}
+	if _, err := unlim.Exec(ctx, ddlStmt); err != nil {
+		t.Fatalf("unlimited DDL err = %v", err)
+	}
+
+	// Prove OpenSQL rejects conflicting DSN work_mem + Option and accepts compatible WithWorkMem(0).
+	if _, err := ghala.OpenSQL(":memory:?work_mem=unlimited", ghala.WithWorkMem(1024)); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("OpenSQL unlimited+WorkMem err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.OpenSQL(":memory:?work_mem=1024", ghala.WithUnlimitedWorkMem()); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("OpenSQL 1024+Unlimited err = %v, want ErrInvalidArgument", err)
+	}
+	sqlUnlim, err := ghala.OpenSQL(":memory:?work_mem=unlimited", ghala.WithWorkMem(0))
+	if err != nil {
+		t.Fatalf("OpenSQL unlimited+WorkMem(0) failed: %v", err)
+	}
+	_ = sqlUnlim.Close()
+}

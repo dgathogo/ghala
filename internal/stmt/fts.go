@@ -438,6 +438,17 @@ func createTextIndexBuiltin(
 	return manifestID, nil
 }
 
+func backfillSoftBatchLimit(mem *exec.MemoryAccount) int64 {
+	if mem == nil {
+		return ftsMaxBackfillBatchMB
+	}
+	limit := mem.Limit()
+	if limit <= 0 {
+		return ftsMaxBackfillBatchMB
+	}
+	return min(max(limit/2, int64(1024)), ftsMaxBackfillBatchMB)
+}
+
 func backfillTextIndex(
 	st *execState,
 	tbl *catalog.TableDef,
@@ -450,7 +461,7 @@ func backfillTextIndex(
 		MaxValueBytes: st.maxValueBytes,
 	}
 
-	softBatchLimit := min(max(st.mem.Limit()/2, int64(1024)), ftsMaxBackfillBatchMB)
+	softBatchLimit := backfillSoftBatchLimit(st.mem)
 	var (
 		nextKey      int64
 		seekFromNext bool

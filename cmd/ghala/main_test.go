@@ -477,6 +477,44 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 	}
 }
 
+func TestCLI_WorkMemUnlimitedAndValidation(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli_workmem.ghala")
+	var out, errBuf bytes.Buffer
+	if code := run(
+		[]string{
+			"exec", "--db", dbPath, "--work-mem", "unlimited",
+			`create table w { id = int primary_key }; insert w [{ id = 1 }, { id = 2 }];`,
+		},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("exec --work-mem unlimited failed (%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"query", "--db", dbPath, "--work-mem", "UNLIMITED", `from w | sort { -id } | take 1`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("query --work-mem UNLIMITED failed (%d): %s", code, errBuf.String())
+	}
+	if code := run(
+		[]string{"query", "--db", dbPath, "--work-mem", "0", `from w | take 1`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("query --work-mem 0 failed (%d): %s", code, errBuf.String())
+	}
+	for _, bad := range []string{"-1", "bogus", ""} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(
+			[]string{"query", "--db", dbPath, "--work-mem", bad, `from w | take 1`},
+			strings.NewReader(""), &out, &errBuf,
+		); code == 0 {
+			t.Fatalf("expected non-zero exit for --work-mem %q", bad)
+		}
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

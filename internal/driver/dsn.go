@@ -114,6 +114,11 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			}
 			opts.CacheSizeBytes = n
 		case "work_mem":
+			if strings.EqualFold(v, "unlimited") {
+				opts.UnlimitedWorkMem = true
+				opts.WorkMemBytes = 0
+				continue
+			}
 			n, perr := parseNonNegInt64(k, v)
 			if perr != nil {
 				return "", db.Options{}, perr
@@ -162,10 +167,10 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			opts.DisableAutoCheckpoint = b
 		case "plan_cache_size":
 			n, perr := strconv.Atoi(v)
-			if perr != nil || n < -1 {
+			if perr != nil || n < 0 {
 				return "", db.Options{}, fmt.Errorf("%w: invalid plan_cache_size %q", db.ErrInvalidArgument, v)
 			}
-			if n <= 0 {
+			if n == 0 {
 				opts.PlanCacheSize = -1
 			} else {
 				opts.PlanCacheSize = n

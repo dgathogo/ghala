@@ -70,6 +70,14 @@ func WithWorkMem(bytes int64) Option {
 	})
 }
 
+// WithUnlimitedWorkMem disables the per-query operator working memory cap.
+func WithUnlimitedWorkMem() Option {
+	return optionFunc(func(cfg *db.Options) error {
+		cfg.UnlimitedWorkMem = true
+		return nil
+	})
+}
+
 // WithMaxWALSize sets the maximum WAL byte size before write backpressure.
 func WithMaxWALSize(bytes int64) Option {
 	return optionFunc(func(cfg *db.Options) error {

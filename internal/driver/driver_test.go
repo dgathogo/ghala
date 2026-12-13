@@ -87,12 +87,14 @@ func TestParseDSN(t *testing.T) {
 		{"negative busy_timeout", ":memory:?busy_timeout=-5ms", db.ErrInvalidArgument},
 		{"negative cache_size", ":memory:?cache_size=-1", db.ErrInvalidArgument},
 		{"negative work_mem", ":memory:?work_mem=-1", db.ErrInvalidArgument},
+		{"malformed work_mem", ":memory:?work_mem=bogus", db.ErrInvalidArgument},
 		{"negative max_wal_size", ":memory:?max_wal_size=-1", db.ErrInvalidArgument},
 		{"bad max_value_bytes", ":memory:?max_value_bytes=notnum", db.ErrInvalidArgument},
 		{"bad auto_checkpoint", ":memory:?auto_checkpoint=-1", db.ErrInvalidArgument},
 		{"bad disable_auto_checkpoint", ":memory:?disable_auto_checkpoint=maybe", db.ErrInvalidArgument},
 		{"bad no_create", ":memory:?no_create=maybe", db.ErrInvalidArgument},
 		{"bad plan_cache_size", ":memory:?plan_cache_size=-2", db.ErrInvalidArgument},
+		{"negative plan_cache_size", ":memory:?plan_cache_size=-1", db.ErrInvalidArgument},
 		{"bad reserved_bytes", ":memory:?reserved_bytes=99999", db.ErrInvalidArgument},
 		{"bad key hex", ":memory:?encryption_key=zzzz", db.ErrInvalidKey},
 		{"short key hex", ":memory:?key_hex=abcd", db.ErrInvalidKey},
@@ -722,5 +724,33 @@ func TestParseDSNReadOnlyAliasAndOptionParity(t *testing.T) {
 	_, _, conflictROErr := ghaladriver.ParseDSN("parity.ghala?mode=ro&read_only=false")
 	if !errors.Is(conflictROErr, db.ErrInvalidArgument) {
 		t.Fatalf("conflicting mode=ro&read_only=false err = %v, want ErrInvalidArgument", conflictROErr)
+	}
+
+	_, unlimOpts, err := ghaladriver.ParseDSN("parity.ghala?work_mem=unlimited")
+	if err != nil || !unlimOpts.UnlimitedWorkMem || unlimOpts.WorkMemBytes != 0 {
+		t.Fatalf("ParseDSN work_mem=unlimited = (%+v, %v), want UnlimitedWorkMem=true", unlimOpts, err)
+	}
+	_, unlimUpper, err := ghaladriver.ParseDSN("parity.ghala?work_mem=UNLIMITED")
+	if err != nil || !unlimUpper.UnlimitedWorkMem || unlimUpper.WorkMemBytes != 0 {
+		t.Fatalf("ParseDSN work_mem=UNLIMITED = (%+v, %v), want UnlimitedWorkMem=true", unlimUpper, err)
+	}
+
+	sqlDB, err := sql.Open("ghala", ":memory:?work_mem=unlimited")
+	if err != nil {
+		t.Fatalf("sql.Open work_mem=unlimited: %v", err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+	if _, err := sqlDB.ExecContext(context.Background(), `
+		create table t_unlim { id = int primary_key, v = text };
+		insert t_unlim [{ id = 1, v = "a" }, { id = 2, v = "b" }];
+	`); err != nil {
+		t.Fatalf("Exec unlimited: %v", err)
+	}
+	var topID int64
+	if err := sqlDB.QueryRowContext(
+		context.Background(),
+		`from t_unlim | sort { -id } | select { id } | take 1`,
+	).Scan(&topID); err != nil || topID != 2 {
+		t.Fatalf("Query unlimited sort = (%d, %v), want (2, nil)", topID, err)
 	}
 }

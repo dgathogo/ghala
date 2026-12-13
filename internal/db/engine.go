@@ -67,6 +67,7 @@ type Options struct {
 	ReservedBytes         uint16
 	CacheSizeBytes        int64
 	WorkMemBytes          int64
+	UnlimitedWorkMem      bool
 	MaxValueBytes         uint32
 	MaxWALSizeBytes       int64
 	Durability            pager.DurabilityMode
@@ -103,6 +104,7 @@ type Engine struct {
 	extFS             vfs.FS
 	readOnly          bool
 	workMemBytes      int64
+	unlimitedWorkMem  bool
 	maxValueBytes     uint32
 	busyTimeout       time.Duration
 	noBusyTimeout     bool
@@ -168,7 +170,14 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 	if opts.WorkMemBytes < 0 {
 		return opts, fmt.Errorf("%w: negative WorkMemBytes %d", ErrInvalidArgument, opts.WorkMemBytes)
 	}
-	if opts.WorkMemBytes == 0 {
+	if opts.UnlimitedWorkMem && opts.WorkMemBytes > 0 {
+		return opts, fmt.Errorf(
+			"%w: UnlimitedWorkMem and WorkMemBytes (%d) cannot both be set",
+			ErrInvalidArgument,
+			opts.WorkMemBytes,
+		)
+	}
+	if !opts.UnlimitedWorkMem && opts.WorkMemBytes == 0 {
 		opts.WorkMemBytes = exec.DefaultWorkMemBytes
 	}
 	if opts.MaxValueBytes == 0 {
@@ -313,6 +322,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		extFS:             extFS,
 		readOnly:          opts.ReadOnly || p.ReadOnly(),
 		workMemBytes:      opts.WorkMemBytes,
+		unlimitedWorkMem:  opts.UnlimitedWorkMem,
 		maxValueBytes:     opts.MaxValueBytes,
 		busyTimeout:       opts.BusyTimeout,
 		noBusyTimeout:     opts.NoBusyTimeout,
@@ -509,6 +519,13 @@ func sequenceWatermarkReader(
 	}
 }
 
+func (e *Engine) newMemoryAccount() *exec.MemoryAccount {
+	if e.unlimitedWorkMem {
+		return exec.NewUnlimitedMemoryAccount(nil)
+	}
+	return exec.NewMemoryAccount(e.workMemBytes, nil)
+}
+
 func (e *Engine) newExecContext(
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
@@ -522,7 +539,7 @@ func (e *Engine) newExecContext(
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
-		Mem:           exec.NewMemoryAccount(e.workMemBytes, nil),
+		Mem:           e.newMemoryAccount(),
 		Params:        params,
 		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat)),
 		Now:           e.now(),
@@ -539,7 +556,7 @@ func (e *Engine) newStmtContext(
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
-		Mem:           exec.NewMemoryAccount(e.workMemBytes, nil),
+		Mem:           e.newMemoryAccount(),
 		Params:        params,
 		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat)),
 		FS:            e.extFS,
