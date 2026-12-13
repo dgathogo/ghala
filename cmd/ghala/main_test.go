@@ -1,0 +1,405 @@
+package main
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json/v2"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ghala.dev"
+)
+
+func TestCLI_VersionAndErrorHandling(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"version"}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("version exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "ghala") {
+		t.Fatalf("unexpected version output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"unknown-cmd"}, strings.NewReader(""), &out, &errBuf); code == 0 {
+		t.Fatal("expected non-zero exit for unknown subcommand")
+	}
+	if code := run([]string{"query"}, strings.NewReader(""), &out, &errBuf); code == 0 {
+		t.Fatal("expected non-zero exit when missing --db and query")
+	}
+}
+
+func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "cli.ghala")
+	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
+	baseFlags := []string{"--db", dbPath, "--key-hex", keyHex}
+
+	// 1. exec creates schema & seeds diverse rows (including > 150 rows for multi-batch streaming).
+	seed := `
+		create table items {
+			id = int primary_key,
+			name = text not_null,
+			val = float,
+			raw = blob,
+			j = json,
+			active = bool
+		};
+		insert items [
+			{ id = 1, name = "alpha", val = 1.5, raw = x"cafe", j = "{\"k\":1}", active = true },
+			{ id = 2, name = "beta", val = null, raw = x"", j = null, active = false }
+		];
+	`
+	var out, errBuf bytes.Buffer
+	if code := run(
+		append([]string{"exec"}, append(baseFlags, seed)...),
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("exec seed failed (%d): %s", code, errBuf.String())
+	}
+
+	rowsSlice := make([]string, 0, 158)
+	for i := 3; i <= 160; i++ {
+		rowsSlice = append(
+			rowsSlice,
+			`{ id = `+itoa(i)+`, name = "row-`+itoa(i)+`", val = 2.0, raw = x"01", active = true }`,
+		)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		append([]string{"exec"}, baseFlags...),
+		strings.NewReader("insert items [ "+strings.Join(rowsSlice, ", ")+" ];\n"),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("exec bulk stdin failed (%d): %s", code, errBuf.String())
+	}
+
+	// 2. query in all 4 formats: table, csv, json, jsonl.
+	q := `from items | filter id <= 2 | sort id | select { id, name, val, active }`
+	for _, fm := range []string{"table", "csv", "json", "jsonl"} {
+		out.Reset()
+		errBuf.Reset()
+		args := append([]string{"query"}, append(baseFlags, "--format", fm, "--read-only", q)...)
+		if code := run(args, strings.NewReader(""), &out, &errBuf); code != 0 {
+			t.Fatalf("query format=%s exit=%d stderr=%s", fm, code, errBuf.String())
+		}
+		switch fm {
+		case "table":
+			if !strings.Contains(out.String(), "alpha") || !strings.Contains(out.String(), "NULL") {
+				t.Fatalf("table output missing expected text:\n%s", out.String())
+			}
+		case "csv":
+			recs, err := csv.NewReader(strings.NewReader(out.String())).ReadAll()
+			if err != nil || len(recs) != 3 || recs[0][0] != "id" || recs[1][1] != "alpha" {
+				t.Fatalf("csv output mismatch recs=%v err=%v", recs, err)
+			}
+		case "json":
+			var arr []map[string]any
+			if err := json.Unmarshal(out.Bytes(), &arr); err != nil || len(arr) != 2 || arr[0]["name"] != "alpha" {
+				t.Fatalf("json output mismatch err=%v body=%s", err, out.String())
+			}
+		case "jsonl":
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("jsonl line count = %d, want 2:\n%s", len(lines), out.String())
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(lines[1]), &obj); err != nil || obj["name"] != "beta" {
+				t.Fatalf("jsonl line 2 mismatch err=%v line=%s", err, lines[1])
+			}
+		}
+	}
+
+	// Large > 100-row streaming table output.
+	out.Reset()
+	errBuf.Reset()
+	tableQueryArgs := append(
+		[]string{"query"},
+		append(baseFlags, "--format", "table", `from items | sort id | select { id, name }`)...,
+	)
+	if code := run(
+		tableQueryArgs,
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), "row-160") {
+		t.Fatalf("large table query code=%d err=%s", code, errBuf.String())
+	}
+
+	// 3. explain (--analyze), schema, stats, verify.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		append([]string{"explain"}, append(baseFlags, "--analyze", `from items | filter id == 1`)...),
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || strings.TrimSpace(out.String()) == "" {
+		t.Fatalf("explain failed (%d): %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	schemaArgs := append([]string{"schema"}, append(baseFlags, "--read-only")...)
+	if code := run(schemaArgs, strings.NewReader(""), &out, &errBuf); code != 0 ||
+		!strings.Contains(out.String(), "create table items") {
+		t.Fatalf("schema failed (%d): %s out=%s", code, errBuf.String(), out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		append([]string{"stats"}, append(baseFlags, "--format", "json")...),
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), "cache_hits") {
+		t.Fatalf("stats failed (%d): %s out=%s", code, errBuf.String(), out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(append([]string{"verify"}, baseFlags...), strings.NewReader(""), &out, &errBuf); code != 0 ||
+		!strings.Contains(out.String(), "verified") {
+		t.Fatalf("verify failed (%d): %s out=%s", code, errBuf.String(), out.String())
+	}
+
+	// 4. backup & vacuum.
+	bkpPath := filepath.Join(dir, "backup.ghala")
+	out.Reset()
+	errBuf.Reset()
+	bkpArgs := append([]string{"backup"}, append(baseFlags, bkpPath)...)
+	if code := run(bkpArgs, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("backup failed (%d): %s", code, errBuf.String())
+	}
+	verifyBkpArgs := []string{"verify", "--db", bkpPath, "--key-hex", keyHex}
+	if code := run(verifyBkpArgs, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("verify backup failed (%d): %s", code, errBuf.String())
+	}
+	if code := run(append([]string{"vacuum"}, baseFlags...), strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("vacuum failed (%d): %s", code, errBuf.String())
+	}
+
+	// 5. dump -> restore into fresh DB.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(append([]string{"dump"}, baseFlags...), strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("dump failed (%d): %s", code, errBuf.String())
+	}
+	dumpScript := out.String()
+
+	restoredDB := filepath.Join(dir, "restored.ghala")
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"restore", "--db", restoredDB, "--key-hex", keyHex},
+		strings.NewReader(dumpScript),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("restore failed (%d): %s", code, errBuf.String())
+	}
+
+	// 6. import-csv.
+	csvPath := filepath.Join(dir, "people.csv")
+	if err := os.WriteFile(csvPath, []byte("id,name\n1,Alice\n2,Bob\n"), 0o600); err != nil {
+		t.Fatalf("write csv: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"import-csv", "--db", restoredDB, "--key-hex", keyHex, "--table", "people", csvPath},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("import-csv failed (%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"query", "--db", restoredDB, "--key-hex", keyHex, "--format", "json", `from people | sort id`},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), "Alice") || !strings.Contains(out.String(), "Bob") {
+		t.Fatalf("query imported people code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+
+	// 7. import-csv --no-header & adversarial values (newlines/quotes) + JSON verify.
+	rawCSV := filepath.Join(dir, "raw.csv")
+	if err := os.WriteFile(rawCSV, []byte("u1,\"hello, \"\"prql\"\"\"\nu2,\"line1\nline2\"\n"), 0o600); err != nil {
+		t.Fatalf("write raw csv: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"import-csv", "--db", restoredDB, "--key-hex", keyHex, "--table", "raw_logs", "--no-header", rawCSV},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("import-csv --no-header failed (%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"query", "--db", restoredDB, "--key-hex", keyHex, "--format", "jsonl", `from raw_logs | sort col_1`},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), "hello") {
+		t.Fatalf("query raw_logs code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"verify", "--db", restoredDB, "--key-hex", keyHex, "--format", "json"},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), `"verified":true`) {
+		t.Fatalf("verify json code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+}
+
+func TestCLI_ReviewEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "edge.ghala")
+	if code := run(
+		[]string{
+			"exec", "--db", dbPath,
+			"--max-value-bytes", "65536",
+			"--auto-checkpoint", "16",
+			"--busy-timeout", "0s",
+			"--plan-cache-size", "8",
+			`create table items { id = int primary_key, x = float, name = text };
+			 insert items [{ id = 1, x = 1.5, name = "日本語" }];`,
+		},
+		strings.NewReader(""),
+		&bytes.Buffer{},
+		&bytes.Buffer{},
+	); code != 0 {
+		t.Fatalf("exec with extended flags failed: %d", code)
+	}
+
+	// Verify non-finite floats format cleanly in JSON without aborting mid-stream.
+	nanDB, err := ghala.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open dbPath: %v", err)
+	}
+	if _, err := nanDB.Exec(
+		t.Context(),
+		`insert items [{ id = 2, x = $1, name = $2 }, { id = 3, x = $3, name = $4 }]`,
+		math.NaN(), "nan", math.Inf(1), "inf",
+	); err != nil {
+		_ = nanDB.Close()
+		t.Fatalf("insert NaN/Inf: %v", err)
+	}
+	_ = nanDB.Close()
+
+	var out, errBuf bytes.Buffer
+	// Duplicate column names and non-finite floats in JSON output.
+	if code := run(
+		[]string{"query", "--db", dbPath, "--format", "json", `from items | sort id | select { a = id, a = 2, x }`},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), `"a":1`) || !strings.Contains(out.String(), `"NaN"`) {
+		t.Fatalf("dup col / NaN json failed code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+
+	// Reject invalid formats before opening DB, and reject negative flags.
+	for _, args := range [][]string{
+		{"exec", "--db", dbPath, "--format", "csv", `from items`},
+		{"stats", "--db", dbPath, "--format", "xml"},
+		{"verify", "--db", dbPath, "--format", "csv"},
+		{"query", "--db", dbPath, "--cache-size", "-1", `from items`},
+		{"query", "--db", dbPath, "--busy-timeout", "-1s", `from items`},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(args, strings.NewReader(""), &out, &errBuf); code == 0 {
+			t.Fatalf("expected non-zero exit for %v", args)
+		}
+	}
+
+	// explain --analyze on input already prefixed with explain + word-boundary check.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"explain", "--db", dbPath, "--analyze", `explain from items | filter id == 1`},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 || !strings.Contains(out.String(), "rows_out=") {
+		t.Fatalf("explain --analyze failed code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+
+	// Backtick rejection and nil stdin guard in import-csv; restore from "-".
+	badCSV := filepath.Join(dir, "bad.csv")
+	if err := os.WriteFile(badCSV, []byte("`col\n1\n"), 0o600); err != nil {
+		t.Fatalf("write bad csv: %v", err)
+	}
+	if code := run(
+		[]string{"import-csv", "--db", dbPath, "--table", "t_bad", badCSV},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code == 0 {
+		t.Fatal("expected error for backtick in CSV header")
+	}
+	if code := run(
+		[]string{"import-csv", "--db", dbPath, "--table", "t_nil"},
+		nil,
+		&out,
+		&errBuf,
+	); code == 0 {
+		t.Fatal("expected clean non-zero exit for nil stdin in import-csv")
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"dump", "--db", dbPath},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("dump failed: %s", errBuf.String())
+	}
+	restored := filepath.Join(dir, "restored2.ghala")
+	dumpOut := out.String()
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"restore", "--db", restored, "-"},
+		strings.NewReader(dumpOut),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("restore - failed (%d): %s", code, errBuf.String())
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

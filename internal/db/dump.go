@@ -55,53 +55,15 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 		if _, err := bw.WriteString("# Ghala logical dump\n"); err != nil {
 			return err
 		}
-
-		// 1. Enums (deterministic sorted order).
-		enums := slices.Clone(cat.Enums())
-		slices.SortFunc(enums, func(a, b *catalog.EnumDef) int {
-			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-		})
-		for _, en := range enums {
-			if err := writeDumpStmt(bw, en.CanonicalDDL()); err != nil {
-				return err
-			}
-		}
-
-		// 2. Composites (topological dependency order).
-		composites := sortCompositesTopo(cat.Types())
-		for _, cp := range composites {
-			if err := writeDumpStmt(bw, cp.CanonicalDDL()); err != nil {
-				return err
-			}
+		if err := dumpEnumsAndTypes(bw, cat); err != nil {
+			return err
 		}
 
 		// 3. Tables (topological FK parent-before-child order, breaking multi-table cycles via deferred alters).
 		tables, deferredFKCols := planTableDumpOrder(cat.Tables())
-		var deferredAdds []string
-		deferredUpdateTables := make(map[string]map[int]bool)
-		for _, tbl := range tables {
-			defMap := deferredFKCols[strings.ToLower(tbl.Name)]
-			if len(defMap) == 0 {
-				if err := writeDumpStmt(bw, tbl.CanonicalDDL()); err != nil {
-					return err
-				}
-				continue
-			}
-			createDDL, adds, err := catalog.FormatTableWithDeferredFKs(cat, tbl, defMap)
-			if err != nil {
-				return NormalizeError(err)
-			}
-			if err := writeDumpStmt(bw, createDDL); err != nil {
-				return err
-			}
-			deferredAdds = append(deferredAdds, adds...)
-			colIdxs := make(map[int]bool, len(defMap))
-			for ci, c := range tbl.Columns {
-				if defMap[strings.ToLower(c.Name)] {
-					colIdxs[ci] = true
-				}
-			}
-			deferredUpdateTables[strings.ToLower(tbl.Name)] = colIdxs
+		deferredAdds, deferredUpdateTables, err := dumpTablesDDL(bw, cat, tables, deferredFKCols)
+		if err != nil {
+			return err
 		}
 
 		// 4. Batched table rows in the same FK-topological order, plus Pass-2 updates.
@@ -130,50 +92,150 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 			}
 		}
 
-		// 5. Post-data secondary B+Tree and full-text indexes.
-		for _, tbl := range tables {
-			autoUnique := findInlineUniqueBackingIndexes(tbl)
-			idxs := slices.Clone(tbl.Indexes)
-			slices.SortFunc(idxs, func(a, b catalog.IndexDef) int {
-				return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-			})
-			for i := range idxs {
-				if idxs[i].IsPKBacking || autoUnique[strings.ToLower(idxs[i].Name)] {
-					continue
-				}
-				ddl, err := catalog.FormatIndexDDL(&idxs[i])
-				if err != nil {
-					return NormalizeError(err)
-				}
-				if err := writeDumpStmt(bw, ddl); err != nil {
-					return err
-				}
-			}
-			tidxs := slices.Clone(tbl.TextIndexes)
-			slices.SortFunc(tidxs, func(a, b catalog.TextIndexDef) int {
-				return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-			})
-			for i := range tidxs {
-				ddl, err := catalog.FormatTextIndexDDL(&tidxs[i])
-				if err != nil {
-					return NormalizeError(err)
-				}
-				if err := writeDumpStmt(bw, ddl); err != nil {
-					return err
-				}
-			}
-		}
-
-		// 6. Topological views.
-		views := sortViewsTopo(cat.Views())
-		for _, v := range views {
-			if err := writeDumpStmt(bw, v.CanonicalDDL()); err != nil {
-				return err
-			}
+		if err := dumpPostDataObjects(bw, cat, tables); err != nil {
+			return err
 		}
 
 		return bw.Flush()
 	})
+}
+
+// DumpSchema streams only schema DDL statements in topological dependency order
+// from a single ReadTx snapshot in O(schema) time and memory.
+func (e *Engine) DumpSchema(ctx context.Context, w io.Writer) error {
+	if err := e.checkOpen(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if w == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidArgument)
+	}
+
+	return e.View(ctx, func(rtx *ReadTx) error {
+		bw := bufio.NewWriterSize(w, dumpWriterBufSize)
+		cat := rtx.Catalog()
+
+		if err := dumpEnumsAndTypes(bw, cat); err != nil {
+			return err
+		}
+		tables, deferredFKCols := planTableDumpOrder(cat.Tables())
+		deferredAdds, _, err := dumpTablesDDL(bw, cat, tables, deferredFKCols)
+		if err != nil {
+			return err
+		}
+		for _, addDDL := range deferredAdds {
+			if err := writeDumpStmt(bw, addDDL); err != nil {
+				return err
+			}
+		}
+		if err := dumpPostDataObjects(bw, cat, tables); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
+}
+
+func dumpEnumsAndTypes(bw *bufio.Writer, cat *catalog.Catalog) error {
+	enums := slices.Clone(cat.Enums())
+	slices.SortFunc(enums, func(a, b *catalog.EnumDef) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	for _, en := range enums {
+		if err := writeDumpStmt(bw, en.CanonicalDDL()); err != nil {
+			return err
+		}
+	}
+
+	composites := sortCompositesTopo(cat.Types())
+	for _, cp := range composites {
+		if err := writeDumpStmt(bw, cp.CanonicalDDL()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dumpTablesDDL(
+	bw *bufio.Writer,
+	cat *catalog.Catalog,
+	tables []*catalog.TableDef,
+	deferredFKCols map[string]map[string]bool,
+) ([]string, map[string]map[int]bool, error) {
+	var deferredAdds []string
+	deferredUpdateTables := make(map[string]map[int]bool)
+	for _, tbl := range tables {
+		defMap := deferredFKCols[strings.ToLower(tbl.Name)]
+		if len(defMap) == 0 {
+			if err := writeDumpStmt(bw, tbl.CanonicalDDL()); err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
+		createDDL, adds, err := catalog.FormatTableWithDeferredFKs(cat, tbl, defMap)
+		if err != nil {
+			return nil, nil, NormalizeError(err)
+		}
+		if err := writeDumpStmt(bw, createDDL); err != nil {
+			return nil, nil, err
+		}
+		deferredAdds = append(deferredAdds, adds...)
+		colIdxs := make(map[int]bool, len(defMap))
+		for ci, c := range tbl.Columns {
+			if defMap[strings.ToLower(c.Name)] {
+				colIdxs[ci] = true
+			}
+		}
+		deferredUpdateTables[strings.ToLower(tbl.Name)] = colIdxs
+	}
+	return deferredAdds, deferredUpdateTables, nil
+}
+
+func dumpPostDataObjects(bw *bufio.Writer, cat *catalog.Catalog, tables []*catalog.TableDef) error {
+	for _, tbl := range tables {
+		autoUnique := findInlineUniqueBackingIndexes(tbl)
+		idxs := slices.Clone(tbl.Indexes)
+		slices.SortFunc(idxs, func(a, b catalog.IndexDef) int {
+			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
+		for i := range idxs {
+			if idxs[i].IsPKBacking || autoUnique[strings.ToLower(idxs[i].Name)] {
+				continue
+			}
+			ddl, err := catalog.FormatIndexDDL(&idxs[i])
+			if err != nil {
+				return NormalizeError(err)
+			}
+			if err := writeDumpStmt(bw, ddl); err != nil {
+				return err
+			}
+		}
+		tidxs := slices.Clone(tbl.TextIndexes)
+		slices.SortFunc(tidxs, func(a, b catalog.TextIndexDef) int {
+			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
+		for i := range tidxs {
+			ddl, err := catalog.FormatTextIndexDDL(&tidxs[i])
+			if err != nil {
+				return NormalizeError(err)
+			}
+			if err := writeDumpStmt(bw, ddl); err != nil {
+				return err
+			}
+		}
+	}
+
+	views := sortViewsTopo(cat.Views())
+	for _, v := range views {
+		if err := writeDumpStmt(bw, v.CanonicalDDL()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Restore executes a streamed PRQL dump/script atomically inside a single WriteTx

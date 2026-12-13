@@ -45,6 +45,10 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 
 	var (
 		seenKey                  bool
+		hasMode                  bool
+		modeReadOnly             bool
+		hasReadOnly              bool
+		readOnlyVal              bool
 		hasAutoCheckpoint        bool
 		autoCheckpointVal        uint32
 		hasDisableAutoCheckpoint bool
@@ -63,14 +67,25 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 		v := vals[0]
 		switch k {
 		case "mode":
+			hasMode = true
 			switch v {
 			case "rw":
+				modeReadOnly = false
 				opts.ReadOnly = false
 			case "ro":
+				modeReadOnly = true
 				opts.ReadOnly = true
 			default:
 				return "", db.Options{}, fmt.Errorf("%w: invalid mode %q", db.ErrInvalidArgument, v)
 			}
+		case "read_only":
+			b, perr := strconv.ParseBool(v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf("%w: invalid read_only %q: %w", db.ErrInvalidArgument, v, perr)
+			}
+			hasReadOnly = true
+			readOnlyVal = b
+			opts.ReadOnly = b
 		case "no_create":
 			b, perr := strconv.ParseBool(v)
 			if perr != nil {
@@ -178,6 +193,14 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 		}
 	}
 
+	if hasMode && hasReadOnly && modeReadOnly != readOnlyVal {
+		return "", db.Options{}, fmt.Errorf(
+			"%w: conflicting mode (read_only=%v) and read_only=%v",
+			db.ErrInvalidArgument,
+			modeReadOnly,
+			readOnlyVal,
+		)
+	}
 	if hasAutoCheckpoint && hasDisableAutoCheckpoint {
 		if (autoCheckpointVal == 0 && !disableAutoCheckpointVal) ||
 			(autoCheckpointVal > 0 && disableAutoCheckpointVal) {

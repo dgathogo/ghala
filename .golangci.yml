@@ -324,6 +324,13 @@ linters:
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/db
             - ghala.dev/internal/driver
+        cmd-ghala-public-only:
+          list-mode: strict
+          files:
+            - "**/cmd/ghala/**"
+          allow:
+            - $gostd
+            - ghala.dev
         json-v2-only:
           list-mode: lax
           files:

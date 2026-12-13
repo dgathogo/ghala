@@ -695,3 +695,32 @@ func TestDriver_EncryptedConnectRetryAfterCancel(t *testing.T) {
 		t.Fatalf("insert after retry: %v", err)
 	}
 }
+
+func TestParseDSNReadOnlyAliasAndOptionParity(t *testing.T) {
+	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
+	_, opts, err := ghaladriver.ParseDSN(
+		"parity.ghala?read_only=true&no_create=false&durability=power-loss&busy_timeout=5s&cache_size=65536&work_mem=32768&max_wal_size=1048576&max_value_bytes=4096&auto_checkpoint=100&disable_auto_checkpoint=false&reserved_bytes=32&plan_cache_size=32&encryption_key=" + keyHex,
+	)
+	if err != nil {
+		t.Fatalf("ParseDSN read_only=true: %v", err)
+	}
+	if !opts.ReadOnly || opts.NoCreate || opts.Durability != pager.DurabilityPowerLoss ||
+		opts.BusyTimeout != 5*time.Second || opts.CacheSizeBytes != 65536 || opts.WorkMemBytes != 32768 ||
+		opts.MaxWALSizeBytes != 1048576 || opts.MaxValueBytes != 4096 ||
+		opts.AutoCheckpointPages != 100 || opts.DisableAutoCheckpoint ||
+		opts.ReservedBytes != 32 || opts.PlanCacheSize != 32 || len(opts.EncryptionKey) != 32 {
+		t.Fatalf("unexpected parsed opts: %+v", opts)
+	}
+	_, optsROMode, err := ghaladriver.ParseDSN("parity.ghala?mode=ro&read_only=true")
+	if err != nil || !optsROMode.ReadOnly {
+		t.Fatalf("matching mode=ro&read_only=true failed: opts=%+v err=%v", optsROMode, err)
+	}
+	_, _, conflictRWErr := ghaladriver.ParseDSN("parity.ghala?mode=rw&read_only=true")
+	if !errors.Is(conflictRWErr, db.ErrInvalidArgument) {
+		t.Fatalf("conflicting mode=rw&read_only=true err = %v, want ErrInvalidArgument", conflictRWErr)
+	}
+	_, _, conflictROErr := ghaladriver.ParseDSN("parity.ghala?mode=ro&read_only=false")
+	if !errors.Is(conflictROErr, db.ErrInvalidArgument) {
+		t.Fatalf("conflicting mode=ro&read_only=false err = %v, want ErrInvalidArgument", conflictROErr)
+	}
+}

@@ -319,6 +319,15 @@ func (d *DB) Dump(ctx context.Context, w io.Writer) error {
 	return mapError(d.eng.Dump(ctx, w))
 }
 
+// DumpSchema streams deterministic, valid PRQL schema DDL statements from a
+// single non-blocking ReadTx snapshot in O(schema) time and memory.
+func (d *DB) DumpSchema(ctx context.Context, w io.Writer) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	return mapError(d.eng.DumpSchema(ctx, w))
+}
+
 // Restore executes a logical PRQL stream from r atomically inside a single WriteTx
 // using O(statement) streaming memory.
 func (d *DB) Restore(ctx context.Context, r io.Reader) error {

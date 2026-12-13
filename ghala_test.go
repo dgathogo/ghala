@@ -1542,3 +1542,89 @@ func TestDB_DumpAndRestorePublicAPI(t *testing.T) {
 		t.Fatalf("closed Restore = %v, want ErrClosed", err)
 	}
 }
+
+func TestDB_DumpSchemaAndOptionToDSNParity(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create enum Role { admin = 0, member = 1 };
+		create table users {
+			id = int primary_key,
+			name = text not_null,
+			role = Role not_null
+		};
+		create index idx_users_name on users { name };
+		insert users [{ id = 1, name = "secret_row_data", role = Role.admin }];
+	`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	var schemaBuf bytes.Buffer
+	if err := d.DumpSchema(ctx, &schemaBuf); err != nil {
+		t.Fatalf("DumpSchema: %v", err)
+	}
+	ddl := schemaBuf.String()
+	if !strings.Contains(ddl, "create table users") || !strings.Contains(ddl, "idx_users_name") {
+		t.Fatalf("DumpSchema missing DDL:\n%s", ddl)
+	}
+	if strings.Contains(ddl, "secret_row_data") || strings.Contains(ddl, "insert ") {
+		t.Fatalf("DumpSchema leaked row data:\n%s", ddl)
+	}
+
+	fresh, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open fresh: %v", err)
+	}
+	defer func() { _ = fresh.Close() }()
+	if err := fresh.Restore(ctx, strings.NewReader(ddl)); err != nil {
+		t.Fatalf("Restore DumpSchema output: %v", err)
+	}
+	var cnt int64
+	if err := fresh.QueryRow(ctx, `from users | aggregate { c = count this }`).Scan(&cnt); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if cnt != 0 {
+		t.Fatalf("DumpSchema restore row count = %d, want 0", cnt)
+	}
+
+	// Verify Option-over-DSN precedence and parity via OpenSQL for all string-serializable options.
+	key := bytes.Repeat([]byte{0x7a}, 32)
+	dbPath := filepath.Join(t.TempDir(), "parity.ghala")
+	dsn := dbPath + "?durability=process-crash&cache_size=2097152&work_mem=1048576" +
+		"&max_wal_size=8388608&max_value_bytes=65536&busy_timeout=1500ms" +
+		"&auto_checkpoint=32&disable_auto_checkpoint=false&read_only=false" +
+		"&no_create=false&reserved_bytes=32&plan_cache_size=16"
+	sqlDB, err := ghala.OpenSQL(dsn, ghala.WithEncryption(key), ghala.WithPlanCacheSize(32))
+	if err != nil {
+		t.Fatalf("OpenSQL parity: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `create table t { id = int primary_key }; insert t [{ id = 1 }];`); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("OpenSQL Exec: %v", err)
+	}
+	_ = sqlDB.Close()
+
+	roSQL, err := ghala.OpenSQL(dbPath+"?read_only=true", ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("OpenSQL read_only: %v", err)
+	}
+	defer func() { _ = roSQL.Close() }()
+	var got int64
+	if err := roSQL.QueryRowContext(ctx, `from t | select { id }`).Scan(&got); err != nil || got != 1 {
+		t.Fatalf("OpenSQL ro query = (%d, %v), want (1, nil)", got, err)
+	}
+	if _, err := roSQL.ExecContext(ctx, `insert t [{ id = 2 }]`); !errors.Is(err, ghala.ErrReadOnly) {
+		t.Fatalf("OpenSQL ro write = %v, want ErrReadOnly", err)
+	}
+	_ = roSQL.Close()
+	noCreateSQL, err := ghala.OpenSQL(dbPath+"?no_create=true", ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("OpenSQL no_create: %v", err)
+	}
+	_ = noCreateSQL.Close()
+}

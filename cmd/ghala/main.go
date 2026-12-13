@@ -1,0 +1,924 @@
+package main
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"ghala.dev"
+)
+
+const (
+	cliVersion       = "ghala v0.20.0"
+	importCSVMaxRows = 100
+)
+
+var (
+	queryFormats  = []string{"table", "csv", "json", "jsonl"}
+	recordFormats = []string{"table", "json", "jsonl"}
+)
+
+type commonFlags struct {
+	dbPath                string
+	keyHex                string
+	readOnly              bool
+	noCreate              bool
+	durability            string
+	busyTimeout           time.Duration
+	cacheSize             int64
+	workMem               int64
+	maxWALSize            int64
+	maxValueBytes         int64
+	autoCheckpoint        int64
+	disableAutoCheckpoint bool
+	reservedBytes         int
+	planCacheSize         int
+	format                string
+	allowedFormats        []string
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "version", "-v", "--version":
+		_, _ = fmt.Fprintln(stdout, cliVersion)
+		return 0
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return 0
+	}
+
+	if err := dispatchSubcommand(context.Background(), sub, rest, stdin, stdout, stderr); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		_, _ = fmt.Fprintf(stderr, "ghala %s: %v\n", sub, err)
+		return 1
+	}
+	return 0
+}
+
+func printUsage(w io.Writer) {
+	_, _ = fmt.Fprintln(w, `Usage: ghala <command> [flags] [args]
+
+Commands:
+  version      Print Ghala CLI version
+  exec         Execute PRQL statements from argument or stdin
+  query        Run a PRQL query and stream results (table, csv, json, jsonl)
+  explain      Show logical/physical query plan (--analyze executes and reports stats)
+  schema       Print database DDL schema
+  stats        Print live pager and plan-cache statistics
+  verify       Verify database file pages and indexes offline/online
+  backup       Write a consistent database backup to destination path
+  vacuum       Compact database pages, reclaim freelist, and rotate encryption salt
+  dump         Stream database schema and data as PRQL statements
+  restore      Restore a database atomically from PRQL statements on stdin or file
+  import-csv   Import a CSV file into a table`)
+}
+
+func dispatchSubcommand(
+	ctx context.Context,
+	sub string,
+	args []string,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+) error {
+	switch sub {
+	case "exec":
+		return runExec(ctx, args, stdin, stdout, stderr)
+	case "query":
+		return runQuery(ctx, args, stdin, stdout, stderr)
+	case "explain":
+		return runExplain(ctx, args, stdin, stdout, stderr)
+	case "schema":
+		return runSchema(ctx, args, stdout, stderr)
+	case "stats":
+		return runStats(ctx, args, stdout, stderr)
+	case "verify":
+		return runVerify(ctx, args, stdout, stderr)
+	case "backup":
+		return runBackup(ctx, args, stdout, stderr)
+	case "vacuum":
+		return runVacuum(ctx, args, stdout, stderr)
+	case "dump":
+		return runDump(ctx, args, stdout, stderr)
+	case "restore":
+		return runRestore(ctx, args, stdin, stdout, stderr)
+	case "import-csv":
+		return runImportCSV(ctx, args, stdin, stdout, stderr)
+	default:
+		printUsage(stderr)
+		return fmt.Errorf("unknown command %q", sub)
+	}
+}
+
+func newFlagSet(name string, allowedFormats []string, stderr io.Writer) (*flag.FlagSet, *commonFlags) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := &commonFlags{
+		durability:     "os-crash",
+		allowedFormats: allowedFormats,
+	}
+	fs.StringVar(&cf.dbPath, "db", "", "database file path or :memory:")
+	fs.StringVar(&cf.keyHex, "key-hex", "", "64-hex-character AES-256-GCM encryption key")
+	fs.BoolVar(&cf.readOnly, "read-only", false, "open database in read-only mode")
+	fs.BoolVar(&cf.noCreate, "no-create", false, "require database file to already exist")
+	fs.StringVar(&cf.durability, "durability", "os-crash", "WAL durability: process-crash, os-crash, power-loss")
+	fs.DurationVar(&cf.busyTimeout, "busy-timeout", 0, "write lock wait timeout (e.g. 5s; 0 disables wait)")
+	fs.Int64Var(&cf.cacheSize, "cache-size", 0, "buffer pool size in bytes")
+	fs.Int64Var(&cf.workMem, "work-mem", 0, "per-query working memory limit in bytes")
+	fs.Int64Var(&cf.maxWALSize, "max-wal-size", 0, "maximum WAL size in bytes before backpressure")
+	fs.Int64Var(&cf.maxValueBytes, "max-value-bytes", 0, "maximum TOASTed value size in bytes")
+	fs.Int64Var(&cf.autoCheckpoint, "auto-checkpoint", 0, "WAL page threshold triggering auto-checkpoint")
+	fs.BoolVar(&cf.disableAutoCheckpoint, "disable-auto-checkpoint", false, "disable automatic WAL checkpointing")
+	fs.IntVar(&cf.reservedBytes, "reserved-bytes", 0, "per-page reserved byte count")
+	fs.IntVar(&cf.planCacheSize, "plan-cache-size", 0, "compiled query plan cache capacity (0 disables)")
+	if len(allowedFormats) > 0 {
+		cf.format = allowedFormats[0]
+		fs.StringVar(&cf.format, "format", allowedFormats[0], "output format: "+strings.Join(allowedFormats, ", "))
+	}
+	return fs, cf
+}
+
+func parseCommonFlags(
+	fs *flag.FlagSet,
+	cf *commonFlags,
+	args []string,
+	forceNoCreate bool,
+) ([]ghala.Option, []string, error) {
+	if err := fs.Parse(args); err != nil {
+		return nil, nil, err
+	}
+	if len(cf.allowedFormats) > 0 {
+		if err := validateAllowedFormat(cf.format, cf.allowedFormats); err != nil {
+			return nil, nil, err
+		}
+	}
+	if cf.dbPath == "" {
+		return nil, nil, errors.New("missing required --db flag")
+	}
+
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+
+	opts := make([]ghala.Option, 0, 12)
+	if cf.keyHex != "" {
+		key, err := hex.DecodeString(cf.keyHex)
+		if err != nil || len(key) != 32 {
+			clear(key)
+			return nil, nil, errors.New("--key-hex must be 64 hexadecimal characters (32 bytes)")
+		}
+		opts = append(opts, ghala.WithEncryption(key))
+		clear(key)
+	}
+	if cf.readOnly {
+		opts = append(opts, ghala.WithReadOnly(true))
+	}
+	if cf.noCreate || (forceNoCreate && !cf.readOnly) {
+		opts = append(opts, ghala.WithNoCreate(true))
+	}
+	durOpt, err := parseDurabilityFlag(cf.durability)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts = append(opts, durOpt)
+
+	numOpts, err := buildNumericOptions(cf, setFlags)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts = append(opts, numOpts...)
+	return opts, fs.Args(), nil
+}
+
+func parseDurabilityFlag(mode string) (ghala.Option, error) {
+	switch mode {
+	case "process-crash":
+		return ghala.WithDurability(ghala.DurabilityProcessCrash), nil
+	case "os-crash":
+		return ghala.WithDurability(ghala.DurabilityOSCrash), nil
+	case "power-loss":
+		return ghala.WithDurability(ghala.DurabilityPowerLoss), nil
+	default:
+		return nil, fmt.Errorf("invalid --durability %q", mode)
+	}
+}
+
+func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Option, error) {
+	var opts []ghala.Option
+	if setFlags["busy-timeout"] {
+		if cf.busyTimeout < 0 {
+			return nil, fmt.Errorf("negative --busy-timeout %v", cf.busyTimeout)
+		}
+		opts = append(opts, ghala.WithBusyTimeout(cf.busyTimeout))
+	}
+	if setFlags["cache-size"] {
+		if cf.cacheSize < 0 {
+			return nil, fmt.Errorf("negative --cache-size %d", cf.cacheSize)
+		}
+		opts = append(opts, ghala.WithCacheSize(cf.cacheSize))
+	}
+	if setFlags["work-mem"] {
+		if cf.workMem < 0 {
+			return nil, fmt.Errorf("negative --work-mem %d", cf.workMem)
+		}
+		opts = append(opts, ghala.WithWorkMem(cf.workMem))
+	}
+	if setFlags["max-wal-size"] {
+		if cf.maxWALSize < 0 {
+			return nil, fmt.Errorf("negative --max-wal-size %d", cf.maxWALSize)
+		}
+		opts = append(opts, ghala.WithMaxWALSize(cf.maxWALSize))
+	}
+	if setFlags["max-value-bytes"] {
+		if cf.maxValueBytes < 0 || cf.maxValueBytes > math.MaxUint32 {
+			return nil, fmt.Errorf("invalid --max-value-bytes %d", cf.maxValueBytes)
+		}
+		opts = append(opts, ghala.WithMaxValueBytes(uint32(cf.maxValueBytes)))
+	}
+	if setFlags["auto-checkpoint"] {
+		if cf.autoCheckpoint < 0 || cf.autoCheckpoint > math.MaxUint32 {
+			return nil, fmt.Errorf("invalid --auto-checkpoint %d", cf.autoCheckpoint)
+		}
+		opts = append(opts, ghala.WithAutoCheckpoint(uint32(cf.autoCheckpoint)))
+	}
+	if setFlags["disable-auto-checkpoint"] {
+		opts = append(opts, ghala.WithDisableAutoCheckpoint(cf.disableAutoCheckpoint))
+	}
+	if setFlags["reserved-bytes"] {
+		if cf.reservedBytes < 0 || cf.reservedBytes > math.MaxUint16 {
+			return nil, fmt.Errorf("invalid --reserved-bytes %d", cf.reservedBytes)
+		}
+		opts = append(opts, ghala.WithReservedBytes(uint16(cf.reservedBytes)))
+	}
+	if setFlags["plan-cache-size"] {
+		if cf.planCacheSize < 0 {
+			return nil, fmt.Errorf("negative --plan-cache-size %d", cf.planCacheSize)
+		}
+		opts = append(opts, ghala.WithPlanCacheSize(cf.planCacheSize))
+	}
+	return opts, nil
+}
+
+func openDB(ctx context.Context, path string, opts []ghala.Option) (*ghala.DB, error) {
+	return ghala.OpenWithContext(ctx, path, opts...)
+}
+
+func readInputOrArg(rest []string, stdin io.Reader) (string, error) {
+	if len(rest) > 0 {
+		return strings.Join(rest, " "), nil
+	}
+	if stdin == nil {
+		return "", errors.New("no statement provided")
+	}
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(b))
+	if text == "" {
+		return "", errors.New("empty statement")
+	}
+	return text, nil
+}
+
+func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("exec", recordFormats, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	if err != nil {
+		return err
+	}
+	script, err := readInputOrArg(rest, stdin)
+	if err != nil {
+		return err
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	res, err := db.Exec(ctx, script)
+	if err != nil {
+		return err
+	}
+	if cf.format == "json" || cf.format == "jsonl" {
+		out := struct {
+			RowsAffected int64 `json:"rows_affected"`
+			LastInsertID int64 `json:"last_insert_id"`
+		}{res.RowsAffected, res.LastInsertID}
+		b, merr := json.Marshal(out)
+		if merr != nil {
+			return merr
+		}
+		_, err = fmt.Fprintln(stdout, string(b))
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "rows_affected=%d last_insert_id=%d\n", res.RowsAffected, res.LastInsertID)
+	return err
+}
+
+func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("query", queryFormats, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	if err != nil {
+		return err
+	}
+	queryText, err := readInputOrArg(rest, stdin)
+	if err != nil {
+		return err
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.Query(ctx, queryText)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	return writeRows(rows, cf.format, stdout)
+}
+
+func prepareExplainQuery(queryText string, analyze bool) string {
+	// Advance past leading blank lines and `# ...` comments to inspect the command keyword.
+	idx := 0
+	for idx < len(queryText) {
+		switch queryText[idx] {
+		case ' ', '\t', '\r', '\n':
+			idx++
+		case '#':
+			nl := strings.IndexByte(queryText[idx:], '\n')
+			if nl < 0 {
+				idx = len(queryText)
+			} else {
+				idx += nl + 1
+			}
+		default:
+			goto inspected
+		}
+	}
+inspected:
+	prefix := queryText[:idx]
+	body := queryText[idx:]
+	fields := strings.Fields(body)
+	if len(fields) > 0 && strings.EqualFold(fields[0], "explain") {
+		if analyze && (len(fields) < 2 || !strings.EqualFold(fields[1], "analyze")) {
+			return prefix + "explain analyze" + body[len(fields[0]):]
+		}
+		return queryText
+	}
+	if analyze {
+		return prefix + "explain analyze " + body
+	}
+	return prefix + "explain " + body
+}
+
+func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("explain", nil, stderr)
+	var analyze bool
+	fs.BoolVar(&analyze, "analyze", false, "execute query and include runtime operator metrics")
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	queryText, err := readInputOrArg(rest, stdin)
+	if err != nil {
+		return err
+	}
+	prepared := prepareExplainQuery(queryText, analyze)
+
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.Query(ctx, prepared)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var plan string
+		if err := rows.Scan(&plan); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(stdout, plan); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func runSchema(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("schema", nil, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	return db.DumpSchema(ctx, stdout)
+}
+
+type statsJSON struct {
+	PlanCacheHits    uint64         `json:"cache_hits"`
+	PlanCacheMisses  uint64         `json:"cache_misses"`
+	PlanCacheEntries int            `json:"plan_cache_entries"`
+	Pager            pagerStatsJSON `json:"pager"`
+	Telemetry        []metricJSON   `json:"telemetry,omitempty"`
+}
+
+type pagerStatsJSON struct {
+	CacheHits            uint64 `json:"cache_hits"`
+	CacheMisses          uint64 `json:"cache_misses"`
+	CacheEvictions       uint64 `json:"cache_evictions"`
+	DirtySpills          uint64 `json:"dirty_spills"`
+	InPlaceSlotReuses    uint64 `json:"in_place_slot_reuses"`
+	WALFramesCommitted   uint64 `json:"wal_frames_committed"`
+	EncryptedPageWrites  uint64 `json:"encrypted_page_writes"`
+	WALSizeBytes         int64  `json:"wal_size_bytes"`
+	ActiveReaders        int64  `json:"active_readers"`
+	PinnedFrames         int64  `json:"pinned_frames"`
+	OldestReaderLSN      uint64 `json:"oldest_reader_lsn"`
+	OldestReaderAgeNs    int64  `json:"oldest_reader_age_ns"`
+	CheckpointsCompleted uint64 `json:"checkpoints_completed"`
+	FreePagesAvailable   uint32 `json:"free_pages_available"`
+	FreePagesPending     uint32 `json:"free_pages_pending"`
+}
+
+type metricJSON struct {
+	Name  string `json:"name"`
+	Value int64  `json:"value"`
+}
+
+func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("stats", recordFormats, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	st := db.Stats()
+	if cf.format == "json" || cf.format == "jsonl" {
+		return writeStatsJSON(st, stdout, cf.format == "json")
+	}
+	_, err = fmt.Fprintf(
+		stdout,
+		"plan_cache_hits=%d plan_cache_misses=%d plan_cache_entries=%d\n"+
+			"pager_cache_hits=%d pager_cache_misses=%d wal_size_bytes=%d active_readers=%d free_pages=%d\n",
+		st.PlanCacheHits,
+		st.PlanCacheMisses,
+		st.PlanCacheEntries,
+		st.Pager.CacheHits,
+		st.Pager.CacheMisses,
+		st.Pager.WALSizeBytes,
+		st.Pager.ActiveReaders,
+		st.Pager.FreePagesAvailable,
+	)
+	return err
+}
+
+func writeStatsJSON(st ghala.Stats, w io.Writer, pretty bool) error {
+	payload := statsJSON{
+		PlanCacheHits:    st.PlanCacheHits,
+		PlanCacheMisses:  st.PlanCacheMisses,
+		PlanCacheEntries: st.PlanCacheEntries,
+		Pager: pagerStatsJSON{
+			CacheHits:            st.Pager.CacheHits,
+			CacheMisses:          st.Pager.CacheMisses,
+			CacheEvictions:       st.Pager.CacheEvictions,
+			DirtySpills:          st.Pager.DirtySpills,
+			InPlaceSlotReuses:    st.Pager.InPlaceSlotReuses,
+			WALFramesCommitted:   st.Pager.WALFramesCommitted,
+			EncryptedPageWrites:  st.Pager.EncryptedPageWrites,
+			WALSizeBytes:         st.Pager.WALSizeBytes,
+			ActiveReaders:        st.Pager.ActiveReaders,
+			PinnedFrames:         st.Pager.PinnedFrames,
+			OldestReaderLSN:      st.Pager.OldestReaderLSN,
+			OldestReaderAgeNs:    st.Pager.OldestReaderAge.Nanoseconds(),
+			CheckpointsCompleted: st.Pager.CheckpointsCompleted,
+			FreePagesAvailable:   st.Pager.FreePagesAvailable,
+			FreePagesPending:     st.Pager.FreePagesPending,
+		},
+	}
+	if len(st.Telemetry) > 0 {
+		payload.Telemetry = make([]metricJSON, len(st.Telemetry))
+		for i, m := range st.Telemetry {
+			payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value}
+		}
+	}
+	var b []byte
+	var err error
+	if pretty {
+		b, err = json.Marshal(payload, jsontext.WithIndent("  "))
+	} else {
+		b, err = json.Marshal(payload)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, string(b))
+	return err
+}
+
+func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("verify", recordFormats, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	rep, err := ghala.VerifyFile(ctx, cf.dbPath, opts...)
+	if err != nil {
+		return err
+	}
+	if cf.format == "json" || cf.format == "jsonl" {
+		payload := struct {
+			Verified            bool   `json:"verified"`
+			TotalPages          uint32 `json:"total_pages"`
+			FreePages           int    `json:"free_pages"`
+			TablePages          int    `json:"table_pages"`
+			IndexPages          int    `json:"index_pages"`
+			ToastPages          int    `json:"toast_pages"`
+			SchemaPages         int    `json:"schema_pages"`
+			TextIndexPages      int    `json:"text_index_pages"`
+			VerifiedTables      int    `json:"verified_tables"`
+			VerifiedIndexes     int    `json:"verified_indexes"`
+			VerifiedTextIndexes int    `json:"verified_text_indexes"`
+		}{
+			Verified:            true,
+			TotalPages:          rep.TotalPages,
+			FreePages:           rep.FreePages,
+			TablePages:          rep.TablePages,
+			IndexPages:          rep.IndexPages,
+			ToastPages:          rep.ToastPages,
+			SchemaPages:         rep.SchemaPages,
+			TextIndexPages:      rep.TextIndexPages,
+			VerifiedTables:      rep.VerifiedTables,
+			VerifiedIndexes:     rep.VerifiedIndexes,
+			VerifiedTextIndexes: rep.VerifiedTextIndexes,
+		}
+		b, merr := json.Marshal(payload)
+		if merr != nil {
+			return merr
+		}
+		_, err = fmt.Fprintln(stdout, string(b))
+		return err
+	}
+	_, err = fmt.Fprintf(
+		stdout,
+		"verified: total_pages=%d free_pages=%d tables=%d indexes=%d text_indexes=%d\n",
+		rep.TotalPages,
+		rep.FreePages,
+		rep.VerifiedTables,
+		rep.VerifiedIndexes,
+		rep.VerifiedTextIndexes,
+	)
+	return err
+}
+
+func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("backup", nil, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
+		return errors.New("backup requires exactly one <destination-path> argument")
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.Backup(ctx, rest[0]); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "backed up to %s\n", rest[0])
+	return err
+}
+
+func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("vacuum", nil, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.Vacuum(ctx); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "vacuum complete")
+	return err
+}
+
+func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("dump", nil, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, true)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	return db.Dump(ctx, stdout)
+}
+
+func openCLIInputFile(path string) (*os.File, error) {
+	cleaned := filepath.Clean(path)
+	return os.Open(cleaned) // #nosec G703 -- CLI opens explicit user-supplied input file path
+}
+
+func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("restore", nil, stderr)
+	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	if err != nil {
+		return err
+	}
+	r := stdin
+	if len(rest) == 1 && rest[0] != "-" {
+		f, oerr := openCLIInputFile(rest[0])
+		if oerr != nil {
+			return oerr
+		}
+		defer func() { _ = f.Close() }()
+		r = f
+	} else if len(rest) > 1 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	if r == nil {
+		return errors.New("no restore input provided")
+	}
+
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.Restore(ctx, r); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "restore complete")
+	return err
+}
+
+func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs, cf := newFlagSet("import-csv", nil, stderr)
+	var tableName string
+	var noHeader bool
+	fs.StringVar(&tableName, "table", "", "target table name")
+	fs.BoolVar(&noHeader, "no-header", false, "CSV has no header row (generates col_1..col_N)")
+	opts, rest, err := parseCommonFlags(fs, cf, args, false)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(tableName) == "" {
+		return errors.New("missing required --table flag")
+	}
+
+	r := stdin
+	if len(rest) == 1 && rest[0] != "-" {
+		f, oerr := openCLIInputFile(rest[0])
+		if oerr != nil {
+			return oerr
+		}
+		defer func() { _ = f.Close() }()
+		r = f
+	} else if len(rest) > 1 {
+		return fmt.Errorf("unexpected positional arguments: %v", rest)
+	}
+	if r == nil {
+		return errors.New("no CSV input provided")
+	}
+
+	cr := csv.NewReader(r)
+	firstRow, err := cr.Read()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("CSV input is empty")
+		}
+		return err
+	}
+	headers, firstData := resolveCSVHeaders(firstRow, noHeader)
+
+	quotedTable, quotedCols, err := validateAndQuoteCSVIdents(tableName, headers)
+	if err != nil {
+		return err
+	}
+
+	db, err := openDB(ctx, cf.dbPath, opts)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	inserted, err := importCSVRows(ctx, db, quotedTable, quotedCols, firstData, cr)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "imported %d rows into %s\n", inserted, tableName)
+	return err
+}
+
+func resolveCSVHeaders(firstRow []string, noHeader bool) (headers, firstData []string) {
+	if !noHeader {
+		headers = make([]string, len(firstRow))
+		for i, col := range firstRow {
+			col = strings.TrimSpace(col)
+			if col == "" {
+				col = "col_" + strconv.Itoa(i+1)
+			}
+			headers[i] = col
+		}
+		return headers, nil
+	}
+	headers = make([]string, len(firstRow))
+	for i := range firstRow {
+		headers[i] = "col_" + strconv.Itoa(i+1)
+	}
+	return headers, firstRow
+}
+
+func validateAndQuoteCSVIdents(tableName string, headers []string) (string, []string, error) {
+	quotedTable, err := formatPRQLIdent(tableName)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid table name: %w", err)
+	}
+	quotedCols := make([]string, len(headers))
+	for i, h := range headers {
+		quotedCols[i], err = formatPRQLIdent(h)
+		if err != nil {
+			return "", nil, fmt.Errorf("invalid CSV column header %d: %w", i+1, err)
+		}
+	}
+	return quotedTable, quotedCols, nil
+}
+
+func importCSVRows(
+	ctx context.Context,
+	db *ghala.DB,
+	quotedTable string,
+	quotedCols []string,
+	firstData []string,
+	cr *csv.Reader,
+) (int64, error) {
+	colDefs := make([]string, len(quotedCols))
+	for i, qc := range quotedCols {
+		colDefs[i] = qc + " = text"
+	}
+
+	var inserted int64
+	err := db.Update(ctx, func(tx *ghala.WriteTx) error {
+		createDDL := fmt.Sprintf("create table if not exists %s { %s }", quotedTable, strings.Join(colDefs, ", "))
+		if _, err := tx.Exec(ctx, createDDL); err != nil {
+			return err
+		}
+
+		batchRows := max(1, min(importCSVMaxRows, 500/max(1, len(quotedCols))))
+		batch := make([][]string, 0, batchRows)
+		if firstData != nil {
+			batch = append(batch, firstData)
+		}
+		for {
+			rec, rerr := cr.Read()
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				return rerr
+			}
+			if len(rec) != len(quotedCols) {
+				return fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
+			}
+			batch = append(batch, rec)
+			if len(batch) >= batchRows {
+				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch)
+				if berr != nil {
+					return berr
+				}
+				inserted += n
+				batch = batch[:0]
+			}
+		}
+		if len(batch) > 0 {
+			n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch)
+			if berr != nil {
+				return berr
+			}
+			inserted += n
+		}
+		return nil
+	})
+	return inserted, err
+}
+
+func flushCSVBatch(
+	ctx context.Context,
+	tx *ghala.WriteTx,
+	quotedTable string,
+	quotedCols []string,
+	batch [][]string,
+) (int64, error) {
+	var qb strings.Builder
+	args := make([]any, 0, len(batch)*len(quotedCols))
+	qb.WriteString("insert ")
+	qb.WriteString(quotedTable)
+	qb.WriteString(" [")
+	paramIdx := 1
+	for ri, row := range batch {
+		if ri > 0 {
+			qb.WriteString(", ")
+		}
+		qb.WriteString("{ ")
+		for ci, col := range quotedCols {
+			if ci > 0 {
+				qb.WriteString(", ")
+			}
+			qb.WriteString(col)
+			qb.WriteString(" = $")
+			qb.WriteString(strconv.Itoa(paramIdx))
+			args = append(args, row[ci])
+			paramIdx++
+		}
+		qb.WriteString(" }")
+	}
+	qb.WriteByte(']')
+	res, err := tx.Exec(ctx, qb.String(), args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected, nil
+}
+
+func formatPRQLIdent(name string) (string, error) {
+	if name == "" {
+		return "", errors.New("identifier cannot be empty")
+	}
+	if strings.ContainsRune(name, '`') {
+		return "", fmt.Errorf("identifier %q cannot contain backticks", name)
+	}
+	return "`" + name + "`", nil
+}
