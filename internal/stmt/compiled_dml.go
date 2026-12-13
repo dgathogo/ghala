@@ -11,24 +11,27 @@ import (
 )
 
 type compiledInsert struct {
-	mappings            []insertTargetMapping
-	rowEvals            [][]*exec.ExprEvaluator
-	defaultEvals        []*exec.ExprEvaluator
-	sourcePlan          *exec.CompiledPlan
-	conflict            *resolvedConflict
-	conflictFilterEval  *exec.ExprEvaluator
-	conflictTargets     []insertTargetMapping
-	conflictAssignEvals []*exec.ExprEvaluator
+	mappings                []insertTargetMapping
+	rowEvals                [][]*exec.ExprEvaluator
+	defaultEvals            []*exec.ExprEvaluator
+	sourcePlan              *exec.CompiledPlan
+	conflict                *resolvedConflict
+	conflictFilterEval      *exec.ExprEvaluator
+	conflictTargets         []insertTargetMapping
+	conflictAssignEvals     []*exec.ExprEvaluator
+	conflictAffectedIndexes []bool
 }
 
 type compiledUpdate struct {
-	targetAlias   string
-	origins       []targetColOrigin
-	needPipeVals  bool
-	spoolPlan     *exec.CompiledPlan
-	assignTargets []insertTargetMapping
-	assignExprs   []prql.Expr
-	assignEvals   []*exec.ExprEvaluator
+	targetAlias     string
+	origins         []targetColOrigin
+	needPipeVals    bool
+	spoolPlan       *exec.CompiledPlan
+	pointLookup     *dmlPointLookup
+	assignTargets   []insertTargetMapping
+	assignExprs     []prql.Expr
+	assignEvals     []*exec.ExprEvaluator
+	affectedIndexes []bool
 }
 
 type compiledDelete struct {
@@ -36,6 +39,7 @@ type compiledDelete struct {
 	origins      []targetColOrigin
 	needPipeVals bool
 	spoolPlan    *exec.CompiledPlan
+	pointLookup  *dmlPointLookup
 }
 
 // CompiledDML is an immutable precompiled DML execution template bound to a SchemaEpoch.
@@ -241,6 +245,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 				}
 				ci.conflictAssignEvals[i] = ev
 			}
+			ci.conflictAffectedIndexes = computeAffectedIndexes(tbl, ci.conflictTargets)
 		}
 	}
 	return ci, nil
@@ -254,10 +259,18 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 	tablePRQL := tablePRQLColumns(cat, tbl)
 	origins := tracePipelineTargetOrigins(tbl, s.Pipeline)
 	needPipeVals := pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
-
-	spoolPlan, err := compileSpoolPlan(cat, s.Pipeline, needPipeVals)
-	if err != nil {
-		return nil, err
+	var (
+		pointLookup *dmlPointLookup
+		spoolPlan   *exec.CompiledPlan
+	)
+	if !needPipeVals {
+		pointLookup = matchPointLookup(tbl, s.Pipeline)
+	}
+	if pointLookup == nil {
+		spoolPlan, err = compileSpoolPlan(cat, s.Pipeline, needPipeVals)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	evalSchema := tablePRQL
@@ -269,6 +282,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 		origins:       origins,
 		needPipeVals:  needPipeVals,
 		spoolPlan:     spoolPlan,
+		pointLookup:   pointLookup,
 		assignTargets: make([]insertTargetMapping, len(s.Assignments)),
 		assignExprs:   make([]prql.Expr, len(s.Assignments)),
 		assignEvals:   make([]*exec.ExprEvaluator, len(s.Assignments)),
@@ -290,6 +304,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 		}
 		cu.assignEvals[i] = ev
 	}
+	cu.affectedIndexes = computeAffectedIndexes(tbl, cu.assignTargets)
 	return cu, nil
 }
 
@@ -302,15 +317,25 @@ func compileDeleteDML(cat *catalog.Catalog, s *prql.DeleteStmt) (*compiledDelete
 	needPipeVals := len(s.Returning) > 0 &&
 		(pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline))
 
-	spoolPlan, err := compileSpoolPlan(cat, s.Pipeline, needPipeVals)
-	if err != nil {
-		return nil, err
+	var (
+		pointLookup *dmlPointLookup
+		spoolPlan   *exec.CompiledPlan
+	)
+	if !needPipeVals {
+		pointLookup = matchPointLookup(tbl, s.Pipeline)
+	}
+	if pointLookup == nil {
+		spoolPlan, err = compileSpoolPlan(cat, s.Pipeline, needPipeVals)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &compiledDelete{
 		targetAlias:  targetAlias,
 		origins:      origins,
 		needPipeVals: needPipeVals,
 		spoolPlan:    spoolPlan,
+		pointLookup:  pointLookup,
 	}, nil
 }
 

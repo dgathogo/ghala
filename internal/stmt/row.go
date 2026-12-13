@@ -629,11 +629,15 @@ func collectReferencedCols(expr prql.Expr, needed []bool, needAll *bool) {
 		return
 	}
 	switch ex := expr.(type) {
+	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+		return
 	case *prql.ColumnRef:
 		if ex.Index >= 0 && ex.Index < len(needed) {
 			needed[ex.Index] = true
+		} else {
+			*needAll = true
 		}
-	case *prql.RowRef:
+	case *prql.ExcludedRef, *prql.RowRef:
 		*needAll = true
 	case *prql.Unary:
 		collectReferencedCols(ex.Expr, needed, needAll)
@@ -666,6 +670,8 @@ func collectReferencedCols(expr prql.Expr, needed []bool, needAll *bool) {
 			collectReferencedCols(br.Condition, needed, needAll)
 			collectReferencedCols(br.Value, needed, needAll)
 		}
+	default:
+		*needAll = true
 	}
 }
 

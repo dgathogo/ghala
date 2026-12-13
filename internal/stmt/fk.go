@@ -319,6 +319,9 @@ func applyParentDeleteAction(
 				childCol.Name,
 			)
 		}
+		var fkColBuf [1]int
+		fkColBuf[0] = inc.childColIdx
+		setNullAffected := computeAffectedIndexesForCols(childTbl, fkColBuf[:])
 		for _, childRK := range childKeys {
 			childRowBytes, found, err := childBT.Get(st.ctx, st.sctx.RW, childRK)
 			if err != nil {
@@ -363,7 +366,7 @@ func applyParentDeleteAction(
 			var dummyRes ExecResult
 			if _, err := applyRowUpdate(
 				st, cat, childTbl, childPRQL, childBT, childRK, childRowBytes, childOldVals, childNewVals,
-				nil, nil, nil, nil, nil, true, &dummyRes,
+				setNullAffected, nil, nil, nil, nil, nil, true, &dummyRes,
 			); err != nil {
 				return err
 			}

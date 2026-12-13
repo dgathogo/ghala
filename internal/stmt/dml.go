@@ -2,6 +2,7 @@ package stmt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,7 +12,9 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
+	"ghala.dev/internal/valcmp"
 )
 
 // ---------------------------------------------------------------------------
@@ -651,9 +654,24 @@ func handleInsertConflictWithPlan(
 		}
 	}
 
+	var conflictAffected []bool
+	if ci != nil {
+		conflictAffected = ci.conflictAffectedIndexes
+	} else if len(conflict.clause.Assignments) > 0 {
+		cols := make([]int, len(conflict.clause.Assignments))
+		for i, a := range conflict.clause.Assignments {
+			colIdx, _, rerr := resolveColumnTarget(tbl, a.Segments, a.Name)
+			if rerr != nil {
+				return false, rerr
+			}
+			cols[i] = colIdx
+		}
+		conflictAffected = computeAffectedIndexesForCols(tbl, cols)
+	}
+
 	updatedRK, err := applyRowUpdate(
 		st, cat, tbl, tablePRQL, tblBT, targetRK, oldRowBytes, oldRawVals, newVals,
-		retAssigns, nil, nil, nil, retBuilder, false, res,
+		conflictAffected, retAssigns, nil, nil, nil, retBuilder, false, res,
 	)
 	if err != nil {
 		return false, err
@@ -687,6 +705,8 @@ func executeUpdateWithPlan(
 		needPipelineVals bool
 		spoolPlan        *exec.CompiledPlan
 		assignExprs      []prql.Expr
+		affectedIndexes  []bool
+		pointLookup      *dmlPointLookup
 	)
 	if cu != nil {
 		targetAlias = cu.targetAlias
@@ -694,20 +714,48 @@ func executeUpdateWithPlan(
 		needPipelineVals = cu.needPipeVals
 		spoolPlan = cu.spoolPlan
 		assignExprs = cu.assignExprs
+		affectedIndexes = cu.affectedIndexes
+		pointLookup = cu.pointLookup
 	} else {
 		origins = tracePipelineTargetOrigins(tbl, s.Pipeline)
 		needPipelineVals = pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
 		assignExprs = make([]prql.Expr, len(s.Assignments))
+		assignCols := make([]int, len(s.Assignments))
 		for i, a := range s.Assignments {
 			assignExprs[i] = a.Value
+			colIdx, _, rerr := resolveColumnTarget(tbl, a.Segments, a.Name)
+			if rerr != nil {
+				return nil, ExecResult{}, rerr
+			}
+			assignCols[i] = colIdx
+		}
+		affectedIndexes = computeAffectedIndexesForCols(tbl, assignCols)
+		if !needPipelineVals {
+			pointLookup = matchPointLookup(tbl, s.Pipeline)
 		}
 	}
 
-	targets, releaseSpool, err := spoolTargetRowsWithPlan(
-		st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+	var (
+		targets      []dmlSpoolTarget
+		tgtBuf       [1]dmlSpoolTarget
+		releaseSpool = func() {}
 	)
-	if err != nil {
-		return nil, ExecResult{}, err
+	if pointLookup != nil && !needPipelineVals {
+		rk, found, lerr := resolvePointLookup(st, tbl, pointLookup)
+		if lerr != nil {
+			return nil, ExecResult{}, lerr
+		}
+		if found {
+			tgtBuf[0] = dmlSpoolTarget{rowKey: rk}
+			targets = tgtBuf[:1]
+		}
+	} else {
+		targets, releaseSpool, err = spoolTargetRowsWithPlan(
+			st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+		)
+		if err != nil {
+			return nil, ExecResult{}, err
+		}
 	}
 	defer releaseSpool()
 
@@ -789,7 +837,7 @@ func executeUpdateWithPlan(
 
 		if _, err := applyRowUpdate(
 			st, cat, tbl, tablePRQL, tblBT, tgt.rowKey, oldRowBytes, oldRawVals, newVals,
-			s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, false, &res,
+			affectedIndexes, s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, false, &res,
 		); err != nil {
 			return nil, ExecResult{}, err
 		}
@@ -816,6 +864,7 @@ func applyRowUpdate(
 	oldRowKey int64,
 	oldRowBytes []byte,
 	oldRawVals, newVals []record.Value,
+	affectedIndexes []bool,
 	returningAssigns []prql.Assignment,
 	pipeCols []prql.Column,
 	origins []targetColOrigin,
@@ -854,6 +903,9 @@ func applyRowUpdate(
 	}
 
 	for i := range tbl.Indexes {
+		if newRowKey == oldRowKey && affectedIndexes != nil && !affectedIndexes[i] {
+			continue
+		}
 		idx := &tbl.Indexes[i]
 		oldKey, oldHasNull, oldInc, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, oldRawVals)
 		if err != nil {
@@ -975,22 +1027,44 @@ func executeDeleteWithPlan(
 		origins          []targetColOrigin
 		needPipelineVals bool
 		spoolPlan        *exec.CompiledPlan
+		pointLookup      *dmlPointLookup
 	)
 	if cd != nil {
 		targetAlias = cd.targetAlias
 		origins = cd.origins
 		needPipelineVals = cd.needPipeVals
 		spoolPlan = cd.spoolPlan
+		pointLookup = cd.pointLookup
 	} else {
 		origins = tracePipelineTargetOrigins(tbl, s.Pipeline)
 		needPipelineVals = len(s.Returning) > 0 &&
 			(pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline))
+		if !needPipelineVals {
+			pointLookup = matchPointLookup(tbl, s.Pipeline)
+		}
 	}
-	targets, releaseSpool, err := spoolTargetRowsWithPlan(
-		st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+
+	var (
+		targets      []dmlSpoolTarget
+		tgtBuf       [1]dmlSpoolTarget
+		releaseSpool = func() {}
 	)
-	if err != nil {
-		return nil, ExecResult{}, err
+	if pointLookup != nil && !needPipelineVals {
+		rk, found, lerr := resolvePointLookup(st, tbl, pointLookup)
+		if lerr != nil {
+			return nil, ExecResult{}, lerr
+		}
+		if found {
+			tgtBuf[0] = dmlSpoolTarget{rowKey: rk}
+			targets = tgtBuf[:1]
+		}
+	} else {
+		targets, releaseSpool, err = spoolTargetRowsWithPlan(
+			st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+		)
+		if err != nil {
+			return nil, ExecResult{}, err
+		}
 	}
 	defer releaseSpool()
 
@@ -1124,6 +1198,246 @@ func deleteOneTableRow(
 		}
 	}
 	return true, nil
+}
+
+func computeAffectedIndexes(tbl *catalog.TableDef, targets []insertTargetMapping) []bool {
+	cols := make([]int, len(targets))
+	for i, t := range targets {
+		cols[i] = t.colIdx
+	}
+	return computeAffectedIndexesForCols(tbl, cols)
+}
+
+func computeAffectedIndexesForCols(tbl *catalog.TableDef, cols []int) []bool {
+	if tbl == nil || len(tbl.Indexes) == 0 {
+		return nil
+	}
+	assigned := make([]bool, len(tbl.Columns))
+	for _, ci := range cols {
+		if ci < 0 || ci >= len(tbl.Columns) {
+			return nil
+		}
+		assigned[ci] = true
+	}
+	affected := make([]bool, len(tbl.Indexes))
+	needed := make([]bool, len(tbl.Columns))
+	for i := range tbl.Indexes {
+		idx := &tbl.Indexes[i]
+		mark := false
+		for _, k := range idx.Keys {
+			if k.Expr != nil {
+				clear(needed)
+				needAll := false
+				collectReferencedCols(k.Expr, needed, &needAll)
+				if needAll {
+					mark = true
+					break
+				}
+				for ci, req := range needed {
+					if req && assigned[ci] {
+						mark = true
+						break
+					}
+				}
+				if mark {
+					break
+				}
+				continue
+			}
+			if k.ExprText != "" {
+				mark = true
+				break
+			}
+			colName := k.ColumnName
+			if len(k.Segments) > 0 {
+				colName = k.Segments[0]
+			}
+			_, cIdx, ok := tbl.Column(colName)
+			if !ok || assigned[cIdx] {
+				mark = true
+				break
+			}
+		}
+		if !mark {
+			for _, incName := range idx.Include {
+				_, cIdx, ok := tbl.Column(incName)
+				if !ok || assigned[cIdx] {
+					mark = true
+					break
+				}
+			}
+		}
+		affected[i] = mark
+	}
+	return affected
+}
+
+type dmlPointLookup struct {
+	colIdx       int
+	recType      record.Type
+	clusteredPK  bool
+	uniqueIdxPos int
+	param        *prql.Param
+	lit          *prql.Literal
+}
+
+func matchPointLookup(tbl *catalog.TableDef, p *prql.Pipeline) *dmlPointLookup {
+	if tbl == nil || p == nil || p.Relation != nil || p.Subquery != nil || len(p.Transforms) != 1 {
+		return nil
+	}
+	flt, ok := p.Transforms[0].(*prql.Filter)
+	if !ok || flt.Predicate == nil {
+		return nil
+	}
+	var left, right prql.Expr
+	switch ex := flt.Predicate.(type) {
+	case *prql.Binary:
+		if ex.Op != token.TokenEq {
+			return nil
+		}
+		left, right = ex.Left, ex.Right
+	case *prql.Call:
+		if ex.Func != "std.eq" || len(ex.Args) != 2 {
+			return nil
+		}
+		left, right = ex.Args[0].Value, ex.Args[1].Value
+	default:
+		return nil
+	}
+
+	var ref *prql.ColumnRef
+	var rhs prql.Expr
+	if r, ok := left.(*prql.ColumnRef); ok && len(r.Path) == 0 {
+		ref, rhs = r, right
+	} else if r, ok := right.(*prql.ColumnRef); ok && len(r.Path) == 0 {
+		ref, rhs = r, left
+	} else {
+		return nil
+	}
+	if ref.Index < 0 || ref.Index >= len(tbl.Columns) || !strings.EqualFold(tbl.Columns[ref.Index].Name, ref.Name) {
+		return nil
+	}
+
+	var pNode *prql.Param
+	var lNode *prql.Literal
+	switch rv := rhs.(type) {
+	case *prql.Param:
+		pNode = rv
+	case *prql.Literal:
+		lNode = rv
+	default:
+		return nil
+	}
+
+	col := tbl.Columns[ref.Index]
+	if col.Type == prql.TypeFloat || col.Type == prql.TypeEnum {
+		return nil
+	}
+	rt, ok := prqlTypeToRecordType(col.Type)
+	if !ok || !rt.KeyOrderable() {
+		return nil
+	}
+
+	if tbl.ClusteredPK && len(tbl.PKColumns) == 1 && strings.EqualFold(tbl.PKColumns[0], col.Name) {
+		return &dmlPointLookup{
+			colIdx:       ref.Index,
+			recType:      rt,
+			clusteredPK:  true,
+			uniqueIdxPos: -1,
+			param:        pNode,
+			lit:          lNode,
+		}
+	}
+
+	for i := range tbl.Indexes {
+		idx := &tbl.Indexes[i]
+		if !idx.Unique || len(idx.Keys) != 1 {
+			continue
+		}
+		k := idx.Keys[0]
+		if k.Expr != nil || k.ExprText != "" {
+			continue
+		}
+		keyCol := k.ColumnName
+		if len(k.Segments) == 1 {
+			keyCol = k.Segments[0]
+		} else if len(k.Segments) > 1 {
+			continue
+		}
+		if strings.EqualFold(keyCol, col.Name) {
+			return &dmlPointLookup{
+				colIdx:       ref.Index,
+				recType:      rt,
+				clusteredPK:  false,
+				uniqueIdxPos: i,
+				param:        pNode,
+				lit:          lNode,
+			}
+		}
+	}
+	return nil
+}
+
+func resolvePointLookup(st *execState, tbl *catalog.TableDef, pl *dmlPointLookup) (int64, bool, error) {
+	var (
+		raw record.Value
+		err error
+	)
+	if pl.param != nil {
+		raw, err = exec.EvalParam(pl.param, st.sctx.Params)
+	} else {
+		raw, err = exec.EvalLiteral(pl.lit)
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if raw.IsToast() {
+		return 0, false, fmt.Errorf("%w: TOAST parameter must be detoasted", record.ErrInvalidArgument)
+	}
+	if raw.IsNull() {
+		return 0, false, nil
+	}
+
+	var keyVal record.Value
+	if pl.recType == record.TypeInt {
+		nb, nerr := valcmp.NarrowNumericBound(valcmp.OpEq, raw)
+		if nerr != nil {
+			return 0, false, nerr
+		}
+		if nb.Kind == valcmp.BoundEmpty || nb.Lower == nil {
+			return 0, false, nil
+		}
+		if pl.clusteredPK {
+			return *nb.Lower, true, nil
+		}
+		keyVal = record.IntValue(*nb.Lower)
+	} else {
+		if raw.Type() != pl.recType {
+			return 0, false, fmt.Errorf(
+				"%w: cannot compare %s and %s",
+				record.ErrTypeMismatch,
+				pl.recType,
+				raw.Type(),
+			)
+		}
+		keyVal = raw
+	}
+
+	if pl.uniqueIdxPos < 0 || pl.uniqueIdxPos >= len(tbl.Indexes) {
+		return 0, false, fmt.Errorf("%w: unique index slot %d out of range", ErrNotFound, pl.uniqueIdxPos)
+	}
+	var keyBuf [64]byte
+	kBytes, err := record.EncodeKey(keyBuf[:0], []record.KeyColumnSpec{{Type: pl.recType}}, []record.Value{keyVal})
+	if err != nil {
+		if errors.Is(err, record.ErrIndexKeyTooLarge) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	idx := &tbl.Indexes[pl.uniqueIdxPos]
+	idxBT := btree.Index{Root: idx.RootPageID, Unique: true, MaxValueBytes: st.maxValueBytes}
+	rk, _, found, err := idxBT.LookupUnique(st.ctx, st.sctx.RW, kBytes)
+	return rk, found, err
 }
 
 func buildReturningRow(
