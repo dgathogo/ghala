@@ -477,7 +477,6 @@ func (c *compiledHashJoin) instantiate(env *execEnv, params Params) (Operator, e
 		right:           rOp,
 		buildEvals:      buildEvals,
 		probeEvals:      probeEvals,
-		probeKeyBuf:     make([]record.Value, len(c.probeKeys)),
 		probeKeyNullBuf: make([]bool, len(c.probeKeys)),
 	}, nil
 }
@@ -525,7 +524,6 @@ type hashJoinOp struct {
 	curHash         uint64
 	curKeyNull      bool
 	curMatched      bool
-	probeKeyBuf     []record.Value
 	probeKeyNullBuf []bool
 
 	unmatchedPos int
@@ -656,7 +654,7 @@ func hashCompositeRowKeys(keyVecs []*Vector, row int) (uint64, bool, error) {
 		if kv.IsNull(row) {
 			return 0, true, nil
 		}
-		hv, err := valcmp.HashValue(h, kv.GetValue(row))
+		hv, err := hashVectorRow(h, kv, row)
 		if err != nil {
 			return 0, false, err
 		}
@@ -784,9 +782,7 @@ func (o *hashJoinOp) initProbeRow() error {
 			continue
 		}
 		o.probeKeyNullBuf[i] = false
-		v := kv.GetValue(o.probePos)
-		o.probeKeyBuf[i] = v
-		hv, err := valcmp.HashValue(h, v)
+		hv, err := hashVectorRow(h, kv, o.probePos)
 		if err != nil {
 			return err
 		}
@@ -813,9 +809,11 @@ func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *EvalContext) (boo
 		if bk.IsNull(int(e.rowIdx)) || o.probeKeyNullBuf[i] {
 			return false, nil
 		}
-		eq, err := valcmp.Equal3VLWithOptions(
-			o.probeKeyBuf[i],
-			bk.GetValue(int(e.rowIdx)),
+		eq, err := equal3VLVectorRows(
+			o.probeKeyVecs[i],
+			o.probePos,
+			bk,
+			int(e.rowIdx),
 			valcmp.CompareOptions{
 				LeftEnumID:  o.tmpl.probeKeys[i].enumID,
 				RightEnumID: o.tmpl.buildKeys[i].enumID,
@@ -824,7 +822,7 @@ func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *EvalContext) (boo
 		if err != nil {
 			return false, err
 		}
-		if eq != valcmp.TriTrue {
+		if !eq {
 			return false, nil
 		}
 	}

@@ -3694,9 +3694,10 @@ func (o *limitOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledSortKey struct {
-	eval   *ExprEvaluator
-	desc   bool
-	enumID int
+	eval         *ExprEvaluator
+	desc         bool
+	enumID       int
+	directColIdx int
 }
 
 func compileSortKeys(fields []prql.SortField, inNode compiledNode) ([]compiledSortKey, error) {
@@ -3715,30 +3716,13 @@ func compileSortKeys(fields []prql.SortField, inNode compiledNode) ([]compiledSo
 			return nil, err
 		}
 		keys[i] = compiledSortKey{
-			eval:   ev,
-			desc:   sf.Desc,
-			enumID: ev.OutputType().EnumID,
+			eval:         ev,
+			desc:         sf.Desc,
+			enumID:       ev.OutputType().EnumID,
+			directColIdx: directColIndex(ev),
 		}
 	}
 	return keys, nil
-}
-
-func compareSortKeySlices(a, b []record.Value, keys []compiledSortKey) (int, error) {
-	for i, k := range keys {
-		c, err := valcmp.CompareOrder(a[i], b[i], valcmp.OrderOptions{
-			Desc:        k.desc,
-			NullsFirst:  false,
-			LeftEnumID:  k.enumID,
-			RightEnumID: k.enumID,
-		})
-		if err != nil {
-			return 0, err
-		}
-		if c != 0 {
-			return c, nil
-		}
-	}
-	return 0, nil
 }
 
 func evalSortKeyVectors(
@@ -3762,6 +3746,52 @@ func evalSortKeyVectors(
 		vecs[i] = v
 	}
 	return vecs, alloc, nil
+}
+
+func evalComputedSortKeyVectors(
+	ctx context.Context,
+	keys []compiledSortKey,
+	chunk *Chunk,
+	mem *MemoryAccount,
+	evalCtx *EvalContext,
+) ([]*Vector, int64, error) {
+	hasComputed := false
+	for _, k := range keys {
+		if k.directColIdx < 0 {
+			hasComputed = true
+			break
+		}
+	}
+	if !hasComputed {
+		return nil, 0, nil
+	}
+	vecs := make([]*Vector, len(keys))
+	var alloc int64
+	for i, k := range keys {
+		if k.directColIdx >= 0 {
+			continue
+		}
+		v, err := k.eval.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+		if err != nil {
+			for j := range i {
+				if vecs[j] != nil {
+					vecs[j].Close()
+				}
+			}
+			return nil, 0, err
+		}
+		alloc += v.EstimatedBytes()
+		vecs[i] = v
+	}
+	return vecs, alloc, nil
+}
+
+func closeSortKeyVectors(vecs []*Vector) {
+	for _, v := range vecs {
+		if v != nil {
+			v.Close()
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3850,9 +3880,7 @@ func (o *sortOp) Open(ctx context.Context) error {
 
 func (o *sortOp) releaseKeys() {
 	for _, kv := range o.keyVecs {
-		for _, v := range kv {
-			v.Close()
-		}
+		closeSortKeyVectors(kv)
 	}
 	o.keyVecs = nil
 }
@@ -4112,7 +4140,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 		}
 		o.stats.AllocBytes += matChunk.EstimatedBytes()
 
-		kVecs, kAlloc, err := evalSortKeyVectors(ctx, o.tmpl.keys, inChunk, o.mem, evalCtx)
+		kVecs, kAlloc, err := evalComputedSortKeyVectors(ctx, o.tmpl.keys, inChunk, o.mem, evalCtx)
 		if err != nil {
 			matChunk.Close()
 			o.releaseStorage()
@@ -4151,12 +4179,16 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 		if sortErr != nil {
 			return 0
 		}
-		ak := o.keyVecs[a.batchIdx]
-		bk := o.keyVecs[b.batchIdx]
 		for i, k := range o.tmpl.keys {
-			va := ak[i].GetValue(int(a.rowIdx))
-			vb := bk[i].GetValue(int(b.rowIdx))
-			c, err := valcmp.CompareOrder(va, vb, valcmp.OrderOptions{
+			var vaVec, vbVec *Vector
+			if k.directColIdx >= 0 {
+				vaVec = o.dataChunks[a.batchIdx].Cols[k.directColIdx]
+				vbVec = o.dataChunks[b.batchIdx].Cols[k.directColIdx]
+			} else {
+				vaVec = o.keyVecs[a.batchIdx][i]
+				vbVec = o.keyVecs[b.batchIdx][i]
+			}
+			c, err := compareVectorRows(vaVec, int(a.rowIdx), vbVec, int(b.rowIdx), valcmp.OrderOptions{
 				Desc:        k.desc,
 				NullsFirst:  false,
 				LeftEnumID:  k.enumID,
@@ -4354,16 +4386,45 @@ func entryMemoryBytes(keys, vals []record.Value) int64 {
 
 type topNOp struct {
 	opBase
-	tmpl         *compiledTopN
-	child        Operator
-	heap         []topNEntry
-	heapReserved int64
-	colTypes     []ColumnType
-	colAllNull   []bool
-	outChunk     *Chunk
-	emitPos      int
-	materialized bool
-	childClosed  bool
+	tmpl           *compiledTopN
+	child          Operator
+	heap           []topNEntry
+	memBatch       MemoryBatcher
+	evalSlots      []int
+	evalKeyCount   int
+	evalSlotsReady bool
+	colTypes       []ColumnType
+	colAllNull     []bool
+	outChunk       *Chunk
+	emitPos        int
+	materialized   bool
+	childClosed    bool
+}
+
+func (o *topNOp) ensureKeySlots() {
+	if o.evalSlotsReady {
+		return
+	}
+	o.evalSlotsReady = true
+	o.evalSlots = make([]int, len(o.tmpl.keys))
+	cnt := 0
+	for i, k := range o.tmpl.keys {
+		if k.directColIdx >= 0 {
+			o.evalSlots[i] = -1
+		} else {
+			o.evalSlots[i] = cnt
+			cnt++
+		}
+	}
+	o.evalKeyCount = cnt
+}
+
+func (o *topNOp) entryKeyVal(e *topNEntry, keyIdx int) record.Value {
+	k := o.tmpl.keys[keyIdx]
+	if k.directColIdx >= 0 {
+		return e.vals[k.directColIdx]
+	}
+	return e.keys[o.evalSlots[keyIdx]]
 }
 
 func (o *topNOp) Open(ctx context.Context) error {
@@ -4377,6 +4438,8 @@ func (o *topNOp) Open(ctx context.Context) error {
 	}
 	o.releaseStorage()
 	o.startRun()
+	o.memBatch.Init(o.mem)
+	o.ensureKeySlots()
 	o.emitPos = int(o.tmpl.offset)
 	o.materialized = false
 	o.childClosed = false
@@ -4389,10 +4452,7 @@ func (o *topNOp) Open(ctx context.Context) error {
 }
 
 func (o *topNOp) releaseHeap() {
-	if o.heapReserved > 0 && o.mem != nil {
-		o.mem.Release(o.heapReserved)
-		o.heapReserved = 0
-	}
+	o.memBatch.ReleaseAll()
 	o.heap = nil
 }
 
@@ -4408,13 +4468,20 @@ func (o *topNOp) releaseStorage() {
 
 // compareEntries orders entries by sort keys ascending (with ties broken by seq ascending).
 // In our max-heap, entry a is "worse" (closer to root) than b when compareEntries(a, b) > 0.
-func (o *topNOp) compareEntries(a, b topNEntry) (int, error) {
-	c, err := compareSortKeySlices(a.keys, b.keys, o.tmpl.keys)
-	if err != nil {
-		return 0, err
-	}
-	if c != 0 {
-		return c, nil
+func (o *topNOp) compareEntries(a, b *topNEntry) (int, error) {
+	for i, k := range o.tmpl.keys {
+		c, err := valcmp.CompareOrder(o.entryKeyVal(a, i), o.entryKeyVal(b, i), valcmp.OrderOptions{
+			Desc:        k.desc,
+			NullsFirst:  false,
+			LeftEnumID:  k.enumID,
+			RightEnumID: k.enumID,
+		})
+		if err != nil {
+			return 0, err
+		}
+		if c != 0 {
+			return c, nil
+		}
 	}
 	return cmp.Compare(a.seq, b.seq), nil
 }
@@ -4422,7 +4489,7 @@ func (o *topNOp) compareEntries(a, b topNEntry) (int, error) {
 func (o *topNOp) siftUp(idx int) error {
 	for idx > 0 {
 		parent := (idx - 1) / 2
-		c, err := o.compareEntries(o.heap[idx], o.heap[parent])
+		c, err := o.compareEntries(&o.heap[idx], &o.heap[parent])
 		if err != nil {
 			return err
 		}
@@ -4444,7 +4511,7 @@ func (o *topNOp) siftDown(idx int) error {
 		}
 		largest := left
 		if right := left + 1; right < n {
-			c, err := o.compareEntries(o.heap[right], o.heap[left])
+			c, err := o.compareEntries(&o.heap[right], &o.heap[left])
 			if err != nil {
 				return err
 			}
@@ -4452,7 +4519,7 @@ func (o *topNOp) siftDown(idx int) error {
 				largest = right
 			}
 		}
-		c, err := o.compareEntries(o.heap[largest], o.heap[idx])
+		c, err := o.compareEntries(&o.heap[largest], &o.heap[idx])
 		if err != nil {
 			return err
 		}
@@ -4465,82 +4532,111 @@ func (o *topNOp) siftDown(idx int) error {
 	return nil
 }
 
-func cloneRowEntry(
+func (o *topNOp) populateRowEntryInto(
+	dst *topNEntry,
 	inChunk *Chunk,
 	physRow int,
-	keyVecs []*Vector,
+	kVecs []*Vector,
 	logicalRow int,
 	seq int64,
-	colTypes []ColumnType,
-) topNEntry {
-	keys := make([]record.Value, len(keyVecs))
-	for i, kv := range keyVecs {
-		keys[i] = kv.GetValue(logicalRow).Clone()
+) {
+	numCols := len(inChunk.Cols)
+	if cap(dst.vals) >= numCols {
+		dst.vals = dst.vals[:numCols]
+	} else {
+		dst.vals = make([]record.Value, numCols)
 	}
-	vals := make([]record.Value, len(inChunk.Cols))
 	for i, col := range inChunk.Cols {
 		v := col.GetValue(physRow).Clone()
-		if i < len(colTypes) && colTypes[i].Type == record.TypeFloat && !v.IsNull() && v.Type() == record.TypeInt {
+		if i < len(o.colTypes) && o.colTypes[i].Type == record.TypeFloat && !v.IsNull() && v.Type() == record.TypeInt {
 			v = record.FloatValue(float64(v.Int64()))
 		}
-		vals[i] = v
+		dst.vals[i] = v
 	}
-	return topNEntry{
-		keys:     keys,
-		vals:     vals,
-		seq:      seq,
-		memBytes: entryMemoryBytes(keys, vals),
+
+	if o.evalKeyCount > 0 {
+		if cap(dst.keys) >= o.evalKeyCount {
+			dst.keys = dst.keys[:o.evalKeyCount]
+		} else {
+			dst.keys = make([]record.Value, o.evalKeyCount)
+		}
+		for i, k := range o.tmpl.keys {
+			if k.directColIdx < 0 {
+				dst.keys[o.evalSlots[i]] = kVecs[i].GetValue(logicalRow).Clone()
+			}
+		}
+	} else {
+		dst.keys = dst.keys[:0]
 	}
+
+	dst.seq = seq
+	dst.memBytes = entryMemoryBytes(dst.keys, dst.vals)
 }
 
 func (o *topNOp) considerRow(
 	inChunk *Chunk,
 	physRow int,
-	keyVecs []*Vector,
+	kVecs []*Vector,
 	logicalRow int,
 	seq int64,
-	keyBuf []record.Value,
 ) error {
 	if int64(len(o.heap)) < o.tmpl.kCap {
-		entry := cloneRowEntry(inChunk, physRow, keyVecs, logicalRow, seq, o.colTypes)
-		if err := o.mem.Reserve(entry.memBytes); err != nil {
+		var entry topNEntry
+		o.populateRowEntryInto(&entry, inChunk, physRow, kVecs, logicalRow, seq)
+		if err := o.memBatch.Reserve(entry.memBytes); err != nil {
 			return err
 		}
-		o.heapReserved += entry.memBytes
 		o.stats.AllocBytes += entry.memBytes
 		o.heap = append(o.heap, entry)
 		return o.siftUp(len(o.heap) - 1)
 	}
 
-	for i, kv := range keyVecs {
-		keyBuf[i] = kv.GetValue(logicalRow)
-	}
-	c, err := compareSortKeySlices(keyBuf, o.heap[0].keys, o.tmpl.keys)
-	if err != nil {
-		return err
+	c := 0
+	for i, k := range o.tmpl.keys {
+		var kv *Vector
+		var kRow int
+		if k.directColIdx >= 0 {
+			kv = inChunk.Cols[k.directColIdx]
+			kRow = physRow
+		} else {
+			kv = kVecs[i]
+			kRow = logicalRow
+		}
+		var err error
+		c, err = compareVectorRowToValue(kv, kRow, o.entryKeyVal(&o.heap[0], i), valcmp.OrderOptions{
+			Desc:        k.desc,
+			NullsFirst:  false,
+			LeftEnumID:  k.enumID,
+			RightEnumID: k.enumID,
+		})
+		if err != nil {
+			return err
+		}
+		if c != 0 {
+			break
+		}
 	}
 	// Because seq is strictly increasing, ties (c == 0) cannot beat heap[0].seq.
 	if c >= 0 {
 		return nil
 	}
 
-	entry := cloneRowEntry(inChunk, physRow, keyVecs, logicalRow, seq, o.colTypes)
 	oldBytes := o.heap[0].memBytes
-	if err := o.mem.Reallocate(oldBytes, entry.memBytes); err != nil {
+	o.populateRowEntryInto(&o.heap[0], inChunk, physRow, kVecs, logicalRow, seq)
+	newBytes := o.heap[0].memBytes
+	if err := o.memBatch.Reallocate(oldBytes, newBytes); err != nil {
 		return err
 	}
-	o.heapReserved += entry.memBytes - oldBytes
-	if entry.memBytes > oldBytes {
-		o.stats.AllocBytes += entry.memBytes - oldBytes
+	if newBytes > oldBytes {
+		o.stats.AllocBytes += newBytes - oldBytes
 	}
-	o.heap[0] = entry
 	return o.siftDown(0)
 }
 
 func (o *topNOp) materializeTopN(ctx context.Context) error {
 	o.materialized = true
+	o.ensureKeySlots()
 	evalCtx := o.evalContext(o.tmpl.inPRQLCols)
-	keyBuf := make([]record.Value, len(o.tmpl.keys))
 	var seq int64
 
 	for {
@@ -4576,7 +4672,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 			return err
 		}
 
-		kVecs, kAlloc, err := evalSortKeyVectors(ctx, o.tmpl.keys, inChunk, o.mem, evalCtx)
+		kVecs, kAlloc, err := evalComputedSortKeyVectors(ctx, o.tmpl.keys, inChunk, o.mem, evalCtx)
 		if err != nil {
 			o.releaseStorage()
 			return err
@@ -4585,19 +4681,16 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 
 		for i := range n {
 			phys := inChunk.RowIndex(i)
-			if err := o.considerRow(inChunk, phys, kVecs, i, seq, keyBuf); err != nil {
-				for _, kv := range kVecs {
-					kv.Close()
-				}
+			if err := o.considerRow(inChunk, phys, kVecs, i, seq); err != nil {
+				closeSortKeyVectors(kVecs)
 				o.releaseStorage()
 				return err
 			}
 			seq++
 		}
-		for _, kv := range kVecs {
-			kv.Close()
-		}
+		closeSortKeyVectors(kVecs)
 	}
+	o.memBatch.FlushUnused()
 
 	o.childClosed = true
 	_ = o.child.Close()
@@ -4612,7 +4705,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 		if sortErr != nil {
 			return 0
 		}
-		c, err := o.compareEntries(a, b)
+		c, err := o.compareEntries(&a, &b)
 		if err != nil {
 			sortErr = err
 			return 0

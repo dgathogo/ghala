@@ -374,6 +374,11 @@ func CompareFloat64(a, b float64) int {
 	return cmp.Compare(a, b)
 }
 
+// CompareIntFloat compares an int64 with a float64 using exact numerical ordering.
+func CompareIntFloat(i int64, f float64) int {
+	return compareIntFloat(i, f)
+}
+
 func compareIntFloat(i int64, f float64) int {
 	if math.IsNaN(f) || math.IsInf(f, 1) {
 		return -1
@@ -483,11 +488,79 @@ func hashFloatCanonical(h uint64, f float64) uint64 {
 	return hashStep(h, bits)
 }
 
+// HashInit initializes an unboxed hash accumulator from seed.
+func HashInit(seed uint64) uint64 {
+	return mix64(seed ^ 0xd6e8feb86659fd93)
+}
+
+// HashNull mixes a NULL tag into h.
+func HashNull(h uint64) uint64 {
+	return hashStep(h, hashTagNull)
+}
+
+// HashBool mixes a boolean value into h.
+func HashBool(h uint64, b bool) uint64 {
+	h = hashStep(h, hashTagBool)
+	if b {
+		return hashStep(h, 1)
+	}
+	return hashStep(h, 0)
+}
+
+// HashInt mixes an int64 value into h.
+func HashInt(h uint64, v int64) uint64 {
+	return hashStep(hashStep(h, hashTagNumInt), uint64(v))
+}
+
+// HashFloat mixes a float64 value into h with canonical -0.0, NaN, and exact-int equivalence.
+func HashFloat(h uint64, f float64) uint64 {
+	return hashFloatCanonical(h, f)
+}
+
+// HashTextBytes mixes UTF-8 text bytes into h identically to TypeText HashValue.
+func HashTextBytes(h uint64, b []byte) uint64 {
+	return hashBytes(hashStep(h, hashTagText), b)
+}
+
+// HashBlobBytes mixes blob bytes into h identically to TypeBlob HashValue.
+func HashBlobBytes(h uint64, b []byte) uint64 {
+	return hashBytes(hashStep(h, hashTagBlob), b)
+}
+
+// HashDate mixes a TypeDate day count into h.
+func HashDate(h uint64, days int32) uint64 {
+	return hashStep(hashStep(h, hashTagDate), uint64(days))
+}
+
+// HashTime mixes a TypeTime nanosecond value into h.
+func HashTime(h uint64, nanos int64) uint64 {
+	return hashStep(hashStep(h, hashTagTime), uint64(nanos))
+}
+
+// HashTimestamp mixes a TypeTimestamp (sec, nsec) pair into h.
+func HashTimestamp(h uint64, sec int64, nsec uint32) uint64 {
+	h = hashStep(h, hashTagTimestamp)
+	h = hashStep(h, uint64(sec))
+	return hashStep(h, uint64(nsec))
+}
+
+// HashUUIDBytes mixes a 16-byte UUID payload into h.
+func HashUUIDBytes(h uint64, b []byte) uint64 {
+	h = hashStep(h, hashTagUUID)
+	h = hashStep(h, binary.LittleEndian.Uint64(b[0:8]))
+	return hashStep(h, binary.LittleEndian.Uint64(b[8:16]))
+}
+
+// HashEnum mixes a TypeEnum ordinal into h.
+func HashEnum(h uint64, v int16) uint64 {
+	return hashStep(hashStep(h, hashTagEnum), uint64(v))
+}
+
 // HashValue computes a deterministic 64-bit hash guaranteeing that whenever
 // CompareOrder(a, b, opts) == 0 (or mixed int64/float64 equality holds),
 // HashValue(seed, a) == HashValue(seed, b).
 func HashValue(seed uint64, v record.Value) (uint64, error) {
-	return hashValueWithSeed(mix64(seed^0xd6e8feb86659fd93), v)
+	return hashValueWithSeed(HashInit(seed), v)
 }
 
 func hashValueWithSeed(h uint64, v record.Value) (uint64, error) {
@@ -495,21 +568,16 @@ func hashValueWithSeed(h uint64, v record.Value) (uint64, error) {
 		return 0, fmt.Errorf("%w: TOAST value must be detoasted before hashing", record.ErrInvalidArgument)
 	}
 	if v.IsNull() {
-		return hashStep(h, hashTagNull), nil
+		return HashNull(h), nil
 	}
 
 	switch v.Type() {
 	case record.TypeBool:
-		h = hashStep(h, hashTagBool)
-		if v.Bool() {
-			return hashStep(h, 1), nil
-		}
-		return hashStep(h, 0), nil
+		return HashBool(h, v.Bool()), nil
 	case record.TypeInt:
-		h = hashStep(h, hashTagNumInt)
-		return hashStep(h, uint64(v.Int64())), nil
+		return HashInt(h, v.Int64()), nil
 	case record.TypeFloat:
-		return hashFloatCanonical(h, v.Float64()), nil
+		return HashFloat(h, v.Float64()), nil
 	case record.TypeText:
 		h = hashStep(h, hashTagText)
 		s := v.Text()
@@ -529,26 +597,19 @@ func hashValueWithSeed(h uint64, v record.Value) (uint64, error) {
 		}
 		return h, nil
 	case record.TypeBlob:
-		return hashBytes(hashStep(h, hashTagBlob), v.Bytes()), nil
+		return HashBlobBytes(h, v.Bytes()), nil
 	case record.TypeDate:
-		h = hashStep(h, hashTagDate)
-		return hashStep(h, uint64(v.DateDays())), nil
+		return HashDate(h, v.DateDays()), nil
 	case record.TypeTime:
-		h = hashStep(h, hashTagTime)
-		return hashStep(h, uint64(v.TimeNanos())), nil
+		return HashTime(h, v.TimeNanos()), nil
 	case record.TypeTimestamp:
 		sec, nsec := v.Timestamp()
-		h = hashStep(h, hashTagTimestamp)
-		h = hashStep(h, uint64(sec))
-		return hashStep(h, uint64(nsec)), nil
+		return HashTimestamp(h, sec, nsec), nil
 	case record.TypeUUID:
 		u := v.UUID()
-		h = hashStep(h, hashTagUUID)
-		h = hashStep(h, binary.LittleEndian.Uint64(u[0:8]))
-		return hashStep(h, binary.LittleEndian.Uint64(u[8:16])), nil
+		return HashUUIDBytes(h, u[:]), nil
 	case record.TypeEnum:
-		h = hashStep(h, hashTagEnum)
-		return hashStep(h, uint64(v.Enum())), nil
+		return HashEnum(h, v.Enum()), nil
 	case record.TypeJSON:
 		h = hashStep(h, hashTagJSON)
 		return hashJSONB(h, v.Bytes(), 0)

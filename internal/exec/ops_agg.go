@@ -22,11 +22,23 @@ const (
 	aggHashSeed           uint64 = 0x9e3779b97f4a7c15
 	aggMinBuckets         int    = 16
 	aggGroupBaseBytes     int64  = int64(unsafe.Sizeof(aggGroupEntry{}))
-	aggValueSlotBytes     int64  = int64(unsafe.Sizeof(record.Value{}))
 	aggStateSizeBytes     int64  = int64(unsafe.Sizeof(aggState{}))
 	aggDistinctEntryBytes int64  = int64(unsafe.Sizeof(aggDistinctEntry{}))
 	aggConcatElemOverhead int64  = 24
 )
+
+type memTracker interface {
+	Reserve(bytes int64) error
+	Release(bytes int64)
+	Reallocate(oldBytes, newBytes int64) error
+}
+
+func memOrNil(m *MemoryAccount) memTracker {
+	if m == nil {
+		return nil
+	}
+	return m
+}
 
 type aggKind uint8
 
@@ -73,7 +85,7 @@ type aggDistinctSet struct {
 	enumID          int
 }
 
-func (s *aggDistinctSet) add(v record.Value, mem *MemoryAccount) (int64, error) {
+func (s *aggDistinctSet) add(v record.Value, mem memTracker) (int64, error) {
 	h, err := valcmp.HashValue(aggHashSeed, v)
 	if err != nil {
 		return 0, err
@@ -98,7 +110,38 @@ func (s *aggDistinctSet) add(v record.Value, mem *MemoryAccount) (int64, error) 
 			}
 		}
 	}
+	return s.insertMissing(v, h, mem)
+}
 
+func (s *aggDistinctSet) addFromVector(vec *Vector, row int, mem memTracker) (int64, error) {
+	h, err := hashVectorRow(aggHashSeed, vec, row)
+	if err != nil {
+		return 0, err
+	}
+	if len(s.buckets) > 0 {
+		opts := valcmp.OrderOptions{
+			NullsFirst:  true,
+			LeftEnumID:  s.enumID,
+			RightEnumID: s.enumID,
+		}
+		b := h & s.bucketMask
+		for idx := s.buckets[b]; idx >= 0; idx = s.entries[idx].next {
+			if s.entries[idx].hash != h {
+				continue
+			}
+			c, cerr := compareVectorRowToValue(vec, row, s.entries[idx].val, opts)
+			if cerr != nil {
+				return 0, cerr
+			}
+			if c == 0 {
+				return 0, nil
+			}
+		}
+	}
+	return s.insertMissing(vec.GetValue(row), h, mem)
+}
+
+func (s *aggDistinctSet) insertMissing(v record.Value, h uint64, mem memTracker) (int64, error) {
 	var alloc int64
 	if len(s.buckets) == 0 || (len(s.entries)+1)*2 > len(s.buckets) {
 		newCap := aggMinBuckets
@@ -153,7 +196,7 @@ func (s *aggDistinctSet) add(v record.Value, mem *MemoryAccount) (int64, error) 
 	return alloc, nil
 }
 
-func (s *aggDistinctSet) release(mem *MemoryAccount) {
+func (s *aggDistinctSet) release(mem memTracker) {
 	if s == nil {
 		return
 	}
@@ -220,7 +263,7 @@ func neumaierAdd(sum, comp, x float64) (float64, float64) {
 	return t, comp
 }
 
-func (s *aggState) addNonNull(spec *compiledAggSpec, v record.Value, mem *MemoryAccount) (int64, error) {
+func (s *aggState) addNonNull(spec *compiledAggSpec, v record.Value, mem memTracker) (int64, error) {
 	switch spec.kind {
 	case aggCountAll, aggCountCol:
 		s.count++
@@ -437,7 +480,7 @@ func (s *aggState) finalize(spec *compiledAggSpec) (record.Value, error) {
 	}
 }
 
-func (s *aggState) release(mem *MemoryAccount) {
+func (s *aggState) release(mem memTracker) {
 	if s.distinct != nil {
 		s.distinct.release(mem)
 		s.distinct = nil
@@ -863,7 +906,7 @@ type simpleAggOp struct {
 
 func (o *simpleAggOp) releaseStorage() {
 	for i := range o.states {
-		o.states[i].release(o.mem)
+		o.states[i].release(memOrNil(o.mem))
 	}
 	o.states = nil
 	o.dynTypes = nil
@@ -962,7 +1005,7 @@ func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
 				if av.IsNull(i) {
 					continue
 				}
-				alloc, err := o.states[a].addNonNull(spec, av.GetValue(i), o.mem)
+				alloc, err := o.states[a].addNonNull(spec, av.GetValue(i), memOrNil(o.mem))
 				o.stats.AllocBytes += alloc
 				if err != nil {
 					closeVectorSlice(argVecs)
@@ -1060,7 +1103,7 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 		return nil, err
 	}
 	for i := range o.states {
-		o.states[i].release(o.mem)
+		o.states[i].release(memOrNil(o.mem))
 	}
 	o.states = nil
 
@@ -1200,34 +1243,357 @@ func (c *compiledHashAgg) instantiate(env *execEnv, params Params) (Operator, er
 		opBase: newOpBase(env, c.outSchema, params),
 		tmpl:   c,
 		child:  child,
-		keyBuf: make([]record.Value, len(c.keyEvals)),
 	}, nil
 }
 
 type aggGroupEntry struct {
-	keys     []record.Value
-	hash     uint64
-	next     int32
+	hash uint64
+	next int32
+}
+
+type aggColKind uint8
+
+const (
+	aggColCount aggColKind = iota
+	aggColSumInt
+	aggColSumFloat
+	aggColAvg
+	aggColStddev
+	aggColBool
+	aggColMinMaxInt
+	aggColMinMaxFloat
+	aggColGeneric
+)
+
+type aggColumn struct {
+	kind     aggColKind
+	isMin    bool
+	isAll    bool
+	bytesPer int64
+	counts   []int64
+	iVals    []int64
+	fVals    []float64
+	fComps   []float64
+	m2s      []float64
+	hasVal   []bool
+	flags    []uint8
 	states   []aggState
-	memBytes int64
+}
+
+func newAggColumn(spec *compiledAggSpec) aggColumn {
+	switch spec.kind {
+	case aggCountAll, aggCountCol:
+		return aggColumn{kind: aggColCount, bytesPer: 8}
+	case aggSumInt:
+		return aggColumn{kind: aggColSumInt, bytesPer: 9}
+	case aggSumFloat:
+		return aggColumn{kind: aggColSumFloat, bytesPer: 17}
+	case aggAvg:
+		return aggColumn{kind: aggColAvg, bytesPer: 24}
+	case aggStddev:
+		return aggColumn{kind: aggColStddev, bytesPer: 24}
+	case aggAny:
+		return aggColumn{kind: aggColBool, isAll: false, bytesPer: 1}
+	case aggAll:
+		return aggColumn{kind: aggColBool, isAll: true, bytesPer: 1}
+	case aggMin, aggMax:
+		isMin := spec.kind == aggMin
+		switch spec.outType.Type {
+		case record.TypeInt:
+			return aggColumn{kind: aggColMinMaxInt, isMin: isMin, bytesPer: 9}
+		case record.TypeFloat:
+			return aggColumn{kind: aggColMinMaxFloat, isMin: isMin, bytesPer: 9}
+		default:
+			return aggColumn{kind: aggColGeneric, isMin: isMin, bytesPer: aggStateSizeBytes}
+		}
+	default:
+		return aggColumn{kind: aggColGeneric, bytesPer: aggStateSizeBytes}
+	}
+}
+
+func (c *aggColumn) appendGroup(mem memTracker) error {
+	if mem != nil {
+		if err := mem.Reserve(c.bytesPer); err != nil {
+			return err
+		}
+	}
+	switch c.kind {
+	case aggColCount:
+		c.counts = append(c.counts, 0)
+	case aggColSumInt, aggColMinMaxInt:
+		c.iVals = append(c.iVals, 0)
+		c.hasVal = append(c.hasVal, false)
+	case aggColSumFloat:
+		c.fVals = append(c.fVals, 0)
+		c.fComps = append(c.fComps, 0)
+		c.hasVal = append(c.hasVal, false)
+	case aggColAvg:
+		c.counts = append(c.counts, 0)
+		c.fVals = append(c.fVals, 0)
+		c.fComps = append(c.fComps, 0)
+	case aggColStddev:
+		c.counts = append(c.counts, 0)
+		c.fVals = append(c.fVals, 0)
+		c.m2s = append(c.m2s, 0)
+	case aggColBool:
+		c.flags = append(c.flags, 0)
+	case aggColMinMaxFloat:
+		c.fVals = append(c.fVals, 0)
+		c.hasVal = append(c.hasVal, false)
+	default:
+		c.states = append(c.states, aggState{})
+	}
+	return nil
+}
+
+func vectorNumericFloat(av *Vector, row int, fnName string) (float64, error) {
+	switch av.Type() {
+	case record.TypeFloat:
+		return av.Floats()[row], nil
+	case record.TypeInt:
+		return float64(av.Ints()[row]), nil
+	default:
+		return 0, fmt.Errorf("%w: %s requires numeric argument, got %s", record.ErrTypeMismatch, fnName, av.Type())
+	}
+}
+
+func (c *aggColumn) addRowVec(
+	gIdx int32,
+	spec *compiledAggSpec,
+	av *Vector,
+	row int,
+	mem memTracker,
+) (int64, error) {
+	switch c.kind {
+	case aggColCount:
+		c.counts[gIdx]++
+		return 0, nil
+	case aggColSumInt:
+		if av.Type() != record.TypeInt {
+			return 0, fmt.Errorf("%w: sum requires int, got %s", record.ErrTypeMismatch, av.Type())
+		}
+		next, err := addInt64(c.iVals[gIdx], av.Ints()[row])
+		if err != nil {
+			return 0, err
+		}
+		c.iVals[gIdx] = next
+		c.hasVal[gIdx] = true
+		return 0, nil
+	case aggColSumFloat:
+		x, err := vectorNumericFloat(av, row, "sum")
+		if err != nil {
+			return 0, err
+		}
+		c.fVals[gIdx], c.fComps[gIdx] = neumaierAdd(c.fVals[gIdx], c.fComps[gIdx], x)
+		c.hasVal[gIdx] = true
+		return 0, nil
+	case aggColAvg:
+		x, err := vectorNumericFloat(av, row, "average")
+		if err != nil {
+			return 0, err
+		}
+		c.counts[gIdx]++
+		c.fVals[gIdx], c.fComps[gIdx] = neumaierAdd(c.fVals[gIdx], c.fComps[gIdx], x)
+		return 0, nil
+	case aggColStddev:
+		x, err := vectorNumericFloat(av, row, "stddev")
+		if err != nil {
+			return 0, err
+		}
+		c.counts[gIdx]++
+		delta := x - c.fVals[gIdx]
+		c.fVals[gIdx] += delta / float64(c.counts[gIdx])
+		c.m2s[gIdx] += delta * (x - c.fVals[gIdx])
+		return 0, nil
+	case aggColBool:
+		if av.Type() != record.TypeBool {
+			return 0, fmt.Errorf("%w: %s requires bool, got %s", record.ErrTypeMismatch, spec.fnName, av.Type())
+		}
+		flag := c.flags[gIdx]
+		if flag == 0 {
+			flag = 1
+		}
+		b := av.Bools()[row]
+		if (c.isAll && !b) || (!c.isAll && b) {
+			flag = 2
+		}
+		c.flags[gIdx] = flag
+		return 0, nil
+	case aggColMinMaxInt:
+		if av.Type() != record.TypeInt {
+			return 0, fmt.Errorf("%w: cannot compare %s and int", record.ErrTypeMismatch, av.Type())
+		}
+		v := av.Ints()[row]
+		if !c.hasVal[gIdx] || (c.isMin && v < c.iVals[gIdx]) || (!c.isMin && v > c.iVals[gIdx]) {
+			c.iVals[gIdx] = v
+			c.hasVal[gIdx] = true
+		}
+		return 0, nil
+	case aggColMinMaxFloat:
+		x, err := vectorNumericFloat(av, row, spec.fnName)
+		if err != nil {
+			return 0, err
+		}
+		if !c.hasVal[gIdx] {
+			c.fVals[gIdx] = x
+			c.hasVal[gIdx] = true
+			return 0, nil
+		}
+		cr := valcmp.CompareFloat64(x, c.fVals[gIdx])
+		if (c.isMin && cr < 0) || (!c.isMin && cr > 0) {
+			c.fVals[gIdx] = x
+		}
+		return 0, nil
+	default:
+		st := &c.states[gIdx]
+		if spec.kind == aggCountDistinct {
+			if st.distinct == nil {
+				st.distinct = &aggDistinctSet{enumID: spec.enumID}
+			}
+			return st.distinct.addFromVector(av, row, mem)
+		}
+		if (spec.kind == aggMin || spec.kind == aggMax) && st.hasVal {
+			cr, err := compareVectorRowToValue(av, row, st.best, valcmp.OrderOptions{
+				LeftEnumID:  spec.enumID,
+				RightEnumID: spec.enumID,
+			})
+			if err != nil {
+				return 0, err
+			}
+			if (c.isMin && cr >= 0) || (!c.isMin && cr <= 0) {
+				return 0, nil
+			}
+		}
+		return st.addNonNull(spec, av.GetValue(row), mem)
+	}
+}
+
+func (c *aggColumn) finalizeRangeToVector(
+	start, end int,
+	spec *compiledAggSpec,
+	dst *Vector,
+	mem memTracker,
+) error {
+	for gIdx := start; gIdx < end; gIdx++ {
+		switch c.kind {
+		case aggColCount:
+			if err := dst.AppendValue(record.IntValue(c.counts[gIdx])); err != nil {
+				return err
+			}
+		case aggColSumInt:
+			if !c.hasVal[gIdx] {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else if err := dst.AppendValue(record.IntValue(c.iVals[gIdx])); err != nil {
+				return err
+			}
+		case aggColSumFloat:
+			if !c.hasVal[gIdx] {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else if err := dst.AppendValue(record.FloatValue(c.fVals[gIdx] + c.fComps[gIdx])); err != nil {
+				return err
+			}
+		case aggColAvg:
+			if c.counts[gIdx] == 0 {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else if err := dst.AppendValue(record.FloatValue((c.fVals[gIdx] + c.fComps[gIdx]) / float64(c.counts[gIdx]))); err != nil {
+				return err
+			}
+		case aggColStddev:
+			if c.counts[gIdx] <= 1 {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else {
+				variance := c.m2s[gIdx] / float64(c.counts[gIdx]-1)
+				if variance < 0 {
+					variance = 0
+				}
+				if err := dst.AppendValue(record.FloatValue(math.Sqrt(variance))); err != nil {
+					return err
+				}
+			}
+		case aggColBool:
+			flag := c.flags[gIdx]
+			if flag == 0 {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else {
+				bv := flag == 2
+				if c.isAll {
+					bv = flag != 2
+				}
+				if err := dst.AppendValue(record.BoolValue(bv)); err != nil {
+					return err
+				}
+			}
+		case aggColMinMaxInt:
+			if !c.hasVal[gIdx] {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else if err := dst.AppendValue(record.IntValue(c.iVals[gIdx])); err != nil {
+				return err
+			}
+		case aggColMinMaxFloat:
+			if !c.hasVal[gIdx] {
+				if err := dst.AppendNull(); err != nil {
+					return err
+				}
+			} else if err := dst.AppendValue(record.FloatValue(c.fVals[gIdx])); err != nil {
+				return err
+			}
+		default:
+			val, err := c.states[gIdx].finalize(spec)
+			if err != nil {
+				return err
+			}
+			if err := appendAggCell(dst, val); err != nil {
+				return err
+			}
+			c.states[gIdx].release(mem)
+		}
+	}
+	return nil
+}
+
+func (c *aggColumn) release(mem memTracker) {
+	for i := range c.states {
+		c.states[i].release(mem)
+	}
+	c.counts = nil
+	c.iVals = nil
+	c.fVals = nil
+	c.fComps = nil
+	c.m2s = nil
+	c.hasVal = nil
+	c.flags = nil
+	c.states = nil
 }
 
 type hashAggOp struct {
 	opBase
-	tmpl            *compiledHashAgg
-	child           Operator
-	groups          []aggGroupEntry
-	buckets         []int32
-	bucketMask      uint64
-	groupsReserved  int64
-	bucketsReserved int64
-	keyColTypes     []ColumnType
-	aggDynTypes     []ColumnType
-	keyBuf          []record.Value
-	built           bool
-	emitPos         int
-	childClosed     bool
-	outChunk        *Chunk
+	tmpl        *compiledHashAgg
+	child       Operator
+	memBatch    MemoryBatcher
+	groups      []aggGroupEntry
+	keyCols     []*Vector
+	aggCols     []aggColumn
+	buckets     []int32
+	bucketMask  uint64
+	bucketBytes int64
+	keyColTypes []ColumnType
+	aggDynTypes []ColumnType
+	built       bool
+	emitPos     int
+	childClosed bool
+	outChunk    *Chunk
 }
 
 func (o *hashAggOp) releaseOutChunk() {
@@ -1239,22 +1605,20 @@ func (o *hashAggOp) releaseOutChunk() {
 
 func (o *hashAggOp) releaseStorage() {
 	o.releaseOutChunk()
-	for i := range o.groups {
-		for a := range o.groups[i].states {
-			o.groups[i].states[a].release(o.mem)
+	for i := range o.aggCols {
+		o.aggCols[i].release(&o.memBatch)
+	}
+	for i := range o.keyCols {
+		if o.keyCols[i] != nil {
+			o.keyCols[i].Close()
+			o.keyCols[i] = nil
 		}
 	}
-	if o.mem != nil {
-		if o.groupsReserved > 0 {
-			o.mem.Release(o.groupsReserved)
-		}
-		if o.bucketsReserved > 0 {
-			o.mem.Release(o.bucketsReserved)
-		}
-	}
-	o.groupsReserved = 0
-	o.bucketsReserved = 0
+	o.memBatch.ReleaseAll()
+	o.bucketBytes = 0
 	o.groups = nil
+	o.keyCols = nil
+	o.aggCols = nil
 	o.buckets = nil
 	o.keyColTypes = nil
 	o.aggDynTypes = nil
@@ -1271,6 +1635,7 @@ func (o *hashAggOp) Open(ctx context.Context) error {
 	}
 	o.releaseStorage()
 	o.startRun()
+	o.memBatch.Init(o.mem)
 	o.built = false
 	o.emitPos = 0
 	o.childClosed = false
@@ -1286,13 +1651,13 @@ func (o *hashAggOp) growBuckets() error {
 		newCap = len(o.buckets) * 2
 	}
 	newBytes := int64(newCap) * 4
-	if err := o.mem.Reallocate(o.bucketsReserved, newBytes); err != nil {
+	if err := o.memBatch.Reallocate(o.bucketBytes, newBytes); err != nil {
 		return err
 	}
-	if newBytes > o.bucketsReserved {
-		o.stats.AllocBytes += newBytes - o.bucketsReserved
+	if newBytes > o.bucketBytes {
+		o.stats.AllocBytes += newBytes - o.bucketBytes
 	}
-	o.bucketsReserved = newBytes
+	o.bucketBytes = newBytes
 
 	buckets := make([]int32, newCap)
 	for i := range buckets {
@@ -1309,12 +1674,43 @@ func (o *hashAggOp) growBuckets() error {
 	return nil
 }
 
-func (o *hashAggOp) findOrCreateGroup(keyVecs []*Vector, row int) (int32, error) {
+func widenHashAggKeyIntToFloat(src *Vector, mem *MemoryAccount) (*Vector, int64, error) {
+	n := src.Len()
+	dst, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
+	if err != nil {
+		return nil, 0, err
+	}
+	ints := src.Ints()
+	for r := range n {
+		if src.IsNull(r) {
+			if err := dst.AppendNull(); err != nil {
+				dst.Close()
+				return nil, 0, err
+			}
+			continue
+		}
+		if err := dst.AppendValue(record.FloatValue(float64(ints[r]))); err != nil {
+			dst.Close()
+			return nil, 0, err
+		}
+	}
+	delta := max(dst.EstimatedBytes()-src.EstimatedBytes(), 0)
+	src.Close()
+	return dst, delta, nil
+}
+
+func (o *hashAggOp) findOrCreateGroup(
+	keyVecs []*Vector,
+	keyBorrowed []bool,
+	logicalRow, physRow int,
+) (int32, error) {
 	h := aggHashSeed
 	for k, kv := range keyVecs {
-		v := kv.GetValue(row)
-		o.keyBuf[k] = v
-		hv, err := valcmp.HashValue(h, v)
+		row := logicalRow
+		if keyBorrowed[k] {
+			row = physRow
+		}
+		hv, err := hashVectorRow(h, kv, row)
 		if err != nil {
 			return -1, err
 		}
@@ -1328,8 +1724,19 @@ func (o *hashAggOp) findOrCreateGroup(keyVecs []*Vector, row int) (int32, error)
 				continue
 			}
 			matched := true
-			for k := range o.keyBuf {
-				c, err := valcmp.CompareOrder(o.groups[gIdx].keys[k], o.keyBuf[k], valcmp.OrderOptions{
+			for k, kv := range keyVecs {
+				row := logicalRow
+				if keyBorrowed[k] {
+					row = physRow
+				}
+				if o.keyCols[k] == nil {
+					if !kv.IsNull(row) {
+						matched = false
+						break
+					}
+					continue
+				}
+				c, err := compareVectorRows(o.keyCols[k], int(gIdx), kv, row, valcmp.OrderOptions{
 					NullsFirst:  true,
 					LeftEnumID:  o.tmpl.keyEnumIDs[k],
 					RightEnumID: o.tmpl.keyEnumIDs[k],
@@ -1354,39 +1761,128 @@ func (o *hashAggOp) findOrCreateGroup(keyVecs []*Vector, row int) (int32, error)
 		}
 	}
 
-	clonedKeys := make([]record.Value, len(o.keyBuf))
-	entryBytes := aggGroupBaseBytes +
-		int64(len(clonedKeys))*aggValueSlotBytes +
-		int64(len(o.tmpl.aggs))*aggStateSizeBytes
-	for k, v := range o.keyBuf {
-		ck := v.Clone()
-		clonedKeys[k] = ck
-		entryBytes += valueHeapBytes(ck)
-	}
-	if err := o.mem.Reserve(entryBytes); err != nil {
+	if err := o.memBatch.Reserve(aggGroupBaseBytes); err != nil {
 		return -1, err
 	}
-	o.groupsReserved += entryBytes
-	o.stats.AllocBytes += entryBytes
+	o.stats.AllocBytes += aggGroupBaseBytes
+
+	for k, kv := range keyVecs {
+		row := logicalRow
+		if keyBorrowed[k] {
+			row = physRow
+		}
+		if o.keyCols[k] == nil {
+			if kv.IsNull(row) {
+				continue
+			}
+			kt := kv.ColumnType()
+			kt.Nullable = true
+			vec, err := NewVectorWithMemory(kt, max(len(o.groups)+1, 16), o.mem)
+			if err != nil {
+				return -1, err
+			}
+			for range len(o.groups) {
+				if err := vec.AppendNull(); err != nil {
+					vec.Close()
+					return -1, err
+				}
+			}
+			o.keyCols[k] = vec
+			o.keyColTypes[k] = kt
+			o.stats.AllocBytes += vec.EstimatedBytes()
+		}
+		dst := o.keyCols[k]
+		prevBytes := dst.EstimatedBytes()
+		if kv.IsNull(row) {
+			if err := dst.AppendNull(); err != nil {
+				return -1, err
+			}
+		} else if dst.Type() == record.TypeInt && kv.Type() == record.TypeFloat {
+			widened, delta, err := widenHashAggKeyIntToFloat(dst, o.mem)
+			if err != nil {
+				return -1, err
+			}
+			o.stats.AllocBytes += delta
+			o.keyCols[k] = widened
+			o.keyColTypes[k] = widened.ColumnType()
+			dst = widened
+			prevBytes = dst.EstimatedBytes()
+			if err := kv.CopyRowTo(row, dst); err != nil {
+				return -1, err
+			}
+		} else if dst.Type() == record.TypeFloat && kv.Type() == record.TypeInt {
+			if err := dst.AppendValue(record.FloatValue(float64(kv.Ints()[row]))); err != nil {
+				return -1, err
+			}
+		} else if kv.Type() == record.TypeNull {
+			if err := dst.AppendNull(); err != nil {
+				return -1, err
+			}
+		} else {
+			if err := kv.CopyRowTo(row, dst); err != nil {
+				return -1, err
+			}
+		}
+		if curBytes := dst.EstimatedBytes(); curBytes > prevBytes {
+			o.stats.AllocBytes += curBytes - prevBytes
+		}
+	}
+
+	for a := range o.aggCols {
+		if err := o.aggCols[a].appendGroup(&o.memBatch); err != nil {
+			return -1, err
+		}
+		o.stats.AllocBytes += o.aggCols[a].bytesPer
+	}
 
 	gIdx := int32(len(o.groups))
 	b := h & o.bucketMask
 	o.groups = append(o.groups, aggGroupEntry{
-		keys:     clonedKeys,
-		hash:     h,
-		next:     o.buckets[b],
-		states:   make([]aggState, len(o.tmpl.aggs)),
-		memBytes: entryBytes,
+		hash: h,
+		next: o.buckets[b],
 	})
 	o.buckets[b] = gIdx
 	return gIdx, nil
 }
 
+func closeNonBorrowedVectors(vecs []*Vector, borrowed []bool) {
+	for i, v := range vecs {
+		if v != nil && !borrowed[i] {
+			v.Close()
+		}
+	}
+}
+
 func (o *hashAggOp) buildGroups(ctx context.Context) error {
 	o.built = true
+	o.memBatch.Init(o.mem)
 	o.keyColTypes = slices.Clone(o.tmpl.keyTypes)
 	o.aggDynTypes = slices.Clone(o.tmpl.aggTypes)
+
+	numKeys := len(o.tmpl.keyTypes)
+	o.keyCols = make([]*Vector, numKeys)
+	for k, kt := range o.keyColTypes {
+		if kt.Type == record.TypeNull {
+			continue
+		}
+		v, err := NewVectorWithMemory(kt, 16, o.mem)
+		if err != nil {
+			return err
+		}
+		o.keyCols[k] = v
+		o.stats.AllocBytes += v.EstimatedBytes()
+	}
+
+	o.aggCols = make([]aggColumn, len(o.tmpl.aggs))
+	for a := range o.tmpl.aggs {
+		o.aggCols[a] = newAggColumn(&o.tmpl.aggs[a])
+	}
+
 	inEvalCtx := o.evalContext(o.tmpl.inPRQLCols)
+	keyVecs := make([]*Vector, len(o.tmpl.keyEvals))
+	keyBorrowed := make([]bool, len(o.tmpl.keyEvals))
+	argVecs := make([]*Vector, len(o.tmpl.aggs))
+	argBorrowed := make([]bool, len(o.tmpl.aggs))
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1402,18 +1898,35 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 		n := inChunk.LogicalLen()
 		o.stats.RowsIn += int64(n)
 
-		keyVecs, kAlloc, err := evalKeyVectors(ctx, o.tmpl.keyEvals, inChunk, o.mem, inEvalCtx)
-		if err != nil {
-			return err
+		clear(keyVecs)
+		clear(keyBorrowed)
+		for k, ev := range o.tmpl.keyEvals {
+			v, br, kAlloc, kErr := evalOrBorrowVector(ctx, ev, inChunk, o.mem, inEvalCtx)
+			if kErr != nil {
+				closeNonBorrowedVectors(keyVecs, keyBorrowed)
+				return kErr
+			}
+			o.stats.AllocBytes += kAlloc
+			keyVecs[k] = v
+			keyBorrowed[k] = br
 		}
-		o.stats.AllocBytes += kAlloc
 
-		argVecs, aAlloc, err := evalAggArgVectors(ctx, o.tmpl.aggs, inChunk, o.mem, inEvalCtx)
-		if err != nil {
-			closeVectorSlice(keyVecs)
-			return err
+		clear(argVecs)
+		clear(argBorrowed)
+		for a := range o.tmpl.aggs {
+			if o.tmpl.aggs[a].argEval == nil {
+				continue
+			}
+			v, br, aAlloc, aErr := evalOrBorrowVector(ctx, o.tmpl.aggs[a].argEval, inChunk, o.mem, inEvalCtx)
+			if aErr != nil {
+				closeNonBorrowedVectors(argVecs, argBorrowed)
+				closeNonBorrowedVectors(keyVecs, keyBorrowed)
+				return aErr
+			}
+			o.stats.AllocBytes += aAlloc
+			argVecs[a] = v
+			argBorrowed[a] = br
 		}
-		o.stats.AllocBytes += aAlloc
 
 		for k, kv := range keyVecs {
 			if o.tmpl.keyTypes[k].Type != record.TypeNull {
@@ -1421,10 +1934,14 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 			}
 			o.keyColTypes[k] = unifyDynamicColumnType(o.keyColTypes[k], record.NullValue(), false)
 			for i := range n {
-				if !kv.IsNull(i) {
+				row := i
+				if keyBorrowed[k] {
+					row = inChunk.RowIndex(i)
+				}
+				if !kv.IsNull(row) {
 					o.keyColTypes[k] = unifyDynamicColumnType(
 						o.keyColTypes[k],
-						kv.GetValue(i),
+						kv.GetValue(row),
 						o.keyColTypes[k].Type == record.TypeNull,
 					)
 				}
@@ -1436,10 +1953,14 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 			}
 			av := argVecs[a]
 			for i := range n {
-				if !av.IsNull(i) {
+				row := i
+				if argBorrowed[a] {
+					row = inChunk.RowIndex(i)
+				}
+				if !av.IsNull(row) {
 					o.aggDynTypes[a] = unifyDynamicColumnType(
 						o.aggDynTypes[a],
-						av.GetValue(i),
+						av.GetValue(row),
 						o.aggDynTypes[a].Type == record.TypeNull,
 					)
 				}
@@ -1447,37 +1968,42 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 		}
 
 		for i := range n {
-			gIdx, err := o.findOrCreateGroup(keyVecs, i)
+			phys := inChunk.RowIndex(i)
+			gIdx, err := o.findOrCreateGroup(keyVecs, keyBorrowed, i, phys)
 			if err != nil {
-				closeVectorSlice(argVecs)
-				closeVectorSlice(keyVecs)
+				closeNonBorrowedVectors(argVecs, argBorrowed)
+				closeNonBorrowedVectors(keyVecs, keyBorrowed)
 				return err
 			}
-			states := o.groups[gIdx].states
 			for a := range o.tmpl.aggs {
 				spec := &o.tmpl.aggs[a]
 				if spec.kind == aggCountAll {
-					states[a].count++
+					o.aggCols[a].counts[gIdx]++
 					continue
 				}
 				av := argVecs[a]
-				if av.IsNull(i) {
+				row := i
+				if argBorrowed[a] {
+					row = phys
+				}
+				if av.IsNull(row) {
 					continue
 				}
-				alloc, err := states[a].addNonNull(spec, av.GetValue(i), o.mem)
+				alloc, err := o.aggCols[a].addRowVec(gIdx, spec, av, row, &o.memBatch)
 				o.stats.AllocBytes += alloc
 				if err != nil {
-					closeVectorSlice(argVecs)
-					closeVectorSlice(keyVecs)
+					closeNonBorrowedVectors(argVecs, argBorrowed)
+					closeNonBorrowedVectors(keyVecs, keyBorrowed)
 					return err
 				}
 			}
 		}
 
-		closeVectorSlice(argVecs)
-		closeVectorSlice(keyVecs)
+		closeNonBorrowedVectors(argVecs, argBorrowed)
+		closeNonBorrowedVectors(keyVecs, keyBorrowed)
 	}
 
+	o.memBatch.FlushUnused()
 	o.childClosed = true
 	return o.child.Close()
 }
@@ -1526,25 +2052,40 @@ func (o *hashAggOp) Next(ctx context.Context) (*Chunk, error) {
 	o.stats.AllocBytes += intermChunk.EstimatedBytes()
 
 	numKeys := len(o.keyColTypes)
-	for gIdx := o.emitPos; gIdx < batchEnd; gIdx++ {
-		grp := &o.groups[gIdx]
-		for k, kv := range grp.keys {
-			if err := appendAggCell(intermChunk.Cols[k], kv); err != nil {
+	for k := range numKeys {
+		src := o.keyCols[k]
+		dst := intermChunk.Cols[k]
+		if src == nil {
+			for range batchN {
+				if err := dst.AppendNull(); err != nil {
+					o.releaseStorage()
+					return nil, err
+				}
+			}
+			continue
+		}
+		if src.ColumnType().Equal(dst.ColumnType()) {
+			for gIdx := o.emitPos; gIdx < batchEnd; gIdx++ {
+				if err := src.CopyRowTo(gIdx, dst); err != nil {
+					o.releaseStorage()
+					return nil, err
+				}
+			}
+			continue
+		}
+		for gIdx := o.emitPos; gIdx < batchEnd; gIdx++ {
+			if err := appendAggCell(dst, src.GetValue(gIdx)); err != nil {
 				o.releaseStorage()
 				return nil, err
 			}
 		}
-		for a := range o.tmpl.aggs {
-			val, err := grp.states[a].finalize(&o.tmpl.aggs[a])
-			if err != nil {
-				o.releaseStorage()
-				return nil, err
-			}
-			if err := appendAggCell(intermChunk.Cols[numKeys+a], val); err != nil {
-				o.releaseStorage()
-				return nil, err
-			}
-			grp.states[a].release(o.mem)
+	}
+	for a := range o.tmpl.aggs {
+		if err := o.aggCols[a].finalizeRangeToVector(
+			o.emitPos, batchEnd, &o.tmpl.aggs[a], intermChunk.Cols[numKeys+a], &o.memBatch,
+		); err != nil {
+			o.releaseStorage()
+			return nil, err
 		}
 	}
 	intermChunk.Len = batchN
