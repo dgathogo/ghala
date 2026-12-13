@@ -163,6 +163,15 @@ linters:
             - "**/internal/fts/**"
           allow:
             - $gostd
+        ftsindex-layering:
+          list-mode: strict
+          files:
+            - "**/internal/ftsindex/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/fts
         record-layering:
           list-mode: strict
           files:

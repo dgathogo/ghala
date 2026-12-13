@@ -319,3 +319,88 @@ Each `SlotDirectory[i]` (`uint16` LE at `Payload[2*i : 2*i+2]`) points to a vari
 | `14..14+KeyLen-1` | `KeyLen` B | `SeparatorKey` | Unsigned lexicographic memcomparable separator key bytes |
 
 At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a worst-case interior separator cell (`KeyLen = 1,900`) occupies `14 + 1,900 = 1,914` B (`+ 2` B slot = `1,916` B), yielding `floor(7,904 / 1,916) = 4` separator cells (`4 × 1,916 = 7,664 <= 7,904`, `240` B spare) and `5` child pointers, strictly satisfying the Format v1 minimum interior fanout of `4` across all `ReservedBytesPerPage` settings (`0` and `28..256`).
+
+### 7.9 Full-Text Index Layouts (`KindFTSSegment = 7`, `KindFTSManifest = 8`)
+
+Both full-text index page kinds (`Flags = 0`, `Reserved = 0`) use the universal 32-byte envelope and stream contiguous little-endian logical byte buffers across linked chains of `ChunkLen`-sized payload slices (`PayloadLen = UsableSize - 32`, `7,904 .. 8,160` bytes; unused tail `[32+ChunkLen .. UsableSize)` is zeroed on write).
+
+#### A. Shared Linked-Chain `TypeHeader` (`KindFTSSegment = 7` and `KindFTSManifest = 8`)
+
+| `TypeHeader` Offset | Page Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :---: | :--- | :--- |
+| `0..3` | `16..19` | 4 B | `NextPageID` | `uint32` LE: `0` on tail page, else `1 <= id < TotalPages` (`id != SchemaRootPageID`, `id != SelfID`) |
+| `4..5` | `20..21` | 2 B | `ChunkLen` | `uint16` LE: `1 <= ChunkLen <= PayloadLen` |
+| `6..7` | `22..23` | 2 B | `Reserved` | `uint16` LE: `0` on write; non-zero rejected on read |
+| `8..11` | `24..27` | 4 B | `PageSeq` | `uint32` LE: `0`-based chunk sequence number (`0 .. PageCount - 1`) |
+| `12..15` | `28..31` | 4 B | `Reserved2` | `uint32` LE: `0` on write; non-zero rejected on read |
+| — | `32..32+ChunkLen-1` | `ChunkLen` B | `Payload` | Contiguous slice of the logical manifest or segment stream |
+
+#### B. Manifest Stream (`KindFTSManifest = 8`)
+
+The manifest stream starts at `manifestID` (`PageSeq = 0`) and spans continuation pages when `FieldCount` (up to `2,048`) or `SegmentCount` exceeds one page.
+
+| Stream Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `Magic` | `"GFTM"` |
+| `4..5` | 2 B | `Version` | `uint16` LE = `1` |
+| `6` | 1 B | `TokenizerKind` | `1 = words`, `2 = trigram`; other values rejected |
+| `7` | 1 B | `Reserved` | `uint8 = 0`; non-zero rejected |
+| `8..11` | 4 B | `FieldCount` | `uint32` LE: `1 <= FieldCount <= 2,048` |
+| `12..19` | 8 B | `LiveDocCount` | `uint64` LE: exact live document count across all segments |
+| `20..27` | 8 B | `NextSegmentID` | `uint64` LE: `1 <= NextSegmentID < math.MaxUint64` |
+| `28..31` | 4 B | `SegmentCount` | `uint32` LE: number of `SegmentMeta` records following `TotalFieldLens` |
+| `32..35` | 4 B | `StreamCRC32C` | `uint32` LE: Castagnoli `CRC32C(stream[0:32] \|\| stream[36:end])` |
+| `36..39` | 4 B | `Reserved2` | `uint32` LE = `0`; non-zero rejected |
+| `40..40+8*FieldCount-1` | `8*FieldCount` B | `TotalFieldLens` | `FieldCount` `uint64` LE total token counts across live documents |
+| `40+8*FieldCount..end` | `36*SegmentCount` B | `Segments` | `SegmentCount` fixed `36`-byte `SegmentMeta` records in strictly ascending `SegmentID` order |
+
+Each `36`-byte `SegmentMeta` record is laid out as:
+
+| Record Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..7` | 8 B | `SegmentID` | `uint64` LE: `1 <= SegmentID < NextSegmentID`, strictly ascending |
+| `8` | 1 B | `Tier` | `uint8` compaction tier (`0` for fresh flushes) |
+| `9` | 1 B | `Reserved` | `uint8 = 0`; non-zero rejected |
+| `10..11` | 2 B | `Reserved2` | `uint16` LE = `0`; non-zero rejected |
+| `12..15` | 4 B | `DocCount` | `uint32` LE: number of `DocMeta` entries in this segment |
+| `16..19` | 4 B | `TombstoneCount` | `uint32` LE: number of sorted tombstoned `RowKey`s in this segment |
+| `20..23` | 4 B | `HeadPageID` | `uint32` LE `PageID`: `1 <= id < TotalPages` (`id != SchemaRootPageID`) |
+| `24..27` | 4 B | `PageCount` | `uint32` LE >= `1` |
+| `28..35` | 8 B | `StreamByteLen` | `uint64` LE >= `88` |
+
+#### C. Segment Stream (`KindFTSSegment = 7`)
+
+Each immutable segment encodes an `88`-byte header followed contiguously by `DocMeta`, `Tombstones`, `TermDictionary`, `BlockDirectory`, and `Postings`. Across active segments, the newest `SegmentID` containing a `RowKey` in either `DocMeta` or `Tombstones` supersedes all older segments for that `RowKey`.
+
+| Stream Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `Magic` | `"GFTS"` |
+| `4..5` | 2 B | `Version` | `uint16` LE = `1` |
+| `6` | 1 B | `TokenizerKind` | `1 = words`, `2 = trigram` (must match manifest) |
+| `7` | 1 B | `Flags` | `uint8 = 0`; non-zero rejected |
+| `8..15` | 8 B | `SegmentID` | `uint64` LE (must match `SegmentMeta.SegmentID`) |
+| `16..19` | 4 B | `FieldCount` | `uint32` LE: `1 <= FieldCount <= 2,048` (must match manifest) |
+| `20..23` | 4 B | `DocCount` | `uint32` LE |
+| `24..27` | 4 B | `TombstoneCount` | `uint32` LE |
+| `28..31` | 4 B | `TermCount` | `uint32` LE (`0` when `DocCount == 0`) |
+| `32..39` | 8 B | `DocMetaOffset` | `uint64` LE = `88` |
+| `40..47` | 8 B | `TombstoneOffset` | `uint64` LE = `88 + DocCount * (8 + 4 * FieldCount)` |
+| `48..55` | 8 B | `DictOffset` | `uint64` LE = `TombstoneOffset + TombstoneCount * 8` |
+| `56..63` | 8 B | `BlockDirOffset` | `uint64` LE >= `DictOffset` |
+| `64..71` | 8 B | `PostingsOffset` | `uint64` LE >= `BlockDirOffset` |
+| `72..79` | 8 B | `TotalByteLen` | `uint64` LE >= `PostingsOffset` (must equal `SegmentMeta.StreamByteLen`) |
+| `80..83` | 4 B | `StreamCRC32C` | `uint32` LE: Castagnoli `CRC32C(stream[0:80] \|\| stream[84:TotalByteLen])` |
+| `84..87` | 4 B | `Reserved` | `uint32` LE = `0`; non-zero rejected |
+
+1. **Sorted `DocMeta` (`DocMetaOffset .. TombstoneOffset`):** `DocCount` entries of `8 + 4 * FieldCount` bytes in strictly ascending `RowKey` (`int64` as `uint64` LE) order, each storing `(RowKey uint64 LE, FieldLens [FieldCount]uint32 LE)`.
+2. **Sorted `Tombstones` (`TombstoneOffset .. DictOffset`):** `TombstoneCount` `uint64` LE `RowKey`s in strictly ascending `int64` order, disjoint from `DocMeta` within the same segment.
+3. **Sorted `TermDictionary` (`DictOffset .. BlockDirOffset`):** `TermCount` entries in strictly ascending UTF-8 `Term` byte order:
+   - `TermLen` (`uint32` LE >= `1`) | `Term` (valid UTF-8) | `DocFreq` (`uint32` LE in `1..DocCount`) | `BlockStartIdx` (`uint32` LE sequential index into `BlockDirectory`) | `BlockCount` (`uint32` LE = `ceil(DocFreq / 128)`) | `TermFieldBounds` (`FieldCount` × `(MaxTF uint32 LE, MinFieldLen uint32 LE)`).
+4. **Block Directory (`BlockDirOffset .. PostingsOffset`, `BlockSize = 128` docs/block):** `totalBlocks` fixed entries of `20 + 8 * FieldCount` bytes:
+   - `0..7` (`8` B): `MaxRowKey` (`int64` as `uint64` LE, strictly ascending across blocks of a term)
+   - `8..15` (`8` B): `PostingsRelOffset` (`uint64` LE relative to `PostingsOffset`)
+   - `16..19` (`4` B): `PostingsLen` (`uint32` LE >= `1`)
+   - `20..20+8*FieldCount-1`: `FieldBounds` (`FieldCount` × `(MaxTF uint32 LE, MinFieldLen uint32 LE)` computed strictly over documents in the block where `tf[f] > 0`; `MaxTF = 0, MinFieldLen = 0` when no document in the block matches in field `f`).
+5. **Postings (`PostingsOffset .. TotalByteLen`):** Contiguous delta-varint posting blocks. Within each block (`m = min(128, DocFreq - b*128)` entries):
+   - Entry `0` `RowKey`: ZigZag `varint(RowKey)`; entry `i > 0`: `uvarint(uint64(RowKey) - uint64(prevRowKey))` (`>= 1`).
+   - `activeFieldCount`: `uvarint` (`1..FieldCount`), followed by `activeFieldCount` entries in strictly ascending `fieldIdx` order: `fieldIdx` (`uvarint`), `tf` (`uvarint >= 1`), and when `TokenizerKind = words`, `tf` ascending token positions encoded as `uvarint(pos_0)` followed by `tf - 1` positive deltas `uvarint(pos_j - pos_{j-1})` (`>= 1`; omitted for `TokenizerKind = trigram`).
