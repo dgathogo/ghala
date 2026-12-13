@@ -246,6 +246,7 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 	}
 
 	e.catMgr.Replace(committedCat)
+	e.ftsCache.Reset()
 	e.batchMu.Lock()
 	e.activeBatch = nil
 	e.batchMu.Unlock()

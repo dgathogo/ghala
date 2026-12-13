@@ -202,6 +202,7 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 		AllowedFields: o.tmpl.allowedFields,
 		Weights:       o.tmpl.weights,
 		TopK:          o.tmpl.topK,
+		Cache:         o.env.ftsCache,
 	})
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if err != nil {
@@ -489,7 +490,13 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 	}
 
 	prevReads := o.reader.reads
-	rowKeys, err := ftsindex.IntersectTrigrams(ctx, &o.reader, o.tmpl.textIndex.RootPageID, tris, 0)
+	rowKeys, err := ftsindex.IntersectTrigramsWithOptions(
+		ctx,
+		&o.reader,
+		o.tmpl.textIndex.RootPageID,
+		tris,
+		ftsindex.TrigramOptions{Cache: o.env.ftsCache},
+	)
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if err != nil {
 		return err

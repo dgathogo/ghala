@@ -397,6 +397,36 @@ func loadManifest(
 	return m, pages[1:], nil
 }
 
+func loadManifestReadOnly(
+	ctx context.Context,
+	r pager.PageReader,
+	manifestID page.ID,
+	payloadLen int,
+) (*manifest, error) {
+	totalPages := r.TotalPages()
+	schemaRoot := r.Superblock().SchemaRootPageID
+	if !validNonRootPageID(manifestID, totalPages, schemaRoot) {
+		return nil, ErrCorruptIndex
+	}
+	v, err := r.ReadPage(ctx, manifestID)
+	if err != nil {
+		return nil, wrapPageErr(err)
+	}
+	ch, herr := readChainPageHeader(v, manifestID, page.KindFTSManifest, 0, payloadLen, totalPages, schemaRoot)
+	if herr != nil {
+		v.Release()
+		return nil, herr
+	}
+	if ch.nextID == 0 {
+		m, derr := decodeManifest(v.Payload()[:ch.chunkLen], totalPages, schemaRoot)
+		v.Release()
+		return m, derr
+	}
+	v.Release()
+	m, _, err := loadManifest(ctx, r, manifestID, payloadLen)
+	return m, err
+}
+
 func deduplicateAndValidateDocs(docs []Document, fieldCount int) ([]Document, error) {
 	if len(docs) == 0 {
 		return nil, nil

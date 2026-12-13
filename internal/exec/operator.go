@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
@@ -96,6 +97,7 @@ type ExecContext struct {
 	VirtualTables VirtualTableProvider
 	Now           time.Time
 	MaxValueBytes uint32
+	FTSCache      *ftsindex.SegmentCache
 }
 
 // Operator is a Volcano-style vectorized execution operator instantiated for a single query run.
@@ -119,6 +121,7 @@ type execEnv struct {
 	virtualTables VirtualTableProvider
 	now           time.Time
 	maxValueBytes uint32
+	ftsCache      *ftsindex.SegmentCache
 }
 
 type compiledNode interface {
@@ -192,6 +195,10 @@ func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 	if rootMem == nil {
 		rootMem = NewMemoryAccount(DefaultWorkMemBytes, nil)
 	}
+	var ftsCache *ftsindex.SegmentCache
+	if _, isReadTx := src.PageReader.(*pager.ReadTx); isReadTx {
+		ftsCache = src.FTSCache
+	}
 	env := &execEnv{
 		pageReader:    src.PageReader,
 		cat:           src.Catalog,
@@ -199,6 +206,7 @@ func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 		virtualTables: src.VirtualTables,
 		now:           now,
 		maxValueBytes: maxValBytes,
+		ftsCache:      ftsCache,
 	}
 	return cp.root.instantiate(env, slices.Clone(src.Params))
 }

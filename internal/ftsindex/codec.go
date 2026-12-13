@@ -1,11 +1,11 @@
 package ftsindex
 
 import (
+	"bytes"
 	"encoding/binary"
 	"hash/crc32"
 	"math"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"ghala.dev/internal/fts"
@@ -501,16 +501,15 @@ func putFieldBounds(buf []byte, off int, bounds []fts.FieldBlockBound) int {
 	return off
 }
 
-func readFieldBounds(buf []byte, off, fieldCount int) ([]fts.FieldBlockBound, int) {
-	bounds := make([]fts.FieldBlockBound, fieldCount)
-	for f := range fieldCount {
-		bounds[f] = fts.FieldBlockBound{
+func readFieldBoundsInto(buf []byte, off int, dst []fts.FieldBlockBound) int {
+	for f := range dst {
+		dst[f] = fts.FieldBlockBound{
 			MaxTF:       binary.LittleEndian.Uint32(buf[off : off+4]),
 			MinFieldLen: binary.LittleEndian.Uint32(buf[off+4 : off+8]),
 		}
 		off += 8
 	}
-	return bounds, off
+	return off
 }
 
 func decodeSegmentHeader(buf []byte, verifyCRC bool) (segmentHeader, error) {
@@ -597,14 +596,19 @@ func decodeDocMetaAndTombstones(
 		return nil, nil, ErrCorruptIndex
 	}
 	docs := make([]docMetaEntry, hdr.DocCount)
+	var flatLens []uint32
+	if hdr.DocCount > 0 {
+		flatLens = make([]uint32, int(hdr.DocCount)*hdr.FieldCount)
+	}
 	off := int(hdr.DocMetaOffset)
-	for i := range hdr.DocCount {
+	for i := range int(hdr.DocCount) {
 		rk := int64(binary.LittleEndian.Uint64(buf[off : off+8]))
 		off += 8
 		if i > 0 && rk <= docs[i-1].RowKey {
 			return nil, nil, ErrCorruptIndex
 		}
-		fl := make([]uint32, hdr.FieldCount)
+		base := i * hdr.FieldCount
+		fl := flatLens[base : base+hdr.FieldCount : base+hdr.FieldCount]
 		for f := range hdr.FieldCount {
 			fl[f] = binary.LittleEndian.Uint32(buf[off : off+4])
 			off += 4
@@ -655,8 +659,22 @@ func decodeDictionary(buf []byte, hdr segmentHeader) ([]dictEntry, uint32, error
 	}
 
 	entries := make([]dictEntry, hdr.TermCount)
+	var flatBounds []fts.FieldBlockBound
+	type termSpan struct {
+		start, end int
+	}
+	var spans []termSpan
+	var termBytes []byte
+	if hdr.TermCount > 0 {
+		flatBounds = make([]fts.FieldBlockBound, int(hdr.TermCount)*hdr.FieldCount)
+		spans = make([]termSpan, hdr.TermCount)
+		estTermBytes := max(dictEnd-off-int(hdr.TermCount)*(dictEntryFixedPadding+boundBytes), 0)
+		termBytes = make([]byte, 0, estTermBytes)
+	}
+
+	var prevTerm []byte
 	var runningBlocks uint32
-	for i := range hdr.TermCount {
+	for i := range int(hdr.TermCount) {
 		if off+4 > dictEnd {
 			return nil, 0, ErrCorruptIndex
 		}
@@ -665,14 +683,18 @@ func decodeDictionary(buf []byte, hdr segmentHeader) ([]dictEntry, uint32, error
 		if tLen == 0 || uint64(off)+uint64(tLen)+12+uint64(boundBytes) > uint64(dictEnd) {
 			return nil, 0, ErrCorruptIndex
 		}
-		term := string(buf[off : off+int(tLen)])
+		termSlice := buf[off : off+int(tLen)]
 		off += int(tLen)
-		if !utf8.ValidString(term) {
+		if !utf8.Valid(termSlice) {
 			return nil, 0, ErrCorruptIndex
 		}
-		if i > 0 && strings.Compare(term, entries[i-1].Term) <= 0 {
+		if i > 0 && bytes.Compare(termSlice, prevTerm) <= 0 {
 			return nil, 0, ErrCorruptIndex
 		}
+		prevTerm = termSlice
+		tStart := len(termBytes)
+		termBytes = append(termBytes, termSlice...)
+		spans[i] = termSpan{start: tStart, end: len(termBytes)}
 
 		docFreq := binary.LittleEndian.Uint32(buf[off : off+4])
 		blockStart := binary.LittleEndian.Uint32(buf[off+4 : off+8])
@@ -695,10 +717,10 @@ func decodeDictionary(buf []byte, hdr segmentHeader) ([]dictEntry, uint32, error
 		}
 		runningBlocks = nextBlocks
 
-		bounds, nextOff := readFieldBounds(buf, off, hdr.FieldCount)
-		off = nextOff
+		bBase := i * hdr.FieldCount
+		bounds := flatBounds[bBase : bBase+hdr.FieldCount : bBase+hdr.FieldCount]
+		off = readFieldBoundsInto(buf, off, bounds)
 		entries[i] = dictEntry{
-			Term:            term,
 			DocFreq:         docFreq,
 			BlockStartIdx:   blockStart,
 			BlockCount:      blockCount,
@@ -708,6 +730,12 @@ func decodeDictionary(buf []byte, hdr segmentHeader) ([]dictEntry, uint32, error
 
 	if off != dictEnd || uint64(runningBlocks)*blockDirEntrySize != blockDirBytes {
 		return nil, 0, ErrCorruptIndex
+	}
+	if len(entries) > 0 {
+		termArena := string(termBytes)
+		for i := range entries {
+			entries[i].Term = termArena[spans[i].start:spans[i].end]
+		}
 	}
 	return entries, runningBlocks, nil
 }
@@ -739,9 +767,13 @@ func decodeBlockDirectoryPrefix(
 	}
 	avail := hdr.TotalByteLen - hdr.PostingsOffset
 	blocks := make([]blockDirEntry, totalBlocks)
+	var flatBounds []fts.FieldBlockBound
+	if totalBlocks > 0 {
+		flatBounds = make([]fts.FieldBlockBound, int(totalBlocks)*hdr.FieldCount)
+	}
 	off := int(hdr.BlockDirOffset)
 	var runningPostingsRel uint64
-	for i := range totalBlocks {
+	for i := range int(totalBlocks) {
 		maxRK := int64(binary.LittleEndian.Uint64(buf[off : off+8]))
 		relOff := binary.LittleEndian.Uint64(buf[off+8 : off+16])
 		pLen := binary.LittleEndian.Uint32(buf[off+16 : off+20])
@@ -750,8 +782,9 @@ func decodeBlockDirectoryPrefix(
 			return nil, ErrCorruptIndex
 		}
 		runningPostingsRel += uint64(pLen)
-		bounds, nextOff := readFieldBounds(buf, off, hdr.FieldCount)
-		off = nextOff
+		bBase := i * hdr.FieldCount
+		bounds := flatBounds[bBase : bBase+hdr.FieldCount : bBase+hdr.FieldCount]
+		off = readFieldBoundsInto(buf, off, bounds)
 		blocks[i] = blockDirEntry{
 			MaxRowKey:         maxRK,
 			PostingsRelOffset: relOff,
@@ -765,16 +798,46 @@ func decodeBlockDirectoryPrefix(
 	return blocks, nil
 }
 
+type postingDecodeScratch struct {
+	entries   []postingEntry
+	fields    []postingField
+	positions []uint32
+}
+
 func decodePostingBlock(
 	blockBuf []byte,
 	docCount int,
 	tokenizer fts.TokenizerKind,
 	fieldCount int,
 ) ([]postingEntry, error) {
+	return decodePostingBlockInto(blockBuf, docCount, tokenizer, fieldCount, true, nil)
+}
+
+func decodePostingBlockInto(
+	blockBuf []byte,
+	docCount int,
+	tokenizer fts.TokenizerKind,
+	fieldCount int,
+	decodePositions bool,
+	scratch *postingDecodeScratch,
+) ([]postingEntry, error) {
 	if docCount <= 0 || docCount > len(blockBuf)/4 {
 		return nil, ErrCorruptIndex
 	}
-	entries := make([]postingEntry, docCount)
+	var entries []postingEntry
+	var fieldsBuf []postingField
+	var posBuf []uint32
+	if scratch != nil {
+		if cap(scratch.entries) < docCount {
+			scratch.entries = make([]postingEntry, docCount)
+		}
+		entries = scratch.entries[:docCount]
+		fieldsBuf = scratch.fields[:0]
+		posBuf = scratch.positions[:0]
+	} else {
+		entries = make([]postingEntry, docCount)
+	}
+
 	pos := 0
 	var prevRowKey int64
 
@@ -809,7 +872,11 @@ func decodePostingBlock(
 			return nil, ErrCorruptIndex
 		}
 
-		fields := make([]postingField, int(activeFields))
+		fStart := len(fieldsBuf)
+		fieldsBuf = slices.Grow(fieldsBuf, int(activeFields))
+		fieldsBuf = fieldsBuf[:fStart+int(activeFields)]
+		fields := fieldsBuf[fStart : fStart+int(activeFields) : fStart+int(activeFields)]
+
 		prevField := -1
 		for f := range int(activeFields) {
 			fIdx, n := binary.Uvarint(blockBuf[pos:])
@@ -830,7 +897,11 @@ func decodePostingBlock(
 				if tf > uint64(len(blockBuf)-pos) {
 					return nil, ErrCorruptIndex
 				}
-				positions = make([]uint32, int(tf))
+				pStart := len(posBuf)
+				if decodePositions {
+					posBuf = slices.Grow(posBuf, int(tf))
+					posBuf = posBuf[:pStart+int(tf)]
+				}
 				var prevP uint32
 				for p := range int(tf) {
 					v, n := binary.Uvarint(blockBuf[pos:])
@@ -838,15 +909,22 @@ func decodePostingBlock(
 						return nil, ErrCorruptIndex
 					}
 					pos += n
+					var nextP uint32
 					if p == 0 {
-						positions[p] = uint32(v)
+						nextP = uint32(v)
 					} else {
 						if v == 0 || uint64(prevP)+v > math.MaxUint32 {
 							return nil, ErrCorruptIndex
 						}
-						positions[p] = prevP + uint32(v)
+						nextP = prevP + uint32(v)
 					}
-					prevP = positions[p]
+					prevP = nextP
+					if decodePositions {
+						posBuf[pStart+p] = nextP
+					}
+				}
+				if decodePositions {
+					positions = posBuf[pStart : pStart+int(tf) : pStart+int(tf)]
 				}
 			}
 
@@ -861,6 +939,10 @@ func decodePostingBlock(
 
 	if pos != len(blockBuf) {
 		return nil, ErrCorruptIndex
+	}
+	if scratch != nil {
+		scratch.fields = fieldsBuf
+		scratch.positions = posBuf
 	}
 	return entries, nil
 }

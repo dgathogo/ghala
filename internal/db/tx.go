@@ -278,12 +278,17 @@ func (e *Engine) invalidateBatch(batch *activeBatch) {
 }
 
 func (e *Engine) onBatchCommitted(batch *activeBatch) {
+	curCat := batch.wcat.Current()
+	schemaChanged := curCat.Epoch() != batch.baseEpoch
 	batch.wcat.PublishCommitted()
+	if schemaChanged {
+		e.ftsCache.InvalidateBeforeEpoch(curCat.Epoch())
+	}
 	e.invalidateBatch(batch)
 	e.telemetry.RecordTxCommitted()
 	if e.commitHook != nil {
 		e.commitHook(CommitInfo{
-			SchemaChanged: batch.wcat.Current().Epoch() != batch.baseEpoch,
+			SchemaChanged: schemaChanged,
 			Duration:      e.now().Sub(batch.startTime),
 		})
 	}
@@ -1876,10 +1881,15 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	var hookFired bool
 	pwt.OnCommit(func() {
 		hookFired = true
+		curEpoch := tx.wcat.Current().Epoch()
+		schemaChanged := curEpoch != tx.baseEpoch
+		if schemaChanged {
+			tx.engine.ftsCache.InvalidateBeforeEpoch(curEpoch)
+		}
 		tx.engine.telemetry.RecordTxCommitted()
 		if tx.engine.commitHook != nil {
 			tx.engine.commitHook(CommitInfo{
-				SchemaChanged: tx.wcat.Current().Epoch() != tx.baseEpoch,
+				SchemaChanged: schemaChanged,
 				Duration:      tx.engine.now().Sub(tx.startTime),
 			})
 		}

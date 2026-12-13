@@ -99,6 +99,7 @@ type Engine struct {
 	telemetry         *telemetry.Collector
 	planCache         *planCache
 	checkCache        stmt.CheckCache
+	ftsCache          *ftsindex.SegmentCache
 	extFS             vfs.FS
 	readOnly          bool
 	workMemBytes      int64
@@ -308,6 +309,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		catMgr:            mgr,
 		telemetry:         telemetry.NewCollector(),
 		planCache:         newPlanCache(opts.PlanCacheSize),
+		ftsCache:          ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
 		extFS:             extFS,
 		readOnly:          opts.ReadOnly || p.ReadOnly(),
 		workMemBytes:      opts.WorkMemBytes,
@@ -321,6 +323,13 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		ftsHooks:          opts.FTSHooks,
 		textIndexVerifier: textVerifier,
 	}, nil
+}
+
+func ftsCacheBudget(cacheSizeBytes int64) int64 {
+	if cacheSizeBytes <= 0 {
+		return ftsindex.DefaultSegmentCacheBytes
+	}
+	return min(ftsindex.DefaultSegmentCacheBytes, max(1<<20, cacheSizeBytes/2))
 }
 
 func defaultTextIndexVerifier(
@@ -506,6 +515,10 @@ func (e *Engine) newExecContext(
 	wcat *catalog.WriteCatalog,
 	params exec.Params,
 ) *exec.ExecContext {
+	var ftsCache *ftsindex.SegmentCache
+	if _, isReadTx := txReader.(*pager.ReadTx); isReadTx {
+		ftsCache = e.ftsCache
+	}
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -514,6 +527,7 @@ func (e *Engine) newExecContext(
 		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat)),
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
+		FTSCache:      ftsCache,
 	}
 }
 

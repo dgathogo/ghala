@@ -23,6 +23,13 @@ type SearchOptions struct {
 	AllowedFields []bool
 	Weights       []float64
 	TopK          int
+	Cache         *SegmentCache
+}
+
+// TrigramOptions configures trigram posting intersection and optional segment caching.
+type TrigramOptions struct {
+	Limit int
+	Cache *SegmentCache
 }
 
 // SearchHit pairs a matching document RowKey with its BM25F relevance score.
@@ -61,7 +68,7 @@ func searchWithStats(
 	if err != nil {
 		return nil, stats, err
 	}
-	m, _, err := loadManifest(ctx, r, manifestID, payloadLen)
+	m, err := loadManifestReadOnly(ctx, r, manifestID, payloadLen)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -101,7 +108,11 @@ func searchWithStats(
 		return nil, stats, err
 	}
 
-	segs, vis, err := loadSearchSegments(ctx, r, m, payloadLen, &stats)
+	cache := opts.Cache
+	if _, isRW := r.(pager.PageReadWriter); isRW {
+		cache = nil
+	}
+	segs, vis, err := loadSearchSegmentsCached(ctx, r, manifestID, m, payloadLen, cache, &stats)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -145,7 +156,19 @@ func IntersectTrigrams(
 	trigrams []string,
 	limit int,
 ) ([]int64, error) {
-	keys, _, err := intersectTrigramsWithStats(ctx, r, manifestID, trigrams, limit)
+	return IntersectTrigramsWithOptions(ctx, r, manifestID, trigrams, TrigramOptions{Limit: limit})
+}
+
+// IntersectTrigramsWithOptions returns sorted ascending live RowKeys containing every mandatory
+// trigram across all active segments of a trigram index.
+func IntersectTrigramsWithOptions(
+	ctx context.Context,
+	r pager.PageReader,
+	manifestID page.ID,
+	trigrams []string,
+	opts TrigramOptions,
+) ([]int64, error) {
+	keys, _, err := intersectTrigramsWithStatsOpts(ctx, r, manifestID, trigrams, opts)
 	return keys, err
 }
 
@@ -156,12 +179,22 @@ func intersectTrigramsWithStats(
 	trigrams []string,
 	limit int,
 ) ([]int64, searchStats, error) {
+	return intersectTrigramsWithStatsOpts(ctx, r, manifestID, trigrams, TrigramOptions{Limit: limit})
+}
+
+func intersectTrigramsWithStatsOpts(
+	ctx context.Context,
+	r pager.PageReader,
+	manifestID page.ID,
+	trigrams []string,
+	opts TrigramOptions,
+) ([]int64, searchStats, error) {
 	var stats searchStats
 	payloadLen, err := validateReader(ctx, r, manifestID)
 	if err != nil {
 		return nil, stats, err
 	}
-	m, _, err := loadManifest(ctx, r, manifestID, payloadLen)
+	m, err := loadManifestReadOnly(ctx, r, manifestID, payloadLen)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -196,7 +229,11 @@ func intersectTrigramsWithStats(
 		return nil, stats, nil
 	}
 
-	segs, vis, err := loadSearchSegments(ctx, r, m, payloadLen, &stats)
+	cache := opts.Cache
+	if _, isRW := r.(pager.PageReadWriter); isRW {
+		cache = nil
+	}
+	segs, vis, err := loadSearchSegmentsCached(ctx, r, manifestID, m, payloadLen, cache, &stats)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -209,7 +246,7 @@ func intersectTrigramsWithStats(
 
 	cursors := make([]*multiSegTermCursor, 0, len(uniqueTris))
 	for _, tri := range uniqueTris {
-		tc, ok, err := buildTermCursor(segs, vis, nil, nil, tri, nil)
+		tc, ok, err := buildTermCursor(segs, vis, nil, nil, tri, nil, false)
 		if err != nil {
 			return nil, stats, err
 		}
@@ -227,7 +264,12 @@ func intersectTrigramsWithStats(
 		return nil, stats, cursors[0].err
 	}
 
-	var out []int64
+	initCap := int(min(cursors[0].estDocs(), 256))
+	if opts.Limit > 0 && opts.Limit < initCap {
+		initCap = opts.Limit
+	}
+	limit := opts.Limit
+	out := make([]int64, 0, initCap)
 	for {
 		cand, ok := cursors[0].curDoc()
 		if !ok {
@@ -373,6 +415,7 @@ type searchSegment struct {
 	totalPages uint32
 	schemaRoot page.ID
 	stats      *searchStats
+	cs         *cachedSegment
 
 	hdr          segmentHeader
 	docs         []docMetaEntry
@@ -390,6 +433,7 @@ type searchSegment struct {
 	prefixBuf      []byte
 	cachedPageSeq  int
 	cachedPageData []byte
+	postingScratch []byte
 }
 
 func loadSearchSegments(
@@ -399,8 +443,79 @@ func loadSearchSegments(
 	payloadLen int,
 	stats *searchStats,
 ) ([]*searchSegment, *visibilityResolver, error) {
+	return loadSearchSegmentsCached(ctx, r, 0, m, payloadLen, nil, stats)
+}
+
+func loadSearchSegmentsCached(
+	ctx context.Context,
+	r pager.PageReader,
+	manifestID page.ID,
+	m *manifest,
+	payloadLen int,
+	cache *SegmentCache,
+	stats *searchStats,
+) ([]*searchSegment, *visibilityResolver, error) {
 	segs := make([]*searchSegment, len(m.Segments))
+	totalPages := r.TotalPages()
+	sb := r.Superblock()
+	schemaRoot := sb.SchemaRootPageID
+
+	var segKeys []segmentCacheKey
+	if cache != nil && manifestID != 0 {
+		segKeys = make([]segmentCacheKey, len(m.Segments))
+	}
+
 	for i, segMeta := range m.Segments {
+		if segKeys != nil {
+			sk := segmentCacheKey{
+				schemaEpoch:    sb.SchemaEpoch,
+				manifestID:     manifestID,
+				segmentID:      segMeta.SegmentID,
+				headPageID:     segMeta.HeadPageID,
+				pageCount:      segMeta.PageCount,
+				streamByteLen:  segMeta.StreamByteLen,
+				docCount:       segMeta.DocCount,
+				tombstoneCount: segMeta.TombstoneCount,
+				fieldCount:     m.FieldCount,
+				tokenizer:      m.Tokenizer,
+			}
+			segKeys[i] = sk
+			if cs, hit := cache.getSegment(sk); hit {
+				segs[i] = wrapCachedSegment(ctx, r, m, segMeta, i, payloadLen, totalPages, schemaRoot, stats, cs)
+				continue
+			}
+
+			ss, err := openSearchSegment(ctx, r, m, segMeta, i, payloadLen, stats)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := ss.ensureBlocks(); err != nil {
+				return nil, nil, err
+			}
+			seen := ss.seenPages
+			if ss.nextPageID == 0 {
+				seen = nil
+			}
+			cs := &cachedSegment{
+				hdr:         ss.hdr,
+				seg:         segMeta,
+				payloadLen:  payloadLen,
+				docs:        ss.docs,
+				tombs:       ss.tombs,
+				dict:        ss.dict,
+				totalBlocks: ss.totalBlocks,
+				blocks:      ss.blocks,
+				pageIDs:     ss.pageIDs,
+				pageEndOffs: ss.pageEndOffs,
+				nextPageID:  ss.nextPageID,
+				seenPages:   seen,
+			}
+			cs.estBytes = estimateCachedSegmentBytes(cs)
+			cache.putSegment(sk, cs)
+			segs[i] = wrapCachedSegment(ctx, r, m, segMeta, i, payloadLen, totalPages, schemaRoot, stats, cs)
+			continue
+		}
+
 		ss, err := openSearchSegment(ctx, r, m, segMeta, i, payloadLen, stats)
 		if err != nil {
 			return nil, nil, err
@@ -408,28 +523,83 @@ func loadSearchSegments(
 		segs[i] = ss
 	}
 
-	vis := &visibilityResolver{singleSeg: len(segs) <= 1}
-	if !vis.singleSeg {
-		totalEntries := 0
-		for _, s := range segs {
-			totalEntries += len(s.docs) + len(s.tombs)
+	if len(segs) <= 1 {
+		return segs, &visibilityResolver{singleSeg: true}, nil
+	}
+	var vKey visCacheKey
+	if segKeys != nil {
+		vKey = computeVisCacheKey(sb.SchemaEpoch, manifestID, m, segKeys)
+		if vis, hit := cache.getVisibility(vKey, segKeys); hit {
+			return segs, vis, nil
 		}
-		owner := make(map[int64]int, totalEntries)
-		for i := range slices.Backward(segs) {
-			for _, d := range segs[i].docs {
-				if _, seen := owner[d.RowKey]; !seen {
-					owner[d.RowKey] = i
-				}
-			}
-			for _, rk := range segs[i].tombs {
-				if _, seen := owner[rk]; !seen {
-					owner[rk] = -1
-				}
-			}
-		}
-		vis.owner = owner
+	}
+
+	vis := buildVisibilityResolver(segs)
+	if segKeys != nil {
+		cache.putVisibility(vKey, segKeys, vis)
 	}
 	return segs, vis, nil
+}
+
+func wrapCachedSegment(
+	ctx context.Context,
+	r pager.PageReader,
+	m *manifest,
+	segMeta segmentMeta,
+	segIdx int,
+	payloadLen int,
+	totalPages uint32,
+	schemaRoot page.ID,
+	stats *searchStats,
+	cs *cachedSegment,
+) *searchSegment {
+	return &searchSegment{
+		ctx:           ctx,
+		r:             r,
+		m:             m,
+		seg:           segMeta,
+		segIdx:        segIdx,
+		payloadLen:    payloadLen,
+		totalPages:    totalPages,
+		schemaRoot:    schemaRoot,
+		stats:         stats,
+		cs:            cs,
+		hdr:           cs.hdr,
+		docs:          cs.docs,
+		tombs:         cs.tombs,
+		dict:          cs.dict,
+		totalBlocks:   cs.totalBlocks,
+		blocks:        cs.blocks,
+		dictLoaded:    true,
+		blocksLoaded:  true,
+		cachedPageSeq: -1,
+	}
+}
+
+func buildVisibilityResolver(segs []*searchSegment) *visibilityResolver {
+	vis := &visibilityResolver{singleSeg: len(segs) <= 1}
+	if vis.singleSeg {
+		return vis
+	}
+	totalEntries := 0
+	for _, s := range segs {
+		totalEntries += len(s.docs) + len(s.tombs)
+	}
+	owner := make(map[int64]int, totalEntries)
+	for i := range slices.Backward(segs) {
+		for _, d := range segs[i].docs {
+			if _, seen := owner[d.RowKey]; !seen {
+				owner[d.RowKey] = i
+			}
+		}
+		for _, rk := range segs[i].tombs {
+			if _, seen := owner[rk]; !seen {
+				owner[rk] = -1
+			}
+		}
+	}
+	vis.owner = owner
+	return vis
 }
 
 func openSearchSegment(
@@ -653,19 +823,31 @@ func (s *searchSegment) docFieldLens(rowKey int64) ([]uint32, bool) {
 }
 
 func (s *searchSegment) readPageBytes(pageSeq int) ([]byte, error) {
-	pageStart := uint64(0)
-	if pageSeq > 0 {
-		pageStart = s.pageEndOffs[pageSeq-1]
-	}
-	pageEnd := s.pageEndOffs[pageSeq]
-	if pageEnd <= uint64(len(s.prefixBuf)) {
-		return s.prefixBuf[pageStart:pageEnd], nil
+	if s.cs == nil {
+		pageStart := uint64(0)
+		if pageSeq > 0 {
+			pageStart = s.pageEndOffs[pageSeq-1]
+		}
+		pageEnd := s.pageEndOffs[pageSeq]
+		if pageEnd <= uint64(len(s.prefixBuf)) {
+			return s.prefixBuf[pageStart:pageEnd], nil
+		}
+		if pageSeq == s.cachedPageSeq {
+			return s.cachedPageData, nil
+		}
+		return s.loadPageIntoScratch(s.pageIDs[pageSeq], pageSeq, pageEnd-pageStart)
 	}
 	if pageSeq == s.cachedPageSeq {
 		return s.cachedPageData, nil
 	}
+	pageID, pageStart, pageEnd, ok := s.cs.pageAt(pageSeq)
+	if !ok {
+		return nil, ErrCorruptIndex
+	}
+	return s.loadPageIntoScratch(pageID, pageSeq, pageEnd-pageStart)
+}
 
-	pageID := s.pageIDs[pageSeq]
+func (s *searchSegment) loadPageIntoScratch(pageID page.ID, pageSeq int, wantLen uint64) ([]byte, error) {
 	v, err := s.r.ReadPage(s.ctx, pageID)
 	if err != nil {
 		return nil, wrapPageErr(err)
@@ -683,7 +865,7 @@ func (s *searchSegment) readPageBytes(pageSeq int) ([]byte, error) {
 		v.Release()
 		return nil, err
 	}
-	if uint64(ch.chunkLen) != pageEnd-pageStart {
+	if uint64(ch.chunkLen) != wantLen {
 		v.Release()
 		return nil, ErrCorruptIndex
 	}
@@ -701,6 +883,40 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 	if absStart < s.hdr.PostingsOffset || absEnd < absStart || absEnd > s.hdr.TotalByteLen {
 		return nil, ErrCorruptIndex
 	}
+	if s.cs != nil {
+		if err := s.cs.ensurePagesUpTo(s.ctx, s.r, absEnd, s.totalPages, s.schemaRoot); err != nil {
+			return nil, err
+		}
+		p, _, pageStart, pageEnd, ok := s.cs.locatePage(absStart)
+		if !ok {
+			return nil, ErrCorruptIndex
+		}
+		if absEnd <= pageEnd {
+			pageBytes, err := s.readPageBytes(p)
+			if err != nil {
+				return nil, err
+			}
+			return pageBytes[absStart-pageStart : absEnd-pageStart], nil
+		}
+		need := int(absEnd - absStart)
+		s.postingScratch = slices.Grow(s.postingScratch[:0], need)[:0]
+		for len(s.postingScratch) < need {
+			_, curStart, curEnd, ok := s.cs.pageAt(p)
+			if !ok {
+				return nil, ErrCorruptIndex
+			}
+			pageBytes, err := s.readPageBytes(p)
+			if err != nil {
+				return nil, err
+			}
+			lo := max(absStart, curStart) - curStart
+			hi := min(absEnd, curEnd) - curStart
+			s.postingScratch = append(s.postingScratch, pageBytes[lo:hi]...)
+			p++
+		}
+		return s.postingScratch, nil
+	}
+
 	if absEnd <= uint64(len(s.prefixBuf)) {
 		return s.prefixBuf[absStart:absEnd], nil
 	}
@@ -716,10 +932,22 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 	if p >= len(s.pageEndOffs) {
 		return nil, ErrCorruptIndex
 	}
+	pageStart := uint64(0)
+	if p > 0 {
+		pageStart = s.pageEndOffs[p-1]
+	}
+	pageEnd := s.pageEndOffs[p]
+	if absEnd <= pageEnd {
+		pageBytes, err := s.readPageBytes(p)
+		if err != nil {
+			return nil, err
+		}
+		return pageBytes[absStart-pageStart : absEnd-pageStart], nil
+	}
 
 	need := int(absEnd - absStart)
-	out := make([]byte, 0, need)
-	for uint64(len(out)) < uint64(need) {
+	s.postingScratch = slices.Grow(s.postingScratch[:0], need)[:0]
+	for uint64(len(s.postingScratch)) < uint64(need) {
 		if p >= len(s.pageEndOffs) {
 			return nil, ErrCorruptIndex
 		}
@@ -727,17 +955,17 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 		if err != nil {
 			return nil, err
 		}
-		pageStart := uint64(0)
+		curStart := uint64(0)
 		if p > 0 {
-			pageStart = s.pageEndOffs[p-1]
+			curStart = s.pageEndOffs[p-1]
 		}
-		pageEnd := s.pageEndOffs[p]
-		lo := max(absStart, pageStart) - pageStart
-		hi := min(absEnd, pageEnd) - pageStart
-		out = append(out, pageBytes[lo:hi]...)
+		curEnd := s.pageEndOffs[p]
+		lo := max(absStart, curStart) - curStart
+		hi := min(absEnd, curEnd) - curStart
+		s.postingScratch = append(s.postingScratch, pageBytes[lo:hi]...)
 		p++
 	}
-	return out, nil
+	return s.postingScratch, nil
 }
 
 type segTermCursor struct {
@@ -747,10 +975,12 @@ type segTermCursor struct {
 	blocks        []blockDirEntry
 	blockScores   []float64
 	allowedFields []bool
+	needPositions bool
 
 	blockIdx        int
 	decodedBlockIdx int
 	entries         []postingEntry
+	decodeScratch   postingDecodeScratch
 	entryIdx        int
 	curRK           int64
 	exhausted       bool
@@ -778,10 +1008,11 @@ func newSegTermCursor(
 			return nil, 0, ErrCorruptIndex
 		}
 	}
-	blockScores := make([]float64, len(blocks))
+	var blockScores []float64
 	var termMax float64
 
 	if scorer != nil {
+		blockScores = make([]float64, len(blocks))
 		var scopedBounds []fts.FieldBlockBound
 		if len(allowedFields) > 0 {
 			scopedBounds = make([]fts.FieldBlockBound, seg.hdr.FieldCount)
@@ -829,7 +1060,14 @@ func (sc *segTermCursor) decodeBlock(b int) error {
 	if err != nil {
 		return err
 	}
-	entries, err := decodePostingBlock(blockBytes, docCount, sc.seg.hdr.Tokenizer, sc.seg.hdr.FieldCount)
+	entries, err := decodePostingBlockInto(
+		blockBytes,
+		docCount,
+		sc.seg.hdr.Tokenizer,
+		sc.seg.hdr.FieldCount,
+		sc.needPositions,
+		&sc.decodeScratch,
+	)
 	if err != nil {
 		return err
 	}
@@ -995,7 +1233,10 @@ func (sc *segTermCursor) blockMaxAt(docID int64) (ub float64, zoneEnd int64) {
 		return 0, math.MaxInt64
 	}
 	b := sc.blockIdx + rel
-	return sc.blockScores[b], sc.blocks[b].MaxRowKey
+	if b < len(sc.blockScores) {
+		ub = sc.blockScores[b]
+	}
+	return ub, sc.blocks[b].MaxRowKey
 }
 
 type multiSegTermCursor struct {
@@ -1023,12 +1264,14 @@ func buildTermCursor(
 	weights []float64,
 	term string,
 	allowedFields []bool,
+	needPositions bool,
 ) (*multiSegTermCursor, bool, error) {
 	type segMatch struct {
 		seg *searchSegment
 		de  dictEntry
 	}
-	var matches []segMatch
+	var smallMatches [8]segMatch
+	matches := smallMatches[:0]
 	var df uint64
 	var fieldCount int
 
@@ -1059,6 +1302,7 @@ func buildTermCursor(
 		if err != nil {
 			return nil, false, err
 		}
+		sc.needPositions = needPositions
 		segCursors = append(segCursors, sc)
 		if ub > termUB {
 			termUB = ub
@@ -1225,15 +1469,16 @@ func (tc *multiSegTermCursor) skipToEOF() {
 }
 
 type phraseCursor struct {
-	unique        []*multiSegTermCursor
-	evalOrder     []*multiSegTermCursor
-	slotToUniq    []int
-	allowedFields []bool
-	termUB        float64
-	curRK         int64
-	initialized   bool
-	exhausted     bool
-	err           error
+	unique          []*multiSegTermCursor
+	evalOrder       []*multiSegTermCursor
+	slotToUniq      []int
+	allowedFields   []bool
+	termUB          float64
+	curRK           int64
+	initialized     bool
+	exhausted       bool
+	err             error
+	posListsScratch [][]uint32
 }
 
 func (pc *phraseCursor) estDocs() uint64   { return pc.evalOrder[0].estDocs() }
@@ -1338,7 +1583,10 @@ func (pc *phraseCursor) matchesPositions() bool {
 			continue
 		}
 		field := pf0.FieldIdx
-		posLists := make([][]uint32, len(pc.slotToUniq))
+		if cap(pc.posListsScratch) < len(pc.slotToUniq) {
+			pc.posListsScratch = make([][]uint32, len(pc.slotToUniq))
+		}
+		posLists := pc.posListsScratch[:len(pc.slotToUniq)]
 		posLists[0] = pf0.Positions
 		hasFieldAll := true
 		for slot := 1; slot < len(pc.slotToUniq); slot++ {
@@ -1813,7 +2061,7 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 		return nil, false, err
 	}
 	if !n.Prefix {
-		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, n.Term, mask)
+		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, n.Term, mask, false)
 		return tc, ok, err
 	}
 
@@ -1832,7 +2080,7 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 
 	clauses := make([]clauseCursor, 0, len(terms))
 	for _, t := range terms {
-		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask)
+		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask, false)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1873,7 +2121,7 @@ func (qc *queryCompiler) compilePhrase(n *fts.PhraseNode) (clauseCursor, bool, e
 	for i, t := range n.Terms {
 		uIdx, seen := uniqIdxByTerm[t]
 		if !seen {
-			tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask)
+			tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask, true)
 			if err != nil {
 				return nil, false, err
 			}
