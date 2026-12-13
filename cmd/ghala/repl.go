@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -53,7 +54,27 @@ func runREPL(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		}
 	}()
 
-	return runREPLLoopWithState(ctx, cf.dbPath, opts, cf.format, stdin, stdout, stderr, notifyCh, &inExec)
+	return runREPLLoopWithOptions(
+		ctx, cf.dbPath, opts, cf.format, stdin, stdout, stderr, notifyCh, &inExec, isTTY(stdin),
+	)
+}
+
+func isTTY(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+type replState struct {
+	mode        string
+	timer       bool
+	interactive bool
 }
 
 func runREPLLoop(
@@ -65,10 +86,10 @@ func runREPLLoop(
 	stdout, stderr io.Writer,
 	notifyCh <-chan struct{},
 ) error {
-	return runREPLLoopWithState(ctx, dbPath, opts, initialFormat, stdin, stdout, stderr, notifyCh, nil)
+	return runREPLLoopWithOptions(ctx, dbPath, opts, initialFormat, stdin, stdout, stderr, notifyCh, nil, false)
 }
 
-func runREPLLoopWithState(
+func runREPLLoopWithOptions(
 	ctx context.Context,
 	dbPath string,
 	opts []ghala.Option,
@@ -77,12 +98,19 @@ func runREPLLoopWithState(
 	stdout, stderr io.Writer,
 	notifyCh <-chan struct{},
 	inExec *atomic.Bool,
+	interactive bool,
 ) error {
 	if err := validateAllowedFormat(initialFormat, queryFormats); err != nil {
 		return err
 	}
 	db, err := openDB(ctx, dbPath, opts)
 	if err != nil {
+		if errors.Is(err, ghala.ErrLocked) {
+			return fmt.Errorf(
+				"%w (hint: pass --read-only to inspect without a write lock, or increase --busy-timeout)",
+				err,
+			)
+		}
 		return err
 	}
 	defer func() { _ = db.Close() }()
@@ -90,12 +118,25 @@ func runREPLLoopWithState(
 	session := db.NewSession()
 	defer func() { _ = session.Close() }()
 
-	mode := initialFormat
+	state := &replState{
+		mode:        initialFormat,
+		interactive: interactive,
+	}
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 0, 4096), 4*1024*1024)
 	var pending strings.Builder
 
-	for scanner.Scan() {
+	for {
+		if state.interactive {
+			if pending.Len() == 0 {
+				_, _ = io.WriteString(stdout, "ghala> ")
+			} else {
+				_, _ = io.WriteString(stdout, "  ...> ")
+			}
+		}
+		if !scanner.Scan() {
+			break
+		}
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
 
@@ -104,7 +145,7 @@ func runREPLLoopWithState(
 				continue
 			}
 			if strings.HasPrefix(trimmed, ".") {
-				quit, derr := handleDotCommand(ctx, db, trimmed, &mode, stdout)
+				quit, derr := handleDotCommand(ctx, db, session, trimmed, state, stdout)
 				if derr != nil {
 					_, _ = fmt.Fprintf(stderr, "error: %v\n", derr)
 				}
@@ -123,14 +164,17 @@ func runREPLLoopWithState(
 		if endsWithStatementSemicolon(pending.String()) {
 			stmtText := strings.TrimSpace(pending.String())
 			pending.Reset()
-			execREPLStatement(ctx, session, stmtText, mode, stdout, stderr, notifyCh, inExec)
+			execREPLStatement(ctx, session, stmtText, state, stdout, stderr, notifyCh, inExec)
 		}
+	}
+	if state.interactive {
+		_, _ = io.WriteString(stdout, "\n")
 	}
 	if err := scanner.Err(); err != nil {
 		return err
 	}
 	if rem := strings.TrimSpace(pending.String()); rem != "" {
-		execREPLStatement(ctx, session, rem, mode, stdout, stderr, notifyCh, inExec)
+		execREPLStatement(ctx, session, rem, state, stdout, stderr, notifyCh, inExec)
 	}
 	return nil
 }
@@ -138,8 +182,9 @@ func runREPLLoopWithState(
 func handleDotCommand(
 	ctx context.Context,
 	db *ghala.DB,
+	session *ghala.Session,
 	cmdLine string,
-	mode *string,
+	state *replState,
 	stdout io.Writer,
 ) (quit bool, err error) {
 	fields := strings.Fields(cmdLine)
@@ -151,23 +196,88 @@ func handleDotCommand(
 		return true, nil
 	case ".help":
 		_, err = fmt.Fprintln(stdout, `REPL commands:
-  .help              Show this help message
-  .tables            List tables and views
-  .schema            Print database schema DDL
-  .mode <fmt>        Set output format (table, csv, json, jsonl)
-  .stats             Print live pager and plan-cache stats
-  .verify            Run structural page verification
-  .quit / .exit      Exit REPL`)
+  .help                    Show this help message
+  .tables                  List tables and views
+  .schema                  Print database schema DDL
+  .mode <fmt>              Set output format (table, csv, json, jsonl)
+  .timer [on|off]          Toggle or show statement execution timer
+  .explain [analyze] <q>   Show query plan (with optional execution metrics)
+  .examples                Show sample PRQL DDL and query pipelines
+  .stats                   Print live pager and plan-cache stats
+  .verify                  Run structural page verification
+  .quit / .exit            Exit REPL`)
 		return false, err
+	case ".examples":
+		_, err = fmt.Fprintln(stdout, `Examples:
+  create table items { id = int primary_key, name = text not_null, price = float };
+  insert items [{ id = 1, name = "widget", price = 9.5 }];
+  from items | filter price >= 5.0 | sort { -id } | select { id, name };
+  from items | filter id == 1 | update { price = 10.0 } | returning { id, price };`)
+		return false, err
+	case ".timer":
+		switch len(fields) {
+		case 1:
+			label := "off"
+			if state.timer {
+				label = "on"
+			}
+			_, err = fmt.Fprintf(stdout, "timer is %s\n", label)
+			return false, err
+		case 2:
+			switch strings.ToLower(fields[1]) {
+			case "on":
+				state.timer = true
+			case "off":
+				state.timer = false
+			default:
+				return false, errors.New("usage: .timer [on|off]")
+			}
+			_, err = fmt.Fprintf(stdout, "timer set to %s\n", strings.ToLower(fields[1]))
+			return false, err
+		default:
+			return false, errors.New("usage: .timer [on|off]")
+		}
+	case ".explain":
+		rest := strings.TrimSpace(strings.TrimPrefix(cmdLine, ".explain"))
+		if rest == "" {
+			return false, errors.New("usage: .explain [analyze] <prql-query>")
+		}
+		analyze := false
+		if len(fields) > 1 && fields[1] == "analyze" {
+			analyze = true
+			rest = strings.TrimSpace(rest[len("analyze"):])
+			if rest == "" {
+				return false, errors.New("usage: .explain [analyze] <prql-query>")
+			}
+		}
+		prepared := prepareExplainQuery(rest, analyze)
+		rows, _, qerr := session.Execute(ctx, prepared)
+		if qerr != nil {
+			return false, qerr
+		}
+		if rows == nil {
+			return false, nil
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var plan string
+			if serr := rows.Scan(&plan); serr != nil {
+				return false, serr
+			}
+			if _, werr := fmt.Fprintln(stdout, plan); werr != nil {
+				return false, werr
+			}
+		}
+		return false, rows.Err()
 	case ".mode":
 		if len(fields) != 2 {
-			return false, fmt.Errorf("current mode is %q; usage: .mode <table|csv|json|jsonl>", *mode)
+			return false, fmt.Errorf("current mode is %q; usage: .mode <table|csv|json|jsonl>", state.mode)
 		}
 		if err := validateAllowedFormat(fields[1], queryFormats); err != nil {
 			return false, err
 		}
-		*mode = fields[1]
-		_, err = fmt.Fprintf(stdout, "output mode set to %s\n", *mode)
+		state.mode = fields[1]
+		_, err = fmt.Fprintf(stdout, "output mode set to %s\n", state.mode)
 		return false, err
 	case ".schema":
 		return false, db.DumpSchema(ctx, stdout)
@@ -180,15 +290,15 @@ func handleDotCommand(
 			return false, qerr
 		}
 		defer func() { _ = rows.Close() }()
-		return false, writeRows(rows, *mode, stdout)
+		return false, writeRows(rows, state.mode, stdout)
 	case ".stats":
-		return false, printStats(db.Stats(), *mode, stdout)
+		return false, printStats(db.Stats(), state.mode, stdout)
 	case ".verify":
 		rep, verr := db.Verify(ctx)
 		if verr != nil {
 			return false, verr
 		}
-		return false, printVerifyReport(rep, *mode, stdout)
+		return false, printVerifyReport(rep, state.mode, stdout)
 	default:
 		return false, fmt.Errorf("unknown command %q (type .help)", fields[0])
 	}
@@ -197,11 +307,18 @@ func handleDotCommand(
 func execREPLStatement(
 	ctx context.Context,
 	session *ghala.Session,
-	stmtText, mode string,
+	stmtText string,
+	state *replState,
 	stdout, stderr io.Writer,
 	notifyCh <-chan struct{},
 	inExec *atomic.Bool,
 ) {
+	start := time.Now()
+	defer func() {
+		if state.timer {
+			_, _ = fmt.Fprintf(stderr, "Time: %s\n", time.Since(start).Round(time.Microsecond))
+		}
+	}()
 	if inExec != nil {
 		inExec.Store(true)
 	}
@@ -245,7 +362,7 @@ func execREPLStatement(
 	}
 	if rows != nil {
 		defer func() { _ = rows.Close() }()
-		if werr := writeRows(rows, mode, stdout); werr != nil {
+		if werr := writeRows(rows, state.mode, stdout); werr != nil {
 			if errors.Is(werr, context.Canceled) && ctx.Err() == nil {
 				_, _ = fmt.Fprintln(stderr, "interrupted: statement canceled")
 				return

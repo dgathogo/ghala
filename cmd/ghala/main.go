@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"ghala.dev"
 )
@@ -960,12 +961,31 @@ func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	return err
 }
 
+type importCSVConfig struct {
+	commitEvery   int
+	delim         rune
+	nullString    string
+	hasNullString bool
+	createTable   bool
+}
+
 func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs, cf := newFlagSet("import-csv", nil, false, stderr)
 	var tableName string
 	var noHeader bool
+	var delimRaw string
+	csvCfg := importCSVConfig{createTable: true}
 	fs.StringVar(&tableName, "table", "", "target table name")
 	fs.BoolVar(&noHeader, "no-header", false, "CSV has no header row (generates col_1..col_N)")
+	fs.IntVar(&csvCfg.commitEvery, "commit-every", 0, "rows per commit transaction (0 = single atomic transaction)")
+	fs.StringVar(&delimRaw, "delimiter", ",", `single-character field delimiter (supports \t for tab)`)
+	fs.StringVar(
+		&csvCfg.nullString,
+		"null-string",
+		"",
+		"field value treated as NULL (omit to keep empty fields as empty text)",
+	)
+	fs.BoolVar(&csvCfg.createTable, "create", true, "create target table with text columns if it does not exist")
 	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfMissingOrDash)
 	if err != nil {
 		return err
@@ -973,6 +993,19 @@ func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if strings.TrimSpace(tableName) == "" {
 		return errors.New("missing required --table flag")
 	}
+	if csvCfg.commitEvery < 0 {
+		return fmt.Errorf("negative --commit-every %d", csvCfg.commitEvery)
+	}
+	delim, err := parseCSVDelimiter(delimRaw)
+	if err != nil {
+		return err
+	}
+	csvCfg.delim = delim
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "null-string" {
+			csvCfg.hasNullString = true
+		}
+	})
 
 	r := stdin
 	if len(rest) == 1 && rest[0] != "-" {
@@ -990,6 +1023,7 @@ func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	}
 
 	cr := csv.NewReader(r)
+	cr.Comma = csvCfg.delim
 	firstRow, err := cr.Read()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -1010,12 +1044,23 @@ func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	}
 	defer func() { _ = db.Close() }()
 
-	inserted, err := importCSVRows(ctx, db, quotedTable, quotedCols, firstData, cr)
+	inserted, err := importCSVRows(ctx, db, quotedTable, quotedCols, firstData, cr, csvCfg)
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "imported %d rows into %s\n", inserted, tableName)
 	return err
+}
+
+func parseCSVDelimiter(raw string) (rune, error) {
+	if raw == `\t` {
+		return '\t', nil
+	}
+	r, size := utf8.DecodeRuneInString(raw)
+	if raw == "" || r == utf8.RuneError || size != len(raw) || r == '\r' || r == '\n' || r == '"' {
+		return 0, fmt.Errorf("invalid --delimiter %q: must be a single valid character or \\t", raw)
+	}
+	return r, nil
 }
 
 func resolveCSVHeaders(firstRow []string, noHeader bool) (headers, firstData []string) {
@@ -1059,55 +1104,134 @@ func importCSVRows(
 	quotedCols []string,
 	firstData []string,
 	cr *csv.Reader,
+	cfg importCSVConfig,
 ) (int64, error) {
-	colDefs := make([]string, len(quotedCols))
-	for i, qc := range quotedCols {
-		colDefs[i] = qc + " = text"
+	var createDDL string
+	if cfg.createTable {
+		colDefs := make([]string, len(quotedCols))
+		for i, qc := range quotedCols {
+			colDefs[i] = qc + " = text"
+		}
+		createDDL = fmt.Sprintf("create table if not exists %s { %s }", quotedTable, strings.Join(colDefs, ", "))
 	}
 
-	var inserted int64
-	err := db.Update(ctx, func(tx *ghala.WriteTx) error {
-		createDDL := fmt.Sprintf("create table if not exists %s { %s }", quotedTable, strings.Join(colDefs, ", "))
-		if _, err := tx.Exec(ctx, createDDL); err != nil {
-			return err
-		}
-
-		batchRows := max(1, min(importCSVMaxRows, 500/max(1, len(quotedCols))))
-		batch := make([][]string, 0, batchRows)
-		if firstData != nil {
-			batch = append(batch, firstData)
-		}
-		for {
-			rec, rerr := cr.Read()
-			if errors.Is(rerr, io.EOF) {
-				break
+	batchRows := max(1, min(importCSVMaxRows, 500/max(1, len(quotedCols))))
+	if cfg.commitEvery == 0 {
+		var inserted int64
+		err := db.Update(ctx, func(tx *ghala.WriteTx) error {
+			if createDDL != "" {
+				if _, err := tx.Exec(ctx, createDDL); err != nil {
+					return err
+				}
 			}
-			if rerr != nil {
-				return rerr
+			batch := make([][]string, 0, batchRows)
+			if firstData != nil {
+				batch = append(batch, firstData)
+				if len(batch) >= batchRows {
+					n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
+					if berr != nil {
+						return berr
+					}
+					inserted += n
+					batch = batch[:0]
+				}
 			}
-			if len(rec) != len(quotedCols) {
-				return fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
+			for {
+				rec, rerr := cr.Read()
+				if errors.Is(rerr, io.EOF) {
+					break
+				}
+				if rerr != nil {
+					return rerr
+				}
+				if len(rec) != len(quotedCols) {
+					return fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
+				}
+				batch = append(batch, rec)
+				if len(batch) >= batchRows {
+					n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
+					if berr != nil {
+						return berr
+					}
+					inserted += n
+					batch = batch[:0]
+				}
 			}
-			batch = append(batch, rec)
-			if len(batch) >= batchRows {
-				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch)
+			if len(batch) > 0 {
+				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
 				if berr != nil {
 					return berr
 				}
 				inserted += n
-				batch = batch[:0]
 			}
+			return nil
+		})
+		return inserted, err
+	}
+
+	var inserted int64
+	created := createDDL == ""
+	chunk := make([][]string, 0, cfg.commitEvery)
+	if firstData != nil {
+		chunk = append(chunk, firstData)
+	}
+	commitChunk := func() error {
+		if len(chunk) == 0 && created {
+			return nil
 		}
-		if len(batch) > 0 {
-			n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch)
-			if berr != nil {
-				return berr
+		var n int64
+		err := db.Update(ctx, func(tx *ghala.WriteTx) error {
+			if !created {
+				if _, derr := tx.Exec(ctx, createDDL); derr != nil {
+					return derr
+				}
 			}
-			inserted += n
+			for start := 0; start < len(chunk); start += batchRows {
+				end := min(start+batchRows, len(chunk))
+				wrote, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, chunk[start:end], cfg)
+				if berr != nil {
+					return berr
+				}
+				n += wrote
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
+		created = true
+		inserted += n
+		chunk = chunk[:0]
 		return nil
-	})
-	return inserted, err
+	}
+	if len(chunk) >= cfg.commitEvery {
+		if err := commitChunk(); err != nil {
+			return inserted, err
+		}
+	}
+
+	for {
+		rec, rerr := cr.Read()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return inserted, rerr
+		}
+		if len(rec) != len(quotedCols) {
+			return inserted, fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
+		}
+		chunk = append(chunk, rec)
+		if len(chunk) >= cfg.commitEvery {
+			if err := commitChunk(); err != nil {
+				return inserted, err
+			}
+		}
+	}
+	if err := commitChunk(); err != nil {
+		return inserted, err
+	}
+	return inserted, nil
 }
 
 func flushCSVBatch(
@@ -1116,6 +1240,7 @@ func flushCSVBatch(
 	quotedTable string,
 	quotedCols []string,
 	batch [][]string,
+	cfg importCSVConfig,
 ) (int64, error) {
 	var qb strings.Builder
 	args := make([]any, 0, len(batch)*len(quotedCols))
@@ -1135,7 +1260,11 @@ func flushCSVBatch(
 			qb.WriteString(col)
 			qb.WriteString(" = $")
 			qb.WriteString(strconv.Itoa(paramIdx))
-			args = append(args, row[ci])
+			if cfg.hasNullString && row[ci] == cfg.nullString {
+				args = append(args, nil)
+			} else {
+				args = append(args, row[ci])
+			}
 			paramIdx++
 		}
 		qb.WriteString(" }")
@@ -1143,6 +1272,16 @@ func flushCSVBatch(
 	qb.WriteByte(']')
 	res, err := tx.Exec(ctx, qb.String(), args...)
 	if err != nil {
+		msg := err.Error()
+		if errors.Is(err, ghala.ErrInvalidArgument) &&
+			(strings.Contains(msg, "type mismatch") ||
+				strings.Contains(msg, "cannot be coerced") ||
+				strings.Contains(msg, "value type does not match schema")) {
+			return 0, fmt.Errorf(
+				"%w (CSV values are imported as text; use 'create table ... from_csv' for typed columns)",
+				err,
+			)
+		}
 		return 0, err
 	}
 	return res.RowsAffected, nil

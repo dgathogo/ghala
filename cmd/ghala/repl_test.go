@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ghala.dev"
 )
 
 func TestREPL_SessionTransactionsDotCommandsAndInterrupt(t *testing.T) {
@@ -112,5 +114,93 @@ func TestREPL_RawAndTripleQuotedStrings(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "C:\\") || !strings.Contains(out.String(), `a\"b`) {
 		t.Fatalf("unexpected REPL output:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "ghala> ") || strings.Contains(out.String(), "  ...> ") {
+		t.Fatalf("non-TTY REPL should not emit prompts:\n%s", out.String())
+	}
+}
+
+func TestREPL_InteractivePromptsTimerExplainExamplesAndLockHint(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "repl_ergo.ghala")
+
+	// 1. Non-TTY .help, .examples, .explain, .explain analyze, .timer on/off (stderr only, JSON stdout clean).
+	script := strings.Join([]string{
+		`.help`,
+		`.examples`,
+		`create table t { id = int primary_key, name = text };`,
+		`insert t [{ id = 1, name = "a" }];`,
+		`.explain from t | filter id == 1`,
+		`.explain analyze from t | filter id == 1`,
+		`.explain`,
+		`.timer`,
+		`.timer bogus`,
+		`.timer on`,
+		`.mode json`,
+		`from t | filter id == 1 | select { id, name };`,
+		`.timer off`,
+		`from t | select { id };`,
+		`.quit`,
+	}, "\n") + "\n"
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"repl", "--db", dbPath}, strings.NewReader(script), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("repl exited %d: stderr=%s\nout=%s", code, errBuf.String(), out.String())
+	}
+	stdout := out.String()
+	stderr := errBuf.String()
+	for _, want := range []string{".timer", ".explain", ".examples", "from ", "rows_out=", `"id":1`} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "Time:") {
+		t.Fatalf(".timer must write to stderr, not stdout:\n%s", stdout)
+	}
+	if strings.Count(stderr, "Time:") != 1 {
+		t.Fatalf("expected exactly 1 Time: line on stderr, got:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "usage: .explain") || !strings.Contains(stderr, "usage: .timer") {
+		t.Fatalf("expected usage errors on stderr, got:\n%s", stderr)
+	}
+
+	// 2. Interactive TTY prompt rendering ("ghala> " + "  ...> " multiline continuation).
+	var pOut, pErr bytes.Buffer
+	err := runREPLLoopWithOptions(
+		context.Background(),
+		dbPath,
+		nil,
+		"table",
+		strings.NewReader("from t\n| select { id };\n.quit\n"),
+		&pOut,
+		&pErr,
+		nil,
+		nil,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("interactive repl err = %v", err)
+	}
+	if !strings.Contains(pOut.String(), "ghala> ") || !strings.Contains(pOut.String(), "  ...> ") {
+		t.Fatalf("interactive prompts missing in stdout:\n%q", pOut.String())
+	}
+
+	// 3. ErrLocked guidance when opening an exclusively locked DB in REPL.
+	rw, oerr := ghala.Open(dbPath)
+	if oerr != nil {
+		t.Fatalf("ghala.Open lock holder: %v", oerr)
+	}
+	defer func() { _ = rw.Close() }()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"repl", "--db", dbPath, "--busy-timeout", "20ms"},
+		strings.NewReader(".quit\n"),
+		&out,
+		&errBuf,
+	); code == 0 || !strings.Contains(errBuf.String(), "--read-only") {
+		t.Fatalf("expected ErrLocked --read-only hint from repl, code=%d err=%s", code, errBuf.String())
 	}
 }
