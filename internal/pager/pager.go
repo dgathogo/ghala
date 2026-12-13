@@ -55,6 +55,7 @@ type Pager struct {
 	nextTxID            uint64
 	nextLSN             uint64
 	walWriteOffset      int64
+	walWriteBuf         []byte
 	availCount          uint32
 	pendingCount        uint32
 	pendingFree         []pendingFreeBatch
@@ -847,6 +848,7 @@ func (p *Pager) startWriteTxLocked(managed bool) *WriteTx {
 	p.nextTxID++
 	baseSnapLSN, baseMeta := p.walIndex.LatestSnapshot()
 
+	p.walWriteBuf = p.walWriteBuf[:0]
 	tx := &WriteTx{
 		pager:             p,
 		id:                txID,
@@ -860,6 +862,7 @@ func (p *Pager) startWriteTxLocked(managed bool) *WriteTx {
 		nextLSN:           p.nextLSN,
 		walStartOffset:    p.walWriteOffset,
 		walWriteOffset:    p.walWriteOffset,
+		walBufStart:       p.walWriteOffset,
 		txSlots:           make(map[page.ID][]int),
 		curGen:            1,
 		firstDirtyGen:     make(map[page.ID]uint64),

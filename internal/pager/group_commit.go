@@ -329,6 +329,8 @@ func (p *Pager) executeBatchCallback(tx *WriteTx, r *updateReq) (cbErr, fatalErr
 		}
 		if err := p.pool.flushAllDirty(flushCtx, tx.id); err != nil {
 			cbErr = err
+		} else if err := tx.flushWALBuffer(); err != nil {
+			cbErr = err
 		} else {
 			for i := range tx.walRecords {
 				if tx.walRecords[i].torn {

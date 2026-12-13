@@ -20,6 +20,8 @@ const (
 	txCommitted
 )
 
+const walWriteBatchBytes = 256 * 1024
+
 type txFrameRec struct {
 	lsn        uint64
 	walOffset  int64
@@ -141,6 +143,7 @@ type WriteTx struct {
 	nextLSN           uint64
 	walStartOffset    int64
 	walWriteOffset    int64
+	walBufStart       int64
 	walWriteAttempted bool
 	walRecords        []txFrameRec
 	txSlots           map[page.ID][]int
@@ -205,6 +208,91 @@ func (tx *WriteTx) spillLookup(id page.ID) (uint64, int64, bool) {
 	return rec.lsn, rec.walOffset, true
 }
 
+func (tx *WriteTx) walBufContains(offset int64, size int) bool {
+	p := tx.pager
+	return len(p.walWriteBuf) > 0 &&
+		offset >= tx.walBufStart &&
+		offset+int64(size) <= tx.walBufStart+int64(len(p.walWriteBuf))
+}
+
+func (tx *WriteTx) loadFromWALOrBuf(
+	ctx context.Context,
+	id page.ID,
+	lsn uint64,
+	walOffset int64,
+	dst *page.Buffer,
+) error {
+	p := tx.pager
+	if tx.walBufContains(walOffset, WALFrameHeaderSize+page.PageSize) {
+		if err := checkContext(ctx); err != nil {
+			return err
+		}
+		rel := walOffset - tx.walBufStart + WALFrameHeaderSize
+		copy(dst[:], p.walWriteBuf[rel:rel+page.PageSize])
+		return page.OpenPage(dst, dst, id, p.sb.DBSalt, p.usableSize, p.cipher)
+	}
+	return p.loadPageFromWAL(ctx, id, lsn, walOffset, dst)
+}
+
+func (tx *WriteTx) flushWALBuffer() error {
+	p := tx.pager
+	if len(p.walWriteBuf) == 0 {
+		return nil
+	}
+	tx.walWriteAttempted = true
+	n, err := p.walFile.WriteAt(p.walWriteBuf, tx.walBufStart)
+	if n > 0 {
+		p.updateWALSizeMax(tx.walBufStart + int64(n))
+	}
+	if err != nil || n != len(p.walWriteBuf) {
+		if err == nil {
+			err = vfs.ErrShortWrite
+		}
+		return err
+	}
+	p.walWriteBuf = p.walWriteBuf[:0]
+	return nil
+}
+
+func (tx *WriteTx) appendWALBuffered(frame []byte) error {
+	p := tx.pager
+	if len(p.walWriteBuf) > 0 && tx.walBufStart+int64(len(p.walWriteBuf)) != tx.walWriteOffset {
+		if err := tx.flushWALBuffer(); err != nil {
+			return err
+		}
+	}
+	if cap(p.walWriteBuf) < walWriteBatchBytes {
+		grown := make([]byte, len(p.walWriteBuf), walWriteBatchBytes)
+		copy(grown, p.walWriteBuf)
+		p.walWriteBuf = grown
+	}
+	if len(p.walWriteBuf)+len(frame) > cap(p.walWriteBuf) {
+		if err := tx.flushWALBuffer(); err != nil {
+			return err
+		}
+		if len(frame) > cap(p.walWriteBuf) {
+			tx.walWriteAttempted = true
+			n, err := p.walFile.WriteAt(frame, tx.walWriteOffset)
+			if n > 0 {
+				p.updateWALSizeMax(tx.walWriteOffset + int64(n))
+			}
+			if err != nil || n != len(frame) {
+				if err == nil {
+					err = vfs.ErrShortWrite
+				}
+				return err
+			}
+			return nil
+		}
+	}
+	if len(p.walWriteBuf) == 0 {
+		tx.walBufStart = tx.walWriteOffset
+	}
+	p.walWriteBuf = append(p.walWriteBuf, frame...)
+	p.updateWALSizeMax(tx.walWriteOffset + int64(len(frame)))
+	return nil
+}
+
 func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) (uint64, error) {
 	if err := checkContext(ctx); err != nil {
 		return 0, err
@@ -227,9 +315,14 @@ func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) 
 		}
 
 		top.torn = true
-		tx.walWriteAttempted = true
-		if err := writeFullAt(tx.pager.walFile, tx.frameScratch[:], top.walOffset); err != nil {
-			return 0, err
+		if tx.walBufContains(top.walOffset, len(tx.frameScratch)) {
+			rel := top.walOffset - tx.walBufStart
+			copy(tx.pager.walWriteBuf[rel:rel+int64(len(tx.frameScratch))], tx.frameScratch[:])
+		} else {
+			tx.walWriteAttempted = true
+			if err := writeFullAt(tx.pager.walFile, tx.frameScratch[:], top.walOffset); err != nil {
+				return 0, err
+			}
 		}
 
 		top.torn = false
@@ -252,15 +345,7 @@ func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) 
 		return 0, err
 	}
 
-	tx.walWriteAttempted = true
-	n, err := tx.pager.walFile.WriteAt(tx.frameScratch[:], tx.walWriteOffset)
-	if n > 0 {
-		tx.pager.updateWALSizeMax(tx.walWriteOffset + int64(n))
-	}
-	if err != nil || n != len(tx.frameScratch) {
-		if err == nil {
-			err = vfs.ErrShortWrite
-		}
+	if err := tx.appendWALBuffered(tx.frameScratch[:]); err != nil {
 		return 0, err
 	}
 
@@ -315,7 +400,7 @@ func (tx *WriteTx) ReadPage(ctx context.Context, id page.ID) (PageView, error) {
 	if err := tx.checkActive(); err != nil {
 		return PageView{}, err
 	}
-	return tx.pager.pool.writerReadPage(
+	return tx.pager.pool.writerReadPageTracked(
 		ctx,
 		&tx.pager.stateMu,
 		tx.pager.walIndex,
@@ -324,6 +409,7 @@ func (tx *WriteTx) ReadPage(ctx context.Context, id page.ID) (PageView, error) {
 		tx.meta.TotalPages,
 		&tx.pins,
 		tx.spillLookup,
+		tx.loadFromWALOrBuf,
 		id,
 	)
 }
@@ -345,6 +431,7 @@ func (tx *WriteTx) WritePage(ctx context.Context, id page.ID) (WritablePage, err
 		tx.meta.TotalPages,
 		&tx.pins,
 		tx.spillLookup,
+		tx.loadFromWALOrBuf,
 		tx.captureHookFor(id),
 		tx.recordFirstDirty,
 		id,
@@ -701,7 +788,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		}
 		for pid, rec := range needReload {
 			buf := tx.allocUndoBuf()
-			if err := tx.pager.loadPageFromWAL(ctx, pid, rec.lsn, rec.off, buf); err != nil {
+			if err := tx.loadFromWALOrBuf(ctx, pid, rec.lsn, rec.off, buf); err != nil {
 				tx.freeUndoBuf(buf)
 				for _, b := range restored {
 					tx.freeUndoBuf(b)
@@ -760,12 +847,20 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	tx.onCommitFns = tx.onCommitFns[:sp.onCommitLen]
 	tx.undoFreelistOpsTo(sp.freelistOpsLen)
 
-	prevWriteOff := tx.walWriteOffset
 	tx.walWriteOffset = sp.walOffset
 	tx.nextLSN = sp.targetLSN + 1
 
+	if len(tx.pager.walWriteBuf) > 0 {
+		if sp.walOffset >= tx.walBufStart &&
+			sp.walOffset <= tx.walBufStart+int64(len(tx.pager.walWriteBuf)) {
+			tx.pager.walWriteBuf = tx.pager.walWriteBuf[:sp.walOffset-tx.walBufStart]
+		} else {
+			tx.pager.walWriteBuf = tx.pager.walWriteBuf[:0]
+		}
+	}
+
 	walSize, err := tx.pager.walFile.Size()
-	if err == nil && (prevWriteOff > sp.walOffset || walSize > sp.walOffset) {
+	if err == nil && walSize > sp.walOffset {
 		err = tx.pager.walFile.Truncate(sp.walOffset)
 	}
 	if err != nil {
@@ -856,6 +951,7 @@ func (tx *WriteTx) rollbackInternal() error {
 
 	tx.pins.releaseAll()
 	tx.clearAllUndoState()
+	tx.pager.walWriteBuf = tx.pager.walWriteBuf[:0]
 	tx.pager.pool.discardDirtySlots(tx.id, 0, true)
 	tx.meta = tx.startMeta
 	clear(tx.onCommitFns)
@@ -958,6 +1054,11 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		return unwindErr(err)
 	}
 
+	// Step 3b: Flush coalesced WAL buffer before durability sync.
+	if err := tx.flushWALBuffer(); err != nil {
+		return unwindErr(err)
+	}
+
 	// Step 4: Durability Sync (post-commit failure fences ErrPagerBroken without truncating WAL).
 	if err := tx.syncCommittedWAL(); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
@@ -1005,15 +1106,7 @@ func (tx *WriteTx) appendPage0FrameIfNeeded() error {
 	}
 	hdrCRC := walFrameHeaderCRC(tx.frameScratch[:WALFrameHeaderSize])
 
-	tx.walWriteAttempted = true
-	n, err := p.walFile.WriteAt(tx.frameScratch[:], tx.walWriteOffset)
-	if n > 0 {
-		p.updateWALSizeMax(tx.walWriteOffset + int64(n))
-	}
-	if err != nil || n != len(tx.frameScratch) {
-		if err == nil {
-			err = vfs.ErrShortWrite
-		}
+	if err := tx.appendWALBuffered(tx.frameScratch[:]); err != nil {
 		return err
 	}
 
@@ -1064,15 +1157,7 @@ func (tx *WriteTx) appendCommitFrame() (uint64, error) {
 		return 0, err
 	}
 
-	tx.walWriteAttempted = true
-	n, err := p.walFile.WriteAt(hdr[:], tx.walWriteOffset)
-	if n > 0 {
-		p.updateWALSizeMax(tx.walWriteOffset + int64(n))
-	}
-	if err != nil || n != WALFrameHeaderSize {
-		if err == nil {
-			err = vfs.ErrShortWrite
-		}
+	if err := tx.appendWALBuffered(hdr[:]); err != nil {
 		return 0, err
 	}
 

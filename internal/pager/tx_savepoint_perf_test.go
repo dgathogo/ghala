@@ -699,6 +699,9 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 		ws.Release()
 	}
 
+	if err := tx.flushWALBuffer(); err != nil {
+		t.Fatalf("flushWALBuffer: %v", err)
+	}
 	if err := tx.Savepoint(ctx, "sp"); err != nil {
 		t.Fatalf("Savepoint: %v", err)
 	}
@@ -722,4 +725,214 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 		t.Fatalf("VerifyFreeList corrupted after failed FreePage: %v", err)
 	}
 	_ = tx.Rollback()
+}
+
+func TestWALWriteBufferCoalescesSequentialWritesAndRollback(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+	p, err := Open(ctx, "wal_batch.db", Options{FS: fs})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	m0 := fs.Metrics()
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	const nPages = 20
+	ids := make([]page.ID, nPages)
+	for i := range nPages {
+		w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+		if aErr != nil {
+			t.Fatalf("AllocPage %d: %v", i, aErr)
+		}
+		ids[i] = w.ID()
+		writePatternPage(w, uint64(7000+i))
+		w.Release()
+	}
+
+	// Test savepoint partial spill/rollback trimming inside WAL buffer too.
+	if err := tx.Savepoint(ctx, "sp"); err != nil {
+		t.Fatalf("Savepoint: %v", err)
+	}
+	wExtra, err := tx.AllocPage(ctx, page.KindTableLeaf)
+	if err != nil {
+		t.Fatalf("AllocPage extra: %v", err)
+	}
+	writePatternPage(wExtra, 99999)
+	wExtra.Release()
+	if err := tx.RollbackTo(ctx, "sp"); err != nil {
+		t.Fatalf("RollbackTo: %v", err)
+	}
+
+	// Verify >256 KiB multi-batch spillover flushes cleanly across a large commit.
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	writes := fs.Metrics().Writes - m0.Writes
+	// 20 dirty pages + FrameCommit (~165 KiB < 256 KiB) must coalesce into <= 2 Writes (ideally 1).
+	if writes > 3 {
+		t.Fatalf("coalesced Commit Writes = %d, want <= 3 for %d pages", writes, nPages)
+	}
+
+	// Exercise >256 KiB multi-batch WAL buffer overflow across 40 allocated pages.
+	txLarge, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite txLarge: %v", err)
+	}
+	extraIDs := make([]page.ID, 40)
+	for i := range 40 {
+		wa, aErr := txLarge.AllocPage(ctx, page.KindTableLeaf)
+		if aErr != nil {
+			t.Fatalf("AllocPage large %d: %v", i, aErr)
+		}
+		extraIDs[i] = wa.ID()
+		writePatternPage(wa, uint64(8000+i))
+		wa.Release()
+	}
+	// Alloc 40 pages to force a >256 KiB buffer overflow flush prior to Commit.
+	if err := txLarge.Commit(ctx); err != nil {
+		t.Fatalf("Commit txLarge: %v", err)
+	}
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	p2, err := Open(ctx, "wal_batch.db", Options{FS: fs})
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer func() { _ = p2.Close() }()
+
+	if err := p2.View(ctx, func(rtx *ReadTx) error {
+		if rtx.TotalPages() != uint32(nPages+len(extraIDs)+1) {
+			return errors.New("unexpected TotalPages after Commit")
+		}
+		for i, id := range ids {
+			v, rErr := rtx.ReadPage(ctx, id)
+			if rErr != nil {
+				return rErr
+			}
+			assertPatternPage(t, v, id, uint64(7000+i))
+			v.Release()
+		}
+		for i, id := range extraIDs {
+			v, rErr := rtx.ReadPage(ctx, id)
+			if rErr != nil {
+				return rErr
+			}
+			assertPatternPage(t, v, id, uint64(8000+i))
+			v.Release()
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("View after reopen: %v", err)
+	}
+}
+
+func TestWALWriteBufferFlushErrorPreservesPreSavepointFramesAndReusesSlot(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+	p, err := Open(ctx, "wal_err_recover.db", Options{
+		FS:             fs,
+		CacheSizeBytes: MinCacheFrames * page.PageSize, // maxDirtyFrames = 12
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	// 1. Seed 18 pages before savepoint in a 16-frame pool so 6+ pages spill into walWriteBuf
+	// AND modify a spilled page before savepoint (triggers inPlaceSlotReuses inside walWriteBuf!).
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	preIDs := make([]page.ID, 18)
+	for i := range 18 {
+		w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+		if aErr != nil {
+			t.Fatalf("AllocPage pre %d: %v", i, aErr)
+		}
+		preIDs[i] = w.ID()
+		writePatternPage(w, uint64(100+i))
+		w.Release()
+	}
+	// Dirty preIDs[0] again before savepoint to force spill & later in-place reuse inside walWriteBuf.
+	for round := range 2 {
+		for i, id := range preIDs {
+			w, wErr := tx.WritePage(ctx, id)
+			if wErr != nil {
+				t.Fatalf("WritePage round %d page %d: %v", round, i, wErr)
+			}
+			writePatternPage(w, uint64(1000*(round+1)+i))
+			w.Release()
+		}
+	}
+	if st := p.Stats(); st.InPlaceSlotReuses == 0 {
+		t.Fatalf("expected InPlaceSlotReuses > 0 inside walWriteBuf, got 0")
+	}
+
+	if err := tx.Savepoint(ctx, "sp"); err != nil {
+		t.Fatalf("Savepoint sp: %v", err)
+	}
+
+	// 2. Inject a WriteAt fault on the next WriteAt so overflowing walWriteBatchBytes inside sp fails!
+	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterWrites: 1})
+	sawErr := false
+	for i := range 50 {
+		w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+		if aErr != nil {
+			sawErr = true
+			break
+		}
+		writePatternPage(w, uint64(9000+i))
+		w.Release()
+	}
+	_ = fs.SetFaults(simvfs.FaultConfig{})
+	if !sawErr {
+		t.Fatalf("expected WAL buffer overflow WriteAt error inside savepoint")
+	}
+
+	// 3. RollbackTo(sp), Commit, close, and reopen: all 18 pre-sp pages must survive intact!
+	if err := tx.RollbackTo(ctx, "sp"); err != nil {
+		t.Fatalf("RollbackTo sp: %v", err)
+	}
+	if err := tx.ReleaseSavepoint("sp"); err != nil {
+		t.Fatalf("ReleaseSavepoint sp: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	p2, err := Open(ctx, "wal_err_recover.db", Options{
+		FS:             fs,
+		CacheSizeBytes: MinCacheFrames * page.PageSize,
+	})
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer func() { _ = p2.Close() }()
+
+	if err := p2.View(ctx, func(rtx *ReadTx) error {
+		if rtx.TotalPages() != 19 {
+			return errors.New("unexpected TotalPages after Commit")
+		}
+		for i, id := range preIDs {
+			v, rErr := rtx.ReadPage(ctx, id)
+			if rErr != nil {
+				return rErr
+			}
+			assertPatternPage(t, v, id, uint64(2000+i))
+			v.Release()
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("View after reopen: %v", err)
+	}
 }

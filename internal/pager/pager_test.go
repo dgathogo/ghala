@@ -890,6 +890,9 @@ func TestPagerEdgeErrorsContextAndTruncateFaults(t *testing.T) {
 	if err := p.pool.flushAllDirty(ctx, tx2.id); err != nil {
 		t.Fatalf("flushAllDirty tx2: %v", err)
 	}
+	if err := tx2.flushWALBuffer(); err != nil {
+		t.Fatalf("flushWALBuffer tx2: %v", err)
+	}
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
 	if err := tx2.RollbackTo(ctx, "sp"); !errors.Is(err, ErrPagerBroken) {
 		t.Fatalf("RollbackTo on Truncate fault err = %v, want ErrPagerBroken", err)
@@ -940,6 +943,9 @@ func TestPagerEdgeErrorsContextAndTruncateFaults(t *testing.T) {
 	}
 	if err := p2.pool.flushAllDirty(ctx, tx3.id); err != nil {
 		t.Fatalf("flushAllDirty tx3: %v", err)
+	}
+	if err := tx3.flushWALBuffer(); err != nil {
+		t.Fatalf("flushWALBuffer tx3: %v", err)
 	}
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
 	if err := tx3.Rollback(); !errors.Is(err, ErrPagerBroken) {

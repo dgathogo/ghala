@@ -526,6 +526,23 @@ func (p *bufferPool) writerReadPage(
 	spillLookup txSpillLookupFn,
 	id page.ID,
 ) (PageView, error) {
+	return p.writerReadPageTracked(
+		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, p.walLoad, id,
+	)
+}
+
+func (p *bufferPool) writerReadPageTracked(
+	ctx context.Context,
+	stateMu *sync.RWMutex,
+	walIdx *WALIndex,
+	txID uint64,
+	baseSnapshotLSN uint64,
+	totalPages uint32,
+	pins *pinTable,
+	spillLookup txSpillLookupFn,
+	spillLoad walLoadFn,
+	id page.ID,
+) (PageView, error) {
 	if err := ctx.Err(); err != nil {
 		return PageView{}, err
 	}
@@ -557,11 +574,11 @@ func (p *bufferPool) writerReadPage(
 			if err != nil {
 				return PageView{}, err
 			}
-			if p.walLoad == nil {
+			if spillLoad == nil {
 				p.abortLoadingSlot(vIdx)
 				return PageView{}, ErrCorruptWAL
 			}
-			if err := p.walLoad(ctx, id, walLSN, walOff, &p.slots[vIdx].data); err != nil {
+			if err := spillLoad(ctx, id, walLSN, walOff, &p.slots[vIdx].data); err != nil {
 				p.abortLoadingSlot(vIdx)
 				return PageView{}, err
 			}
@@ -632,7 +649,7 @@ func (p *bufferPool) writerWritePage(
 	id page.ID,
 ) (WritablePage, error) {
 	return p.writerWritePageTracked(
-		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, nil, nil, id,
+		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, p.walLoad, nil, nil, id,
 	)
 }
 
@@ -645,6 +662,7 @@ func (p *bufferPool) writerWritePageTracked(
 	totalPages uint32,
 	pins *pinTable,
 	spillLookup txSpillLookupFn,
+	spillLoad walLoadFn,
 	onBeforeDirtyTouch func(*page.Buffer),
 	onFirstDirty func(page.ID),
 	id page.ID,
@@ -709,11 +727,11 @@ func (p *bufferPool) writerWritePageTracked(
 			if err != nil {
 				return WritablePage{}, err
 			}
-			if p.walLoad == nil {
+			if spillLoad == nil {
 				p.abortLoadingSlot(vIdx)
 				return WritablePage{}, ErrCorruptWAL
 			}
-			if err := p.walLoad(ctx, id, walLSN, walOff, &p.slots[vIdx].data); err != nil {
+			if err := spillLoad(ctx, id, walLSN, walOff, &p.slots[vIdx].data); err != nil {
 				p.abortLoadingSlot(vIdx)
 				return WritablePage{}, err
 			}

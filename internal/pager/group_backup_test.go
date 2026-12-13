@@ -715,6 +715,9 @@ func TestUpdateIsolatedFailurePinLeakAndTruncateAbort(t *testing.T) {
 			if err := p.pool.flushAllDirty(ctx, wt.id); err != nil {
 				return err
 			}
+			if err := wt.flushWALBuffer(); err != nil {
+				return err
+			}
 			return errors.New("trigger truncate")
 		})
 	}()
