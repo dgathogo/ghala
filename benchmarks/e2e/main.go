@@ -60,7 +60,7 @@ func main() {
 	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "-", "results file path ('-' prints only)")
-	suite := flag.String("suite", "default", "benchmark suite: default, ycsb, or churn")
+	suite := flag.String("suite", "default", "benchmark suite: default, ycsb, churn, native, or anchor")
 	churnOps := flag.Int("churn-ops", 50000, "mixed insert/update/delete ops for -suite=churn")
 	flag.Parse()
 
@@ -223,8 +223,12 @@ func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 		return runYCSBSuite(ctx, cfg)
 	case "churn":
 		return runChurnSuite(ctx, cfg)
+	case "native":
+		return runNativeSuite(ctx, cfg)
+	case "anchor":
+		return runAnchorSuite(ctx, cfg)
 	default:
-		return fmt.Errorf("unknown -suite %q (want default, ycsb, or churn)", name)
+		return fmt.Errorf("unknown -suite %q (want default, ycsb, churn, native, or anchor)", name)
 	}
 }
 
