@@ -950,3 +950,27 @@ func (p *bufferPool) resetForCheckpoint(resetLSN uint64) {
 		}
 	}
 }
+
+func (p *bufferPool) resetAllForReplace() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	clear(p.pageMap)
+	p.clockHand = 0
+	p.dirtyHand = 0
+	p.dirtyUnflushedCount = 0
+	p.reservedBlindSlots = 0
+	for i := range p.slots {
+		s := &p.slots[i]
+		s.pageID = 0
+		s.versionLSN = 0
+		s.dirtyTxID = 0
+		s.slotLSN = 0
+		s.needsWALFlush = false
+		s.loading = false
+		s.flushing = false
+		s.detached = false
+		s.refBit.Store(false)
+		s.pinCount = 0
+		clear(s.data[:])
+	}
+}

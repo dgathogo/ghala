@@ -11,6 +11,9 @@ Given a base database path `<db>`:
 
 - **Base database file:** `<db>`
 - **MVCC Write-Ahead Log:** `<db>-wal` — reused in place across checkpoints via dual 4 KiB-isolated ping-pong WAL headers (no `.tmp` sidecar or `Rename` churn on checkpoint reset; shrunk/truncated during `VACUUM`).
+- **Online `VACUUM` staging & commit sidecars (transient):**
+  - `<db>.vacuum-build` holds an uncommitted compaction build (`rw` open removes any leftover `<db>.vacuum-build` and `<db>.vacuum-build-wal`; zero-write `ro` open ignores them).
+  - `<db>.vacuum-tmp` is produced only by `SyncFull` followed by atomic rename from `<db>.vacuum-build` and `SyncDir`, marking a durable committed compacted image. To preserve advisory file locks held directly on `<db>`, live replacement and `rw` crash recovery copy `<db>.vacuum-tmp` into `<db>` in place, truncate, sync `<db>`, reset `<db>-wal`, and unlink `<db>.vacuum-tmp` (`SyncDir`). If `<db>.vacuum-tmp` is present during a zero-write `ro` open, the `ro` reader holds `LockShared` on `<db>` and reads `<db>.vacuum-tmp` directly without replaying pre-vacuum `<db>-wal`.
 - **Process coordination:** Whole-file advisory locking (`flock` on Unix, `LockFileEx` on Windows) directly on `<db>` with **no `-lock` or `-shm` sidecar**:
   - **Cross-process concurrency:** `1 rw` OS process (`LockExclusive`) **OR** `N` concurrent `ro` OS processes (`LockShared`). Lock-free cross-process readers alongside an active `rw` process are out of scope for Format v1 (live external inspection uses online `Backup` from the owning `rw` process).
   - **In-process concurrency:** Unlimited non-blocking snapshot `ReadTx` goroutines concurrently with `1` active `WriteTx` (`SWMR`).

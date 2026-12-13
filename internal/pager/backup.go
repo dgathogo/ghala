@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -70,13 +71,16 @@ func (p *Pager) BackupTo(ctx context.Context, dstFS vfs.FS, dstPath string) erro
 }
 
 func validateBackupDestPaths(fsys vfs.FS, dbPath, dstPath string) error {
-	srcSet := [3]string{dbPath, dbPath + "-wal", dbPath + ".bkp.tmp"}
-	dstSet := [3]string{dstPath, dstPath + "-wal", dstPath + ".bkp.tmp"}
+	srcSet := []string{dbPath, dbPath + "-wal", dbPath + ".bkp.tmp"}
+	dstSet := []string{dstPath, dstPath + "-wal", dstPath + ".bkp.tmp"}
+	return validateDisjointPaths(fsys, srcSet, dstSet, "backup")
+}
 
+func validateDisjointPaths(fsys vfs.FS, livePaths, candPaths []string, label string) error {
 	if _, isOS := fsys.(*vfs.OSFS); isOS {
-		return validateBackupOSPaths(srcSet, dstSet)
+		return validateDisjointOSPaths(livePaths, candPaths, label)
 	}
-	return validateBackupVirtualPaths(srcSet, dstSet)
+	return validateDisjointVirtualPaths(livePaths, candPaths, label)
 }
 
 func canonicalOSPath(p string) (string, error) {
@@ -93,57 +97,65 @@ func canonicalOSPath(p string) (string, error) {
 	return abs, nil
 }
 
-func validateBackupOSPaths(srcSet, dstSet [3]string) error {
-	var srcCanon, dstCanon [3]string
-	var srcInfo, dstInfo [3]os.FileInfo
-	for i := range 3 {
+func validateDisjointOSPaths(livePaths, candPaths []string, label string) error {
+	liveCanon := make([]string, len(livePaths))
+	liveInfo := make([]os.FileInfo, len(livePaths))
+	for i, lp := range livePaths {
 		var err error
-		srcCanon[i], err = canonicalOSPath(srcSet[i])
+		liveCanon[i], err = canonicalOSPath(lp)
 		if err != nil {
 			return err
 		}
-		dstCanon[i], err = canonicalOSPath(dstSet[i])
-		if err != nil {
-			return err
-		}
-		srcInfo[i], _ = os.Stat(srcSet[i])
-		dstInfo[i], _ = os.Stat(dstSet[i])
+		liveInfo[i], _ = os.Stat(lp)
 	}
 
-	for i := range 3 {
-		for j := range 3 {
-			if srcCanon[i] == dstCanon[j] {
-				return fmt.Errorf("%w: backup path collides with live database path", vfs.ErrInvalidOptions)
+	candCanon := make([]string, len(candPaths))
+	candInfo := make([]os.FileInfo, len(candPaths))
+	for j, cp := range candPaths {
+		var err error
+		candCanon[j], err = canonicalOSPath(cp)
+		if err != nil {
+			return err
+		}
+		candInfo[j], _ = os.Stat(cp)
+	}
+
+	for i := range livePaths {
+		for j := range candPaths {
+			if liveCanon[i] == candCanon[j] {
+				return fmt.Errorf("%w: %s path collides with live database path", vfs.ErrInvalidOptions, label)
 			}
-			if srcInfo[i] != nil && dstInfo[j] != nil && os.SameFile(srcInfo[i], dstInfo[j]) {
-				return fmt.Errorf("%w: backup path aliases live database file", vfs.ErrInvalidOptions)
+			if liveInfo[i] != nil && candInfo[j] != nil && os.SameFile(liveInfo[i], candInfo[j]) {
+				return fmt.Errorf("%w: %s path aliases live database file", vfs.ErrInvalidOptions, label)
 			}
 		}
 	}
 	return nil
 }
 
-func validateBackupVirtualPaths(srcSet, dstSet [3]string) error {
-	var srcClean, dstClean [3]string
-	for i := range 3 {
+func validateDisjointVirtualPaths(livePaths, candPaths []string, label string) error {
+	liveClean := make([]string, len(livePaths))
+	for i, lp := range livePaths {
 		var err error
-		srcClean[i], err = vfs.CleanVirtualPath(srcSet[i])
+		liveClean[i], err = vfs.CleanVirtualPath(lp)
 		if err != nil {
 			return err
-		}
-		dstClean[i], err = vfs.CleanVirtualPath(dstSet[i])
-		if err != nil {
-			return err
-		}
-		if dstClean[i] == "." {
-			return fmt.Errorf("%w: invalid backup destination path %q", vfs.ErrInvalidOptions, dstSet[i])
 		}
 	}
-	for i := range 3 {
-		for j := range 3 {
-			if srcClean[i] == dstClean[j] {
-				return fmt.Errorf("%w: backup path collides with live database path", vfs.ErrInvalidOptions)
-			}
+	candClean := make([]string, len(candPaths))
+	for j, cp := range candPaths {
+		var err error
+		candClean[j], err = vfs.CleanVirtualPath(cp)
+		if err != nil {
+			return err
+		}
+		if candClean[j] == "." {
+			return fmt.Errorf("%w: invalid %s path %q", vfs.ErrInvalidOptions, label, cp)
+		}
+	}
+	for i := range liveClean {
+		if slices.Contains(candClean, liveClean[i]) {
+			return fmt.Errorf("%w: %s path collides with live database path", vfs.ErrInvalidOptions, label)
 		}
 	}
 	return nil

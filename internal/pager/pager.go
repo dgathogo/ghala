@@ -24,6 +24,7 @@ type Pager struct {
 	fs                  vfs.FS
 	dbPath              string
 	dbFile              vfs.File
+	lockFile            vfs.File
 	walFile             vfs.File
 	sb                  *page.Superblock
 	cipher              *page.Cipher
@@ -143,20 +144,49 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Pager, error) {
 }
 
 func openReadOnly(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
-	dbFile, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: true, Lock: vfs.LockShared})
+	lockFile, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: true, Lock: vfs.LockShared})
 	if err != nil {
 		return nil, wrapLockError(dbPath, err)
 	}
 
-	var walFile vfs.File
+	var (
+		dbFile  = lockFile
+		walFile vfs.File
+	)
 	cleanup := func() {
 		if walFile != nil {
 			_ = walFile.Close()
 		}
-		if dbFile != nil {
+		if dbFile != nil && dbFile != lockFile {
 			_ = dbFile.Close()
 		}
+		if lockFile != nil {
+			_ = lockFile.Unlock()
+			_ = lockFile.Close()
+		}
 	}
+
+	// Zero-write read-only recovery: if a committed .vacuum-tmp image exists, read
+	// directly from it (with no pre-vacuum WAL replay) while keeping LockShared on dbPath.
+	tmpFile, tmpSize, tmpSB, tmpCipher, tmpErr := validateVacuumTempFile(
+		fsys, dbPath+VacuumTmpSuffix, opts.EncryptionKey, opts.ReservedBytes, opts.ReservedBytes != 0, true,
+	)
+	if tmpErr == nil {
+		dbFile = tmpFile
+		rec := emptyRecoveredWAL(tmpSB, tmpCipher, 0)
+		p, perr := newPagerInstance(fsys, dbPath, dbFile, nil, tmpSB, tmpCipher, opts, rec, true)
+		if perr != nil {
+			cleanup()
+			return nil, perr
+		}
+		p.lockFile = lockFile
+		return p, nil
+	}
+	if !errors.Is(tmpErr, vfs.ErrNotExist) {
+		cleanup()
+		return nil, tmpErr
+	}
+	_ = tmpSize
 
 	dbSize, err := dbFile.Size()
 	if err != nil {
@@ -248,62 +278,75 @@ func openReadWrite(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
 		return nil, wrapLockError(dbPath, err)
 	}
 
-	dbSize, err := dbFile.Size()
+	var (
+		sb         *page.Superblock
+		cipher     *page.Cipher
+		fromVacTmp bool
+	)
+	fromVacTmp, sb, cipher, err = recoverVacuumTmpOnRWOpen(fsys, dbPath, dbFile, opts)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
 
-	var sb *page.Superblock
-	var cipher *page.Cipher
-
-	if dbSize == 0 {
-		if opts.NoCreate {
-			cleanup()
-			return nil, page.ErrCorruptSuperblock
-		}
-		sb, cipher, err = page.NewSuperblock(opts.EncryptionKey, opts.ReservedBytes)
+	if fromVacTmp {
+		createdDB = false
+		initializedEmptyDB = false
+	} else {
+		var dbSize int64
+		dbSize, err = dbFile.Size()
 		if err != nil {
 			cleanup()
 			return nil, err
 		}
-		var page0Buf page.Buffer
-		if err := sb.EncodeFull(&page0Buf, cipher); err != nil {
-			cleanup()
-			return nil, err
-		}
-		if !createdDB {
-			initializedEmptyDB = true
-		}
-		if err := writeFullAt(dbFile, page0Buf[:], 0); err != nil {
-			cleanup()
-			return nil, err
-		}
-	} else {
-		if dbSize < page.PageSize {
-			cleanup()
-			return nil, page.ErrCorruptSuperblock
-		}
-		var page0Buf page.Buffer
-		if err := readFullAt(dbFile, page0Buf[:], 0); err != nil {
-			cleanup()
-			if errors.Is(err, io.EOF) {
+		if dbSize == 0 {
+			if opts.NoCreate {
+				cleanup()
 				return nil, page.ErrCorruptSuperblock
 			}
-			return nil, err
-		}
-		sb, cipher, err = page.DecodeSuperblock(&page0Buf, opts.EncryptionKey, false)
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		if opts.ReservedBytes != 0 && opts.ReservedBytes != sb.ReservedBytesPerPage {
-			cleanup()
-			return nil, page.ErrInvalidReserve
-		}
-		if dbSize < int64(sb.Meta.TotalPages)*page.PageSize {
-			cleanup()
-			return nil, page.ErrCorruptSuperblock
+			sb, cipher, err = page.NewSuperblock(opts.EncryptionKey, opts.ReservedBytes)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+			var page0Buf page.Buffer
+			if err := sb.EncodeFull(&page0Buf, cipher); err != nil {
+				cleanup()
+				return nil, err
+			}
+			if !createdDB {
+				initializedEmptyDB = true
+			}
+			if err := writeFullAt(dbFile, page0Buf[:], 0); err != nil {
+				cleanup()
+				return nil, err
+			}
+		} else {
+			if dbSize < page.PageSize {
+				cleanup()
+				return nil, page.ErrCorruptSuperblock
+			}
+			var page0Buf page.Buffer
+			if err := readFullAt(dbFile, page0Buf[:], 0); err != nil {
+				cleanup()
+				if errors.Is(err, io.EOF) {
+					return nil, page.ErrCorruptSuperblock
+				}
+				return nil, err
+			}
+			sb, cipher, err = page.DecodeSuperblock(&page0Buf, opts.EncryptionKey, false)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+			if opts.ReservedBytes != 0 && opts.ReservedBytes != sb.ReservedBytesPerPage {
+				cleanup()
+				return nil, page.ErrInvalidReserve
+			}
+			if dbSize < int64(sb.Meta.TotalPages)*page.PageSize {
+				cleanup()
+				return nil, page.ErrCorruptSuperblock
+			}
 		}
 	}
 
@@ -602,6 +645,7 @@ func (p *Pager) Stats() Stats {
 	activeReaders := p.activeReaders.Load()
 	availCount := p.availCount
 	pendingCount := p.pendingCount
+	encWrites := p.cipher.EncryptedWrites()
 	var oldestLSN uint64
 	var oldestStartedAt time.Time
 	hasOldest := p.readerHead != nil
@@ -626,7 +670,7 @@ func (p *Pager) Stats() Stats {
 		DirtySpills:          p.pool.dirtySpills.Load(),
 		InPlaceSlotReuses:    p.inPlaceSlotReuses.Load(),
 		WALFramesCommitted:   p.walFramesCommitted.Load(),
-		EncryptedPageWrites:  p.cipher.EncryptedWrites(),
+		EncryptedPageWrites:  encWrites,
 		WALSizeBytes:         p.walSizeBytes.Load(),
 		ActiveReaders:        activeReaders,
 		PinnedFrames:         p.pool.pinnedFrames.Load(),
@@ -875,7 +919,13 @@ func (p *Pager) Close() error {
 	if p.walFile != nil {
 		recordErr(p.walFile.Close())
 	}
-	if p.dbFile != nil {
+	if p.lockFile != nil {
+		recordErr(p.lockFile.Unlock())
+		recordErr(p.lockFile.Close())
+		if p.dbFile != nil {
+			recordErr(p.dbFile.Close())
+		}
+	} else if p.dbFile != nil {
 		recordErr(p.dbFile.Unlock())
 		recordErr(p.dbFile.Close())
 	}
