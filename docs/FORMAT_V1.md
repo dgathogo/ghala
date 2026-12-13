@@ -28,20 +28,21 @@ Given a base database path `<db>`:
 - **PageID domain:** Valid database `PageID`s span `0 .. 0xFFFFFFFE` (`MaxTotalPages = 4,294,967,295` ≈ **32 TiB** maximum base file size), reserving `0xFFFFFFFF` strictly as the WAL control-frame sentinel. Page `0` is the database superblock; B+Tree, catalog, overflow, freelist, and FTS pages start at `PageID = 1`.
 - **Monotonic `uint64` counters:** `LSN`, `TxID`, `WALGeneration`, `MetaSeq`, and `SchemaEpoch` span `0 .. math.MaxUint64 - 1` (`0xFFFFFFFFFFFFFFFF` is rejected by decoders as a wraparound sentinel).
 - **Reserved tail & encryption at rest:**
-  - `ReservedBytesPerPage` is `0` when plaintext (`UsableSize = 8192`) and `28 .. 256` when encrypted (`7936 <= UsableSize <= 8164`; default encrypted `28`).
-  - Encryption uses pure-Go stdlib `AES-256-GCM` with `HKDF-SHA256` key derivation (`KDFSalt[0:32] || LE64(DBSalt)`) and domain-separated 256-bit subkeys (`verifierKey` vs. `pageKey`).
-  - **Contiguous `[Tag:16B][Nonce:12B]` AEAD tail & zero plaintext checksum leakage:** On write, `CRC32C` is computed over `(PageID || DBSalt || envelopePrefix || PageLSN || TypeHeader || Payload)`. When encrypted, `(CRC32C || PageLSN || TypeHeader || Payload)` is sealed in place via `AES-256-GCM` (`AAD = PageID || DBSalt || envelopePrefix`) with `[Tag:16B][Nonce:12B]` written at `[UsableSize .. UsableSize+28]` (zeroing any remaining bytes `[UsableSize+28 .. 8192)`). On read, AEAD authentication/decryption runs **before** `CRC32C` verification.
+  - `ReservedBytesPerPage` is `0` when plaintext (`UsableSize = 8192`) and `28 .. 256` when encrypted (`7936 <= UsableSize <= 8164`; default encrypted `40`, providing `[Tag:16B][Nonce:24B]` headroom across 96-bit and 192-bit AEAD suites).
+  - `CipherSuite` identifies the active page cipher (`0` = none/plaintext, `1` = `AES-256-GCM` for `v1.0`, `2..0x7FFFFFFF` reserved for future `v1.x` built-in suites such as `AES-256-GCM-SIV` and `XChaCha20-Poly1305`, and `0x80000000..0xFFFFFFFF` reserved for custom AEAD providers). For `CipherSuite = 1`, key derivation uses `HKDF-SHA256` (`KDFSalt[0:32] || LE64(DBSalt)`) with domain-separated 256-bit subkeys (`verifierKey` vs. `pageKey`).
+  - **Contiguous AEAD tail & zero plaintext checksum leakage:** On write, `CRC32C` is computed over `(PageID || DBSalt || envelopePrefix || PageLSN || TypeHeader || Payload)`. For `CipherSuite = 1`, `(CRC32C || PageLSN || TypeHeader || Payload)` is sealed in place via `AES-256-GCM` (`AAD = PageID || DBSalt || envelopePrefix`) with `[Tag:16B][Nonce:12B]` written at `[UsableSize .. UsableSize+28]` and remaining bytes `[UsableSize+28 .. 8192)` zeroed. On read, AEAD authentication/decryption runs **before** `CRC32C` verification.
   - **AES-256-GCM 96-bit random nonce write budget:** Each `(KDFSalt, DBSalt)` key derivation enforces the NIST SP 800-38D cap of **$2^{32}$ encrypted page writes** (~32 TiB cumulative write volume). Online `VACUUM` automatically rotates `(KDFSalt, DBSalt)` under the caller's 32-byte master key to reset the write budget.
 
 ---
 
 ## 3. Page 0 Superblock & Compatibility Flags
 
-- Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`: `Magic = "GHALA01\x00"`, `FormatMajor = 1`, `PageSize = 8192`, `ReservedBytesPerPage`, `HeaderFlags`, `ReadCompatFlags`, `WriteCompatFlags`, `DBSalt != 0`, `KDFSalt`, `KeyVerifier`, `PrefixCRC32C`) from **two 4 KiB-isolated 512-byte ping-pong mutable slots** (`512..1023` and `4096..4607`) so `<db>` Page 0 is tear-proof across 512 B and 4096 B sector power-loss crashes.
+- Page 0 separates an immutable unencrypted 256-byte creation prefix (`0..255`: `Magic = "GHALA01\x00"`, `FormatMajor = 1`, `PageSize = 8192`, `ReservedBytesPerPage`, `HeaderFlags`, `ReadCompatFlags`, `WriteCompatFlags`, `DBSalt != 0`, `KDFSalt`, `CipherSuite`, `KDFParams`, 64-byte `KeyVerifier` headroom, `ReservedImmutable`, `PrefixCRC32C`) from **two 4 KiB-isolated 512-byte ping-pong mutable slots** (`512..1023` and `4096..4607`) carrying `DynamicReadCompatFlags` and `DynamicWriteCompatFlags` (`uint64` each) alongside a 40-byte `SlotAEADTail`, so `<db>` Page 0 is tear-proof across 512 B and 4096 B sector power-loss crashes and supports online `v1.x` feature activation without a `VACUUM` rewrite.
 - **Compatibility bitmasks:**
-  - Any unknown bit set in `ReadCompatFlags` refuses open (`rw` and `ro`).
-  - Any unknown bit set in `WriteCompatFlags` allows `mode=ro` while refusing `rw`.
-- **Immutable-AAD key verifier:** When encryption is enabled (`HeaderFlags` encryption bit symmetric with `ReadCompatFlags` encryption bit), `KeyVerifier` seals a fixed 16-byte verifier token under `verifierKey` whose AAD binds **only** immutable creation fields (`Page0[0:64]`), distinguishing wrong keys (`ErrInvalidKey`) from header bit-rot (`PrefixCRC32C` → `ErrCorruptSuperblock`).
+  - Any unknown bit set in `ReadCompatFlags` or `DynamicReadCompatFlags` refuses open (`rw` and `ro`) with `ErrUnsupportedFormat`.
+  - Any unknown bit set in `WriteCompatFlags` or `DynamicWriteCompatFlags` allows `mode=ro` while refusing `rw` with `ErrUnsupportedFormat`.
+  - **Catalog (`sys_schema`) rule:** Any `v1.x` feature that introduces new canonical DDL syntax or a new `SysRowKind` in `sys_schema` **must** set a `ReadCompatFlags` / `DynamicReadCompatFlags` bit (not `WriteCompatFlags`), because `v1.0` strictly parses the full `sys_schema` catalog on open. `WriteCompatFlags` / `DynamicWriteCompatFlags` are reserved for read-transparent storage or write-path extensions.
+- **Immutable-AAD key verifier:** When encryption is enabled (`HeaderFlags` encryption bit symmetric with `ReadCompatFlags` encryption bit and `CipherSuite != 0`), `KeyVerifier` seals a fixed 16-byte verifier token under `verifierKey` whose AAD binds **only** immutable creation fields (`Page0[0:72]`, including `CipherSuite` and `KDFParams`), distinguishing wrong keys (`ErrInvalidKey`) from header bit-rot (`PrefixCRC32C` → `ErrCorruptSuperblock`).
 
 ---
 
@@ -77,7 +78,7 @@ The limits below are fixed by Format v1's binary widths, page geometry, and cryp
 | Layer | Limit / Constant | Frozen Value | Governing Format v1 Rule |
 | :--- | :--- | :--- | :--- |
 | **Database size** | `MaxTotalPages` / max `<db>` size | `4,294,967,295` pages (**~32 TiB**) | `uint32` `PageID` (`0 .. 0xFFFFFFFE`; `0xFFFFFFFF` reserved for WAL control frames) |
-| **Page geometry** | `PageSize` / `UsableSize` | `8,192 B` (`7,936 .. 8,192 B` usable) | `ReservedBytesPerPage` = `0` (plaintext) or `28 .. 256` (encrypted) |
+| **Page geometry** | `PageSize` / `UsableSize` | `8,192 B` (`7,936 .. 8,192 B` usable) | `ReservedBytesPerPage` = `0` (plaintext) or `28 .. 256` (encrypted, default `40`) |
 | **Table cardinality** | Max clustered `RowKey` / sequence | `9,223,372,036,854,775,807` (`2^63 - 1`) | Signed `int64` clustered table key and sequence domain |
 | **WAL & metadata counters** | Max `LSN` / `TxID` / `WALGeneration` / `MetaSeq` | `2^64 - 2` (`< math.MaxUint64`) | `uint64` counters; `0xFFFFFFFFFFFFFFFF` reserved as invalid wraparound sentinel |
 | **Table width** | `MaxColumns` | **`2,048` columns per table** | Guarantees worst-case TOASTed inline payload (`2048 × 20 B = 40,960 B`) fits `uint16` `EndOffsets` (`<= 65,535 B`) |
@@ -95,39 +96,41 @@ All multi-byte integer fields in the storage layouts below are **little-endian**
 
 ### 7.1 Page 0 Superblock Layout (`PageID == 0`, `8,192` bytes)
 
-Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`) from two 4 KiB-isolated 512-byte ping-pong mutable slots. Unused padding regions (`128..511`, `1024..4095`, `4608..8191`) are zeroed on full page writes and ignored on read so sector tears or bit-rot in unused padding never invalidate an intact prefix and slot.
+Page 0 separates an immutable unencrypted 256-byte creation prefix (`0..255`) from two 4 KiB-isolated 512-byte ping-pong mutable slots. Unused padding regions (`256..511`, `1024..4095`, `4608..8191`) are zeroed on full page writes and ignored on read so sector tears or bit-rot in unused padding never invalidate an intact prefix and slot.
 
 | Page 0 Byte Range | Size | Purpose |
 | :--- | :---: | :--- |
-| `0 .. 127` | 128 B | **Immutable Unencrypted Prefix** (sealed once at DB creation, preserved verbatim on open) |
-| `128 .. 511` | 384 B | Unused padding (`0x00` on write, ignored on read; isolates `0..511` in 512 B sector 0) |
+| `0 .. 255` | 256 B | **Immutable Unencrypted Prefix** (sealed once at DB creation, preserved verbatim on open) |
+| `256 .. 511` | 256 B | Unused padding (`0x00` on write, ignored on read; isolates `0..511` in 512 B sector 0) |
 | `512 .. 1023` | 512 B | **Mutable Superblock Slot 0** (first 4 KiB page `[0..4095]`, 512 B sector 1; holds odd `MetaSeq`: `1, 3, 5, ...`) |
 | `1024 .. 4095` | 3072 B | Unused padding (`0x00` on write, ignored on read) |
 | `4096 .. 4607` | 512 B | **Mutable Superblock Slot 1** (second 4 KiB page `[4096..8191]`, 512 B sector 8; holds even `MetaSeq`: `2, 4, 6, ...`) |
 | `4608 .. 8191` | 3584 B | Unused padding (`0x00` on write, ignored on read) |
 
-#### A. Immutable Unencrypted Prefix (`0 .. 127`)
+#### A. Immutable Unencrypted Prefix (`0 .. 255`)
 
 | Offset | Size | Field | Spec / Validation |
 | :---: | :---: | :--- | :--- |
 | `0..7` | 8 B | `Magic` | `"GHALA01\x00"` |
 | `8..9` | 2 B | `FormatMajor` | `uint16 = 1` |
 | `10..11` | 2 B | `PageSize` | `uint16 = 8192` |
-| `12..13` | 2 B | `ReservedBytesPerPage` | `uint16`: `0` if plaintext; `28..256` if encrypted |
+| `12..13` | 2 B | `ReservedBytesPerPage` | `uint16`: `0` if plaintext; `28..256` if encrypted (default `40`) |
 | `14..15` | 2 B | `HeaderFlags` | `uint16`: bit `0` = `HeaderFlagEncrypted (1 << 0)` |
 | `16..19` | 4 B | `ReadCompatFlags` | `uint32`: bit `0` = `ReadCompatEncrypted (1 << 0)` |
 | `20..23` | 4 B | `WriteCompatFlags` | `uint32`: `0` in initial Format v1 |
 | `24..31` | 8 B | `DBSalt` | `uint64 != 0` |
 | `32..63` | 32 B | `KDFSalt` | `[32]byte` (must be all `0x00` if plaintext) |
-| `64..107` | 44 B | `KeyVerifier` | Plaintext: `[44]byte{0}`. Encrypted: `[Ciphertext:16B][Tag:16B][Nonce:12B]` sealing `"GHALA01-VERIFIER"` under `verifierKey` with `AAD = Page0[0:64]` |
-| `108..123` | 16 B | `ReservedImmutable` | `[16]byte` (`0x00` on creation; preserved verbatim on open) |
-| `124..127` | 4 B | `PrefixCRC32C` | `uint32 = CRC32C(Page0[0:124])` |
+| `64..67` | 4 B | `CipherSuite` | `uint32`: `0` = none/plaintext; `1` = `AES-256-GCM`; `2..0x7FFFFFFF` reserved for future built-in suites; `0x80000000..0xFFFFFFFF` reserved for custom AEAD suites; unknown suites return `ErrUnsupportedFormat` |
+| `68..71` | 4 B | `KDFParams` | `uint32`: `0` = HKDF-SHA256 in Format v1; non-zero rejected unless authorized by a recognized compat flag |
+| `72..135` | 64 B | `KeyVerifier` | Plaintext: `[64]byte{0}`. For `CipherSuite = 1`: `[Ciphertext:16B][Tag:16B][Nonce:12B][ZeroPad:20B]` sealing `"GHALA01-VERIFIER"` under `verifierKey` with `AAD = Page0[0:72]` |
+| `136..251` | 116 B | `ReservedImmutable` | `[116]byte`: `0x00` on creation; non-zero rejected when no unrecognized `WriteCompatFlags` bit is set; preserved verbatim on open |
+| `252..255` | 4 B | `PrefixCRC32C` | `uint32 = CRC32C(Page0[0:252])` |
 
 #### B. Mutable Superblock Slots (`Slot 0` at `512..1023`, `Slot 1` at `4096..4607`, 512 B each)
 
 | Slot Offset | Size | Field | Spec / Validation |
 | :---: | :---: | :--- | :--- |
-| `0..3` | 4 B | `SlotCRC32C` | `CRC32C(byte(slotIdx) \|\| RawPrefix[0:128] \|\| slotPlaintext[4:484])` |
+| `0..3` | 4 B | `SlotCRC32C` | `CRC32C(byte(slotIdx) \|\| RawPrefix[0:256] \|\| slotPlaintext[4:472])` |
 | `4..11` | 8 B | `MetaSeq` | `1 <= MetaSeq < math.MaxUint64`; must satisfy `int((MetaSeq - 1) % 2) == slotIdx` |
 | `12..19` | 8 B | `CheckpointLSN` | `CheckpointLSN < math.MaxUint64` (`0` at DB creation) |
 | `20..27` | 8 B | `WALGeneration` | `1 <= WALGeneration < math.MaxUint64` (`1` at DB creation) |
@@ -137,8 +140,10 @@ Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`) fr
 | `44..47` | 4 B | `FreeListHead` | `uint32` (`0` or `1 <= id < TotalPages`) |
 | `48..51` | 4 B | `FreeListTotalPages` | `uint32`: `(FreeListHead == 0) == (FreeListTotalPages == 0)` and `FreeListTotalPages < TotalPages` |
 | `52..59` | 8 B | `EncryptedPageWrites` | `uint64`: `0` when plaintext; `1 <= val <= 2^32` when encrypted |
-| `60..483` | 424 B | `ReservedMutable` | `[424]byte` (`0x00` on write; covered by `SlotCRC32C` on read) |
-| `484..511` | 28 B | `SlotAEADTail` | Plaintext: `[28]byte{0}`. Encrypted: `[Tag:16B][Nonce:12B]` sealing `slot[0:484]` under `pageKey` with `AAD = "GHALA01-SB-SLOT" \|\| byte(slotIdx) \|\| RawPrefix[0:128]` |
+| `60..67` | 8 B | `DynamicReadCompatFlags` | `uint64`: `0` in initial Format v1; any unknown bit refuses `rw` and `ro` open with `ErrUnsupportedFormat` |
+| `68..75` | 8 B | `DynamicWriteCompatFlags` | `uint64`: `0` in initial Format v1; any unknown bit allows `mode=ro` while refusing `rw` with `ErrUnsupportedFormat` |
+| `76..471` | 396 B | `ReservedMutable` | `[396]byte`: `0x00` on write; covered by `SlotCRC32C`; non-zero rejected on decode when no unrecognized `WriteCompatFlags`/`DynamicWriteCompatFlags` bit is set so a `v1.0` writer never silently wipes future metadata |
+| `472..511` | 40 B | `SlotAEADTail` | Plaintext: `[40]byte{0}`. Encrypted (`CipherSuite = 1`): `[Tag:16B][Nonce:12B][ZeroPad:12B]` sealing `slot[0:472]` under `pageKey` with `AAD = "GHALA01-SB-SLOT" \|\| byte(slotIdx) \|\| RawPrefix[0:256]` |
 
 ### 7.2 Universal 32-Byte Page Envelope (`1 <= PageID <= 0xFFFFFFFE`)
 
@@ -151,7 +156,7 @@ Page 0 separates an immutable unencrypted 128-byte creation prefix (`0..127`) fr
 | `8..15` | 8 B | `PageLSN` | `uint64` WAL LSN that produced this page image |
 | `16..31` | 16 B | `TypeHeader` | `[16]byte` kind-owned header |
 | `32..UsableSize-1` | `UsableSize-32` | `Payload` | `7,904 .. 8,160` bytes |
-| `UsableSize..8191` | `ReservedBytesPerPage` | `ReservedTail` | Plaintext: `0` B. Encrypted: `[Tag:16B][Nonce:12B]` at `[UsableSize .. UsableSize+28]`, followed by `ReservedBytesPerPage-28` zero-padded bytes |
+| `UsableSize..8191` | `ReservedBytesPerPage` | `ReservedTail` | Plaintext: `0` B. Encrypted (`CipherSuite = 1`): `[Tag:16B][Nonce:12B]` at `[UsableSize .. UsableSize+28]`, followed by `ReservedBytesPerPage - 28` zero-padded bytes (`12` zero bytes at the `40 B` default) |
 
 ### 7.3 FreeList Trunk Page Layout (`KindFreeListTrunk = 6`)
 
@@ -407,3 +412,71 @@ Each immutable segment encodes an `88`-byte header followed contiguously by `Doc
 5. **Postings (`PostingsOffset .. TotalByteLen`):** Contiguous delta-varint posting blocks. Within each block (`m = min(128, DocFreq - b*128)` entries):
    - Entry `0` `RowKey`: ZigZag `varint(RowKey)`; entry `i > 0`: `uvarint(uint64(RowKey) - uint64(prevRowKey))` (`>= 1`).
    - `activeFieldCount`: `uvarint` (`1..FieldCount`), followed by `activeFieldCount` entries in strictly ascending `fieldIdx` order: `fieldIdx` (`uvarint`), `tf` (`uvarint >= 1`), and when `TokenizerKind = words`, `tf` ascending token positions encoded as `uvarint(pos_0)` followed by `tf - 1` positive deltas `uvarint(pos_j - pos_{j-1})` (`>= 1`; omitted for `TokenizerKind = trigram`).
+
+### 7.10 Row Format v1 Binary Layout (`internal/record`)
+
+All multi-byte integer fields in Row Format v1 (`RowFormatVersion = 1`) are little-endian. Let $B = \lceil \text{ColCount} / 8 \rceil$, `endOffStart = 4 + B` (or `4 + 2*B` when `FlagHasToast != 0`), and `payloadStart = endOffStart + 2 * ColCount`.
+
+#### A. Row Envelope
+
+| Byte Range | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0` | 1 B | `FormatVersion` | `uint8 = 1` (unknown version returns `ErrUnsupportedRecordVersion`) |
+| `1` | 1 B | `Flags` | `uint8`: bit `0` = `FlagHasToast (1 << 0)`; bits `1..7` must be `0`; must be `0` if `ColCount == 0` or inside a nested `struct` |
+| `2..3` | 2 B | `ColCount` | `uint16` LE: `0 .. 2,048` (`MaxColumns`) |
+| `4 .. 4+B-1` | `B` B | `NullBitmap` | Column `i` is bit `1 << (i & 7)` in byte `i >> 3`; unused high bits in the final byte must be `0` |
+| `4+B .. 4+2*B-1` | `B` B | `ToastBitmap` | Present iff `FlagHasToast != 0`. At least one bit must be set; disjoint from `NullBitmap`; unused high bits must be `0`; valid only on TOAST-eligible columns (`text`, `blob`, `json`, `struct`) |
+| `endOffStart .. payloadStart-1` | `2 * ColCount` B | `EndOffsets` | `ColCount` × `uint16` LE monotonic payload end offsets relative to `payloadStart`; `EndOffsets[ColCount-1] == len(Payload) <= 65,535`; NULL columns have `end == start` |
+| `payloadStart .. end` | `len(Payload)` B | `Payload` | Concatenated column payloads; trailing columns (`colIdx >= ColCount`) resolve to catalog `initialDefault` on read |
+
+#### B. Inline Column Value Wire Encodings
+
+| Column Type | Encoded Byte Layout |
+| :--- | :--- |
+| `bool` | `0 B` = `false`; `1 B` (`0x00` = `false`, `0x01` = `true`) |
+| `int` | Compact signed LE (`0 B` = `0`, `1 B` = `int8`, `2 B` = `int16`, `4 B` = `int32`, `8 B` = `int64`) |
+| `float` | `8 B` IEEE-754 `float64` LE (`-0.0` canonicalized to `+0.0`; NaNs canonicalized to `0x7ff8000000000000`) |
+| `text` | Raw valid UTF-8 bytes |
+| `blob` | Raw bytes |
+| `date` | `0 B` = epoch day `0` (`1970-01-01`); `4 B` = signed `int32` LE days since `1970-01-01` |
+| `time` | `0..8 B` minimal unsigned LE nanoseconds since midnight (`0 .. 86,399,999,999,999`; `0 B` = `00:00:00`) |
+| `timestamp` | `12 B` = `[UnixSec:int64 LE (8 B)][Nanos:uint32 LE (4 B, 0..999,999,999)]` normalized to UTC |
+| `uuid` | `16 B` raw RFC 4122 bytes |
+| `enum` | `2 B` signed `int16` LE ordinal |
+| `json` | Validated binary JSONB bytes (`MaxJSONBDepth = 1024`) |
+| `struct` | Nested Row Format v1 buffer (`FlagHasToast == 0`, exact `ColCount == len(StructSchema)`, serialized length `<= 65,535 B`, `MaxStructDepth = 32`) |
+
+#### C. 20-Byte `ToastPointer` Layout
+
+| Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0..3` | 4 B | `FirstPageID` | `uint32` LE: `1 <= id <= 0xFFFFFFFE` |
+| `4..7` | 4 B | `TotalByteLen` | `uint32` LE `>= 1` |
+| `8..11` | 4 B | `ChunkCount` | `uint32` LE: `1 <= ChunkCount <= TotalByteLen`, `TotalByteLen <= ChunkCount * (PageSize - 32)` |
+| `12..15` | 4 B | `PlainCRC32C` | `uint32` LE Castagnoli `CRC32C` of the uncompressed raw value |
+| `16..19` | 4 B | `PointerCRC32C` | `uint32` LE `CRC32C(ptr[0:16])` |
+
+### 7.11 Catalog `sys_schema` Binary Row Layout (`internal/catalog`)
+
+`sys_schema` is stored in a clustered table B+Tree (`KindTableLeaf` / `KindTableInterior`) rooted at `Page0.SchemaRootPageID` with monotonic signed `int64` row keys. Payload primitives are little-endian with `str = [Len:uint32 LE][UTF-8 bytes]`, `blob = [Len:uint32 LE][bytes]`, and `bool = uint8 (0 | 1)`; decoders reject trailing bytes (`remaining != 0`).
+
+#### A. Common 4-Byte Row Header (`sysRowFormatVersion = 1`)
+
+| Offset | Size | Field | Spec & Validation |
+| :---: | :---: | :--- | :--- |
+| `0` | 1 B | `Version` | `uint8 = 1` |
+| `1` | 1 B | `Kind` | `uint8`: `1=Enum`, `2=Type`, `3=Table`, `4=Index`, `5=TextIndex`, `6=View`, `7=Sequence`, `8=TableMeta` |
+| `2..3` | 2 B | `Flags` | `uint16` LE = `0`; non-zero rejected |
+
+#### B. Kind-Specific Payloads (Starting at Byte `4`)
+
+| `Kind` | Name | Ordered Binary Fields |
+| :---: | :--- | :--- |
+| `1` | `KindEnum` | `Name (str)`, `EnumID (uint32 LE, 1..math.MaxInt32)`, `CanonicalDDL (str)` |
+| `2` | `KindType` | `Name (str)`, `CanonicalDDL (str)` |
+| `3` | `KindTable` | `Name (str)`, `CanonicalDDL (str)` |
+| `4` | `KindIndex` | `Name (str)`, `TableName (str)`, `RootPageID (uint32 LE >= 1)`, `Unique (bool)`, `IsPKBacking (bool)`, `CanonicalDDL (str)` |
+| `5` | `KindTextIndex` | `Name (str)`, `TableName (str)`, `RootPageID (uint32 LE)`, `Tokenizer (str)`, `CanonicalDDL (str)` |
+| `6` | `KindView` | `Name (str)`, `CanonicalDDL (str)` |
+| `7` | `KindSequence` | `TableName (str)`, `SequenceCol (str)`, `SequenceVal (uint64 LE <= math.MaxInt64)` |
+| `8` | `KindTableMeta` | `TableName (str)`, `RootPageID (uint32 LE >= 1)`, `ClusteredPK (bool)`, `MaxColumnID (uint32 LE)`, `ColCount (uint16 LE, 1..2048)`, followed by `ColCount` `ColumnMeta` entries: `ColumnName (str)`, `ColumnID (uint32 LE, 1..MaxColumnID)`, `HasInitialDefault (bool)`, `InitialDefaultBytes (blob; empty when HasInitialDefault == 0)`, `CheckName (str)` |
