@@ -717,7 +717,20 @@ func decodeBlockDirectory(
 	hdr segmentHeader,
 	totalBlocks uint32,
 ) ([]blockDirEntry, error) {
-	if uint64(len(buf)) < hdr.TotalByteLen || hdr.TotalByteLen < hdr.PostingsOffset {
+	if uint64(len(buf)) < hdr.TotalByteLen {
+		return nil, ErrCorruptIndex
+	}
+	return decodeBlockDirectoryPrefix(buf, hdr, totalBlocks)
+}
+
+func decodeBlockDirectoryPrefix(
+	buf []byte,
+	hdr segmentHeader,
+	totalBlocks uint32,
+) ([]blockDirEntry, error) {
+	if uint64(len(buf)) < hdr.PostingsOffset ||
+		hdr.TotalByteLen < hdr.PostingsOffset ||
+		hdr.PostingsOffset < hdr.BlockDirOffset {
 		return nil, ErrCorruptIndex
 	}
 	entrySize := uint64(blockDirFixedSize + fieldBlockBoundSize*hdr.FieldCount)
