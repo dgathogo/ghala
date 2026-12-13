@@ -157,6 +157,12 @@ linters:
             - $gostd
             - ghala.dev/internal/vfs
             - ghala.dev/internal/page
+        fts-layering:
+          list-mode: strict
+          files:
+            - "**/internal/fts/**"
+          allow:
+            - $gostd
         record-layering:
           list-mode: strict
           files:

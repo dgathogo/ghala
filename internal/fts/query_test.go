@@ -1,0 +1,322 @@
+package fts_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"ghala.dev/internal/fts"
+)
+
+func TestParseQueryStrictAndForgiving(t *testing.T) {
+	// Strict: explicit AND, OR, NOT, -term, phrases, parentheses, prefix.
+	q, err := fts.ParseQuery(`("block max" OR wand*) AND recovery -deprecated`, fts.ModeStrict, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("strict parse failed: %v", err)
+	}
+	if q.IsEmpty() {
+		t.Fatalf("expected non-empty query")
+	}
+	wantTerms := []string{"block", "max", "recovery", "wand"}
+	if !slices.Equal(q.Terms, wantTerms) {
+		t.Errorf("Terms = %v, want %v", q.Terms, wantTerms)
+	}
+	andNode, ok := q.Root.(*fts.AndNode)
+	if !ok || len(andNode.Children) != 3 {
+		t.Fatalf("Root = %#v, want 3-child AndNode", q.Root)
+	}
+	orNode, ok := andNode.Children[0].(*fts.OrNode)
+	if !ok || len(orNode.Children) != 2 {
+		t.Fatalf("child[0] = %#v, want 2-child OrNode", andNode.Children[0])
+	}
+	if ph, ok := orNode.Children[0].(*fts.PhraseNode); !ok || !slices.Equal(ph.Terms, []string{"block", "max"}) {
+		t.Errorf("or[0] = %#v, want PhraseNode([block max])", orNode.Children[0])
+	}
+	if tn, ok := orNode.Children[1].(*fts.TermNode); !ok || tn.Term != "wand" || !tn.Prefix {
+		t.Errorf("or[1] = %#v, want prefix TermNode(wand*)", orNode.Children[1])
+	}
+	if nn, ok := andNode.Children[2].(*fts.NotNode); !ok {
+		t.Errorf("child[2] = %#v, want NotNode", andNode.Children[2])
+	} else if tn, ok := nn.Child.(*fts.TermNode); !ok || tn.Term != "deprecated" {
+		t.Errorf("NotNode child = %#v, want TermNode(deprecated)", nn.Child)
+	}
+
+	// Lowercase and/or/not are ordinary terms, not operators.
+	qLow, err := fts.ParseQuery(`bread and butter`, fts.ModeStrict, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("lowercase and failed: %v", err)
+	}
+	if !slices.Equal(qLow.Terms, []string{"and", "bread", "butter"}) {
+		t.Errorf("lowercase Terms = %v", qLow.Terms)
+	}
+
+	// Strict implicit adjacency is AND.
+	qImp, err := fts.ParseQuery(`alpha beta`, fts.ModeStrict, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("strict implicit AND failed: %v", err)
+	}
+	if _, ok := qImp.Root.(*fts.AndNode); !ok {
+		t.Errorf("strict implicit root = %T, want *fts.AndNode", qImp.Root)
+	}
+
+	// Forgiving implicit adjacency is OR (disjunctive bag-of-terms), while explicit AND works.
+	qForg, err := fts.ParseQuery(`alpha beta`, fts.ModeForgiving, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("forgiving bag-of-terms failed: %v", err)
+	}
+	if _, ok := qForg.Root.(*fts.OrNode); !ok {
+		t.Errorf("forgiving implicit root = %T, want *fts.OrNode", qForg.Root)
+	}
+	qForgAnd, err := fts.ParseQuery(`alpha AND beta -gamma`, fts.ModeForgiving, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("forgiving explicit AND/- failed: %v", err)
+	}
+	if an, ok := qForgAnd.Root.(*fts.AndNode); !ok || len(an.Children) != 3 {
+		t.Errorf("forgiving explicit AND/- root = %#v, want 3-child AndNode", qForgAnd.Root)
+	}
+}
+
+func TestParseQueryStrictErrors(t *testing.T) {
+	badStrict := []string{
+		"",
+		"   ",
+		"???",
+		`"unclosed quote`,
+		`""`,
+		`"..."`,
+		"(alpha beta",
+		"alpha beta)",
+		"()",
+		"AND alpha",
+		"alpha OR",
+		"alpha AND OR beta",
+		"NOT",
+		"-",
+		"-alpha",
+		"NOT alpha",
+		"alpha OR -beta",
+		"foo *",
+	}
+	for _, q := range badStrict {
+		if _, err := fts.ParseQuery(q, fts.ModeStrict, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidQuery) {
+			t.Errorf("strict ParseQuery(%q) err = %v, want ErrInvalidQuery", q, err)
+		}
+	}
+}
+
+func TestParseQueryForgivingDegradation(t *testing.T) {
+	messy := []struct {
+		in        string
+		wantEmpty bool
+		wantTerms []string
+	}{
+		{"", true, nil},
+		{"   ?!@#$  ", true, nil},
+		{"-onlyneg", true, nil},
+		{"NOT onlyneg", true, nil},
+		{"AND OR NOT", true, nil},
+		{`"unclosed phrase`, false, []string{"phrase", "unclosed"}},
+		{`(alpha OR beta`, false, []string{"alpha", "beta"}},
+		{`alpha) AND OR (beta`, false, []string{"alpha", "beta"}},
+		{`alpha OR -beta`, false, []string{"alpha"}},
+		{`!!! hello... world???`, false, []string{"hello", "world"}},
+	}
+	for _, tc := range messy {
+		got, err := fts.ParseQuery(tc.in, fts.ModeForgiving, fts.TokenizerWords)
+		if err != nil {
+			t.Errorf("forgiving ParseQuery(%q) unexpected err = %v", tc.in, err)
+			continue
+		}
+		if got.IsEmpty() != tc.wantEmpty {
+			t.Errorf(
+				"forgiving ParseQuery(%q) IsEmpty = %v, want %v (root=%#v)",
+				tc.in,
+				got.IsEmpty(),
+				tc.wantEmpty,
+				got.Root,
+			)
+		}
+		if !slices.Equal(got.Terms, tc.wantTerms) {
+			t.Errorf("forgiving ParseQuery(%q) Terms = %v, want %v", tc.in, got.Terms, tc.wantTerms)
+		}
+	}
+
+	// Invalid UTF-8 must error even in forgiving mode.
+	if _, err := fts.ParseQuery("bad\xff", fts.ModeForgiving, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidUTF8) {
+		t.Errorf("forgiving invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
+	}
+	if _, err := fts.ParseQuery("ok", "badmode", fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidMode) {
+		t.Errorf("bad mode err = %v, want ErrInvalidMode", err)
+	}
+	if _, err := fts.ParseQuery("ok", fts.ModeForgiving, "badtok"); !errors.Is(err, fts.ErrInvalidTokenizer) {
+		t.Errorf("bad tokenizer err = %v, want ErrInvalidTokenizer", err)
+	}
+}
+
+func TestParseQueryTrigramAndColumns(t *testing.T) {
+	// Trigram query tokenization.
+	qt, err := fts.ParseQuery("hello", fts.ModeStrict, fts.TokenizerTrigram)
+	if err != nil {
+		t.Fatalf("trigram parse failed: %v", err)
+	}
+	if !slices.Equal(qt.Terms, []string{"ell", "hel", "llo"}) {
+		t.Errorf("trigram Terms = %v, want [ell hel llo]", qt.Terms)
+	}
+
+	// Short (<3 rune) term on trigram index.
+	qShortForg, err := fts.ParseQuery("go", fts.ModeForgiving, fts.TokenizerTrigram)
+	if err != nil || !qShortForg.IsEmpty() {
+		t.Errorf("forgiving short trigram = (%+v, %v), want empty nil", qShortForg, err)
+	}
+	if _, err := fts.ParseQuery("go", fts.ModeStrict, fts.TokenizerTrigram); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Errorf("strict short trigram err = %v, want ErrInvalidQuery", err)
+	}
+
+	// Optional column scoping with AllowedColumns.
+	opts := fts.ParseOptions{
+		Mode:           fts.ModeStrict,
+		Tokenizer:      fts.TokenizerWords,
+		AllowedColumns: []string{"title", "body"},
+	}
+	qc, err := fts.ParseQueryWithOptions(`title:ghala AND body:"fast fts"`, opts)
+	if err != nil {
+		t.Fatalf("ParseQueryWithOptions column scope failed: %v", err)
+	}
+	an := qc.Root.(*fts.AndNode)
+	if tn, ok := an.Children[0].(*fts.TermNode); !ok || tn.Column != "title" || tn.Term != "ghala" {
+		t.Errorf("child[0] = %#v", an.Children[0])
+	}
+	if ph, ok := an.Children[1].(*fts.PhraseNode); !ok || ph.Column != "body" ||
+		!slices.Equal(ph.Terms, []string{"fast", "fts"}) {
+		t.Errorf("child[1] = %#v", an.Children[1])
+	}
+
+	// Unknown column in strict errors, in forgiving degrades to tokens.
+	if _, err := fts.ParseQueryWithOptions(`unknown:val`, opts); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Errorf("strict unknown col err = %v, want ErrInvalidQuery", err)
+	}
+	optsForg := opts
+	optsForg.Mode = fts.ModeForgiving
+	qf, err := fts.ParseQueryWithOptions(`unknown:val`, optsForg)
+	if err != nil || !slices.Equal(qf.Terms, []string{"unknown", "val"}) {
+		t.Errorf("forgiving unknown col = (%+v, %v)", qf, err)
+	}
+
+	// Column-scoped parenthesized group and multi-token/hyphenated prefix + escaped quote phrase.
+	qGroup, err := fts.ParseQueryWithOptions(`title:(alpha OR "beta \"gamma\"" -delta) AND foo-bar*`, opts)
+	if err != nil {
+		t.Fatalf("column group failed: %v", err)
+	}
+	if !slices.Equal(qGroup.Terms, []string{"alpha", "bar", "beta", "foo", "gamma"}) {
+		t.Errorf("qGroup Terms = %v", qGroup.Terms)
+	}
+	qGroupOr := qGroup.Root.(*fts.AndNode).Children[0].(*fts.OrNode)
+	if tn, ok := qGroupOr.Children[0].(*fts.TermNode); !ok || tn.Column != "title" {
+		t.Errorf("group term col = %#v", qGroupOr.Children[0])
+	}
+
+	// Trigram phrase parsing (valid and <3 rune).
+	qTriPh, err := fts.ParseQuery(`"hi world"`, fts.ModeStrict, fts.TokenizerTrigram)
+	if err != nil || !slices.Contains(qTriPh.Terms, "wor") {
+		t.Errorf("trigram phrase = (%+v, %v)", qTriPh, err)
+	}
+	if _, err := fts.ParseQuery(`"hi"`, fts.ModeStrict, fts.TokenizerTrigram); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Errorf("strict short trigram phrase err = %v", err)
+	}
+	if q, err := fts.ParseQuery(`"hi"`, fts.ModeForgiving, fts.TokenizerTrigram); err != nil || !q.IsEmpty() {
+		t.Errorf("forgiving short trigram phrase = (%+v, %v)", q, err)
+	}
+
+	// Deep nesting cap in strict vs forgiving.
+	deep := strings.Repeat("(", 70) + "hello" + strings.Repeat(")", 70)
+	if _, err := fts.ParseQuery(deep, fts.ModeStrict, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Errorf("deep strict nesting err = %v, want ErrInvalidQuery", err)
+	}
+	if _, err := fts.ParseQuery(deep, fts.ModeForgiving, fts.TokenizerWords); err != nil {
+		t.Errorf("deep forgiving nesting err = %v", err)
+	}
+
+	// Nested OrNode sanitization inside AndNode in ModeForgiving.
+	qNestedOr, err := fts.ParseQuery(`alpha AND (beta OR -gamma)`, fts.ModeForgiving, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("nested OrNode forgiving failed: %v", err)
+	}
+	anNested, ok := qNestedOr.Root.(*fts.AndNode)
+	if !ok || len(anNested.Children) != 2 {
+		t.Fatalf("nested OrNode root = %#v, want 2-child AndNode", qNestedOr.Root)
+	}
+	if tn, ok := anNested.Children[1].(*fts.TermNode); !ok || tn.Term != "beta" {
+		t.Errorf("sanitized inner OrNode = %#v, want TermNode(beta)", anNested.Children[1])
+	}
+
+	qAllNegOr, err := fts.ParseQuery(`alpha AND (-beta OR -gamma)`, fts.ModeForgiving, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("all-neg inner OrNode forgiving failed: %v", err)
+	}
+	if tn, ok := qAllNegOr.Root.(*fts.TermNode); !ok || tn.Term != "alpha" {
+		t.Errorf("all-neg inner OrNode root = %#v, want TermNode(alpha)", qAllNegOr.Root)
+	}
+
+	// Column scope must not leak across an empty/punctuation phrase in ModeForgiving.
+	qLeak, err := fts.ParseQueryWithOptions(`title:"???" foo`, optsForg)
+	if err != nil {
+		t.Fatalf("title:\"???\" foo failed: %v", err)
+	}
+	if tn, ok := qLeak.Root.(*fts.TermNode); !ok || tn.Term != "foo" || tn.Column != "" {
+		t.Errorf("column scope leaked: got %#v, want TermNode{Column:\"\", Term:\"foo\"}", qLeak.Root)
+	}
+
+	// Leading negation followed implicitly by positive term in ModeForgiving must AND, not OR.
+	qLeadNeg, err := fts.ParseQuery(`-alpha beta`, fts.ModeForgiving, fts.TokenizerWords)
+	if err != nil {
+		t.Fatalf("-alpha beta forgiving failed: %v", err)
+	}
+	anLead, ok := qLeadNeg.Root.(*fts.AndNode)
+	if !ok || len(anLead.Children) != 2 {
+		t.Fatalf("-alpha beta root = %#v, want 2-child AndNode", qLeadNeg.Root)
+	}
+	if _, ok := anLead.Children[0].(*fts.NotNode); !ok {
+		t.Errorf("-alpha beta child[0] = %#v, want *fts.NotNode", anLead.Children[0])
+	}
+
+	// Column-scoped negation title:-foo and title:-"foo bar".
+	qColNeg, err := fts.ParseQueryWithOptions(`beta AND title:-foo AND title:-"bar baz"`, opts)
+	if err != nil {
+		t.Fatalf("title:-foo failed: %v", err)
+	}
+	anColNeg := qColNeg.Root.(*fts.AndNode)
+	if nn, ok := anColNeg.Children[1].(*fts.NotNode); !ok {
+		t.Errorf("child[1] = %#v, want NotNode", anColNeg.Children[1])
+	} else if tn, ok := nn.Child.(*fts.TermNode); !ok || tn.Column != "title" || tn.Term != "foo" {
+		t.Errorf("title:-foo inner = %#v", nn.Child)
+	}
+	if nn, ok := anColNeg.Children[2].(*fts.NotNode); !ok {
+		t.Errorf("child[2] = %#v, want NotNode", anColNeg.Children[2])
+	} else if ph, ok := nn.Child.(*fts.PhraseNode); !ok || ph.Column != "title" || !slices.Equal(ph.Terms, []string{"bar", "baz"}) {
+		t.Errorf("title:-\"bar baz\" inner = %#v", nn.Child)
+	}
+
+	// Unary '-' before empty/punctuation tokens must not steal the following term in ModeForgiving.
+	for _, q := range []string{`-"???" foo`, `-??? foo`, `title:-"???" foo`} {
+		got, err := fts.ParseQueryWithOptions(q, optsForg)
+		if err != nil {
+			t.Fatalf("ParseQueryWithOptions(%q): %v", q, err)
+		}
+		if tn, ok := got.Root.(*fts.TermNode); !ok || tn.Column != "" || tn.Term != "foo" {
+			t.Errorf("ParseQueryWithOptions(%q) = %#v, want TermNode{Column:\"\", Term:\"foo\"}", q, got.Root)
+		}
+	}
+
+	// Trailing clauses after stray ')' must preserve negation with AND.
+	for _, q := range []string{`-alpha) beta`, `alpha) -beta`} {
+		got, err := fts.ParseQuery(q, fts.ModeForgiving, fts.TokenizerWords)
+		if err != nil {
+			t.Fatalf("ParseQuery(%q): %v", q, err)
+		}
+		an, ok := got.Root.(*fts.AndNode)
+		if !ok || len(an.Children) != 2 {
+			t.Errorf("ParseQuery(%q) = %#v, want 2-child AndNode", q, got.Root)
+		}
+	}
+}
