@@ -16,15 +16,22 @@ func TestNewSuperblockDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("plaintext non-zero reserve err = %v, want ErrInvalidReserve", err)
 	}
 
-	// Encrypted with reservedBytes=0 must default to MinEncryptedReserve (28).
+	// Encrypted with reservedBytes=0 must default to DefaultEncryptedReserve (40).
 	sb, c, err := NewSuperblock(testKey(0x10), 0)
 	if err != nil {
 		t.Fatalf("NewSuperblock encrypted default: %v", err)
 	}
-	if !sb.Encrypted() || sb.ReservedBytesPerPage != MinEncryptedReserve ||
-		sb.UsableSize() != PageSize-MinEncryptedReserve {
-		t.Fatalf("unexpected encrypted superblock defaults: encrypted=%v reserve=%d usable=%d",
-			sb.Encrypted(), sb.ReservedBytesPerPage, sb.UsableSize())
+	if !sb.Encrypted() || sb.ReservedBytesPerPage != DefaultEncryptedReserve ||
+		sb.UsableSize() != PageSize-DefaultEncryptedReserve ||
+		sb.CipherSuite != CipherSuiteAES256GCM || sb.KDFParams != 0 {
+		t.Fatalf(
+			"unexpected encrypted superblock defaults: encrypted=%v reserve=%d usable=%d suite=%d kdf=%d",
+			sb.Encrypted(), sb.ReservedBytesPerPage, sb.UsableSize(), sb.CipherSuite, sb.KDFParams,
+		)
+	}
+	if DefaultEncryptedReserve != 40 || SuperblockPrefixLen != 256 {
+		t.Fatalf("unexpected frozen constants: DefaultEncryptedReserve=%d SuperblockPrefixLen=%d",
+			DefaultEncryptedReserve, SuperblockPrefixLen)
 	}
 	if c == nil || sb.DBSalt == 0 {
 		t.Fatalf("expected non-nil cipher and non-zero DBSalt")
@@ -44,8 +51,8 @@ func TestSuperblockEncodeDecodeAndPingPong(t *testing.T) {
 		reserve uint16
 	}{
 		{"plaintext", nil, 0},
-		{"enc_28", testKey(0x01), 0},
-		{"enc_64", testKey(0x02), 64},
+		{"enc_default_40", testKey(0x01), 0},
+		{"enc_28", testKey(0x02), 28},
 		{"enc_256", testKey(0x03), 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,10 +60,6 @@ func TestSuperblockEncodeDecodeAndPingPong(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewSuperblock: %v", err)
 			}
-			// Preserve non-zero ReservedImmutable verbatim across RawPrefix.
-			sb.RawPrefix[108] = 0xAB
-			binary.LittleEndian.PutUint32(sb.RawPrefix[124:128], crc32.Checksum(sb.RawPrefix[:124], castagnoliTable))
-
 			var page0 Buffer
 			for i := range page0 {
 				page0[i] = 0xDD
@@ -72,8 +75,8 @@ func TestSuperblockEncodeDecodeAndPingPong(t *testing.T) {
 				t.Fatalf("plaintext EncryptedPageWrites = %d, want 0", sb.Meta.EncryptedPageWrites)
 			}
 
-			// Corrupt unused padding regions; DecodeSuperblock must ignore them.
-			page0[200] = 0xFF
+			// Corrupt unused padding regions (256..511, 1024..4095, 4608..8191); DecodeSuperblock must ignore them.
+			page0[300] = 0xFF
 			page0[2048] = 0xEE
 			page0[5000] = 0x77
 
@@ -81,11 +84,9 @@ func TestSuperblockEncodeDecodeAndPingPong(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeSuperblock: %v", err)
 			}
-			if decoded.RawPrefix[108] != 0xAB {
-				t.Fatalf("RawPrefix ReservedImmutable not preserved: %x", decoded.RawPrefix[108])
-			}
-			if decoded.ActiveSlot != 0 || decoded.Meta != sb.Meta {
-				t.Fatalf("decoded mismatch: slot=%d meta=%+v want=%+v", decoded.ActiveSlot, decoded.Meta, sb.Meta)
+			if decoded.CipherSuite != sb.CipherSuite || decoded.ActiveSlot != 0 || decoded.Meta != sb.Meta {
+				t.Fatalf("decoded mismatch: suite=%d slot=%d meta=%+v want=%+v",
+					decoded.CipherSuite, decoded.ActiveSlot, decoded.Meta, sb.Meta)
 			}
 
 			// Write Slot 1 via EncodeSlot without mutating decoded.
@@ -149,7 +150,7 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 	// 1. Bad Magic + bad PrefixCRC32C -> ErrInvalidMagic (Magic checked first!).
 	badMagic := validEnc
 	badMagic[0] = 'X'
-	badMagic[124] ^= 0xFF
+	badMagic[252] ^= 0xFF
 	if _, _, err := DecodeSuperblock(&badMagic, key, false); !errors.Is(err, ErrInvalidMagic) {
 		t.Fatalf("bad magic err = %v, want ErrInvalidMagic", err)
 	}
@@ -170,29 +171,63 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 		t.Fatalf("EncodeFull plain: %v", err)
 	}
 
-	// 3. Valid PrefixCRC32C + WriteCompatFlags -> ErrUnsupportedFormat on rw, OK on ro.
+	// 3. Valid PrefixCRC32C + WriteCompatFlags -> ErrUnsupportedFormat on rw, OK on ro (ReservedImmutable preserved).
 	writeCompat := validPlain
 	binary.LittleEndian.PutUint32(writeCompat[20:24], 1)
-	binary.LittleEndian.PutUint32(writeCompat[124:128], crc32.Checksum(writeCompat[:124], castagnoliTable))
+	writeCompat[136] = 0xAB
+	binary.LittleEndian.PutUint32(writeCompat[252:256], crc32.Checksum(writeCompat[:252], castagnoliTable))
 	if _, _, err := DecodeSuperblock(&writeCompat, nil, false); !errors.Is(err, ErrUnsupportedFormat) {
 		t.Fatalf("WriteCompatFlags rw err = %v, want ErrUnsupportedFormat", err)
 	}
-	if _, _, err := DecodeSuperblock(&writeCompat, nil, true); err != nil {
+	roWriteCompat, _, err := DecodeSuperblock(&writeCompat, nil, true)
+	if err != nil {
 		t.Fatalf("WriteCompatFlags ro err = %v, want nil", err)
 	}
+	if roWriteCompat.RawPrefix[136] != 0xAB {
+		t.Fatalf("ReservedImmutable not preserved verbatim on ro WriteCompat: %x", roWriteCompat.RawPrefix[136])
+	}
 
-	// Unknown ReadCompatFlags -> ErrUnsupportedFormat on both rw and ro.
+	// Unknown ReadCompatFlags, CipherSuite, KDFParams -> ErrUnsupportedFormat.
 	readCompat := validEnc
 	binary.LittleEndian.PutUint32(readCompat[16:20], 1<<3)
-	binary.LittleEndian.PutUint32(readCompat[124:128], crc32.Checksum(readCompat[:124], castagnoliTable))
+	binary.LittleEndian.PutUint32(readCompat[252:256], crc32.Checksum(readCompat[:252], castagnoliTable))
 	if _, _, err := DecodeSuperblock(&readCompat, key, true); !errors.Is(err, ErrUnsupportedFormat) {
 		t.Fatalf("ReadCompatFlags ro err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	badSuite := validEnc
+	binary.LittleEndian.PutUint32(badSuite[64:68], 2)
+	binary.LittleEndian.PutUint32(badSuite[252:256], crc32.Checksum(badSuite[:252], castagnoliTable))
+	if _, _, err := DecodeSuperblock(&badSuite, key, true); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("unknown CipherSuite err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	badKDF := validEnc
+	binary.LittleEndian.PutUint32(badKDF[68:72], 1)
+	binary.LittleEndian.PutUint32(badKDF[252:256], crc32.Checksum(badKDF[:252], castagnoliTable))
+	if _, _, err := DecodeSuperblock(&badKDF, key, true); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("unknown KDFParams err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	// Non-zero ReservedImmutable without WriteCompatFlags or non-zero KeyVerifier zero-pad -> ErrCorruptSuperblock.
+	badResImm := validPlain
+	badResImm[136] = 1
+	binary.LittleEndian.PutUint32(badResImm[252:256], crc32.Checksum(badResImm[:252], castagnoliTable))
+	if _, _, err := DecodeSuperblock(&badResImm, nil, false); !errors.Is(err, ErrCorruptSuperblock) {
+		t.Fatalf("non-zero ReservedImmutable err = %v, want ErrCorruptSuperblock", err)
+	}
+
+	badVerifierPad := validEnc
+	badVerifierPad[116] = 1
+	binary.LittleEndian.PutUint32(badVerifierPad[252:256], crc32.Checksum(badVerifierPad[:252], castagnoliTable))
+	if _, _, err := DecodeSuperblock(&badVerifierPad, key, false); !errors.Is(err, ErrCorruptSuperblock) {
+		t.Fatalf("non-zero KeyVerifier pad err = %v, want ErrCorruptSuperblock", err)
 	}
 
 	// 4. Symmetry / DBSalt==0 / reserve mismatch -> ErrCorruptSuperblock.
 	asym := validEnc
 	binary.LittleEndian.PutUint32(asym[16:20], 0)
-	binary.LittleEndian.PutUint32(asym[124:128], crc32.Checksum(asym[:124], castagnoliTable))
+	binary.LittleEndian.PutUint32(asym[252:256], crc32.Checksum(asym[:252], castagnoliTable))
 	if _, _, err := DecodeSuperblock(&asym, key, false); !errors.Is(err, ErrCorruptSuperblock) {
 		t.Fatalf("asym flags err = %v, want ErrCorruptSuperblock", err)
 	}
@@ -208,13 +243,13 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 		t.Fatalf("key on plaintext err = %v, want ErrInvalidKey", err)
 	}
 
-	// 6. Slot parity & math.MaxUint64 rejection.
+	// 6. Slot parity, math.MaxUint64, ReservedMutable, SlotAEADTail zero-pad, Dynamic*CompatFlags.
 	badParity := validPlain
 	binary.LittleEndian.PutUint64(badParity[SuperblockSlot0Off+4:SuperblockSlot0Off+12], 2)
-	var crcIn [1 + SuperblockPrefixLen + 480]byte
+	var crcIn [1 + SuperblockPrefixLen + 468]byte
 	crcIn[0] = 0
 	copy(crcIn[1:], badParity[:SuperblockPrefixLen])
-	copy(crcIn[1+SuperblockPrefixLen:], badParity[SuperblockSlot0Off+4:SuperblockSlot0Off+484])
+	copy(crcIn[1+SuperblockPrefixLen:], badParity[SuperblockSlot0Off+4:SuperblockSlot0Off+472])
 	binary.LittleEndian.PutUint32(
 		badParity[SuperblockSlot0Off:SuperblockSlot0Off+4],
 		crc32.Checksum(crcIn[:], castagnoliTable),
@@ -226,7 +261,7 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 	maxSeq := validPlain
 	binary.LittleEndian.PutUint64(maxSeq[SuperblockSlot0Off+4:SuperblockSlot0Off+12], math.MaxUint64)
 	copy(crcIn[1:], maxSeq[:SuperblockPrefixLen])
-	copy(crcIn[1+SuperblockPrefixLen:], maxSeq[SuperblockSlot0Off+4:SuperblockSlot0Off+484])
+	copy(crcIn[1+SuperblockPrefixLen:], maxSeq[SuperblockSlot0Off+4:SuperblockSlot0Off+472])
 	binary.LittleEndian.PutUint32(
 		maxSeq[SuperblockSlot0Off:SuperblockSlot0Off+4],
 		crc32.Checksum(crcIn[:], castagnoliTable),
@@ -235,12 +270,80 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 		t.Fatalf("MaxUint64 MetaSeq err = %v, want ErrCorruptSuperblock", err)
 	}
 
+	// Non-zero ReservedMutable without compat bit -> ErrCorruptSuperblock.
+	badResMut := validPlain
+	badResMut[SuperblockSlot0Off+76] = 0x55
+	copy(crcIn[1:], badResMut[:SuperblockPrefixLen])
+	copy(crcIn[1+SuperblockPrefixLen:], badResMut[SuperblockSlot0Off+4:SuperblockSlot0Off+472])
+	binary.LittleEndian.PutUint32(
+		badResMut[SuperblockSlot0Off:SuperblockSlot0Off+4],
+		crc32.Checksum(crcIn[:], castagnoliTable),
+	)
+	if _, _, err := DecodeSuperblock(&badResMut, nil, false); !errors.Is(err, ErrCorruptSuperblock) {
+		t.Fatalf("non-zero ReservedMutable err = %v, want ErrCorruptSuperblock", err)
+	}
+
 	// Non-zero KDFSalt or KeyVerifier on plaintext -> ErrCorruptSuperblock.
 	badSalt := validPlain
 	badSalt[32] = 1
-	binary.LittleEndian.PutUint32(badSalt[124:128], crc32.Checksum(badSalt[:124], castagnoliTable))
+	binary.LittleEndian.PutUint32(badSalt[252:256], crc32.Checksum(badSalt[:252], castagnoliTable))
 	if _, _, err := DecodeSuperblock(&badSalt, nil, false); !errors.Is(err, ErrCorruptSuperblock) {
 		t.Fatalf("plaintext KDFSalt err = %v, want ErrCorruptSuperblock", err)
+	}
+
+	// Non-zero SlotAEADTail zero-pad (plaintext 472..511 or encrypted 500..511) -> ErrCorruptSuperblock.
+	badPlainTail := validPlain
+	badPlainTail[SuperblockSlot0Off+472] = 1
+	if _, _, err := DecodeSuperblock(&badPlainTail, nil, false); !errors.Is(err, ErrCorruptSuperblock) {
+		t.Fatalf("plaintext SlotAEADTail non-zero err = %v, want ErrCorruptSuperblock", err)
+	}
+	badEncTail := validEnc
+	badEncTail[SuperblockSlot0Off+500] = 1
+	if _, _, err := DecodeSuperblock(&badEncTail, key, false); !errors.Is(err, ErrCorruptSuperblock) {
+		t.Fatalf("encrypted SlotAEADTail zero-pad non-zero err = %v, want ErrCorruptSuperblock", err)
+	}
+
+	// Slot 1 has DynamicReadCompatFlags != 0 (+ ReservedMutable metadata) while Slot 0 is older (MetaSeq=1, Dynamic*=0):
+	// MUST refuse opening rather than silently falling back to Slot 0!
+	dynReadBuf := validPlain
+	binary.LittleEndian.PutUint64(dynReadBuf[SuperblockSlot1Off+4:SuperblockSlot1Off+12], 2)
+	binary.LittleEndian.PutUint64(dynReadBuf[SuperblockSlot1Off+20:SuperblockSlot1Off+28], 1)
+	binary.LittleEndian.PutUint32(dynReadBuf[SuperblockSlot1Off+28:SuperblockSlot1Off+32], 1)
+	binary.LittleEndian.PutUint64(dynReadBuf[SuperblockSlot1Off+60:SuperblockSlot1Off+68], 1)
+	dynReadBuf[SuperblockSlot1Off+76] = 0x77 // ReservedMutable allowed when DynamicReadCompatFlags != 0
+	var crcIn1 [1 + SuperblockPrefixLen + 468]byte
+	crcIn1[0] = 1
+	copy(crcIn1[1:], dynReadBuf[:SuperblockPrefixLen])
+	copy(crcIn1[1+SuperblockPrefixLen:], dynReadBuf[SuperblockSlot1Off+4:SuperblockSlot1Off+472])
+	binary.LittleEndian.PutUint32(
+		dynReadBuf[SuperblockSlot1Off:SuperblockSlot1Off+4],
+		crc32.Checksum(crcIn1[:], castagnoliTable),
+	)
+	if _, _, err := DecodeSuperblock(&dynReadBuf, nil, true); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("DynamicReadCompatFlags ro err = %v, want ErrUnsupportedFormat (must not fall back to Slot 0)", err)
+	}
+	if _, _, err := DecodeSuperblock(&dynReadBuf, nil, false); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("DynamicReadCompatFlags rw err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	// Slot 1 has DynamicWriteCompatFlags != 0 -> ro allowed, rw refused with ErrUnsupportedFormat.
+	dynWriteBuf := validPlain
+	binary.LittleEndian.PutUint64(dynWriteBuf[SuperblockSlot1Off+4:SuperblockSlot1Off+12], 2)
+	binary.LittleEndian.PutUint64(dynWriteBuf[SuperblockSlot1Off+20:SuperblockSlot1Off+28], 1)
+	binary.LittleEndian.PutUint32(dynWriteBuf[SuperblockSlot1Off+28:SuperblockSlot1Off+32], 1)
+	binary.LittleEndian.PutUint64(dynWriteBuf[SuperblockSlot1Off+68:SuperblockSlot1Off+76], 1<<4)
+	dynWriteBuf[SuperblockSlot1Off+76] = 0x99 // ReservedMutable allowed when DynamicWriteCompatFlags != 0
+	copy(crcIn1[1:], dynWriteBuf[:SuperblockPrefixLen])
+	copy(crcIn1[1+SuperblockPrefixLen:], dynWriteBuf[SuperblockSlot1Off+4:SuperblockSlot1Off+472])
+	binary.LittleEndian.PutUint32(
+		dynWriteBuf[SuperblockSlot1Off:SuperblockSlot1Off+4],
+		crc32.Checksum(crcIn1[:], castagnoliTable),
+	)
+	if _, _, err := DecodeSuperblock(&dynWriteBuf, nil, false); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("DynamicWriteCompatFlags rw err = %v, want ErrUnsupportedFormat", err)
+	}
+	if decDW, _, err := DecodeSuperblock(&dynWriteBuf, nil, true); err != nil || decDW.Meta.MetaSeq != 2 {
+		t.Fatalf("DynamicWriteCompatFlags ro = (%+v, %v), want MetaSeq=2, err=nil", decDW, err)
 	}
 
 	// Slot 0 corrupt, Slot 1 valid -> Slot 1 wins; both corrupt -> ErrCorruptSuperblock.
@@ -317,6 +420,29 @@ func TestWALPage0OddEvenAndKeyBudgetGuards(t *testing.T) {
 			if decoded.MetaSeq != 1 || decoded.SchemaRootPageID != 4 || decoded.FreeListTotalPages != 3 {
 				t.Fatalf("DecodeWALPage0 mismatch: %+v", decoded)
 			}
+		}
+
+		// DecodeWALPage0 enforces DynamicReadCompatFlags and preserves DynamicWriteCompatFlags.
+		dynMeta := SuperblockMeta{
+			MetaSeq:                 1,
+			WALGeneration:           3,
+			TotalPages:              12,
+			DynamicWriteCompatFlags: 1 << 2,
+		}
+		var walCompat Buffer
+		if err := sb.EncodeWALPage0(&walCompat, dynMeta, c); err != nil {
+			t.Fatalf("EncodeWALPage0 DynamicWriteCompat: %v", err)
+		}
+		decDW, err := sb.DecodeWALPage0(&walCompat, c)
+		if err != nil || decDW.DynamicWriteCompatFlags != 1<<2 {
+			t.Fatalf("DecodeWALPage0 DynamicWriteCompat = (%+v, %v)", decDW, err)
+		}
+		dynMeta.DynamicReadCompatFlags = 1 << 1
+		if err := sb.EncodeWALPage0(&walCompat, dynMeta, c); err != nil {
+			t.Fatalf("EncodeWALPage0 DynamicReadCompat: %v", err)
+		}
+		if _, err := sb.DecodeWALPage0(&walCompat, c); !errors.Is(err, ErrUnsupportedFormat) {
+			t.Fatalf("DecodeWALPage0 DynamicReadCompat err = %v, want ErrUnsupportedFormat", err)
 		}
 
 		// Check (cipher != nil) == sb.Encrypted() BEFORE reserving AEAD writes.

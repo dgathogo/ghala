@@ -659,8 +659,8 @@ func TestVacuumWriteCompatFlagsROVsRW(t *testing.T) {
 		t, fs, "compat.db"+pager.VacuumBuildSuffix, tmpPath, nil, "future-ro-ok", 0,
 		func(buf *page.Buffer) {
 			binary.LittleEndian.PutUint32(buf[20:24], 1)
-			crc := crc32.Checksum(buf[:124], crc32.MakeTable(crc32.Castagnoli))
-			binary.LittleEndian.PutUint32(buf[124:128], crc)
+			crc := crc32.Checksum(buf[:252], crc32.MakeTable(crc32.Castagnoli))
+			binary.LittleEndian.PutUint32(buf[252:256], crc)
 		},
 	)
 	// rw ReplaceFromVacuumTemp rejects unknown WriteCompatFlags.

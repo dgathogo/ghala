@@ -254,6 +254,7 @@ func scanAndRecoverFrames(
 		sb:                 sb,
 		cipher:             cipher,
 		hdr:                hdr,
+		readOnly:           readOnly,
 		expectedLSN:        hdr.BaseCheckpointLSN + 1,
 		lastValidCommitLSN: hdr.BaseCheckpointLSN,
 		recoverEndOffset:   WALHeaderSize,
@@ -317,6 +318,7 @@ type walScanState struct {
 	sb                            *page.Superblock
 	cipher                        *page.Cipher
 	hdr                           page.WALHeaderSlot
+	readOnly                      bool
 	expectedLSN                   uint64
 	activeTxID                    uint64
 	txStartLSN                    uint64
@@ -331,6 +333,7 @@ type walScanState struct {
 	priorMeta                     page.SuperblockMeta
 	activeFrames                  []recFrame
 	committedTxs                  []recCommittedTx
+	fatalErr                      error
 }
 
 func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
@@ -408,13 +411,13 @@ func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
 		case page.FrameCommit:
 			endOff := off + WALFrameHeaderSize
 			if !st.validateAndApplyCommit(fh, endOff) {
-				return nil
+				return st.fatalErr
 			}
 			st.expectedLSN++
 			off = endOff
 		}
 	}
-	return nil
+	return st.fatalErr
 }
 
 func (st *walScanState) advanceActiveTx(fh page.WALFrameHeader) bool {
@@ -473,6 +476,13 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 	if lastPage0 != nil {
 		m, err := st.sb.DecodeWALPage0(lastPage0, st.cipher)
 		if err != nil {
+			if errors.Is(err, page.ErrUnsupportedFormat) {
+				st.fatalErr = err
+			}
+			return false
+		}
+		if !st.readOnly && m.DynamicWriteCompatFlags != 0 {
+			st.fatalErr = page.ErrUnsupportedFormat
 			return false
 		}
 		page0Meta = m
@@ -495,6 +505,8 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 			postTxMeta.SchemaEpoch = page0Meta.SchemaEpoch
 			postTxMeta.FreeListHead = page0Meta.FreeListHead
 			postTxMeta.FreeListTotalPages = page0Meta.FreeListTotalPages
+			postTxMeta.DynamicReadCompatFlags = page0Meta.DynamicReadCompatFlags
+			postTxMeta.DynamicWriteCompatFlags = page0Meta.DynamicWriteCompatFlags
 		}
 		postTxMeta.TotalPages = fh.DBTotalPages
 		postTxMeta.EncryptedPageWrites = max(st.priorMeta.EncryptedPageWrites, fh.Aux64)

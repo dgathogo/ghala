@@ -114,7 +114,7 @@ option is rejected at open rather than silently ignored.
 | `auto_checkpoint` | Page threshold (`0` disables) | default threshold | `ghala.WithAutoCheckpoint(pages)` |
 | `disable_auto_checkpoint` | `true`, `false` | `false` | `ghala.WithDisableAutoCheckpoint(bool)` |
 | `plan_cache_size` | Integer (`0`/`-1` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
-| `reserved_bytes` | `uint16` per-page reserve | `0` (`28` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
+| `reserved_bytes` | `uint16` per-page reserve | `0` (`40` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
 | `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
 ```go

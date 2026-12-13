@@ -3,6 +3,7 @@ package pager
 import (
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"testing"
 
 	"ghala.dev/internal/page"
@@ -124,7 +125,20 @@ func appendWALPage0Frame(
 	if err := sb.EncodeWALPage0(&p0, meta, c); err != nil {
 		t.Fatalf("EncodeWALPage0: %v", err)
 	}
-	payloadCRC = page.WALPayloadCRC32C(sb.DBSalt, walGen, &p0)
+	return appendWALRawPage0Frame(t, walFile, off, sb, walGen, lsn, txID, &p0)
+}
+
+func appendWALRawPage0Frame(
+	t *testing.T,
+	walFile vfs.File,
+	off int64,
+	sb *page.Superblock,
+	walGen uint64,
+	lsn, txID uint64,
+	p0 *page.Buffer,
+) (hdrCRC, payloadCRC uint32) {
+	t.Helper()
+	payloadCRC = page.WALPayloadCRC32C(sb.DBSalt, walGen, p0)
 	var hdr [WALFrameHeaderSize]byte
 	if err := page.EncodeWALFrameHeader(&hdr, page.WALFrameHeader{
 		Type:          page.FramePage,
@@ -546,4 +560,81 @@ func TestWALRecoveryValidationBranchesAndColdBaseRead(t *testing.T) {
 		t.Fatalf("View mixed: %v", err)
 	}
 	_ = pm.Close()
+}
+
+func TestWALRecoveryDynamicCompatFlags(t *testing.T) {
+	ctx := t.Context()
+
+	appendWALPage0Tx := func(wf vfs.File, sb *page.Superblock, dynRead, dynWrite uint64, withResMut bool) {
+		var zeros [WALHeaderSize]byte
+		_, _ = wf.WriteAt(zeros[:], 0)
+		writeWALHeaderSlot(t, wf, page.WALHeaderSlot{DBSalt: sb.DBSalt, WALGeneration: 1, BaseCheckpointLSN: 0})
+
+		var p0 page.Buffer
+		meta := page.SuperblockMeta{
+			MetaSeq:                 1,
+			WALGeneration:           1,
+			TotalPages:              2,
+			DynamicReadCompatFlags:  dynRead,
+			DynamicWriteCompatFlags: dynWrite,
+		}
+		if err := sb.EncodeWALPage0(&p0, meta, nil); err != nil {
+			t.Fatalf("EncodeWALPage0: %v", err)
+		}
+		if withResMut {
+			p0[page.SuperblockSlot0Off+76] = 0x5A
+			var crcIn [1 + page.SuperblockPrefixLen + 468]byte
+			crcIn[0] = 0
+			copy(crcIn[1:], p0[:page.SuperblockPrefixLen])
+			copy(crcIn[1+page.SuperblockPrefixLen:], p0[page.SuperblockSlot0Off+4:page.SuperblockSlot0Off+472])
+			binary.LittleEndian.PutUint32(
+				p0[page.SuperblockSlot0Off:page.SuperblockSlot0Off+4],
+				crc32.Checksum(crcIn[:], crc32.MakeTable(crc32.Castagnoli)),
+			)
+		}
+		h0, pCRC0 := appendWALRawPage0Frame(t, wf, WALHeaderSize, sb, 1, 1, 1, &p0)
+		d1 := page.TxDigestSum([]page.TxDigestEntry{{
+			WALOffset:     WALHeaderSize,
+			HeaderCRC32C:  h0,
+			PayloadCRC32C: pCRC0,
+		}})
+		appendWALControlFrame(t, wf, WALHeaderSize+WALFrameHeaderSize+page.PageSize, sb, 1, page.WALFrameHeader{
+			Type:         page.FrameCommit,
+			PageID:       page.ControlPageID,
+			LSN:          2,
+			TxID:         1,
+			DBTotalPages: 2,
+			TxDigest:     d1,
+		})
+	}
+
+	// 1. Committed WAL Page 0 with DynamicReadCompatFlags != 0 (+ ReservedMutable) -> ErrUnsupportedFormat on rw & ro.
+	fsRead, _, _ := setupRawDBWithWAL(t, 4096, nil, nil, func(wf vfs.File, sb *page.Superblock, _ *page.Cipher) {
+		appendWALPage0Tx(wf, sb, 1<<3, 0, true)
+	})
+	if _, err := Open(ctx, "rec.db", Options{FS: fsRead}); !errors.Is(err, page.ErrUnsupportedFormat) {
+		t.Fatalf("WAL DynamicReadCompat rw err = %v, want ErrUnsupportedFormat", err)
+	}
+	if _, err := Open(ctx, "rec.db", Options{FS: fsRead, ReadOnly: true}); !errors.Is(err, page.ErrUnsupportedFormat) {
+		t.Fatalf("WAL DynamicReadCompat ro err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	// 2. Committed WAL Page 0 with DynamicWriteCompatFlags != 0 -> rw ErrUnsupportedFormat, ro succeeds & preserves flag.
+	fsWrite, _, _ := setupRawDBWithWAL(t, 4096, nil, nil, func(wf vfs.File, sb *page.Superblock, _ *page.Cipher) {
+		appendWALPage0Tx(wf, sb, 0, 1<<5, true)
+	})
+	if _, err := Open(ctx, "rec.db", Options{FS: fsWrite}); !errors.Is(err, page.ErrUnsupportedFormat) {
+		t.Fatalf("WAL DynamicWriteCompat rw err = %v, want ErrUnsupportedFormat", err)
+	}
+	roP, err := Open(ctx, "rec.db", Options{FS: fsWrite, ReadOnly: true})
+	if err != nil {
+		t.Fatalf("WAL DynamicWriteCompat ro err = %v", err)
+	}
+	defer func() { _ = roP.Close() }()
+	_ = roP.View(ctx, func(rtx *ReadTx) error {
+		if rtx.Superblock().DynamicWriteCompatFlags != 1<<5 {
+			t.Fatalf("recovered DynamicWriteCompatFlags = %#x, want 0x20", rtx.Superblock().DynamicWriteCompatFlags)
+		}
+		return nil
+	})
 }

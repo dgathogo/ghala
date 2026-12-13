@@ -28,15 +28,19 @@ const (
 	ControlPageID    ID     = 0xFFFFFFFF
 	MaxTotalPages    uint32 = 0xFFFFFFFF
 
-	EnvelopeSize           = 32
-	TypeHeaderSize         = 16
-	SuperblockPrefixLen    = 128
-	SuperblockSlotSize     = 512
-	SuperblockSlot0Off     = 512
-	SuperblockSlot1Off     = 4096
-	MinEncryptedReserve    = 28
-	MaxEncryptedReserve    = 256
-	MaxEncryptedPageWrites = uint64(1) << 32
+	EnvelopeSize            = 32
+	TypeHeaderSize          = 16
+	SuperblockPrefixLen     = 256
+	SuperblockSlotSize      = 512
+	SuperblockSlot0Off      = 512
+	SuperblockSlot1Off      = 4096
+	MinEncryptedReserve     = 28
+	DefaultEncryptedReserve = 40
+	MaxEncryptedReserve     = 256
+	MaxEncryptedPageWrites  = uint64(1) << 32
+
+	CipherSuiteNone      uint32 = 0
+	CipherSuiteAES256GCM uint32 = 1
 
 	WALHeaderSize      = 8192
 	WALHeaderSlotSize  = 48
