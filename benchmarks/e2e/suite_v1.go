@@ -78,83 +78,96 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 		return err
 	}
 
-	results := make([]stats, 0, 8)
-	run := func(name string, k kind, fn func(i int) error) {
-		st, mErr := measureLoop(cfg.warmup, cfg.iters, fn)
-		st.name = name
-		st.kind = k
-		st.engine = "ghala-native"
-		st.err = mErr
-		results = append(results, st)
+	type nativeCase struct {
+		name string
+		kind kind
+		fn   func(i int) error
 	}
 
 	n := max(cfg.n, 1)
-	run("native_query_pk_point", kLookup, func(i int) error {
-		id := 1 + (i % n)
-		var nm string
-		return db.QueryRow(ctx, `from stations | filter id == $1 | select { name }`, id).Scan(&nm)
-	})
-	run("native_scan_struct", kScan, func(i int) error {
-		lo := 1 + (i % max(n-10, 1))
-		rows, qErr := db.Query(
-			ctx,
-			`from stations | filter id >= $1 | take 10 | select { id, tier, geo, name }`,
-			lo,
-		)
-		if qErr != nil {
-			return qErr
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var row nativeStationRow
-			if err := rows.ScanStruct(&row); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	})
-	run("native_read_write_tx", kLookup, func(i int) error {
-		key := 1 + (i % n)
-		return db.Update(ctx, func(tx *ghala.WriteTx) error {
-			var v int64
-			if err := tx.QueryRow(ctx, `from stations | filter id == $1 | select { votes }`, key).Scan(&v); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `from stations | filter id == $1 | update { votes = $2 }`, key, v+1)
-			return err
-		})
-	})
+	allCases := []nativeCase{
+		{
+			name: "native_query_pk_point",
+			kind: kLookup,
+			fn: func(i int) error {
+				id := 1 + (i % n)
+				var nm string
+				return db.QueryRow(ctx, `from stations | filter id == $1 | select { name }`, id).Scan(&nm)
+			},
+		},
+		{
+			name: "native_scan_struct",
+			kind: kScan,
+			fn: func(i int) error {
+				lo := 1 + (i % max(n-10, 1))
+				rows, qErr := db.Query(
+					ctx,
+					`from stations | filter id >= $1 | take 10 | select { id, tier, geo, name }`,
+					lo,
+				)
+				if qErr != nil {
+					return qErr
+				}
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					var row nativeStationRow
+					if err := rows.ScanStruct(&row); err != nil {
+						return err
+					}
+				}
+				return rows.Err()
+			},
+		},
+		{
+			name: "native_read_write_tx",
+			kind: kLookup,
+			fn: func(i int) error {
+				key := 1 + (i % n)
+				return db.Update(ctx, func(tx *ghala.WriteTx) error {
+					var v int64
+					if err := tx.QueryRow(ctx, `from stations | filter id == $1 | select { votes }`, key).Scan(&v); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `from stations | filter id == $1 | update { votes = $2 }`, key, v+1)
+					return err
+				})
+			},
+		},
+	}
 
 	// Concurrently commit writes while measuring MVCC snapshot reader latency.
 	stopWriter := make(chan struct{})
 	var writerWG sync.WaitGroup
 	var writerMu sync.Mutex
 	var writerErr error
-	writerWG.Go(func() {
-		step := 0
-		for {
-			select {
-			case <-stopWriter:
-				return
-			default:
-				step++
-				if uErr := mvccDB.Update(ctx, func(tx *ghala.WriteTx) error {
-					id := 1 + (step % n)
-					_, e := tx.Exec(ctx, `from stations | filter id == $1 | update { votes = $2 }`, id, step)
-					return e
-				}); uErr != nil {
-					if ctx.Err() == nil {
-						writerMu.Lock()
-						if writerErr == nil {
-							writerErr = uErr
-						}
-						writerMu.Unlock()
-					}
+	hasMVCC := matchesFilter("native_mvcc_reader_under_writer", kFeature.String(), cfg.filter)
+	if hasMVCC {
+		writerWG.Go(func() {
+			step := 0
+			for {
+				select {
+				case <-stopWriter:
 					return
+				default:
+					step++
+					if uErr := mvccDB.Update(ctx, func(tx *ghala.WriteTx) error {
+						id := 1 + (step % n)
+						_, e := tx.Exec(ctx, `from stations | filter id == $1 | update { votes = $2 }`, id, step)
+						return e
+					}); uErr != nil {
+						if ctx.Err() == nil {
+							writerMu.Lock()
+							if writerErr == nil {
+								writerErr = uErr
+							}
+							writerMu.Unlock()
+						}
+						return
+					}
 				}
 			}
-		}
-	})
+		})
+	}
 	stopAndWaitWriter := func() error {
 		select {
 		case <-stopWriter:
@@ -168,100 +181,154 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 	}
 	defer func() { _ = stopAndWaitWriter() }()
 
-	run("native_mvcc_reader_under_writer", kFeature, func(i int) error {
-		writerMu.Lock()
-		wErr := writerErr
-		writerMu.Unlock()
-		if wErr != nil {
-			return wErr
+	allCases = append(allCases,
+		nativeCase{
+			name: "native_mvcc_reader_under_writer",
+			kind: kFeature,
+			fn: func(i int) error {
+				writerMu.Lock()
+				wErr := writerErr
+				writerMu.Unlock()
+				if wErr != nil {
+					return wErr
+				}
+				key := 1 + (i % n)
+				return mvccDB.View(ctx, func(tx *ghala.ReadTx) error {
+					var nm string
+					return tx.QueryRow(ctx, `from stations | filter id == $1 | select { name }`, key).Scan(&nm)
+				})
+			},
+		},
+		nativeCase{
+			name: "native_pool_32mb_constrained",
+			kind: kFeature,
+			fn: func(i int) error {
+				lo := 1 + (i % max(n-20, 1))
+				rows, qErr := poolDB.Query(ctx, `from stations | filter id >= $1 | take 20 | select { id, name }`, lo)
+				if qErr != nil {
+					return qErr
+				}
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					var id int64
+					var nm string
+					if err := rows.Scan(&id, &nm); err != nil {
+						return err
+					}
+				}
+				return rows.Err()
+			},
+		},
+		nativeCase{
+			name: "native_large_tx_bounded_wal",
+			kind: kFeature,
+			fn: func(i int) error {
+				base := int64(i * 200)
+				if err := largeDB.Update(ctx, func(tx *ghala.WriteTx) error {
+					for k := range 200 {
+						if _, e := tx.Exec(
+							ctx,
+							`insert batch_log [{ id = $1, payload = $2 }] on conflict id do update { payload = excluded.payload }`,
+							base+int64(k),
+							"payload-bounded-wal-row-text",
+						); e != nil {
+							return e
+						}
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				st := largeDB.Stats()
+				if st.Pager.WALSizeBytes > 32<<20 {
+					return fmt.Errorf("WAL size exceeded bound: %d bytes", st.Pager.WALSizeBytes)
+				}
+				return nil
+			},
+		},
+		nativeCase{
+			name: "native_fts_search_and_trigram",
+			kind: kFeature,
+			fn: func(i int) error {
+				rows, qErr := db.Query(ctx, `from stations | search "jazz" | take 10 | select { id, name }`)
+				if qErr != nil {
+					return qErr
+				}
+				for rows.Next() {
+					var id int64
+					var nm string
+					if err := rows.Scan(&id, &nm); err != nil {
+						_ = rows.Close()
+						return err
+					}
+				}
+				if rErr := rows.Err(); rErr != nil {
+					_ = rows.Close()
+					return rErr
+				}
+				if rErr := rows.Close(); rErr != nil {
+					return rErr
+				}
+				rows2, tErr := db.Query(ctx, `from stations | filter name ~ "jaz" | take 10 | select { id }`)
+				if tErr != nil {
+					return tErr
+				}
+				defer func() { _ = rows2.Close() }()
+				for rows2.Next() {
+					var id int64
+					if err := rows2.Scan(&id); err != nil {
+						return err
+					}
+				}
+				return rows2.Err()
+			},
+		},
+		nativeCase{
+			name: "native_driver_overhead",
+			kind: kLookup,
+			fn: func(i int) error {
+				id := 1 + (i % n)
+				var nm string
+				return sqlDB.QueryRowContext(ctx, `from stations | filter id == $1 | select { name }`, id).Scan(&nm)
+			},
+		},
+	)
+
+	var selected []nativeCase
+	for _, nc := range allCases {
+		if matchesFilter(nc.name, nc.kind.String(), cfg.filter) {
+			selected = append(selected, nc)
 		}
-		key := 1 + (i % n)
-		return mvccDB.View(ctx, func(tx *ghala.ReadTx) error {
-			var nm string
-			return tx.QueryRow(ctx, `from stations | filter id == $1 | select { name }`, key).Scan(&nm)
-		})
-	})
+	}
+	if len(selected) == 0 {
+		return fmt.Errorf("no native cases matched -filter %q", cfg.filter)
+	}
+
+	stopCPU, err := startSuiteProfiles(cfg)
+	if err != nil {
+		return err
+	}
+	profileStopped := false
+	defer func() {
+		if !profileStopped && stopCPU != nil {
+			stopCPU()
+		}
+	}()
+
+	results := make([]stats, 0, len(selected))
+	for _, nc := range selected {
+		st, mErr := measureLoop(cfg.warmup, cfg.iters, nc.fn)
+		st.name = nc.name
+		st.kind = nc.kind
+		st.engine = "ghala-native"
+		st.err = mErr
+		results = append(results, st)
+	}
 	if wErr := stopAndWaitWriter(); wErr != nil {
 		return fmt.Errorf("mvcc writer: %w", wErr)
 	}
-
-	run("native_pool_32mb_constrained", kFeature, func(i int) error {
-		lo := 1 + (i % max(n-20, 1))
-		rows, qErr := poolDB.Query(ctx, `from stations | filter id >= $1 | take 20 | select { id, name }`, lo)
-		if qErr != nil {
-			return qErr
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id int64
-			var nm string
-			if err := rows.Scan(&id, &nm); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	})
-	run("native_large_tx_bounded_wal", kFeature, func(i int) error {
-		base := int64(i * 200)
-		if err := largeDB.Update(ctx, func(tx *ghala.WriteTx) error {
-			for k := range 200 {
-				if _, e := tx.Exec(
-					ctx,
-					`insert batch_log [{ id = $1, payload = $2 }] on conflict id do update { payload = excluded.payload }`,
-					base+int64(k),
-					"payload-bounded-wal-row-text",
-				); e != nil {
-					return e
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		st := largeDB.Stats()
-		if st.Pager.WALSizeBytes > 32<<20 {
-			return fmt.Errorf("WAL size exceeded bound: %d bytes", st.Pager.WALSizeBytes)
-		}
-		return nil
-	})
-	run("native_fts_search_and_trigram", kFeature, func(i int) error {
-		rows, qErr := db.Query(ctx, `from stations | search "jazz" | take 10 | select { id, name }`)
-		if qErr != nil {
-			return qErr
-		}
-		for rows.Next() {
-			var id int64
-			var nm string
-			if err := rows.Scan(&id, &nm); err != nil {
-				_ = rows.Close()
-				return err
-			}
-		}
-		if rErr := rows.Err(); rErr != nil {
-			_ = rows.Close()
-			return rErr
-		}
-		if rErr := rows.Close(); rErr != nil {
-			return rErr
-		}
-		rows2, tErr := db.Query(ctx, `from stations | filter name ~ "jaz" | take 10 | select { id }`)
-		if tErr != nil {
-			return tErr
-		}
-		defer func() { _ = rows2.Close() }()
-		for rows2.Next() {
-			var id int64
-			if err := rows2.Scan(&id); err != nil {
-				return err
-			}
-		}
-		return rows2.Err()
-	})
-	run("native_driver_overhead", kLookup, func(i int) error {
-		id := 1 + (i % n)
-		var nm string
-		return sqlDB.QueryRowContext(ctx, `from stations | filter id == $1 | select { name }`, id).Scan(&nm)
-	})
+	stopCPU()
+	profileStopped = true
 
 	fmt.Printf(
 		"ghala native suite: rows=%d iters=%d warmup=%d durability=%s\n",
@@ -269,6 +336,8 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 	)
 	fmt.Printf("%-34s %10s %10s %10s %10s %9s %10s\n",
 		"case", "p50", "p95", "p99", "mean", "allocs/op", "bytes/op")
+	repCases := make([]benchCase, 0, len(results))
+	byEng := map[string]map[string]stats{"ghala-native": make(map[string]stats, len(results))}
 	for _, st := range results {
 		if st.err != nil {
 			return fmt.Errorf("case %s: %w", st.name, st.err)
@@ -276,8 +345,11 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 		fmt.Printf("%-34s %10s %10s %10s %10s %9d %10d\n",
 			st.name, st.p50.Round(time.Microsecond), st.p95.Round(time.Microsecond),
 			st.p99.Round(time.Microsecond), st.mean.Round(time.Microsecond), st.allocsPerOp, st.bytesPerOp)
+		repCases = append(repCases, benchCase{name: st.name, kind: st.kind})
+		byEng["ghala-native"][st.name] = st
 	}
-	return nil
+	rep := buildReport(repCases, byEng, []string{"ghala-native"}, n, cfg.iters, cfg.warmup, 1, cfg.durability, cfg.sqliteSync)
+	return finishSuiteProfilesAndReport(cfg, nil, rep)
 }
 
 func parseGhalaDurability(s string) (ghala.DurabilityMode, error) {
@@ -346,7 +418,36 @@ func setupNativeWorkloadDB(ctx context.Context, db *ghala.DB, n int) error {
 	return err
 }
 
+func hasMatchingAnchorCase(filter string) bool {
+	specs := []struct {
+		name string
+		kind kind
+	}{
+		{"pk_point", kLookup},
+		{"index_range", kLookup},
+		{"ycsb", kLookup},
+		{"autocommit_insert", kLookup},
+		{"batch_insert_1k", kLookup},
+		{"upsert_batch", kLookup},
+		{"scan_filter_project", kScan},
+		{"group_agg", kAggregate},
+		{"hash_join", kAggregate},
+		{"jsonb_extract_filter", kFeature},
+		{"fts_bm25_top_k", kFeature},
+		{"churn_space_amp", kFeature},
+	}
+	for _, s := range specs {
+		if matchesFilter(s.name, s.kind.String(), filter) {
+			return true
+		}
+	}
+	return false
+}
+
 func runAnchorSuite(ctx context.Context, cfg suiteConfig) error {
+	if !hasMatchingAnchorCase(cfg.filter) {
+		return fmt.Errorf("no anchor cases matched -filter %q", cfg.filter)
+	}
 	dir, err := os.MkdirTemp("", "ghala-e2e-anchor-")
 	if err != nil {
 		return err
@@ -354,23 +455,34 @@ func runAnchorSuite(ctx context.Context, cfg suiteConfig) error {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	n := max(cfg.n, 100)
-	byEngine := make(map[string][]stats, len(cfg.engines))
-	dbSizeBytes := make(map[string]int64, len(cfg.engines))
+	type anchorEngineHandle struct {
+		eng     string
+		dbPath  string
+		db      *sql.DB
+		gdb     *ghala.DB
+		closeDB func()
+	}
+	handles := make([]anchorEngineHandle, 0, len(cfg.engines))
+	defer func() {
+		for _, h := range handles {
+			if h.closeDB != nil {
+				h.closeDB()
+			}
+		}
+	}()
 
 	for _, eng := range cfg.engines {
 		dbPath := filepath.Join(dir, eng+".db")
-		var (
-			db      *sql.DB
-			gdb     *ghala.DB
-			closeDB func()
-		)
+		var h anchorEngineHandle
+		h.eng = eng
+		h.dbPath = dbPath
 		if isSQLiteDialect(eng) {
 			sqDB, err := openEngine(ctx, eng, dbPath, cfg.durability, cfg.sqliteSync)
 			if err != nil {
 				return fmt.Errorf("open %s: %w", eng, err)
 			}
-			db = sqDB
-			closeDB = func() { _ = sqDB.Close() }
+			h.db = sqDB
+			h.closeDB = func() { _ = sqDB.Close() }
 		} else {
 			dur, err := parseGhalaDurability(cfg.durability)
 			if err != nil {
@@ -380,29 +492,49 @@ func runAnchorSuite(ctx context.Context, cfg suiteConfig) error {
 			if err != nil {
 				return fmt.Errorf("open %s: %w", eng, err)
 			}
-			gdb = opened
-			db = gdb.SQLDB()
-			closeDB = func() { _ = gdb.Close() }
+			h.gdb = opened
+			h.db = opened.SQLDB()
+			h.closeDB = func() { _ = opened.Close() }
 		}
-		if err := setupAnchorDB(ctx, db, eng, n); err != nil {
-			closeDB()
+		if err := setupAnchorDB(ctx, h.db, eng, n); err != nil {
+			h.closeDB()
 			return fmt.Errorf("setup %s: %w", eng, err)
 		}
-
-		res, sizeB, err := runAnchorCases(ctx, db, gdb, eng, dbPath, n, cfg.warmup, cfg.iters)
-		closeDB()
-		if err != nil {
-			return fmt.Errorf("run %s: %w", eng, err)
-		}
-		byEngine[eng] = res
-		dbSizeBytes[eng] = sizeB
+		handles = append(handles, h)
 	}
+
+	stopCPU, err := startSuiteProfiles(cfg)
+	if err != nil {
+		return err
+	}
+	profileStopped := false
+	defer func() {
+		if !profileStopped && stopCPU != nil {
+			stopCPU()
+		}
+	}()
+
+	byEngine := make(map[string][]stats, len(handles))
+	dbSizeBytes := make(map[string]int64, len(handles))
+	for _, h := range handles {
+		res, sizeB, err := runAnchorCases(ctx, h.db, h.gdb, h.eng, h.dbPath, n, cfg.warmup, cfg.iters, cfg.filter)
+		if err != nil {
+			return fmt.Errorf("run %s: %w", h.eng, err)
+		}
+		byEngine[h.eng] = res
+		dbSizeBytes[h.eng] = sizeB
+	}
+	stopCPU()
+	profileStopped = true
 
 	fmt.Printf("ghala 12-case external anchor: rows=%d iters=%d warmup=%d engines=%v\n",
 		n, cfg.iters, cfg.warmup, cfg.engines)
-	for _, eng := range cfg.engines {
+	byEngineMap := make(map[string]map[string]stats, len(handles))
+	var repCases []benchCase
+	for idx, eng := range cfg.engines {
 		fmt.Printf("\n[%s] checkpointed_bytes=%d\n", eng, dbSizeBytes[eng])
 		fmt.Printf("%-24s %10s %10s %10s %10s %9s\n", "case", "p50", "p95", "p99", "mean", "allocs/op")
+		byEngineMap[eng] = make(map[string]stats, len(byEngine[eng]))
 		for _, st := range byEngine[eng] {
 			if st.err != nil {
 				return fmt.Errorf("%s/%s: %w", eng, st.name, st.err)
@@ -410,9 +542,14 @@ func runAnchorSuite(ctx context.Context, cfg suiteConfig) error {
 			fmt.Printf("%-24s %10s %10s %10s %10s %9d\n",
 				st.name, st.p50.Round(time.Microsecond), st.p95.Round(time.Microsecond),
 				st.p99.Round(time.Microsecond), st.mean.Round(time.Microsecond), st.allocsPerOp)
+			byEngineMap[eng][st.name] = st
+			if idx == 0 {
+				repCases = append(repCases, benchCase{name: st.name, kind: st.kind})
+			}
 		}
 	}
-	return nil
+	rep := buildReport(repCases, byEngineMap, cfg.engines, n, cfg.iters, cfg.warmup, 1, cfg.durability, cfg.sqliteSync)
+	return finishSuiteProfilesAndReport(cfg, nil, rep)
 }
 
 func setupAnchorDB(ctx context.Context, db *sql.DB, engine string, n int) error {
@@ -535,10 +672,12 @@ func runAnchorCases(
 	gdb *ghala.DB,
 	engine, dbPath string,
 	n, warmup, iters int,
+	filter string,
 ) ([]stats, int64, error) {
 	sq := isSQLiteDialect(engine)
 	type anchorCase struct {
 		name string
+		kind kind
 		fn   func(i int) error
 	}
 	autoID := int64(n) + 1_000_000
@@ -547,6 +686,7 @@ func runAnchorCases(
 	cases := []anchorCase{
 		{
 			name: "pk_point",
+			kind: kLookup,
 			fn: func(i int) error {
 				q := `from items | filter id == $1 | select { title }`
 				if sq {
@@ -558,6 +698,7 @@ func runAnchorCases(
 		},
 		{
 			name: "index_range",
+			kind: kLookup,
 			fn: func(i int) error {
 				lo := i % 70
 				q := `from items | filter score >= $1 && score <= $2 | take 25 | select { id, score }`
@@ -569,6 +710,7 @@ func runAnchorCases(
 		},
 		{
 			name: "ycsb",
+			kind: kLookup,
 			fn: func(i int) error {
 				id := 1 + (i % n)
 				if i%2 == 0 {
@@ -591,6 +733,7 @@ func runAnchorCases(
 		},
 		{
 			name: "autocommit_insert",
+			kind: kLookup,
 			fn: func(i int) error {
 				autoID++
 				if sq {
@@ -607,6 +750,7 @@ func runAnchorCases(
 		},
 		{
 			name: "batch_insert_1k",
+			kind: kLookup,
 			fn: func(i int) error {
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
@@ -635,6 +779,7 @@ func runAnchorCases(
 		},
 		{
 			name: "upsert_batch",
+			kind: kLookup,
 			fn: func(i int) error {
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
@@ -664,6 +809,7 @@ func runAnchorCases(
 		},
 		{
 			name: "scan_filter_project",
+			kind: kScan,
 			fn: func(i int) error {
 				q := `from items | filter score >= 50 | select { id, title }`
 				if sq {
@@ -674,6 +820,7 @@ func runAnchorCases(
 		},
 		{
 			name: "group_agg",
+			kind: kAggregate,
 			fn: func(i int) error {
 				q := `from items | group { dept_id } (aggregate { cnt = count, tot = sum score })`
 				if sq {
@@ -684,6 +831,7 @@ func runAnchorCases(
 		},
 		{
 			name: "hash_join",
+			kind: kAggregate,
 			fn: func(i int) error {
 				q := `from items | filter score >= 80 | join depts (items.dept_id == depts.id) | ` +
 					`select { items.id, depts.name }`
@@ -695,6 +843,7 @@ func runAnchorCases(
 		},
 		{
 			name: "jsonb_extract_filter",
+			kind: kFeature,
 			fn: func(i int) error {
 				q := `from items | filter (json.get "$.kind" payload) == "alpha" | take 50 | ` +
 					`select { id, k = json.get "$.rank" payload }`
@@ -707,6 +856,7 @@ func runAnchorCases(
 		},
 		{
 			name: "fts_bm25_top_k",
+			kind: kFeature,
 			fn: func(i int) error {
 				q := `from fts_docs | search "solar" | take 10 | select { id, title }`
 				if sq {
@@ -718,6 +868,7 @@ func runAnchorCases(
 		},
 		{
 			name: "churn_space_amp",
+			kind: kFeature,
 			fn: func(i int) error {
 				// Update a live row and delete+reinsert a real seeded ID so every churn step exercises both paths.
 				updID := 1 + (i % n)
@@ -752,11 +903,18 @@ func runAnchorCases(
 
 	out := make([]stats, 0, len(cases))
 	for _, c := range cases {
+		if !matchesFilter(c.name, c.kind.String(), filter) {
+			continue
+		}
 		st, err := measureLoop(warmup, iters, c.fn)
 		st.name = c.name
+		st.kind = c.kind
 		st.engine = engine
 		st.err = err
 		out = append(out, st)
+	}
+	if len(out) == 0 {
+		return nil, 0, fmt.Errorf("no anchor cases matched -filter %q", filter)
 	}
 	if sq {
 		if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {

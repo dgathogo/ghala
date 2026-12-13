@@ -22,6 +22,44 @@ type suiteConfig struct {
 	durability  string
 	sqliteSync  string
 	churnOps    int
+	filter      string
+	out         string
+	compare     string
+	cpuprofile  string
+	membase     string
+	memprofile  string
+}
+
+func startSuiteProfiles(cfg suiteConfig) (func(), error) {
+	if err := writeHeapProfile(cfg.membase); err != nil {
+		return nil, fmt.Errorf("membase: %w", err)
+	}
+	stopCPU, err := startCPUProfile(cfg.cpuprofile)
+	if err != nil {
+		return nil, fmt.Errorf("cpuprofile: %w", err)
+	}
+	return stopCPU, nil
+}
+
+func finishSuiteProfilesAndReport(cfg suiteConfig, stopCPU func(), rep report) error {
+	if stopCPU != nil {
+		stopCPU()
+	}
+	if err := writeHeapProfile(cfg.memprofile); err != nil {
+		return fmt.Errorf("memprofile: %w", err)
+	}
+	if cfg.compare != "" {
+		if err := compareWithFile(cfg.compare, rep); err != nil {
+			return fmt.Errorf("compare: %w", err)
+		}
+	}
+	if cfg.out != "-" && cfg.out != "" {
+		if err := writeReportFile(cfg.out, rep); err != nil {
+			return fmt.Errorf("write results: %w", err)
+		}
+		fmt.Printf("\nwrote %s\n", cfg.out)
+	}
+	return nil
 }
 
 func isSQLiteDialect(engine string) bool {

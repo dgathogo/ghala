@@ -58,6 +58,7 @@ func main() {
 	compare := flag.String("compare", "", "compare results against a saved baseline JSON file")
 	with := flag.String("with", "", "second JSON file to compare against -compare without running benchmarks")
 	cpuprofile := flag.String("cpuprofile", "", "write a CPU profile of the measurement loop to this file")
+	membase := flag.String("membase", "", "write a baseline heap profile before the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "-", "results file path ('-' prints only)")
 	suite := flag.String("suite", "default", "benchmark suite: default, ycsb, churn, native, or anchor")
@@ -92,6 +93,12 @@ func main() {
 			durability:  *durability,
 			sqliteSync:  *sqliteSync,
 			churnOps:    *churnOps,
+			filter:      *filter,
+			out:         *out,
+			compare:     *compare,
+			cpuprofile:  *cpuprofile,
+			membase:     *membase,
+			memprofile:  *memprofile,
 		}
 		if rerr := runSuite(context.Background(), *suite, scfg); rerr != nil {
 			log.Fatalf("suite %s: %v", *suite, rerr)
@@ -147,6 +154,10 @@ func main() {
 		printPlans(ctx, cases, dbs, engines)
 	}
 
+	if err := writeHeapProfile(*membase); err != nil {
+		log.Fatalf("membase: %v", err)
+	}
+
 	stopCPU, err := startCPUProfile(*cpuprofile)
 	if err != nil {
 		log.Fatalf("cpuprofile: %v", err)
@@ -190,15 +201,22 @@ func main() {
 	}
 }
 
+func matchesFilter(name, kindName, substr string) bool {
+	if substr == "" {
+		return true
+	}
+	needle := strings.ToLower(substr)
+	return strings.Contains(strings.ToLower(name), needle) ||
+		strings.Contains(strings.ToLower(kindName), needle)
+}
+
 func filterCases(cases []benchCase, substr string) []benchCase {
 	if substr == "" {
 		return cases
 	}
-	needle := strings.ToLower(substr)
 	var out []benchCase
 	for _, c := range cases {
-		if strings.Contains(strings.ToLower(c.name), needle) ||
-			strings.Contains(strings.ToLower(c.kind.String()), needle) {
+		if matchesFilter(c.name, c.kind.String(), substr) {
 			out = append(out, c)
 		}
 	}

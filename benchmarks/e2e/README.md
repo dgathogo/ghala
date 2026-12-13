@@ -37,6 +37,7 @@ go run . -compare old.json -with new.json  # compare two saved JSON reports offl
 | `-compare` | `""` | compare current run against this saved baseline JSON report |
 | `-with` | `""` | second JSON report to compare against `-compare` without running benchmarks |
 | `-cpuprofile` | `""` | write a CPU profile of the measurement loop to this file |
+| `-membase` | `""` | write a baseline heap profile before the measurement loop to this file |
 | `-memprofile` | `""` | write a heap profile after the measurement loop to this file |
 | `-out` | `-` | results file path (`-` prints only) |
 
@@ -67,7 +68,7 @@ go run . -suite ycsb -n 3000 -iters 200 -out -
 go run . -suite churn -churn-ops 50000 -out -
 ```
 
-Note: `-suite` modes other than `default` (`ycsb`, `churn`, `native`, `anchor`) focus on suite-specific tables and ignore `-out`, `-compare`, `-filter`, `-verify`, `-explain`, `-cpuprofile`, `-memprofile`, and `-concurrency`.
+Note: `-suite=native` and `-suite=anchor` honor `-filter`, `-out`, `-compare`, `-cpuprofile`, `-membase`, and `-memprofile`. `-suite=ycsb` and `-suite=churn` ignore those flags, and all non-default `-suite` modes focus on suite-specific tables and ignore `-verify`, `-explain`, and `-concurrency`.
 
 ## Verification and measurement
 
