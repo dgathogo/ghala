@@ -156,7 +156,7 @@ func parentRowExists(
 		return found, err
 	}
 
-	if idx := findSingleColIndex(parentTbl, refCol.Name); idx != nil {
+	if idx := findLeadingColIndex(parentTbl, refCol.Name); idx != nil {
 		return indexContainsKey(st, idx, refCol, lookupVal)
 	}
 
@@ -453,18 +453,19 @@ func findReferencingChildRows(
 		return true, []int64{rk}, rel, nil
 	}
 
-	if idx := findSingleColIndex(childTbl, childCol.Name); idx != nil {
+	if idx := findLeadingColIndex(childTbl, childCol.Name); idx != nil {
 		return lookupIndexMatchingRows(st, idx, childCol, lookupVal, onlyCheckExists)
 	}
 
 	return scanTableMatchingCol(st, childTbl, childColIdx, childCol, lookupVal, onlyCheckExists)
 }
 
-func findSingleColIndex(tbl *catalog.TableDef, colName string) *catalog.IndexDef {
-	var fallback *catalog.IndexDef
+func findLeadingColIndex(tbl *catalog.TableDef, colName string) *catalog.IndexDef {
+	var best *catalog.IndexDef
+	bestRank := 4
 	for i := range tbl.Indexes {
 		idx := &tbl.Indexes[i]
-		if len(idx.Keys) != 1 {
+		if len(idx.Keys) == 0 {
 			continue
 		}
 		k := idx.Keys[0]
@@ -480,14 +481,30 @@ func findSingleColIndex(tbl *catalog.TableDef, colName string) *catalog.IndexDef
 		if !strings.EqualFold(keyCol, colName) {
 			continue
 		}
-		if idx.Unique {
+		var rank int
+		switch {
+		case len(idx.Keys) == 1 && idx.Unique:
 			return idx
+		case len(idx.Keys) == 1:
+			rank = 1
+		case idx.Unique:
+			rank = 2
+		default:
+			rank = 3
 		}
-		if fallback == nil {
-			fallback = idx
+		if best == nil || rank < bestRank || (rank == bestRank && len(idx.Keys) < len(best.Keys)) {
+			best = idx
+			bestRank = rank
 		}
 	}
-	return fallback
+	return best
+}
+
+func indexKeyMatchesLeading(key, target []byte, exact bool) bool {
+	if exact {
+		return bytes.Equal(key, target)
+	}
+	return bytes.HasPrefix(key, target)
 }
 
 func encodeSingleKeyBytes(col catalog.ColumnDef, val record.Value) ([]byte, error) {
@@ -507,7 +524,8 @@ func indexContainsKey(st *execState, idx *catalog.IndexDef, col catalog.ColumnDe
 		return false, err
 	}
 	idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
-	if idx.Unique {
+	exact := len(idx.Keys) == 1
+	if idx.Unique && exact {
 		_, _, found, err := idxBT.LookupUnique(st.ctx, st.sctx.RW, kBytes)
 		return found, err
 	}
@@ -520,7 +538,7 @@ func indexContainsKey(st *execState, idx *catalog.IndexDef, col catalog.ColumnDe
 	if err != nil || !ok {
 		return false, err
 	}
-	return bytes.Equal(cur.Key(), kBytes), nil
+	return indexKeyMatchesLeading(cur.Key(), kBytes, exact), nil
 }
 
 func lookupIndexMatchingRows(
@@ -539,7 +557,8 @@ func lookupIndexMatchingRows(
 		return false, nil, noop, err
 	}
 	idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
-	if idx.Unique {
+	exact := len(idx.Keys) == 1
+	if idx.Unique && exact {
 		rk, _, found, err := idxBT.LookupUnique(st.ctx, st.sctx.RW, kBytes)
 		if err != nil || !found {
 			return false, nil, noop, err
@@ -569,7 +588,7 @@ func lookupIndexMatchingRows(
 
 	ok, err := cur.Seek(st.ctx, kBytes)
 	for err == nil && ok {
-		if !bytes.Equal(cur.Key(), kBytes) {
+		if !indexKeyMatchesLeading(cur.Key(), kBytes, exact) {
 			break
 		}
 		if onlyCheckExists {
