@@ -32,6 +32,7 @@ var (
 	ErrReadOnly             = errors.New("db: database or transaction is read-only")
 	ErrClosed               = errors.New("db: database or transaction is closed")
 	ErrCorrupt              = errors.New("db: database file or page structure is corrupt")
+	ErrUnsupportedFormat    = errors.New("db: unsupported database format, WAL version, or compatibility flags")
 	ErrInvalidKey           = errors.New("db: invalid or missing encryption key")
 	ErrKeyRotationRequired  = errors.New("db: encrypted page write budget exhausted; vacuum required")
 	ErrUniqueViolation      = errors.New("db: unique constraint violation")
@@ -39,6 +40,7 @@ var (
 	ErrCheckViolation       = errors.New("db: check constraint violation")
 	ErrNotNullViolation     = errors.New("db: not-null constraint violation")
 	ErrMemoryLimitExceeded  = errors.New("db: work memory limit exceeded")
+	ErrBufferPoolExhausted  = errors.New("db: buffer pool exhausted; all frames pinned")
 	ErrWALSizeLimitExceeded = errors.New("db: WAL size limit exceeded")
 	ErrIndexKeyTooLarge     = errors.New("db: index key exceeds maximum byte length")
 	ErrValueTooLarge        = errors.New("db: value exceeds maximum byte length")
@@ -54,6 +56,7 @@ var canonicalSentinels = []error{
 	ErrReadOnly,
 	ErrClosed,
 	ErrCorrupt,
+	ErrUnsupportedFormat,
 	ErrInvalidKey,
 	ErrKeyRotationRequired,
 	ErrUniqueViolation,
@@ -61,6 +64,7 @@ var canonicalSentinels = []error{
 	ErrCheckViolation,
 	ErrNotNullViolation,
 	ErrMemoryLimitExceeded,
+	ErrBufferPoolExhausted,
 	ErrWALSizeLimitExceeded,
 	ErrIndexKeyTooLarge,
 	ErrValueTooLarge,
@@ -73,14 +77,17 @@ var canonicalSentinels = []error{
 
 var highPrioritySentinels = []error{
 	ErrCorrupt,
+	ErrUnsupportedFormat,
 	ErrClosed,
 	ErrLocked,
 	ErrInvalidKey,
 	ErrKeyRotationRequired,
 	ErrReadOnly,
 	ErrMemoryLimitExceeded,
+	ErrBufferPoolExhausted,
 	ErrWALSizeLimitExceeded,
 	ErrTxState,
+	ErrUnimplemented,
 }
 
 func isHighPrioritySentinel(err error) bool {
@@ -186,16 +193,22 @@ var errorMappingTable = []errMappingRule{
 		targets:   []error{vfs.ErrClosed, pager.ErrClosed, btree.ErrCursorClosed},
 	},
 	{
+		canonical: ErrUnsupportedFormat,
+		targets: []error{
+			page.ErrUnsupportedFormat,
+			page.ErrUnsupportedWAL,
+			record.ErrUnsupportedRecordVersion,
+		},
+	},
+	{
 		canonical: ErrCorrupt,
 		targets: []error{
 			page.ErrInvalidMagic,
-			page.ErrUnsupportedFormat,
 			page.ErrCorruptSuperblock,
 			page.ErrCorruptPage,
 			page.ErrInvalidPageID,
 			page.ErrInvalidPageKind,
 			page.ErrCorruptWAL,
-			page.ErrUnsupportedWAL,
 			page.ErrCounterExhausted,
 			pager.ErrCorruptWAL,
 			pager.ErrWALMismatch,
@@ -206,7 +219,6 @@ var errorMappingTable = []errMappingRule{
 			record.ErrCorruptRecord,
 			record.ErrCorruptToast,
 			record.ErrCorruptKey,
-			record.ErrUnsupportedRecordVersion,
 			btree.ErrCorruptTree,
 			btree.ErrDepthExceeded,
 			catalog.ErrCorruptCatalog,
@@ -232,7 +244,11 @@ var errorMappingTable = []errMappingRule{
 	},
 	{
 		canonical: ErrMemoryLimitExceeded,
-		targets:   []error{exec.ErrMemoryLimitExceeded, pager.ErrBufferPoolExhausted},
+		targets:   []error{exec.ErrMemoryLimitExceeded},
+	},
+	{
+		canonical: ErrBufferPoolExhausted,
+		targets:   []error{pager.ErrBufferPoolExhausted},
 	},
 	{
 		canonical: ErrWALSizeLimitExceeded,
@@ -279,6 +295,14 @@ var errorMappingTable = []errMappingRule{
 		},
 	},
 	{
+		canonical: ErrUnimplemented,
+		targets: []error{
+			prql.ErrUnimplemented,
+			stmt.ErrUnimplemented,
+			exec.ErrUnimplemented,
+		},
+	},
+	{
 		canonical: ErrInvalidArgument,
 		targets: []error{
 			vfs.ErrInvalidOptions,
@@ -314,7 +338,6 @@ var errorMappingTable = []errMappingRule{
 			exec.ErrDivisionByZero,
 			exec.ErrOverflow,
 			exec.ErrEvalDepth,
-			exec.ErrUnimplemented,
 			exec.ErrNonConstant,
 			fts.ErrInvalidUTF8,
 			fts.ErrInvalidTokenizer,
@@ -325,7 +348,6 @@ var errorMappingTable = []errMappingRule{
 			ftsindex.ErrInvalidArgument,
 			ftsindex.ErrInvalidUTF8,
 			stmt.ErrInvalidArgument,
-			stmt.ErrUnimplemented,
 			stmt.ErrConstraintViolation,
 			jsonb.ErrInvalidJSON,
 			jsonb.ErrIndexOutOfBounds,
@@ -335,7 +357,6 @@ var errorMappingTable = []errMappingRule{
 			jsonb.ErrInvalidUTF8,
 			jsonb.ErrInvalidJSONPath,
 			prql.ErrNotDDL,
-			prql.ErrUnimplemented,
 			prql.ErrEnumMemberLimit,
 			prql.ErrEnumValueOutOfRange,
 			prql.ErrUnknownField,
@@ -499,7 +520,6 @@ func tryParseSyntaxError(err error, source string) *SyntaxError {
 }
 
 var semanticSentinels = []error{
-	prql.ErrUnimplemented,
 	prql.ErrEnumMemberLimit,
 	prql.ErrEnumValueOutOfRange,
 	prql.ErrUnknownField,

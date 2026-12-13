@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"ghala.dev"
 )
@@ -95,7 +96,8 @@ Commands:
   vacuum       Compact database pages, reclaim freelist, and rotate encryption salt
   dump         Stream database schema and data as PRQL statements
   restore      Restore a database atomically from PRQL statements on stdin or file
-  import-csv   Import a CSV file into a table`)
+  import-csv   Import a CSV file into a table
+  repl         Start an interactive PRQL shell session`)
 }
 
 func dispatchSubcommand(
@@ -128,6 +130,8 @@ func dispatchSubcommand(
 		return runRestore(ctx, args, stdin, stdout, stderr)
 	case "import-csv":
 		return runImportCSV(ctx, args, stdin, stdout, stderr)
+	case "repl":
+		return runREPL(ctx, args, stdin, stdout, stderr)
 	default:
 		printUsage(stderr)
 		return fmt.Errorf("unknown command %q", sub)
@@ -264,7 +268,20 @@ func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Opt
 		if cf.autoCheckpoint < 0 || cf.autoCheckpoint > math.MaxUint32 {
 			return nil, fmt.Errorf("invalid --auto-checkpoint %d", cf.autoCheckpoint)
 		}
+		if setFlags["disable-auto-checkpoint"] {
+			if (cf.autoCheckpoint == 0 && !cf.disableAutoCheckpoint) ||
+				(cf.autoCheckpoint > 0 && cf.disableAutoCheckpoint) {
+				return nil, fmt.Errorf(
+					"conflicting --auto-checkpoint=%d and --disable-auto-checkpoint=%v",
+					cf.autoCheckpoint,
+					cf.disableAutoCheckpoint,
+				)
+			}
+		}
 		opts = append(opts, ghala.WithAutoCheckpoint(uint32(cf.autoCheckpoint)))
+		if cf.autoCheckpoint == 0 {
+			opts = append(opts, ghala.WithDisableAutoCheckpoint(true))
+		}
 	}
 	if setFlags["disable-auto-checkpoint"] {
 		opts = append(opts, ghala.WithDisableAutoCheckpoint(cf.disableAutoCheckpoint))
@@ -368,30 +385,29 @@ func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 }
 
 func prepareExplainQuery(queryText string, analyze bool) string {
-	// Advance past leading blank lines and `# ...` comments to inspect the command keyword.
-	idx := 0
-	for idx < len(queryText) {
-		switch queryText[idx] {
-		case ' ', '\t', '\r', '\n':
-			idx++
-		case '#':
-			nl := strings.IndexByte(queryText[idx:], '\n')
-			if nl < 0 {
-				idx = len(queryText)
-			} else {
-				idx += nl + 1
-			}
-		default:
-			goto inspected
+	// Advance past leading Unicode whitespace and `# ...` comments to inspect keywords safely.
+	trimmedLeft := strings.TrimLeftFunc(queryText, unicode.IsSpace)
+	consumed := len(queryText) - len(trimmedLeft)
+	for strings.HasPrefix(queryText[consumed:], "#") {
+		nl := strings.IndexByte(queryText[consumed:], '\n')
+		if nl < 0 {
+			consumed = len(queryText)
+			break
 		}
+		consumed += nl + 1
+		restTrimmed := strings.TrimLeftFunc(queryText[consumed:], unicode.IsSpace)
+		consumed = len(queryText) - len(restTrimmed)
 	}
-inspected:
-	prefix := queryText[:idx]
-	body := queryText[idx:]
+
+	prefix := queryText[:consumed]
+	body := queryText[consumed:]
 	fields := strings.Fields(body)
-	if len(fields) > 0 && strings.EqualFold(fields[0], "explain") {
-		if analyze && (len(fields) < 2 || !strings.EqualFold(fields[1], "analyze")) {
-			return prefix + "explain analyze" + body[len(fields[0]):]
+	if len(fields) > 0 && fields[0] == "explain" {
+		if analyze {
+			afterExplain := strings.TrimLeftFunc(body[len("explain"):], unicode.IsSpace)
+			if len(fields) < 2 || fields[1] != "analyze" {
+				return prefix + "explain analyze " + afterExplain
+			}
 		}
 		return queryText
 	}
@@ -503,12 +519,15 @@ func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	defer func() { _ = db.Close() }()
 
-	st := db.Stats()
-	if cf.format == "json" || cf.format == "jsonl" {
-		return writeStatsJSON(st, stdout, cf.format == "json")
+	return printStats(db.Stats(), cf.format, stdout)
+}
+
+func printStats(st ghala.Stats, format string, w io.Writer) error {
+	if format == "json" || format == "jsonl" {
+		return writeStatsJSON(st, w, format == "json")
 	}
-	_, err = fmt.Fprintf(
-		stdout,
+	_, err := fmt.Fprintf(
+		w,
 		"plan_cache_hits=%d plan_cache_misses=%d plan_cache_entries=%d\n"+
 			"pager_cache_hits=%d pager_cache_misses=%d wal_size_bytes=%d active_readers=%d free_pages=%d\n",
 		st.PlanCacheHits,
@@ -579,7 +598,11 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
-	if cf.format == "json" || cf.format == "jsonl" {
+	return printVerifyReport(rep, cf.format, stdout)
+}
+
+func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error {
+	if format == "json" || format == "jsonl" {
 		payload := struct {
 			Verified            bool   `json:"verified"`
 			TotalPages          uint32 `json:"total_pages"`
@@ -609,11 +632,11 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		if merr != nil {
 			return merr
 		}
-		_, err = fmt.Fprintln(stdout, string(b))
+		_, err := fmt.Fprintln(w, string(b))
 		return err
 	}
-	_, err = fmt.Fprintf(
-		stdout,
+	_, err := fmt.Fprintf(
+		w,
 		"verified: total_pages=%d free_pages=%d tables=%d indexes=%d text_indexes=%d\n",
 		rep.TotalPages,
 		rep.FreePages,

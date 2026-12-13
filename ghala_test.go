@@ -1628,3 +1628,58 @@ func TestDB_DumpSchemaAndOptionToDSNParity(t *testing.T) {
 	}
 	_ = noCreateSQL.Close()
 }
+
+func TestPublicAPI_SentinelsUnimplementedAndGrammarHeadroom(t *testing.T) {
+	ctx := t.Context()
+	if errors.Is(ghala.ErrUnsupportedFormat, ghala.ErrCorrupt) {
+		t.Fatal("ErrUnsupportedFormat must be distinct from ErrCorrupt")
+	}
+	if errors.Is(ghala.ErrBufferPoolExhausted, ghala.ErrMemoryLimitExceeded) {
+		t.Fatal("ErrBufferPoolExhausted must be distinct from ErrMemoryLimitExceeded")
+	}
+
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	// v1.x DDL keyword headroom: filter, rekey, attach remain valid unquoted identifiers.
+	if _, err := d.Exec(ctx, `
+		create table headroom { id = int primary_key, filter = text, rekey = int, attach = bool };
+		insert headroom [{ id = 1, filter = "ok", rekey = 2, attach = true }];
+	`); err != nil {
+		t.Fatalf("headroom identifiers DDL/DML: %v", err)
+	}
+	var fVal string
+	if err := d.QueryRow(ctx, `from headroom | select { filter }`).Scan(&fVal); err != nil || fVal != "ok" {
+		t.Fatalf("headroom select = (%q, %v), want (\"ok\", nil)", fVal, err)
+	}
+
+	// Deterministic ErrUnimplemented across parsed-but-unexecuted PRQL constructs.
+	unimplQueries := []string{
+		`from headroom | loop (take 1)`,
+		`from headroom | aggregate { n = concat_array id }`,
+		`from headroom | derive { r = tuple_reverse filter }`,
+		`from headroom | filter (all [true])`,
+		`from headroom | filter (any [true])`,
+	}
+	for _, q := range unimplQueries {
+		if _, err := d.Query(ctx, q); !errors.Is(err, ghala.ErrUnimplemented) {
+			t.Fatalf("Query(%q) err = %v, want ErrUnimplemented", q, err)
+		} else if errors.Is(err, ghala.ErrInvalidArgument) {
+			t.Fatalf("Query(%q) err %v must not match ErrInvalidArgument", q, err)
+		}
+	}
+
+	// Future alter / filtered index forms fail cleanly without partial schema mutation.
+	for _, futureDDL := range []string{
+		`alter type Foo add a = int`,
+		`alter enum Status add member = 3`,
+		`create index idx_h on headroom { rekey } filter (rekey > 0)`,
+	} {
+		if _, err := d.Exec(ctx, futureDDL); err == nil {
+			t.Fatalf("expected error for future DDL %q", futureDDL)
+		}
+	}
+}

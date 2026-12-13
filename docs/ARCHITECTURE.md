@@ -7,7 +7,7 @@
 Dependencies are unidirectional — a lower layer never imports a higher one (enforced by `depguard` in `.golangci.yml`):
 
 ```
-root (ghala) → internal/driver → internal/db → internal/{stmt,informationschema} → internal/{exec,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
+cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{stmt,informationschema} → internal/{exec,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
 ```
 
 | Package | Responsibility |
@@ -29,8 +29,9 @@ root (ghala) → internal/driver → internal/db → internal/{stmt,informations
 | `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `ScanStruct`, `VerifyFile`, and sentinel errors |
 | `internal/csvread`, `internal/jsonb`, `internal/telemetry` | Stdlib-only leaf packages for CSV parsing, binary JSONB codecs, and atomic engine metrics |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
+| `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
 
-## Front-end seam
+## Front-end boundary
 
 - **PRQL-first.** The parser accepts the PRQL grammar; `internal/prql/sema` lowers the supported dialect to `ir` and reports `ErrUnimplemented` for unsupported constructs (`docs/PRQL_GRAMMAR.md`).
 - The backend consumes only the `internal/prql` facade (and shared leaf `internal/prql/token`) — never `prql/ast`, `prql/lexer`, `prql/parser`, `prql/sema`, `prql/ir`, or `prql/format`.
@@ -47,14 +48,21 @@ root (ghala) → internal/driver → internal/db → internal/{stmt,informations
 
 ## Storage & on-disk format
 
-- **Format v1 (`docs/FORMAT_V1.md`).** Fixed `8192`-byte pages: Page 0 separates a 128 B creation prefix from two 4 KiB-isolated 512 B ping-pong superblock slots; `<db>-wal` uses a dual 4 KiB-isolated ping-pong WAL header and 48 B frame headers.
-- Every non-superblock page (`1 <= PageID < TotalPages`) carries a 32 B envelope (`Kind`, `Flags`, `CRC32C` bound to `PageID` + `DBSalt`, `PageLSN`, 16 B `TypeHeader`) and optional AES-256-GCM reserve (`[Tag:16B][Nonce:12B]`) with a persistent $2^{32}$ write budget (`ErrKeyRotationRequired`).
+- **Format v1 (`docs/FORMAT_V1.md`).** Fixed `8192`-byte pages: Page 0 separates a 128 B creation prefix from two 4 KiB-isolated 512 B ping-pong mutable slots (slated for 256 B prefix widening + dynamic compat flags prior to `v1.0.0`); `<db>-wal` uses a dual 4 KiB-isolated ping-pong WAL header and 48 B frame headers.
+- Every non-superblock page (`1 <= PageID < TotalPages`) carries a 32 B envelope (`Kind`, `Flags`, `CRC32C` bound to `PageID` + `DBSalt`, `PageLSN`, 16 B `TypeHeader`) and optional AES-256-GCM reserve (`[Tag:16B][Nonce:12B]`, `28 B` default reserve; slated for `40 B` default prior to `v1.0.0`) with a persistent $2^{32}$ write budget (`ErrKeyRotationRequired`, reset online by `Vacuum`).
 - **Row Format v1 & B+Trees.** `internal/record` encodes `NullBitmap + optional ToastBitmap + uint16 EndOffsets` (`MaxColumns = 2048`), per-column 20 B `ToastPointer` chains (`KindOverflow`), nested `Struct` (`MaxStructBytes = 65535`), and memcomparable keys (`MaxIndexKeyBytes = 1900`). `internal/btree` implements clustered `int64` Table B+Trees and secondary/unique/`INCLUDE` Index B+Trees with stable `RootPageID`s.
-- **Structural verification.** `DB.Verify` and `ghala.VerifyFile` run inside a `ReadTx`, verifying Page 0, freelist, `sys_schema`, all table/index B+Trees, and TOAST chains while asserting 100% page accounting across `[0, TotalPages)`.
+- **Structural verification.** `DB.Verify` and `ghala.VerifyFile` run inside a `ReadTx`, verifying Page 0, freelist, `sys_schema`, all table/index B+Trees, FTS segments, and TOAST chains while asserting 100% page accounting across `[0, TotalPages)`.
+
+## Operational limits & encryption key rotation
+
+- **Cross-process vs. in-process concurrency:** Within a single Go process, unlimited non-blocking MVCC `ReadTx` snapshots run concurrently with one serialized `WriteTx`. Across OS processes, `<db>` uses whole-file advisory locks (`1 rw` process **or** `N ro` processes; contended opens return `ErrLocked`). Use `DB.Backup` or `ghala backup` from the owning process for live external inspection.
+- **Memory & buffer pool bounds:** The Clock buffer pool (`WithCacheSize`, `32 MiB` / `4,096` frames default) returns `ErrBufferPoolExhausted` only if all eligible frames are pinned simultaneously; operator memory (`sort`, `hash join`, `group`) is bounded by `WithWorkMem` (`64 MiB` default, returning `ErrMemoryLimitExceeded`).
+- **Structural bounds:** `MaxTotalPages = 2^32 - 1` (`4,294,967,295` pages, ~32 TiB base file), `MaxColumns = 2,048`, `MaxStructBytes = 65,535 B`, `MaxIndexKeyBytes = 1,900 B`, `MaxValueBytes = 256 MiB` default, and optional WAL growth backpressure via `WithMaxWALSize` (`ErrWALSizeLimitExceeded`).
+- **AES-256-GCM nonce budget & rotation:** Each `(KDFSalt, DBSalt)` allows at most $2^{32}$ encrypted page writes (~32 TiB cumulative writes) before returning `ErrKeyRotationRequired`. Calling `DB.Vacuum(ctx)` or `ghala vacuum` rebuilds a compacted image online with rotated `(KDFSalt, DBSalt)` under the caller's existing encryption key to reset the write budget to zero without blocking concurrent readers.
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal package uses strict unidirectional `depguard` allow-lists (`vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `informationschema-layering`, `db-layering`, `driver-layering`, `ghala-layering`).
+- Every internal package uses strict unidirectional `depguard` allow-lists (`vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `informationschema-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` — never root `ghala.dev`.
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 

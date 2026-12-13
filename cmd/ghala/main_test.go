@@ -325,12 +325,23 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 		{"verify", "--db", dbPath, "--format", "csv"},
 		{"query", "--db", dbPath, "--cache-size", "-1", `from items`},
 		{"query", "--db", dbPath, "--busy-timeout", "-1s", `from items`},
+		{"query", "--db", dbPath, "--auto-checkpoint", "0", "--disable-auto-checkpoint=false", `from items`},
 	} {
 		out.Reset()
 		errBuf.Reset()
 		if code := run(args, strings.NewReader(""), &out, &errBuf); code == 0 {
 			t.Fatalf("expected non-zero exit for %v", args)
 		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"query", "--db", dbPath, "--auto-checkpoint", "0", `from items | take 1`},
+		strings.NewReader(""),
+		&out,
+		&errBuf,
+	); code != 0 {
+		t.Fatalf("--auto-checkpoint=0 failed (%d): %s", code, errBuf.String())
 	}
 
 	// explain --analyze on input already prefixed with explain + word-boundary check.

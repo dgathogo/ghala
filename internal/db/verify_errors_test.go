@@ -52,7 +52,13 @@ func TestNormalizeError_CanonicalSentinelsAndDiagnostics(t *testing.T) {
 		{"stmt not null", stmt.ErrNotNullViolation, db.ErrNotNullViolation},
 		{"record null", record.ErrNullConstraint, db.ErrNotNullViolation},
 		{"exec mem", exec.ErrMemoryLimitExceeded, db.ErrMemoryLimitExceeded},
-		{"pager pool exhausted", pager.ErrBufferPoolExhausted, db.ErrMemoryLimitExceeded},
+		{"pager pool exhausted", pager.ErrBufferPoolExhausted, db.ErrBufferPoolExhausted},
+		{"page unsupported format", page.ErrUnsupportedFormat, db.ErrUnsupportedFormat},
+		{"page unsupported wal", page.ErrUnsupportedWAL, db.ErrUnsupportedFormat},
+		{"record unsupported ver", record.ErrUnsupportedRecordVersion, db.ErrUnsupportedFormat},
+		{"prql unimplemented", prql.ErrUnimplemented, db.ErrUnimplemented},
+		{"stmt unimplemented", stmt.ErrUnimplemented, db.ErrUnimplemented},
+		{"exec unimplemented", exec.ErrUnimplemented, db.ErrUnimplemented},
 		{"page invalid reserve", page.ErrInvalidReserve, db.ErrInvalidArgument},
 		{
 			"corrupt record wrapping null",
@@ -609,6 +615,9 @@ func TestNormalizeQueryError_HighPrioritySentinelsNotWrapped(t *testing.T) {
 		{"memory limit", fmt.Errorf("sema: %w", exec.ErrMemoryLimitExceeded), db.ErrMemoryLimitExceeded},
 		{"wal limit", fmt.Errorf("sema: %w", pager.ErrWALSizeLimitExceeded), db.ErrWALSizeLimitExceeded},
 		{"tx state", fmt.Errorf("sema: %w", pager.ErrTxClosed), db.ErrTxState},
+		{"unsupported format", fmt.Errorf("sema: %w", page.ErrUnsupportedFormat), db.ErrUnsupportedFormat},
+		{"buffer pool", fmt.Errorf("sema: %w", pager.ErrBufferPoolExhausted), db.ErrBufferPoolExhausted},
+		{"unimplemented", fmt.Errorf("sema: %w", prql.ErrUnimplemented), db.ErrUnimplemented},
 	}
 	for _, tc := range highPriority {
 		t.Run(tc.name, func(t *testing.T) {

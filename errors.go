@@ -17,6 +17,7 @@ var (
 	ErrReadOnly             = db.ErrReadOnly
 	ErrClosed               = db.ErrClosed
 	ErrCorrupt              = db.ErrCorrupt
+	ErrUnsupportedFormat    = db.ErrUnsupportedFormat
 	ErrInvalidKey           = db.ErrInvalidKey
 	ErrKeyRotationRequired  = db.ErrKeyRotationRequired
 	ErrUniqueViolation      = db.ErrUniqueViolation
@@ -24,6 +25,7 @@ var (
 	ErrCheckViolation       = db.ErrCheckViolation
 	ErrNotNullViolation     = db.ErrNotNullViolation
 	ErrMemoryLimitExceeded  = db.ErrMemoryLimitExceeded
+	ErrBufferPoolExhausted  = db.ErrBufferPoolExhausted
 	ErrWALSizeLimitExceeded = db.ErrWALSizeLimitExceeded
 	ErrIndexKeyTooLarge     = db.ErrIndexKeyTooLarge
 	ErrValueTooLarge        = db.ErrValueTooLarge

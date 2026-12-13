@@ -103,17 +103,18 @@ option is rejected at open rather than silently ignored.
 | DSN Option | Values | Default | Equivalent `ghala.Option` |
 |:---|:---|:---|:---|
 | `mode` | `rw`, `ro` | `rw` | `ghala.WithReadOnly(bool)` |
+| `read_only` | `true`, `false` | `false` | `ghala.WithReadOnly(bool)` |
 | `no_create` | `true`, `false` | `false` | `ghala.WithNoCreate(bool)` |
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | `ghala.WithDurability(mode)` |
 | `busy_timeout` | Go duration (`5000ms`, `2s`), bare ms, or `0` | `5s` | `ghala.WithBusyTimeout(d)` |
 | `cache_size` | Non-negative byte size (`33554432`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
-| `work_mem` | Non-negative byte size | `16 MiB` | `ghala.WithWorkMem(bytes)` |
+| `work_mem` | Non-negative byte size | `64 MiB` | `ghala.WithWorkMem(bytes)` |
 | `max_wal_size` | Non-negative byte size (`0` = unbounded) | `0` | `ghala.WithMaxWALSize(bytes)` |
 | `max_value_bytes` | Positive `uint32` byte limit | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
 | `auto_checkpoint` | Page threshold (`0` disables) | default threshold | `ghala.WithAutoCheckpoint(pages)` |
 | `disable_auto_checkpoint` | `true`, `false` | `false` | `ghala.WithDisableAutoCheckpoint(bool)` |
 | `plan_cache_size` | Integer (`0`/`-1` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
-| `reserved_bytes` | `uint16` per-page reserve | `0` (`64` encrypted) | `ghala.WithReservedBytes(n)` |
+| `reserved_bytes` | `uint16` per-page reserve | `0` (`28` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
 | `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
 ```go
@@ -668,10 +669,37 @@ share a group key and a join key, matching `==`.
 * **Index key size:** up to `1,900` bytes (`MaxIndexKeyBytes`; larger keys fail with `ghala.ErrIndexKeyTooLarge`).
 * **File size:** 32-bit page count at 8 KiB per page, capping a database file at roughly `32 TiB`.
 
-### Durability
-
-* Durability is provided by `<db>-wal`. The per-commit barrier is configurable via `WithDurability` / `durability`: the default (`process-crash`) defers the barrier to the next checkpoint, while `power-loss` flushes every commit to physical media.
+* **Cross-process vs. in-process concurrency:** Within one process, unlimited non-blocking MVCC `ReadTx` snapshots run alongside a single writer. Across OS processes, `<db>` uses whole-file advisory locks (`1 rw` process or `N` concurrent `ro` processes; contended opens fail with `ghala.ErrLocked`).
+* **Durability:** Durability is provided by `<db>-wal`. The per-commit barrier is configurable via `WithDurability` / `durability`: the default (`process-crash`) defers the barrier to the next checkpoint, while `power-loss` flushes every commit to physical media.
+* **Encryption nonce budget & `VACUUM`:** Encrypted databases track encrypted page writes under the NIST SP 800-38D $2^{32}$-write cap per `(KDFSalt, DBSalt)` (~32 TiB cumulative writes) and return `ghala.ErrKeyRotationRequired` at the limit. Run `db.Vacuum(ctx)` or `ghala vacuum` to compact pages and rotate `(KDFSalt, DBSalt)` online under the same encryption key, resetting the budget to zero.
 * In-memory databases (`:memory:`) are transient by definition and are not recovered on restart.
+
+---
+
+## CLI & Interactive REPL (`cmd/ghala`)
+
+Build or install the CLI with `CGO_ENABLED=0 go install ghala.dev/cmd/ghala@latest`:
+
+```bash
+# Execute DDL/DML and query with streaming formats (table, csv, json, jsonl)
+ghala exec --db ./data.ghala 'create table notes { id = int primary_key, body = text }; insert notes [{ id = 1, body = "hello" }];'
+ghala query --db ./data.ghala --read-only --format jsonl 'from notes | sort id'
+ghala explain --db ./data.ghala --analyze 'from notes | filter id == 1'
+ghala schema --db ./data.ghala --read-only
+
+# Database operations & maintenance
+ghala stats --db ./data.ghala --format json
+ghala verify --db ./data.ghala
+ghala backup --db ./data.ghala ./data.backup.ghala
+ghala vacuum --db ./data.ghala
+ghala dump --db ./data.ghala > dump.prql
+ghala restore --db ./restored.ghala dump.prql
+ghala import-csv --db ./data.ghala --table people people.csv
+
+# Interactive REPL (Ctrl+C cancels the running query without exiting the session)
+ghala repl --db ./data.ghala
+# Dot-commands: .help, .tables, .schema, .mode <table|csv|json|jsonl>, .stats, .verify, .quit
+```
 
 ---
 
@@ -683,13 +711,15 @@ Ghala exports canonical sentinel errors and diagnostic types for `errors.Is()` /
 * `ghala.ErrReadOnly`: Write, DDL, or mutating statement attempted on a read-only database or read-only transaction.
 * `ghala.ErrClosed`: Operation attempted on a closed database, statement, or session.
 * `ghala.ErrCorrupt`: Database file, WAL, or page structure corruption detected.
+* `ghala.ErrUnsupportedFormat`: Unsupported database format version, WAL version, cipher suite, or compatibility flag.
 * `ghala.ErrInvalidKey`: Invalid or missing 32-byte encryption key.
-* `ghala.ErrKeyRotationRequired`: Encrypted $2^{32}$ page-write nonce budget exhausted.
+* `ghala.ErrKeyRotationRequired`: Encrypted $2^{32}$ page-write nonce budget exhausted; online `Vacuum` required.
 * `ghala.ErrUniqueViolation`: Primary key or unique index constraint collision.
 * `ghala.ErrForeignKeyViolation`: Foreign key constraint violation.
 * `ghala.ErrCheckViolation`: `CHECK` constraint violation.
 * `ghala.ErrNotNullViolation`: `NOT NULL` constraint violation.
-* `ghala.ErrMemoryLimitExceeded`: Query operator `WorkMem` or buffer pool limit exceeded.
+* `ghala.ErrMemoryLimitExceeded`: Query operator `WorkMem` limit exceeded.
+* `ghala.ErrBufferPoolExhausted`: All buffer pool frames are pinned simultaneously.
 * `ghala.ErrWALSizeLimitExceeded`: Configured `MaxWALSize` backpressure limit exceeded.
 * `ghala.ErrIndexKeyTooLarge`: Encoded index key exceeds the 1,900-byte limit.
 * `ghala.ErrValueTooLarge`: Value exceeds `MaxValueBytes` or `MaxStructBytes`.
