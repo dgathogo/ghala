@@ -111,11 +111,11 @@ func (s *Session) Execute(ctx context.Context, query string, args ...any) (*Rows
 	}
 
 	if s.wtx == nil && s.rtx == nil && !s.hasLets {
-		if rows, hit, cerr := s.engine.tryExecuteCachedQuery(ctx, query, pa); hit || cerr != nil {
+		if rows, res, hit, cerr := s.engine.tryExecuteCached(ctx, query, pa, true); hit || cerr != nil {
 			if cerr == nil && rows != nil {
 				s.activeRows = rows
 			}
-			return rows, ExecResult{}, cerr
+			return rows, res, cerr
 		}
 	}
 
@@ -284,7 +284,7 @@ func (s *Session) stepInWriteTx(
 	isLast := idx == len(parsed)-1
 	r, res, err := s.engine.execLoweredInWriteTx(
 		ctx, query, lowered, pa, s.wtx.tx, s.wtx.wcat,
-		isLast, false, multiStmt, usedNamed,
+		isLast, false, multiStmt, !multiStmt && !s.hasLets, usedNamed,
 	)
 	if err != nil {
 		return idx, nil, ExecResult{}, err
@@ -430,7 +430,7 @@ func (s *Session) stepIdle(
 			var xerr error
 			outRows, outRes, xerr = s.engine.execLoweredInWriteTx(
 				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
-				curLowered.ReturnsRows(), true, multiStmt, usedNamed,
+				curLowered.ReturnsRows(), true, multiStmt, !multiStmt && !s.hasLets, usedNamed,
 			)
 			return xerr
 		})
@@ -503,7 +503,7 @@ func (s *Session) stepIdle(
 			isLast := k == len(parsed)-1
 			r, res, xerr := s.engine.execLoweredInWriteTx(
 				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
-				isLast && curLowered.ReturnsRows(), true, true, usedNamed,
+				isLast && curLowered.ReturnsRows(), true, true, false, usedNamed,
 			)
 			if xerr != nil {
 				return xerr

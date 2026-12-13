@@ -23,7 +23,11 @@ type insertTargetMapping struct {
 	fieldPath []string
 }
 
-func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult, error) {
+func executeInsertWithPlan(
+	st *execState,
+	s *prql.InsertStmt,
+	ci *compiledInsert,
+) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
@@ -49,7 +53,9 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 	}
 
 	var conflictSpec *resolvedConflict
-	if s.Conflict != nil {
+	if ci != nil {
+		conflictSpec = ci.conflict
+	} else if s.Conflict != nil {
 		var err error
 		conflictSpec, err = resolveConflictSpec(tbl, s.Conflict)
 		if err != nil {
@@ -57,18 +63,35 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 		}
 	}
 
+	var defaultEvals []*exec.ExprEvaluator
+	if ci != nil {
+		defaultEvals = ci.defaultEvals
+	}
+
 	var res ExecResult
 	if s.Source != nil {
-		// Halloween safety: spool source pipeline into WorkMem BEFORE inserting into target.
-		chunks, err := spoolPipelineChunks(st, cat, s.Source, false)
+		var (
+			chunks []*exec.Chunk
+			err    error
+		)
+		if ci != nil && ci.sourcePlan != nil {
+			chunks, err = spoolCompiledPipelineChunks(st, cat, ci.sourcePlan)
+		} else {
+			chunks, err = spoolPipelineChunks(st, cat, s.Source, false)
+		}
 		if err != nil {
 			return nil, ExecResult{}, err
 		}
 		defer closeChunks(chunks)
 
-		mappings, err := buildSourceMappings(tbl, s.Columns, s.ColumnSegments)
-		if err != nil {
-			return nil, ExecResult{}, err
+		var mappings []insertTargetMapping
+		if ci != nil {
+			mappings = ci.mappings
+		} else {
+			mappings, err = buildSourceMappings(tbl, s.Columns, s.ColumnSegments)
+			if err != nil {
+				return nil, ExecResult{}, err
+			}
 		}
 		rowBuf := make([]record.Value, len(s.Columns))
 		for _, ch := range chunks {
@@ -76,8 +99,9 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 				if err := ch.GetRow(r, rowBuf); err != nil {
 					return nil, ExecResult{}, err
 				}
-				if err := insertOneRow(
-					st, tbl, tablePRQL, mappings, nil, rowBuf, conflictSpec, s.Returning, retBuilder, &res,
+				if err := insertOneRowWithPlan(
+					st, tbl, tablePRQL, mappings, nil, nil, defaultEvals, rowBuf,
+					conflictSpec, ci, s.Returning, retBuilder, &res,
 				); err != nil {
 					return nil, ExecResult{}, err
 				}
@@ -86,11 +110,19 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 			}
 		}
 	} else {
-		mappings, err := buildLiteralMappings(tbl, s.Columns, s.ColumnSegments)
-		if err != nil {
-			return nil, ExecResult{}, err
+		var (
+			mappings []insertTargetMapping
+			err      error
+		)
+		if ci != nil {
+			mappings = ci.mappings
+		} else {
+			mappings, err = buildLiteralMappings(tbl, s.Columns, s.ColumnSegments)
+			if err != nil {
+				return nil, ExecResult{}, err
+			}
 		}
-		for _, exprRow := range s.Rows {
+		for rIdx, exprRow := range s.Rows {
 			if len(exprRow) != len(mappings) {
 				return nil, ExecResult{}, fmt.Errorf(
 					"%w: insert row column count %d != %d",
@@ -99,8 +131,13 @@ func executeInsert(st *execState, s *prql.InsertStmt) (exec.Operator, ExecResult
 					len(mappings),
 				)
 			}
-			if err := insertOneRow(
-				st, tbl, tablePRQL, mappings, exprRow, nil, conflictSpec, s.Returning, retBuilder, &res,
+			var rowEvals []*exec.ExprEvaluator
+			if ci != nil && rIdx < len(ci.rowEvals) {
+				rowEvals = ci.rowEvals[rIdx]
+			}
+			if err := insertOneRowWithPlan(
+				st, tbl, tablePRQL, mappings, exprRow, rowEvals, defaultEvals, nil,
+				conflictSpec, ci, s.Returning, retBuilder, &res,
 			); err != nil {
 				return nil, ExecResult{}, err
 			}
@@ -267,14 +304,17 @@ func segmentsEqualFold(a, b []string) bool {
 	return true
 }
 
-func insertOneRow(
+func insertOneRowWithPlan(
 	st *execState,
 	tbl *catalog.TableDef,
 	tablePRQL []prql.Column,
 	mappings []insertTargetMapping,
 	exprRow []prql.Expr,
+	rowEvals []*exec.ExprEvaluator,
+	defaultEvals []*exec.ExprEvaluator,
 	valRow []record.Value,
 	conflict *resolvedConflict,
+	ci *compiledInsert,
 	retAssigns []prql.Assignment,
 	retBuilder *returningBuilder,
 	res *ExecResult,
@@ -300,19 +340,19 @@ func insertOneRow(
 				continue
 			}
 			assignedCol[m.colIdx] = true
-			if err := applyAssignmentToRow(
-				st, cat, tbl, plainVals,
-				append([]string{tbl.Columns[m.colIdx].Name}, m.fieldPath...),
-				tbl.Columns[m.colIdx].Name, exprRow[j], nil, ectx,
+			var preEval *exec.ExprEvaluator
+			if j < len(rowEvals) {
+				preEval = rowEvals[j]
+			}
+			if err := applyResolvedAssignmentToRow(
+				st, cat, tbl, plainVals, m.colIdx, m.fieldPath, exprRow[j], preEval, nil, ectx,
 			); err != nil {
 				return err
 			}
 		} else {
 			assignedCol[m.colIdx] = true
-			if err := applyAssignmentToRow(
-				st, cat, tbl, plainVals,
-				append([]string{tbl.Columns[m.colIdx].Name}, m.fieldPath...),
-				tbl.Columns[m.colIdx].Name, nil, &valRow[j], ectx,
+			if err := applyResolvedAssignmentToRow(
+				st, cat, tbl, plainVals, m.colIdx, m.fieldPath, nil, nil, &valRow[j], ectx,
 			); err != nil {
 				return err
 			}
@@ -335,7 +375,13 @@ func insertOneRow(
 				continue
 			}
 			if col.HasDefault && col.DefaultExpr != nil {
-				v, err := evalAssignExpr(st, cat, col.DefaultExpr, col.Type, col.TypeName, col.Nullable, ectx)
+				var preDef *exec.ExprEvaluator
+				if i < len(defaultEvals) {
+					preDef = defaultEvals[i]
+				}
+				v, err := evalAssignExprWithEval(
+					st, cat, col.DefaultExpr, preDef, col.Type, col.TypeName, col.Nullable, ectx,
+				)
 				if err != nil {
 					return err
 				}
@@ -392,8 +438,8 @@ func insertOneRow(
 
 	// Handle `on conflict` detection BEFORE allocating TOAST pages or mutating B+Trees.
 	if conflict != nil {
-		handled, err := handleInsertConflict(
-			st, cat, tbl, tablePRQL, tblBT, rowKey, plainVals, conflict, retAssigns, retBuilder, res,
+		handled, err := handleInsertConflictWithPlan(
+			st, cat, tbl, tablePRQL, tblBT, rowKey, plainVals, conflict, ci, retAssigns, retBuilder, res,
 		)
 		if err != nil || handled {
 			return err
@@ -446,7 +492,7 @@ type detectedConflict struct {
 	rowKey    int64
 }
 
-func handleInsertConflict(
+func handleInsertConflictWithPlan(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
@@ -455,6 +501,7 @@ func handleInsertConflict(
 	proposedRK int64,
 	plainVals []record.Value,
 	conflict *resolvedConflict,
+	ci *compiledInsert,
 	retAssigns []prql.Assignment,
 	retBuilder *returningBuilder,
 	res *ExecResult,
@@ -570,7 +617,15 @@ func handleInsertConflict(
 	}
 
 	if conflict.clause.Filter != nil {
-		fv, err := exec.EvalScalarWithContext(conflict.clause.Filter, ectx)
+		var (
+			fv  record.Value
+			err error
+		)
+		if ci != nil && ci.conflictFilterEval != nil {
+			fv, err = ci.conflictFilterEval.EvalRow(ectx)
+		} else {
+			fv, err = exec.EvalScalarWithContext(conflict.clause.Filter, ectx)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -580,8 +635,21 @@ func handleInsertConflict(
 	}
 
 	newVals := slices.Clone(oldRawVals)
-	for _, a := range conflict.clause.Assignments {
-		if err := applyAssignmentToRow(st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx); err != nil {
+	for i, a := range conflict.clause.Assignments {
+		if ci != nil && i < len(ci.conflictTargets) {
+			tgt := ci.conflictTargets[i]
+			var preEval *exec.ExprEvaluator
+			if i < len(ci.conflictAssignEvals) {
+				preEval = ci.conflictAssignEvals[i]
+			}
+			if err := applyResolvedAssignmentToRow(
+				st, cat, tbl, newVals, tgt.colIdx, tgt.fieldPath, a.Value, preEval, nil, ectx,
+			); err != nil {
+				return false, err
+			}
+		} else if err := applyAssignmentToRow(
+			st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
+		); err != nil {
 			return false, err
 		}
 	}
@@ -606,17 +674,41 @@ type dmlSpoolTarget struct {
 	pipelineRow []record.Value
 }
 
-func executeUpdate(st *execState, s *prql.UpdateStmt) (exec.Operator, ExecResult, error) {
+func executeUpdateWithPlan(
+	st *execState,
+	s *prql.UpdateStmt,
+	cu *compiledUpdate,
+) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
 	tbl, targetAlias, err := resolvePipelineTargetTable(cat, s.Pipeline)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
 	tablePRQL := tablePRQLColumns(cat, tbl)
-	origins := tracePipelineTargetOrigins(tbl, s.Pipeline)
+	var (
+		origins          []targetColOrigin
+		needPipelineVals bool
+		spoolPlan        *exec.CompiledPlan
+		assignExprs      []prql.Expr
+	)
+	if cu != nil {
+		targetAlias = cu.targetAlias
+		origins = cu.origins
+		needPipelineVals = cu.needPipeVals
+		spoolPlan = cu.spoolPlan
+		assignExprs = cu.assignExprs
+	} else {
+		origins = tracePipelineTargetOrigins(tbl, s.Pipeline)
+		needPipelineVals = pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
+		assignExprs = make([]prql.Expr, len(s.Assignments))
+		for i, a := range s.Assignments {
+			assignExprs[i] = a.Value
+		}
+	}
 
-	needPipelineVals := pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
-	targets, releaseSpool, err := spoolTargetRows(st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals)
+	targets, releaseSpool, err := spoolTargetRowsWithPlan(
+		st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+	)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
@@ -640,10 +732,6 @@ func executeUpdate(st *execState, s *prql.UpdateStmt) (exec.Operator, ExecResult
 	}
 
 	tblBT := btree.Table{Root: tbl.RootPageID, MaxValueBytes: st.maxValueBytes}
-	assignExprs := make([]prql.Expr, len(s.Assignments))
-	for i, a := range s.Assignments {
-		assignExprs[i] = a.Value
-	}
 
 	var res ExecResult
 	for _, tgt := range targets {
@@ -683,8 +771,21 @@ func executeUpdate(st *execState, s *prql.UpdateStmt) (exec.Operator, ExecResult
 			Mem:    st.mem,
 		}
 		newVals := slices.Clone(oldRawVals)
-		for _, a := range s.Assignments {
-			if err := applyAssignmentToRow(st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx); err != nil {
+		for i, a := range s.Assignments {
+			if cu != nil && i < len(cu.assignTargets) {
+				tgtMap := cu.assignTargets[i]
+				var preEval *exec.ExprEvaluator
+				if i < len(cu.assignEvals) {
+					preEval = cu.assignEvals[i]
+				}
+				if err := applyResolvedAssignmentToRow(
+					st, cat, tbl, newVals, tgtMap.colIdx, tgtMap.fieldPath, a.Value, preEval, nil, ectx,
+				); err != nil {
+					return nil, ExecResult{}, err
+				}
+			} else if err := applyAssignmentToRow(
+				st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
+			); err != nil {
 				return nil, ExecResult{}, err
 			}
 		}
@@ -862,18 +963,35 @@ func applyRowUpdate(
 	return newRowKey, nil
 }
 
-func executeDelete(st *execState, s *prql.DeleteStmt) (exec.Operator, ExecResult, error) {
+func executeDeleteWithPlan(
+	st *execState,
+	s *prql.DeleteStmt,
+	cd *compiledDelete,
+) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
 	tbl, targetAlias, err := resolvePipelineTargetTable(cat, s.Pipeline)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
 	tablePRQL := tablePRQLColumns(cat, tbl)
-	origins := tracePipelineTargetOrigins(tbl, s.Pipeline)
-
-	needPipelineVals := len(s.Returning) > 0 &&
-		(pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline))
-	targets, releaseSpool, err := spoolTargetRows(st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals)
+	var (
+		origins          []targetColOrigin
+		needPipelineVals bool
+		spoolPlan        *exec.CompiledPlan
+	)
+	if cd != nil {
+		targetAlias = cd.targetAlias
+		origins = cd.origins
+		needPipelineVals = cd.needPipeVals
+		spoolPlan = cd.spoolPlan
+	} else {
+		origins = tracePipelineTargetOrigins(tbl, s.Pipeline)
+		needPipelineVals = len(s.Returning) > 0 &&
+			(pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline))
+	}
+	targets, releaseSpool, err := spoolTargetRowsWithPlan(
+		st, cat, tbl, targetAlias, s.Pipeline, origins, needPipelineVals, spoolPlan,
+	)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
@@ -1070,6 +1188,14 @@ func spoolPipelineChunks(
 	if err != nil {
 		return nil, err
 	}
+	return spoolCompiledPipelineChunks(st, cat, cp)
+}
+
+func spoolCompiledPipelineChunks(
+	st *execState,
+	cat *catalog.Catalog,
+	cp *exec.CompiledPlan,
+) ([]*exec.Chunk, error) {
 	op, err := cp.NewExecution(&exec.ExecContext{
 		PageReader:    st.sctx.RW,
 		Catalog:       cat,
@@ -1130,7 +1256,7 @@ func closeChunks(chunks []*exec.Chunk) {
 	}
 }
 
-func spoolTargetRows(
+func spoolTargetRowsWithPlan(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
@@ -1138,20 +1264,28 @@ func spoolTargetRows(
 	p *prql.Pipeline,
 	origins []targetColOrigin,
 	keepPipelineRow bool,
+	precompiled *exec.CompiledPlan,
 ) ([]dmlSpoolTarget, func(), error) {
 	complexOps := pipelineHasComplexOps(p)
-	runPipeline := p
 	includeRK := !complexOps
-	if !complexOps && !keepPipelineRow {
-		runPipeline = &prql.Pipeline{
-			Subquery: p,
-			Transforms: []prql.Transform{
-				&prql.Select{},
-			},
+	var (
+		chunks []*exec.Chunk
+		err    error
+	)
+	if precompiled != nil {
+		chunks, err = spoolCompiledPipelineChunks(st, cat, precompiled)
+	} else {
+		runPipeline := p
+		if !complexOps && !keepPipelineRow {
+			runPipeline = &prql.Pipeline{
+				Subquery: p,
+				Transforms: []prql.Transform{
+					&prql.Select{},
+				},
+			}
 		}
+		chunks, err = spoolPipelineChunks(st, cat, runPipeline, includeRK)
 	}
-
-	chunks, err := spoolPipelineChunks(st, cat, runPipeline, includeRK)
 	if err != nil {
 		return nil, func() {}, err
 	}

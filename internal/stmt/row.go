@@ -69,12 +69,44 @@ func evalAssignExpr(
 	targetNullable bool,
 	ectx *exec.EvalContext,
 ) (record.Value, error) {
+	return evalAssignExprWithEval(st, cat, expr, nil, targetType, targetTypeName, targetNullable, ectx)
+}
+
+func evalAssignExprWithEval(
+	st *execState,
+	cat *catalog.Catalog,
+	expr prql.Expr,
+	preEval *exec.ExprEvaluator,
+	targetType prql.Type,
+	targetTypeName string,
+	targetNullable bool,
+	ectx *exec.EvalContext,
+) (record.Value, error) {
 	if targetType == prql.TypeComposite {
 		if tup, ok := expr.(*prql.Tuple); ok {
 			return evalTupleForComposite(st, cat, tup, targetTypeName, ectx)
 		}
 	}
-	val, err := exec.EvalScalarWithContext(expr, ectx)
+	var (
+		val record.Value
+		err error
+	)
+	switch ex := expr.(type) {
+	case *prql.Param:
+		var params exec.Params
+		if ectx != nil {
+			params = ectx.Params
+		}
+		val, err = exec.EvalParam(ex, params)
+	case *prql.Literal:
+		val, err = exec.EvalLiteral(ex)
+	default:
+		if preEval != nil {
+			val, err = preEval.EvalRow(ectx)
+		} else {
+			val, err = exec.EvalScalarWithContext(expr, ectx)
+		}
+	}
 	if err != nil {
 		return record.Value{}, err
 	}
@@ -433,13 +465,31 @@ func applyAssignmentToRow(
 	if err != nil {
 		return err
 	}
+	return applyResolvedAssignmentToRow(st, cat, tbl, row, colIdx, fieldPath, expr, nil, rawVal, ectx)
+}
+
+func applyResolvedAssignmentToRow(
+	st *execState,
+	cat *catalog.Catalog,
+	tbl *catalog.TableDef,
+	row []record.Value,
+	colIdx int,
+	fieldPath []string,
+	expr prql.Expr,
+	preEval *exec.ExprEvaluator,
+	rawVal *record.Value,
+	ectx *exec.EvalContext,
+) error {
 	col := tbl.Columns[colIdx]
 	if len(fieldPath) == 0 {
-		var val record.Value
+		var (
+			val record.Value
+			err error
+		)
 		if rawVal != nil {
 			val, err = coerceAndValidateValue(cat, *rawVal, col.Type, col.TypeName, col.Nullable)
 		} else {
-			val, err = evalAssignExpr(st, cat, expr, col.Type, col.TypeName, col.Nullable, ectx)
+			val, err = evalAssignExprWithEval(st, cat, expr, preEval, col.Type, col.TypeName, col.Nullable, ectx)
 		}
 		if err != nil {
 			return err
@@ -454,6 +504,7 @@ func applyAssignmentToRow(
 	baseVal := row[colIdx]
 	if baseVal.IsToast() {
 		colSpec := tbl.RecordSchema().Column(colIdx)
+		var err error
 		baseVal, err = record.DetoastValue(st.ctx, st.sctx.RW, colSpec, baseVal, st.maxValueBytes)
 		if err != nil {
 			return err
@@ -930,8 +981,8 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 		Mem:    rb.st.mem,
 	}
 	outRow := make([]record.Value, len(rb.assigns))
-	for i, a := range rb.assigns {
-		v, err := exec.EvalScalarWithContext(a.Value, ectx)
+	for i := range rb.assigns {
+		v, err := rb.evals[i].EvalRow(ectx)
 		if err != nil {
 			return err
 		}

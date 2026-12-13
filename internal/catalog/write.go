@@ -128,6 +128,11 @@ func (w *WriteCatalog) Current() *Catalog {
 	return w.staged
 }
 
+// HasUncommittedDDL reports whether this transaction staged schema DDL changes.
+func (w *WriteCatalog) HasUncommittedDDL() bool {
+	return w != nil && w.schemaChanged
+}
+
 func (w *WriteCatalog) checkActive(ctx context.Context) error {
 	if err := checkWriteCtx(ctx); err != nil {
 		return err

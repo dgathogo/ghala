@@ -28,6 +28,7 @@ const MaxFKCascadeDepth = 32
 var (
 	ErrInvalidArgument     = errors.New("stmt: invalid argument")
 	ErrUnimplemented       = errors.New("stmt: unimplemented statement")
+	ErrStalePlan           = errors.New("stmt: compiled plan schema changed")
 	ErrConstraintViolation = errors.New("stmt: constraint violation")
 	ErrNotNullViolation    = fmt.Errorf("%w: %w", ErrConstraintViolation, record.ErrNullConstraint)
 	ErrCheckViolation      = fmt.Errorf("%w: check constraint failed", ErrConstraintViolation)
@@ -184,20 +185,30 @@ func ExecuteDML(ctx context.Context, sctx *StmtContext, stmt prql.Statement) (ex
 	if stmt == nil {
 		return nil, ExecResult{}, ErrInvalidArgument
 	}
+	return executeDMLWithFn(ctx, sctx, func(st *execState) (exec.Operator, ExecResult, error) {
+		switch s := stmt.(type) {
+		case *prql.InsertStmt:
+			return executeInsertWithPlan(st, s, nil)
+		case *prql.UpdateStmt:
+			return executeUpdateWithPlan(st, s, nil)
+		case *prql.DeleteStmt:
+			return executeDeleteWithPlan(st, s, nil)
+		default:
+			return nil, ExecResult{}, fmt.Errorf("%w: %T is not a DML statement", ErrInvalidArgument, stmt)
+		}
+	})
+}
+
+func executeDMLWithFn(
+	ctx context.Context,
+	sctx *StmtContext,
+	run func(*execState) (exec.Operator, ExecResult, error),
+) (exec.Operator, ExecResult, error) {
 	var op exec.Operator
 	var res ExecResult
 	err := withStmtSavepoint(ctx, sctx, func(st *execState) error {
 		var derr error
-		switch s := stmt.(type) {
-		case *prql.InsertStmt:
-			op, res, derr = executeInsert(st, s)
-		case *prql.UpdateStmt:
-			op, res, derr = executeUpdate(st, s)
-		case *prql.DeleteStmt:
-			op, res, derr = executeDelete(st, s)
-		default:
-			return fmt.Errorf("%w: %T is not a DML statement", ErrInvalidArgument, stmt)
-		}
+		op, res, derr = run(st)
 		if derr != nil {
 			if op != nil {
 				_ = op.Close()

@@ -12,6 +12,7 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
+	"ghala.dev/internal/stmt"
 )
 
 type constantFolder struct{}
@@ -28,6 +29,7 @@ type planCacheKey struct {
 type planCacheEntry struct {
 	key       planCacheKey
 	compiled  *exec.CompiledPlan
+	dml       *stmt.CompiledDML
 	paramSpec stmtParamSpec
 }
 
@@ -52,8 +54,19 @@ func newPlanCache(capacity int) *planCache {
 }
 
 func (c *planCache) get(epoch uint64, query string) (*exec.CompiledPlan, stmtParamSpec, bool) {
-	if c == nil || c.capacity <= 0 {
+	cp, _, spec, ok := c.getEntry(epoch, query)
+	if !ok || cp == nil {
 		return nil, stmtParamSpec{}, false
+	}
+	return cp, spec, true
+}
+
+func (c *planCache) getEntry(
+	epoch uint64,
+	query string,
+) (*exec.CompiledPlan, *stmt.CompiledDML, stmtParamSpec, bool) {
+	if c == nil || c.capacity <= 0 {
+		return nil, nil, stmtParamSpec{}, false
 	}
 	key := planCacheKey{schemaEpoch: epoch, query: query}
 	c.mu.Lock()
@@ -62,9 +75,9 @@ func (c *planCache) get(epoch uint64, query string) (*exec.CompiledPlan, stmtPar
 		c.ll.MoveToFront(elem)
 		c.hits++
 		ent := elem.Value.(*planCacheEntry)
-		return ent.compiled, ent.paramSpec, true
+		return ent.compiled, ent.dml, ent.paramSpec, true
 	}
-	return nil, stmtParamSpec{}, false
+	return nil, nil, stmtParamSpec{}, false
 }
 
 func (c *planCache) recordMiss() {
@@ -80,6 +93,23 @@ func (c *planCache) put(epoch uint64, query string, compiled *exec.CompiledPlan,
 	if c == nil || c.capacity <= 0 || compiled == nil {
 		return
 	}
+	c.putEntry(epoch, query, compiled, nil, spec)
+}
+
+func (c *planCache) putDML(epoch uint64, query string, dml *stmt.CompiledDML, spec stmtParamSpec) {
+	if c == nil || c.capacity <= 0 || dml == nil {
+		return
+	}
+	c.putEntry(epoch, query, nil, dml, spec)
+}
+
+func (c *planCache) putEntry(
+	epoch uint64,
+	query string,
+	compiled *exec.CompiledPlan,
+	dml *stmt.CompiledDML,
+	spec stmtParamSpec,
+) {
 	key := planCacheKey{schemaEpoch: epoch, query: query}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -87,6 +117,7 @@ func (c *planCache) put(epoch uint64, query string, compiled *exec.CompiledPlan,
 		c.ll.MoveToFront(elem)
 		ent := elem.Value.(*planCacheEntry)
 		ent.compiled = compiled
+		ent.dml = dml
 		ent.paramSpec = spec
 		return
 	}
@@ -100,6 +131,7 @@ func (c *planCache) put(epoch uint64, query string, compiled *exec.CompiledPlan,
 	elem := c.ll.PushFront(&planCacheEntry{
 		key:       key,
 		compiled:  compiled,
+		dml:       dml,
 		paramSpec: spec,
 	})
 	c.items[key] = elem

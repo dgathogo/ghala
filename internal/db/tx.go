@@ -282,7 +282,10 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (*Rows, e
 		return nil, err
 	}
 
-	if rows, hit, err := e.tryExecuteCachedQuery(ctx, query, pa); hit || err != nil {
+	if rows, _, hit, err := e.tryExecuteCached(ctx, query, pa, true); hit || err != nil {
+		if err == nil && rows == nil {
+			rows = newEmptyRows()
+		}
 		return rows, err
 	}
 
@@ -320,14 +323,14 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (ExecResul
 		return ExecResult{}, err
 	}
 
-	if rows, hit, err := e.tryExecuteCachedQuery(ctx, query, pa); hit || err != nil {
+	if rows, res, hit, err := e.tryExecuteCached(ctx, query, pa, false); hit || err != nil {
 		if rows != nil {
 			derr := drainAndCloseRows(rows)
 			if err == nil {
 				err = derr
 			}
 		}
-		return ExecResult{}, err
+		return res, err
 	}
 
 	parsed, err := prql.ParseStatements(query)
@@ -345,41 +348,115 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (ExecResul
 	return res, err
 }
 
-func (e *Engine) tryExecuteCachedQuery(ctx context.Context, query string, pa parsedArgs) (*Rows, bool, error) {
+func (e *Engine) tryExecuteCached(
+	ctx context.Context,
+	query string,
+	pa parsedArgs,
+	wantRows bool,
+) (*Rows, ExecResult, bool, error) {
 	if e.planCacheSize <= 0 {
-		return nil, false, nil
+		return nil, ExecResult{}, false, nil
 	}
 	latest := e.catMgr.Latest()
 	if latest == nil {
-		return nil, false, nil
+		return nil, ExecResult{}, false, nil
 	}
-	cp, spec, ok := e.planCache.get(latest.Epoch(), query)
+	cp, cd, spec, ok := e.planCache.getEntry(latest.Epoch(), query)
 	if !ok {
-		return nil, false, nil
+		return nil, ExecResult{}, false, nil
 	}
 
-	rtx, err := e.pager.BeginRead()
-	if err != nil {
-		return nil, true, NormalizeError(err)
-	}
-	cat, err := e.catMgr.CatalogForReadTx(ctx, rtx)
-	if err != nil {
-		_ = rtx.Close()
-		return nil, true, NormalizeError(err)
-	}
-	if cat.Epoch() != latest.Epoch() {
-		cp, spec, ok = e.planCache.get(cat.Epoch(), query)
-		if !ok {
-			_ = rtx.Close()
-			return nil, false, nil
+	if cp != nil {
+		rtx, err := e.pager.BeginRead()
+		if err != nil {
+			return nil, ExecResult{}, true, NormalizeError(err)
 		}
+		cat, err := e.catMgr.CatalogForReadTx(ctx, rtx)
+		if err != nil {
+			_ = rtx.Close()
+			return nil, ExecResult{}, true, NormalizeError(err)
+		}
+		if cat.Epoch() != latest.Epoch() {
+			cp, spec, ok = e.planCache.get(cat.Epoch(), query)
+			if !ok {
+				_ = rtx.Close()
+				return nil, ExecResult{}, false, nil
+			}
+		}
+		rows, err := e.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, rtx.Close, false)
+		if err != nil {
+			return nil, ExecResult{}, true, err
+		}
+		return rows, ExecResult{}, true, nil
 	}
 
-	rows, err := e.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, rtx.Close, false)
-	if err != nil {
-		return nil, true, err
+	if cd != nil {
+		if e.readOnly {
+			return nil, ExecResult{}, true, ErrReadOnly
+		}
+		var (
+			outRows *Rows
+			outRes  ExecResult
+		)
+		uerr := e.Update(ctx, func(wtx *WriteTx) error {
+			curCat := wtx.wcat.Current()
+			curDML := cd
+			curSpec := spec
+			if wtx.wcat.HasUncommittedDDL() || curCat.Epoch() != latest.Epoch() {
+				var (
+					nextDML  *stmt.CompiledDML
+					nextSpec stmtParamSpec
+					hit      bool
+				)
+				if !wtx.wcat.HasUncommittedDDL() {
+					_, nextDML, nextSpec, hit = e.planCache.getEntry(curCat.Epoch(), query)
+				}
+				if hit && nextDML != nil {
+					curDML = nextDML
+					curSpec = nextSpec
+				} else {
+					parsed, perr := prql.ParseStatements(query)
+					if perr != nil {
+						return NormalizeQueryError(perr, query)
+					}
+					if len(parsed) != 1 {
+						return fmt.Errorf("%w: cached DML query shape changed", ErrInvalidArgument)
+					}
+					lowered, lerr := prql.NewCompiler().Lower(parsed[0], curCat)
+					if lerr != nil {
+						return NormalizeQueryError(lerr, query)
+					}
+					r, res, xerr := e.execLoweredInWriteTx(
+						ctx, query, lowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil,
+					)
+					if xerr != nil {
+						return xerr
+					}
+					outRows = r
+					outRes = res
+					return nil
+				}
+			}
+			r, res, xerr := e.executeCompiledDMLInTx(
+				ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true,
+			)
+			if xerr != nil {
+				return xerr
+			}
+			outRows = r
+			outRes = res
+			return nil
+		})
+		if uerr != nil {
+			if outRows != nil {
+				_ = outRows.Close()
+			}
+			return nil, ExecResult{}, true, uerr
+		}
+		return outRows, outRes, true, nil
 	}
-	return rows, true, nil
+
+	return nil, ExecResult{}, false, nil
 }
 
 func (e *Engine) runStatelessScript(
@@ -438,6 +515,61 @@ func (e *Engine) runStatelessScript(
 					return nil, ExecResult{}, drainAndCloseRows(rows)
 				}
 				return rows, ExecResult{}, nil
+
+			case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+				if e.readOnly {
+					return nil, ExecResult{}, ErrReadOnly
+				}
+				if !hasLets && idx == 0 {
+					cdml, cerr := stmt.CompileDML(latest, lowered)
+					if cerr != nil {
+						return nil, ExecResult{}, NormalizeError(cerr)
+					}
+					spec := collectStmtParams(lowered)
+					var (
+						outRows *Rows
+						outRes  ExecResult
+					)
+					uerr := e.Update(ctx, func(wtx *WriteTx) error {
+						curCat := wtx.wcat.Current()
+						if !wtx.wcat.HasUncommittedDDL() &&
+							curCat.Epoch() == latest.Epoch() &&
+							curCat.SchemaRootPageID() == latest.SchemaRootPageID() {
+							if e.planCacheSize > 0 {
+								e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
+							}
+							r, res, xerr := e.executeCompiledDMLInTx(
+								ctx, cdml, spec, pa, wtx.tx, wtx.wcat, wantRows, true,
+							)
+							if xerr != nil {
+								return xerr
+							}
+							outRows = r
+							outRes = res
+							return nil
+						}
+						reLowered, lerr := prql.NewCompiler().Lower(parsed[idx], curCat)
+						if lerr != nil {
+							return NormalizeQueryError(lerr, query)
+						}
+						r, res, xerr := e.execLoweredInWriteTx(
+							ctx, query, reLowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil,
+						)
+						if xerr != nil {
+							return xerr
+						}
+						outRows = r
+						outRes = res
+						return nil
+					})
+					if uerr != nil {
+						if outRows != nil {
+							_ = outRows.Close()
+						}
+						return nil, ExecResult{}, uerr
+					}
+					return outRows, outRes, nil
+				}
 
 			case *prql.BeginStmt, *prql.ReleaseStmt:
 				return nil, ExecResult{}, ErrTxState
@@ -597,7 +729,7 @@ func (e *Engine) runStatelessScript(
 				isLast := k == len(parsed)-1
 				r, res, xerr := e.execLoweredInWriteTx(
 					ctx, query, lowered, pa, wtx.tx, wtx.wcat,
-					wantRows && isLast, true, len(parsed) > 1, usedNamed,
+					wantRows && isLast, true, len(parsed) > 1, false, usedNamed,
 				)
 				if xerr != nil {
 					return xerr
@@ -906,6 +1038,7 @@ func (e *Engine) execLoweredInWriteTx(
 	needRows bool,
 	materialize bool,
 	allowUnusedNamed bool,
+	allowCache bool,
 	usedNamed map[string]bool,
 ) (*Rows, ExecResult, error) {
 	switch s := lowered.(type) {
@@ -932,6 +1065,19 @@ func (e *Engine) execLoweredInWriteTx(
 		if allowUnusedNamed && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
 		}
+		if allowCache && e.planCacheSize > 0 && !allowUnusedNamed && !wcat.HasUncommittedDDL() {
+			curCat := wcat.Current()
+			latest := e.catMgr.Latest()
+			if latest != nil && curCat.Epoch() == latest.Epoch() &&
+				curCat.SchemaRootPageID() == latest.SchemaRootPageID() {
+				if cdml, cerr := stmt.CompileDML(curCat, s); cerr == nil {
+					e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
+					return e.executeCompiledDMLInTx(
+						ctx, cdml, spec, pa, rw, wcat, needRows, materialize,
+					)
+				}
+			}
+		}
 		params, err := bindStmtParams(spec, pa, allowUnusedNamed)
 		if err != nil {
 			return nil, ExecResult{}, err
@@ -941,26 +1087,7 @@ func (e *Engine) execLoweredInWriteTx(
 		if err != nil {
 			return nil, ExecResult{}, NormalizeError(err)
 		}
-		outRes := ExecResult{RowsAffected: res.RowsAffected, LastInsertID: res.LastInsertID}
-		if op == nil {
-			return nil, outRes, nil
-		}
-		if !needRows {
-			_ = op.Close()
-			return nil, outRes, nil
-		}
-		assigns := returningAssignments(s)
-		colTypes := op.Schema()
-		colNames, prqlCols := columnNamesFromAssignments(assigns, len(colTypes))
-		if materialize {
-			matRows, merr := materializeAndCloseOperator(ctx, op)
-			if merr != nil {
-				return nil, ExecResult{}, NormalizeError(merr)
-			}
-			return newMaterializedRows(colNames, colTypes, prqlCols, matRows), outRes, nil
-		}
-		rows, rerr := newStreamingRows(ctx, op, colNames, colTypes, prqlCols, nil)
-		return rows, outRes, rerr
+		return wrapDMLResult(ctx, op, res, s, needRows, materialize)
 
 	case *prql.CreateTypeStmt, *prql.CreateEnumStmt, *prql.CreateTableStmt,
 		*prql.ImportTableStmt, *prql.CreateViewStmt, *prql.DropViewStmt,
@@ -977,6 +1104,58 @@ func (e *Engine) execLoweredInWriteTx(
 	default:
 		return nil, ExecResult{}, fmt.Errorf("%w: unsupported statement %T", ErrInvalidArgument, lowered)
 	}
+}
+
+func (e *Engine) executeCompiledDMLInTx(
+	ctx context.Context,
+	cd *stmt.CompiledDML,
+	spec stmtParamSpec,
+	pa parsedArgs,
+	rw pager.PageReadWriter,
+	wcat *catalog.WriteCatalog,
+	needRows bool,
+	materialize bool,
+) (*Rows, ExecResult, error) {
+	params, err := bindStmtParams(spec, pa, false)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	sctx := e.newStmtContext(rw, wcat, params)
+	op, res, err := stmt.ExecuteCompiledDML(ctx, sctx, cd)
+	if err != nil {
+		return nil, ExecResult{}, NormalizeError(err)
+	}
+	return wrapDMLResult(ctx, op, res, cd.Stmt(), needRows, materialize)
+}
+
+func wrapDMLResult(
+	ctx context.Context,
+	op exec.Operator,
+	res stmt.ExecResult,
+	s prql.Statement,
+	needRows bool,
+	materialize bool,
+) (*Rows, ExecResult, error) {
+	outRes := ExecResult{RowsAffected: res.RowsAffected, LastInsertID: res.LastInsertID}
+	if op == nil {
+		return nil, outRes, nil
+	}
+	if !needRows {
+		_ = op.Close()
+		return nil, outRes, nil
+	}
+	assigns := returningAssignments(s)
+	colTypes := op.Schema()
+	colNames, prqlCols := columnNamesFromAssignments(assigns, len(colTypes))
+	if materialize {
+		matRows, merr := materializeAndCloseOperator(ctx, op)
+		if merr != nil {
+			return nil, ExecResult{}, NormalizeError(merr)
+		}
+		return newMaterializedRows(colNames, colTypes, prqlCols, matRows), outRes, nil
+	}
+	rows, rerr := newStreamingRows(ctx, op, colNames, colTypes, prqlCols, nil)
+	return rows, outRes, rerr
 }
 
 func markUsedNamed(spec stmtParamSpec, used map[string]bool) {
@@ -1415,6 +1594,37 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (*Rows,
 	if err != nil {
 		return nil, err
 	}
+	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
+		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
+			if cp != nil {
+				rows, err := tx.engine.executeCompiledPipeline(
+					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), nil, true,
+				)
+				if err != nil {
+					return nil, err
+				}
+				if !tx.managed {
+					tx.activeRows = append(tx.activeRows, rows)
+				}
+				return rows, nil
+			}
+			if cd != nil {
+				rows, _, err := tx.engine.executeCompiledDMLInTx(
+					ctx, cd, spec, pa, tx.tx, tx.wcat, true, true,
+				)
+				if err != nil {
+					return nil, err
+				}
+				if rows == nil {
+					return newEmptyRows(), nil
+				}
+				if !tx.managed {
+					tx.activeRows = append(tx.activeRows, rows)
+				}
+				return rows, nil
+			}
+		}
+	}
 	parsed, err := prql.ParseStatements(query)
 	if err != nil {
 		return nil, NormalizeQueryError(err, query)
@@ -1446,6 +1656,33 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (ExecRes
 	pa, err := parseArgs(args)
 	if err != nil {
 		return ExecResult{}, err
+	}
+	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
+		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
+			if cp != nil {
+				rows, err := tx.engine.executeCompiledPipeline(
+					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), nil, true,
+				)
+				if err != nil {
+					return ExecResult{}, err
+				}
+				if rows != nil {
+					if derr := drainAndCloseRows(rows); derr != nil {
+						return ExecResult{}, derr
+					}
+				}
+				return ExecResult{}, nil
+			}
+			if cd != nil {
+				rows, res, err := tx.engine.executeCompiledDMLInTx(
+					ctx, cd, spec, pa, tx.tx, tx.wcat, false, true,
+				)
+				if rows != nil {
+					_ = rows.Close()
+				}
+				return res, err
+			}
+		}
 	}
 	parsed, err := prql.ParseStatements(query)
 	if err != nil {
@@ -1535,7 +1772,7 @@ func (tx *WriteTx) execStatements(
 		isLast := i == len(parsed)-1
 		r, res, xerr := tx.engine.execLoweredInWriteTx(
 			ctx, query, lowered, pa, tx.tx, tx.wcat,
-			wantRows && isLast, tx.managed, len(parsed) > 1, usedNamed,
+			wantRows && isLast, tx.managed, len(parsed) > 1, len(parsed) == 1, usedNamed,
 		)
 		if xerr != nil {
 			return nil, ExecResult{}, xerr

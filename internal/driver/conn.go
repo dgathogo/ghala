@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"io"
-	"strings"
 	"sync/atomic"
 
 	"ghala.dev/internal/db"
@@ -142,10 +141,11 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 	if err := c.checkOpen(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(query) == "" {
-		return nil, fmt.Errorf("%w: empty query", db.ErrInvalidArgument)
+	ps, err := c.eng.Prepare(ctx, query)
+	if err != nil {
+		return nil, err
 	}
-	return &stmt{conn: c, query: query}, nil
+	return &stmt{conn: c, query: query, ps: ps}, nil
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -290,6 +290,7 @@ func (t *tx) Rollback() error {
 type stmt struct {
 	conn   *conn
 	query  string
+	ps     *db.PreparedStmt
 	closed atomic.Bool
 }
 
@@ -302,6 +303,9 @@ var (
 
 func (s *stmt) Close() error {
 	s.closed.Store(true)
+	if s.ps != nil {
+		return s.ps.Close()
+	}
 	return nil
 }
 
@@ -321,7 +325,30 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 	if s.closed.Load() {
 		return nil, db.ErrClosed
 	}
-	return s.conn.ExecContext(ctx, s.query, args)
+	if err := s.conn.checkOpen(); err != nil {
+		return nil, err
+	}
+	if s.ps == nil {
+		return s.conn.ExecContext(ctx, s.query, args)
+	}
+	goArgs, err := convertNamedValues(args)
+	if err != nil {
+		return nil, err
+	}
+	var res db.ExecResult
+	if s.conn.tx != nil {
+		if s.conn.tx.readOnly {
+			res, err = s.ps.ExecReadTx(ctx, s.conn.tx.rtx, goArgs...)
+		} else {
+			res, err = s.ps.ExecWriteTx(ctx, s.conn.tx.wtx, goArgs...)
+		}
+	} else {
+		res, err = s.ps.Exec(ctx, goArgs...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result{lastInsertID: res.LastInsertID, rowsAffected: res.RowsAffected}, nil
 }
 
 func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
@@ -332,7 +359,30 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 	if s.closed.Load() {
 		return nil, db.ErrClosed
 	}
-	return s.conn.QueryContext(ctx, s.query, args)
+	if err := s.conn.checkOpen(); err != nil {
+		return nil, err
+	}
+	if s.ps == nil {
+		return s.conn.QueryContext(ctx, s.query, args)
+	}
+	goArgs, err := convertNamedValues(args)
+	if err != nil {
+		return nil, err
+	}
+	var r *db.Rows
+	if s.conn.tx != nil {
+		if s.conn.tx.readOnly {
+			r, err = s.ps.QueryReadTx(ctx, s.conn.tx.rtx, goArgs...)
+		} else {
+			r, err = s.ps.QueryWriteTx(ctx, s.conn.tx.wtx, goArgs...)
+		}
+	} else {
+		r, err = s.ps.Query(ctx, goArgs...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rows{rows: r}, nil
 }
 
 func valuesToNamedValues(args []driver.Value) []driver.NamedValue {

@@ -1,0 +1,533 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/plan"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/stmt"
+)
+
+// PreparedStmt is a reusable compiled handle for a single query or DML statement.
+type PreparedStmt struct {
+	eng    *Engine
+	query  string
+	parsed []prql.ParsedStatement
+
+	mu          sync.RWMutex
+	epoch       uint64
+	compiled    *exec.CompiledPlan
+	dml         *stmt.CompiledDML
+	spec        stmtParamSpec
+	rawFallback bool
+
+	closed atomic.Bool
+}
+
+// Prepare parses and pre-compiles a single query or DML statement against the latest catalog.
+// Multi-statement scripts, DDL, EXPLAIN, and forward-referenced tables fall back cleanly at execution time.
+func (e *Engine) Prepare(ctx context.Context, query string) (*PreparedStmt, error) {
+	if err := e.checkOpen(); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(query) == "" {
+		return nil, fmt.Errorf("%w: empty query", ErrInvalidArgument)
+	}
+
+	ps := &PreparedStmt{
+		eng:   e,
+		query: query,
+	}
+
+	latest := e.catMgr.Latest()
+	if latest != nil && e.planCacheSize > 0 {
+		if cp, cd, spec, ok := e.planCache.getEntry(latest.Epoch(), query); ok {
+			ps.epoch = latest.Epoch()
+			ps.compiled = cp
+			ps.dml = cd
+			ps.spec = spec
+			return ps, nil
+		}
+	}
+
+	parsed, err := prql.ParseStatements(query)
+	if err != nil {
+		return nil, NormalizeQueryError(err, query)
+	}
+	ps.parsed = parsed
+	if len(parsed) != 1 || latest == nil {
+		ps.rawFallback = true
+		return ps, nil
+	}
+
+	if err := ps.compileLockedForCatalog(latest, parsed); err != nil {
+		return nil, err
+	}
+	return ps, nil
+}
+
+func (ps *PreparedStmt) compileLockedForCatalog(cat *catalog.Catalog, parsed []prql.ParsedStatement) error {
+	if len(parsed) != 1 || cat == nil {
+		ps.rawFallback = true
+		ps.compiled = nil
+		ps.dml = nil
+		ps.epoch = 0
+		return nil
+	}
+	lowered, err := prql.NewCompiler().Lower(parsed[0], cat)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, ErrNotFound) {
+			ps.rawFallback = true
+			ps.compiled = nil
+			ps.dml = nil
+			ps.epoch = 0
+			return nil
+		}
+		return NormalizeQueryError(err, ps.query)
+	}
+
+	switch s := lowered.(type) {
+	case *prql.PipelineStmt:
+		if s.Pipeline.Explain {
+			ps.rawFallback = true
+			ps.compiled = nil
+			ps.dml = nil
+			ps.epoch = 0
+			return nil
+		}
+		spec := collectStmtParams(s)
+		physPlan, err := plan.OptimizeQuery(s.Pipeline, plan.OptimizeOptions{
+			Catalog: cat,
+			Folder:  constantFolder{},
+		})
+		if err != nil {
+			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, ErrNotFound) {
+				ps.rawFallback = true
+				ps.compiled = nil
+				ps.dml = nil
+				ps.epoch = 0
+				return nil
+			}
+			return NormalizeQueryError(err, ps.query)
+		}
+		cp, err := exec.Build(physPlan)
+		if err != nil {
+			return NormalizeQueryError(err, ps.query)
+		}
+		ps.rawFallback = false
+		ps.epoch = cat.Epoch()
+		ps.compiled = cp
+		ps.dml = nil
+		ps.spec = spec
+		if ps.eng.planCacheSize > 0 {
+			latest := ps.eng.catMgr.Latest()
+			if latest != nil && cat.Epoch() == latest.Epoch() && cat.SchemaRootPageID() == latest.SchemaRootPageID() {
+				ps.eng.planCache.put(cat.Epoch(), ps.query, cp, spec)
+			}
+		}
+		return nil
+
+	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+		cd, err := stmt.CompileDML(cat, lowered)
+		if err != nil {
+			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, stmt.ErrNotFound) {
+				ps.rawFallback = true
+				ps.compiled = nil
+				ps.dml = nil
+				ps.epoch = 0
+				return nil
+			}
+			return NormalizeError(err)
+		}
+		spec := collectStmtParams(lowered)
+		ps.rawFallback = false
+		ps.epoch = cat.Epoch()
+		ps.compiled = nil
+		ps.dml = cd
+		ps.spec = spec
+		if ps.eng.planCacheSize > 0 {
+			latest := ps.eng.catMgr.Latest()
+			if latest != nil && cat.Epoch() == latest.Epoch() && cat.SchemaRootPageID() == latest.SchemaRootPageID() {
+				ps.eng.planCache.putDML(cat.Epoch(), ps.query, cd, spec)
+			}
+		}
+		return nil
+
+	default:
+		ps.rawFallback = true
+		ps.compiled = nil
+		ps.dml = nil
+		ps.epoch = 0
+		return nil
+	}
+}
+
+func (ps *PreparedStmt) ensureForCatalog(
+	cat *catalog.Catalog,
+) (uint64, *exec.CompiledPlan, *stmt.CompiledDML, stmtParamSpec, bool, error) {
+	ps.mu.RLock()
+	if ps.rawFallback {
+		ps.mu.RUnlock()
+		return 0, nil, nil, stmtParamSpec{}, true, nil
+	}
+	if cat != nil && ps.epoch == cat.Epoch() && (ps.compiled != nil || ps.dml != nil) {
+		epoch, cp, cd, spec := ps.epoch, ps.compiled, ps.dml, ps.spec
+		ps.mu.RUnlock()
+		return epoch, cp, cd, spec, false, nil
+	}
+	ps.mu.RUnlock()
+
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.rawFallback {
+		return 0, nil, nil, stmtParamSpec{}, true, nil
+	}
+	if cat != nil && ps.epoch == cat.Epoch() && (ps.compiled != nil || ps.dml != nil) {
+		return ps.epoch, ps.compiled, ps.dml, ps.spec, false, nil
+	}
+	if cat != nil && ps.eng.planCacheSize > 0 {
+		if cp, cd, spec, ok := ps.eng.planCache.getEntry(cat.Epoch(), ps.query); ok {
+			ps.epoch = cat.Epoch()
+			ps.compiled = cp
+			ps.dml = cd
+			ps.spec = spec
+			return ps.epoch, cp, cd, spec, false, nil
+		}
+	}
+	if ps.parsed == nil {
+		parsed, err := prql.ParseStatements(ps.query)
+		if err != nil {
+			return 0, nil, nil, stmtParamSpec{}, false, NormalizeQueryError(err, ps.query)
+		}
+		ps.parsed = parsed
+	}
+	if err := ps.compileLockedForCatalog(cat, ps.parsed); err != nil {
+		return 0, nil, nil, stmtParamSpec{}, false, err
+	}
+	return ps.epoch, ps.compiled, ps.dml, ps.spec, ps.rawFallback, nil
+}
+
+// Close releases the prepared statement handle idempotently.
+func (ps *PreparedStmt) Close() error {
+	if ps != nil {
+		ps.closed.Store(true)
+	}
+	return nil
+}
+
+func (ps *PreparedStmt) checkUsable(ctx context.Context) (context.Context, error) {
+	if ps == nil || ps.closed.Load() {
+		return nil, ErrClosed
+	}
+	if err := ps.eng.checkOpen(); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return ctx, nil
+}
+
+// Exec executes the prepared statement autocommitted and returns mutation counts.
+func (ps *PreparedStmt) Exec(ctx context.Context, args ...any) (ExecResult, error) {
+	rows, res, err := ps.execAutocommit(ctx, false, args...)
+	if rows != nil {
+		derr := drainAndCloseRows(rows)
+		if err == nil {
+			err = derr
+		}
+	}
+	return res, err
+}
+
+// Query executes the prepared statement autocommitted and returns result rows.
+func (ps *PreparedStmt) Query(ctx context.Context, args ...any) (*Rows, error) {
+	rows, _, err := ps.execAutocommit(ctx, true, args...)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return newEmptyRows(), nil
+	}
+	return rows, nil
+}
+
+func (ps *PreparedStmt) execAutocommit(
+	ctx context.Context,
+	wantRows bool,
+	args ...any,
+) (*Rows, ExecResult, error) {
+	ctx, err := ps.checkUsable(ctx)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	pa, err := parseArgs(args)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ps.eng.catMgr.Latest())
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	if raw || (cp == nil && cd == nil) {
+		if wantRows {
+			rows, qerr := ps.eng.Query(ctx, ps.query, args...)
+			return rows, ExecResult{}, qerr
+		}
+		res, xerr := ps.eng.Exec(ctx, ps.query, args...)
+		return nil, res, xerr
+	}
+
+	if cp != nil {
+		rtx, err := ps.eng.pager.BeginRead()
+		if err != nil {
+			return nil, ExecResult{}, NormalizeError(err)
+		}
+		cat, err := ps.eng.catMgr.CatalogForReadTx(ctx, rtx)
+		if err != nil {
+			_ = rtx.Close()
+			return nil, ExecResult{}, NormalizeError(err)
+		}
+		if cat.Epoch() != cachedEpoch {
+			_, cp, _, spec, raw, err = ps.ensureForCatalog(cat)
+			if err != nil {
+				_ = rtx.Close()
+				return nil, ExecResult{}, err
+			}
+			if raw || cp == nil {
+				_ = rtx.Close()
+				if wantRows {
+					rows, qerr := ps.eng.Query(ctx, ps.query, args...)
+					return rows, ExecResult{}, qerr
+				}
+				res, xerr := ps.eng.Exec(ctx, ps.query, args...)
+				return nil, res, xerr
+			}
+		}
+		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, rtx.Close, false)
+		return rows, ExecResult{}, err
+	}
+
+	if ps.eng.readOnly {
+		return nil, ExecResult{}, ErrReadOnly
+	}
+	var outRows *Rows
+	var outRes ExecResult
+	uerr := ps.eng.Update(ctx, func(wtx *WriteTx) error {
+		if wtx.wcat.HasUncommittedDDL() {
+			if wantRows {
+				r, qerr := wtx.Query(ctx, ps.query, args...)
+				if qerr != nil {
+					return qerr
+				}
+				outRows = r
+				return nil
+			}
+			res, xerr := wtx.Exec(ctx, ps.query, args...)
+			outRes = res
+			return xerr
+		}
+		curCat := wtx.wcat.Current()
+		_, _, curDML, curSpec, curRaw, cerr := ps.ensureForCatalog(curCat)
+		if cerr != nil {
+			return cerr
+		}
+		if curRaw || curDML == nil {
+			if wantRows {
+				r, qerr := wtx.Query(ctx, ps.query, args...)
+				if qerr != nil {
+					return qerr
+				}
+				outRows = r
+				return nil
+			}
+			res, xerr := wtx.Exec(ctx, ps.query, args...)
+			outRes = res
+			return xerr
+		}
+		r, res, xerr := ps.eng.executeCompiledDMLInTx(
+			ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true,
+		)
+		if xerr != nil {
+			return xerr
+		}
+		outRows = r
+		outRes = res
+		return nil
+	})
+	if uerr != nil {
+		if outRows != nil {
+			_ = outRows.Close()
+		}
+		return nil, ExecResult{}, uerr
+	}
+	return outRows, outRes, nil
+}
+
+// ExecReadTx executes a non-mutating prepared statement inside an active ReadTx.
+func (ps *PreparedStmt) ExecReadTx(ctx context.Context, rtx *ReadTx, args ...any) (ExecResult, error) {
+	rows, err := ps.execReadTx(ctx, rtx, false, args...)
+	if rows != nil {
+		derr := drainAndCloseRows(rows)
+		if err == nil {
+			err = derr
+		}
+	}
+	return ExecResult{}, err
+}
+
+// QueryReadTx executes the prepared statement inside an active ReadTx and returns rows.
+func (ps *PreparedStmt) QueryReadTx(ctx context.Context, rtx *ReadTx, args ...any) (*Rows, error) {
+	rows, err := ps.execReadTx(ctx, rtx, true, args...)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return newEmptyRows(), nil
+	}
+	return rows, nil
+}
+
+func (ps *PreparedStmt) execReadTx(
+	ctx context.Context,
+	rtx *ReadTx,
+	wantRows bool,
+	args ...any,
+) (*Rows, error) {
+	ctx, err := ps.checkUsable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rtx == nil || rtx.closed {
+		return nil, ErrTxState
+	}
+	pa, err := parseArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	_, cp, cd, spec, raw, err := ps.ensureForCatalog(rtx.cat)
+	if err != nil {
+		return nil, err
+	}
+	if cd != nil {
+		return nil, ErrReadOnly
+	}
+	if raw || cp == nil {
+		if wantRows {
+			return rtx.Query(ctx, ps.query, args...)
+		}
+		_, xerr := rtx.Exec(ctx, ps.query, args...)
+		return nil, xerr
+	}
+	rows, err := rtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, rtx.tx, rtx.cat, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	if !wantRows {
+		return nil, drainAndCloseRows(rows)
+	}
+	rtx.activeRows = append(rtx.activeRows, rows)
+	return rows, nil
+}
+
+// ExecWriteTx executes the prepared statement inside an active WriteTx.
+func (ps *PreparedStmt) ExecWriteTx(ctx context.Context, wtx *WriteTx, args ...any) (ExecResult, error) {
+	rows, res, err := ps.execWriteTx(ctx, wtx, false, args...)
+	if rows != nil {
+		_ = rows.Close()
+	}
+	return res, err
+}
+
+// QueryWriteTx executes the prepared statement inside an active WriteTx and returns rows.
+func (ps *PreparedStmt) QueryWriteTx(ctx context.Context, wtx *WriteTx, args ...any) (*Rows, error) {
+	rows, _, err := ps.execWriteTx(ctx, wtx, true, args...)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return newEmptyRows(), nil
+	}
+	return rows, nil
+}
+
+func (ps *PreparedStmt) execWriteTx(
+	ctx context.Context,
+	wtx *WriteTx,
+	wantRows bool,
+	args ...any,
+) (*Rows, ExecResult, error) {
+	ctx, err := ps.checkUsable(ctx)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	if wtx == nil {
+		return nil, ExecResult{}, ErrTxState
+	}
+	if err := wtx.checkActive(); err != nil {
+		return nil, ExecResult{}, err
+	}
+	if wtx.wcat.HasUncommittedDDL() {
+		if wantRows {
+			rows, qerr := wtx.Query(ctx, ps.query, args...)
+			return rows, ExecResult{}, qerr
+		}
+		res, xerr := wtx.Exec(ctx, ps.query, args...)
+		return nil, res, xerr
+	}
+	pa, err := parseArgs(args)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	_, cp, cd, spec, raw, err := ps.ensureForCatalog(wtx.wcat.Current())
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	if raw || (cp == nil && cd == nil) {
+		if wantRows {
+			rows, qerr := wtx.Query(ctx, ps.query, args...)
+			return rows, ExecResult{}, qerr
+		}
+		res, xerr := wtx.Exec(ctx, ps.query, args...)
+		return nil, res, xerr
+	}
+	if cp != nil {
+		rows, err := wtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, wtx.tx, wtx.wcat.Current(), nil, true)
+		if err != nil {
+			return nil, ExecResult{}, err
+		}
+		if !wantRows {
+			return nil, ExecResult{}, drainAndCloseRows(rows)
+		}
+		if !wtx.managed {
+			wtx.activeRows = append(wtx.activeRows, rows)
+		}
+		return rows, ExecResult{}, nil
+	}
+	rows, res, err := wtx.engine.executeCompiledDMLInTx(
+		ctx, cd, spec, pa, wtx.tx, wtx.wcat, wantRows, true,
+	)
+	if err != nil {
+		return nil, ExecResult{}, err
+	}
+	if rows != nil && !wtx.managed {
+		wtx.activeRows = append(wtx.activeRows, rows)
+	}
+	return rows, res, nil
+}

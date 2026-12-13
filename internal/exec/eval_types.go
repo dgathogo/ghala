@@ -193,6 +193,14 @@ func parseUUIDString(s string) (record.Value, error) {
 	return record.UUIDValue(u), nil
 }
 
+// EvalLiteral evaluates a pure PRQL literal value without allocating an evaluator tree.
+func EvalLiteral(lit *prql.Literal) (record.Value, error) {
+	if lit == nil {
+		return record.NullValue(), fmt.Errorf("%w: nil literal", ErrInvalidArgument)
+	}
+	return evalLiteral(lit)
+}
+
 func evalLiteral(lit *prql.Literal) (record.Value, error) {
 	if lit.Type == prql.TypeNull || lit.Value == nil {
 		return record.NullValue(), nil
@@ -342,6 +350,14 @@ func evalDynamicLiteral(v any) (record.Value, error) {
 	default:
 		return record.Value{}, fmt.Errorf("%w: unsupported literal value %T", ErrInvalidArgument, v)
 	}
+}
+
+// EvalParam evaluates a bound PRQL parameter without compiling an evaluator tree.
+func EvalParam(p *prql.Param, params Params) (record.Value, error) {
+	if p == nil {
+		return record.NullValue(), fmt.Errorf("%w: nil param", ErrInvalidArgument)
+	}
+	return coerceParamValue(p, params)
 }
 
 func coerceParamValue(p *prql.Param, params Params) (record.Value, error) {
