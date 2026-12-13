@@ -887,3 +887,57 @@ func TestIndexLeafCompactionAndParentSeparatorSplitOnBorrow(t *testing.T) {
 		t.Fatalf("compaction/borrow test: %v", err)
 	}
 }
+
+func TestIndexCursor_HasNullIntraLeaf(t *testing.T) {
+	ctx := t.Context()
+	p := openMemPager(t, false, 0)
+	var idx Index
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		var err error
+		idx, err = CreateIndex(ctx, rw, true)
+		if err != nil {
+			return err
+		}
+		// Single leaf page mixing NULL-key entries and non-NULL entries.
+		if err := idx.Insert(ctx, rw, []byte("a"), false, 1, nil); err != nil {
+			return err
+		}
+		if err := idx.Insert(ctx, rw, []byte("b"), true, 2, nil); err != nil {
+			return err
+		}
+		if err := idx.Insert(ctx, rw, []byte("b"), true, 3, nil); err != nil {
+			return err
+		}
+		return idx.Insert(ctx, rw, []byte("c"), false, 4, nil)
+	}); err != nil {
+		t.Fatalf("seed index: %v", err)
+	}
+	want := []bool{false, true, true, false}
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		cur, err := idx.OpenCursor(ctx, rtx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cur.Close() }()
+		ok, err := cur.First(ctx)
+		for i := 0; ok && err == nil; i++ {
+			if cur.HasNull() != want[i] {
+				return fmt.Errorf("forward slot %d HasNull() = %v, want %v", i, cur.HasNull(), want[i])
+			}
+			ok, err = cur.Next(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		ok, err = cur.Last(ctx)
+		for i := len(want) - 1; ok && err == nil; i-- {
+			if cur.HasNull() != want[i] {
+				return fmt.Errorf("reverse slot %d HasNull() = %v, want %v", i, cur.HasNull(), want[i])
+			}
+			ok, err = cur.Prev(ctx)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -37,6 +37,14 @@ func (m *Manager) Latest() *Catalog {
 	return m.latest.Load()
 }
 
+// Replace atomically publishes a newly rebuilt *Catalog snapshot (e.g., after online VACUUM).
+func (m *Manager) Replace(cat *Catalog) {
+	if m == nil || cat == nil {
+		return
+	}
+	m.latest.Store(cat)
+}
+
 // CatalogForReadTx returns the immutable *Catalog matching r's snapshot epoch and root.
 // When concurrent DDL has advanced Latest() past r's snapshot, it reloads from r's MVCC
 // snapshot without mutating Latest().

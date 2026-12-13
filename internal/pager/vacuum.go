@@ -35,9 +35,14 @@ func (p *Pager) DBPath() string {
 	return p.dbPath
 }
 
-// CloneEncryptionKey returns a defensive copy of the 32-byte master key, or nil if plaintext.
+// CloneEncryptionKey returns a defensive copy of the 32-byte master key, or nil if plaintext/closed.
 func (p *Pager) CloneEncryptionKey() []byte {
 	if p == nil {
+		return nil
+	}
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+	if p.closed || p.closing {
 		return nil
 	}
 	return bytes.Clone(p.encryptionKey)
@@ -306,7 +311,8 @@ func (p *Pager) ReplaceFromVacuumTemp(ctx context.Context, tmpPath string) error
 		return brokenErr
 	}
 
-	if err := copyFileImage(ctx, tmpFile, p.dbFile, tmpSize); err != nil {
+	// Copy-back must not abort on caller ctx cancellation once dbFile mutation begins.
+	if err := copyFileImage(context.Background(), tmpFile, p.dbFile, tmpSize); err != nil {
 		return failLocked(err)
 	}
 	if err := p.dbFile.Sync(vfs.SyncFull); err != nil {

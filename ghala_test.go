@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1410,5 +1412,61 @@ func TestDB_ConcurrentCloseAndSQLDB(t *testing.T) {
 				t.Fatal("SQLDB returned live *sql.DB after concurrent DB.Close()")
 			}
 		}
+	}
+}
+
+func TestDB_Vacuum(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "vac_pub.db")
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	d, err := ghala.Open(dbPath, ghala.WithEncryption(key))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table notes { id = int primary_key autoincrement, body = text };
+	`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	big := strings.Repeat("vacuum-public-api-", 600)
+	for i := range 20 {
+		if _, err := d.Exec(ctx, `insert notes [{ body = $body }]`, ghala.NamedParam{
+			Name:  "body",
+			Value: fmt.Sprintf("%s-%d", big, i),
+		}); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if _, err := d.Exec(ctx, `from notes | filter id <= 15 | delete`); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	beforePages := d.Stats().Pager.FreePagesAvailable + d.Stats().Pager.FreePagesPending
+	_ = beforePages
+
+	if err := d.Vacuum(ctx); err != nil {
+		t.Fatalf("d.Vacuum: %v", err)
+	}
+	if _, err := d.Exec(ctx, `vacuum`); err != nil {
+		t.Fatalf("Exec(vacuum): %v", err)
+	}
+	st := d.Stats()
+	if st.Pager.FreePagesAvailable != 0 || st.Pager.FreePagesPending != 0 {
+		t.Fatalf("expected 0 free pages after Vacuum, got %+v", st.Pager)
+	}
+
+	var cnt int64
+	if err := d.QueryRow(ctx, `from notes | aggregate { n = count id }`).Scan(&cnt); err != nil {
+		t.Fatalf("QueryRow count: %v", err)
+	}
+	if cnt != 5 {
+		t.Fatalf("post-vacuum row count = %d, want 5", cnt)
+	}
+	if _, err := d.Exec(ctx, `insert notes [{ body = "next" }]`); err != nil {
+		t.Fatalf("post-vacuum insert: %v", err)
 	}
 }

@@ -438,9 +438,9 @@ insert seq_tbl [{ v = "committed" }]
 	}
 	_ = rtx.Close()
 
-	// Vacuum returns ErrUnimplemented.
-	if _, err := eng.Exec(ctx, `vacuum`); !errors.Is(err, db.ErrUnimplemented) {
-		t.Fatalf("vacuum err = %v, want ErrUnimplemented", err)
+	// Vacuum compacts cleanly on an open rw Engine.
+	if _, err := eng.Exec(ctx, `vacuum`); err != nil {
+		t.Fatalf("vacuum err = %v, want nil", err)
 	}
 
 	// Stateful Session: persistent let bindings, begin/commit/rollback, nested begin, dangling Close rollback.
@@ -661,8 +661,8 @@ func TestEngine_RowsScanViewVerifyReadOnlySessionAndPlanCacheIsolation(t *testin
 	if eng.Pager() == nil {
 		t.Fatalf("eng.Pager() == nil")
 	}
-	if err := eng.Vacuum(ctx); !errors.Is(err, db.ErrUnimplemented) {
-		t.Fatalf("eng.Vacuum err = %v, want ErrUnimplemented", err)
+	if err := eng.Vacuum(ctx); err != nil {
+		t.Fatalf("eng.Vacuum err = %v, want nil", err)
 	}
 
 	if _, err := eng.Exec(ctx, `
@@ -1020,7 +1020,7 @@ func TestEngine_AdversarialFixesAndCoverage(t *testing.T) {
 			{"insert gc_dml [{ id = 101 }]\nrollback", db.ErrTxState},
 			{"insert gc_dml [{ id = 102 }]\nsavepoint sp1", db.ErrTxState},
 			{"insert gc_dml [{ id = 103 }]\nrelease sp1", db.ErrTxState},
-			{"insert gc_dml [{ id = 104 }]\nvacuum", db.ErrUnimplemented},
+			{"insert gc_dml [{ id = 104 }]\nrollback to sp1", db.ErrTxState},
 		} {
 			if _, _, err := sess.Execute(ctx, badTrail.script); !errors.Is(err, badTrail.want) {
 				t.Fatalf("script %q err = %v, want %v", badTrail.script, err, badTrail.want)
@@ -1518,10 +1518,10 @@ from rich
 		_ = roEng.Close()
 		t.Fatalf("sess script begin+commit+checkpoint: %v", err)
 	}
-	if _, _, err := s2.Execute(ctx, `vacuum`); !errors.Is(err, db.ErrUnimplemented) {
+	if _, _, err := s2.Execute(ctx, `vacuum`); err != nil {
 		_ = s2.Close()
 		_ = roEng.Close()
-		t.Fatalf("sess vacuum err = %v, want ErrUnimplemented", err)
+		t.Fatalf("sess vacuum err = %v, want nil", err)
 	}
 	_ = s2.Close()
 

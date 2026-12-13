@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"ghala.dev/internal/exec"
@@ -310,7 +309,7 @@ func (s *Session) stepInReadTx(
 	case *prql.LetStmt:
 		s.hasLets = true
 		return idx + 1, nil, nil
-	case *prql.BeginStmt, *prql.ReleaseStmt:
+	case *prql.BeginStmt, *prql.ReleaseStmt, *prql.VacuumStmt:
 		return idx, nil, ErrTxState
 	case *prql.AdminStmt:
 		switch st.Kind {
@@ -382,10 +381,13 @@ func (s *Session) stepIdle(
 	case *prql.ReleaseStmt:
 		return idx, nil, ExecResult{}, ErrTxState
 	case *prql.VacuumStmt:
-		if s.engine.readOnly {
-			return idx, nil, ExecResult{}, ErrReadOnly
+		if err := validateNoVacuumArgs(pa, multiStmt); err != nil {
+			return idx, nil, ExecResult{}, err
 		}
-		return idx, nil, ExecResult{}, fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+		if err := s.engine.Vacuum(ctx); err != nil {
+			return idx, nil, ExecResult{}, err
+		}
+		return idx + 1, nil, ExecResult{}, nil
 	case *prql.AdminStmt:
 		spec := collectStmtParams(st)
 		if multiStmt && pa.isNamed {
@@ -474,10 +476,9 @@ func (s *Session) stepIdle(
 				}
 				return ErrTxState
 			case *prql.VacuumStmt:
-				if prevRows != nil {
-					_ = prevRows.Close()
-				}
-				return fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+				segEnd = k
+				segRows = prevRows
+				return nil
 			case *prql.BeginStmt:
 				segEnd = k
 				segRows = prevRows

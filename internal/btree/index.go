@@ -1767,6 +1767,7 @@ type IndexCursor struct {
 	slotIdx   int
 	curKey    []byte
 	curRowKey int64
+	curFlags  uint8
 	valid     bool
 	closed    bool
 }
@@ -1780,7 +1781,7 @@ func (c *IndexCursor) releaseLeaf() {
 }
 
 func (c *IndexCursor) positionAtLeaf(view pager.PageView, hdr slottedHeader, idx int) (bool, error) {
-	key, rk, _, _, _, err := readIndexLeafCellAt(view.Payload(), hdr, idx)
+	key, rk, flags, _, _, err := readIndexLeafCellAt(view.Payload(), hdr, idx)
 	if err != nil {
 		view.Release()
 		return false, err
@@ -1791,6 +1792,7 @@ func (c *IndexCursor) positionAtLeaf(view pager.PageView, hdr slottedHeader, idx
 	c.slotIdx = idx
 	c.curKey = append(c.curKey[:0], key...)
 	c.curRowKey = rk
+	c.curFlags = flags
 	c.valid = true
 	return true, nil
 }
@@ -1961,7 +1963,7 @@ func (c *IndexCursor) Next(ctx context.Context) (bool, error) {
 
 	if c.slotIdx+1 < int(c.leafHdr.cellCount) {
 		nextIdx := c.slotIdx + 1
-		k, rk, _, _, _, err := readIndexLeafCellAt(c.leafView.Payload(), c.leafHdr, nextIdx)
+		k, rk, flags, _, _, err := readIndexLeafCellAt(c.leafView.Payload(), c.leafHdr, nextIdx)
 		if err != nil || compareIndexEntry(k, rk, c.curKey, c.curRowKey) <= 0 {
 			c.releaseLeaf()
 			if err == nil {
@@ -1972,6 +1974,7 @@ func (c *IndexCursor) Next(ctx context.Context) (bool, error) {
 		c.slotIdx = nextIdx
 		c.curKey = append(c.curKey[:0], k...)
 		c.curRowKey = rk
+		c.curFlags = flags
 		return true, nil
 	}
 
@@ -2021,7 +2024,7 @@ func (c *IndexCursor) Prev(ctx context.Context) (bool, error) {
 
 	if c.slotIdx > 0 {
 		prevIdx := c.slotIdx - 1
-		k, rk, _, _, _, err := readIndexLeafCellAt(c.leafView.Payload(), c.leafHdr, prevIdx)
+		k, rk, flags, _, _, err := readIndexLeafCellAt(c.leafView.Payload(), c.leafHdr, prevIdx)
 		if err != nil || compareIndexEntry(k, rk, c.curKey, c.curRowKey) >= 0 {
 			c.releaseLeaf()
 			if err == nil {
@@ -2032,6 +2035,7 @@ func (c *IndexCursor) Prev(ctx context.Context) (bool, error) {
 		c.slotIdx = prevIdx
 		c.curKey = append(c.curKey[:0], k...)
 		c.curRowKey = rk
+		c.curFlags = flags
 		return true, nil
 	}
 
@@ -2083,6 +2087,11 @@ func (c *IndexCursor) RowKey() int64 {
 		return 0
 	}
 	return c.curRowKey
+}
+
+// HasNull reports whether the current index entry had any NULL key column when Valid() is true.
+func (c *IndexCursor) HasNull() bool {
+	return c.Valid() && c.curFlags&indexFlagHasNull != 0
 }
 
 // Include returns the current covering INCLUDE payload when Valid() is true.

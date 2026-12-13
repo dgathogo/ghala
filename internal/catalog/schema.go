@@ -773,6 +773,56 @@ func (b *Builder) AddView(v ViewDef) error {
 	return nil
 }
 
+// SetSchemaRoot overrides the schema root page ID on the builder (e.g., 0 when rebuilding a fresh catalog).
+func (b *Builder) SetSchemaRoot(root page.ID) {
+	if b != nil {
+		b.schemaRoot = root
+	}
+}
+
+// UpdateTable updates the RootPageID and SequenceVal for table name in the builder.
+func (b *Builder) UpdateTable(name string, root page.ID, seqVal int64) bool {
+	if b == nil {
+		return false
+	}
+	for i := range b.tables {
+		if strings.EqualFold(b.tables[i].Name, name) {
+			b.tables[i].RootPageID = root
+			b.tables[i].SequenceVal = seqVal
+			return true
+		}
+	}
+	return false
+}
+
+// UpdateIndexRoot updates the RootPageID for index name on table in the builder.
+func (b *Builder) UpdateIndexRoot(table, name string, root page.ID) bool {
+	if b == nil {
+		return false
+	}
+	for i := range b.indexes {
+		if strings.EqualFold(b.indexes[i].TableName, table) && strings.EqualFold(b.indexes[i].Name, name) {
+			b.indexes[i].RootPageID = root
+			return true
+		}
+	}
+	return false
+}
+
+// UpdateTextIndexRoot updates the RootPageID for full-text index name on table in the builder.
+func (b *Builder) UpdateTextIndexRoot(table, name string, root page.ID) bool {
+	if b == nil {
+		return false
+	}
+	for i := range b.textIndexes {
+		if strings.EqualFold(b.textIndexes[i].TableName, table) && strings.EqualFold(b.textIndexes[i].Name, name) {
+			b.textIndexes[i].RootPageID = root
+			return true
+		}
+	}
+	return false
+}
+
 // Build validates all cross-object references, compiles RecordSchemas, and returns an immutable *Catalog.
 func (b *Builder) Build() (*Catalog, error) {
 	if b == nil {

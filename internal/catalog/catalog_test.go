@@ -1798,3 +1798,51 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuilderVacuumRootMutatorsAndManagerReplace(t *testing.T) {
+	b := NewBuilder(2, 99)
+	b.SetSchemaRoot(0)
+	if err := b.AddTable(TableDef{
+		Name:        "docs",
+		RootPageID:  10,
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		SequenceCol: "id",
+		SequenceVal: 5,
+		Columns: []ColumnDef{
+			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true, AutoIncrement: true},
+			{ColumnID: 2, Name: "body", Type: prql.TypeText},
+		},
+		Indexes: []IndexDef{
+			{Name: "idx_docs_body", TableName: "docs", RootPageID: 20, Keys: []IndexKeyDef{{ColumnName: "body"}}},
+		},
+		TextIndexes: []TextIndexDef{
+			{Name: "fts_docs", TableName: "docs", RootPageID: 30, Columns: []string{"body"}, Tokenizer: "words"},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	if !b.UpdateTable("DOCS", 110, 42) || b.UpdateTable("missing", 1, 1) {
+		t.Fatal("UpdateTable return mismatch")
+	}
+	if !b.UpdateIndexRoot("docs", "IDX_DOCS_BODY", 120) || b.UpdateIndexRoot("docs", "missing", 1) {
+		t.Fatal("UpdateIndexRoot return mismatch")
+	}
+	if !b.UpdateTextIndexRoot("docs", "FTS_DOCS", 130) || b.UpdateTextIndexRoot("docs", "missing", 1) {
+		t.Fatal("UpdateTextIndexRoot return mismatch")
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	tbl, ok := cat.Table("docs")
+	if !ok || tbl.RootPageID != 110 || tbl.SequenceVal != 42 ||
+		tbl.Indexes[0].RootPageID != 120 || tbl.TextIndexes[0].RootPageID != 130 {
+		t.Fatalf("rebuilt table mismatch: %+v", tbl)
+	}
+	mgr := &Manager{}
+	mgr.Replace(cat)
+	if mgr.Latest() != cat {
+		t.Fatal("Manager.Replace did not publish catalog")
+	}
+}

@@ -86,6 +86,16 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		return nil, ErrReadOnly
 	}
 
+	acqCtx := ctx
+	if !e.noBusyTimeout && e.busyTimeout > 0 {
+		var cancel context.CancelFunc
+		acqCtx, cancel = context.WithTimeout(ctx, e.busyTimeout)
+		defer cancel()
+	}
+	if err := e.enterWrite(ctx, acqCtx); err != nil {
+		return nil, err
+	}
+
 	var (
 		ptx *pager.WriteTx
 		err error
@@ -93,15 +103,10 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 	if e.noBusyTimeout {
 		ptx, err = e.pager.TryBeginWrite(ctx)
 	} else {
-		acqCtx := ctx
-		if e.busyTimeout > 0 {
-			var cancel context.CancelFunc
-			acqCtx, cancel = context.WithTimeout(ctx, e.busyTimeout)
-			defer cancel()
-		}
 		ptx, err = e.pager.BeginWrite(acqCtx)
 	}
 	if err != nil {
+		e.leaveWrite()
 		if errors.Is(err, pager.ErrBusy) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 			e.telemetry.RecordGateBusy()
 			return nil, fmt.Errorf("%w: write busy timeout (%s) exceeded: %w", ErrLocked, e.busyTimeout, err)
@@ -112,6 +117,7 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 	wcat, err := e.catMgr.BeginWrite(ctx, ptx)
 	if err != nil {
 		_ = ptx.Rollback()
+		e.leaveWrite()
 		return nil, NormalizeError(err)
 	}
 
@@ -123,6 +129,7 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		wcat:      wcat,
 		baseEpoch: wcat.Current().Epoch(),
 		startTime: e.now(),
+		writeHeld: true,
 	}, nil
 }
 
@@ -150,6 +157,10 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		acqCtx, cancel = context.WithTimeout(ctx, e.busyTimeout)
 		defer cancel()
 	}
+	if err := e.enterWrite(ctx, acqCtx); err != nil {
+		return err
+	}
+	defer e.leaveWrite()
 
 	err := e.pager.UpdateWithLockWait(ctx, acqCtx, e.noBusyTimeout, func(rw pager.PageReadWriter) error {
 		batch, berr := e.acquireBatchForWriter(ctx, rw)
@@ -434,7 +445,13 @@ func (e *Engine) runStatelessScript(
 				if e.readOnly {
 					return nil, ExecResult{}, ErrReadOnly
 				}
-				return nil, ExecResult{}, fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+				if err := validateNoVacuumArgs(pa, false); err != nil {
+					return nil, ExecResult{}, err
+				}
+				if err := e.Vacuum(ctx); err != nil {
+					return nil, ExecResult{}, err
+				}
+				return nil, ExecResult{}, nil
 			case *prql.AdminStmt:
 				return e.runStatelessAdmin(ctx, query, s, pa)
 			}
@@ -492,10 +509,18 @@ func (e *Engine) runStatelessScript(
 			case *prql.BeginStmt, *prql.ReleaseStmt:
 				return nil, ExecResult{}, ErrTxState
 			case *prql.VacuumStmt:
-				if e.readOnly {
-					return nil, ExecResult{}, ErrReadOnly
+				if lastRows != nil {
+					_ = lastRows.Close()
+					lastRows = nil
 				}
-				return nil, ExecResult{}, fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+				if err := validateNoVacuumArgs(pa, len(parsed) > 1); err != nil {
+					return nil, ExecResult{}, err
+				}
+				if err := e.Vacuum(ctx); err != nil {
+					return nil, ExecResult{}, err
+				}
+				idx++
+				continue
 			case *prql.AdminStmt:
 				spec := collectStmtParams(s)
 				if len(parsed) > 1 && pa.isNamed {
@@ -549,10 +574,9 @@ func (e *Engine) runStatelessScript(
 					}
 					return ErrTxState
 				case *prql.VacuumStmt:
-					if prevRows != nil {
-						_ = prevRows.Close()
-					}
-					return fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
+					segEnd = k
+					segRows = prevRows
+					return nil
 				case *prql.AdminStmt:
 					switch s.Kind {
 					case "commit", "rollback", "savepoint", "rollback_to":
@@ -1209,7 +1233,7 @@ func (tx *ReadTx) execStatements(
 			}
 			tx.activeRows = append(tx.activeRows, rows)
 			lastRows = rows
-		case *prql.BeginStmt, *prql.ReleaseStmt:
+		case *prql.BeginStmt, *prql.ReleaseStmt, *prql.VacuumStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
@@ -1273,6 +1297,7 @@ type WriteTx struct {
 	baseEpoch  uint64
 	startTime  time.Time
 	managed    bool
+	writeHeld  bool
 	state      txState
 	activeRows []*Rows
 }
@@ -1570,6 +1595,10 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	if err != nil {
 		if !errors.Is(err, pager.ErrPinnedPages) {
 			tx.state = txStateRolledBack
+			if tx.writeHeld {
+				tx.writeHeld = false
+				tx.engine.leaveWrite()
+			}
 			tx.engine.telemetry.DecActiveTx()
 			if !hookFired {
 				tx.engine.telemetry.RecordTxAborted()
@@ -1579,6 +1608,10 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 	}
 
 	tx.state = txStateCommitted
+	if tx.writeHeld {
+		tx.writeHeld = false
+		tx.engine.leaveWrite()
+	}
 	tx.engine.telemetry.DecActiveTx()
 	return nil
 }
@@ -1601,6 +1634,10 @@ func (tx *WriteTx) Rollback() error {
 	}
 	err := pwt.Rollback()
 	tx.state = txStateRolledBack
+	if tx.writeHeld {
+		tx.writeHeld = false
+		tx.engine.leaveWrite()
+	}
 	tx.engine.telemetry.DecActiveTx()
 	tx.engine.telemetry.RecordTxAborted()
 	if err != nil {

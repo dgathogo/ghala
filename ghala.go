@@ -301,6 +301,15 @@ func (d *DB) Backup(ctx context.Context, dstPath string) error {
 	return mapError(d.eng.Backup(ctx, dstPath))
 }
 
+// Vacuum online-compacts the database, reclaims unused pages, compacts FTS segments,
+// rotates encryption salts, and bumps SchemaEpoch without blocking concurrent readers.
+func (d *DB) Vacuum(ctx context.Context) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	return mapError(d.eng.Vacuum(ctx))
+}
+
 // Verify performs full-page-accounting structural verification of the database.
 func (d *DB) Verify(ctx context.Context) (VerifyReport, error) {
 	return d.VerifyWithOptions(ctx, VerifyOptions{})

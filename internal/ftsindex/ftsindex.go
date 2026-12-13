@@ -633,17 +633,109 @@ type decodedSegment struct {
 	blocks []blockDirEntry
 }
 
-func compactRange(
+// CopyCompacted reads a full-text index snapshot from src (at srcManifestID),
+// resolves tombstones across all segments into at most one clean tier-0 segment,
+// and writes the new manifest + segment into dst with zero dst.FreePage calls.
+func CopyCompacted(
 	ctx context.Context,
-	rw pager.PageReadWriter,
-	manifestID page.ID,
+	src pager.PageReader,
+	srcManifestID page.ID,
+	dst pager.PageReadWriter,
+) (page.ID, error) {
+	srcPayloadLen, err := validateReader(ctx, src, srcManifestID)
+	if err != nil {
+		return 0, err
+	}
+	if dst == nil {
+		return 0, fmt.Errorf("%w: nil destination PageReadWriter", ErrInvalidArgument)
+	}
+	dstPayloadLen, err := validateUsableSize(dst.UsableSize())
+	if err != nil {
+		return 0, err
+	}
+	m, _, err := loadManifest(ctx, src, srcManifestID, srcPayloadLen)
+	if err != nil {
+		return 0, err
+	}
+
+	newM := &manifest{
+		Tokenizer:      m.Tokenizer,
+		FieldCount:     m.FieldCount,
+		NextSegmentID:  1,
+		TotalFieldLens: make([]uint64, m.FieldCount),
+	}
+	var segBytes []byte
+	var liveDocCount uint32
+	if len(m.Segments) > 0 {
+		comp, err := prepareCompactedRange(ctx, src, m, 0, len(m.Segments)-1, srcPayloadLen)
+		if err != nil {
+			return 0, err
+		}
+		if len(comp.liveDocs) > 0 {
+			liveDocCount = uint32(len(comp.liveDocs))
+			newM.LiveDocCount = uint64(len(comp.liveDocs))
+			for _, d := range comp.liveDocs {
+				for f := range m.FieldCount {
+					newM.TotalFieldLens[f] += uint64(d.FieldLens[f])
+				}
+			}
+			segBytes, err = encodeSegment(1, m.Tokenizer, m.FieldCount, comp.liveDocs, nil, comp.mergedTerms)
+			if err != nil {
+				return 0, err
+			}
+			newM.NextSegmentID = 2
+		}
+	}
+
+	var newManifestID page.ID
+	err = withInternalSavepoint(ctx, dst, func() error {
+		if len(segBytes) > 0 {
+			headID, pageCount, err := writeNewChain(ctx, dst, page.KindFTSSegment, segBytes, dstPayloadLen)
+			if err != nil {
+				return err
+			}
+			newM.Segments = []segmentMeta{{
+				SegmentID:      1,
+				Tier:           0,
+				DocCount:       liveDocCount,
+				TombstoneCount: 0,
+				HeadPageID:     headID,
+				PageCount:      pageCount,
+				StreamByteLen:  uint64(len(segBytes)),
+			}}
+		}
+		mBytes, err := encodeManifest(newM)
+		if err != nil {
+			return err
+		}
+		id, _, err := writeNewChain(ctx, dst, page.KindFTSManifest, mBytes, dstPayloadLen)
+		if err != nil {
+			return err
+		}
+		newManifestID = id
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return newManifestID, nil
+}
+
+type preparedCompaction struct {
+	oldSegPageIDs []page.ID
+	liveDocs      []docMetaEntry
+	mergedTombs   []int64
+	mergedTerms   []termBuildInput
+}
+
+func prepareCompactedRange(
+	ctx context.Context,
+	r pager.PageReader,
 	m *manifest,
-	contIDs []page.ID,
 	lo int,
 	hi int,
-	targetTier uint8,
 	payloadLen int,
-) error {
+) (preparedCompaction, error) {
 	count := hi - lo + 1
 	segs := make([]decodedSegment, count)
 	oldSegPageIDs := make([]page.ID, 0, count)
@@ -652,7 +744,7 @@ func compactRange(
 		meta := m.Segments[lo+i]
 		buf, pageIDs, err := readChain(
 			ctx,
-			rw,
+			r,
 			meta.HeadPageID,
 			page.KindFTSSegment,
 			meta.PageCount,
@@ -660,28 +752,28 @@ func compactRange(
 			payloadLen,
 		)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		oldSegPageIDs = append(oldSegPageIDs, pageIDs...)
 
 		hdr, err := decodeSegmentHeader(buf, true)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		if hdr.SegmentID != meta.SegmentID || hdr.FieldCount != m.FieldCount || hdr.Tokenizer != m.Tokenizer {
-			return ErrCorruptIndex
+			return preparedCompaction{}, ErrCorruptIndex
 		}
 		docs, tombs, err := decodeDocMetaAndTombstones(buf, hdr)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		dict, totalBlocks, err := decodeDictionary(buf, hdr)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		blocks, err := decodeBlockDirectory(buf, hdr, totalBlocks)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		segs[i] = decodedSegment{
 			hdr:    hdr,
@@ -718,9 +810,9 @@ func compactRange(
 
 	var mergedTombs []int64
 	if lo > 0 && len(candTombs) > 0 {
-		liveBelow, err := resolveLiveKeysInSegments(ctx, rw, m, m.Segments[:lo], candTombs, payloadLen)
+		liveBelow, err := resolveLiveKeysInSegments(ctx, r, m, m.Segments[:lo], candTombs, payloadLen)
 		if err != nil {
-			return err
+			return preparedCompaction{}, err
 		}
 		for rk := range liveBelow {
 			mergedTombs = append(mergedTombs, rk)
@@ -730,13 +822,40 @@ func compactRange(
 
 	mergedTerms, err := mergeSegmentPostings(segs, owner, m.Tokenizer, m.FieldCount)
 	if err != nil {
+		return preparedCompaction{}, err
+	}
+	return preparedCompaction{
+		oldSegPageIDs: oldSegPageIDs,
+		liveDocs:      liveDocs,
+		mergedTombs:   mergedTombs,
+		mergedTerms:   mergedTerms,
+	}, nil
+}
+
+func compactRange(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	manifestID page.ID,
+	m *manifest,
+	contIDs []page.ID,
+	lo int,
+	hi int,
+	targetTier uint8,
+	payloadLen int,
+) error {
+	comp, err := prepareCompactedRange(ctx, rw, m, lo, hi, payloadLen)
+	if err != nil {
 		return err
 	}
+	count := hi - lo + 1
+	liveDocs := comp.liveDocs
+	mergedTombs := comp.mergedTombs
+	oldSegPageIDs := comp.oldSegPageIDs
 
 	mergedSegID := m.Segments[hi].SegmentID
 	var segBytes []byte
 	if len(liveDocs) > 0 || len(mergedTombs) > 0 {
-		segBytes, err = encodeSegment(mergedSegID, m.Tokenizer, m.FieldCount, liveDocs, mergedTombs, mergedTerms)
+		segBytes, err = encodeSegment(mergedSegID, m.Tokenizer, m.FieldCount, liveDocs, mergedTombs, comp.mergedTerms)
 		if err != nil {
 			return err
 		}

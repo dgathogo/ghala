@@ -904,6 +904,7 @@ func (p *Pager) Close() error {
 	p.stateMu.Lock()
 	p.closed = true
 	broken := p.brokenErr != nil
+	clear(p.encryptionKey)
 	p.stateMu.Unlock()
 
 	var firstErr error
@@ -929,7 +930,6 @@ func (p *Pager) Close() error {
 		recordErr(p.dbFile.Unlock())
 		recordErr(p.dbFile.Close())
 	}
-	clear(p.encryptionKey)
 
 	<-p.writeSem
 	<-p.ckptSem

@@ -115,6 +115,13 @@ type Engine struct {
 
 	batchMu     sync.Mutex
 	activeBatch *activeBatch
+
+	writeMu       sync.Mutex
+	closing       bool
+	vacActive     bool
+	activeWriters int
+	writersZeroCh chan struct{}
+	vacDoneCh     chan struct{}
 }
 
 func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Options, error) {
@@ -378,8 +385,19 @@ func (e *Engine) Close() error {
 	if e.closed.Load() {
 		return nil
 	}
+	e.writeMu.Lock()
+	if e.vacActive || e.activeWriters > 0 {
+		e.writeMu.Unlock()
+		return ErrTxState
+	}
+	e.closing = true
+	e.writeMu.Unlock()
+
 	err := e.pager.Close()
 	if err != nil {
+		e.writeMu.Lock()
+		e.closing = false
+		e.writeMu.Unlock()
 		return NormalizeError(err)
 	}
 	e.closed.Store(true)
@@ -464,22 +482,6 @@ func (e *Engine) Backup(ctx context.Context, dstPath string) error {
 		return NormalizeError(err)
 	}
 	return nil
-}
-
-// Vacuum is not yet implemented (scheduled for v0.19.0).
-func (e *Engine) Vacuum(ctx context.Context) error {
-	if err := e.checkOpen(); err != nil {
-		return err
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if e.readOnly {
-		return ErrReadOnly
-	}
-	return fmt.Errorf("%w: vacuum is not yet implemented", ErrUnimplemented)
 }
 
 func (e *Engine) newExecContext(
