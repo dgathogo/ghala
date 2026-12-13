@@ -32,12 +32,14 @@ type txFrameRec struct {
 type savepointRec struct {
 	name           string
 	internal       bool
+	savedGen       uint64
 	targetLSN      uint64
 	walOffset      int64
 	walRecLen      int
 	meta           page.SuperblockMeta
 	onCommitLen    int
 	freelistOpsLen int
+	beforeImages   map[page.ID]*page.Buffer
 }
 
 // ReadTx is a non-blocking snapshot read transaction. A single ReadTx instance
@@ -143,6 +145,10 @@ type WriteTx struct {
 	walRecords        []txFrameRec
 	txSlots           map[page.ID][]int
 	savepoints        []savepointRec
+	curGen            uint64
+	firstDirtyGen     map[page.ID]uint64
+	undoFree          []*page.Buffer
+	undoCount         int
 	onCommitFns       []func()
 	freedPreTx        map[page.ID]struct{}
 	freedCurrent      map[page.ID]struct{}
@@ -330,7 +336,7 @@ func (tx *WriteTx) WritePage(ctx context.Context, id page.ID) (WritablePage, err
 	if err := tx.checkActive(); err != nil {
 		return WritablePage{}, err
 	}
-	return tx.pager.pool.writerWritePage(
+	return tx.pager.pool.writerWritePageTracked(
 		ctx,
 		&tx.pager.stateMu,
 		tx.pager.walIndex,
@@ -339,8 +345,112 @@ func (tx *WriteTx) WritePage(ctx context.Context, id page.ID) (WritablePage, err
 		tx.meta.TotalPages,
 		&tx.pins,
 		tx.spillLookup,
+		tx.captureHookFor(id),
+		tx.recordFirstDirty,
 		id,
 	)
+}
+
+func (tx *WriteTx) allocUndoBuf() *page.Buffer {
+	if n := len(tx.undoFree); n > 0 {
+		b := tx.undoFree[n-1]
+		tx.undoFree[n-1] = nil
+		tx.undoFree = tx.undoFree[:n-1]
+		return b
+	}
+	return new(page.Buffer)
+}
+
+func (tx *WriteTx) freeUndoBuf(b *page.Buffer) {
+	if b == nil {
+		return
+	}
+	if len(tx.undoFree) < 16 {
+		tx.undoFree = append(tx.undoFree, b)
+	}
+}
+
+func (tx *WriteTx) recordFirstDirty(id page.ID) {
+	if tx.firstDirtyGen == nil {
+		tx.firstDirtyGen = make(map[page.ID]uint64)
+	}
+	if _, ok := tx.firstDirtyGen[id]; !ok {
+		tx.firstDirtyGen[id] = tx.curGen
+	}
+}
+
+func (tx *WriteTx) needsBeforeImage(id page.ID) bool {
+	if len(tx.savepoints) == 0 || tx.firstDirtyGen == nil {
+		return false
+	}
+	gen, ok := tx.firstDirtyGen[id]
+	if !ok {
+		return false
+	}
+	top := &tx.savepoints[len(tx.savepoints)-1]
+	if gen > top.savedGen {
+		return false
+	}
+	return top.beforeImages[id] == nil
+}
+
+func (tx *WriteTx) captureHookFor(id page.ID) func(*page.Buffer) {
+	if !tx.needsBeforeImage(id) {
+		return nil
+	}
+	return func(src *page.Buffer) {
+		tx.captureBeforeImage(id, src)
+	}
+}
+
+func (tx *WriteTx) captureBeforeImage(id page.ID, src *page.Buffer) {
+	if len(tx.savepoints) == 0 || src == nil {
+		return
+	}
+	top := &tx.savepoints[len(tx.savepoints)-1]
+	if top.beforeImages == nil {
+		top.beforeImages = make(map[page.ID]*page.Buffer)
+	}
+	if top.beforeImages[id] != nil {
+		return
+	}
+	buf := tx.allocUndoBuf()
+	*buf = *src
+	top.beforeImages[id] = buf
+	tx.undoCount++
+}
+
+func (tx *WriteTx) ensureBeforeImage(ctx context.Context, id page.ID) error {
+	if !tx.needsBeforeImage(id) {
+		return nil
+	}
+	v, err := tx.ReadPage(ctx, id)
+	if err != nil {
+		return err
+	}
+	tx.captureBeforeImage(id, v.h.buf)
+	v.Release()
+	return nil
+}
+
+func (tx *WriteTx) clearAllUndoState() {
+	for i := range tx.savepoints {
+		for pid, buf := range tx.savepoints[i].beforeImages {
+			tx.freeUndoBuf(buf)
+			delete(tx.savepoints[i].beforeImages, pid)
+		}
+		tx.savepoints[i].beforeImages = nil
+	}
+	tx.undoCount = 0
+	clear(tx.firstDirtyGen)
+}
+
+func (tx *WriteTx) lastSpilledLSN(id page.ID) uint64 {
+	indices := tx.txSlots[id]
+	if len(indices) == 0 {
+		return 0
+	}
+	return tx.walRecords[indices[len(indices)-1]].lsn
 }
 
 // AllocPage allocates and pins a page initialized with kind, reusing available freelist pages first.
@@ -396,7 +506,7 @@ func (tx *WriteTx) SetSchemaMeta(ctx context.Context, schemaRoot page.ID, schema
 	return nil
 }
 
-// Savepoint flushes dirty pages and records a named rollback point.
+// Savepoint records a named rollback point without eagerly flushing dirty pages to WAL.
 func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -407,16 +517,14 @@ func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 	if tx.PinnedCount() > 0 {
 		return ErrPinnedPages
 	}
-	if err := tx.pager.pool.flushAllDirty(ctx, tx.id); err != nil {
+	if err := tx.spillIfUndoBudgetExceeded(ctx); err != nil {
 		return err
 	}
-	for i := range tx.walRecords {
-		if tx.walRecords[i].torn {
-			return ErrCorruptWAL
-		}
-	}
+	savedGen := tx.curGen
+	tx.curGen++
 	tx.savepoints = append(tx.savepoints, savepointRec{
 		name:           name,
+		savedGen:       savedGen,
 		targetLSN:      tx.nextLSN - 1,
 		walOffset:      tx.walWriteOffset,
 		walRecLen:      len(tx.walRecords),
@@ -427,7 +535,23 @@ func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 	return nil
 }
 
-// RollbackTo reverts transaction state and truncates the WAL back to the most recent savepoint named name.
+func (tx *WriteTx) spillIfUndoBudgetExceeded(ctx context.Context) error {
+	limit := max(tx.pager.pool.maxDirtyFrames, 128)
+	if tx.undoCount < limit {
+		return nil
+	}
+	if err := tx.pager.pool.flushAllDirty(ctx, tx.id); err != nil {
+		return err
+	}
+	for i := range tx.walRecords {
+		if tx.walRecords[i].torn {
+			return ErrCorruptWAL
+		}
+	}
+	return nil
+}
+
+// RollbackTo reverts transaction state back to the most recent savepoint named name.
 func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -455,10 +579,16 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	return tx.rollbackToSavepointIdx(ctx, spIdx)
 }
 
-func (tx *WriteTx) pushInternalSavepoint() int {
+func (tx *WriteTx) pushInternalSavepoint(ctx context.Context) (int, error) {
+	if err := tx.spillIfUndoBudgetExceeded(ctx); err != nil {
+		return -1, err
+	}
+	savedGen := tx.curGen
+	tx.curGen++
 	spIdx := len(tx.savepoints)
 	tx.savepoints = append(tx.savepoints, savepointRec{
 		internal:       true,
+		savedGen:       savedGen,
 		targetLSN:      tx.nextLSN - 1,
 		walOffset:      tx.walWriteOffset,
 		walRecLen:      len(tx.walRecords),
@@ -466,12 +596,40 @@ func (tx *WriteTx) pushInternalSavepoint() int {
 		onCommitLen:    len(tx.onCommitFns),
 		freelistOpsLen: len(tx.freelistOps),
 	})
-	return spIdx
+	return spIdx, nil
+}
+
+func (tx *WriteTx) promoteSavepointsFrom(startIdx int) {
+	var parent *savepointRec
+	if startIdx > 0 {
+		parent = &tx.savepoints[startIdx-1]
+	}
+	for k := startIdx; k < len(tx.savepoints); k++ {
+		sp := &tx.savepoints[k]
+		for pid, buf := range sp.beforeImages {
+			tx.undoCount--
+			if parent != nil {
+				if gen, ok := tx.firstDirtyGen[pid]; ok && gen <= parent.savedGen {
+					if parent.beforeImages == nil {
+						parent.beforeImages = make(map[page.ID]*page.Buffer)
+					}
+					if parent.beforeImages[pid] == nil {
+						parent.beforeImages[pid] = buf
+						tx.undoCount++
+						continue
+					}
+				}
+			}
+			tx.freeUndoBuf(buf)
+		}
+		sp.beforeImages = nil
+	}
+	tx.savepoints = tx.savepoints[:startIdx]
 }
 
 func (tx *WriteTx) popInternalSavepoint(spIdx int) {
-	if spIdx >= 0 && spIdx <= len(tx.savepoints) {
-		tx.savepoints = tx.savepoints[:spIdx]
+	if spIdx >= 0 && spIdx < len(tx.savepoints) {
+		tx.promoteSavepointsFrom(spIdx)
 	}
 }
 
@@ -488,9 +646,81 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		return err
 	}
 	sp := tx.savepoints[spIdx]
-	tx.savepoints = tx.savepoints[:spIdx+1]
-	tx.pager.pool.discardDirtySlots(tx.id, sp.targetLSN, false)
 
+	// 1. Collect earliest beforeImages across spIdx..top for pages born at or before sp.savedGen.
+	var restored map[page.ID]*page.Buffer
+	for k := len(tx.savepoints) - 1; k >= spIdx; k-- {
+		for pid, buf := range tx.savepoints[k].beforeImages {
+			tx.undoCount--
+			if gen, ok := tx.firstDirtyGen[pid]; ok && gen <= sp.savedGen {
+				if restored == nil {
+					restored = make(map[page.ID]*page.Buffer)
+				}
+				if prev, exists := restored[pid]; exists {
+					tx.freeUndoBuf(prev)
+				}
+				restored[pid] = buf
+			} else {
+				tx.freeUndoBuf(buf)
+			}
+		}
+		tx.savepoints[k].beforeImages = nil
+	}
+	tx.savepoints = tx.savepoints[:spIdx+1]
+	// sp.savedGen remains valid if caller mutates and calls RollbackTo(spIdx) again,
+	// because tx.curGen > sp.savedGen and Step 4 removes all gen > sp.savedGen.
+	savedGen := sp.savedGen
+
+	// 2. Preserve any pre-savepoint dirty page spilled and evicted during the rolled-back savepoint
+	// BEFORE truncating WAL records past sp.walRecLen.
+	if sp.walRecLen < len(tx.walRecords) {
+		type evictedRec struct {
+			lsn uint64
+			off int64
+		}
+		var needReload map[page.ID]evictedRec
+		for i := sp.walRecLen; i < len(tx.walRecords); i++ {
+			rec := tx.walRecords[i]
+			pid := rec.pageID
+			if pid < 1 {
+				continue
+			}
+			if gen, ok := tx.firstDirtyGen[pid]; !ok || gen > savedGen {
+				continue
+			}
+			if restored != nil && restored[pid] != nil {
+				continue
+			}
+			if tx.pager.pool.hasDirtySlot(tx.id, pid) {
+				continue
+			}
+			if needReload == nil {
+				needReload = make(map[page.ID]evictedRec)
+			}
+			needReload[pid] = evictedRec{lsn: rec.lsn, off: rec.walOffset}
+		}
+		for pid, rec := range needReload {
+			buf := tx.allocUndoBuf()
+			if err := tx.pager.loadPageFromWAL(ctx, pid, rec.lsn, rec.off, buf); err != nil {
+				tx.freeUndoBuf(buf)
+				for _, b := range restored {
+					tx.freeUndoBuf(b)
+				}
+				broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
+				tx.pager.fenceBroken(broken)
+				tx.clearAllUndoState()
+				tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+				tx.finishRolledBack()
+				return broken
+			}
+			if restored == nil {
+				restored = make(map[page.ID]*page.Buffer)
+			}
+			restored[pid] = buf
+		}
+	}
+
+	// 3. Truncate txSlots / walRecords back to sp.walRecLen so lastSpilledLSN reflects pre-sp WAL state.
 	for i := sp.walRecLen; i < len(tx.walRecords); i++ {
 		pid := tx.walRecords[i].pageID
 		if pid >= 1 {
@@ -506,6 +736,25 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		}
 	}
 	tx.walRecords = tx.walRecords[:sp.walRecLen]
+
+	// 4. Discard dirty slots born after savedGen and restore needsWALFlush/slotLSN on kept spilled slots.
+	tx.pager.pool.rollbackDirtySlots(
+		tx.id,
+		sp.targetLSN,
+		func(id page.ID) bool {
+			gen, ok := tx.firstDirtyGen[id]
+			return !ok || gen > savedGen
+		},
+		tx.lastSpilledLSN,
+	)
+	for pid, gen := range tx.firstDirtyGen {
+		if gen > savedGen {
+			delete(tx.firstDirtyGen, pid)
+		}
+	}
+
+	// 5. Rewind metadata & truncate WAL back to sp.walOffset BEFORE restoreDirtySlot,
+	// so any pool-pressure spill triggered by restoreDirtySlot appends cleanly at sp.walOffset.
 	tx.meta = sp.meta
 	clear(tx.onCommitFns[sp.onCommitLen:])
 	tx.onCommitFns = tx.onCommitFns[:sp.onCommitLen]
@@ -520,13 +769,37 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		err = tx.pager.walFile.Truncate(sp.walOffset)
 	}
 	if err != nil {
+		for _, rem := range restored {
+			tx.freeUndoBuf(rem)
+		}
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
+		tx.clearAllUndoState()
 		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
 		tx.finishRolledBack()
 		return broken
 	}
 	tx.pager.walSizeBytes.Store(sp.walOffset)
+
+	// 6. Restore captured beforeImages into the buffer pool with needsWALFlush=true.
+	for pid, buf := range restored {
+		prevLSN := tx.lastSpilledLSN(pid)
+		if err := tx.pager.pool.restoreDirtySlot(ctx, tx.id, pid, buf, prevLSN); err != nil {
+			tx.freeUndoBuf(buf)
+			delete(restored, pid)
+			for _, rem := range restored {
+				tx.freeUndoBuf(rem)
+			}
+			broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
+			tx.pager.fenceBroken(broken)
+			tx.clearAllUndoState()
+			tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+			tx.finishRolledBack()
+			return broken
+		}
+		tx.freeUndoBuf(buf)
+		delete(restored, pid)
+	}
 	return nil
 }
 
@@ -540,7 +813,7 @@ func (tx *WriteTx) ReleaseSavepoint(name string) error {
 			break
 		}
 		if sp.name == name {
-			tx.savepoints = tx.savepoints[:i]
+			tx.promoteSavepointsFrom(i)
 			return nil
 		}
 	}
@@ -582,6 +855,7 @@ func (tx *WriteTx) rollbackInternal() error {
 	}
 
 	tx.pins.releaseAll()
+	tx.clearAllUndoState()
 	tx.pager.pool.discardDirtySlots(tx.id, 0, true)
 	tx.meta = tx.startMeta
 	clear(tx.onCommitFns)
@@ -642,6 +916,7 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		len(tx.freedCurrent) == 0 && len(tx.allocatedFromBase) == 0 {
 		callbacks := tx.onCommitFns
 		tx.onCommitFns = nil
+		tx.clearAllUndoState()
 		tx.savepoints = nil
 		tx.pager.stateMu.Lock()
 		tx.state = txCommitted
@@ -687,6 +962,7 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 	if err := tx.syncCommittedWAL(); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
+		tx.clearAllUndoState()
 		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
 		tx.finishRolledBack()
 		return broken
@@ -845,6 +1121,7 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		p.brokenErr = err
 		p.activeWriteTx = nil
 		p.stateMu.Unlock()
+		tx.clearAllUndoState()
 		p.pool.discardDirtySlots(tx.id, 0, true)
 		tx.resetFreelistState()
 		tx.state = txRolledBack
@@ -862,6 +1139,7 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 
 	callbacks := tx.onCommitFns
 	tx.onCommitFns = nil
+	tx.clearAllUndoState()
 	tx.savepoints = nil
 	tx.walRecords = nil
 	clear(tx.txSlots)

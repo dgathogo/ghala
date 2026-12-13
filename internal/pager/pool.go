@@ -631,6 +631,24 @@ func (p *bufferPool) writerWritePage(
 	spillLookup txSpillLookupFn,
 	id page.ID,
 ) (WritablePage, error) {
+	return p.writerWritePageTracked(
+		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, nil, nil, id,
+	)
+}
+
+func (p *bufferPool) writerWritePageTracked(
+	ctx context.Context,
+	stateMu *sync.RWMutex,
+	walIdx *WALIndex,
+	txID uint64,
+	baseSnapshotLSN uint64,
+	totalPages uint32,
+	pins *pinTable,
+	spillLookup txSpillLookupFn,
+	onBeforeDirtyTouch func(*page.Buffer),
+	onFirstDirty func(page.ID),
+	id page.ID,
+) (WritablePage, error) {
 	if err := ctx.Err(); err != nil {
 		return WritablePage{}, err
 	}
@@ -645,6 +663,9 @@ func (p *bufferPool) writerWritePage(
 	if idx, ok := p.pageMap[id]; ok {
 		s := &p.slots[idx]
 		if s.dirtyTxID == txID && s.needsWALFlush && !s.loading && !s.flushing {
+			if onBeforeDirtyTouch != nil {
+				onBeforeDirtyTouch(&s.data)
+			}
 			p.incPinLocked(s)
 			s.refBit.Store(true)
 			p.hits.Add(1)
@@ -664,6 +685,9 @@ func (p *bufferPool) writerWritePage(
 	if idx, ok := p.pageMap[id]; ok {
 		s := &p.slots[idx]
 		if s.dirtyTxID == txID && !s.loading && !s.flushing {
+			if onBeforeDirtyTouch != nil {
+				onBeforeDirtyTouch(&s.data)
+			}
 			if !s.needsWALFlush {
 				s.needsWALFlush = true
 				p.dirtyUnflushedCount++
@@ -698,6 +722,9 @@ func (p *bufferPool) writerWritePage(
 				p.slots[existingIdx].detached = true
 			}
 			vSlot := &p.slots[vIdx]
+			if onBeforeDirtyTouch != nil {
+				onBeforeDirtyTouch(&vSlot.data)
+			}
 			vSlot.loading = false
 			vSlot.pageID = id
 			vSlot.dirtyTxID = txID
@@ -732,6 +759,9 @@ func (p *bufferPool) writerWritePage(
 			p.dirtyUnflushedCount++
 			p.incPinLocked(s)
 			s.refBit.Store(true)
+			if onFirstDirty != nil {
+				onFirstDirty(id)
+			}
 			w := p.makeWritablePageLocked(pins, idx, id)
 			p.mu.Unlock()
 			return w, nil
@@ -758,6 +788,9 @@ func (p *bufferPool) writerWritePage(
 		vSlot.refBit.Store(true)
 		p.dirtyUnflushedCount++
 		p.pageMap[id] = vIdx
+		if onFirstDirty != nil {
+			onFirstDirty(id)
+		}
 		w := p.makeWritablePageLocked(pins, vIdx, id)
 		p.mu.Unlock()
 		return w, nil
@@ -793,6 +826,9 @@ func (p *bufferPool) writerWritePage(
 	vSlot.refBit.Store(true)
 	p.dirtyUnflushedCount++
 	p.pageMap[id] = vIdx
+	if onFirstDirty != nil {
+		onFirstDirty(id)
+	}
 	w := p.makeWritablePageLocked(pins, vIdx, id)
 	p.mu.Unlock()
 	return w, nil
@@ -803,6 +839,17 @@ func (p *bufferPool) writerAllocPage(
 	txID uint64,
 	totalPages *uint32,
 	pins *pinTable,
+	kind page.Kind,
+) (WritablePage, error) {
+	return p.writerAllocPageTracked(ctx, txID, totalPages, pins, nil, kind)
+}
+
+func (p *bufferPool) writerAllocPageTracked(
+	ctx context.Context,
+	txID uint64,
+	totalPages *uint32,
+	pins *pinTable,
+	onFirstDirty func(page.ID),
 	kind page.Kind,
 ) (WritablePage, error) {
 	if err := ctx.Err(); err != nil {
@@ -846,6 +893,9 @@ func (p *bufferPool) writerAllocPage(
 		p.slots[existingIdx].detached = true
 	}
 	p.pageMap[id] = vIdx
+	if onFirstDirty != nil {
+		onFirstDirty(id)
+	}
 	w := p.makeWritablePageLocked(pins, vIdx, id)
 	p.mu.Unlock()
 	return w, nil
@@ -904,6 +954,111 @@ func (p *bufferPool) commitSlots(txID uint64, committed map[page.ID]uint64) {
 		case 0:
 			s.detached = true
 			delete(p.pageMap, id)
+		}
+	}
+}
+
+func (p *bufferPool) hasDirtySlot(txID uint64, id page.ID) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	idx, ok := p.pageMap[id]
+	if !ok {
+		return false
+	}
+	s := &p.slots[idx]
+	return s.dirtyTxID == txID && !s.loading && !s.flushing
+}
+
+func (p *bufferPool) restoreDirtySlot(
+	ctx context.Context,
+	txID uint64,
+	id page.ID,
+	buf *page.Buffer,
+	prevSlotLSN uint64,
+) error {
+	p.mu.Lock()
+	if idx, ok := p.pageMap[id]; ok {
+		s := &p.slots[idx]
+		if s.dirtyTxID == txID && !s.loading && !s.flushing {
+			s.data = *buf
+			if !s.needsWALFlush {
+				s.needsWALFlush = true
+				p.dirtyUnflushedCount++
+			}
+			s.slotLSN = prevSlotLSN
+			s.refBit.Store(true)
+			p.mu.Unlock()
+			return nil
+		}
+	}
+	if p.dirtyUnflushedCount+p.reservedBlindSlots >= p.maxDirtyFrames {
+		if err := p.preDrainDirtyForLocked(ctx, txID, 1); err != nil {
+			p.mu.Unlock()
+			return err
+		}
+	}
+	vIdx, err := p.acquireVictimForWriterLocked(ctx, txID)
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	if existingIdx, ok := p.pageMap[id]; ok {
+		p.slots[existingIdx].detached = true
+	}
+	vSlot := &p.slots[vIdx]
+	vSlot.data = *buf
+	vSlot.loading = false
+	vSlot.pageID = id
+	vSlot.dirtyTxID = txID
+	vSlot.versionLSN = 0
+	vSlot.slotLSN = prevSlotLSN
+	vSlot.needsWALFlush = true
+	vSlot.detached = false
+	vSlot.refBit.Store(true)
+	p.dirtyUnflushedCount++
+	p.pageMap[id] = vIdx
+	p.decPinLocked(vSlot)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *bufferPool) rollbackDirtySlots(
+	txID uint64,
+	spTargetLSN uint64,
+	isBornAfter func(page.ID) bool,
+	prevSlotLSN func(page.ID) uint64,
+) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for idx := range p.slots {
+		s := &p.slots[idx]
+		if s.dirtyTxID != txID {
+			continue
+		}
+		if isBornAfter(s.pageID) {
+			if s.needsWALFlush {
+				s.needsWALFlush = false
+				p.dirtyUnflushedCount--
+			}
+			if !s.detached {
+				if cur, ok := p.pageMap[s.pageID]; ok && cur == int32(idx) {
+					delete(p.pageMap, s.pageID)
+				}
+			}
+			s.pageID = 0
+			s.dirtyTxID = 0
+			s.slotLSN = 0
+			s.versionLSN = 0
+			s.detached = false
+			s.refBit.Store(false)
+			continue
+		}
+		if s.slotLSN > spTargetLSN {
+			if !s.needsWALFlush {
+				s.needsWALFlush = true
+				p.dirtyUnflushedCount++
+			}
+			s.slotLSN = prevSlotLSN(s.pageID)
 		}
 	}
 }

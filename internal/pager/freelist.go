@@ -371,6 +371,9 @@ func (tx *WriteTx) freePageImpl(ctx context.Context, id page.ID) error {
 	if tx.meta.FreeListTotalPages >= tx.meta.TotalPages-1 {
 		return ErrCorruptFreeList
 	}
+	if err := tx.ensureBeforeImage(ctx, id); err != nil {
+		return err
+	}
 
 	head := tx.meta.FreeListHead
 	if head != 0 {
@@ -432,6 +435,7 @@ func (tx *WriteTx) freePageImpl(ctx context.Context, id page.ID) error {
 	); err != nil {
 		return err
 	}
+	tx.recordFirstDirty(id)
 	tx.meta.FreeListHead = id
 	tx.meta.FreeListTotalPages++
 	tx.recordFree(id)
@@ -440,7 +444,9 @@ func (tx *WriteTx) freePageImpl(ctx context.Context, id page.ID) error {
 
 func (tx *WriteTx) allocPageFromFreelist(ctx context.Context, kind page.Kind) (WritablePage, error) {
 	if tx.availNow() == 0 {
-		return tx.pager.pool.writerAllocPage(ctx, tx.id, &tx.meta.TotalPages, &tx.pins, kind)
+		return tx.pager.pool.writerAllocPageTracked(
+			ctx, tx.id, &tx.meta.TotalPages, &tx.pins, tx.recordFirstDirty, kind,
+		)
 	}
 	if err := tx.pager.ensureFreeBitmapLoaded(ctx); err != nil {
 		return WritablePage{}, err
@@ -529,6 +535,9 @@ func (tx *WriteTx) allocPopLeaf(
 	if tx.pins.hasAnyPin(freeID) || tx.pins.hasAnyPin(curTrunk) {
 		return WritablePage{}, ErrPinnedPages
 	}
+	if err := tx.ensureBeforeImage(ctx, freeID); err != nil {
+		return WritablePage{}, err
+	}
 	dstSlotIdx, err := tx.pager.pool.reserveBlindSlot(ctx, tx.id, 2)
 	if err != nil {
 		return WritablePage{}, err
@@ -567,6 +576,7 @@ func (tx *WriteTx) allocPopLeaf(
 	if err != nil {
 		return WritablePage{}, err
 	}
+	tx.recordFirstDirty(freeID)
 	tx.meta.FreeListTotalPages--
 	tx.recordAlloc(freeID)
 	return wPage, nil
@@ -579,6 +589,9 @@ func (tx *WriteTx) allocPopEmptyTrunk(
 ) (WritablePage, error) {
 	if tx.pins.hasAnyPin(curTrunk) || (prevTrunk != 0 && tx.pins.hasAnyPin(prevTrunk)) {
 		return WritablePage{}, ErrPinnedPages
+	}
+	if err := tx.ensureBeforeImage(ctx, curTrunk); err != nil {
+		return WritablePage{}, err
 	}
 	neededDirty := 1
 	if prevTrunk != 0 {
@@ -609,6 +622,7 @@ func (tx *WriteTx) allocPopEmptyTrunk(
 	if err != nil {
 		return WritablePage{}, err
 	}
+	tx.recordFirstDirty(curTrunk)
 	tx.meta.FreeListTotalPages--
 	tx.recordAlloc(curTrunk)
 	return wPage, nil
@@ -628,6 +642,12 @@ func (tx *WriteTx) allocSwapTrunk(
 		tx.pins.hasAnyPin(rep) ||
 		(prevTrunk != 0 && tx.pins.hasAnyPin(prevTrunk)) {
 		return WritablePage{}, ErrPinnedPages
+	}
+	if err := tx.ensureBeforeImage(ctx, rep); err != nil {
+		return WritablePage{}, err
+	}
+	if err := tx.ensureBeforeImage(ctx, curTrunk); err != nil {
+		return WritablePage{}, err
 	}
 
 	neededDirty := 2
@@ -664,6 +684,7 @@ func (tx *WriteTx) allocSwapTrunk(
 		tx.pager.pool.releaseReservedBlindSlot(curSlotIdx)
 		return WritablePage{}, err
 	}
+	tx.recordFirstDirty(rep)
 	if prevTrunk == 0 {
 		tx.meta.FreeListHead = rep
 	}
@@ -680,6 +701,7 @@ func (tx *WriteTx) allocSwapTrunk(
 	if err != nil {
 		return WritablePage{}, err
 	}
+	tx.recordFirstDirty(curTrunk)
 	tx.meta.FreeListTotalPages--
 	tx.recordAlloc(curTrunk)
 	return wPage, nil

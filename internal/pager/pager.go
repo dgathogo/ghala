@@ -861,6 +861,8 @@ func (p *Pager) startWriteTxLocked(managed bool) *WriteTx {
 		walStartOffset:    p.walWriteOffset,
 		walWriteOffset:    p.walWriteOffset,
 		txSlots:           make(map[page.ID][]int),
+		curGen:            1,
+		firstDirtyGen:     make(map[page.ID]uint64),
 		freedPreTx:        make(map[page.ID]struct{}),
 		freedCurrent:      make(map[page.ID]struct{}),
 		freedNew:          make(map[page.ID]struct{}),

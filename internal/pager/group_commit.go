@@ -304,7 +304,14 @@ func (p *Pager) executeBatchCallback(tx *WriteTx, r *updateReq) (cbErr, fatalErr
 		return err, nil
 	}
 
-	spIdx := tx.pushInternalSavepoint()
+	spCtx := r.ctx
+	if spCtx == nil {
+		spCtx = context.Background()
+	}
+	spIdx, spErr := tx.pushInternalSavepoint(spCtx)
+	if spErr != nil {
+		return spErr, nil
+	}
 	cbErr = r.fn(tx)
 	if tx.PinnedCount() > 0 {
 		tx.pins.releaseAll()

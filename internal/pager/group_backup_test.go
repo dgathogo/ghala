@@ -707,8 +707,12 @@ func TestUpdateIsolatedFailurePinLeakAndTruncateAbort(t *testing.T) {
 			}
 			writePatternPage(w, 4444)
 			w.Release()
-			// Flush to WAL via user Savepoint so RollbackTo must call walFile.Truncate!
+			// Flush to WAL explicitly so RollbackTo must call walFile.Truncate!
 			if err := rw.Savepoint(ctx, "spill_before_fail"); err != nil {
+				return err
+			}
+			wt := rw.(*WriteTx)
+			if err := p.pool.flushAllDirty(ctx, wt.id); err != nil {
 				return err
 			}
 			return errors.New("trigger truncate")
