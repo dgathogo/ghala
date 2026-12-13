@@ -1169,6 +1169,8 @@ func (c *compiledIndexNestedLoopJoin) instantiate(env *execEnv, params Params) (
 		tmpl:        c,
 		left:        lOp,
 		right:       rOp,
+		rightReset:  asProbeResetter(rOp),
+		rightClosed: true,
 		rightParams: rightParams,
 	}, nil
 }
@@ -1178,6 +1180,7 @@ type indexNestedLoopJoinOp struct {
 	tmpl        *compiledIndexNestedLoopJoin
 	left        Operator
 	right       Operator
+	rightReset  probeResetter
 	leftClosed  bool
 	rightClosed bool
 	rightParams Params
@@ -1219,10 +1222,21 @@ func (o *indexNestedLoopJoinOp) closeRight() error {
 	if o.rightClosed {
 		return nil
 	}
-	o.stats.PagesRead += o.right.Stats().PagesRead
+	if o.rightReset == nil {
+		o.stats.PagesRead += o.right.Stats().PagesRead
+	}
 	o.rightClosed = true
 	o.rightChunk = nil
 	return o.right.Close()
+}
+
+func (o *indexNestedLoopJoinOp) finishProbe() error {
+	o.probeActive = false
+	o.rightChunk = nil
+	if o.rightReset != nil {
+		return o.rightReset.releaseProbePins()
+	}
+	return o.closeRight()
 }
 
 func (o *indexNestedLoopJoinOp) closeLeft() error {
@@ -1287,13 +1301,20 @@ func (o *indexNestedLoopJoinOp) openRightLookup(ctx context.Context) (hasNull bo
 		}
 		o.rightParams[o.tmpl.paramOffset+i] = kv.GetValue(o.leftPos).Clone()
 	}
-	if err := o.right.Rebind(o.rightParams); err != nil {
-		return false, err
+	if o.rightReset != nil {
+		o.rightClosed = false
+		if err := o.rightReset.resetProbe(ctx, o.rightParams); err != nil {
+			return false, err
+		}
+	} else {
+		if err := o.right.Rebind(o.rightParams); err != nil {
+			return false, err
+		}
+		if err := o.right.Open(ctx); err != nil {
+			return false, err
+		}
+		o.rightClosed = false
 	}
-	if err := o.right.Open(ctx); err != nil {
-		return false, err
-	}
-	o.rightClosed = false
 	o.probeActive = true
 	o.probeMatched = false
 	o.rightChunk = nil
@@ -1408,10 +1429,9 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 					return err
 				}
 				if rCh == nil || rCh.LogicalLen() == 0 {
-					if err := o.closeRight(); err != nil {
+					if err := o.finishProbe(); err != nil {
 						return err
 					}
-					o.probeActive = false
 					if !o.probeMatched && (o.tmpl.side == prql.JoinLeft || o.tmpl.side == prql.JoinAnti) {
 						if err := o.emitINLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 							return err
@@ -1456,10 +1476,9 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 							return err
 						}
 					}
-					if err := o.closeRight(); err != nil {
+					if err := o.finishProbe(); err != nil {
 						return err
 					}
-					o.probeActive = false
 					o.leftPos++
 				default:
 					if err := o.emitINLJRow(o.leftChunk, lPhys, o.rightChunk, rPhys); err != nil {

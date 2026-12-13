@@ -7,6 +7,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/token"
+	"ghala.dev/internal/valcmp"
 )
 
 func isValidJoinSide(side string) bool {
@@ -948,6 +949,136 @@ func matchEqExpr(e prql.Expr) (lhs, rhs prql.Expr, ok bool) {
 	return nil, nil, false
 }
 
+func matchInequalityExpr(e prql.Expr) (lhs, rhs prql.Expr, op valcmp.CompareOp, ok bool) {
+	var tok token.Type
+	switch ex := e.(type) {
+	case *prql.Binary:
+		tok = ex.Op
+		lhs, rhs = ex.Left, ex.Right
+	case *prql.Call:
+		var mapped bool
+		if tok, mapped = stdBinaryOpMap[ex.Func]; mapped && len(ex.Args) == 2 {
+			lhs, rhs = ex.Args[0].Value, ex.Args[1].Value
+		}
+	}
+	cmpOp, isCmp := tokenToCompareOp(tok)
+	if !isCmp {
+		return nil, nil, 0, false
+	}
+	switch cmpOp {
+	case valcmp.OpLt, valcmp.OpLte, valcmp.OpGt, valcmp.OpGte:
+		return lhs, rhs, cmpOp, true
+	default:
+		return nil, nil, 0, false
+	}
+}
+
+type joinRangePred struct {
+	conjIdx   int
+	leftExpr  prql.Expr
+	rightCol  int
+	isLower   bool // true for rightCol > / >= leftExpr
+	inclusive bool
+	lossless  bool
+}
+
+type colRangePredPair struct {
+	lower *joinRangePred
+	upper *joinRangePred
+}
+
+func isLosslessJoinRangeTypes(leftExpr prql.Expr, leftSchema []prql.Column, rightCol prql.Column) bool {
+	if rightCol.Type == prql.TypeFloat || rightCol.Type == prql.TypeUnknown || rightCol.Type == prql.TypeNull {
+		return false
+	}
+	leftType, _, leftEnumID, _ := exprTypeIdentity(leftExpr, leftSchema)
+	if leftType != rightCol.Type {
+		return false
+	}
+	if rightCol.Type == prql.TypeEnum {
+		return leftEnumID != 0 && leftEnumID == rightCol.EnumID
+	}
+	return true
+}
+
+func extractJoinRangePreds(
+	resConjuncts []prql.Expr,
+	leftSchema []prql.Column,
+	rightScan *LogicalScan,
+) map[int]*colRangePredPair {
+	if len(resConjuncts) == 0 || rightScan == nil {
+		return nil
+	}
+	leftLen := len(leftSchema)
+	out := make(map[int]*colRangePredPair)
+	for ci, c := range resConjuncts {
+		lhs, rhs, op, ok := matchInequalityExpr(c)
+		if !ok {
+			continue
+		}
+		lUL, lUR := exprSideUse(lhs, leftLen)
+		rUL, rUR := exprSideUse(rhs, leftLen)
+
+		var leftExpr prql.Expr
+		var rightRef *prql.ColumnRef
+		var rightOp valcmp.CompareOp
+		switch {
+		case lUL && !lUR && !rUL && rUR:
+			ref, ok := rhs.(*prql.ColumnRef)
+			if !ok || len(ref.Path) != 0 {
+				continue
+			}
+			leftExpr = lhs
+			rightRef = ref
+			rightOp = flipCompareOp(op)
+		case !lUL && lUR && rUL && !rUR:
+			ref, ok := lhs.(*prql.ColumnRef)
+			if !ok || len(ref.Path) != 0 {
+				continue
+			}
+			leftExpr = rhs
+			rightRef = ref
+			rightOp = op
+		default:
+			continue
+		}
+
+		rIdx := rightRef.Index - leftLen
+		if rIdx < 0 || rIdx >= len(rightScan.Columns) {
+			continue
+		}
+		colDef := rightScan.Columns[rIdx]
+		recType, ok := prqlTypeToRecordType(colDef.Type)
+		if !ok || !recType.KeyOrderable() {
+			continue
+		}
+
+		pair := out[rIdx]
+		if pair == nil {
+			pair = &colRangePredPair{}
+			out[rIdx] = pair
+		}
+		isLower := rightOp == valcmp.OpGt || rightOp == valcmp.OpGte
+		inclusive := rightOp == valcmp.OpGte || rightOp == valcmp.OpLte
+		pred := &joinRangePred{
+			conjIdx:   ci,
+			leftExpr:  leftExpr,
+			rightCol:  rIdx,
+			isLower:   isLower,
+			inclusive: inclusive,
+			lossless:  isLosslessJoinRangeTypes(leftExpr, leftSchema, colDef),
+		}
+		if isLower {
+			if pair.lower == nil {
+				pair.lower = pred
+			}
+		} else if pair.upper == nil {
+			pair.upper = pred
+		}
+	}
+	return out
+}
+
 func splitJoinCondition(on prql.Expr, leftLen, rightLen int) (equi []JoinKeyPair, residual prql.Expr) {
 	if on == nil {
 		return nil, nil
@@ -1047,9 +1178,6 @@ func tryPlanIndexNestedLoopJoin(
 	residual prql.Expr,
 	pctx physCtx,
 ) (PhysicalNode, bool, error) {
-	if len(equi) == 0 {
-		return nil, false, nil
-	}
 	if j.Side != prql.JoinInner && j.Side != prql.JoinLeft && j.Side != prql.JoinSemi && j.Side != prql.JoinAnti {
 		return nil, false, nil
 	}
@@ -1057,9 +1185,14 @@ func tryPlanIndexNestedLoopJoin(
 	if !ok || rightScan.Table == nil {
 		return nil, false, nil
 	}
+	resConjuncts := splitConjuncts(residual)
+	rangeByRightCol := extractJoinRangePreds(resConjuncts, j.Left.Schema(), rightScan)
+	if len(equi) == 0 && len(rangeByRightCol) == 0 {
+		return nil, false, nil
+	}
 	// Without runtime table stats, fall back to HashJoin when Right has an exact PK/unique
 	// filter and Left is likely larger than a small lookup.
-	if pctx.opts.Stats == nil && rightPred != nil &&
+	if len(equi) > 0 && pctx.opts.Stats == nil && rightPred != nil &&
 		hasExactPKOrUniqueFilter(rightScan.Table, rightPred) &&
 		estLogicalCard(j.Left, nil) > estCardVirtualDefault {
 		return nil, false, nil
@@ -1079,6 +1212,10 @@ func tryPlanIndexNestedLoopJoin(
 		isClustered bool
 		isCovering  bool
 		isUnique    bool
+		hasRange    bool
+		rangeCol    int
+		rangeLower  *joinRangePred
+		rangeUpper  *joinRangePred
 		index       *catalog.IndexDef
 		keyCols     []int
 		equiIdxs    []int
@@ -1095,6 +1232,21 @@ func tryPlanIndexNestedLoopJoin(
 					isUnique:    true,
 					keyCols:     []int{pkIdx},
 					equiIdxs:    []int{idxs[0]},
+				}
+			} else if rp := rangeByRightCol[pkIdx]; rp != nil && (rp.lower != nil || rp.upper != nil) {
+				score := 50
+				if rp.lower != nil && rp.upper != nil {
+					score = 80
+				}
+				best = matchCand{
+					score:       score,
+					isClustered: true,
+					isCovering:  true,
+					hasRange:    true,
+					rangeCol:    pkIdx,
+					rangeLower:  rp.lower,
+					rangeUpper:  rp.upper,
+					keyCols:     []int{pkIdx},
 				}
 			}
 		}
@@ -1114,13 +1266,45 @@ func tryPlanIndexNestedLoopJoin(
 			}
 			matchedIdxs = append(matchedIdxs, cands[0])
 		}
-		if len(matchedIdxs) == 0 {
+		var rp *colRangePredPair
+		rangeCol := -1
+		if len(matchedIdxs) < len(keyCols) {
+			nextCol := keyCols[len(matchedIdxs)]
+			if candRP := rangeByRightCol[nextCol]; candRP != nil &&
+				(candRP.lower != nil || candRP.upper != nil) {
+				rp = candRP
+				rangeCol = nextCol
+			}
+		}
+		if len(matchedIdxs) == 0 && rp == nil {
 			continue
 		}
-		score := len(matchedIdxs) * 100
-		isUnique := idxDef.Unique && len(matchedIdxs) == len(keyCols)
-		if isUnique {
-			score = 900
+
+		var score int
+		var isUnique bool
+		switch {
+		case len(matchedIdxs) > 0:
+			score = len(matchedIdxs) * 100
+			isUnique = idxDef.Unique && len(matchedIdxs) == len(keyCols) && rp == nil
+			if isUnique {
+				score = 900
+			} else if rp != nil {
+				if rp.lower != nil && rp.upper != nil {
+					score += 40
+				} else {
+					score += 20
+				}
+			}
+		default:
+			score = 40
+			if rp.lower != nil && rp.upper != nil {
+				score = 70
+			}
+		}
+
+		usedCols := keyCols[:len(matchedIdxs)]
+		if rp != nil {
+			usedCols = keyCols[:len(matchedIdxs)+1]
 		}
 		isCovering := false
 		if pctx.scanNeeded != nil {
@@ -1130,7 +1314,17 @@ func tryPlanIndexNestedLoopJoin(
 				lLen := len(j.Left.Schema())
 				rLen := len(j.Right.Schema())
 				lDummy := make([]bool, lLen)
-				collectExprColRefsSplit(residual, lLen, lDummy, rightNeed)
+				for ci, conj := range resConjuncts {
+					if rp != nil {
+						if rp.lower != nil && rp.lower.lossless && rp.lower.conjIdx == ci {
+							continue
+						}
+						if rp.upper != nil && rp.upper.lossless && rp.upper.conjIdx == ci {
+							continue
+						}
+					}
+					collectExprColRefsSplit(conj, lLen, lDummy, rightNeed)
+				}
 				usedSet := make(map[int]bool, len(matchedIdxs))
 				for _, ei := range matchedIdxs {
 					usedSet[ei] = true
@@ -1149,12 +1343,20 @@ func tryPlanIndexNestedLoopJoin(
 		}
 		if score > best.score || (score == best.score && !best.isClustered &&
 			best.index != nil && idxDef.Name < best.index.Name) {
+			var rLo, rHi *joinRangePred
+			if rp != nil {
+				rLo, rHi = rp.lower, rp.upper
+			}
 			best = matchCand{
 				score:      score,
 				isCovering: isCovering,
 				isUnique:   isUnique,
+				hasRange:   rp != nil,
+				rangeCol:   rangeCol,
+				rangeLower: rLo,
+				rangeUpper: rHi,
 				index:      idxDef,
-				keyCols:    keyCols[:len(matchedIdxs)],
+				keyCols:    usedCols,
 				equiIdxs:   matchedIdxs,
 			}
 		}
@@ -1164,7 +1366,59 @@ func tryPlanIndexNestedLoopJoin(
 		return nil, false, nil
 	}
 
-	if pctx.opts.Stats != nil {
+	if len(best.equiIdxs) == 0 {
+		leftCard := min(max(estLogicalCard(j.Left, pctx.opts.Stats), 1), maxEstCard)
+		twoSided := best.rangeLower != nil && best.rangeUpper != nil
+		maxLeft := int64(16)
+		if twoSided {
+			maxLeft = 64
+		}
+		if best.isClustered || best.isCovering {
+			maxLeft = 64
+			if twoSided {
+				maxLeft = 256
+			}
+		}
+		if leftCard > maxLeft {
+			return nil, false, nil
+		}
+		if pctx.opts.Stats != nil {
+			if rightStats, hasStats := pctx.opts.Stats(tbl); hasStats {
+				rightBaseCard := rightStats.RowCount
+				depth := min(max(rightStats.Depth, 1), 64)
+				rightOutCard := estLogicalCard(j.Right, pctx.opts.Stats)
+				if rightBaseCard == 0 && leftCard <= estCardMinFiltered {
+					rightBaseCard = estCardScanDefault
+					depth = 2
+					if rightPred != nil && hasExactPKOrUniqueFilter(tbl, rightPred) {
+						rightOutCard = 1
+					} else {
+						rightOutCard = estCardScanDefault
+					}
+				} else {
+					rightBaseCard = min(max(rightBaseCard, 1), maxEstCard)
+				}
+				estMatches := max(rightBaseCard/6, 1)
+				if twoSided {
+					estMatches = max(rightBaseCard/16, 1)
+				}
+				matchFetchCost := int64(4)
+				if best.isClustered || best.isCovering {
+					matchFetchCost = 1
+				}
+				inljCost := leftCard * (int64(depth)*4 + 8 + estMatches*matchFetchCost)
+				rightScanCost := rightBaseCard * 2
+				if rightPred != nil && hasExactPKOrUniqueFilter(tbl, rightPred) {
+					rightScanCost = 16
+				}
+				rightOut := min(max(rightOutCard, 1), maxEstCard)
+				nljCost := rightScanCost + leftCard*rightOut*3
+				if inljCost >= nljCost {
+					return nil, false, nil
+				}
+			}
+		}
+	} else if pctx.opts.Stats != nil {
 		if rightStats, hasStats := pctx.opts.Stats(tbl); hasStats {
 			leftCard := min(max(estLogicalCard(j.Left, pctx.opts.Stats), 1), maxEstCard)
 			rightBaseCard := rightStats.RowCount
@@ -1216,35 +1470,79 @@ func tryPlanIndexNestedLoopJoin(
 	}
 
 	paramOffset := maxParamIndex(rightPred)
-	lookupKeys := make([]prql.Expr, len(best.equiIdxs))
+	lookupKeys := make([]prql.Expr, 0, len(best.equiIdxs)+2)
 	usedEqui := make(map[int]bool, len(best.equiIdxs))
-	for i, eqIdx := range best.equiIdxs {
-		lookupKeys[i] = equi[eqIdx].LeftExpr
+	for _, eqIdx := range best.equiIdxs {
+		lookupKeys = append(lookupKeys, equi[eqIdx].LeftExpr)
 		usedEqui[eqIdx] = true
+	}
+
+	buildRangeCR := func(colIdx int) ColumnRange {
+		recType, _ := prqlTypeToRecordType(rightScan.Columns[colIdx].Type)
+		cr := ColumnRange{
+			ColumnName: tbl.Columns[colIdx].Name,
+			ColumnIdx:  colIdx,
+			Type:       recType,
+			IsExact:    false,
+		}
+		if best.rangeLower != nil {
+			idx := paramOffset + 1 + len(lookupKeys)
+			lookupKeys = append(lookupKeys, best.rangeLower.leftExpr)
+			cr.Lower = BoundEndpoint{
+				Expr: &prql.Param{
+					Index: idx,
+					Type:  prql.TypeUnknown,
+					Name:  fmt.Sprintf("__inlj_%d", idx-paramOffset-1),
+				},
+				Inclusive: best.rangeLower.inclusive,
+				IsSet:     true,
+			}
+		}
+		if best.rangeUpper != nil {
+			idx := paramOffset + 1 + len(lookupKeys)
+			lookupKeys = append(lookupKeys, best.rangeUpper.leftExpr)
+			cr.Upper = BoundEndpoint{
+				Expr: &prql.Param{
+					Index: idx,
+					Type:  prql.TypeUnknown,
+					Name:  fmt.Sprintf("__inlj_%d", idx-paramOffset-1),
+				},
+				Inclusive: best.rangeUpper.inclusive,
+				IsSet:     true,
+			}
+		}
+		return cr
 	}
 
 	var rightPhys PhysicalNode
 	if best.isClustered {
 		pkIdx := best.keyCols[0]
-		pExpr := &prql.Param{Index: paramOffset + 1, Type: prql.TypeUnknown, Name: "__inlj_0"}
-		recType, _ := prqlTypeToRecordType(rightScan.Columns[pkIdx].Type)
-		rightPhys = &PhysicalTableScan{
-			Table:         tbl,
-			Alias:         rightScan.Alias,
-			Columns:       cloneColumns(rightScan.Columns),
-			ProjectedCols: slices.Clone(rightScan.ProjectedCols),
-			RowKeyRange: &ColumnRange{
+		var rkRange ColumnRange
+		if best.hasRange {
+			rkRange = buildRangeCR(pkIdx)
+		} else {
+			pExpr := &prql.Param{Index: paramOffset + 1, Type: prql.TypeUnknown, Name: "__inlj_0"}
+			recType, _ := prqlTypeToRecordType(rightScan.Columns[pkIdx].Type)
+			rkRange = ColumnRange{
 				ColumnName: tbl.Columns[pkIdx].Name,
 				ColumnIdx:  pkIdx,
 				Type:       recType,
 				Lower:      BoundEndpoint{Expr: pExpr, Inclusive: true, IsSet: true},
 				Upper:      BoundEndpoint{Expr: pExpr, Inclusive: true, IsSet: true},
 				IsExact:    true,
-			},
+			}
+		}
+		rightPhys = &PhysicalTableScan{
+			Table:         tbl,
+			Alias:         rightScan.Alias,
+			Columns:       cloneColumns(rightScan.Columns),
+			ProjectedCols: slices.Clone(rightScan.ProjectedCols),
+			RowKeyRange:   &rkRange,
 		}
 	} else {
 		keyBounds := make([]ColumnRange, len(best.keyCols))
-		for i, colIdx := range best.keyCols {
+		for i := range best.equiIdxs {
+			colIdx := best.keyCols[i]
 			pExpr := &prql.Param{
 				Index: paramOffset + 1 + i,
 				Type:  prql.TypeUnknown,
@@ -1259,6 +1557,9 @@ func tryPlanIndexNestedLoopJoin(
 				Upper:      BoundEndpoint{Expr: pExpr, Inclusive: true, IsSet: true},
 				IsExact:    true,
 			}
+		}
+		if best.hasRange {
+			keyBounds[len(best.equiIdxs)] = buildRangeCR(best.rangeCol)
 		}
 		rightPhys = &PhysicalIndexScan{
 			Table:         tbl,
@@ -1282,9 +1583,22 @@ func tryPlanIndexNestedLoopJoin(
 			leftoverEqui = append(leftoverEqui, kp)
 		}
 	}
+	keptResParts := resConjuncts[:0]
+	for ci, conj := range resConjuncts {
+		if best.hasRange {
+			if best.rangeLower != nil && best.rangeLower.lossless && best.rangeLower.conjIdx == ci {
+				continue
+			}
+			if best.rangeUpper != nil && best.rangeUpper.lossless && best.rangeUpper.conjIdx == ci {
+				continue
+			}
+		}
+		keptResParts = append(keptResParts, conj)
+	}
+	keptResidual := joinConjuncts(keptResParts)
 	fullResidual := joinConjuncts(nonNilExprs(
 		equiKeysToExpr(leftoverEqui, len(j.Left.Schema()), j.Right.Schema()),
-		residual,
+		keptResidual,
 	))
 
 	return &PhysicalIndexNestedLoopJoin{

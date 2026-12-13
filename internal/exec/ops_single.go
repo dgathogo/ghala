@@ -150,6 +150,34 @@ func (b *opBase) startRun() {
 	b.closed = false
 }
 
+func (b *opBase) copyParamsInPlace(params Params) {
+	if cap(b.params) < len(params) {
+		b.params = slices.Clone(params)
+		return
+	}
+	b.params = b.params[:len(params)]
+	copy(b.params, params)
+}
+
+type probeResetter interface {
+	resetProbe(ctx context.Context, params Params) error
+	releaseProbePins() error
+}
+
+func asProbeResetter(op Operator) probeResetter {
+	switch o := op.(type) {
+	case *tableScanOp:
+		return o
+	case *indexScanOp:
+		return o
+	case *filterOp:
+		if asProbeResetter(o.child) != nil {
+			return o
+		}
+	}
+	return nil
+}
+
 func (b *opBase) snapshotStats() OperatorStats {
 	st := b.stats
 	if b.mem != nil {
@@ -177,13 +205,18 @@ func (b *opBase) buildExplain(name, detail string, children []Operator) ExplainN
 }
 
 func (b *opBase) evalContext(schema []prql.Column) *EvalContext {
-	return &EvalContext{
+	return b.initEvalContext(&EvalContext{}, schema)
+}
+
+func (b *opBase) initEvalContext(dst *EvalContext, schema []prql.Column) *EvalContext {
+	*dst = EvalContext{
 		Params: b.params,
 		Now:    b.env.now,
 		HasNow: true,
 		Schema: schema,
 		Mem:    b.mem,
 	}
+	return dst
 }
 
 type countingPageReader struct {
@@ -902,17 +935,21 @@ type tableScanOp struct {
 	eof         bool
 }
 
-func (o *tableScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := o.Close(); err != nil {
-		return err
+func (o *tableScanOp) initRunState(params Params) error {
+	if o.env.pageReader == nil {
+		return fmt.Errorf("%w: TableScan requires PageReader", ErrInvalidArgument)
 	}
 	o.startRun()
+	o.copyParamsInPlace(params)
+	o.reader = countingPageReader{inner: o.env.pageReader}
+	o.table = btree.Table{
+		Root:          o.tmpl.table.RootPageID,
+		MaxValueBytes: o.env.maxValueBytes,
+	}
+	return nil
+}
+
+func (o *tableScanOp) prepareProbe() error {
 	o.started = false
 	o.eof = false
 	o.remaining = o.tmpl.limitHint
@@ -921,17 +958,9 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 		o.curBatchCap = o.tmpl.batchSizeHint
 	}
 
-	if o.env.pageReader == nil {
-		return fmt.Errorf("%w: TableScan requires PageReader", ErrInvalidArgument)
-	}
-	o.reader = countingPageReader{inner: o.env.pageReader}
-	o.table = btree.Table{
-		Root:          o.tmpl.table.RootPageID,
-		MaxValueBytes: o.env.maxValueBytes,
-	}
-
 	if o.tmpl.hasRange {
-		bounds, err := resolvePKBounds(o.tmpl.pkRange, o.evalContext(nil))
+		var ectx EvalContext
+		bounds, err := resolvePKBounds(o.tmpl.pkRange, o.initEvalContext(&ectx, nil))
 		if err != nil {
 			return err
 		}
@@ -944,22 +973,64 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 		o.bounds = resolvedIntBounds{}
 	}
 
-	initCap := 64
-	switch {
-	case o.bounds.isExact:
-		initCap = 1
-	case o.tmpl.limitHint > 0:
-		initCap = max(int(min(o.tmpl.limitHint, int64(DefaultBatchSize))), 1)
-	case o.tmpl.batchSizeHint > 0:
-		initCap = max(min(o.tmpl.batchSizeHint, DefaultBatchSize), 1)
+	if o.outChunk == nil {
+		initCap := 64
+		switch {
+		case o.bounds.isExact:
+			initCap = 1
+		case o.tmpl.limitHint > 0:
+			initCap = max(int(min(o.tmpl.limitHint, int64(DefaultBatchSize))), 1)
+		case o.tmpl.batchSizeHint > 0:
+			initCap = max(min(o.tmpl.batchSizeHint, DefaultBatchSize), 1)
+		}
+		ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
+		if err != nil {
+			return err
+		}
+		o.outChunk = ch
+		o.stats.AllocBytes += ch.EstimatedBytes()
 	}
-	ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
-	if err != nil {
+	return nil
+}
+
+func (o *tableScanOp) Open(ctx context.Context) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	o.outChunk = ch
-	o.stats.AllocBytes += ch.EstimatedBytes()
-	return nil
+	if err := o.Close(); err != nil {
+		return err
+	}
+	if err := o.initRunState(o.params); err != nil {
+		return err
+	}
+	return o.prepareProbe()
+}
+
+func (o *tableScanOp) resetProbe(ctx context.Context, params Params) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := o.closeCursor(); err != nil {
+		return err
+	}
+	if !o.opened || o.closed {
+		if err := o.initRunState(params); err != nil {
+			return err
+		}
+	} else {
+		o.copyParamsInPlace(params)
+	}
+	return o.prepareProbe()
+}
+
+func (o *tableScanOp) releaseProbePins() error {
+	return o.closeCursor()
 }
 
 func (o *tableScanOp) positionCursor(ctx context.Context) (bool, error) {
@@ -1476,6 +1547,18 @@ type truncatedBoundCheck struct {
 	hiIncl  bool
 }
 
+type indexRangeScratch struct {
+	usedSpecs  []record.KeyColumnSpec
+	prefixVals []record.Value
+	fullVals   []record.Value
+	pfxBytes   []byte
+	exactKey   []byte
+	loKey      []byte
+	hiKey      []byte
+	encBuf     []byte
+	endBuf     []byte
+}
+
 type resolvedIndexRange struct {
 	empty         bool
 	isUniqueExact bool
@@ -1486,13 +1569,12 @@ type resolvedIndexRange struct {
 	truncCheck    *truncatedBoundCheck
 }
 
-func prefixEnd(p []byte) ([]byte, bool) {
+func prefixEndInto(dst, p []byte) ([]byte, bool) {
 	for i := len(p) - 1; i >= 0; i-- {
 		if p[i] < 0xFF {
-			out := make([]byte, i+1)
-			copy(out, p[:i+1])
-			out[i]++
-			return out, true
+			dst = append(dst[:0], p[:i+1]...)
+			dst[i]++
+			return dst, true
 		}
 	}
 	return nil, false
@@ -1703,28 +1785,33 @@ func encodeBoundSide(
 	prefixVals []record.Value,
 	val record.Value,
 	isLower, incl bool,
+	sc *indexRangeScratch,
 ) (loSide, hiSide []byte, truncated, empty bool, err error) {
 	spec := specs[len(specs)-1]
-	fullVals := append(slices.Clone(prefixVals), val)
-	enc, err := record.EncodeKey(nil, specs, fullVals)
+	sc.fullVals = append(append(sc.fullVals[:0], prefixVals...), val)
+	enc, err := record.EncodeKey(sc.encBuf[:0], specs, sc.fullVals)
 	if err == nil {
+		sc.encBuf = enc
 		if isLower != spec.Desc {
 			// Lower byte bound in ASC, or upper value bound in DESC.
 			if incl {
 				return enc, nil, false, false, nil
 			}
-			next, ok := prefixEnd(enc)
+			next, ok := prefixEndInto(sc.endBuf[:0], enc)
 			if !ok {
 				return nil, nil, false, true, nil
 			}
+			sc.endBuf = next
 			return next, nil, false, false, nil
 		}
 		// Upper byte bound in ASC, or lower value bound in DESC.
 		if incl {
-			if end, ok := prefixEnd(enc); ok {
+			if end, ok := prefixEndInto(sc.endBuf[:0], enc); ok {
+				sc.endBuf = end
 				return nil, end, false, false, nil
 			}
-			return nil, append(slices.Clone(pfxBytes), 0x02), false, false, nil
+			sc.endBuf = append(append(sc.endBuf[:0], pfxBytes...), 0x02)
+			return nil, sc.endBuf, false, false, nil
 		}
 		return nil, enc, false, false, nil
 	}
@@ -1742,13 +1829,15 @@ func encodeBoundSide(
 	if !ok {
 		return nil, nil, false, true, nil
 	}
-	encP, err := record.EncodeKey(nil, specs, append(slices.Clone(prefixVals), pfxVal))
+	sc.fullVals = append(append(sc.fullVals[:0], prefixVals...), pfxVal)
+	encP, err := record.EncodeKey(sc.encBuf[:0], specs, sc.fullVals)
 	if err != nil {
 		if errors.Is(err, record.ErrIndexKeyTooLarge) {
 			return nil, nil, false, true, nil
 		}
 		return nil, nil, false, false, err
 	}
+	sc.encBuf = encP
 	unterm := encP[:len(encP)-2]
 	if isLower != spec.Desc {
 		if !spec.Desc {
@@ -1756,33 +1845,44 @@ func encodeBoundSide(
 		}
 		return unterm, nil, true, false, nil
 	}
-	if end, ok := prefixEnd(unterm); ok {
+	if end, ok := prefixEndInto(sc.endBuf[:0], unterm); ok {
+		sc.endBuf = end
 		return nil, end, true, false, nil
 	}
-	return nil, append(slices.Clone(pfxBytes), 0x02), true, false, nil
+	sc.endBuf = append(append(sc.endBuf[:0], pfxBytes...), 0x02)
+	return nil, sc.endBuf, true, false, nil
 }
 
-func tightenByteInterval(curLo, curHi, newLo, newHi []byte) ([]byte, []byte) {
-	if newLo != nil && (curLo == nil || bytes.Compare(newLo, curLo) > 0) {
-		curLo = newLo
+func tightenScratchByteInterval(sc *indexRangeScratch, newLo, newHi []byte) {
+	if newLo != nil && (sc.loKey == nil || bytes.Compare(newLo, sc.loKey) > 0) {
+		sc.loKey = append(sc.loKey[:0], newLo...)
 	}
-	if newHi != nil && (curHi == nil || bytes.Compare(newHi, curHi) < 0) {
-		curHi = newHi
+	if newHi != nil && (sc.hiKey == nil || bytes.Compare(newHi, sc.hiKey) < 0) {
+		sc.hiKey = append(sc.hiKey[:0], newHi...)
 	}
-	return curLo, curHi
 }
 
 func resolveIndexKeyRange(
 	tmpl *compiledIndexScan,
 	ectx *EvalContext,
+	sc *indexRangeScratch,
 ) (resolvedIndexRange, error) {
-	usedSpecs := slices.Clone(tmpl.keySpecs)
+	if sc == nil {
+		sc = &indexRangeScratch{}
+	}
+	if cap(sc.usedSpecs) < len(tmpl.keySpecs) {
+		sc.usedSpecs = slices.Clone(tmpl.keySpecs)
+	} else {
+		sc.usedSpecs = sc.usedSpecs[:len(tmpl.keySpecs)]
+		copy(sc.usedSpecs, tmpl.keySpecs)
+	}
+	usedSpecs := sc.usedSpecs
 	if len(tmpl.keyBounds) == 0 {
 		return resolvedIndexRange{usedSpecs: usedSpecs}, nil
 	}
 
 	m := len(tmpl.keyBounds)
-	prefixVals := make([]record.Value, 0, m)
+	prefixVals := sc.prefixVals[:0]
 	var lastLo, lastHi record.Value
 	var hasLo, loIncl, hasHi, hiIncl bool
 
@@ -1791,23 +1891,28 @@ func resolveIndexKeyRange(
 			tmpl.keyBounds[i], usedSpecs[i], tmpl.keyIsDynamic[i], ectx,
 		)
 		if err != nil {
+			sc.prefixVals = prefixVals
 			return resolvedIndexRange{}, err
 		}
 		if empty {
+			sc.prefixVals = prefixVals
 			return resolvedIndexRange{empty: true}, nil
 		}
 		usedSpecs[i] = rSpec
 		if i < m-1 {
 			if !hLo || !hHi || !lIn || !hIn {
+				sc.prefixVals = prefixVals
 				return resolvedIndexRange{}, fmt.Errorf("%w: non-exact prefix bound at key %d", ErrInvalidArgument, i)
 			}
 			c, err := valcmp.CompareOrder(
 				lv, hv, valcmp.OrderOptions{LeftEnumID: rSpec.EnumID, RightEnumID: rSpec.EnumID},
 			)
 			if err != nil {
+				sc.prefixVals = prefixVals
 				return resolvedIndexRange{}, err
 			}
 			if c != 0 {
+				sc.prefixVals = prefixVals
 				return resolvedIndexRange{empty: true}, nil
 			}
 			prefixVals = append(prefixVals, lv)
@@ -1816,17 +1921,19 @@ func resolveIndexKeyRange(
 		lastLo, hasLo, loIncl = lv, hLo, lIn
 		lastHi, hasHi, hiIncl = hv, hHi, hIn
 	}
+	sc.prefixVals = prefixVals
 
 	var pfxBytes []byte
 	if m > 1 {
 		var err error
-		pfxBytes, err = record.EncodeKey(nil, usedSpecs[:m-1], prefixVals)
+		pfxBytes, err = record.EncodeKey(sc.pfxBytes[:0], usedSpecs[:m-1], prefixVals)
 		if err != nil {
 			if errors.Is(err, record.ErrIndexKeyTooLarge) {
 				return resolvedIndexRange{empty: true}, nil
 			}
 			return resolvedIndexRange{}, err
 		}
+		sc.pfxBytes = pfxBytes
 	}
 
 	tailSpec := usedSpecs[m-1]
@@ -1842,13 +1949,15 @@ func resolveIndexKeyRange(
 		allExact = c == 0
 	}
 	if allExact {
-		exactKey, err := record.EncodeKey(nil, usedSpecs[:m], append(slices.Clone(prefixVals), lastLo))
+		sc.fullVals = append(append(sc.fullVals[:0], prefixVals...), lastLo)
+		exactKey, err := record.EncodeKey(sc.exactKey[:0], usedSpecs[:m], sc.fullVals)
 		if err != nil {
 			if errors.Is(err, record.ErrIndexKeyTooLarge) {
 				return resolvedIndexRange{empty: true}, nil
 			}
 			return resolvedIndexRange{}, err
 		}
+		sc.exactKey = exactKey
 		if tmpl.index.Unique && m == len(tmpl.index.Keys) {
 			return resolvedIndexRange{
 				isUniqueExact: true,
@@ -1858,8 +1967,8 @@ func resolveIndexKeyRange(
 		}
 	}
 
-	loKey := append(slices.Clone(pfxBytes), 0x01)
-	hiKey := append(slices.Clone(pfxBytes), 0x02)
+	sc.loKey = append(append(sc.loKey[:0], pfxBytes...), 0x01)
+	sc.hiKey = append(append(sc.hiKey[:0], pfxBytes...), 0x02)
 	if tailSpec.Dynamic {
 		var famType record.Type
 		if hasLo {
@@ -1869,11 +1978,9 @@ func resolveIndexKeyRange(
 		}
 		if famType != record.TypeNull {
 			if famLo, famHi, ok := record.EncodeDynamicFamilyPrefix(tailSpec, famType); ok {
-				loKey, hiKey = tightenByteInterval(
-					loKey, hiKey,
-					append(slices.Clone(pfxBytes), famLo...),
-					append(slices.Clone(pfxBytes), famHi...),
-				)
+				sc.endBuf = append(append(sc.endBuf[:0], pfxBytes...), famLo...)
+				sc.encBuf = append(append(sc.encBuf[:0], pfxBytes...), famHi...)
+				tightenScratchByteInterval(sc, sc.endBuf, sc.encBuf)
 			}
 		}
 	}
@@ -1891,14 +1998,14 @@ func resolveIndexKeyRange(
 	}
 
 	if hasLo {
-		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastLo, true, loIncl)
+		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastLo, true, loIncl, sc)
 		if err != nil {
 			return resolvedIndexRange{}, err
 		}
 		if empty {
 			return resolvedIndexRange{empty: true}, nil
 		}
-		loKey, hiKey = tightenByteInterval(loKey, hiKey, sLo, sHi)
+		tightenScratchByteInterval(sc, sLo, sHi)
 		if trunc {
 			truncCheck = makeTruncCheck()
 			truncCheck.hasLo = true
@@ -1908,14 +2015,14 @@ func resolveIndexKeyRange(
 	}
 
 	if hasHi {
-		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastHi, false, hiIncl)
+		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastHi, false, hiIncl, sc)
 		if err != nil {
 			return resolvedIndexRange{}, err
 		}
 		if empty {
 			return resolvedIndexRange{empty: true}, nil
 		}
-		loKey, hiKey = tightenByteInterval(loKey, hiKey, sLo, sHi)
+		tightenScratchByteInterval(sc, sLo, sHi)
 		if trunc {
 			if truncCheck == nil {
 				truncCheck = makeTruncCheck()
@@ -1926,13 +2033,13 @@ func resolveIndexKeyRange(
 		}
 	}
 
-	if hiKey != nil && bytes.Compare(loKey, hiKey) >= 0 {
+	if sc.hiKey != nil && bytes.Compare(sc.loKey, sc.hiKey) >= 0 {
 		return resolvedIndexRange{empty: true}, nil
 	}
 
 	return resolvedIndexRange{
-		loKey:      loKey,
-		hiKey:      hiKey,
+		loKey:      sc.loKey,
+		hiKey:      sc.hiKey,
 		usedSpecs:  usedSpecs,
 		truncCheck: truncCheck,
 	}, nil
@@ -1940,39 +2047,52 @@ func resolveIndexKeyRange(
 
 type indexScanOp struct {
 	opBase
-	tmpl        *compiledIndexScan
-	reader      countingPageReader
-	index       btree.Index
-	table       btree.Table
-	keyRange    resolvedIndexRange
-	hasResume   bool
-	resumeKey   []byte
-	resumeRK    int64
-	rkBatch     []int64
-	outChunk    *Chunk
-	valBuf      []record.Value
-	truncRowBuf []record.Value
-	keyBuf      []record.Value
-	incBuf      []record.Value
-	remaining   int64
-	curBatchCap int
-	uniqueDone  bool
-	indexEOF    bool
+	tmpl         *compiledIndexScan
+	reader       countingPageReader
+	index        btree.Index
+	table        btree.Table
+	keyRange     resolvedIndexRange
+	rangeScratch indexRangeScratch
+	hasResume    bool
+	resumeKey    []byte
+	resumeRK     int64
+	rkBatch      []int64
+	outChunk     *Chunk
+	valBuf       []record.Value
+	truncRowBuf  []record.Value
+	keyBuf       []record.Value
+	incBuf       []record.Value
+	remaining    int64
+	curBatchCap  int
+	uniqueDone   bool
+	indexEOF     bool
 }
 
-func (o *indexScanOp) Open(ctx context.Context) error {
-	start := time.Now()
-	defer func() { o.stats.Duration += time.Since(start) }()
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := o.Close(); err != nil {
-		return err
+func (o *indexScanOp) initRunState(params Params) error {
+	if o.env.pageReader == nil {
+		return fmt.Errorf("%w: IndexScan requires PageReader", ErrInvalidArgument)
 	}
 	o.startRun()
+	o.copyParamsInPlace(params)
+	o.reader = countingPageReader{inner: o.env.pageReader}
+	o.index = btree.Index{
+		Root:          o.tmpl.index.RootPageID,
+		Unique:        o.tmpl.index.Unique,
+		MaxValueBytes: o.env.maxValueBytes,
+	}
+	if !o.tmpl.indexOnly {
+		o.table = btree.Table{
+			Root:          o.tmpl.table.RootPageID,
+			MaxValueBytes: o.env.maxValueBytes,
+		}
+	}
+	return nil
+}
+
+func (o *indexScanOp) prepareProbe() error {
 	o.hasResume = false
-	o.resumeKey = nil
+	o.resumeKey = o.resumeKey[:0]
+	o.resumeRK = 0
 	o.rkBatch = o.rkBatch[:0]
 	o.uniqueDone = false
 	o.indexEOF = false
@@ -1986,23 +2106,8 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 		o.curBatchCap = o.tmpl.batchSizeHint
 	}
 
-	if o.env.pageReader == nil {
-		return fmt.Errorf("%w: IndexScan requires PageReader", ErrInvalidArgument)
-	}
-	o.reader = countingPageReader{inner: o.env.pageReader}
-	o.index = btree.Index{
-		Root:          o.tmpl.index.RootPageID,
-		Unique:        o.tmpl.index.Unique,
-		MaxValueBytes: o.env.maxValueBytes,
-	}
-	if !o.tmpl.indexOnly {
-		o.table = btree.Table{
-			Root:          o.tmpl.table.RootPageID,
-			MaxValueBytes: o.env.maxValueBytes,
-		}
-	}
-
-	kr, err := resolveIndexKeyRange(o.tmpl, o.evalContext(nil))
+	var ectx EvalContext
+	kr, err := resolveIndexKeyRange(o.tmpl, o.initEvalContext(&ectx, nil), &o.rangeScratch)
 	if err != nil {
 		return err
 	}
@@ -2012,21 +2117,60 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 		return nil
 	}
 
-	initCap := indexFetchBatchSize
-	switch {
-	case kr.isUniqueExact:
-		initCap = 1
-	case o.tmpl.limitHint > 0:
-		initCap = max(int(min(o.tmpl.limitHint, int64(maxBatch))), 1)
-	case o.tmpl.batchSizeHint > 0:
-		initCap = max(min(o.tmpl.batchSizeHint, maxBatch), 1)
+	if o.outChunk == nil {
+		initCap := indexFetchBatchSize
+		switch {
+		case kr.isUniqueExact:
+			initCap = 1
+		case o.tmpl.limitHint > 0:
+			initCap = max(int(min(o.tmpl.limitHint, int64(maxBatch))), 1)
+		case o.tmpl.batchSizeHint > 0:
+			initCap = max(min(o.tmpl.batchSizeHint, maxBatch), 1)
+		}
+		ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
+		if err != nil {
+			return err
+		}
+		o.outChunk = ch
+		o.stats.AllocBytes += ch.EstimatedBytes()
 	}
-	ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
-	if err != nil {
+	return nil
+}
+
+func (o *indexScanOp) Open(ctx context.Context) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	o.outChunk = ch
-	o.stats.AllocBytes += ch.EstimatedBytes()
+	if err := o.Close(); err != nil {
+		return err
+	}
+	if err := o.initRunState(o.params); err != nil {
+		return err
+	}
+	return o.prepareProbe()
+}
+
+func (o *indexScanOp) resetProbe(ctx context.Context, params Params) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !o.opened || o.closed {
+		if err := o.initRunState(params); err != nil {
+			return err
+		}
+	} else {
+		o.copyParamsInPlace(params)
+	}
+	return o.prepareProbe()
+}
+
+func (o *indexScanOp) releaseProbePins() error {
 	return nil
 }
 
@@ -2893,6 +3037,24 @@ func (o *filterOp) Open(ctx context.Context) error {
 	}
 	o.startRun()
 	return o.child.Open(ctx)
+}
+
+func (o *filterOp) resetProbe(ctx context.Context, params Params) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !o.opened || o.closed {
+		o.startRun()
+	}
+	o.copyParamsInPlace(params)
+	return o.child.(probeResetter).resetProbe(ctx, params)
+}
+
+func (o *filterOp) releaseProbePins() error {
+	return o.child.(probeResetter).releaseProbePins()
 }
 
 func (o *filterOp) Next(ctx context.Context) (*Chunk, error) {
