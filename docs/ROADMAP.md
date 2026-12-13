@@ -141,20 +141,20 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded rela
 | :--- | :--- | :--- | :--- |
 | **`v0.1.0`–`v0.3.0`** | Legacy alpha baseline | Shipped | Prototype engine, PRQL front-end, golden/E2E & SQLite oracle baseline |
 | **`v0.4.0`** | Contracts, VFS & DST | Shipped | Format v1 & PRQL specs, `internal/vfs` + `simvfs` crash harness |
-| **`v0.5.0`** | Codecs, crypto & core MVCC pager | Next | Page 0/32B envelope, AES-256-GCM, 32 MiB pool, core MVCC WAL & recovery |
-| **`v0.6.0`** | Pager lifecycle & checkpointing | Planned | Two-chain freelist, incremental checkpointer, `MaxWALSize`, group commit, `Backup` |
-| **`v0.7.0`** | Row Format v1, keys & TOAST | Planned | Header-lean Row Format v1, TOAST (`256 MiB` cap), memcomparable keys (`1900 B` cap) |
-| **`v0.8.0`** | Clustered & secondary B+Trees | Planned | Clustered `int64` & secondary/covering B+Trees, split/merge/rebalance, `Verify` |
-| **`v0.9.0`** | PRQL `v1.0` cleanup & canonical DDL | Planned | Cohesive PRQL grammar, canonical DDL normalizer |
-| **`v0.10.0`** | Transactional `sys_schema` catalog | Planned | `sys_schema` B+Tree, `atomic.Pointer[Catalog]`, transactional DDL, sequences |
-| **`v0.11.0`** | Columnar `Chunk` runtime & `WorkMem` | Planned | Typed `Chunk` vectors, 3VL scalar evaluator, `MemoryAccount` (`WorkMem` cap) |
-| **`v0.12.0`** | Core planner & single-table scans | Planned | Logical algebra, pushdown/pruning, `TableScan`/`IndexScan`/`Filter`/`Sort`/`Limit` |
-| **`v0.13.0`** | Vectorized joins, aggs & windows | Planned | `WorkMem`-bounded `HashJoin`/`Semi`/`Anti`, `HashAggregate`, `Window`, set ops |
-| **`v0.14.0`** | Transactional DML, FKs & CSV | Planned | `insert`/`on conflict`/`update`/`delete`/`returning`, FKs, CHECKs, CSV bulk-load |
-| **`v0.15.0`** | `*ghala.DB`, SQL driver & cutover | Planned | Public Go API, `database/sql` driver, `VerifyFile`, E2E & SQLite oracle cutover |
-| **`v0.16.0`** | Views & advanced optimizer | Planned | Persisted views, covering `include` scans, scalar expression indexes, `OR` union |
-| **`v0.17.0`** | FTS segments & Block-Max WAND | Planned | `internal/fts` + `internal/ftsindex` on `Pager`, BM25F, compaction, BMW Top-K |
-| **`v0.18.0`** | PRQL `search` & `~` FTS integration | Planned | Transactional text index DML, `search` & `~` planning, Top-K pushdown |
-| **`v0.19.0`** | Online `VACUUM` & `Dump`/`Restore` | Planned | Online compaction, WAL/base truncation, AES-GCM key-salt rotation, `Dump`/`Restore` |
-| **`v0.20.0`** | CLI/REPL, export & API audit | Planned | `cmd/ghala` CLI/REPL, streaming CSV/JSON export, `v1.0` API/error surface audit |
-| **`v1.0.0`** | Fuzzing, workload bench & GA | Planned | Fuzzers, native `*ghala.DB` + SQLite/FTS5 anchor benchmarks, CI fixtures, `v1.0.0` |
+| **`v0.5.0`** | Codecs, crypto & core MVCC pager | Shipped | Page 0/32B envelope, AES-256-GCM, 32 MiB pool, core MVCC WAL & recovery |
+| **`v0.6.0`** | Pager lifecycle & checkpointing | Shipped | Two-chain freelist, incremental checkpointer, `MaxWALSize`, group commit, `Backup` |
+| **`v0.7.0`** | Row Format v1, keys & TOAST | Shipped | Header-lean Row Format v1, TOAST (`256 MiB` cap), memcomparable keys (`1900 B` cap) |
+| **`v0.8.0`** | Clustered & secondary B+Trees | Shipped | Clustered `int64` & secondary/covering B+Trees, split/merge/rebalance, `Verify` |
+| **`v0.9.0`** | PRQL `v1.0` cleanup & canonical DDL | Shipped | Cohesive PRQL grammar, canonical DDL normalizer |
+| **`v0.10.0`** | Transactional `sys_schema` catalog | Shipped | `sys_schema` B+Tree, `atomic.Pointer[Catalog]`, transactional DDL, sequences |
+| **`v0.11.0`** | Columnar `Chunk` runtime & `WorkMem` | Shipped | Typed `Chunk` vectors, 3VL scalar evaluator, `MemoryAccount` (`WorkMem` cap) |
+| **`v0.12.0`** | Core planner & single-table scans | Shipped | Logical algebra, pushdown/pruning, `TableScan`/`IndexScan`/`Filter`/`Sort`/`Limit` |
+| **`v0.13.0`** | Vectorized joins, aggs & windows | Shipped | `WorkMem`-bounded `HashJoin`/`Semi`/`Anti`, `HashAggregate`, `Window`, set ops |
+| **`v0.14.0`** | Transactional DML, FKs & CSV | Shipped | `insert`/`on conflict`/`update`/`delete`/`returning`, FKs, CHECKs, CSV bulk-load |
+| **`v0.15.0`** | `*ghala.DB`, SQL driver & cutover | Shipped | Public Go API, `database/sql` driver, `VerifyFile`, E2E & SQLite oracle cutover |
+| **`v0.16.0`** | Views & advanced optimizer | Shipped | Persisted views, covering `include` scans, scalar expression indexes, `OR` union |
+| **`v0.17.0`** | FTS segments & Block-Max WAND | Shipped | `internal/fts` + `internal/ftsindex` on `Pager`, BM25F, compaction, BMW Top-K |
+| **`v0.18.0`** | PRQL `search` & `~` FTS integration | Shipped | Transactional text index DML, `search` & `~` planning, Top-K pushdown |
+| **`v0.19.0`** | Online `VACUUM` & `Dump`/`Restore` | Shipped | Online compaction, WAL/base truncation, AES-GCM key-salt rotation, `Dump`/`Restore` |
+| **`v0.20.0`** | CLI/REPL, export & API audit | Shipped | `cmd/ghala` CLI/REPL, streaming CSV/JSON export, `v1.0` API/error surface audit |
+| **`v1.0.0`** | Fuzzing, workload bench & GA | RC (`v1.0.0-rc.1`) | Fuzzers, native `*ghala.DB` + SQLite/FTS5 anchor benchmarks, CI fixtures, `v1.0.0-rc.1` |

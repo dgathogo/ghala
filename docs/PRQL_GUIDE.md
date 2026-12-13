@@ -1,0 +1,358 @@
+# Ghala PRQL Guide
+
+> See [`PRQL_GRAMMAR.md`](PRQL_GRAMMAR.md) for the formal lexical and syntactic specification, and [`../README.md`](../README.md) for installation and quick start.
+
+Ghala uses **PRQL (Pipelined Relational Query Language)** for queries, paired with declarative DDL and DML extensions for schemas, indexes, full-text search, views, and mutations.
+
+## Table of Contents
+
+- [Language Design Principles](#language-design-principles)
+- [PRQL Query Examples](#prql-query-examples)
+- [Schema Introspection (`information_schema`)](#schema-introspection-information_schema)
+- [Extended DDL (Schema Definition)](#extended-ddl-schema-definition)
+- [Extended DML (Mutations)](#extended-dml-mutations)
+- [Administrative Statements](#administrative-statements)
+- [EXPLAIN](#explain)
+- [Query Language Support & Caveats](#query-language-support--caveats)
+- [Comparison & Type Rules](#comparison--type-rules)
+- [Identity & `LastInsertId`](#identity--lastinsertid)
+
+---
+
+## Language Design Principles
+
+* **Linear Pipelines:** Queries flow top-to-bottom: `from` reads the data, `filter` filters rows, `derive` computes expressions, `select` projects columns, and `take` limits output.
+* **First-Class Struct Access:** Nested types and composites access fields cleanly via dot notation (`location.street`, `location.zip`).
+* **Declarative Schemas:** Enums and structured composite types are first-class declarative statements.
+* **Strict Enums & Null Semantics:** Enum members are referenced as `UserRole.admin` and validated on write and comparison (`ErrInvalidEnumLabel`). A literal `null` is a value (`null == null` is true), while column comparisons follow SQL three-valued logic (`== null` / `!= null` test parent and field nullness).
+
+---
+
+## PRQL Query Examples
+
+```prql
+# 1. Pipelined filtering, projection, and pagination
+from users
+filter status == "active" && age >= 18
+select { id, name, email, location.city }
+sort { id, -created_at }
+take 20
+
+# 1b. Pagination with bound parameters (LIMIT ? OFFSET ?)
+from users | sort { id } | take $1..$2
+
+# 2. Inline transforms with pipe operators
+from orders | filter total > 100.0 | select { id, customer_id, total } | take 5
+
+# 3. Joins — side:inner (default), left, right, full, semi, or anti; `join <table> true` is a cross join
+from users
+join side:left profiles (id == profiles.user_id)
+select { id, name, profiles.bio }
+
+# 4. Membership with a bound array parameter ([]string, []any, []int, …)
+from stations | filter (stationuuid | in $1)
+
+# 5. Case-insensitive ordering: sort on the lowered key
+from stations | sort { text.lower name } | select { name }
+
+# 6. Deduplication and first-N-per-group: `group <keys> (take N)` keeps the
+#    first N rows of each partition. `take 1` over every column is DISTINCT.
+from events | group {tag} (take 1)
+from events | select {tag} | group {tag} (take 1)
+
+# 7. Math functions: the whole `math.*` module is available
+from readings | derive { magnitude = math.sqrt (x * x + y * y) }
+
+# 8. Text functions: the whole `text.*` module is available. Arguments are
+#    pattern-first, column-last, so the piped form reads naturally.
+from stations | filter (name | text.starts_with "jazz") | select { name }
+from stations | derive { slug = name | text.lower | text.replace " " "-" }
+
+#    `search` runs BM25F full-text search over a `words` text index; `~` runs
+#    substring search over a `trigram` text index (or cross-column `col ~ n || col ~ n`).
+from stations | search "jazz" | take 10 | select { id, name }
+from stations | filter (name ~ "jazz" || genre ~ "jazz") | select { id }
+
+#    `text.search` matches a row when ANY text column contains the needle
+#    (case-insensitive substring). Parenthesize before combining with `&&`.
+from stations | filter ((text.search "jazz") && country == "US") | select { id }
+
+# 9. Date functions: the whole `date.*` module is available
+from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
+from events | derive { age_days = date.diff day created_at date.now }
+
+# 10. Case expressions: the first branch whose condition is true wins
+from users | derive { band = case [age < 18 => "minor", age < 65 => "adult", true => "senior"] }
+
+# 11. Set operations: `append` (union all), `remove` (except all), `intersect`
+from a | append b
+from a | remove b
+from a | intersect b
+
+# 12. `let` binds a scalar or a relation into the script; later statements use it
+let min_age = 18
+from users | filter age >= min_age
+
+# 13. Window functions: an aggregate or window call in `derive` computes over the
+#     whole relation in its current order (a preceding `sort` sets the order)
+from users | sort { id } | derive { rn = row_number, total = sum age }
+
+# 14. JSON path extraction: `json.get path doc` queries `json` or `text` documents
+from bench_docs
+filter (json.get "$.kind" meta) == "large"
+derive { kind = json.get "$.kind" meta, score = json.get "$.nested.score" meta }
+select { id, kind, score }
+
+# 15. Bulk-load CSV: `from_csv` reads a file, `from_text format:csv` reads inline
+#     data. The schema is inferred and `sep:`/`header:` override the delimiter
+#     (default `,`) and the header row. The table is then queried like any other.
+create table stations from_csv "stations.csv" sep:";"
+from stations | filter id > 1
+```
+
+---
+
+## Schema Introspection (`information_schema`)
+
+Ghala provides read-only introspection views queryable directly with PRQL:
+
+```prql
+# 1. Inspect table schemas
+from information_schema.columns
+filter table_name == "users"
+select { column_name, ordinal_position, data_type, is_nullable }
+sort { ordinal_position }
+
+# 2. Inspect custom enum variants and ordinal values
+from information_schema.enum_values
+filter enum_name == "UserRole"
+select { ordinal, member_name }
+sort { ordinal }
+
+# 3. List all base tables
+from information_schema.tables
+filter table_type == "BASE TABLE"
+select { table_name }
+
+# 4. Query live engine performance metrics
+from information_schema.telemetry
+select { metric, value }
+```
+
+---
+
+## Extended DDL (Schema Definition)
+
+```prql
+# Enum definition — members carry explicit integer values
+create enum UserRole {
+  admin = 0,
+  member = 1,
+  guest = 2
+}
+
+# Composite / Struct type definition
+create type Address = {
+  street = text,
+  city = text,
+  zip = int
+}
+
+# Table with primary key, not-null constraints, and custom types
+create table users {
+  id = int primary_key,
+  name = text not_null,
+  role = UserRole,
+  location = Address,
+  created_at = timestamp
+}
+
+# Identity column: an insert that omits `id` gets the next value generated,
+# available to Go callers as sql.Result.LastInsertId(). A plain `primary_key`
+# without `autoincrement` is a uniqueness constraint only — the insert must
+# supply the value (or the column's default applies).
+create table playlists {
+  id = int primary_key autoincrement,
+  name = text not_null
+}
+
+# Composite primary key
+create table station_tags {
+  stationuuid = text not_null,
+  tag = text not_null,
+  primary_key {stationuuid, tag}
+}
+
+# Binary data: a `blob` column stores arbitrary bytes (not UTF-8-validated),
+# bound from a Go []byte parameter and scanned back into a []byte destination.
+create table files {
+  id = int primary_key,
+  data = blob
+}
+
+# UUID: a `uuid` column stores a 16-byte RFC 4122 value. Bind it as a canonical
+# 36-character string or a raw [16]byte; it scans back as its raw 16 bytes.
+create table sessions {
+  id = uuid primary_key,
+  user_id = int not_null
+}
+
+# JSON: a `json` column stores binary JSONB payloads queryable via `json.get`
+create table bench_docs {
+  id = int primary_key,
+  meta = json
+}
+
+# Secondary, composite unique, covering (INCLUDE), expression, and FTS indexes
+create index idx_user_zip on users { location.zip }
+create unique index idx_playlist_pos on playlist_items { playlist_id, position }
+create text index idx_stations_text on stations { name, genre } tokenizer:words
+create text index idx_stations_tri on stations { name } tokenizer:trigram
+
+# Persisted views
+create or replace view active_users = (from users | filter name != null | select { id, name })
+
+# Idempotent DDL: `if not exists` makes a re-run a no-op
+create table if not exists stations { id = int primary_key, name = text }
+create index if not exists idx_stations_name on stations { name }
+
+# Column defaults: an omitted column takes its default on insert. `date.now`
+# is evaluated per insert; a literal is stored as-is.
+create table favorites {
+  stationuuid = text primary_key,
+  added_at = timestamp default date.now,
+  reason = text default ''
+}
+
+# Foreign keys: a column may reference another table's column. `on delete`
+# actions are enforced on delete; dropping a referenced table is rejected.
+create table playlist_items {
+  id = int primary_key,
+  playlist_id = int not_null references playlists(id) on delete cascade,
+  position = int not_null
+}
+
+# Schema evolution: append, drop, and rename columns or tables.
+alter table playlist_items add added_at = timestamp default date.now
+alter table playlist_items rename to tracks
+alter table tracks rename column added_at to created_at
+
+# CSV import: create a table whose schema is inferred from CSV data and load its
+# rows in one atomic statement. `from_csv` reads a file; `from_text format:csv`
+# reads an inline document. `sep:`/`header:` override the delimiter (default `,`)
+# and the header row.
+create table stations from_csv "stations.csv" sep:";"
+create table seed from_text format:csv "id,name\n1,ada\n2,bob"
+
+# Drops
+drop view active_users
+drop index idx_user_zip
+drop table users
+```
+
+---
+
+## Extended DML (Mutations)
+
+```prql
+# Insert rows — the bracketed list is a PRQL relation literal
+insert users [
+  { id = $1, name = "Alice", role = UserRole.admin, location = $2 }
+]
+
+# Insert, skipping rows that collide on the primary key
+insert users [ { id = $1, name = "Alice" } ] on conflict do nothing
+
+# Upsert: on a primary-key collision, update the existing row. The assignment
+# is evaluated over the existing row; `excluded.<col>` is the proposed row.
+insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name }
+
+# Upsert with a guard: the update applies only when the predicate holds over the
+# existing row (with `excluded.<col>` available). A false or NULL guard skips the
+# row without error.
+insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name } filter name != excluded.name
+
+# The conflict target may be a primary key or a single-column unique index.
+insert users [ { id = $1, email = "a@x" } ] on conflict email do nothing
+
+# Pipeline-driven Update and Delete
+from users | filter id == $1 | update { status = "inactive" }
+from users | filter id == $1 | delete
+
+# INSERT … SELECT: the pipeline's output columns map to the target's columns
+# by name. A conflict clause is supported here too.
+from stations | filter country == "US" | select { id, name } | insert favorites
+from src | insert dst on conflict do nothing
+
+# RETURNING: a DML statement may project affected rows into a result set (read with db.Query).
+insert users [ { id = $1, name = "Alice" } ] | returning { id, name }
+from users | filter id == $1 | update { status = "inactive" } | returning { id, status }
+from users | filter id == $1 | delete | returning { id }
+```
+
+Bulk writes are the fast path: a single multi-row `insert` (or upsert) indexes primary-key collisions once per statement.
+
+---
+
+## Administrative Statements
+
+```prql
+checkpoint
+backup to "snapshot.ghala"
+begin
+begin read only
+commit
+rollback
+savepoint sp1
+rollback to sp1
+release sp1
+```
+
+`backup to <path>` writes a consistent snapshot: it freezes writers, checkpoints so every committed page is durable in the base file, then copies the base file. The destination opens as a normal database. It requires a file-backed database and must run outside a transaction.
+
+---
+
+## EXPLAIN
+
+Prefix a pipeline with `explain` to inspect its textual execution plan without running it, or use `explain analyze` to run the pipeline and report estimated and actual per-operator row counts, execution counters, and elapsed time:
+
+```prql
+explain from users | filter name == "Alice" | select { id }
+explain analyze from users | filter name == "Alice" | select { id }
+```
+
+---
+
+## Query Language Support & Caveats
+
+The parser accepts the PRQL grammar; the engine executes the documented core subset and deterministically returns `ghala.ErrUnimplemented` on parsed-but-unexecuted constructs:
+
+* **Some aggregate functions** — `all`, `any`, and `concat_array` are not executed. A `group` body may be an `aggregate` or a `take` (dedup / first-N-per-group); other bodies return `ErrUnimplemented`.
+* **Window functions** — Aggregate or window calls in `derive` compute over the whole relation in its current order (broadcasting aggregates; supporting `row_number`, `first`, `last`, `lag`, `lead`). `window` transforms with `rows:` / `range:` / `expanding:` / `rolling:` frames, partitioning (`window` inside `group`), and `rank` / `rank_dense` are also executed.
+* **`loop`** — Parses, returns `ErrUnimplemented`.
+* **JSON/Parquet readers** — `from_text format:json`, `read_json`, and `read_parquet` are not executed (`from_csv` and `from_text format:csv` are supported).
+* **Scalar functions** — `as` and `tuple.*` functions return `ErrUnimplemented`; `math.*`, `text.*`, `date.*`, and `json.get` are implemented.
+* **Bindings** — `let` and `func` are executed (`func` calls inline at call sites); `module`, `import`, and `into` parse and return `ErrUnimplemented`.
+* **s-strings** — Lower to the same interpolated-text behavior as f-strings (there is no SQL engine below PRQL).
+* **`alter table`** — `add <col> = <type>`, `drop column <col>`, `rename to <new>`, and `rename column <c> to <new>` are supported. Added columns must be plain (`not_null` requires an empty table); dropped columns must not be keyed, unique, identity, indexed, or foreign-key columns. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
+* **Foreign keys** — Single-column `references <table>(<col>) [on delete cascade | restrict | set null | no action]` is enforced; `on update` actions and composite foreign keys are not supported.
+
+---
+
+## Comparison & Type Rules
+
+A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) is defined only within a **type family**:
+
+* **Numeric** — `int` and `float` form one family (`1 == 1.0` is true).
+* **Everything else** — A value compares only with the same type (`text` with `text`, `timestamp` with `timestamp`, `bool` with `bool`, and so on).
+
+Comparing across families (such as `int == text` or `timestamp == date` between columns) fails at plan time with `ErrTypeMismatch`. A **literal or bound parameter** is coerced to the other operand's type when well defined (e.g. an RFC 3339 string literal against a `timestamp` column, or an enum member label against an `enum` column; invalid enum labels return `ErrInvalidEnumLabel`).
+
+`NULL` comparisons follow SQL three-valued logic (`UNKNOWN` rather than type error). Grouping and joins share these same equality semantics (`1` and `1.0` join and group together).
+
+---
+
+## Identity & `LastInsertId`
+
+* **`autoincrement` is opt-in.** Plain `primary_key` is a uniqueness constraint only; `id = int primary_key autoincrement` generates sequential IDs for omitted columns.
+* **`LastInsertId` reports the generated identity or `0`.** `sql.Result.LastInsertId` returns the generated `autoincrement` ID (never an implicit physical rowid). Use `| returning { ... }` to project caller-supplied or non-integer keys back from inserts, updates, or deletes.
