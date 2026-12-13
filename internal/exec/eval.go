@@ -123,8 +123,45 @@ type evalNode struct {
 	re         *regexp.Regexp
 	reErr      error
 	hasPattern bool
+	inSet      *compiledInSet
 	children   []*evalNode
 	branches   []evalBranch
+}
+
+type inSetKind uint8
+
+const (
+	inSetEmpty inSetKind = iota + 1
+	inSetAllNull
+	inSetBool
+	inSetNumeric
+	inSetText
+	inSetBlob
+	inSetDate
+	inSetTime
+	inSetTimestamp
+	inSetUUID
+	inSetEnum
+)
+
+type tsKey struct {
+	sec  int64
+	nsec uint32
+}
+
+type compiledInSet struct {
+	kind     inSetKind
+	hasNull  bool
+	enumID   int
+	hasFalse bool
+	hasTrue  bool
+	intSet   map[int64]struct{}
+	floatSet map[uint64]struct{}
+	textSet  map[string]struct{}
+	dateSet  map[int32]struct{}
+	uuidSet  map[[16]byte]struct{}
+	tsSet    map[tsKey]struct{}
+	enumSet  map[int16]struct{}
 }
 
 type evalBranch struct {
@@ -311,6 +348,9 @@ func compileEvalNode(
 		}
 		if ex.Func == "std.regex_search" && len(n.children) == 2 && lastConst {
 			precompileNodeRegex(n, n.children[1], rc)
+		}
+		if ex.Func == "std.in" && len(n.children) == 2 {
+			n.inSet = compileInSet(n.children[0])
 		}
 	default:
 		return nil, false, fmt.Errorf("%w: unsupported expression %T", ErrUnimplemented, expr)
@@ -1023,6 +1063,9 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 
 	switch coll := collNode.expr.(type) {
 	case *prql.Array:
+		if node.inSet != nil {
+			return node.inSet.evalScalar(exprEnumID(node.children[1].expr), needle)
+		}
 		if len(collNode.children) == 0 {
 			return record.BoolValue(false), nil
 		}
@@ -2601,7 +2644,408 @@ func evalCallBatch(
 	if fn, ok := textUnaryFuncs[ex.Func]; ok {
 		return evalTextUnaryBatch(ctx, node, ex.Func, fn, chunk, sel, mem, ectx, rc)
 	}
+	if ex.Func == "std.in" && node.inSet != nil && len(node.children) == 2 {
+		return evalInCallBatch(ctx, node, chunk, sel, mem, ectx, rc)
+	}
 	return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
+}
+
+func compileInSet(collNode *evalNode) *compiledInSet {
+	if _, ok := collNode.expr.(*prql.Array); !ok {
+		return nil
+	}
+	if len(collNode.children) == 0 {
+		return &compiledInSet{kind: inSetEmpty}
+	}
+
+	var kind inSetKind
+	hasNull := false
+	enumID := 0
+	hasNonNull := false
+	set := &compiledInSet{}
+
+	for _, itemNode := range collNode.children {
+		if !itemNode.hasConst || itemNode.constVal.IsToast() {
+			return nil
+		}
+		v := itemNode.constVal
+		if v.IsNull() {
+			hasNull = true
+			continue
+		}
+
+		var itemKind inSetKind
+		switch v.Type() {
+		case record.TypeBool:
+			itemKind = inSetBool
+		case record.TypeInt, record.TypeFloat:
+			itemKind = inSetNumeric
+		case record.TypeText:
+			itemKind = inSetText
+		case record.TypeBlob:
+			itemKind = inSetBlob
+		case record.TypeDate:
+			itemKind = inSetDate
+		case record.TypeTime:
+			itemKind = inSetTime
+		case record.TypeTimestamp:
+			itemKind = inSetTimestamp
+		case record.TypeUUID:
+			itemKind = inSetUUID
+		case record.TypeEnum:
+			itemKind = inSetEnum
+		default:
+			return nil
+		}
+
+		if !hasNonNull {
+			kind = itemKind
+			enumID = exprEnumID(itemNode.expr)
+			hasNonNull = true
+			set.kind = kind
+			set.enumID = enumID
+		} else {
+			if itemKind != kind {
+				return nil
+			}
+			if kind == inSetEnum && exprEnumID(itemNode.expr) != enumID {
+				return nil
+			}
+		}
+
+		switch v.Type() {
+		case record.TypeBool:
+			if v.Bool() {
+				set.hasTrue = true
+			} else {
+				set.hasFalse = true
+			}
+		case record.TypeInt:
+			if set.intSet == nil {
+				set.intSet = make(map[int64]struct{}, len(collNode.children))
+			}
+			set.intSet[v.Int64()] = struct{}{}
+		case record.TypeFloat:
+			f := v.Float64()
+			if exact, ok := valcmp.FloatAsExactInt64(f); ok {
+				if set.intSet == nil {
+					set.intSet = make(map[int64]struct{}, len(collNode.children))
+				}
+				set.intSet[exact] = struct{}{}
+			} else {
+				if set.floatSet == nil {
+					set.floatSet = make(map[uint64]struct{}, len(collNode.children))
+				}
+				var bits uint64
+				if math.IsNaN(f) {
+					bits = record.CanonicalNaNBits
+				} else {
+					bits = math.Float64bits(f)
+				}
+				set.floatSet[bits] = struct{}{}
+			}
+		case record.TypeText:
+			if set.textSet == nil {
+				set.textSet = make(map[string]struct{}, len(collNode.children))
+			}
+			set.textSet[v.Text()] = struct{}{}
+		case record.TypeBlob:
+			if set.textSet == nil {
+				set.textSet = make(map[string]struct{}, len(collNode.children))
+			}
+			set.textSet[string(v.Bytes())] = struct{}{}
+		case record.TypeDate:
+			if set.dateSet == nil {
+				set.dateSet = make(map[int32]struct{}, len(collNode.children))
+			}
+			set.dateSet[v.DateDays()] = struct{}{}
+		case record.TypeTime:
+			if set.intSet == nil {
+				set.intSet = make(map[int64]struct{}, len(collNode.children))
+			}
+			set.intSet[v.TimeNanos()] = struct{}{}
+		case record.TypeTimestamp:
+			if set.tsSet == nil {
+				set.tsSet = make(map[tsKey]struct{}, len(collNode.children))
+			}
+			sec, nsec := v.Timestamp()
+			set.tsSet[tsKey{sec: sec, nsec: nsec}] = struct{}{}
+		case record.TypeUUID:
+			if set.uuidSet == nil {
+				set.uuidSet = make(map[[16]byte]struct{}, len(collNode.children))
+			}
+			set.uuidSet[v.UUID()] = struct{}{}
+		case record.TypeEnum:
+			if set.enumSet == nil {
+				set.enumSet = make(map[int16]struct{}, len(collNode.children))
+			}
+			set.enumSet[v.Enum()] = struct{}{}
+		}
+	}
+
+	if !hasNonNull {
+		return &compiledInSet{kind: inSetAllNull, hasNull: true}
+	}
+	set.hasNull = hasNull
+	return set
+}
+
+func (s *compiledInSet) result(hit bool) record.Value {
+	if hit {
+		return record.BoolValue(true)
+	}
+	if s.hasNull {
+		return record.NullValue()
+	}
+	return record.BoolValue(false)
+}
+
+func (s *compiledInSet) containsFloat(f float64) bool {
+	if exact, ok := valcmp.FloatAsExactInt64(f); ok {
+		_, hit := s.intSet[exact]
+		return hit
+	}
+	var bits uint64
+	if math.IsNaN(f) {
+		bits = record.CanonicalNaNBits
+	} else {
+		bits = math.Float64bits(f)
+	}
+	_, hit := s.floatSet[bits]
+	return hit
+}
+
+func (s *compiledInSet) checkCompatibleType(nt record.Type, needleEnumID int) error {
+	switch s.kind {
+	case inSetEmpty, inSetAllNull:
+		return nil
+	case inSetBool:
+		if nt == record.TypeBool {
+			return nil
+		}
+	case inSetNumeric:
+		if nt == record.TypeInt || nt == record.TypeFloat {
+			return nil
+		}
+	case inSetText:
+		if nt == record.TypeText {
+			return nil
+		}
+	case inSetBlob:
+		if nt == record.TypeBlob {
+			return nil
+		}
+	case inSetDate:
+		if nt == record.TypeDate {
+			return nil
+		}
+	case inSetTime:
+		if nt == record.TypeTime {
+			return nil
+		}
+	case inSetTimestamp:
+		if nt == record.TypeTimestamp {
+			return nil
+		}
+	case inSetUUID:
+		if nt == record.TypeUUID {
+			return nil
+		}
+	case inSetEnum:
+		if nt == record.TypeEnum {
+			if needleEnumID != 0 && s.enumID != 0 && needleEnumID != s.enumID {
+				return fmt.Errorf("%w: enum ID %d != %d", record.ErrTypeMismatch, needleEnumID, s.enumID)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: cannot compare %s in std.in", record.ErrTypeMismatch, nt)
+}
+
+func (s *compiledInSet) evalScalar(needleEnumID int, needle record.Value) (record.Value, error) {
+	if s.kind == inSetEmpty {
+		return record.BoolValue(false), nil
+	}
+	if s.kind == inSetAllNull || needle.IsNull() {
+		return record.NullValue(), nil
+	}
+	if err := s.checkCompatibleType(needle.Type(), needleEnumID); err != nil {
+		return record.Value{}, err
+	}
+	var hit bool
+	switch s.kind {
+	case inSetBool:
+		if needle.Bool() {
+			hit = s.hasTrue
+		} else {
+			hit = s.hasFalse
+		}
+	case inSetNumeric:
+		if needle.Type() == record.TypeInt {
+			_, hit = s.intSet[needle.Int64()]
+		} else {
+			hit = s.containsFloat(needle.Float64())
+		}
+	case inSetText:
+		_, hit = s.textSet[needle.Text()]
+	case inSetBlob:
+		_, hit = s.textSet[string(needle.Bytes())]
+	case inSetDate:
+		_, hit = s.dateSet[needle.DateDays()]
+	case inSetTime:
+		_, hit = s.intSet[needle.TimeNanos()]
+	case inSetTimestamp:
+		sec, nsec := needle.Timestamp()
+		_, hit = s.tsSet[tsKey{sec: sec, nsec: nsec}]
+	case inSetUUID:
+		_, hit = s.uuidSet[needle.UUID()]
+	case inSetEnum:
+		_, hit = s.enumSet[needle.Enum()]
+	}
+	return s.result(hit), nil
+}
+
+func evalInCallBatch(
+	ctx context.Context,
+	node *evalNode,
+	chunk *Chunk,
+	sel []uint32,
+	mem *MemoryAccount,
+	ectx *EvalContext,
+	rc *regexCache,
+) (*Vector, error) {
+	set := node.inSet
+	needleNode := node.children[1]
+	n := logicalCount(chunk, sel)
+	if n == 0 {
+		return NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, 0, mem)
+	}
+
+	var nv *Vector
+	directCol := false
+	if ref, ok := needleNode.expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+		if ref.Index < 0 || ref.Index >= len(chunk.Cols) {
+			return nil, ErrRowOutOfBounds
+		}
+		nv = chunk.Cols[ref.Index]
+		directCol = true
+	} else if needleNode.outType.Type == record.TypeNull {
+		return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
+	} else {
+		var err error
+		nv, err = evalBatchNode(ctx, needleNode, chunk, sel, mem, ectx, rc)
+		if err != nil {
+			return nil, err
+		}
+		defer nv.Close()
+	}
+
+	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	if err != nil {
+		return nil, err
+	}
+
+	if set.kind == inSetEmpty {
+		for range n {
+			if err := out.AppendValue(record.BoolValue(false)); err != nil {
+				out.Close()
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+
+	if set.kind == inSetAllNull {
+		for range n {
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+
+	nt := nv.Type()
+	needleEnumID := exprEnumID(needleNode.expr)
+	if typeErr := set.checkCompatibleType(nt, needleEnumID); typeErr != nil {
+		for i := range n {
+			rowIdx := i
+			if directCol {
+				rowIdx = physAt(sel, i)
+			}
+			if !nv.IsNull(rowIdx) {
+				out.Close()
+				return nil, typeErr
+			}
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+
+	for i := range n {
+		if ctx != nil && i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				out.Close()
+				return nil, err
+			}
+		}
+		rowIdx := i
+		if directCol {
+			rowIdx = physAt(sel, i)
+		}
+		if nv.IsNull(rowIdx) {
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, err
+			}
+			continue
+		}
+		var hit bool
+		switch set.kind {
+		case inSetBool:
+			if nv.bools[rowIdx] {
+				hit = set.hasTrue
+			} else {
+				hit = set.hasFalse
+			}
+		case inSetNumeric:
+			if nt == record.TypeInt {
+				_, hit = set.intSet[nv.ints[rowIdx]]
+			} else {
+				hit = set.containsFloat(nv.floats[rowIdx])
+			}
+		case inSetText, inSetBlob:
+			_, hit = set.textSet[string(nv.BytesAt(rowIdx))]
+		case inSetDate:
+			_, hit = set.dateSet[int32(nv.ints[rowIdx])]
+		case inSetTime:
+			_, hit = set.intSet[nv.ints[rowIdx]]
+		case inSetTimestamp:
+			_, hit = set.tsSet[tsKey{sec: nv.ints[rowIdx], nsec: nv.nanos[rowIdx]}]
+		case inSetUUID:
+			var u [16]byte
+			start := rowIdx * 16
+			copy(u[:], nv.data[start:start+16])
+			_, hit = set.uuidSet[u]
+		case inSetEnum:
+			_, hit = set.enumSet[int16(nv.ints[rowIdx])]
+		}
+		if hit {
+			err = out.AppendValue(record.BoolValue(true))
+		} else if set.hasNull {
+			err = out.AppendNull()
+		} else {
+			err = out.AppendValue(record.BoolValue(false))
+		}
+		if err != nil {
+			out.Close()
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func evalCoalesceCallBatch(

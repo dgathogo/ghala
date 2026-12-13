@@ -409,8 +409,8 @@ func compareIntFloat(i int64, f float64) int {
 	return -1
 }
 
-// floatAsExactInt64 returns (i, true) iff f equals an exact int64 value.
-func floatAsExactInt64(f float64) (int64, bool) {
+// FloatAsExactInt64 returns (i, true) iff f equals an exact int64 value.
+func FloatAsExactInt64(f float64) (int64, bool) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
@@ -467,7 +467,7 @@ func hashBytes(h uint64, b []byte) uint64 {
 }
 
 func hashFloatCanonical(h uint64, f float64) uint64 {
-	if i, ok := floatAsExactInt64(f); ok {
+	if i, ok := FloatAsExactInt64(f); ok {
 		h = hashStep(h, hashTagNumInt)
 		return hashStep(h, uint64(i))
 	}

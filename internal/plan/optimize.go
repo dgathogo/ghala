@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/prql"
@@ -1734,6 +1735,11 @@ func extractComparisonsForKey(
 				return makeKeyComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, key, folder, 1)
 			}
 		}
+		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 &&
+			!key.isDynamic && key.recType == record.TypeText &&
+			exprEqual(ex.Args[1].Value, key.expr) {
+			return extractStartsWithAtoms(conjIdx, key.colIdx, ex.Args[0].Value, folder, true)
+		}
 		if ex.Func == "std.in" && len(ex.Args) == 2 {
 			if rng, ok := ex.Args[0].Value.(*prql.Range); ok && exprEqual(ex.Args[1].Value, key.expr) {
 				var parts []predComparison
@@ -1884,6 +1890,14 @@ func extractComparisons(conjIdx int, e prql.Expr, metas []colMeta, folder Consta
 				return makeComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, metas, folder, 1)
 			}
 		}
+		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 {
+			if ref, ok := ex.Args[1].Value.(*prql.ColumnRef); ok && len(ref.Path) == 0 &&
+				ref.Index >= 0 && ref.Index < len(metas) {
+				if rt, ok := prqlTypeToRecordType(metas[ref.Index].typ); ok && rt == record.TypeText {
+					return extractStartsWithAtoms(conjIdx, ref.Index, ex.Args[0].Value, folder, true)
+				}
+			}
+		}
 		if ex.Func == "std.in" && len(ex.Args) == 2 {
 			if rng, ok := ex.Args[0].Value.(*prql.Range); ok {
 				if ref, ok := ex.Args[1].Value.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
@@ -1918,6 +1932,65 @@ func extractComparisons(conjIdx int, e prql.Expr, metas []colMeta, folder Consta
 		}
 	}
 	return nil
+}
+
+func nextUTF8Prefix(prefix string) (string, bool) {
+	end := len(prefix)
+	for end > 0 {
+		r, size := utf8.DecodeLastRuneInString(prefix[:end])
+		if r == utf8.RuneError && size <= 1 {
+			return "", false
+		}
+		if r < utf8.MaxRune {
+			next := r + 1
+			if next >= 0xD800 && next <= 0xDFFF {
+				next = 0xE000
+			}
+			return prefix[:end-size] + string(next), true
+		}
+		end -= size
+	}
+	return "", false
+}
+
+func extractStartsWithAtoms(
+	conjIdx, colIdx int,
+	prefixExpr prql.Expr,
+	folder ConstantFolder,
+	allowSubsumable bool,
+) []predComparison {
+	val, ok, err := exprToRecordValue(prefixExpr, folder)
+	if err != nil || !ok || val.IsNull() || val.Type() != record.TypeText {
+		return nil
+	}
+	prefix := val.Text()
+	if len(prefix) == 0 || !utf8.ValidString(prefix) {
+		return nil
+	}
+	lo := predComparison{
+		conjIdx: conjIdx,
+		colIdx:  colIdx,
+		op:      valcmp.OpGte,
+		rhsVal:  val,
+		hasVal:  true,
+	}
+	if upper, hasUpper := nextUTF8Prefix(prefix); hasUpper {
+		lo.subsumable = allowSubsumable
+		lo.groupParts = 2
+		hi := predComparison{
+			conjIdx:    conjIdx,
+			colIdx:     colIdx,
+			op:         valcmp.OpLt,
+			rhsVal:     record.TextValue(upper),
+			hasVal:     true,
+			subsumable: allowSubsumable,
+			groupParts: 2,
+		}
+		return []predComparison{lo, hi}
+	}
+	lo.groupParts = 1
+	lo.subsumable = false
+	return []predComparison{lo}
 }
 
 func makeComparisonPair(
