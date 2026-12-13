@@ -94,6 +94,8 @@ type PhysicalTableScan struct {
 	ProjectedCols []uint16
 	RowKeyRange   *ColumnRange
 	Reverse       bool
+	LimitHint     int64
+	BatchSizeHint int
 }
 
 func (n *PhysicalTableScan) Schema() []prql.Column    { return n.Columns }
@@ -122,6 +124,8 @@ type PhysicalIndexScan struct {
 	KeyBounds     []ColumnRange
 	Reverse       bool
 	IndexOnly     bool
+	LimitHint     int64
+	BatchSizeHint int
 }
 
 func (n *PhysicalIndexScan) Schema() []prql.Column    { return n.Columns }

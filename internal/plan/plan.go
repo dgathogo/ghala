@@ -31,6 +31,7 @@ func OptimizeQuery(p *prql.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error
 	}
 	prunedRoot, _ := pruneAndReindex(physRoot, rootNeeded)
 	markCoveringIndexScans(prunedRoot)
+	propagateLimitHints(prunedRoot)
 
 	outSchema := cloneColumns(prunedRoot.Schema())
 	if len(p.Columns) == len(outSchema) {

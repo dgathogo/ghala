@@ -732,17 +732,19 @@ func (o *virtualScanOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledTableScan struct {
-	table       *catalog.TableDef
-	recSchema   *record.Schema
-	projInts    []int
-	recProjInts []int
-	rowKeyPos   int
-	outSchema   []ColumnType
-	prqlCols    []prql.Column
-	hasRange    bool
-	pkRange     compiledColRange
-	reverse     bool
-	explainStr  string
+	table         *catalog.TableDef
+	recSchema     *record.Schema
+	projInts      []int
+	recProjInts   []int
+	rowKeyPos     int
+	outSchema     []ColumnType
+	prqlCols      []prql.Column
+	hasRange      bool
+	pkRange       compiledColRange
+	reverse       bool
+	limitHint     int64
+	batchSizeHint int
+	explainStr    string
 }
 
 func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error) {
@@ -755,15 +757,17 @@ func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error)
 		return nil, err
 	}
 	c := &compiledTableScan{
-		table:       n.Table,
-		recSchema:   recSchema,
-		projInts:    projInts,
-		recProjInts: recProjInts,
-		rowKeyPos:   rowKeyPos,
-		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
-		prqlCols:    clonePRQLCols(n.Columns),
-		reverse:     n.Reverse,
-		explainStr:  n.Explain(),
+		table:         n.Table,
+		recSchema:     recSchema,
+		projInts:      projInts,
+		recProjInts:   recProjInts,
+		rowKeyPos:     rowKeyPos,
+		outSchema:     tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:      clonePRQLCols(n.Columns),
+		reverse:       n.Reverse,
+		limitHint:     n.LimitHint,
+		batchSizeHint: n.BatchSizeHint,
+		explainStr:    n.Explain(),
 	}
 	if n.RowKeyRange != nil {
 		cr, err := compileColumnRange(*n.RowKeyRange)
@@ -885,15 +889,17 @@ func resolvePKBounds(cr compiledColRange, ectx *EvalContext) (resolvedIntBounds,
 
 type tableScanOp struct {
 	opBase
-	tmpl     *compiledTableScan
-	reader   countingPageReader
-	table    btree.Table
-	bounds   resolvedIntBounds
-	cur      *btree.TableCursor
-	outChunk *Chunk
-	valBuf   []record.Value
-	started  bool
-	eof      bool
+	tmpl        *compiledTableScan
+	reader      countingPageReader
+	table       btree.Table
+	bounds      resolvedIntBounds
+	cur         *btree.TableCursor
+	outChunk    *Chunk
+	valBuf      []record.Value
+	remaining   int64
+	curBatchCap int
+	started     bool
+	eof         bool
 }
 
 func (o *tableScanOp) Open(ctx context.Context) error {
@@ -909,6 +915,11 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 	o.startRun()
 	o.started = false
 	o.eof = false
+	o.remaining = o.tmpl.limitHint
+	o.curBatchCap = DefaultBatchSize
+	if o.tmpl.batchSizeHint > 0 && o.tmpl.batchSizeHint < DefaultBatchSize {
+		o.curBatchCap = o.tmpl.batchSizeHint
+	}
 
 	if o.env.pageReader == nil {
 		return fmt.Errorf("%w: TableScan requires PageReader", ErrInvalidArgument)
@@ -934,8 +945,13 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 	}
 
 	initCap := 64
-	if o.bounds.isExact {
+	switch {
+	case o.bounds.isExact:
 		initCap = 1
+	case o.tmpl.limitHint > 0:
+		initCap = max(int(min(o.tmpl.limitHint, int64(DefaultBatchSize))), 1)
+	case o.tmpl.batchSizeHint > 0:
+		initCap = max(min(o.tmpl.batchSizeHint, DefaultBatchSize), 1)
 	}
 	ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
 	if err != nil {
@@ -1003,6 +1019,11 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 	if o.closed || o.eof || o.outChunk == nil {
 		return nil, nil
 	}
+	if o.tmpl.limitHint > 0 && o.remaining <= 0 {
+		o.eof = true
+		_ = o.closeCursor()
+		return nil, nil
+	}
 
 	o.outChunk.Reset()
 	if !o.started {
@@ -1045,7 +1066,12 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 	}
 
-	for o.outChunk.Len < DefaultBatchSize && o.cur != nil && o.cur.Valid() {
+	batchCap := o.curBatchCap
+	if o.tmpl.limitHint > 0 && o.remaining < int64(batchCap) {
+		batchCap = int(o.remaining)
+	}
+
+	for o.outChunk.Len < batchCap && o.cur != nil && o.cur.Valid() {
 		k := o.cur.Key()
 		if !o.keyInBounds(k) {
 			o.eof = true
@@ -1070,6 +1096,14 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 			_ = o.closeCursor()
 			return nil, err
 		}
+		if o.tmpl.limitHint > 0 {
+			o.remaining--
+			if o.remaining <= 0 {
+				o.eof = true
+				_ = o.closeCursor()
+				break
+			}
+		}
 
 		ok, err := o.stepCursor(ctx)
 		if err != nil {
@@ -1085,6 +1119,9 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 
 	if o.outChunk.LogicalLen() == 0 {
 		return nil, nil
+	}
+	if o.tmpl.batchSizeHint > 0 && o.curBatchCap < DefaultBatchSize {
+		o.curBatchCap = min(o.curBatchCap*2, DefaultBatchSize)
 	}
 	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
 	o.stats.ChunksOut++
@@ -1157,28 +1194,30 @@ func isLosslessKeyRecordType(t record.Type) bool {
 }
 
 type compiledIndexScan struct {
-	table        *catalog.TableDef
-	index        *catalog.IndexDef
-	recSchema    *record.Schema
-	keySpecs     []record.KeyColumnSpec
-	keyColIdxs   []int
-	keySubCols   []int
-	keyPaths     [][]int
-	keyEvals     []*ExprEvaluator
-	keyIsDynamic []bool
-	projInts     []int
-	recProjInts  []int
-	rowKeyPos    int
-	outSchema    []ColumnType
-	prqlCols     []prql.Column
-	keyBounds    []compiledColRange
-	reverse      bool
-	indexOnly    bool
-	needKey      bool
-	needInclude  bool
-	incSchema    *record.Schema
-	indexOnlyMap []indexOnlyColMapping
-	explainStr   string
+	table         *catalog.TableDef
+	index         *catalog.IndexDef
+	recSchema     *record.Schema
+	keySpecs      []record.KeyColumnSpec
+	keyColIdxs    []int
+	keySubCols    []int
+	keyPaths      [][]int
+	keyEvals      []*ExprEvaluator
+	keyIsDynamic  []bool
+	projInts      []int
+	recProjInts   []int
+	rowKeyPos     int
+	outSchema     []ColumnType
+	prqlCols      []prql.Column
+	keyBounds     []compiledColRange
+	reverse       bool
+	indexOnly     bool
+	needKey       bool
+	needInclude   bool
+	incSchema     *record.Schema
+	indexOnlyMap  []indexOnlyColMapping
+	limitHint     int64
+	batchSizeHint int
+	explainStr    string
 }
 
 func resolveCompositeIndexPath(
@@ -1384,28 +1423,30 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		}
 	}
 	return &compiledIndexScan{
-		table:        n.Table,
-		index:        n.Index,
-		recSchema:    recSchema,
-		keySpecs:     specs,
-		keyColIdxs:   keyColIdxs,
-		keySubCols:   keySubCols,
-		keyPaths:     keyPaths,
-		keyEvals:     keyEvals,
-		keyIsDynamic: keyIsDynamic,
-		projInts:     projInts,
-		recProjInts:  recProjInts,
-		rowKeyPos:    rowKeyPos,
-		outSchema:    tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
-		prqlCols:     clonePRQLCols(n.Columns),
-		keyBounds:    bounds,
-		reverse:      n.Reverse,
-		indexOnly:    n.IndexOnly,
-		needKey:      needKey,
-		needInclude:  needInclude,
-		incSchema:    incSchema,
-		indexOnlyMap: indexOnlyMap,
-		explainStr:   n.Explain(),
+		table:         n.Table,
+		index:         n.Index,
+		recSchema:     recSchema,
+		keySpecs:      specs,
+		keyColIdxs:    keyColIdxs,
+		keySubCols:    keySubCols,
+		keyPaths:      keyPaths,
+		keyEvals:      keyEvals,
+		keyIsDynamic:  keyIsDynamic,
+		projInts:      projInts,
+		recProjInts:   recProjInts,
+		rowKeyPos:     rowKeyPos,
+		outSchema:     tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:      clonePRQLCols(n.Columns),
+		keyBounds:     bounds,
+		reverse:       n.Reverse,
+		indexOnly:     n.IndexOnly,
+		needKey:       needKey,
+		needInclude:   needInclude,
+		incSchema:     incSchema,
+		indexOnlyMap:  indexOnlyMap,
+		limitHint:     n.LimitHint,
+		batchSizeHint: n.BatchSizeHint,
+		explainStr:    n.Explain(),
 	}, nil
 }
 
@@ -1913,6 +1954,8 @@ type indexScanOp struct {
 	truncRowBuf []record.Value
 	keyBuf      []record.Value
 	incBuf      []record.Value
+	remaining   int64
+	curBatchCap int
 	uniqueDone  bool
 	indexEOF    bool
 }
@@ -1933,6 +1976,15 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 	o.rkBatch = o.rkBatch[:0]
 	o.uniqueDone = false
 	o.indexEOF = false
+	o.remaining = o.tmpl.limitHint
+	maxBatch := indexFetchBatchSize
+	if o.tmpl.indexOnly {
+		maxBatch = DefaultBatchSize
+	}
+	o.curBatchCap = maxBatch
+	if o.tmpl.batchSizeHint > 0 && o.tmpl.batchSizeHint < maxBatch {
+		o.curBatchCap = o.tmpl.batchSizeHint
+	}
 
 	if o.env.pageReader == nil {
 		return fmt.Errorf("%w: IndexScan requires PageReader", ErrInvalidArgument)
@@ -1961,8 +2013,13 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 	}
 
 	initCap := indexFetchBatchSize
-	if kr.isUniqueExact {
+	switch {
+	case kr.isUniqueExact:
 		initCap = 1
+	case o.tmpl.limitHint > 0:
+		initCap = max(int(min(o.tmpl.limitHint, int64(maxBatch))), 1)
+	case o.tmpl.batchSizeHint > 0:
+		initCap = max(min(o.tmpl.batchSizeHint, maxBatch), 1)
 	}
 	ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
 	if err != nil {
@@ -2012,7 +2069,7 @@ func (o *indexScanOp) indexKeyInRange(k []byte) bool {
 
 // fetchRowKeyBatch collects <= indexFetchBatchSize RowKeys and closes the IndexCursor
 // before returning so no secondary-index and primary-table leaf pins are ever held simultaneously.
-func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context) error {
+func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context, maxKeys int) error {
 	o.rkBatch = o.rkBatch[:0]
 	cur, err := o.index.OpenCursor(ctx, &o.reader)
 	if err != nil {
@@ -2029,7 +2086,7 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context) error {
 		return nil
 	}
 
-	for len(o.rkBatch) < indexFetchBatchSize && cur.Valid() {
+	for len(o.rkBatch) < maxKeys && cur.Valid() {
 		k := cur.Key()
 		if !o.indexKeyInRange(k) {
 			o.indexEOF = true
@@ -2225,6 +2282,15 @@ func (o *indexScanOp) appendIndexOnlyRow(rk int64, keyBytes, incBytes []byte) (b
 
 func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 	for !o.indexEOF {
+		if o.tmpl.limitHint > 0 && o.remaining <= 0 {
+			o.indexEOF = true
+			return nil, nil
+		}
+		batchCap := o.curBatchCap
+		if o.tmpl.limitHint > 0 && o.remaining < int64(batchCap) {
+			batchCap = int(o.remaining)
+		}
+
 		cur, err := o.index.OpenCursor(ctx, &o.reader)
 		if err != nil {
 			return nil, err
@@ -2240,7 +2306,7 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 			return nil, nil
 		}
 
-		for o.outChunk.Len < DefaultBatchSize && cur.Valid() {
+		for o.outChunk.Len < batchCap && cur.Valid() {
 			k := cur.Key()
 			if !o.indexKeyInRange(k) {
 				o.indexEOF = true
@@ -2259,9 +2325,17 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 					return nil, err
 				}
 			}
-			if _, err := o.appendIndexOnlyRow(rk, k, incBytes); err != nil {
+			added, err := o.appendIndexOnlyRow(rk, k, incBytes)
+			if err != nil {
 				_ = cur.Close()
 				return nil, err
+			}
+			if added && o.tmpl.limitHint > 0 {
+				o.remaining--
+				if o.remaining <= 0 {
+					o.indexEOF = true
+					break
+				}
 			}
 
 			var stepOK bool
@@ -2283,6 +2357,9 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		if o.outChunk.LogicalLen() > 0 {
+			if o.tmpl.batchSizeHint > 0 && o.curBatchCap < DefaultBatchSize {
+				o.curBatchCap = min(o.curBatchCap*2, DefaultBatchSize)
+			}
 			o.stats.RowsOut += int64(o.outChunk.LogicalLen())
 			o.stats.ChunksOut++
 			return o.outChunk, nil
@@ -2353,7 +2430,22 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	for !o.indexEOF {
-		if err := o.fetchRowKeyBatch(ctx); err != nil {
+		if o.tmpl.limitHint > 0 && o.remaining <= 0 {
+			o.indexEOF = true
+			return nil, nil
+		}
+		maxKeys := o.curBatchCap
+		if o.tmpl.limitHint > 0 {
+			remKeys := int(min(o.remaining, int64(indexFetchBatchSize)))
+			if o.keyRange.truncCheck != nil {
+				remKeys = max(remKeys, 8)
+			}
+			maxKeys = min(maxKeys, remKeys)
+		}
+		if maxKeys < 1 {
+			maxKeys = 1
+		}
+		if err := o.fetchRowKeyBatch(ctx, maxKeys); err != nil {
 			return nil, err
 		}
 		if len(o.rkBatch) == 0 {
@@ -2389,8 +2481,18 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			if err != nil {
 				return nil, err
 			}
+			if o.tmpl.limitHint > 0 {
+				o.remaining--
+				if o.remaining <= 0 {
+					o.indexEOF = true
+					break
+				}
+			}
 		}
 		if o.outChunk.LogicalLen() > 0 {
+			if o.tmpl.batchSizeHint > 0 && o.curBatchCap < indexFetchBatchSize {
+				o.curBatchCap = min(o.curBatchCap*2, indexFetchBatchSize)
+			}
 			o.stats.RowsOut += int64(o.outChunk.LogicalLen())
 			o.stats.ChunksOut++
 			return o.outChunk, nil

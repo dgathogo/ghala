@@ -2825,3 +2825,48 @@ func collectLogicalScanNeededRec(node LogicalNode, needed []bool, out map[*Logic
 		collectLogicalScanNeededRec(n.Right, rightNeed, out)
 	}
 }
+
+func propagateLimitHints(node PhysicalNode) {
+	propagateLimitHintsRec(node, 0, 0)
+}
+
+func propagateLimitHintsRec(node PhysicalNode, limitHint int64, batchHint int) {
+	if node == nil {
+		return
+	}
+	switch n := node.(type) {
+	case *PhysicalLimit:
+		if n.HasLimit && n.StartExpr == nil && n.EndExpr == nil && n.Offset >= 0 && n.Limit > 0 {
+			effLimit := n.Limit
+			if limitHint > 0 && limitHint < effLimit {
+				effLimit = limitHint
+			}
+			if n.Offset <= math.MaxInt64-effLimit {
+				propagateLimitHintsRec(n.Input, n.Offset+effLimit, 0)
+				return
+			}
+		}
+		propagateLimitHintsRec(n.Input, 0, 0)
+	case *PhysicalProject:
+		propagateLimitHintsRec(n.Input, limitHint, batchHint)
+	case *PhysicalFilter:
+		nextBatch := batchHint
+		if limitHint > 0 {
+			cand := int(max(min(limitHint, 64)*4, 32))
+			if nextBatch == 0 || cand < nextBatch {
+				nextBatch = cand
+			}
+		}
+		propagateLimitHintsRec(n.Input, 0, nextBatch)
+	case *PhysicalTableScan:
+		n.LimitHint = limitHint
+		n.BatchSizeHint = batchHint
+	case *PhysicalIndexScan:
+		n.LimitHint = limitHint
+		n.BatchSizeHint = batchHint
+	default:
+		for _, ch := range node.Children() {
+			propagateLimitHintsRec(ch, 0, 0)
+		}
+	}
+}
