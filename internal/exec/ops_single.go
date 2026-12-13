@@ -49,6 +49,10 @@ func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 		return compileIndexScanNode(n)
 	case *plan.PhysicalIndexUnion:
 		return compileIndexUnionNode(n)
+	case *plan.PhysicalFTSSearch:
+		return compileFTSSearchNode(n)
+	case *plan.PhysicalTrigramScan:
+		return compileTrigramScanNode(n)
 	case *plan.PhysicalFilter:
 		return compileFilterNode(n)
 	case *plan.PhysicalProject:

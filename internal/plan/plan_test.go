@@ -146,10 +146,10 @@ func TestOptimizeQuery_NilAndUnsupported(t *testing.T) {
 		t.Fatalf("cyclic pipeline err = %v, want ErrCyclicPlan", err)
 	}
 
-	// Unsupported group body / search transforms.
+	// Unsupported group body / non-base-table search transforms.
 	unsupportedQueries := []string{
 		`from users | group { org_id } (take 1)`,
-		`from users | search "hello"`,
+		`from users | aggregate { n = count } | search "hello"`,
 	}
 	for _, q := range unsupportedQueries {
 		p := compilePipeline(t, cat, q)
@@ -689,7 +689,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	// View expands cleanly while SearchTransform still returns ErrUnsupported.
+	// View expands cleanly and SearchTransform on table with text index produces PhysicalFTSSearch.
 	if physView, err := plan.OptimizeQuery(
 		&prql.Pipeline{Source: "v_docs"},
 		plan.OptimizeOptions{Catalog: cat},
@@ -699,8 +699,10 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		t.Fatalf("expected scan under expanded view")
 	}
 	pSearch := compilePipeline(t, cat, `from docs | search "hello"`)
-	if _, err := plan.OptimizeQuery(pSearch, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrUnsupported) {
-		t.Fatalf("search err = %v, want ErrUnsupported", err)
+	if physSearch, err := plan.OptimizeQuery(pSearch, plan.OptimizeOptions{Catalog: cat}); err != nil {
+		t.Fatalf("search err = %v, want nil", err)
+	} else if !strings.Contains(physSearch.Explain(), "FTSSearch(") {
+		t.Fatalf("expected FTSSearch in explain, got:\n%s", physSearch.Explain())
 	}
 
 	// Temporal, Enum, Flipped comparison, OR simplification, Sequential Derive, Limit composition.

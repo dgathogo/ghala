@@ -64,7 +64,7 @@ func extendedWorkload(stations []station) []benchCase {
 		flipSQLite = `SELECT COUNT(*) FROM station_tags t JOIN (SELECT stationuuid FROM stations WHERE clickcount > 9950) s ON t.stationuuid = s.stationuuid`
 		flipGhala  = "let small = (from stations | filter clickcount > 9950)\nfrom station_tags | join small (stationuuid == small.stationuuid) | aggregate { n = count }"
 
-		ftsGhala        = `from stations | filter (text.search "jazz") | select { stationuuid }`
+		ftsGhala        = `from stations_fts | search "jazz" score:score | sort {-score} | take 20 | select { stationuuid, score }`
 		ftsIndexedGhala = `from stations_fts | filter (name ~ "jazz" || tags ~ "jazz") | select { stationuuid }`
 
 		distinctCountrySQLite = `SELECT DISTINCT country FROM stations ORDER BY country`
@@ -587,6 +587,9 @@ func extendedWorkload(stations []station) []benchCase {
 		cases = append(cases,
 			benchCase{
 				name: "fts_text_search", kind: kFeature, ghalaOnly: true,
+				reset: func(ctx context.Context, db *sql.DB, engine string) error {
+					return seedStationsFTS(ctx, db, stations)
+				},
 				run: func(ctx context.Context, db *sql.DB, engine string, i int) error {
 					return drainQuery(ctx, db, engine, "", ftsGhala)
 				},

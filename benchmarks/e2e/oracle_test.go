@@ -519,6 +519,114 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 		})
 	}
 
+	// FTS words (`search`, `on:`, `weights:`, `score:`, filter-safe `take`) & trigram (`~`, `~=`) parity!
+	const ftsSqDDL = `
+		CREATE TABLE articles (
+			id INTEGER PRIMARY KEY,
+			title TEXT NOT NULL,
+			body TEXT NOT NULL,
+			published INTEGER NOT NULL
+		);
+		CREATE VIRTUAL TABLE articles_fts USING fts5(title, body, content='articles', content_rowid='id');
+	`
+	const ftsGhalaDDL = `
+		create table articles {
+			id = int primary_key,
+			title = text not_null,
+			body = text not_null,
+			published = bool not_null
+		}
+		create text index idx_art_words on articles { title, body } tokenizer:words
+		create text index idx_art_tri on articles { title, body } tokenizer:trigram
+	`
+	if _, err := sqDB.ExecContext(ctx, ftsSqDDL); err != nil {
+		t.Fatalf("sqlite fts DDL: %v", err)
+	}
+	if _, err := gSQL.ExecContext(ctx, ftsGhalaDDL); err != nil {
+		t.Fatalf("ghala SQL fts DDL: %v", err)
+	}
+	if _, err := gNative.Exec(ctx, ftsGhalaDDL); err != nil {
+		t.Fatalf("ghala native fts DDL: %v", err)
+	}
+
+	execBoth(
+		`INSERT INTO articles (id, title, body, published) VALUES
+			(1, 'jazz jazz jazz', 'jazz bebop radio', 0),
+			(2, 'jazz club', 'late night swing', 0),
+			(3, 'Jazz Capital', 'Goroutines and channels', 1),
+			(4, 'go storage', 'channels and goroutines', 1),
+			(5, 'rock lounge', 'pure jazz in body', 1),
+			(6, 'jazz published', 'soul music', 1)`,
+		`insert articles [
+			{ id = 1, title = "jazz jazz jazz", body = "jazz bebop radio", published = false },
+			{ id = 2, title = "jazz club", body = "late night swing", published = false },
+			{ id = 3, title = "Jazz Capital", body = "Goroutines and channels", published = true },
+			{ id = 4, title = "go storage", body = "channels and goroutines", published = true },
+			{ id = 5, title = "rock lounge", body = "pure jazz in body", published = true },
+			{ id = 6, title = "jazz published", body = "soul music", published = true }
+		]`,
+	)
+	if _, err := sqDB.ExecContext(ctx,
+		`INSERT INTO articles_fts(rowid, title, body) SELECT id, title, body FROM articles`); err != nil {
+		t.Fatalf("populate sqlite fts5: %v", err)
+	}
+
+	checkExplain(`from articles | search "jazz" score:score | sort {-score} | take 3 | select { id, score }`, "FTSSearch")
+	checkExplain(`from articles | search "jazz" score:score | sort {-score} | take 3 | select { id, score }`, "top_k=3")
+	checkExplain(`from articles | filter body ~ "gorout" | select { id }`, "TrigramScan")
+
+	ftsQueries := []struct {
+		name string
+		sq   string
+		prql string
+	}{
+		{
+			name: "fts_search_all_matching_ids",
+			sq:   `SELECT a.id FROM articles_fts f JOIN articles a ON a.id = f.rowid WHERE articles_fts MATCH 'jazz'`,
+			prql: `from articles | search "jazz" score:score | select { id }`,
+		},
+		{
+			name: "fts_search_on_title",
+			sq:   `SELECT a.id FROM articles_fts f JOIN articles a ON a.id = f.rowid WHERE articles_fts MATCH 'title:jazz'`,
+			prql: `from articles | search "jazz" on:title score:score | select { id }`,
+		},
+		{
+			name: "fts_search_filter_safe_take",
+			sq:   `SELECT a.id FROM articles_fts f JOIN articles a ON a.id = f.rowid WHERE articles_fts MATCH 'jazz' AND a.published = 1`,
+			prql: `from articles | search "jazz" score:score | filter published == true | sort {-score} | take 5 | select { id }`,
+		},
+		{
+			name: "trigram_case_sensitive_substr",
+			sq:   `SELECT id FROM articles WHERE body GLOB '*gorout*'`,
+			prql: `from articles | filter body ~ "gorout" | select { id }`,
+		},
+		{
+			name: "trigram_union_substr",
+			sq:   `SELECT id FROM articles WHERE title GLOB '*jazz*' OR body GLOB '*gorout*'`,
+			prql: `from articles | filter (title ~ "jazz" || body ~ "gorout") | select { id }`,
+		},
+	}
+	for _, tc := range ftsQueries {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := canonicalSQLRows(ctx, sqDB, tc.sq)
+			if err != nil {
+				t.Fatalf("sqlite %s: %v", tc.name, err)
+			}
+			gotSQL, err := canonicalSQLRows(ctx, gSQL, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala SQL %s: %v", tc.name, err)
+			}
+			gotNat, err := canonicalNativeRows(ctx, gNative, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala native %s: %v", tc.name, err)
+			}
+			if want != gotSQL || want != gotNat {
+				t.Fatalf("%s mismatch:\nwant:\n%s\ngSQL:\n%s\ngNat:\n%s", tc.name, want, gotSQL, gotNat)
+			}
+		})
+	}
+
+	// Verify Close + VerifyFile cleanly validates the populated FTS & trigram indexes too!
 	// Close handles and verify structural integrity with VerifyFile.
 	if err := gSQL.Close(); err != nil {
 		t.Fatalf("gSQL.Close: %v", err)

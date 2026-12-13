@@ -329,7 +329,7 @@ func lowerTransform(
 	case *prql.SetOp:
 		return lowerSetOp(input, t, baseOpts(opts), st)
 	case *prql.SearchTransform:
-		return nil, fmt.Errorf("%w: %T is not supported in single-table planner", ErrUnsupported, t)
+		return lowerSearchTransform(input, t)
 	default:
 		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)
 	}

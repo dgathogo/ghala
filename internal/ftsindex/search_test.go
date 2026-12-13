@@ -1322,7 +1322,7 @@ func TestSearchCorruptNonMonotonicBlockMaxRowKey(t *testing.T) {
 			nil,
 			de,
 			uint64(de.DocFreq),
-			-1,
+			nil,
 		); !errors.Is(
 			err,
 			ErrCorruptIndex,
@@ -1482,6 +1482,66 @@ func TestSearchAndIntersectFourSegmentLifecycle(t *testing.T) {
 		staleKeys, err := IntersectTrigrams(ctx, rtx, triID, staleTris, 0)
 		if err != nil || len(staleKeys) != 0 {
 			return fmt.Errorf("4-seg stale IntersectTrigrams(updated) = (%v, %w), want empty", staleKeys, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearch_AllowedFieldsRestriction(t *testing.T) {
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	ctx := t.Context()
+	var mid page.ID
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		var err error
+		mid, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerWords, FieldCount: 3})
+		if err != nil {
+			return err
+		}
+		return FlushSegment(ctx, rw, mid, []Document{
+			{RowKey: 1, Fields: []string{"jazz radio", "quiet", "other"}},
+			{RowKey: 2, Fields: []string{"quiet", "jazz lounge", "other"}},
+			{RowKey: 3, Fields: []string{"quiet", "other", "jazz only in third"}},
+			{RowKey: 4, Fields: []string{"bebop jazz", "bebop", "bebop"}},
+		}, nil)
+	}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		hits, err := Search(ctx, rtx, mid, "jazz", SearchOptions{
+			ColumnNames:   []string{"title", "summary", "body"},
+			AllowedFields: []bool{true, true, false},
+			Mode:          fts.ModeStrict,
+		})
+		if err != nil {
+			return err
+		}
+		got := hitKeys(hits)
+		slices.Sort(got)
+		if !slices.Equal(got, []int64{1, 2, 4}) {
+			return fmt.Errorf("AllowedFields [t,t,f] hits = %v, want [1 2 4]", got)
+		}
+
+		// Phrase query restricted to {title, summary} must not match field 2 ("body").
+		phraseHits, err := Search(ctx, rtx, mid, `"jazz only"`, SearchOptions{
+			ColumnNames:   []string{"title", "summary", "body"},
+			AllowedFields: []bool{true, true, false},
+			Mode:          fts.ModeStrict,
+		})
+		if err != nil {
+			return err
+		}
+		if len(phraseHits) != 0 {
+			return fmt.Errorf("phrase hits in disallowed field = %v, want empty", phraseHits)
+		}
+
+		// Invalid AllowedFields length -> ErrInvalidArgument.
+		if _, err := Search(ctx, rtx, mid, "jazz", SearchOptions{
+			AllowedFields: []bool{true},
+		}); !errors.Is(err, ErrInvalidArgument) {
+			return fmt.Errorf("bad AllowedFields len err = %w, want ErrInvalidArgument", err)
 		}
 		return nil
 	}); err != nil {

@@ -30,6 +30,14 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 	switch n := node.(type) {
 	case *LogicalScan, *LogicalVirtualScan, *LogicalEmpty:
 		return n, nil
+	case *LogicalFTSSearch:
+		foldedQ, err := foldExpr(n.Query, opts.Folder, 0)
+		if err != nil {
+			return nil, err
+		}
+		cp := *n
+		cp.Query = foldedQ
+		return &cp, nil
 	case *LogicalValues:
 		rows := make([][]prql.Expr, len(n.Rows))
 		for r, row := range n.Rows {
@@ -470,15 +478,20 @@ type resolvedIndexKey struct {
 }
 
 type accessCand struct {
-	score         int
-	isTable       bool
-	index         *catalog.IndexDef
-	pkRange       *ColumnRange
-	keyBounds     []ColumnRange
-	subsumedConjs map[int]bool
-	reverse       bool
-	sortMatches   bool
-	tieName       string
+	score          int
+	isTable        bool
+	isTrigram      bool
+	index          *catalog.IndexDef
+	textIndex      *catalog.TextIndexDef
+	trigrams       []string
+	triPatternExpr prql.Expr
+	triIsRegex     bool
+	pkRange        *ColumnRange
+	keyBounds      []ColumnRange
+	subsumedConjs  map[int]bool
+	reverse        bool
+	sortMatches    bool
+	tieName        string
 }
 
 type colBoundState struct {
@@ -533,6 +546,19 @@ func toPhysical(node LogicalNode, pctx physCtx) (PhysicalNode, error) {
 		return &PhysicalEmpty{Columns: cloneColumns(n.Columns)}, nil
 	case *LogicalScan:
 		return planTableAccess(n, nil, nil, pctx)
+	case *LogicalFTSSearch:
+		return &PhysicalFTSSearch{
+			Table:         n.Table,
+			TextIndex:     n.TextIndex,
+			Alias:         n.Alias,
+			Query:         n.Query,
+			AllowedFields: slices.Clone(n.AllowedFields),
+			Weights:       slices.Clone(n.Weights),
+			Mode:          n.Mode,
+			ScoreColIdx:   n.ScoreColIdx,
+			Columns:       cloneColumns(n.Columns),
+			ProjectedCols: slices.Clone(n.ProjectedCols),
+		}, nil
 	case *LogicalVirtualScan:
 		return &PhysicalVirtualScan{
 			VirtualTable:  n.VirtualTable,
@@ -601,6 +627,19 @@ func planLimitNode(n *LogicalLimit, pctx physCtx) (PhysicalNode, error) {
 				Limit:   n.Limit,
 			}, nil
 		}
+		if n.HasLimit && n.Limit > 0 && n.StartExpr == nil && n.EndExpr == nil && n.Offset <= math.MaxInt64-n.Limit {
+			if ftsNode, isDirectFTS := unwrapFTSTopKTarget(in); isDirectFTS {
+				topK64 := n.Offset + n.Limit
+				if topK64 <= int64(math.MaxInt) {
+					if ftsNode.TopK == 0 || int(topK64) < ftsNode.TopK {
+						ftsNode.TopK = int(topK64)
+					}
+					if n.Offset == 0 {
+						return in, nil
+					}
+				}
+			}
+		}
 		return &PhysicalLimit{
 			Input:     in,
 			Offset:    n.Offset,
@@ -617,6 +656,19 @@ func planLimitNode(n *LogicalLimit, pctx physCtx) (PhysicalNode, error) {
 	if _, ok := in.(*PhysicalEmpty); ok {
 		return &PhysicalEmpty{Columns: cloneColumns(n.Schema())}, nil
 	}
+	if n.HasLimit && n.Limit > 0 && n.StartExpr == nil && n.EndExpr == nil && n.Offset <= math.MaxInt64-n.Limit {
+		if ftsNode, isDirectFTS := unwrapFTSTopKTarget(in); isDirectFTS {
+			topK64 := n.Offset + n.Limit
+			if topK64 <= int64(math.MaxInt) {
+				if ftsNode.TopK == 0 || int(topK64) < ftsNode.TopK {
+					ftsNode.TopK = int(topK64)
+				}
+				if n.Offset == 0 {
+					return in, nil
+				}
+			}
+		}
+	}
 	return &PhysicalLimit{
 		Input:     in,
 		Offset:    n.Offset,
@@ -628,8 +680,20 @@ func planLimitNode(n *LogicalLimit, pctx physCtx) (PhysicalNode, error) {
 }
 
 func planSortStack(s *LogicalSort, pctx physCtx) (PhysicalNode, error) {
-	// Check if input is Filter->Scan or Scan, or Project->(Filter->)Scan.
+	// Check if input is Filter->Scan, Scan, FTSSearch, or Project->(Filter->)Scan/FTSSearch.
 	switch in := s.Input.(type) {
+	case *LogicalFTSSearch:
+		phys, err := toPhysical(in, pctx)
+		if err != nil {
+			return nil, err
+		}
+		if ftsSearchMatchesSort(in, s.OrderBy) {
+			return phys, nil
+		}
+		return &PhysicalSort{
+			Input:   phys,
+			OrderBy: slices.Clone(s.OrderBy),
+		}, nil
 	case *LogicalScan:
 		return planTableAccess(in, nil, s.OrderBy, pctx)
 	case *LogicalFilter:
@@ -637,10 +701,18 @@ func planSortStack(s *LogicalSort, pctx physCtx) (PhysicalNode, error) {
 			return planTableAccess(scan, in, s.OrderBy, pctx)
 		}
 	case *LogicalProject:
-		// Check if sort keys map cleanly to columns below Project so index/PK scan can eliminate Sort.
+		// Check if sort keys map cleanly to columns below Project so index/PK/FTS scan can eliminate Sort.
 		mappedOrder, ok := mapSortThroughProject(s.OrderBy, in)
 		if ok {
 			switch sub := in.Input.(type) {
+			case *LogicalFTSSearch:
+				if ftsSearchMatchesSort(sub, mappedOrder) {
+					phys, err := toPhysical(sub, pctx)
+					if err != nil {
+						return nil, err
+					}
+					return wrapProjectIfSortEliminated(phys, in, s.OrderBy)
+				}
 			case *LogicalScan:
 				phys, err := planTableAccess(sub, nil, mappedOrder, pctx)
 				if err != nil {
@@ -953,6 +1025,7 @@ func buildAccessCandidates(
 			candidates = append(candidates, cand)
 		}
 	}
+	candidates = addTrigramAccessCandidates(tbl, conjuncts, pctx.opts.Folder, candidates)
 	return candidates, -1
 }
 
@@ -971,6 +1044,17 @@ func materializeAccessCand(
 			ProjectedCols: slices.Clone(scan.ProjectedCols),
 			RowKeyRange:   best.pkRange,
 			Reverse:       best.reverse,
+		}
+	} else if best.isTrigram {
+		root = &PhysicalTrigramScan{
+			Table:         scan.Table,
+			TextIndex:     best.textIndex,
+			Alias:         scan.Alias,
+			Trigrams:      slices.Clone(best.trigrams),
+			PatternExpr:   best.triPatternExpr,
+			IsRegex:       best.triIsRegex,
+			Columns:       cloneColumns(scan.Columns),
+			ProjectedCols: slices.Clone(scan.ProjectedCols),
 		}
 	} else {
 		root = &PhysicalIndexScan{
@@ -1049,7 +1133,8 @@ func tryPlanIndexUnion(
 			}
 			isBoundedPK := bestBr.isTable && bestBr.pkRange != nil
 			isBoundedIdx := !bestBr.isTable && len(bestBr.keyBounds) > 0
-			if !isBoundedPK && !isBoundedIdx {
+			isBoundedTri := bestBr.isTrigram
+			if !isBoundedPK && !isBoundedIdx && !isBoundedTri {
 				aborted = true
 				break
 			}
@@ -1065,6 +1150,17 @@ func tryPlanIndexUnion(
 					Columns:       cloneColumns(scan.Columns),
 					ProjectedCols: slices.Clone(scan.ProjectedCols),
 					RowKeyRange:   bestBr.pkRange,
+				}
+			} else if bestBr.isTrigram {
+				brNode = &PhysicalTrigramScan{
+					Table:         scan.Table,
+					TextIndex:     bestBr.textIndex,
+					Alias:         scan.Alias,
+					Trigrams:      slices.Clone(bestBr.trigrams),
+					PatternExpr:   bestBr.triPatternExpr,
+					IsRegex:       bestBr.triIsRegex,
+					Columns:       cloneColumns(scan.Columns),
+					ProjectedCols: slices.Clone(scan.ProjectedCols),
 				}
 			} else {
 				brNode = &PhysicalIndexScan{
@@ -1153,6 +1249,18 @@ func tryPlanIndexUnion(
 
 func sameBranchScan(a, b PhysicalNode) bool {
 	switch ax := a.(type) {
+	case *PhysicalTrigramScan:
+		bx, ok := b.(*PhysicalTrigramScan)
+		if !ok || ax.TextIndex == nil || bx.TextIndex == nil {
+			return false
+		}
+		if ax.TextIndex.Name != bx.TextIndex.Name || ax.IsRegex != bx.IsRegex {
+			return false
+		}
+		if len(ax.Trigrams) > 0 || len(bx.Trigrams) > 0 {
+			return slices.Equal(ax.Trigrams, bx.Trigrams)
+		}
+		return exprEqual(ax.PatternExpr, bx.PatternExpr)
 	case *PhysicalTableScan:
 		bx, ok := b.(*PhysicalTableScan)
 		if !ok || ax.Reverse != bx.Reverse {
@@ -2142,6 +2250,21 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 		cp.ProjectedCols = projOrdinals
 		return &cp, colMap
 
+	case *PhysicalTrigramScan:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalFTSSearch:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		cp.ScoreColIdx = physicalFTSToSortedCols(n, keptCols, projOrdinals)
+		return &cp, colMap
+
 	case *PhysicalIndexScan:
 		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
 		cp := *n
@@ -2161,6 +2284,11 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 		for i, br := range n.Branches {
 			switch b := br.(type) {
 			case *PhysicalTableScan:
+				cpB := *b
+				cpB.Columns = cloneColumns(rkCols)
+				cpB.ProjectedCols = slices.Clone(rkProj)
+				newBranches[i] = &cpB
+			case *PhysicalTrigramScan:
 				cpB := *b
 				cpB.Columns = cloneColumns(rkCols)
 				cpB.ProjectedCols = slices.Clone(rkProj)
@@ -2367,7 +2495,6 @@ func pruneScanCols(cols []prql.Column, origProj []uint16, needed []bool) ([]prql
 			projOrdinals = append(projOrdinals, uint16(i))
 		}
 	}
-	slices.Sort(projOrdinals)
 	return keptCols, projOrdinals, colMap
 }
 

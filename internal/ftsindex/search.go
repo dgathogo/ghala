@@ -18,10 +18,11 @@ import (
 
 // SearchOptions configures FTS query parsing, column mapping, field boosts, and Top-K retrieval.
 type SearchOptions struct {
-	Mode        fts.QueryMode
-	ColumnNames []string
-	Weights     []float64
-	TopK        int
+	Mode          fts.QueryMode
+	ColumnNames   []string
+	AllowedFields []bool
+	Weights       []float64
+	TopK          int
 }
 
 // SearchHit pairs a matching document RowKey with its BM25F relevance score.
@@ -69,6 +70,10 @@ func searchWithStats(
 	if err != nil {
 		return nil, stats, err
 	}
+	allowedFields, err := validateAllowedFields(opts.AllowedFields, m.FieldCount)
+	if err != nil {
+		return nil, stats, err
+	}
 	if len(opts.Weights) > 0 {
 		if err := fts.ValidateWeights(opts.Weights, m.FieldCount); err != nil {
 			return nil, stats, err
@@ -102,13 +107,14 @@ func searchWithStats(
 	}
 
 	compiler := &queryCompiler{
-		segs:      segs,
-		vis:       vis,
-		scorer:    scorer,
-		weights:   opts.Weights,
-		colMap:    colMap,
-		tokenizer: m.Tokenizer,
-		stats:     &stats,
+		segs:          segs,
+		vis:           vis,
+		scorer:        scorer,
+		weights:       opts.Weights,
+		colMap:        colMap,
+		allowedFields: allowedFields,
+		tokenizer:     m.Tokenizer,
+		stats:         &stats,
 	}
 	if err := compiler.prepareDictionaries(parsed.Root); err != nil {
 		return nil, stats, err
@@ -203,7 +209,7 @@ func intersectTrigramsWithStats(
 
 	cursors := make([]*multiSegTermCursor, 0, len(uniqueTris))
 	for _, tri := range uniqueTris {
-		tc, ok, err := buildTermCursor(segs, vis, nil, nil, tri, -1)
+		tc, ok, err := buildTermCursor(segs, vis, nil, nil, tri, nil)
 		if err != nil {
 			return nil, stats, err
 		}
@@ -286,6 +292,48 @@ func validateColumnNames(names []string, fieldCount int) (map[string]int, error)
 		colMap[key] = i
 	}
 	return colMap, nil
+}
+
+func validateAllowedFields(allowed []bool, fieldCount int) ([]bool, error) {
+	if len(allowed) == 0 {
+		return nil, nil
+	}
+	if len(allowed) != fieldCount {
+		return nil, fmt.Errorf(
+			"%w: AllowedFields len %d != FieldCount %d",
+			ErrInvalidArgument,
+			len(allowed),
+			fieldCount,
+		)
+	}
+	anyTrue := false
+	allTrue := true
+	for _, ok := range allowed {
+		if ok {
+			anyTrue = true
+		} else {
+			allTrue = false
+		}
+	}
+	if !anyTrue {
+		return nil, fmt.Errorf("%w: AllowedFields must permit at least one field", ErrInvalidArgument)
+	}
+	if allTrue {
+		return nil, nil
+	}
+	return slices.Clone(allowed), nil
+}
+
+func hasAnyAllowedBound(bounds []fts.FieldBlockBound, allowed []bool) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for f, ok := range allowed {
+		if ok && f < len(bounds) && bounds[f].MaxTF > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func buildCorpusScorer(m *manifest) (*fts.BM25FScorer, error) {
@@ -575,7 +623,7 @@ func (s *searchSegment) findTerm(term string) (dictEntry, bool) {
 	return s.dict[idx], true
 }
 
-func (s *searchSegment) collectPrefixTerms(prefix string, fieldFilter int, out map[string]struct{}) {
+func (s *searchSegment) collectPrefixTerms(prefix string, allowedFields []bool, out map[string]struct{}) {
 	if len(s.dict) == 0 {
 		return
 	}
@@ -587,7 +635,7 @@ func (s *searchSegment) collectPrefixTerms(prefix string, fieldFilter int, out m
 		if !strings.HasPrefix(de.Term, prefix) {
 			break
 		}
-		if fieldFilter >= 0 && de.TermFieldBounds[fieldFilter].MaxTF == 0 {
+		if !hasAnyAllowedBound(de.TermFieldBounds, allowedFields) {
 			continue
 		}
 		out[de.Term] = struct{}{}
@@ -693,12 +741,12 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 }
 
 type segTermCursor struct {
-	seg         *searchSegment
-	vis         *visibilityResolver
-	de          dictEntry
-	blocks      []blockDirEntry
-	blockScores []float64
-	fieldFilter int
+	seg           *searchSegment
+	vis           *visibilityResolver
+	de            dictEntry
+	blocks        []blockDirEntry
+	blockScores   []float64
+	allowedFields []bool
 
 	blockIdx        int
 	decodedBlockIdx int
@@ -716,7 +764,7 @@ func newSegTermCursor(
 	weights []float64,
 	de dictEntry,
 	df uint64,
-	fieldFilter int,
+	allowedFields []bool,
 ) (*segTermCursor, float64, error) {
 	if err := seg.ensureBlocks(); err != nil {
 		return nil, 0, err
@@ -735,14 +783,20 @@ func newSegTermCursor(
 
 	if scorer != nil {
 		var scopedBounds []fts.FieldBlockBound
-		if fieldFilter >= 0 {
+		if len(allowedFields) > 0 {
 			scopedBounds = make([]fts.FieldBlockBound, seg.hdr.FieldCount)
 		}
 		for b, be := range blocks {
 			var ub float64
-			if fieldFilter >= 0 {
-				if be.FieldBounds[fieldFilter].MaxTF > 0 {
-					scopedBounds[fieldFilter] = be.FieldBounds[fieldFilter]
+			if len(allowedFields) > 0 {
+				if hasAnyAllowedBound(be.FieldBounds, allowedFields) {
+					for f := range scopedBounds {
+						if allowedFields[f] && be.FieldBounds[f].MaxTF > 0 {
+							scopedBounds[f] = be.FieldBounds[f]
+						} else {
+							scopedBounds[f] = fts.FieldBlockBound{}
+						}
+					}
 					ub = scorer.BlockMaxScore(df, scopedBounds, weights)
 				}
 			} else {
@@ -761,7 +815,7 @@ func newSegTermCursor(
 		de:              de,
 		blocks:          blocks,
 		blockScores:     blockScores,
-		fieldFilter:     fieldFilter,
+		allowedFields:   allowedFields,
 		decodedBlockIdx: -1,
 	}, termMax, nil
 }
@@ -796,11 +850,11 @@ func (sc *segTermCursor) entryMatches(p postingEntry) bool {
 	if !sc.vis.isVisible(sc.seg.segIdx, p.RowKey) {
 		return false
 	}
-	if sc.fieldFilter < 0 {
+	if len(sc.allowedFields) == 0 {
 		return true
 	}
 	for _, pf := range p.Fields {
-		if pf.FieldIdx == sc.fieldFilter {
+		if pf.FieldIdx >= 0 && pf.FieldIdx < len(sc.allowedFields) && sc.allowedFields[pf.FieldIdx] {
 			return true
 		}
 	}
@@ -845,7 +899,7 @@ func (sc *segTermCursor) skipTo(target int64) bool {
 		if sc.blockIdx >= len(sc.blocks) {
 			break
 		}
-		if sc.fieldFilter >= 0 && sc.blocks[sc.blockIdx].FieldBounds[sc.fieldFilter].MaxTF == 0 {
+		if !hasAnyAllowedBound(sc.blocks[sc.blockIdx].FieldBounds, sc.allowedFields) {
 			sc.seg.stats.blocksSkipped++
 			sc.blockIdx++
 			continue
@@ -888,7 +942,7 @@ func (sc *segTermCursor) next() bool {
 	}
 	sc.blockIdx++
 	for sc.blockIdx < len(sc.blocks) {
-		if sc.fieldFilter >= 0 && sc.blocks[sc.blockIdx].FieldBounds[sc.fieldFilter].MaxTF == 0 {
+		if !hasAnyAllowedBound(sc.blocks[sc.blockIdx].FieldBounds, sc.allowedFields) {
 			sc.seg.stats.blocksSkipped++
 			sc.blockIdx++
 			continue
@@ -945,14 +999,14 @@ func (sc *segTermCursor) blockMaxAt(docID int64) (ub float64, zoneEnd int64) {
 }
 
 type multiSegTermCursor struct {
-	segCursors  []*segTermCursor
-	scorer      *fts.BM25FScorer
-	weights     []float64
-	df          uint64
-	fieldFilter int
-	fieldCount  int
-	termUB      float64
-	estDocCount uint64
+	segCursors    []*segTermCursor
+	scorer        *fts.BM25FScorer
+	weights       []float64
+	df            uint64
+	allowedFields []bool
+	fieldCount    int
+	termUB        float64
+	estDocCount   uint64
 
 	initialized bool
 	curIdx      int
@@ -968,7 +1022,7 @@ func buildTermCursor(
 	scorer *fts.BM25FScorer,
 	weights []float64,
 	term string,
-	fieldFilter int,
+	allowedFields []bool,
 ) (*multiSegTermCursor, bool, error) {
 	type segMatch struct {
 		seg *searchSegment
@@ -988,7 +1042,7 @@ func buildTermCursor(
 		}
 		df += uint64(de.DocFreq)
 		fieldCount = seg.hdr.FieldCount
-		if fieldFilter >= 0 && de.TermFieldBounds[fieldFilter].MaxTF == 0 {
+		if !hasAnyAllowedBound(de.TermFieldBounds, allowedFields) {
 			continue
 		}
 		matches = append(matches, segMatch{seg: seg, de: de})
@@ -1001,7 +1055,7 @@ func buildTermCursor(
 	var termUB float64
 	var estDocs uint64
 	for _, m := range matches {
-		sc, ub, err := newSegTermCursor(m.seg, vis, scorer, weights, m.de, df, fieldFilter)
+		sc, ub, err := newSegTermCursor(m.seg, vis, scorer, weights, m.de, df, allowedFields)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1013,16 +1067,16 @@ func buildTermCursor(
 	}
 
 	return &multiSegTermCursor{
-		segCursors:  segCursors,
-		scorer:      scorer,
-		weights:     weights,
-		df:          df,
-		fieldFilter: fieldFilter,
-		fieldCount:  fieldCount,
-		termUB:      termUB,
-		estDocCount: estDocs,
-		curIdx:      -1,
-		tfScratch:   make([]uint32, fieldCount),
+		segCursors:    segCursors,
+		scorer:        scorer,
+		weights:       weights,
+		df:            df,
+		allowedFields: allowedFields,
+		fieldCount:    fieldCount,
+		termUB:        termUB,
+		estDocCount:   estDocs,
+		curIdx:        -1,
+		tfScratch:     make([]uint32, fieldCount),
 	}, true, nil
 }
 
@@ -1116,7 +1170,8 @@ func (tc *multiSegTermCursor) score() float64 {
 	}
 	clear(tc.tfScratch)
 	for _, pf := range entry.Fields {
-		if tc.fieldFilter >= 0 && pf.FieldIdx != tc.fieldFilter {
+		if len(tc.allowedFields) > 0 &&
+			(pf.FieldIdx < 0 || pf.FieldIdx >= len(tc.allowedFields) || !tc.allowedFields[pf.FieldIdx]) {
 			continue
 		}
 		tc.tfScratch[pf.FieldIdx] = pf.TF
@@ -1170,15 +1225,15 @@ func (tc *multiSegTermCursor) skipToEOF() {
 }
 
 type phraseCursor struct {
-	unique      []*multiSegTermCursor
-	evalOrder   []*multiSegTermCursor
-	slotToUniq  []int
-	fieldFilter int
-	termUB      float64
-	curRK       int64
-	initialized bool
-	exhausted   bool
-	err         error
+	unique        []*multiSegTermCursor
+	evalOrder     []*multiSegTermCursor
+	slotToUniq    []int
+	allowedFields []bool
+	termUB        float64
+	curRK         int64
+	initialized   bool
+	exhausted     bool
+	err           error
 }
 
 func (pc *phraseCursor) estDocs() uint64   { return pc.evalOrder[0].estDocs() }
@@ -1278,7 +1333,8 @@ func (pc *phraseCursor) alignFromFirst() bool {
 func (pc *phraseCursor) matchesPositions() bool {
 	firstEntry := pc.unique[pc.slotToUniq[0]].currentPosting()
 	for _, pf0 := range firstEntry.Fields {
-		if pc.fieldFilter >= 0 && pf0.FieldIdx != pc.fieldFilter {
+		if len(pc.allowedFields) > 0 &&
+			(pf0.FieldIdx < 0 || pf0.FieldIdx >= len(pc.allowedFields) || !pc.allowedFields[pf0.FieldIdx]) {
 			continue
 		}
 		field := pf0.FieldIdx
@@ -1691,13 +1747,14 @@ func (oc *orCursor) blockMaxAt(docID int64) (ub float64, zoneEnd int64) {
 }
 
 type queryCompiler struct {
-	segs      []*searchSegment
-	vis       *visibilityResolver
-	scorer    *fts.BM25FScorer
-	weights   []float64
-	colMap    map[string]int
-	tokenizer fts.TokenizerKind
-	stats     *searchStats
+	segs          []*searchSegment
+	vis           *visibilityResolver
+	scorer        *fts.BM25FScorer
+	weights       []float64
+	colMap        map[string]int
+	allowedFields []bool
+	tokenizer     fts.TokenizerKind
+	stats         *searchStats
 }
 
 func (qc *queryCompiler) prepareDictionaries(node fts.QueryNode) error {
@@ -1714,18 +1771,23 @@ func (qc *queryCompiler) prepareDictionaries(node fts.QueryNode) error {
 	return nil
 }
 
-func (qc *queryCompiler) resolveFieldFilter(col string) (int, error) {
+func (qc *queryCompiler) resolveAllowedMask(col string) ([]bool, error) {
 	if col == "" {
-		return -1, nil
+		return qc.allowedFields, nil
 	}
 	if qc.colMap == nil {
-		return -1, fmt.Errorf("%w: column qualifier %q without ColumnNames", ErrInvalidArgument, col)
+		return nil, fmt.Errorf("%w: column qualifier %q without ColumnNames", ErrInvalidArgument, col)
 	}
 	fIdx, ok := qc.colMap[strings.ToLower(col)]
 	if !ok {
-		return -1, fmt.Errorf("%w: unknown column %q", fts.ErrInvalidQuery, col)
+		return nil, fmt.Errorf("%w: unknown column %q", fts.ErrInvalidQuery, col)
 	}
-	return fIdx, nil
+	if len(qc.allowedFields) > 0 && !qc.allowedFields[fIdx] {
+		return nil, fmt.Errorf("%w: column %q is outside search column scope", fts.ErrInvalidQuery, col)
+	}
+	mask := make([]bool, len(qc.colMap))
+	mask[fIdx] = true
+	return mask, nil
 }
 
 func (qc *queryCompiler) compile(node fts.QueryNode) (clauseCursor, bool, error) {
@@ -1746,18 +1808,18 @@ func (qc *queryCompiler) compile(node fts.QueryNode) (clauseCursor, bool, error)
 }
 
 func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error) {
-	fFilter, err := qc.resolveFieldFilter(n.Column)
+	mask, err := qc.resolveAllowedMask(n.Column)
 	if err != nil {
 		return nil, false, err
 	}
 	if !n.Prefix {
-		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, n.Term, fFilter)
+		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, n.Term, mask)
 		return tc, ok, err
 	}
 
 	termSet := make(map[string]struct{})
 	for _, s := range qc.segs {
-		s.collectPrefixTerms(n.Term, fFilter, termSet)
+		s.collectPrefixTerms(n.Term, mask, termSet)
 	}
 	if len(termSet) == 0 {
 		return nil, false, nil
@@ -1770,7 +1832,7 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 
 	clauses := make([]clauseCursor, 0, len(terms))
 	for _, t := range terms {
-		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, fFilter)
+		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1788,7 +1850,7 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 }
 
 func (qc *queryCompiler) compilePhrase(n *fts.PhraseNode) (clauseCursor, bool, error) {
-	fFilter, err := qc.resolveFieldFilter(n.Column)
+	mask, err := qc.resolveAllowedMask(n.Column)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1811,7 +1873,7 @@ func (qc *queryCompiler) compilePhrase(n *fts.PhraseNode) (clauseCursor, bool, e
 	for i, t := range n.Terms {
 		uIdx, seen := uniqIdxByTerm[t]
 		if !seen {
-			tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, fFilter)
+			tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask)
 			if err != nil {
 				return nil, false, err
 			}
@@ -1835,11 +1897,11 @@ func (qc *queryCompiler) compilePhrase(n *fts.PhraseNode) (clauseCursor, bool, e
 	})
 
 	return &phraseCursor{
-		unique:      unique,
-		evalOrder:   evalOrder,
-		slotToUniq:  slotToUniq,
-		fieldFilter: fFilter,
-		termUB:      ub,
+		unique:        unique,
+		evalOrder:     evalOrder,
+		slotToUniq:    slotToUniq,
+		allowedFields: mask,
+		termUB:        ub,
 	}, true, nil
 }
 

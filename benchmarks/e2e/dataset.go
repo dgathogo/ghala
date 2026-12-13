@@ -124,8 +124,8 @@ CREATE TABLE bench_overflow (
 );
 `
 
-// enableFTS gates full-text search schema/workloads until v0.18.0.
-const enableFTS = false
+// enableFTS enables full-text and trigram index schemas and workloads.
+const enableFTS = true
 
 // ghalaSchema is the same schema in PRQL DDL.
 const ghalaSchema = `
@@ -216,4 +216,5 @@ create table stations_fts {
   tags = text not_null default ''
 }
 create text index idx_stations_fts on stations_fts { name, tags }
+create text index idx_stations_tri on stations_fts { name, tags } tokenizer:trigram
 `

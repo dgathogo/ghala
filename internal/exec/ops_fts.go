@@ -1,0 +1,695 @@
+package exec
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"ghala.dev/internal/btree"
+	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/fts"
+	"ghala.dev/internal/ftsindex"
+	"ghala.dev/internal/plan"
+	"ghala.dev/internal/prql"
+	"ghala.dev/internal/record"
+)
+
+const (
+	ftsHitMemBytes        int64 = 24
+	trigramRowKeyMemBytes int64 = 16
+)
+
+type ftsProjSlotKind uint8
+
+const (
+	ftsSlotTableCol ftsProjSlotKind = iota
+	ftsSlotRowKey
+	ftsSlotScore
+)
+
+type ftsProjSlot struct {
+	kind   ftsProjSlotKind
+	recPos int
+}
+
+func splitFTSProjectedCols(
+	cols []uint16,
+	totalCols int,
+) (slots []ftsProjSlot, recInts []int, err error) {
+	slots = make([]ftsProjSlot, len(cols))
+	recInts = make([]int, 0, len(cols))
+	for i, c := range cols {
+		switch {
+		case c == plan.RowKeyColumn:
+			slots[i] = ftsProjSlot{kind: ftsSlotRowKey, recPos: -1}
+		case c == plan.FTSScoreColumn:
+			slots[i] = ftsProjSlot{kind: ftsSlotScore, recPos: -1}
+		case int(c) < totalCols:
+			slots[i] = ftsProjSlot{kind: ftsSlotTableCol, recPos: len(recInts)}
+			recInts = append(recInts, int(c))
+		default:
+			return nil, nil, fmt.Errorf(
+				"%w: projected column %d out of range [0..%d)",
+				ErrInvalidArgument,
+				c,
+				totalCols,
+			)
+		}
+	}
+	return slots, recInts, nil
+}
+
+func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []uint16) []ColumnType {
+	out := columnTypesFromPRQL(prqlCols)
+	if len(out) != len(proj) {
+		return out
+	}
+	for i, ord := range proj {
+		switch {
+		case ord == plan.RowKeyColumn:
+			out[i].Type = record.TypeInt
+			out[i].Nullable = false
+		case ord == plan.FTSScoreColumn:
+			out[i].Type = record.TypeFloat
+			out[i].Nullable = false
+		case tbl != nil && int(ord) < len(tbl.Columns):
+			out[i].Nullable = tbl.Columns[ord].Nullable
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// FTSSearch Operator
+// ---------------------------------------------------------------------------
+
+type compiledFTSSearch struct {
+	table         *catalog.TableDef
+	textIndex     *catalog.TextIndexDef
+	recSchema     *record.Schema
+	queryEval     *ExprEvaluator
+	allowedFields []bool
+	weights       []float64
+	mode          fts.QueryMode
+	topK          int
+	slots         []ftsProjSlot
+	recProjInts   []int
+	outSchema     []ColumnType
+	prqlCols      []prql.Column
+	explainStr    string
+}
+
+func compileFTSSearchNode(n *plan.PhysicalFTSSearch) (*compiledFTSSearch, error) {
+	if n.Table == nil || n.Table.RecordSchema() == nil || n.TextIndex == nil {
+		return nil, fmt.Errorf("%w: FTSSearch missing table, schema, or text index", ErrInvalidArgument)
+	}
+	if n.Query == nil {
+		return nil, fmt.Errorf("%w: FTSSearch missing query expression", ErrInvalidArgument)
+	}
+	qEval, err := NewExprEvaluator(n.Query, nil)
+	if err != nil {
+		return nil, err
+	}
+	recSchema := n.Table.RecordSchema()
+	slots, recProjInts, err := splitFTSProjectedCols(n.ProjectedCols, recSchema.NumColumns())
+	if err != nil {
+		return nil, err
+	}
+	mode := fts.QueryMode(n.Mode)
+	if mode == "" {
+		mode = fts.ModeForgiving
+	}
+	return &compiledFTSSearch{
+		table:         n.Table,
+		textIndex:     n.TextIndex,
+		recSchema:     recSchema,
+		queryEval:     qEval,
+		allowedFields: slices.Clone(n.AllowedFields),
+		weights:       slices.Clone(n.Weights),
+		mode:          mode,
+		topK:          n.TopK,
+		slots:         slots,
+		recProjInts:   recProjInts,
+		outSchema:     ftsColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:      clonePRQLCols(n.Columns),
+		explainStr:    n.Explain(),
+	}, nil
+}
+
+func (c *compiledFTSSearch) schema() []ColumnType      { return c.outSchema }
+func (c *compiledFTSSearch) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledFTSSearch) instantiate(env *execEnv, params Params) (Operator, error) {
+	return &ftsSearchOp{
+		opBase:    newOpBase(env, c.outSchema, params),
+		tmpl:      c,
+		recValBuf: make([]record.Value, len(c.recProjInts)),
+		outRowBuf: make([]record.Value, len(c.slots)),
+	}, nil
+}
+
+type ftsSearchOp struct {
+	opBase
+	tmpl          *compiledFTSSearch
+	reader        countingPageReader
+	table         btree.Table
+	hits          []ftsindex.SearchHit
+	cursor        int
+	reservedBytes int64
+	outChunk      *Chunk
+	recValBuf     []record.Value
+	outRowBuf     []record.Value
+}
+
+func (o *ftsSearchOp) Open(ctx context.Context) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := o.Close(); err != nil {
+		return err
+	}
+	o.startRun()
+	o.cursor = 0
+	o.hits = nil
+
+	if o.env.pageReader == nil {
+		return fmt.Errorf("%w: FTSSearch requires PageReader", ErrInvalidArgument)
+	}
+	o.reader = countingPageReader{inner: o.env.pageReader}
+	o.table = btree.Table{
+		Root:          o.tmpl.table.RootPageID,
+		MaxValueBytes: o.env.maxValueBytes,
+	}
+
+	qVal, err := o.tmpl.queryEval.evalRow(o.evalContext(nil))
+	if err != nil {
+		return err
+	}
+	if qVal.IsNull() {
+		return nil
+	}
+	if qVal.Type() != record.TypeText {
+		return fmt.Errorf("%w: search query must be text, got %s", record.ErrTypeMismatch, qVal.Type())
+	}
+
+	prevReads := o.reader.reads
+	hits, err := ftsindex.Search(ctx, &o.reader, o.tmpl.textIndex.RootPageID, qVal.Text(), ftsindex.SearchOptions{
+		Mode:          o.tmpl.mode,
+		ColumnNames:   o.tmpl.textIndex.Columns,
+		AllowedFields: o.tmpl.allowedFields,
+		Weights:       o.tmpl.weights,
+		TopK:          o.tmpl.topK,
+	})
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if err != nil {
+		return err
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+
+	needMem := int64(len(hits)) * ftsHitMemBytes
+	if needMem > 0 && o.mem != nil {
+		if err := o.mem.Reserve(needMem); err != nil {
+			return err
+		}
+		o.reservedBytes = needMem
+		o.stats.AllocBytes += needMem
+	}
+
+	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	if err != nil {
+		if o.mem != nil && o.reservedBytes > 0 {
+			o.mem.Release(o.reservedBytes)
+			o.reservedBytes = 0
+		}
+		return err
+	}
+	o.outChunk = ch
+	o.stats.AllocBytes += ch.EstimatedBytes()
+	o.hits = hits
+	return nil
+}
+
+func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.closed || o.outChunk == nil || o.cursor >= len(o.hits) {
+		return nil, nil
+	}
+
+	o.outChunk.Reset()
+	prevReads := o.reader.reads
+	end := min(o.cursor+DefaultBatchSize, len(o.hits))
+	for _, hit := range o.hits[o.cursor:end] {
+		var recVals []record.Value
+		if len(o.tmpl.recProjInts) > 0 {
+			rowBytes, found, err := o.table.Get(ctx, &o.reader, hit.RowKey)
+			if err != nil {
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			if !found {
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, fmt.Errorf("%w: FTSSearch rowKey %d missing in table", btree.ErrCorruptTree, hit.RowKey)
+			}
+			recVals, err = record.ProjectColumns(rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts, o.recValBuf[:0])
+			if err != nil {
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			o.recValBuf = recVals
+			for i, colIdx := range o.tmpl.recProjInts {
+				if !recVals[i].IsToast() {
+					continue
+				}
+				resolved, err := record.DetoastValue(
+					ctx, &o.reader, o.tmpl.recSchema.Column(colIdx), recVals[i], o.env.maxValueBytes,
+				)
+				if err != nil {
+					o.stats.PagesRead += o.reader.reads - prevReads
+					return nil, err
+				}
+				recVals[i] = resolved
+			}
+		}
+
+		for i, sl := range o.tmpl.slots {
+			switch sl.kind {
+			case ftsSlotScore:
+				o.outRowBuf[i] = record.FloatValue(hit.Score)
+			case ftsSlotRowKey:
+				o.outRowBuf[i] = record.IntValue(hit.RowKey)
+			default:
+				o.outRowBuf[i] = recVals[sl.recPos]
+			}
+		}
+		prevBytes := o.outChunk.EstimatedBytes()
+		err := o.outChunk.AppendRow(o.outRowBuf)
+		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+			o.stats.AllocBytes += curBytes - prevBytes
+		}
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+	}
+
+	o.cursor = end
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if o.outChunk.LogicalLen() == 0 {
+		return nil, nil
+	}
+	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
+	o.stats.ChunksOut++
+	return o.outChunk, nil
+}
+
+func (o *ftsSearchOp) Close() error {
+	if o.mem != nil && o.reservedBytes > 0 {
+		o.mem.Release(o.reservedBytes)
+		o.reservedBytes = 0
+	}
+	o.hits = nil
+	if o.outChunk != nil {
+		o.outChunk.Close()
+		o.outChunk = nil
+	}
+	o.closed = true
+	return nil
+}
+
+func (o *ftsSearchOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *ftsSearchOp) Children() []Operator { return nil }
+func (o *ftsSearchOp) Explain() ExplainNode {
+	return o.buildExplain("FTSSearch", o.tmpl.explainStr, nil)
+}
+func (o *ftsSearchOp) Stats() OperatorStats { return o.snapshotStats() }
+func (o *ftsSearchOp) Rebind(params Params) error {
+	_ = o.Close()
+	o.params = slices.Clone(params)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// TrigramScan Operator (Lossless Candidate Pre-Filter)
+// ---------------------------------------------------------------------------
+
+type compiledTrigramScan struct {
+	table       *catalog.TableDef
+	textIndex   *catalog.TextIndexDef
+	recSchema   *record.Schema
+	trigrams    []string
+	patternEval *ExprEvaluator
+	isRegex     bool
+	projInts    []int
+	recProjInts []int
+	rowKeyPos   int
+	outSchema   []ColumnType
+	prqlCols    []prql.Column
+	explainStr  string
+}
+
+func compileTrigramScanNode(n *plan.PhysicalTrigramScan) (*compiledTrigramScan, error) {
+	if n.Table == nil || n.Table.RecordSchema() == nil || n.TextIndex == nil {
+		return nil, fmt.Errorf("%w: TrigramScan missing table, schema, or text index", ErrInvalidArgument)
+	}
+	recSchema := n.Table.RecordSchema()
+	projInts, recProjInts, rowKeyPos, err := splitFTSProjectedColsToTableInts(n.ProjectedCols, recSchema.NumColumns())
+	if err != nil {
+		return nil, err
+	}
+	var patEval *ExprEvaluator
+	if n.PatternExpr != nil {
+		patEval, err = NewExprEvaluator(n.PatternExpr, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &compiledTrigramScan{
+		table:       n.Table,
+		textIndex:   n.TextIndex,
+		recSchema:   recSchema,
+		trigrams:    slices.Clone(n.Trigrams),
+		patternEval: patEval,
+		isRegex:     n.IsRegex,
+		projInts:    projInts,
+		recProjInts: recProjInts,
+		rowKeyPos:   rowKeyPos,
+		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:    clonePRQLCols(n.Columns),
+		explainStr:  n.Explain(),
+	}, nil
+}
+
+func splitFTSProjectedColsToTableInts(
+	cols []uint16,
+	totalCols int,
+) (allInts, recInts []int, rowKeyPos int, err error) {
+	return splitProjectedCols(cols, totalCols)
+}
+
+func (c *compiledTrigramScan) schema() []ColumnType      { return c.outSchema }
+func (c *compiledTrigramScan) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledTrigramScan) instantiate(env *execEnv, params Params) (Operator, error) {
+	return &trigramScanOp{
+		opBase: newOpBase(env, c.outSchema, params),
+		tmpl:   c,
+		valBuf: make([]record.Value, len(c.projInts)),
+	}, nil
+}
+
+type trigramScanOp struct {
+	opBase
+	tmpl          *compiledTrigramScan
+	reader        countingPageReader
+	table         btree.Table
+	rowKeys       []int64
+	cursor        int
+	fallback      bool
+	fallbackCur   *btree.TableCursor
+	fallbackEOF   bool
+	reservedBytes int64
+	outChunk      *Chunk
+	valBuf        []record.Value
+}
+
+func (o *trigramScanOp) Open(ctx context.Context) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := o.Close(); err != nil {
+		return err
+	}
+	o.startRun()
+	o.cursor = 0
+	o.rowKeys = nil
+	o.fallback = false
+	o.fallbackEOF = false
+
+	if o.env.pageReader == nil {
+		return fmt.Errorf("%w: TrigramScan requires PageReader", ErrInvalidArgument)
+	}
+	o.reader = countingPageReader{inner: o.env.pageReader}
+	o.table = btree.Table{
+		Root:          o.tmpl.table.RootPageID,
+		MaxValueBytes: o.env.maxValueBytes,
+	}
+
+	tris := o.tmpl.trigrams
+	if len(tris) == 0 && o.tmpl.patternEval != nil {
+		patVal, err := o.tmpl.patternEval.evalRow(o.evalContext(nil))
+		if err == nil && !patVal.IsNull() && patVal.Type() == record.TypeText {
+			extracted, accelerable, terr := fts.ExtractMandatoryTrigrams(patVal.Text(), o.tmpl.isRegex)
+			if terr == nil && accelerable && len(extracted) > 0 {
+				tris = extracted
+			}
+		}
+	}
+
+	if len(tris) == 0 {
+		o.fallback = true
+		prevReads := o.reader.reads
+		cur, err := o.table.OpenCursor(ctx, &o.reader)
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return err
+		}
+		ok, err := cur.First(ctx)
+		if err != nil {
+			_ = cur.Close()
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return err
+		}
+		o.stats.PagesRead += o.reader.reads - prevReads
+		if !ok {
+			_ = cur.Close()
+			o.fallbackEOF = true
+			return nil
+		}
+		ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+		if err != nil {
+			_ = cur.Close()
+			return err
+		}
+		o.outChunk = ch
+		o.stats.AllocBytes += ch.EstimatedBytes()
+		o.fallbackCur = cur
+		return nil
+	}
+
+	prevReads := o.reader.reads
+	rowKeys, err := ftsindex.IntersectTrigrams(ctx, &o.reader, o.tmpl.textIndex.RootPageID, tris, 0)
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if err != nil {
+		return err
+	}
+	if len(rowKeys) == 0 {
+		return nil
+	}
+
+	needMem := int64(len(rowKeys)) * trigramRowKeyMemBytes
+	if needMem > 0 && o.mem != nil {
+		if err := o.mem.Reserve(needMem); err != nil {
+			return err
+		}
+		o.reservedBytes = needMem
+		o.stats.AllocBytes += needMem
+	}
+
+	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	if err != nil {
+		if o.mem != nil && o.reservedBytes > 0 {
+			o.mem.Release(o.reservedBytes)
+			o.reservedBytes = 0
+		}
+		return err
+	}
+	o.outChunk = ch
+	o.stats.AllocBytes += ch.EstimatedBytes()
+	o.rowKeys = rowKeys
+	return nil
+}
+
+func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.closed || o.outChunk == nil {
+		return nil, nil
+	}
+	if o.fallback {
+		return o.nextFallback(ctx)
+	}
+	if o.cursor >= len(o.rowKeys) {
+		return nil, nil
+	}
+
+	o.outChunk.Reset()
+	prevReads := o.reader.reads
+	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
+	for _, rk := range o.rowKeys[o.cursor:end] {
+		if len(o.tmpl.recProjInts) == 0 {
+			var vals []record.Value
+			if o.tmpl.rowKeyPos >= 0 {
+				vals = o.valBuf[:1]
+				vals[0] = record.IntValue(rk)
+			}
+			prevBytes := o.outChunk.EstimatedBytes()
+			err := o.outChunk.AppendRow(vals)
+			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+				o.stats.AllocBytes += curBytes - prevBytes
+			}
+			if err != nil {
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			continue
+		}
+		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+		if !found {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, fmt.Errorf("%w: TrigramScan rowKey %d missing in table", btree.ErrCorruptTree, rk)
+		}
+		prevBytes := o.outChunk.EstimatedBytes()
+		vb, err := decodeProjectedRowIntoChunk(
+			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+		)
+		o.valBuf = vb
+		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+			o.stats.AllocBytes += curBytes - prevBytes
+		}
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+	}
+
+	o.cursor = end
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if o.outChunk.LogicalLen() == 0 {
+		return nil, nil
+	}
+	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
+	o.stats.ChunksOut++
+	return o.outChunk, nil
+}
+
+func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
+	if o.fallbackEOF || o.fallbackCur == nil || !o.fallbackCur.Valid() {
+		return nil, nil
+	}
+	o.outChunk.Reset()
+	prevReads := o.reader.reads
+	for o.outChunk.Len < DefaultBatchSize && o.fallbackCur != nil && o.fallbackCur.Valid() {
+		k := o.fallbackCur.Key()
+		if len(o.tmpl.recProjInts) == 0 {
+			var vals []record.Value
+			if o.tmpl.rowKeyPos >= 0 {
+				vals = o.valBuf[:1]
+				vals[0] = record.IntValue(k)
+			}
+			prevBytes := o.outChunk.EstimatedBytes()
+			err := o.outChunk.AppendRow(vals)
+			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+				o.stats.AllocBytes += curBytes - prevBytes
+			}
+			if err != nil {
+				o.closeFallbackCur()
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+		} else {
+			rowBytes, err := o.fallbackCur.Value(ctx)
+			if err != nil {
+				o.closeFallbackCur()
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			prevBytes := o.outChunk.EstimatedBytes()
+			vb, err := decodeProjectedRowIntoChunk(
+				ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+			)
+			o.valBuf = vb
+			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+				o.stats.AllocBytes += curBytes - prevBytes
+			}
+			if err != nil {
+				o.closeFallbackCur()
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+		}
+		ok, err := o.fallbackCur.Next(ctx)
+		if err != nil {
+			o.closeFallbackCur()
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+		if !ok {
+			o.fallbackEOF = true
+			o.closeFallbackCur()
+			break
+		}
+	}
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if o.outChunk.LogicalLen() == 0 {
+		return nil, nil
+	}
+	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
+	o.stats.ChunksOut++
+	return o.outChunk, nil
+}
+
+func (o *trigramScanOp) closeFallbackCur() {
+	if o.fallbackCur != nil {
+		_ = o.fallbackCur.Close()
+		o.fallbackCur = nil
+	}
+}
+
+func (o *trigramScanOp) Close() error {
+	o.closeFallbackCur()
+	if o.mem != nil && o.reservedBytes > 0 {
+		o.mem.Release(o.reservedBytes)
+		o.reservedBytes = 0
+	}
+	o.rowKeys = nil
+	if o.outChunk != nil {
+		o.outChunk.Close()
+		o.outChunk = nil
+	}
+	o.closed = true
+	return nil
+}
+
+func (o *trigramScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *trigramScanOp) Children() []Operator { return nil }
+func (o *trigramScanOp) Explain() ExplainNode {
+	return o.buildExplain("TrigramScan", o.tmpl.explainStr, nil)
+}
+func (o *trigramScanOp) Stats() OperatorStats { return o.snapshotStats() }
+func (o *trigramScanOp) Rebind(params Params) error {
+	_ = o.Close()
+	o.params = slices.Clone(params)
+	return nil
+}
