@@ -56,6 +56,9 @@ type Pager struct {
 	nextLSN             uint64
 	walWriteOffset      int64
 	walWriteBuf         []byte
+	ckptReadBuf         []byte
+	ckptWriteBuf        []byte
+	freelistScratch     []page.ID
 	availCount          uint32
 	pendingCount        uint32
 	pendingFree         []pendingFreeBatch
@@ -665,7 +668,7 @@ func (p *Pager) Stats() Stats {
 	}
 
 	return Stats{
-		CacheHits:            p.pool.hits.Load(),
+		CacheHits:            p.pool.totalHits(),
 		CacheMisses:          p.pool.misses.Load(),
 		CacheEvictions:       p.pool.evictions.Load(),
 		DirtySpills:          p.pool.dirtySpills.Load(),

@@ -1006,15 +1006,15 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	stateMu.Unlock()
 
 	// Latest snapshot hits pageMap[1] (versionLSN == v2.LSN).
-	hitsBefore := pool.hits.Load()
+	hitsBefore := pool.totalHits()
 	latestView, err := pool.readPage(ctx, &stateMu, walIdx, v2.LSN+1, 32, &rPins, 1)
 	if err != nil {
 		t.Fatalf("latest readPage(1) failed: %v", err)
 	}
-	if pool.hits.Load() != hitsBefore+1 || latestView.Payload()[0] != 0x22 {
+	if pool.totalHits() != hitsBefore+1 || latestView.Payload()[0] != 0x22 {
 		t.Fatalf(
 			"expected cache hit with 0x22, got hits=%d byte=0x%x",
-			pool.hits.Load()-hitsBefore,
+			pool.totalHits()-hitsBefore,
 			latestView.Payload()[0],
 		)
 	}

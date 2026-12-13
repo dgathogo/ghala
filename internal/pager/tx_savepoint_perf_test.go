@@ -636,10 +636,10 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 	}
 	defer func() { _ = p.Close() }()
 
-	// Seed a freelist trunk (pFree1 + pFree2), target page, and 16 scratch pages so WritePage
+	// Seed a freelist trunk (pFree1 + pFree2), target page, and 24 scratch pages so WritePage
 	// evicts pTarget without consuming the freelist trunk.
 	var pFree1, pFree2, pTarget page.ID
-	scratch := make([]page.ID, 16)
+	scratch := make([]page.ID, 24)
 	if err := p.Update(ctx, func(rw PageReadWriter) error {
 		w1, err := rw.AllocPage(ctx, page.KindTableLeaf)
 		if err != nil {
@@ -715,6 +715,9 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 	vTrunk.Release()
 
 	// WritePage(trunk) hits RAM too, while ReadPage(pTarget) misses pool and reads WAL -> fault!
+	if tx.pager.pool.hasDirtySlot(tx.id, pTarget) {
+		t.Fatalf("expected pTarget to be evicted from pool before FaultConfig")
+	}
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterReads: 1})
 	if err := tx.FreePage(ctx, pTarget); err == nil {
 		t.Fatalf("expected FreePage error when WAL read fails")

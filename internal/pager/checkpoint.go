@@ -11,6 +11,11 @@ import (
 	"ghala.dev/internal/vfs"
 )
 
+const (
+	checkpointBatchPages = 16
+	walFrameStride       = WALFrameHeaderSize + page.PageSize
+)
+
 func acquireSem(ctx context.Context, sem chan struct{}) error {
 	if ctx != nil {
 		select {
@@ -206,32 +211,76 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 		return baseCkpt, 0, err
 	}
 
-	var frameBuf [WALFrameHeaderSize + page.PageSize]byte
-	for _, dp := range dirtyPages {
+	if len(dirtyPages) > 0 {
+		needReadBytes := checkpointBatchPages * walFrameStride
+		if cap(p.ckptReadBuf) < needReadBytes {
+			p.ckptReadBuf = make([]byte, needReadBytes)
+		} else {
+			p.ckptReadBuf = p.ckptReadBuf[:needReadBytes]
+		}
+		needWriteBytes := checkpointBatchPages * page.PageSize
+		if cap(p.ckptWriteBuf) < needWriteBytes {
+			p.ckptWriteBuf = make([]byte, needWriteBytes)
+		} else {
+			p.ckptWriteBuf = p.ckptWriteBuf[:needWriteBytes]
+		}
+	}
+
+	for start := 0; start < len(dirtyPages); {
 		if err := checkContext(ctx); err != nil {
 			return baseCkpt, 0, err
 		}
-		if err := readFullAt(p.walFile, frameBuf[:], dp.WALOffset); err != nil {
-			if errors.Is(err, io.EOF) {
-				return baseCkpt, 0, ErrCorruptWAL
+		end := start + 1
+		for end < len(dirtyPages) &&
+			end-start < checkpointBatchPages &&
+			dirtyPages[end].PageID == dirtyPages[end-1].PageID+1 {
+			end++
+		}
+		run := dirtyPages[start:end]
+
+		for subStart := 0; subStart < len(run); {
+			subEnd := subStart + 1
+			for subEnd < len(run) &&
+				run[subEnd].WALOffset == run[subEnd-1].WALOffset+walFrameStride {
+				subEnd++
 			}
+			subLen := subEnd - subStart
+			readSlice := p.ckptReadBuf[:subLen*walFrameStride]
+			if err := readFullAt(p.walFile, readSlice, run[subStart].WALOffset); err != nil {
+				if errors.Is(err, io.EOF) {
+					return baseCkpt, 0, ErrCorruptWAL
+				}
+				return baseCkpt, 0, err
+			}
+			for k := range subLen {
+				dp := run[subStart+k]
+				frame := readSlice[k*walFrameStride : (k+1)*walFrameStride]
+				fh, err := page.DecodeWALFrameHeader(frame[:WALFrameHeaderSize], dbSalt, walGen)
+				if err != nil || fh.Type != page.FramePage || fh.PageID != dp.PageID || fh.LSN != dp.LSN {
+					return baseCkpt, 0, ErrCorruptWAL
+				}
+				gotPayloadCRC := page.WALPayloadCRC32C(
+					dbSalt,
+					walGen,
+					(*page.Buffer)(frame[WALFrameHeaderSize:]),
+				)
+				if gotPayloadCRC != fh.PayloadCRC32C {
+					return baseCkpt, 0, ErrCorruptWAL
+				}
+				dstOff := (subStart + k) * page.PageSize
+				copy(p.ckptWriteBuf[dstOff:dstOff+page.PageSize], frame[WALFrameHeaderSize:])
+			}
+			subStart = subEnd
+		}
+
+		if err := writeFullAt(
+			p.dbFile,
+			p.ckptWriteBuf[:len(run)*page.PageSize],
+			int64(run[0].PageID)*page.PageSize,
+		); err != nil {
 			return baseCkpt, 0, err
 		}
-		fh, err := page.DecodeWALFrameHeader(frameBuf[:WALFrameHeaderSize], dbSalt, walGen)
-		if err != nil || fh.Type != page.FramePage || fh.PageID != dp.PageID || fh.LSN != dp.LSN {
-			return baseCkpt, 0, ErrCorruptWAL
-		}
-		gotPayloadCRC := page.WALPayloadCRC32C(
-			dbSalt,
-			walGen,
-			(*page.Buffer)(frameBuf[WALFrameHeaderSize:]),
-		)
-		if gotPayloadCRC != fh.PayloadCRC32C {
-			return baseCkpt, 0, ErrCorruptWAL
-		}
-		if err := writeFullAt(p.dbFile, frameBuf[WALFrameHeaderSize:], int64(dp.PageID)*page.PageSize); err != nil {
-			return baseCkpt, 0, err
-		}
+		start = end
 	}
 
 	if len(dirtyPages) > 0 {

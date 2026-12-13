@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -17,6 +18,28 @@ type (
 	txSpillLookupFn func(id page.ID) (lsn uint64, walOffset int64, ok bool)
 )
 
+const (
+	pinCountMask   uint64 = 0xffffffff
+	slotFlagBusy   uint64 = 1 << 32
+	slotGenShift          = 33
+	hitStripeCount        = 16
+	hitStripeMask         = hitStripeCount - 1
+)
+
+type cleanDirEntry struct {
+	pageID  page.ID
+	slotIdx int32
+}
+
+type cleanDirBucket struct {
+	entries []cleanDirEntry
+}
+
+type paddedHitCounter struct {
+	v atomic.Uint64
+	_ [56]byte
+}
+
 type frameSlot struct {
 	pageID        page.ID
 	versionLSN    uint64
@@ -29,14 +52,72 @@ type frameSlot struct {
 	flushing      bool
 	detached      bool
 	refBit        atomic.Bool
-	pinCount      int32
+	pinState      atomic.Uint64
 	data          page.Buffer
+}
+
+func (s *frameSlot) currentPinCount() int32 {
+	return int32(s.pinState.Load() & pinCountMask)
+}
+
+func (s *frameSlot) publishCleanLocked() {
+	for {
+		st := s.pinState.Load()
+		next := (((st >> slotGenShift) + 1) << slotGenShift) | (st & pinCountMask)
+		if s.pinState.CompareAndSwap(st, next) {
+			return
+		}
+	}
+}
+
+func (s *frameSlot) markBusyLocked() {
+	for {
+		st := s.pinState.Load()
+		if (st & slotFlagBusy) != 0 {
+			return
+		}
+		next := (((st >> slotGenShift) + 1) << slotGenShift) | slotFlagBusy | (st & pinCountMask)
+		if s.pinState.CompareAndSwap(st, next) {
+			return
+		}
+	}
+}
+
+func (s *frameSlot) tryClaimZeroPinBusy() bool {
+	for {
+		st := s.pinState.Load()
+		if (st & pinCountMask) != 0 {
+			return false
+		}
+		next := (((st >> slotGenShift) + 1) << slotGenShift) | slotFlagBusy | 1
+		if s.pinState.CompareAndSwap(st, next) {
+			return true
+		}
+	}
+}
+
+func (s *frameSlot) markBusyAndIncPinLocked(pinnedFrames *atomic.Int64) {
+	for {
+		st := s.pinState.Load()
+		count := st & pinCountMask
+		next := (((st >> slotGenShift) + 1) << slotGenShift) | slotFlagBusy | (count + 1)
+		if s.pinState.CompareAndSwap(st, next) {
+			if count == 0 {
+				pinnedFrames.Add(1)
+			}
+			return
+		}
+	}
 }
 
 type bufferPool struct {
 	mu                  sync.Mutex
 	slots               []frameSlot
 	pageMap             map[page.ID]int32
+	dirtySlots          []int32
+	dirtySlotPos        []int32
+	cleanDir            []atomic.Pointer[cleanDirBucket]
+	cleanDirMask        uint32
 	clockHand           int
 	dirtyHand           int
 	usableSize          int
@@ -49,6 +130,7 @@ type bufferPool struct {
 	spill    spillFn
 
 	hits         atomic.Uint64
+	hitStripes   [hitStripeCount]paddedHitCounter
 	misses       atomic.Uint64
 	evictions    atomic.Uint64
 	dirtySpills  atomic.Uint64
@@ -81,10 +163,24 @@ func newBufferPool(
 
 	reserveClean := max(numFrames/4, 4)
 	maxDirty := numFrames - reserveClean
+	cleanBuckets := 16
+	for cleanBuckets < numFrames*2 {
+		cleanBuckets *= 2
+	}
+
+	slots := make([]frameSlot, numFrames)
+	dirtySlotPos := make([]int32, numFrames)
+	for i := range slots {
+		slots[i].pinState.Store(slotFlagBusy)
+		dirtySlotPos[i] = -1
+	}
 
 	return &bufferPool{
-		slots:          make([]frameSlot, numFrames),
+		slots:          slots,
 		pageMap:        make(map[page.ID]int32, numFrames),
+		dirtySlotPos:   dirtySlotPos,
+		cleanDir:       make([]atomic.Pointer[cleanDirBucket], cleanBuckets),
+		cleanDirMask:   uint32(cleanBuckets - 1),
 		usableSize:     usableSize,
 		maxDirtyFrames: maxDirty,
 		loadPage:       loadPage,
@@ -93,33 +189,173 @@ func newBufferPool(
 	}, nil
 }
 
+func (p *bufferPool) recordHit(slotIdx int32) {
+	p.hitStripes[uint32(slotIdx)&hitStripeMask].v.Add(1)
+}
+
+func (p *bufferPool) totalHits() uint64 {
+	total := p.hits.Load()
+	for i := range p.hitStripes {
+		total += p.hitStripes[i].v.Load()
+	}
+	return total
+}
+
+func (p *bufferPool) trackDirtySlotLocked(idx int32) {
+	if p.dirtySlotPos[idx] >= 0 {
+		return
+	}
+	p.dirtySlotPos[idx] = int32(len(p.dirtySlots))
+	p.dirtySlots = append(p.dirtySlots, idx)
+}
+
+func (p *bufferPool) untrackDirtySlotLocked(idx int32) {
+	pos := p.dirtySlotPos[idx]
+	if pos < 0 {
+		return
+	}
+	lastPos := len(p.dirtySlots) - 1
+	if int(pos) != lastPos {
+		movedIdx := p.dirtySlots[lastPos]
+		p.dirtySlots[pos] = movedIdx
+		p.dirtySlotPos[movedIdx] = pos
+	}
+	p.dirtySlots = p.dirtySlots[:lastPos]
+	p.dirtySlotPos[idx] = -1
+}
+
+func (p *bufferPool) lookupCleanDir(id page.ID) (int32, bool) {
+	b := p.cleanDir[uint32(id)&p.cleanDirMask].Load()
+	if b == nil {
+		return -1, false
+	}
+	for _, ent := range b.entries {
+		if ent.pageID == id {
+			return ent.slotIdx, true
+		}
+	}
+	return -1, false
+}
+
+func (p *bufferPool) putCleanDirLocked(id page.ID, slotIdx int32) {
+	bi := uint32(id) & p.cleanDirMask
+	old := p.cleanDir[bi].Load()
+	if old == nil {
+		p.cleanDir[bi].Store(&cleanDirBucket{
+			entries: []cleanDirEntry{{pageID: id, slotIdx: slotIdx}},
+		})
+		return
+	}
+	for _, ent := range old.entries {
+		if ent.pageID == id {
+			if ent.slotIdx == slotIdx {
+				return
+			}
+			newEntries := make([]cleanDirEntry, len(old.entries))
+			copy(newEntries, old.entries)
+			for i := range newEntries {
+				if newEntries[i].pageID == id {
+					newEntries[i].slotIdx = slotIdx
+					break
+				}
+			}
+			p.cleanDir[bi].Store(&cleanDirBucket{entries: newEntries})
+			return
+		}
+	}
+	newEntries := make([]cleanDirEntry, len(old.entries)+1)
+	copy(newEntries, old.entries)
+	newEntries[len(old.entries)] = cleanDirEntry{pageID: id, slotIdx: slotIdx}
+	p.cleanDir[bi].Store(&cleanDirBucket{entries: newEntries})
+}
+
+func (p *bufferPool) removeCleanDirLocked(id page.ID, slotIdx int32) {
+	bi := uint32(id) & p.cleanDirMask
+	old := p.cleanDir[bi].Load()
+	if old == nil {
+		return
+	}
+	pos := -1
+	for i, ent := range old.entries {
+		if ent.pageID == id {
+			if slotIdx >= 0 && ent.slotIdx != slotIdx {
+				return
+			}
+			pos = i
+			break
+		}
+	}
+	if pos < 0 {
+		return
+	}
+	if len(old.entries) == 1 {
+		p.cleanDir[bi].Store(nil)
+		return
+	}
+	newEntries := make([]cleanDirEntry, 0, len(old.entries)-1)
+	newEntries = append(newEntries, old.entries[:pos]...)
+	newEntries = append(newEntries, old.entries[pos+1:]...)
+	p.cleanDir[bi].Store(&cleanDirBucket{entries: newEntries})
+}
+
+func (p *bufferPool) clearCleanDirLocked() {
+	for i := range p.cleanDir {
+		if p.cleanDir[i].Load() != nil {
+			p.cleanDir[i].Store(nil)
+		}
+	}
+}
+
+func (p *bufferPool) tryPinCleanSlot(s *frameSlot) bool {
+	for {
+		st := s.pinState.Load()
+		if (st & slotFlagBusy) != 0 {
+			return false
+		}
+		next := st + 1
+		if (next & pinCountMask) == 0 {
+			return false
+		}
+		if s.pinState.CompareAndSwap(st, next) {
+			if (st & pinCountMask) == 0 {
+				p.pinnedFrames.Add(1)
+			}
+			return true
+		}
+	}
+}
+
 func (p *bufferPool) incPinLocked(s *frameSlot) {
-	if s.pinCount == 0 {
+	after := s.pinState.Add(1)
+	if (after & pinCountMask) == 1 {
 		p.pinnedFrames.Add(1)
 	}
-	s.pinCount++
 }
 
 func (p *bufferPool) decPinLocked(s *frameSlot) {
-	if s.pinCount <= 0 {
-		return
-	}
-	s.pinCount--
-	if s.pinCount == 0 {
-		p.pinnedFrames.Add(-1)
+	for {
+		st := s.pinState.Load()
+		count := st & pinCountMask
+		if count == 0 {
+			return
+		}
+		if s.pinState.CompareAndSwap(st, st-1) {
+			if count == 1 {
+				p.pinnedFrames.Add(-1)
+			}
+			return
+		}
 	}
 }
 
 func (p *bufferPool) unpinSlot(slotIdx int32) {
-	p.mu.Lock()
 	p.decPinLocked(&p.slots[slotIdx])
-	p.mu.Unlock()
 }
 
 func (p *bufferPool) unpinWritableSlot(slotIdx int32, pendingVerified uint64) {
 	p.mu.Lock()
 	s := &p.slots[slotIdx]
-	if pendingVerified != 0 && s.pinCount == 1 && !s.loading && !s.flushing {
+	if pendingVerified != 0 && s.currentPinCount() == 1 && !s.loading && !s.flushing {
 		s.verified.Store(pendingVerified)
 	} else {
 		s.verified.Store(0)
@@ -155,7 +391,7 @@ func (p *bufferPool) makeWritablePageLocked(pins *pinTable, slotIdx int32, id pa
 	s := &p.slots[slotIdx]
 	s.writeSeq.Add(1)
 	pre := s.verified.Swap(0)
-	if s.pinCount != 1 {
+	if s.currentPinCount() != 1 {
 		pre = 0
 	}
 	pins.entries[idx].preVerified = pre
@@ -177,19 +413,27 @@ func (p *bufferPool) claimCleanVictimLocked() (int32, bool) {
 		idx := p.clockHand
 		p.clockHand = (idx + 1) % n
 		s := &p.slots[idx]
-		if s.pinCount != 0 || s.loading || s.flushing || s.needsWALFlush {
+		if s.currentPinCount() != 0 || s.loading || s.flushing || s.needsWALFlush {
 			continue
 		}
 		if s.refBit.Swap(false) {
 			continue
 		}
+		if !s.tryClaimZeroPinBusy() {
+			continue
+		}
+		p.pinnedFrames.Add(1)
 		if s.pageID != 0 {
+			p.removeCleanDirLocked(s.pageID, int32(idx))
 			if !s.detached {
 				if cur, ok := p.pageMap[s.pageID]; ok && cur == int32(idx) {
 					delete(p.pageMap, s.pageID)
 				}
 			}
 			p.evictions.Add(1)
+		}
+		if s.dirtyTxID != 0 {
+			p.untrackDirtySlotLocked(int32(idx))
 		}
 		s.pageID = 0
 		s.versionLSN = 0
@@ -200,20 +444,24 @@ func (p *bufferPool) claimCleanVictimLocked() (int32, bool) {
 		s.detached = false
 		s.refBit.Store(false)
 		s.loading = true
-		p.incPinLocked(s)
 		return int32(idx), true
 	}
 	return -1, false
 }
 
 func (p *bufferPool) findDirtyVictimLocked(txID uint64) (int32, bool) {
-	n := len(p.slots)
+	n := len(p.dirtySlots)
+	if n == 0 {
+		return -1, false
+	}
+	start := p.dirtyHand % n
 	for step := range n {
-		idx := (p.dirtyHand + step) % n
+		pos := (start + step) % n
+		idx := p.dirtySlots[pos]
 		s := &p.slots[idx]
-		if s.dirtyTxID == txID && s.needsWALFlush && s.pinCount == 0 && !s.loading && !s.flushing {
-			p.dirtyHand = (idx + 1) % n
-			return int32(idx), true
+		if s.dirtyTxID == txID && s.needsWALFlush && s.currentPinCount() == 0 && !s.loading && !s.flushing {
+			p.dirtyHand = (pos + 1) % n
+			return idx, true
 		}
 	}
 	return -1, false
@@ -301,11 +549,15 @@ func (p *bufferPool) releaseLoadingSlotLocked(vIdx int32) {
 	s.loading = false
 	s.pageID = 0
 	s.versionLSN = 0
+	if s.dirtyTxID != 0 {
+		p.untrackDirtySlotLocked(vIdx)
+	}
 	s.dirtyTxID = 0
 	s.slotLSN = 0
 	s.verified.Store(0)
 	s.needsWALFlush = false
 	s.detached = false
+	s.markBusyLocked()
 	p.decPinLocked(s)
 }
 
@@ -334,8 +586,10 @@ func (p *bufferPool) installBlindOverwriteSlot(
 		old := &p.slots[existingIdx]
 		if old.dirtyTxID == 0 {
 			old.detached = true
+			old.markBusyLocked()
+			p.removeCleanDirLocked(targetID, existingIdx)
 		} else {
-			if old.pinCount != 0 || old.loading || old.flushing {
+			if old.currentPinCount() != 0 || old.loading || old.flushing {
 				if p.reservedBlindSlots > 0 {
 					p.reservedBlindSlots--
 				}
@@ -346,12 +600,14 @@ func (p *bufferPool) installBlindOverwriteSlot(
 				old.needsWALFlush = false
 				p.dirtyUnflushedCount--
 			}
+			p.untrackDirtySlotLocked(existingIdx)
 			old.pageID = 0
 			old.versionLSN = 0
 			old.dirtyTxID = 0
 			old.slotLSN = 0
 			old.detached = false
 			old.refBit.Store(false)
+			old.markBusyLocked()
 		}
 	}
 
@@ -368,7 +624,9 @@ func (p *bufferPool) installBlindOverwriteSlot(
 	dstSlot.needsWALFlush = true
 	dstSlot.detached = false
 	dstSlot.refBit.Store(true)
+	dstSlot.markBusyLocked()
 	p.dirtyUnflushedCount++
+	p.trackDirtySlotLocked(dstSlotIdx)
 	p.pageMap[targetID] = dstSlotIdx
 
 	_ = page.InitEnvelope(&dstSlot.data, p.usableSize, kind, 0)
@@ -418,11 +676,15 @@ func (p *bufferPool) abortLoadingSlot(vIdx int32) {
 	s.loading = false
 	s.pageID = 0
 	s.versionLSN = 0
+	if s.dirtyTxID != 0 {
+		p.untrackDirtySlotLocked(vIdx)
+	}
 	s.dirtyTxID = 0
 	s.slotLSN = 0
 	s.verified.Store(0)
 	s.needsWALFlush = false
 	s.detached = false
+	s.markBusyLocked()
 	p.decPinLocked(s)
 	p.mu.Unlock()
 }
@@ -447,6 +709,7 @@ func (p *bufferPool) finishColdLoad(
 	} else {
 		s.versionLSN = loadedLSN
 	}
+	s.refBit.Store(true)
 
 	latestLSN := walIdx.LatestLSN(id)
 	isLatest := (inWAL && walLSN == latestLSN) || (!inWAL && latestLSN == 0)
@@ -454,18 +717,25 @@ func (p *bufferPool) finishColdLoad(
 		if existingIdx, ok := p.pageMap[id]; !ok {
 			s.detached = false
 			p.pageMap[id] = vIdx
+			s.publishCleanLocked()
+			p.putCleanDirLocked(id, vIdx)
 		} else if existing := &p.slots[existingIdx]; existing.dirtyTxID == 0 && existing.versionLSN < s.versionLSN {
 			existing.detached = true
+			existing.markBusyLocked()
+			p.removeCleanDirLocked(id, existingIdx)
 			s.detached = false
 			p.pageMap[id] = vIdx
+			s.publishCleanLocked()
+			p.putCleanDirLocked(id, vIdx)
 		} else {
 			s.detached = true
+			s.markBusyLocked()
 		}
 	} else {
 		s.detached = true
+		s.markBusyLocked()
 	}
 
-	s.refBit.Store(true)
 	view := p.makePageViewLocked(pins, vIdx, id)
 	p.mu.Unlock()
 	stateMu.RUnlock()
@@ -507,9 +777,32 @@ func (p *bufferPool) readPage(
 		return PageView{}, ErrInvalidPageID
 	}
 
+	walLSN, inWAL, baseCkpt := walIdx.lookupReadFast(id, snapshotLSN)
+	if slotIdx, ok := p.lookupCleanDir(id); ok {
+		s := &p.slots[slotIdx]
+		if p.tryPinCleanSlot(s) {
+			match := s.pageID == id
+			if match {
+				if inWAL {
+					match = s.versionLSN == walLSN
+				} else {
+					match = s.versionLSN <= baseCkpt
+				}
+			}
+			if match {
+				if !s.refBit.Load() {
+					s.refBit.Store(true)
+				}
+				p.recordHit(slotIdx)
+				return p.makePageViewLocked(pins, slotIdx, id), nil
+			}
+			p.unpinSlot(slotIdx)
+		}
+	}
+
 	stateMu.RLock()
 	walLSN, walOff, inWAL := walIdx.Lookup(id, snapshotLSN)
-	baseCkpt := walIdx.BaseCheckpointLSN()
+	baseCkpt = walIdx.BaseCheckpointLSN()
 	p.mu.Lock()
 	if idx, hit := p.hitCommittedSlotLocked(id, inWAL, walLSN, baseCkpt); hit {
 		s := &p.slots[idx]
@@ -612,6 +905,8 @@ func (p *bufferPool) writerReadPageTracked(
 			p.mu.Lock()
 			if existingIdx, ok := p.pageMap[id]; ok {
 				p.slots[existingIdx].detached = true
+				p.slots[existingIdx].markBusyLocked()
+				p.removeCleanDirLocked(id, existingIdx)
 			}
 			vSlot := &p.slots[vIdx]
 			vSlot.loading = false
@@ -622,6 +917,8 @@ func (p *bufferPool) writerReadPageTracked(
 			vSlot.needsWALFlush = false
 			vSlot.detached = false
 			vSlot.refBit.Store(true)
+			vSlot.markBusyLocked()
+			p.trackDirtySlotLocked(vIdx)
 			p.pageMap[id] = vIdx
 			view := p.makePageViewLocked(pins, vIdx, id)
 			p.mu.Unlock()
@@ -765,6 +1062,8 @@ func (p *bufferPool) writerWritePageTracked(
 			p.mu.Lock()
 			if existingIdx, ok := p.pageMap[id]; ok {
 				p.slots[existingIdx].detached = true
+				p.slots[existingIdx].markBusyLocked()
+				p.removeCleanDirLocked(id, existingIdx)
 			}
 			vSlot := &p.slots[vIdx]
 			if onBeforeDirtyTouch != nil {
@@ -778,7 +1077,9 @@ func (p *bufferPool) writerWritePageTracked(
 			vSlot.needsWALFlush = true
 			vSlot.detached = false
 			vSlot.refBit.Store(true)
+			vSlot.markBusyLocked()
 			p.dirtyUnflushedCount++
+			p.trackDirtySlotLocked(vIdx)
 			p.pageMap[id] = vIdx
 			w := p.makeWritablePageLocked(pins, vIdx, id)
 			p.mu.Unlock()
@@ -795,14 +1096,16 @@ func (p *bufferPool) writerWritePageTracked(
 
 	if idx, hit := p.hitCommittedSlotLocked(id, inWAL, walLSN, baseCkpt); hit {
 		s := &p.slots[idx]
-		p.hits.Add(1)
-		if s.pinCount == 0 {
+		if s.tryClaimZeroPinBusy() {
+			p.hits.Add(1)
+			p.pinnedFrames.Add(1)
+			p.removeCleanDirLocked(id, idx)
 			s.dirtyTxID = txID
 			s.versionLSN = 0
 			s.slotLSN = 0
 			s.needsWALFlush = true
 			p.dirtyUnflushedCount++
-			p.incPinLocked(s)
+			p.trackDirtySlotLocked(idx)
 			s.refBit.Store(true)
 			if onFirstDirty != nil {
 				onFirstDirty(id)
@@ -812,7 +1115,9 @@ func (p *bufferPool) writerWritePageTracked(
 			return w, nil
 		}
 
-		p.incPinLocked(s)
+		p.hits.Add(1)
+		p.removeCleanDirLocked(id, idx)
+		s.markBusyAndIncPinLocked(&p.pinnedFrames)
 		vIdx, err := p.acquireVictimForWriterLocked(ctx, txID)
 		if err != nil {
 			p.decPinLocked(&p.slots[idx])
@@ -832,7 +1137,9 @@ func (p *bufferPool) writerWritePageTracked(
 		vSlot.needsWALFlush = true
 		vSlot.detached = false
 		vSlot.refBit.Store(true)
+		vSlot.markBusyLocked()
 		p.dirtyUnflushedCount++
+		p.trackDirtySlotLocked(vIdx)
 		p.pageMap[id] = vIdx
 		if onFirstDirty != nil {
 			onFirstDirty(id)
@@ -860,6 +1167,8 @@ func (p *bufferPool) writerWritePageTracked(
 	p.mu.Lock()
 	if existingIdx, ok := p.pageMap[id]; ok {
 		p.slots[existingIdx].detached = true
+		p.slots[existingIdx].markBusyLocked()
+		p.removeCleanDirLocked(id, existingIdx)
 	}
 	vSlot := &p.slots[vIdx]
 	vSlot.loading = false
@@ -870,7 +1179,9 @@ func (p *bufferPool) writerWritePageTracked(
 	vSlot.needsWALFlush = true
 	vSlot.detached = false
 	vSlot.refBit.Store(true)
+	vSlot.markBusyLocked()
 	p.dirtyUnflushedCount++
+	p.trackDirtySlotLocked(vIdx)
 	p.pageMap[id] = vIdx
 	if onFirstDirty != nil {
 		onFirstDirty(id)
@@ -934,9 +1245,13 @@ func (p *bufferPool) writerAllocPageTracked(
 	vSlot.needsWALFlush = true
 	vSlot.detached = false
 	vSlot.refBit.Store(true)
+	vSlot.markBusyLocked()
 	p.dirtyUnflushedCount++
+	p.trackDirtySlotLocked(vIdx)
 	if existingIdx, ok := p.pageMap[id]; ok {
 		p.slots[existingIdx].detached = true
+		p.slots[existingIdx].markBusyLocked()
+		p.removeCleanDirLocked(id, existingIdx)
 	}
 	p.pageMap[id] = vIdx
 	if onFirstDirty != nil {
@@ -953,8 +1268,9 @@ func (p *bufferPool) flushAllDirty(ctx context.Context, txID uint64) error {
 	for {
 		idx, ok := p.findDirtyVictimLocked(txID)
 		if !ok {
-			for i := range p.slots {
-				if p.slots[i].dirtyTxID == txID && p.slots[i].needsWALFlush {
+			for _, slotIdx := range p.dirtySlots {
+				s := &p.slots[slotIdx]
+				if s.dirtyTxID == txID && s.needsWALFlush {
 					return ErrPinnedPages
 				}
 			}
@@ -969,8 +1285,12 @@ func (p *bufferPool) flushAllDirty(ctx context.Context, txID uint64) error {
 func (p *bufferPool) hasDirtyForTx(txID uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i := range p.slots {
-		if p.slots[i].dirtyTxID == txID && p.slots[i].needsWALFlush {
+	if p.dirtyUnflushedCount == 0 {
+		return false
+	}
+	for _, slotIdx := range p.dirtySlots {
+		s := &p.slots[slotIdx]
+		if s.dirtyTxID == txID && s.needsWALFlush {
 			return true
 		}
 	}
@@ -994,11 +1314,16 @@ func (p *bufferPool) commitSlots(txID uint64, committed map[page.ID]uint64) {
 				s.needsWALFlush = false
 				p.dirtyUnflushedCount--
 			}
+			p.untrackDirtySlotLocked(idx)
 			s.dirtyTxID = 0
 			s.slotLSN = 0
 			s.versionLSN = topLSN
+			s.publishCleanLocked()
+			p.putCleanDirLocked(id, idx)
 		case 0:
 			s.detached = true
+			s.markBusyLocked()
+			p.removeCleanDirLocked(id, idx)
 			delete(p.pageMap, id)
 		}
 	}
@@ -1051,6 +1376,8 @@ func (p *bufferPool) restoreDirtySlot(
 	}
 	if existingIdx, ok := p.pageMap[id]; ok {
 		p.slots[existingIdx].detached = true
+		p.slots[existingIdx].markBusyLocked()
+		p.removeCleanDirLocked(id, existingIdx)
 	}
 	vSlot := &p.slots[vIdx]
 	vSlot.data = *buf
@@ -1063,7 +1390,9 @@ func (p *bufferPool) restoreDirtySlot(
 	vSlot.needsWALFlush = true
 	vSlot.detached = false
 	vSlot.refBit.Store(true)
+	vSlot.markBusyLocked()
 	p.dirtyUnflushedCount++
+	p.trackDirtySlotLocked(vIdx)
 	p.pageMap[id] = vIdx
 	p.decPinLocked(vSlot)
 	p.mu.Unlock()
@@ -1078,7 +1407,7 @@ func (p *bufferPool) rollbackDirtySlots(
 ) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for idx := range p.slots {
+	for _, idx := range slices.Backward(p.dirtySlots) {
 		s := &p.slots[idx]
 		if s.dirtyTxID != txID {
 			continue
@@ -1089,10 +1418,11 @@ func (p *bufferPool) rollbackDirtySlots(
 				p.dirtyUnflushedCount--
 			}
 			if !s.detached {
-				if cur, ok := p.pageMap[s.pageID]; ok && cur == int32(idx) {
+				if cur, ok := p.pageMap[s.pageID]; ok && cur == idx {
 					delete(p.pageMap, s.pageID)
 				}
 			}
+			p.untrackDirtySlotLocked(idx)
 			s.pageID = 0
 			s.dirtyTxID = 0
 			s.slotLSN = 0
@@ -1100,6 +1430,7 @@ func (p *bufferPool) rollbackDirtySlots(
 			s.verified.Store(0)
 			s.detached = false
 			s.refBit.Store(false)
+			s.markBusyLocked()
 			continue
 		}
 		if s.slotLSN > spTargetLSN {
@@ -1116,7 +1447,7 @@ func (p *bufferPool) rollbackDirtySlots(
 func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for idx := range p.slots {
+	for _, idx := range slices.Backward(p.dirtySlots) {
 		s := &p.slots[idx]
 		if s.dirtyTxID != txID {
 			continue
@@ -1129,10 +1460,11 @@ func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
 			p.dirtyUnflushedCount--
 		}
 		if !s.detached {
-			if cur, ok := p.pageMap[s.pageID]; ok && cur == int32(idx) {
+			if cur, ok := p.pageMap[s.pageID]; ok && cur == idx {
 				delete(p.pageMap, s.pageID)
 			}
 		}
+		p.untrackDirtySlotLocked(idx)
 		s.pageID = 0
 		s.dirtyTxID = 0
 		s.slotLSN = 0
@@ -1140,9 +1472,12 @@ func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
 		s.verified.Store(0)
 		s.detached = false
 		s.refBit.Store(false)
+		s.markBusyLocked()
 	}
 }
 
+// resetForCheckpoint clamps clean committed versionLSNs after a Stage 2 WAL reset.
+// Caller must hold stateMu.Lock() with activeReaders == 0.
 func (p *bufferPool) resetForCheckpoint(resetLSN uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1151,7 +1486,14 @@ func (p *bufferPool) resetForCheckpoint(resetLSN uint64) {
 		if s.dirtyTxID == 0 {
 			s.slotLSN = 0
 			if !s.loading && s.pageID != 0 && s.versionLSN > resetLSN {
+				wasClean := !s.detached && (s.pinState.Load()&slotFlagBusy) == 0
+				if wasClean {
+					s.markBusyLocked()
+				}
 				s.versionLSN = resetLSN
+				if wasClean {
+					s.publishCleanLocked()
+				}
 			}
 		}
 	}
@@ -1161,6 +1503,11 @@ func (p *bufferPool) resetAllForReplace() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	clear(p.pageMap)
+	p.clearCleanDirLocked()
+	p.dirtySlots = p.dirtySlots[:0]
+	for i := range p.dirtySlotPos {
+		p.dirtySlotPos[i] = -1
+	}
 	p.clockHand = 0
 	p.dirtyHand = 0
 	p.dirtyUnflushedCount = 0
@@ -1177,7 +1524,7 @@ func (p *bufferPool) resetAllForReplace() {
 		s.flushing = false
 		s.detached = false
 		s.refBit.Store(false)
-		s.pinCount = 0
+		s.pinState.Store(slotFlagBusy)
 		clear(s.data[:])
 	}
 }

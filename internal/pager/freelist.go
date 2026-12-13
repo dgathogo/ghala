@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -482,7 +481,7 @@ func (tx *WriteTx) allocPageFromFreelist(ctx context.Context, kind page.Kind) (W
 			return WritablePage{}, err
 		}
 
-		entries := make([]page.ID, entryCount)
+		var lastEntry page.ID
 		usable := v.RawUsable()
 		for i := range entryCount {
 			entry, err := page.ReadFreeListTrunkEntry(usable, i)
@@ -493,30 +492,51 @@ func (tx *WriteTx) allocPageFromFreelist(ctx context.Context, kind page.Kind) (W
 				v.Release()
 				return WritablePage{}, ErrCorruptFreeList
 			}
-			entries[i] = entry
+			lastEntry = entry
 		}
-		v.Release()
 
-		tx.pager.stateMu.RLock()
 		leafIdx := -1
-		for i, entry := range slices.Backward(entries) {
-			if !tx.isPendingLocked(entry) {
-				leafIdx = i
-				break
+		var freeID page.ID
+		var curPending bool
+		tx.pager.stateMu.RLock()
+		if entryCount > 0 && len(tx.pager.pendingSet) == 0 && len(tx.freedPreTx) == 0 {
+			leafIdx = int(entryCount) - 1
+			freeID = lastEntry
+			curPending = false
+		} else {
+			for i := int(entryCount) - 1; i >= 0; i-- {
+				entry, _ := page.ReadFreeListTrunkEntry(usable, uint32(i))
+				if !tx.isPendingLocked(entry) {
+					leafIdx = i
+					freeID = entry
+					break
+				}
 			}
+			curPending = tx.isPendingLocked(curTrunk)
 		}
-		curPending := tx.isPendingLocked(curTrunk)
 		tx.pager.stateMu.RUnlock()
 
 		if leafIdx >= 0 {
-			return tx.allocPopLeaf(ctx, kind, curTrunk, nextTrunk, entries, leafIdx)
+			v.Release()
+			return tx.allocPopLeaf(ctx, kind, curTrunk, nextTrunk, entryCount, leafIdx, freeID, lastEntry)
 		}
 		if !curPending {
-			if len(entries) == 0 {
+			if entryCount == 0 {
+				v.Release()
 				return tx.allocPopEmptyTrunk(ctx, kind, prevTrunk, curTrunk, nextTrunk)
 			}
+			need := int(entryCount)
+			if cap(tx.pager.freelistScratch) < need {
+				tx.pager.freelistScratch = make([]page.ID, need)
+			}
+			entries := tx.pager.freelistScratch[:need]
+			for i := range entryCount {
+				entries[i], _ = page.ReadFreeListTrunkEntry(usable, i)
+			}
+			v.Release()
 			return tx.allocSwapTrunk(ctx, kind, prevTrunk, curTrunk, nextTrunk, entries)
 		}
+		v.Release()
 
 		prevTrunk = curTrunk
 		curTrunk = nextTrunk
@@ -528,10 +548,10 @@ func (tx *WriteTx) allocPopLeaf(
 	ctx context.Context,
 	kind page.Kind,
 	curTrunk, nextTrunk page.ID,
-	entries []page.ID,
+	entryCount uint32,
 	leafIdx int,
+	freeID, lastEntry page.ID,
 ) (WritablePage, error) {
-	freeID := entries[leafIdx]
 	if tx.pins.hasAnyPin(freeID) || tx.pins.hasAnyPin(curTrunk) {
 		return WritablePage{}, ErrPinnedPages
 	}
@@ -548,7 +568,7 @@ func (tx *WriteTx) allocPopLeaf(
 		return WritablePage{}, err
 	}
 
-	newCount := uint32(len(entries) - 1)
+	newCount := entryCount - 1
 	usable := wTrunk.RawUsable()
 	if err := page.WriteFreeListTrunkHeader(usable, nextTrunk, newCount); err != nil {
 		wTrunk.Release()
@@ -556,7 +576,7 @@ func (tx *WriteTx) allocPopLeaf(
 		return WritablePage{}, ErrCorruptFreeList
 	}
 	if uint32(leafIdx) < newCount {
-		if err := page.WriteFreeListTrunkEntry(usable, uint32(leafIdx), entries[newCount]); err != nil {
+		if err := page.WriteFreeListTrunkEntry(usable, uint32(leafIdx), lastEntry); err != nil {
 			wTrunk.Release()
 			tx.pager.pool.releaseReservedBlindSlot(dstSlotIdx)
 			return WritablePage{}, ErrCorruptFreeList

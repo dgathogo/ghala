@@ -102,14 +102,14 @@ func TestPageViewCopySafetyGenerationAndCapacityClamping(t *testing.T) {
 	// Copy-safe idempotent Release and generation invalidation.
 	v2 := v1
 	v1.Release()
-	if pins.pinnedCount != 0 || slot.pinCount != 0 || pool.pinnedFrames.Load() != 0 {
+	if pins.pinnedCount != 0 || slot.currentPinCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("after first release: pinnedCount=%d slot.pinCount=%d pool.pinnedFrames=%d",
-			pins.pinnedCount, slot.pinCount, pool.pinnedFrames.Load())
+			pins.pinnedCount, slot.currentPinCount(), pool.pinnedFrames.Load())
 	}
 	v2.Release() // Must NOT underflow or double-unpin!
-	if pins.pinnedCount != 0 || slot.pinCount != 0 || pool.pinnedFrames.Load() != 0 {
+	if pins.pinnedCount != 0 || slot.currentPinCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("after copy release: pinnedCount=%d slot.pinCount=%d pool.pinnedFrames=%d",
-			pins.pinnedCount, slot.pinCount, pool.pinnedFrames.Load())
+			pins.pinnedCount, slot.currentPinCount(), pool.pinnedFrames.Load())
 	}
 
 	// Re-acquiring the freed ticket slot increments generation; stale v2 must still panic & no-op Release.
@@ -126,11 +126,11 @@ func TestPageViewCopySafetyGenerationAndCapacityClamping(t *testing.T) {
 		},
 	}
 	v2.Release() // Must NOT release v3!
-	if pins.pinnedCount != 1 || slot.pinCount != 1 {
+	if pins.pinnedCount != 1 || slot.currentPinCount() != 1 {
 		t.Fatalf(
 			"stale copy Release affected live v3: pinnedCount=%d slot.pinCount=%d",
 			pins.pinnedCount,
-			slot.pinCount,
+			slot.currentPinCount(),
 		)
 	}
 	mustAssertPanicsWith(t, errUseAfterRelease, func() { _ = v2.Payload() })
@@ -242,13 +242,13 @@ func TestWritablePageMutationsAndZeroAllocTickets(t *testing.T) {
 			},
 		})
 	}
-	if pins.pinnedCount != 12 || slot.pinCount != 12 {
-		t.Fatalf("pinnedCount/slot.pinCount = %d/%d, want 12/12", pins.pinnedCount, slot.pinCount)
+	if pins.pinnedCount != 12 || slot.currentPinCount() != 12 {
+		t.Fatalf("pinnedCount/slot.pinCount = %d/%d, want 12/12", pins.pinnedCount, slot.currentPinCount())
 	}
 	pins.releaseAll()
-	if pins.pinnedCount != 0 || slot.pinCount != 0 || pool.pinnedFrames.Load() != 0 {
+	if pins.pinnedCount != 0 || slot.currentPinCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("after releaseAll: pinnedCount=%d slot.pinCount=%d pool.pinnedFrames=%d",
-			pins.pinnedCount, slot.pinCount, pool.pinnedFrames.Load())
+			pins.pinnedCount, slot.currentPinCount(), pool.pinnedFrames.Load())
 	}
 	for i, v := range views {
 		mustAssertPanicsWith(t, errUseAfterRelease, func() { _ = v.ID() })
