@@ -2013,3 +2013,42 @@ func TestOptimizeQuery_ORIndexUnion(t *testing.T) {
 		t.Fatalf("unsafe OR with unindexed branch must NOT emit IndexUnion, got:\n%s", physUnsafe.Explain())
 	}
 }
+
+func TestPlan_ShortCircuitErrorPreservation(t *testing.T) {
+	cat := buildTestCatalog(t)
+	opts := plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}}
+
+	mustNotCollapse := []string{
+		`from users | filter (id == $1 && id > 10 && id < 5) | select { id }`,
+		`from users | filter ($1 == 1 && id == null) | select { id }`,
+		`from users | filter ((1 / age) == null) | select { id }`,
+		`from users | filter ((1 / 0) == null) | select { id }`,
+		`from users | filter ($1 == null) | select { id }`,
+		`from users | filter ((-age) == null) | select { id }`,
+		`from users | filter ((-age) > 0 && id > 10 && id < 5) | select { id }`,
+	}
+	for _, q := range mustNotCollapse {
+		phys, err := plan.OptimizeQuery(compilePipeline(t, cat, q), opts)
+		if err != nil {
+			t.Fatalf("OptimizeQuery(%q): %v", q, err)
+		}
+		if _, isEmpty := phys.Root.(*plan.PhysicalEmpty); isEmpty {
+			t.Fatalf("query %q erroneously collapsed to PhysicalEmpty (loses runtime error):\n%s", q, phys.Explain())
+		}
+	}
+
+	mustCollapse := []string{
+		`from users | filter (id == null) | select { id }`,
+		`from users | filter (id > 10 && id < 5) | select { id }`,
+		`from users | filter (age > 0 && id == null) | select { id }`,
+	}
+	for _, q := range mustCollapse {
+		phys, err := plan.OptimizeQuery(compilePipeline(t, cat, q), opts)
+		if err != nil {
+			t.Fatalf("OptimizeQuery(%q): %v", q, err)
+		}
+		if _, isEmpty := phys.Root.(*plan.PhysicalEmpty); !isEmpty {
+			t.Fatalf("query %q expected PhysicalEmpty, got %T:\n%s", q, phys.Root, phys.Explain())
+		}
+	}
+}

@@ -168,7 +168,8 @@ func simplifyFilterAtom(e prql.Expr, input LogicalNode) (out prql.Expr, drop, em
 		}
 	}
 	if bin, ok := e.(*prql.Binary); ok {
-		if isNullLiteralExpr(bin.Left) || isNullLiteralExpr(bin.Right) {
+		if (isNullLiteralExpr(bin.Left) || isNullLiteralExpr(bin.Right)) &&
+			isPureErrorFreeExpr(bin.Left) && isPureErrorFreeExpr(bin.Right) {
 			switch bin.Op {
 			case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
 				return e, false, true
@@ -792,7 +793,7 @@ func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, pctx physCtx) (
 		metas := metasFromColumns(in.Schema(), in)
 		conjuncts := splitConjuncts(f.Predicate)
 		_, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
-		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
+		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
 			return &PhysicalEmpty{Columns: cloneColumns(f.Schema())}, nil
 		}
 		physIn, err := toPhysical(in, pctx)

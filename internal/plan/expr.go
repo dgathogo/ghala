@@ -1160,13 +1160,13 @@ func isPureErrorFreeExpr(e prql.Expr) bool {
 		return true
 	}
 	switch ex := e.(type) {
-	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.ColumnRef, *prql.RowRef, *prql.Param:
+	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.ColumnRef, *prql.RowRef:
 		return true
 	case *prql.IsNull:
 		return isPureErrorFreeExpr(ex.Expr)
 	case *prql.Unary:
 		switch ex.Op {
-		case token.TokenNot, token.TokenPlus, token.TokenMinus:
+		case token.TokenNot, token.TokenPlus:
 			return isPureErrorFreeExpr(ex.Expr)
 		default:
 			return false
