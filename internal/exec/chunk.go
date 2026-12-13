@@ -253,6 +253,11 @@ func (v *Vector) Child(idx int) *Vector {
 	return v.children[idx]
 }
 
+// NumChildren returns the number of nested field vectors for TypeStruct.
+func (v *Vector) NumChildren() int {
+	return len(v.children)
+}
+
 // IsNull reports whether row is SQL NULL.
 func (v *Vector) IsNull(row int) bool {
 	if row < 0 || row >= v.length {

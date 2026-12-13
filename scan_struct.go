@@ -1,6 +1,7 @@
 package ghala
 
 import (
+	"container/list"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 )
 
@@ -34,7 +37,59 @@ type structCacheKey struct {
 	schemaKey string
 }
 
-var structPlanCache sync.Map // map[structCacheKey]*structPlan
+const maxStructPlanCacheEntries = 1024
+
+type structPlanCacheEntry struct {
+	key  structCacheKey
+	plan *structPlan
+}
+
+type structPlanLRU struct {
+	mu      sync.Mutex
+	entries map[structCacheKey]*list.Element
+	order   *list.List
+	maxSize int
+}
+
+var structPlanCache = &structPlanLRU{
+	entries: make(map[structCacheKey]*list.Element, 64),
+	order:   list.New(),
+	maxSize: maxStructPlanCacheEntries,
+}
+
+func (c *structPlanLRU) get(key structCacheKey) (*structPlan, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(elem)
+	return elem.Value.(*structPlanCacheEntry).plan, true
+}
+
+func (c *structPlanLRU) put(key structCacheKey, plan *structPlan) *structPlan {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		return elem.Value.(*structPlanCacheEntry).plan
+	}
+	if len(c.entries) >= c.maxSize && c.order.Len() > 0 {
+		back := c.order.Back()
+		c.order.Remove(back)
+		delete(c.entries, back.Value.(*structPlanCacheEntry).key)
+	}
+	elem := c.order.PushFront(&structPlanCacheEntry{key: key, plan: plan})
+	c.entries[key] = elem
+	return plan
+}
+
+func structPlanCacheLen() int {
+	structPlanCache.mu.Lock()
+	defer structPlanCache.mu.Unlock()
+	return len(structPlanCache.entries)
+}
 
 type setterKind uint8
 
@@ -96,74 +151,64 @@ func (r *Rows) initSchemaMeta() {
 		return
 	}
 	r.schemaInit = true
-	r.cols = r.rows.Columns()
-	pcols := r.rows.PRQLColumns()
+	r.cols = r.rows.ColumnNamesRef()
+	pcols := r.rows.PRQLColumnsRef()
+	var b strings.Builder
 	if len(pcols) > 0 {
-		r.colMeta = make([]colMeta, len(pcols))
-		for i, c := range pcols {
-			cm := colMeta{
-				name:     c.Name,
-				segments: slices.Clone(c.Segments),
-			}
-			if len(c.Fields) > 0 {
-				cm.fields = extractSubColMeta(reflect.ValueOf(c.Fields))
-			}
-			r.colMeta[i] = cm
-		}
+		writePRQLSchemaKey(&b, pcols)
 	} else {
-		r.colMeta = make([]colMeta, len(r.cols))
-		for i, name := range r.cols {
-			r.colMeta[i] = colMeta{name: name}
-		}
+		writeNameSchemaKey(&b, r.cols)
 	}
-	r.schemaKey = buildSchemaKey(r.colMeta)
+	r.schemaKey = b.String()
 }
 
-func extractSubColMeta(rv reflect.Value) []colMeta {
-	n := rv.Len()
-	if n == 0 {
+func (r *Rows) ensureColMeta() []colMeta {
+	if r.colMeta != nil {
+		return r.colMeta
+	}
+	pcols := r.rows.PRQLColumnsRef()
+	if len(pcols) > 0 {
+		r.colMeta = colMetaFromPRQL(pcols)
+		return r.colMeta
+	}
+	r.colMeta = make([]colMeta, len(r.cols))
+	for i, name := range r.cols {
+		r.colMeta[i] = colMeta{name: name}
+	}
+	return r.colMeta
+}
+
+func colMetaFromPRQL(pcols []prql.Column) []colMeta {
+	if len(pcols) == 0 {
 		return nil
 	}
-	out := make([]colMeta, n)
-	for i := range n {
-		el := rv.Index(i)
-		name := el.FieldByName("Name").String()
-		segsVal := el.FieldByName("Segments")
+	out := make([]colMeta, len(pcols))
+	for i, c := range pcols {
 		var segs []string
-		if segsVal.IsValid() && segsVal.Len() > 0 {
-			segs = make([]string, segsVal.Len())
-			for j := range segsVal.Len() {
-				segs[j] = segsVal.Index(j).String()
-			}
+		if len(c.Segments) > 0 {
+			segs = slices.Clone(c.Segments)
 		}
-		fieldsVal := el.FieldByName("Fields")
-		var sub []colMeta
-		if fieldsVal.IsValid() && fieldsVal.Len() > 0 {
-			sub = extractSubColMeta(fieldsVal)
+		out[i] = colMeta{
+			name:     c.Name,
+			segments: segs,
+			fields:   colMetaFromPRQL(c.Fields),
 		}
-		out[i] = colMeta{name: name, segments: segs, fields: sub}
 	}
 	return out
 }
 
-func buildSchemaKey(cols []colMeta) string {
-	var b strings.Builder
-	writeSchemaKey(&b, cols)
-	return b.String()
-}
-
-func writeSchemaKey(b *strings.Builder, cols []colMeta) {
+func writePRQLSchemaKey(b *strings.Builder, cols []prql.Column) {
 	b.WriteByte('[')
 	for i, c := range cols {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(strconv.Itoa(len(c.name)))
+		b.WriteString(strconv.Itoa(len(c.Name)))
 		b.WriteByte(':')
-		b.WriteString(c.name)
-		if len(c.segments) > 0 {
+		b.WriteString(c.Name)
+		if len(c.Segments) > 0 {
 			b.WriteByte('(')
-			for j, s := range c.segments {
+			for j, s := range c.Segments {
 				if j > 0 {
 					b.WriteByte('.')
 				}
@@ -171,9 +216,22 @@ func writeSchemaKey(b *strings.Builder, cols []colMeta) {
 			}
 			b.WriteByte(')')
 		}
-		if len(c.fields) > 0 {
-			writeSchemaKey(b, c.fields)
+		if len(c.Fields) > 0 {
+			writePRQLSchemaKey(b, c.Fields)
 		}
+	}
+	b.WriteByte(']')
+}
+
+func writeNameSchemaKey(b *strings.Builder, cols []string) {
+	b.WriteByte('[')
+	for i, name := range cols {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(len(name)))
+		b.WriteByte(':')
+		b.WriteString(name)
 	}
 	b.WriteByte(']')
 }
@@ -191,9 +249,14 @@ func (r *Rows) scanStruct(dst any) error {
 		return fmt.Errorf("%w: ScanStruct destination %T must point to a struct", ErrInvalidArgument, dst)
 	}
 
-	raw, err := r.rows.RawRow()
-	if err != nil {
-		return err
+	ch, phys, direct := r.rows.CurrentChunkRow()
+	var raw []record.Value
+	if !direct {
+		var err error
+		raw, err = r.rows.RawRow()
+		if err != nil {
+			return err
+		}
 	}
 
 	r.initSchemaMeta()
@@ -204,20 +267,22 @@ func (r *Rows) scanStruct(dst any) error {
 		plan = r.lastPlan
 	} else {
 		key := structCacheKey{typ: dstType, schemaKey: r.schemaKey}
-		if cached, ok := structPlanCache.Load(key); ok {
-			plan = cached.(*structPlan)
+		if cached, ok := structPlanCache.get(key); ok {
+			plan = cached
 		} else {
-			built, berr := buildStructPlan(dstType, r.colMeta)
+			built, berr := buildStructPlan(dstType, r.ensureColMeta())
 			if berr != nil {
 				return berr
 			}
-			actual, _ := structPlanCache.LoadOrStore(key, built)
-			plan = actual.(*structPlan)
+			plan = structPlanCache.put(key, built)
 		}
 		r.lastType = dstType
 		r.lastPlan = plan
 	}
 
+	if direct {
+		return plan.applyChunk(elem, ch, phys)
+	}
 	return plan.apply(elem, raw)
 }
 
@@ -571,6 +636,52 @@ func buildFieldSpec(t reflect.Type, subCols []colMeta, nested *structNode) (fiel
 	}
 }
 
+func (p *structPlan) applyChunk(root reflect.Value, ch *exec.Chunk, physRow int) error {
+	for i := range p.ptrGroups {
+		pg := &p.ptrGroups[i]
+		pv, ok := walkExistingField(root, pg.prefixPath)
+		if !ok {
+			continue
+		}
+		allNull := true
+		for _, ci := range pg.colIndices {
+			if ci < len(ch.Cols) && !ch.Cols[ci].IsNull(physRow) {
+				allNull = false
+				break
+			}
+		}
+		if allNull {
+			if !pv.IsNil() {
+				pv.SetZero()
+			}
+		} else if pv.IsNil() {
+			pv.Set(reflect.New(pg.elemType))
+		}
+	}
+
+	for i := range p.cols {
+		b := &p.cols[i]
+		if b.colIdx >= len(ch.Cols) {
+			continue
+		}
+		vec := ch.Cols[b.colIdx]
+		var fv reflect.Value
+		if b.hasPtrSeg {
+			var ok bool
+			fv, ok = walkExistingField(root, b.path)
+			if !ok {
+				continue
+			}
+		} else {
+			fv = walkFieldPath(root, b.path)
+		}
+		if err := applyFieldSpecVec(fv, vec, physRow, &b.spec); err != nil {
+			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, b.colIdx, err)
+		}
+	}
+	return nil
+}
+
 func (p *structPlan) apply(root reflect.Value, raw []record.Value) error {
 	for i := range p.ptrGroups {
 		pg := &p.ptrGroups[i]
@@ -653,6 +764,145 @@ func walkAllocFieldPath(v reflect.Value, path []int) reflect.Value {
 	return v
 }
 
+func applyFieldSpecVec(fv reflect.Value, vec *exec.Vector, phys int, spec *fieldSpec) error {
+	switch spec.kind {
+	case setterPtr:
+		if vec.IsNull(phys) {
+			if !fv.IsNil() {
+				fv.SetZero()
+			}
+			return nil
+		}
+		if fv.IsNil() {
+			fv.Set(reflect.New(spec.elemType))
+		}
+		return applyFieldSpecVec(fv.Elem(), vec, phys, spec.elem)
+	case setterBool:
+		b, err := extractBoolVec(vec, phys)
+		if err != nil {
+			return err
+		}
+		fv.SetBool(b)
+		return nil
+	case setterInt:
+		n, err := extractInt64Vec(vec, phys)
+		if err != nil {
+			return err
+		}
+		if fv.OverflowInt(n) {
+			return fmt.Errorf("int64 %d overflows %s", n, fv.Type())
+		}
+		fv.SetInt(n)
+		return nil
+	case setterUint:
+		n, err := extractInt64Vec(vec, phys)
+		if err != nil {
+			return err
+		}
+		if n < 0 || fv.OverflowUint(uint64(n)) {
+			return fmt.Errorf("int64 %d overflows %s", n, fv.Type())
+		}
+		fv.SetUint(uint64(n))
+		return nil
+	case setterFloat:
+		f, err := extractFloat64Vec(vec, phys)
+		if err != nil {
+			return err
+		}
+		if fv.OverflowFloat(f) {
+			return fmt.Errorf("float64 %g overflows %s", f, fv.Type())
+		}
+		fv.SetFloat(f)
+		return nil
+	case setterString:
+		s, err := extractStringVec(vec, phys)
+		if err != nil {
+			return err
+		}
+		fv.SetString(s)
+		return nil
+	case setterBytes:
+		var buf []byte
+		if err := scanBytesVecInto(vec, phys, &buf); err != nil {
+			return err
+		}
+		fv.SetBytes(buf)
+		return nil
+	case setterDuration:
+		d, err := extractDurationVec(vec, phys)
+		if err != nil {
+			return err
+		}
+		fv.SetInt(int64(d))
+		return nil
+	case setterUUID:
+		u, err := extractUUIDVec(vec, phys)
+		if err != nil {
+			return err
+		}
+		if ptr, ok := reflect.TypeAssert[*[16]byte](fv.Addr()); ok {
+			*ptr = u
+			return nil
+		}
+		for i := range 16 {
+			fv.Index(i).SetUint(uint64(u[i]))
+		}
+		return nil
+	case setterTime:
+		t, err := extractTimeVec(vec, phys)
+		if err != nil {
+			return err
+		}
+		if ptr, ok := reflect.TypeAssert[*time.Time](fv.Addr()); ok {
+			*ptr = t
+			return nil
+		}
+		fv.Set(reflect.ValueOf(t))
+		return nil
+	case setterAny:
+		if vec.IsNull(phys) {
+			fv.SetZero()
+			return nil
+		}
+		v, err := vectorValueToAny(vec, phys)
+		if err != nil {
+			return err
+		}
+		fv.Set(reflect.ValueOf(v))
+		return nil
+	case setterScanner:
+		v, err := vectorValueToAny(vec, phys)
+		if err != nil {
+			return err
+		}
+		if sc, ok := reflect.TypeAssert[sql.Scanner](fv.Addr()); ok {
+			return sc.Scan(v)
+		}
+		return fmt.Errorf("%s does not implement sql.Scanner", fv.Type())
+	case setterStruct:
+		if vec.IsNull(phys) {
+			return errors.New("cannot scan NULL into struct")
+		}
+		if vec.Type() != record.TypeStruct {
+			return fmt.Errorf("cannot scan %s into struct %s", vec.Type(), fv.Type())
+		}
+		numFields := vec.NumChildren()
+		for i := range spec.structCols {
+			t := &spec.structCols[i]
+			if t.fieldIdx >= numFields {
+				continue
+			}
+			subVal := walkAllocFieldPath(fv, t.path)
+			if err := applyFieldSpecVec(subVal, vec.Child(t.fieldIdx), phys, &t.spec); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported struct field type %s", fv.Type())
+	}
+}
+
 func applyFieldSpec(fv reflect.Value, val record.Value, spec *fieldSpec) error {
 	switch spec.kind {
 	case setterPtr:
@@ -728,6 +978,10 @@ func applyFieldSpec(fv reflect.Value, val record.Value, spec *fieldSpec) error {
 		u, err := extractUUID(val)
 		if err != nil {
 			return err
+		}
+		if ptr, ok := reflect.TypeAssert[*[16]byte](fv.Addr()); ok {
+			*ptr = u
+			return nil
 		}
 		for i := range 16 {
 			fv.Index(i).SetUint(uint64(u[i]))

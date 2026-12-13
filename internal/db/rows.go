@@ -33,9 +33,10 @@ type Rows struct {
 	colTypes []exec.ColumnType
 	prqlCols []prql.Column
 
-	curChunk *exec.Chunk
-	rowIdx   int
-	rowBuf   []record.Value
+	curChunk    *exec.Chunk
+	rowIdx      int
+	rowBuf      []record.Value
+	rowBufValid bool
 
 	matRows [][]record.Value
 	matIdx  int
@@ -184,6 +185,46 @@ func (r *Rows) ColumnTypeInfo(index int) (typeName string, nullable, ok bool) {
 	return r.colTypes[index].Type.String(), r.colTypes[index].Nullable, true
 }
 
+// PRQLColumnsRef returns the read-only PRQL column metadata slice without cloning.
+func (r *Rows) PRQLColumnsRef() []prql.Column {
+	if r == nil {
+		return nil
+	}
+	return r.prqlCols
+}
+
+// ColumnNamesRef returns the read-only column name slice without cloning.
+func (r *Rows) ColumnNamesRef() []string {
+	if r == nil {
+		return nil
+	}
+	return r.colNames
+}
+
+// CurrentChunkRow returns the backing chunk and physical row index for the active row,
+// or false if the row comes from materialized buffers or no row is active.
+func (r *Rows) CurrentChunkRow() (*exec.Chunk, int, bool) {
+	if r == nil || !r.hasRow || r.curChunk == nil {
+		return nil, 0, false
+	}
+	phys := r.curChunk.RowIndex(r.rowIdx)
+	if phys < 0 || phys >= r.curChunk.Len {
+		return nil, 0, false
+	}
+	return r.curChunk, phys, true
+}
+
+func (r *Rows) ensureRowBuf() error {
+	if r.rowBufValid || r.curChunk == nil {
+		return nil
+	}
+	if err := r.curChunk.GetRow(r.rowIdx, r.rowBuf); err != nil {
+		return NormalizeError(err)
+	}
+	r.rowBufValid = true
+	return nil
+}
+
 // ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
 func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 	if r == nil || !r.hasRow {
@@ -197,6 +238,19 @@ func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 			len(dst),
 		)
 	}
+	if ch, phys, ok := r.CurrentChunkRow(); ok {
+		for i, col := range ch.Cols {
+			v, err := vectorRowToDriverValue(col, phys)
+			if err != nil {
+				return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
+			}
+			dst[i] = v
+		}
+		return nil
+	}
+	if err := r.ensureRowBuf(); err != nil {
+		return err
+	}
 	for i, val := range r.rowBuf {
 		v, err := recordValueToDriverValue(val)
 		if err != nil {
@@ -205,6 +259,38 @@ func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 		dst[i] = v
 	}
 	return nil
+}
+
+func vectorRowToDriverValue(vec *exec.Vector, phys int) (driver.Value, error) {
+	if vec.IsNull(phys) {
+		return nil, nil
+	}
+	switch vec.Type() {
+	case record.TypeBool:
+		return vec.Bools()[phys], nil
+	case record.TypeInt:
+		return vec.Ints()[phys], nil
+	case record.TypeFloat:
+		return vec.Floats()[phys], nil
+	case record.TypeText:
+		return string(vec.BytesAt(phys)), nil
+	case record.TypeBlob:
+		return slices.Clone(vec.BytesAt(phys)), nil
+	case record.TypeDate:
+		return time.Unix(int64(int32(vec.Ints()[phys]))*secondsPerDay, 0).UTC(), nil
+	case record.TypeTime:
+		return formatTimeNanos(vec.Ints()[phys]), nil
+	case record.TypeTimestamp:
+		return time.Unix(vec.Ints()[phys], int64(vec.Nanos()[phys])).UTC(), nil
+	case record.TypeUUID:
+		return slices.Clone(vec.BytesAt(phys)), nil
+	case record.TypeEnum:
+		return int64(int16(vec.Ints()[phys])), nil
+	case record.TypeJSON, record.TypeStruct:
+		return recordValueToDriverValue(vec.GetValue(phys))
+	default:
+		return nil, nil
+	}
 }
 
 func recordValueToDriverValue(val record.Value) (driver.Value, error) {
@@ -324,18 +410,21 @@ func (r *Rows) Next() bool {
 			return false
 		}
 		copy(r.rowBuf, r.matRows[r.matIdx])
+		r.rowBufValid = true
 		r.hasRow = true
 		return true
 	}
 
 	if r.curChunk != nil && r.rowIdx+1 < r.curChunk.LogicalLen() {
 		r.rowIdx++
-		if err := r.curChunk.GetRow(r.rowIdx, r.rowBuf); err != nil {
-			r.err = NormalizeError(err)
+		phys := r.curChunk.RowIndex(r.rowIdx)
+		if phys < 0 || phys >= r.curChunk.Len {
+			r.err = NormalizeError(exec.ErrRowOutOfBounds)
 			r.hasRow = false
 			_ = r.Close()
 			return false
 		}
+		r.rowBufValid = false
 		r.hasRow = true
 		return true
 	}
@@ -361,12 +450,25 @@ func (r *Rows) Next() bool {
 		}
 		r.curChunk = ch
 		r.rowIdx = 0
-		if err := r.curChunk.GetRow(0, r.rowBuf); err != nil {
-			r.err = NormalizeError(err)
+		if len(ch.Cols) != len(r.rowBuf) {
+			r.err = NormalizeError(fmt.Errorf(
+				"%w: got %d destination slots, want %d columns",
+				record.ErrSchemaMismatch,
+				len(r.rowBuf),
+				len(ch.Cols),
+			))
 			r.hasRow = false
 			_ = r.Close()
 			return false
 		}
+		phys := r.curChunk.RowIndex(0)
+		if phys < 0 || phys >= r.curChunk.Len {
+			r.err = NormalizeError(exec.ErrRowOutOfBounds)
+			r.hasRow = false
+			_ = r.Close()
+			return false
+		}
+		r.rowBufValid = false
 		r.hasRow = true
 		return true
 	}
@@ -376,6 +478,9 @@ func (r *Rows) Next() bool {
 func (r *Rows) Row() ([]record.Value, error) {
 	if r == nil || !r.hasRow {
 		return nil, fmt.Errorf("%w: no current row", ErrInvalidArgument)
+	}
+	if err := r.ensureRowBuf(); err != nil {
+		return nil, err
 	}
 	out := make([]record.Value, len(r.rowBuf))
 	for i := range r.rowBuf {
@@ -389,6 +494,9 @@ func (r *Rows) Row() ([]record.Value, error) {
 func (r *Rows) RawRow() ([]record.Value, error) {
 	if r == nil || !r.hasRow {
 		return nil, fmt.Errorf("%w: no current row", ErrInvalidArgument)
+	}
+	if err := r.ensureRowBuf(); err != nil {
+		return nil, err
 	}
 	return r.rowBuf, nil
 }
@@ -405,6 +513,9 @@ func (r *Rows) Scan(dest ...any) error {
 			len(r.rowBuf),
 			len(dest),
 		)
+	}
+	if err := r.ensureRowBuf(); err != nil {
+		return err
 	}
 	for i, d := range dest {
 		if err := scanRecordValue(r.rowBuf[i], d); err != nil {
@@ -593,6 +704,7 @@ func (r *Rows) Close() error {
 	}
 	r.closed = true
 	r.hasRow = false
+	r.rowBufValid = false
 	r.curChunk = nil
 	r.matRows = nil
 
