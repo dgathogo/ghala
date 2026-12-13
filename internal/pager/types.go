@@ -111,4 +111,8 @@ type PageReadWriter interface {
 	RollbackTo(ctx context.Context, name string) error
 	ReleaseSavepoint(name string) error
 	OnCommit(fn func())
+	BeforeCommit(fn func(context.Context) error)
+	FlushBeforeCommit(ctx context.Context) error
+	OnSavepointRollback(fn func())
+	IsActive() bool
 }

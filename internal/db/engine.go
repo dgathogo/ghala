@@ -88,6 +88,7 @@ type activeBatch struct {
 	baseEpoch   uint64
 	startTime   time.Time
 	commitFired bool
+	lastSP      string
 }
 
 // Engine coordinates storage, catalog snapshots, plan caching, query/statement
@@ -485,22 +486,32 @@ func (e *Engine) Backup(ctx context.Context, dstPath string) error {
 	return nil
 }
 
+func sequenceWatermarkReader(
+	r pager.PageReader,
+	wcat *catalog.WriteCatalog,
+) func(context.Context, string) (int64, bool, error) {
+	return func(ctx context.Context, tableName string) (int64, bool, error) {
+		if wcat != nil {
+			if v, ok := wcat.StagedSequenceVal(tableName); ok {
+				return v, true, nil
+			}
+		}
+		return catalog.ReadSequenceWatermark(ctx, r, tableName)
+	}
+}
+
 func (e *Engine) newExecContext(
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
+	wcat *catalog.WriteCatalog,
 	params exec.Params,
 ) *exec.ExecContext {
 	return &exec.ExecContext{
-		PageReader: txReader,
-		Catalog:    cat,
-		Mem:        exec.NewMemoryAccount(e.workMemBytes, nil),
-		Params:     params,
-		VirtualTables: informationschema.NewProvider(
-			e.telemetry,
-			func(ctx context.Context, tableName string) (int64, bool, error) {
-				return catalog.ReadSequenceWatermark(ctx, txReader, tableName)
-			},
-		),
+		PageReader:    txReader,
+		Catalog:       cat,
+		Mem:           exec.NewMemoryAccount(e.workMemBytes, nil),
+		Params:        params,
+		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat)),
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
 	}
@@ -512,16 +523,11 @@ func (e *Engine) newStmtContext(
 	params exec.Params,
 ) *stmt.StmtContext {
 	return &stmt.StmtContext{
-		RW:     rw,
-		WCat:   wcat,
-		Mem:    exec.NewMemoryAccount(e.workMemBytes, nil),
-		Params: params,
-		VirtualTables: informationschema.NewProvider(
-			e.telemetry,
-			func(ctx context.Context, tableName string) (int64, bool, error) {
-				return catalog.ReadSequenceWatermark(ctx, rw, tableName)
-			},
-		),
+		RW:            rw,
+		WCat:          wcat,
+		Mem:           exec.NewMemoryAccount(e.workMemBytes, nil),
+		Params:        params,
+		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat)),
 		FS:            e.extFS,
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,

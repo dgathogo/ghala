@@ -16,6 +16,18 @@ import (
 	"ghala.dev/internal/record"
 )
 
+type stagedSeq struct {
+	val    int64
+	seqKey int64
+	dirty  bool
+}
+
+type flushedSeq struct {
+	lowerName string
+	val       int64
+	seqKey    int64
+}
+
 type writeSavepoint struct {
 	name           string
 	staged         *Catalog
@@ -23,6 +35,9 @@ type writeSavepoint struct {
 	schemaEpoch    uint64
 	schemaChanged  bool
 	onCommitHooked bool
+	maxSysKey      int64
+	seqHooked      bool
+	seqs           map[string]stagedSeq
 }
 
 // WriteCatalog stages uncommitted DDL and sequence mutations inside a single WriteTx.
@@ -35,6 +50,10 @@ type WriteCatalog struct {
 	schemaEpoch    uint64
 	schemaChanged  bool
 	onCommitHooked bool
+	maxSysKey      int64
+	seqHooked      bool
+	seqs           map[string]stagedSeq
+	flushSeqFn     func(context.Context) error
 	spSeq          uint64
 	savepoints     []writeSavepoint
 }
@@ -53,6 +72,9 @@ func (m *Manager) BeginWrite(ctx context.Context, rw pager.PageReadWriter) (*Wri
 	}
 	if m == nil || rw == nil {
 		return nil, ErrInvalidArgument
+	}
+	if err := rw.FlushBeforeCommit(ctx); err != nil {
+		return nil, err
 	}
 	sb := rw.Superblock()
 	var staged *Catalog
@@ -81,6 +103,7 @@ func (m *Manager) BeginWrite(ctx context.Context, rw pager.PageReadWriter) (*Wri
 		baseEpoch:   sb.SchemaEpoch,
 		schemaRoot:  sb.SchemaRootPageID,
 		schemaEpoch: sb.SchemaEpoch,
+		maxSysKey:   staged.maxSysKey,
 	}, nil
 }
 
@@ -161,25 +184,34 @@ func (w *WriteCatalog) withTxSavepoint(ctx context.Context, fn func() error) err
 	prevEpoch := w.schemaEpoch
 	prevChanged := w.schemaChanged
 	prevHooked := w.onCommitHooked
+	prevMaxSysKey := w.maxSysKey
+	prevSeqHooked := w.seqHooked
+	var prevSeqs map[string]stagedSeq
+	if len(w.seqs) > 0 {
+		prevSeqs = maps.Clone(w.seqs)
+	}
 
-	if err := fn(); err != nil {
-		_ = w.rw.RollbackTo(context.WithoutCancel(ctx), sp)
-		_ = w.rw.ReleaseSavepoint(sp)
+	restore := func() {
 		w.staged = prevStaged
 		w.schemaRoot = prevRoot
 		w.schemaEpoch = prevEpoch
 		w.schemaChanged = prevChanged
 		w.onCommitHooked = prevHooked
+		w.maxSysKey = prevMaxSysKey
+		w.seqHooked = prevSeqHooked
+		w.seqs = prevSeqs
+	}
+
+	if err := fn(); err != nil {
+		_ = w.rw.RollbackTo(context.WithoutCancel(ctx), sp)
+		_ = w.rw.ReleaseSavepoint(sp)
+		restore()
 		return err
 	}
 	if err := w.rw.ReleaseSavepoint(sp); err != nil {
 		_ = w.rw.RollbackTo(context.WithoutCancel(ctx), sp)
 		_ = w.rw.ReleaseSavepoint(sp)
-		w.staged = prevStaged
-		w.schemaRoot = prevRoot
-		w.schemaEpoch = prevEpoch
-		w.schemaChanged = prevChanged
-		w.onCommitHooked = prevHooked
+		restore()
 		return err
 	}
 	return nil
@@ -194,6 +226,8 @@ func (w *WriteCatalog) commitDDL(ctx context.Context, built *Catalog) (*Catalog,
 	w.schemaRoot = committed.SchemaRootPageID()
 	w.schemaEpoch = committed.Epoch()
 	w.schemaChanged = true
+	w.maxSysKey = committed.maxSysKey
+	w.seqs = nil
 	if !w.onCommitHooked {
 		w.rw.OnCommit(w.PublishCommitted)
 		w.onCommitHooked = true
@@ -214,6 +248,10 @@ func (w *WriteCatalog) Savepoint(name string) error {
 	if w == nil || w.staged == nil {
 		return ErrInvalidArgument
 	}
+	var seqsCopy map[string]stagedSeq
+	if len(w.seqs) > 0 {
+		seqsCopy = maps.Clone(w.seqs)
+	}
 	w.savepoints = append(w.savepoints, writeSavepoint{
 		name:           name,
 		staged:         w.staged,
@@ -221,6 +259,9 @@ func (w *WriteCatalog) Savepoint(name string) error {
 		schemaEpoch:    w.schemaEpoch,
 		schemaChanged:  w.schemaChanged,
 		onCommitHooked: w.onCommitHooked,
+		maxSysKey:      w.maxSysKey,
+		seqHooked:      w.seqHooked,
+		seqs:           seqsCopy,
 	})
 	return nil
 }
@@ -238,6 +279,13 @@ func (w *WriteCatalog) RollbackTo(name string) error {
 			w.schemaEpoch = sp.schemaEpoch
 			w.schemaChanged = sp.schemaChanged
 			w.onCommitHooked = sp.onCommitHooked
+			w.maxSysKey = sp.maxSysKey
+			w.seqHooked = sp.seqHooked
+			if len(sp.seqs) > 0 {
+				w.seqs = maps.Clone(sp.seqs)
+			} else {
+				w.seqs = nil
+			}
 			return nil
 		}
 	}
@@ -282,7 +330,7 @@ func (w *WriteCatalog) CreateEnum(ctx context.Context, stmt *prql.CreateEnumStmt
 		}
 	}
 
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	if err := b.AddEnum(EnumDef{
 		ID:      maxID + 1,
 		Name:    stmt.Name,
@@ -325,7 +373,7 @@ func (w *WriteCatalog) DropEnum(ctx context.Context, name string, ifExists bool)
 	}
 
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{
 		skipEnum: e.Name,
 		mapTable: func(ct *TableDef) error {
 			for i := range ct.Columns {
@@ -443,7 +491,7 @@ func (w *WriteCatalog) CreateType(ctx context.Context, stmt *prql.CreateTypeStmt
 		}
 	}
 
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	if err := b.AddType(CompositeDef{
 		Name:   stmt.Name,
 		Fields: fields,
@@ -508,7 +556,7 @@ func (w *WriteCatalog) DropType(ctx context.Context, name string, ifExists bool)
 	}
 
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{skipType: typ.Name}); err != nil {
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{skipType: typ.Name}); err != nil {
 		return err
 	}
 	built, err := b.Build()
@@ -569,7 +617,7 @@ func (w *WriteCatalog) CreateTable(ctx context.Context, stmt *prql.CreateTableSt
 			return err
 		}
 
-		b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+		b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 		if err := b.AddTable(tblDef); err != nil {
 			return err
 		}
@@ -753,7 +801,7 @@ func (w *WriteCatalog) prepareColumnDef(
 }
 
 func (w *WriteCatalog) dryRunCreateTable(tblDef TableDef) error {
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	if err := b.AddTable(tblDef); err != nil {
 		return err
 	}
@@ -839,7 +887,7 @@ func (w *WriteCatalog) AddColumn(
 	if table == "" || colStmt == nil {
 		return nil, ErrInvalidArgument
 	}
-	tbl, ok := w.staged.Table(table)
+	tbl, ok := w.stagedWithSeqs().Table(table)
 	if !ok {
 		return nil, fmt.Errorf("%w: table %q", ErrNotFound, table)
 	}
@@ -927,7 +975,7 @@ func (w *WriteCatalog) usedIndexNames() map[string]struct{} {
 }
 
 func (w *WriteCatalog) dryRunReplaceTable(updated *TableDef, addUnique bool, placeholderRoot page.ID) error {
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	replaceBuilderTable(b, updated.Name, updated)
 	if addUnique {
 		col := updated.Columns[len(updated.Columns)-1]
@@ -951,7 +999,7 @@ func (w *WriteCatalog) rebuildWithReplacedTable(
 	oldTableName string,
 	updated *TableDef,
 ) (*Catalog, error) {
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	replaceBuilderTable(b, oldTableName, updated)
 	built, err := b.Build()
 	if err != nil {
@@ -1000,7 +1048,7 @@ func (w *WriteCatalog) DropColumn(
 	if table == "" || colName == "" {
 		return ColumnDef{}, nil, ErrInvalidArgument
 	}
-	tbl, ok := w.staged.Table(table)
+	tbl, ok := w.stagedWithSeqs().Table(table)
 	if !ok {
 		return ColumnDef{}, nil, fmt.Errorf("%w: table %q", ErrNotFound, table)
 	}
@@ -1044,7 +1092,7 @@ func (w *WriteCatalog) DropColumn(
 	}
 	updated.Indexes = keptIndexes
 
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	replaceBuilderTable(b, tbl.Name, updated)
 	built, err := b.Build()
 	if err != nil {
@@ -1159,7 +1207,7 @@ func (w *WriteCatalog) RenameTable(ctx context.Context, oldName, newName string)
 	}
 
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{
 		mapTable: func(ct *TableDef) error {
 			if strings.EqualFold(ct.Name, oldTbl.Name) {
 				if err := rewriteTableForTableRename(ct, oldTbl.Name, newName); err != nil {
@@ -1218,7 +1266,7 @@ func (w *WriteCatalog) RenameColumn(ctx context.Context, table, oldCol, newCol s
 	}
 
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{
 		mapTable: func(ct *TableDef) error {
 			if strings.EqualFold(ct.Name, tbl.Name) {
 				if err := rewriteTableForColumnRename(ct, col.Name, newCol); err != nil {
@@ -1254,7 +1302,7 @@ func (w *WriteCatalog) RenameColumn(ctx context.Context, table, oldCol, newCol s
 
 func (w *WriteCatalog) classifyRenameColumnBuildError(tableName, oldCol, newCol string, buildErr error) error {
 	bNoViews := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(bNoViews, w.staged, catalogCopyOpts{
+	if err := copyCatalogToBuilder(bNoViews, w.stagedWithSeqs(), catalogCopyOpts{
 		skipAllViews: true,
 		mapTable: func(ct *TableDef) error {
 			if strings.EqualFold(ct.Name, tableName) {
@@ -1455,7 +1503,7 @@ func (w *WriteCatalog) DropTable(ctx context.Context, name string, ifExists bool
 
 	dropped := tbl.clone()
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{skipTable: tbl.Name}); err != nil {
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{skipTable: tbl.Name}); err != nil {
 		return nil, err
 	}
 	built, err := b.Build()
@@ -1531,7 +1579,7 @@ func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *prql.CreateIndexSt
 		Keys:       keys,
 		Include:    include,
 	}
-	bDry := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	bDry := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	if err := bDry.AddIndex(probeIdx); err != nil {
 		return nil, err
 	}
@@ -1547,7 +1595,7 @@ func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *prql.CreateIndexSt
 		}
 		probeIdx.RootPageID = btIdx.Root
 
-		b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+		b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 		if err := b.AddIndex(probeIdx); err != nil {
 			return err
 		}
@@ -1703,7 +1751,7 @@ func (w *WriteCatalog) CreateTextIndex(
 		tokenizer = "words"
 	}
 
-	b := BuilderFromCatalog(w.staged, w.nextDDLEpoch())
+	b := BuilderFromCatalog(w.stagedWithSeqs(), w.nextDDLEpoch())
 	if err := b.AddTextIndex(TextIndexDef{
 		Name:       stmt.Name,
 		TableName:  tbl.Name,
@@ -1750,7 +1798,7 @@ func (w *WriteCatalog) DropIndex(
 		}
 		dropped := idx.clone()
 		b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-		if err := copyCatalogToBuilderWithoutIndex(b, w.staged, owner.Name, idx.Name, false); err != nil {
+		if err := copyCatalogToBuilderWithoutIndex(b, w.stagedWithSeqs(), owner.Name, idx.Name, false); err != nil {
 			return nil, nil, err
 		}
 		built, err := b.Build()
@@ -1768,7 +1816,7 @@ func (w *WriteCatalog) DropIndex(
 	if tidx, owner, ok := w.staged.TextIndex(name); ok {
 		dropped := tidx.clone()
 		b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-		if err := copyCatalogToBuilderWithoutIndex(b, w.staged, owner.Name, tidx.Name, true); err != nil {
+		if err := copyCatalogToBuilderWithoutIndex(b, w.stagedWithSeqs(), owner.Name, tidx.Name, true); err != nil {
 			return nil, nil, err
 		}
 		built, err := b.Build()
@@ -1935,7 +1983,7 @@ func (w *WriteCatalog) CreateView(ctx context.Context, stmt *prql.CreateViewStmt
 		Name:           cv.Name,
 		CanonicalQuery: cv.CanonicalQuery,
 	}
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{
 		replaceView: &newView,
 	}); err != nil {
 		return nil, err
@@ -1980,7 +2028,7 @@ func (w *WriteCatalog) DropView(ctx context.Context, name string, ifExists bool)
 	}
 
 	b := NewBuilder(w.nextDDLEpoch(), w.staged.SchemaRootPageID())
-	if err := copyCatalogToBuilder(b, w.staged, catalogCopyOpts{skipView: v.Name}); err != nil {
+	if err := copyCatalogToBuilder(b, w.stagedWithSeqs(), catalogCopyOpts{skipView: v.Name}); err != nil {
 		return err
 	}
 	built, err := b.Build()
@@ -1993,7 +2041,83 @@ func (w *WriteCatalog) DropView(ctx context.Context, name string, ifExists bool)
 	})
 }
 
-// NextSequenceVal advances and persists table's sequence watermark without bumping SchemaEpoch.
+// SequenceVal returns table's effective uncommitted sequence watermark, folding staged updates.
+func (w *WriteCatalog) SequenceVal(table string) (int64, bool) {
+	if w == nil || w.staged == nil || table == "" {
+		return 0, false
+	}
+	tbl, ok := w.staged.Table(table)
+	if !ok {
+		return 0, false
+	}
+	if len(w.seqs) > 0 {
+		if entry, has := w.seqs[strings.ToLower(tbl.Name)]; has {
+			return entry.val, true
+		}
+	}
+	return tbl.SequenceVal, true
+}
+
+// StagedSequenceVal returns table's staged sequence watermark when modified in this transaction.
+func (w *WriteCatalog) StagedSequenceVal(table string) (int64, bool) {
+	if w == nil || w.staged == nil || len(w.seqs) == 0 || table == "" {
+		return 0, false
+	}
+	tbl, ok := w.staged.Table(table)
+	if !ok {
+		return 0, false
+	}
+	entry, has := w.seqs[strings.ToLower(tbl.Name)]
+	if !has {
+		return 0, false
+	}
+	return entry.val, true
+}
+
+// HasDirtySequences reports whether any table has an unflushed staged sequence watermark.
+func (w *WriteCatalog) HasDirtySequences() bool {
+	if w == nil || len(w.seqs) == 0 {
+		return false
+	}
+	for _, entry := range w.seqs {
+		if entry.dirty {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterBeforeCommit ensures the catalog sequence flush callback is registered on rw.
+func (w *WriteCatalog) RegisterBeforeCommit() {
+	if w == nil || w.rw == nil || w.seqHooked {
+		return
+	}
+	if w.flushSeqFn == nil {
+		w.flushSeqFn = w.FlushSequences
+	}
+	w.rw.BeforeCommit(w.flushSeqFn)
+	w.seqHooked = true
+}
+
+func (w *WriteCatalog) stageSequenceVal(lowerName string, newVal, prevSeqKey int64) error {
+	if w.schemaRoot == page.SuperblockPageID {
+		return ErrCorruptCatalog
+	}
+	if w.seqs == nil {
+		w.seqs = make(map[string]stagedSeq, 4)
+	}
+	w.seqs[lowerName] = stagedSeq{
+		val:    newVal,
+		seqKey: prevSeqKey,
+		dirty:  true,
+	}
+	if !w.seqHooked {
+		w.RegisterBeforeCommit()
+	}
+	return nil
+}
+
+// NextSequenceVal advances and stages table's sequence watermark without bumping SchemaEpoch.
 func (w *WriteCatalog) NextSequenceVal(ctx context.Context, table string) (int64, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return 0, err
@@ -2005,11 +2129,18 @@ func (w *WriteCatalog) NextSequenceVal(ctx context.Context, table string) (int64
 	if !ok {
 		return 0, fmt.Errorf("%w: table %q", ErrNotFound, table)
 	}
-	if tbl.SequenceVal == math.MaxInt64 {
+	lowerName := strings.ToLower(tbl.Name)
+	curVal := tbl.SequenceVal
+	var prevSeqKey int64
+	if entry, has := w.seqs[lowerName]; has {
+		curVal = entry.val
+		prevSeqKey = entry.seqKey
+	}
+	if curVal == math.MaxInt64 {
 		return 0, fmt.Errorf("%w: table %q sequence exhausted", ErrSequenceOverflow, tbl.Name)
 	}
-	nextVal := tbl.SequenceVal + 1
-	if err := w.persistSequenceState(ctx, tbl, nextVal); err != nil {
+	nextVal := curVal + 1
+	if err := w.stageSequenceVal(lowerName, nextVal, prevSeqKey); err != nil {
 		return 0, err
 	}
 	return nextVal, nil
@@ -2027,42 +2158,114 @@ func (w *WriteCatalog) ObserveExplicitVal(ctx context.Context, table string, val
 	if !ok {
 		return fmt.Errorf("%w: table %q", ErrNotFound, table)
 	}
-	if val <= tbl.SequenceVal {
+	lowerName := strings.ToLower(tbl.Name)
+	curVal := tbl.SequenceVal
+	var prevSeqKey int64
+	if entry, has := w.seqs[lowerName]; has {
+		curVal = entry.val
+		prevSeqKey = entry.seqKey
+	}
+	if val <= curVal {
 		return nil
 	}
-	return w.persistSequenceState(ctx, tbl, val)
+	return w.stageSequenceVal(lowerName, val, prevSeqKey)
 }
 
-func (w *WriteCatalog) persistSequenceState(ctx context.Context, tbl *TableDef, newVal int64) error {
+// FlushSequences writes any dirty staged sequence watermarks into sys_schema.
+func (w *WriteCatalog) FlushSequences(ctx context.Context) error {
+	if w == nil || len(w.seqs) == 0 {
+		return nil
+	}
+	var dirtyKeys []string
+	for k, entry := range w.seqs {
+		if entry.dirty {
+			dirtyKeys = append(dirtyKeys, k)
+		}
+	}
+	if len(dirtyKeys) == 0 {
+		return nil
+	}
+	if err := w.checkActive(ctx); err != nil {
+		return err
+	}
 	if w.schemaRoot == page.SuperblockPageID {
 		return ErrCorruptCatalog
 	}
-	lowerName := strings.ToLower(tbl.Name)
-	seqKey, hasKey := w.staged.sysKeys[sysObjKey{kind: KindSequence, name: lowerName}]
-	nextMaxKey := w.staged.maxSysKey
-	if !hasKey {
-		nextMaxKey++
-		seqKey = nextMaxKey
-	}
-	payload := encodeSysRow(sysRow{
-		kind: KindSequence,
-		seq: sysSequenceRow{
-			tableName:   tbl.Name,
-			sequenceCol: tbl.SequenceCol,
-			sequenceVal: newVal,
-		},
-	})
-	if err := (btree.Table{Root: w.schemaRoot}).Put(ctx, w.rw, seqKey, payload); err != nil {
-		return err
-	}
+	slices.Sort(dirtyKeys)
 
-	next := w.staged.withSequenceUpdate(tbl.Name, newVal, seqKey, nextMaxKey)
-	w.staged = next
+	var flushed []flushedSeq
+	if w.schemaChanged {
+		flushed = make([]flushedSeq, 0, len(dirtyKeys))
+		defer func() {
+			if len(flushed) > 0 {
+				w.staged = w.staged.withSequenceUpdates(flushed, w.maxSysKey)
+			}
+		}()
+	}
+	bt := btree.Table{Root: w.schemaRoot}
+	for _, lowerName := range dirtyKeys {
+		tbl, ok := w.staged.Table(lowerName)
+		if !ok {
+			delete(w.seqs, lowerName)
+			continue
+		}
+		entry := w.seqs[lowerName]
+		seqKey := entry.seqKey
+		if seqKey == 0 {
+			if k, hasKey := w.staged.sysKeys[sysObjKey{kind: KindSequence, name: lowerName}]; hasKey {
+				seqKey = k
+			} else {
+				w.maxSysKey++
+				seqKey = w.maxSysKey
+			}
+		}
+		payload := encodeSysRow(sysRow{
+			kind: KindSequence,
+			seq: sysSequenceRow{
+				tableName:   tbl.Name,
+				sequenceCol: tbl.SequenceCol,
+				sequenceVal: entry.val,
+			},
+		})
+		if err := bt.Put(ctx, w.rw, seqKey, payload); err != nil {
+			return err
+		}
+		entry.seqKey = seqKey
+		entry.dirty = false
+		w.seqs[lowerName] = entry
+		if w.schemaChanged {
+			flushed = append(flushed, flushedSeq{
+				lowerName: lowerName,
+				val:       entry.val,
+				seqKey:    seqKey,
+			})
+		}
+	}
 	return nil
 }
 
-func (c *Catalog) withSequenceUpdate(tableName string, newVal, seqKey, maxSysKey int64) *Catalog {
-	key := strings.ToLower(tableName)
+func (w *WriteCatalog) stagedWithSeqs() *Catalog {
+	if w == nil || w.staged == nil || len(w.seqs) == 0 {
+		return w.staged
+	}
+	updates := make([]flushedSeq, 0, len(w.seqs))
+	for lowerName, entry := range w.seqs {
+		if _, ok := w.staged.tables[lowerName]; !ok {
+			continue
+		}
+		updates = append(updates, flushedSeq{
+			lowerName: lowerName,
+			val:       entry.val,
+			seqKey:    entry.seqKey,
+		})
+	}
+	if len(updates) == 0 {
+		return w.staged
+	}
+	return w.staged.withSequenceUpdates(updates, w.maxSysKey)
+}
+
+func (c *Catalog) withSequenceUpdates(updates []flushedSeq, maxSysKey int64) *Catalog {
 	out := &Catalog{
 		epoch:            c.epoch,
 		schemaRootPageID: c.schemaRootPageID,
@@ -2076,8 +2279,8 @@ func (c *Catalog) withSequenceUpdate(tableName string, newVal, seqKey, maxSysKey
 		enumOrder:        c.enumOrder,
 		indexes:          make(map[string]indexLookup, len(c.indexes)),
 		textIndexes:      make(map[string]textIndexLookup, len(c.textIndexes)),
-		sysKeys:          make(map[sysObjKey]int64, len(c.sysKeys)+1),
-		maxSysKey:        maxSysKey,
+		sysKeys:          make(map[sysObjKey]int64, len(c.sysKeys)+len(updates)),
+		maxSysKey:        max(c.maxSysKey, maxSysKey),
 	}
 	maps.Copy(out.tables, c.tables)
 	maps.Copy(out.indexes, c.indexes)
@@ -2088,21 +2291,29 @@ func (c *Catalog) withSequenceUpdate(tableName string, newVal, seqKey, maxSysKey
 		out.prqlCols = maps.Clone(c.prqlCols)
 	}
 	c.prqlColsMu.RUnlock()
-	out.sysKeys[sysObjKey{kind: KindSequence, name: key}] = seqKey
 
-	updatedTbl := c.tables[key].clone()
-	updatedTbl.SequenceVal = newVal
-	out.tables[key] = updatedTbl
-	for i := range updatedTbl.Indexes {
-		out.indexes[strings.ToLower(updatedTbl.Indexes[i].Name)] = indexLookup{
-			idx: &updatedTbl.Indexes[i],
-			tbl: updatedTbl,
+	for _, u := range updates {
+		tbl := c.tables[u.lowerName]
+		if tbl == nil {
+			continue
 		}
-	}
-	for i := range updatedTbl.TextIndexes {
-		out.textIndexes[strings.ToLower(updatedTbl.TextIndexes[i].Name)] = textIndexLookup{
-			idx: &updatedTbl.TextIndexes[i],
-			tbl: updatedTbl,
+		if u.seqKey != 0 {
+			out.sysKeys[sysObjKey{kind: KindSequence, name: u.lowerName}] = u.seqKey
+		}
+		updatedTbl := tbl.clone()
+		updatedTbl.SequenceVal = u.val
+		out.tables[u.lowerName] = updatedTbl
+		for i := range updatedTbl.Indexes {
+			out.indexes[strings.ToLower(updatedTbl.Indexes[i].Name)] = indexLookup{
+				idx: &updatedTbl.Indexes[i],
+				tbl: updatedTbl,
+			}
+		}
+		for i := range updatedTbl.TextIndexes {
+			out.textIndexes[strings.ToLower(updatedTbl.TextIndexes[i].Name)] = textIndexLookup{
+				idx: &updatedTbl.TextIndexes[i],
+				tbl: updatedTbl,
+			}
 		}
 	}
 	return out

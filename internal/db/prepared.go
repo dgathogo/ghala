@@ -320,7 +320,7 @@ func (ps *PreparedStmt) execAutocommit(
 				return nil, res, xerr
 			}
 		}
-		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, rtx.Close, false)
+		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, nil, rtx.Close, false)
 		return rows, ExecResult{}, err
 	}
 
@@ -435,7 +435,7 @@ func (ps *PreparedStmt) execReadTx(
 		_, xerr := rtx.Exec(ctx, ps.query, args...)
 		return nil, xerr
 	}
-	rows, err := rtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, rtx.tx, rtx.cat, nil, false)
+	rows, err := rtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, rtx.tx, rtx.cat, nil, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +508,9 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, res, xerr
 	}
 	if cp != nil {
-		rows, err := wtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, wtx.tx, wtx.wcat.Current(), nil, true)
+		rows, err := wtx.engine.executeCompiledPipeline(
+			ctx, cp, spec, pa, wtx.tx, wtx.wcat.Current(), wtx.wcat, nil, true,
+		)
 		if err != nil {
 			return nil, ExecResult{}, err
 		}

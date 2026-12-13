@@ -330,7 +330,7 @@ func (s *Session) stepInReadTx(
 		isLast := idx == len(parsed)-1
 		r, err := s.engine.executePipelineStmt(
 			ctx, query, st.Pipeline, filterNamedArgs(spec, pa, multiStmt),
-			s.rtx.tx, s.rtx.cat, nil, !isLast, false,
+			s.rtx.tx, s.rtx.cat, nil, nil, !isLast, false,
 		)
 		if err != nil {
 			return idx, nil, err

@@ -167,10 +167,31 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		if berr != nil {
 			return berr
 		}
+		if batch.lastSP != "" {
+			_ = batch.wcat.ReleaseSavepoint(batch.lastSP)
+			batch.lastSP = ""
+		}
 		spName := "__ghala_batch_" + strconv.FormatUint(batchSavepointSeq.Add(1), 10)
 		if err := batch.wcat.Savepoint(spName); err != nil {
 			return err
 		}
+		batch.lastSP = spName
+
+		settled := false
+		rw.OnSavepointRollback(func() {
+			if settled {
+				return
+			}
+			settled = true
+			if batch.lastSP == spName {
+				batch.lastSP = ""
+			}
+			clean := batch.wcat.RollbackTo(spName)
+			rel := batch.wcat.ReleaseSavepoint(spName)
+			if clean != nil || rel != nil {
+				e.invalidateBatch(batch)
+			}
+		})
 
 		wtx := &WriteTx{
 			engine:    e,
@@ -184,16 +205,16 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		wtx.closeManaged()
 
 		if cbErr != nil {
+			settled = true
+			if batch.lastSP == spName {
+				batch.lastSP = ""
+			}
 			clean := batch.wcat.RollbackTo(spName)
 			rel := batch.wcat.ReleaseSavepoint(spName)
 			if clean != nil || rel != nil {
 				e.invalidateBatch(batch)
 			}
 			return cbErr
-		}
-		if err := batch.wcat.ReleaseSavepoint(spName); err != nil {
-			e.invalidateBatch(batch)
-			return err
 		}
 		rw.OnCommit(func() {
 			if batch.commitFired {
@@ -383,7 +404,7 @@ func (e *Engine) tryExecuteCached(
 				return nil, ExecResult{}, false, nil
 			}
 		}
-		rows, err := e.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, rtx.Close, false)
+		rows, err := e.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, nil, rtx.Close, false)
 		if err != nil {
 			return nil, ExecResult{}, true, err
 		}
@@ -506,7 +527,7 @@ func (e *Engine) runStatelessScript(
 				}
 				allowCache := !hasLets && !s.Pipeline.Explain
 				rows, err := e.executePipelineStmt(
-					ctx, query, s.Pipeline, pa, rtx, cat, rtx.Close, false, allowCache,
+					ctx, query, s.Pipeline, pa, rtx, cat, nil, rtx.Close, false, allowCache,
 				)
 				if err != nil {
 					return nil, ExecResult{}, err
@@ -852,7 +873,7 @@ func (e *Engine) tryRunReadOnlyScript(
 			allowCache := len(stmts) == 1 && !hasLets && !s.Pipeline.Explain
 			r, rerr := e.executePipelineStmt(
 				ctx, query, s.Pipeline, filterNamedArgs(spec, pa, allowUnusedNamed),
-				rtx, cat, onClose, false, allowCache,
+				rtx, cat, nil, onClose, false, allowCache,
 			)
 			if rerr != nil {
 				if outRows != nil {
@@ -931,6 +952,7 @@ func (e *Engine) executePipelineStmt(
 	pa parsedArgs,
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
+	wcat *catalog.WriteCatalog,
 	onClose func() error,
 	materialize bool,
 	allowCache bool,
@@ -960,7 +982,7 @@ func (e *Engine) executePipelineStmt(
 			e.planCache.put(cat.Epoch(), query, cp, spec)
 		}
 	}
-	return e.executeCompiledPipeline(ctx, cp, spec, pa, txReader, cat, onClose, materialize)
+	return e.executeCompiledPipeline(ctx, cp, spec, pa, txReader, cat, wcat, onClose, materialize)
 }
 
 func (e *Engine) executeCompiledPipeline(
@@ -970,6 +992,7 @@ func (e *Engine) executeCompiledPipeline(
 	pa parsedArgs,
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
+	wcat *catalog.WriteCatalog,
 	onClose func() error,
 	materialize bool,
 ) (*Rows, error) {
@@ -980,7 +1003,7 @@ func (e *Engine) executeCompiledPipeline(
 		}
 		return nil, err
 	}
-	ectx := e.newExecContext(txReader, cat, params)
+	ectx := e.newExecContext(txReader, cat, wcat, params)
 	op, err := cp.NewExecution(ectx)
 	if err != nil {
 		if onClose != nil {
@@ -1050,7 +1073,7 @@ func (e *Engine) execLoweredInWriteTx(
 		}
 		rows, err := e.executePipelineStmt(
 			ctx, query, s.Pipeline, filterNamedArgs(spec, stmtPA, allowUnusedNamed),
-			rw, wcat.Current(), nil, materialize || !needRows, false,
+			rw, wcat.Current(), wcat, nil, materialize || !needRows, false,
 		)
 		if err != nil {
 			return nil, ExecResult{}, err
@@ -1301,7 +1324,7 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (*Rows, 
 
 	if tx.engine.planCacheSize > 0 {
 		if cp, spec, ok := tx.engine.planCache.get(tx.cat.Epoch(), query); ok {
-			rows, err := tx.engine.executeCompiledPipeline(ctx, cp, spec, pa, tx.tx, tx.cat, nil, false)
+			rows, err := tx.engine.executeCompiledPipeline(ctx, cp, spec, pa, tx.tx, tx.cat, nil, nil, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1399,7 +1422,7 @@ func (tx *ReadTx) execStatements(
 			allowCache := len(parsed) == 1 && !hasLets && !s.Pipeline.Explain
 			rows, rerr := tx.engine.executePipelineStmt(
 				ctx, query, s.Pipeline, filterNamedArgs(spec, pa, len(parsed) > 1),
-				tx.tx, tx.cat, nil, false, allowCache,
+				tx.tx, tx.cat, nil, nil, false, allowCache,
 			)
 			if rerr != nil {
 				return nil, rerr
@@ -1598,7 +1621,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (*Rows,
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
-					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), nil, true,
+					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
 				)
 				if err != nil {
 					return nil, err
@@ -1661,7 +1684,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (ExecRes
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
-					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), nil, true,
+					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
 				)
 				if err != nil {
 					return ExecResult{}, err
@@ -1830,7 +1853,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 
 	err := pwt.Commit(ctx)
 	if err != nil {
-		if !errors.Is(err, pager.ErrPinnedPages) {
+		if !pwt.IsActive() || !errors.Is(err, pager.ErrPinnedPages) {
 			tx.state = txStateRolledBack
 			if tx.writeHeld {
 				tx.writeHeld = false

@@ -105,8 +105,6 @@ func executeInsertWithPlan(
 				); err != nil {
 					return nil, ExecResult{}, err
 				}
-				// Refresh tbl pointer in case sequence watermark advanced.
-				tbl, _ = st.sctx.WCat.Current().Table(tbl.Name)
 			}
 		}
 	} else {
@@ -141,7 +139,6 @@ func executeInsertWithPlan(
 			); err != nil {
 				return nil, ExecResult{}, err
 			}
-			tbl, _ = st.sctx.WCat.Current().Table(tbl.Name)
 		}
 	}
 

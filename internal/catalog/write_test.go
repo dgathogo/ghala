@@ -1158,8 +1158,8 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if _, ok := w.Current().Table("t2"); ok {
 		t.Fatal("t2 should have been rolled back by sp#1")
 	}
-	if t1, ok := w.Current().Table("t1"); !ok || t1.SequenceVal != 1 {
-		t.Fatalf("t1 after sp#1 rollback = %+v, want SequenceVal=1", t1)
+	if seq, ok := w.SequenceVal("t1"); !ok || seq != 1 {
+		t.Fatalf("t1 after sp#1 rollback SequenceVal = (%d, %v), want (1, true)", seq, ok)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit nested: %v", err)

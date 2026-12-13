@@ -32,16 +32,18 @@ type txFrameRec struct {
 }
 
 type savepointRec struct {
-	name           string
-	internal       bool
-	savedGen       uint64
-	targetLSN      uint64
-	walOffset      int64
-	walRecLen      int
-	meta           page.SuperblockMeta
-	onCommitLen    int
-	freelistOpsLen int
-	beforeImages   map[page.ID]*page.Buffer
+	name            string
+	internal        bool
+	savedGen        uint64
+	targetLSN       uint64
+	walOffset       int64
+	walRecLen       int
+	meta            page.SuperblockMeta
+	onCommitLen     int
+	beforeCommitLen int
+	rollbackFnLen   int
+	freelistOpsLen  int
+	beforeImages    map[page.ID]*page.Buffer
 }
 
 // ReadTx is a non-blocking snapshot read transaction. A single ReadTx instance
@@ -153,6 +155,8 @@ type WriteTx struct {
 	undoFree          []*page.Buffer
 	undoCount         int
 	onCommitFns       []func()
+	beforeCommitFns   []func(context.Context) error
+	rollbackFns       []func()
 	freedPreTx        map[page.ID]struct{}
 	freedCurrent      map[page.ID]struct{}
 	freedNew          map[page.ID]struct{}
@@ -172,6 +176,11 @@ func (tx *WriteTx) checkActive() error {
 		return err
 	}
 	return nil
+}
+
+// IsActive reports whether this write transaction has neither committed nor rolled back.
+func (tx *WriteTx) IsActive() bool {
+	return tx != nil && tx.state == txActive
 }
 
 // TxID returns the monotonic transaction identifier assigned to this WriteTx.
@@ -610,14 +619,16 @@ func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 	savedGen := tx.curGen
 	tx.curGen++
 	tx.savepoints = append(tx.savepoints, savepointRec{
-		name:           name,
-		savedGen:       savedGen,
-		targetLSN:      tx.nextLSN - 1,
-		walOffset:      tx.walWriteOffset,
-		walRecLen:      len(tx.walRecords),
-		meta:           tx.meta,
-		onCommitLen:    len(tx.onCommitFns),
-		freelistOpsLen: len(tx.freelistOps),
+		name:            name,
+		savedGen:        savedGen,
+		targetLSN:       tx.nextLSN - 1,
+		walOffset:       tx.walWriteOffset,
+		walRecLen:       len(tx.walRecords),
+		meta:            tx.meta,
+		onCommitLen:     len(tx.onCommitFns),
+		beforeCommitLen: len(tx.beforeCommitFns),
+		rollbackFnLen:   len(tx.rollbackFns),
+		freelistOpsLen:  len(tx.freelistOps),
 	})
 	return nil
 }
@@ -674,14 +685,16 @@ func (tx *WriteTx) pushInternalSavepoint(ctx context.Context) (int, error) {
 	tx.curGen++
 	spIdx := len(tx.savepoints)
 	tx.savepoints = append(tx.savepoints, savepointRec{
-		internal:       true,
-		savedGen:       savedGen,
-		targetLSN:      tx.nextLSN - 1,
-		walOffset:      tx.walWriteOffset,
-		walRecLen:      len(tx.walRecords),
-		meta:           tx.meta,
-		onCommitLen:    len(tx.onCommitFns),
-		freelistOpsLen: len(tx.freelistOps),
+		internal:        true,
+		savedGen:        savedGen,
+		targetLSN:       tx.nextLSN - 1,
+		walOffset:       tx.walWriteOffset,
+		walRecLen:       len(tx.walRecords),
+		meta:            tx.meta,
+		onCommitLen:     len(tx.onCommitFns),
+		beforeCommitLen: len(tx.beforeCommitFns),
+		rollbackFnLen:   len(tx.rollbackFns),
+		freelistOpsLen:  len(tx.freelistOps),
 	})
 	return spIdx, nil
 }
@@ -711,7 +724,12 @@ func (tx *WriteTx) promoteSavepointsFrom(startIdx int) {
 		}
 		sp.beforeImages = nil
 	}
+	rbStart := tx.savepoints[startIdx].rollbackFnLen
 	tx.savepoints = tx.savepoints[:startIdx]
+	if parent == nil && rbStart < len(tx.rollbackFns) {
+		clear(tx.rollbackFns[rbStart:])
+		tx.rollbackFns = tx.rollbackFns[:rbStart]
+	}
 }
 
 func (tx *WriteTx) popInternalSavepoint(spIdx int) {
@@ -845,6 +863,8 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	tx.meta = sp.meta
 	clear(tx.onCommitFns[sp.onCommitLen:])
 	tx.onCommitFns = tx.onCommitFns[:sp.onCommitLen]
+	clear(tx.beforeCommitFns[sp.beforeCommitLen:])
+	tx.beforeCommitFns = tx.beforeCommitFns[:sp.beforeCommitLen]
 	tx.undoFreelistOpsTo(sp.freelistOpsLen)
 
 	tx.walWriteOffset = sp.walOffset
@@ -895,6 +915,16 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		tx.freeUndoBuf(buf)
 		delete(restored, pid)
 	}
+	rbStart := sp.rollbackFnLen
+	for i := len(tx.rollbackFns) - 1; i >= rbStart; i-- {
+		if fn := tx.rollbackFns[i]; fn != nil {
+			fn()
+		}
+	}
+	if rbStart < len(tx.rollbackFns) {
+		clear(tx.rollbackFns[rbStart:])
+		tx.rollbackFns = tx.rollbackFns[:rbStart]
+	}
 	return nil
 }
 
@@ -920,6 +950,36 @@ func (tx *WriteTx) OnCommit(fn func()) {
 	if tx != nil && tx.state == txActive && fn != nil {
 		tx.onCommitFns = append(tx.onCommitFns, fn)
 	}
+}
+
+// OnSavepointRollback registers fn to run if the current savepoint is rolled back.
+func (tx *WriteTx) OnSavepointRollback(fn func()) {
+	if tx != nil && tx.state == txActive && fn != nil {
+		tx.rollbackFns = append(tx.rollbackFns, fn)
+	}
+}
+
+// BeforeCommit registers fn to run at the start of Commit before WAL framing.
+func (tx *WriteTx) BeforeCommit(fn func(context.Context) error) {
+	if tx != nil && tx.state == txActive && fn != nil {
+		tx.beforeCommitFns = append(tx.beforeCommitFns, fn)
+	}
+}
+
+// FlushBeforeCommit invokes registered BeforeCommit callbacks immediately without clearing them.
+func (tx *WriteTx) FlushBeforeCommit(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if err := tx.checkActive(); err != nil {
+		return err
+	}
+	for _, fn := range tx.beforeCommitFns {
+		if err := fn(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (tx *WriteTx) finishRolledBack() {
@@ -956,6 +1016,10 @@ func (tx *WriteTx) rollbackInternal() error {
 	tx.meta = tx.startMeta
 	clear(tx.onCommitFns)
 	tx.onCommitFns = nil
+	clear(tx.beforeCommitFns)
+	tx.beforeCommitFns = nil
+	clear(tx.rollbackFns)
+	tx.rollbackFns = nil
 	tx.savepoints = nil
 	tx.walRecords = nil
 	clear(tx.txSlots)
@@ -1007,11 +1071,31 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		return err
 	}
 
+	unwindErr := func(err error) error {
+		if rbErr := tx.rollbackInternal(); rbErr != nil {
+			return rbErr
+		}
+		return err
+	}
+
+	for _, fn := range tx.beforeCommitFns {
+		if err := fn(ctx); err != nil {
+			return unwindErr(err)
+		}
+	}
+	if tx.PinnedCount() > 0 {
+		return unwindErr(ErrPinnedPages)
+	}
+
 	// Empty fast-path: zero WAL writes or syncs.
 	if len(tx.walRecords) == 0 && !tx.pager.pool.hasDirtyForTx(tx.id) && tx.meta == tx.startMeta &&
 		len(tx.freedCurrent) == 0 && len(tx.allocatedFromBase) == 0 {
 		callbacks := tx.onCommitFns
 		tx.onCommitFns = nil
+		clear(tx.beforeCommitFns)
+		tx.beforeCommitFns = nil
+		clear(tx.rollbackFns)
+		tx.rollbackFns = nil
 		tx.clearAllUndoState()
 		tx.savepoints = nil
 		tx.pager.stateMu.Lock()
@@ -1024,13 +1108,6 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		<-tx.pager.writeSem
 		tx.pager.maybeWakeAutoCheckpoint()
 		return nil
-	}
-
-	unwindErr := func(err error) error {
-		if rbErr := tx.rollbackInternal(); rbErr != nil {
-			return rbErr
-		}
-		return err
 	}
 
 	// Step 1: flush remaining dirty pages and verify zero torn records.
@@ -1224,6 +1301,10 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 
 	callbacks := tx.onCommitFns
 	tx.onCommitFns = nil
+	clear(tx.beforeCommitFns)
+	tx.beforeCommitFns = nil
+	clear(tx.rollbackFns)
+	tx.rollbackFns = nil
 	tx.clearAllUndoState()
 	tx.savepoints = nil
 	tx.walRecords = nil
