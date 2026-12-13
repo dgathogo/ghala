@@ -571,3 +571,80 @@ func TestDB_DumpRestoreMultiColTOASTAndEscapedControlSizing(t *testing.T) {
 		t.Fatalf("restored ctrl len = %d, want %d", len(gotCtrl), len(ctrl))
 	}
 }
+
+func TestDumpRestore_NegativeZeroNULTextAndTrigram(t *testing.T) {
+	ctx := t.Context()
+	src, err := db.Open(ctx, ":memory:", db.Options{})
+	if err != nil {
+		t.Fatalf("Open src: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	if _, err := src.Exec(ctx, `
+		create table edge_docs {
+			id = int primary_key,
+			val = float,
+			body = text
+		};
+		create text index idx_edge_tri on edge_docs { body } tokenizer:trigram;
+	`); err != nil {
+		t.Fatalf("DDL: %v", err)
+	}
+	negZero := math.Copysign(0, -1)
+	nulText := "alpha\x00beta_substring_gamma"
+	if _, err := src.Exec(ctx, `insert edge_docs [{ id = 1, val = $1, body = $2 }]`, negZero, nulText); err != nil {
+		t.Fatalf("insert edge row: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := src.Dump(ctx, &buf); err != nil {
+		t.Fatalf("Dump: %v", err)
+	}
+
+	dst, err := db.Open(ctx, ":memory:", db.Options{})
+	if err != nil {
+		t.Fatalf("Open dst: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+	if err := dst.Restore(ctx, &buf); err != nil {
+		t.Fatalf("Restore: %v\ndump:\n%s", err, buf.String())
+	}
+
+	r, err := dst.Query(ctx, `from edge_docs | filter id == 1 | select { val, body }`)
+	if err != nil {
+		t.Fatalf("query restored: %v", err)
+	}
+	var gotVal float64
+	var gotBody string
+	if !r.Next() {
+		_ = r.Close()
+		t.Fatal("missing restored row")
+	}
+	if err := r.Scan(&gotVal, &gotBody); err != nil {
+		_ = r.Close()
+		t.Fatalf("Scan: %v", err)
+	}
+	_ = r.Close()
+	if gotVal != 0 || math.Signbit(gotVal) {
+		t.Fatalf("restored val = %v (signbit=%v), want canonical 0.0", gotVal, math.Signbit(gotVal))
+	}
+	if gotBody != nulText {
+		t.Fatalf("restored body = %q, want %q", gotBody, nulText)
+	}
+
+	// Verify restored trigram text index matches substring query via ~.
+	tr, err := dst.Query(ctx, `from edge_docs | filter (body ~ "substring") | select { id }`)
+	if err != nil {
+		t.Fatalf("trigram ~ query: %v", err)
+	}
+	var hitID int64
+	if !tr.Next() {
+		_ = tr.Close()
+		t.Fatal("expected trigram ~ match on restored index")
+	}
+	if err := tr.Scan(&hitID); err != nil || hitID != 1 {
+		_ = tr.Close()
+		t.Fatalf("trigram hit = (%d, %v), want (1, nil)", hitID, err)
+	}
+	_ = tr.Close()
+}

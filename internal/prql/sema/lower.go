@@ -34,6 +34,19 @@ func unknownFunc(name string) error {
 	return fmt.Errorf("%w: %q", ErrUnknownFunction, name)
 }
 
+func unknownTransform(name string) error {
+	switch strings.ToLower(name) {
+	case "where":
+		return fmt.Errorf("%w: %q (PRQL uses 'filter' instead of SQL 'WHERE')", ErrUnknownFunction, name)
+	case "order", "order_by":
+		return fmt.Errorf("%w: %q (PRQL uses 'sort' instead of SQL 'ORDER BY')", ErrUnknownFunction, name)
+	case "limit":
+		return fmt.Errorf("%w: %q (PRQL uses 'take' instead of SQL 'LIMIT')", ErrUnknownFunction, name)
+	default:
+		return unknownFunc(name)
+	}
+}
+
 // LowerStatement lowers a parsed statement into resolved IR against a fresh
 // compilation environment. It is the backend gate: the switch below is the
 // single source of truth for what the engine can execute, and every other

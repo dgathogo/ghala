@@ -157,6 +157,13 @@ type canonicalError struct {
 
 func (e *canonicalError) Error() string {
 	if errors.Is(e.sentinel, ErrLocked) {
+		if errors.Is(e.cause, vfs.ErrLocked) {
+			return fmt.Sprintf(
+				"%s; open with --read-only / WithReadOnly(true) or snapshot via Backup (%v)",
+				e.sentinel.Error(),
+				e.cause,
+			)
+		}
 		return fmt.Sprintf("%s (%v)", e.sentinel.Error(), e.cause)
 	}
 	return fmt.Sprintf("%s: %v", e.sentinel.Error(), e.cause)

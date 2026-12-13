@@ -44,7 +44,7 @@ func (e *Engine) enterWrite(outerCtx, acqCtx context.Context) error {
 				return outerCtx.Err()
 			}
 			e.telemetry.RecordGateBusy()
-			return fmt.Errorf("%w: write busy timeout (%s) exceeded: %w", ErrLocked, e.busyTimeout, acqCtx.Err())
+			return e.wrapWriteLockErr(acqCtx.Err())
 		}
 	}
 }

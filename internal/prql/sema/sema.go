@@ -9,6 +9,7 @@ package sema
 
 import (
 	"fmt"
+	"strings"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
@@ -93,6 +94,13 @@ func resolvePipelineCallsWithCount(
 
 	head, ok := calls[0].(*ast.CallExpr)
 	if !ok || !isFromCall(head) {
+		if ok && strings.EqualFold(head.Func, "select") {
+			return nil, fmt.Errorf(
+				"%w, got %s (start pipelines with 'from <table> | select { ... }')",
+				ErrPipelineSource,
+				describeExpr(calls[0]),
+			)
+		}
 		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
 	p, scope, err := resolveFromWithCount(head, provider, env, inlineCount)
@@ -182,10 +190,24 @@ func resolveFromWithCount(
 	inlineCount *int,
 ) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
+		hint := ""
+		if len(call.Args) > 1 {
+			if id, ok := call.Args[1].Value.(*ast.IdentExpr); ok && !id.Quoted {
+				switch strings.ToLower(id.Name) {
+				case "where":
+					hint = " (use '| filter ...')"
+				case "order":
+					hint = " (use '| sort { ... }')"
+				case "limit":
+					hint = " (use '| take <n>')"
+				}
+			}
+		}
 		return nil, nil, fmt.Errorf(
-			"%w: `from` takes one argument, got %d",
+			"%w: `from` takes one argument, got %d%s",
 			ErrInvalidArgument,
 			len(call.Args),
+			hint,
 		)
 	}
 	arg := call.Args[0]
@@ -531,7 +553,7 @@ type scope struct {
 func (s *scope) resolveCallMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
-		return nil, nil, unknownFunc(call.Func)
+		return nil, nil, unknownTransform(call.Func)
 	}
 	if fn.Kind != FuncTransform {
 		return nil, nil, fmt.Errorf("%w: %q", ErrNotTransform, call.Func)
@@ -559,7 +581,7 @@ func (s *scope) resolveCallMulti(call *ast.CallExpr) ([]ir.Transform, *scope, er
 func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
-		return nil, nil, unknownFunc(call.Func)
+		return nil, nil, unknownTransform(call.Func)
 	}
 	if fn.Kind != FuncTransform {
 		return nil, nil, fmt.Errorf("%w: %q", ErrNotTransform, call.Func)
@@ -595,6 +617,25 @@ func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) 
 			"%w: `filter` takes one argument, got %d",
 			ErrInvalidArgument,
 			len(call.Args),
+		)
+	}
+	badCol := call.Args[0].Name
+	if badCol == "" {
+		badCol = call.Args[0].Alias
+	}
+	if badCol != "" {
+		return nil, nil, fmt.Errorf(
+			"%w: `filter` does not take named argument %q (use '==' for equality, e.g. `filter %s == ...`)",
+			ErrInvalidArgument,
+			badCol,
+			badCol,
+		)
+	}
+	if tup, ok := call.Args[0].Value.(*ast.TupleExpr); ok && len(tup.Fields) == 1 && tup.Fields[0].Name != "" {
+		return nil, nil, fmt.Errorf(
+			"%w: `filter` expects a boolean predicate, got assignment %q (use '==' for equality)",
+			ErrInvalidArgument,
+			tup.Fields[0].Name,
 		)
 	}
 	pred, err := s.resolveExpr(call.Args[0].Value)

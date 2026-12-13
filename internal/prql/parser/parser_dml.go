@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"strings"
 
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/token"
@@ -288,11 +289,8 @@ func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !p.atStatementEnd() {
-		return nil, &ParseError{
-			Pos: p.cur().Pos,
-			Msg: fmt.Sprintf("unexpected token %q after insert", p.cur().Literal),
-		}
+	if err := p.expectDMLStatementEnd("insert"); err != nil {
+		return nil, err
 	}
 
 	return &ast.InsertStmt{
@@ -560,11 +558,8 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !p.atStatementEnd() {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: fmt.Sprintf("unexpected token %q after update", p.cur().Literal),
-			}
+		if err := p.expectDMLStatementEnd("update"); err != nil {
+			return nil, err
 		}
 		return &ast.UpdateStmt{
 			Source:      *pipe,
@@ -580,11 +575,8 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !p.atStatementEnd() {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: fmt.Sprintf("unexpected token %q after delete", p.cur().Literal),
-			}
+		if err := p.expectDMLStatementEnd("delete"); err != nil {
+			return nil, err
 		}
 		return &ast.DeleteStmt{
 			Source:    *pipe,
@@ -608,11 +600,8 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !p.atStatementEnd() {
-			return nil, &ParseError{
-				Pos: p.cur().Pos,
-				Msg: fmt.Sprintf("unexpected token %q after insert", p.cur().Literal),
-			}
+		if err := p.expectDMLStatementEnd("insert"); err != nil {
+			return nil, err
 		}
 		return &ast.InsertStmt{
 			Table:         table,
@@ -625,6 +614,31 @@ func (p *Parser) parseFromStatement() (ast.Statement, error) {
 	}
 
 	return pipe, nil
+}
+
+func (p *Parser) expectDMLStatementEnd(kind string) error {
+	if p.atStatementEnd() {
+		return nil
+	}
+	tok := p.cur()
+	if tok.Type == token.TokenIdentifier || tok.Type == token.TokenKeyword {
+		switch {
+		case strings.EqualFold(tok.Literal, "returning"):
+			return &ParseError{
+				Pos: tok.Pos,
+				Msg: "expected '| returning { ... }' (with pipe '|') after " + kind,
+			}
+		case strings.EqualFold(tok.Literal, "where"):
+			return &ParseError{
+				Pos: tok.Pos,
+				Msg: fmt.Sprintf("unexpected SQL 'where' after %s (place '| filter <expr>' before %s)", kind, kind),
+			}
+		}
+	}
+	return &ParseError{
+		Pos: tok.Pos,
+		Msg: fmt.Sprintf("unexpected token %q after %s", tok.Literal, kind),
+	}
 }
 
 func (p *Parser) parseUpdateAssignments() ([]ast.Assignment, error) {

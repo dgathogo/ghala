@@ -463,7 +463,7 @@ func insertOneRowWithPlan(
 			st, cat, tbl, tablePRQL, idx, plainVals, st.keyScratch[:0], st.incScratch[:0],
 		)
 		if err != nil {
-			return err
+			return wrapIndexKeySizeErr(err, indexHasTextKey(cat, tbl, idx))
 		}
 		st.keyScratch = retainScratch(st.keyScratch, kBytes)
 		st.incScratch = retainScratch(st.incScratch, incBytes)
@@ -528,7 +528,7 @@ func handleInsertConflictWithPlan(
 			st, cat, tbl, tablePRQL, idx, plainVals, st.keyScratch[:0], st.incScratch[:0],
 		)
 		if err != nil {
-			return false, err
+			return false, wrapIndexKeySizeErr(err, indexHasTextKey(cat, tbl, idx))
 		}
 		st.keyScratch = retainScratch(st.keyScratch, kBytes)
 		st.incScratch = retainScratch(st.incScratch, incBytes)
@@ -930,7 +930,7 @@ func applyRowUpdate(
 			st, cat, tbl, tablePRQL, idx, newVals, st.keyScratch[:0], st.incScratch[:0],
 		)
 		if err != nil {
-			return 0, err
+			return 0, wrapIndexKeySizeErr(err, indexHasTextKey(cat, tbl, idx))
 		}
 		st.keyScratch = retainScratch(st.keyScratch, newKey)
 		st.incScratch = retainScratch(st.incScratch, newInc)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
@@ -123,6 +124,59 @@ func TestNormalizeError_CanonicalSentinelsAndDiagnostics(t *testing.T) {
 	locked := db.NormalizeError(vfs.ErrLocked)
 	if !strings.Contains(strings.ToLower(locked.Error()), "retry") {
 		t.Fatalf("ErrLocked message %q should give actionable retry guidance", locked.Error())
+	}
+	if !strings.Contains(locked.Error(), "--read-only") || !strings.Contains(locked.Error(), "Backup") {
+		t.Fatalf("vfs.ErrLocked message %q should mention --read-only and Backup", locked.Error())
+	}
+
+	// Engine.Update lock busy diagnostics (NoBusyTimeout omits "0s", timed BusyTimeout reports duration & gate_busy).
+	for _, tc := range []struct {
+		name     string
+		noWait   bool
+		timeout  time.Duration
+		wantSub  string
+		forbid   string
+		wantBusy int64
+	}{
+		{name: "no_busy_timeout", noWait: true, timeout: 0, wantSub: "busy timeout disabled", forbid: "0s", wantBusy: 1},
+		{name: "timed_busy_timeout", noWait: false, timeout: 20 * time.Millisecond, wantSub: "20ms", wantBusy: 1},
+	} {
+		t.Run("update_lock_"+tc.name, func(t *testing.T) {
+			eng, err := db.Open(t.Context(), ":memory:", db.Options{
+				BusyTimeout:   tc.timeout,
+				NoBusyTimeout: tc.noWait,
+			})
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer func() { _ = eng.Close() }()
+
+			wtx, err := eng.BeginWrite(t.Context())
+			if err != nil {
+				t.Fatalf("BeginWrite: %v", err)
+			}
+			defer func() { _ = wtx.Rollback() }()
+
+			err = eng.Update(t.Context(), func(*db.WriteTx) error { return nil })
+			if !errors.Is(err, db.ErrLocked) {
+				t.Fatalf("Update err = %v, want db.ErrLocked", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("Update err = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+			if tc.forbid != "" && strings.Contains(err.Error(), tc.forbid) {
+				t.Fatalf("Update err = %q, must not contain %q", err.Error(), tc.forbid)
+			}
+			var busyVal int64
+			for _, m := range eng.Stats().Telemetry {
+				if m.Name == "gate_busy_total" {
+					busyVal = m.Value
+				}
+			}
+			if busyVal < tc.wantBusy {
+				t.Fatalf("gate_busy_total = %d, want >= %d", busyVal, tc.wantBusy)
+			}
+		})
 	}
 
 	// Context cancellation passes through unmodified.

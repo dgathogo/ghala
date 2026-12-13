@@ -111,7 +111,7 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		e.leaveWrite()
 		if errors.Is(err, pager.ErrBusy) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 			e.telemetry.RecordGateBusy()
-			return nil, fmt.Errorf("%w: write busy timeout (%s) exceeded: %w", ErrLocked, e.busyTimeout, err)
+			return nil, e.wrapWriteLockErr(err)
 		}
 		return nil, NormalizeError(err)
 	}
@@ -228,13 +228,20 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, pager.ErrBusy) {
+		if errors.Is(err, pager.ErrBusy) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 			e.telemetry.RecordGateBusy()
-			return fmt.Errorf("%w: write busy timeout (%s) exceeded: %w", ErrLocked, e.busyTimeout, err)
+			return e.wrapWriteLockErr(err)
 		}
 		return NormalizeError(err)
 	}
 	return nil
+}
+
+func (e *Engine) wrapWriteLockErr(cause error) error {
+	if e.noBusyTimeout {
+		return fmt.Errorf("%w: write lock unavailable (busy timeout disabled): %w", ErrLocked, cause)
+	}
+	return fmt.Errorf("%w: write busy timeout (%s) exceeded: %w", ErrLocked, e.busyTimeout, cause)
 }
 
 func (e *Engine) acquireBatchForWriter(ctx context.Context, rw pager.PageReadWriter) (*activeBatch, error) {

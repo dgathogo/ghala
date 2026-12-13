@@ -523,6 +523,12 @@ func (p *Parser) parseParenBody(closeMsg string) (ast.Expr, int, int, error) {
 		break
 	}
 	if p.cur().Type != token.TokenRParen {
+		if p.cur().Type == token.TokenAssign {
+			return nil, 0, 0, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "unexpected '=' inside '(...)' (use '==' for equality or '{ ... }' for a tuple)",
+			}
+		}
 		return nil, 0, 0, &ParseError{
 			Pos: p.cur().Pos,
 			Msg: fmt.Sprintf("%s (opening '(' at %s)", closeMsg, openPos),
