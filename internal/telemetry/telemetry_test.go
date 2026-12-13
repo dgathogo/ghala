@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"math"
 	"reflect"
 	"sync"
 	"testing"
@@ -25,7 +26,6 @@ func TestSnapshot_RegistryContract(t *testing.T) {
 	c.OnPoolMiss()
 	c.OnPageEvict()
 	c.OnPageFlush()
-	c.OnFlushRefusal()
 	c.RecordWALFrameWritten()
 	c.RecordWALFrameReplayed(3)
 	c.RecordTxCommitted()
@@ -33,7 +33,12 @@ func TestSnapshot_RegistryContract(t *testing.T) {
 	c.IncActiveTx()
 	c.IncActiveTx()
 	c.DecActiveTx()
+	c.RecordGroupCommitBatch()
+	c.RecordUpdateCallCommitted()
+	c.RecordSavepointRollback()
 	c.RecordGateBusy()
+	c.RecordQuery()
+	c.RecordQueryError()
 	c.RecordError()
 
 	// The full registry in its declared order: names, kinds, and values must
@@ -44,19 +49,30 @@ func TestSnapshot_RegistryContract(t *testing.T) {
 		{Name: "pool_misses_total", Value: 1, Kind: KindCounter},
 		{Name: "pages_evicted_total", Value: 1, Kind: KindCounter},
 		{Name: "pages_flushed_total", Value: 1, Kind: KindCounter},
-		{Name: "flush_refusals_total", Value: 1, Kind: KindCounter},
 		{Name: "wal_frames_written_total", Value: 1, Kind: KindCounter},
 		{Name: "wal_frames_replayed_total", Value: 3, Kind: KindCounter},
 		{Name: "tx_committed_total", Value: 1, Kind: KindCounter},
 		{Name: "tx_aborted_total", Value: 1, Kind: KindCounter},
 		{Name: "tx_active", Value: 1, Kind: KindGauge},
+		{Name: "tx_group_commit_batches_total", Value: 1, Kind: KindCounter},
+		{Name: "tx_update_calls_committed_total", Value: 1, Kind: KindCounter},
+		{Name: "tx_savepoint_rollbacks_total", Value: 1, Kind: KindCounter},
 		{Name: "gate_busy_total", Value: 1, Kind: KindCounter},
+		{Name: "queries_total", Value: 1, Kind: KindCounter},
+		{Name: "query_errors_total", Value: 1, Kind: KindCounter},
 		{Name: "errors_total", Value: 1, Kind: KindCounter},
 	}
 
 	snap := c.Snapshot()
 	if !reflect.DeepEqual(snap, want) {
 		t.Fatalf("snapshot mismatch:\n got: %+v\nwant: %+v", snap, want)
+	}
+	if ClampUint64ToInt64(math.MaxUint64) != math.MaxInt64 {
+		t.Fatalf(
+			"ClampUint64ToInt64(MaxUint64) = %d, want %d",
+			ClampUint64ToInt64(math.MaxUint64),
+			int64(math.MaxInt64),
+		)
 	}
 }
 
@@ -86,18 +102,27 @@ func TestNilCollector_IsDisabled(t *testing.T) {
 	c.OnPoolMiss()
 	c.OnPageEvict()
 	c.OnPageFlush()
-	c.OnFlushRefusal()
 	c.RecordWALFrameWritten()
 	c.RecordWALFrameReplayed(2)
 	c.RecordTxCommitted()
 	c.RecordTxAborted()
 	c.IncActiveTx()
 	c.DecActiveTx()
+	c.RecordGroupCommitBatch()
+	c.RecordUpdateCallCommitted()
+	c.RecordSavepointRollback()
 	c.RecordGateBusy()
+	c.RecordQuery()
+	c.RecordQueryError()
 	c.RecordError()
 
 	if snap := c.Snapshot(); snap != nil {
 		t.Fatalf("nil collector snapshot = %+v, want nil", snap)
+	}
+	if c.TxCommitted() != 0 || c.TxAborted() != 0 || c.TxActive() != 0 ||
+		c.TxGroupCommitBatches() != 0 || c.TxUpdateCallsCommitted() != 0 || c.TxSavepointRollbacks() != 0 ||
+		c.GateBusy() != 0 || c.Queries() != 0 || c.QueryErrors() != 0 || c.Errors() != 0 {
+		t.Fatal("nil collector getters must all return 0")
 	}
 }
 

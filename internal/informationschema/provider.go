@@ -20,10 +20,14 @@ const defaultBatchSize = 64
 // SequenceReader resolves the live MVCC sequence watermark for tableName.
 type SequenceReader func(ctx context.Context, tableName string) (int64, bool, error)
 
+// LiveMetricsReader returns unified telemetry metrics combining storage, plan cache, and tx counters.
+type LiveMetricsReader func() []telemetry.Metric
+
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
-	Telemetry    *telemetry.Collector
-	ReadSequence SequenceReader
+	Telemetry         *telemetry.Collector
+	ReadSequence      SequenceReader
+	LiveMetricsReader LiveMetricsReader
 }
 
 var _ exec.VirtualTableProvider = (*Provider)(nil)
@@ -484,10 +488,15 @@ func buildConstraintsRows(cat *catalog.Catalog, cols []uint16) [][]record.Value 
 }
 
 func (p *Provider) buildTelemetryRows(cols []uint16) [][]record.Value {
-	if p.Telemetry == nil {
+	var snap []telemetry.Metric
+	if p.LiveMetricsReader != nil {
+		snap = p.LiveMetricsReader()
+	} else if p.Telemetry != nil {
+		snap = p.Telemetry.Snapshot()
+	}
+	if len(snap) == 0 {
 		return nil
 	}
-	snap := p.Telemetry.Snapshot()
 	out := make([][]record.Value, 0, len(snap))
 	var full [2]record.Value
 	for _, m := range snap {

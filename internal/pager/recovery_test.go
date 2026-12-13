@@ -402,14 +402,48 @@ func TestWALRecoveryRollbackToAbortDeduplicationAndEncryptedAccounting(t *testin
 	if st.EncryptedPageWrites >= 500 {
 		t.Fatalf("rejected commit poisoned EncryptedPageWrites = %d", st.EncryptedPageWrites)
 	}
+	if st.WALFramesReplayed != 3 {
+		t.Fatalf("WALFramesReplayed = %d, want 3", st.WALFramesReplayed)
+	}
 	wtx, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite post-recovery: %v", err)
 	}
 	if wtx.TxID() != 3 {
+		_ = wtx.Rollback()
 		t.Fatalf("post-recovery TxID = %d, want 3 (lastValidCommitTxID=2 + 1)", wtx.TxID())
 	}
 	_ = wtx.Rollback()
+
+	// Spilling pages during an aborted tx still counts WALFramesWritten while keeping WALFramesCommitted unchanged.
+	fsSpill := vfs.NewMemFS()
+	pSpill, err := Open(ctx, "spill_count.db", Options{
+		FS:             fsSpill,
+		CacheSizeBytes: MinCacheFrames * page.PageSize,
+	})
+	if err != nil {
+		t.Fatalf("Open spill_count: %v", err)
+	}
+	defer func() { _ = pSpill.Close() }()
+	wtxSpill, err := pSpill.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite spill: %v", err)
+	}
+	for range MinCacheFrames + 6 {
+		wp, aerr := wtxSpill.AllocPage(ctx, page.KindTableLeaf)
+		if aerr != nil {
+			t.Fatalf("AllocPage: %v", aerr)
+		}
+		wp.Release()
+	}
+	if err := wtxSpill.Rollback(); err != nil {
+		t.Fatalf("Rollback spill: %v", err)
+	}
+	stSpill := pSpill.Stats()
+	if stSpill.WALFramesWritten == 0 || stSpill.WALFramesCommitted != 0 {
+		t.Fatalf("after spilled rollback WALFramesWritten=%d WALFramesCommitted=%d, want >0 and 0",
+			stSpill.WALFramesWritten, stSpill.WALFramesCommitted)
+	}
 }
 
 func TestWALRecoveryValidationBranchesAndColdBaseRead(t *testing.T) {

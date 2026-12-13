@@ -127,7 +127,9 @@ type PagerStats struct {
 	CacheEvictions       uint64
 	DirtySpills          uint64
 	InPlaceSlotReuses    uint64
+	WALFramesWritten     uint64
 	WALFramesCommitted   uint64
+	WALFramesReplayed    uint64
 	EncryptedPageWrites  uint64
 	WALSizeBytes         int64
 	ActiveReaders        int64
@@ -271,7 +273,9 @@ func convertPagerStats(p pager.Stats) PagerStats {
 		CacheEvictions:       p.CacheEvictions,
 		DirtySpills:          p.DirtySpills,
 		InPlaceSlotReuses:    p.InPlaceSlotReuses,
+		WALFramesWritten:     p.WALFramesWritten,
 		WALFramesCommitted:   p.WALFramesCommitted,
+		WALFramesReplayed:    p.WALFramesReplayed,
 		EncryptedPageWrites:  p.EncryptedPageWrites,
 		WALSizeBytes:         p.WALSizeBytes,
 		ActiveReaders:        p.ActiveReaders,

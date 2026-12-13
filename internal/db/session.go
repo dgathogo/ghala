@@ -81,7 +81,11 @@ func (s *Session) Close() error {
 }
 
 // Execute runs one or more PRQL statements in the session's environment and transaction state.
-func (s *Session) Execute(ctx context.Context, query string, args ...any) (*Rows, ExecResult, error) {
+func (s *Session) Execute(
+	ctx context.Context,
+	query string,
+	args ...any,
+) (rowsOut *Rows, resOut ExecResult, errOut error) {
 	if s == nil || s.engine == nil {
 		return nil, ExecResult{}, ErrClosed
 	}
@@ -94,6 +98,7 @@ func (s *Session) Execute(ctx context.Context, query string, args ...any) (*Rows
 	if err := s.engine.checkOpen(); err != nil {
 		return nil, ExecResult{}, err
 	}
+	defer func() { s.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}

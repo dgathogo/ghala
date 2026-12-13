@@ -667,6 +667,9 @@ func (p *Pager) runAutoCheckpointStep() {
 	if canStage1 {
 		safeLSN, _, err := p.runCheckpointStage1(p.bgCtx)
 		if err != nil {
+			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
+				p.backgroundErrors.Add(1)
+			}
 			return
 		}
 		if safeLSN > prevBase {
@@ -711,6 +714,9 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 	if baseCkpt < latestCommitted {
 		sLSN, _, err := p.runCheckpointStage1(p.bgCtx)
 		if err != nil {
+			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
+				p.backgroundErrors.Add(1)
+			}
 			return false
 		}
 		if sLSN > prevBase {
@@ -733,6 +739,9 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 
 	_, walReset, _, err := p.executeStage2Reset(p.bgCtx)
 	if err != nil {
+		if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
+			p.backgroundErrors.Add(1)
+		}
 		return false
 	}
 	return walReset

@@ -15,6 +15,7 @@ type recoveredWAL struct {
 	nextLSN        uint64
 	nextTxID       uint64
 	walSizeBytes   int64
+	replayedFrames uint64
 }
 
 type recFrame struct {
@@ -311,6 +312,7 @@ func scanAndRecoverFrames(
 		nextLSN:        st.lastValidCommitLSN + 1,
 		nextTxID:       st.lastValidCommitTxID + 1,
 		walSizeBytes:   finalWALSize,
+		replayedFrames: st.replayedFrames,
 	}, nil
 }
 
@@ -329,6 +331,7 @@ type walScanState struct {
 	lastValidCommitTxID           uint64
 	recoverEndOffset              int64
 	trailingUncommittedPageFrames uint64
+	replayedFrames                uint64
 	sawTornTail                   bool
 	priorMeta                     page.SuperblockMeta
 	activeFrames                  []recFrame
@@ -523,6 +526,7 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 	st.trailingUncommittedPageFrames = 0
 
 	if fh.LSN > st.sb.Meta.CheckpointLSN {
+		st.replayedFrames += uint64(len(st.activeFrames) + 1)
 		st.committedTxs = append(st.committedTxs, recCommittedTx{
 			commitLSN: fh.LSN,
 			postMeta:  postTxMeta,

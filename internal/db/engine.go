@@ -84,12 +84,12 @@ type Options struct {
 }
 
 type activeBatch struct {
-	txID        uint64
-	wcat        *catalog.WriteCatalog
-	baseEpoch   uint64
-	startTime   time.Time
-	commitFired bool
-	lastSP      string
+	txID      uint64
+	wcat      *catalog.WriteCatalog
+	baseEpoch uint64
+	startTime time.Time
+	settled   atomic.Bool
+	lastSP    string
 }
 
 // Engine coordinates storage, catalog snapshots, plan caching, query/statement
@@ -451,13 +451,132 @@ func (e *Engine) Stats() Stats {
 	if e == nil || e.pager == nil {
 		return Stats{}
 	}
+	ps := e.pager.Stats()
 	hits, misses, entries := e.planCache.stats()
 	return Stats{
-		Pager:            e.pager.Stats(),
+		Pager:            ps,
 		PlanCacheHits:    hits,
 		PlanCacheMisses:  misses,
 		PlanCacheEntries: entries,
-		Telemetry:        e.telemetry.Snapshot(),
+		Telemetry:        e.buildTelemetrySnapshot(ps, hits, misses, entries),
+	}
+}
+
+func (e *Engine) liveTelemetryMetrics() []telemetry.Metric {
+	if e == nil || e.pager == nil {
+		return e.telemetry.Snapshot()
+	}
+	ps := e.pager.Stats()
+	hits, misses, entries := e.planCache.stats()
+	return e.buildTelemetrySnapshot(ps, hits, misses, entries)
+}
+
+func (e *Engine) buildTelemetrySnapshot(
+	ps pager.Stats,
+	planHits, planMisses uint64,
+	planEntries int,
+) []telemetry.Metric {
+	errTotal := ps.BackgroundErrors
+	if e.telemetry != nil {
+		collectorErrs := e.telemetry.Errors()
+		if collectorErrs > ^uint64(0)-errTotal {
+			errTotal = ^uint64(0)
+		} else {
+			errTotal += collectorErrs
+		}
+	}
+	oldestAgeMs := ps.OldestReaderAge.Milliseconds()
+	return []telemetry.Metric{
+		{Name: "pool_hits_total", Value: telemetry.ClampUint64ToInt64(ps.CacheHits), Kind: telemetry.KindCounter},
+		{Name: "pool_misses_total", Value: telemetry.ClampUint64ToInt64(ps.CacheMisses), Kind: telemetry.KindCounter},
+		{
+			Name:  "pages_evicted_total",
+			Value: telemetry.ClampUint64ToInt64(ps.CacheEvictions),
+			Kind:  telemetry.KindCounter,
+		},
+		{Name: "pages_flushed_total", Value: telemetry.ClampUint64ToInt64(ps.DirtySpills), Kind: telemetry.KindCounter},
+		{
+			Name:  "in_place_slot_reuses_total",
+			Value: telemetry.ClampUint64ToInt64(ps.InPlaceSlotReuses),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "wal_frames_written_total",
+			Value: telemetry.ClampUint64ToInt64(ps.WALFramesWritten),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "wal_frames_committed_total",
+			Value: telemetry.ClampUint64ToInt64(ps.WALFramesCommitted),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "wal_frames_replayed_total",
+			Value: telemetry.ClampUint64ToInt64(ps.WALFramesReplayed),
+			Kind:  telemetry.KindCounter,
+		},
+		{Name: "wal_size_bytes", Value: ps.WALSizeBytes, Kind: telemetry.KindGauge},
+		{Name: "active_readers", Value: ps.ActiveReaders, Kind: telemetry.KindGauge},
+		{Name: "pinned_frames", Value: ps.PinnedFrames, Kind: telemetry.KindGauge},
+		{Name: "oldest_reader_lsn", Value: telemetry.ClampUint64ToInt64(ps.OldestReaderLSN), Kind: telemetry.KindGauge},
+		{Name: "oldest_reader_age_ms", Value: oldestAgeMs, Kind: telemetry.KindGauge},
+		{
+			Name:  "checkpoints_completed_total",
+			Value: telemetry.ClampUint64ToInt64(ps.CheckpointsCompleted),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "encrypted_page_writes_total",
+			Value: telemetry.ClampUint64ToInt64(ps.EncryptedPageWrites),
+			Kind:  telemetry.KindCounter,
+		},
+		{Name: "free_pages_available", Value: int64(ps.FreePagesAvailable), Kind: telemetry.KindGauge},
+		{Name: "free_pages_pending", Value: int64(ps.FreePagesPending), Kind: telemetry.KindGauge},
+		{Name: "plan_cache_hits_total", Value: telemetry.ClampUint64ToInt64(planHits), Kind: telemetry.KindCounter},
+		{Name: "plan_cache_misses_total", Value: telemetry.ClampUint64ToInt64(planMisses), Kind: telemetry.KindCounter},
+		{Name: "plan_cache_entries", Value: int64(planEntries), Kind: telemetry.KindGauge},
+		{
+			Name:  "tx_committed_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxCommitted()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "tx_aborted_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxAborted()),
+			Kind:  telemetry.KindCounter,
+		},
+		{Name: "tx_active", Value: e.telemetry.TxActive(), Kind: telemetry.KindGauge},
+		{
+			Name:  "tx_group_commit_batches_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxGroupCommitBatches()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "tx_update_calls_committed_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxUpdateCallsCommitted()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "tx_savepoint_rollbacks_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxSavepointRollbacks()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "gate_busy_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.GateBusy()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "queries_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.Queries()),
+			Kind:  telemetry.KindCounter,
+		},
+		{
+			Name:  "query_errors_total",
+			Value: telemetry.ClampUint64ToInt64(e.telemetry.QueryErrors()),
+			Kind:  telemetry.KindCounter,
+		},
+		{Name: "errors_total", Value: telemetry.ClampUint64ToInt64(errTotal), Kind: telemetry.KindCounter},
 	}
 }
 
@@ -536,12 +655,14 @@ func (e *Engine) newExecContext(
 	if _, isReadTx := txReader.(*pager.ReadTx); isReadTx {
 		ftsCache = e.ftsCache
 	}
+	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat))
+	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
 		Mem:           e.newMemoryAccount(),
 		Params:        params,
-		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat)),
+		VirtualTables: vt,
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
 		FTSCache:      ftsCache,
@@ -553,12 +674,14 @@ func (e *Engine) newStmtContext(
 	wcat *catalog.WriteCatalog,
 	params exec.Params,
 ) *stmt.StmtContext {
+	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat))
+	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
 		Mem:           e.newMemoryAccount(),
 		Params:        params,
-		VirtualTables: informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat)),
+		VirtualTables: vt,
 		FS:            e.extFS,
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,

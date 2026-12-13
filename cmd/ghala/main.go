@@ -700,7 +700,9 @@ type pagerStatsJSON struct {
 	CacheEvictions       uint64 `json:"cache_evictions"`
 	DirtySpills          uint64 `json:"dirty_spills"`
 	InPlaceSlotReuses    uint64 `json:"in_place_slot_reuses"`
+	WALFramesWritten     uint64 `json:"wal_frames_written"`
 	WALFramesCommitted   uint64 `json:"wal_frames_committed"`
+	WALFramesReplayed    uint64 `json:"wal_frames_replayed"`
 	EncryptedPageWrites  uint64 `json:"encrypted_page_writes"`
 	WALSizeBytes         int64  `json:"wal_size_bytes"`
 	ActiveReaders        int64  `json:"active_readers"`
@@ -742,15 +744,26 @@ func printStats(st ghala.Stats, format string, w io.Writer) error {
 	_, err := fmt.Fprintf(
 		w,
 		"plan_cache_hits=%d plan_cache_misses=%d plan_cache_entries=%d\n"+
-			"pager_cache_hits=%d pager_cache_misses=%d wal_size_bytes=%d active_readers=%d free_pages=%d\n",
+			"pager_cache_hits=%d pager_cache_misses=%d dirty_spills=%d "+
+			"wal_frames_written=%d wal_frames_replayed=%d wal_size_bytes=%d\n"+
+			"active_readers=%d oldest_reader_lsn=%d oldest_reader_age=%s "+
+			"checkpoints_completed=%d free_pages=%d free_pages_pending=%d encrypted_page_writes=%d\n",
 		st.PlanCacheHits,
 		st.PlanCacheMisses,
 		st.PlanCacheEntries,
 		st.Pager.CacheHits,
 		st.Pager.CacheMisses,
+		st.Pager.DirtySpills,
+		st.Pager.WALFramesWritten,
+		st.Pager.WALFramesReplayed,
 		st.Pager.WALSizeBytes,
 		st.Pager.ActiveReaders,
+		st.Pager.OldestReaderLSN,
+		st.Pager.OldestReaderAge,
+		st.Pager.CheckpointsCompleted,
 		st.Pager.FreePagesAvailable,
+		st.Pager.FreePagesPending,
+		st.Pager.EncryptedPageWrites,
 	)
 	return err
 }
@@ -766,7 +779,9 @@ func writeStatsJSON(st ghala.Stats, w io.Writer, pretty bool) error {
 			CacheEvictions:       st.Pager.CacheEvictions,
 			DirtySpills:          st.Pager.DirtySpills,
 			InPlaceSlotReuses:    st.Pager.InPlaceSlotReuses,
+			WALFramesWritten:     st.Pager.WALFramesWritten,
 			WALFramesCommitted:   st.Pager.WALFramesCommitted,
+			WALFramesReplayed:    st.Pager.WALFramesReplayed,
 			EncryptedPageWrites:  st.Pager.EncryptedPageWrites,
 			WALSizeBytes:         st.Pager.WALSizeBytes,
 			ActiveReaders:        st.Pager.ActiveReaders,

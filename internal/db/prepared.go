@@ -325,11 +325,17 @@ func (ps *PreparedStmt) execAutocommit(
 	ctx context.Context,
 	wantRows bool,
 	args ...any,
-) (*Rows, ExecResult, error) {
+) (rowsOut *Rows, resOut ExecResult, errOut error) {
 	ctx, err := ps.checkUsable(ctx)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
+	delegated := false
+	defer func() {
+		if !delegated {
+			ps.eng.finishQueryMetric(errOut)
+		}
+	}()
 	pa, err := parseArgs(args)
 	if err != nil {
 		return nil, ExecResult{}, err
@@ -339,6 +345,7 @@ func (ps *PreparedStmt) execAutocommit(
 		return nil, ExecResult{}, err
 	}
 	if raw || (cp == nil && cd == nil) {
+		delegated = true
 		if wantRows {
 			rows, qerr := ps.eng.Query(ctx, ps.query, args...)
 			return rows, ExecResult{}, qerr
@@ -365,6 +372,7 @@ func (ps *PreparedStmt) execAutocommit(
 			}
 			if raw || cp == nil {
 				_ = rtx.Close()
+				delegated = true
 				if wantRows {
 					rows, qerr := ps.eng.Query(ctx, ps.query, args...)
 					return rows, ExecResult{}, qerr
@@ -374,7 +382,13 @@ func (ps *PreparedStmt) execAutocommit(
 			}
 		}
 		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, nil, rtx.Close, false)
-		return rows, ExecResult{}, err
+		if err != nil {
+			return nil, ExecResult{}, err
+		}
+		if !wantRows && rows != nil {
+			return nil, ExecResult{}, drainAndCloseRows(rows)
+		}
+		return rows, ExecResult{}, nil
 	}
 
 	if ps.eng.readOnly {
@@ -384,6 +398,7 @@ func (ps *PreparedStmt) execAutocommit(
 	var outRes ExecResult
 	uerr := ps.eng.Update(ctx, func(wtx *WriteTx) error {
 		if wtx.wcat.HasUncommittedDDL() {
+			delegated = true
 			if wantRows {
 				r, qerr := wtx.Query(ctx, ps.query, args...)
 				if qerr != nil {
@@ -402,6 +417,7 @@ func (ps *PreparedStmt) execAutocommit(
 			return cerr
 		}
 		if curRaw || curDML == nil {
+			delegated = true
 			if wantRows {
 				r, qerr := wtx.Query(ctx, ps.query, args...)
 				if qerr != nil {
@@ -462,7 +478,7 @@ func (ps *PreparedStmt) execReadTx(
 	rtx *ReadTx,
 	wantRows bool,
 	args ...any,
-) (*Rows, error) {
+) (rowsOut *Rows, errOut error) {
 	ctx, err := ps.checkUsable(ctx)
 	if err != nil {
 		return nil, err
@@ -470,6 +486,12 @@ func (ps *PreparedStmt) execReadTx(
 	if rtx == nil || rtx.closed {
 		return nil, ErrTxState
 	}
+	delegated := false
+	defer func() {
+		if !delegated {
+			rtx.engine.finishQueryMetric(errOut)
+		}
+	}()
 	pa, err := parseArgs(args)
 	if err != nil {
 		return nil, err
@@ -482,6 +504,7 @@ func (ps *PreparedStmt) execReadTx(
 		return nil, ErrReadOnly
 	}
 	if raw || cp == nil {
+		delegated = true
 		if wantRows {
 			return rtx.Query(ctx, ps.query, args...)
 		}
@@ -525,7 +548,7 @@ func (ps *PreparedStmt) execWriteTx(
 	wtx *WriteTx,
 	wantRows bool,
 	args ...any,
-) (*Rows, ExecResult, error) {
+) (rowsOut *Rows, resOut ExecResult, errOut error) {
 	ctx, err := ps.checkUsable(ctx)
 	if err != nil {
 		return nil, ExecResult{}, err
@@ -536,7 +559,14 @@ func (ps *PreparedStmt) execWriteTx(
 	if err := wtx.checkActive(); err != nil {
 		return nil, ExecResult{}, err
 	}
+	delegated := false
+	defer func() {
+		if !delegated {
+			wtx.engine.finishQueryMetric(errOut)
+		}
+	}()
 	if wtx.wcat.HasUncommittedDDL() {
+		delegated = true
 		if wantRows {
 			rows, qerr := wtx.Query(ctx, ps.query, args...)
 			return rows, ExecResult{}, qerr
@@ -553,6 +583,7 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, ExecResult{}, err
 	}
 	if raw || (cp == nil && cd == nil) {
+		delegated = true
 		if wantRows {
 			rows, qerr := wtx.Query(ctx, ps.query, args...)
 			return rows, ExecResult{}, qerr

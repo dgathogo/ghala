@@ -78,7 +78,10 @@ type Pager struct {
 	activeReaders        atomic.Int64
 	walSizeBytes         atomic.Int64
 	inPlaceSlotReuses    atomic.Uint64
+	walFramesWritten     atomic.Uint64
 	walFramesCommitted   atomic.Uint64
+	walFramesReplayed    atomic.Uint64
+	backgroundErrors     atomic.Uint64
 	checkpointsCompleted atomic.Uint64
 }
 
@@ -508,6 +511,7 @@ func newPagerInstance(
 		pendingSet:          make(map[page.ID]uint64),
 	}
 	p.walSizeBytes.Store(rec.walSizeBytes)
+	p.walFramesReplayed.Store(rec.replayedFrames)
 
 	pool, err := newBufferPool(
 		opts.CacheSizeBytes,
@@ -673,7 +677,10 @@ func (p *Pager) Stats() Stats {
 		CacheEvictions:       p.pool.evictions.Load(),
 		DirtySpills:          p.pool.dirtySpills.Load(),
 		InPlaceSlotReuses:    p.inPlaceSlotReuses.Load(),
+		WALFramesWritten:     p.walFramesWritten.Load(),
 		WALFramesCommitted:   p.walFramesCommitted.Load(),
+		WALFramesReplayed:    p.walFramesReplayed.Load(),
+		BackgroundErrors:     p.backgroundErrors.Load(),
 		EncryptedPageWrites:  encWrites,
 		WALSizeBytes:         p.walSizeBytes.Load(),
 		ActiveReaders:        activeReaders,

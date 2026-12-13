@@ -155,6 +155,7 @@ type WriteTx struct {
 	undoFree          []*page.Buffer
 	undoCount         int
 	onCommitFns       []func()
+	onTxRollbackFns   []func()
 	beforeCommitFns   []func(context.Context) error
 	rollbackFns       []func()
 	freedPreTx        map[page.ID]struct{}
@@ -291,6 +292,7 @@ func (tx *WriteTx) appendWALBuffered(frame []byte) error {
 				}
 				return err
 			}
+			p.walFramesWritten.Add(1)
 			return nil
 		}
 	}
@@ -299,6 +301,7 @@ func (tx *WriteTx) appendWALBuffered(frame []byte) error {
 	}
 	p.walWriteBuf = append(p.walWriteBuf, frame...)
 	p.updateWALSizeMax(tx.walWriteOffset + int64(len(frame)))
+	p.walFramesWritten.Add(1)
 	return nil
 }
 
@@ -338,6 +341,7 @@ func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) 
 		top.hdrCRC = hdrCRC
 		top.payloadCRC = payloadCRC
 		tx.pager.inPlaceSlotReuses.Add(1)
+		tx.pager.walFramesWritten.Add(1)
 		return targetLSN, nil
 	}
 
@@ -952,6 +956,13 @@ func (tx *WriteTx) OnCommit(fn func()) {
 	}
 }
 
+// OnTxRollback registers fn to run if the entire WriteTx rolls back.
+func (tx *WriteTx) OnTxRollback(fn func()) {
+	if tx != nil && tx.state == txActive && fn != nil {
+		tx.onTxRollbackFns = append(tx.onTxRollbackFns, fn)
+	}
+}
+
 // OnSavepointRollback registers fn to run if the current savepoint is rolled back.
 func (tx *WriteTx) OnSavepointRollback(fn func()) {
 	if tx != nil && tx.state == txActive && fn != nil {
@@ -983,10 +994,15 @@ func (tx *WriteTx) FlushBeforeCommit(ctx context.Context) error {
 }
 
 func (tx *WriteTx) finishRolledBack() {
+	rbCallbacks := tx.onTxRollbackFns
+	tx.onTxRollbackFns = nil
 	tx.pager.stateMu.Lock()
 	tx.state = txRolledBack
 	tx.pager.activeWriteTx = nil
 	tx.pager.stateMu.Unlock()
+	for _, fn := range rbCallbacks {
+		fn()
+	}
 	<-tx.pager.writeSem
 }
 
@@ -1092,6 +1108,8 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		len(tx.freedCurrent) == 0 && len(tx.allocatedFromBase) == 0 {
 		callbacks := tx.onCommitFns
 		tx.onCommitFns = nil
+		clear(tx.onTxRollbackFns)
+		tx.onTxRollbackFns = nil
 		clear(tx.beforeCommitFns)
 		tx.beforeCommitFns = nil
 		clear(tx.rollbackFns)
@@ -1287,6 +1305,11 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		p.pool.discardDirtySlots(tx.id, 0, true)
 		tx.resetFreelistState()
 		tx.state = txRolledBack
+		rbCallbacks := tx.onTxRollbackFns
+		tx.onTxRollbackFns = nil
+		for _, fn := range rbCallbacks {
+			fn()
+		}
 		<-p.writeSem
 		return err
 	}
@@ -1301,6 +1324,8 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 
 	callbacks := tx.onCommitFns
 	tx.onCommitFns = nil
+	clear(tx.onTxRollbackFns)
+	tx.onTxRollbackFns = nil
 	clear(tx.beforeCommitFns)
 	tx.beforeCommitFns = nil
 	clear(tx.rollbackFns)

@@ -80,7 +80,10 @@ type Stats struct {
 	CacheEvictions       uint64
 	DirtySpills          uint64
 	InPlaceSlotReuses    uint64
+	WALFramesWritten     uint64
 	WALFramesCommitted   uint64
+	WALFramesReplayed    uint64
+	BackgroundErrors     uint64
 	EncryptedPageWrites  uint64
 	WALSizeBytes         int64
 	ActiveReaders        int64
@@ -111,6 +114,7 @@ type PageReadWriter interface {
 	RollbackTo(ctx context.Context, name string) error
 	ReleaseSavepoint(name string) error
 	OnCommit(fn func())
+	OnTxRollback(fn func())
 	BeforeCommit(fn func(context.Context) error)
 	FlushBeforeCommit(ctx context.Context) error
 	OnSavepointRollback(fn func())

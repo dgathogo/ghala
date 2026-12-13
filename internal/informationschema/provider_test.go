@@ -324,6 +324,18 @@ func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 		t.Fatalf("nil telemetry rows = %d, want 0", len(nilTelRows))
 	}
 
+	// LiveMetricsReader overrides Collector.Snapshot when set.
+	liveProv := informationschema.NewProvider(nil, nil)
+	liveProv.LiveMetricsReader = func() []telemetry.Metric {
+		return []telemetry.Metric{
+			{Name: "custom_live_metric", Value: 777, Kind: telemetry.KindGauge},
+		}
+	}
+	liveRows := runVirtualQuery(t, cat, liveProv, `from information_schema.telemetry | select { metric, value }`)
+	if len(liveRows) != 1 || liveRows[0][0].Text() != "custom_live_metric" || liveRows[0][1].Int64() != 777 {
+		t.Fatalf("LiveMetricsReader rows = %+v", liveRows)
+	}
+
 	// 10. Empty column projection (`count this`) and case-insensitive lookup.
 	cntRows := runVirtualQuery(t, cat, prov, `from INFORMATION_SCHEMA.TABLES | aggregate { n = count this }`)
 	if len(cntRows) != 1 || cntRows[0][0].Int64() != 3 {

@@ -180,7 +180,12 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		batch.lastSP = spName
 
 		settled := false
+		spRolledBack := false
 		rw.OnSavepointRollback(func() {
+			if !spRolledBack {
+				spRolledBack = true
+				e.telemetry.RecordSavepointRollback()
+			}
 			if settled {
 				return
 			}
@@ -208,6 +213,10 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 
 		if cbErr != nil {
 			settled = true
+			if !spRolledBack {
+				spRolledBack = true
+				e.telemetry.RecordSavepointRollback()
+			}
 			if batch.lastSP == spName {
 				batch.lastSP = ""
 			}
@@ -219,10 +228,6 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 			return cbErr
 		}
 		rw.OnCommit(func() {
-			if batch.commitFired {
-				return
-			}
-			batch.commitFired = true
 			e.onBatchCommitted(batch)
 		})
 		return nil
@@ -234,6 +239,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		}
 		return NormalizeError(err)
 	}
+	e.telemetry.RecordUpdateCallCommitted()
 	return nil
 }
 
@@ -273,6 +279,10 @@ func (e *Engine) acquireBatchForWriter(ctx context.Context, rw pager.PageReadWri
 	if txID != 0 {
 		e.activeBatch = b
 	}
+	e.telemetry.IncActiveTx()
+	rw.OnTxRollback(func() {
+		e.onBatchAborted(b)
+	})
 	return b, nil
 }
 
@@ -285,6 +295,9 @@ func (e *Engine) invalidateBatch(batch *activeBatch) {
 }
 
 func (e *Engine) onBatchCommitted(batch *activeBatch) {
+	if !batch.settled.CompareAndSwap(false, true) {
+		return
+	}
 	curCat := batch.wcat.Current()
 	schemaChanged := curCat.Epoch() != batch.baseEpoch
 	batch.wcat.PublishCommitted()
@@ -292,7 +305,9 @@ func (e *Engine) onBatchCommitted(batch *activeBatch) {
 		e.ftsCache.InvalidateBeforeEpoch(curCat.Epoch())
 	}
 	e.invalidateBatch(batch)
+	e.telemetry.DecActiveTx()
 	e.telemetry.RecordTxCommitted()
+	e.telemetry.RecordGroupCommitBatch()
 	if e.commitHook != nil {
 		e.commitHook(CommitInfo{
 			SchemaChanged: schemaChanged,
@@ -301,11 +316,31 @@ func (e *Engine) onBatchCommitted(batch *activeBatch) {
 	}
 }
 
+func (e *Engine) onBatchAborted(batch *activeBatch) {
+	if !batch.settled.CompareAndSwap(false, true) {
+		return
+	}
+	e.invalidateBatch(batch)
+	e.telemetry.DecActiveTx()
+	e.telemetry.RecordTxAborted()
+}
+
+func (e *Engine) finishQueryMetric(err error) {
+	if e == nil || e.telemetry == nil {
+		return
+	}
+	e.telemetry.RecordQuery()
+	if err != nil {
+		e.telemetry.RecordQueryError()
+	}
+}
+
 // Query executes a row-producing query (pipeline, EXPLAIN, or DML | returning) autocommitted.
-func (e *Engine) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
+func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut *Rows, errOut error) {
 	if err := e.checkOpen(); err != nil {
 		return nil, err
 	}
+	defer func() { e.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -343,10 +378,11 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (*Rows, e
 }
 
 // Exec executes one or more statements autocommitted and returns mutation counts.
-func (e *Engine) Exec(ctx context.Context, query string, args ...any) (ExecResult, error) {
+func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut ExecResult, errOut error) {
 	if err := e.checkOpen(); err != nil {
 		return ExecResult{}, err
 	}
+	defer func() { e.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1350,13 +1386,14 @@ func (tx *ReadTx) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport,
 }
 
 // Query executes a read query against this transaction's MVCC snapshot.
-func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
+func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut *Rows, errOut error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxState
 	}
 	if err := tx.engine.checkOpen(); err != nil {
 		return nil, err
 	}
+	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1398,13 +1435,14 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (*Rows, 
 }
 
 // Exec rejects mutating or transaction-control statements inside a ReadTx.
-func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (ExecResult, error) {
+func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut ExecResult, errOut error) {
 	if tx == nil || tx.closed {
 		return ExecResult{}, ErrTxState
 	}
 	if err := tx.engine.checkOpen(); err != nil {
 		return ExecResult{}, err
 	}
+	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1631,6 +1669,7 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	if err := tx.wcat.RollbackTo(name); err != nil {
 		return NormalizeError(err)
 	}
+	tx.engine.telemetry.RecordSavepointRollback()
 	return nil
 }
 
@@ -1649,10 +1688,11 @@ func (tx *WriteTx) ReleaseSavepoint(name string) error {
 }
 
 // Query executes a read query or row-returning DML within this WriteTx.
-func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
+func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOut *Rows, errOut error) {
 	if err := tx.checkActive(); err != nil {
 		return nil, err
 	}
+	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1712,10 +1752,11 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (*Rows,
 }
 
 // Exec executes DML, DDL, or savepoint statements within this WriteTx.
-func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (ExecResult, error) {
+func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut ExecResult, errOut error) {
 	if err := tx.checkActive(); err != nil {
 		return ExecResult{}, err
 	}
+	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}

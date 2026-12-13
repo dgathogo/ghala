@@ -5,7 +5,18 @@
 // table derive from, so names, kinds, and ordering cannot drift.
 package telemetry
 
-import "sync/atomic"
+import (
+	"math"
+	"sync/atomic"
+)
+
+// ClampUint64ToInt64 converts v to int64, clamping values above math.MaxInt64.
+func ClampUint64ToInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
 
 // MetricKind classifies a metric's behavior over time.
 type MetricKind string
@@ -32,18 +43,22 @@ type Metric struct {
 // conformance — neither package imports the other); the Record* methods are
 // the direct recording API for the remaining seams.
 type Collector struct {
-	poolHits         atomic.Uint64
-	poolMisses       atomic.Uint64
-	pagesEvicted     atomic.Uint64
-	pagesFlushed     atomic.Uint64
-	flushRefusals    atomic.Uint64
-	walFramesWritten atomic.Uint64
-	walFramesReplay  atomic.Int64
-	txCommitted      atomic.Uint64
-	txAborted        atomic.Uint64
-	txActive         atomic.Int64
-	gateBusy         atomic.Uint64
-	errors           atomic.Uint64
+	poolHits               atomic.Uint64
+	poolMisses             atomic.Uint64
+	pagesEvicted           atomic.Uint64
+	pagesFlushed           atomic.Uint64
+	walFramesWritten       atomic.Uint64
+	walFramesReplay        atomic.Int64
+	txCommitted            atomic.Uint64
+	txAborted              atomic.Uint64
+	txActive               atomic.Int64
+	txGroupCommitBatches   atomic.Uint64
+	txUpdateCallsCommitted atomic.Uint64
+	txSavepointRollbacks   atomic.Uint64
+	gateBusy               atomic.Uint64
+	queries                atomic.Uint64
+	queryErrors            atomic.Uint64
+	errors                 atomic.Uint64
 }
 
 // NewCollector creates an initialized metrics Collector.
@@ -81,15 +96,6 @@ func (c *Collector) OnPageFlush() {
 		return
 	}
 	c.pagesFlushed.Add(1)
-}
-
-// OnFlushRefusal counts a dirty frame the durability tripwire held back
-// because its WAL record is not yet durable.
-func (c *Collector) OnFlushRefusal() {
-	if c == nil {
-		return
-	}
-	c.flushRefusals.Add(1)
 }
 
 // RecordWALFrameWritten counts one frame appended to the write-ahead log.
@@ -159,6 +165,126 @@ func (c *Collector) RecordError() {
 	c.errors.Add(1)
 }
 
+// RecordGroupCommitBatch counts one committed physical group-commit batch.
+func (c *Collector) RecordGroupCommitBatch() {
+	if c == nil {
+		return
+	}
+	c.txGroupCommitBatches.Add(1)
+}
+
+// RecordUpdateCallCommitted counts one committed logical Engine.Update caller.
+func (c *Collector) RecordUpdateCallCommitted() {
+	if c == nil {
+		return
+	}
+	c.txUpdateCallsCommitted.Add(1)
+}
+
+// RecordSavepointRollback counts one transaction or batch savepoint rollback.
+func (c *Collector) RecordSavepointRollback() {
+	if c == nil {
+		return
+	}
+	c.txSavepointRollbacks.Add(1)
+}
+
+// RecordQuery counts one executed query or statement.
+func (c *Collector) RecordQuery() {
+	if c == nil {
+		return
+	}
+	c.queries.Add(1)
+}
+
+// RecordQueryError counts one failed query or statement execution.
+func (c *Collector) RecordQueryError() {
+	if c == nil {
+		return
+	}
+	c.queryErrors.Add(1)
+}
+
+// TxCommitted returns the total committed physical write transactions.
+func (c *Collector) TxCommitted() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.txCommitted.Load()
+}
+
+// TxAborted returns the total aborted physical write transactions.
+func (c *Collector) TxAborted() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.txAborted.Load()
+}
+
+// TxActive returns the current number of active physical write transactions.
+func (c *Collector) TxActive() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.txActive.Load()
+}
+
+// TxGroupCommitBatches returns the number of committed group-commit batches.
+func (c *Collector) TxGroupCommitBatches() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.txGroupCommitBatches.Load()
+}
+
+// TxUpdateCallsCommitted returns the number of committed logical Engine.Update callers.
+func (c *Collector) TxUpdateCallsCommitted() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.txUpdateCallsCommitted.Load()
+}
+
+// TxSavepointRollbacks returns the number of rolled-back transaction or batch savepoints.
+func (c *Collector) TxSavepointRollbacks() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.txSavepointRollbacks.Load()
+}
+
+// GateBusy returns the number of lock busy timeouts encountered.
+func (c *Collector) GateBusy() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.gateBusy.Load()
+}
+
+// Queries returns the total queries/statements executed.
+func (c *Collector) Queries() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.queries.Load()
+}
+
+// QueryErrors returns the total failed queries/statements executed.
+func (c *Collector) QueryErrors() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.queryErrors.Load()
+}
+
+// Errors returns the total internal swallowed errors recorded on Collector.
+func (c *Collector) Errors() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.errors.Load()
+}
+
 // metricDesc declares one metric: its stable name, kind, and loader.
 type metricDesc struct {
 	name string
@@ -166,22 +292,40 @@ type metricDesc struct {
 	load func(c *Collector) int64
 }
 
-// registry is the single source of truth for the metric set. Snapshot and the
-// information_schema.telemetry virtual table both derive from it, in this
-// order.
+// registry is the single source of truth for the Collector-owned metric set.
 var registry = [...]metricDesc{
-	{"pool_hits_total", KindCounter, func(c *Collector) int64 { return int64(c.poolHits.Load()) }},
-	{"pool_misses_total", KindCounter, func(c *Collector) int64 { return int64(c.poolMisses.Load()) }},
-	{"pages_evicted_total", KindCounter, func(c *Collector) int64 { return int64(c.pagesEvicted.Load()) }},
-	{"pages_flushed_total", KindCounter, func(c *Collector) int64 { return int64(c.pagesFlushed.Load()) }},
-	{"flush_refusals_total", KindCounter, func(c *Collector) int64 { return int64(c.flushRefusals.Load()) }},
-	{"wal_frames_written_total", KindCounter, func(c *Collector) int64 { return int64(c.walFramesWritten.Load()) }},
+	{"pool_hits_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.poolHits.Load()) }},
+	{"pool_misses_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.poolMisses.Load()) }},
+	{"pages_evicted_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.pagesEvicted.Load()) }},
+	{"pages_flushed_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.pagesFlushed.Load()) }},
+	{
+		"wal_frames_written_total",
+		KindCounter,
+		func(c *Collector) int64 { return ClampUint64ToInt64(c.walFramesWritten.Load()) },
+	},
 	{"wal_frames_replayed_total", KindCounter, func(c *Collector) int64 { return c.walFramesReplay.Load() }},
-	{"tx_committed_total", KindCounter, func(c *Collector) int64 { return int64(c.txCommitted.Load()) }},
-	{"tx_aborted_total", KindCounter, func(c *Collector) int64 { return int64(c.txAborted.Load()) }},
+	{"tx_committed_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.txCommitted.Load()) }},
+	{"tx_aborted_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.txAborted.Load()) }},
 	{"tx_active", KindGauge, func(c *Collector) int64 { return c.txActive.Load() }},
-	{"gate_busy_total", KindCounter, func(c *Collector) int64 { return int64(c.gateBusy.Load()) }},
-	{"errors_total", KindCounter, func(c *Collector) int64 { return int64(c.errors.Load()) }},
+	{
+		"tx_group_commit_batches_total",
+		KindCounter,
+		func(c *Collector) int64 { return ClampUint64ToInt64(c.txGroupCommitBatches.Load()) },
+	},
+	{
+		"tx_update_calls_committed_total",
+		KindCounter,
+		func(c *Collector) int64 { return ClampUint64ToInt64(c.txUpdateCallsCommitted.Load()) },
+	},
+	{
+		"tx_savepoint_rollbacks_total",
+		KindCounter,
+		func(c *Collector) int64 { return ClampUint64ToInt64(c.txSavepointRollbacks.Load()) },
+	},
+	{"gate_busy_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.gateBusy.Load()) }},
+	{"queries_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.queries.Load()) }},
+	{"query_errors_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.queryErrors.Load()) }},
+	{"errors_total", KindCounter, func(c *Collector) int64 { return ClampUint64ToInt64(c.errors.Load()) }},
 }
 
 // Snapshot returns the current metrics in registry order. A nil collector

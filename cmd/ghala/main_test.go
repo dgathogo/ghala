@@ -528,3 +528,52 @@ func itoa(n int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestCLI_StatsTextAndJSONExpanded(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stats_expanded.ghala")
+	var out, errBuf bytes.Buffer
+	if code := run(
+		[]string{
+			"exec", "--db", dbPath,
+			`create table s { id = int primary_key }; insert s [{ id = 1 }];`,
+		},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("exec failed (%d): %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"stats", "--db", dbPath}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("stats text failed (%d): %s", code, errBuf.String())
+	}
+	txt := out.String()
+	for _, want := range []string{
+		"oldest_reader_age=",
+		"dirty_spills=",
+		"checkpoints_completed=",
+		"free_pages_pending=",
+		"encrypted_page_writes=",
+		"wal_frames_written=",
+		"wal_frames_replayed=",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("stats text output missing %q:\n%s", want, txt)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"stats", "--db", dbPath, "--format", "json"},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("stats json failed (%d): %s", code, errBuf.String())
+	}
+	js := out.String()
+	for _, want := range []string{`"wal_frames_written"`, `"wal_frames_replayed"`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("stats json output missing %q:\n%s", want, js)
+		}
+	}
+}
