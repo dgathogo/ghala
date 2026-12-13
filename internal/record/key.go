@@ -19,6 +19,16 @@ const (
 	keyCanonicalNaNEncoded uint64 = 0xfff8000000000000
 	keyPosInfEncoded       uint64 = 0xfff0000000000000
 	keyNegInfEncoded       uint64 = 0x000fffffffffffff
+
+	dynTagBool      byte = 0x01
+	dynTagNumber    byte = 0x02
+	dynTagText      byte = 0x03
+	dynTagBlob      byte = 0x04
+	dynTagDate      byte = 0x05
+	dynTagTime      byte = 0x06
+	dynTagTimestamp byte = 0x07
+	dynTagUUID      byte = 0x08
+	dynTagEnum      byte = 0x09
 )
 
 // KeyColumnSpec configures memcomparable encoding and ordering for one index key column.
@@ -27,6 +37,49 @@ type KeyColumnSpec struct {
 	Desc       bool
 	NullsFirst bool
 	EnumID     int
+	Dynamic    bool
+}
+
+func dynamicFamilyTag(t Type) (byte, bool) {
+	switch t {
+	case TypeBool:
+		return dynTagBool, true
+	case TypeInt, TypeFloat:
+		return dynTagNumber, true
+	case TypeText:
+		return dynTagText, true
+	case TypeBlob:
+		return dynTagBlob, true
+	case TypeDate:
+		return dynTagDate, true
+	case TypeTime:
+		return dynTagTime, true
+	case TypeTimestamp:
+		return dynTagTimestamp, true
+	case TypeUUID:
+		return dynTagUUID, true
+	case TypeEnum:
+		return dynTagEnum, true
+	default:
+		return 0, false
+	}
+}
+
+// EncodeDynamicFamilyPrefix returns the inclusive lower and exclusive upper key
+// prefix bounding all non-NULL encoded values of valType's dynamic family.
+func EncodeDynamicFamilyPrefix(spec KeyColumnSpec, valType Type) (loPrefix, hiPrefix []byte, ok bool) {
+	if !spec.Dynamic {
+		return nil, nil, false
+	}
+	tag, valid := dynamicFamilyTag(valType)
+	if !valid {
+		return nil, nil, false
+	}
+	loTag := tag
+	if spec.Desc {
+		loTag = ^tag
+	}
+	return []byte{keyNonNull, loTag}, []byte{keyNonNull, loTag + 1}, true
 }
 
 func validateKeySpecs(specs []KeyColumnSpec) error {
@@ -34,6 +87,9 @@ func validateKeySpecs(specs []KeyColumnSpec) error {
 		return ErrInvalidKeySpec
 	}
 	for i, spec := range specs {
+		if spec.Dynamic {
+			continue
+		}
 		if !spec.Type.ValidColumnType() {
 			return fmt.Errorf("%w: key column %d invalid type %v", ErrInvalidKeySpec, i, spec.Type)
 		}
@@ -51,10 +107,15 @@ func validateKeyOperand(spec KeyColumnSpec, v Value) error {
 	if v.IsNull() {
 		return nil
 	}
-	if v.Type() != spec.Type {
+	vt := v.Type()
+	if spec.Dynamic {
+		if !vt.ValidColumnType() || !vt.KeyOrderable() {
+			return fmt.Errorf("%w: %w: dynamic key value type %v", ErrTypeMismatch, ErrUnsupportedKeyType, vt)
+		}
+	} else if vt != spec.Type {
 		return ErrTypeMismatch
 	}
-	switch spec.Type {
+	switch vt {
 	case TypeText:
 		if !utf8.ValidString(v.Text()) {
 			return ErrInvalidUTF8
@@ -100,7 +161,31 @@ func CompareKeyValue(spec KeyColumnSpec, a, b Value) (int, error) {
 	}
 
 	var c int
-	switch spec.Type {
+	if spec.Dynamic {
+		ta, okA := dynamicFamilyTag(a.Type())
+		tb, okB := dynamicFamilyTag(b.Type())
+		if !okA || !okB {
+			return 0, ErrTypeMismatch
+		}
+		if ta != tb {
+			c = cmp.Compare(ta, tb)
+			if spec.Desc {
+				c = -c
+			}
+			return c, nil
+		}
+		if ta == dynTagNumber {
+			ea, da := encodeDynamicNumberParts(a)
+			eb, db := encodeDynamicNumberParts(b)
+			c = cmp.Or(cmp.Compare(ea, eb), cmp.Compare(da, db))
+			if spec.Desc {
+				c = -c
+			}
+			return c, nil
+		}
+	}
+
+	switch a.Type() {
 	case TypeBool:
 		if a.Bool() != b.Bool() {
 			if !a.Bool() {
@@ -214,7 +299,11 @@ func encodeKeyColumns(dst []byte, base int, specs []KeyColumnSpec, vals []Value)
 
 		payloadStart := len(dst)
 		var err error
-		dst, err = encodeKeyPayload(dst, base, spec.Type, v)
+		if spec.Dynamic {
+			dst, err = encodeDynamicKeyPayload(dst, base, v)
+		} else {
+			dst, err = encodeKeyPayload(dst, base, spec.Type, v)
+		}
 		if err != nil {
 			return dst, err
 		}
@@ -233,6 +322,43 @@ func encodeSortableFloatBits(f float64) uint64 {
 		return ^bits
 	}
 	return bits ^ (1 << 63)
+}
+
+func encodeDynamicNumberParts(v Value) (uint64, int16) {
+	if v.Type() == TypeFloat {
+		return encodeSortableFloatBits(v.Float64()), 0
+	}
+	i := v.Int64()
+	f := float64(i)
+	var delta int16
+	if f >= math.Exp2(63) {
+		negDiff := (uint64(1) << 63) - uint64(i)
+		delta = -int16(negDiff)
+	} else {
+		delta = int16(i - int64(f))
+	}
+	return encodeSortableFloatBits(f), delta
+}
+
+func encodeDynamicKeyPayload(dst []byte, base int, v Value) ([]byte, error) {
+	tag, ok := dynamicFamilyTag(v.Type())
+	if !ok {
+		return dst, ErrTypeMismatch
+	}
+	if len(dst)-base+1 > MaxIndexKeyBytes {
+		return dst, ErrIndexKeyTooLarge
+	}
+	dst = append(dst, tag)
+	if tag == dynTagNumber {
+		if len(dst)-base+10 > MaxIndexKeyBytes {
+			return dst, ErrIndexKeyTooLarge
+		}
+		encFloat, delta := encodeDynamicNumberParts(v)
+		dst = binary.BigEndian.AppendUint64(dst, encFloat)
+		dst = binary.BigEndian.AppendUint16(dst, uint16(delta)^0x8000)
+		return dst, nil
+	}
+	return encodeKeyPayload(dst, base, v.Type(), v)
 }
 
 func encodeKeyPayload(dst []byte, base int, typ Type, v Value) ([]byte, error) {
@@ -396,7 +522,85 @@ func readFixedKeyBytes(src []byte, pos int, dst []byte, desc bool) (int, error) 
 	return pos + len(dst), nil
 }
 
+func decodeSortableFloatValue(b [8]byte) (float64, error) {
+	enc := binary.BigEndian.Uint64(b[:])
+	if enc == keyNonCanonicalNegZero {
+		return 0, ErrCorruptKey
+	}
+	if enc < keyNegInfEncoded || (enc > keyPosInfEncoded && enc != keyCanonicalNaNEncoded) {
+		return 0, ErrCorruptKey
+	}
+	var bits uint64
+	if enc&(1<<63) != 0 {
+		bits = enc ^ (1 << 63)
+	} else {
+		bits = ^enc
+	}
+	return math.Float64frombits(bits), nil
+}
+
+func decodeDynamicKeyPayload(src []byte, pos int, desc bool) (Value, int, error) {
+	var tagBuf [1]byte
+	nextPos, err := readFixedKeyBytes(src, pos, tagBuf[:], desc)
+	if err != nil {
+		return Value{}, pos, err
+	}
+	switch tagBuf[0] {
+	case dynTagBool:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeBool, Desc: desc})
+	case dynTagNumber:
+		var fb [8]byte
+		p2, err := readFixedKeyBytes(src, nextPos, fb[:], desc)
+		if err != nil {
+			return Value{}, pos, err
+		}
+		f, err := decodeSortableFloatValue(fb)
+		if err != nil {
+			return Value{}, pos, err
+		}
+		var db [2]byte
+		p3, err := readFixedKeyBytes(src, p2, db[:], desc)
+		if err != nil {
+			return Value{}, pos, err
+		}
+		delta := int16(binary.BigEndian.Uint16(db[:]) ^ 0x8000)
+		if delta == 0 {
+			return FloatValue(f), p3, nil
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) || delta < -512 || delta > 512 {
+			return Value{}, pos, ErrCorruptKey
+		}
+		if f == math.Exp2(63) && delta < 0 {
+			u := (uint64(1) << 63) - uint64(-int64(delta))
+			return IntValue(int64(u)), p3, nil
+		}
+		if f < -0x1p63 || f >= math.Exp2(63) || (f == -0x1p63 && delta < 0) {
+			return Value{}, pos, ErrCorruptKey
+		}
+		return IntValue(int64(f) + int64(delta)), p3, nil
+	case dynTagText:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeText, Desc: desc})
+	case dynTagBlob:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeBlob, Desc: desc})
+	case dynTagDate:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeDate, Desc: desc})
+	case dynTagTime:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeTime, Desc: desc})
+	case dynTagTimestamp:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeTimestamp, Desc: desc})
+	case dynTagUUID:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeUUID, Desc: desc})
+	case dynTagEnum:
+		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeEnum, Desc: desc})
+	default:
+		return Value{}, pos, ErrCorruptKey
+	}
+}
+
 func decodeKeyPayload(src []byte, pos int, spec KeyColumnSpec) (Value, int, error) {
+	if spec.Dynamic {
+		return decodeDynamicKeyPayload(src, pos, spec.Desc)
+	}
 	switch spec.Type {
 	case TypeBool:
 		var b [1]byte
@@ -426,20 +630,11 @@ func decodeKeyPayload(src []byte, pos int, spec KeyColumnSpec) (Value, int, erro
 		if err != nil {
 			return Value{}, pos, err
 		}
-		enc := binary.BigEndian.Uint64(b[:])
-		if enc == keyNonCanonicalNegZero {
-			return Value{}, pos, ErrCorruptKey
+		f, err := decodeSortableFloatValue(b)
+		if err != nil {
+			return Value{}, pos, err
 		}
-		if enc < keyNegInfEncoded || (enc > keyPosInfEncoded && enc != keyCanonicalNaNEncoded) {
-			return Value{}, pos, ErrCorruptKey
-		}
-		var bits uint64
-		if enc&(1<<63) != 0 {
-			bits = enc ^ (1 << 63)
-		} else {
-			bits = ^enc
-		}
-		return FloatValue(math.Float64frombits(bits)), nextPos, nil
+		return FloatValue(f), nextPos, nil
 	case TypeText:
 		raw, nextPos, err := decodeEscapedBytes(src, pos, spec.Desc)
 		if err != nil {

@@ -1878,3 +1878,89 @@ func TestWriteCatalog_CreateTableDryRunAvoidsCollidingAutoIndexNames(t *testing.
 		t.Fatalf("Commit: %v", err)
 	}
 }
+
+func TestWriteCatalog_ExprAndJSONGetIndexesReload(t *testing.T) {
+	ctx := t.Context()
+	fs := vfs.NewMemFS()
+	const dbName = "expr_idx_reload.db"
+
+	p1, err := pager.Open(ctx, dbName, pager.Options{FS: fs, CacheSizeBytes: 1 << 20})
+	if err != nil {
+		t.Fatalf("pager.Open: %v", err)
+	}
+	rtx1, err := p1.BeginRead()
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	mgr1, err := Load(ctx, rtx1)
+	_ = rtx1.Close()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	tx, err := p1.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	w, err := mgr1.BeginWrite(ctx, tx)
+	if err != nil {
+		t.Fatalf("BeginWrite cat: %v", err)
+	}
+	if _, err := w.CreateType(ctx, mustCompileStmt[*prql.CreateTypeStmt](
+		t,
+		`create type loc = { city = text, zip = int }`,
+		w.Current(),
+	)); err != nil {
+		t.Fatalf("CreateType loc: %v", err)
+	}
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		t,
+		`create table docs { id = int primary_key, name = text, location = loc, meta = json }`,
+		w.Current(),
+	)); err != nil {
+		t.Fatalf("CreateTable docs: %v", err)
+	}
+	for _, ddl := range []string{
+		`create index idx_docs_zip on docs { location.zip }`,
+		`create unique index idx_docs_lower_name on docs { (text.lower name) }`,
+		`create index idx_docs_json_kind on docs { (json.get "$.kind" meta) }`,
+	} {
+		if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](t, ddl, w.Current())); err != nil {
+			t.Fatalf("CreateIndex %q: %v", ddl, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	_ = p1.Close()
+
+	// Reopen from disk and verify Expr, ExprText, and composite Segments are all populated.
+	p2, err := pager.Open(ctx, dbName, pager.Options{FS: fs, CacheSizeBytes: 1 << 20})
+	if err != nil {
+		t.Fatalf("reopen pager: %v", err)
+	}
+	defer func() { _ = p2.Close() }()
+	rtx2, err := p2.BeginRead()
+	if err != nil {
+		t.Fatalf("reopen BeginRead: %v", err)
+	}
+	defer func() { _ = rtx2.Close() }()
+	reloaded, err := LoadCatalogFromReader(ctx, rtx2)
+	if err != nil {
+		t.Fatalf("LoadCatalogFromReader: %v", err)
+	}
+
+	idxZip, _, ok := reloaded.Index("idx_docs_zip")
+	if !ok || len(idxZip.Keys) != 1 || len(idxZip.Keys[0].Segments) != 2 ||
+		idxZip.Keys[0].Segments[0] != "location" || idxZip.Keys[0].Segments[1] != "zip" {
+		t.Fatalf("idx_docs_zip after reopen = %+v", idxZip)
+	}
+	idxLower, _, ok := reloaded.Index("idx_docs_lower_name")
+	if !ok || !idxLower.Unique || len(idxLower.Keys) != 1 || idxLower.Keys[0].Expr == nil {
+		t.Fatalf("idx_docs_lower_name after reopen = %+v", idxLower)
+	}
+	idxJSON, _, ok := reloaded.Index("idx_docs_json_kind")
+	if !ok || len(idxJSON.Keys) != 1 || idxJSON.Keys[0].Expr == nil || idxJSON.Keys[0].ExprText == "" {
+		t.Fatalf("idx_docs_json_kind after reopen = %+v", idxJSON)
+	}
+}

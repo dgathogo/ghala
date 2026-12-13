@@ -262,6 +262,16 @@ At `MinUsableSize = 7,936` B (`PayloadLen = 7,904` B), a `TableInterior` page ho
 Secondary, unique, and covering (`INCLUDE`) index B+Tree pages (`Flags = 0`, `Reserved = 0`) use the same slotted-page structure inside `Payload` (`[32 .. UsableSize-1]`, length `PayloadLen = UsableSize - 32`, `7,904 .. 8,160` bytes) and `MaxTreeDepth = 32` bound as Table B+Tree pages.
 
 - **Key domain & total order:** Keys are unsigned lexicographic memcomparable byte slices (`0 <= KeyLen <= MaxIndexKeyBytes = 1,900`). Every B+Tree entry carries `(Key, RowKey)` ordered lexicographically by `Key` (`bytes.Compare`) with ties broken by signed `int64` `RowKey`.
+- **Dynamic expression key encoding (`Dynamic = true`):** Keys whose static expression type is `TypeUnknown` (such as `json.get`) encode `NULL` with the standard `0x00`/`0x02` marker (`NullsFirst`/`NullsLast`) and non-`NULL` values with `0x01` (`keyNonNull`) followed by a 1-byte family tag and type payload (all bit-inverted via `^byte` across tag and payload when `Desc = true`):
+  - `0x01`: `Bool` (`0x00`/`0x01`, 1 B)
+  - `0x02`: unified `Number` (`Int64` + `Float64`), encoded as 8-byte sortable canonical IEEE-754 `float64` (`-0.0 -> +0.0`, `NaN -> canonical NaN`) followed by a 2-byte big-endian signed residual delta (`int16(delta) ^ 0x8000`, `0` for `Float64` or exact `Int64`, `-512..+512` for non-exact `Int64`, with `2^63` saturating `int64` differences computed unsigned above `MaxInt64 - 512`) so `Int(1)` and `Float(1.0)` share identical key bytes
+  - `0x03`: `Text` (`0x00`-escaped UTF-8 + `0x00 0x00`)
+  - `0x04`: `Blob` (`0x00`-escaped bytes + `0x00 0x00`)
+  - `0x05`: `Date` (`int32` sign-flipped, 4 B)
+  - `0x06`: `Time` (`uint64` nanoseconds, 8 B)
+  - `0x07`: `Timestamp` (8-byte `sec` sign-flipped + 4-byte `nsec`, 12 B)
+  - `0x08`: `UUID` (16 B)
+  - `0x09`: `Enum` (`int16` sign-flipped, 2 B)
 - **Unique vs. non-unique & `NULL` disambiguation:** Non-unique indexes order and store entries by `(Key, RowKey)`. Unique indexes set `HasNullKey` (`CellFlags` bit `1`) whenever any indexed column is `NULL` so multiple `NULL`-containing tuples coexist cleanly ordered by `(Key, RowKey)`, whereas entries without `HasNullKey` enforce uniqueness on `Key` alone.
 
 #### A. Index Leaf Page (`KindIndexLeaf = 3`)

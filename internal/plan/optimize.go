@@ -458,11 +458,35 @@ type predComparison struct {
 	enumID     int
 }
 
+type resolvedIndexKey struct {
+	name      string
+	expr      prql.Expr
+	colIdx    int
+	path      []int
+	recType   record.Type
+	enumID    int
+	nullable  bool
+	isDynamic bool
+}
+
+type accessCand struct {
+	score         int
+	isTable       bool
+	index         *catalog.IndexDef
+	pkRange       *ColumnRange
+	keyBounds     []ColumnRange
+	subsumedConjs map[int]bool
+	reverse       bool
+	sortMatches   bool
+	tieName       string
+}
+
 type colBoundState struct {
 	colIdx        int
 	colName       string
 	recType       record.Type
 	nullable      bool
+	isDynamic     bool
 	lower         BoundEndpoint
 	upper         BoundEndpoint
 	subsumedConjs []int
@@ -470,6 +494,14 @@ type colBoundState struct {
 	requiredParts map[int]int
 	isExact       bool
 	empty         bool
+}
+
+func isNumericRecordType(t record.Type) bool {
+	return t == record.TypeInt || t == record.TypeFloat
+}
+
+func boundFamilyMatch(a, b record.Type) bool {
+	return a == b || (isNumericRecordType(a) && isNumericRecordType(b))
 }
 
 type colMeta struct {
@@ -738,39 +770,55 @@ func planTableAccess(
 	orderBy []prql.SortField,
 	pctx physCtx,
 ) (PhysicalNode, error) {
-	tbl := scan.Table
-	metas := metasFromColumns(scan.Columns, scan)
-
 	var conjuncts []prql.Expr
 	if filter != nil {
 		conjuncts = splitConjuncts(filter.Predicate)
 	}
 
-	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
-	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx]) {
+	upstreamNeed := pctx.scanNeeded[scan]
+	candidates, emptyIdx := buildAccessCandidates(scan, conjuncts, orderBy, upstreamNeed, pctx)
+	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
 		return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
 	}
 
-	upstreamNeed := pctx.scanNeeded[scan]
-
-	// Score candidate access paths:
-	// 1. Clustered table scan (possibly bounded on PK, possibly reversed for Sort).
-	type candidate struct {
-		score         int
-		isTable       bool
-		index         *catalog.IndexDef
-		pkRange       *ColumnRange
-		keyBounds     []ColumnRange
-		subsumedConjs map[int]bool
-		reverse       bool
-		sortMatches   bool
-		tieName       string
+	best := candidates[0]
+	for _, c := range candidates[1:] {
+		if c.score > best.score || (c.score == best.score && c.tieName < best.tieName) {
+			best = c
+		}
 	}
 
-	var candidates []candidate
+	if len(conjuncts) > 0 {
+		if unionNode, unionEmpty, ok := tryPlanIndexUnion(scan, conjuncts, orderBy, best.score, pctx); ok {
+			if unionEmpty {
+				return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
+			}
+			return unionNode, nil
+		}
+	}
+
+	return materializeAccessCand(scan, best, conjuncts, orderBy), nil
+}
+
+func buildAccessCandidates(
+	scan *LogicalScan,
+	conjuncts []prql.Expr,
+	orderBy []prql.SortField,
+	upstreamNeed []bool,
+	pctx physCtx,
+) ([]accessCand, int) {
+	tbl := scan.Table
+	metas := metasFromColumns(scan.Columns, scan)
+
+	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
+	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
+		return nil, emptyIdx
+	}
+
+	var candidates []accessCand
 
 	// Evaluate clustered table scan candidate.
-	pkCand := candidate{
+	pkCand := accessCand{
 		isTable:       true,
 		subsumedConjs: make(map[int]bool),
 		tieName:       "",
@@ -801,32 +849,47 @@ func planTableAccess(
 	}
 	candidates = append(candidates, pkCand)
 
-	// Evaluate every non-expression IndexDef candidate.
+	// Evaluate every IndexDef candidate (simple, composite subfield, and deterministic scalar expr).
 	for i := range tbl.Indexes {
 		idxDef := &tbl.Indexes[i]
-		keyColIdxs, ok := resolveSimpleIndexKeys(tbl, idxDef)
-		if !ok || len(keyColIdxs) == 0 {
+		rKeys, ok := resolveIndexKeys(tbl, scan.Columns, idxDef, pctx.opts.Catalog)
+		if !ok || len(rKeys) == 0 {
 			continue
 		}
 
 		var keyBounds []ColumnRange
+		keyStates := make([]*colBoundState, len(rKeys))
 		subsumed := make(map[int]bool)
-		allStaticExact := len(keyColIdxs) > 0
+		allStaticExact := len(rKeys) > 0
 		staticExactCols := 0
 		paramExactCols := 0
 		hasRange := false
 		exactPrefixLen := 0
 
-		for _, colIdx := range keyColIdxs {
-			bs, hasBound := boundsByCol[colIdx]
+		for kPos, rk := range rKeys {
+			var bs *colBoundState
+			var hasBound bool
+			if rk.colIdx >= 0 && len(rk.path) == 0 {
+				bs, hasBound = boundsByCol[rk.colIdx]
+			} else {
+				var exprEmptyIdx int
+				bs, exprEmptyIdx = buildExprKeyBound(conjuncts, rk, pctx.opts.Folder)
+				if exprEmptyIdx >= 0 && allErrorFreeExprs(conjuncts[:exprEmptyIdx+1]) && isPureErrorFreeExpr(rk.expr) {
+					return nil, exprEmptyIdx
+				}
+				hasBound = bs != nil
+			}
+			keyStates[kPos] = bs
 			if !hasBound || (!bs.lower.IsSet && !bs.upper.IsSet) {
 				allStaticExact = false
 				break
 			}
 			cr := bs.toColumnRange()
 			keyBounds = append(keyBounds, cr)
-			for _, ci := range bs.resolvedSubsumedConjs() {
-				subsumed[ci] = true
+			if !rk.isDynamic {
+				for _, ci := range bs.resolvedSubsumedConjs() {
+					subsumed[ci] = true
+				}
 			}
 			isCompleteExact := cr.IsExact && cr.Lower.IsSet && cr.Upper.IsSet
 			if isCompleteExact && cr.Lower.Expr == nil && cr.Upper.Expr == nil {
@@ -843,7 +906,7 @@ func planTableAccess(
 			}
 		}
 
-		cand := candidate{
+		cand := accessCand{
 			isTable:       false,
 			index:         idxDef,
 			keyBounds:     keyBounds,
@@ -851,15 +914,26 @@ func planTableAccess(
 			tieName:       idxDef.Name,
 		}
 		if len(keyBounds) > 0 {
-			allParamExact := idxDef.Unique && paramExactCols == len(keyColIdxs) && len(keyBounds) == len(keyColIdxs)
+			allParamExact := idxDef.Unique && paramExactCols == len(rKeys) && len(keyBounds) == len(rKeys)
 			cand.score = scoreIndexCand(
-				idxDef.Unique && allStaticExact && len(keyBounds) == len(keyColIdxs),
+				idxDef.Unique && allStaticExact && len(keyBounds) == len(rKeys),
 				allParamExact,
 				idxDef.Unique, staticExactCols, paramExactCols, hasRange, keyBounds,
 			)
 		}
 		if len(orderBy) > 0 {
-			if rev, matched := matchIndexSort(orderBy, keyColIdxs, exactPrefixLen, boundsByCol, metas); matched {
+			for kPos := exactPrefixLen; kPos < len(rKeys); kPos++ {
+				if keyStates[kPos] != nil {
+					continue
+				}
+				rk := rKeys[kPos]
+				if rk.colIdx >= 0 && len(rk.path) == 0 {
+					keyStates[kPos] = boundsByCol[rk.colIdx]
+				} else {
+					keyStates[kPos], _ = buildExprKeyBound(conjuncts, rk, pctx.opts.Folder)
+				}
+			}
+			if rev, matched := matchIndexSort(orderBy, rKeys, exactPrefixLen, keyStates); matched {
 				cand.sortMatches = true
 				cand.reverse = rev
 				cand.score += 10
@@ -879,18 +953,19 @@ func planTableAccess(
 			candidates = append(candidates, cand)
 		}
 	}
+	return candidates, -1
+}
 
-	best := candidates[0]
-	for _, c := range candidates[1:] {
-		if c.score > best.score || (c.score == best.score && c.tieName < best.tieName) {
-			best = c
-		}
-	}
-
+func materializeAccessCand(
+	scan *LogicalScan,
+	best accessCand,
+	conjuncts []prql.Expr,
+	orderBy []prql.SortField,
+) PhysicalNode {
 	var root PhysicalNode
 	if best.isTable {
 		root = &PhysicalTableScan{
-			Table:         tbl,
+			Table:         scan.Table,
 			Alias:         scan.Alias,
 			Columns:       cloneColumns(scan.Columns),
 			ProjectedCols: slices.Clone(scan.ProjectedCols),
@@ -899,7 +974,7 @@ func planTableAccess(
 		}
 	} else {
 		root = &PhysicalIndexScan{
-			Table:         tbl,
+			Table:         scan.Table,
 			Index:         best.index,
 			Alias:         scan.Alias,
 			Columns:       cloneColumns(scan.Columns),
@@ -909,7 +984,6 @@ func planTableAccess(
 		}
 	}
 
-	// Retain residual predicates not completely subsumed by the chosen scan bounds.
 	var residual []prql.Expr
 	for i, conj := range conjuncts {
 		if !best.subsumedConjs[i] {
@@ -928,7 +1002,218 @@ func planTableAccess(
 			OrderBy: slices.Clone(orderBy),
 		}
 	}
-	return root, nil
+	return root
+}
+
+func tryPlanIndexUnion(
+	scan *LogicalScan,
+	conjuncts []prql.Expr,
+	orderBy []prql.SortField,
+	bestSingleScore int,
+	pctx physCtx,
+) (PhysicalNode, bool, bool) {
+	var bestNode PhysicalNode
+	bestScore := bestSingleScore
+	found := false
+
+	for ci, conj := range conjuncts {
+		disjuncts := splitDisjuncts(conj)
+		if len(disjuncts) < 2 {
+			continue
+		}
+
+		var branches []PhysicalNode
+		minBranchScore := math.MaxInt
+		allBranchesSubsumed := true
+		allErrorFree := true
+		aborted := false
+
+		for _, d := range disjuncts {
+			if !isPureErrorFreeExpr(d) {
+				allErrorFree = false
+			}
+			dConjs := splitConjuncts(d)
+			cands, emptyIdx := buildAccessCandidates(scan, dConjs, nil, nil, pctx)
+			if emptyIdx >= 0 {
+				if allErrorFreeExprs(dConjs) {
+					continue
+				}
+				aborted = true
+				break
+			}
+			bestBr := cands[0]
+			for _, c := range cands[1:] {
+				if c.score > bestBr.score || (c.score == bestBr.score && c.tieName < bestBr.tieName) {
+					bestBr = c
+				}
+			}
+			isBoundedPK := bestBr.isTable && bestBr.pkRange != nil
+			isBoundedIdx := !bestBr.isTable && len(bestBr.keyBounds) > 0
+			if !isBoundedPK && !isBoundedIdx {
+				aborted = true
+				break
+			}
+			if len(bestBr.subsumedConjs) < len(dConjs) || !allErrorFreeExprs(dConjs) {
+				allBranchesSubsumed = false
+			}
+
+			var brNode PhysicalNode
+			if bestBr.isTable {
+				brNode = &PhysicalTableScan{
+					Table:         scan.Table,
+					Alias:         scan.Alias,
+					Columns:       cloneColumns(scan.Columns),
+					ProjectedCols: slices.Clone(scan.ProjectedCols),
+					RowKeyRange:   bestBr.pkRange,
+				}
+			} else {
+				brNode = &PhysicalIndexScan{
+					Table:         scan.Table,
+					Index:         bestBr.index,
+					Alias:         scan.Alias,
+					Columns:       cloneColumns(scan.Columns),
+					ProjectedCols: slices.Clone(scan.ProjectedCols),
+					KeyBounds:     bestBr.keyBounds,
+				}
+			}
+
+			dup := false
+			for _, existing := range branches {
+				if sameBranchScan(brNode, existing) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				branches = append(branches, brNode)
+			}
+			if bestBr.score < minBranchScore {
+				minBranchScore = bestBr.score
+			}
+		}
+
+		if aborted {
+			continue
+		}
+		if len(branches) == 0 {
+			if allErrorFreeExprs(conjuncts[:ci+1]) {
+				return nil, true, true
+			}
+			continue
+		}
+
+		var unionScore int
+		var core PhysicalNode
+		if len(branches) == 1 {
+			unionScore = minBranchScore
+			core = branches[0]
+		} else {
+			unionScore = minBranchScore - 10
+			core = &PhysicalIndexUnion{
+				Table:         scan.Table,
+				Alias:         scan.Alias,
+				Branches:      branches,
+				Columns:       cloneColumns(scan.Columns),
+				ProjectedCols: slices.Clone(scan.ProjectedCols),
+			}
+		}
+		if unionScore <= bestScore {
+			continue
+		}
+
+		var residual []prql.Expr
+		for j, other := range conjuncts {
+			if j == ci {
+				if !allBranchesSubsumed || !allErrorFree {
+					residual = append(residual, other)
+				}
+				continue
+			}
+			residual = append(residual, other)
+		}
+		root := core
+		if len(residual) > 0 {
+			root = &PhysicalFilter{
+				Input:     root,
+				Predicate: joinConjuncts(residual),
+			}
+		}
+		if len(orderBy) > 0 {
+			root = &PhysicalSort{
+				Input:   root,
+				OrderBy: slices.Clone(orderBy),
+			}
+		}
+		bestScore = unionScore
+		bestNode = root
+		found = true
+	}
+	return bestNode, false, found
+}
+
+func sameBranchScan(a, b PhysicalNode) bool {
+	switch ax := a.(type) {
+	case *PhysicalTableScan:
+		bx, ok := b.(*PhysicalTableScan)
+		if !ok || ax.Reverse != bx.Reverse {
+			return false
+		}
+		if ax.Table != bx.Table {
+			return false
+		}
+		return sameColumnRangePtr(ax.RowKeyRange, bx.RowKeyRange)
+	case *PhysicalIndexScan:
+		bx, ok := b.(*PhysicalIndexScan)
+		if !ok || ax.Reverse != bx.Reverse || ax.Table != bx.Table || ax.Index != bx.Index {
+			return false
+		}
+		if len(ax.KeyBounds) != len(bx.KeyBounds) {
+			return false
+		}
+		for i := range ax.KeyBounds {
+			if !sameColumnRange(ax.KeyBounds[i], bx.KeyBounds[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func sameColumnRangePtr(a, b *ColumnRange) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameColumnRange(*a, *b)
+}
+
+func sameColumnRange(a, b ColumnRange) bool {
+	return a.ColumnIdx == b.ColumnIdx &&
+		a.Type == b.Type &&
+		a.IsExact == b.IsExact &&
+		sameBoundEndpoint(a.Lower, b.Lower) &&
+		sameBoundEndpoint(a.Upper, b.Upper)
+}
+
+func sameBoundEndpoint(a, b BoundEndpoint) bool {
+	if a.IsSet != b.IsSet {
+		return false
+	}
+	if !a.IsSet {
+		return true
+	}
+	if a.Inclusive != b.Inclusive {
+		return false
+	}
+	if a.Expr != nil || b.Expr != nil {
+		return exprEqual(a.Expr, b.Expr)
+	}
+	if a.Value.Type() != b.Value.Type() {
+		return false
+	}
+	c, err := valcmp.CompareOrder(a.Value, b.Value, valcmp.OrderOptions{})
+	return err == nil && c == 0
 }
 
 func scoreRangeCand(isClusteredPK, isPK bool, cr *ColumnRange) int {
@@ -1033,6 +1318,140 @@ func resolveSimpleIndexKeys(tbl *catalog.TableDef, idx *catalog.IndexDef) ([]int
 	return out, true
 }
 
+func resolveIndexKeys(
+	tbl *catalog.TableDef,
+	scanCols []prql.Column,
+	idx *catalog.IndexDef,
+	cat *catalog.Catalog,
+) ([]resolvedIndexKey, bool) {
+	out := make([]resolvedIndexKey, len(idx.Keys))
+	for i, k := range idx.Keys {
+		if k.Expr != nil {
+			typ, _, enumID, _ := exprTypeIdentity(k.Expr, scanCols)
+			isDynamic := typ == prql.TypeUnknown
+			var recType record.Type
+			if !isDynamic {
+				var ok bool
+				recType, ok = prqlTypeToRecordType(typ)
+				if !ok || !recType.KeyOrderable() {
+					return nil, false
+				}
+			}
+			name := k.ExprText
+			if name == "" {
+				name = formatExprSafe(k.Expr)
+			}
+			out[i] = resolvedIndexKey{
+				name:      name,
+				expr:      k.Expr,
+				colIdx:    -1,
+				recType:   recType,
+				enumID:    enumID,
+				nullable:  true,
+				isDynamic: isDynamic,
+			}
+			continue
+		}
+		if k.ExprText != "" {
+			return nil, false
+		}
+		segs := k.Segments
+		if len(segs) == 0 && k.ColumnName != "" {
+			if _, _, ok := tbl.Column(k.ColumnName); ok {
+				segs = []string{k.ColumnName}
+			} else if strings.Contains(k.ColumnName, ".") {
+				segs = strings.Split(k.ColumnName, ".")
+			} else {
+				segs = []string{k.ColumnName}
+			}
+		}
+		if len(segs) == 0 {
+			return nil, false
+		}
+		colDef, colIdx, ok := tbl.Column(segs[0])
+		if !ok {
+			return nil, false
+		}
+		if len(segs) == 1 {
+			recType, ok := prqlTypeToRecordType(colDef.Type)
+			if !ok || !recType.KeyOrderable() {
+				return nil, false
+			}
+			out[i] = resolvedIndexKey{
+				name:     colDef.Name,
+				expr:     &prql.ColumnRef{Index: colIdx, Type: colDef.Type, EnumID: colDef.EnumID},
+				colIdx:   colIdx,
+				recType:  recType,
+				enumID:   colDef.EnumID,
+				nullable: colDef.Nullable,
+			}
+			continue
+		}
+
+		// Composite subfield path (e.g. location.zip).
+		var fields []prql.Column
+		if colIdx >= 0 && colIdx < len(scanCols) && len(scanCols[colIdx].Fields) > 0 {
+			fields = scanCols[colIdx].Fields
+		} else if cat != nil && colDef.TypeName != "" {
+			if cf, ok := cat.Composite(colDef.TypeName); ok {
+				fields = cf
+			}
+		}
+		fieldPath, leafType, leafEnumID, ok := resolveCompositeKeyPath(fields, segs[1:])
+		if !ok {
+			return nil, false
+		}
+		recType, ok := prqlTypeToRecordType(leafType)
+		if !ok || !recType.KeyOrderable() {
+			return nil, false
+		}
+		out[i] = resolvedIndexKey{
+			name:     strings.Join(segs, "."),
+			expr:     &prql.ColumnRef{Index: colIdx, Path: fieldPath, Type: leafType, EnumID: leafEnumID},
+			colIdx:   colIdx,
+			path:     fieldPath,
+			recType:  recType,
+			enumID:   leafEnumID,
+			nullable: true,
+		}
+	}
+	return out, true
+}
+
+func resolveCompositeKeyPath(fields []prql.Column, rest []string) ([]int, prql.Type, int, bool) {
+	if len(rest) == 0 {
+		return nil, prql.TypeUnknown, 0, false
+	}
+	path := make([]int, 0, len(rest))
+	curFields := fields
+	var leafType prql.Type
+	var leafEnumID int
+	for i, seg := range rest {
+		found := false
+		for fi, f := range curFields {
+			if strings.EqualFold(f.Name, seg) {
+				fid := f.FieldID
+				if fid == 0 {
+					fid = fi + 1
+				}
+				path = append(path, fid)
+				leafType = f.Type
+				leafEnumID = f.EnumID
+				curFields = f.Fields
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, prql.TypeUnknown, 0, false
+		}
+		if i == len(rest)-1 {
+			return path, leafType, leafEnumID, true
+		}
+	}
+	return nil, prql.TypeUnknown, 0, false
+}
+
 func matchClusteredPKSort(orderBy []prql.SortField, pkIdx int) (reverse, matched bool) {
 	if len(orderBy) != 1 {
 		return false, false
@@ -1046,17 +1465,21 @@ func matchClusteredPKSort(orderBy []prql.SortField, pkIdx int) (reverse, matched
 
 func matchIndexSort(
 	orderBy []prql.SortField,
-	keyColIdxs []int,
+	keys []resolvedIndexKey,
 	exactPrefixLen int,
-	boundsByCol map[int]*colBoundState,
-	metas []colMeta,
+	keyStates []*colBoundState,
 ) (reverse, matched bool) {
 	if len(orderBy) == 0 {
 		return false, false
 	}
-	exactSet := make(map[int]bool, exactPrefixLen)
-	for i := 0; i < exactPrefixLen && i < len(keyColIdxs); i++ {
-		exactSet[keyColIdxs[i]] = true
+
+	isExactKey := func(e prql.Expr) bool {
+		for i := 0; i < exactPrefixLen && i < len(keys); i++ {
+			if exprEqual(e, keys[i].expr) {
+				return true
+			}
+		}
+		return false
 	}
 
 	// Collect non-exact sort keys in order; skip leading exact-bound keys.
@@ -1064,14 +1487,13 @@ func matchIndexSort(
 	var wantDesc bool
 	nextKeyPos := exactPrefixLen
 	for _, sf := range orderBy {
-		ref, ok := sf.Expr.(*prql.ColumnRef)
-		if !ok || len(ref.Path) > 0 {
-			return false, false
-		}
-		if exactSet[ref.Index] {
+		if isExactKey(sf.Expr) {
 			continue
 		}
-		if nextKeyPos >= len(keyColIdxs) || keyColIdxs[nextKeyPos] != ref.Index {
+		if nextKeyPos >= len(keys) || !exprEqual(sf.Expr, keys[nextKeyPos].expr) {
+			return false, false
+		}
+		if keys[nextKeyPos].isDynamic {
 			return false, false
 		}
 		if !dirSet {
@@ -1080,10 +1502,13 @@ func matchIndexSort(
 		} else if sf.Desc != wantDesc {
 			return false, false
 		}
-		if wantDesc && metas[ref.Index].nullable {
+		if wantDesc && keys[nextKeyPos].nullable {
 			// Reverse index scan places NULLs first if index is NullsFirst=false,
 			// so only eliminate DESC sort on nullable columns if bounded non-null.
-			bs := boundsByCol[ref.Index]
+			var bs *colBoundState
+			if nextKeyPos < len(keyStates) {
+				bs = keyStates[nextKeyPos]
+			}
 			if bs == nil || (!bs.lower.IsSet && !bs.upper.IsSet) {
 				return false, false
 			}
@@ -1091,6 +1516,190 @@ func matchIndexSort(
 		nextKeyPos++
 	}
 	return wantDesc, true
+}
+
+func buildExprKeyBound(
+	conjuncts []prql.Expr,
+	key resolvedIndexKey,
+	folder ConstantFolder,
+) (*colBoundState, int) {
+	bs := &colBoundState{
+		colIdx:        key.colIdx,
+		colName:       key.name,
+		recType:       key.recType,
+		nullable:      key.nullable,
+		isDynamic:     key.isDynamic,
+		appliedParts:  make(map[int]int),
+		requiredParts: make(map[int]int),
+	}
+	for ci, conj := range conjuncts {
+		atoms := extractComparisonsForKey(ci, conj, key, folder)
+		for _, atom := range atoms {
+			if key.isDynamic {
+				if atom.op == valcmp.OpNeq {
+					if atom.hasVal && atom.rhsVal.IsNull() {
+						bs.empty = true
+					}
+					continue
+				}
+				if atom.isParam {
+					if p, ok := atom.rhs.(*prql.Param); ok && p.Type != prql.TypeUnknown {
+						if pt, ok := prqlTypeToRecordType(p.Type); ok && pt.KeyOrderable() {
+							if bs.recType == record.TypeNull {
+								bs.recType = pt
+							} else if !boundFamilyMatch(bs.recType, pt) {
+								continue
+							} else if bs.recType != pt {
+								bs.recType = record.TypeFloat
+							}
+						}
+					}
+					atom.subsumable = false
+				} else if atom.hasVal {
+					if atom.rhsVal.IsNull() {
+						bs.empty = true
+						return nil, ci
+					}
+					vt := atom.rhsVal.Type()
+					if !vt.KeyOrderable() {
+						continue
+					}
+					if bs.recType == record.TypeNull {
+						bs.recType = vt
+					} else if !boundFamilyMatch(bs.recType, vt) {
+						continue
+					} else if bs.recType != vt {
+						bs.recType = record.TypeFloat
+					}
+					atom.subsumable = false
+				}
+			}
+			if atom.conjIdx >= 0 && atom.groupParts > 0 {
+				bs.requiredParts[atom.conjIdx] = atom.groupParts
+			}
+			applyComparisonToBound(bs, atom)
+			if bs.empty {
+				return nil, ci
+			}
+		}
+	}
+	if !bs.lower.IsSet && !bs.upper.IsSet {
+		return nil, -1
+	}
+	return bs, -1
+}
+
+func extractComparisonsForKey(
+	conjIdx int,
+	e prql.Expr,
+	key resolvedIndexKey,
+	folder ConstantFolder,
+) []predComparison {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *prql.Binary:
+		op, isCmp := tokenToCompareOp(ex.Op)
+		if !isCmp {
+			return nil
+		}
+		return makeKeyComparisonPair(conjIdx, op, ex.Left, ex.Right, key, folder, 1)
+	case *prql.Call:
+		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+			if op, isCmp := tokenToCompareOp(tok); isCmp {
+				return makeKeyComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, key, folder, 1)
+			}
+		}
+		if ex.Func == "std.in" && len(ex.Args) == 2 {
+			if rng, ok := ex.Args[0].Value.(*prql.Range); ok && exprEqual(ex.Args[1].Value, key.expr) {
+				var parts []predComparison
+				reqParts := 0
+				if rng.Start != nil {
+					reqParts++
+					if cmp, ok := buildKeySingleComparison(conjIdx, valcmp.OpGte, rng.Start, key, folder, 0); ok {
+						parts = append(parts, cmp)
+					}
+				}
+				if rng.End != nil {
+					reqParts++
+					if cmp, ok := buildKeySingleComparison(conjIdx, valcmp.OpLte, rng.End, key, folder, 0); ok {
+						parts = append(parts, cmp)
+					}
+				}
+				allStatic := reqParts > 0 && len(parts) == reqParts
+				for _, p := range parts {
+					if p.isParam || !p.hasVal {
+						allStatic = false
+						break
+					}
+				}
+				for i := range parts {
+					parts[i].groupParts = reqParts
+					parts[i].subsumable = allStatic && !key.isDynamic
+				}
+				return parts
+			}
+		}
+	}
+	return nil
+}
+
+func makeKeyComparisonPair(
+	conjIdx int,
+	op valcmp.CompareOp,
+	left, right prql.Expr,
+	key resolvedIndexKey,
+	folder ConstantFolder,
+	groupParts int,
+) []predComparison {
+	if exprEqual(left, key.expr) {
+		if cmp, ok := buildKeySingleComparison(conjIdx, op, right, key, folder, groupParts); ok {
+			return []predComparison{cmp}
+		}
+	}
+	if exprEqual(right, key.expr) {
+		if cmp, ok := buildKeySingleComparison(conjIdx, flipCompareOp(op), left, key, folder, groupParts); ok {
+			return []predComparison{cmp}
+		}
+	}
+	return nil
+}
+
+func buildKeySingleComparison(
+	conjIdx int,
+	op valcmp.CompareOp,
+	rhs prql.Expr,
+	key resolvedIndexKey,
+	folder ConstantFolder,
+	groupParts int,
+) (predComparison, bool) {
+	if _, isParam := rhs.(*prql.Param); isParam {
+		return predComparison{
+			conjIdx:    conjIdx,
+			colIdx:     key.colIdx,
+			op:         op,
+			rhs:        rhs,
+			isParam:    true,
+			subsumable: false,
+			groupParts: groupParts,
+			enumID:     key.enumID,
+		}, true
+	}
+	if val, ok, err := exprToRecordValue(rhs, folder); err == nil && ok {
+		return predComparison{
+			conjIdx:    conjIdx,
+			colIdx:     key.colIdx,
+			op:         op,
+			rhs:        rhs,
+			rhsVal:     val,
+			hasVal:     true,
+			subsumable: !key.isDynamic,
+			groupParts: groupParts,
+			enumID:     key.enumID,
+		}, true
+	}
+	return predComparison{}, false
 }
 
 func buildColumnBounds(
@@ -1308,7 +1917,7 @@ func applyComparisonToBound(bs *colBoundState, cmp predComparison) {
 		return
 	}
 
-	if bs.recType == record.TypeInt {
+	if !bs.isDynamic && bs.recType == record.TypeInt {
 		nb, err := valcmp.NarrowNumericBound(cmp.op, cmp.rhsVal)
 		if err != nil {
 			return
@@ -1360,21 +1969,27 @@ func applyComparisonToBound(bs *colBoundState, cmp predComparison) {
 	}
 
 	val := cmp.rhsVal
-	if bs.recType == record.TypeFloat && val.Type() == record.TypeInt {
-		i := val.Int64()
-		f := float64(i)
-		if f >= -0x1p63 && f < 0x1p63 && int64(f) == i {
-			val = record.FloatValue(f)
-		} else if cmp.op == valcmp.OpEq {
-			bs.empty = true
-			return
-		} else {
-			// Outside exact float64 integers: do not risk rounding drift.
+	if bs.isDynamic {
+		if !boundFamilyMatch(bs.recType, val.Type()) {
 			return
 		}
-	}
-	if val.Type() != bs.recType {
-		return
+	} else {
+		if bs.recType == record.TypeFloat && val.Type() == record.TypeInt {
+			i := val.Int64()
+			f := float64(i)
+			if f >= -0x1p63 && f < 0x1p63 && int64(f) == i {
+				val = record.FloatValue(f)
+			} else if cmp.op == valcmp.OpEq {
+				bs.empty = true
+				return
+			} else {
+				// Outside exact float64 integers: do not risk rounding drift.
+				return
+			}
+		}
+		if val.Type() != bs.recType {
+			return
+		}
 	}
 
 	switch cmp.op {
@@ -1532,6 +2147,37 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 		cp := *n
 		cp.Columns = keptCols
 		cp.ProjectedCols = projOrdinals
+		return &cp, colMap
+
+	case *PhysicalIndexUnion:
+		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
+		rkCols := []prql.Column{{
+			Name:     rowKeyColName,
+			Segments: []string{rowKeyColName},
+			Type:     prql.TypeInt,
+		}}
+		rkProj := []uint16{RowKeyColumn}
+		newBranches := make([]PhysicalNode, len(n.Branches))
+		for i, br := range n.Branches {
+			switch b := br.(type) {
+			case *PhysicalTableScan:
+				cpB := *b
+				cpB.Columns = cloneColumns(rkCols)
+				cpB.ProjectedCols = slices.Clone(rkProj)
+				newBranches[i] = &cpB
+			case *PhysicalIndexScan:
+				cpB := *b
+				cpB.Columns = cloneColumns(rkCols)
+				cpB.ProjectedCols = slices.Clone(rkProj)
+				newBranches[i] = &cpB
+			default:
+				newBranches[i] = br
+			}
+		}
+		cp := *n
+		cp.Columns = keptCols
+		cp.ProjectedCols = projOrdinals
+		cp.Branches = newBranches
 		return &cp, colMap
 
 	case *PhysicalVirtualScan:

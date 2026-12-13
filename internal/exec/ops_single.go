@@ -28,6 +28,7 @@ const (
 	sortRowRefSizeBytes = 16
 	topNEntryBaseBytes  = 64
 	topNValueSlotBytes  = int64(unsafe.Sizeof(record.Value{}))
+	unionRowKeyBytes    = 32
 )
 
 // ---------------------------------------------------------------------------
@@ -46,6 +47,8 @@ func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 		return compileTableScanNode(n)
 	case *plan.PhysicalIndexScan:
 		return compileIndexScanNode(n)
+	case *plan.PhysicalIndexUnion:
+		return compileIndexUnionNode(n)
 	case *plan.PhysicalFilter:
 		return compileFilterNode(n)
 	case *plan.PhysicalProject:
@@ -1155,6 +1158,10 @@ type compiledIndexScan struct {
 	recSchema    *record.Schema
 	keySpecs     []record.KeyColumnSpec
 	keyColIdxs   []int
+	keySubCols   []int
+	keyPaths     [][]int
+	keyEvals     []*ExprEvaluator
+	keyIsDynamic []bool
 	projInts     []int
 	recProjInts  []int
 	rowKeyPos    int
@@ -1170,6 +1177,40 @@ type compiledIndexScan struct {
 	explainStr   string
 }
 
+func resolveCompositeIndexPath(
+	colName string,
+	colSpec record.ColumnSpec,
+	rest []string,
+) ([]int, record.ColumnSpec, error) {
+	path := make([]int, 0, len(rest))
+	curSpec := colSpec
+	for _, seg := range rest {
+		if curSpec.Type != record.TypeStruct || curSpec.StructSchema == nil {
+			return nil, record.ColumnSpec{}, fmt.Errorf(
+				"%w: field %q cannot be traversed on column %q", ErrInvalidArgument, seg, colName,
+			)
+		}
+		subIdx := -1
+		var subSpec record.ColumnSpec
+		for j := range curSpec.StructSchema.NumColumns() {
+			cs := curSpec.StructSchema.Column(j)
+			if strings.EqualFold(cs.Name, seg) {
+				subIdx = j
+				subSpec = cs
+				break
+			}
+		}
+		if subIdx < 0 {
+			return nil, record.ColumnSpec{}, fmt.Errorf(
+				"%w: composite field %q not found on column %q", ErrInvalidArgument, seg, colName,
+			)
+		}
+		path = append(path, subIdx)
+		curSpec = subSpec
+	}
+	return path, curSpec, nil
+}
+
 func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error) {
 	if n.Table == nil || n.Table.RecordSchema() == nil || n.Index == nil {
 		return nil, fmt.Errorf("%w: IndexScan missing table or index", ErrInvalidArgument)
@@ -1183,9 +1224,72 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		return nil, fmt.Errorf("%w: %d key bounds exceed %d index keys",
 			ErrInvalidArgument, len(n.KeyBounds), len(n.Index.Keys))
 	}
-	specs := make([]record.KeyColumnSpec, len(n.Index.Keys))
-	keyColIdxs := make([]int, len(n.Index.Keys))
+	tblColTypes := ColumnTypesFromSchema(recSchema)
+	for colIdx, colDef := range n.Table.Columns {
+		if colIdx < len(tblColTypes) && colDef.EnumID != 0 {
+			tblColTypes[colIdx].EnumID = colDef.EnumID
+		}
+	}
+	numKeys := len(n.Index.Keys)
+	specs := make([]record.KeyColumnSpec, numKeys)
+	keyColIdxs := make([]int, numKeys)
+	keySubCols := make([]int, numKeys)
+	keyPaths := make([][]int, numKeys)
+	keyEvals := make([]*ExprEvaluator, numKeys)
+	keyIsDynamic := make([]bool, numKeys)
 	for i, k := range n.Index.Keys {
+		keyColIdxs[i] = -1
+		keySubCols[i] = -1
+		if k.Expr != nil {
+			ev, err := NewExprEvaluatorWithSchema(k.Expr, tblColTypes, nil)
+			if err != nil {
+				return nil, err
+			}
+			keyEvals[i] = ev
+			ct := ev.OutputType()
+			rt := ct.Type
+			enumID := ct.EnumID
+			if !rt.ValidColumnType() {
+				keyIsDynamic[i] = true
+				specs[i] = record.KeyColumnSpec{
+					Dynamic:    true,
+					Desc:       false,
+					NullsFirst: false,
+				}
+				continue
+			}
+			specs[i] = record.KeyColumnSpec{
+				Type:       rt,
+				Desc:       false,
+				NullsFirst: false,
+				EnumID:     enumID,
+			}
+			continue
+		}
+		if len(k.Segments) > 1 {
+			_, colIdx, ok := n.Table.Column(k.Segments[0])
+			if !ok {
+				return nil, fmt.Errorf(
+					"%w: index %s key column %q not found",
+					ErrInvalidArgument,
+					n.Index.Name,
+					k.Segments[0],
+				)
+			}
+			path, leafSpec, err := resolveCompositeIndexPath(k.Segments[0], recSchema.Column(colIdx), k.Segments[1:])
+			if err != nil {
+				return nil, err
+			}
+			keySubCols[i] = colIdx
+			keyPaths[i] = path
+			specs[i] = record.KeyColumnSpec{
+				Type:       leafSpec.Type,
+				Desc:       false,
+				NullsFirst: false,
+				EnumID:     leafSpec.EnumID,
+			}
+			continue
+		}
 		name := k.ColumnName
 		if len(k.Segments) == 1 {
 			name = k.Segments[0]
@@ -1281,6 +1385,10 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		recSchema:    recSchema,
 		keySpecs:     specs,
 		keyColIdxs:   keyColIdxs,
+		keySubCols:   keySubCols,
+		keyPaths:     keyPaths,
+		keyEvals:     keyEvals,
+		keyIsDynamic: keyIsDynamic,
 		projInts:     projInts,
 		recProjInts:  recProjInts,
 		rowKeyPos:    rowKeyPos,
@@ -1309,14 +1417,18 @@ func (c *compiledIndexScan) instantiate(env *execEnv, params Params) (Operator, 
 }
 
 type truncatedBoundCheck struct {
-	colIdx int
-	enumID int
-	hasLo  bool
-	loVal  record.Value
-	loIncl bool
-	hasHi  bool
-	hiVal  record.Value
-	hiIncl bool
+	keyPos  int
+	colIdx  int
+	subCol  int
+	keyPath []int
+	keyEval *ExprEvaluator
+	enumID  int
+	hasLo   bool
+	loVal   record.Value
+	loIncl  bool
+	hasHi   bool
+	hiVal   record.Value
+	hiIncl  bool
 }
 
 type resolvedIndexRange struct {
@@ -1325,6 +1437,7 @@ type resolvedIndexRange struct {
 	exactKey      []byte
 	loKey         []byte
 	hiKey         []byte // exclusive upper byte bound; nil means unbounded
+	usedSpecs     []record.KeyColumnSpec
 	truncCheck    *truncatedBoundCheck
 }
 
@@ -1438,15 +1551,41 @@ func resolveTypedBoundValue(
 	return raw, true, op == valcmp.OpEq || op == valcmp.OpGte || op == valcmp.OpLte, false, nil
 }
 
+func validateDynamicBoundValue(v record.Value) (bool, error) {
+	if v.IsNull() {
+		return true, nil
+	}
+	vt := v.Type()
+	if !vt.ValidColumnType() || !vt.KeyOrderable() {
+		return false, fmt.Errorf(
+			"%w: dynamic index bound type %s is not orderable",
+			record.ErrTypeMismatch,
+			vt,
+		)
+	}
+	return false, nil
+}
+
+func sameDynamicBoundFamily(a, b record.Type) bool {
+	if a == b {
+		return true
+	}
+	return (a == record.TypeInt || a == record.TypeFloat) &&
+		(b == record.TypeInt || b == record.TypeFloat)
+}
+
 func resolveSingleIndexColBound(
 	cb compiledColRange,
 	spec record.KeyColumnSpec,
+	isDynamic bool,
 	ectx *EvalContext,
-) (loVal record.Value, hasLo, loIncl bool, hiVal record.Value, hasHi, hiIncl, empty bool, err error) {
+) (loVal record.Value, hasLo, loIncl bool, hiVal record.Value, hasHi, hiIncl, empty bool, resolvedSpec record.KeyColumnSpec, err error) {
+	resolvedSpec = spec
+	dyn := isDynamic || spec.Dynamic
 	if cb.lower.ep.IsSet {
 		rawLo, rerr := resolveEndpointValue(cb.lower, ectx)
 		if rerr != nil {
-			return record.Value{}, false, false, record.Value{}, false, false, false, rerr
+			return record.Value{}, false, false, record.Value{}, false, false, false, resolvedSpec, rerr
 		}
 		op := valcmp.OpGt
 		if cb.lower.ep.Inclusive {
@@ -1455,41 +1594,62 @@ func resolveSingleIndexColBound(
 		if cb.colRange.IsExact && cb.lower.ep.Expr == cb.upper.ep.Expr && cb.lower.ep.Expr != nil {
 			op = valcmp.OpEq
 		}
-		loVal, hasLo, loIncl, empty, err = resolveTypedBoundValue(spec.Type, op, rawLo, true)
-		if err != nil || empty {
-			return record.Value{}, false, false, record.Value{}, false, false, empty, err
+		if dyn {
+			var emptyNull bool
+			emptyNull, err = validateDynamicBoundValue(rawLo)
+			if err != nil || emptyNull {
+				return record.Value{}, false, false, record.Value{}, false, false, emptyNull, resolvedSpec, err
+			}
+			loVal, hasLo, loIncl = rawLo, true, op == valcmp.OpEq || op == valcmp.OpGte
+		} else {
+			loVal, hasLo, loIncl, empty, err = resolveTypedBoundValue(resolvedSpec.Type, op, rawLo, true)
+			if err != nil || empty {
+				return record.Value{}, false, false, record.Value{}, false, false, empty, resolvedSpec, err
+			}
 		}
 		if op == valcmp.OpEq {
-			return loVal, true, true, loVal, true, true, false, nil
+			return loVal, true, true, loVal, true, true, false, resolvedSpec, nil
 		}
 	}
 	if cb.upper.ep.IsSet {
 		rawHi, rerr := resolveEndpointValue(cb.upper, ectx)
 		if rerr != nil {
-			return record.Value{}, false, false, record.Value{}, false, false, false, rerr
+			return record.Value{}, false, false, record.Value{}, false, false, false, resolvedSpec, rerr
 		}
 		op := valcmp.OpLt
 		if cb.upper.ep.Inclusive {
 			op = valcmp.OpLte
 		}
-		hiVal, hasHi, hiIncl, empty, err = resolveTypedBoundValue(spec.Type, op, rawHi, false)
-		if err != nil || empty {
-			return record.Value{}, false, false, record.Value{}, false, false, empty, err
+		if dyn {
+			var emptyNull bool
+			emptyNull, err = validateDynamicBoundValue(rawHi)
+			if err != nil || emptyNull {
+				return record.Value{}, false, false, record.Value{}, false, false, emptyNull, resolvedSpec, err
+			}
+			hiVal, hasHi, hiIncl = rawHi, true, op == valcmp.OpEq || op == valcmp.OpLte
+		} else {
+			hiVal, hasHi, hiIncl, empty, err = resolveTypedBoundValue(resolvedSpec.Type, op, rawHi, false)
+			if err != nil || empty {
+				return record.Value{}, false, false, record.Value{}, false, false, empty, resolvedSpec, err
+			}
 		}
 	}
 	if hasLo && hasHi {
+		if dyn && !sameDynamicBoundFamily(loVal.Type(), hiVal.Type()) {
+			return record.Value{}, false, false, record.Value{}, false, false, true, resolvedSpec, nil
+		}
 		cmpRes, cerr := valcmp.CompareOrder(
 			loVal, hiVal,
-			valcmp.OrderOptions{LeftEnumID: spec.EnumID, RightEnumID: spec.EnumID},
+			valcmp.OrderOptions{LeftEnumID: resolvedSpec.EnumID, RightEnumID: resolvedSpec.EnumID},
 		)
 		if cerr != nil {
-			return record.Value{}, false, false, record.Value{}, false, false, false, cerr
+			return record.Value{}, false, false, record.Value{}, false, false, false, resolvedSpec, cerr
 		}
 		if cmpRes > 0 || (cmpRes == 0 && (!loIncl || !hiIncl)) {
-			return record.Value{}, false, false, record.Value{}, false, false, true, nil
+			return record.Value{}, false, false, record.Value{}, false, false, true, resolvedSpec, nil
 		}
 	}
-	return loVal, hasLo, loIncl, hiVal, hasHi, hiIncl, false, nil
+	return loVal, hasLo, loIncl, hiVal, hasHi, hiIncl, false, resolvedSpec, nil
 }
 
 func encodeBoundSide(
@@ -1528,7 +1688,11 @@ func encodeBoundSide(
 	}
 
 	// Stored index keys are <= MaxIndexKeyBytes; truncate Text/Blob to a valid prefix and filter rows exactly.
-	budget := record.MaxIndexKeyBytes - len(pfxBytes) - 1 - 2
+	headerBytes := 1
+	if spec.Dynamic {
+		headerBytes = 2
+	}
+	budget := record.MaxIndexKeyBytes - len(pfxBytes) - headerBytes - 2
 	pfxVal, ok := truncateKeyPrefix(val, budget)
 	if !ok {
 		return nil, nil, false, true, nil
@@ -1567,8 +1731,9 @@ func resolveIndexKeyRange(
 	tmpl *compiledIndexScan,
 	ectx *EvalContext,
 ) (resolvedIndexRange, error) {
+	usedSpecs := slices.Clone(tmpl.keySpecs)
 	if len(tmpl.keyBounds) == 0 {
-		return resolvedIndexRange{}, nil
+		return resolvedIndexRange{usedSpecs: usedSpecs}, nil
 	}
 
 	m := len(tmpl.keyBounds)
@@ -1577,8 +1742,8 @@ func resolveIndexKeyRange(
 	var hasLo, loIncl, hasHi, hiIncl bool
 
 	for i := range m {
-		lv, hLo, lIn, hv, hHi, hIn, empty, err := resolveSingleIndexColBound(
-			tmpl.keyBounds[i], tmpl.keySpecs[i], ectx,
+		lv, hLo, lIn, hv, hHi, hIn, empty, rSpec, err := resolveSingleIndexColBound(
+			tmpl.keyBounds[i], usedSpecs[i], tmpl.keyIsDynamic[i], ectx,
 		)
 		if err != nil {
 			return resolvedIndexRange{}, err
@@ -1586,12 +1751,13 @@ func resolveIndexKeyRange(
 		if empty {
 			return resolvedIndexRange{empty: true}, nil
 		}
+		usedSpecs[i] = rSpec
 		if i < m-1 {
 			if !hLo || !hHi || !lIn || !hIn {
 				return resolvedIndexRange{}, fmt.Errorf("%w: non-exact prefix bound at key %d", ErrInvalidArgument, i)
 			}
 			c, err := valcmp.CompareOrder(
-				lv, hv, valcmp.OrderOptions{LeftEnumID: tmpl.keySpecs[i].EnumID, RightEnumID: tmpl.keySpecs[i].EnumID},
+				lv, hv, valcmp.OrderOptions{LeftEnumID: rSpec.EnumID, RightEnumID: rSpec.EnumID},
 			)
 			if err != nil {
 				return resolvedIndexRange{}, err
@@ -1609,7 +1775,7 @@ func resolveIndexKeyRange(
 	var pfxBytes []byte
 	if m > 1 {
 		var err error
-		pfxBytes, err = record.EncodeKey(nil, tmpl.keySpecs[:m-1], prefixVals)
+		pfxBytes, err = record.EncodeKey(nil, usedSpecs[:m-1], prefixVals)
 		if err != nil {
 			if errors.Is(err, record.ErrIndexKeyTooLarge) {
 				return resolvedIndexRange{empty: true}, nil
@@ -1618,7 +1784,7 @@ func resolveIndexKeyRange(
 		}
 	}
 
-	tailSpec := tmpl.keySpecs[m-1]
+	tailSpec := usedSpecs[m-1]
 	allExact := hasLo && hasHi && loIncl && hiIncl
 	if allExact {
 		c, err := valcmp.CompareOrder(
@@ -1631,7 +1797,7 @@ func resolveIndexKeyRange(
 		allExact = c == 0
 	}
 	if allExact {
-		exactKey, err := record.EncodeKey(nil, tmpl.keySpecs[:m], append(slices.Clone(prefixVals), lastLo))
+		exactKey, err := record.EncodeKey(nil, usedSpecs[:m], append(slices.Clone(prefixVals), lastLo))
 		if err != nil {
 			if errors.Is(err, record.ErrIndexKeyTooLarge) {
 				return resolvedIndexRange{empty: true}, nil
@@ -1642,16 +1808,45 @@ func resolveIndexKeyRange(
 			return resolvedIndexRange{
 				isUniqueExact: true,
 				exactKey:      exactKey,
+				usedSpecs:     usedSpecs,
 			}, nil
 		}
 	}
 
 	loKey := append(slices.Clone(pfxBytes), 0x01)
 	hiKey := append(slices.Clone(pfxBytes), 0x02)
+	if tailSpec.Dynamic {
+		var famType record.Type
+		if hasLo {
+			famType = lastLo.Type()
+		} else if hasHi {
+			famType = lastHi.Type()
+		}
+		if famType != record.TypeNull {
+			if famLo, famHi, ok := record.EncodeDynamicFamilyPrefix(tailSpec, famType); ok {
+				loKey, hiKey = tightenByteInterval(
+					loKey, hiKey,
+					append(slices.Clone(pfxBytes), famLo...),
+					append(slices.Clone(pfxBytes), famHi...),
+				)
+			}
+		}
+	}
 	var truncCheck *truncatedBoundCheck
 
+	makeTruncCheck := func() *truncatedBoundCheck {
+		return &truncatedBoundCheck{
+			keyPos:  m - 1,
+			colIdx:  tmpl.keyColIdxs[m-1],
+			subCol:  tmpl.keySubCols[m-1],
+			keyPath: tmpl.keyPaths[m-1],
+			keyEval: tmpl.keyEvals[m-1],
+			enumID:  tailSpec.EnumID,
+		}
+	}
+
 	if hasLo {
-		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, tmpl.keySpecs[:m], prefixVals, lastLo, true, loIncl)
+		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastLo, true, loIncl)
 		if err != nil {
 			return resolvedIndexRange{}, err
 		}
@@ -1660,18 +1855,15 @@ func resolveIndexKeyRange(
 		}
 		loKey, hiKey = tightenByteInterval(loKey, hiKey, sLo, sHi)
 		if trunc {
-			truncCheck = &truncatedBoundCheck{
-				colIdx: tmpl.keyColIdxs[m-1],
-				enumID: tailSpec.EnumID,
-				hasLo:  true,
-				loVal:  lastLo.Clone(),
-				loIncl: loIncl,
-			}
+			truncCheck = makeTruncCheck()
+			truncCheck.hasLo = true
+			truncCheck.loVal = lastLo.Clone()
+			truncCheck.loIncl = loIncl
 		}
 	}
 
 	if hasHi {
-		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, tmpl.keySpecs[:m], prefixVals, lastHi, false, hiIncl)
+		sLo, sHi, trunc, empty, err := encodeBoundSide(pfxBytes, usedSpecs[:m], prefixVals, lastHi, false, hiIncl)
 		if err != nil {
 			return resolvedIndexRange{}, err
 		}
@@ -1681,10 +1873,7 @@ func resolveIndexKeyRange(
 		loKey, hiKey = tightenByteInterval(loKey, hiKey, sLo, sHi)
 		if trunc {
 			if truncCheck == nil {
-				truncCheck = &truncatedBoundCheck{
-					colIdx: tmpl.keyColIdxs[m-1],
-					enumID: tailSpec.EnumID,
-				}
+				truncCheck = makeTruncCheck()
 			}
 			truncCheck.hasHi = true
 			truncCheck.hiVal = lastHi.Clone()
@@ -1699,27 +1888,29 @@ func resolveIndexKeyRange(
 	return resolvedIndexRange{
 		loKey:      loKey,
 		hiKey:      hiKey,
+		usedSpecs:  usedSpecs,
 		truncCheck: truncCheck,
 	}, nil
 }
 
 type indexScanOp struct {
 	opBase
-	tmpl       *compiledIndexScan
-	reader     countingPageReader
-	index      btree.Index
-	table      btree.Table
-	keyRange   resolvedIndexRange
-	hasResume  bool
-	resumeKey  []byte
-	resumeRK   int64
-	rkBatch    []int64
-	outChunk   *Chunk
-	valBuf     []record.Value
-	keyBuf     []record.Value
-	incBuf     []record.Value
-	uniqueDone bool
-	indexEOF   bool
+	tmpl        *compiledIndexScan
+	reader      countingPageReader
+	index       btree.Index
+	table       btree.Table
+	keyRange    resolvedIndexRange
+	hasResume   bool
+	resumeKey   []byte
+	resumeRK    int64
+	rkBatch     []int64
+	outChunk    *Chunk
+	valBuf      []record.Value
+	truncRowBuf []record.Value
+	keyBuf      []record.Value
+	incBuf      []record.Value
+	uniqueDone  bool
+	indexEOF    bool
 }
 
 func (o *indexScanOp) Open(ctx context.Context) error {
@@ -1864,6 +2055,18 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context) error {
 }
 
 func compareTruncCheckValue(tc *truncatedBoundCheck, val record.Value) (bool, error) {
+	if val.IsNull() {
+		return false, nil
+	}
+	expType := record.TypeNull
+	if tc.hasLo {
+		expType = tc.loVal.Type()
+	} else if tc.hasHi {
+		expType = tc.hiVal.Type()
+	}
+	if expType != record.TypeNull && val.Type() != expType {
+		return false, nil
+	}
 	opts := valcmp.CompareOptions{LeftEnumID: tc.enumID, RightEnumID: tc.enumID}
 	if tc.hasLo {
 		tri, c, err := valcmp.Compare3VLWithOptions(val, tc.loVal, opts)
@@ -1891,11 +2094,46 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 	if tc == nil {
 		return true, nil
 	}
-	cell, err := record.ProjectColumn(rowBytes, o.tmpl.recSchema, tc.colIdx)
+	if tc.keyEval != nil {
+		rowVals, err := record.DecodeRow(rowBytes, o.tmpl.recSchema, o.truncRowBuf[:0])
+		if err != nil {
+			return false, err
+		}
+		for i := range rowVals {
+			if !rowVals[i].IsToast() {
+				continue
+			}
+			resolved, err := record.DetoastValue(
+				ctx,
+				&o.reader,
+				o.tmpl.recSchema.Column(i),
+				rowVals[i],
+				o.env.maxValueBytes,
+			)
+			if err != nil {
+				return false, err
+			}
+			rowVals[i] = resolved
+		}
+		o.truncRowBuf = rowVals
+		ectx := o.evalContext(nil)
+		ectx.Row = SliceRowView(rowVals)
+		ectx.DisallowVolatile = true
+		val, err := tc.keyEval.evalRow(ectx)
+		if err != nil {
+			return false, err
+		}
+		return compareTruncCheckValue(tc, val)
+	}
+	targetCol := tc.colIdx
+	if len(tc.keyPath) > 0 {
+		targetCol = tc.subCol
+	}
+	cell, err := record.ProjectColumn(rowBytes, o.tmpl.recSchema, targetCol)
 	if err != nil {
 		return false, err
 	}
-	colSpec := o.tmpl.recSchema.Column(tc.colIdx)
+	colSpec := o.tmpl.recSchema.Column(targetCol)
 	val, err := record.DecodeCell(cell, colSpec)
 	if err != nil {
 		return false, err
@@ -1906,6 +2144,16 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 			return false, err
 		}
 	}
+	for _, idx := range tc.keyPath {
+		if val.IsNull() {
+			break
+		}
+		fields := val.StructFields()
+		if idx < 0 || idx >= len(fields) {
+			return false, fmt.Errorf("%w: composite key field %d out of range", ErrInvalidArgument, idx)
+		}
+		val = fields[idx]
+	}
 	return compareTruncCheckValue(tc, val)
 }
 
@@ -1914,17 +2162,20 @@ func (o *indexScanOp) matchesTruncCheckFromKey(keyVals []record.Value) (bool, er
 	if tc == nil {
 		return true, nil
 	}
-	kPos := slices.Index(o.tmpl.keyColIdxs, tc.colIdx)
-	if kPos < 0 || kPos >= len(keyVals) {
-		return false, fmt.Errorf("%w: truncated check column %d missing from index key", ErrInvalidArgument, tc.colIdx)
+	if tc.keyPos < 0 || tc.keyPos >= len(keyVals) {
+		return false, fmt.Errorf("%w: truncated check key %d missing from index key", ErrInvalidArgument, tc.keyPos)
 	}
-	return compareTruncCheckValue(tc, keyVals[kPos])
+	return compareTruncCheckValue(tc, keyVals[tc.keyPos])
 }
 
 func (o *indexScanOp) appendIndexOnlyRow(rk int64, keyBytes, incBytes []byte) (bool, error) {
 	var err error
 	if o.tmpl.needKey || o.keyRange.truncCheck != nil {
-		o.keyBuf, err = record.DecodeKey(keyBytes, o.tmpl.keySpecs, o.keyBuf[:0])
+		specs := o.keyRange.usedSpecs
+		if len(specs) == 0 {
+			specs = o.tmpl.keySpecs
+		}
+		o.keyBuf, err = record.DecodeKey(keyBytes, specs, o.keyBuf[:0])
 		if err != nil {
 			return false, err
 		}
@@ -2150,6 +2401,7 @@ func (o *indexScanOp) Close() error {
 		o.outChunk = nil
 	}
 	o.rkBatch = o.rkBatch[:0]
+	o.truncRowBuf = o.truncRowBuf[:0]
 	o.keyBuf = o.keyBuf[:0]
 	o.incBuf = o.incBuf[:0]
 	o.hasResume = false
@@ -2171,6 +2423,307 @@ func (o *indexScanOp) Rebind(params Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
 	return err
+}
+
+// ---------------------------------------------------------------------------
+// IndexUnion Operator (sequential WorkMem-deduped OR index union)
+// ---------------------------------------------------------------------------
+
+type compiledIndexUnion struct {
+	table       *catalog.TableDef
+	recSchema   *record.Schema
+	branches    []compiledNode
+	projInts    []int
+	recProjInts []int
+	rowKeyPos   int
+	outSchema   []ColumnType
+	prqlCols    []prql.Column
+	explainStr  string
+}
+
+func compileIndexUnionNode(n *plan.PhysicalIndexUnion) (*compiledIndexUnion, error) {
+	if n.Table == nil || n.Table.RecordSchema() == nil {
+		return nil, fmt.Errorf("%w: IndexUnion missing table or record schema", ErrInvalidArgument)
+	}
+	recSchema := n.Table.RecordSchema()
+	projInts, recProjInts, rowKeyPos, err := splitProjectedCols(n.ProjectedCols, recSchema.NumColumns())
+	if err != nil {
+		return nil, err
+	}
+	branches := make([]compiledNode, len(n.Branches))
+	for i, br := range n.Branches {
+		cn, err := compilePhysicalNode(br)
+		if err != nil {
+			return nil, err
+		}
+		bs := cn.schema()
+		if len(bs) != 1 || bs[0].Type != record.TypeInt {
+			return nil, fmt.Errorf(
+				"%w: IndexUnion branch %d must emit single RowKey integer column",
+				ErrInvalidArgument,
+				i,
+			)
+		}
+		branches[i] = cn
+	}
+	return &compiledIndexUnion{
+		table:       n.Table,
+		recSchema:   recSchema,
+		branches:    branches,
+		projInts:    projInts,
+		recProjInts: recProjInts,
+		rowKeyPos:   rowKeyPos,
+		outSchema:   tableScanColumnTypes(n.Table, n.Columns, n.ProjectedCols),
+		prqlCols:    clonePRQLCols(n.Columns),
+		explainStr:  n.Explain(),
+	}, nil
+}
+
+func (c *compiledIndexUnion) schema() []ColumnType      { return c.outSchema }
+func (c *compiledIndexUnion) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledIndexUnion) instantiate(env *execEnv, params Params) (Operator, error) {
+	branches := make([]Operator, len(c.branches))
+	for i, b := range c.branches {
+		op, err := b.instantiate(env, params)
+		if err != nil {
+			for j := range i {
+				_ = branches[j].Close()
+			}
+			return nil, err
+		}
+		branches[i] = op
+	}
+	return &indexUnionOp{
+		opBase:   newOpBase(env, c.outSchema, params),
+		tmpl:     c,
+		branches: branches,
+		valBuf:   make([]record.Value, len(c.projInts)),
+	}, nil
+}
+
+type indexUnionOp struct {
+	opBase
+	tmpl          *compiledIndexUnion
+	branches      []Operator
+	reader        countingPageReader
+	table         btree.Table
+	rowKeys       []int64
+	cursor        int
+	collected     bool
+	reservedBytes int64
+	outChunk      *Chunk
+	valBuf        []record.Value
+}
+
+func (o *indexUnionOp) Open(ctx context.Context) error {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := o.Close(); err != nil {
+		return err
+	}
+	o.startRun()
+	o.cursor = 0
+	o.collected = false
+
+	if o.env.pageReader == nil {
+		return fmt.Errorf("%w: IndexUnion requires PageReader", ErrInvalidArgument)
+	}
+	o.reader = countingPageReader{inner: o.env.pageReader}
+	o.table = btree.Table{
+		Root:          o.tmpl.table.RootPageID,
+		MaxValueBytes: o.env.maxValueBytes,
+	}
+
+	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	if err != nil {
+		return err
+	}
+	o.outChunk = ch
+	o.stats.AllocBytes += ch.EstimatedBytes()
+	return nil
+}
+
+func (o *indexUnionOp) collectBranchRowKeys(
+	ctx context.Context,
+	b Operator,
+	seen map[int64]struct{},
+) (retErr error) {
+	defer func() {
+		o.stats.PagesRead += b.Stats().PagesRead
+		if err := b.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+	if err := b.Open(ctx); err != nil {
+		return err
+	}
+	for {
+		ch, err := b.Next(ctx)
+		if err != nil {
+			return err
+		}
+		if ch == nil {
+			return nil
+		}
+		vec := ch.Cols[0]
+		ints := vec.Ints()
+		nRows := ch.LogicalLen()
+		for r := range nRows {
+			phys := ch.RowIndex(r)
+			if vec.IsNull(phys) {
+				continue
+			}
+			rk := ints[phys]
+			if _, exists := seen[rk]; exists {
+				continue
+			}
+			if o.mem != nil {
+				if err := o.mem.Reserve(unionRowKeyBytes); err != nil {
+					return err
+				}
+			}
+			o.reservedBytes += unionRowKeyBytes
+			o.stats.AllocBytes += unionRowKeyBytes
+			seen[rk] = struct{}{}
+			o.rowKeys = append(o.rowKeys, rk)
+		}
+	}
+}
+
+func (o *indexUnionOp) collectRowKeys(ctx context.Context) error {
+	seen := make(map[int64]struct{})
+	o.rowKeys = o.rowKeys[:0]
+
+	// Execute branches strictly sequentially, closing branch i completely before
+	// opening branch i+1 to uphold 16-frame Clock Pool deadlock freedom.
+	for _, b := range o.branches {
+		if err := o.collectBranchRowKeys(ctx, b, seen); err != nil {
+			return err
+		}
+	}
+	slices.Sort(o.rowKeys)
+	o.collected = true
+	return nil
+}
+
+func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
+	start := time.Now()
+	defer func() { o.stats.Duration += time.Since(start) }()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.closed || o.outChunk == nil {
+		return nil, nil
+	}
+
+	if !o.collected {
+		prevReads := o.reader.reads
+		if err := o.collectRowKeys(ctx); err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+	}
+
+	if o.cursor >= len(o.rowKeys) {
+		return nil, nil
+	}
+
+	o.outChunk.Reset()
+	prevReads := o.reader.reads
+	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
+	for _, rk := range o.rowKeys[o.cursor:end] {
+		if len(o.tmpl.recProjInts) == 0 {
+			var vals []record.Value
+			if o.tmpl.rowKeyPos >= 0 {
+				vals = o.valBuf[:1]
+				vals[0] = record.IntValue(rk)
+			}
+			prevBytes := o.outChunk.EstimatedBytes()
+			err := o.outChunk.AppendRow(vals)
+			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+				o.stats.AllocBytes += curBytes - prevBytes
+			}
+			if err != nil {
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			continue
+		}
+		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+		if !found {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, fmt.Errorf("%w: IndexUnion rowKey %d missing in table", btree.ErrCorruptTree, rk)
+		}
+		prevBytes := o.outChunk.EstimatedBytes()
+		vb, err := decodeProjectedRowIntoChunk(
+			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+		)
+		o.valBuf = vb
+		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
+			o.stats.AllocBytes += curBytes - prevBytes
+		}
+		if err != nil {
+			o.stats.PagesRead += o.reader.reads - prevReads
+			return nil, err
+		}
+	}
+	o.cursor = end
+	o.stats.PagesRead += o.reader.reads - prevReads
+	if o.outChunk.LogicalLen() == 0 {
+		return nil, nil
+	}
+	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
+	o.stats.ChunksOut++
+	return o.outChunk, nil
+}
+
+func (o *indexUnionOp) Close() error {
+	var firstErr error
+	for _, b := range o.branches {
+		if err := b.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if o.mem != nil && o.reservedBytes > 0 {
+		o.mem.Release(o.reservedBytes)
+		o.reservedBytes = 0
+	}
+	o.rowKeys = nil
+	o.cursor = 0
+	o.collected = false
+	if o.outChunk != nil {
+		o.outChunk.Close()
+		o.outChunk = nil
+	}
+	o.closed = true
+	return firstErr
+}
+
+func (o *indexUnionOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *indexUnionOp) Children() []Operator { return slices.Clone(o.branches) }
+func (o *indexUnionOp) Explain() ExplainNode {
+	return o.buildExplain("IndexUnion", o.tmpl.explainStr, o.branches)
+}
+func (o *indexUnionOp) Stats() OperatorStats { return o.snapshotStats() }
+func (o *indexUnionOp) Rebind(params Params) error {
+	firstErr := o.Close()
+	o.params = slices.Clone(params)
+	for _, b := range o.branches {
+		if err := b.Rebind(params); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import (
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
+	"ghala.dev/internal/valcmp"
 )
 
 const (
@@ -388,6 +389,170 @@ func splitConjuncts(e prql.Expr) []prql.Expr {
 		}
 	}
 	return []prql.Expr{e}
+}
+
+func splitDisjuncts(e prql.Expr) []prql.Expr {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *prql.Binary:
+		if ex.Op == token.TokenOr {
+			out := splitDisjuncts(ex.Left)
+			return append(out, splitDisjuncts(ex.Right)...)
+		}
+	case *prql.Call:
+		if ex.Func == "std.or" && len(ex.Args) == 2 {
+			out := splitDisjuncts(ex.Args[0].Value)
+			return append(out, splitDisjuncts(ex.Args[1].Value)...)
+		}
+	}
+	return []prql.Expr{e}
+}
+
+func normalizeExprOpNode(e prql.Expr) prql.Expr {
+	switch ex := e.(type) {
+	case *prql.Call:
+		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+			return &prql.Binary{Op: tok, Left: ex.Args[0].Value, Right: ex.Args[1].Value, Type: ex.Type}
+		}
+		if ex.Func == "std.neg" && len(ex.Args) == 1 {
+			return &prql.Unary{Op: token.TokenMinus, Expr: ex.Args[0].Value, Type: ex.Type}
+		}
+		if ex.Func == "std.not" && len(ex.Args) == 1 {
+			return &prql.Unary{Op: token.TokenNot, Expr: ex.Args[0].Value, Type: ex.Type}
+		}
+	}
+	return e
+}
+
+func exprEqual(a, b prql.Expr) bool {
+	return exprEqualDepth(a, b, 0)
+}
+
+func exprEqualDepth(a, b prql.Expr, depth int) bool {
+	if depth > maxExprWalkDepth {
+		return false
+	}
+	if a == nil || b == nil {
+		return a == b
+	}
+	a = normalizeExprOpNode(a)
+	b = normalizeExprOpNode(b)
+
+	switch ax := a.(type) {
+	case *prql.ColumnRef:
+		bx, ok := b.(*prql.ColumnRef)
+		return ok && ax.Index == bx.Index && slices.Equal(ax.Path, bx.Path)
+	case *prql.Literal:
+		bx, ok := b.(*prql.Literal)
+		if !ok {
+			return false
+		}
+		av, errA := literalToRecordValue(ax)
+		bv, errB := literalToRecordValue(bx)
+		if errA != nil || errB != nil {
+			return ax.Type == bx.Type && fmt.Sprint(ax.Value) == fmt.Sprint(bx.Value)
+		}
+		if av.IsNull() || bv.IsNull() {
+			return av.IsNull() && bv.IsNull()
+		}
+		if av.Type() != bv.Type() {
+			return false
+		}
+		c, err := valcmp.CompareOrder(av, bv, valcmp.OrderOptions{})
+		return err == nil && c == 0
+	case *prql.BlobLit:
+		bx, ok := b.(*prql.BlobLit)
+		return ok && slices.Equal(ax.Data, bx.Data)
+	case *prql.EnumRef:
+		bx, ok := b.(*prql.EnumRef)
+		return ok && ax.EnumID == bx.EnumID && ax.Value == bx.Value
+	case *prql.Param:
+		bx, ok := b.(*prql.Param)
+		if !ok {
+			return false
+		}
+		if ax.Index > 0 || bx.Index > 0 {
+			return ax.Index == bx.Index
+		}
+		return ax.Name == bx.Name
+	case *prql.Unary:
+		bx, ok := b.(*prql.Unary)
+		return ok && ax.Op == bx.Op && exprEqualDepth(ax.Expr, bx.Expr, depth+1)
+	case *prql.IsNull:
+		bx, ok := b.(*prql.IsNull)
+		return ok && ax.Not == bx.Not && exprEqualDepth(ax.Expr, bx.Expr, depth+1)
+	case *prql.Binary:
+		bx, ok := b.(*prql.Binary)
+		return ok && ax.Op == bx.Op &&
+			exprEqualDepth(ax.Left, bx.Left, depth+1) &&
+			exprEqualDepth(ax.Right, bx.Right, depth+1)
+	case *prql.Call:
+		bx, ok := b.(*prql.Call)
+		if !ok || ax.Func != bx.Func || len(ax.Args) != len(bx.Args) {
+			return false
+		}
+		for i := range ax.Args {
+			if !strings.EqualFold(ax.Args[i].Name, bx.Args[i].Name) ||
+				!exprEqualDepth(ax.Args[i].Value, bx.Args[i].Value, depth+1) {
+				return false
+			}
+		}
+		return true
+	case *prql.FString:
+		bx, ok := b.(*prql.FString)
+		if !ok || len(ax.Parts) != len(bx.Parts) {
+			return false
+		}
+		for i := range ax.Parts {
+			if ax.Parts[i].Text != bx.Parts[i].Text ||
+				!exprEqualDepth(ax.Parts[i].Expr, bx.Parts[i].Expr, depth+1) {
+				return false
+			}
+		}
+		return true
+	case *prql.Array:
+		bx, ok := b.(*prql.Array)
+		if !ok || len(ax.Items) != len(bx.Items) {
+			return false
+		}
+		for i := range ax.Items {
+			if !exprEqualDepth(ax.Items[i], bx.Items[i], depth+1) {
+				return false
+			}
+		}
+		return true
+	case *prql.Tuple:
+		bx, ok := b.(*prql.Tuple)
+		if !ok || len(ax.Fields) != len(bx.Fields) {
+			return false
+		}
+		for i := range ax.Fields {
+			if !strings.EqualFold(ax.Fields[i].Name, bx.Fields[i].Name) ||
+				!exprEqualDepth(ax.Fields[i].Value, bx.Fields[i].Value, depth+1) {
+				return false
+			}
+		}
+		return true
+	case *prql.Range:
+		bx, ok := b.(*prql.Range)
+		return ok && exprEqualDepth(ax.Start, bx.Start, depth+1) && exprEqualDepth(ax.End, bx.End, depth+1)
+	case *prql.Case:
+		bx, ok := b.(*prql.Case)
+		if !ok || len(ax.Branches) != len(bx.Branches) {
+			return false
+		}
+		for i := range ax.Branches {
+			if !exprEqualDepth(ax.Branches[i].Condition, bx.Branches[i].Condition, depth+1) ||
+				!exprEqualDepth(ax.Branches[i].Value, bx.Branches[i].Value, depth+1) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func joinConjuncts(preds []prql.Expr) prql.Expr {

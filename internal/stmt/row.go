@@ -711,20 +711,17 @@ func extractIndexKeyAndInclude(
 				Schema:           tablePRQL,
 				DisallowVolatile: true,
 			}
-			kv, kerr := exec.EvalScalarWithContext(k.Expr, ectx)
+			kv, kerr := ev.EvalRow(ectx)
 			if kerr != nil {
 				return nil, false, nil, kerr
 			}
 			ct := ev.OutputType()
 			rt := ct.Type
 			if !rt.ValidColumnType() {
-				if !kv.IsNull() {
-					rt = kv.Type()
-				} else {
-					rt = record.TypeInt
-				}
+				specs[i] = record.KeyColumnSpec{Dynamic: true}
+			} else {
+				specs[i] = record.KeyColumnSpec{Type: rt, EnumID: ct.EnumID}
 			}
-			specs[i] = record.KeyColumnSpec{Type: rt, EnumID: ct.EnumID}
 			keyVals[i] = kv
 			if kv.IsNull() {
 				hasNull = true

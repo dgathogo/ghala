@@ -348,6 +348,177 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 		t.Fatalf("expected IndexOnlyScan in EXPLAIN output, got:\n%s", expText)
 	}
 
+	// Expression indexes ({ location.zip }, { (text.lower name) }, { (json.get "$.kind" meta) }),
+	// OR IndexUnion (dedup, residual conjuncts, NULL 3VL), DML maintenance, and reopen persistence.
+	const exprSqDDL = `
+		CREATE TABLE docs (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			tag TEXT,
+			loc_city TEXT,
+			loc_zip INTEGER,
+			meta TEXT
+		);
+		CREATE INDEX idx_docs_zip ON docs(loc_zip);
+		CREATE UNIQUE INDEX idx_docs_lower_name ON docs(LOWER(name));
+		CREATE INDEX idx_docs_json_kind ON docs(json_extract(meta, '$.kind'));
+		CREATE INDEX idx_docs_tag ON docs(tag);
+	`
+	const exprGhalaDDL = `
+		create type loc = { city = text, zip = int }
+		create table docs {
+			id = int primary_key,
+			name = text not_null,
+			tag = text,
+			location = loc,
+			meta = json
+		}
+		create index idx_docs_zip on docs { location.zip }
+		create unique index idx_docs_lower_name on docs { (text.lower name) }
+		create index idx_docs_json_kind on docs { (json.get "$.kind" meta) }
+		create index idx_docs_tag on docs { tag }
+	`
+	if _, err := sqDB.ExecContext(ctx, exprSqDDL); err != nil {
+		t.Fatalf("sqlite expr DDL: %v", err)
+	}
+	if _, err := gSQL.ExecContext(ctx, exprGhalaDDL); err != nil {
+		t.Fatalf("ghala SQL expr DDL: %v", err)
+	}
+	if _, err := gNative.Exec(ctx, exprGhalaDDL); err != nil {
+		t.Fatalf("ghala native expr DDL: %v", err)
+	}
+
+	execBoth(
+		`INSERT INTO docs (id, name, tag, loc_city, loc_zip, meta) VALUES
+			(1, 'Alpha', 'go', 'NYC', 10001, '{"kind":"book","prio":1}'),
+			(2, 'Beta', 'db', 'LA', 90001, '{"kind":"film","prio":2}'),
+			(3, 'Gamma', NULL, 'NYC', 10001, '{"kind":"book","prio":3}'),
+			(4, 'Delta', 'db', NULL, NULL, '{}')`,
+		`insert docs [
+			{ id = 1, name = "Alpha", tag = "go", location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":1}' },
+			{ id = 2, name = "Beta", tag = "db", location = { city = "LA", zip = 90001 }, meta = '{"kind":"film","prio":2}' },
+			{ id = 3, name = "Gamma", tag = null, location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":3}' },
+			{ id = 4, name = "Delta", tag = "db", location = null, meta = '{}' }
+		]`,
+	)
+	execBoth(
+		`UPDATE docs SET name = 'AlphaPrime', loc_zip = 10002 WHERE id = 1`,
+		`from docs | filter id == 1 | update { name = "AlphaPrime", location.zip = 10002 }`,
+	)
+	execBoth(
+		`DELETE FROM docs WHERE id = 2`,
+		`from docs | filter id == 2 | delete`,
+	)
+	execBoth(
+		`INSERT INTO docs (id, name, tag, loc_city, loc_zip, meta) VALUES (5, 'alpha', 'go', 'SF', 94101, '{"kind":"zine"}'), (6, 'Epsilon', 'go', 'SF', 94102, '{"kind":1}'), (7, 'Zeta', 'go', 'SF', 94103, '{"kind":1.0}')`,
+		`insert docs [ { id = 5, name = "alpha", tag = "go", location = { city = "SF", zip = 94101 }, meta = '{"kind":"zine"}' }, { id = 6, name = "Epsilon", tag = "go", location = { city = "SF", zip = 94102 }, meta = '{"kind":1}' }, { id = 7, name = "Zeta", tag = "go", location = { city = "SF", zip = 94103 }, meta = '{"kind":1.0}' } ]`,
+	)
+
+	// Reopen native & SQL Ghala DBs to prove persisted expr indexes & schema reload work end-to-end.
+	if err := gSQL.Close(); err != nil {
+		t.Fatalf("gSQL.Close before reopen: %v", err)
+	}
+	if err := gNative.Close(); err != nil {
+		t.Fatalf("gNative.Close before reopen: %v", err)
+	}
+	gSQL, err = ghala.OpenSQL(ghalaSQLPath + "?durability=process-crash")
+	if err != nil {
+		t.Fatalf("reopen ghala.OpenSQL: %v", err)
+	}
+	defer func() { _ = gSQL.Close() }()
+	gNative, err = ghala.Open(ghalaNativePath, ghala.WithDurability(ghala.DurabilityProcessCrash))
+	if err != nil {
+		t.Fatalf("reopen ghala.Open: %v", err)
+	}
+	defer func() { _ = gNative.Close() }()
+
+	checkExplain := func(query, wantSub string) {
+		t.Helper()
+		var lines []string
+		r, err := gNative.Query(ctx, "explain "+query)
+		if err != nil {
+			t.Fatalf("explain %q: %v", query, err)
+		}
+		for r.Next() {
+			var line string
+			if err := r.Scan(&line); err != nil {
+				_ = r.Close()
+				t.Fatalf("scan explain %q: %v", query, err)
+			}
+			lines = append(lines, line)
+		}
+		_ = r.Close()
+		if exp := strings.Join(lines, "\n"); !strings.Contains(exp, wantSub) {
+			t.Fatalf("explain %q missing %q, got:\n%s", query, wantSub, exp)
+		}
+	}
+
+	checkExplain(`from docs | filter location.zip == 10001 | select { id, name }`, "idx_docs_zip")
+	checkExplain(`from docs | filter (text.lower name) == "alpha" | select { id, name }`, "idx_docs_lower_name")
+	checkExplain(`from docs | filter (json.get "$.kind" meta) == "book" | select { id, name }`, "idx_docs_json_kind")
+	checkExplain(`from docs | filter id == 3 || tag == "go" || (text.lower name) == "alpha" | select { id, name }`, "IndexUnion")
+
+	exprAndUnionQueries := []struct {
+		name string
+		sq   string
+		prql string
+	}{
+		{
+			name: "expr_composite_zip",
+			sq:   `SELECT id, name FROM docs WHERE loc_zip = 10001`,
+			prql: `from docs | filter location.zip == 10001 | select { id, name }`,
+		},
+		{
+			name: "expr_text_lower",
+			sq:   `SELECT id, name FROM docs WHERE LOWER(name) = 'alpha'`,
+			prql: `from docs | filter (text.lower name) == "alpha" | select { id, name }`,
+		},
+		{
+			name: "expr_json_get",
+			sq:   `SELECT id, name FROM docs WHERE json_extract(meta, '$.kind') = 'book'`,
+			prql: `from docs | filter (json.get "$.kind" meta) == "book" | select { id, name }`,
+		},
+		{
+			name: "expr_json_get_hetero_num_eq",
+			sq:   `SELECT id, name FROM docs WHERE json_extract(meta, '$.kind') = 1.0`,
+			prql: `from docs | filter (json.get "$.kind" meta) == 1.0 | select { id, name }`,
+		},
+		{
+			name: "expr_json_get_hetero_neq",
+			sq:   `SELECT id, name FROM docs WHERE json_extract(meta, '$.kind') != 'book'`,
+			prql: `from docs | filter (json.get "$.kind" meta) != "book" | select { id, name }`,
+		},
+		{
+			name: "or_index_union_overlap_dedup",
+			sq:   `SELECT id, name FROM docs WHERE id = 3 OR tag = 'go' OR LOWER(name) = 'alpha'`,
+			prql: `from docs | filter id == 3 || tag == "go" || (text.lower name) == "alpha" | select { id, name }`,
+		},
+		{
+			name: "or_index_union_residual_and_null_3vl",
+			sq:   `SELECT id, name FROM docs WHERE (tag = 'db' AND id > 3) OR (loc_zip = 10001 AND tag IS NULL)`,
+			prql: `from docs | filter (tag == "db" && id > 3) || (location.zip == 10001 && tag == null) | select { id, name }`,
+		},
+	}
+	for _, tc := range exprAndUnionQueries {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := canonicalSQLRows(ctx, sqDB, tc.sq)
+			if err != nil {
+				t.Fatalf("sqlite %s: %v", tc.name, err)
+			}
+			gotSQL, err := canonicalSQLRows(ctx, gSQL, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala SQL %s: %v", tc.name, err)
+			}
+			gotNat, err := canonicalNativeRows(ctx, gNative, tc.prql)
+			if err != nil {
+				t.Fatalf("ghala native %s: %v", tc.name, err)
+			}
+			if want != gotSQL || want != gotNat {
+				t.Fatalf("%s mismatch:\nwant:\n%s\ngSQL:\n%s\ngNat:\n%s", tc.name, want, gotSQL, gotNat)
+			}
+		})
+	}
+
 	// Close handles and verify structural integrity with VerifyFile.
 	if err := gSQL.Close(); err != nil {
 		t.Fatalf("gSQL.Close: %v", err)

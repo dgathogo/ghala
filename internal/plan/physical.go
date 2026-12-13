@@ -144,6 +144,23 @@ func (n *PhysicalIndexScan) Explain() string {
 	return b.String()
 }
 
+// PhysicalIndexUnion executes disjunctive PK or secondary index branch scans
+// sequentially, deduplicates and sorts RowKeys, and streams base table rows.
+type PhysicalIndexUnion struct {
+	Table         *catalog.TableDef
+	Alias         string
+	Branches      []PhysicalNode
+	Columns       []prql.Column
+	ProjectedCols []uint16
+}
+
+func (n *PhysicalIndexUnion) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalIndexUnion) Children() []PhysicalNode { return n.Branches }
+func (*PhysicalIndexUnion) physicalNode()              {}
+func (n *PhysicalIndexUnion) Explain() string {
+	return fmt.Sprintf("IndexUnion(%s, cols=[%s])", tableNameOrEmpty(n.Table), joinColNames(n.Columns))
+}
+
 // PhysicalVirtualScan scans an information_schema.* virtual table with column pruning.
 type PhysicalVirtualScan struct {
 	VirtualTable  *catalog.VirtualTableDef

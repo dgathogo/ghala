@@ -452,6 +452,11 @@ func (e *ExprEvaluator) EvalFilterWithContext(
 	return out, nil
 }
 
+// EvalRow evaluates the compiled expression against a single row context.
+func (e *ExprEvaluator) EvalRow(ectx *EvalContext) (record.Value, error) {
+	return e.evalRow(ectx)
+}
+
 func (e *ExprEvaluator) evalRow(ectx *EvalContext) (record.Value, error) {
 	if e == nil || e.root == nil {
 		return record.Value{}, fmt.Errorf("%w: nil evaluator", ErrInvalidArgument)
@@ -784,7 +789,7 @@ func evalBinaryScalar(
 		return evalArithBinary(ex.Op, lv, rv)
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
 		opts := compareOptionsForExprs(ex.Left, ex.Right)
-		return evalCompareBinary(ex.Op, lv, rv, opts)
+		return evalCompareBinary(ex.Op, lv, rv, opts, isDynamicComparePair(ex.Left, ex.Right))
 	case token.TokenTilde:
 		return evalMatchBinary(token.TokenTilde, lv, rv, rc)
 	case token.TokenRegex:
@@ -836,6 +841,29 @@ func compareOptionsForExprs(l, r prql.Expr) valcmp.CompareOptions {
 		LeftEnumID:  exprEnumID(l),
 		RightEnumID: exprEnumID(r),
 	}
+}
+
+func isDynamicCompareExpr(e prql.Expr) bool {
+	switch ex := e.(type) {
+	case *prql.Call:
+		return ex.Func == "std.json.get" || ex.Type == prql.TypeUnknown
+	case *prql.ColumnRef:
+		return ex.Type == prql.TypeUnknown
+	case *prql.ExcludedRef:
+		return ex.Type == prql.TypeUnknown
+	case *prql.Binary:
+		return ex.Type == prql.TypeUnknown
+	case *prql.Unary:
+		return ex.Type == prql.TypeUnknown
+	case *prql.Case:
+		return ex.Type == prql.TypeUnknown
+	default:
+		return false
+	}
+}
+
+func isDynamicComparePair(l, r prql.Expr) bool {
+	return isDynamicCompareExpr(l) || isDynamicCompareExpr(r)
 }
 
 func evalFStringScalar(
@@ -1956,7 +1984,7 @@ func evalBinaryBatch(
 		return evalArithBatchVectors(ex.Op, lv, rv, n, mem)
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
 		opts := compareOptionsForExprs(ex.Left, ex.Right)
-		return evalCompareBatchVectors(ex.Op, lv, rv, n, opts, mem)
+		return evalCompareBatchVectors(ex.Op, lv, rv, n, opts, isDynamicComparePair(ex.Left, ex.Right), mem)
 	case token.TokenTilde, token.TokenRegex:
 		return evalMatchBatchVectors(ex.Op, lv, rv, n, node.hasPattern, node.re, node.reErr, mem, rc)
 	default:
@@ -2253,6 +2281,7 @@ func evalCompareBatchVectors(
 	lv, rv *Vector,
 	n int,
 	opts valcmp.CompareOptions,
+	dynamicCompare bool,
 	mem *MemoryAccount,
 ) (*Vector, error) {
 	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
@@ -2275,7 +2304,7 @@ func evalCompareBatchVectors(
 		return out, nil
 	}
 	for i := range n {
-		val, cerr := evalCompareBinary(op, lv.GetValue(i), rv.GetValue(i), opts)
+		val, cerr := evalCompareBinary(op, lv.GetValue(i), rv.GetValue(i), opts, dynamicCompare)
 		if cerr != nil {
 			out.Close()
 			return nil, cerr

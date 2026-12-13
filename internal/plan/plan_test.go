@@ -1714,3 +1714,300 @@ func TestOptimizeQuery_CoveringIndexOnlyScan(t *testing.T) {
 		t.Fatalf("0-col count over index should be IndexOnlyScan, got:\n%s", physCnt.Explain())
 	}
 }
+
+func TestOptimizeQuery_ExpressionAndCompositeIndexes(t *testing.T) {
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddEnum(catalog.EnumDef{
+		ID:      1,
+		Name:    "Zone",
+		Members: []prql.EnumMember{{Name: "east", Value: 1}, {Name: "west", Value: 2}},
+	}); err != nil {
+		t.Fatalf("AddEnum: %v", err)
+	}
+	if err := b.AddType(catalog.CompositeDef{
+		Name: "Location",
+		Fields: []catalog.CompositeFieldDef{
+			{FieldID: 1, Name: "city", Type: prql.TypeText},
+			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 3, Name: "zone", Type: prql.TypeEnum, TypeName: "Zone", EnumID: 1},
+		},
+	}); err != nil {
+		t.Fatalf("AddType: %v", err)
+	}
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "docs",
+		RootPageID:  page.ID(2),
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "name", Type: prql.TypeText, Nullable: false},
+			{Name: "location", Type: prql.TypeComposite, TypeName: "Location", Nullable: true},
+			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+
+	// Build expression & composite indexes via prql.Compile so Expr IR is realistic.
+	preCat, err := b.Build()
+	if err != nil {
+		t.Fatalf("preBuild: %v", err)
+	}
+	for i, ddl := range []string{
+		`create index idx_docs_zip on docs { location.zip }`,
+		`create index idx_docs_zone on docs { location.zone }`,
+		`create unique index idx_docs_lower_name on docs { (text.lower name) }`,
+		`create index idx_docs_json_kind on docs { (json.get "$.kind" meta) }`,
+		`create index idx_docs_org_lower on docs { org_id, (text.lower name) }`,
+	} {
+		stmts, err := prql.Compile(ddl, preCat)
+		if err != nil {
+			t.Fatalf("Compile %q: %v", ddl, err)
+		}
+		ci := stmts[0].(*prql.CreateIndexStmt)
+		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
+		for j, k := range ci.Keys {
+			colName := k.Column
+			if colName == "" && len(k.Segments) > 0 {
+				colName = strings.Join(k.Segments, ".")
+			}
+			keys[j] = catalog.IndexKeyDef{
+				ColumnName: colName,
+				Segments:   slices.Clone(k.Segments),
+				Expr:       k.Expr,
+				ExprText:   k.ExprText,
+			}
+		}
+		if err := b.AddIndex(catalog.IndexDef{
+			Name:       ci.Name,
+			TableName:  "docs",
+			RootPageID: page.ID(10 + i),
+			Unique:     ci.Unique,
+			Keys:       keys,
+		}); err != nil {
+			t.Fatalf("AddIndex %s: %v", ci.Name, err)
+		}
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// 1. Composite subfield equality + symmetric flip + aliased scan + leaf record.Type.
+	for _, q := range []string{
+		`from docs | filter location.zip == 90210 | select { id, name }`,
+		`from d = docs | filter 90210 == d.location.zip | select { d.id, d.name }`,
+	} {
+		p := compilePipeline(t, cat, q)
+		phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery(%q): %v", q, err)
+		}
+		is, ok := findScan(phys.Root).(*plan.PhysicalIndexScan)
+		if !ok || is.Index == nil || is.Index.Name != "idx_docs_zip" || is.IndexOnly {
+			t.Fatalf("%q: expected non-covering IndexScan(idx_docs_zip), got:\n%s", q, phys.Explain())
+		}
+		if len(is.KeyBounds) != 1 || is.KeyBounds[0].Type != record.TypeInt || !is.KeyBounds[0].IsExact {
+			t.Fatalf("%q: KeyBounds = %+v, want exact TypeInt", q, is.KeyBounds)
+		}
+	}
+
+	// 2. Composite enum subfield carries leaf EnumID / TypeEnum.
+	pZone := compilePipeline(t, cat, `from docs | filter location.zone == Zone.east | select { id }`)
+	physZone, err := plan.OptimizeQuery(pZone, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery zone: %v", err)
+	}
+	isZone, ok := findScan(physZone.Root).(*plan.PhysicalIndexScan)
+	if !ok || isZone.Index.Name != "idx_docs_zone" || len(isZone.KeyBounds) != 1 ||
+		isZone.KeyBounds[0].Type != record.TypeEnum {
+		t.Fatalf("zone KeyBounds = %+v, want idx_docs_zone TypeEnum\n%s", isZone, physZone.Explain())
+	}
+
+	// 3. Scalar expression index (text.lower name): direct, pipe form, symmetric flip, TypeText, IndexOnly=false.
+	for _, q := range []string{
+		`from docs | filter (text.lower name) == "alice" | select { id, name }`,
+		`from docs | filter "alice" == (name | text.lower) | select { id, name }`,
+	} {
+		p := compilePipeline(t, cat, q)
+		phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+		if err != nil {
+			t.Fatalf("OptimizeQuery(%q): %v", q, err)
+		}
+		is, ok := findScan(phys.Root).(*plan.PhysicalIndexScan)
+		if !ok || is.Index == nil || is.Index.Name != "idx_docs_lower_name" || is.IndexOnly {
+			t.Fatalf("%q: expected non-covering IndexScan(idx_docs_lower_name), got:\n%s", q, phys.Explain())
+		}
+		if len(is.KeyBounds) != 1 || is.KeyBounds[0].Type != record.TypeText || !is.KeyBounds[0].IsExact {
+			t.Fatalf("%q: KeyBounds = %+v, want exact TypeText", q, is.KeyBounds)
+		}
+	}
+
+	// 4. Dynamic json.get expression index preserves residual PhysicalFilter and records literal's record.Type.
+	pJSON := compilePipeline(t, cat, `from docs | filter (json.get "$.kind" meta) == "book" | select { id }`)
+	physJSON, err := plan.OptimizeQuery(pJSON, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery json.get: %v", err)
+	}
+	projJSON, ok := physJSON.Root.(*plan.PhysicalProject)
+	if !ok {
+		t.Fatalf("expected PhysicalProject root, got:\n%s", physJSON.Explain())
+	}
+	fltJSON, ok := projJSON.Input.(*plan.PhysicalFilter)
+	if !ok {
+		t.Fatalf("expected residual PhysicalFilter above json.get IndexScan, got:\n%s", physJSON.Explain())
+	}
+	isJSON, ok := fltJSON.Input.(*plan.PhysicalIndexScan)
+	if !ok || isJSON.Index.Name != "idx_docs_json_kind" || len(isJSON.KeyBounds) != 1 ||
+		isJSON.KeyBounds[0].Type != record.TypeText {
+		t.Fatalf("json.get scan = %+v, want idx_docs_json_kind TypeText\n%s", fltJSON.Input, physJSON.Explain())
+	}
+
+	// 5. Composite multi-key prefix bounds + Sort elimination on matching expression keys.
+	pPrefix := compilePipeline(
+		t,
+		cat,
+		`from docs | filter org_id == 7 && (text.lower name) >= "a" | sort { (text.lower name) } | select { id }`,
+	)
+	physPrefix, err := plan.OptimizeQuery(pPrefix, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery prefix+sort: %v", err)
+	}
+	isPrefix, ok := physPrefix.Root.(*plan.PhysicalIndexScan)
+	if !ok || isPrefix.Index.Name != "idx_docs_org_lower" || len(isPrefix.KeyBounds) != 2 || !isPrefix.IndexOnly {
+		t.Fatalf("expected Sort-eliminated IndexOnlyScan(idx_docs_org_lower, 2 bounds), got:\n%s", physPrefix.Explain())
+	}
+
+	// Non-PK base column on expression index must NOT mark IndexOnly=true.
+	pNonCov := compilePipeline(
+		t,
+		cat,
+		`from docs | filter org_id == 7 && (text.lower name) >= "a" | sort { (text.lower name) } | select { id, name }`,
+	)
+	physNonCov, err := plan.OptimizeQuery(pNonCov, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery prefix+noncov: %v", err)
+	}
+	isNonCov, ok := physNonCov.Root.(*plan.PhysicalIndexScan)
+	if !ok || isNonCov.Index.Name != "idx_docs_org_lower" || isNonCov.IndexOnly {
+		t.Fatalf("expected non-covering IndexScan(idx_docs_org_lower, IndexOnly=false), got:\n%s", physNonCov.Explain())
+	}
+
+	// 6. Dynamic json.get numeric family combines mixed float + int bounds and keeps 2^53+1 exact.
+	pDynMix := compilePipeline(
+		t,
+		cat,
+		`from docs | filter (json.get "$.kind" meta) >= 0.5 && (json.get "$.kind" meta) <= 2 | select { id }`,
+	)
+	physDynMix, err := plan.OptimizeQuery(pDynMix, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery dynMix: %v", err)
+	}
+	projDynMix, ok := physDynMix.Root.(*plan.PhysicalProject)
+	if !ok {
+		t.Fatalf("expected PhysicalProject root for dynamic json.get, got:\n%s", physDynMix.Explain())
+	}
+	filtDynMix, ok := projDynMix.Input.(*plan.PhysicalFilter)
+	if !ok {
+		t.Fatalf(
+			"expected residual PhysicalFilter above IndexScan for dynamic json.get, got:\n%s",
+			physDynMix.Explain(),
+		)
+	}
+	isDynMix, ok := filtDynMix.Input.(*plan.PhysicalIndexScan)
+	if !ok || isDynMix.Index.Name != "idx_docs_json_kind" || len(isDynMix.KeyBounds) != 1 ||
+		!isDynMix.KeyBounds[0].Lower.IsSet || !isDynMix.KeyBounds[0].Upper.IsSet {
+		t.Fatalf("expected combined [0.5, 2] bounds on idx_docs_json_kind, got:\n%s", physDynMix.Explain())
+	}
+
+	pDynBigInt := compilePipeline(
+		t,
+		cat,
+		`from docs | filter (json.get "$.kind" meta) == 9007199254740993 | select { id }`,
+	)
+	physDynBigInt, err := plan.OptimizeQuery(pDynBigInt, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery dynBigInt: %v", err)
+	}
+	if _, empty := physDynBigInt.Root.(*plan.PhysicalEmpty); empty ||
+		!strings.Contains(physDynBigInt.Explain(), "idx_docs_json_kind") {
+		t.Fatalf("expected non-empty IndexScan on idx_docs_json_kind for 2^53+1, got:\n%s", physDynBigInt.Explain())
+	}
+}
+
+func TestOptimizeQuery_ORIndexUnion(t *testing.T) {
+	cat := buildTestCatalog(t)
+
+	// 1. Disjunction across PK and secondary index -> PhysicalIndexUnion with RowKeyColumn on branches.
+	p1 := compilePipeline(t, cat, `from users | filter id == 1 || email == "a@b.com" | select { id, email, bio }`)
+	phys1, err := plan.OptimizeQuery(p1, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery p1: %v", err)
+	}
+	proj1, ok := phys1.Root.(*plan.PhysicalProject)
+	if !ok {
+		t.Fatalf("expected PhysicalProject root, got:\n%s", phys1.Explain())
+	}
+	iu1, ok := proj1.Input.(*plan.PhysicalIndexUnion)
+	if !ok || len(iu1.Branches) != 2 {
+		t.Fatalf("expected PhysicalIndexUnion with 2 branches, got:\n%s", phys1.Explain())
+	}
+	if !slices.Equal(iu1.ProjectedCols, []uint16{0, 1, 4}) {
+		t.Fatalf("IndexUnion ProjectedCols = %v, want [0 1 4]", iu1.ProjectedCols)
+	}
+	for i, br := range iu1.Branches {
+		switch b := br.(type) {
+		case *plan.PhysicalTableScan:
+			if b.RowKeyRange == nil || !slices.Equal(b.ProjectedCols, []uint16{plan.RowKeyColumn}) {
+				t.Fatalf("branch %d TableScan = %+v", i, b)
+			}
+		case *plan.PhysicalIndexScan:
+			if len(b.KeyBounds) == 0 || !slices.Equal(b.ProjectedCols, []uint16{plan.RowKeyColumn}) || !b.IndexOnly {
+				t.Fatalf("branch %d IndexScan = %+v", i, b)
+			}
+		default:
+			t.Fatalf("unexpected branch %d type %T", i, br)
+		}
+	}
+
+	// 2. Branch with non-indexed conjunct preserves residual PhysicalFilter above PhysicalIndexUnion.
+	p2 := compilePipeline(
+		t,
+		cat,
+		`from users | filter (org_id == 1 && bio == "hi") || email == "b@c.com" | sort { id } | take 5 | select { id, email }`,
+	)
+	phys2, err := plan.OptimizeQuery(p2, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery p2: %v", err)
+	}
+	if !strings.Contains(phys2.Explain(), "IndexUnion(") || !strings.Contains(phys2.Explain(), "Filter(") ||
+		!strings.Contains(phys2.Explain(), "TopN(") {
+		t.Fatalf("expected TopN -> Filter -> IndexUnion, got:\n%s", phys2.Explain())
+	}
+
+	// 3. Identical branch plans are deduplicated (age/org_id same prefix).
+	pDedup := compilePipeline(
+		t,
+		cat,
+		`from users | filter (org_id == 1 && bio == "a") || (org_id == 1 && bio == "b") | select { id }`,
+	)
+	physDedup, err := plan.OptimizeQuery(pDedup, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pDedup: %v", err)
+	}
+	if strings.Contains(physDedup.Explain(), "IndexUnion(") {
+		t.Fatalf("identical OR branches should deduplicate without IndexUnion, got:\n%s", physDedup.Explain())
+	}
+
+	// 4. CRITICAL SAFETY: Any non-indexed OR branch must fall back to TableScan (never IndexUnion).
+	pUnsafe := compilePipeline(t, cat, `from users | filter id == 1 || bio == "x" | select { id }`)
+	physUnsafe, err := plan.OptimizeQuery(pUnsafe, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
+	if err != nil {
+		t.Fatalf("OptimizeQuery pUnsafe: %v", err)
+	}
+	if strings.Contains(physUnsafe.Explain(), "IndexUnion(") {
+		t.Fatalf("unsafe OR with unindexed branch must NOT emit IndexUnion, got:\n%s", physUnsafe.Explain())
+	}
+}

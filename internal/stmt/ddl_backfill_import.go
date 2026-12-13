@@ -586,7 +586,7 @@ func backfillIndex(st *execState, cat *catalog.Catalog, tbl *catalog.TableDef, i
 
 	tablePRQL := tablePRQLColumns(cat, tbl)
 	schema := tbl.RecordSchema()
-	hasTextKey := indexHasTextKey(tbl, idx)
+	hasTextKey := indexHasTextKey(cat, tbl, idx)
 	valsBuf := make([]record.Value, 0, schema.NumColumns())
 
 	var entries []indexBackfillEntry
@@ -727,20 +727,88 @@ func backfillIndexStreaming(
 	}
 }
 
-func indexHasTextKey(tbl *catalog.TableDef, idx *catalog.IndexDef) bool {
+func indexHasTextKey(cat *catalog.Catalog, tbl *catalog.TableDef, idx *catalog.IndexDef) bool {
 	for _, k := range idx.Keys {
 		if k.Expr != nil {
+			et := indexKeyExprType(k.Expr)
+			if et == prql.TypeText || et == prql.TypeUnknown {
+				return true
+			}
 			continue
 		}
-		colName := k.ColumnName
-		if len(k.Segments) > 0 {
-			colName = k.Segments[0]
+		segs := k.Segments
+		if len(segs) == 0 && k.ColumnName != "" {
+			segs = []string{k.ColumnName}
 		}
-		if col, _, ok := tbl.Column(colName); ok && col.Type == prql.TypeText {
+		if len(segs) == 0 {
+			continue
+		}
+		col, _, ok := tbl.Column(segs[0])
+		if !ok {
+			continue
+		}
+		if len(segs) == 1 {
+			if col.Type == prql.TypeText {
+				return true
+			}
+			continue
+		}
+		if leafCompositeFieldType(cat, col, segs[1:]) == prql.TypeText {
 			return true
 		}
 	}
 	return false
+}
+
+func indexKeyExprType(e prql.Expr) prql.Type {
+	switch ex := e.(type) {
+	case *prql.Literal:
+		return ex.Type
+	case *prql.ColumnRef:
+		return ex.Type
+	case *prql.Unary:
+		return ex.Type
+	case *prql.Binary:
+		return ex.Type
+	case *prql.Call:
+		return ex.Type
+	case *prql.FString:
+		return prql.TypeText
+	case *prql.Case:
+		return ex.Type
+	default:
+		return prql.TypeUnknown
+	}
+}
+
+func leafCompositeFieldType(cat *catalog.Catalog, col catalog.ColumnDef, path []string) prql.Type {
+	if cat == nil {
+		return prql.TypeUnknown
+	}
+	curType := col.Type
+	curTypeName := col.TypeName
+	for _, seg := range path {
+		if curType != prql.TypeComposite || curTypeName == "" {
+			return prql.TypeUnknown
+		}
+		comp, ok := cat.Type(curTypeName)
+		if !ok {
+			return prql.TypeUnknown
+		}
+		found := false
+		for _, f := range comp.Fields {
+			if strings.EqualFold(f.Name, seg) {
+				curType = f.Type
+				curTypeName = f.TypeName
+				found = true
+				break
+			}
+		}
+		if !found {
+			return prql.TypeUnknown
+		}
+	}
+	return curType
 }
 
 func wrapIndexKeySizeErr(err error, hasTextKey bool) error {

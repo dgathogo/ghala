@@ -1595,10 +1595,12 @@ func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStm
 				return nil, fmt.Errorf("%w: index %q expression key: %w", ErrInvalidSchema, stmt.Name, err)
 			}
 			typ := exprResultType(compiled)
-			recType, ok := prqlTypeToRecordType(typ)
-			if !ok || !recType.KeyOrderable() {
-				return nil, fmt.Errorf("%w: index %q expression key returns non-orderable type %s",
-					ErrInvalidSchema, stmt.Name, typ)
+			if typ != prql.TypeUnknown {
+				recType, ok := prqlTypeToRecordType(typ)
+				if !ok || !recType.KeyOrderable() {
+					return nil, fmt.Errorf("%w: index %q expression key returns non-orderable type %s",
+						ErrInvalidSchema, stmt.Name, typ)
+				}
 			}
 			keys[i] = IndexKeyDef{
 				Expr:     compiled,

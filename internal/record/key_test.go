@@ -589,3 +589,156 @@ func TestKeyConcurrentRace(t *testing.T) {
 		t.Fatalf("concurrent race error: %v", err)
 	}
 }
+
+func TestDynamicExpressionKeys(t *testing.T) {
+	ascSpec := []KeyColumnSpec{{Dynamic: true}}
+	descSpec := []KeyColumnSpec{{Dynamic: true, Desc: true}}
+
+	// Unified Int64 + Float64: 1 == 1.0, -0.0 == +0.0.
+	kInt1, err := EncodeKey(nil, ascSpec, []Value{IntValue(1)})
+	if err != nil {
+		t.Fatalf("EncodeKey(Int(1)): %v", err)
+	}
+	kFlt1, err := EncodeKey(nil, ascSpec, []Value{FloatValue(1.0)})
+	if err != nil {
+		t.Fatalf("EncodeKey(Float(1.0)): %v", err)
+	}
+	if !bytes.Equal(kInt1, kFlt1) {
+		t.Fatalf("Int(1) != Float(1.0): %x vs %x", kInt1, kFlt1)
+	}
+	kNegZero, err := EncodeKey(nil, ascSpec, []Value{FloatValue(math.Copysign(0, -1))})
+	if err != nil {
+		t.Fatalf("EncodeKey(-0.0): %v", err)
+	}
+	kPosZero, err := EncodeKey(nil, ascSpec, []Value{FloatValue(0)})
+	if err != nil {
+		t.Fatalf("EncodeKey(+0.0): %v", err)
+	}
+	if !bytes.Equal(kNegZero, kPosZero) {
+		t.Fatalf("-0.0 != +0.0: %x vs %x", kNegZero, kPosZero)
+	}
+
+	// Strictly ordered unified numeric sequence including MinInt64, negative floats,
+	// 2^53, 2^53+1, 2^53+2, MaxInt64-1, MaxInt64, +Inf, and canonical NaN.
+	numAsc := []Value{
+		FloatValue(math.Inf(-1)),
+		IntValue(math.MinInt64),
+		IntValue(math.MinInt64 + 1),
+		IntValue(-5),
+		FloatValue(-1.5),
+		FloatValue(0.0),
+		FloatValue(0.5),
+		IntValue(1),
+		IntValue(2),
+		IntValue(1 << 53),
+		IntValue((1 << 53) + 1),
+		FloatValue(float64((1 << 53) + 2)),
+		IntValue((1 << 53) + 3),
+		FloatValue(float64((1 << 53) + 4)),
+		IntValue((1 << 53) + 5),
+		IntValue(math.MaxInt64 - 512),
+		IntValue(math.MaxInt64 - 1),
+		IntValue(math.MaxInt64),
+		FloatValue(math.Exp2(63)),
+		FloatValue(math.Inf(1)),
+		FloatValue(math.NaN()),
+	}
+	for _, specs := range [][]KeyColumnSpec{ascSpec, descSpec} {
+		encoded := make([][]byte, len(numAsc))
+		for i, v := range numAsc {
+			k, err := EncodeKey(nil, specs, []Value{v})
+			if err != nil {
+				t.Fatalf("EncodeKey(%v, desc=%v): %v", v, specs[0].Desc, err)
+			}
+			encoded[i] = k
+			dec, err := DecodeKey(k, specs, nil)
+			if err != nil || len(dec) != 1 {
+				t.Fatalf("DecodeKey(%v, desc=%v): (%v, %v)", v, specs[0].Desc, dec, err)
+			}
+			if v.Type() == TypeFloat && math.IsNaN(v.Float64()) {
+				if dec[0].Type() != TypeFloat || !math.IsNaN(dec[0].Float64()) {
+					t.Fatalf("NaN roundtrip = %v", dec[0])
+				}
+			} else if v.Type() == TypeInt {
+				if dec[0].Type() == TypeInt {
+					if dec[0].Int64() != v.Int64() {
+						t.Fatalf("int roundtrip %d != %d", dec[0].Int64(), v.Int64())
+					}
+				} else if dec[0].Type() == TypeFloat {
+					if dec[0].Float64() != float64(v.Int64()) {
+						t.Fatalf("exact float roundtrip %v != %d", dec[0].Float64(), v.Int64())
+					}
+				} else {
+					t.Fatalf("unexpected decoded type %v", dec[0].Type())
+				}
+			} else if dec[0].Type() != TypeFloat || dec[0].Float64() != canonicalFloat64(v.Float64()) {
+				t.Fatalf("float roundtrip %v != %v", dec[0], v)
+			}
+		}
+		for i := range len(encoded) - 1 {
+			c := bytes.Compare(encoded[i], encoded[i+1])
+			want := -1
+			if specs[0].Desc {
+				want = 1
+			}
+			if c != want {
+				t.Fatalf("desc=%v order mismatch idx %d (%v) vs %d (%v): cmp=%d want=%d",
+					specs[0].Desc, i, numAsc[i], i+1, numAsc[i+1], c, want)
+			}
+		}
+	}
+
+	// Mixed dynamic scalar families roundtrip + EncodeDynamicFamilyPrefix partition check.
+	u := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	mixed := []Value{
+		BoolValue(true),
+		IntValue(42),
+		TextValue("alpha\x00beta"),
+		BlobValue([]byte{0x00, 0xaa}),
+		DateValue(19000),
+		mustTimeKey(t, 123456),
+		mustTSKey(t, 1700000000, 999),
+		UUIDValue(u),
+		EnumValue(3),
+		NullValue(),
+	}
+	for _, specs := range [][]KeyColumnSpec{ascSpec, descSpec} {
+		for _, v := range mixed {
+			k, err := EncodeKey(nil, specs, []Value{v})
+			if err != nil {
+				t.Fatalf("EncodeKey(mixed %v): %v", v.Type(), err)
+			}
+			dec, err := DecodeKey(k, specs, nil)
+			if err != nil || len(dec) != 1 {
+				t.Fatalf("DecodeKey(mixed %v): (%v, %v)", v.Type(), dec, err)
+			}
+			wantSpec := specs[0]
+			if v.Type() == TypeInt {
+				wantSpec.Type = TypeFloat
+				assertValuesEqualForKey(t, wantSpec, dec[0], FloatValue(float64(v.Int64())))
+			} else {
+				wantSpec.Type = v.Type()
+				assertValuesEqualForKey(t, wantSpec, dec[0], v)
+			}
+			if !v.IsNull() {
+				vt := v.Type()
+				loPfx, hiPfx, ok := EncodeDynamicFamilyPrefix(specs[0], vt)
+				if !ok {
+					t.Fatalf("EncodeDynamicFamilyPrefix(%v) failed", vt)
+				}
+				if bytes.Compare(k, loPfx) < 0 || bytes.Compare(k, hiPfx) >= 0 {
+					t.Fatalf("key %x outside family prefix [%x, %x) for %v (desc=%v)",
+						k, loPfx, hiPfx, vt, specs[0].Desc)
+				}
+			}
+		}
+	}
+
+	// Non-orderable types (JSON, Struct) must be rejected under Dynamic: true.
+	jb, _ := JSONTextValue([]byte(`{"a":1}`))
+	for _, bad := range []Value{jb, StructValue([]Value{IntValue(1)})} {
+		if _, err := EncodeKey(nil, ascSpec, []Value{bad}); err == nil {
+			t.Fatalf("expected error encoding %v under Dynamic: true", bad.Type())
+		}
+	}
+}

@@ -2159,3 +2159,702 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 		t.Fatalf("expected bio TOAST column pruned through view, got:\n%s", vPhys.Explain())
 	}
 }
+
+func TestExprAndCompositeIndexExecution(t *testing.T) {
+	ctx := t.Context()
+	p := openTestPager(t, 4*1024*1024)
+
+	var tblRoot, idxZipRoot, idxLowerRoot, idxJSONRoot, idxOrgLowerRoot page.ID
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		bt, err := btree.CreateTable(ctx, rw)
+		if err != nil {
+			return err
+		}
+		tblRoot = bt.Root
+		for _, spec := range []struct {
+			dst    *page.ID
+			unique bool
+		}{
+			{&idxZipRoot, false},
+			{&idxLowerRoot, true},
+			{&idxJSONRoot, false},
+			{&idxOrgLowerRoot, false},
+		} {
+			idx, err := btree.CreateIndex(ctx, rw, spec.unique)
+			if err != nil {
+				return err
+			}
+			*spec.dst = idx.Root
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("create btrees: %v", err)
+	}
+
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddType(catalog.CompositeDef{
+		Name: "Location",
+		Fields: []catalog.CompositeFieldDef{
+			{FieldID: 1, Name: "city", Type: prql.TypeText},
+			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+		},
+	}); err != nil {
+		t.Fatalf("AddType: %v", err)
+	}
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "docs",
+		RootPageID:  tblRoot,
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "name", Type: prql.TypeText, Nullable: false},
+			{Name: "location", Type: prql.TypeComposite, TypeName: "Location", Nullable: true},
+			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	preCat, err := b.Build()
+	if err != nil {
+		t.Fatalf("preBuild: %v", err)
+	}
+	roots := []page.ID{idxZipRoot, idxLowerRoot, idxJSONRoot, idxOrgLowerRoot}
+	for i, ddl := range []string{
+		`create index idx_docs_zip on docs { location.zip }`,
+		`create unique index idx_docs_lower on docs { (text.lower name) }`,
+		`create index idx_docs_json on docs { (json.get "$.kind" meta) }`,
+		`create index idx_docs_org_lower on docs { org_id, (text.lower name) }`,
+	} {
+		stmts, err := prql.Compile(ddl, preCat)
+		if err != nil {
+			t.Fatalf("Compile %q: %v", ddl, err)
+		}
+		ci := stmts[0].(*prql.CreateIndexStmt)
+		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
+		for j, k := range ci.Keys {
+			colName := k.Column
+			if colName == "" && len(k.Segments) > 0 {
+				colName = strings.Join(k.Segments, ".")
+			}
+			keys[j] = catalog.IndexKeyDef{
+				ColumnName: colName,
+				Segments:   slices.Clone(k.Segments),
+				Expr:       k.Expr,
+				ExprText:   k.ExprText,
+			}
+		}
+		if err := b.AddIndex(catalog.IndexDef{
+			Name:       ci.Name,
+			TableName:  "docs",
+			RootPageID: roots[i],
+			Unique:     ci.Unique,
+			Keys:       keys,
+		}); err != nil {
+			t.Fatalf("AddIndex %s: %v", ci.Name, err)
+		}
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	tblDef, _ := cat.Table("docs")
+	recSchema := tblDef.RecordSchema()
+
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		btTbl := btree.Table{Root: tblRoot}
+		btZip := btree.Index{Root: idxZipRoot}
+		btLow := btree.Index{Root: idxLowerRoot, Unique: true}
+		btJSON := btree.Index{Root: idxJSONRoot}
+		btOrgLow := btree.Index{Root: idxOrgLowerRoot}
+
+		type seed struct {
+			id      int64
+			org     int64
+			name    string
+			city    string
+			zip     int64
+			kind    string
+			nullLoc bool
+		}
+		seeds := []seed{
+			{id: 1, org: 1, name: "Alice", city: "NYC", zip: 10001, kind: "book"},
+			{id: 2, org: 1, name: "Bob", city: "LA", zip: 90001, kind: "film"},
+			{id: 3, org: 2, name: "Carol", city: "BOS", zip: 10001, kind: "book"},
+			{id: 4, org: 2, name: "Dave", nullLoc: true, kind: ""},
+		}
+		for _, s := range seeds {
+			var locVal record.Value
+			var zipVal record.Value
+			if s.nullLoc {
+				locVal = record.NullValue()
+				zipVal = record.NullValue()
+			} else {
+				locVal = record.StructValue([]record.Value{record.TextValue(s.city), record.IntValue(s.zip)})
+				zipVal = record.IntValue(s.zip)
+			}
+			jsonStr := `{}`
+			var kindVal record.Value
+			if s.kind != "" {
+				jsonStr = fmt.Sprintf(`{"kind":%q}`, s.kind)
+				kindVal = record.TextValue(s.kind)
+			} else {
+				kindVal = record.NullValue()
+			}
+			jv, err := record.JSONTextValue([]byte(jsonStr))
+			if err != nil {
+				return err
+			}
+			rowVals := []record.Value{
+				record.IntValue(s.id),
+				record.IntValue(s.org),
+				record.TextValue(s.name),
+				locVal,
+				jv,
+			}
+			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes)
+			if err != nil {
+				return err
+			}
+			if err := btTbl.Insert(ctx, rw, s.id, rb); err != nil {
+				return err
+			}
+			kZip, _ := record.EncodeKey(nil, []record.KeyColumnSpec{{Type: record.TypeInt}}, []record.Value{zipVal})
+			if err := btZip.Insert(ctx, rw, kZip, zipVal.IsNull(), s.id, nil); err != nil {
+				return err
+			}
+			low := record.TextValue(strings.ToLower(s.name))
+			kLow, _ := record.EncodeKey(nil, []record.KeyColumnSpec{{Type: record.TypeText}}, []record.Value{low})
+			if err := btLow.Insert(ctx, rw, kLow, false, s.id, nil); err != nil {
+				return err
+			}
+			kJSON, _ := record.EncodeKey(nil, []record.KeyColumnSpec{{Dynamic: true}}, []record.Value{kindVal})
+			if err := btJSON.Insert(ctx, rw, kJSON, kindVal.IsNull(), s.id, nil); err != nil {
+				return err
+			}
+			kOrgLow, _ := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Type: record.TypeInt}, {Type: record.TypeText}},
+				[]record.Value{record.IntValue(s.org), low},
+			)
+			if err := btOrgLow.Insert(ctx, rw, kOrgLow, false, s.id, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed docs: %v", err)
+	}
+
+	db := &testDB{pager: p, cat: cat}
+
+	// 1. Composite subfield index lookup + symmetric flip.
+	rowsZip, _, physZip := runQuery(
+		t,
+		db,
+		`from docs | filter 10001 == location.zip | sort id | select { id, name }`,
+		nil,
+	)
+	if !strings.Contains(physZip.Explain(), "idx_docs_zip") || len(rowsZip) != 2 ||
+		rowsZip[0][0].Int64() != 1 || rowsZip[1][0].Int64() != 3 {
+		t.Fatalf("zip index exec = %v\n%s", rowsZip, physZip.Explain())
+	}
+
+	// 2. Expression index (text.lower name) + Rebind + >1900 byte truncated bound.
+	cpLow, physLow := compileAndBuild(t, cat, `from docs | filter (text.lower name) == $1 | select { id, name }`)
+	if !strings.Contains(physLow.Explain(), "idx_docs_lower") {
+		t.Fatalf("expected idx_docs_lower, got:\n%s", physLow.Explain())
+	}
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		op, err := cpLow.NewExecution(&exec.ExecContext{
+			PageReader: rtx,
+			Catalog:    cat,
+			Params:     exec.Params{record.TextValue("alice")},
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = op.Close() }()
+		r1 := collectAllRows(t, op)
+		if len(r1) != 1 || r1[0][0].Int64() != 1 {
+			return fmt.Errorf("lower(alice) = %v", r1)
+		}
+		if err := op.Rebind(exec.Params{record.TextValue("carol")}); err != nil {
+			return err
+		}
+		r2 := collectAllRows(t, op)
+		if len(r2) != 1 || r2[0][0].Int64() != 3 {
+			return fmt.Errorf("rebind lower(carol) = %v", r2)
+		}
+		if err := op.Rebind(exec.Params{record.TextValue("b" + strings.Repeat("x", 2200))}); err != nil {
+			return err
+		}
+		r3 := collectAllRows(t, op)
+		if len(r3) != 0 {
+			return fmt.Errorf("truncated long lower bound = %v, want 0 rows", r3)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. json.get index lookup.
+	rowsJSON, _, physJSON := runQuery(
+		t,
+		db,
+		`from docs | filter (json.get "$.kind" meta) == "book" | sort id | select { id }`,
+		nil,
+	)
+	if !strings.Contains(physJSON.Explain(), "idx_docs_json") || len(rowsJSON) != 2 ||
+		rowsJSON[0][0].Int64() != 1 || rowsJSON[1][0].Int64() != 3 {
+		t.Fatalf("json.get index exec = %v\n%s", rowsJSON, physJSON.Explain())
+	}
+
+	// 4. Multi-key prefix + Sort elimination on expression index.
+	rowsOrgLow, _, physOrgLow := runQuery(
+		t,
+		db,
+		`from docs | filter org_id == 1 && (text.lower name) >= "a" | sort { -(text.lower name) } | select { id }`,
+		nil,
+	)
+	if !strings.Contains(physOrgLow.Explain(), "idx_docs_org_lower") ||
+		strings.Contains(physOrgLow.Explain(), "Sort(") ||
+		len(rowsOrgLow) != 2 || rowsOrgLow[0][0].Int64() != 2 ||
+		rowsOrgLow[1][0].Int64() != 1 {
+		t.Fatalf("multi-key expr sort elim = %v\n%s", rowsOrgLow, physOrgLow.Explain())
+	}
+}
+
+func TestIndexUnionExecutionAndSafety(t *testing.T) {
+	ctx := t.Context()
+	// Minimum 16-frame Clock Pool (16 * 8 KiB = 128 KiB) + >64 rows + TOAST columns!
+	db := buildExecTestDB(t, int64(pager.MinCacheFrames)*page.PageSize, 120, true)
+
+	// 1. Overlapping OR branches across PK + secondary index under 16-frame pool:
+	//    id <= 20 matches 1..20; org_id == 1 matches 5,10,15,20,25..120 (overlap at 5,10,15,20!).
+	rows, stats, phys := runQuery(
+		t,
+		db,
+		`from users | filter id <= 20 || org_id == 1 | sort id | select { id, org_id, bio }`,
+		nil,
+	)
+	if !strings.Contains(phys.Explain(), "IndexUnion(") {
+		t.Fatalf("expected IndexUnion in plan:\n%s", phys.Explain())
+	}
+	wantIDs := make(map[int64]bool)
+	for id := int64(1); id <= 120; id++ {
+		if id <= 20 || (id%5)+1 == 1 {
+			wantIDs[id] = true
+		}
+	}
+	if len(rows) != len(wantIDs) {
+		t.Fatalf("IndexUnion row count = %d, want %d (stats=%+v)", len(rows), len(wantIDs), stats)
+	}
+	for _, r := range rows {
+		id := r[0].Int64()
+		if !wantIDs[id] {
+			t.Fatalf("unexpected id %d", id)
+		}
+		delete(wantIDs, id)
+	}
+	if len(wantIDs) != 0 {
+		t.Fatalf("missing ids: %v", wantIDs)
+	}
+
+	// 2. Parameterized OR + Rebind + Explain + zero-leak Close + early Close.
+	cp, physParam := compileAndBuild(
+		t,
+		db.cat,
+		`from users | filter (org_id == $1 && age >= 50) || email == $2 | sort id | select { id, email }`,
+	)
+	if !strings.Contains(physParam.Explain(), "IndexUnion(") {
+		t.Fatalf("expected IndexUnion for parameterized OR, got:\n%s", physParam.Explain())
+	}
+	mem := exec.NewMemoryAccount(1<<20, nil)
+	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
+		op, err := cp.NewExecution(&exec.ExecContext{
+			PageReader: rtx,
+			Catalog:    db.cat,
+			Mem:        mem,
+			Params:     exec.Params{record.IntValue(2), record.TextValue("user0005@example.com")},
+		})
+		if err != nil {
+			return err
+		}
+		r1 := collectAllRows(t, op)
+		if len(r1) == 0 {
+			_ = op.Close()
+			return errors.New("expected non-empty parameterized IndexUnion result")
+		}
+		exp := op.Explain()
+		if exp.Name != "Project" && !strings.Contains(exp.String(), "IndexUnion") {
+			_ = op.Close()
+			return fmt.Errorf("expected IndexUnion in exec Explain, got:\n%s", exp.String())
+		}
+		// Rebind with new parameters.
+		if err := op.Rebind(exec.Params{record.IntValue(3), record.TextValue("user0001@example.com")}); err != nil {
+			_ = op.Close()
+			return err
+		}
+		if err := op.Open(ctx); err != nil {
+			_ = op.Close()
+			return err
+		}
+		// Early Close after 1 Next() call must leak 0 bytes and 0 pins.
+		if _, err := op.Next(ctx); err != nil {
+			_ = op.Close()
+			return err
+		}
+		if err := op.Close(); err != nil {
+			return err
+		}
+		if mem.Used() != 0 {
+			return fmt.Errorf("WorkMem leak after Close: %d bytes", mem.Used())
+		}
+		if rtx.PinnedCount() != 0 {
+			return fmt.Errorf("pin leak after Close: %d", rtx.PinnedCount())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. WorkMem exhaustion during IndexUnion RowKey dedup returns ErrMemoryLimitExceeded cleanly.
+	cpBig, _ := compileAndBuild(t, db.cat, `from users | filter id <= 50 || org_id == 1 | select { id }`)
+	tinyMem := exec.NewMemoryAccount(1600, nil)
+	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
+		op, err := cpBig.NewExecution(&exec.ExecContext{
+			PageReader: rtx,
+			Catalog:    db.cat,
+			Mem:        tinyMem,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = op.Close() }()
+		if err = op.Open(ctx); err == nil {
+			for {
+				var ch *exec.Chunk
+				ch, err = op.Next(ctx)
+				if err != nil || ch == nil {
+					break
+				}
+			}
+		}
+		if !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+			return fmt.Errorf("got err = %w, want ErrMemoryLimitExceeded", err)
+		}
+		if err := op.Close(); err != nil {
+			return err
+		}
+		if tinyMem.Used() != 0 {
+			return fmt.Errorf("WorkMem leak after OOM Close: %d", tinyMem.Used())
+		}
+		if rtx.PinnedCount() != 0 {
+			return fmt.Errorf("pin leak after OOM: %d", rtx.PinnedCount())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDynamicJSONIndexAndParityExecution(t *testing.T) {
+	ctx := t.Context()
+	p := openTestPager(t, int64(pager.MinCacheFrames)*page.PageSize)
+
+	var tblRoot, idxKindRoot, idxNameKindRoot page.ID
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		bt, err := btree.CreateTable(ctx, rw)
+		if err != nil {
+			return err
+		}
+		tblRoot = bt.Root
+		for _, dst := range []*page.ID{&idxKindRoot, &idxNameKindRoot} {
+			idx, err := btree.CreateIndex(ctx, rw, false)
+			if err != nil {
+				return err
+			}
+			*dst = idx.Root
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("create btrees: %v", err)
+	}
+
+	b := catalog.NewBuilder(1, page.ID(1))
+	if err := b.AddTable(catalog.TableDef{
+		Name:        "items",
+		RootPageID:  tblRoot,
+		ClusteredPK: true,
+		PKColumns:   []string{"id"},
+		Columns: []catalog.ColumnDef{
+			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: prql.TypeText, Nullable: false},
+			{Name: "meta", Type: prql.TypeJSON, Nullable: false},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	preCat, err := b.Build()
+	if err != nil {
+		t.Fatalf("preBuild: %v", err)
+	}
+	roots := []page.ID{idxKindRoot, idxNameKindRoot}
+	for i, ddl := range []string{
+		`create index idx_items_kind on items { (json.get "$.kind" meta) }`,
+		`create index idx_items_name_kind on items { name, (json.get "$.kind" meta) }`,
+	} {
+		stmts, err := prql.Compile(ddl, preCat)
+		if err != nil {
+			t.Fatalf("Compile %q: %v", ddl, err)
+		}
+		ci := stmts[0].(*prql.CreateIndexStmt)
+		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
+		for j, k := range ci.Keys {
+			colName := k.Column
+			if colName == "" && len(k.Segments) > 0 {
+				colName = strings.Join(k.Segments, ".")
+			}
+			keys[j] = catalog.IndexKeyDef{
+				ColumnName: colName,
+				Segments:   slices.Clone(k.Segments),
+				Expr:       k.Expr,
+				ExprText:   k.ExprText,
+			}
+		}
+		if err := b.AddIndex(catalog.IndexDef{
+			Name:       ci.Name,
+			TableName:  "items",
+			RootPageID: roots[i],
+			Unique:     ci.Unique,
+			Keys:       keys,
+		}); err != nil {
+			t.Fatalf("AddIndex %s: %v", ci.Name, err)
+		}
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build catalog: %v", err)
+	}
+
+	tbl, _ := cat.Table("items")
+	recSchema := tbl.RecordSchema()
+	idxKind, _, _ := cat.Index("idx_items_kind")
+	idxNameKind, _, _ := cat.Index("idx_items_name_kind")
+
+	longStr := "a" + strings.Repeat("x", 1880)
+	bound2000 := "a" + strings.Repeat("x", 2000)
+	type seedRow struct {
+		id      int64
+		name    string
+		rawJSON string
+		kindVal record.Value
+	}
+	seeds := []seedRow{
+		{1, "n1", `{"kind":1}`, record.IntValue(1)},
+		{2, "n2", `{"kind":1.0}`, record.FloatValue(1.0)},
+		{3, "n3", `{"kind":0.5}`, record.FloatValue(0.5)},
+		{4, "n4", `{"kind":2}`, record.IntValue(2)},
+		{5, "n5", `{"kind":-1.5}`, record.FloatValue(-1.5)},
+		{6, "n6", `{"kind":9007199254740993}`, record.IntValue((1 << 53) + 1)},
+		{7, "n7", fmt.Sprintf(`{"kind":%d}`, int64(math.MaxInt64)), record.IntValue(math.MaxInt64)},
+		{8, "n8", `{"kind":true}`, record.BoolValue(true)},
+		{9, "n9", `{"kind":"book"}`, record.TextValue("book")},
+		{10, "same", fmt.Sprintf(`{"kind":%q}`, longStr), record.TextValue(longStr)},
+		{11, "same", `{"kind":123}`, record.IntValue(123)},
+		{12, "n12", `{}`, record.NullValue()},
+	}
+
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		btTbl := btree.Table{Root: tbl.RootPageID, MaxValueBytes: record.DefaultMaxValueBytes}
+		btKind := btree.Index{Root: idxKind.RootPageID, MaxValueBytes: record.DefaultMaxValueBytes}
+		btNameKind := btree.Index{Root: idxNameKind.RootPageID, MaxValueBytes: record.DefaultMaxValueBytes}
+		for _, s := range seeds {
+			jv, err := record.JSONTextValue([]byte(s.rawJSON))
+			if err != nil {
+				return err
+			}
+			vals := []record.Value{record.IntValue(s.id), record.TextValue(s.name), jv}
+			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, vals, record.DefaultInlineTargetBytes)
+			if err != nil {
+				return err
+			}
+			if err := btTbl.Insert(ctx, rw, s.id, rb); err != nil {
+				return err
+			}
+			kKind, err := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Dynamic: true}},
+				[]record.Value{s.kindVal},
+			)
+			if err != nil {
+				return err
+			}
+			if err := btKind.Insert(ctx, rw, kKind, s.kindVal.IsNull(), s.id, nil); err != nil {
+				return err
+			}
+			kNK, err := record.EncodeKey(
+				nil,
+				[]record.KeyColumnSpec{{Type: record.TypeText}, {Dynamic: true}},
+				[]record.Value{record.TextValue(s.name), s.kindVal},
+			)
+			if err != nil {
+				return err
+			}
+			if err := btNameKind.Insert(ctx, rw, kNK, s.kindVal.IsNull(), s.id, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+
+	db := &testDB{pager: p, cat: cat}
+	collectIDs := func(rows [][]record.Value) []int64 {
+		ids := make([]int64, len(rows))
+		for i, r := range rows {
+			ids[i] = r[0].Int64()
+		}
+		return ids
+	}
+
+	// Compare IndexScan queries vs forced TableScan (+ derive k = json.get) parity.
+	cases := []struct {
+		name      string
+		idxQuery  string
+		tblQuery  string
+		wantIDs   []int64
+		wantIndex string
+	}{
+		{
+			name:      "eq_float_1_0_matches_int_1_and_float_1",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) == 1.0 | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k == 1.0 | sort id | select { id }`,
+			wantIDs:   []int64{1, 2},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "open_lower_gte_0_5_excludes_text_and_bool",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) >= 0.5 | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k >= 0.5 | sort id | select { id }`,
+			wantIDs:   []int64{1, 2, 3, 4, 6, 7, 11},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "open_upper_lte_10_excludes_bool_and_null",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) <= 10 | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k <= 10 | sort id | select { id }`,
+			wantIDs:   []int64{1, 2, 3, 4, 5},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "mixed_float_int_range",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) >= 0.5 && (json.get "$.kind" meta) <= 2 | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k >= 0.5 && k <= 2 | sort id | select { id }`,
+			wantIDs:   []int64{1, 2, 3, 4},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "neg_int_matches_neg_float",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) >= -5 && (json.get "$.kind" meta) < 0 | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k >= -5 && k < 0 | sort id | select { id }`,
+			wantIDs:   []int64{5},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "exact_2pow53_plus_1",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) == 9007199254740993 | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k == 9007199254740993 | select { id }`,
+			wantIDs:   []int64{6},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name: "exact_max_int64",
+			idxQuery: fmt.Sprintf(
+				`from items | filter (json.get "$.kind" meta) == %d | select { id }`,
+				int64(math.MaxInt64),
+			),
+			tblQuery: fmt.Sprintf(
+				`from items | derive { k = json.get "$.kind" meta } | filter k == %d | select { id }`,
+				int64(math.MaxInt64),
+			),
+			wantIDs:   []int64{7},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "heterogeneous_text_eq_book",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) == "book" | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k == "book" | sort id | select { id }`,
+			wantIDs:   []int64{9},
+			wantIndex: "idx_items_kind",
+		},
+		{
+			name:      "heterogeneous_text_neq_book_parity",
+			idxQuery:  `from items | filter (json.get "$.kind" meta) != "book" | sort id | select { id }`,
+			tblQuery:  `from items | derive { k = json.get "$.kind" meta } | filter k != "book" | sort id | select { id }`,
+			wantIDs:   []int64{1, 2, 3, 4, 5, 6, 7, 8, 10, 11},
+			wantIndex: "",
+		},
+		{
+			name: "composite_name_and_oversized_dynamic_json_trunc_check_lte",
+			idxQuery: fmt.Sprintf(
+				`from items | filter name == "same" && (json.get "$.kind" meta) <= %q | sort id | select { id }`,
+				bound2000,
+			),
+			tblQuery: fmt.Sprintf(
+				`from items | derive { k = json.get "$.kind" meta } | filter name == "same" && k <= %q | sort id | select { id }`,
+				bound2000,
+			),
+			wantIDs:   []int64{10},
+			wantIndex: "idx_items_name_kind",
+		},
+		{
+			name: "composite_name_and_oversized_dynamic_json_trunc_check_gte",
+			idxQuery: fmt.Sprintf(
+				`from items | filter name == "same" && (json.get "$.kind" meta) >= %q | sort id | select { id }`,
+				bound2000,
+			),
+			tblQuery: fmt.Sprintf(
+				`from items | derive { k = json.get "$.kind" meta } | filter name == "same" && k >= %q | sort id | select { id }`,
+				bound2000,
+			),
+			wantIDs:   []int64{},
+			wantIndex: "idx_items_name_kind",
+		},
+		{
+			name: "index_union_with_oversized_dynamic_json_trunc_check",
+			idxQuery: fmt.Sprintf(
+				`from items | filter (json.get "$.kind" meta) <= %q || id == 1 | sort id | select { id }`,
+				bound2000,
+			),
+			tblQuery: fmt.Sprintf(
+				`from items | derive { k = json.get "$.kind" meta } | filter k <= %q || id == 1 | sort id | select { id }`,
+				bound2000,
+			),
+			wantIDs:   []int64{1, 10},
+			wantIndex: "IndexUnion(",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idxRows, _, idxPhys := runQuery(t, db, tc.idxQuery, nil)
+			if tc.wantIndex != "" && !strings.Contains(idxPhys.Explain(), tc.wantIndex) {
+				t.Fatalf("expected %s in plan:\n%s", tc.wantIndex, idxPhys.Explain())
+			}
+			gotIdx := collectIDs(idxRows)
+			if !slices.Equal(gotIdx, tc.wantIDs) {
+				t.Fatalf("idxQuery = %v, want %v\nplan:\n%s", gotIdx, tc.wantIDs, idxPhys.Explain())
+			}
+
+			tblRows, _, tblPhys := runQuery(t, db, tc.tblQuery, nil)
+			gotTbl := collectIDs(tblRows)
+			if !slices.Equal(gotTbl, tc.wantIDs) {
+				t.Fatalf("tblQuery parity = %v, want %v\nplan:\n%s", gotTbl, tc.wantIDs, tblPhys.Explain())
+			}
+		})
+	}
+}

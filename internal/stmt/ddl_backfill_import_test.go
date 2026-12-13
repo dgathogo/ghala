@@ -335,6 +335,121 @@ func TestCreateIndexBackfillModesAndRollback(t *testing.T) {
 	}
 }
 
+func TestExprAndCompositeIndexDMLBackfillAndHint(t *testing.T) {
+	h := newHarness(t)
+	h.execScript(`
+		create type loc = { city = text, zip = int };
+		create table docs {
+			id = int primary_key,
+			name = text not_null,
+			location = loc,
+			meta = json
+		};
+		insert docs [
+			{ id = 1, name = "Alpha", location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":1}' },
+			{ id = 2, name = "Beta", location = { city = "LA", zip = 90001 }, meta = '{"kind":"film","prio":2}' }
+		];
+		create index idx_docs_zip on docs { location.zip };
+		create unique index idx_docs_lower_name on docs { (text.lower name) };
+		create index idx_docs_json_kind on docs { (json.get "$.kind" meta) };
+	`)
+
+	// Unique expression index enforces uniqueness on insert and update.
+	h.execExpectErr(
+		t,
+		`insert docs [ { id = 3, name = "alpha", location = { city = "SF", zip = 94101 }, meta = '{"kind":"zine"}' } ]`,
+		stmt.ErrUniqueViolation,
+	)
+
+	// ON CONFLICT DO UPDATE maintains expression & composite indexes.
+	h.execScript(`
+		insert docs [ { id = 1, name = "AlphaNew", location = { city = "BOS", zip = 2115 }, meta = '{"kind":"paper"}' } ] on conflict id do update { name = excluded.name, location = excluded.location, meta = excluded.meta };
+	`)
+	// Old lower("Alpha") should now be freed for insertion!
+	h.execScript(`
+		insert docs [ { id = 3, name = "alpha", location = { city = "SEA", zip = 98101 }, meta = '{"kind":"zine"}' } ];
+		from docs | filter id == 2 | update { location.zip = 90210 };
+		from docs | filter id == 2 | delete;
+	`)
+
+	// Verify index B+Trees match table state exactly.
+	cat := h.mgr.Latest()
+	docsTbl, _ := cat.Table("docs")
+	err := h.p.View(t.Context(), func(rtx *pager.ReadTx) error {
+		for _, idxName := range []string{"idx_docs_zip", "idx_docs_lower_name", "idx_docs_json_kind"} {
+			idxDef, _, ok := cat.Index(idxName)
+			if !ok {
+				return fmt.Errorf("missing index %s", idxName)
+			}
+			bt := btree.Index{Root: idxDef.RootPageID, Unique: idxDef.Unique}
+			cur, err := bt.OpenCursor(t.Context(), rtx)
+			if err != nil {
+				return err
+			}
+			count := 0
+			okRow, err := cur.First(t.Context())
+			for err == nil && okRow {
+				count++
+				okRow, err = cur.Next(t.Context())
+			}
+			_ = cur.Close()
+			if err != nil {
+				return err
+			}
+			if count != 2 {
+				return fmt.Errorf("index %s entry count = %d, want 2 (table=%s)", idxName, count, docsTbl.Name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized text expression key and composite text subfield key must include create text index hint.
+	bigText := strings.Repeat("a", 2100)
+	h.execScript(fmt.Sprintf(`
+		create table docs2 { id = int primary_key, name = text not_null, location = loc, meta = json };
+		insert docs2 [ { id = 10, name = %q, location = { city = %q, zip = 1 }, meta = %q } ];
+	`, bigText, bigText, fmt.Sprintf(`{"kind":%q}`, bigText)))
+	for _, ddl := range []string{
+		`create index idx_big_lower on docs2 { (text.lower name) }`,
+		`create index idx_big_city on docs2 { location.city }`,
+		`create index idx_big_json on docs2 { (json.get "$.kind" meta) }`,
+	} {
+		var gotErr error
+		if uErr := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
+			wcat, err := h.mgr.BeginWrite(t.Context(), rw)
+			if err != nil {
+				return err
+			}
+			stmts, err := prql.Compile(ddl, wcat.Current())
+			if err != nil {
+				return err
+			}
+			gotErr = stmt.ExecuteDDL(t.Context(), &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}, stmts[0])
+			return nil
+		}); uErr != nil {
+			t.Fatalf("Update for %q: %v", ddl, uErr)
+		}
+		if !errors.Is(gotErr, record.ErrIndexKeyTooLarge) || !strings.Contains(gotErr.Error(), "create text index") {
+			t.Fatalf("%q err = %v, want ErrIndexKeyTooLarge with create text index hint", ddl, gotErr)
+		}
+	}
+
+	// Unique json.get index treats integer 1 and float 1.0 as equal keys.
+	h.execScript(`
+		create table docs_uq { id = int primary_key, meta = json not_null };
+		insert docs_uq [ { id = 1, meta = '{"prio":1}' } ];
+		create unique index idx_docs_uq_prio on docs_uq { (json.get "$.prio" meta) };
+	`)
+	h.execExpectErr(
+		t,
+		`insert docs_uq [ { id = 2, meta = '{"prio":1.0}' } ]`,
+		stmt.ErrUniqueViolation,
+	)
+}
+
 func TestImportTableFromCSVAndFromText(t *testing.T) {
 	h := newHarness(t)
 	memFS := vfs.NewMemFS()

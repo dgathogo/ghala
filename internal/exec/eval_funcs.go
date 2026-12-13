@@ -3,6 +3,7 @@ package exec
 import (
 	"encoding/binary"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -280,14 +281,49 @@ func evalArithBinary(op token.Type, left, right record.Value) (record.Value, err
 	return record.IntValue(out), nil
 }
 
+func unboxDynamicJSONScalar(v record.Value) (record.Value, error) {
+	if v.IsNull() || v.Type() != record.TypeJSON {
+		return v, nil
+	}
+	return jsonbElemToValue(v.Bytes())
+}
+
+func dynamicCrossTypeResult(op token.Type) (record.Value, error) {
+	switch op {
+	case token.TokenEq:
+		return record.BoolValue(false), nil
+	case token.TokenNeq:
+		return record.BoolValue(true), nil
+	case token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		return record.NullValue(), nil
+	default:
+		return record.Value{}, fmt.Errorf("%w: unsupported comparison %s", ErrUnimplemented, op)
+	}
+}
+
 func evalCompareBinary(
 	op token.Type,
 	left, right record.Value,
 	opts valcmp.CompareOptions,
+	dynamicCompare bool,
 ) (record.Value, error) {
+	if dynamicCompare {
+		var err error
+		left, err = unboxDynamicJSONScalar(left)
+		if err != nil {
+			return record.Value{}, err
+		}
+		right, err = unboxDynamicJSONScalar(right)
+		if err != nil {
+			return record.Value{}, err
+		}
+	}
 	if op == token.TokenEq || op == token.TokenNeq {
 		tri, err := valcmp.Equal3VLWithOptions(left, right, opts)
 		if err != nil {
+			if dynamicCompare && errors.Is(err, record.ErrTypeMismatch) {
+				return dynamicCrossTypeResult(op)
+			}
 			return record.Value{}, err
 		}
 		if op == token.TokenNeq {
@@ -297,6 +333,9 @@ func evalCompareBinary(
 	}
 	tri, cmpRes, err := valcmp.Compare3VLWithOptions(left, right, opts)
 	if err != nil {
+		if dynamicCompare && errors.Is(err, record.ErrTypeMismatch) {
+			return dynamicCrossTypeResult(op)
+		}
 		return record.Value{}, err
 	}
 	if tri == valcmp.TriUnknown {
