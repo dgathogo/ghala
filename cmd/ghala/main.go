@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -21,10 +22,10 @@ import (
 	"ghala.dev"
 )
 
-const (
-	cliVersion       = "ghala v0.20.0"
-	importCSVMaxRows = 100
-)
+const importCSVMaxRows = 100
+
+// version is injected at build time via -ldflags "-X main.version=..."
+var version = ""
 
 var (
 	queryFormats  = []string{"table", "csv", "json", "jsonl"}
@@ -54,6 +55,49 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
+func formatCLIVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" {
+		return "ghala dev"
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		v = "v" + v
+	}
+	return "ghala " + v
+}
+
+func resolveCLIVersion(injected string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if strings.TrimSpace(injected) != "" {
+		return formatCLIVersion(injected)
+	}
+	if readBuildInfo != nil {
+		if info, ok := readBuildInfo(); ok && info != nil {
+			if info.Main.Version != "" && info.Main.Version != "(devel)" {
+				return formatCLIVersion(info.Main.Version)
+			}
+			var rev, modified string
+			for _, s := range info.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					rev = s.Value
+				case "vcs.modified":
+					modified = s.Value
+				}
+			}
+			if rev != "" {
+				if len(rev) > 7 {
+					rev = rev[:7]
+				}
+				if modified == "true" {
+					rev += "-dirty"
+				}
+				return "ghala dev (" + rev + ")"
+			}
+		}
+	}
+	return "ghala dev"
+}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printUsage(stderr)
@@ -64,7 +108,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	switch sub {
 	case "version", "-v", "--version":
-		_, _ = fmt.Fprintln(stdout, cliVersion)
+		_, _ = fmt.Fprintln(stdout, resolveCLIVersion(version, debug.ReadBuildInfo))
 		return 0
 	case "help", "-h", "--help":
 		printUsage(stdout)

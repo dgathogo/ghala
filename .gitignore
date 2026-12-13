@@ -12,6 +12,7 @@
 *.out
 /bin
 /out
+/dist
 /benchmarks/e2e/e2e
 
 # Editor / OS / logs / temp

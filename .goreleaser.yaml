@@ -1,0 +1,80 @@
+version: 2
+
+project_name: ghala
+
+builds:
+  - id: ghala
+    main: ./cmd/ghala
+    binary: ghala
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Tag}}
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: ghala
+    ids:
+      - ghala
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  prerelease: auto
+
+homebrew_casks:
+  - name: ghala
+    ids:
+      - ghala
+    repository:
+      owner: dgathogo
+      name: homebrew-tap
+      branch: main
+      token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ end }}'
+    directory: Casks
+    commit_author:
+      name: ghala-bot
+      email: noreply@ghala.dev
+    homepage: https://ghala.dev
+    description: Pure-Go embedded relational and full-text database engine with PRQL CLI/REPL
+    license: Apache-2.0
+    binaries:
+      - ghala
+    skip_upload: auto
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            if_path_exists "/usr/bin/xattr" do
+              run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ "{{staged_path}}" }}/ghala"], must_succeed: false
+            end
+          end

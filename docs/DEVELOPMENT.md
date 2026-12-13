@@ -59,4 +59,15 @@ When comparing runs:
 
 ## Releases
 
-Releases follow semantic versioning (`v1.0.0-rc.1`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and GitHub Release creation (tags containing `-`, such as release candidates, are marked as prereleases).
+Releases follow semantic versioning (`v1.0.0-rc.2`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and [`.goreleaser.yaml`](../.goreleaser.yaml) to:
+
+- Cross-compile pure-Go (`CGO_ENABLED=0`) `cmd/ghala` binaries for `darwin`, `linux`, and `windows` (`amd64`/`arm64`, excluding `windows/arm64`) with `-X main.version={{.Tag}}` and `checksums.txt`.
+- Create the GitHub Release (tags containing `-`, such as release candidates, are marked as prereleases).
+- Publish the Homebrew cask to `dgathogo/homebrew-tap` (`Casks/ghala.rb`) on stable releases (`skip_upload: auto` skips prereleases). Requires the `HOMEBREW_TAP_GITHUB_TOKEN` repository secret with write access to `dgathogo/homebrew-tap`.
+
+Validate the GoReleaser configuration and snapshot artifacts locally before tagging:
+
+```bash
+goreleaser check
+goreleaser release --snapshot --clean
+```

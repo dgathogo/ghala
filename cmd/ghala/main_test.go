@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -31,6 +32,81 @@ func TestCLI_VersionAndErrorHandling(t *testing.T) {
 	}
 	if code := run([]string{"query"}, strings.NewReader(""), &out, &errBuf); code == 0 {
 		t.Fatal("expected non-zero exit when missing --db and query")
+	}
+}
+
+func TestResolveCLIVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		injected string
+		readInfo func() (*debug.BuildInfo, bool)
+		want     string
+	}{
+		{
+			name:     "injected_tag",
+			injected: "v1.0.0-rc.2",
+			want:     "ghala v1.0.0-rc.2",
+		},
+		{
+			name:     "injected_semver_no_v",
+			injected: "1.0.0",
+			want:     "ghala v1.0.0",
+		},
+		{
+			name:     "injected_dev",
+			injected: "dev",
+			want:     "ghala dev",
+		},
+		{
+			name:     "build_info_module_version",
+			injected: "",
+			readInfo: func() (*debug.BuildInfo, bool) {
+				return &debug.BuildInfo{Main: debug.Module{Version: "v1.0.0"}}, true
+			},
+			want: "ghala v1.0.0",
+		},
+		{
+			name:     "build_info_vcs_clean",
+			injected: "",
+			readInfo: func() (*debug.BuildInfo, bool) {
+				return &debug.BuildInfo{
+					Main: debug.Module{Version: "(devel)"},
+					Settings: []debug.BuildSetting{
+						{Key: "vcs.revision", Value: "abcdef123456"},
+						{Key: "vcs.modified", Value: "false"},
+					},
+				}, true
+			},
+			want: "ghala dev (abcdef1)",
+		},
+		{
+			name:     "build_info_vcs_dirty",
+			injected: "",
+			readInfo: func() (*debug.BuildInfo, bool) {
+				return &debug.BuildInfo{
+					Main: debug.Module{Version: "(devel)"},
+					Settings: []debug.BuildSetting{
+						{Key: "vcs.revision", Value: "abcdef123456"},
+						{Key: "vcs.modified", Value: "true"},
+					},
+				}, true
+			},
+			want: "ghala dev (abcdef1-dirty)",
+		},
+		{
+			name:     "no_build_info",
+			injected: "",
+			readInfo: func() (*debug.BuildInfo, bool) { return nil, false },
+			want:     "ghala dev",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveCLIVersion(tc.injected, tc.readInfo); got != tc.want {
+				t.Fatalf("resolveCLIVersion(%q) = %q, want %q", tc.injected, got, tc.want)
+			}
+		})
 	}
 }
 

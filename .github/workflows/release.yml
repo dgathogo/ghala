@@ -30,6 +30,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          cache: false
+
       # The module proxy ingests a tag on first request; wait for it so a
       # malformed tag or an unreachable module fails here, not in a consumer.
       - name: Verify the module resolves from the proxy
@@ -37,16 +48,12 @@ jobs:
           curl -fsSL --retry 10 --retry-delay 15 --retry-all-errors \
             "https://proxy.golang.org/ghala.dev/@v/${GITHUB_REF_NAME}.info"
 
-      - name: Publish
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release $GITHUB_REF_NAME already exists"
-          else
-            extra_flags=()
-            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-              extra_flags+=(--prerelease)
-            fi
-            gh release create "$GITHUB_REF_NAME" --generate-notes "${extra_flags[@]}" --repo "$GITHUB_REPOSITORY"
-          fi
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
