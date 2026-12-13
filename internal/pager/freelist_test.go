@@ -561,8 +561,7 @@ func TestMultiTrunkGrowthPopPlaintextAndEncrypted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
-			p := openFreelistTestPager(t, fs, tc.name+".db", Options{
+			p := openFreelistTestPager(t, vfs.NewMemFS(), tc.name+".db", Options{
 				EncryptionKey:  tc.key,
 				ReservedBytes:  tc.reserved,
 				CacheSizeBytes: DefaultCacheSizeBytes,
@@ -849,8 +848,7 @@ func TestAllocPageActivePinGuardAndErrorUnwind(t *testing.T) {
 
 func TestCase4PendingTrunkSkipAndCase2PrevTrunkRelink(t *testing.T) {
 	ctx := t.Context()
-	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
-	p := openFreelistTestPager(t, fs, "case4_relink.db", Options{
+	p := openFreelistTestPager(t, vfs.NewMemFS(), "case4_relink.db", Options{
 		CacheSizeBytes: DefaultCacheSizeBytes,
 	})
 
@@ -998,8 +996,7 @@ func TestReserveTwoBlindSlotsPartialUnwind(t *testing.T) {
 
 func TestSparseFreeBitmapZeroChunkDeletion(t *testing.T) {
 	ctx := t.Context()
-	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
-	p := openFreelistTestPager(t, fs, "sparse_bitmap.db", Options{
+	p := openFreelistTestPager(t, vfs.NewMemFS(), "sparse_bitmap.db", Options{
 		CacheSizeBytes: 4200 * page.PageSize,
 	})
 

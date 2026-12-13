@@ -1,7 +1,9 @@
 name: release
 
-# Automatic tag-push release publishing is paused until public releases are enabled.
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 # The reusable lint workflow posts PR annotations; keep the permissions it
@@ -42,5 +44,9 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists"
           else
-            gh release create "$GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY"
+            extra_flags=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              extra_flags+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" --generate-notes "${extra_flags[@]}" --repo "$GITHUB_REPOSITORY"
           fi

@@ -59,4 +59,4 @@ When comparing runs:
 
 ## Releases
 
-Releases follow semantic versioning (`v1.0.0-rc.1`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml) (once tag-push publishing is enabled for the public repository), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and GitHub Release creation.
+Releases follow semantic versioning (`v1.0.0-rc.1`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and GitHub Release creation (tags containing `-`, such as release candidates, are marked as prereleases).

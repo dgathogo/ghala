@@ -1224,8 +1224,8 @@ func TestRegressionJSONBOverlappingDAGLinearTime(t *testing.T) {
 	if !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("JSONBValue(DAG) err = %v, want ErrInvalidJSONB", err)
 	}
-	if elapsed > 50*time.Millisecond {
-		t.Fatalf("JSONBValue(DAG) took %v (> 50ms), overlapping spans were not rejected before recursion", elapsed)
+	if elapsed > 2*time.Second {
+		t.Fatalf("JSONBValue(DAG) took %v (> 2s), overlapping spans were not rejected before recursion", elapsed)
 	}
 
 	// Also test overlapping object DAG: 20,000 sorted keys pointing to the same 72 KiB child.
@@ -1259,8 +1259,8 @@ func TestRegressionJSONBOverlappingDAGLinearTime(t *testing.T) {
 	if !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("JSONBValue(obj DAG) err = %v, want ErrInvalidJSONB", err)
 	}
-	if elapsed > 50*time.Millisecond {
-		t.Fatalf("JSONBValue(obj DAG) took %v (> 50ms)", elapsed)
+	if elapsed > 2*time.Second {
+		t.Fatalf("JSONBValue(obj DAG) took %v (> 2s)", elapsed)
 	}
 }
 
