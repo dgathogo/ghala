@@ -447,21 +447,26 @@ func insertOneRowWithPlan(
 	}
 
 	// Normal insert path.
-	rowBytes, _, err := record.EncodeRowWithTOAST(
-		st.ctx, st.sctx.RW, tbl.RecordSchema(), plainVals, record.DefaultInlineTargetBytes,
+	rowBytes, _, err := record.EncodeRowWithTOASTTo(
+		st.ctx, st.sctx.RW, tbl.RecordSchema(), plainVals, record.DefaultInlineTargetBytes, st.encScratch[:0],
 	)
 	if err != nil {
 		return err
 	}
+	st.encScratch = retainScratch(st.encScratch, rowBytes)
 	if err := tblBT.Insert(st.ctx, st.sctx.RW, rowKey, rowBytes); err != nil {
 		return wrapDuplicateErr(err)
 	}
 	for i := range tbl.Indexes {
 		idx := &tbl.Indexes[i]
-		kBytes, hasNull, incBytes, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, plainVals)
+		kBytes, hasNull, incBytes, err := extractIndexKeyAndIncludeInto(
+			st, cat, tbl, tablePRQL, idx, plainVals, st.keyScratch[:0], st.incScratch[:0],
+		)
 		if err != nil {
 			return err
 		}
+		st.keyScratch = retainScratch(st.keyScratch, kBytes)
+		st.incScratch = retainScratch(st.incScratch, incBytes)
 		idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
 		if err := idxBT.Insert(st.ctx, st.sctx.RW, kBytes, hasNull, rowKey, incBytes); err != nil {
 			return wrapDuplicateErr(err)
@@ -508,7 +513,7 @@ func handleInsertConflictWithPlan(
 ) (bool, error) {
 	var conflicts []detectedConflict
 	if tbl.ClusteredPK {
-		if _, found, err := tblBT.Get(st.ctx, st.sctx.RW, proposedRK); err != nil {
+		if found, err := tblBT.Has(st.ctx, st.sctx.RW, proposedRK); err != nil {
 			return false, err
 		} else if found {
 			conflicts = append(conflicts, detectedConflict{isPK: true, rowKey: proposedRK})
@@ -519,10 +524,14 @@ func handleInsertConflictWithPlan(
 		if !idx.Unique {
 			continue
 		}
-		kBytes, hasNull, _, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, plainVals)
+		kBytes, hasNull, incBytes, err := extractIndexKeyAndIncludeInto(
+			st, cat, tbl, tablePRQL, idx, plainVals, st.keyScratch[:0], st.incScratch[:0],
+		)
 		if err != nil {
 			return false, err
 		}
+		st.keyScratch = retainScratch(st.keyScratch, kBytes)
+		st.incScratch = retainScratch(st.incScratch, incBytes)
 		if hasNull {
 			continue
 		}
@@ -576,10 +585,11 @@ func handleInsertConflictWithPlan(
 		}
 	}
 
-	oldRowBytes, found, err := tblBT.Get(st.ctx, st.sctx.RW, targetRK)
+	oldRowBytes, found, err := tblBT.GetInto(st.ctx, st.sctx.RW, targetRK, st.rowScratch[:0])
 	if err != nil {
 		return false, err
 	}
+	st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
 	if !found {
 		return false, fmt.Errorf("%w: conflicting rowKey %d vanished", btree.ErrCorruptTree, targetRK)
 	}
@@ -780,10 +790,11 @@ func executeUpdateWithPlan(
 
 	var res ExecResult
 	for _, tgt := range targets {
-		oldRowBytes, found, err := tblBT.Get(st.ctx, st.sctx.RW, tgt.rowKey)
+		oldRowBytes, found, err := tblBT.GetInto(st.ctx, st.sctx.RW, tgt.rowKey, st.rowScratch[:0])
 		if err != nil {
 			return nil, ExecResult{}, err
 		}
+		st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
 		if !found {
 			continue
 		}
@@ -907,14 +918,22 @@ func applyRowUpdate(
 			continue
 		}
 		idx := &tbl.Indexes[i]
-		oldKey, oldHasNull, oldInc, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, oldRawVals)
+		oldKey, oldHasNull, oldInc, err := extractIndexKeyAndIncludeInto(
+			st, cat, tbl, tablePRQL, idx, oldRawVals, st.oldKeyScratch[:0], st.oldIncScratch[:0],
+		)
 		if err != nil {
 			return 0, err
 		}
-		newKey, newHasNull, newInc, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, newVals)
+		st.oldKeyScratch = retainScratch(st.oldKeyScratch, oldKey)
+		st.oldIncScratch = retainScratch(st.oldIncScratch, oldInc)
+		newKey, newHasNull, newInc, err := extractIndexKeyAndIncludeInto(
+			st, cat, tbl, tablePRQL, idx, newVals, st.keyScratch[:0], st.incScratch[:0],
+		)
 		if err != nil {
 			return 0, err
 		}
+		st.keyScratch = retainScratch(st.keyScratch, newKey)
+		st.incScratch = retainScratch(st.incScratch, newInc)
 		if newRowKey == oldRowKey &&
 			oldHasNull == newHasNull &&
 			bytes.Equal(oldKey, newKey) &&
@@ -930,12 +949,13 @@ func applyRowUpdate(
 		}
 	}
 
-	newRowBytes, _, err := record.EncodeRowWithTOAST(
-		st.ctx, st.sctx.RW, tbl.RecordSchema(), newVals, record.DefaultInlineTargetBytes,
+	newRowBytes, _, err := record.EncodeRowWithTOASTTo(
+		st.ctx, st.sctx.RW, tbl.RecordSchema(), newVals, record.DefaultInlineTargetBytes, st.encScratch[:0],
 	)
 	if err != nil {
 		return 0, err
 	}
+	st.encScratch = retainScratch(st.encScratch, newRowBytes)
 	if newRowKey == oldRowKey {
 		if err := tblBT.Put(st.ctx, st.sctx.RW, newRowKey, newRowBytes); err != nil {
 			return 0, err
@@ -1127,10 +1147,11 @@ func deleteOneTableRow(
 	depth int,
 	fkState *cascadeDeleteState,
 ) (bool, error) {
-	oldRowBytes, found, err := tblBT.Get(st.ctx, st.sctx.RW, rowKey)
+	oldRowBytes, found, err := tblBT.GetInto(st.ctx, st.sctx.RW, rowKey, st.rowScratch[:0])
 	if err != nil || !found {
 		return false, err
 	}
+	st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
 	fkState.markVisited(tbl.Name, rowKey)
 
 	oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), nil)
@@ -1171,10 +1192,14 @@ func deleteOneTableRow(
 
 	for i := range tbl.Indexes {
 		idx := &tbl.Indexes[i]
-		kBytes, hasNull, _, err := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, oldRawVals)
+		kBytes, hasNull, incBytes, err := extractIndexKeyAndIncludeInto(
+			st, cat, tbl, tablePRQL, idx, oldRawVals, st.keyScratch[:0], st.incScratch[:0],
+		)
 		if err != nil {
 			return false, err
 		}
+		st.keyScratch = retainScratch(st.keyScratch, kBytes)
+		st.incScratch = retainScratch(st.incScratch, incBytes)
 		idxBT := btree.Index{Root: idx.RootPageID, Unique: idx.Unique, MaxValueBytes: st.maxValueBytes}
 		if _, err := idxBT.Delete(st.ctx, st.sctx.RW, kBytes, hasNull, rowKey); err != nil {
 			return false, err

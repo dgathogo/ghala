@@ -79,6 +79,15 @@ type StmtContext struct {
 	Checks        *CheckCache
 }
 
+const maxStmtScratchCap = 64 << 10
+
+func retainScratch(cur, next []byte) []byte {
+	if cap(next) <= maxStmtScratchCap {
+		return next
+	}
+	return cur
+}
+
 type execState struct {
 	ctx           context.Context
 	sctx          *StmtContext
@@ -88,6 +97,12 @@ type execState struct {
 	checkCache    map[string]cachedTableChecks
 	fkCache       map[string][]incomingFK
 	fts           *ftsStmtBuffer
+	rowScratch    []byte
+	encScratch    []byte
+	keyScratch    []byte
+	oldKeyScratch []byte
+	incScratch    []byte
+	oldIncScratch []byte
 }
 
 func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, error) {

@@ -159,6 +159,7 @@ type ftsSearchOp struct {
 	outChunk      *Chunk
 	recValBuf     []record.Value
 	outRowBuf     []record.Value
+	rowScratch    []byte
 }
 
 func (o *ftsSearchOp) Open(ctx context.Context) error {
@@ -257,7 +258,8 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
 	for _, hit := range o.hits[o.cursor:end] {
 		var recVals []record.Value
 		if len(o.tmpl.recProjInts) > 0 {
-			rowBytes, found, err := o.table.Get(ctx, &o.reader, hit.RowKey)
+			rowBytes, found, err := o.table.GetInto(ctx, &o.reader, hit.RowKey, o.rowScratch[:0])
+			o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 			if err != nil {
 				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				o.stats.PagesRead += o.reader.reads - prevReads
@@ -330,6 +332,7 @@ func (o *ftsSearchOp) Close() error {
 		o.outChunk.Close()
 		o.outChunk = nil
 	}
+	o.rowScratch = nil
 	o.closed = true
 	return nil
 }
@@ -427,6 +430,7 @@ type trigramScanOp struct {
 	reservedBytes int64
 	outChunk      *Chunk
 	valBuf        []record.Value
+	rowScratch    []byte
 }
 
 func (o *trigramScanOp) Open(ctx context.Context) error {
@@ -575,7 +579,8 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 			}
 			continue
 		}
-		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
+		rowBytes, found, err := o.table.GetInto(ctx, &o.reader, rk, o.rowScratch[:0])
+		o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 		if err != nil {
 			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
@@ -692,6 +697,7 @@ func (o *trigramScanOp) Close() error {
 		o.outChunk.Close()
 		o.outChunk = nil
 	}
+	o.rowScratch = nil
 	o.closed = true
 	return nil
 }

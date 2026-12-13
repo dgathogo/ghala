@@ -148,49 +148,73 @@ func readCellPayload(
 
 // Get returns the row payload for key, resolving whole-row overflow if stored out-of-line.
 func (t Table) Get(ctx context.Context, r pager.PageReader, key int64) ([]byte, bool, error) {
+	return t.GetInto(ctx, r, key, nil)
+}
+
+// GetInto copies the row payload for key into dst[:0], resolving whole-row overflow if stored out-of-line.
+func (t Table) GetInto(ctx context.Context, r pager.PageReader, key int64, dst []byte) ([]byte, bool, error) {
+	base := dst[:0]
 	payloadLen, err := validateRootReader(ctx, r, t.Root)
 	if err != nil {
-		return nil, false, err
+		return base, false, err
 	}
 	maxValBytes, err := resolveMaxValueBytes(t.MaxValueBytes)
 	if err != nil {
-		return nil, false, err
+		return base, false, err
 	}
 
 	view, _, hdr, _, err := descendToLeaf(ctx, r, t.Root, payloadLen, key, nil)
 	if err != nil {
-		return nil, false, err
+		return base, false, err
 	}
 	if _, err := ensureTableLeafVerified(view, hdr); err != nil {
 		view.Release()
-		return nil, false, err
+		return base, false, err
 	}
 	idx, found, err := searchLeaf(view.Payload(), hdr, key)
 	if err != nil || !found {
 		view.Release()
-		return nil, false, err
+		return base, false, err
 	}
 	_, flags, data, _, err := readLeafCellAt(view.Payload(), hdr, idx)
 	if err != nil {
 		view.Release()
-		return nil, false, err
+		return base, false, err
 	}
 	if flags == cellFlagInline {
-		out := make([]byte, len(data))
-		copy(out, data)
+		out := append(base, data...)
 		view.Release()
 		return out, true, nil
 	}
 	ptr, err := record.DecodeToastPointer(data)
 	view.Release()
 	if err != nil {
-		return nil, false, err
+		return base, false, err
 	}
 	out, err := record.ReadToast(ctx, r, ptr, maxValBytes)
 	if err != nil {
-		return nil, false, err
+		return base, false, err
 	}
 	return out, true, nil
+}
+
+// Has reports whether key exists in the table without copying the cell payload or reading TOAST overflow chains.
+func (t Table) Has(ctx context.Context, r pager.PageReader, key int64) (bool, error) {
+	payloadLen, err := validateRootReader(ctx, r, t.Root)
+	if err != nil {
+		return false, err
+	}
+	view, _, hdr, _, err := descendToLeaf(ctx, r, t.Root, payloadLen, key, nil)
+	if err != nil {
+		return false, err
+	}
+	if _, err := ensureTableLeafVerified(view, hdr); err != nil {
+		view.Release()
+		return false, err
+	}
+	_, found, err := searchLeaf(view.Payload(), hdr, key)
+	view.Release()
+	return found, err
 }
 
 // Insert stores key -> row, returning ErrDuplicateKey if key already exists.

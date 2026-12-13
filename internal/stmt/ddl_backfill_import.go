@@ -868,12 +868,13 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 	}
 
 	var (
-		tbl       *catalog.TableDef
-		recSchema *record.Schema
-		csvCols   []csvread.Column
-		plainVals []record.Value
-		tb        *btree.TableBulkLoader
-		rowKey    int64
+		tbl        *catalog.TableDef
+		recSchema  *record.Schema
+		csvCols    []csvread.Column
+		plainVals  []record.Value
+		encScratch []byte
+		tb         *btree.TableBulkLoader
+		rowKey     int64
 	)
 	defer func() {
 		if tb != nil {
@@ -934,12 +935,13 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 				}
 				plainVals[i] = v
 			}
-			rowBytes, _, eerr := record.EncodeRowWithTOAST(
-				st.ctx, st.sctx.RW, recSchema, plainVals, record.DefaultInlineTargetBytes,
+			rowBytes, _, eerr := record.EncodeRowWithTOASTTo(
+				st.ctx, st.sctx.RW, recSchema, plainVals, record.DefaultInlineTargetBytes, encScratch[:0],
 			)
 			if eerr != nil {
 				return eerr
 			}
+			encScratch = retainScratch(encScratch, rowBytes)
 			rowKey++
 			return tb.Add(st.ctx, rowKey, rowBytes)
 		},

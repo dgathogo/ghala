@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"slices"
 	"unicode/utf8"
 )
 
@@ -636,7 +635,8 @@ func decodeKeyPayload(src []byte, pos int, spec KeyColumnSpec) (Value, int, erro
 		}
 		return FloatValue(f), nextPos, nil
 	case TypeText:
-		raw, nextPos, err := decodeEscapedBytes(src, pos, spec.Desc)
+		var stackBuf [64]byte
+		raw, nextPos, err := decodeEscapedBytesInto(stackBuf[:0], src, pos, spec.Desc)
 		if err != nil {
 			return Value{}, pos, err
 		}
@@ -645,11 +645,12 @@ func decodeKeyPayload(src []byte, pos int, spec KeyColumnSpec) (Value, int, erro
 		}
 		return TextValue(string(raw)), nextPos, nil
 	case TypeBlob:
-		raw, nextPos, err := decodeEscapedBytes(src, pos, spec.Desc)
+		var stackBuf [64]byte
+		raw, nextPos, err := decodeEscapedBytesInto(stackBuf[:0], src, pos, spec.Desc)
 		if err != nil {
 			return Value{}, pos, err
 		}
-		return Value{typ: TypeBlob, bytes: raw}, nextPos, nil
+		return BlobValue(raw), nextPos, nil
 	case TypeDate:
 		var b [4]byte
 		nextPos, err := readFixedKeyBytes(src, pos, b[:], spec.Desc)
@@ -701,12 +702,12 @@ func decodeKeyPayload(src []byte, pos int, spec KeyColumnSpec) (Value, int, erro
 	}
 }
 
-func decodeEscapedBytes(src []byte, pos int, desc bool) ([]byte, int, error) {
+func decodeEscapedBytesInto(dst, src []byte, pos int, desc bool) ([]byte, int, error) {
 	var flip byte
 	if desc {
 		flip = 0xFF
 	}
-	out := make([]byte, 0, 16)
+	out := dst
 	for pos < len(src) {
 		b := src[pos] ^ flip
 		pos++
@@ -721,7 +722,7 @@ func decodeEscapedBytes(src []byte, pos int, desc bool) ([]byte, int, error) {
 		pos++
 		switch esc {
 		case 0x00:
-			return slices.Clip(out), pos, nil
+			return out, pos, nil
 		case 0xFF:
 			out = append(out, 0x00)
 		default:

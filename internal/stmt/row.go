@@ -728,9 +728,31 @@ func extractIndexKeyAndInclude(
 	idx *catalog.IndexDef,
 	vals []record.Value,
 ) (keyBytes []byte, hasNull bool, includeBytes []byte, err error) {
+	return extractIndexKeyAndIncludeInto(st, cat, tbl, tablePRQL, idx, vals, nil, nil)
+}
+
+func extractIndexKeyAndIncludeInto(
+	st *execState,
+	cat *catalog.Catalog,
+	tbl *catalog.TableDef,
+	tablePRQL []prql.Column,
+	idx *catalog.IndexDef,
+	vals []record.Value,
+	keyDst []byte,
+	incDst []byte,
+) (keyBytes []byte, hasNull bool, includeBytes []byte, err error) {
 	recSchema := tbl.RecordSchema()
-	specs := make([]record.KeyColumnSpec, len(idx.Keys))
-	keyVals := make([]record.Value, len(idx.Keys))
+	var stackSpecs [4]record.KeyColumnSpec
+	var stackKeyVals [4]record.Value
+	var specs []record.KeyColumnSpec
+	var keyVals []record.Value
+	if len(idx.Keys) <= len(stackSpecs) {
+		specs = stackSpecs[:len(idx.Keys)]
+		keyVals = stackKeyVals[:len(idx.Keys)]
+	} else {
+		specs = make([]record.KeyColumnSpec, len(idx.Keys))
+		keyVals = make([]record.Value, len(idx.Keys))
+	}
 
 	var detoastedRow []record.Value
 	getDetoastedRow := func() ([]record.Value, error) {
@@ -809,7 +831,7 @@ func extractIndexKeyAndInclude(
 		}
 	}
 
-	keyBytes, err = record.EncodeKey(nil, specs, keyVals)
+	keyBytes, err = record.EncodeKey(keyDst[:0], specs, keyVals)
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -833,7 +855,7 @@ func extractIndexKeyAndInclude(
 		if serr != nil {
 			return nil, false, nil, serr
 		}
-		includeBytes, err = record.EncodeRow(nil, incSchema, incVals)
+		includeBytes, err = record.EncodeRow(incDst[:0], incSchema, incVals)
 		if err != nil {
 			return nil, false, nil, err
 		}

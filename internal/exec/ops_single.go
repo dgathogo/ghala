@@ -285,6 +285,15 @@ func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []
 	return out
 }
 
+const maxExecRowScratchCap = 64 << 10
+
+func retainRowScratch(cur, next []byte) []byte {
+	if cap(next) <= maxExecRowScratchCap {
+		return next
+	}
+	return cur
+}
+
 func decodeProjectedRowIntoChunk(
 	ctx context.Context,
 	r pager.PageReader,
@@ -935,6 +944,7 @@ type tableScanOp struct {
 	cur         *btree.TableCursor
 	outChunk    *Chunk
 	valBuf      []record.Value
+	rowScratch  []byte
 	remaining   int64
 	curBatchCap int
 	started     bool
@@ -1117,7 +1127,8 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 		o.started = true
 		if o.bounds.isExact {
 			o.eof = true
-			rowBytes, found, err := o.table.Get(ctx, &o.reader, o.bounds.lower)
+			rowBytes, found, err := o.table.GetInto(ctx, &o.reader, o.bounds.lower, o.rowScratch[:0])
+			o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -1231,6 +1242,7 @@ func (o *tableScanOp) Close() error {
 		o.outChunk.Close()
 		o.outChunk = nil
 	}
+	o.rowScratch = nil
 	o.closed = true
 	return err
 }
@@ -2078,6 +2090,7 @@ type indexScanOp struct {
 	rkBatch      []int64
 	outChunk     *Chunk
 	valBuf       []record.Value
+	rowScratch   []byte
 	truncRowBuf  []record.Value
 	keyBuf       []record.Value
 	incBuf       []record.Value
@@ -2596,7 +2609,8 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 			o.stats.ChunksOut++
 			return o.outChunk, nil
 		}
-		rowBytes, tblFound, err := o.table.Get(ctx, &o.reader, rk)
+		rowBytes, tblFound, err := o.table.GetInto(ctx, &o.reader, rk, o.rowScratch[:0])
+		o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -2652,7 +2666,8 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 
 		prevBytes := o.outChunk.EstimatedBytes()
 		for _, rk := range o.rkBatch {
-			rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
+			rowBytes, found, err := o.table.GetInto(ctx, &o.reader, rk, o.rowScratch[:0])
+			o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 			if err != nil {
 				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil, err
@@ -2707,6 +2722,7 @@ func (o *indexScanOp) Close() error {
 		o.outChunk = nil
 	}
 	o.rkBatch = o.rkBatch[:0]
+	o.rowScratch = nil
 	o.truncRowBuf = o.truncRowBuf[:0]
 	o.keyBuf = o.keyBuf[:0]
 	o.incBuf = o.incBuf[:0]
@@ -2819,6 +2835,7 @@ type indexUnionOp struct {
 	reservedBytes int64
 	outChunk      *Chunk
 	valBuf        []record.Value
+	rowScratch    []byte
 }
 
 func (o *indexUnionOp) Open(ctx context.Context) error {
@@ -2962,7 +2979,8 @@ func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
 			}
 			continue
 		}
-		rowBytes, found, err := o.table.Get(ctx, &o.reader, rk)
+		rowBytes, found, err := o.table.GetInto(ctx, &o.reader, rk, o.rowScratch[:0])
+		o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 		if err != nil {
 			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			o.stats.PagesRead += o.reader.reads - prevReads
@@ -3013,6 +3031,7 @@ func (o *indexUnionOp) Close() error {
 		o.outChunk.Close()
 		o.outChunk = nil
 	}
+	o.rowScratch = nil
 	o.closed = true
 	return firstErr
 }

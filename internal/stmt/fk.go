@@ -152,8 +152,7 @@ func parentRowExists(
 
 	if parentTbl.ClusteredPK && strings.EqualFold(parentTbl.PKColumns[0], refCol.Name) {
 		tblBT := btree.Table{Root: parentTbl.RootPageID, MaxValueBytes: st.maxValueBytes}
-		_, found, err := tblBT.Get(st.ctx, st.sctx.RW, lookupVal.Int64())
-		return found, err
+		return tblBT.Has(st.ctx, st.sctx.RW, lookupVal.Int64())
 	}
 
 	if idx := findLeadingColIndex(parentTbl, refCol.Name); idx != nil {
@@ -322,11 +321,13 @@ func applyParentDeleteAction(
 		var fkColBuf [1]int
 		fkColBuf[0] = inc.childColIdx
 		setNullAffected := computeAffectedIndexesForCols(childTbl, fkColBuf[:])
+		var childRowScratch []byte
 		for _, childRK := range childKeys {
-			childRowBytes, found, err := childBT.Get(st.ctx, st.sctx.RW, childRK)
+			childRowBytes, found, err := childBT.GetInto(st.ctx, st.sctx.RW, childRK, childRowScratch[:0])
 			if err != nil {
 				return err
 			}
+			childRowScratch = retainScratch(childRowScratch, childRowBytes)
 			if !found {
 				continue
 			}
@@ -442,7 +443,7 @@ func findReferencingChildRows(
 	if childTbl.ClusteredPK && strings.EqualFold(childTbl.PKColumns[0], childCol.Name) {
 		rk := lookupVal.Int64()
 		childBT := btree.Table{Root: childTbl.RootPageID, MaxValueBytes: st.maxValueBytes}
-		_, found, err := childBT.Get(st.ctx, st.sctx.RW, rk)
+		found, err := childBT.Has(st.ctx, st.sctx.RW, rk)
 		if err != nil || !found {
 			return false, nil, noop, err
 		}

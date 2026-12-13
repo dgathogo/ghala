@@ -477,6 +477,18 @@ func EncodeRowWithTOAST(
 	vals []Value,
 	maxInlineBytes int,
 ) ([]byte, []ToastPointer, error) {
+	return EncodeRowWithTOASTTo(ctx, rw, schema, vals, maxInlineBytes, nil)
+}
+
+// EncodeRowWithTOASTTo behaves like EncodeRowWithTOAST and appends the encoded row to dst[:0].
+func EncodeRowWithTOASTTo(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	schema *Schema,
+	vals []Value,
+	maxInlineBytes int,
+	dst []byte,
+) ([]byte, []ToastPointer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -499,10 +511,12 @@ func EncodeRowWithTOAST(
 		effectiveInline = DefaultInlineTargetBytes
 	}
 
-	structCache := make([][]byte, colCount)
-	var totalPayload uint64
-	initialHasToast := false
-	candidates := make([]toastCandidate, 0, colCount)
+	var (
+		structCache       [][]byte
+		totalPayload      uint64
+		initialHasToast   bool
+		hasToastCandidate bool
+	)
 
 	for i := 0; i < colCount && i < len(vals); i++ {
 		col := schema.cols[i]
@@ -510,13 +524,16 @@ func EncodeRowWithTOAST(
 		if v.IsToast() {
 			initialHasToast = true
 		}
+		if col.Type == TypeStruct && structCache == nil {
+			structCache = make([][]byte, colCount)
+		}
 		sz, err := inlineColumnLen(col, v, structCache, i)
 		if err != nil {
 			return nil, nil, err
 		}
 		totalPayload += uint64(sz)
 		if !v.IsNull() && !v.IsToast() && col.Type.ToastEligible() && sz > ToastPointerSize {
-			candidates = append(candidates, toastCandidate{colIdx: i, size: sz})
+			hasToastCandidate = true
 		}
 	}
 
@@ -531,11 +548,36 @@ func EncodeRowWithTOAST(
 
 	initialRowLen := headerLen(initialHasToast) + totalPayload
 	if totalPayload <= uint64(MaxStructBytes) && initialRowLen <= uint64(effectiveInline) {
-		rowBytes, err := EncodeRow(nil, schema, vals)
+		rowBytes, err := EncodeRow(dst[:0], schema, vals)
 		if err != nil {
 			return nil, nil, err
 		}
 		return rowBytes, nil, nil
+	}
+
+	var candidates []toastCandidate
+	if hasToastCandidate {
+		candidates = make([]toastCandidate, 0, colCount)
+		for i := 0; i < colCount && i < len(vals); i++ {
+			col := schema.cols[i]
+			v := vals[i]
+			if v.IsNull() || v.IsToast() || !col.Type.ToastEligible() {
+				continue
+			}
+			var sz int
+			if structCache != nil && structCache[i] != nil {
+				sz = len(structCache[i])
+			} else {
+				var err error
+				sz, err = inlineColumnLen(col, v, structCache, i)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			if sz > ToastPointerSize {
+				candidates = append(candidates, toastCandidate{colIdx: i, size: sz})
+			}
+		}
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -564,7 +606,7 @@ func EncodeRowWithTOAST(
 	}
 
 	if selected == 0 {
-		rowBytes, err := EncodeRow(nil, schema, vals)
+		rowBytes, err := EncodeRow(dst[:0], schema, vals)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -613,7 +655,7 @@ func EncodeRowWithTOAST(
 		workVals[colIdx] = tv
 	}
 
-	rowBytes, err := EncodeRow(nil, schema, workVals)
+	rowBytes, err := EncodeRow(dst[:0], schema, workVals)
 	if err != nil {
 		return cleanupPtrs(err)
 	}
