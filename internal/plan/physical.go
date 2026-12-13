@@ -123,6 +123,7 @@ type PhysicalIndexScan struct {
 	ProjectedCols []uint16
 	KeyBounds     []ColumnRange
 	Reverse       bool
+	Unordered     bool
 	IndexOnly     bool
 	LimitHint     int64
 	BatchSizeHint int

@@ -1281,6 +1281,7 @@ type compiledIndexScan struct {
 	prqlCols      []prql.Column
 	keyBounds     []compiledColRange
 	reverse       bool
+	unordered     bool
 	indexOnly     bool
 	needKey       bool
 	needInclude   bool
@@ -1510,6 +1511,7 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		prqlCols:      clonePRQLCols(n.Columns),
 		keyBounds:     bounds,
 		reverse:       n.Reverse,
+		unordered:     n.Unordered,
 		indexOnly:     n.IndexOnly,
 		needKey:       needKey,
 		needInclude:   needInclude,
@@ -2230,7 +2232,7 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context, maxKeys int) error {
 		return nil
 	}
 
-	for len(o.rkBatch) < maxKeys && cur.Valid() {
+	for cur.Valid() {
 		k := cur.Key()
 		if !o.indexKeyInRange(k) {
 			o.indexEOF = true
@@ -2238,9 +2240,13 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context, maxKeys int) error {
 		}
 		rk := cur.RowKey()
 		o.rkBatch = append(o.rkBatch, rk)
-		o.hasResume = true
-		o.resumeKey = append(o.resumeKey[:0], k...)
-		o.resumeRK = rk
+		if len(o.rkBatch) >= maxKeys {
+			// Save resumeKey only once per batch while leaf remains pinned.
+			o.hasResume = true
+			o.resumeKey = append(o.resumeKey[:0], k...)
+			o.resumeRK = rk
+			return nil
+		}
 
 		var stepOK bool
 		if !o.tmpl.reverse {
@@ -2450,29 +2456,32 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 			return nil, nil
 		}
 
+		zeroColFast := len(o.tmpl.indexOnlyMap) == 0 && o.keyRange.truncCheck == nil && !o.outChunk.HasSel
 		for o.outChunk.Len < batchCap && cur.Valid() {
 			k := cur.Key()
 			if !o.indexKeyInRange(k) {
 				o.indexEOF = true
 				break
 			}
-			rk := cur.RowKey()
-			o.hasResume = true
-			o.resumeKey = append(o.resumeKey[:0], k...)
-			o.resumeRK = rk
-
-			var incBytes []byte
-			if o.tmpl.needInclude {
-				incBytes, err = cur.Include(ctx)
+			var rk int64
+			added := true
+			if zeroColFast {
+				o.outChunk.Len++
+			} else {
+				rk = cur.RowKey()
+				var incBytes []byte
+				if o.tmpl.needInclude {
+					incBytes, err = cur.Include(ctx)
+					if err != nil {
+						_ = cur.Close()
+						return nil, err
+					}
+				}
+				added, err = o.appendIndexOnlyRow(rk, k, incBytes)
 				if err != nil {
 					_ = cur.Close()
 					return nil, err
 				}
-			}
-			added, err := o.appendIndexOnlyRow(rk, k, incBytes)
-			if err != nil {
-				_ = cur.Close()
-				return nil, err
 			}
 			if added && o.tmpl.limitHint > 0 {
 				o.remaining--
@@ -2480,6 +2489,16 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 					o.indexEOF = true
 					break
 				}
+			}
+			if o.outChunk.Len >= batchCap {
+				// Save resumeKey only once per batch while leaf remains pinned.
+				if zeroColFast {
+					rk = cur.RowKey()
+				}
+				o.hasResume = true
+				o.resumeKey = append(o.resumeKey[:0], k...)
+				o.resumeRK = rk
+				break
 			}
 
 			var stepOK bool
@@ -2594,6 +2613,9 @@ func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		if len(o.rkBatch) == 0 {
 			return nil, nil
+		}
+		if o.tmpl.unordered && len(o.rkBatch) > 1 {
+			slices.Sort(o.rkBatch)
 		}
 
 		for _, rk := range o.rkBatch {

@@ -260,8 +260,8 @@ func TestOptimizeQuery_InlineValuesAndSubqueryFlattening(t *testing.T) {
 func TestOptimizeQuery_ToastSkippingColumnPruning(t *testing.T) {
 	cat := buildTestCatalog(t)
 	// bio (col 1) and avatar (col 3) are variable-length TOAST-eligible columns.
-	// Query selects only id (0) and filters age (2) > 10.
-	p := compilePipeline(t, cat, `from users | filter age > 10 | select { id }`)
+	// Query selects only id (0) and filters age (2) > 10 (sorted by PK id so TableScan is used).
+	p := compilePipeline(t, cat, `from users | filter age > 10 | sort { id } | select { id }`)
 	phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {
 		t.Fatalf("OptimizeQuery: %v", err)
@@ -284,8 +284,8 @@ func TestOptimizeQuery_ToastSkippingColumnPruning(t *testing.T) {
 		t.Fatalf("reindexed select id ref.Index = %d, want 0", ref.Index)
 	}
 
-	// Zero-column projection (e.g. select { one = 1 }) keeps empty ProjectedCols cleanly.
-	pZero := compilePipeline(t, cat, `from users | select { one = 1 }`)
+	// Zero-column projection (e.g. select { one = 1 } sorted by PK) keeps empty ProjectedCols cleanly.
+	pZero := compilePipeline(t, cat, `from users | sort { id } | select { one = 1 }`)
 	physZero, err := plan.OptimizeQuery(pZero, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {
 		t.Fatalf("OptimizeQuery zero-col: %v", err)
@@ -424,21 +424,19 @@ func TestOptimizeQuery_ClusteredPKAndSecondaryIndexBounds(t *testing.T) {
 	}
 	_ = fltIdx
 
-	// 4. Parameterized bound: id == $1 stores BoundEndpoint.Expr and keeps residual.
+	// 4. Parameterized bound on TypeInt PK: id == $1 stores BoundEndpoint.Expr and safely elides PhysicalFilter.
 	pParam := compilePipeline(t, cat, `from users | filter id == $1 | select { email }`)
 	physParam, err := plan.OptimizeQuery(pParam, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {
 		t.Fatalf("param PK: %v", err)
 	}
-	tscanParam, ok := findScan(physParam.Root).(*plan.PhysicalTableScan)
+	tscanParam, ok := physParam.Root.(*plan.PhysicalTableScan)
 	if !ok {
-		t.Fatalf("scan = %T, want *PhysicalTableScan", findScan(physParam.Root))
+		t.Fatalf("root = %T, want *plan.PhysicalTableScan (param Filter and identity Project elided)\n%s",
+			physParam.Root, physParam.Explain())
 	}
 	if tscanParam.RowKeyRange == nil || !tscanParam.RowKeyRange.IsExact || tscanParam.RowKeyRange.Lower.Expr == nil {
 		t.Fatalf("RowKeyRange = %+v, want parameterized BoundEndpoint.Expr", tscanParam.RowKeyRange)
-	}
-	if _, ok := physParam.Root.(*plan.PhysicalProject).Input.(*plan.PhysicalFilter); !ok {
-		t.Fatalf("expected residual PhysicalFilter for parameterized bound")
 	}
 }
 

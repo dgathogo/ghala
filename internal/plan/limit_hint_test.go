@@ -78,20 +78,35 @@ func TestPlan_LimitHintPropagation(t *testing.T) {
 	if len(scans8) != 2 {
 		t.Fatalf("expected 2 scans, got %d:\n%s", len(scans8), p8.Explain())
 	}
-	leftTS := scans8[0].(*plan.PhysicalTableScan)
-	rightTS := scans8[1].(*plan.PhysicalTableScan)
-	if leftTS.Table.Name != "users" || leftTS.LimitHint != 2 {
-		t.Fatalf("join outer scan = %s LimitHint=%d, want users LimitHint=2", leftTS.Table.Name, leftTS.LimitHint)
+	scanInfo := func(n plan.PhysicalNode) (tbl string, limit int64, batch int) {
+		switch s := n.(type) {
+		case *plan.PhysicalTableScan:
+			return s.Table.Name, s.LimitHint, s.BatchSizeHint
+		case *plan.PhysicalIndexScan:
+			return s.Table.Name, s.LimitHint, s.BatchSizeHint
+		default:
+			t.Fatalf("unexpected scan node %T", n)
+			return "", 0, 0
+		}
 	}
-	if rightTS.Table.Name != "logs" || rightTS.LimitHint != 0 || rightTS.BatchSizeHint != 0 {
-		t.Fatalf("join inner scan hints = (%d, %d), want (0, 0)", rightTS.LimitHint, rightTS.BatchSizeHint)
+	lTbl, lLim, _ := scanInfo(scans8[0])
+	rTbl, rLim, rBatch := scanInfo(scans8[1])
+	if lTbl != "users" || lLim != 2 {
+		t.Fatalf("join outer scan = %s LimitHint=%d, want users LimitHint=2", lTbl, lLim)
+	}
+	if rTbl != "logs" || rLim != 0 || rBatch != 0 {
+		t.Fatalf("join inner scan hints = (%d, %d), want (0, 0)", rLim, rBatch)
 	}
 
 	// 9. Blocking Aggregate/TopN above scan clears LimitHint.
 	p9 := opt(`from users | group { org_id } (aggregate { c = count }) | take 3`)
-	ts9, ok := findNode[*plan.PhysicalTableScan](p9.Root)
-	if !ok || ts9.LimitHint != 0 || ts9.BatchSizeHint != 0 {
-		t.Fatalf("agg+take hints = (%d, %d), want (0, 0):\n%s", ts9.LimitHint, ts9.BatchSizeHint, p9.Explain())
+	scans9 := collectAllScans(p9.Root)
+	if len(scans9) != 1 {
+		t.Fatalf("expected 1 scan:\n%s", p9.Explain())
+	}
+	_, lim9, batch9 := scanInfo(scans9[0])
+	if lim9 != 0 || batch9 != 0 {
+		t.Fatalf("agg+take hints = (%d, %d), want (0, 0):\n%s", lim9, batch9, p9.Explain())
 	}
 	p10 := opt(`from users | sort { name } | take 3`)
 	ts10, ok := findNode[*plan.PhysicalTableScan](p10.Root)

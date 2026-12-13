@@ -178,12 +178,23 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 		if !ok {
 			t.Fatalf("%q: root = %T, want PhysicalSimpleAggregate", q, phys.Root)
 		}
-		ts, ok := sa.Input.(*plan.PhysicalTableScan)
-		if !ok {
-			t.Fatalf("%q: input = %T, want PhysicalTableScan", q, sa.Input)
+		var projCols []uint16
+		var colsLen int
+		switch sc := sa.Input.(type) {
+		case *plan.PhysicalTableScan:
+			projCols = sc.ProjectedCols
+			colsLen = len(sc.Columns)
+		case *plan.PhysicalIndexScan:
+			if !sc.IndexOnly {
+				t.Fatalf("%q: IndexScan input must be IndexOnly, got:\n%s", q, phys.Explain())
+			}
+			projCols = sc.ProjectedCols
+			colsLen = len(sc.Columns)
+		default:
+			t.Fatalf("%q: input = %T, want TableScan or IndexOnlyScan", q, sa.Input)
 		}
-		if len(ts.ProjectedCols) != 0 || len(ts.Columns) != 0 {
-			t.Fatalf("%q: ProjectedCols=%v Columns=%v, want empty 0-col scan", q, ts.ProjectedCols, ts.Columns)
+		if len(projCols) != 0 || colsLen != 0 {
+			t.Fatalf("%q: ProjectedCols=%v ColumnsLen=%d, want empty 0-col scan", q, projCols, colsLen)
 		}
 	}
 
@@ -239,9 +250,20 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tsUnused := findScan(pPruneUnused.Root).(*plan.PhysicalTableScan)
-	if !slices.Equal(tsUnused.ProjectedCols, []uint16{4}) {
-		t.Fatalf("unused agg pruning ProjectedCols = %v, want [4] (only org_id, skipping bio)", tsUnused.ProjectedCols)
+	var projUnused []uint16
+	switch sc := findScan(pPruneUnused.Root).(type) {
+	case *plan.PhysicalTableScan:
+		projUnused = sc.ProjectedCols
+	case *plan.PhysicalIndexScan:
+		if !sc.IndexOnly {
+			t.Fatalf("unused agg pruning IndexScan must be IndexOnly:\n%s", pPruneUnused.Explain())
+		}
+		projUnused = sc.ProjectedCols
+	default:
+		t.Fatalf("unused agg pruning scan = %T, want TableScan or IndexOnlyScan", findScan(pPruneUnused.Root))
+	}
+	if !slices.Equal(projUnused, []uint16{4}) {
+		t.Fatalf("unused agg pruning ProjectedCols = %v, want [4] (only org_id, skipping bio)", projUnused)
 	}
 }
 
@@ -403,7 +425,9 @@ func TestPlanAggregate_ReviewRegressions(t *testing.T) {
 	if !ok {
 		t.Fatalf("unsafe HAVING filter input = %T, want PhysicalHashAggregate", topFlt.Input)
 	}
-	if _, isScan := ha.Input.(*plan.PhysicalTableScan); !isScan {
+	switch ha.Input.(type) {
+	case *plan.PhysicalTableScan, *plan.PhysicalIndexScan:
+	default:
 		t.Fatalf(
 			"unsafe group-key conjunct MUST NOT push below HashAggregate, got input %T:\n%s",
 			ha.Input,

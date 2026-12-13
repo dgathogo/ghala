@@ -169,7 +169,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 	}
 
 	// 2. TableScan take 5..14 reads 14 rows total and returns rows 5..14.
-	rows2, op2, _ := runQuery(t, tdb, `from docs | select { id } | take 5..14`, nil)
+	rows2, op2, _ := runQuery(t, tdb, `from docs | sort { id } | select { id } | take 5..14`, nil)
 	if len(rows2) != 10 || rows2[0][0].Int64() != 5 || rows2[9][0].Int64() != 14 {
 		t.Fatalf("take 5..14 rows = %v", rows2)
 	}
@@ -187,7 +187,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 	}
 
 	// 4. Residual Filter above TableScan gets BatchSizeHint and adaptive doubling reaches late matches!
-	rows4, op4, _ := runQuery(t, tdb, `from docs | filter (id % 2) == 0 | take 10 | select { id }`, nil)
+	rows4, op4, _ := runQuery(t, tdb, `from docs | filter (id % 2) == 0 | sort { id } | take 10 | select { id }`, nil)
 	if len(rows4) != 10 || rows4[0][0].Int64() != 2 || rows4[9][0].Int64() != 20 {
 		t.Fatalf("filtered take 10 rows = %v", rows4)
 	}

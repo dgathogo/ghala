@@ -496,18 +496,20 @@ type accessCand struct {
 }
 
 type colBoundState struct {
-	colIdx        int
-	colName       string
-	recType       record.Type
-	nullable      bool
-	isDynamic     bool
-	lower         BoundEndpoint
-	upper         BoundEndpoint
-	subsumedConjs []int
-	appliedParts  map[int]int
-	requiredParts map[int]int
-	isExact       bool
-	empty         bool
+	colIdx            int
+	colName           string
+	recType           record.Type
+	nullable          bool
+	isDynamic         bool
+	lower             BoundEndpoint
+	upper             BoundEndpoint
+	lowerParamConjIdx int
+	upperParamConjIdx int
+	subsumedConjs     []int
+	appliedParts      map[int]int
+	requiredParts     map[int]int
+	isExact           bool
+	empty             bool
 }
 
 func isNumericRecordType(t record.Type) bool {
@@ -1016,13 +1018,18 @@ func buildAccessCandidates(
 				}
 			}
 		}
+		covering := candIsCovering(
+			tbl, idxDef, scan, upstreamNeed, conjuncts, cand.subsumedConjs, orderBy, cand.sortMatches,
+		)
 		if cand.score > 0 {
-			covering := candIsCovering(
-				tbl, idxDef, scan, upstreamNeed, conjuncts, cand.subsumedConjs, orderBy, cand.sortMatches,
-			)
 			if covering {
 				cand.score += 8
 			}
+			candidates = append(candidates, cand)
+		} else if covering {
+			// Unbounded covering scan beats full TableScan while yielding to any bounded or sorted scan.
+			narrow := max(1, 8-len(idxDef.Keys)-len(idxDef.Include))
+			cand.score = 8 + narrow
 			candidates = append(candidates, cand)
 		}
 	}
@@ -1066,6 +1073,7 @@ func materializeAccessCand(
 			ProjectedCols: slices.Clone(scan.ProjectedCols),
 			KeyBounds:     best.keyBounds,
 			Reverse:       best.reverse,
+			Unordered:     !best.sortMatches && !best.reverse,
 		}
 	}
 
@@ -1633,13 +1641,15 @@ func buildExprKeyBound(
 	folder ConstantFolder,
 ) (*colBoundState, int) {
 	bs := &colBoundState{
-		colIdx:        key.colIdx,
-		colName:       key.name,
-		recType:       key.recType,
-		nullable:      key.nullable,
-		isDynamic:     key.isDynamic,
-		appliedParts:  make(map[int]int),
-		requiredParts: make(map[int]int),
+		colIdx:            key.colIdx,
+		colName:           key.name,
+		recType:           key.recType,
+		nullable:          key.nullable,
+		isDynamic:         key.isDynamic,
+		lowerParamConjIdx: -1,
+		upperParamConjIdx: -1,
+		appliedParts:      make(map[int]int),
+		requiredParts:     make(map[int]int),
 	}
 	for ci, conj := range conjuncts {
 		atoms := extractComparisonsForKey(ci, conj, key, folder)
@@ -1830,12 +1840,14 @@ func buildColumnBounds(
 			bs := bounds[atom.colIdx]
 			if bs == nil {
 				bs = &colBoundState{
-					colIdx:        atom.colIdx,
-					colName:       metas[atom.colIdx].name,
-					recType:       recType,
-					nullable:      metas[atom.colIdx].nullable,
-					appliedParts:  make(map[int]int),
-					requiredParts: make(map[int]int),
+					colIdx:            atom.colIdx,
+					colName:           metas[atom.colIdx].name,
+					recType:           recType,
+					nullable:          metas[atom.colIdx].nullable,
+					lowerParamConjIdx: -1,
+					upperParamConjIdx: -1,
+					appliedParts:      make(map[int]int),
+					requiredParts:     make(map[int]int),
 				}
 				bounds[atom.colIdx] = bs
 			}
@@ -1951,7 +1963,7 @@ func buildSingleComparison(
 			op:         op,
 			rhs:        rhs,
 			isParam:    true,
-			subsumable: false,
+			subsumable: groupParts == 1,
 			groupParts: groupParts,
 			enumID:     metas[colIdx].enumID,
 		}, true
@@ -2123,32 +2135,48 @@ func applyComparisonToBound(bs *colBoundState, cmp predComparison) {
 }
 
 func applyParamBound(bs *colBoundState, cmp predComparison) {
-	// Parameterized bounds always retain their residual predicate so Rebind/runtime
-	// handles NULL params and float narrowing accurately.
+	// Retain residual filters for float widening, enums (EnumID validation), dynamic keys,
+	// multi-part predicates, and secondary same-column predicates that do not win the bound slot.
+	canSubsume := cmp.subsumable && cmp.conjIdx >= 0 &&
+		!bs.isDynamic && bs.recType != record.TypeFloat && bs.recType != record.TypeEnum
 	switch cmp.op {
 	case valcmp.OpEq:
 		if !bs.lower.IsSet && !bs.upper.IsSet {
 			bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
 			bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
 			bs.isExact = true
+			if canSubsume {
+				bs.lowerParamConjIdx = cmp.conjIdx
+				bs.upperParamConjIdx = cmp.conjIdx
+				bs.requiredParts[cmp.conjIdx] = 2
+			}
 		} else {
 			if !bs.lower.IsSet {
 				bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+				bs.isExact = false
 			}
 			if !bs.upper.IsSet {
 				bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: true, IsSet: true}
+				bs.isExact = false
 			}
-			bs.isExact = false
 		}
 	case valcmp.OpGt, valcmp.OpGte:
 		if !bs.lower.IsSet {
 			bs.lower = BoundEndpoint{Expr: cmp.rhs, Inclusive: cmp.op == valcmp.OpGte, IsSet: true}
 			bs.isExact = false
+			if canSubsume {
+				bs.lowerParamConjIdx = cmp.conjIdx
+				bs.requiredParts[cmp.conjIdx] = 1
+			}
 		}
 	case valcmp.OpLt, valcmp.OpLte:
 		if !bs.upper.IsSet {
 			bs.upper = BoundEndpoint{Expr: cmp.rhs, Inclusive: cmp.op == valcmp.OpLte, IsSet: true}
 			bs.isExact = false
+			if canSubsume {
+				bs.upperParamConjIdx = cmp.conjIdx
+				bs.requiredParts[cmp.conjIdx] = 1
+			}
 		}
 	}
 }
@@ -2167,6 +2195,11 @@ func tightenStaticBound(
 	}
 	if !ep.IsSet || ep.Expr != nil {
 		*ep = BoundEndpoint{Value: val, Inclusive: incl, IsSet: true}
+		if isLower {
+			bs.lowerParamConjIdx = -1
+		} else {
+			bs.upperParamConjIdx = -1
+		}
 		bs.isExact = false
 		if recordSubsumed && conjIdx >= 0 {
 			bs.subsumedConjs = append(bs.subsumedConjs, conjIdx)
@@ -2189,16 +2222,28 @@ func tightenStaticBound(
 }
 
 func (bs *colBoundState) resolvedSubsumedConjs() []int {
-	if len(bs.subsumedConjs) == 0 {
-		return nil
-	}
-	out := make([]int, 0, len(bs.subsumedConjs))
+	var out []int
 	for _, ci := range bs.subsumedConjs {
 		req := bs.requiredParts[ci]
 		if req > 0 && bs.appliedParts[ci] < req {
 			continue
 		}
 		out = append(out, ci)
+	}
+	if bs.lower.IsSet && bs.lower.Expr != nil && bs.lowerParamConjIdx >= 0 &&
+		bs.upper.IsSet && bs.upper.Expr != nil && bs.upperParamConjIdx == bs.lowerParamConjIdx {
+		if !slices.Contains(out, bs.lowerParamConjIdx) {
+			out = append(out, bs.lowerParamConjIdx)
+		}
+		return out
+	}
+	if bs.lower.IsSet && bs.lower.Expr != nil && bs.lowerParamConjIdx >= 0 &&
+		bs.requiredParts[bs.lowerParamConjIdx] == 1 && !slices.Contains(out, bs.lowerParamConjIdx) {
+		out = append(out, bs.lowerParamConjIdx)
+	}
+	if bs.upper.IsSet && bs.upper.Expr != nil && bs.upperParamConjIdx >= 0 &&
+		bs.requiredParts[bs.upperParamConjIdx] == 1 && !slices.Contains(out, bs.upperParamConjIdx) {
+		out = append(out, bs.upperParamConjIdx)
 	}
 	return out
 }
