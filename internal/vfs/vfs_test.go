@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -391,28 +392,32 @@ func runWritableFSContractSuite(t *testing.T, newFS func(t *testing.T) (fs vfs.F
 		}
 
 		// Remove on an open file keeps the open handle readable and writable until Close.
-		openPath := join(sub, "unlinked.db")
-		uf, err := fs.Open(openPath, vfs.OpenOptions{Create: true})
-		if err != nil {
-			t.Fatalf("create unlinked: %v", err)
+		// Standard Windows os.Open omits FILE_SHARE_DELETE, so unlinking an open OSFS file fails there.
+		_, isOSFS := fs.(*vfs.OSFS)
+		if runtime.GOOS != "windows" || !isOSFS {
+			openPath := join(sub, "unlinked.db")
+			uf, err := fs.Open(openPath, vfs.OpenOptions{Create: true})
+			if err != nil {
+				t.Fatalf("create unlinked: %v", err)
+			}
+			if _, err := uf.WriteAt([]byte("alive"), 0); err != nil {
+				t.Fatalf("write unlinked: %v", err)
+			}
+			if err := fs.Remove(openPath); err != nil {
+				t.Fatalf("remove open file: %v", err)
+			}
+			if _, err := fs.Stat(openPath); !errors.Is(err, vfs.ErrNotExist) {
+				t.Fatalf("stat after remove: %v", err)
+			}
+			if _, err := uf.WriteAt([]byte("!"), 5); err != nil {
+				t.Fatalf("write unlinked handle after remove: %v", err)
+			}
+			ubuf := make([]byte, 6)
+			if n, err := uf.ReadAt(ubuf, 0); err != nil || n != 6 || string(ubuf) != "alive!" {
+				t.Fatalf("read unlinked handle: n=%d err=%v got=%q", n, err, ubuf)
+			}
+			_ = uf.Close()
 		}
-		if _, err := uf.WriteAt([]byte("alive"), 0); err != nil {
-			t.Fatalf("write unlinked: %v", err)
-		}
-		if err := fs.Remove(openPath); err != nil {
-			t.Fatalf("remove open file: %v", err)
-		}
-		if _, err := fs.Stat(openPath); !errors.Is(err, vfs.ErrNotExist) {
-			t.Fatalf("stat after remove: %v", err)
-		}
-		if _, err := uf.WriteAt([]byte("!"), 5); err != nil {
-			t.Fatalf("write unlinked handle after remove: %v", err)
-		}
-		ubuf := make([]byte, 6)
-		if n, err := uf.ReadAt(ubuf, 0); err != nil || n != 6 || string(ubuf) != "alive!" {
-			t.Fatalf("read unlinked handle: n=%d err=%v got=%q", n, err, ubuf)
-		}
-		_ = uf.Close()
 	})
 
 	t.Run("concurrent_io_race", func(t *testing.T) {

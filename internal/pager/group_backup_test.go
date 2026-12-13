@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -978,9 +979,12 @@ func TestBackupValidationSelfOverwriteAndLockContention(t *testing.T) {
 
 	symPath := filepath.Join(dir, "sym.db")
 	if err := os.Symlink(srcPath, symPath); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	if err := pOS.Backup(ctx, symPath); !errors.Is(err, vfs.ErrInvalidOptions) {
+		if runtime.GOOS == "windows" {
+			t.Logf("skipping Windows symlink alias check without symlink privilege: %v", err)
+		} else {
+			t.Fatalf("Symlink: %v", err)
+		}
+	} else if err := pOS.Backup(ctx, symPath); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("Backup symlink = %v, want ErrInvalidOptions", err)
 	}
 	hardPath := filepath.Join(dir, "hard.db")

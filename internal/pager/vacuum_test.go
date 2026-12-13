@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -567,10 +568,13 @@ func TestVacuumReplacePathCollisionAndAliasing(t *testing.T) {
 	}
 	symAlias := filepath.Join(dir, "sym.vacuum-tmp")
 	if err := os.Symlink(osDB, symAlias); err != nil {
-		_ = osP.Close()
-		t.Fatalf("Symlink: %v", err)
-	}
-	if err := osP.ReplaceFromVacuumTemp(ctx, symAlias); !errors.Is(err, vfs.ErrInvalidOptions) {
+		if runtime.GOOS == "windows" {
+			t.Logf("skipping Windows symlink alias check without symlink privilege: %v", err)
+		} else {
+			_ = osP.Close()
+			t.Fatalf("Symlink: %v", err)
+		}
+	} else if err := osP.ReplaceFromVacuumTemp(ctx, symAlias); !errors.Is(err, vfs.ErrInvalidOptions) {
 		_ = osP.Close()
 		t.Fatalf("Replace(symlink) = %v, want ErrInvalidOptions", err)
 	}
