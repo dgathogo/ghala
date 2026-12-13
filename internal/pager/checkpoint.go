@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
+	"time"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -97,6 +99,23 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 		if result.SafeCommitLSN > prevBaseCkptLSN {
 			p.checkpointsCompleted.Add(1)
 		}
+		if p.logger != nil && p.logger.Enabled(ctx, slog.LevelWarn) {
+			p.stateMu.RLock()
+			latestCommitted, _ := p.walIndex.LatestSnapshot()
+			readers := p.activeReaders.Load()
+			var (
+				oldestLSN       uint64
+				oldestStartedAt time.Time
+				hasOldest       bool
+			)
+			if readers > 0 && result.SafeCommitLSN < latestCommitted {
+				oldestLSN, oldestStartedAt, hasOldest = p.extractBlockedReaderLocked(readers)
+			}
+			p.stateMu.RUnlock()
+			if hasOldest {
+				p.logBlockedReaderIfStalled(ctx, oldestLSN, oldestStartedAt, readers)
+			}
+		}
 		return result, nil
 	}
 
@@ -137,8 +156,12 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 		}
 
 		if readers > 0 {
+			oldestLSN, oldestStartedAt, hasOldest := p.extractBlockedReaderLocked(readers)
 			ch := p.readersZeroCh
 			p.stateMu.Unlock()
+			if hasOldest {
+				p.logBlockedReaderIfStalled(ctx, oldestLSN, oldestStartedAt, readers)
+			}
 			if ctx != nil {
 				select {
 				case <-ch:
@@ -454,9 +477,106 @@ func (p *Pager) checkWALAppendLimit(nextOffset int64) error {
 	hasReaders := p.activeReaders.Load() > 0
 	p.stateMu.RUnlock()
 	if hasReaders {
+		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
 	return nil
+}
+
+func (p *Pager) logWALSizeLimitExceeded() {
+	if p.logger != nil && p.logger.Enabled(context.Background(), slog.LevelWarn) {
+		p.logger.Warn("wal size limit exceeded",
+			slog.Int64("wal_size_bytes", p.walSizeBytes.Load()),
+			slog.Int64("max_wal_size_bytes", p.maxWALSizeBytes),
+			slog.Int64("active_readers", p.activeReaders.Load()),
+		)
+	}
+}
+
+const blockedReaderWarnThreshold = 30 * time.Second
+
+func (p *Pager) maybeLogBlockedReader(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.logger == nil || !p.logger.Enabled(ctx, slog.LevelWarn) {
+		return
+	}
+	p.stateMu.RLock()
+	readers := p.activeReaders.Load()
+	oldestLSN, oldestStartedAt, hasOldest := p.extractBlockedReaderLocked(readers)
+	p.stateMu.RUnlock()
+
+	if !hasOldest {
+		p.lastBlockedReaderLSN.Store(0)
+		return
+	}
+	p.logBlockedReaderIfStalled(ctx, oldestLSN, oldestStartedAt, readers)
+}
+
+func (p *Pager) extractBlockedReaderLocked(readers int64) (uint64, time.Time, bool) {
+	if readers > 0 && p.readerHead != nil {
+		return p.readerHead.snapshotLSN, p.readerHead.startedAt, true
+	}
+	return 0, time.Time{}, false
+}
+
+func (p *Pager) logBlockedReaderIfStalled(
+	ctx context.Context,
+	oldestLSN uint64,
+	oldestStartedAt time.Time,
+	readers int64,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.logger == nil || !p.logger.Enabled(ctx, slog.LevelWarn) {
+		return
+	}
+	age := p.nowFn().Sub(oldestStartedAt)
+	if age < blockedReaderWarnThreshold {
+		return
+	}
+	sentinel := oldestLSN + 1
+	p.stateMu.RLock()
+	stillStalled := p.activeReaders.Load() > 0 &&
+		p.readerHead != nil &&
+		p.readerHead.snapshotLSN == oldestLSN
+	if stillStalled && p.lastBlockedReaderLSN.Swap(sentinel) == sentinel {
+		stillStalled = false
+	}
+	p.stateMu.RUnlock()
+	if !stillStalled {
+		return
+	}
+	p.logger.WarnContext(ctx, "checkpoint blocked by active reader",
+		slog.Uint64("oldest_reader_lsn", oldestLSN),
+		slog.Duration("oldest_reader_age", age),
+		slog.Int64("active_readers", readers),
+	)
+}
+
+func (p *Pager) checkEncryptedNonceBudgetWarn(cipher *page.Cipher) {
+	if cipher == nil || p.logger == nil || !p.logger.Enabled(context.Background(), slog.LevelWarn) {
+		return
+	}
+	writes := cipher.EncryptedWrites()
+	threshold95 := page.MaxEncryptedPageWrites * 95 / 100
+	threshold80 := page.MaxEncryptedPageWrites * 80 / 100
+	if writes >= threshold95 && p.nonceWarn95.CompareAndSwap(false, true) {
+		p.nonceWarn80.Store(true)
+		p.logger.Warn("encrypted nonce budget reached 95% threshold; run VACUUM to rotate salts",
+			slog.Uint64("encrypted_page_writes", writes),
+			slog.Uint64("max_encrypted_page_writes", page.MaxEncryptedPageWrites),
+		)
+		return
+	}
+	if writes >= threshold80 && p.nonceWarn80.CompareAndSwap(false, true) {
+		p.logger.Warn("encrypted nonce budget reached 80% threshold; consider VACUUM to rotate salts",
+			slog.Uint64("encrypted_page_writes", writes),
+			slog.Uint64("max_encrypted_page_writes", page.MaxEncryptedPageWrites),
+		)
+	}
 }
 
 func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
@@ -464,6 +584,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 		return nil
 	}
 	if WALHeaderSize >= p.maxWALSizeBytes {
+		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
 
@@ -515,6 +636,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	p.stateMu.RUnlock()
 
 	if hasReaders {
+		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
 
@@ -535,6 +657,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	}
 	if p.activeReaders.Load() > 0 {
 		p.stateMu.RUnlock()
+		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
 	baseCkpt := p.walIndex.BaseCheckpointLSN()
@@ -563,6 +686,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	}
 	if p.activeReaders.Load() > 0 {
 		p.stateMu.RUnlock()
+		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
 	p.stateMu.RUnlock()
@@ -571,14 +695,11 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	return err
 }
 
-func (p *Pager) maybeWakeAutoCheckpoint() {
-	if p.readOnly || p.disableAutoCkpt || p.autoCkptWakeCh == nil {
-		return
-	}
+func (p *Pager) evaluateAutoCheckpointState() (canStage1, canStage2, ok bool) {
 	p.stateMu.RLock()
 	if p.closed || p.closing || p.brokenErr != nil {
 		p.stateMu.RUnlock()
-		return
+		return false, false, false
 	}
 	unckpt := p.walIndex.UncheckpointedPages()
 	baseCkpt := p.walIndex.BaseCheckpointLSN()
@@ -590,9 +711,21 @@ func (p *Pager) maybeWakeAutoCheckpoint() {
 	p.stateMu.RUnlock()
 
 	walSize := p.walSizeBytes.Load()
-	canStage1 := unckpt >= uint64(p.autoCkptPages) && (readers == 0 || minReaderLSN > baseCkpt)
-	canStage2 := readers == 0 && walSize >= p.resetThresholdBytes
-	if canStage1 || canStage2 {
+	canStage1 = unckpt >= uint64(p.autoCkptPages) && (readers == 0 || minReaderLSN > baseCkpt)
+	canStage2 = readers == 0 && walSize >= p.resetThresholdBytes
+	if readers > 0 && (unckpt >= uint64(p.autoCkptPages) || walSize >= p.resetThresholdBytes) &&
+		(!canStage1 || !canStage2) {
+		p.maybeLogBlockedReader(p.bgCtx)
+	}
+	return canStage1, canStage2, true
+}
+
+func (p *Pager) maybeWakeAutoCheckpoint() {
+	if p.readOnly || p.disableAutoCkpt || p.autoCkptWakeCh == nil {
+		return
+	}
+	canStage1, canStage2, ok := p.evaluateAutoCheckpointState()
+	if ok && (canStage1 || canStage2) {
 		select {
 		case p.autoCkptWakeCh <- struct{}{}:
 		default:
@@ -616,24 +749,8 @@ func (p *Pager) autoCheckpointLoop() {
 }
 
 func (p *Pager) runAutoCheckpointStep() {
-	p.stateMu.RLock()
-	if p.closed || p.closing || p.brokenErr != nil {
-		p.stateMu.RUnlock()
-		return
-	}
-	unckpt := p.walIndex.UncheckpointedPages()
-	baseCkpt := p.walIndex.BaseCheckpointLSN()
-	readers := p.activeReaders.Load()
-	var minReaderLSN uint64
-	if p.readerHead != nil {
-		minReaderLSN = p.readerHead.snapshotLSN
-	}
-	p.stateMu.RUnlock()
-
-	walSize := p.walSizeBytes.Load()
-	canStage1 := unckpt >= uint64(p.autoCkptPages) && (readers == 0 || minReaderLSN > baseCkpt)
-	canStage2 := readers == 0 && walSize >= p.resetThresholdBytes
-	if !canStage1 && !canStage2 {
+	canStage1, canStage2, ok := p.evaluateAutoCheckpointState()
+	if !ok || (!canStage1 && !canStage2) {
 		return
 	}
 
@@ -647,16 +764,16 @@ func (p *Pager) runAutoCheckpointStep() {
 		p.stateMu.RUnlock()
 		return
 	}
-	unckpt = p.walIndex.UncheckpointedPages()
+	unckpt := p.walIndex.UncheckpointedPages()
 	prevBase := p.diskMeta.CheckpointLSN
-	readers = p.activeReaders.Load()
-	minReaderLSN = 0
+	readers := p.activeReaders.Load()
+	var minReaderLSN uint64
 	if p.readerHead != nil {
 		minReaderLSN = p.readerHead.snapshotLSN
 	}
 	p.stateMu.RUnlock()
 
-	walSize = p.walSizeBytes.Load()
+	walSize := p.walSizeBytes.Load()
 	canStage1 = unckpt >= uint64(p.autoCkptPages) && (readers == 0 || minReaderLSN > prevBase)
 	canStage2 = readers == 0 && walSize >= p.resetThresholdBytes
 	if !canStage1 && !canStage2 {
@@ -669,6 +786,9 @@ func (p *Pager) runAutoCheckpointStep() {
 		if err != nil {
 			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 				p.backgroundErrors.Add(1)
+				if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
+					p.logger.Warn("background checkpoint failed", slog.String("error", err.Error()))
+				}
 			}
 			return
 		}
@@ -716,6 +836,9 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 		if err != nil {
 			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 				p.backgroundErrors.Add(1)
+				if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
+					p.logger.Warn("background checkpoint stage 1 failed", slog.String("error", err.Error()))
+				}
 			}
 			return false
 		}
@@ -741,6 +864,9 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 	if err != nil {
 		if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 			p.backgroundErrors.Add(1)
+			if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
+				p.logger.Warn("background checkpoint WAL reset failed", slog.String("error", err.Error()))
+			}
 		}
 		return false
 	}

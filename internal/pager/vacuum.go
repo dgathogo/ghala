@@ -340,6 +340,8 @@ func (p *Pager) ReplaceFromVacuumTemp(ctx context.Context, tmpPath string) error
 
 	p.sb = newSB
 	p.cipher = newCipher
+	p.nonceWarn80.Store(false)
+	p.nonceWarn95.Store(false)
 	p.diskMeta = newSB.Meta
 	p.walGen = newSB.Meta.WALGeneration
 	p.walWriteOffset = WALHeaderSize

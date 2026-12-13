@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"path"
 	"path/filepath"
@@ -83,6 +84,11 @@ type Pager struct {
 	walFramesReplayed    atomic.Uint64
 	backgroundErrors     atomic.Uint64
 	checkpointsCompleted atomic.Uint64
+
+	logger               *slog.Logger
+	nonceWarn80          atomic.Bool
+	nonceWarn95          atomic.Bool
+	lastBlockedReaderLSN atomic.Uint64
 }
 
 func validateOpenOptions(dbPath string, opts Options) error {
@@ -144,10 +150,30 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Pager, error) {
 		fsys = vfs.NewOSFS()
 	}
 
+	var (
+		p   *Pager
+		err error
+	)
 	if opts.ReadOnly {
-		return openReadOnly(fsys, dbPath, opts)
+		p, err = openReadOnly(fsys, dbPath, opts)
+	} else {
+		p, err = openReadWrite(fsys, dbPath, opts)
 	}
-	return openReadWrite(fsys, dbPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	replayed := p.walFramesReplayed.Load()
+	logCtx := ctx
+	if logCtx == nil {
+		logCtx = context.Background()
+	}
+	if replayed > 0 && p.logger != nil && p.logger.Enabled(logCtx, slog.LevelInfo) {
+		p.logger.InfoContext(logCtx, "wal recovery complete",
+			slog.Uint64("wal_frames_replayed", replayed),
+			slog.Int64("wal_size_bytes", p.walSizeBytes.Load()),
+		)
+	}
+	return p, nil
 }
 
 func openReadOnly(fsys vfs.FS, dbPath string, opts Options) (*Pager, error) {
@@ -497,6 +523,7 @@ func newPagerInstance(
 		durability:          opts.Durability,
 		walGen:              sb.Meta.WALGeneration,
 		nowFn:               nowFn,
+		logger:              opts.Logger,
 		autoCkptPages:       autoCkptPages,
 		disableAutoCkpt:     readOnly || opts.DisableAutoCheckpoint,
 		maxWALSizeBytes:     opts.MaxWALSizeBytes,
@@ -747,9 +774,14 @@ func (p *Pager) unlinkReader(tx *ReadTx) {
 	tx.prevReader = nil
 	tx.nextReader = nil
 	p.activeReaders.Add(-1)
-	if p.readerHead == nil && p.readersZeroCh != nil {
-		close(p.readersZeroCh)
-		p.readersZeroCh = nil
+	if p.readerHead == nil {
+		if p.readersZeroCh != nil {
+			close(p.readersZeroCh)
+			p.readersZeroCh = nil
+		}
+		if p.lastBlockedReaderLSN.Load() != 0 {
+			p.lastBlockedReaderLSN.Store(0)
+		}
 	}
 	p.promotePendingFreeLocked()
 	p.stateMu.Unlock()
@@ -815,6 +847,7 @@ func (p *Pager) beginWriteInternal(ctx context.Context, noWait bool) (*WriteTx, 
 		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
 			<-p.writeSem
 			if noWait {
+				p.logWALSizeLimitExceeded()
 				return nil, ErrWALSizeLimitExceeded
 			}
 			if err := p.enforceMaxWALSize(ctx); err != nil {

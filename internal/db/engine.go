@@ -16,6 +16,7 @@ import (
 	"ghala.dev/internal/informationschema"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
+	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/telemetry"
@@ -24,8 +25,9 @@ import (
 
 // Engine defaults.
 const (
-	DefaultBusyTimeout   = 5 * time.Second
-	DefaultPlanCacheSize = 256
+	DefaultBusyTimeout      = 5 * time.Second
+	DefaultPlanCacheSize    = 256
+	defaultSlowLogThreshold = 100 * time.Millisecond
 )
 
 // CommitInfo reports metadata about a committed write transaction to CommitHook.
@@ -263,6 +265,7 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 		AutoCheckpointPages:   normOpts.AutoCheckpointPages,
 		DisableAutoCheckpoint: normOpts.DisableAutoCheckpoint,
 		MaxWALSizeBytes:       normOpts.MaxWALSizeBytes,
+		Logger:                normOpts.Logger,
 		Now:                   normOpts.Now,
 	})
 	if err != nil {
@@ -394,6 +397,47 @@ func (e *Engine) now() time.Time {
 		return e.nowFn().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (e *Engine) startQueryLogTimer(ctx context.Context) (time.Time, bool) {
+	if e == nil || e.logger == nil || !e.logger.Enabled(ctx, slog.LevelDebug) {
+		return time.Time{}, false
+	}
+	return e.now(), true
+}
+
+func (e *Engine) finishQueryMetric(
+	ctx context.Context,
+	start time.Time,
+	trackLog bool,
+	query string,
+	err error,
+) {
+	if e == nil || e.telemetry == nil {
+		return
+	}
+	e.telemetry.RecordQuery()
+	if err != nil {
+		e.telemetry.RecordQueryError()
+	}
+	if !trackLog || e.logger == nil || !e.logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	dur := e.now().Sub(start)
+	if err != nil {
+		e.logger.DebugContext(ctx, "statement error",
+			slog.String("query", prql.NormalizeQuery(query)),
+			slog.Duration("duration", dur),
+			slog.String("error", redactedErrorCategory(err)),
+		)
+		return
+	}
+	if dur >= defaultSlowLogThreshold {
+		e.logger.DebugContext(ctx, "slow query",
+			slog.String("query", prql.NormalizeQuery(query)),
+			slog.Duration("duration", dur),
+		)
+	}
 }
 
 // Close closes the underlying pager and releases engine resources.

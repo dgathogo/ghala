@@ -428,6 +428,38 @@ func NormalizeError(err error) error {
 	return err
 }
 
+// redactedErrorCategory maps an error to a static canonical category string
+// (never returning raw user literals or bound parameter values) for logs.
+func redactedErrorCategory(err error) string {
+	if err == nil {
+		return ""
+	}
+	norm := NormalizeError(err)
+	if errors.Is(norm, context.Canceled) {
+		return "context canceled"
+	}
+	if errors.Is(norm, context.DeadlineExceeded) {
+		return "context deadline exceeded"
+	}
+	if synErr, ok := errors.AsType[*SyntaxError](norm); ok && synErr != nil {
+		return fmt.Sprintf("syntax error at line %d, column %d", synErr.Line, synErr.Column)
+	}
+	if semErr, ok := errors.AsType[*SemanticError](norm); ok && semErr != nil {
+		for _, s := range canonicalSentinels {
+			if !errors.Is(s, ErrInvalidArgument) && errors.Is(norm, s) {
+				return s.Error()
+			}
+		}
+		return "semantic error"
+	}
+	for _, s := range canonicalSentinels {
+		if errors.Is(norm, s) {
+			return s.Error()
+		}
+	}
+	return "execution error"
+}
+
 // NormalizeQueryError maps errors produced while parsing, lowering, or planning source text
 // into *SyntaxError, *SemanticError, or canonical db.Err* sentinels.
 func NormalizeQueryError(err error, source string) error {

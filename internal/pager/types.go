@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"ghala.dev/internal/page"
@@ -70,6 +71,7 @@ type Options struct {
 	AutoCheckpointPages   uint32
 	DisableAutoCheckpoint bool
 	MaxWALSizeBytes       int64
+	Logger                *slog.Logger
 	Now                   func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
 }
 

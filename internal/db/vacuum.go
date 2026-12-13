@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"path/filepath"
 
@@ -30,6 +31,9 @@ func (e *Engine) enterWrite(outerCtx, acqCtx context.Context) error {
 		}
 		if e.noBusyTimeout {
 			e.writeMu.Unlock()
+			if e.logger != nil && e.logger.Enabled(context.Background(), slog.LevelWarn) {
+				e.logger.Warn("write lock contention", slog.String("reason", "vacuum"))
+			}
 			return fmt.Errorf("%w: write blocked by vacuum", ErrLocked)
 		}
 		ch := e.vacDoneCh
@@ -251,6 +255,9 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 	e.activeBatch = nil
 	e.batchMu.Unlock()
 	e.telemetry.RecordTxCommitted()
+	if e.logger != nil && e.logger.Enabled(ctx, slog.LevelInfo) {
+		e.logger.InfoContext(ctx, "vacuum complete", slog.Duration("duration", e.now().Sub(start)))
+	}
 	if e.commitHook != nil {
 		e.commitHook(CommitInfo{
 			SchemaChanged: true,

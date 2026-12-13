@@ -1322,6 +1322,8 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 	p.activeWriteTx = nil
 	p.stateMu.Unlock()
 
+	p.checkEncryptedNonceBudgetWarn(p.cipher)
+
 	callbacks := tx.onCommitFns
 	tx.onCommitFns = nil
 	clear(tx.onTxRollbackFns)

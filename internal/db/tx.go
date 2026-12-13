@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -244,6 +245,13 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 }
 
 func (e *Engine) wrapWriteLockErr(cause error) error {
+	if e.logger != nil && e.logger.Enabled(context.Background(), slog.LevelWarn) {
+		e.logger.Warn("write lock contention",
+			slog.Bool("no_busy_timeout", e.noBusyTimeout),
+			slog.Duration("busy_timeout", e.busyTimeout),
+			slog.String("error", redactedErrorCategory(cause)),
+		)
+	}
 	if e.noBusyTimeout {
 		return fmt.Errorf("%w: write lock unavailable (busy timeout disabled): %w", ErrLocked, cause)
 	}
@@ -325,25 +333,16 @@ func (e *Engine) onBatchAborted(batch *activeBatch) {
 	e.telemetry.RecordTxAborted()
 }
 
-func (e *Engine) finishQueryMetric(err error) {
-	if e == nil || e.telemetry == nil {
-		return
-	}
-	e.telemetry.RecordQuery()
-	if err != nil {
-		e.telemetry.RecordQueryError()
-	}
-}
-
 // Query executes a row-producing query (pipeline, EXPLAIN, or DML | returning) autocommitted.
 func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut *Rows, errOut error) {
 	if err := e.checkOpen(); err != nil {
 		return nil, err
 	}
-	defer func() { e.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := e.startQueryLogTimer(ctx)
+	defer func() { e.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -382,10 +381,11 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	if err := e.checkOpen(); err != nil {
 		return ExecResult{}, err
 	}
-	defer func() { e.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := e.startQueryLogTimer(ctx)
+	defer func() { e.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -1393,10 +1393,11 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 	if err := tx.engine.checkOpen(); err != nil {
 		return nil, err
 	}
-	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
+	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1442,10 +1443,11 @@ func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut E
 	if err := tx.engine.checkOpen(); err != nil {
 		return ExecResult{}, err
 	}
-	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
+	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -1692,10 +1694,11 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 	if err := tx.checkActive(); err != nil {
 		return nil, err
 	}
-	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
+	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1756,10 +1759,11 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	if err := tx.checkActive(); err != nil {
 		return ExecResult{}, err
 	}
-	defer func() { tx.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
+	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}

@@ -331,9 +331,10 @@ func (ps *PreparedStmt) execAutocommit(
 		return nil, ExecResult{}, err
 	}
 	delegated := false
+	qStart, qTrack := ps.eng.startQueryLogTimer(ctx)
 	defer func() {
 		if !delegated {
-			ps.eng.finishQueryMetric(errOut)
+			ps.eng.finishQueryMetric(ctx, qStart, qTrack, ps.query, errOut)
 		}
 	}()
 	pa, err := parseArgs(args)
@@ -487,9 +488,10 @@ func (ps *PreparedStmt) execReadTx(
 		return nil, ErrTxState
 	}
 	delegated := false
+	qStart, qTrack := rtx.engine.startQueryLogTimer(ctx)
 	defer func() {
 		if !delegated {
-			rtx.engine.finishQueryMetric(errOut)
+			rtx.engine.finishQueryMetric(ctx, qStart, qTrack, ps.query, errOut)
 		}
 	}()
 	pa, err := parseArgs(args)
@@ -560,9 +562,10 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, ExecResult{}, err
 	}
 	delegated := false
+	qStart, qTrack := wtx.engine.startQueryLogTimer(ctx)
 	defer func() {
 		if !delegated {
-			wtx.engine.finishQueryMetric(errOut)
+			wtx.engine.finishQueryMetric(ctx, qStart, qTrack, ps.query, errOut)
 		}
 	}()
 	if wtx.wcat.HasUncommittedDDL() {

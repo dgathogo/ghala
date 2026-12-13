@@ -98,10 +98,11 @@ func (s *Session) Execute(
 	if err := s.engine.checkOpen(); err != nil {
 		return nil, ExecResult{}, err
 	}
-	defer func() { s.engine.finishQueryMetric(errOut) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	qStart, qTrack := s.engine.startQueryLogTimer(ctx)
+	defer func() { s.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
 	if err := ctx.Err(); err != nil {
 		return nil, ExecResult{}, err
 	}

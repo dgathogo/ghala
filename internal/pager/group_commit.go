@@ -214,6 +214,7 @@ func (p *Pager) acquireUpdateWriteTx(req *updateReq) (*WriteTx, error) {
 		if p.maxWALSizeBytes > 0 && p.walSizeBytes.Load() >= p.maxWALSizeBytes {
 			<-p.writeSem
 			if req.noWait {
+				p.logWALSizeLimitExceeded()
 				return nil, ErrWALSizeLimitExceeded
 			}
 			waitCtx := req.acqCtx
@@ -293,6 +294,7 @@ func (p *Pager) checkBatchCallbackLimit(r *updateReq) error {
 		hasReaders := p.activeReaders.Load() > 0
 		p.stateMu.RUnlock()
 		if hasReaders {
+			p.logWALSizeLimitExceeded()
 			return ErrWALSizeLimitExceeded
 		}
 	}
