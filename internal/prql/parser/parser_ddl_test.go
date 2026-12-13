@@ -390,6 +390,54 @@ func TestParseAlterRenameErrors(t *testing.T) {
 	}
 }
 
+func TestParseAlterRestart(t *testing.T) {
+	t.Run("valid", func(t *testing.T) {
+		for _, tc := range []struct {
+			input     string
+			table     string
+			col       string
+			colQuoted bool
+			val       int64
+		}{
+			{input: `alter table items restart id = 101`, table: "items", col: "id", val: 101},
+			{input: "alter table `MyItems` restart `MyID` = 42", table: "MyItems", col: "MyID", colQuoted: true, val: 42},
+			{input: `alter table items restart id = 1_000`, table: "items", col: "id", val: 1000},
+			{input: `alter table items restart id = -5`, table: "items", col: "id", val: -5},
+		} {
+			stmt, err := ParseDDL(tc.input)
+			if err != nil {
+				t.Fatalf("ParseDDL(%q): %v", tc.input, err)
+			}
+			alter, ok := stmt.(*ast.AlterTableStmt)
+			if !ok {
+				t.Fatalf("got %T, want *ast.AlterTableStmt", stmt)
+			}
+			if alter.Table != tc.table || alter.Restart == nil {
+				t.Fatalf("alter = %+v, want table=%q with Restart", alter, tc.table)
+			}
+			if alter.Restart.Column != tc.col || alter.Restart.ColumnQuoted != tc.colQuoted ||
+				alter.Restart.Value != tc.val {
+				t.Errorf("restart = %+v, want col=%q quoted=%v val=%d", alter.Restart, tc.col, tc.colQuoted, tc.val)
+			}
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		for _, input := range []string{
+			`alter table items restart`,
+			`alter table items restart id`,
+			`alter table items restart id =`,
+			`alter table items restart id = "abc"`,
+			`alter table items restart id = 99999999999999999999`,
+			`alter table items restart id = 10 extra`,
+		} {
+			if _, err := ParseDDL(input); err == nil {
+				t.Errorf("expected parse error for %q", input)
+			}
+		}
+	})
+}
+
 func TestParseIfNotExists(t *testing.T) {
 	table, err := ParseDDL(`create table if not exists users { id = int }`)
 	if err != nil {

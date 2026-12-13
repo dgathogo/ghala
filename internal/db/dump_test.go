@@ -648,3 +648,253 @@ func TestDumpRestore_NegativeZeroNULTextAndTrigram(t *testing.T) {
 	}
 	_ = tr.Close()
 }
+
+func TestDumpRestore_AutoincrementWatermarkPreserved(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("trailing deletes preserve high water mark", func(t *testing.T) {
+		src, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open src: %v", err)
+		}
+		defer func() { _ = src.Close() }()
+
+		if _, err := src.Exec(ctx, `
+			create table items {
+				id = int primary_key autoincrement,
+				label = text not_null
+			};
+		`); err != nil {
+			t.Fatalf("create table: %v", err)
+		}
+		for i := 1; i <= 10; i++ {
+			if _, err := src.Exec(ctx, `insert items [{ label = $1 }]`, fmt.Sprintf("item-%d", i)); err != nil {
+				t.Fatalf("insert %d: %v", i, err)
+			}
+		}
+		if _, err := src.Exec(ctx, `from items | filter id >= 6 | delete`); err != nil {
+			t.Fatalf("delete 6..10: %v", err)
+		}
+
+		var dumpBuf bytes.Buffer
+		if err := src.Dump(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Dump: %v", err)
+		}
+		dumpStr := dumpBuf.String()
+		if !strings.Contains(dumpStr, "alter table items restart id = 11;") {
+			t.Fatalf("dump missing restart statement:\n%s", dumpStr)
+		}
+
+		// DumpSchema must omit runtime sequence watermarks.
+		var schemaBuf bytes.Buffer
+		if err := src.DumpSchema(ctx, &schemaBuf); err != nil {
+			t.Fatalf("DumpSchema: %v", err)
+		}
+		if strings.Contains(schemaBuf.String(), "restart") {
+			t.Fatalf("DumpSchema should not include runtime sequence restart:\n%s", schemaBuf.String())
+		}
+
+		dst, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open dst: %v", err)
+		}
+		defer func() { _ = dst.Close() }()
+		if err := dst.Restore(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Restore: %v\ndump:\n%s", err, dumpStr)
+		}
+
+		res, err := dst.Exec(ctx, `insert items [{ label = "next" }]`)
+		if err != nil {
+			t.Fatalf("post-restore insert: %v", err)
+		}
+		if res.LastInsertID != 11 {
+			t.Fatalf("post-restore LastInsertID = %d, want 11", res.LastInsertID)
+		}
+	})
+
+	t.Run("all rows deleted preserves watermark", func(t *testing.T) {
+		src, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open src: %v", err)
+		}
+		defer func() { _ = src.Close() }()
+
+		if _, err := src.Exec(
+			ctx,
+			`create table items { id = int primary_key autoincrement, label = text };`,
+		); err != nil {
+			t.Fatalf("DDL: %v", err)
+		}
+		for i := 1; i <= 5; i++ {
+			if _, err := src.Exec(ctx, `insert items [{ label = "x" }]`); err != nil {
+				t.Fatalf("insert %d: %v", i, err)
+			}
+		}
+		if _, err := src.Exec(ctx, `from items | delete`); err != nil {
+			t.Fatalf("delete all: %v", err)
+		}
+
+		var dumpBuf bytes.Buffer
+		if err := src.Dump(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Dump: %v", err)
+		}
+
+		dst, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open dst: %v", err)
+		}
+		defer func() { _ = dst.Close() }()
+		if err := dst.Restore(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		res, err := dst.Exec(ctx, `insert items [{ label = "after-empty" }]`)
+		if err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+		if res.LastInsertID != 6 {
+			t.Fatalf("post-restore LastInsertID = %d, want 6", res.LastInsertID)
+		}
+	})
+
+	t.Run("no redundant restart when max row equals watermark", func(t *testing.T) {
+		src, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open src: %v", err)
+		}
+		defer func() { _ = src.Close() }()
+
+		if _, err := src.Exec(
+			ctx,
+			`create table items { id = int primary_key autoincrement, label = text };`,
+		); err != nil {
+			t.Fatalf("DDL: %v", err)
+		}
+		for i := 1; i <= 5; i++ {
+			if _, err := src.Exec(ctx, `insert items [{ label = "x" }]`); err != nil {
+				t.Fatalf("insert %d: %v", i, err)
+			}
+		}
+
+		var dumpBuf bytes.Buffer
+		if err := src.Dump(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Dump: %v", err)
+		}
+		if strings.Contains(dumpBuf.String(), "restart") {
+			t.Fatalf("unexpected restart statement in dump:\n%s", dumpBuf.String())
+		}
+
+		dst, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open dst: %v", err)
+		}
+		defer func() { _ = dst.Close() }()
+		if err := dst.Restore(ctx, &dumpBuf); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		res, err := dst.Exec(ctx, `insert items [{ label = "sixth" }]`)
+		if err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+		if res.LastInsertID != 6 {
+			t.Fatalf("LastInsertID = %d, want 6", res.LastInsertID)
+		}
+	})
+
+	t.Run("savepoint rollback undoes restart", func(t *testing.T) {
+		d, err := db.Open(ctx, ":memory:", db.Options{})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = d.Close() }()
+
+		if _, err := d.Exec(ctx, `
+			create table items { id = int primary_key autoincrement, label = text };
+			insert items [{ label = "one" }];
+		`); err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+
+		err = d.Update(ctx, func(wtx *db.WriteTx) error {
+			if _, err := wtx.Exec(ctx, `savepoint sp`); err != nil {
+				return err
+			}
+			if _, err := wtx.Exec(ctx, `alter table items restart id = 500`); err != nil {
+				return err
+			}
+			if _, err := wtx.Exec(ctx, `rollback to sp`); err != nil {
+				return err
+			}
+			res, err := wtx.Exec(ctx, `insert items [{ label = "two" }]`)
+			if err != nil {
+				return err
+			}
+			if res.LastInsertID != 2 {
+				return fmt.Errorf("LastInsertID = %d, want 2", res.LastInsertID)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Update savepoint: %v", err)
+		}
+	})
+
+	t.Run("downward restart below max row id is preserved", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			restart int64
+			wantID  int64
+		}{
+			{name: "restart_to_3", restart: 3, wantID: 3},
+			{name: "restart_to_1", restart: 1, wantID: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src, err := db.Open(ctx, ":memory:", db.Options{})
+				if err != nil {
+					t.Fatalf("Open src: %v", err)
+				}
+				defer func() { _ = src.Close() }()
+
+				if _, err := src.Exec(
+					ctx,
+					`create table items { id = int primary_key autoincrement, label = text };`,
+				); err != nil {
+					t.Fatalf("DDL: %v", err)
+				}
+				if _, err := src.Exec(
+					ctx,
+					`insert items [{ id = 10, label = "ten" }]`,
+				); err != nil {
+					t.Fatalf("insert 10: %v", err)
+				}
+				if _, err := src.Exec(
+					ctx,
+					fmt.Sprintf("alter table items restart id = %d", tc.restart),
+				); err != nil {
+					t.Fatalf("restart: %v", err)
+				}
+
+				var dumpBuf bytes.Buffer
+				if err := src.Dump(ctx, &dumpBuf); err != nil {
+					t.Fatalf("Dump: %v", err)
+				}
+
+				dst, err := db.Open(ctx, ":memory:", db.Options{})
+				if err != nil {
+					t.Fatalf("Open dst: %v", err)
+				}
+				defer func() { _ = dst.Close() }()
+				if err := dst.Restore(ctx, &dumpBuf); err != nil {
+					t.Fatalf("Restore: %v\ndump:\n%s", err, dumpBuf.String())
+				}
+
+				res, err := dst.Exec(ctx, `insert items [{ label = "next" }]`)
+				if err != nil {
+					t.Fatalf("post-restore insert: %v", err)
+				}
+				if res.LastInsertID != tc.wantID {
+					t.Fatalf("post-restore LastInsertID = %d, want %d", res.LastInsertID, tc.wantID)
+				}
+			})
+		}
+	})
+}

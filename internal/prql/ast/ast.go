@@ -466,8 +466,8 @@ type ForeignKey struct {
 	OnDelete       string
 }
 
-// RenameAction is an `alter table … rename` action: a table rename (Column ==
-// "") or a column rename.
+// RenameAction represents `alter table … rename to <new>` (when Column == "")
+// or `alter table … rename [column] <c> to <new>`.
 type RenameAction struct {
 	// Column is the column to rename, or "" for a table rename.
 	Column       string
@@ -477,8 +477,17 @@ type RenameAction struct {
 	ToQuoted bool
 }
 
+// RestartAction represents `alter table … restart <col> = <n>`, setting the
+// next generated autoincrement value to Value.
+type RestartAction struct {
+	Column       string
+	ColumnQuoted bool
+	Value        int64
+}
+
 // AlterTableStmt represents `alter table Name add col = type [attrs]`,
-// `alter table Name drop [column] col`, or `alter table Name rename …`.
+// `alter table Name drop [column] col`, `alter table Name rename …`, or
+// `alter table Name restart col = n`.
 type AlterTableStmt struct {
 	Table       string
 	TableQuoted bool
@@ -488,7 +497,9 @@ type AlterTableStmt struct {
 	DropQuoted bool
 	// Rename, when non-nil, is a `rename to <new>` (table) or
 	// `rename [column] <c> to <new>` (column) action.
-	Rename   *RenameAction
+	Rename *RenameAction
+	// Restart, when non-nil, resets an autoincrement column's next generated value.
+	Restart  *RestartAction
 	Position token.Pos
 }
 

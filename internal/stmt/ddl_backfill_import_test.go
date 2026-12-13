@@ -588,3 +588,40 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 	}
 	_ = btree.ErrDuplicateKey
 }
+
+func TestAlterTableRestartSequence(t *testing.T) {
+	h := newHarness(t)
+	h.execScript(`
+		create table seq_items {
+			id = int primary_key autoincrement,
+			label = text
+		};
+		create table plain_items {
+			id = int primary_key,
+			label = text
+		};
+	`)
+
+	h.execScript(`alter table seq_items restart id = 101`)
+	h.execScript(`insert seq_items [ { label = "a" } ]`)
+	rows := h.query(`from seq_items | select { id, label }`)
+	if len(rows) != 1 || rows[0][0].Int64() != 101 || rows[0][1].Text() != "a" {
+		t.Fatalf("after restart 101: rows = %v, want [{101, a}]", rows)
+	}
+
+	// Delete all rows and reset back to 1.
+	h.execScript(`from seq_items | delete`)
+	h.execScript(`alter table seq_items restart id = 1`)
+	h.execScript(`insert seq_items [ { label = "b" } ]`)
+	rows = h.query(`from seq_items | select { id, label }`)
+	if len(rows) != 1 || rows[0][0].Int64() != 1 || rows[0][1].Text() != "b" {
+		t.Fatalf("after restart 1: rows = %v, want [{1, b}]", rows)
+	}
+
+	// Validation errors: missing table, missing column, non-autoincrement column, non-positive value.
+	h.execDDLExpectErr(t, `alter table no_such_tbl restart id = 10`, catalog.ErrNotFound)
+	h.execDDLExpectErr(t, `alter table seq_items restart no_such_col = 10`, catalog.ErrNotFound)
+	h.execDDLExpectErr(t, `alter table seq_items restart label = 10`, catalog.ErrInvalidArgument)
+	h.execDDLExpectErr(t, `alter table plain_items restart id = 10`, catalog.ErrInvalidArgument)
+	h.execDDLExpectErr(t, `alter table seq_items restart id = 0`, prql.ErrInvalidArgument)
+}

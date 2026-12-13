@@ -32,6 +32,13 @@ func renameAlterDDL(st *execState, s *prql.AlterTableStmt) error {
 	return err
 }
 
+func restartSequenceDDL(st *execState, s *prql.AlterTableStmt) error {
+	if s.Restart == nil || s.Restart.Value < 1 {
+		return fmt.Errorf("%w: restart value must be >= 1", ErrInvalidArgument)
+	}
+	return st.sctx.WCat.SetSequenceWatermark(st.ctx, s.Table, s.Restart.Column, s.Restart.Value-1)
+}
+
 func addColumnDDL(st *execState, s *prql.AlterTableStmt) error {
 	if s.Add == nil {
 		return ErrInvalidArgument

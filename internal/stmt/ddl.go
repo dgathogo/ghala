@@ -62,7 +62,10 @@ func executeDDL(st *execState, stmt prql.Statement) error {
 		if s.Add != nil {
 			return addColumnDDL(st, s)
 		}
-		return fmt.Errorf("%w: alter table requires add, drop, or rename", ErrInvalidArgument)
+		if s.Restart != nil {
+			return restartSequenceDDL(st, s)
+		}
+		return fmt.Errorf("%w: alter table requires add, drop, rename, or restart", ErrInvalidArgument)
 	case *prql.ImportTableStmt:
 		return importTableDDL(st, s)
 	default:

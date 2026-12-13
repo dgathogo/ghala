@@ -568,6 +568,115 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	}
 }
 
+func TestWriteCatalog_SetSequenceWatermark(t *testing.T) {
+	ctx := t.Context()
+	p, mgr := setupEmptyCatalogManager(t, "setseq.db")
+
+	txSetup, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite setup: %v", err)
+	}
+	wSetup, err := mgr.BeginWrite(ctx, txSetup)
+	if err != nil {
+		t.Fatalf("mgr.BeginWrite setup: %v", err)
+	}
+	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		t,
+		`create table items { id = int primary_key autoincrement, name = text }`,
+		wSetup.Current(),
+	)); err != nil {
+		t.Fatalf("CreateTable items: %v", err)
+	}
+	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		t,
+		`create table plain { id = int primary_key, name = text }`,
+		wSetup.Current(),
+	)); err != nil {
+		t.Fatalf("CreateTable plain: %v", err)
+	}
+	if err := txSetup.Commit(ctx); err != nil {
+		t.Fatalf("Commit setup: %v", err)
+	}
+
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	w, err := mgr.BeginWrite(ctx, tx)
+	if err != nil {
+		t.Fatalf("mgr.BeginWrite: %v", err)
+	}
+
+	// Raise watermark, savepoint, lower watermark, rollback savepoint, then set to 0 and commit.
+	if err := w.SetSequenceWatermark(ctx, "items", "id", 100); err != nil {
+		t.Fatalf("SetSequenceWatermark(100): %v", err)
+	}
+	if v, ok := w.SequenceVal("items"); !ok || v != 100 {
+		t.Fatalf("SequenceVal = (%d, %v), want (100, true)", v, ok)
+	}
+	if err := tx.Savepoint(ctx, "sp"); err != nil {
+		t.Fatalf("tx.Savepoint: %v", err)
+	}
+	if err := w.Savepoint("sp"); err != nil {
+		t.Fatalf("w.Savepoint: %v", err)
+	}
+	if err := w.SetSequenceWatermark(ctx, "items", "id", 5); err != nil {
+		t.Fatalf("SetSequenceWatermark(5): %v", err)
+	}
+	if err := tx.RollbackTo(ctx, "sp"); err != nil {
+		t.Fatalf("tx.RollbackTo: %v", err)
+	}
+	if err := w.RollbackTo("sp"); err != nil {
+		t.Fatalf("w.RollbackTo: %v", err)
+	}
+	if v, ok := w.SequenceVal("items"); !ok || v != 100 {
+		t.Fatalf("after RollbackTo SequenceVal = (%d, %v), want (100, true)", v, ok)
+	}
+
+	// Lower watermark to 0 cleanly and commit.
+	if err := w.SetSequenceWatermark(ctx, "items", "id", 0); err != nil {
+		t.Fatalf("SetSequenceWatermark(0): %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	rtx, err := p.BeginRead()
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	defer func() { _ = rtx.Close() }()
+	if wm, ok, err := ReadSequenceWatermark(ctx, rtx, "items"); err != nil || !ok || wm != 0 {
+		t.Fatalf("ReadSequenceWatermark = (%d, %v, %v), want (0, true, nil)", wm, ok, err)
+	}
+
+	// Validation error paths.
+	txErr, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite err: %v", err)
+	}
+	defer func() { _ = txErr.Rollback() }()
+	wErr, err := mgr.BeginWrite(ctx, txErr)
+	if err != nil {
+		t.Fatalf("mgr.BeginWrite err: %v", err)
+	}
+	if err := wErr.SetSequenceWatermark(ctx, "missing", "id", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing table err = %v, want ErrNotFound", err)
+	}
+	if err := wErr.SetSequenceWatermark(ctx, "items", "missing_col", 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing col err = %v, want ErrNotFound", err)
+	}
+	if err := wErr.SetSequenceWatermark(ctx, "items", "name", 1); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("non-autoincrement col err = %v, want ErrInvalidArgument", err)
+	}
+	if err := wErr.SetSequenceWatermark(ctx, "plain", "id", 1); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("plain PK col err = %v, want ErrInvalidArgument", err)
+	}
+	if err := wErr.SetSequenceWatermark(ctx, "items", "id", -1); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("negative watermark err = %v, want ErrInvalidArgument", err)
+	}
+}
+
 var errInjectedPut = errors.New("injected Put failure")
 
 type failAfterNPutsRW struct {

@@ -642,7 +642,14 @@ type RenameAction struct {
 	ToSegments     []string
 }
 
-// AlterTableStmt is a resolved schema change. Add is the column to append.
+// RestartAction is a resolved `alter table … restart <col> = <n>` action.
+type RestartAction struct {
+	Column         string
+	ColumnSegments []string
+	Value          int64
+}
+
+// AlterTableStmt is a resolved schema change.
 type AlterTableStmt struct {
 	Table         string
 	TableSegments []string
@@ -652,6 +659,8 @@ type AlterTableStmt struct {
 	DropSegments []string
 	// Rename, when non-nil, is a table or column rename.
 	Rename *RenameAction
+	// Restart, when non-nil, resets an autoincrement column's next generated value.
+	Restart *RestartAction
 }
 
 func (*AlterTableStmt) statementNode()    {}

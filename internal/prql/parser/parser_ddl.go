@@ -61,7 +61,7 @@ func (p *Parser) ParseDDL() (ast.Statement, error) {
 	}
 }
 
-// parseAlter parses `alter table <name> (add|drop|rename) ...`.
+// parseAlter parses `alter table <name> (add|drop|rename|restart) ...`.
 func (p *Parser) parseAlter() (ast.Statement, error) {
 	startPos := p.advance().Pos // consume 'alter'
 
@@ -155,10 +155,37 @@ func (p *Parser) parseAlter() (ast.Statement, error) {
 			Add:         &col,
 			Position:    startPos,
 		}
+	case isUnquotedWord(p.cur(), "restart"):
+		p.advance() // consume 'restart'
+		colID, err := p.parseIdent("expected a column name after 'alter table <name> restart'")
+		if err != nil {
+			return nil, err
+		}
+		if p.cur().Type != token.TokenAssign {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected '=' after column name in 'alter table <name> restart'",
+			}
+		}
+		p.advance() // consume '='
+		val, err := p.parseSignedInt64("restart")
+		if err != nil {
+			return nil, err
+		}
+		stmt = &ast.AlterTableStmt{
+			Table:       tableID.Name,
+			TableQuoted: tableID.Quoted,
+			Restart: &ast.RestartAction{
+				Column:       colID.Name,
+				ColumnQuoted: colID.Quoted,
+				Value:        val,
+			},
+			Position: startPos,
+		}
 	default:
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
-			Msg: "expected 'add', 'drop', or 'rename' after 'alter table <name>'",
+			Msg: "expected 'add', 'drop', 'rename', or 'restart' after 'alter table <name>'",
 		}
 	}
 
@@ -307,21 +334,26 @@ func (p *Parser) parseEnumBody() ([]ast.EnumMember, error) {
 
 // parseEnumValue parses an explicit integer enum value.
 func (p *Parser) parseEnumValue() (int64, error) {
+	return p.parseSignedInt64("enum")
+}
+
+func (p *Parser) parseSignedInt64(kind string) (int64, error) {
 	neg := false
 	if p.cur().Type == token.TokenMinus {
 		neg = true
 		p.advance()
 	}
 	if p.cur().Type != token.TokenNumber {
-		return 0, &ParseError{Pos: p.cur().Pos, Msg: "expected an integer enum value"}
+		return 0, &ParseError{Pos: p.cur().Pos, Msg: fmt.Sprintf("expected an integer %s value", kind)}
 	}
 	tok := p.advance()
-	n, err := strconv.ParseInt(strings.ReplaceAll(tok.Literal, "_", ""), 10, 64)
-	if err != nil {
-		return 0, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("invalid enum value %q", tok.Literal)}
-	}
+	raw := strings.ReplaceAll(tok.Literal, "_", "")
 	if neg {
-		n = -n
+		raw = "-" + raw
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, &ParseError{Pos: tok.Pos, Msg: fmt.Sprintf("invalid %s value %q", kind, tok.Literal)}
 	}
 	return n, nil
 }

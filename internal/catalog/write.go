@@ -2171,6 +2171,34 @@ func (w *WriteCatalog) ObserveExplicitVal(ctx context.Context, table string, val
 	return w.stageSequenceVal(lowerName, val, prevSeqKey)
 }
 
+// SetSequenceWatermark stages an explicit sequence watermark for table's
+// autoincrement column without bumping SchemaEpoch.
+func (w *WriteCatalog) SetSequenceWatermark(ctx context.Context, table, column string, watermark int64) error {
+	if err := w.checkActive(ctx); err != nil {
+		return err
+	}
+	if table == "" || column == "" || watermark < 0 {
+		return ErrInvalidArgument
+	}
+	tbl, ok := w.staged.Table(table)
+	if !ok {
+		return fmt.Errorf("%w: table %q", ErrNotFound, table)
+	}
+	col, _, hasCol := tbl.Column(column)
+	if !hasCol {
+		return fmt.Errorf("%w: column %q on table %q", ErrNotFound, column, tbl.Name)
+	}
+	if !col.AutoIncrement || !strings.EqualFold(tbl.SequenceCol, col.Name) {
+		return fmt.Errorf("%w: column %s.%s is not an autoincrement column", ErrInvalidArgument, tbl.Name, col.Name)
+	}
+	lowerName := strings.ToLower(tbl.Name)
+	var prevSeqKey int64
+	if entry, has := w.seqs[lowerName]; has {
+		prevSeqKey = entry.seqKey
+	}
+	return w.stageSequenceVal(lowerName, watermark, prevSeqKey)
+}
+
 // FlushSequences writes any dirty staged sequence watermarks into sys_schema.
 func (w *WriteCatalog) FlushSequences(ctx context.Context) error {
 	if w == nil || len(w.seqs) == 0 {

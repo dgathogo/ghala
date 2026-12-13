@@ -23,6 +23,7 @@ type (
 	DropViewStmt    = ir.DropViewStmt
 	AlterTableStmt  = ir.AlterTableStmt
 	RenameAction    = ir.RenameAction
+	RestartAction   = ir.RestartAction
 	CreateIndexStmt = ir.CreateIndexStmt
 	IndexKey        = ir.IndexKey
 	DropStmt        = ir.DropStmt

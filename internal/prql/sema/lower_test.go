@@ -177,6 +177,30 @@ func TestLowerAlterRename(t *testing.T) {
 	}
 }
 
+func TestLowerAlterRestart(t *testing.T) {
+	out, ok := lower(t, `alter table items restart id = 101`).(*ir.AlterTableStmt)
+	if !ok {
+		t.Fatalf("got %T, want *ir.AlterTableStmt", out)
+	}
+	if out.Table != "items" || out.Restart == nil || out.Restart.Column != "id" ||
+		len(out.Restart.ColumnSegments) != 1 || out.Restart.ColumnSegments[0] != "id" || out.Restart.Value != 101 {
+		t.Fatalf("alter = %+v, want restart id = 101", out)
+	}
+
+	for _, invalid := range []string{
+		`alter table items restart id = 0`,
+		`alter table items restart id = -1`,
+	} {
+		stmt, err := parser.ParseStatement(invalid)
+		if err != nil {
+			t.Fatalf("parse %q: %v", invalid, err)
+		}
+		if _, err := LowerStatement(stmt, usersProvider()); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%q: err = %v, want ErrInvalidArgument", invalid, err)
+		}
+	}
+}
+
 // TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
 // constraint: it folds into the named columns and validates them.
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {

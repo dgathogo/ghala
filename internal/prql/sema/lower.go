@@ -514,6 +514,20 @@ func lowerAlterTable(st *ast.AlterTableStmt, provider SchemaProvider) (ir.Statem
 			DropSegments:  []string{st.Drop},
 		}, nil
 	}
+	if st.Restart != nil {
+		if st.Restart.Value < 1 {
+			return nil, fmt.Errorf("%w: restart value must be >= 1, got %d", ErrInvalidArgument, st.Restart.Value)
+		}
+		return &ir.AlterTableStmt{
+			Table:         st.Table,
+			TableSegments: tblSegs,
+			Restart: &ir.RestartAction{
+				Column:         st.Restart.Column,
+				ColumnSegments: []string{st.Restart.Column},
+				Value:          st.Restart.Value,
+			},
+		}, nil
+	}
 	if st.Add == nil {
 		return nil, fmt.Errorf("%w: alter table requires an action", ErrInvalidArgument)
 	}

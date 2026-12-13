@@ -67,11 +67,14 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 		}
 
 		// 4. Batched table rows in the same FK-topological order, plus Pass-2 updates.
+		maxSeqByTable := make(map[string]int64, len(tables))
 		for _, tbl := range tables {
 			omitCols := deferredUpdateTables[strings.ToLower(tbl.Name)]
-			if err := e.dumpTableRows(ctx, rtx, bw, tbl, omitCols, env); err != nil {
+			maxSeqVal, err := e.dumpTableRows(ctx, rtx, bw, tbl, omitCols, env)
+			if err != nil {
 				return err
 			}
+			maxSeqByTable[strings.ToLower(tbl.Name)] = maxSeqVal
 		}
 		for _, addDDL := range deferredAdds {
 			if err := writeDumpStmt(bw, addDDL); err != nil {
@@ -90,6 +93,10 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 			if err := e.dumpRowColumnUpdates(ctx, rtx, bw, tbl, defIdxs, idCols, env); err != nil {
 				return err
 			}
+		}
+
+		if err := dumpSequenceWatermarks(ctx, rtx, bw, tables, maxSeqByTable); err != nil {
+			return err
 		}
 
 		if err := dumpPostDataObjects(bw, cat, tables); err != nil {
@@ -193,6 +200,39 @@ func dumpTablesDDL(
 		deferredUpdateTables[strings.ToLower(tbl.Name)] = colIdxs
 	}
 	return deferredAdds, deferredUpdateTables, nil
+}
+
+func dumpSequenceWatermarks(
+	ctx context.Context,
+	rtx *ReadTx,
+	bw *bufio.Writer,
+	tables []*catalog.TableDef,
+	maxSeqByTable map[string]int64,
+) error {
+	for _, tbl := range tables {
+		if tbl.SequenceCol == "" {
+			continue
+		}
+		wm, hasWM, err := catalog.ReadSequenceWatermark(ctx, rtx.tx, tbl.Name)
+		if err != nil {
+			return NormalizeError(err)
+		}
+		if !hasWM || wm < 0 || wm == maxSeqByTable[strings.ToLower(tbl.Name)] {
+			continue
+		}
+		// Clamping at math.MaxInt64 leaves the restored watermark at MaxInt64-1 when
+		// the MaxInt64 row itself was deleted, because restart takes the next value.
+		nextVal := int64(math.MaxInt64)
+		if wm < math.MaxInt64 {
+			nextVal = wm + 1
+		}
+		stmt := fmt.Sprintf("alter table %s restart %s = %d",
+			prql.FormatIdent(tbl.Name), prql.FormatIdent(tbl.SequenceCol), nextVal)
+		if err := writeDumpStmt(bw, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dumpPostDataObjects(bw *bufio.Writer, cat *catalog.Catalog, tables []*catalog.TableDef) error {
@@ -584,9 +624,16 @@ func (e *Engine) dumpTableRows(
 	tbl *catalog.TableDef,
 	omitCols map[int]bool,
 	env dumpSchemaEnv,
-) error {
+) (int64, error) {
 	if len(tbl.Columns) == 0 {
-		return nil
+		return 0, nil
+	}
+
+	seqColIdx := -1
+	if tbl.SequenceCol != "" {
+		if _, idx, ok := tbl.Column(tbl.SequenceCol); ok {
+			seqColIdx = idx
+		}
 	}
 
 	idCols := resolveRowIdentityCols(tbl)
@@ -611,16 +658,16 @@ func (e *Engine) dumpTableRows(
 	bt := btree.Table{Root: tbl.RootPageID, MaxValueBytes: e.maxValueBytes}
 	cur, err := bt.OpenCursor(ctx, rtx.tx)
 	if err != nil {
-		return NormalizeError(err)
+		return 0, NormalizeError(err)
 	}
 	defer func() { _ = cur.Close() }()
 
 	ok, err := cur.First(ctx)
 	if err != nil {
-		return NormalizeError(err)
+		return 0, NormalizeError(err)
 	}
 	if !ok {
-		return nil
+		return 0, nil
 	}
 
 	var batchBuf, rowBuf strings.Builder
@@ -638,18 +685,26 @@ func (e *Engine) dumpTableRows(
 		return nil
 	}
 
+	var maxSeqVal int64
 	needSelfFKPass2 := false
 	for ok {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 		rawRow, verr := cur.Value(ctx)
 		if verr != nil {
-			return NormalizeError(verr)
+			return 0, NormalizeError(verr)
 		}
 		vals, derr := record.DecodeRowWithTOAST(ctx, rtx.tx, rawRow, recSchema, e.maxValueBytes)
 		if derr != nil {
-			return NormalizeError(derr)
+			return 0, NormalizeError(derr)
+		}
+		if seqColIdx >= 0 && seqColIdx < len(vals) {
+			if sv := vals[seqColIdx]; !sv.IsNull() && sv.Type() == record.TypeInt {
+				if iv := sv.Int64(); iv > maxSeqVal {
+					maxSeqVal = iv
+				}
+			}
 		}
 
 		rowBuf.Reset()
@@ -673,7 +728,7 @@ func (e *Engine) dumpTableRows(
 			}
 			lit, ferr := formatDumpValue(v, col.Type, col.TypeName, col.EnumID, env)
 			if ferr != nil {
-				return ferr
+				return 0, ferr
 			}
 			rowBuf.WriteString(lit)
 		}
@@ -682,7 +737,7 @@ func (e *Engine) dumpTableRows(
 		// Pre-append capacity check keeps huge multi-column TOAST rows isolated to 1-row statements.
 		if batchCount > 0 && (batchCount >= dumpBatchMaxRows || batchBuf.Len()+rowBuf.Len() >= dumpBatchMaxBytes) {
 			if err := flushBatch(); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		if batchCount == 0 {
@@ -697,25 +752,28 @@ func (e *Engine) dumpTableRows(
 
 		if batchCount >= dumpBatchMaxRows || batchBuf.Len() >= dumpBatchMaxBytes {
 			if err := flushBatch(); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		ok, err = cur.Next(ctx)
 		if err != nil {
-			return NormalizeError(err)
+			return 0, NormalizeError(err)
 		}
 	}
 	if err := flushBatch(); err != nil {
-		return err
+		return 0, err
 	}
 	if err := cur.Close(); err != nil {
-		return NormalizeError(err)
+		return 0, NormalizeError(err)
 	}
 
 	if !needSelfFKPass2 || len(idCols) == 0 {
-		return nil
+		return maxSeqVal, nil
 	}
-	return e.dumpRowColumnUpdates(ctx, rtx, bw, tbl, selfFKCols, idCols, env)
+	if err := e.dumpRowColumnUpdates(ctx, rtx, bw, tbl, selfFKCols, idCols, env); err != nil {
+		return 0, err
+	}
+	return maxSeqVal, nil
 }
 
 func (e *Engine) dumpRowColumnUpdates(
