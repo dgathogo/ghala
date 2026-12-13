@@ -2152,3 +2152,9 @@ func (c *IndexCursor) Close() error {
 	c.closed = true
 	return nil
 }
+
+// CountCells returns the exact number of entries stored in idx by summing
+// slotted leaf cell counts across the sibling leaf chain without decoding keys.
+func (idx Index) CountCells(ctx context.Context, r pager.PageReader) (int64, error) {
+	return countTreeCells(ctx, r, idx.Root, true)
+}

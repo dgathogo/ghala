@@ -2106,3 +2106,150 @@ func (t Table) EstimateStats(ctx context.Context, r pager.PageReader) (TableStat
 	}
 	return TableStats{}, ErrDepthExceeded
 }
+
+// CountCells returns the exact number of live cells in t by descending the leftmost
+// path and summing slotted leaf cell counts across the sibling leaf chain without
+// decoding row payloads or TOAST pages.
+func (t Table) CountCells(ctx context.Context, r pager.PageReader) (int64, error) {
+	return countTreeCells(ctx, r, t.Root, false)
+}
+
+func countTreeCells(ctx context.Context, r pager.PageReader, root page.ID, isIndex bool) (int64, error) {
+	payloadLen, err := validateRootReader(ctx, r, root)
+	if err != nil {
+		return 0, err
+	}
+	leafKind := page.KindTableLeaf
+	intKind := page.KindTableInterior
+	if isIndex {
+		leafKind = page.KindIndexLeaf
+		intKind = page.KindIndexInterior
+	}
+
+	totalPages := r.TotalPages()
+	currID := root
+	var total int64
+	var prevID, nextID page.ID
+
+	for d := 1; d <= MaxTreeDepth; d++ {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		v, err := r.ReadPage(ctx, currID)
+		if err != nil {
+			return 0, wrapPageErr(err)
+		}
+		kind := v.Kind()
+		if kind != leafKind && kind != intKind {
+			v.Release()
+			return 0, ErrCorruptTree
+		}
+		hdr, err := readSlottedHeader(kind, v.Flags(), v.TypeHeader(), payloadLen, currID, totalPages)
+		if err != nil {
+			v.Release()
+			return 0, err
+		}
+		if kind == leafKind {
+			if hdr.auxID1 != 0 {
+				v.Release()
+				return 0, ErrCorruptTree
+			}
+			if isIndex {
+				if _, err := ensureIndexLeafVerified(v, hdr); err != nil {
+					v.Release()
+					return 0, err
+				}
+			} else if _, err := ensureTableLeafVerified(v, hdr); err != nil {
+				v.Release()
+				return 0, err
+			}
+			if hdr.cellCount == 0 {
+				next := hdr.auxID2
+				v.Release()
+				if currID == root && next == 0 {
+					return 0, nil
+				}
+				return 0, ErrCorruptTree
+			}
+			total = int64(hdr.cellCount)
+			prevID = currID
+			nextID = hdr.auxID2
+			v.Release()
+			break
+		}
+		if d == MaxTreeDepth {
+			v.Release()
+			return 0, ErrDepthExceeded
+		}
+		if isIndex {
+			if err := ensureIndexInteriorVerified(v, hdr, currID, root, totalPages); err != nil {
+				v.Release()
+				return 0, err
+			}
+		} else if err := ensureTableInteriorVerified(v, hdr, currID, root, totalPages); err != nil {
+			v.Release()
+			return 0, err
+		}
+		var childID page.ID
+		if hdr.cellCount > 0 {
+			if isIndex {
+				childID, _, _, _, err = readIndexInteriorCellAt(v.Payload(), hdr, 0, currID, root, totalPages)
+			} else {
+				childID, _, err = readInteriorCellAt(v.Payload(), hdr, 0, currID, root, totalPages)
+			}
+			if err != nil {
+				v.Release()
+				return 0, err
+			}
+		} else {
+			if !validChildPageID(hdr.auxID1, currID, root, totalPages) {
+				v.Release()
+				return 0, ErrCorruptTree
+			}
+			childID = hdr.auxID1
+		}
+		v.Release()
+		currID = childID
+	}
+
+	visited := uint64(1)
+	for nextID != 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if visited >= uint64(totalPages) || nextID == root || nextID == prevID {
+			return 0, ErrCorruptTree
+		}
+		v, err := r.ReadPage(ctx, nextID)
+		if err != nil {
+			return 0, wrapPageErr(err)
+		}
+		if v.Kind() != leafKind {
+			v.Release()
+			return 0, ErrCorruptTree
+		}
+		hdr, err := readSlottedHeader(leafKind, v.Flags(), v.TypeHeader(), payloadLen, nextID, totalPages)
+		if err != nil || hdr.cellCount == 0 || hdr.auxID1 != prevID {
+			v.Release()
+			if err == nil {
+				err = ErrCorruptTree
+			}
+			return 0, err
+		}
+		if isIndex {
+			if _, err := ensureIndexLeafVerified(v, hdr); err != nil {
+				v.Release()
+				return 0, err
+			}
+		} else if _, err := ensureTableLeafVerified(v, hdr); err != nil {
+			v.Release()
+			return 0, err
+		}
+		total += int64(hdr.cellCount)
+		prevID = nextID
+		nextID = hdr.auxID2
+		visited++
+		v.Release()
+	}
+	return total, nil
+}

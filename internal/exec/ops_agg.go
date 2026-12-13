@@ -9,7 +9,9 @@ import (
 	"time"
 	"unsafe"
 
+	"ghala.dev/internal/btree"
 	"ghala.dev/internal/jsonb"
+	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -735,16 +737,40 @@ func evalAggArgVectors(
 // SimpleAggregate Operator (0 group keys; always emits exactly 1 row)
 // ---------------------------------------------------------------------------
 
+type countCellsKind uint8
+
+const (
+	countCellsNone countCellsKind = iota
+	countCellsTable
+	countCellsIndex
+)
+
 type compiledSimpleAgg struct {
-	input      compiledNode
-	aggs       []compiledAggSpec
-	aggTypes   []ColumnType
-	intermPRQL []prql.Column
-	inPRQLCols []prql.Column
-	postEvals  []*ExprEvaluator
-	outSchema  []ColumnType
-	prqlCols   []prql.Column
-	explainStr string
+	input          compiledNode
+	aggs           []compiledAggSpec
+	aggTypes       []ColumnType
+	intermPRQL     []prql.Column
+	inPRQLCols     []prql.Column
+	postEvals      []*ExprEvaluator
+	outSchema      []ColumnType
+	prqlCols       []prql.Column
+	countKind      countCellsKind
+	countRoot      page.ID
+	directCountOut bool
+	explainStr     string
+}
+
+func isIdentityAggPostExprs(postExprs []prql.Expr, numAggs int) bool {
+	if len(postExprs) != numAggs {
+		return false
+	}
+	for i, e := range postExprs {
+		ref, ok := e.(*prql.ColumnRef)
+		if !ok || len(ref.Path) != 0 || ref.Index != i {
+			return false
+		}
+	}
+	return true
 }
 
 func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpleAgg, error) {
@@ -766,16 +792,47 @@ func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpl
 	if err != nil {
 		return nil, err
 	}
+
+	var countKind countCellsKind
+	var countRoot page.ID
+	allCountAll := len(specs) > 0
+	for i := range specs {
+		if specs[i].kind != aggCountAll {
+			allCountAll = false
+			break
+		}
+	}
+	if allCountAll {
+		switch in := n.Input.(type) {
+		case *plan.PhysicalTableScan:
+			if in.Table != nil && in.RowKeyRange == nil && in.LimitHint == 0 {
+				countKind = countCellsTable
+				countRoot = in.Table.RootPageID
+			}
+		case *plan.PhysicalIndexScan:
+			if in.Index != nil && len(in.KeyBounds) == 0 && in.LimitHint == 0 {
+				countKind = countCellsIndex
+				countRoot = in.Index.RootPageID
+			}
+		}
+	}
+	directCountOut := countKind != countCellsNone &&
+		len(outSchema) == len(specs) &&
+		isIdentityAggPostExprs(n.PostExprs, len(specs))
+
 	return &compiledSimpleAgg{
-		input:      inNode,
-		aggs:       specs,
-		aggTypes:   aggTypes,
-		intermPRQL: intermPRQL,
-		inPRQLCols: inPRQL,
-		postEvals:  postEvals,
-		outSchema:  outSchema,
-		prqlCols:   outPRQL,
-		explainStr: n.Explain(),
+		input:          inNode,
+		aggs:           specs,
+		aggTypes:       aggTypes,
+		intermPRQL:     intermPRQL,
+		inPRQLCols:     inPRQL,
+		postEvals:      postEvals,
+		outSchema:      outSchema,
+		prqlCols:       outPRQL,
+		countKind:      countKind,
+		countRoot:      countRoot,
+		directCountOut: directCountOut,
+		explainStr:     n.Explain(),
 	}, nil
 }
 
@@ -826,8 +883,32 @@ func (o *simpleAggOp) Open(ctx context.Context) error {
 	o.releaseStorage()
 	o.startRun()
 	o.emitted = false
+	if o.tmpl.countKind != countCellsNone {
+		o.childClosed = true
+		return nil
+	}
 	o.childClosed = false
 	return o.child.Open(ctx)
+}
+
+func (o *simpleAggOp) countCellsFast(ctx context.Context) (int64, error) {
+	if o.env.pageReader == nil {
+		return 0, fmt.Errorf("%w: SimpleAggregate CountCells requires PageReader", ErrInvalidArgument)
+	}
+	reader := countingPageReader{inner: o.env.pageReader}
+	var total int64
+	var err error
+	if o.tmpl.countKind == countCellsIndex {
+		total, err = btree.Index{Root: o.tmpl.countRoot}.CountCells(ctx, &reader)
+	} else {
+		total, err = btree.Table{Root: o.tmpl.countRoot}.CountCells(ctx, &reader)
+	}
+	o.stats.PagesRead += reader.reads
+	if err != nil {
+		return 0, err
+	}
+	o.stats.RowsIn += total
+	return total, nil
 }
 
 func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
@@ -906,7 +987,38 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 	o.emitted = true
 
-	if err := o.accumulateInput(ctx); err != nil {
+	if o.tmpl.countKind != countCellsNone {
+		total, err := o.countCellsFast(ctx)
+		if err != nil {
+			o.releaseStorage()
+			return nil, err
+		}
+		if o.tmpl.directCountOut {
+			outChunk, err := NewChunkWithMemory(o.outSchema, 1, o.mem)
+			if err != nil {
+				o.releaseStorage()
+				return nil, err
+			}
+			for a := range o.tmpl.aggs {
+				if err := outChunk.Cols[a].AppendValue(record.IntValue(total)); err != nil {
+					outChunk.Close()
+					o.releaseStorage()
+					return nil, err
+				}
+			}
+			outChunk.Len = 1
+			o.outChunk = outChunk
+			o.stats.AllocBytes += outChunk.EstimatedBytes()
+			o.stats.RowsOut++
+			o.stats.ChunksOut++
+			return o.outChunk, nil
+		}
+		o.states = make([]aggState, len(o.tmpl.aggs))
+		for a := range o.tmpl.aggs {
+			o.states[a].count = total
+		}
+		o.dynTypes = slices.Clone(o.tmpl.aggTypes)
+	} else if err := o.accumulateInput(ctx); err != nil {
 		o.releaseStorage()
 		if !o.childClosed {
 			o.childClosed = true
@@ -974,6 +1086,10 @@ func (o *simpleAggOp) Rebind(params Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.emitted = false
+	if o.tmpl.countKind != countCellsNone {
+		o.childClosed = true
+		return nil
+	}
 	o.childClosed = false
 	return o.child.Rebind(params)
 }

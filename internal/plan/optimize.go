@@ -1028,8 +1028,12 @@ func buildAccessCandidates(
 			candidates = append(candidates, cand)
 		} else if covering {
 			// Unbounded covering scan beats full TableScan while yielding to any bounded or sorted scan.
-			narrow := max(1, 8-len(idxDef.Keys)-len(idxDef.Include))
-			cand.score = 8 + narrow
+			narrow := max(1, 7-len(idxDef.Keys)-len(idxDef.Include))
+			fixedBonus := 0
+			if indexIsFixedWidthCovering(tbl, idxDef) {
+				fixedBonus = 1
+			}
+			cand.score = 8 + narrow + fixedBonus
 			candidates = append(candidates, cand)
 		}
 	}
@@ -2563,6 +2567,35 @@ func isIdentityProject(p *PhysicalProject) bool {
 			return false
 		}
 		if !strings.EqualFold(p.Columns[i].Name, inCols[i].Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func isFixedWidthPRQLType(t prql.Type) bool {
+	switch t {
+	case prql.TypeBool, prql.TypeInt, prql.TypeFloat,
+		prql.TypeDate, prql.TypeTime, prql.TypeTimestamp, prql.TypeUUID, prql.TypeEnum:
+		return true
+	default:
+		return false
+	}
+}
+
+func indexIsFixedWidthCovering(tbl *catalog.TableDef, idx *catalog.IndexDef) bool {
+	if tbl == nil || idx == nil {
+		return false
+	}
+	for _, k := range idx.Keys {
+		colIdx, ok := indexKeyColIndex(tbl, k)
+		if !ok || colIdx < 0 || colIdx >= len(tbl.Columns) || !isFixedWidthPRQLType(tbl.Columns[colIdx].Type) {
+			return false
+		}
+	}
+	for _, inc := range idx.Include {
+		col, _, ok := tbl.Column(inc)
+		if !ok || !isFixedWidthPRQLType(col.Type) {
 			return false
 		}
 	}
