@@ -458,6 +458,10 @@ var lexerErrorMessages = []string{
 	"empty quoted identifier",
 	"invalid hex blob literal",
 	"removed v0.3 syntax is not supported in v1.0",
+	"invalid UTF-8 in statement stream",
+	"unclosed '",
+	"unexpected closing '",
+	"mismatched '",
 }
 
 func tryParseSyntaxError(err error, source string) *SyntaxError {

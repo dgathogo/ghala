@@ -2,6 +2,7 @@ package ghala_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -493,6 +494,15 @@ func TestNilSafetyAndClosedGuards(t *testing.T) {
 	}
 	if _, err := nilDB.Verify(ctx); !errors.Is(err, ghala.ErrClosed) {
 		t.Fatalf("nilDB.Verify = %v, want ErrClosed", err)
+	}
+	if err := nilDB.Dump(ctx, &bytes.Buffer{}); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Dump = %v, want ErrClosed", err)
+	}
+	if err := nilDB.Restore(ctx, &bytes.Buffer{}); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Restore = %v, want ErrClosed", err)
+	}
+	if err := nilDB.Vacuum(ctx); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("nilDB.Vacuum = %v, want ErrClosed", err)
 	}
 
 	nilSess := nilDB.NewSession()
@@ -1468,5 +1478,67 @@ func TestDB_Vacuum(t *testing.T) {
 	}
 	if _, err := d.Exec(ctx, `insert notes [{ body = "next" }]`); err != nil {
 		t.Fatalf("post-vacuum insert: %v", err)
+	}
+}
+
+func TestDB_DumpAndRestorePublicAPI(t *testing.T) {
+	ctx := t.Context()
+	src, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open src: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+	if _, err := src.Exec(ctx, `
+		create table docs { id = int primary_key, data = blob, msg = text };
+		insert docs [{ id = 1, data = x"deadbeef", msg = "hello" }];
+	`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := src.Dump(ctx, &buf); err != nil {
+		t.Fatalf("Dump: %v", err)
+	}
+
+	dst, err := ghala.Open(filepath.Join(t.TempDir(), "restored.db"))
+	if err != nil {
+		t.Fatalf("Open dst: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+	if err := dst.Restore(ctx, &buf); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	var msg string
+	if err := dst.QueryRow(ctx, `from docs | filter id == 1 | select { msg }`).Scan(&msg); err != nil {
+		t.Fatalf("QueryRow: %v", err)
+	}
+	if msg != "hello" {
+		t.Fatalf("restored msg = %q, want hello", msg)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := dst.Dump(cctx, &buf); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Dump = %v, want Canceled", err)
+	}
+	roPath := filepath.Join(t.TempDir(), "ro.db")
+	rwInit, err := ghala.Open(roPath)
+	if err != nil {
+		t.Fatalf("Open roInit: %v", err)
+	}
+	_ = rwInit.Close()
+	roDB, err := ghala.Open(roPath, ghala.WithReadOnly(true))
+	if err != nil {
+		t.Fatalf("Open roDB: %v", err)
+	}
+	if err := roDB.Restore(ctx, strings.NewReader("")); !errors.Is(err, ghala.ErrReadOnly) {
+		_ = roDB.Close()
+		t.Fatalf("ro Restore = %v, want ErrReadOnly", err)
+	}
+	_ = roDB.Close()
+	if err := roDB.Dump(ctx, &buf); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("closed Dump = %v, want ErrClosed", err)
+	}
+	if err := roDB.Restore(ctx, strings.NewReader("")); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("closed Restore = %v, want ErrClosed", err)
 	}
 }

@@ -310,6 +310,24 @@ func (d *DB) Vacuum(ctx context.Context) error {
 	return mapError(d.eng.Vacuum(ctx))
 }
 
+// Dump streams a deterministic, valid PRQL representation of schema and table data
+// from a single non-blocking ReadTx snapshot in O(batch) memory.
+func (d *DB) Dump(ctx context.Context, w io.Writer) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	return mapError(d.eng.Dump(ctx, w))
+}
+
+// Restore executes a logical PRQL stream from r atomically inside a single WriteTx
+// using O(statement) streaming memory.
+func (d *DB) Restore(ctx context.Context, r io.Reader) error {
+	if err := d.checkOpen(); err != nil {
+		return err
+	}
+	return mapError(d.eng.Restore(ctx, r))
+}
+
 // Verify performs full-page-accounting structural verification of the database.
 func (d *DB) Verify(ctx context.Context) (VerifyReport, error) {
 	return d.VerifyWithOptions(ctx, VerifyOptions{})

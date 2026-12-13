@@ -1170,29 +1170,9 @@ func encodeCatalogRows(cat *Catalog) ([]sysRow, error) {
 			},
 		})
 		for _, idx := range tbl.Indexes {
-			var ddl string
-			if !idx.IsPKBacking {
-				keys := make([]prql.IndexKey, len(idx.Keys))
-				for i, k := range idx.Keys {
-					keys[i] = prql.IndexKey{
-						Column:   k.ColumnName,
-						Segments: slices.Clone(k.Segments),
-						Expr:     k.Expr,
-						ExprText: k.ExprText,
-					}
-				}
-				var err error
-				ddl, err = prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
-					Name:          idx.Name,
-					Table:         tbl.Name,
-					TableSegments: []string{tbl.Name},
-					Keys:          keys,
-					Include:       slices.Clone(idx.Include),
-					Unique:        idx.Unique,
-				})
-				if err != nil {
-					return nil, err
-				}
+			ddl, err := FormatIndexDDL(&idx)
+			if err != nil {
+				return nil, err
 			}
 			rows = append(rows, sysRow{
 				kind: KindIndex,
@@ -1207,14 +1187,7 @@ func encodeCatalogRows(cat *Catalog) ([]sysRow, error) {
 			})
 		}
 		for _, tidx := range tbl.TextIndexes {
-			ddl, err := prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
-				Name:          tidx.Name,
-				Table:         tbl.Name,
-				TableSegments: []string{tbl.Name},
-				Columns:       slices.Clone(tidx.Columns),
-				IsText:        true,
-				Tokenizer:     tidx.Tokenizer,
-			})
+			ddl, err := FormatTextIndexDDL(&tidx)
 			if err != nil {
 				return nil, err
 			}
@@ -1240,6 +1213,104 @@ func encodeCatalogRows(cat *Catalog) ([]sysRow, error) {
 		})
 	}
 	return rows, nil
+}
+
+// FormatIndexDDL renders canonical `create [unique] index` DDL for a persistent secondary index
+// (returns "" when idx is nil or IsPKBacking).
+func FormatIndexDDL(idx *IndexDef) (string, error) {
+	if idx == nil || idx.IsPKBacking {
+		return "", nil
+	}
+	keys := make([]prql.IndexKey, len(idx.Keys))
+	for i, k := range idx.Keys {
+		keys[i] = prql.IndexKey{
+			Column:   k.ColumnName,
+			Segments: slices.Clone(k.Segments),
+			Expr:     k.Expr,
+			ExprText: k.ExprText,
+		}
+	}
+	return prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
+		Name:          idx.Name,
+		Table:         idx.TableName,
+		TableSegments: []string{idx.TableName},
+		Keys:          keys,
+		Include:       slices.Clone(idx.Include),
+		Unique:        idx.Unique,
+	})
+}
+
+// FormatTextIndexDDL renders canonical `create text index` DDL for a full-text index.
+func FormatTextIndexDDL(tidx *TextIndexDef) (string, error) {
+	if tidx == nil {
+		return "", nil
+	}
+	return prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
+		Name:          tidx.Name,
+		Table:         tidx.TableName,
+		TableSegments: []string{tidx.TableName},
+		Columns:       slices.Clone(tidx.Columns),
+		IsText:        true,
+		Tokenizer:     tidx.Tokenizer,
+	})
+}
+
+// FormatTableWithDeferredFKs renders a `create table` DDL omitting columns in deferCols
+// alongside matching `alter table <table> add <col_def>` statements for breaking FK cycles.
+func FormatTableWithDeferredFKs(
+	cat *Catalog,
+	tbl *TableDef,
+	deferCols map[string]bool,
+) (createDDL string, addDDLs []string, err error) {
+	if cat == nil || tbl == nil {
+		return "", nil, ErrInvalidArgument
+	}
+	if len(deferCols) == 0 {
+		return tbl.canonicalDDL, nil, nil
+	}
+	stmts, err := prql.Compile(tbl.canonicalDDL, cat)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(stmts) != 1 {
+		return "", nil, fmt.Errorf("%w: unexpected DDL statement count %d", ErrCorruptCatalog, len(stmts))
+	}
+	ct, ok := stmts[0].(*prql.CreateTableStmt)
+	if !ok {
+		return "", nil, fmt.Errorf("%w: expected CreateTableStmt, got %T", ErrCorruptCatalog, stmts[0])
+	}
+
+	var kept []prql.ColumnDef
+	var deferred []prql.ColumnDef
+	for _, c := range ct.Columns {
+		if deferCols[strings.ToLower(c.Name)] {
+			deferred = append(deferred, c)
+		} else {
+			kept = append(kept, c)
+		}
+	}
+	createDDL, err = prql.FormatCanonicalDDL(&prql.CreateTableStmt{
+		Name:               ct.Name,
+		Columns:            kept,
+		PrimaryKeySegments: ct.PrimaryKeySegments,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	tblIdent := prql.FormatIdent(ct.Name)
+	for _, dc := range deferred {
+		wrapDDL, werr := prql.FormatCanonicalDDL(&prql.CreateTableStmt{
+			Name:    "_t",
+			Columns: []prql.ColumnDef{dc},
+		})
+		if werr != nil {
+			return "", nil, werr
+		}
+		colDef := strings.TrimPrefix(wrapDDL, "create table _t { ")
+		colDef = strings.TrimSuffix(colDef, " }")
+		addDDLs = append(addDDLs, "alter table "+tblIdent+" add "+colDef)
+	}
+	return createDDL, addDDLs, nil
 }
 
 var sysSavepointSeq atomic.Uint64

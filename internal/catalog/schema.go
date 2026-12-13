@@ -134,6 +134,14 @@ func (t *TableDef) RecordSchema() *record.Schema {
 	return t.recordSchema
 }
 
+// CanonicalDDL returns the normalized `create table` DDL string for t.
+func (t *TableDef) CanonicalDDL() string {
+	if t == nil {
+		return ""
+	}
+	return t.canonicalDDL
+}
+
 // Column looks up a column by name (case-insensitive), returning a safe copy and 0-based index.
 func (t *TableDef) Column(name string) (ColumnDef, int, bool) {
 	if t == nil {
@@ -189,6 +197,14 @@ func (v *ViewDef) clone() *ViewDef {
 	return &out
 }
 
+// CanonicalDDL returns the normalized `create view` DDL string for v.
+func (v *ViewDef) CanonicalDDL() string {
+	if v == nil {
+		return ""
+	}
+	return v.canonicalDDL
+}
+
 // CompositeFieldDef describes one field of a declared composite type.
 type CompositeFieldDef struct {
 	FieldID  int
@@ -214,6 +230,14 @@ func (d *CompositeDef) clone() *CompositeDef {
 	return &out
 }
 
+// CanonicalDDL returns the normalized `create type` DDL string for d.
+func (d *CompositeDef) CanonicalDDL() string {
+	if d == nil {
+		return ""
+	}
+	return d.canonicalDDL
+}
+
 // EnumDef describes a declared enumeration type.
 type EnumDef struct {
 	ID           int
@@ -229,6 +253,14 @@ func (e *EnumDef) clone() *EnumDef {
 	out := *e
 	out.Members = slices.Clone(e.Members)
 	return &out
+}
+
+// CanonicalDDL returns the normalized `create enum` DDL string for e.
+func (e *EnumDef) CanonicalDDL() string {
+	if e == nil {
+		return ""
+	}
+	return e.canonicalDDL
 }
 
 type indexLookup struct {
