@@ -885,28 +885,9 @@ func writeDateSpecifier(b *strings.Builder, spec byte, t time.Time) error {
 }
 
 func jsonGet(path string, doc record.Value) (record.Value, error) {
-	if doc.IsToast() {
-		return record.Value{}, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
-	}
-	if doc.IsNull() {
-		return record.NullValue(), nil
-	}
-	var bin []byte
-	switch doc.Type() {
-	case record.TypeJSON:
-		bin = doc.Bytes()
-	case record.TypeText:
-		var err error
-		bin, err = jsonb.Encode([]byte(doc.Text()))
-		if err != nil {
-			return record.Value{}, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
-		}
-	default:
-		return record.Value{}, fmt.Errorf(
-			"%w: json.get requires json or text, got %s",
-			record.ErrTypeMismatch,
-			doc.Type(),
-		)
+	bin, done, err := jsonGetDocBytes(doc)
+	if done || err != nil {
+		return record.NullValue(), err
 	}
 	rawElem, err := jsonb.GetPath(bin, path)
 	if err != nil {
@@ -916,6 +897,82 @@ func jsonGet(path string, doc record.Value) (record.Value, error) {
 		return record.NullValue(), nil
 	}
 	return jsonbElemToValue(rawElem)
+}
+
+func jsonGetCompiled(cp jsonb.CompiledPath, cpErr error, doc record.Value) (record.Value, error) {
+	bin, done, err := jsonGetDocBytes(doc)
+	if done || err != nil {
+		return record.NullValue(), err
+	}
+	if cpErr != nil {
+		return record.Value{}, fmt.Errorf("%w: %w", ErrInvalidArgument, cpErr)
+	}
+	rawElem, err := jsonb.GetCompiledPath(bin, cp)
+	if err != nil {
+		return record.Value{}, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	if len(rawElem) == 0 {
+		return record.NullValue(), nil
+	}
+	return jsonbElemToValue(rawElem)
+}
+
+func jsonGetDocBytes(doc record.Value) ([]byte, bool, error) {
+	if doc.IsToast() {
+		return nil, false, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
+	}
+	if doc.IsNull() {
+		return nil, true, nil
+	}
+	switch doc.Type() {
+	case record.TypeJSON:
+		return doc.Bytes(), false, nil
+	case record.TypeText:
+		bin, err := jsonb.Encode([]byte(doc.Text()))
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+		}
+		return bin, false, nil
+	default:
+		return nil, false, fmt.Errorf(
+			"%w: json.get requires json or text, got %s",
+			record.ErrTypeMismatch,
+			doc.Type(),
+		)
+	}
+}
+
+func decodeJSONBInt64(bin []byte) (int64, error) {
+	if len(bin) < 9 {
+		return 0, record.ErrInvalidJSONB
+	}
+	return int64(binary.LittleEndian.Uint64(bin[1:9])), nil
+}
+
+func decodeJSONBFloat64(bin []byte) (float64, error) {
+	if len(bin) < 9 {
+		return 0, record.ErrInvalidJSONB
+	}
+	f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, record.ErrInvalidJSONB
+	}
+	return f, nil
+}
+
+func decodeJSONBStringBytes(bin []byte) ([]byte, error) {
+	if len(bin) < 5 {
+		return nil, record.ErrInvalidJSONB
+	}
+	strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
+	if strLen < 0 || len(bin) < 5+strLen {
+		return nil, record.ErrInvalidJSONB
+	}
+	s := bin[5 : 5+strLen]
+	if !utf8.Valid(s) {
+		return nil, record.ErrInvalidUTF8
+	}
+	return s, nil
 }
 
 func jsonbElemToValue(bin []byte) (record.Value, error) {
@@ -930,32 +987,23 @@ func jsonbElemToValue(bin []byte) (record.Value, error) {
 	case jsonb.TypeFalse:
 		return record.BoolValue(false), nil
 	case jsonb.TypeInt64:
-		if len(bin) < 9 {
-			return record.Value{}, record.ErrInvalidJSONB
+		iv, err := decodeJSONBInt64(bin)
+		if err != nil {
+			return record.Value{}, err
 		}
-		return record.IntValue(int64(binary.LittleEndian.Uint64(bin[1:9]))), nil
+		return record.IntValue(iv), nil
 	case jsonb.TypeNumber:
-		if len(bin) < 9 {
-			return record.Value{}, record.ErrInvalidJSONB
-		}
-		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return record.Value{}, record.ErrInvalidJSONB
+		f, err := decodeJSONBFloat64(bin)
+		if err != nil {
+			return record.Value{}, err
 		}
 		return record.FloatValue(f), nil
 	case jsonb.TypeString:
-		if len(bin) < 5 {
-			return record.Value{}, record.ErrInvalidJSONB
+		s, err := decodeJSONBStringBytes(bin)
+		if err != nil {
+			return record.Value{}, err
 		}
-		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-		if strLen < 0 || len(bin) < 5+strLen {
-			return record.Value{}, record.ErrInvalidJSONB
-		}
-		s := string(bin[5 : 5+strLen])
-		if !utf8.ValidString(s) {
-			return record.Value{}, record.ErrInvalidUTF8
-		}
-		return record.TextValue(s), nil
+		return record.TextValue(string(s)), nil
 	case jsonb.TypeArray, jsonb.TypeObject:
 		return record.JSONBValue(bin)
 	default:

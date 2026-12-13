@@ -887,6 +887,21 @@ func (v *Vector) AppendNull() error {
 	return nil
 }
 
+// appendRawVarBytes appends pre-validated raw bytes to a TypeText, TypeBlob, or
+// TypeJSON vector without string conversion or re-validation.
+func (v *Vector) appendRawVarBytes(b []byte) error {
+	if err := v.ensureRowCapacity(v.length+1, len(b)); err != nil {
+		return err
+	}
+	if err := v.setValidityBit(v.length, true); err != nil {
+		return err
+	}
+	v.data = append(v.data, b...)
+	v.offsets = append(v.offsets, uint32(len(v.data)))
+	v.length++
+	return nil
+}
+
 func (v *Vector) truncate(n int) {
 	if n >= v.length {
 		return
