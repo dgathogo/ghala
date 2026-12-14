@@ -203,6 +203,18 @@ func inspectStorageNode(
 	n := int(hdr.cellCount)
 
 	if kind == page.KindTableLeaf || kind == page.KindIndexLeaf {
+		if item.id != root && n == 0 {
+			return nil, nil, 0, true, ErrCorruptTree
+		}
+		if isIndex {
+			if _, verr := ensureIndexLeafVerified(v, hdr); verr != nil {
+				return nil, nil, 0, true, verr
+			}
+		} else {
+			if _, verr := ensureTableLeafVerified(v, hdr); verr != nil {
+				return nil, nil, 0, true, verr
+			}
+		}
 		for i := range n {
 			if isIndex {
 				_, _, flags, inc, _, cerr := readIndexLeafCellAt(pl, hdr, i)
@@ -235,6 +247,15 @@ func inspectStorageNode(
 
 	if n == 0 {
 		return nil, nil, 0, false, ErrCorruptTree
+	}
+	if isIndex {
+		if verr := ensureIndexInteriorVerified(v, hdr, item.id, root, totalPages); verr != nil {
+			return nil, nil, 0, false, verr
+		}
+	} else {
+		if verr := ensureTableInteriorVerified(v, hdr, item.id, root, totalPages); verr != nil {
+			return nil, nil, 0, false, verr
+		}
 	}
 	children = make([]page.ID, n+1)
 	for i := range n {

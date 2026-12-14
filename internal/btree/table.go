@@ -98,6 +98,10 @@ func descendToLeaf(
 			return pager.PageView{}, 0, slottedHeader{}, 0, wrapPageErr(err)
 		}
 		kind := v.Kind()
+		if kind != page.KindTableLeaf && kind != page.KindTableInterior {
+			v.Release()
+			return pager.PageView{}, 0, slottedHeader{}, 0, ErrCorruptTree
+		}
 		hdr, err = readSlottedHeader(kind, v.Flags(), v.TypeHeader(), payloadLen, currID, totalPages)
 		if err != nil {
 			v.Release()
@@ -1886,6 +1890,10 @@ func (c *TableCursor) descendExtreme(ctx context.Context, leftmost bool) (bool, 
 			return false, wrapPageErr(err)
 		}
 		kind := v.Kind()
+		if kind != page.KindTableLeaf && kind != page.KindTableInterior {
+			v.Release()
+			return false, ErrCorruptTree
+		}
 		hdr, err := readSlottedHeader(kind, v.Flags(), v.TypeHeader(), c.payloadLen, currID, totalPages)
 		if err != nil {
 			v.Release()
@@ -2001,6 +2009,10 @@ func (c *TableCursor) Seek(ctx context.Context, key int64) (bool, error) {
 		}
 		return false, err
 	}
+	if _, err := ensureTableLeafVerified(nv, nh); err != nil {
+		nv.Release()
+		return false, err
+	}
 	firstKey, _, _, _, err := readLeafCellAt(nv.Payload(), nh, 0)
 	if err != nil || firstKey <= lastKey || firstKey < key {
 		nv.Release()
@@ -2061,6 +2073,10 @@ func (c *TableCursor) Next(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
+	if _, err := ensureTableLeafVerified(nv, nh); err != nil {
+		nv.Release()
+		return false, err
+	}
 	k, _, _, _, err := readLeafCellAt(nv.Payload(), nh, 0)
 	if err != nil || k <= prevKey {
 		nv.Release()
@@ -2119,6 +2135,10 @@ func (c *TableCursor) Prev(ctx context.Context) (bool, error) {
 		if err == nil {
 			err = ErrCorruptTree
 		}
+		return false, err
+	}
+	if _, err := ensureTableLeafVerified(pv, ph); err != nil {
+		pv.Release()
 		return false, err
 	}
 	lastIdx := int(ph.cellCount) - 1

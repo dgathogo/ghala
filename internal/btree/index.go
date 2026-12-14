@@ -173,6 +173,10 @@ func checkUniqueNonNullConflict(
 			}
 			return err
 		}
+		if _, err := ensureIndexLeafVerified(nv, nh); err != nil {
+			nv.Release()
+			return err
+		}
 		fk, frk, _, _, _, err := readIndexLeafCellAt(nv.Payload(), nh, 0)
 		if err != nil || (prevLastKey != nil && compareIndexEntry(fk, frk, prevLastKey, prevLastRK) <= 0) {
 			nv.Release()
@@ -1867,6 +1871,10 @@ func (idx Index) LookupUnique(
 			}
 			return 0, nil, false, err
 		}
+		if _, err := ensureIndexLeafVerified(nv, nh); err != nil {
+			nv.Release()
+			return 0, nil, false, err
+		}
 		fk, frk, _, _, _, err := readIndexLeafCellAt(nv.Payload(), nh, 0)
 		if err != nil || (prevLastKey != nil && compareIndexEntry(fk, frk, prevLastKey, prevLastRK) <= 0) {
 			nv.Release()
@@ -2102,6 +2110,10 @@ func (c *IndexCursor) SeekLower(ctx context.Context, key []byte, rowKey int64) (
 		}
 		return false, err
 	}
+	if _, err := ensureIndexLeafVerified(nv, nh); err != nil {
+		nv.Release()
+		return false, err
+	}
 	fk, frk, _, _, _, err := readIndexLeafCellAt(nv.Payload(), nh, 0)
 	if err != nil || compareIndexEntry(fk, frk, lastKey, lrk) <= 0 || compareIndexEntry(fk, frk, key, rowKey) < 0 {
 		nv.Release()
@@ -2163,6 +2175,10 @@ func (c *IndexCursor) Next(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
+	if _, err := ensureIndexLeafVerified(nv, nh); err != nil {
+		nv.Release()
+		return false, err
+	}
 	k, rk, _, _, _, err := readIndexLeafCellAt(nv.Payload(), nh, 0)
 	if err != nil || compareIndexEntry(k, rk, c.curKey, c.curRowKey) <= 0 {
 		nv.Release()
@@ -2222,6 +2238,10 @@ func (c *IndexCursor) Prev(ctx context.Context) (bool, error) {
 		if err == nil {
 			err = ErrCorruptTree
 		}
+		return false, err
+	}
+	if _, err := ensureIndexLeafVerified(pv, ph); err != nil {
+		pv.Release()
 		return false, err
 	}
 	lastIdx := int(ph.cellCount) - 1
