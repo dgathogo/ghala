@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -56,7 +57,7 @@ func (fs *OSFS) Open(name string, opts OpenOptions) (File, error) {
 
 	f, err := os.OpenFile(name, flags, osFileMode)
 	if err != nil {
-		return nil, mapOSError(err)
+		return nil, mapOSOpenError(name, err)
 	}
 
 	fi, err := f.Stat()
@@ -100,7 +101,7 @@ func (fs *OSFS) Stat(name string) (FileInfo, error) {
 	}
 	fi, err := os.Stat(name)
 	if err != nil {
-		return nil, mapOSError(err)
+		return nil, mapOSPathError(name, err)
 	}
 	if fi.IsDir() {
 		return nil, ErrIsDir
@@ -118,12 +119,12 @@ func (fs *OSFS) Remove(name string) error {
 	}
 	fi, err := os.Stat(name)
 	if err != nil {
-		return mapOSError(err)
+		return mapOSPathError(name, err)
 	}
 	if fi.IsDir() {
 		return ErrIsDir
 	}
-	return mapOSError(os.Remove(name))
+	return mapOSPathError(name, os.Remove(name))
 }
 
 // Rename atomically renames oldPath to newPath, replacing an existing regular file.
@@ -136,7 +137,7 @@ func (fs *OSFS) Rename(oldPath, newPath string) error {
 
 	oldFi, err := os.Stat(cleanOld)
 	if err != nil {
-		return mapOSError(err)
+		return mapOSPathError(oldPath, err)
 	}
 	if oldFi.IsDir() {
 		return ErrIsDir
@@ -150,11 +151,14 @@ func (fs *OSFS) Rename(oldPath, newPath string) error {
 		if newFi.IsDir() {
 			return ErrIsDir
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return mapOSError(err)
+	} else {
+		mapped := mapOSPathError(newPath, err)
+		if !errors.Is(mapped, ErrNotExist) {
+			return mapped
+		}
 	}
 
-	return mapOSError(os.Rename(cleanOld, cleanNew))
+	return mapOSPathError(newPath, os.Rename(cleanOld, cleanNew))
 }
 
 // SyncDir flushes directory metadata for dir to disk.
@@ -164,7 +168,7 @@ func (fs *OSFS) SyncDir(dir string) error {
 	}
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return mapOSError(err)
+		return mapOSPathError(dir, err)
 	}
 	if !fi.IsDir() {
 		return ErrNotDir
@@ -177,7 +181,7 @@ func (fs *OSFS) MkdirAll(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
-	return mapOSError(os.MkdirAll(dir, osDirMode))
+	return mapOSPathError(dir, os.MkdirAll(dir, osDirMode))
 }
 
 // OSFile is an open File backed by *os.File.
@@ -360,6 +364,62 @@ func (f *OSFile) Close() error {
 		f.held = LockNone
 	}
 	return mapOSError(f.file.Close())
+}
+
+func mapOSOpenError(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	// On Windows, opening a directory read-write fails with ERROR_ACCESS_DENIED
+	// (os.ErrPermission) rather than EISDIR, so check whether path itself is a directory.
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrExist) && !errors.Is(err, syscall.EISDIR) {
+		if fi, serr := os.Stat(path); serr == nil && fi.IsDir() {
+			return fmt.Errorf("%w: %w", ErrIsDir, err)
+		}
+	}
+	return mapOSPathError(path, err)
+}
+
+func mapOSPathError(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("%w: %w", ErrNotDir, err)
+	}
+	// On Windows, an ancestor component that is a regular file returns
+	// ERROR_PATH_NOT_FOUND (matching os.ErrNotExist) instead of ENOTDIR.
+	if errors.Is(err, os.ErrNotExist) && hasNonDirAncestor(path) {
+		return fmt.Errorf("%w: %w", ErrNotDir, err)
+	}
+	return mapOSError(err)
+}
+
+func hasNonDirAncestor(path string) bool {
+	if path == "" {
+		return false
+	}
+	clean := filepath.Clean(path)
+	if (strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator))) && clean != path {
+		if fi, err := os.Stat(clean); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		fi, err := os.Stat(parent)
+		if err == nil {
+			return !fi.IsDir()
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+		cur = parent
+	}
 }
 
 func mapOSError(err error) error {

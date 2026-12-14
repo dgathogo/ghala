@@ -325,11 +325,23 @@ func runWritableFSContractSuite(t *testing.T, newFS func(t *testing.T) (fs vfs.F
 		if _, err := fs.Open(join(a, "child"), vfs.OpenOptions{Create: true}); !errors.Is(err, vfs.ErrNotDir) {
 			t.Fatalf("Open under regular file: %v", err)
 		}
+		if _, err := fs.Stat(join(a, "child")); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Stat under regular file: %v", err)
+		}
+		if err := fs.Remove(join(a, "child")); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Remove under regular file: %v", err)
+		}
+		if err := fs.Rename(join(a, "child"), b); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Rename file-as-ancestor src: %v", err)
+		}
 		if err := fs.MkdirAll(join(a, "dir")); !errors.Is(err, vfs.ErrNotDir) {
 			t.Fatalf("MkdirAll under regular file: %v", err)
 		}
 		if err := fs.SyncDir(a); !errors.Is(err, vfs.ErrNotDir) {
 			t.Fatalf("SyncDir on regular file: %v", err)
+		}
+		if err := fs.SyncDir(join(a, "child")); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("SyncDir under regular file: %v", err)
 		}
 		if err := fs.SyncDir(join(base, "missing-dir")); !errors.Is(err, vfs.ErrNotExist) {
 			t.Fatalf("SyncDir missing: %v", err)
@@ -337,7 +349,10 @@ func runWritableFSContractSuite(t *testing.T, newFS func(t *testing.T) (fs vfs.F
 
 		// Directory errors on Open/Stat/Remove/Rename.
 		if _, err := fs.Open(sub, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrIsDir) {
-			t.Fatalf("Open dir: %v", err)
+			t.Fatalf("Open dir RO: %v", err)
+		}
+		if _, err := fs.Open(sub, vfs.OpenOptions{}); !errors.Is(err, vfs.ErrIsDir) {
+			t.Fatalf("Open dir RW: %v", err)
 		}
 		if _, err := fs.Stat(sub); !errors.Is(err, vfs.ErrIsDir) {
 			t.Fatalf("Stat dir: %v", err)
