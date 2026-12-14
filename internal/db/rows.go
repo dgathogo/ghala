@@ -404,8 +404,7 @@ func recordValueToStructJSONAny(val record.Value) (any, error) {
 		sec, nsec := val.Timestamp()
 		return time.Unix(sec, int64(nsec)).UTC().Format(time.RFC3339Nano), nil
 	case record.TypeUUID:
-		u := val.UUID()
-		return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16]), nil
+		return formatUUID(val.UUID()), nil
 	case record.TypeEnum:
 		return int64(val.Enum()), nil
 	case record.TypeStruct:
@@ -605,7 +604,11 @@ func scanRecordValue(val record.Value, dest any) error {
 		if d == nil {
 			return fmt.Errorf("%w: nil *any", ErrInvalidArgument)
 		}
-		*d = recordValueToGoAny(val)
+		v, err := recordValueToGoAny(val)
+		if err != nil {
+			return err
+		}
+		*d = v
 		return nil
 	case *[]byte:
 		if d == nil {
@@ -616,11 +619,22 @@ func scanRecordValue(val record.Value, dest any) error {
 			return nil
 		}
 		switch val.Type() {
-		case record.TypeBlob, record.TypeJSON:
+		case record.TypeBlob:
 			*d = slices.Clone(val.Bytes())
+			return nil
+		case record.TypeJSON:
+			b, err := jsonb.ToJSON(val.Bytes())
+			if err != nil {
+				return err
+			}
+			*d = b
 			return nil
 		case record.TypeText:
 			*d = []byte(val.Text())
+			return nil
+		case record.TypeUUID:
+			u := val.UUID()
+			*d = slices.Clone(u[:])
 			return nil
 		default:
 			return fmt.Errorf("cannot scan %s into *[]byte", val.Type())
@@ -691,11 +705,23 @@ func scanRecordValue(val record.Value, dest any) error {
 		if d == nil {
 			return fmt.Errorf("%w: nil *string", ErrInvalidArgument)
 		}
-		if val.Type() != record.TypeText {
+		switch val.Type() {
+		case record.TypeText:
+			*d = val.Text()
+			return nil
+		case record.TypeJSON:
+			s, err := jsonb.ToJSONString(val.Bytes())
+			if err != nil {
+				return err
+			}
+			*d = s
+			return nil
+		case record.TypeUUID:
+			*d = formatUUID(val.UUID())
+			return nil
+		default:
 			return fmt.Errorf("cannot scan %s into *string", val.Type())
 		}
-		*d = val.Text()
-		return nil
 	case *time.Time:
 		if d == nil {
 			return fmt.Errorf("%w: nil *time.Time", ErrInvalidArgument)
@@ -711,46 +737,75 @@ func scanRecordValue(val record.Value, dest any) error {
 		default:
 			return fmt.Errorf("cannot scan %s into *time.Time", val.Type())
 		}
+	case *time.Duration:
+		if d == nil {
+			return fmt.Errorf("%w: nil *time.Duration", ErrInvalidArgument)
+		}
+		if val.Type() != record.TypeTime {
+			return fmt.Errorf("cannot scan %s into *time.Duration", val.Type())
+		}
+		*d = time.Duration(val.TimeNanos())
+		return nil
+	case *[16]byte:
+		if d == nil {
+			return fmt.Errorf("%w: nil *[16]byte", ErrInvalidArgument)
+		}
+		if val.Type() != record.TypeUUID {
+			return fmt.Errorf("cannot scan %s into *[16]byte", val.Type())
+		}
+		*d = val.UUID()
+		return nil
 	default:
 		return fmt.Errorf("unsupported Scan destination %T", dest)
 	}
 }
 
-func recordValueToGoAny(val record.Value) any {
+func formatUUID(u [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+func recordValueToGoAny(val record.Value) (any, error) {
 	if val.IsNull() {
-		return nil
+		return nil, nil
 	}
 	switch val.Type() {
 	case record.TypeBool:
-		return val.Bool()
+		return val.Bool(), nil
 	case record.TypeInt:
-		return val.Int64()
+		return val.Int64(), nil
 	case record.TypeFloat:
-		return val.Float64()
+		return val.Float64(), nil
 	case record.TypeText:
-		return val.Text()
-	case record.TypeBlob, record.TypeJSON:
-		return slices.Clone(val.Bytes())
+		return val.Text(), nil
+	case record.TypeBlob:
+		return slices.Clone(val.Bytes()), nil
+	case record.TypeJSON:
+		return jsonb.ToJSON(val.Bytes())
 	case record.TypeDate:
-		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC()
+		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC(), nil
 	case record.TypeTime:
-		return time.Duration(val.TimeNanos())
+		return time.Duration(val.TimeNanos()), nil
 	case record.TypeTimestamp:
 		sec, nsec := val.Timestamp()
-		return time.Unix(sec, int64(nsec)).UTC()
+		return time.Unix(sec, int64(nsec)).UTC(), nil
 	case record.TypeUUID:
-		return val.UUID()
+		u := val.UUID()
+		return slices.Clone(u[:]), nil
 	case record.TypeEnum:
-		return val.Enum()
+		return int64(val.Enum()), nil
 	case record.TypeStruct:
 		fields := val.StructFields()
 		out := make([]any, len(fields))
 		for i, f := range fields {
-			out[i] = recordValueToGoAny(f)
+			v, err := recordValueToGoAny(f)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
 		}
-		return out
+		return out, nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 

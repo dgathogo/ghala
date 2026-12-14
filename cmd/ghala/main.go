@@ -657,10 +657,10 @@ func prepareExplainQuery(queryText string, analyze bool) string {
 	prefix := queryText[:consumed]
 	body := queryText[consumed:]
 	fields := strings.Fields(body)
-	if len(fields) > 0 && fields[0] == "explain" {
+	if len(fields) > 0 && strings.EqualFold(fields[0], "explain") {
 		if analyze {
 			afterExplain := strings.TrimLeftFunc(body[len("explain"):], unicode.IsSpace)
-			if len(fields) < 2 || fields[1] != "analyze" {
+			if len(fields) < 2 || !strings.EqualFold(fields[1], "analyze") {
 				return prefix + "explain analyze " + afterExplain
 			}
 		}
@@ -1330,7 +1330,7 @@ func importCSVRows(
 
 	batchRows := max(1, min(importCSVMaxRows, 500/max(1, len(quotedCols))))
 	if cfg.commitEvery == 0 {
-		var inserted int64
+		var stagedInserted int64
 		err := db.Update(ctx, func(tx *ghala.WriteTx) error {
 			if createDDL != "" {
 				if _, err := tx.Exec(ctx, createDDL); err != nil {
@@ -1345,11 +1345,14 @@ func importCSVRows(
 					if berr != nil {
 						return berr
 					}
-					inserted += n
+					stagedInserted += n
 					batch = batch[:0]
 				}
 			}
 			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				rec, rerr := cr.Read()
 				if errors.Is(rerr, io.EOF) {
 					break
@@ -1366,7 +1369,7 @@ func importCSVRows(
 					if berr != nil {
 						return berr
 					}
-					inserted += n
+					stagedInserted += n
 					batch = batch[:0]
 				}
 			}
@@ -1375,11 +1378,14 @@ func importCSVRows(
 				if berr != nil {
 					return berr
 				}
-				inserted += n
+				stagedInserted += n
 			}
 			return nil
 		})
-		return inserted, err
+		if err != nil {
+			return 0, err
+		}
+		return stagedInserted, nil
 	}
 
 	var inserted int64
@@ -1424,6 +1430,9 @@ func importCSVRows(
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return inserted, err
+		}
 		rec, rerr := cr.Read()
 		if errors.Is(rerr, io.EOF) {
 			break

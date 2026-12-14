@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"ghala.dev/internal/db"
-	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/vfs"
 )
 
@@ -201,12 +200,11 @@ func TestDB_DumpRestoreFullRoundTripAllTypesTopoFKsViewsFTSAndMultiBatch(t *test
 		tmStr != "23h59m59.123456789s" {
 		t.Fatalf("restored tm = %v", tmAny)
 	}
-	if uBytes, ok := uAny.([16]byte); !ok || hex.EncodeToString(uBytes[:]) != "0102030405060708090a0b0c0d0e0f10" {
+	if uBytes, ok := uAny.([]byte); !ok || hex.EncodeToString(uBytes) != "0102030405060708090a0b0c0d0e0f10" {
 		t.Fatalf("restored uuid = %#v", uAny)
 	}
-	jStr, jErr := jsonb.ToJSONString(j)
-	if jErr != nil || jStr != `{"arr": [1, true, null], "k": "v\"q"}` {
-		t.Fatalf("restored json = %q err=%v", jStr, jErr)
+	if string(j) != `{"arr": [1, true, null], "k": "v\"q"}` {
+		t.Fatalf("restored json = %q", string(j))
 	}
 
 	// Verify self-referencing cycle emp(1->2->1), view, FTS search, INCLUDE scan, and autoincrement watermark!

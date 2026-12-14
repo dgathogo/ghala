@@ -446,7 +446,7 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 		ctx = context.Background()
 	}
 	qStart, qTrack := e.startQueryLogTimer(ctx)
-	ctx, qt := e.beginQueryTrace(ctx, query, true, false, false)
+	ctx, qt := e.beginQueryTrace(ctx, query, "query", true, false, false)
 	defer func() {
 		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
 		qt.finishQuery(rowsOut, errOut)
@@ -494,7 +494,7 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 		ctx = context.Background()
 	}
 	qStart, qTrack := e.startQueryLogTimer(ctx)
-	ctx, qt := e.beginQueryTrace(ctx, query, false, false, false)
+	ctx, qt := e.beginQueryTrace(ctx, query, "exec", false, false, false)
 	var tracedRows *Rows
 	defer func() {
 		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
@@ -711,7 +711,7 @@ func (e *Engine) runStatelessScript(
 				if !hasLets && idx == 0 {
 					cdml, cerr := stmt.CompileDML(latest, lowered)
 					if cerr != nil {
-						return nil, ExecResult{}, NormalizeError(cerr)
+						return nil, ExecResult{}, NormalizeQueryError(cerr, query)
 					}
 					spec := collectStmtParams(lowered)
 					var (
@@ -811,11 +811,16 @@ func (e *Engine) runStatelessScript(
 		return rRows, ExecResult{}, nil
 	}
 
+	closeLastRows := func() {
+		if lastRows != nil {
+			_ = lastRows.Close()
+			lastRows = nil
+		}
+	}
+
 	for idx < len(parsed) {
 		if err := ctx.Err(); err != nil {
-			if lastRows != nil {
-				_ = lastRows.Close()
-			}
+			closeLastRows()
 			return nil, ExecResult{}, err
 		}
 
@@ -827,12 +832,10 @@ func (e *Engine) runStatelessScript(
 				idx++
 				continue
 			case *prql.BeginStmt, *prql.ReleaseStmt:
+				closeLastRows()
 				return nil, ExecResult{}, ErrTxState
 			case *prql.VacuumStmt:
-				if lastRows != nil {
-					_ = lastRows.Close()
-					lastRows = nil
-				}
+				closeLastRows()
 				if err := validateNoVacuumArgs(pa, len(parsed) > 1); err != nil {
 					return nil, ExecResult{}, err
 				}
@@ -842,6 +845,7 @@ func (e *Engine) runStatelessScript(
 				idx++
 				continue
 			case *prql.AdminStmt:
+				closeLastRows()
 				spec := collectStmtParams(s)
 				if len(parsed) > 1 && pa.isNamed {
 					markUsedNamed(spec, usedNamed)
@@ -863,6 +867,7 @@ func (e *Engine) runStatelessScript(
 		segStart := idx
 		segEnd := len(parsed)
 		if e.readOnly {
+			closeLastRows()
 			return nil, ExecResult{}, ErrReadOnly
 		}
 		var segRows *Rows
@@ -1622,7 +1627,7 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, true, false, true)
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "query", true, false, true)
 	defer func() {
 		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
 		qt.finishQuery(rowsOut, errOut)
@@ -1677,10 +1682,11 @@ func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut E
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "exec", true, false, true)
+	var tracedRows *Rows
 	defer func() {
 		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishExec(nil, errOut)
+		qt.finishExec(tracedRows, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
@@ -1698,6 +1704,7 @@ func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut E
 	}
 	rows, err := tx.execStatements(ctx, query, parsed, pa, false)
 	if rows != nil {
+		tracedRows = rows
 		derr := drainAndCloseRows(rows)
 		if err == nil {
 			err = derr
@@ -1966,7 +1973,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "query", false, false, true)
 	defer func() {
 		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
 		qt.finishQuery(rowsOut, errOut)
@@ -2036,7 +2043,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "exec", false, false, true)
 	var tracedRows *Rows
 	defer func() {
 		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)

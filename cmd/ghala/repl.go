@@ -231,12 +231,15 @@ func handleDotCommand(
 			return false, errors.New("usage: .explain [analyze] <prql-query>")
 		}
 		analyze := false
-		if len(fields) > 1 && fields[1] == "analyze" {
+		if len(fields) > 1 && strings.EqualFold(fields[1], "analyze") {
 			analyze = true
 			rest = strings.TrimSpace(rest[len("analyze"):])
 			if rest == "" {
 				return false, errors.New("usage: .explain [analyze] <prql-query>")
 			}
+		}
+		if hasMultiplePRQLStatements(rest) {
+			return false, errors.New(".explain only accepts a single statement")
 		}
 		prepared := prepareExplainQuery(rest, analyze)
 		rows, _, qerr := session.Execute(ctx, prepared)
@@ -247,6 +250,9 @@ func handleDotCommand(
 			return false, nil
 		}
 		defer func() { _ = rows.Close() }()
+		if state.mode == "json" || state.mode == "jsonl" {
+			return false, writeRows(rows, state.mode, stdout)
+		}
 		for rows.Next() {
 			var plan string
 			if serr := rows.Scan(&plan); serr != nil {
@@ -362,6 +368,48 @@ func execREPLStatement(
 	if res.RowsAffected > 0 || res.LastInsertID > 0 {
 		_, _ = fmt.Fprintf(stdout, "rows_affected=%d last_insert_id=%d\n", res.RowsAffected, res.LastInsertID)
 	}
+}
+
+func hasMultiplePRQLStatements(s string) bool {
+	sawSemicolon := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if sawSemicolon {
+			switch c {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '#':
+				nl := strings.IndexByte(s[i:], '\n')
+				if nl < 0 {
+					return false
+				}
+				i += nl
+				continue
+			default:
+				return true
+			}
+		}
+		switch c {
+		case '\'', '"':
+			raw := isRawStringPrefix(s, i)
+			i = skipPRQLString(s, i, c, raw) - 1
+		case '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				return false
+			}
+			i += end + 1
+		case '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return false
+			}
+			i += nl
+		case ';':
+			sawSemicolon = true
+		}
+	}
+	return false
 }
 
 func endsWithStatementSemicolon(s string) bool {

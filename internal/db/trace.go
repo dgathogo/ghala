@@ -145,6 +145,7 @@ func queryTraceFromContext(ctx context.Context) *queryTrace {
 func (e *Engine) beginQueryTrace(
 	ctx context.Context,
 	query string,
+	stmtKind string,
 	readOnly bool,
 	cacheHit bool,
 	inTx bool,
@@ -158,9 +159,11 @@ func (e *Engine) beginQueryTrace(
 	if !hasStartHook && !hasDoneHook && !hasSlowLog {
 		return ctx, nil
 	}
-	stmtKind := "exec"
-	if readOnly {
-		stmtKind = "query"
+	if stmtKind == "" {
+		stmtKind = "exec"
+		if readOnly {
+			stmtKind = "query"
+		}
 	}
 	var normQ string
 	if hasStartHook || hasDoneHook {

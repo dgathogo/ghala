@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/csv"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ghala.dev"
 )
 
 func TestCLI_ImportCSVOptionsAndAtomicity(t *testing.T) {
@@ -212,5 +216,66 @@ func TestCLI_ImportCSVOptionsAndAtomicity(t *testing.T) {
 		strings.NewReader(""), &out, &errBuf,
 	); code == 0 || !strings.Contains(errBuf.String(), "from_csv") {
 		t.Fatalf("expected TypeMismatch from_csv hint, code=%d err=%s", code, errBuf.String())
+	}
+}
+
+func TestCLI_ImportCSV_SingleTxRollbackReturnsZeroRows(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "rollback_cnt.ghala")
+
+	d, err := ghala.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := d.Exec(ctx, `create table nums { id = text primary_key }`); err != nil {
+		_ = d.Close()
+		t.Fatalf("create table: %v", err)
+	}
+
+	var csvBuf strings.Builder
+	csvBuf.WriteString("id\n")
+	for i := 1; i <= 115; i++ {
+		if i == 115 {
+			csvBuf.WriteString("1\n") // duplicate PK on batch 2 forces rollback after batch 1 succeeded
+		} else {
+			fmt.Fprintf(&csvBuf, "%d\n", i)
+		}
+	}
+	csvFile := filepath.Join(dir, "bad_batch2.csv")
+	if err := os.WriteFile(csvFile, []byte(csvBuf.String()), 0o600); err != nil {
+		_ = d.Close()
+		t.Fatalf("write csv: %v", err)
+	}
+	f, err := os.Open(csvFile)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("open csv: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	cr := csv.NewReader(f)
+	firstRow, err := cr.Read()
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("cr.Read header: %v", err)
+	}
+	hdrs, firstData := resolveCSVHeaders(firstRow, false)
+	quotedTable, quotedCols, err := validateAndQuoteCSVIdents("nums", hdrs)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("validateAndQuoteCSVIdents: %v", err)
+	}
+	n, err := importCSVRows(ctx, d, quotedTable, quotedCols, firstData, cr, importCSVConfig{
+		delim:       ',',
+		createTable: false,
+		commitEvery: 0,
+	})
+	_ = d.Close()
+	if err == nil {
+		t.Fatal("expected batch 2 failure")
+	}
+	if n != 0 {
+		t.Fatalf("rolled back single-tx importCSVRows reported %d rows, want 0", n)
 	}
 }

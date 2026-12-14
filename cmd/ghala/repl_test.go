@@ -205,4 +205,31 @@ func TestREPL_InteractivePromptsTimerExplainExamplesAndLockHint(t *testing.T) {
 	); code == 0 || !strings.Contains(errBuf.String(), "--read-only") {
 		t.Fatalf("expected ErrLocked --read-only hint from repl, code=%d err=%s", code, errBuf.String())
 	}
+	_ = rw.Close()
+
+	// 4. .explain rejects multi-statement injection, handles ANALYZE case-insensitively,
+	//    and honors .mode jsonl.
+	out.Reset()
+	errBuf.Reset()
+	secScript := strings.Join([]string{
+		`.explain ANALYZE from t | filter id == 1`,
+		`.explain from t; insert t [{ id = 99, name = "injected" }]`,
+		`.mode jsonl`,
+		`.explain from t`,
+		`from t | select { id };`,
+		`.quit`,
+	}, "\n") + "\n"
+	if code := run([]string{"repl", "--db", dbPath}, strings.NewReader(secScript), &out, &errBuf); code != 0 {
+		t.Fatalf("repl script 4 exited %d: err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "single statement") {
+		t.Fatalf("expected multi-statement explain rejection on stderr, got:\n%s", errBuf.String())
+	}
+	if strings.Contains(out.String(), "99") {
+		t.Fatalf("multi-statement explain executed trailing insert:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "rows_out=") || !strings.Contains(out.String(), `{"plan":`) ||
+		!strings.Contains(out.String(), `{"id":1}`) {
+		t.Fatalf("unexpected REPL .explain output:\n%s", out.String())
+	}
 }

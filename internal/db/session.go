@@ -102,7 +102,9 @@ func (s *Session) Execute(
 		ctx = context.Background()
 	}
 	qStart, qTrack := s.engine.startQueryLogTimer(ctx)
-	ctx, qt := s.engine.beginQueryTrace(ctx, query, false, false, s.wtx != nil || s.rtx != nil)
+	ctx, qt := s.engine.beginQueryTrace(
+		ctx, query, "exec", s.rtx != nil || s.engine.readOnly, false, s.wtx != nil || s.rtx != nil,
+	)
 	defer func() {
 		s.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
 		if rowsOut != nil && errOut == nil {
