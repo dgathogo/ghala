@@ -8,8 +8,13 @@ import (
 	"time"
 
 	"ghala.dev/internal/db"
+	"ghala.dev/internal/driver"
 	"ghala.dev/internal/pager"
 )
+
+func init() {
+	driver.SetErrorMapper(mapError)
+}
 
 // Canonical sentinel errors surfaced by package ghala.
 var (

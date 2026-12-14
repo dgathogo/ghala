@@ -98,12 +98,18 @@ func TestInspect_HeaderWALPageFreelist_PlaintextAndEncrypted(t *testing.T) {
 		t.Fatalf("unexpected WALInspectReport: %+v", wRep)
 	}
 
-	// 3. Page 0 rejected.
+	// 3. Page 0 & out-of-range page rejected with pager.ErrInvalidPageID (not page.ErrInvalidPageID).
 	if _, perr := InspectPage(fsys, dbPath, page.SuperblockPageID, InspectOptions{FS: fsys}); !errors.Is(
 		perr,
-		page.ErrInvalidPageID,
-	) {
-		t.Fatalf("page 0 err = %v, want ErrInvalidPageID", perr)
+		ErrInvalidPageID,
+	) || errors.Is(perr, page.ErrInvalidPageID) {
+		t.Fatalf("page 0 err = %v, want pager.ErrInvalidPageID (not page.ErrInvalidPageID)", perr)
+	}
+	if _, perr := InspectPage(fsys, dbPath, 999999, InspectOptions{FS: fsys}); !errors.Is(
+		perr,
+		ErrInvalidPageID,
+	) || errors.Is(perr, page.ErrInvalidPageID) {
+		t.Fatalf("oob page err = %v, want pager.ErrInvalidPageID (not page.ErrInvalidPageID)", perr)
 	}
 
 	// 4. WAL-only page or freed page resolved from WAL by default, and base image with BaseOnly.

@@ -101,6 +101,13 @@ func TestNormalizeError_CanonicalSentinelsAndDiagnostics(t *testing.T) {
 		{"pager tx active", pager.ErrTxActive, db.ErrTxState},
 		{"pager savepoint", pager.ErrNoSuchSavepoint, db.ErrTxState},
 		{"pager pinned", pager.ErrPinnedPages, db.ErrTxState},
+		{"vfs short read", vfs.ErrShortRead, db.ErrCorrupt},
+		{"vfs short write", vfs.ErrShortWrite, db.ErrCorrupt},
+		{"vfs no space", vfs.ErrNoSpace, db.ErrInvalidArgument},
+		{"vfs is dir", vfs.ErrIsDir, db.ErrInvalidArgument},
+		{"vfs not dir", vfs.ErrNotDir, db.ErrInvalidArgument},
+		{"stmt stale plan", stmt.ErrStalePlan, db.ErrTxState},
+		{"stmt no records", stmt.ErrNoRecords, db.ErrInvalidArgument},
 	}
 
 	for _, tc := range cases {
@@ -258,6 +265,23 @@ func TestNormalizeError_CanonicalSentinelsAndDiagnostics(t *testing.T) {
 	}
 	if nestedSem, ok := errors.AsType[*db.SemanticError](singleSem.Unwrap()); ok {
 		t.Fatalf("SemanticError double-wrapped: %v", nestedSem)
+	}
+	// All 7 newly aliased sema sentinels classify as *db.SemanticError + ErrInvalidArgument even without "sema: " text.
+	for _, sErr := range []error{
+		prql.ErrUnknownFunction,
+		prql.ErrNotTransform,
+		prql.ErrTransformAsValue,
+		prql.ErrPipelineSource,
+		prql.ErrInvalidPipeline,
+		prql.ErrInvalidRelation,
+		prql.ErrInvalidQualifier,
+	} {
+		customWrapped := fmt.Errorf("custom wrapper: %w", sErr)
+		gotS := db.NormalizeQueryError(customWrapped, "from t")
+		var gotSem *db.SemanticError
+		if !errors.As(gotS, &gotSem) || !errors.Is(gotS, db.ErrInvalidArgument) {
+			t.Fatalf("NormalizeQueryError(%v) = %T (%v), want *SemanticError + ErrInvalidArgument", sErr, gotS, gotS)
+		}
 	}
 	if got := db.NormalizeQueryError(nil, ""); got != nil {
 		t.Fatalf("NormalizeQueryError(nil) = %v", got)

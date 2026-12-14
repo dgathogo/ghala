@@ -153,10 +153,17 @@ var (
 	ErrUnimplemented         = sema.ErrUnimplemented
 	ErrEnumMemberLimit       = sema.ErrEnumMemberLimit
 	ErrEnumValueOutOfRange   = sema.ErrEnumValueOutOfRange
+	ErrUnknownFunction       = sema.ErrUnknownFunction
+	ErrNotTransform          = sema.ErrNotTransform
+	ErrTransformAsValue      = sema.ErrTransformAsValue
+	ErrPipelineSource        = sema.ErrPipelineSource
+	ErrInvalidPipeline       = sema.ErrInvalidPipeline
+	ErrInvalidRelation       = sema.ErrInvalidRelation
 	ErrUnknownField          = sema.ErrUnknownField
 	ErrFieldNotFound         = sema.ErrFieldNotFound
 	ErrColumnNotFound        = sema.ErrColumnNotFound
 	ErrAmbiguousColumn       = sema.ErrAmbiguousColumn
+	ErrInvalidQualifier      = sema.ErrInvalidQualifier
 	ErrUnsupportedColumnType = sema.ErrUnsupportedColumnType
 	ErrNotQuery              = sema.ErrNotQuery
 	ErrTypeMismatch          = sema.ErrTypeMismatch

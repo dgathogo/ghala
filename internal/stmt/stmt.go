@@ -13,6 +13,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/csvread"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
@@ -28,6 +29,7 @@ var (
 	ErrInvalidArgument     = errors.New("stmt: invalid argument")
 	ErrUnimplemented       = errors.New("stmt: unimplemented statement")
 	ErrStalePlan           = errors.New("stmt: compiled plan schema changed")
+	ErrNoRecords           = csvread.ErrNoRecords
 	ErrConstraintViolation = errors.New("stmt: constraint violation")
 	ErrNotNullViolation    = fmt.Errorf("%w: %w", ErrConstraintViolation, record.ErrNullConstraint)
 	ErrCheckViolation      = fmt.Errorf("%w: check constraint failed", ErrConstraintViolation)

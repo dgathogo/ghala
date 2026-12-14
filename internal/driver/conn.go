@@ -32,7 +32,7 @@ var (
 
 func (c *conn) checkOpen() error {
 	if c == nil || c.closed.Load() || c.eng == nil {
-		return db.ErrClosed
+		return mapDriverErr(db.ErrClosed)
 	}
 	return nil
 }
@@ -46,7 +46,7 @@ func (c *conn) Close() error {
 		c.tx = nil
 	}
 	if c.closeEng && c.eng != nil {
-		return c.eng.Close()
+		return mapDriverErr(c.eng.Close())
 	}
 	return nil
 }
@@ -54,7 +54,7 @@ func (c *conn) Close() error {
 func (c *conn) Ping(ctx context.Context) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return err
+			return mapDriverErr(err)
 		}
 	}
 	if err := c.checkOpen(); err != nil {
@@ -62,9 +62,9 @@ func (c *conn) Ping(ctx context.Context) error {
 	}
 	rtx, err := c.eng.BeginRead(ctx)
 	if err != nil {
-		return err
+		return mapDriverErr(err)
 	}
-	return rtx.Close()
+	return mapDriverErr(rtx.Close())
 }
 
 func (c *conn) ResetSession(_ context.Context) error {
@@ -88,7 +88,7 @@ func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
 	}
 	val, err := driver.DefaultParameterConverter.ConvertValue(nv.Value)
 	if err != nil {
-		return fmt.Errorf("%w: %w", db.ErrInvalidArgument, err)
+		return mapDriverErr(fmt.Errorf("%w: %w", db.ErrInvalidArgument, err))
 	}
 	nv.Value = val
 	return nil
@@ -103,17 +103,19 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 	if c.tx != nil {
-		return nil, db.ErrTxState
+		return nil, mapDriverErr(db.ErrTxState)
 	}
 	switch sql.IsolationLevel(opts.Isolation) {
 	case sql.LevelDefault, sql.LevelSnapshot, sql.LevelSerializable:
 	default:
-		return nil, fmt.Errorf("%w: unsupported isolation level %v", db.ErrInvalidArgument, opts.Isolation)
+		return nil, mapDriverErr(
+			fmt.Errorf("%w: unsupported isolation level %v", db.ErrInvalidArgument, opts.Isolation),
+		)
 	}
 	if opts.ReadOnly {
 		rtx, err := c.eng.BeginRead(ctx)
 		if err != nil {
-			return nil, err
+			return nil, mapDriverErr(err)
 		}
 		t := &tx{conn: c, rtx: rtx, readOnly: true}
 		c.tx = t
@@ -121,7 +123,7 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 	}
 	wtx, err := c.eng.BeginWrite(ctx)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	t := &tx{conn: c, wtx: wtx}
 	c.tx = t
@@ -135,7 +137,7 @@ func (c *conn) Prepare(query string) (driver.Stmt, error) {
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, mapDriverErr(err)
 		}
 	}
 	if err := c.checkOpen(); err != nil {
@@ -143,7 +145,7 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 	}
 	ps, err := c.eng.Prepare(ctx, query)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return &stmt{conn: c, ps: ps}, nil
 }
@@ -154,7 +156,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	var res db.ExecResult
 	if c.tx != nil {
@@ -167,7 +169,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		res, err = c.eng.Exec(ctx, query, goArgs...)
 	}
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return result{lastInsertID: res.LastInsertID, rowsAffected: res.RowsAffected}, nil
 }
@@ -178,7 +180,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	var r *db.Rows
 	if c.tx != nil {
@@ -191,7 +193,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		r, err = c.eng.Query(ctx, query, goArgs...)
 	}
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return &rows{rows: r}, nil
 }
@@ -247,14 +249,14 @@ type tx struct {
 
 func (t *tx) Commit() error {
 	if !t.done.CompareAndSwap(false, true) {
-		return db.ErrTxState
+		return mapDriverErr(db.ErrTxState)
 	}
 	if t.conn != nil && t.conn.tx == t {
 		t.conn.tx = nil
 	}
 	if t.readOnly {
 		if err := t.rtx.Close(); err != nil {
-			return err
+			return mapDriverErr(err)
 		}
 		t.committed.Store(true)
 		return nil
@@ -263,7 +265,7 @@ func (t *tx) Commit() error {
 		// Release writer serialization if Commit left the WriteTx active (e.g. ErrPinnedPages).
 		_ = t.wtx.Rollback()
 		t.rolledBack.Store(true)
-		return err
+		return mapDriverErr(err)
 	}
 	t.committed.Store(true)
 	return nil
@@ -271,7 +273,7 @@ func (t *tx) Commit() error {
 
 func (t *tx) Rollback() error {
 	if t.committed.Load() {
-		return db.ErrTxState
+		return mapDriverErr(db.ErrTxState)
 	}
 	if t.rolledBack.Load() {
 		return nil
@@ -282,9 +284,9 @@ func (t *tx) Rollback() error {
 		t.conn.tx = nil
 	}
 	if t.readOnly {
-		return t.rtx.Close()
+		return mapDriverErr(t.rtx.Close())
 	}
-	return t.wtx.Rollback()
+	return mapDriverErr(t.wtx.Rollback())
 }
 
 type stmt struct {
@@ -303,7 +305,7 @@ var (
 func (s *stmt) Close() error {
 	s.closed.Store(true)
 	if s.ps != nil {
-		return s.ps.Close()
+		return mapDriverErr(s.ps.Close())
 	}
 	return nil
 }
@@ -322,17 +324,17 @@ func (s *stmt) Exec(args []driver.Value) (driver.Result, error) {
 
 func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	if s.closed.Load() {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	if err := s.conn.checkOpen(); err != nil {
 		return nil, err
 	}
 	if s.ps == nil {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	var res db.ExecResult
 	if s.conn.tx != nil {
@@ -345,7 +347,7 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 		res, err = s.ps.Exec(ctx, goArgs...)
 	}
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return result{lastInsertID: res.LastInsertID, rowsAffected: res.RowsAffected}, nil
 }
@@ -356,17 +358,17 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 
 func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	if s.closed.Load() {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	if err := s.conn.checkOpen(); err != nil {
 		return nil, err
 	}
 	if s.ps == nil {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	var r *db.Rows
 	if s.conn.tx != nil {
@@ -379,7 +381,7 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 		r, err = s.ps.Query(ctx, goArgs...)
 	}
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return &rows{rows: r}, nil
 }
@@ -430,7 +432,7 @@ func (r *rows) Close() error {
 	if r.rows == nil {
 		return nil
 	}
-	return r.rows.Close()
+	return mapDriverErr(r.rows.Close())
 }
 
 func (r *rows) Next(dest []driver.Value) error {
@@ -439,11 +441,11 @@ func (r *rows) Next(dest []driver.Value) error {
 	}
 	if !r.rows.Next() {
 		if err := r.rows.Err(); err != nil {
-			return err
+			return mapDriverErr(err)
 		}
 		return io.EOF
 	}
-	return r.rows.ScanDriverRow(dest)
+	return mapDriverErr(r.rows.ScanDriverRow(dest))
 }
 
 func (r *rows) ColumnTypeDatabaseTypeName(index int) string {

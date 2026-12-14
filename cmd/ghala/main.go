@@ -1464,11 +1464,7 @@ func flushCSVBatch(
 	qb.WriteByte(']')
 	res, err := tx.Exec(ctx, qb.String(), args...)
 	if err != nil {
-		msg := err.Error()
-		if errors.Is(err, ghala.ErrInvalidArgument) &&
-			(strings.Contains(msg, "type mismatch") ||
-				strings.Contains(msg, "cannot be coerced") ||
-				strings.Contains(msg, "value type does not match schema")) {
+		if errors.Is(err, ghala.ErrInvalidArgument) {
 			return 0, fmt.Errorf(
 				"%w (CSV values are imported as text; use 'create table ... from_csv' for typed columns)",
 				err,

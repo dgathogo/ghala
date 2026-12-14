@@ -625,11 +625,11 @@ func InspectPage(fsys vfs.FS, dbPath string, pageID page.ID, opts InspectOptions
 	if pageID == page.SuperblockPageID {
 		return PageInspectReport{}, fmt.Errorf(
 			"%w: page 0 is the superblock; use inspect header",
-			page.ErrInvalidPageID,
+			ErrInvalidPageID,
 		)
 	}
 	if pageID > page.MaxPageID {
-		return PageInspectReport{}, page.ErrInvalidPageID
+		return PageInspectReport{}, ErrInvalidPageID
 	}
 
 	sess, err := openInspectBase(fsys, dbPath, opts)
@@ -686,7 +686,7 @@ func InspectPage(fsys vfs.FS, dbPath string, pageID page.ID, opts InspectOptions
 	if uint64(pageID) >= maxPages {
 		return PageInspectReport{}, fmt.Errorf(
 			"%w: page %d out of range [1, %d)",
-			page.ErrInvalidPageID,
+			ErrInvalidPageID,
 			pageID,
 			maxPages,
 		)

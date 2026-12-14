@@ -386,9 +386,14 @@ func writeMappedDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &synErr), errors.As(err, &semErr), errors.Is(err, ghala.ErrInvalidArgument):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ghala.ErrUnimplemented):
+		writeJSONError(w, http.StatusNotImplemented, err.Error())
 	case errors.Is(err, ghala.ErrReadOnly):
 		writeJSONError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, ghala.ErrClosed):
+	case errors.Is(err, ghala.ErrClosed),
+		errors.Is(err, ghala.ErrMemoryLimitExceeded),
+		errors.Is(err, ghala.ErrBufferPoolExhausted),
+		errors.Is(err, ghala.ErrLocked):
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeJSONError(w, http.StatusRequestTimeout, err.Error())

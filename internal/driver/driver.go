@@ -5,11 +5,39 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 
 	"ghala.dev/internal/db"
 )
+
+var errorMapper atomic.Pointer[func(error) error]
+
+// SetErrorMapper registers an optional mapper invoked on non-sentinel driver
+// errors before they escape to database/sql callers.
+func SetErrorMapper(fn func(error) error) {
+	if fn == nil {
+		errorMapper.Store(nil)
+		return
+	}
+	errorMapper.Store(&fn)
+}
+
+func mapDriverErr(err error) error {
+	if err == nil ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, driver.ErrSkip) ||
+		errors.Is(err, driver.ErrRemoveArgument) {
+		return err
+	}
+	if fn := errorMapper.Load(); fn != nil && *fn != nil {
+		return (*fn)(err)
+	}
+	return err
+}
 
 func init() {
 	sql.Register("ghala", &Driver{})
@@ -28,11 +56,11 @@ func (d *Driver) Open(name string) (driver.Conn, error) {
 	cleanPath, opts, err := ParseDSN(name)
 	defer clear(opts.EncryptionKey)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	eng, err := db.Open(context.Background(), cleanPath, opts)
 	if err != nil {
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return &conn{eng: eng, closeEng: true}, nil
 }
@@ -47,7 +75,7 @@ func Connector(pathOrDSN string) (driver.Connector, error) {
 	cleanPath, opts, err := ParseDSN(pathOrDSN)
 	if err != nil {
 		clear(opts.EncryptionKey)
-		return nil, err
+		return nil, mapDriverErr(err)
 	}
 	return &dsnConnector{
 		path:  cleanPath,
@@ -76,20 +104,20 @@ type dsnConnector struct {
 
 func (c *dsnConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if c.closed.Load() {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed.Load() {
-		return nil, db.ErrClosed
+		return nil, mapDriverErr(db.ErrClosed)
 	}
 	if c.eng == nil {
 		if c.path == "" {
-			return nil, db.ErrClosed
+			return nil, mapDriverErr(db.ErrClosed)
 		}
 		eng, err := db.Open(ctx, c.path, c.opts)
 		if err != nil {
-			return nil, err
+			return nil, mapDriverErr(err)
 		}
 		clear(c.opts.EncryptionKey)
 		c.opts.EncryptionKey = nil
@@ -115,7 +143,7 @@ func (c *dsnConnector) Close() error {
 	c.mu.Unlock()
 
 	if owned && eng != nil {
-		return eng.Close()
+		return mapDriverErr(eng.Close())
 	}
 	return nil
 }

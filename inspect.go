@@ -2,8 +2,6 @@ package ghala
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 
 	"ghala.dev/internal/db"
 	"ghala.dev/internal/page"
@@ -212,9 +210,6 @@ func buildInspectOptions(opts []InspectOption) pager.InspectOptions {
 func mapInspectError(err error) error {
 	if err == nil {
 		return nil
-	}
-	if errors.Is(err, page.ErrInvalidPageID) {
-		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 	}
 	norm := db.NormalizeError(err)
 	return mapError(norm)

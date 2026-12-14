@@ -2274,3 +2274,89 @@ func TestMaterializedRowsScanAndDefinedTypes(t *testing.T) {
 		t.Fatalf("materialized ScanStruct allocs = %.1f, want 0", allocs)
 	}
 }
+
+func TestSQLDB_PublicSyntaxAndSemanticErrors(t *testing.T) {
+	ctx := t.Context()
+
+	checkSQL := func(t *testing.T, sqlDB *sql.DB) {
+		t.Helper()
+		var synErr *ghala.SyntaxError
+		rowsSyn, err := sqlDB.QueryContext(ctx, `from ( broken`)
+		if rowsSyn != nil {
+			_ = rowsSyn.Err()
+			_ = rowsSyn.Close()
+		}
+		if !errors.As(err, &synErr) {
+			t.Fatalf("QueryContext syntax err = %T (%v), want *ghala.SyntaxError", err, err)
+		}
+
+		var semErr *ghala.SemanticError
+		rowsSem, err := sqlDB.QueryContext(ctx, `from nonexistent_table | select { id }`)
+		if rowsSem != nil {
+			_ = rowsSem.Err()
+			_ = rowsSem.Close()
+		}
+		if !errors.As(err, &semErr) || !errors.Is(err, ghala.ErrNotFound) {
+			t.Fatalf("QueryContext semantic err = %T (%v), want *ghala.SemanticError + ErrNotFound", err, err)
+		}
+
+		stmt, err := sqlDB.PrepareContext(ctx, `from items | filter id == $1 | select { name }`)
+		if err != nil {
+			t.Fatalf("PrepareContext valid: %v", err)
+		}
+		defer func() { _ = stmt.Close() }()
+
+		var name string
+		if err := stmt.QueryRowContext(ctx, 999999).Scan(&name); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("QueryRowContext missing = %v, want sql.ErrNoRows", err)
+		}
+
+		if _, err := sqlDB.ExecContext(ctx, `from ( broken`); !errors.As(err, &synErr) {
+			t.Fatalf("ExecContext syntax err = %T (%v), want *ghala.SyntaxError", err, err)
+		}
+		if _, err := sqlDB.PrepareContext(ctx, `from items | select { missing_col }`); !errors.As(err, &semErr) {
+			t.Fatalf("PrepareContext semantic err = %T (%v), want *ghala.SemanticError", err, err)
+		}
+	}
+
+	const createItems = `create table items { id = int primary_key, name = text not_null }`
+
+	t.Run("OpenSQL", func(t *testing.T) {
+		sqlDB, err := ghala.OpenSQL(":memory:")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		defer func() { _ = sqlDB.Close() }()
+		if _, err := sqlDB.ExecContext(ctx, createItems); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		checkSQL(t, sqlDB)
+	})
+
+	t.Run("DB_SQLDB", func(t *testing.T) {
+		d, err := ghala.Open(":memory:")
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = d.Close() }()
+		if _, err := d.Exec(ctx, createItems); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		sqlDB := d.SQLDB()
+		defer func() { _ = sqlDB.Close() }()
+		checkSQL(t, sqlDB)
+	})
+
+	t.Run("sql_Open_registered", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "registered.ghala")
+		sqlDB, err := sql.Open("ghala", dbPath)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		defer func() { _ = sqlDB.Close() }()
+		if _, err := sqlDB.ExecContext(ctx, createItems); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		checkSQL(t, sqlDB)
+	})
+}
