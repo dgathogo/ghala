@@ -79,6 +79,7 @@ type Options struct {
 	NoBusyTimeout         bool
 	PlanCacheSize         int
 	CommitHook            func(CommitInfo)
+	TraceHooks            *TraceHooks
 	Logger                *slog.Logger
 	Now                   func() time.Time
 	FTSHooks              stmt.FTSHooks
@@ -97,25 +98,27 @@ type activeBatch struct {
 // Engine coordinates storage, catalog snapshots, plan caching, query/statement
 // execution, transactions, sessions, and telemetry for a single database.
 type Engine struct {
-	pager             *pager.Pager
-	catMgr            *catalog.Manager
-	telemetry         *telemetry.Collector
-	planCache         *planCache
-	checkCache        stmt.CheckCache
-	ftsCache          *ftsindex.SegmentCache
-	extFS             vfs.FS
-	readOnly          bool
-	workMemBytes      int64
-	unlimitedWorkMem  bool
-	maxValueBytes     uint32
-	busyTimeout       time.Duration
-	noBusyTimeout     bool
-	planCacheSize     int
-	commitHook        func(CommitInfo)
-	logger            *slog.Logger
-	nowFn             func() time.Time
-	ftsHooks          stmt.FTSHooks
-	textIndexVerifier IndexVerifierFunc
+	pager                   *pager.Pager
+	catMgr                  *catalog.Manager
+	telemetry               *telemetry.Collector
+	planCache               *planCache
+	checkCache              stmt.CheckCache
+	ftsCache                *ftsindex.SegmentCache
+	extFS                   vfs.FS
+	readOnly                bool
+	workMemBytes            int64
+	unlimitedWorkMem        bool
+	maxValueBytes           uint32
+	busyTimeout             time.Duration
+	noBusyTimeout           bool
+	planCacheSize           int
+	commitHook              func(CommitInfo)
+	traceHooks              *TraceHooks
+	lastCommitSchemaChanged atomic.Bool
+	logger                  *slog.Logger
+	nowFn                   func() time.Time
+	ftsHooks                stmt.FTSHooks
+	textIndexVerifier       IndexVerifierFunc
 
 	closed  atomic.Bool
 	closeMu sync.Mutex
@@ -218,6 +221,9 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.TraceHooks.isZero() {
+		opts.TraceHooks = nil
+	}
 	return opts, nil
 }
 
@@ -236,6 +242,7 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, lc := beginLifecycleTrace(ctx, normOpts.TraceHooks, normOpts.Now, "open", "")
 
 	extFS := normOpts.FS
 	if extFS == nil {
@@ -254,7 +261,28 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 		dbFS = extFS
 	}
 
-	p, err := pager.Open(ctx, dbPath, pager.Options{
+	var p *pager.Pager
+	var eng *Engine
+	var commitTraceFn func(pager.CommitTraceInfo)
+	if normOpts.TraceHooks != nil && normOpts.TraceHooks.OnCommit != nil {
+		commitTraceFn = func(info pager.CommitTraceInfo) {
+			if eng == nil || eng.traceHooks == nil || eng.traceHooks.OnCommit == nil {
+				return
+			}
+			schemaChanged := eng.lastCommitSchemaChanged.Swap(false)
+			eng.traceHooks.OnCommit(context.Background(), PhysicalCommitInfo{
+				GroupCommitSize:    info.GroupCommitSize,
+				DirtyPages:         info.DirtyPages,
+				DirtySpills:        info.DirtySpills,
+				CommitSyncDuration: info.CommitSyncDuration,
+				Duration:           info.Duration,
+				SchemaChanged:      schemaChanged,
+				Committed:          info.Committed,
+				Err:                NormalizeError(info.Err),
+			})
+		}
+	}
+	p, err = pager.Open(ctx, dbPath, pager.Options{
 		FS:                    dbFS,
 		ReadOnly:              normOpts.ReadOnly,
 		NoCreate:              normOpts.NoCreate,
@@ -266,12 +294,21 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 		DisableAutoCheckpoint: normOpts.DisableAutoCheckpoint,
 		MaxWALSizeBytes:       normOpts.MaxWALSizeBytes,
 		Logger:                normOpts.Logger,
+		CommitTrace:           commitTraceFn,
 		Now:                   normOpts.Now,
 	})
 	if err != nil {
-		return nil, NormalizeError(err)
+		normErr := NormalizeError(err)
+		lc.done(LifecycleDoneInfo{Err: normErr})
+		return nil, normErr
 	}
-	return initEngineFromPager(ctx, p, extFS, normOpts)
+	eng, err = initEngineFromPager(ctx, p, extFS, normOpts)
+	if err != nil {
+		lc.done(LifecycleDoneInfo{Err: err})
+		return nil, err
+	}
+	lc.done(LifecycleDoneInfo{WALFramesReplayed: p.Stats().WALFramesReplayed})
+	return eng, nil
 }
 
 // OpenReaderAt opens a read-only database backed by r with byte length size.
@@ -288,6 +325,7 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	if err != nil {
 		return nil, err
 	}
+	ctx, lc := beginLifecycleTrace(ctx, normOpts.TraceHooks, normOpts.Now, "open", "reader_at")
 
 	extFS := normOpts.FS
 	if extFS == nil {
@@ -295,9 +333,17 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	}
 	p, err := pager.OpenReaderAt(r, size, normOpts.EncryptionKey, normOpts.CacheSizeBytes)
 	if err != nil {
-		return nil, NormalizeError(err)
+		normErr := NormalizeError(err)
+		lc.done(LifecycleDoneInfo{Err: normErr})
+		return nil, normErr
 	}
-	return initEngineFromPager(ctx, p, extFS, normOpts)
+	eng, err := initEngineFromPager(ctx, p, extFS, normOpts)
+	if err != nil {
+		lc.done(LifecycleDoneInfo{Err: err})
+		return nil, err
+	}
+	lc.done(LifecycleDoneInfo{})
+	return eng, nil
 }
 
 func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts Options) (*Engine, error) {
@@ -331,6 +377,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		noBusyTimeout:     opts.NoBusyTimeout,
 		planCacheSize:     opts.PlanCacheSize,
 		commitHook:        opts.CommitHook,
+		traceHooks:        opts.TraceHooks,
 		logger:            opts.Logger,
 		nowFn:             opts.Now,
 		ftsHooks:          opts.FTSHooks,
@@ -647,13 +694,35 @@ func (e *Engine) Checkpoint(ctx context.Context, mode pager.CheckpointMode) (pag
 	if err := e.checkOpen(); err != nil {
 		return pager.CheckpointResult{}, err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if e.readOnly {
 		return pager.CheckpointResult{}, ErrReadOnly
 	}
+	modeStr := "passive"
+	if mode == pager.CheckpointRestart {
+		modeStr = "restart"
+	}
+	ctx, lc := beginLifecycleTrace(ctx, e.traceHooks, e.now, "checkpoint", modeStr)
 	res, err := e.pager.Checkpoint(ctx, mode)
 	if err != nil {
-		return res, NormalizeError(err)
+		normErr := NormalizeError(err)
+		lc.done(LifecycleDoneInfo{
+			BlockedByReaderLSN: res.BlockedByReaderLSN,
+			PagesCopied:        res.PagesCheckpointed,
+			WALResetBytes:      res.WALResetBytes,
+			SyncDuration:       res.SyncDuration,
+			Err:                normErr,
+		})
+		return res, normErr
 	}
+	lc.done(LifecycleDoneInfo{
+		BlockedByReaderLSN: res.BlockedByReaderLSN,
+		PagesCopied:        res.PagesCheckpointed,
+		WALResetBytes:      res.WALResetBytes,
+		SyncDuration:       res.SyncDuration,
+	})
 	return res, nil
 }
 
@@ -662,9 +731,16 @@ func (e *Engine) Backup(ctx context.Context, dstPath string) error {
 	if err := e.checkOpen(); err != nil {
 		return err
 	}
-	if err := e.pager.BackupTo(ctx, e.extFS, dstPath); err != nil {
-		return NormalizeError(err)
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	ctx, lc := beginLifecycleTrace(ctx, e.traceHooks, e.now, "backup", "")
+	if err := e.pager.BackupTo(ctx, e.extFS, dstPath); err != nil {
+		normErr := NormalizeError(err)
+		lc.done(LifecycleDoneInfo{Err: normErr})
+		return normErr
+	}
+	lc.done(LifecycleDoneInfo{})
 	return nil
 }
 
@@ -710,6 +786,7 @@ func (e *Engine) newExecContext(
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
 		FTSCache:      ftsCache,
+		CollectStats:  e.traceHooks != nil && e.traceHooks.OnQueryDone != nil,
 	}
 }
 

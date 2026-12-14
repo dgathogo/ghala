@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ghala.dev/internal/exec"
@@ -44,8 +45,27 @@ type Rows struct {
 
 	hasRow bool
 	err    error
-	closed bool
+	closed atomic.Bool
 	eof    bool
+	trace  *rowsTraceState
+}
+
+type rowsTraceState struct {
+	hooks        *TraceHooks
+	execSink     *queryTrace
+	nowFn        func() time.Time
+	ctx          context.Context
+	query        string
+	openStart    time.Time
+	openDur      time.Duration
+	activeDur    time.Duration
+	hasActiveDur bool
+	rowsCount    int64
+	pagesRead    int64
+	peakMem      int64
+	mem          *exec.MemoryAccount
+	cacheHit     bool
+	doneOnce     atomic.Bool
 }
 
 func newStreamingRows(
@@ -114,15 +134,24 @@ func newEmptyRows() *Rows {
 }
 
 func materializeAndCloseOperator(ctx context.Context, op exec.Operator) ([][]record.Value, error) {
+	rows, _, err := materializeAndCloseOperatorWithStats(ctx, op, false)
+	return rows, err
+}
+
+func materializeAndCloseOperatorWithStats(
+	ctx context.Context,
+	op exec.Operator,
+	collectStats bool,
+) ([][]record.Value, int64, error) {
 	if op == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	defer func() { _ = op.Close() }()
 	if err := op.Open(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	numCols := len(op.Schema())
 	tmp := make([]record.Value, numCols)
@@ -130,7 +159,7 @@ func materializeAndCloseOperator(ctx context.Context, op exec.Operator) ([][]rec
 	for {
 		ch, err := op.Next(ctx)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if ch == nil {
 			break
@@ -138,7 +167,7 @@ func materializeAndCloseOperator(ctx context.Context, op exec.Operator) ([][]rec
 		n := ch.LogicalLen()
 		for i := range n {
 			if err := ch.GetRow(i, tmp); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			rowCopy := make([]record.Value, numCols)
 			for c := range numCols {
@@ -147,10 +176,14 @@ func materializeAndCloseOperator(ctx context.Context, op exec.Operator) ([][]rec
 			rows = append(rows, rowCopy)
 		}
 	}
-	if err := op.Close(); err != nil {
-		return nil, err
+	var pagesRead int64
+	if collectStats {
+		pagesRead = sumOperatorPagesRead(op)
 	}
-	return rows, nil
+	if err := op.Close(); err != nil {
+		return nil, pagesRead, err
+	}
+	return rows, pagesRead, nil
 }
 
 // Columns returns a copy of the result column names.
@@ -398,7 +431,7 @@ func formatTimeNanos(nanos int64) string {
 
 // Next advances to the next row, returning false on EOF or error.
 func (r *Rows) Next() bool {
-	if r == nil || r.closed || r.eof || r.err != nil {
+	if r == nil || r.closed.Load() || r.eof || r.err != nil {
 		return false
 	}
 	if r.isMat {
@@ -412,6 +445,9 @@ func (r *Rows) Next() bool {
 		copy(r.rowBuf, r.matRows[r.matIdx])
 		r.rowBufValid = true
 		r.hasRow = true
+		if r.trace != nil {
+			r.trace.rowsCount++
+		}
 		return true
 	}
 
@@ -426,11 +462,25 @@ func (r *Rows) Next() bool {
 		}
 		r.rowBufValid = false
 		r.hasRow = true
+		if r.trace != nil {
+			r.trace.rowsCount++
+		}
 		return true
 	}
 
 	for {
-		ch, err := r.op.Next(r.ctx)
+		var (
+			ch  *exec.Chunk
+			err error
+		)
+		if tr := r.trace; tr != nil {
+			t0 := tr.nowFn()
+			ch, err = r.op.Next(r.ctx)
+			tr.activeDur += tr.nowFn().Sub(t0)
+			tr.hasActiveDur = true
+		} else {
+			ch, err = r.op.Next(r.ctx)
+		}
 		if err != nil {
 			r.err = NormalizeError(err)
 			r.hasRow = false
@@ -470,6 +520,9 @@ func (r *Rows) Next() bool {
 		}
 		r.rowBufValid = false
 		r.hasRow = true
+		if r.trace != nil {
+			r.trace.rowsCount++
+		}
 		return true
 	}
 }
@@ -699,23 +752,56 @@ func (r *Rows) Err() error {
 
 // Close releases operator resources and any ephemeral transaction.
 func (r *Rows) Close() error {
-	if r == nil || r.closed {
+	if r == nil || !r.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	r.closed = true
 	r.hasRow = false
 	r.rowBufValid = false
 	r.curChunk = nil
 	r.matRows = nil
 
 	var opErr, closeErr error
+	tr := r.trace
 	if r.op != nil {
-		opErr = r.op.Close()
+		if tr != nil {
+			tr.pagesRead += sumOperatorPagesRead(r.op)
+			t0 := tr.nowFn()
+			opErr = r.op.Close()
+			tr.activeDur += tr.nowFn().Sub(t0)
+			tr.hasActiveDur = true
+		} else {
+			opErr = r.op.Close()
+		}
 		r.op = nil
+	}
+	if tr != nil && tr.mem != nil {
+		tr.peakMem = max(tr.peakMem, tr.mem.Peak())
 	}
 	if r.onClose != nil {
 		closeErr = r.onClose()
 		r.onClose = nil
 	}
-	return NormalizeError(errors.Join(opErr, closeErr))
+	normErr := NormalizeError(errors.Join(opErr, closeErr))
+	if tr != nil && tr.doneOnce.CompareAndSwap(false, true) {
+		if tr.hooks != nil && tr.hooks.OnQueryDone != nil {
+			doneErr := r.err
+			if doneErr == nil {
+				doneErr = normErr
+			}
+			tr.hooks.OnQueryDone(tr.ctx, QueryDoneInfo{
+				Query:                 tr.query,
+				OpenDuration:          tr.openDur,
+				ExecActiveDuration:    tr.activeDur,
+				TotalLifetimeDuration: tr.nowFn().Sub(tr.openStart),
+				Rows:                  tr.rowsCount,
+				PagesRead:             tr.pagesRead,
+				PeakWorkMemBytes:      tr.peakMem,
+				PlanCacheHit:          tr.cacheHit,
+				Err:                   doneErr,
+			})
+		} else if tr.execSink != nil {
+			tr.execSink.absorbRowsTrace(tr)
+		}
+	}
+	return normErr
 }

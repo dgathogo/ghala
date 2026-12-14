@@ -257,6 +257,9 @@ func (p *Pager) acquireUpdateWriteTx(req *updateReq) (*WriteTx, error) {
 		}
 		tx := p.startWriteTxLocked(true)
 		p.stateMu.Unlock()
+		if p.commitTrace != nil {
+			tx.startTime = p.nowFn()
+		}
 		return tx, nil
 	}
 }
@@ -398,6 +401,7 @@ func (p *Pager) runUpdateLeader(req *updateReq) error {
 	}
 
 	if survivingCount == 0 {
+		tx.groupCommitSize = len(batch)
 		rbErr := tx.rollbackInternal()
 		p.handoffUpdateLeader()
 		if hasLeaderErr {
@@ -406,6 +410,7 @@ func (p *Pager) runUpdateLeader(req *updateReq) error {
 		return rbErr
 	}
 
+	tx.groupCommitSize = survivingCount
 	commitErr := tx.commitInternal(context.Background())
 	for k, r := range batch {
 		if k > 0 && survived[k] {

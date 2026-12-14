@@ -42,12 +42,27 @@ func (m CheckpointMode) Valid() bool {
 
 // CheckpointResult reports the outcome of a Pager.Checkpoint execution.
 type CheckpointResult struct {
-	Mode              CheckpointMode
-	SafeCommitLSN     uint64
-	PagesCheckpointed uint32
-	WALReset          bool
-	WALGeneration     uint64
-	WALSizeBytes      int64
+	Mode               CheckpointMode
+	SafeCommitLSN      uint64
+	PagesCheckpointed  uint32
+	WALReset           bool
+	WALGeneration      uint64
+	WALSizeBytes       int64
+	BlockedByReaderLSN uint64
+	WALResetBytes      int64
+	SyncDuration       time.Duration
+}
+
+// CommitTraceInfo reports physical WriteTx commit or rollback metrics to Options.CommitTrace.
+// Hook implementations must not block or re-enter the Pager.
+type CommitTraceInfo struct {
+	GroupCommitSize    int
+	DirtyPages         int
+	DirtySpills        uint64
+	CommitSyncDuration time.Duration
+	Duration           time.Duration
+	Committed          bool
+	Err                error
 }
 
 // Buffer pool and WAL geometry constants.
@@ -72,6 +87,7 @@ type Options struct {
 	DisableAutoCheckpoint bool
 	MaxWALSizeBytes       int64
 	Logger                *slog.Logger
+	CommitTrace           func(CommitTraceInfo)
 	Now                   func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
 }
 

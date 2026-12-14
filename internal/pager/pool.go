@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"runtime/trace"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -478,7 +479,15 @@ func (p *bufferPool) spillSlotLocked(ctx context.Context, txID uint64, idx int32
 	targetID := s.pageID
 	p.mu.Unlock()
 
-	slotLSN, err := p.spill(ctx, txID, targetID, &s.data)
+	var slotLSN uint64
+	var err error
+	if trace.IsEnabled() {
+		reg := trace.StartRegion(traceCtx(ctx), "ghala.pool_spill")
+		slotLSN, err = p.spill(ctx, txID, targetID, &s.data)
+		reg.End()
+	} else {
+		slotLSN, err = p.spill(ctx, txID, targetID, &s.data)
+	}
 
 	p.mu.Lock()
 	s.flushing = false

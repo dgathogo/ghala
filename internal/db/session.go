@@ -102,7 +102,15 @@ func (s *Session) Execute(
 		ctx = context.Background()
 	}
 	qStart, qTrack := s.engine.startQueryLogTimer(ctx)
-	defer func() { s.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := s.engine.beginQueryTrace(ctx, query, false, false, s.wtx != nil || s.rtx != nil)
+	defer func() {
+		s.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		if rowsOut != nil && errOut == nil {
+			qt.finishQuery(rowsOut, nil)
+		} else {
+			qt.finishExec(nil, errOut)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, ExecResult{}, err
 	}
@@ -118,6 +126,7 @@ func (s *Session) Execute(
 
 	if s.wtx == nil && s.rtx == nil && !s.hasLets {
 		if rows, res, hit, cerr := s.engine.tryExecuteCached(ctx, query, pa, true); hit || cerr != nil {
+			qt.setCacheHit(hit)
 			if cerr == nil && rows != nil {
 				s.activeRows = rows
 			}

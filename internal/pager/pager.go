@@ -86,6 +86,7 @@ type Pager struct {
 	checkpointsCompleted atomic.Uint64
 
 	logger               *slog.Logger
+	commitTrace          func(CommitTraceInfo)
 	nonceWarn80          atomic.Bool
 	nonceWarn95          atomic.Bool
 	lastBlockedReaderLSN atomic.Uint64
@@ -134,6 +135,13 @@ func checkContext(ctx context.Context) error {
 		return nil
 	}
 	return ctx.Err()
+}
+
+func traceCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 // Open opens or creates a Format v1 database at dbPath according to opts.
@@ -524,6 +532,7 @@ func newPagerInstance(
 		walGen:              sb.Meta.WALGeneration,
 		nowFn:               nowFn,
 		logger:              opts.Logger,
+		commitTrace:         opts.CommitTrace,
 		autoCkptPages:       autoCkptPages,
 		disableAutoCkpt:     readOnly || opts.DisableAutoCheckpoint,
 		maxWALSizeBytes:     opts.MaxWALSizeBytes,
@@ -881,6 +890,9 @@ func (p *Pager) beginWriteInternal(ctx context.Context, noWait bool) (*WriteTx, 
 
 		tx := p.startWriteTxLocked(false)
 		p.stateMu.Unlock()
+		if p.commitTrace != nil {
+			tx.startTime = p.nowFn()
+		}
 		return tx, nil
 	}
 }

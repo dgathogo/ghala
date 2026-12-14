@@ -12,6 +12,7 @@ import (
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
+	"ghala.dev/internal/vfs/simvfs"
 )
 
 type pagerCapturedLog struct {
@@ -289,5 +290,55 @@ func TestPagerLogger_RecoveryBackpressureStallAndNonceLatches(t *testing.T) {
 	}
 	if n := handler.countMsg(slog.LevelWarn, "wal size limit"); n == 0 {
 		t.Errorf("expected MaxWALSize Warn log; records=%+v", handler.snapshot())
+	}
+}
+
+func TestCommitTrace_SavepointRollbackErrorReportsDirtyPages(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+	var got []CommitTraceInfo
+	p, err := Open(ctx, "sperr.db", Options{
+		FS:                    fs,
+		CacheSizeBytes:        int64(MinCacheFrames) * int64(page.PageSize),
+		DisableAutoCheckpoint: true,
+		CommitTrace: func(info CommitTraceInfo) {
+			got = append(got, info)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	wtx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	// Allocate one unspilled dirty page BEFORE savepoint so firstDirtyGen holds it while txSlots is empty.
+	wpPre, aerr := wtx.AllocPage(ctx, page.KindTableLeaf)
+	if aerr != nil {
+		_ = wtx.Rollback()
+		t.Fatalf("AllocPage pre-sp: %v", aerr)
+	}
+	wpPre.Release()
+	if err := wtx.Savepoint(ctx, "sp1"); err != nil {
+		_ = wtx.Rollback()
+		t.Fatalf("Savepoint: %v", err)
+	}
+	// Spill > 256 KiB after savepoint so walWriteBuf flushes to walFile and triggers Truncate on RollbackTo.
+	for range MinCacheFrames * 4 {
+		wp, aerr := wtx.AllocPage(ctx, page.KindTableLeaf)
+		if aerr != nil {
+			_ = wtx.Rollback()
+			t.Fatalf("AllocPage: %v", aerr)
+		}
+		wp.Release()
+	}
+	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
+	if err := wtx.RollbackTo(ctx, "sp1"); err == nil {
+		t.Fatal("expected RollbackTo truncate fault")
+	}
+	if len(got) != 1 || got[0].Committed || got[0].DirtyPages == 0 || got[0].Err == nil {
+		t.Fatalf("expected CommitTrace rollback error with DirtyPages > 0; got=%+v", got)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"runtime/trace"
 	"slices"
 	"time"
 
@@ -165,6 +166,11 @@ type WriteTx struct {
 	freelistOps       []freelistUndoOp
 	pins              pinTable
 	frameScratch      [WALFrameHeaderSize + page.PageSize]byte
+	dirtySpills       uint64
+	groupCommitSize   int
+	startTime         time.Time
+	commitSyncDur     time.Duration
+	traceEmitted      bool
 }
 
 var _ PageReadWriter = (*WriteTx)(nil)
@@ -309,6 +315,7 @@ func (tx *WriteTx) spillPage(ctx context.Context, id page.ID, buf *page.Buffer) 
 	if err := checkContext(ctx); err != nil {
 		return 0, err
 	}
+	tx.dirtySpills++
 
 	var guardLSN uint64
 	if n := len(tx.savepoints); n > 0 {
@@ -815,11 +822,12 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 				for _, b := range restored {
 					tx.freeUndoBuf(b)
 				}
+				dirtyPages := tx.dirtyPageCount()
 				broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 				tx.pager.fenceBroken(broken)
 				tx.clearAllUndoState()
 				tx.pager.pool.discardDirtySlots(tx.id, 0, true)
-				tx.finishRolledBack()
+				tx.finishRolledBack(dirtyPages, broken)
 				return broken
 			}
 			if restored == nil {
@@ -891,11 +899,12 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		for _, rem := range restored {
 			tx.freeUndoBuf(rem)
 		}
+		dirtyPages := tx.dirtyPageCount()
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
 		tx.clearAllUndoState()
 		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
-		tx.finishRolledBack()
+		tx.finishRolledBack(dirtyPages, broken)
 		return broken
 	}
 	tx.pager.walSizeBytes.Store(sp.walOffset)
@@ -909,11 +918,12 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 			for _, rem := range restored {
 				tx.freeUndoBuf(rem)
 			}
+			dirtyPages := tx.dirtyPageCount()
 			broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 			tx.pager.fenceBroken(broken)
 			tx.clearAllUndoState()
 			tx.pager.pool.discardDirtySlots(tx.id, 0, true)
-			tx.finishRolledBack()
+			tx.finishRolledBack(dirtyPages, broken)
 			return broken
 		}
 		tx.freeUndoBuf(buf)
@@ -993,7 +1003,46 @@ func (tx *WriteTx) FlushBeforeCommit(ctx context.Context) error {
 	return nil
 }
 
-func (tx *WriteTx) finishRolledBack() {
+func (tx *WriteTx) dirtyPageCount() int {
+	if tx == nil || tx.pager == nil || tx.pager.commitTrace == nil {
+		return 0
+	}
+	if len(tx.txSlots) == 0 {
+		return len(tx.firstDirtyGen)
+	}
+	if len(tx.firstDirtyGen) == 0 {
+		return len(tx.txSlots)
+	}
+	n := len(tx.firstDirtyGen)
+	for id := range tx.txSlots {
+		if _, ok := tx.firstDirtyGen[id]; !ok {
+			n++
+		}
+	}
+	return n
+}
+
+func (tx *WriteTx) emitCommitTrace(committed bool, dirtyPages int, err error) {
+	if tx == nil || tx.pager == nil || tx.pager.commitTrace == nil || tx.traceEmitted {
+		return
+	}
+	tx.traceEmitted = true
+	var dur time.Duration
+	if !tx.startTime.IsZero() {
+		dur = tx.pager.nowFn().Sub(tx.startTime)
+	}
+	tx.pager.commitTrace(CommitTraceInfo{
+		GroupCommitSize:    max(1, tx.groupCommitSize),
+		DirtyPages:         dirtyPages,
+		DirtySpills:        tx.dirtySpills,
+		CommitSyncDuration: tx.commitSyncDur,
+		Duration:           dur,
+		Committed:          committed,
+		Err:                err,
+	})
+}
+
+func (tx *WriteTx) finishRolledBack(dirtyPages int, err error) {
 	rbCallbacks := tx.onTxRollbackFns
 	tx.onTxRollbackFns = nil
 	tx.pager.stateMu.Lock()
@@ -1003,6 +1052,7 @@ func (tx *WriteTx) finishRolledBack() {
 	for _, fn := range rbCallbacks {
 		fn()
 	}
+	tx.emitCommitTrace(false, dirtyPages, err)
 	<-tx.pager.writeSem
 }
 
@@ -1025,6 +1075,7 @@ func (tx *WriteTx) rollbackInternal() error {
 		return ErrTxClosed
 	}
 
+	dirtyPages := tx.dirtyPageCount()
 	tx.pins.releaseAll()
 	tx.clearAllUndoState()
 	tx.pager.walWriteBuf = tx.pager.walWriteBuf[:0]
@@ -1051,12 +1102,12 @@ func (tx *WriteTx) rollbackInternal() error {
 	if err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
-		tx.finishRolledBack()
+		tx.finishRolledBack(dirtyPages, broken)
 		return broken
 	}
 
 	tx.pager.walSizeBytes.Store(tx.walStartOffset)
-	tx.finishRolledBack()
+	tx.finishRolledBack(dirtyPages, nil)
 	tx.pager.maybeWakeAutoCheckpoint()
 	return nil
 }
@@ -1123,6 +1174,7 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		for _, fn := range callbacks {
 			fn()
 		}
+		tx.emitCommitTrace(true, 0, nil)
 		<-tx.pager.writeSem
 		tx.pager.maybeWakeAutoCheckpoint()
 		return nil
@@ -1150,17 +1202,39 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 	}
 
 	// Step 3b: Flush coalesced WAL buffer before durability sync.
-	if err := tx.flushWALBuffer(); err != nil {
+	if trace.IsEnabled() {
+		reg := trace.StartRegion(traceCtx(ctx), "ghala.wal_commit_flush")
+		err = tx.flushWALBuffer()
+		reg.End()
+	} else {
+		err = tx.flushWALBuffer()
+	}
+	if err != nil {
 		return unwindErr(err)
 	}
 
 	// Step 4: Durability Sync (post-commit failure fences ErrPagerBroken without truncating WAL).
-	if err := tx.syncCommittedWAL(); err != nil {
+	var syncStart time.Time
+	if tx.pager.commitTrace != nil {
+		syncStart = tx.pager.nowFn()
+	}
+	if trace.IsEnabled() {
+		reg := trace.StartRegion(traceCtx(ctx), "ghala.wal_commit_sync")
+		err = tx.syncCommittedWAL()
+		reg.End()
+	} else {
+		err = tx.syncCommittedWAL()
+	}
+	if tx.pager.commitTrace != nil {
+		tx.commitSyncDur = tx.pager.nowFn().Sub(syncStart)
+	}
+	if err != nil {
+		dirtyPages := tx.dirtyPageCount()
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
 		tx.clearAllUndoState()
 		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
-		tx.finishRolledBack()
+		tx.finishRolledBack(dirtyPages, broken)
 		return broken
 	}
 
@@ -1310,9 +1384,11 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		for _, fn := range rbCallbacks {
 			fn()
 		}
+		tx.emitCommitTrace(false, len(versions), err)
 		<-p.writeSem
 		return err
 	}
+	dirtyPages := len(committedMap)
 	p.publishFreelistCommitLocked(commitLSN, tx)
 	p.pool.commitSlots(tx.id, committedMap)
 	p.nextLSN = tx.nextLSN
@@ -1341,6 +1417,7 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 	for _, fn := range callbacks {
 		fn()
 	}
+	tx.emitCommitTrace(true, dirtyPages, nil)
 	<-p.writeSem
 	p.maybeWakeAutoCheckpoint()
 	return nil

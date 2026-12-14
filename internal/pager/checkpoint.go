@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"runtime/trace"
 	"time"
 
 	"ghala.dev/internal/page"
@@ -87,9 +88,10 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 	result.WALSizeBytes = p.walSizeBytes.Load()
 	p.stateMu.RUnlock()
 
-	safeLSN, flushed, err := p.runCheckpointStage1(ctx)
+	safeLSN, flushed, sync1Dur, err := p.runCheckpointStage1WithSync(ctx)
 	result.SafeCommitLSN = safeLSN
 	result.PagesCheckpointed += flushed
+	result.SyncDuration += sync1Dur
 	result.WALSizeBytes = p.walSizeBytes.Load()
 	if err != nil {
 		return result, err
@@ -99,20 +101,21 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 		if result.SafeCommitLSN > prevBaseCkptLSN {
 			p.checkpointsCompleted.Add(1)
 		}
-		if p.logger != nil && p.logger.Enabled(ctx, slog.LevelWarn) {
-			p.stateMu.RLock()
-			latestCommitted, _ := p.walIndex.LatestSnapshot()
-			readers := p.activeReaders.Load()
-			var (
-				oldestLSN       uint64
-				oldestStartedAt time.Time
-				hasOldest       bool
-			)
-			if readers > 0 && result.SafeCommitLSN < latestCommitted {
-				oldestLSN, oldestStartedAt, hasOldest = p.extractBlockedReaderLocked(readers)
-			}
-			p.stateMu.RUnlock()
-			if hasOldest {
+		p.stateMu.RLock()
+		latestCommitted, _ := p.walIndex.LatestSnapshot()
+		readers := p.activeReaders.Load()
+		var (
+			oldestLSN       uint64
+			oldestStartedAt time.Time
+			hasOldest       bool
+		)
+		if readers > 0 && result.SafeCommitLSN < latestCommitted {
+			oldestLSN, oldestStartedAt, hasOldest = p.extractBlockedReaderLocked(readers)
+		}
+		p.stateMu.RUnlock()
+		if hasOldest {
+			result.BlockedByReaderLSN = oldestLSN
+			if p.logger != nil && p.logger.Enabled(ctx, slog.LevelWarn) {
 				p.logBlockedReaderIfStalled(ctx, oldestLSN, oldestStartedAt, readers)
 			}
 		}
@@ -144,8 +147,9 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 			(readers == 0 || (p.readerHead != nil && p.readerHead.snapshotLSN > baseCkpt))
 		if needCatchUp {
 			p.stateMu.Unlock()
-			sLSN, catchFlushed, err := p.runCheckpointStage1(ctx)
+			sLSN, catchFlushed, catchSyncDur, err := p.runCheckpointStage1WithSync(ctx)
 			result.PagesCheckpointed += catchFlushed
+			result.SyncDuration += catchSyncDur
 			result.WALSizeBytes = p.walSizeBytes.Load()
 			if err != nil {
 				<-p.writeSem
@@ -160,6 +164,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 			ch := p.readersZeroCh
 			p.stateMu.Unlock()
 			if hasOldest {
+				result.BlockedByReaderLSN = oldestLSN
 				p.logBlockedReaderIfStalled(ctx, oldestLSN, oldestStartedAt, readers)
 			}
 			if ctx != nil {
@@ -179,13 +184,18 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 		break
 	}
 
-	newGen, walReset, resetLSN, err := p.executeStage2Reset(ctx)
+	preResetWAL := p.walSizeBytes.Load()
+	newGen, walReset, resetLSN, sync2Dur, err := p.executeStage2ResetWithSync(ctx)
 	<-p.writeSem
+	result.SyncDuration += sync2Dur
 	if err != nil {
 		return result, err
 	}
 	result.SafeCommitLSN = resetLSN
 	result.WALReset = walReset
+	if walReset && preResetWAL > WALHeaderSize {
+		result.WALResetBytes = preResetWAL - WALHeaderSize
+	}
 	result.WALGeneration = newGen
 	result.WALSizeBytes = p.walSizeBytes.Load()
 
@@ -196,15 +206,23 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 }
 
 func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error) {
+	safeLSN, flushed, _, err := p.runCheckpointStage1WithSync(ctx)
+	return safeLSN, flushed, err
+}
+
+func (p *Pager) runCheckpointStage1WithSync(ctx context.Context) (uint64, uint32, time.Duration, error) {
+	if trace.IsEnabled() {
+		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage1").End()
+	}
 	p.stateMu.RLock()
 	if p.closed || p.closing {
 		p.stateMu.RUnlock()
-		return 0, 0, ErrClosed
+		return 0, 0, 0, ErrClosed
 	}
 	if p.brokenErr != nil {
 		err := p.brokenErr
 		p.stateMu.RUnlock()
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 
 	baseCkpt := p.walIndex.BaseCheckpointLSN()
@@ -216,7 +234,7 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 	safeLSN, safeMeta := p.walIndex.SelectSafeCheckpoint(targetLSN)
 	if safeLSN <= baseCkpt {
 		p.stateMu.RUnlock()
-		return baseCkpt, 0, nil
+		return baseCkpt, 0, 0, nil
 	}
 
 	dirtyPages := p.walIndex.CollectDirtyPages(safeLSN)
@@ -226,13 +244,15 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 	p.stateMu.RUnlock()
 
 	if diskMeta.MetaSeq >= math.MaxUint64-1 {
-		return baseCkpt, 0, ErrCounterExhausted
+		return baseCkpt, 0, 0, ErrCounterExhausted
 	}
 
 	// Mandatory WAL media barrier before touching the base database file.
+	syncStart := p.nowFn()
 	if err := p.walFile.Sync(vfs.SyncFull); err != nil {
-		return baseCkpt, 0, err
+		return baseCkpt, 0, p.nowFn().Sub(syncStart), err
 	}
+	totalSync := p.nowFn().Sub(syncStart)
 
 	if len(dirtyPages) > 0 {
 		needReadBytes := checkpointBatchPages * walFrameStride
@@ -251,7 +271,7 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 
 	for start := 0; start < len(dirtyPages); {
 		if err := checkContext(ctx); err != nil {
-			return baseCkpt, 0, err
+			return baseCkpt, 0, totalSync, err
 		}
 		end := start + 1
 		for end < len(dirtyPages) &&
@@ -271,16 +291,16 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 			readSlice := p.ckptReadBuf[:subLen*walFrameStride]
 			if err := readFullAt(p.walFile, readSlice, run[subStart].WALOffset); err != nil {
 				if errors.Is(err, io.EOF) {
-					return baseCkpt, 0, ErrCorruptWAL
+					return baseCkpt, 0, totalSync, ErrCorruptWAL
 				}
-				return baseCkpt, 0, err
+				return baseCkpt, 0, totalSync, err
 			}
 			for k := range subLen {
 				dp := run[subStart+k]
 				frame := readSlice[k*walFrameStride : (k+1)*walFrameStride]
 				fh, err := page.DecodeWALFrameHeader(frame[:WALFrameHeaderSize], dbSalt, walGen)
 				if err != nil || fh.Type != page.FramePage || fh.PageID != dp.PageID || fh.LSN != dp.LSN {
-					return baseCkpt, 0, ErrCorruptWAL
+					return baseCkpt, 0, totalSync, ErrCorruptWAL
 				}
 				gotPayloadCRC := page.WALPayloadCRC32C(
 					dbSalt,
@@ -288,7 +308,7 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 					(*page.Buffer)(frame[WALFrameHeaderSize:]),
 				)
 				if gotPayloadCRC != fh.PayloadCRC32C {
-					return baseCkpt, 0, ErrCorruptWAL
+					return baseCkpt, 0, totalSync, ErrCorruptWAL
 				}
 				dstOff := (subStart + k) * page.PageSize
 				copy(p.ckptWriteBuf[dstOff:dstOff+page.PageSize], frame[WALFrameHeaderSize:])
@@ -301,15 +321,18 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 			p.ckptWriteBuf[:len(run)*page.PageSize],
 			int64(run[0].PageID)*page.PageSize,
 		); err != nil {
-			return baseCkpt, 0, err
+			return baseCkpt, 0, totalSync, err
 		}
 		start = end
 	}
 
 	if len(dirtyPages) > 0 {
+		dataSyncStart := p.nowFn()
 		if err := p.dbFile.Sync(vfs.SyncFull); err != nil {
-			return baseCkpt, 0, err
+			totalSync += p.nowFn().Sub(dataSyncStart)
+			return baseCkpt, 0, totalSync, err
 		}
+		totalSync += p.nowFn().Sub(dataSyncStart)
 	}
 
 	newDiskMeta := safeMeta
@@ -320,7 +343,7 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 	var slot [page.SuperblockSlotSize]byte
 	slotOff, err := p.sb.EncodeSlot(&slot, newDiskMeta, p.cipher)
 	if err != nil {
-		return baseCkpt, 0, err
+		return baseCkpt, 0, totalSync, err
 	}
 	if p.cipher != nil {
 		newDiskMeta.EncryptedPageWrites = max(newDiskMeta.EncryptedPageWrites, p.cipher.EncryptedWrites())
@@ -331,34 +354,45 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error)
 	if err := writeFullAt(p.dbFile, slot[:], slotOff); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return baseCkpt, 0, broken
+		return baseCkpt, 0, totalSync, broken
 	}
+	dbSyncStart := p.nowFn()
 	if err := p.dbFile.Sync(vfs.SyncFull); err != nil {
+		totalSync += p.nowFn().Sub(dbSyncStart)
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return baseCkpt, 0, broken
+		return baseCkpt, 0, totalSync, broken
 	}
+	totalSync += p.nowFn().Sub(dbSyncStart)
 
 	p.stateMu.Lock()
 	p.diskMeta = newDiskMeta
 	p.walIndex.AdvanceCheckpoint(safeLSN, newDiskMeta)
 	p.stateMu.Unlock()
 
-	return safeLSN, uint32(len(dirtyPages)), nil
+	return safeLSN, uint32(len(dirtyPages)), totalSync, nil
 }
 
-// executeStage2Reset performs the Page-0-before-WALHeader WAL generation reset.
-// Caller must hold ckptSem and writeSem with activeReaders == 0 and baseCheckpointLSN == latestCommittedLSN.
 func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, error) {
+	newGen, walReset, resetLSN, _, err := p.executeStage2ResetWithSync(ctx)
+	return newGen, walReset, resetLSN, err
+}
+
+// executeStage2ResetWithSync performs the Page-0-before-WALHeader WAL generation reset.
+// Caller must hold ckptSem and writeSem with activeReaders == 0 and baseCheckpointLSN == latestCommittedLSN.
+func (p *Pager) executeStage2ResetWithSync(ctx context.Context) (uint64, bool, uint64, time.Duration, error) {
+	if trace.IsEnabled() {
+		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage2").End()
+	}
 	p.stateMu.RLock()
 	if p.closed || p.closing {
 		p.stateMu.RUnlock()
-		return 0, false, 0, ErrClosed
+		return 0, false, 0, 0, ErrClosed
 	}
 	if p.brokenErr != nil {
 		err := p.brokenErr
 		p.stateMu.RUnlock()
-		return 0, false, 0, err
+		return 0, false, 0, 0, err
 	}
 	diskMeta := p.diskMeta
 	resetLSN := diskMeta.CheckpointLSN
@@ -370,15 +404,15 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, e
 	p.stateMu.RUnlock()
 
 	if walWriteOff == WALHeaderSize && walSize == WALHeaderSize {
-		return walGen, false, resetLSN, nil
+		return walGen, false, resetLSN, 0, nil
 	}
 	if diskMeta.MetaSeq >= math.MaxUint64-1 ||
 		diskMeta.WALGeneration >= math.MaxUint64-1 ||
 		resetLSN >= math.MaxUint64-1 {
-		return walGen, false, resetLSN, ErrCounterExhausted
+		return walGen, false, resetLSN, 0, ErrCounterExhausted
 	}
 	if err := checkContext(ctx); err != nil {
-		return walGen, false, resetLSN, err
+		return walGen, false, resetLSN, 0, err
 	}
 
 	newGen := diskMeta.WALGeneration + 1
@@ -390,7 +424,7 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, e
 	var sbSlot [page.SuperblockSlotSize]byte
 	sbSlotOff, err := p.sb.EncodeSlot(&sbSlot, newDiskMeta, p.cipher)
 	if err != nil {
-		return walGen, false, resetLSN, err
+		return walGen, false, resetLSN, 0, err
 	}
 	if p.cipher != nil {
 		newDiskMeta.EncryptedPageWrites = max(newDiskMeta.EncryptedPageWrites, p.cipher.EncryptedWrites())
@@ -399,16 +433,20 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, e
 	}
 
 	// Step 2a: persist Page 0 WALGeneration + 1 before updating the WAL header.
+	var syncDur time.Duration
 	if err := writeFullAt(p.dbFile, sbSlot[:], sbSlotOff); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
+	dbSyncStart := p.nowFn()
 	if err := p.dbFile.Sync(vfs.SyncFull); err != nil {
+		syncDur += p.nowFn().Sub(dbSyncStart)
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
+	syncDur += p.nowFn().Sub(dbSyncStart)
 
 	// Step 2b: write the alternate 4 KiB-isolated WAL header half, truncate, and sync.
 	var walFlags uint32
@@ -425,25 +463,28 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, e
 	if err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
 	var sectorHalf [page.WALHeaderSlot1Off]byte
 	copy(sectorHalf[:page.WALHeaderSlotSize], walSlot[:])
 	if err := writeFullAt(p.walFile, sectorHalf[:], halfOff); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
 	if err := p.walFile.Truncate(WALHeaderSize); err != nil {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
+	walSyncStart := p.nowFn()
 	if err := p.walFile.Sync(vfs.SyncFull); err != nil {
+		syncDur += p.nowFn().Sub(walSyncStart)
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		p.fenceBroken(broken)
-		return walGen, false, resetLSN, broken
+		return walGen, false, resetLSN, syncDur, broken
 	}
+	syncDur += p.nowFn().Sub(walSyncStart)
 
 	// Step 2c: atomically publish the new generation and reset WALIndex and pool metadata.
 	p.stateMu.Lock()
@@ -457,7 +498,7 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, e
 	p.pool.resetForCheckpoint(resetLSN)
 	p.stateMu.Unlock()
 
-	return newGen, true, resetLSN, nil
+	return newGen, true, resetLSN, syncDur, nil
 }
 
 func (p *Pager) runCheckpointStage2(ctx context.Context) (uint64, error) {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"runtime/trace"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
@@ -41,9 +42,23 @@ func (e *Engine) enterWrite(outerCtx, acqCtx context.Context) error {
 		if ch == nil {
 			continue
 		}
+		var waitReg *trace.Region
+		if trace.IsEnabled() {
+			waitCtx := outerCtx
+			if waitCtx == nil {
+				waitCtx = context.Background()
+			}
+			waitReg = trace.StartRegion(waitCtx, "ghala.write_gate_wait")
+		}
 		select {
 		case <-ch:
+			if waitReg != nil {
+				waitReg.End()
+			}
 		case <-acqCtx.Done():
+			if waitReg != nil {
+				waitReg.End()
+			}
 			if outerCtx != nil && outerCtx.Err() != nil {
 				return outerCtx.Err()
 			}
@@ -127,7 +142,7 @@ func (e *Engine) leaveVacuum() {
 // Vacuum online-compacts the database into a sidecar image without blocking concurrent readers,
 // compacts FTS segments, eliminates free pages, rotates encryption salts, bumps SchemaEpoch,
 // and swaps the live pager image while preserving advisory locks.
-func (e *Engine) Vacuum(ctx context.Context) error {
+func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 	if err := e.checkOpen(); err != nil {
 		return err
 	}
@@ -141,6 +156,9 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 		return ErrReadOnly
 	}
 
+	if trace.IsEnabled() {
+		defer trace.StartRegion(ctx, "ghala.vacuum").End()
+	}
 	if err := e.enterVacuum(ctx); err != nil {
 		return NormalizeError(err)
 	}
@@ -152,6 +170,12 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 		return ErrReadOnly
 	}
 
+	ctx, lc := beginLifecycleTrace(ctx, e.traceHooks, e.now, "vacuum", "")
+	defer func() {
+		if lc != nil {
+			lc.done(LifecycleDoneInfo{Err: vacErr})
+		}
+	}()
 	start := e.now()
 	buildPath := dbPath + pager.VacuumBuildSuffix
 	buildWAL := buildPath + "-wal"
@@ -246,7 +270,8 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 			cleanupAll()
 			_ = fsys.SyncDir(vacuumParentDir(fsys, dbPath))
 		}
-		return NormalizeError(err)
+		normErr := NormalizeError(err)
+		return normErr
 	}
 
 	e.catMgr.Replace(committedCat)
@@ -255,6 +280,8 @@ func (e *Engine) Vacuum(ctx context.Context) error {
 	e.activeBatch = nil
 	e.batchMu.Unlock()
 	e.telemetry.RecordTxCommitted()
+	lc.done(LifecycleDoneInfo{})
+	lc = nil
 	if e.logger != nil && e.logger.Enabled(ctx, slog.LevelInfo) {
 		e.logger.InfoContext(ctx, "vacuum complete", slog.Duration("duration", e.now().Sub(start)))
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/trace"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -42,6 +43,12 @@ func (e *Engine) BeginRead(ctx context.Context) (*ReadTx, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	var traceStart time.Time
+	hasReadTrace := e.traceHooks != nil &&
+		(e.traceHooks.OnReadTxStart != nil || e.traceHooks.OnReadTxDone != nil)
+	if hasReadTrace {
+		traceStart = e.now()
+	}
 	rtx, err := e.pager.BeginRead()
 	if err != nil {
 		return nil, NormalizeError(err)
@@ -51,10 +58,20 @@ func (e *Engine) BeginRead(ctx context.Context) (*ReadTx, error) {
 		_ = rtx.Close()
 		return nil, NormalizeError(err)
 	}
+	snapLSN := rtx.SnapshotLSN()
+	traceCtx := ctx
+	if e.traceHooks != nil && e.traceHooks.OnReadTxStart != nil {
+		if next := e.traceHooks.OnReadTxStart(ctx, ReadTxStartInfo{SnapshotLSN: snapLSN}); next != nil {
+			traceCtx = next
+		}
+	}
 	return &ReadTx{
-		engine: e,
-		tx:     rtx,
-		cat:    cat,
+		engine:     e,
+		tx:         rtx,
+		cat:        cat,
+		snapLSN:    snapLSN,
+		traceStart: traceStart,
+		traceCtx:   traceCtx,
 	}, nil
 }
 
@@ -89,6 +106,30 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		return nil, ErrReadOnly
 	}
 
+	var (
+		traceStart   time.Time
+		traceCtx     = ctx
+		hasWriteHook = e.traceHooks != nil &&
+			(e.traceHooks.OnWriteTxStart != nil || e.traceHooks.OnWriteTxDone != nil)
+	)
+	if hasWriteHook {
+		traceStart = e.now()
+		if e.traceHooks.OnWriteTxStart != nil {
+			if next := e.traceHooks.OnWriteTxStart(ctx, WriteTxStartInfo{Mode: "explicit"}); next != nil {
+				traceCtx = next
+			}
+		}
+	}
+	emitBeginFail := func(err error) {
+		if e.traceHooks != nil && e.traceHooks.OnWriteTxDone != nil {
+			e.traceHooks.OnWriteTxDone(traceCtx, WriteTxDoneInfo{
+				Mode:             "explicit",
+				LockWaitDuration: e.now().Sub(traceStart),
+				Err:              err,
+			})
+		}
+	}
+
 	acqCtx := ctx
 	if !e.noBusyTimeout && e.busyTimeout > 0 {
 		var cancel context.CancelFunc
@@ -96,6 +137,7 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		defer cancel()
 	}
 	if err := e.enterWrite(ctx, acqCtx); err != nil {
+		emitBeginFail(err)
 		return nil, err
 	}
 
@@ -112,27 +154,40 @@ func (e *Engine) BeginWrite(ctx context.Context) (*WriteTx, error) {
 		e.leaveWrite()
 		if errors.Is(err, pager.ErrBusy) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 			e.telemetry.RecordGateBusy()
-			return nil, e.wrapWriteLockErr(err)
+			werr := e.wrapWriteLockErr(err)
+			emitBeginFail(werr)
+			return nil, werr
 		}
-		return nil, NormalizeError(err)
+		normErr := NormalizeError(err)
+		emitBeginFail(normErr)
+		return nil, normErr
 	}
 
 	wcat, err := e.catMgr.BeginWrite(ctx, ptx)
 	if err != nil {
 		_ = ptx.Rollback()
 		e.leaveWrite()
-		return nil, NormalizeError(err)
+		normErr := NormalizeError(err)
+		emitBeginFail(normErr)
+		return nil, normErr
 	}
 
 	e.telemetry.IncActiveTx()
+	workStart := e.now()
+	var lockWait time.Duration
+	if hasWriteHook {
+		lockWait = workStart.Sub(traceStart)
+	}
 
 	return &WriteTx{
-		engine:    e,
-		tx:        ptx,
-		wcat:      wcat,
-		baseEpoch: wcat.Current().Epoch(),
-		startTime: e.now(),
-		writeHeld: true,
+		engine:        e,
+		tx:            ptx,
+		wcat:          wcat,
+		baseEpoch:     wcat.Current().Epoch(),
+		startTime:     workStart,
+		writeHeld:     true,
+		traceCtx:      traceCtx,
+		traceLockWait: lockWait,
 	}, nil
 }
 
@@ -154,6 +209,25 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		return ErrReadOnly
 	}
 
+	var (
+		traceStart   time.Time
+		traceCtx     = ctx
+		hasWriteHook = e.traceHooks != nil &&
+			(e.traceHooks.OnWriteTxStart != nil || e.traceHooks.OnWriteTxDone != nil)
+		lockWaitSet bool
+		workStart   time.Time
+		lockWaitDur time.Duration
+		spRollbacks atomic.Int64
+	)
+	if hasWriteHook {
+		traceStart = e.now()
+		if e.traceHooks.OnWriteTxStart != nil {
+			if next := e.traceHooks.OnWriteTxStart(ctx, WriteTxStartInfo{Mode: "update"}); next != nil {
+				traceCtx = next
+			}
+		}
+	}
+
 	acqCtx := ctx
 	if !e.noBusyTimeout && e.busyTimeout > 0 {
 		var cancel context.CancelFunc
@@ -161,11 +235,23 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		defer cancel()
 	}
 	if err := e.enterWrite(ctx, acqCtx); err != nil {
+		if e.traceHooks != nil && e.traceHooks.OnWriteTxDone != nil {
+			e.traceHooks.OnWriteTxDone(traceCtx, WriteTxDoneInfo{
+				Mode:             "update",
+				LockWaitDuration: e.now().Sub(traceStart),
+				Err:              err,
+			})
+		}
 		return err
 	}
 	defer e.leaveWrite()
 
 	err := e.pager.UpdateWithLockWait(ctx, acqCtx, e.noBusyTimeout, func(rw pager.PageReadWriter) error {
+		if hasWriteHook && !lockWaitSet {
+			lockWaitSet = true
+			workStart = e.now()
+			lockWaitDur = workStart.Sub(traceStart)
+		}
 		batch, berr := e.acquireBatchForWriter(ctx, rw)
 		if berr != nil {
 			return berr
@@ -186,6 +272,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 			if !spRolledBack {
 				spRolledBack = true
 				e.telemetry.RecordSavepointRollback()
+				spRollbacks.Add(1)
 			}
 			if settled {
 				return
@@ -217,6 +304,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 			if !spRolledBack {
 				spRolledBack = true
 				e.telemetry.RecordSavepointRollback()
+				spRollbacks.Add(1)
 			}
 			if batch.lastSP == spName {
 				batch.lastSP = ""
@@ -233,15 +321,34 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		})
 		return nil
 	})
+	var finalErr error
 	if err != nil {
 		if errors.Is(err, pager.ErrBusy) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
 			e.telemetry.RecordGateBusy()
-			return e.wrapWriteLockErr(err)
+			finalErr = e.wrapWriteLockErr(err)
+		} else {
+			finalErr = NormalizeError(err)
 		}
-		return NormalizeError(err)
+	} else {
+		e.telemetry.RecordUpdateCallCommitted()
 	}
-	e.telemetry.RecordUpdateCallCommitted()
-	return nil
+	if e.traceHooks != nil && e.traceHooks.OnWriteTxDone != nil {
+		var workDur time.Duration
+		now := e.now()
+		if !lockWaitSet {
+			lockWaitDur = now.Sub(traceStart)
+		} else {
+			workDur = now.Sub(workStart)
+		}
+		e.traceHooks.OnWriteTxDone(traceCtx, WriteTxDoneInfo{
+			Mode:               "update",
+			LockWaitDuration:   lockWaitDur,
+			WorkDuration:       workDur,
+			SavepointRollbacks: spRollbacks.Load(),
+			Err:                finalErr,
+		})
+	}
+	return finalErr
 }
 
 func (e *Engine) wrapWriteLockErr(cause error) error {
@@ -313,6 +420,9 @@ func (e *Engine) onBatchCommitted(batch *activeBatch) {
 		e.ftsCache.InvalidateBeforeEpoch(curCat.Epoch())
 	}
 	e.invalidateBatch(batch)
+	if e.traceHooks != nil && e.traceHooks.OnCommit != nil {
+		e.lastCommitSchemaChanged.Store(schemaChanged)
+	}
 	e.telemetry.DecActiveTx()
 	e.telemetry.RecordTxCommitted()
 	e.telemetry.RecordGroupCommitBatch()
@@ -342,7 +452,11 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 		ctx = context.Background()
 	}
 	qStart, qTrack := e.startQueryLogTimer(ctx)
-	defer func() { e.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := e.beginQueryTrace(ctx, query, true, false, false)
+	defer func() {
+		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishQuery(rowsOut, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -352,6 +466,7 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 	}
 
 	if rows, _, hit, err := e.tryExecuteCached(ctx, query, pa, true); hit || err != nil {
+		qt.setCacheHit(hit)
 		if err == nil && rows == nil {
 			rows = newEmptyRows()
 		}
@@ -385,7 +500,12 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 		ctx = context.Background()
 	}
 	qStart, qTrack := e.startQueryLogTimer(ctx)
-	defer func() { e.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := e.beginQueryTrace(ctx, query, false, false, false)
+	var tracedRows *Rows
+	defer func() {
+		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishExec(tracedRows, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -395,8 +515,10 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	}
 
 	if rows, res, hit, err := e.tryExecuteCached(ctx, query, pa, false); hit || err != nil {
+		qt.setCacheHit(hit)
 		if rows != nil {
 			derr := drainAndCloseRows(rows)
+			tracedRows = rows
 			if err == nil {
 				err = derr
 			}
@@ -415,6 +537,7 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	rows, res, err := e.runStatelessScript(ctx, query, parsed, pa, false)
 	if rows != nil {
 		_ = rows.Close()
+		tracedRows = rows
 	}
 	return res, err
 }
@@ -1039,18 +1162,28 @@ func (e *Engine) executePipelineStmt(
 	allowCache bool,
 ) (*Rows, error) {
 	spec := collectStmtParams(&prql.PipelineStmt{Pipeline: p})
+	var compileReg *trace.Region
+	if trace.IsEnabled() {
+		compileReg = trace.StartRegion(ctx, "ghala.query_compile")
+	}
 	physPlan, err := plan.OptimizeQuery(p, plan.OptimizeOptions{
 		Catalog: cat,
 		Folder:  constantFolder{},
 		Stats:   makeTableStatsProvider(ctx, txReader),
 	})
 	if err != nil {
+		if compileReg != nil {
+			compileReg.End()
+		}
 		if onClose != nil {
 			_ = onClose()
 		}
 		return nil, NormalizeQueryError(err, query)
 	}
 	cp, err := exec.Build(physPlan)
+	if compileReg != nil {
+		compileReg.End()
+	}
 	if err != nil {
 		if onClose != nil {
 			_ = onClose()
@@ -1063,6 +1196,9 @@ func (e *Engine) executePipelineStmt(
 		if latest != nil && cat.Epoch() == latest.Epoch() && cat.SchemaRootPageID() == latest.SchemaRootPageID() {
 			e.planCache.put(cat.Epoch(), query, cp, spec)
 		}
+	}
+	if trace.IsEnabled() {
+		defer trace.StartRegion(ctx, "ghala.query_exec").End()
 	}
 	return e.executeCompiledPipeline(ctx, cp, spec, pa, txReader, cat, wcat, onClose, materialize)
 }
@@ -1085,6 +1221,7 @@ func (e *Engine) executeCompiledPipeline(
 		}
 		return nil, err
 	}
+	collectTrace := e.traceHooks != nil && e.traceHooks.OnQueryDone != nil
 	ectx := e.newExecContext(txReader, cat, wcat, params)
 	op, err := cp.NewExecution(ectx)
 	if err != nil {
@@ -1095,12 +1232,19 @@ func (e *Engine) executeCompiledPipeline(
 	}
 
 	if cp.IsExplain() {
+		var pagesRead int64
+		var tMat time.Time
+		if collectTrace {
+			tMat = e.now()
+		}
 		if cp.IsAnalyze() {
-			if _, err := materializeAndCloseOperator(ctx, op); err != nil {
+			var cerr error
+			_, pagesRead, cerr = materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
+			if cerr != nil {
 				if onClose != nil {
 					_ = onClose()
 				}
-				return nil, NormalizeError(err)
+				return nil, NormalizeError(cerr)
 			}
 		}
 		planText := op.Explain().Format(cp.IsAnalyze())
@@ -1110,7 +1254,18 @@ func (e *Engine) executeCompiledPipeline(
 				return nil, NormalizeError(cerr)
 			}
 		}
-		return newExplainRows(planText), nil
+		rows := newExplainRows(planText)
+		if collectTrace {
+			rows.trace = &rowsTraceState{
+				execSink:     queryTraceFromContext(ctx),
+				nowFn:        e.now,
+				pagesRead:    pagesRead,
+				peakMem:      ectx.Mem.Peak(),
+				activeDur:    e.now().Sub(tMat),
+				hasActiveDur: cp.IsAnalyze(),
+			}
+		}
+		return rows, nil
 	}
 
 	prqlCols := cp.PRQLSchema()
@@ -1118,19 +1273,51 @@ func (e *Engine) executeCompiledPipeline(
 	colTypes := cp.Schema()
 
 	if materialize {
-		matRows, err := materializeAndCloseOperator(ctx, op)
+		var tMat time.Time
+		if collectTrace {
+			tMat = e.now()
+		}
+		matRows, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
 		if onClose != nil {
-			if cerr := onClose(); cerr != nil && err == nil {
-				err = cerr
+			if cerr := onClose(); cerr != nil && merr == nil {
+				merr = cerr
 			}
 		}
-		if err != nil {
-			return nil, NormalizeError(err)
+		if merr != nil {
+			return nil, NormalizeError(merr)
 		}
-		return newMaterializedRows(colNames, colTypes, prqlCols, matRows), nil
+		rows := newMaterializedRows(colNames, colTypes, prqlCols, matRows)
+		if collectTrace {
+			rows.trace = &rowsTraceState{
+				execSink:     queryTraceFromContext(ctx),
+				nowFn:        e.now,
+				pagesRead:    pagesRead,
+				peakMem:      ectx.Mem.Peak(),
+				activeDur:    e.now().Sub(tMat),
+				hasActiveDur: true,
+			}
+		}
+		return rows, nil
 	}
 
-	return newStreamingRows(ctx, op, colNames, colTypes, prqlCols, onClose)
+	var tOpen time.Time
+	if collectTrace {
+		tOpen = e.now()
+	}
+	rows, err := newStreamingRows(ctx, op, colNames, colTypes, prqlCols, onClose)
+	if err != nil {
+		return nil, err
+	}
+	if collectTrace {
+		rows.trace = &rowsTraceState{
+			execSink:     queryTraceFromContext(ctx),
+			nowFn:        e.now,
+			mem:          ectx.Mem,
+			activeDur:    e.now().Sub(tOpen),
+			hasActiveDur: true,
+		}
+	}
+	return rows, nil
 }
 
 func (e *Engine) execLoweredInWriteTx(
@@ -1360,6 +1547,9 @@ type ReadTx struct {
 	cat        *catalog.Catalog
 	closed     bool
 	activeRows []*Rows
+	snapLSN    uint64
+	traceStart time.Time
+	traceCtx   context.Context
 }
 
 // Catalog returns the catalog snapshot visible to this ReadTx.
@@ -1397,7 +1587,11 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, true, false, true)
+	defer func() {
+		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishQuery(rowsOut, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1408,6 +1602,7 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 
 	if tx.engine.planCacheSize > 0 {
 		if cp, spec, ok := tx.engine.planCache.get(tx.cat.Epoch(), query); ok {
+			qt.setCacheHit(true)
 			rows, err := tx.engine.executeCompiledPipeline(ctx, cp, spec, pa, tx.tx, tx.cat, nil, nil, false)
 			if err != nil {
 				return nil, err
@@ -1447,7 +1642,11 @@ func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut E
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	defer func() {
+		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishExec(nil, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -1574,20 +1773,56 @@ func (tx *ReadTx) Close() error {
 	if err := tx.tx.Close(); err != nil && firstErr == nil {
 		firstErr = NormalizeError(err)
 	}
+	if tx.engine != nil && tx.engine.traceHooks != nil && tx.engine.traceHooks.OnReadTxDone != nil {
+		tctx := tx.traceCtx
+		if tctx == nil {
+			tctx = context.Background()
+		}
+		tx.engine.traceHooks.OnReadTxDone(tctx, ReadTxDoneInfo{
+			SnapshotLSN:      tx.snapLSN,
+			LifetimeDuration: tx.engine.now().Sub(tx.traceStart),
+			Err:              firstErr,
+		})
+	}
 	return firstErr
 }
 
 // WriteTx is a serialized read-write database transaction.
 type WriteTx struct {
-	engine     *Engine
-	tx         pager.PageReadWriter
-	wcat       *catalog.WriteCatalog
-	baseEpoch  uint64
-	startTime  time.Time
-	managed    bool
-	writeHeld  bool
-	state      txState
-	activeRows []*Rows
+	engine        *Engine
+	tx            pager.PageReadWriter
+	wcat          *catalog.WriteCatalog
+	baseEpoch     uint64
+	startTime     time.Time
+	managed       bool
+	writeHeld     bool
+	state         txState
+	activeRows    []*Rows
+	traceCtx      context.Context
+	traceLockWait time.Duration
+	spRollbacks   int64
+	traceDone     bool
+}
+
+func (tx *WriteTx) emitWriteTxDone(err error) {
+	if tx == nil || tx.managed || tx.traceDone {
+		return
+	}
+	if tx.engine == nil || tx.engine.traceHooks == nil || tx.engine.traceHooks.OnWriteTxDone == nil {
+		return
+	}
+	tx.traceDone = true
+	tctx := tx.traceCtx
+	if tctx == nil {
+		tctx = context.Background()
+	}
+	tx.engine.traceHooks.OnWriteTxDone(tctx, WriteTxDoneInfo{
+		Mode:               "explicit",
+		LockWaitDuration:   tx.traceLockWait,
+		WorkDuration:       tx.engine.now().Sub(tx.startTime),
+		SavepointRollbacks: tx.spRollbacks,
+		Err:                err,
+	})
 }
 
 func (tx *WriteTx) checkActive() error {
@@ -1672,6 +1907,7 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 		return NormalizeError(err)
 	}
 	tx.engine.telemetry.RecordSavepointRollback()
+	tx.spRollbacks++
 	return nil
 }
 
@@ -1698,7 +1934,11 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	defer func() {
+		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishQuery(rowsOut, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1708,6 +1948,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 	}
 	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
+			qt.setCacheHit(true)
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
 					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
@@ -1763,7 +2004,12 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 		ctx = context.Background()
 	}
 	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	defer func() { tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut) }()
+	ctx, qt := tx.engine.beginQueryTrace(ctx, query, false, false, true)
+	var tracedRows *Rows
+	defer func() {
+		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
+		qt.finishExec(tracedRows, errOut)
+	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -1773,6 +2019,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	}
 	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
+			qt.setCacheHit(true)
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
 					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
@@ -1781,6 +2028,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 					return ExecResult{}, err
 				}
 				if rows != nil {
+					tracedRows = rows
 					if derr := drainAndCloseRows(rows); derr != nil {
 						return ExecResult{}, derr
 					}
@@ -1793,6 +2041,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 				)
 				if rows != nil {
 					_ = rows.Close()
+					tracedRows = rows
 				}
 				return res, err
 			}
@@ -1808,6 +2057,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	rows, res, err := tx.execStatements(ctx, query, parsed, pa, false)
 	if rows != nil {
 		_ = rows.Close()
+		tracedRows = rows
 	}
 	return res, err
 }
@@ -1939,6 +2189,9 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 			tx.engine.ftsCache.InvalidateBeforeEpoch(curEpoch)
 		}
 		tx.engine.telemetry.RecordTxCommitted()
+		if tx.engine.traceHooks != nil && tx.engine.traceHooks.OnCommit != nil {
+			tx.engine.lastCommitSchemaChanged.Store(schemaChanged)
+		}
 		if tx.engine.commitHook != nil {
 			tx.engine.commitHook(CommitInfo{
 				SchemaChanged: schemaChanged,
@@ -1949,6 +2202,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 
 	err := pwt.Commit(ctx)
 	if err != nil {
+		normErr := NormalizeError(err)
 		if !pwt.IsActive() || !errors.Is(err, pager.ErrPinnedPages) {
 			tx.state = txStateRolledBack
 			if tx.writeHeld {
@@ -1959,8 +2213,9 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 			if !hookFired {
 				tx.engine.telemetry.RecordTxAborted()
 			}
+			tx.emitWriteTxDone(normErr)
 		}
-		return NormalizeError(err)
+		return normErr
 	}
 
 	tx.state = txStateCommitted
@@ -1969,6 +2224,7 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 		tx.engine.leaveWrite()
 	}
 	tx.engine.telemetry.DecActiveTx()
+	tx.emitWriteTxDone(nil)
 	return nil
 }
 
@@ -1996,8 +2252,10 @@ func (tx *WriteTx) Rollback() error {
 	}
 	tx.engine.telemetry.DecActiveTx()
 	tx.engine.telemetry.RecordTxAborted()
+	var normErr error
 	if err != nil {
-		return NormalizeError(err)
+		normErr = NormalizeError(err)
 	}
-	return nil
+	tx.emitWriteTxDone(normErr)
+	return normErr
 }
