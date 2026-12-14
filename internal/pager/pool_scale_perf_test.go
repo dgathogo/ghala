@@ -217,7 +217,7 @@ func TestDirtySlots_TrackingInvariants(t *testing.T) {
 	pool.commitSlots(1, committed)
 	assertDirtySlotsInvariant(t, pool, "after commitSlots")
 
-	// Dirty multiple slots under tx 2, discard partially, fill clean reads to force eviction, then resetAllForReplace.
+	// Dirty multiple slots under tx 2, discard them, fill clean reads to force eviction, then resetAllForReplace.
 	for id := page.ID(3); id <= page.ID(8); id++ {
 		w, err := pool.writerWritePageTracked(
 			ctx,
@@ -239,10 +239,28 @@ func TestDirtySlots_TrackingInvariants(t *testing.T) {
 		w.Release()
 	}
 	assertDirtySlotsInvariant(t, pool, "after tx2 dirty writes")
-	pool.discardDirtySlots(2, 0, false)
-	assertDirtySlotsInvariant(t, pool, "after discardDirtySlots partial")
+	pool.discardDirtySlots(2)
+	assertDirtySlotsInvariant(t, pool, "after discardDirtySlots")
 
-	// Partial rollback with remaining spilled slots + clean loads.
+	// Spilled dirty slot + clean loads.
+	w2, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		2,
+		0,
+		totalPages,
+		&pins,
+		nil,
+		pool.walLoad,
+		nil,
+		nil,
+		page.ID(3),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2.Release()
 	if err := pool.flushAllDirty(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +273,7 @@ func TestDirtySlots_TrackingInvariants(t *testing.T) {
 	}
 	assertDirtySlotsInvariant(t, pool, "after eviction pressure")
 
-	pool.discardDirtySlots(2, 0, true)
+	pool.discardDirtySlots(2)
 	pool.resetAllForReplace()
 	assertDirtySlotsInvariant(t, pool, "after resetAllForReplace")
 }

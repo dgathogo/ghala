@@ -836,7 +836,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 				broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 				tx.pager.fenceBroken(broken)
 				tx.clearAllUndoState()
-				tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+				tx.pager.pool.discardDirtySlots(tx.id)
 				tx.finishRolledBack(dirtyPages, broken)
 				return broken
 			}
@@ -913,7 +913,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
 		tx.clearAllUndoState()
-		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+		tx.pager.pool.discardDirtySlots(tx.id)
 		tx.finishRolledBack(dirtyPages, broken)
 		return broken
 	}
@@ -932,7 +932,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 			broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 			tx.pager.fenceBroken(broken)
 			tx.clearAllUndoState()
-			tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+			tx.pager.pool.discardDirtySlots(tx.id)
 			tx.finishRolledBack(dirtyPages, broken)
 			return broken
 		}
@@ -1089,7 +1089,7 @@ func (tx *WriteTx) rollbackInternal() error {
 	tx.pins.releaseAll()
 	tx.clearAllUndoState()
 	tx.pager.walWriteBuf = tx.pager.walWriteBuf[:0]
-	tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+	tx.pager.pool.discardDirtySlots(tx.id)
 	tx.meta = tx.startMeta
 	clear(tx.onCommitFns)
 	tx.onCommitFns = nil
@@ -1243,7 +1243,7 @@ func (tx *WriteTx) commitInternal(ctx context.Context) error {
 		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
 		tx.pager.fenceBroken(broken)
 		tx.clearAllUndoState()
-		tx.pager.pool.discardDirtySlots(tx.id, 0, true)
+		tx.pager.pool.discardDirtySlots(tx.id)
 		tx.finishRolledBack(dirtyPages, broken)
 		return broken
 	}
@@ -1386,7 +1386,7 @@ func (tx *WriteTx) publishCommitted(commitLSN uint64) error {
 		p.activeWriteTx = nil
 		p.stateMu.Unlock()
 		tx.clearAllUndoState()
-		p.pool.discardDirtySlots(tx.id, 0, true)
+		p.pool.discardDirtySlots(tx.id)
 		tx.resetFreelistState()
 		tx.state = txRolledBack
 		rbCallbacks := tx.onTxRollbackFns

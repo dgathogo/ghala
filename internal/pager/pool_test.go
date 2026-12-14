@@ -338,7 +338,7 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 	}
 
 	// If all maxDirtyFrames dirty frames are pinned simultaneously, writing a 13th new page returns ErrBufferPoolExhausted.
-	pool.discardDirtySlots(1, 0, true)
+	pool.discardDirtySlots(1)
 	clear(txSlots)
 	var pinnedW []WritablePage
 	for id := page.ID(1); id <= page.ID(pool.maxDirtyFrames); id++ {
@@ -415,7 +415,7 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 	for i := 1; i < len(pinnedW); i++ {
 		pinnedW[i].Release()
 	}
-	pool.discardDirtySlots(2, 0, true)
+	pool.discardDirtySlots(2)
 	if pool.dirtyCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("after cleanup: dirty=%d pinnedFrames=%d, want 0/0", pool.dirtyCount(), pool.pinnedFrames.Load())
 	}
@@ -584,7 +584,7 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	for _, v := range readerViews {
 		v.Release()
 	}
-	pool.discardDirtySlots(1, 0, true)
+	pool.discardDirtySlots(1)
 	if pool.dirtyCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("pin/dirty leak: dirty=%d pinned=%d", pool.dirtyCount(), pool.pinnedFrames.Load())
 	}
@@ -790,7 +790,7 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		t.Fatalf("writerWritePageTracked(1) dirtyCount = %d, want 1", pool.dirtyCount())
 	}
 	wv2.Release()
-	pool.discardDirtySlots(1, 0, true)
+	pool.discardDirtySlots(1)
 }
 
 func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) {
@@ -877,7 +877,7 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	}
 	freshView.Release()
 
-	// Test discardDirtySlots partial (savepoint) and full rollback non-leak of dirtyUnflushedCount.
+	// Test discardDirtySlots rollback non-leak of dirtyUnflushedCount.
 	clear(txSlots)
 	w2, _ := pool.writerWritePageTracked(
 		ctx,
@@ -897,7 +897,6 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	if err := pool.flushAllDirty(ctx, 2); err != nil {
 		t.Fatalf("flushAllDirty(2) failed: %v", err)
 	}
-	spLSN := txSlots[2][0].LSN
 	w3, _ := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
@@ -932,27 +931,17 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 		t.Fatalf("dirtyCount = %d, want 2", pool.dirtyCount())
 	}
 
-	// Partial discard above spLSN keeps page 2 (dirtyTxID=2, !needsWALFlush, slotLSN<=spLSN) and discards 3 & 4.
-	pool.discardDirtySlots(2, spLSN, false)
+	pool.discardDirtySlots(2)
 	if pool.dirtyCount() != 0 {
-		t.Fatalf("after partial discard dirtyCount = %d, want 0", pool.dirtyCount())
+		t.Fatalf("after discardDirtySlots dirtyCount = %d, want 0", pool.dirtyCount())
 	}
 	pool.mu.Lock()
 	_, has2 := pool.pageMap[2]
 	_, has3 := pool.pageMap[3]
 	_, has4 := pool.pageMap[4]
 	pool.mu.Unlock()
-	if !has2 || has3 || has4 {
-		t.Fatalf("pageMap after partial discard: has2=%v has3=%v has4=%v, want true/false/false", has2, has3, has4)
-	}
-
-	// Full discard removes page 2 as well.
-	pool.discardDirtySlots(2, 0, true)
-	pool.mu.Lock()
-	_, has2After := pool.pageMap[2]
-	pool.mu.Unlock()
-	if has2After {
-		t.Fatalf("pageMap still has page 2 after full discardDirtySlots")
+	if has2 || has3 || has4 {
+		t.Fatalf("pageMap still has discarded pages: has2=%v has3=%v has4=%v", has2, has3, has4)
 	}
 }
 
@@ -1132,7 +1121,7 @@ func TestPoolLoadingCompletionDetachesStaleLoadAndConcurrentRace(t *testing.T) {
 			w.Release()
 		}
 		if txID%7 == 0 {
-			pool.discardDirtySlots(txID, 0, true)
+			pool.discardDirtySlots(txID)
 			continue
 		}
 		if err := pool.flushAllDirty(ctx, txID); err != nil {
@@ -1415,7 +1404,7 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 		t.Fatalf("flushAllDirty with pinned dirty page err = %v, want ErrPinnedPages", err)
 	}
 	pinnedDirty.Release()
-	pool.discardDirtySlots(3, 0, true)
+	pool.discardDirtySlots(3)
 
 	// Pin all 16 clean frames via ReadTx and confirm 17th ReadPage returns ErrBufferPoolExhausted,
 	// and COW on a pinned clean frame returns ErrBufferPoolExhausted without leaking pins.

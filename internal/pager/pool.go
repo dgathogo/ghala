@@ -1411,15 +1411,12 @@ func (p *bufferPool) rollbackDirtySlots(
 	}
 }
 
-func (p *bufferPool) discardDirtySlots(txID, minSlotLSN uint64, all bool) {
+func (p *bufferPool) discardDirtySlots(txID uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, idx := range slices.Backward(p.dirtySlots) {
 		s := &p.slots[idx]
 		if s.dirtyTxID != txID {
-			continue
-		}
-		if !all && !s.needsWALFlush && s.slotLSN <= minSlotLSN {
 			continue
 		}
 		if s.needsWALFlush {
