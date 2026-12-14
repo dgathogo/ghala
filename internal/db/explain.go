@@ -14,8 +14,9 @@ import (
 
 // ExplainOptions configures (*Engine).Explain.
 type ExplainOptions struct {
-	Analyze bool
-	Args    []any
+	Analyze         bool
+	DisallowAnalyze bool
+	Args            []any
 }
 
 // ExplainOperatorStats holds per-operator execution counters collected under Explain Analyze.
@@ -86,6 +87,9 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 		}
 
 		analyze := opts.Analyze || ps.Pipeline.Analyze
+		if opts.DisallowAnalyze && analyze {
+			return fmt.Errorf("%w: explain analyze is disabled", ErrReadOnly)
+		}
 		epoch := rtx.cat.Epoch()
 		cacheHit := e.planCache.peek(epoch, query)
 		if !cacheHit {

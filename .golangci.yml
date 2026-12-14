@@ -311,6 +311,7 @@ linters:
             - "*.go"
             - "!**/internal/**"
             - "!**/cmd/**"
+            - "!**/diag/**"
             - "!**/scripts/**"
             - "!**/benchmarks/**"
           allow:
@@ -324,6 +325,13 @@ linters:
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/db
             - ghala.dev/internal/driver
+        diag-layering:
+          list-mode: strict
+          files:
+            - "**/diag/**"
+          allow:
+            - $gostd
+            - ghala.dev
         cmd-ghala-public-only:
           list-mode: strict
           files:

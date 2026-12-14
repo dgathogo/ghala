@@ -38,6 +38,7 @@ var (
 
 type commonFlags struct {
 	dbPath                string
+	socketPath            string
 	keyHex                string
 	keyFile               string
 	keyStdin              bool
@@ -257,6 +258,38 @@ func newFlagSet(
 	return fs, cf
 }
 
+func validateSocketOnlyFlags(cf *commonFlags, setFlags map[string]bool) error {
+	if strings.TrimSpace(cf.socketPath) == "" {
+		return errors.New("--socket requires a non-empty socket path")
+	}
+	if setFlags["db"] || cf.dbPath != "" {
+		return errors.New("cannot combine --db and --socket")
+	}
+	disallowed := []string{
+		"key-hex",
+		"key-file",
+		"key-stdin",
+		"read-only",
+		"no-create",
+		"durability",
+		"busy-timeout",
+		"cache-size",
+		"work-mem",
+		"max-wal-size",
+		"max-value-bytes",
+		"auto-checkpoint",
+		"disable-auto-checkpoint",
+		"reserved-bytes",
+		"plan-cache-size",
+	}
+	for _, name := range disallowed {
+		if setFlags[name] {
+			return fmt.Errorf("--%s cannot be used with --socket", name)
+		}
+	}
+	return nil
+}
+
 func parseCommonFlags(
 	fs *flag.FlagSet,
 	cf *commonFlags,
@@ -273,14 +306,24 @@ func parseCommonFlags(
 			return nil, nil, err
 		}
 	}
-	if cf.dbPath == "" {
-		return nil, nil, errors.New("missing required --db flag")
-	}
 
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
 		setFlags[f.Name] = true
 	})
+
+	if setFlags["socket"] || cf.socketPath != "" {
+		if err := validateSocketOnlyFlags(cf, setFlags); err != nil {
+			return nil, nil, err
+		}
+		return nil, fs.Args(), nil
+	}
+	if cf.dbPath == "" {
+		if fs.Lookup("socket") != nil {
+			return nil, nil, errors.New("missing required --db or --socket flag")
+		}
+		return nil, nil, errors.New("missing required --db flag")
+	}
 
 	rest := fs.Args()
 	stdinConsumed := false
@@ -649,8 +692,28 @@ func prepareExplainQuery(queryText string, analyze bool) string {
 	return prefix + "explain " + body
 }
 
+func writeExplainReport(rep *ghala.ExplainReport, format string, w io.Writer) error {
+	if format != "json" && format != "jsonl" {
+		_, err := fmt.Fprintln(w, rep.Text)
+		return err
+	}
+	var b []byte
+	var err error
+	if format == "json" {
+		b, err = json.Marshal(rep, jsontext.WithIndent("  "))
+	} else {
+		b, err = json.Marshal(rep)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, string(b))
+	return err
+}
+
 func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs, cf := newFlagSet("explain", []string{"text", "json", "jsonl"}, true, stderr)
+	fs.StringVar(&cf.socketPath, "socket", "", "Unix domain socket path for live process diagnostics")
 	var analyze bool
 	fs.BoolVar(&analyze, "analyze", false, "execute query and include runtime operator metrics")
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinIfNoArgs)
@@ -660,6 +723,14 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	queryText, err := readInputOrArg(rest, stdin)
 	if err != nil {
 		return err
+	}
+
+	if cf.socketPath != "" {
+		rep, err := newDiagClient(cf.socketPath).Explain(ctx, queryText, analyze)
+		if err != nil {
+			return err
+		}
+		return writeExplainReport(rep, cf.format, stdout)
 	}
 
 	db, err := openDB(ctx, cf.dbPath, opts)
@@ -673,17 +744,7 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		if err != nil {
 			return err
 		}
-		var b []byte
-		if cf.format == "json" {
-			b, err = json.Marshal(rep, jsontext.WithIndent("  "))
-		} else {
-			b, err = json.Marshal(rep)
-		}
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(stdout, string(b))
-		return err
+		return writeExplainReport(rep, cf.format, stdout)
 	}
 
 	prepared := prepareExplainQuery(queryText, analyze)
@@ -772,6 +833,7 @@ type metricJSON struct {
 
 func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs, cf := newFlagSet("stats", recordFormats, true, stderr)
+	fs.StringVar(&cf.socketPath, "socket", "", "Unix domain socket path for live process diagnostics")
 	tables := false
 	includeToast := true
 	fs.BoolVar(&tables, "tables", false, "include per-table, index, FTS, and TOAST storage utilization")
@@ -783,6 +845,23 @@ func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if len(rest) > 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", rest)
 	}
+
+	if cf.socketPath != "" {
+		client := newDiagClient(cf.socketPath)
+		st, err := client.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		var tableStats []ghala.StorageObjectStats
+		if tables {
+			tableStats, err = client.Storage(ctx, includeToast)
+			if err != nil {
+				return err
+			}
+		}
+		return printStats(st, tableStats, tables, cf.format, stdout)
+	}
+
 	db, err := openDB(ctx, cf.dbPath, opts)
 	if err != nil {
 		return err

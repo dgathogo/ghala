@@ -508,6 +508,13 @@ func WithExplainAnalyze(analyze bool) ExplainOption {
 	}
 }
 
+// WithExplainAllowAnalyze controls whether Explain permits executing runtime analyze pipelines.
+func WithExplainAllowAnalyze(allow bool) ExplainOption {
+	return func(o *db.ExplainOptions) {
+		o.DisallowAnalyze = !allow
+	}
+}
+
 // WithExplainArgs binds positional or NamedParam values when planning or executing Explain.
 func WithExplainArgs(args ...any) ExplainOption {
 	return func(o *db.ExplainOptions) {
@@ -607,6 +614,11 @@ func convertDBExplainNode(n db.ExplainNode) ExplainNode {
 // ReadOnly reports whether the database was opened in read-only mode.
 func (d *DB) ReadOnly() bool {
 	return d != nil && d.eng != nil && !d.closed.Load() && d.eng.ReadOnly()
+}
+
+// IsClosed reports whether the database handle is nil or closed.
+func (d *DB) IsClosed() bool {
+	return d == nil || d.eng == nil || d.closed.Load()
 }
 
 // Close closes the database and releases its resources.
