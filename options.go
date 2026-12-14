@@ -3,7 +3,6 @@ package ghala
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"time"
@@ -123,17 +122,11 @@ func WithBusyTimeout(d time.Duration) Option {
 }
 
 // WithAutoCheckpoint sets the WAL frame threshold that triggers background checkpointing.
+// Passing 0 disables background auto-checkpointing.
 func WithAutoCheckpoint(pages uint32) Option {
 	return optionFunc(func(cfg *db.Options) error {
 		cfg.AutoCheckpointPages = pages
-		return nil
-	})
-}
-
-// WithDisableAutoCheckpoint disables background auto-checkpointing when disabled is true.
-func WithDisableAutoCheckpoint(disabled bool) Option {
-	return optionFunc(func(cfg *db.Options) error {
-		cfg.DisableAutoCheckpoint = disabled
+		cfg.DisableAutoCheckpoint = pages == 0
 		return nil
 	})
 }
@@ -154,39 +147,13 @@ func WithNoCreate(noCreate bool) Option {
 	})
 }
 
-// WithFS mounts a read-only io/fs.FS as the database filesystem.
+// WithFS mounts a read-only io/fs.FS (such as embed.FS) as the database filesystem.
 func WithFS(fsys fs.FS) Option {
 	return optionFunc(func(cfg *db.Options) error {
 		if fsys == nil {
 			return fmt.Errorf("%w: nil fs.FS", ErrInvalidArgument)
 		}
 		cfg.EmbedFS = fsys
-		return nil
-	})
-}
-
-// WithEmbedFS mounts a read-only io/fs.FS (such as embed.FS) as the database filesystem.
-func WithEmbedFS(fsys fs.FS) Option {
-	return optionFunc(func(cfg *db.Options) error {
-		if fsys == nil {
-			return fmt.Errorf("%w: nil embed fs.FS", ErrInvalidArgument)
-		}
-		cfg.EmbedFS = fsys
-		return nil
-	})
-}
-
-// WithReaderAt opens a read-only database backed by r with byte length size.
-func WithReaderAt(r io.ReaderAt, size int64) Option {
-	return optionFunc(func(cfg *db.Options) error {
-		if r == nil {
-			return fmt.Errorf("%w: nil io.ReaderAt", ErrInvalidArgument)
-		}
-		if size < 0 {
-			return fmt.Errorf("%w: negative reader size %d", ErrInvalidArgument, size)
-		}
-		cfg.ReaderAt = r
-		cfg.ReaderSize = size
 		return nil
 	})
 }
@@ -221,23 +188,6 @@ func WithPlanCacheSize(n int) Option {
 			cfg.PlanCacheSize = -1
 		} else {
 			cfg.PlanCacheSize = n
-		}
-		return nil
-	})
-}
-
-// WithCommitHook registers a callback invoked after each durable write commit.
-func WithCommitHook(fn func(CommitInfo)) Option {
-	return optionFunc(func(cfg *db.Options) error {
-		if fn == nil {
-			cfg.CommitHook = nil
-			return nil
-		}
-		cfg.CommitHook = func(info db.CommitInfo) {
-			fn(CommitInfo{
-				SchemaChanged: info.SchemaChanged,
-				Duration:      info.Duration,
-			})
 		}
 		return nil
 	})

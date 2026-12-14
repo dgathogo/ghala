@@ -27,7 +27,7 @@ var _ embed.FS
 
 func openTestEngine(t *testing.T, opts db.Options) *db.Engine {
 	t.Helper()
-	if opts.FS == nil && opts.EmbedFS == nil && opts.ReaderAt == nil {
+	if opts.FS == nil && opts.EmbedFS == nil {
 		opts.FS = vfs.NewMemFS()
 	}
 	eng, err := db.Open(t.Context(), "test.db", opts)
@@ -553,11 +553,16 @@ func TestEngine_GroupCommitUpdateCommitHookBusyTimeoutAndLock(t *testing.T) {
 	var schemaChangedCount atomic.Int64
 	eng := openTestEngine(t, db.Options{
 		BusyTimeout: 30 * time.Millisecond,
-		CommitHook: func(info db.CommitInfo) {
-			hookCalls.Add(1)
-			if info.SchemaChanged {
-				schemaChangedCount.Add(1)
-			}
+		TraceHooks: &db.TraceHooks{
+			OnCommit: func(_ context.Context, info db.PhysicalCommitInfo) {
+				if !info.Committed {
+					return
+				}
+				hookCalls.Add(1)
+				if info.SchemaChanged {
+					schemaChangedCount.Add(1)
+				}
+			},
 		},
 	})
 	if _, err := eng.Exec(ctx, `create table gc { id = int primary_key, who = int }`); err != nil {
@@ -938,19 +943,24 @@ func TestEngine_AdversarialFixesAndCoverage(t *testing.T) {
 		t.Fatalf("create gc_dml: %v", err)
 	}
 
-	t.Run("MixedDMLDDLCommitHook", func(t *testing.T) {
+	t.Run("MixedDMLDDLCommitTrace", func(t *testing.T) {
 		var sawDDL atomic.Bool
 		var bHooks atomic.Int64
 		var bEng *db.Engine
 		bEng = openTestEngine(t, db.Options{
 			BusyTimeout: 500 * time.Millisecond,
-			CommitHook: func(info db.CommitInfo) {
-				bHooks.Add(1)
-				if info.SchemaChanged && bEng != nil {
-					if _, ok := bEng.Catalog().Table("batch_ddl"); ok {
-						sawDDL.Store(true)
+			TraceHooks: &db.TraceHooks{
+				OnCommit: func(_ context.Context, info db.PhysicalCommitInfo) {
+					if !info.Committed {
+						return
 					}
-				}
+					bHooks.Add(1)
+					if info.SchemaChanged && bEng != nil {
+						if _, ok := bEng.Catalog().Table("batch_ddl"); ok {
+							sawDDL.Store(true)
+						}
+					}
+				},
 			},
 		})
 		if _, err := bEng.Exec(ctx, `create table gc_dml { id = int primary_key }`); err != nil {
@@ -1173,7 +1183,6 @@ func TestEngine_RowsTypesParamsSessionAndErrorPaths(t *testing.T) {
 		path string
 		opts db.Options
 	}{
-		{"embed+reader", "a.db", db.Options{EmbedFS: fstest.MapFS{}, ReaderAt: bytes.NewReader(nil)}},
 		{"embed+nocreate", "a.db", db.Options{EmbedFS: fstest.MapFS{}, NoCreate: true}},
 		{"mem+readonly", ":memory:", db.Options{ReadOnly: true}},
 		{"neg_cache", "a.db", db.Options{FS: vfs.NewMemFS(), CacheSizeBytes: -1}},

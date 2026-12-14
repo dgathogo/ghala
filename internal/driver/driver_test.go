@@ -23,7 +23,7 @@ func TestParseDSN(t *testing.T) {
 	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0xab}, 32))
 
 	cleanPath, opts, err := ghaladriver.ParseDSN(
-		":memory:?mode=rw&no_create=false&durability=power-loss&busy_timeout=2500&cache_size=4194304&work_mem=2097152&max_wal_size=8388608&max_value_bytes=65536&auto_checkpoint=128&plan_cache_size=0&reserved_bytes=64&encryption_key=" + keyHex,
+		":memory:?read_only=false&no_create=false&durability=power-loss&busy_timeout=2500ms&cache_size=4194304&work_mem=2097152&max_wal_size=8388608&max_value_bytes=65536&auto_checkpoint=128&plan_cache_size=0&reserved_bytes=64&encryption_key=" + keyHex,
 	)
 	if err != nil {
 		t.Fatalf("ParseDSN valid: %v", err)
@@ -40,40 +40,31 @@ func TestParseDSN(t *testing.T) {
 		t.Fatalf("unexpected parsed opts: %+v", opts)
 	}
 
-	// Bare zero busy_timeout, duration string, auto_checkpoint=0, key_hex, mode=ro.
+	// Zero busy_timeout ("0s"), auto_checkpoint=0, encryption_key, read_only=true.
 	cleanPath, opts, err = ghaladriver.ParseDSN(
-		"/tmp/test.ghala?mode=ro&no_create=1&durability=os-crash&busy_timeout=0&auto_checkpoint=0&plan_cache_size=64&key_hex=" + keyHex,
+		"/tmp/test.ghala?read_only=true&no_create=1&durability=os-crash&busy_timeout=0s&auto_checkpoint=0&plan_cache_size=64&encryption_key=" + keyHex,
 	)
 	if err != nil {
 		t.Fatalf("ParseDSN valid 2: %v", err)
 	}
 	if cleanPath != "/tmp/test.ghala" || !opts.ReadOnly || !opts.NoCreate ||
 		opts.Durability != pager.DurabilityOSCrash || !opts.NoBusyTimeout ||
-		!opts.DisableAutoCheckpoint || opts.PlanCacheSize != 64 || len(opts.EncryptionKey) != 32 {
+		!opts.DisableAutoCheckpoint || opts.AutoCheckpointPages != 0 ||
+		opts.PlanCacheSize != 64 || len(opts.EncryptionKey) != 32 {
 		t.Fatalf("unexpected parsed opts 2: %+v", opts)
 	}
 
-	// Duration string busy_timeout and disable_auto_checkpoint.
-	_, opts, err = ghaladriver.ParseDSN("a.ghala?durability=process-crash&busy_timeout=2s&disable_auto_checkpoint=true")
+	// Duration string busy_timeout.
+	_, opts, err = ghaladriver.ParseDSN("a.ghala?durability=process-crash&busy_timeout=2s")
 	if err != nil {
 		t.Fatalf("ParseDSN valid 3: %v", err)
 	}
-	if opts.BusyTimeout != 2*time.Second || opts.NoBusyTimeout || !opts.DisableAutoCheckpoint ||
+	if opts.BusyTimeout != 2*time.Second || opts.NoBusyTimeout || opts.DisableAutoCheckpoint ||
 		opts.Durability != pager.DurabilityProcessCrash {
 		t.Fatalf("unexpected parsed opts 3: %+v", opts)
 	}
 
-	// Consistent combinations of auto_checkpoint and disable_auto_checkpoint.
-	_, opts, err = ghaladriver.ParseDSN("a.ghala?auto_checkpoint=0&disable_auto_checkpoint=true")
-	if err != nil || !opts.DisableAutoCheckpoint || opts.AutoCheckpointPages != 0 {
-		t.Fatalf("auto_checkpoint=0&disable_auto_checkpoint=true = (%+v, %v)", opts, err)
-	}
-	_, opts, err = ghaladriver.ParseDSN("a.ghala?auto_checkpoint=64&disable_auto_checkpoint=false")
-	if err != nil || opts.DisableAutoCheckpoint || opts.AutoCheckpointPages != 64 {
-		t.Fatalf("auto_checkpoint=64&disable_auto_checkpoint=false = (%+v, %v)", opts, err)
-	}
-
-	// Invalid DSN cases.
+	// Invalid DSN cases (including removed v0 options).
 	badCases := []struct {
 		name string
 		dsn  string
@@ -81,7 +72,11 @@ func TestParseDSN(t *testing.T) {
 	}{
 		{"empty", "", db.ErrInvalidArgument},
 		{"unknown param", ":memory:?unknown_opt=1", db.ErrInvalidArgument},
-		{"bad mode", ":memory:?mode=rw2", db.ErrInvalidArgument},
+		{"removed mode ro", ":memory:?mode=ro", db.ErrInvalidArgument},
+		{"removed mode rw", ":memory:?mode=rw", db.ErrInvalidArgument},
+		{"removed key_hex", ":memory:?key_hex=" + keyHex, db.ErrInvalidArgument},
+		{"removed disable_auto_checkpoint", ":memory:?disable_auto_checkpoint=true", db.ErrInvalidArgument},
+		{"bare ms busy_timeout", ":memory:?busy_timeout=500", db.ErrInvalidArgument},
 		{"bad durability", ":memory:?durability=sync", db.ErrInvalidArgument},
 		{"bad busy_timeout", ":memory:?busy_timeout=abc", db.ErrInvalidArgument},
 		{"negative busy_timeout", ":memory:?busy_timeout=-5ms", db.ErrInvalidArgument},
@@ -91,25 +86,15 @@ func TestParseDSN(t *testing.T) {
 		{"negative max_wal_size", ":memory:?max_wal_size=-1", db.ErrInvalidArgument},
 		{"bad max_value_bytes", ":memory:?max_value_bytes=notnum", db.ErrInvalidArgument},
 		{"bad auto_checkpoint", ":memory:?auto_checkpoint=-1", db.ErrInvalidArgument},
-		{"bad disable_auto_checkpoint", ":memory:?disable_auto_checkpoint=maybe", db.ErrInvalidArgument},
 		{"bad no_create", ":memory:?no_create=maybe", db.ErrInvalidArgument},
+		{"bad read_only", ":memory:?read_only=maybe", db.ErrInvalidArgument},
 		{"bad plan_cache_size", ":memory:?plan_cache_size=-2", db.ErrInvalidArgument},
 		{"negative plan_cache_size", ":memory:?plan_cache_size=-1", db.ErrInvalidArgument},
 		{"bad reserved_bytes", ":memory:?reserved_bytes=99999", db.ErrInvalidArgument},
 		{"bad key hex", ":memory:?encryption_key=zzzz", db.ErrInvalidKey},
-		{"short key hex", ":memory:?key_hex=abcd", db.ErrInvalidKey},
-		{"duplicate param", ":memory:?mode=rw&mode=ro", db.ErrInvalidArgument},
-		{"busy_timeout overflow", ":memory:?busy_timeout=99999999999999", db.ErrInvalidArgument},
-		{
-			"conflict auto_checkpoint=0 disable=false",
-			":memory:?auto_checkpoint=0&disable_auto_checkpoint=false",
-			db.ErrInvalidArgument,
-		},
-		{
-			"conflict auto_checkpoint>0 disable=true",
-			":memory:?auto_checkpoint=64&disable_auto_checkpoint=true",
-			db.ErrInvalidArgument,
-		},
+		{"short encryption_key", ":memory:?encryption_key=abcd", db.ErrInvalidKey},
+		{"duplicate param", ":memory:?read_only=true&read_only=false", db.ErrInvalidArgument},
+		{"busy_timeout overflow", ":memory:?busy_timeout=99999999999999h", db.ErrInvalidArgument},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,7 +354,7 @@ func TestDriver_AllTypesAndConnectorOwnershipAndRace(t *testing.T) {
 	}
 
 	// Non-owning connector: closing sqlDB must NOT close eng.
-	conn := ghaladriver.NewConnectorForEngine(eng)
+	conn := ghaladriver.NewEngineConnector(eng, false)
 	sqlDB := sql.OpenDB(conn)
 	var (
 		id  int64
@@ -698,10 +683,10 @@ func TestDriver_EncryptedConnectRetryAfterCancel(t *testing.T) {
 	}
 }
 
-func TestParseDSNReadOnlyAliasAndOptionParity(t *testing.T) {
+func TestParseDSNOptionParity(t *testing.T) {
 	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
 	_, opts, err := ghaladriver.ParseDSN(
-		"parity.ghala?read_only=true&no_create=false&durability=power-loss&busy_timeout=5s&cache_size=65536&work_mem=32768&max_wal_size=1048576&max_value_bytes=4096&auto_checkpoint=100&disable_auto_checkpoint=false&reserved_bytes=32&plan_cache_size=32&encryption_key=" + keyHex,
+		"parity.ghala?read_only=true&no_create=false&durability=power-loss&busy_timeout=5s&cache_size=65536&work_mem=32768&max_wal_size=1048576&max_value_bytes=4096&auto_checkpoint=100&reserved_bytes=32&plan_cache_size=32&encryption_key=" + keyHex,
 	)
 	if err != nil {
 		t.Fatalf("ParseDSN read_only=true: %v", err)
@@ -712,18 +697,6 @@ func TestParseDSNReadOnlyAliasAndOptionParity(t *testing.T) {
 		opts.AutoCheckpointPages != 100 || opts.DisableAutoCheckpoint ||
 		opts.ReservedBytes != 32 || opts.PlanCacheSize != 32 || len(opts.EncryptionKey) != 32 {
 		t.Fatalf("unexpected parsed opts: %+v", opts)
-	}
-	_, optsROMode, err := ghaladriver.ParseDSN("parity.ghala?mode=ro&read_only=true")
-	if err != nil || !optsROMode.ReadOnly {
-		t.Fatalf("matching mode=ro&read_only=true failed: opts=%+v err=%v", optsROMode, err)
-	}
-	_, _, conflictRWErr := ghaladriver.ParseDSN("parity.ghala?mode=rw&read_only=true")
-	if !errors.Is(conflictRWErr, db.ErrInvalidArgument) {
-		t.Fatalf("conflicting mode=rw&read_only=true err = %v, want ErrInvalidArgument", conflictRWErr)
-	}
-	_, _, conflictROErr := ghaladriver.ParseDSN("parity.ghala?mode=ro&read_only=false")
-	if !errors.Is(conflictROErr, db.ErrInvalidArgument) {
-		t.Fatalf("conflicting mode=ro&read_only=false err = %v, want ErrInvalidArgument", conflictROErr)
 	}
 
 	_, unlimOpts, err := ghaladriver.ParseDSN("parity.ghala?work_mem=unlimited")

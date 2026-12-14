@@ -152,7 +152,7 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	var inspectOpts []ghala.InspectOption
 	openOpts := []ghala.Option{
 		ghala.WithReadOnly(true),
-		ghala.WithDisableAutoCheckpoint(true),
+		ghala.WithAutoCheckpoint(0),
 		ghala.WithBusyTimeout(0),
 	}
 	key, hasKey, err := resolveRawEncryptionKey(df.common, setFlags, stdin, false)

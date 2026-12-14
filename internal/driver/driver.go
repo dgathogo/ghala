@@ -56,12 +56,6 @@ func Connector(pathOrDSN string) (driver.Connector, error) {
 	}, nil
 }
 
-// NewConnectorForEngine returns a non-owning driver.Connector backed by eng.
-// Calling Close on the returned connector does not close eng.
-func NewConnectorForEngine(eng *db.Engine) driver.Connector {
-	return NewEngineConnector(eng, false)
-}
-
 // NewEngineConnector returns a driver.Connector backed by eng.
 // If owned is true, closing the connector closes eng.
 func NewEngineConnector(eng *db.Engine, owned bool) driver.Connector {

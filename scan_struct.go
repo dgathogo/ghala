@@ -18,14 +18,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ScanStruct scans the current row of rows into the struct pointed to by dst.
-func ScanStruct(rows *Rows, dst any) error {
-	if rows == nil {
-		return fmt.Errorf("%w: nil Rows", ErrInvalidArgument)
-	}
-	return rows.ScanStruct(dst)
-}
-
 type colMeta struct {
 	name     string
 	segments []string

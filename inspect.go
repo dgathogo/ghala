@@ -13,28 +13,36 @@ import (
 
 // InspectOption configures offline forensic inspection helpers (InspectHeader, InspectWAL,
 // InspectPage, InspectFreelist).
-type InspectOption func(*pager.InspectOptions)
+type InspectOption interface {
+	apply(*pager.InspectOptions)
+}
+
+type inspectOptionFunc func(*pager.InspectOptions)
+
+func (f inspectOptionFunc) apply(o *pager.InspectOptions) {
+	f(o)
+}
 
 // WithInspectKey supplies the 32-byte AES-256-GCM key used to unseal encrypted pages/slots.
 func WithInspectKey(key []byte) InspectOption {
 	cloned := bytes.Clone(key)
-	return func(o *pager.InspectOptions) {
+	return inspectOptionFunc(func(o *pager.InspectOptions) {
 		o.EncryptionKey = bytes.Clone(cloned)
-	}
+	})
 }
 
 // WithInspectRawBase ignores any transient <db>.vacuum-tmp image and inspects <db> directly.
 func WithInspectRawBase(raw bool) InspectOption {
-	return func(o *pager.InspectOptions) {
+	return inspectOptionFunc(func(o *pager.InspectOptions) {
 		o.RawBase = raw
-	}
+	})
 }
 
 // WithInspectBaseOnly ignores uncheckpointed <db>-wal frames and inspects only the base image.
 func WithInspectBaseOnly(baseOnly bool) InspectOption {
-	return func(o *pager.InspectOptions) {
+	return inspectOptionFunc(func(o *pager.InspectOptions) {
 		o.BaseOnly = baseOnly
-	}
+	})
 }
 
 // SuperblockMetaInspect mirrors mutable Page 0 metadata fields decoded during inspection.
@@ -195,7 +203,7 @@ func buildInspectOptions(opts []InspectOption) pager.InspectOptions {
 	cfg := pager.InspectOptions{FS: vfs.NewOSFS()}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.apply(&cfg)
 		}
 	}
 	return cfg

@@ -557,12 +557,9 @@ func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Opt
 			}
 		}
 		opts = append(opts, ghala.WithAutoCheckpoint(uint32(cf.autoCheckpoint)))
-		if cf.autoCheckpoint == 0 {
-			opts = append(opts, ghala.WithDisableAutoCheckpoint(true))
-		}
 	}
-	if setFlags["disable-auto-checkpoint"] {
-		opts = append(opts, ghala.WithDisableAutoCheckpoint(cf.disableAutoCheckpoint))
+	if setFlags["disable-auto-checkpoint"] && cf.disableAutoCheckpoint {
+		opts = append(opts, ghala.WithAutoCheckpoint(0))
 	}
 	if setFlags["reserved-bytes"] {
 		if cf.reservedBytes < 0 || cf.reservedBytes > math.MaxUint16 {

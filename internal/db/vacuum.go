@@ -285,12 +285,6 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 	if e.logger != nil && e.logger.Enabled(ctx, slog.LevelInfo) {
 		e.logger.InfoContext(ctx, "vacuum complete", slog.Duration("duration", e.now().Sub(start)))
 	}
-	if e.commitHook != nil {
-		e.commitHook(CommitInfo{
-			SchemaChanged: true,
-			Duration:      e.now().Sub(start),
-		})
-	}
 	return nil
 }
 

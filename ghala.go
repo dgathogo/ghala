@@ -3,9 +3,9 @@ package ghala
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,9 +40,7 @@ type WriteTx struct {
 
 // Stmt is a prepared PRQL statement bound to a DB.
 type Stmt struct {
-	db     *DB
-	prql   string
-	closed atomic.Bool
+	ps *db.PreparedStmt
 }
 
 // Open opens or creates a database at path (or ":memory:" for an isolated in-memory database).
@@ -65,13 +63,13 @@ func OpenWithContext(ctx context.Context, path string, opts ...Option) (*DB, err
 }
 
 // OpenReaderAt opens a read-only database backed by r with byte length size.
-func OpenReaderAt(r io.ReaderAt, size int64, opts ...Option) (*DB, error) {
+func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts ...Option) (*DB, error) {
 	cfg, err := buildDBOptions(opts)
 	defer clear(cfg.EncryptionKey)
 	if err != nil {
 		return nil, err
 	}
-	eng, err := db.OpenReaderAt(context.Background(), r, size, cfg)
+	eng, err := db.OpenReaderAt(ctx, r, size, cfg)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -199,20 +197,16 @@ func (d *DB) QueryRow(ctx context.Context, prql string, args ...any) *Row {
 	return &Row{rows: rows, err: err}
 }
 
-// Prepare validates that prql is non-empty and binds it to d for repeated execution.
+// Prepare compiles and binds prql to d for repeated execution.
 func (d *DB) Prepare(ctx context.Context, prql string) (*Stmt, error) {
 	if err := d.checkOpen(); err != nil {
 		return nil, err
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	ps, err := d.eng.Prepare(ctx, prql)
+	if err != nil {
+		return nil, mapError(err)
 	}
-	if strings.TrimSpace(prql) == "" {
-		return nil, fmt.Errorf("%w: empty query", ErrInvalidArgument)
-	}
-	return &Stmt{db: d, prql: prql}, nil
+	return &Stmt{ps: ps}, nil
 }
 
 // NewSession creates a stateful session tracking `let` bindings and interactive transactions.
@@ -339,18 +333,13 @@ func (d *DB) Restore(ctx context.Context, r io.Reader) error {
 	return mapError(d.eng.Restore(ctx, r))
 }
 
-// Verify performs full-page-accounting structural verification of the database.
+// Verify performs full-page-accounting structural verification of the database,
+// returning any partial VerifyReport counts collected before an error.
 func (d *DB) Verify(ctx context.Context) (VerifyReport, error) {
-	return d.VerifyWithOptions(ctx, VerifyOptions{})
-}
-
-// VerifyWithOptions performs structural verification configured by opts, returning any partial
-// VerifyReport counts collected before an error.
-func (d *DB) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if err := d.checkOpen(); err != nil {
 		return VerifyReport{}, err
 	}
-	rep, err := d.eng.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	rep, err := d.eng.Verify(ctx, db.VerifyOptions{})
 	if err != nil {
 		return convertVerifyReport(rep), mapError(err)
 	}
@@ -457,13 +446,21 @@ type StorageObjectStats struct {
 }
 
 // StorageStatsOption configures (*DB).StorageStats.
-type StorageStatsOption func(*db.StorageStatsOptions)
+type StorageStatsOption interface {
+	apply(*db.StorageStatsOptions)
+}
+
+type storageStatsOptionFunc func(*db.StorageStatsOptions)
+
+func (f storageStatsOptionFunc) apply(o *db.StorageStatsOptions) {
+	f(o)
+}
 
 // WithIncludeToast controls whether DB.StorageStats scans column TOAST pointers for per-table toast rollups.
 func WithIncludeToast(include bool) StorageStatsOption {
-	return func(o *db.StorageStatsOptions) {
+	return storageStatsOptionFunc(func(o *db.StorageStatsOptions) {
 		o.IncludeToast = include
-	}
+	})
 }
 
 // StorageStats returns per-object page counts and fill metrics from a consistent read snapshot.
@@ -474,7 +471,7 @@ func (d *DB) StorageStats(ctx context.Context, opts ...StorageStatsOption) ([]St
 	cfg := db.StorageStatsOptions{IncludeToast: true}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.apply(&cfg)
 		}
 	}
 	raw, err := d.eng.StorageStats(ctx, cfg)
@@ -501,39 +498,87 @@ func (d *DB) StorageStats(ctx context.Context, opts ...StorageStatsOption) ([]St
 }
 
 // ExplainOption configures (*DB).Explain.
-type ExplainOption func(*db.ExplainOptions)
+type ExplainOption interface {
+	apply(*db.ExplainOptions)
+}
+
+type explainOptionFunc func(*db.ExplainOptions)
+
+func (f explainOptionFunc) apply(o *db.ExplainOptions) {
+	f(o)
+}
 
 // WithExplainAnalyze executes the query during Explain to populate runtime operator metrics.
 func WithExplainAnalyze(analyze bool) ExplainOption {
-	return func(o *db.ExplainOptions) {
+	return explainOptionFunc(func(o *db.ExplainOptions) {
 		o.Analyze = analyze
-	}
+	})
 }
 
 // WithExplainAllowAnalyze controls whether Explain permits executing runtime analyze pipelines.
 func WithExplainAllowAnalyze(allow bool) ExplainOption {
-	return func(o *db.ExplainOptions) {
+	return explainOptionFunc(func(o *db.ExplainOptions) {
 		o.DisallowAnalyze = !allow
-	}
+	})
 }
 
 // WithExplainArgs binds positional or NamedParam values when planning or executing Explain.
 func WithExplainArgs(args ...any) ExplainOption {
-	return func(o *db.ExplainOptions) {
+	return explainOptionFunc(func(o *db.ExplainOptions) {
 		o.Args = args
-	}
+	})
 }
 
 // ExplainOperatorStats holds per-operator execution counters returned by DB.Explain.
 type ExplainOperatorStats struct {
-	RowsIn       int64         `json:"rows_in"`
-	RowsOut      int64         `json:"rows_out"`
-	ChunksOut    int64         `json:"chunks_out"`
-	PagesRead    int64         `json:"pages_read"`
-	AllocBytes   int64         `json:"alloc_bytes"`
-	PeakMemBytes int64         `json:"peak_mem_bytes"`
-	Duration     time.Duration `json:"-"`
-	DurationNs   int64         `json:"duration_ns"`
+	RowsIn       int64
+	RowsOut      int64
+	ChunksOut    int64
+	PagesRead    int64
+	AllocBytes   int64
+	PeakMemBytes int64
+	Duration     time.Duration
+}
+
+type explainOperatorStatsJSON struct {
+	RowsIn       int64 `json:"rows_in"`
+	RowsOut      int64 `json:"rows_out"`
+	ChunksOut    int64 `json:"chunks_out"`
+	PagesRead    int64 `json:"pages_read"`
+	AllocBytes   int64 `json:"alloc_bytes"`
+	PeakMemBytes int64 `json:"peak_mem_bytes"`
+	DurationNs   int64 `json:"duration_ns"`
+}
+
+// MarshalJSON encodes s with Duration serialized as integer nanoseconds (`duration_ns`).
+func (s ExplainOperatorStats) MarshalJSON() ([]byte, error) {
+	return json.Marshal(explainOperatorStatsJSON{
+		RowsIn:       s.RowsIn,
+		RowsOut:      s.RowsOut,
+		ChunksOut:    s.ChunksOut,
+		PagesRead:    s.PagesRead,
+		AllocBytes:   s.AllocBytes,
+		PeakMemBytes: s.PeakMemBytes,
+		DurationNs:   s.Duration.Nanoseconds(),
+	})
+}
+
+// UnmarshalJSON decodes s, reading `duration_ns` into Duration.
+func (s *ExplainOperatorStats) UnmarshalJSON(data []byte) error {
+	var raw explainOperatorStatsJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = ExplainOperatorStats{
+		RowsIn:       raw.RowsIn,
+		RowsOut:      raw.RowsOut,
+		ChunksOut:    raw.ChunksOut,
+		PagesRead:    raw.PagesRead,
+		AllocBytes:   raw.AllocBytes,
+		PeakMemBytes: raw.PeakMemBytes,
+		Duration:     time.Duration(raw.DurationNs) * time.Nanosecond,
+	}
+	return nil
 }
 
 // ExplainNode describes one operator node in the physical plan returned by DB.Explain.
@@ -546,14 +591,54 @@ type ExplainNode struct {
 
 // ExplainReport summarizes the structured plan and resource metrics produced by DB.Explain.
 type ExplainReport struct {
-	Plan              ExplainNode   `json:"plan"`
-	Text              string        `json:"text"`
-	Analyze           bool          `json:"analyze"`
-	PlanCacheHit      bool          `json:"plan_cache_hit"`
-	CompileDuration   time.Duration `json:"-"`
-	CompileDurationNs int64         `json:"compile_duration_ns"`
-	WorkMemLimitBytes int64         `json:"work_mem_limit_bytes"`
-	WorkMemPeakBytes  int64         `json:"work_mem_peak_bytes"`
+	Plan              ExplainNode
+	Text              string
+	Analyze           bool
+	PlanCacheHit      bool
+	CompileDuration   time.Duration
+	WorkMemLimitBytes int64
+	WorkMemPeakBytes  int64
+}
+
+type explainReportJSON struct {
+	Plan              ExplainNode `json:"plan"`
+	Text              string      `json:"text"`
+	Analyze           bool        `json:"analyze"`
+	PlanCacheHit      bool        `json:"plan_cache_hit"`
+	CompileDurationNs int64       `json:"compile_duration_ns"`
+	WorkMemLimitBytes int64       `json:"work_mem_limit_bytes"`
+	WorkMemPeakBytes  int64       `json:"work_mem_peak_bytes"`
+}
+
+// MarshalJSON encodes r with CompileDuration serialized as integer nanoseconds (`compile_duration_ns`).
+func (r ExplainReport) MarshalJSON() ([]byte, error) {
+	return json.Marshal(explainReportJSON{
+		Plan:              r.Plan,
+		Text:              r.Text,
+		Analyze:           r.Analyze,
+		PlanCacheHit:      r.PlanCacheHit,
+		CompileDurationNs: r.CompileDuration.Nanoseconds(),
+		WorkMemLimitBytes: r.WorkMemLimitBytes,
+		WorkMemPeakBytes:  r.WorkMemPeakBytes,
+	})
+}
+
+// UnmarshalJSON decodes r, reading `compile_duration_ns` into CompileDuration.
+func (r *ExplainReport) UnmarshalJSON(data []byte) error {
+	var raw explainReportJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = ExplainReport{
+		Plan:              raw.Plan,
+		Text:              raw.Text,
+		Analyze:           raw.Analyze,
+		PlanCacheHit:      raw.PlanCacheHit,
+		CompileDuration:   time.Duration(raw.CompileDurationNs) * time.Nanosecond,
+		WorkMemLimitBytes: raw.WorkMemLimitBytes,
+		WorkMemPeakBytes:  raw.WorkMemPeakBytes,
+	}
+	return nil
 }
 
 // Explain compiles a single PRQL pipeline query under a read snapshot, optionally
@@ -565,7 +650,7 @@ func (d *DB) Explain(ctx context.Context, query string, opts ...ExplainOption) (
 	var cfg db.ExplainOptions
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.apply(&cfg)
 		}
 	}
 	if len(cfg.Args) > 0 {
@@ -581,7 +666,6 @@ func (d *DB) Explain(ctx context.Context, query string, opts ...ExplainOption) (
 		Analyze:           raw.Analyze,
 		PlanCacheHit:      raw.PlanCacheHit,
 		CompileDuration:   raw.CompileDuration,
-		CompileDurationNs: raw.CompileDuration.Nanoseconds(),
 		WorkMemLimitBytes: raw.WorkMemLimitBytes,
 		WorkMemPeakBytes:  raw.WorkMemPeakBytes,
 	}, nil
@@ -601,7 +685,6 @@ func convertDBExplainNode(n db.ExplainNode) ExplainNode {
 			AllocBytes:   n.Stats.AllocBytes,
 			PeakMemBytes: n.Stats.PeakMemBytes,
 			Duration:     n.Stats.Duration,
-			DurationNs:   n.Stats.Duration.Nanoseconds(),
 		}
 	}
 	if len(n.Children) > 0 {
@@ -699,18 +782,13 @@ func (tx *ReadTx) Exec(ctx context.Context, prql string, args ...any) (ExecResul
 	return convertExecResult(res), mapError(err)
 }
 
-// Verify verifies the database as of this ReadTx snapshot.
+// Verify verifies the database as of this ReadTx snapshot, returning any partial
+// VerifyReport counts collected before an error.
 func (tx *ReadTx) Verify(ctx context.Context) (VerifyReport, error) {
-	return tx.VerifyWithOptions(ctx, VerifyOptions{})
-}
-
-// VerifyWithOptions verifies the database as of this ReadTx snapshot using opts, returning any
-// partial VerifyReport counts collected before an error.
-func (tx *ReadTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if tx == nil || tx.tx == nil {
 		return VerifyReport{}, ErrTxState
 	}
-	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{})
 	if err != nil {
 		return convertVerifyReport(rep), mapError(err)
 	}
@@ -776,18 +854,13 @@ func (tx *WriteTx) ReleaseSavepoint(name string) error {
 	return mapError(tx.tx.ReleaseSavepoint(name))
 }
 
-// Verify verifies the database as of this WriteTx's uncommitted state.
-func (tx *WriteTx) Verify(ctx context.Context) (VerifyReport, error) {
-	return tx.VerifyWithOptions(ctx, VerifyOptions{})
-}
-
-// VerifyWithOptions verifies the database as of this WriteTx's uncommitted state using opts,
+// Verify verifies the database as of this WriteTx's uncommitted state,
 // returning any partial VerifyReport counts collected before an error.
-func (tx *WriteTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+func (tx *WriteTx) Verify(ctx context.Context) (VerifyReport, error) {
 	if tx == nil || tx.tx == nil {
 		return VerifyReport{}, ErrTxState
 	}
-	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
+	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{})
 	if err != nil {
 		return convertVerifyReport(rep), mapError(err)
 	}
@@ -812,18 +885,23 @@ func (tx *WriteTx) Rollback() error {
 
 // Exec executes the prepared statement autocommitted.
 func (s *Stmt) Exec(ctx context.Context, args ...any) (ExecResult, error) {
-	if s == nil || s.db == nil || s.closed.Load() {
+	if s == nil || s.ps == nil {
 		return ExecResult{}, ErrClosed
 	}
-	return s.db.Exec(ctx, s.prql, args...)
+	res, err := s.ps.Exec(ctx, translateArgs(args)...)
+	return convertExecResult(res), mapError(err)
 }
 
 // Query executes the prepared statement and returns its result rows.
 func (s *Stmt) Query(ctx context.Context, args ...any) (*Rows, error) {
-	if s == nil || s.db == nil || s.closed.Load() {
+	if s == nil || s.ps == nil {
 		return nil, ErrClosed
 	}
-	return s.db.Query(ctx, s.prql, args...)
+	rows, err := s.ps.Query(ctx, translateArgs(args)...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &Rows{rows: rows}, nil
 }
 
 // QueryRow executes the prepared statement and returns at most one row.
@@ -834,8 +912,8 @@ func (s *Stmt) QueryRow(ctx context.Context, args ...any) *Row {
 
 // Close closes the prepared statement.
 func (s *Stmt) Close() error {
-	if s != nil {
-		s.closed.Store(true)
+	if s == nil || s.ps == nil {
+		return nil
 	}
-	return nil
+	return mapError(s.ps.Close())
 }

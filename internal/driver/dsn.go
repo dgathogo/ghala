@@ -43,18 +43,6 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 		return "", db.Options{}, fmt.Errorf("%w: invalid DSN query: %w", db.ErrInvalidArgument, qerr)
 	}
 
-	var (
-		seenKey                  bool
-		hasMode                  bool
-		modeReadOnly             bool
-		hasReadOnly              bool
-		readOnlyVal              bool
-		hasAutoCheckpoint        bool
-		autoCheckpointVal        uint32
-		hasDisableAutoCheckpoint bool
-		disableAutoCheckpointVal bool
-	)
-
 	for _, k := range slices.Sorted(maps.Keys(q)) {
 		vals := q[k]
 		if len(vals) != 1 || vals[0] == "" {
@@ -66,25 +54,11 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 		}
 		v := vals[0]
 		switch k {
-		case "mode":
-			hasMode = true
-			switch v {
-			case "rw":
-				modeReadOnly = false
-				opts.ReadOnly = false
-			case "ro":
-				modeReadOnly = true
-				opts.ReadOnly = true
-			default:
-				return "", db.Options{}, fmt.Errorf("%w: invalid mode %q", db.ErrInvalidArgument, v)
-			}
 		case "read_only":
 			b, perr := strconv.ParseBool(v)
 			if perr != nil {
 				return "", db.Options{}, fmt.Errorf("%w: invalid read_only %q: %w", db.ErrInvalidArgument, v, perr)
 			}
-			hasReadOnly = true
-			readOnlyVal = b
 			opts.ReadOnly = b
 		case "no_create":
 			b, perr := strconv.ParseBool(v)
@@ -146,25 +120,10 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 					perr,
 				)
 			}
-			hasAutoCheckpoint = true
-			autoCheckpointVal = uint32(u)
-			opts.AutoCheckpointPages = autoCheckpointVal
-			if autoCheckpointVal == 0 {
+			opts.AutoCheckpointPages = uint32(u)
+			if u == 0 {
 				opts.DisableAutoCheckpoint = true
 			}
-		case "disable_auto_checkpoint":
-			b, perr := strconv.ParseBool(v)
-			if perr != nil {
-				return "", db.Options{}, fmt.Errorf(
-					"%w: invalid disable_auto_checkpoint %q: %w",
-					db.ErrInvalidArgument,
-					v,
-					perr,
-				)
-			}
-			hasDisableAutoCheckpoint = true
-			disableAutoCheckpointVal = b
-			opts.DisableAutoCheckpoint = b
 		case "plan_cache_size":
 			n, perr := strconv.Atoi(v)
 			if perr != nil || n < 0 {
@@ -181,11 +140,7 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 				return "", db.Options{}, fmt.Errorf("%w: invalid reserved_bytes %q: %w", db.ErrInvalidArgument, v, perr)
 			}
 			opts.ReservedBytes = uint16(u)
-		case "encryption_key", "key_hex":
-			if seenKey {
-				return "", db.Options{}, fmt.Errorf("%w: duplicate encryption key parameter", db.ErrInvalidArgument)
-			}
-			seenKey = true
+		case "encryption_key":
 			key, kerr := hex.DecodeString(v)
 			if kerr != nil || len(key) != 32 {
 				clear(key)
@@ -198,45 +153,10 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 		}
 	}
 
-	if hasMode && hasReadOnly && modeReadOnly != readOnlyVal {
-		return "", db.Options{}, fmt.Errorf(
-			"%w: conflicting mode (read_only=%v) and read_only=%v",
-			db.ErrInvalidArgument,
-			modeReadOnly,
-			readOnlyVal,
-		)
-	}
-	if hasAutoCheckpoint && hasDisableAutoCheckpoint {
-		if (autoCheckpointVal == 0 && !disableAutoCheckpointVal) ||
-			(autoCheckpointVal > 0 && disableAutoCheckpointVal) {
-			return "", db.Options{}, fmt.Errorf(
-				"%w: conflicting auto_checkpoint=%d and disable_auto_checkpoint=%v",
-				db.ErrInvalidArgument,
-				autoCheckpointVal,
-				disableAutoCheckpointVal,
-			)
-		}
-	}
 	return cleanPath, opts, nil
 }
 
 func parseBusyTimeout(v string, opts *db.Options) error {
-	if ms, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if ms < 0 {
-			return fmt.Errorf("%w: negative busy_timeout %q", db.ErrInvalidArgument, v)
-		}
-		if ms > math.MaxInt64/int64(time.Millisecond) {
-			return fmt.Errorf("%w: busy_timeout %q overflows time.Duration", db.ErrInvalidArgument, v)
-		}
-		if ms == 0 {
-			opts.NoBusyTimeout = true
-			opts.BusyTimeout = 0
-		} else {
-			opts.NoBusyTimeout = false
-			opts.BusyTimeout = time.Duration(ms) * time.Millisecond
-		}
-		return nil
-	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
 		return fmt.Errorf("%w: invalid busy_timeout %q: %w", db.ErrInvalidArgument, v, err)

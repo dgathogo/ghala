@@ -94,12 +94,6 @@ type NamedParam struct {
 	Value any
 }
 
-// CommitInfo reports metadata about a committed write transaction to CommitHook.
-type CommitInfo struct {
-	SchemaChanged bool
-	Duration      time.Duration
-}
-
 // ExecResult summarizes the row mutation outcome of Exec or Session.Execute.
 type ExecResult struct {
 	RowsAffected int64
@@ -207,11 +201,6 @@ type CheckpointResult struct {
 	WALReset          bool
 	WALGeneration     uint64
 	WALSizeBytes      int64
-}
-
-// VerifyOptions configures structural database verification.
-type VerifyOptions struct {
-	MaxValueBytes uint32
 }
 
 // ColumnType describes a query result column.

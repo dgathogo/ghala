@@ -426,12 +426,6 @@ func (e *Engine) onBatchCommitted(batch *activeBatch) {
 	e.telemetry.DecActiveTx()
 	e.telemetry.RecordTxCommitted()
 	e.telemetry.RecordGroupCommitBatch()
-	if e.commitHook != nil {
-		e.commitHook(CommitInfo{
-			SchemaChanged: schemaChanged,
-			Duration:      e.now().Sub(batch.startTime),
-		})
-	}
 }
 
 func (e *Engine) onBatchAborted(batch *activeBatch) {
@@ -2225,12 +2219,6 @@ func (tx *WriteTx) Commit(ctx context.Context) error {
 		tx.engine.telemetry.RecordTxCommitted()
 		if tx.engine.traceHooks != nil && tx.engine.traceHooks.OnCommit != nil {
 			tx.engine.lastCommitSchemaChanged.Store(schemaChanged)
-		}
-		if tx.engine.commitHook != nil {
-			tx.engine.commitHook(CommitInfo{
-				SchemaChanged: schemaChanged,
-				Duration:      tx.engine.now().Sub(tx.startTime),
-			})
 		}
 	})
 

@@ -145,7 +145,7 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 	if err != nil {
 		return nil, err
 	}
-	return &stmt{conn: c, query: query, ps: ps}, nil
+	return &stmt{conn: c, ps: ps}, nil
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -289,7 +289,6 @@ func (t *tx) Rollback() error {
 
 type stmt struct {
 	conn   *conn
-	query  string
 	ps     *db.PreparedStmt
 	closed atomic.Bool
 }
@@ -329,7 +328,7 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 		return nil, err
 	}
 	if s.ps == nil {
-		return s.conn.ExecContext(ctx, s.query, args)
+		return nil, db.ErrClosed
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {
@@ -363,7 +362,7 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 		return nil, err
 	}
 	if s.ps == nil {
-		return s.conn.QueryContext(ctx, s.query, args)
+		return nil, db.ErrClosed
 	}
 	goArgs, err := convertNamedValues(args)
 	if err != nil {

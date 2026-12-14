@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,11 +45,6 @@ func TestOpenAndOptionsValidation(t *testing.T) {
 		}, ghala.ErrInvalidArgument},
 		{"negative plan cache", ":memory:", []ghala.Option{ghala.WithPlanCacheSize(-1)}, ghala.ErrInvalidArgument},
 		{"nil fs", ":memory:", []ghala.Option{ghala.WithFS(nil)}, ghala.ErrInvalidArgument},
-		{"nil embed fs", ":memory:", []ghala.Option{ghala.WithEmbedFS(nil)}, ghala.ErrInvalidArgument},
-		{"nil readerat", ":memory:", []ghala.Option{ghala.WithReaderAt(nil, 0)}, ghala.ErrInvalidArgument},
-		{"negative reader size", ":memory:", []ghala.Option{
-			ghala.WithReaderAt(bytes.NewReader(nil), -1),
-		}, ghala.ErrInvalidArgument},
 		{"short encryption key", ":memory:", []ghala.Option{
 			ghala.WithEncryption([]byte("short")),
 		}, ghala.ErrInvalidKey},
@@ -64,8 +60,16 @@ func TestOpenAndOptionsValidation(t *testing.T) {
 		})
 	}
 
-	if _, err := ghala.OpenReaderAt(nil, 0); !errors.Is(err, ghala.ErrInvalidArgument) {
+	if _, err := ghala.OpenReaderAt(ctx, nil, 0); !errors.Is(err, ghala.ErrInvalidArgument) {
 		t.Fatalf("OpenReaderAt(nil) err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.OpenReaderAt(ctx, bytes.NewReader(nil), -1); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("OpenReaderAt(size=-1) err = %v, want ErrInvalidArgument", err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := ghala.OpenReaderAt(cctx, bytes.NewReader(nil), 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenReaderAt(canceled) err = %v, want context.Canceled", err)
 	}
 	if _, err := ghala.VerifyFile(ctx, ":memory:"); !errors.Is(err, ghala.ErrInvalidArgument) {
 		t.Fatalf("VerifyFile(:memory:) err = %v, want ErrInvalidArgument", err)
@@ -101,12 +105,15 @@ func TestOpenFileEncryptedBackupReaderAtEmbedFSAndVerify(t *testing.T) {
 		ghala.WithMaxValueBytes(1<<20),
 		ghala.WithBusyTimeout(0),
 		ghala.WithAutoCheckpoint(100),
-		ghala.WithDisableAutoCheckpoint(false),
 		ghala.WithEncryption(key),
 		ghala.WithReservedBytes(64),
 		ghala.WithPlanCacheSize(0), // disables plan cache
-		ghala.WithCommitHook(func(info ghala.CommitInfo) {
-			commits.Add(1)
+		ghala.WithTraceHooks(ghala.TraceHooks{
+			OnCommit: func(_ context.Context, info ghala.PhysicalCommitInfo) {
+				if info.Committed {
+					commits.Add(1)
+				}
+			},
 		}),
 		ghala.WithLogger(logger),
 		ghala.WithNow(func() time.Time { return fixedNow }),
@@ -191,12 +198,12 @@ func TestOpenFileEncryptedBackupReaderAtEmbedFSAndVerify(t *testing.T) {
 		t.Fatalf("VerifyFile VerifiedTables = %d, want 1", frep.VerifiedTables)
 	}
 
-	// OpenReaderAt + WithReaderAt.
+	// OpenReaderAt.
 	raw, err := os.ReadFile(bkpPath)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	raDB, err := ghala.OpenReaderAt(bytes.NewReader(raw), int64(len(raw)), ghala.WithEncryption(key))
+	raDB, err := ghala.OpenReaderAt(ctx, bytes.NewReader(raw), int64(len(raw)), ghala.WithEncryption(key))
 	if err != nil {
 		t.Fatalf("OpenReaderAt: %v", err)
 	}
@@ -211,24 +218,8 @@ func TestOpenFileEncryptedBackupReaderAtEmbedFSAndVerify(t *testing.T) {
 	}
 	_ = raDB.Close()
 
-	// Open with WithReaderAt.
-	raDB2, err := ghala.Open("", ghala.WithReaderAt(bytes.NewReader(raw), int64(len(raw))), ghala.WithEncryption(key))
-	if err != nil {
-		t.Fatalf("Open(WithReaderAt): %v", err)
-	}
-	_ = raDB2.Close()
-
-	// WithEmbedFS and WithFS.
+	// WithFS.
 	efs := fstest.MapFS{"snap.ghala": &fstest.MapFile{Data: raw}}
-	embDB, err := ghala.Open("snap.ghala", ghala.WithEmbedFS(efs), ghala.WithEncryption(key))
-	if err != nil {
-		t.Fatalf("Open(WithEmbedFS): %v", err)
-	}
-	if !embDB.ReadOnly() {
-		t.Fatal("WithEmbedFS should force ReadOnly")
-	}
-	_ = embDB.Close()
-
 	fsDB, err := ghala.Open("snap.ghala", ghala.WithFS(efs), ghala.WithEncryption(key))
 	if err != nil {
 		t.Fatalf("Open(WithFS): %v", err)
@@ -241,7 +232,7 @@ func TestOpenFileEncryptedBackupReaderAtEmbedFSAndVerify(t *testing.T) {
 
 func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
 	ctx := t.Context()
-	d, err := ghala.Open(":memory:", ghala.WithBusyTimeout(2*time.Second), ghala.WithDisableAutoCheckpoint(true))
+	d, err := ghala.Open(":memory:", ghala.WithBusyTimeout(2*time.Second), ghala.WithAutoCheckpoint(0))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -274,10 +265,15 @@ func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
 		t.Fatalf("Stmt.Exec res=%+v err=%v", res, err)
 	}
 
+	if _, err := d.Prepare(ctx, "from users | filter (id =="); err == nil {
+		t.Fatal("expected syntax error from Prepare on invalid PRQL")
+	}
+	stBefore := d.Stats()
 	selStmt, err := d.Prepare(ctx, `from users | filter id == $1 | select { id, name }`)
 	if err != nil {
 		t.Fatalf("Prepare select: %v", err)
 	}
+	stAfterPrepare := d.Stats()
 	var gotID int64
 	var gotName string
 	if err := selStmt.QueryRow(ctx, 1).Scan(&gotID, &gotName); err != nil || gotID != 1 || gotName != "Alice" {
@@ -288,9 +284,17 @@ func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
 		t.Fatalf("Stmt.Query: %v", err)
 	}
 	_ = r.Close()
+	if stAfterExec := d.Stats(); stAfterExec.PlanCacheMisses != stAfterPrepare.PlanCacheMisses ||
+		stAfterPrepare.PlanCacheEntries < stBefore.PlanCacheEntries {
+		t.Fatalf("expected prepared plan reuse without new misses: before=%+v afterPrep=%+v afterExec=%+v",
+			stBefore, stAfterPrepare, stAfterExec)
+	}
 
 	if err := insStmt.Close(); err != nil {
 		t.Fatalf("Stmt.Close: %v", err)
+	}
+	if err := insStmt.Close(); err != nil {
+		t.Fatalf("second Stmt.Close: %v", err)
 	}
 	if _, err := insStmt.Exec(ctx, 2, "Bob", "b@example.com"); !errors.Is(err, ghala.ErrClosed) {
 		t.Fatalf("closed Stmt.Exec err = %v, want ErrClosed", err)
@@ -302,6 +306,21 @@ func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
 		t.Fatalf("closed Stmt.QueryRow err = %v, want ErrClosed", err)
 	}
 	_ = selStmt.Close()
+
+	// Auto-checkpoint 0 disables background checkpoints on write-heavy persistent DBs.
+	noCkptDB, err := ghala.Open(filepath.Join(t.TempDir(), "no_ckpt.ghala"), ghala.WithAutoCheckpoint(0))
+	if err != nil {
+		t.Fatalf("Open(WithAutoCheckpoint(0)): %v", err)
+	}
+	if _, err := noCkptDB.Exec(ctx, `create table t { id = int primary_key }`); err != nil {
+		_ = noCkptDB.Close()
+		t.Fatalf("create t: %v", err)
+	}
+	if st := noCkptDB.Stats(); st.Pager.CheckpointsCompleted != 0 {
+		_ = noCkptDB.Close()
+		t.Fatalf("expected 0 auto checkpoints with WithAutoCheckpoint(0), got %d", st.Pager.CheckpointsCompleted)
+	}
+	_ = noCkptDB.Close()
 
 	// Canonical error aliasing (Unique, NotNull, SyntaxError, SemanticError, ErrNoRows).
 	if _, err := d.Exec(ctx, `insert users [{ id = 2, name = "A2", email = "a@example.com" }]`); !errors.Is(
@@ -570,8 +589,8 @@ func TestNilSafetyAndClosedGuards(t *testing.T) {
 	if err := nilRows.Scan(); !errors.Is(err, ghala.ErrInvalidArgument) {
 		t.Fatalf("nilRows.Scan = %v", err)
 	}
-	if err := ghala.ScanStruct(nilRows, &struct{}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
-		t.Fatalf("ScanStruct(nil) = %v", err)
+	if err := nilRows.ScanStruct(&struct{}{}); !errors.Is(err, ghala.ErrInvalidArgument) {
+		t.Fatalf("nilRows.ScanStruct = %v", err)
 	}
 
 	var nilRow *ghala.Row
@@ -682,7 +701,7 @@ func TestScanTypesAndScanStructNestedDottedAndComposite(t *testing.T) {
 	}
 	var u userNestedStruct
 	u.Ignored = "keep"
-	if err := ghala.ScanStruct(rows, &u); err != nil {
+	if err := rows.ScanStruct(&u); err != nil {
 		_ = rows.Close()
 		t.Fatalf("ScanStruct dotted: %v", err)
 	}
@@ -1112,7 +1131,6 @@ func TestPublicAPISurfaceAndNestedPointers(t *testing.T) {
 		reflect.TypeFor[ghala.PagerStats](),
 		reflect.TypeFor[ghala.Metric](),
 		reflect.TypeFor[ghala.ExecResult](),
-		reflect.TypeFor[ghala.CommitInfo](),
 		reflect.TypeFor[ghala.VerifyReport](),
 		reflect.TypeFor[ghala.NamedParam](),
 		reflect.TypeFor[ghala.SyntaxError](),
@@ -1597,7 +1615,7 @@ func TestDB_DumpSchemaAndOptionToDSNParity(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "parity.ghala")
 	dsn := dbPath + "?durability=process-crash&cache_size=2097152&work_mem=1048576" +
 		"&max_wal_size=8388608&max_value_bytes=65536&busy_timeout=1500ms" +
-		"&auto_checkpoint=32&disable_auto_checkpoint=false&read_only=false" +
+		"&auto_checkpoint=32&read_only=false" +
 		"&no_create=false&reserved_bytes=32&plan_cache_size=16"
 	sqlDB, err := ghala.OpenSQL(dsn, ghala.WithEncryption(key), ghala.WithPlanCacheSize(32))
 	if err != nil {
@@ -1896,6 +1914,7 @@ func TestDB_ActiveReaders_OpenReaderAt(t *testing.T) {
 	}
 	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
 	d, err := ghala.OpenReaderAt(
+		ctx,
 		bytes.NewReader(raw),
 		int64(len(raw)),
 		ghala.WithTrackReaderStacks(true),
@@ -1953,6 +1972,28 @@ func TestDB_Explain(t *testing.T) {
 	if rep.Plan.Name == "" {
 		_ = d.Close()
 		t.Fatalf("expected populated Plan tree: %+v", rep)
+	}
+
+	rawJSON, err := json.Marshal(rep)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("json.Marshal ExplainReport: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"compile_duration_ns"`) ||
+		!strings.Contains(string(rawJSON), `"duration_ns"`) {
+		_ = d.Close()
+		t.Fatalf("expected *_ns wire keys in ExplainReport JSON: %s", rawJSON)
+	}
+	var roundTrip ghala.ExplainReport
+	if err := json.Unmarshal(rawJSON, &roundTrip); err != nil {
+		_ = d.Close()
+		t.Fatalf("json.Unmarshal ExplainReport: %v", err)
+	}
+	if roundTrip.CompileDuration != rep.CompileDuration ||
+		roundTrip.Plan.Stats == nil ||
+		roundTrip.Plan.Stats.Duration != rep.Plan.Stats.Duration {
+		_ = d.Close()
+		t.Fatalf("ExplainReport JSON duration round-trip mismatch: got=%+v want=%+v", roundTrip, rep)
 	}
 
 	_ = d.Close()

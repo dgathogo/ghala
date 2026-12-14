@@ -61,13 +61,17 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	ctx := t.Context()
 	fs := vfs.NewMemFS()
 	var hookMu sync.Mutex
-	var hooks []db.CommitInfo
+	var vacDoneCount int
 	opts := db.Options{
 		FS: fs,
-		CommitHook: func(ci db.CommitInfo) {
-			hookMu.Lock()
-			hooks = append(hooks, ci)
-			hookMu.Unlock()
+		TraceHooks: &db.TraceHooks{
+			OnLifecycleDone: func(_ context.Context, info db.LifecycleDoneInfo) {
+				if info.Op == "vacuum" && info.Err == nil {
+					hookMu.Lock()
+					vacDoneCount++
+					hookMu.Unlock()
+				}
+			},
 		},
 	}
 	dbPath := "compact.db"
@@ -285,15 +289,10 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	}
 
 	hookMu.Lock()
-	sawSchemaChange := false
-	for _, h := range hooks {
-		if h.SchemaChanged {
-			sawSchemaChange = true
-		}
-	}
+	sawVacDone := vacDoneCount == 1
 	hookMu.Unlock()
-	if !sawSchemaChange {
-		t.Fatal("expected CommitHook with SchemaChanged=true after Vacuum")
+	if !sawVacDone {
+		t.Fatal("expected TraceHooks OnLifecycleDone for vacuum")
 	}
 }
 

@@ -29,12 +29,6 @@ const (
 	defaultSlowLogThreshold = 100 * time.Millisecond
 )
 
-// CommitInfo reports metadata about a committed write transaction to CommitHook.
-type CommitInfo struct {
-	SchemaChanged bool
-	Duration      time.Duration
-}
-
 // NamedParam binds a Go value to a named PRQL parameter ($name).
 type NamedParam struct {
 	Name  string
@@ -60,8 +54,6 @@ type Stats struct {
 type Options struct {
 	FS                    vfs.FS
 	EmbedFS               fs.FS
-	ReaderAt              io.ReaderAt
-	ReaderSize            int64
 	ReadOnly              bool
 	NoCreate              bool
 	EncryptionKey         []byte
@@ -77,7 +69,6 @@ type Options struct {
 	BusyTimeout           time.Duration
 	NoBusyTimeout         bool
 	PlanCacheSize         int
-	CommitHook            func(CommitInfo)
 	TraceHooks            *TraceHooks
 	Logger                *slog.Logger
 	Now                   func() time.Time
@@ -112,7 +103,6 @@ type Engine struct {
 	busyTimeout             time.Duration
 	noBusyTimeout           bool
 	planCacheSize           int
-	commitHook              func(CommitInfo)
 	traceHooks              *TraceHooks
 	slowLog                 *slowQueryLog
 	lastCommitSchemaChanged atomic.Bool
@@ -134,15 +124,9 @@ type Engine struct {
 }
 
 func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Options, error) {
-	if opts.EmbedFS != nil && opts.ReaderAt != nil {
-		return opts, fmt.Errorf("%w: EmbedFS and ReaderAt cannot both be set", ErrInvalidArgument)
-	}
 	if isReaderAt {
-		if opts.ReaderAt == nil {
-			return opts, fmt.Errorf("%w: nil ReaderAt", ErrInvalidArgument)
-		}
-		if opts.ReaderSize < 0 {
-			return opts, fmt.Errorf("%w: negative ReaderSize %d", ErrInvalidArgument, opts.ReaderSize)
+		if opts.EmbedFS != nil {
+			return opts, fmt.Errorf("%w: EmbedFS and ReaderAt cannot both be set", ErrInvalidArgument)
 		}
 		if opts.NoCreate {
 			return opts, fmt.Errorf("%w: NoCreate cannot be set with OpenReaderAt", ErrInvalidArgument)
@@ -153,9 +137,9 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 			return opts, fmt.Errorf("%w: empty database path", ErrInvalidArgument)
 		}
 		if path == ":memory:" {
-			if opts.EmbedFS != nil || opts.ReaderAt != nil || opts.ReadOnly || opts.NoCreate {
+			if opts.EmbedFS != nil || opts.ReadOnly || opts.NoCreate {
 				return opts, fmt.Errorf(
-					"%w: :memory: database cannot be ReadOnly, NoCreate, EmbedFS, or ReaderAt",
+					"%w: :memory: database cannot be ReadOnly, NoCreate, or EmbedFS",
 					ErrInvalidArgument,
 				)
 			}
@@ -245,9 +229,6 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opts.ReaderAt != nil {
-		return OpenReaderAt(ctx, opts.ReaderAt, opts.ReaderSize, opts)
-	}
 	normOpts, err := validateAndNormalizeOptions(path, opts, false)
 	if err != nil {
 		return nil, err
@@ -330,8 +311,12 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	opts.ReaderAt = r
-	opts.ReaderSize = size
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil ReaderAt", ErrInvalidArgument)
+	}
+	if size < 0 {
+		return nil, fmt.Errorf("%w: negative ReaderSize %d", ErrInvalidArgument, size)
+	}
 	normOpts, err := validateAndNormalizeOptions("", opts, true)
 	if err != nil {
 		return nil, err
@@ -389,7 +374,6 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		busyTimeout:      opts.BusyTimeout,
 		noBusyTimeout:    opts.NoBusyTimeout,
 		planCacheSize:    opts.PlanCacheSize,
-		commitHook:       opts.CommitHook,
 		traceHooks:       opts.TraceHooks,
 		slowLog:          newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
 		logger:           opts.Logger,
