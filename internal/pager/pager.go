@@ -454,9 +454,11 @@ func OpenReaderAt(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(opts.EncryptionKey) != 0 && len(opts.EncryptionKey) != 32 {
+	checkOpts := opts
+	checkOpts.ReadOnly = true
+	if err := validateOpenOptions("readerat", checkOpts); err != nil {
 		_ = dbFile.Close()
-		return nil, page.ErrInvalidKey
+		return nil, err
 	}
 	if size < page.PageSize {
 		_ = dbFile.Close()
@@ -477,6 +479,10 @@ func OpenReaderAt(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
 		_ = dbFile.Close()
 		return nil, err
 	}
+	if opts.ReservedBytes != 0 && opts.ReservedBytes != sb.ReservedBytesPerPage {
+		_ = dbFile.Close()
+		return nil, page.ErrInvalidReserve
+	}
 	if size < int64(sb.Meta.TotalPages)*page.PageSize {
 		_ = dbFile.Close()
 		return nil, page.ErrCorruptSuperblock
@@ -485,6 +491,7 @@ func OpenReaderAt(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
 	normOpts := Options{
 		ReadOnly:          true,
 		EncryptionKey:     opts.EncryptionKey,
+		ReservedBytes:     sb.ReservedBytesPerPage,
 		CacheSizeBytes:    opts.CacheSizeBytes,
 		Logger:            opts.Logger,
 		Now:               opts.Now,

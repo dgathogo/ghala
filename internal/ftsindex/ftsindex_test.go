@@ -226,8 +226,8 @@ func TestPlaintextAndEncryptedLifecycleAndExactCounts(t *testing.T) {
 					[]Document{{RowKey: 1, Fields: []string{"\xff\xfe", "ok"}}},
 					nil,
 				)
-				if !errors.Is(err, fts.ErrInvalidUTF8) {
-					t.Fatalf("invalid UTF-8: got %v, want ErrInvalidUTF8", err)
+				if !errors.Is(err, ErrInvalidUTF8) || !errors.Is(err, fts.ErrInvalidUTF8) {
+					t.Fatalf("invalid UTF-8: got %v, want ftsindex.ErrInvalidUTF8 & fts.ErrInvalidUTF8", err)
 				}
 				err = FlushSegment(ctx, rw, manifestID, []Document{{RowKey: 1, Fields: []string{"only one"}}}, nil)
 				if !errors.Is(err, ErrInvalidArgument) {

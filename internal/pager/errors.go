@@ -2,7 +2,11 @@
 // and ticketed page views.
 package pager
 
-import "errors"
+import (
+	"errors"
+
+	"ghala.dev/internal/page"
+)
 
 // Sentinel errors returned by pager operations.
 var (
@@ -10,10 +14,10 @@ var (
 	ErrReadOnly             = errors.New("pager: read-only pager")
 	ErrBusy                 = errors.New("pager: write gate is busy")
 	ErrPagerBroken          = errors.New("pager: fenced after fatal I/O sync failure")
-	ErrCorruptWAL           = errors.New("pager: corrupt write-ahead log")
+	ErrCorruptWAL           = page.ErrCorruptWAL
 	ErrWALMismatch          = errors.New("pager: write-ahead log does not match base file")
 	ErrDatabaseFull         = errors.New("pager: maximum page count reached")
-	ErrCounterExhausted     = errors.New("pager: monotonic 64-bit counter exhausted")
+	ErrCounterExhausted     = page.ErrCounterExhausted
 	ErrBufferPoolExhausted  = errors.New("pager: all eligible buffer pool frames are pinned")
 	ErrInvalidPageID        = errors.New("pager: page ID out of bounds or unallocated")
 	ErrPinnedPages          = errors.New("pager: transaction has conflicting or unreleased page pins")

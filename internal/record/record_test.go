@@ -312,6 +312,13 @@ func TestValidationDomainAndUTF8AndJSONB(t *testing.T) {
 	if _, err := JSONBValue(badUTF8Str); !errors.Is(err, ErrInvalidJSONB) || !errors.Is(err, ErrInvalidUTF8) {
 		t.Fatalf("JSONBValue invalid utf8 err = %v, want ErrInvalidJSONB + ErrInvalidUTF8", err)
 	}
+	// Sentinel sharing with internal/jsonb for UTF-8, while ErrInvalidJSONB stays distinct for db mapping.
+	if !errors.Is(ErrInvalidUTF8, jsonb.ErrInvalidUTF8) {
+		t.Fatalf("expected record.ErrInvalidUTF8 to match jsonb.ErrInvalidUTF8")
+	}
+	if errors.Is(ErrInvalidJSONB, jsonb.ErrInvalidJSONB) {
+		t.Fatalf("expected record.ErrInvalidJSONB to stay distinct from jsonb.ErrInvalidJSONB")
+	}
 	// Root O1 validator keeps oversized inputs mapped to ErrInvalidJSONB.
 	if err := validateJSONBRootO1(bigStr); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("validateJSONBRootO1(oversized) err = %v, want ErrInvalidJSONB", err)

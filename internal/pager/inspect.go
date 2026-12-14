@@ -193,15 +193,14 @@ type committedWALPage struct {
 }
 
 type walInspectScan struct {
-	report          WALInspectReport
-	walFile         vfs.File
-	committedPages  map[page.ID]committedWALPage
-	latestPage0Buf  *page.Buffer
-	hasLatestPage0  bool
-	latestTotalPgs  uint32
-	latestEncWrites uint64
-	priorMeta       page.SuperblockMeta
-	hasPriorMeta    bool
+	report              WALInspectReport
+	walFile             vfs.File
+	committedPages      map[page.ID]committedWALPage
+	latestEncWrites     uint64
+	priorMeta           page.SuperblockMeta
+	hasPriorMeta        bool
+	lastValidCommitLSN  uint64
+	sawCheckpointAnchor bool
 }
 
 func (w *walInspectScan) close() {
@@ -262,7 +261,11 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 		return scan, nil
 	}
 
-	activeHdr, found := decodeWALInspectHeaders(hdrBytes, &sess.sb, &scan.report)
+	activeHdr, found, hdrErr := decodeWALInspectHeaders(hdrBytes, &sess.sb, &scan.report)
+	if hdrErr != nil {
+		scan.report.Errors = append(scan.report.Errors, hdrErr.Error())
+		return scan, nil
+	}
 	if !found {
 		if walSize > WALHeaderSize {
 			scan.report.Errors = append(scan.report.Errors, ErrCorruptWAL.Error())
@@ -284,11 +287,16 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 			return scan, nil
 		}
 	}
-	if walSize <= WALHeaderSize {
-		return scan, nil
+	scan.lastValidCommitLSN = activeHdr.BaseCheckpointLSN
+	if walSize > WALHeaderSize {
+		scanWALFramesForInspect(scan, walSize, activeHdr, &sess.sb, sess.cipher)
 	}
-
-	scanWALFramesForInspect(scan, walSize, activeHdr, &sess.sb, sess.cipher)
+	if sess.sb.Decrypted && sess.sb.ActiveMeta != nil {
+		if scan.lastValidCommitLSN < sess.sb.ActiveMeta.CheckpointLSN ||
+			(activeHdr.BaseCheckpointLSN < sess.sb.ActiveMeta.CheckpointLSN && !scan.sawCheckpointAnchor) {
+			scan.report.Errors = append(scan.report.Errors, ErrCorruptWAL.Error())
+		}
+	}
 	return scan, nil
 }
 
@@ -296,10 +304,11 @@ func decodeWALInspectHeaders(
 	hdrBytes []byte,
 	sb *page.SuperblockInspect,
 	rep *WALInspectReport,
-) (page.WALHeaderSlot, bool) {
+) (page.WALHeaderSlot, bool, error) {
 	offs := [2]int{0, page.WALHeaderSlot1Off}
 	var valid [2]page.WALHeaderSlot
 	var ok [2]bool
+	var fatalErr error
 
 	for i, off := range offs {
 		rep.HeaderSlots[i].SlotIndex = i
@@ -310,10 +319,16 @@ func decodeWALInspectHeaders(
 		slot, err := page.DecodeWALHeaderSlot(hdrBytes[off:off+page.WALHeaderSlotSize], i)
 		if err != nil {
 			rep.HeaderSlots[i].Error = err.Error()
+			if fatalErr == nil && errors.Is(err, page.ErrUnsupportedFormat) {
+				fatalErr = err
+			}
 			continue
 		}
 		if slot.DBSalt != sb.DBSalt || slot.Encrypted() != sb.Encrypted {
 			rep.HeaderSlots[i].Error = ErrWALMismatch.Error()
+			if fatalErr == nil {
+				fatalErr = ErrWALMismatch
+			}
 			continue
 		}
 		rep.HeaderSlots[i].Valid = true
@@ -324,18 +339,22 @@ func decodeWALInspectHeaders(
 		ok[i] = true
 	}
 
+	if fatalErr != nil {
+		return page.WALHeaderSlot{}, false, fatalErr
+	}
+
 	switch {
 	case ok[0] && ok[1]:
 		if valid[1].WALGeneration > valid[0].WALGeneration {
-			return valid[1], true
+			return valid[1], true, nil
 		}
-		return valid[0], true
+		return valid[0], true, nil
 	case ok[0]:
-		return valid[0], true
+		return valid[0], true, nil
 	case ok[1]:
-		return valid[1], true
+		return valid[1], true, nil
 	default:
-		return page.WALHeaderSlot{}, false
+		return page.WALHeaderSlot{}, false, nil
 	}
 }
 
@@ -526,7 +545,7 @@ func applyInspectCommit(
 		}
 	}
 	if scan.hasPriorMeta && sb.ActiveMeta != nil {
-		postMeta, _, ok := applyCommittedMeta(
+		postMeta, isAnchor, ok := applyCommittedMeta(
 			*sb.ActiveMeta,
 			scan.priorMeta,
 			page0Meta,
@@ -538,17 +557,21 @@ func applyInspectCommit(
 		if !ok {
 			return false
 		}
+		if isAnchor {
+			scan.sawCheckpointAnchor = true
+		}
 		scan.priorMeta = postMeta
+	} else if sb.ActiveMeta != nil && fh.LSN == sb.ActiveMeta.CheckpointLSN &&
+		fh.DBTotalPages == sb.ActiveMeta.TotalPages {
+		scan.sawCheckpointAnchor = true
 	}
+	scan.lastValidCommitLSN = fh.LSN
 
 	recordPages := !scan.hasPriorMeta || sb.ActiveMeta == nil || fh.LSN > sb.ActiveMeta.CheckpointLSN
 	for i := range activeFrames {
 		f := &activeFrames[i]
 		if recordPages {
-			if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
-				scan.latestPage0Buf = f.page0Buf
-				scan.hasLatestPage0 = true
-			} else {
+			if f.pageID != page.SuperblockPageID {
 				scan.committedPages[f.pageID] = committedWALPage{
 					walOffset: f.walOffset,
 					lsn:       f.lsn,
@@ -559,7 +582,6 @@ func applyInspectCommit(
 	}
 	scan.report.CommittedTxCount++
 	scan.report.MaxCommittedLSN = fh.LSN
-	scan.latestTotalPgs = fh.DBTotalPages
 	scan.latestEncWrites = fh.Aux64
 	return true
 }
@@ -714,22 +736,10 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 		if err != nil {
 			return FreelistInspectReport{}, err
 		}
-		if scan != nil && !scan.report.StaleGeneration && scan.report.CommittedTxCount > 0 {
-			meta.TotalPages = max(meta.TotalPages, scan.latestTotalPgs)
-			if scan.hasLatestPage0 {
-				p0Meta, perr := page.InspectWALPage0(
-					scan.latestPage0Buf,
-					sess.sb.RawPrefix,
-					sess.sb.WriteCompatFlags,
-					sess.cipher,
-				)
-				if perr != nil {
-					return FreelistInspectReport{}, perr
-				}
-				meta.FreeListHead = p0Meta.FreeListHead
-				meta.FreeListTotalPages = p0Meta.FreeListTotalPages
-				source = "wal"
-			}
+		if scan != nil && !scan.report.StaleGeneration && scan.hasPriorMeta &&
+			scan.lastValidCommitLSN > meta.CheckpointLSN {
+			meta = scan.priorMeta
+			source = "wal"
 		}
 	}
 

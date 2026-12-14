@@ -2,7 +2,6 @@ package ftsindex
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -78,22 +77,16 @@ func readChainPageHeader(
 	totalPages uint32,
 	schemaRoot page.ID,
 ) (chainHeader, error) {
-	if v.Kind() != expectedKind || v.Flags() != 0 {
+	if v.Kind() != expectedKind {
 		return chainHeader{}, ErrCorruptIndex
 	}
-	th := v.TypeHeader()
-	nextID := page.ID(binary.LittleEndian.Uint32(th[0:4]))
-	chunkLen := int(binary.LittleEndian.Uint16(th[4:6]))
-	reserved1 := binary.LittleEndian.Uint16(th[6:8])
-	seq := binary.LittleEndian.Uint32(th[8:12])
-	reserved2 := binary.LittleEndian.Uint32(th[12:16])
-
-	if reserved1 != 0 || reserved2 != 0 || seq != expectedSeq {
+	ch, err := page.ReadChainHeader(v.Flags(), v.TypeHeader(), payloadLen)
+	if err != nil || ch.ChainSeq != expectedSeq {
 		return chainHeader{}, ErrCorruptIndex
 	}
-	if chunkLen < 1 || chunkLen > payloadLen {
-		return chainHeader{}, ErrCorruptIndex
-	}
+	nextID := ch.NextPageID
+	chunkLen := int(ch.ChunkBytes)
+	seq := ch.ChainSeq
 	if nextID != 0 {
 		if nextID == currID || !validNonRootPageID(nextID, totalPages, schemaRoot) {
 			return chainHeader{}, ErrCorruptIndex
@@ -109,12 +102,11 @@ func writeChainPage(
 	seq uint32,
 ) {
 	wp.SetFlags(0)
-	th := wp.TypeHeader()
-	binary.LittleEndian.PutUint32(th[0:4], uint32(nextID))
-	binary.LittleEndian.PutUint16(th[4:6], uint16(len(chunk)))
-	binary.LittleEndian.PutUint16(th[6:8], 0)
-	binary.LittleEndian.PutUint32(th[8:12], seq)
-	binary.LittleEndian.PutUint32(th[12:16], 0)
+	page.WriteChainHeader(wp.TypeHeader(), page.ChainHeader{
+		NextPageID: nextID,
+		ChunkBytes: uint16(len(chunk)),
+		ChainSeq:   seq,
+	})
 
 	pl := wp.Payload()
 	copy(pl[:len(chunk)], chunk)

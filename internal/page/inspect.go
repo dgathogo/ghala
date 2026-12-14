@@ -210,6 +210,10 @@ func InspectSuperblock(src *Buffer, encryptionKey []byte) (SuperblockInspect, *C
 	}
 	activeCopy := *rep.Slots[rep.ActiveSlot].Meta
 	rep.ActiveMeta = &activeCopy
+	if rep.ActiveMeta.DynamicReadCompatFlags != 0 {
+		rep.Error = ErrUnsupportedFormat.Error()
+		return rep, c, ErrUnsupportedFormat
+	}
 	if c != nil {
 		c.AdvanceWrites(rep.ActiveMeta.EncryptedPageWrites)
 	}
@@ -357,10 +361,15 @@ func InspectPageBuffer(
 			RightmostChild: ID(binary.LittleEndian.Uint32(th[8:12])),
 		}
 	case KindOverflow, KindFTSSegment, KindFTSManifest:
-		rep.Chain = &ChainHeaderInspect{
-			NextPageID: ID(binary.LittleEndian.Uint32(th[0:4])),
-			ChunkBytes: binary.LittleEndian.Uint16(th[4:6]),
-			ChainSeq:   binary.LittleEndian.Uint32(th[8:12]),
+		ch, cerr := ReadChainHeader(plain[1], th, usable-EnvelopeSize)
+		if cerr != nil {
+			rep.Error = cerr.Error()
+		} else {
+			rep.Chain = &ChainHeaderInspect{
+				NextPageID: ch.NextPageID,
+				ChunkBytes: ch.ChunkBytes,
+				ChainSeq:   ch.ChainSeq,
+			}
 		}
 	case KindFreeListTrunk:
 		nextTrunk, entryCount, ferr := ReadFreeListTrunkHeader(plain[:usable])

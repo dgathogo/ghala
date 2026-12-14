@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"ghala.dev/internal/fts"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 )
@@ -22,7 +23,7 @@ const (
 var (
 	ErrInvalidArgument = errors.New("ftsindex: invalid argument")
 	ErrCorruptIndex    = errors.New("ftsindex: corrupt FTS index")
-	ErrInvalidUTF8     = errors.New("ftsindex: invalid UTF-8")
+	ErrInvalidUTF8     = fts.ErrInvalidUTF8
 )
 
 func wrapPageErr(err error) error {

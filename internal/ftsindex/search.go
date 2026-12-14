@@ -191,7 +191,7 @@ func intersectTrigramsWithStats(
 	seen := make(map[string]struct{}, len(trigrams))
 	for _, tri := range trigrams {
 		if !utf8.ValidString(tri) {
-			return nil, stats, fmt.Errorf("%w: %w", ErrInvalidUTF8, fts.ErrInvalidUTF8)
+			return nil, stats, ErrInvalidUTF8
 		}
 		if tri == "" {
 			return nil, stats, nil

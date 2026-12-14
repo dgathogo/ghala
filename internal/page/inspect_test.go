@@ -202,6 +202,7 @@ func TestInspectPageBuffer_AllKindsKeylessAndCorruption(t *testing.T) {
 	_ = InitEnvelope(&plain, encUsable, KindOverflow, 0)
 	binary.LittleEndian.PutUint64(plain[8:16], 88)
 	binary.LittleEndian.PutUint32(plain[16:20], 15)
+	binary.LittleEndian.PutUint16(plain[20:22], 64)
 	if err := SealPage(&sealed, &plain, 3, 99, encUsable, c); err != nil {
 		t.Fatalf("SealPage enc: %v", err)
 	}
@@ -256,5 +257,62 @@ func TestInspectPageBuffer_AllKindsKeylessAndCorruption(t *testing.T) {
 	_ = sb.EncodeWALPage0(&p0Wal, sb.Meta, nil)
 	if _, werr := InspectWALPage0(&p0Wal, prefix, sb.WriteCompatFlags, nil); !errors.Is(werr, ErrUnsupportedFormat) {
 		t.Fatalf("InspectWALPage0 with DynamicReadCompatFlags err = %v, want ErrUnsupportedFormat", werr)
+	}
+
+	// InspectSuperblock must reject DynamicReadCompatFlags != 0 with ErrUnsupportedFormat.
+	var p0BadCompat Buffer
+	_ = sb.EncodeFull(&p0BadCompat, nil)
+	if _, _, ierr := InspectSuperblock(&p0BadCompat, nil); !errors.Is(ierr, ErrUnsupportedFormat) {
+		t.Fatalf("InspectSuperblock with DynamicReadCompatFlags err = %v, want ErrUnsupportedFormat", ierr)
+	}
+
+	// InspectPageBuffer must reject corrupt ChainHeader fields (flags, reserved, bounds).
+	chainBad := []struct {
+		name  string
+		flags uint8
+		th    func(th []byte)
+	}{
+		{
+			name:  "nonzero_flags",
+			flags: 0x01,
+			th:    func(th []byte) { binary.LittleEndian.PutUint16(th[4:6], 64) },
+		},
+		{
+			name: "nonzero_reserved1",
+			th: func(th []byte) {
+				binary.LittleEndian.PutUint16(th[4:6], 64)
+				binary.LittleEndian.PutUint16(th[6:8], 1)
+			},
+		},
+		{
+			name: "nonzero_reserved2",
+			th: func(th []byte) {
+				binary.LittleEndian.PutUint16(th[4:6], 64)
+				binary.LittleEndian.PutUint32(th[12:16], 1)
+			},
+		},
+		{
+			name: "zero_chunk_bytes",
+			th:   func(th []byte) { binary.LittleEndian.PutUint16(th[4:6], 0) },
+		},
+		{
+			name: "chunk_exceeds_max",
+			th:   func(th []byte) { binary.LittleEndian.PutUint16(th[4:6], uint16(usable-EnvelopeSize+1)) },
+		},
+	}
+	for _, tc := range chainBad {
+		t.Run("chain_"+tc.name, func(t *testing.T) {
+			var b, s Buffer
+			_ = InitEnvelope(&b, usable, KindOverflow, tc.flags)
+			tc.th(b[16:EnvelopeSize])
+			_ = SealPage(&s, &b, 7, 1234, usable, nil)
+			crep, cerr := InspectPageBuffer(&s, 7, 1234, 0, false, nil)
+			if cerr != nil {
+				t.Fatalf("InspectPageBuffer: %v", cerr)
+			}
+			if crep.Chain != nil || crep.Error == "" {
+				t.Fatalf("expected corrupt chain error, got %+v", crep)
+			}
+		})
 	}
 }

@@ -50,7 +50,7 @@ var (
 	ErrValueTooLarge            = errors.New("record: value or inline row exceeds maximum byte length")
 	ErrIndexKeyTooLarge         = errors.New("record: encoded index key exceeds 1900 bytes")
 	ErrInvalidArgument          = errors.New("record: invalid argument")
-	ErrInvalidUTF8              = errors.New("record: invalid UTF-8 text")
+	ErrInvalidUTF8              = jsonb.ErrInvalidUTF8
 	ErrInvalidJSONB             = errors.New("record: invalid binary JSONB value")
 	ErrValueOutOfRange          = errors.New("record: scalar value out of valid domain")
 	ErrStructDepthExceeded      = errors.New("record: nested struct depth exceeds limit")

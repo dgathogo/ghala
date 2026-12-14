@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -132,12 +131,11 @@ func writeToastData(
 		chunkLen := end - start
 
 		w.SetFlags(0)
-		th := w.TypeHeader()
-		binary.LittleEndian.PutUint32(th[0:4], uint32(nextID))
-		binary.LittleEndian.PutUint16(th[4:6], uint16(chunkLen))
-		binary.LittleEndian.PutUint16(th[6:8], 0)
-		binary.LittleEndian.PutUint32(th[8:12], uint32(seq))
-		binary.LittleEndian.PutUint32(th[12:16], 0)
+		page.WriteChainHeader(w.TypeHeader(), page.ChainHeader{
+			NextPageID: nextID,
+			ChunkBytes: uint16(chunkLen),
+			ChainSeq:   uint32(seq),
+		})
 
 		pl := w.Payload()
 		if isStr {
@@ -278,22 +276,15 @@ func readOverflowStep(
 	written int,
 	totalByteLen uint32,
 ) (page.ID, int, error) {
-	if view.Kind() != page.KindOverflow || view.Flags() != 0 {
+	if view.Kind() != page.KindOverflow {
 		return 0, 0, ErrCorruptToast
 	}
-	th := view.TypeHeader()
-	nextID := page.ID(binary.LittleEndian.Uint32(th[0:4]))
-	chunkBytes := int(binary.LittleEndian.Uint16(th[4:6]))
-	reserved1 := binary.LittleEndian.Uint16(th[6:8])
-	chainSeq := binary.LittleEndian.Uint32(th[8:12])
-	reserved2 := binary.LittleEndian.Uint32(th[12:16])
-
-	if reserved1 != 0 || reserved2 != 0 || chainSeq != seq {
+	ch, err := page.ReadChainHeader(view.Flags(), view.TypeHeader(), maxChunk)
+	if err != nil || ch.ChainSeq != seq {
 		return 0, 0, ErrCorruptToast
 	}
-	if chunkBytes < 1 || chunkBytes > maxChunk {
-		return 0, 0, ErrCorruptToast
-	}
+	nextID := ch.NextPageID
+	chunkBytes := int(ch.ChunkBytes)
 	if uint64(written)+uint64(chunkBytes) > uint64(totalByteLen) {
 		return 0, 0, ErrCorruptToast
 	}

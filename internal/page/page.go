@@ -352,3 +352,41 @@ func OpenPage(dst, src *Buffer, id ID, dbSalt uint64, usableSize int, c *Cipher)
 	}
 	return nil
 }
+
+// ChainHeader describes the 16-byte TypeHeader common to Format v1 page chains
+// (KindOverflow, KindFTSSegment, and KindFTSManifest).
+type ChainHeader struct {
+	NextPageID ID
+	ChunkBytes uint16
+	ChainSeq   uint32
+}
+
+// ReadChainHeader validates and decodes a chain TypeHeader, enforcing zero
+// flags, zero reserved bytes, and 1 <= ChunkBytes <= maxChunk.
+func ReadChainHeader(flags uint8, th []byte, maxChunk int) (ChainHeader, error) {
+	if flags != 0 || len(th) != TypeHeaderSize {
+		return ChainHeader{}, ErrCorruptPage
+	}
+	nextID := ID(binary.LittleEndian.Uint32(th[0:4]))
+	chunkBytes := binary.LittleEndian.Uint16(th[4:6])
+	reserved1 := binary.LittleEndian.Uint16(th[6:8])
+	chainSeq := binary.LittleEndian.Uint32(th[8:12])
+	reserved2 := binary.LittleEndian.Uint32(th[12:16])
+	if reserved1 != 0 || reserved2 != 0 || chunkBytes < 1 || int(chunkBytes) > maxChunk {
+		return ChainHeader{}, ErrCorruptPage
+	}
+	return ChainHeader{
+		NextPageID: nextID,
+		ChunkBytes: chunkBytes,
+		ChainSeq:   chainSeq,
+	}, nil
+}
+
+// WriteChainHeader encodes a chain TypeHeader with zeroed reserved bytes.
+func WriteChainHeader(th []byte, hdr ChainHeader) {
+	binary.LittleEndian.PutUint32(th[0:4], uint32(hdr.NextPageID))
+	binary.LittleEndian.PutUint16(th[4:6], hdr.ChunkBytes)
+	binary.LittleEndian.PutUint16(th[6:8], 0)
+	binary.LittleEndian.PutUint32(th[8:12], hdr.ChainSeq)
+	binary.LittleEndian.PutUint32(th[12:16], 0)
+}
