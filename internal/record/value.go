@@ -1,14 +1,12 @@
 package record
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
@@ -125,7 +123,7 @@ func EnumValue(ordinal int16) Value {
 // JSONBValue validates bin recursively across all JSONB tags (0x00..0x07),
 // clones bin, and returns a TypeJSON Value.
 func JSONBValue(bin []byte) (Value, error) {
-	if err := validateJSONBFull(bin, 0); err != nil {
+	if err := validateJSONBFull(bin); err != nil {
 		return Value{}, err
 	}
 	return Value{typ: TypeJSON, bytes: slices.Clone(bin)}, nil
@@ -267,286 +265,31 @@ func (v Value) Clone() Value {
 	}
 }
 
-type jsonbSpan struct {
-	start int
-	end   int
-}
-
-func checkDisjointSpans(spans []jsonbSpan) bool {
-	if len(spans) <= 1 {
-		return true
-	}
-	slices.SortFunc(spans, func(a, b jsonbSpan) int {
-		if a.start != b.start {
-			if a.start < b.start {
-				return -1
-			}
-			return 1
-		}
-		if a.end < b.end {
-			return -1
-		}
-		if a.end > b.end {
-			return 1
-		}
-		return 0
-	})
-	for i := 1; i < len(spans); i++ {
-		if spans[i].start < spans[i-1].end {
-			return false
-		}
-	}
-	return true
-}
-
-func validateJSONBFull(bin []byte, depth int) error {
-	if depth > MaxJSONBDepth {
-		return fmt.Errorf("%w: container depth exceeds %d", ErrInvalidJSONB, MaxJSONBDepth)
-	}
-	if len(bin) == 0 {
-		return ErrInvalidJSONB
-	}
-	switch jsonb.Type(bin[0]) {
-	case jsonb.TypeNull, jsonb.TypeTrue, jsonb.TypeFalse:
-		if len(bin) != 1 {
-			return ErrInvalidJSONB
-		}
+func mapJSONBFullErr(err error) error {
+	if err == nil {
 		return nil
-	case jsonb.TypeInt64:
-		if len(bin) != 9 {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeNumber:
-		if len(bin) != 9 {
-			return ErrInvalidJSONB
-		}
-		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeString:
-		if len(bin) < 5 {
-			return ErrInvalidJSONB
-		}
-		strLen := binary.LittleEndian.Uint32(bin[1:5])
-		if strLen > jsonb.MaxVarLength {
-			return ErrValueTooLarge
-		}
-		if uint64(5)+uint64(strLen) != uint64(len(bin)) {
-			return ErrInvalidJSONB
-		}
-		if !utf8.Valid(bin[5:]) {
-			return fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrInvalidUTF8)
-		}
-		return nil
-	case jsonb.TypeArray:
-		return validateJSONBArray(bin, depth)
-	case jsonb.TypeObject:
-		return validateJSONBObject(bin, depth)
-	default:
-		return ErrInvalidJSONB
 	}
-}
-
-func validateJSONBArray(bin []byte, depth int) error {
-	if len(bin) < 9 {
-		return ErrInvalidJSONB
-	}
-	totalLen := binary.LittleEndian.Uint32(bin[1:5])
-	if totalLen > jsonb.MaxVarLength {
+	if errors.Is(err, jsonb.ErrVarLengthTooLarge) {
 		return ErrValueTooLarge
 	}
-	if totalLen < 9 || uint64(totalLen) != uint64(len(bin)) {
-		return ErrInvalidJSONB
+	if errors.Is(err, jsonb.ErrInvalidUTF8) {
+		return fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrInvalidUTF8)
 	}
-	elemCount := binary.LittleEndian.Uint32(bin[5:9])
-	if uint64(elemCount)*8 > uint64(totalLen-9) {
-		return ErrInvalidJSONB
-	}
-	payloadStart := 9 + int(elemCount)*8
-	prevEnd := payloadStart
-	ordered := true
-	for i := range int(elemCount) {
-		dirPos := 9 + i*8
-		elemOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
-		elemLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
-		if elemLen == 0 || uint64(elemOff) < uint64(payloadStart) ||
-			uint64(elemOff)+uint64(elemLen) > uint64(totalLen) {
-			return ErrInvalidJSONB
-		}
-		off := int(elemOff)
-		end := off + int(elemLen)
-		if off < prevEnd {
-			ordered = false
-		} else {
-			prevEnd = end
-		}
-	}
-	if !ordered {
-		spans := make([]jsonbSpan, int(elemCount))
-		for i := range int(elemCount) {
-			dirPos := 9 + i*8
-			off := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-			l := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-			spans[i] = jsonbSpan{start: off, end: off + l}
-		}
-		if !checkDisjointSpans(spans) {
-			return ErrInvalidJSONB
-		}
-	}
-	for i := range int(elemCount) {
-		dirPos := 9 + i*8
-		off := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-		l := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-		if err := validateJSONBFull(bin[off:off+l], depth+1); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ErrInvalidJSONB
 }
 
-func validateJSONBObject(bin []byte, depth int) error {
-	if len(bin) < 9 {
-		return ErrInvalidJSONB
+func mapJSONBRootO1Err(err error) error {
+	if err == nil {
+		return nil
 	}
-	totalLen := binary.LittleEndian.Uint32(bin[1:5])
-	if totalLen > jsonb.MaxVarLength {
-		return ErrValueTooLarge
-	}
-	if totalLen < 9 || uint64(totalLen) != uint64(len(bin)) {
-		return ErrInvalidJSONB
-	}
-	numPairs := binary.LittleEndian.Uint32(bin[5:9])
-	if uint64(numPairs)*16 > uint64(totalLen-9) {
-		return ErrInvalidJSONB
-	}
-	payloadStart := 9 + int(numPairs)*16
-	prevEnd := payloadStart
-	ordered := true
-	var prevKey []byte
-	for i := range int(numPairs) {
-		dirPos := 9 + i*16
-		keyOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
-		keyLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
-		valOff := binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12])
-		valLen := binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16])
-		if uint64(keyOff) < uint64(payloadStart) ||
-			uint64(keyOff)+uint64(keyLen) > uint64(totalLen) ||
-			valLen == 0 || uint64(valOff) < uint64(payloadStart) ||
-			uint64(valOff)+uint64(valLen) > uint64(totalLen) {
-			return ErrInvalidJSONB
-		}
-		kStart := int(keyOff)
-		kEnd := kStart + int(keyLen)
-		vStart := int(valOff)
-		vEnd := vStart + int(valLen)
+	return ErrInvalidJSONB
+}
 
-		key := bin[kStart:kEnd]
-		if !utf8.Valid(key) {
-			return fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrInvalidUTF8)
-		}
-		if i > 0 && bytes.Compare(prevKey, key) >= 0 {
-			return ErrInvalidJSONB
-		}
-		prevKey = key
-
-		if kStart < prevEnd || vStart < kEnd {
-			ordered = false
-		} else {
-			prevEnd = vEnd
-		}
-	}
-	if !ordered {
-		spans := make([]jsonbSpan, 0, int(numPairs)*2)
-		for i := range int(numPairs) {
-			dirPos := 9 + i*16
-			kOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-			kLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-			vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-			vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-			if kLen > 0 {
-				spans = append(spans, jsonbSpan{start: kOff, end: kOff + kLen})
-			}
-			spans = append(spans, jsonbSpan{start: vOff, end: vOff + vLen})
-		}
-		if !checkDisjointSpans(spans) {
-			return ErrInvalidJSONB
-		}
-	}
-	for i := range int(numPairs) {
-		dirPos := 9 + i*16
-		vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-		vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-		if err := validateJSONBFull(bin[vOff:vOff+vLen], depth+1); err != nil {
-			return err
-		}
-	}
-	return nil
+func validateJSONBFull(bin []byte) error {
+	return mapJSONBFullErr(jsonb.Validate(bin))
 }
 
 // validateJSONBRootO1 checks O(1) root-header framing across all 8 JSONB tags on decode.
 func validateJSONBRootO1(bin []byte) error {
-	if len(bin) == 0 {
-		return ErrInvalidJSONB
-	}
-	switch jsonb.Type(bin[0]) {
-	case jsonb.TypeNull, jsonb.TypeTrue, jsonb.TypeFalse:
-		if len(bin) != 1 {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeInt64:
-		if len(bin) != 9 {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeNumber:
-		if len(bin) != 9 {
-			return ErrInvalidJSONB
-		}
-		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeString:
-		if len(bin) < 5 {
-			return ErrInvalidJSONB
-		}
-		strLen := binary.LittleEndian.Uint32(bin[1:5])
-		if strLen > jsonb.MaxVarLength || uint64(5)+uint64(strLen) != uint64(len(bin)) {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeArray:
-		if len(bin) < 9 {
-			return ErrInvalidJSONB
-		}
-		totalLen := binary.LittleEndian.Uint32(bin[1:5])
-		if totalLen < 9 || totalLen > jsonb.MaxVarLength || uint64(totalLen) != uint64(len(bin)) {
-			return ErrInvalidJSONB
-		}
-		elemCount := binary.LittleEndian.Uint32(bin[5:9])
-		if uint64(elemCount)*8 > uint64(totalLen-9) {
-			return ErrInvalidJSONB
-		}
-		return nil
-	case jsonb.TypeObject:
-		if len(bin) < 9 {
-			return ErrInvalidJSONB
-		}
-		totalLen := binary.LittleEndian.Uint32(bin[1:5])
-		if totalLen < 9 || totalLen > jsonb.MaxVarLength || uint64(totalLen) != uint64(len(bin)) {
-			return ErrInvalidJSONB
-		}
-		numPairs := binary.LittleEndian.Uint32(bin[5:9])
-		if uint64(numPairs)*16 > uint64(totalLen-9) {
-			return ErrInvalidJSONB
-		}
-		return nil
-	default:
-		return ErrInvalidJSONB
-	}
+	return mapJSONBRootO1Err(jsonb.ValidateRootO1(bin))
 }

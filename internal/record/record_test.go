@@ -298,6 +298,24 @@ func TestValidationDomainAndUTF8AndJSONB(t *testing.T) {
 	if _, err := JSONBValue(bigStr); !errors.Is(err, ErrValueTooLarge) {
 		t.Fatalf("JSONBValue oversized string err = %v, want ErrValueTooLarge", err)
 	}
+
+	// Trailing bytes, duplicate keys, and invalid UTF-8 string must fail JSONBValue.
+	if _, err := JSONBValue([]byte{byte(jsonb.TypeNull), 0xff}); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("JSONBValue trailing byte err = %v, want ErrInvalidJSONB", err)
+	}
+	dupObj := append([]byte(nil), unsortedObj...)
+	dupObj[41] = 'a'
+	if _, err := JSONBValue(dupObj); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("JSONBValue duplicate keys err = %v, want ErrInvalidJSONB", err)
+	}
+	badUTF8Str := []byte{byte(jsonb.TypeString), 1, 0, 0, 0, 0xff}
+	if _, err := JSONBValue(badUTF8Str); !errors.Is(err, ErrInvalidJSONB) || !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("JSONBValue invalid utf8 err = %v, want ErrInvalidJSONB + ErrInvalidUTF8", err)
+	}
+	// Root O1 validator keeps oversized inputs mapped to ErrInvalidJSONB.
+	if err := validateJSONBRootO1(bigStr); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("validateJSONBRootO1(oversized) err = %v, want ErrInvalidJSONB", err)
+	}
 }
 
 func TestMaxColumnsAndMaxPayloadLimits(t *testing.T) {

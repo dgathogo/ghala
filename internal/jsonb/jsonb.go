@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -48,6 +49,10 @@ const (
 	// container (16 MiB), lifting the legacy 64 KiB uint16 limit while bounding
 	// hostile allocations.
 	MaxVarLength = 16 << 20
+
+	// MaxDepth bounds JSONB container nesting across validators, renderers,
+	// comparators, and hashers.
+	MaxDepth = 1024
 )
 
 var (
@@ -184,7 +189,7 @@ func (e *streamEncoder) encodeTopLevel() error {
 }
 
 func (e *streamEncoder) encodeValue(depth int) error {
-	if depth > maxRenderDepth {
+	if depth > MaxDepth {
 		return ErrInvalidJSON
 	}
 	tok, err := e.dec.ReadToken()
@@ -195,7 +200,7 @@ func (e *streamEncoder) encodeValue(depth int) error {
 }
 
 func (e *streamEncoder) encodeTokenValue(tok jsontext.Token, depth int) error {
-	if depth > maxRenderDepth {
+	if depth > MaxDepth {
 		return ErrInvalidJSON
 	}
 	switch tok.Kind() {
@@ -385,39 +390,37 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 		return nil, ErrNotAnObject
 	}
 
-	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-	if totalLen < 9 || len(bin) < totalLen {
-		return nil, ErrBufferTooSmall
+	numPairs, payloadStart, err := containerHeader(bin, 16)
+	if err != nil {
+		return nil, err
 	}
-
-	numPairs := int(binary.LittleEndian.Uint32(bin[5:9]))
-	if numPairs < 0 || numPairs > (totalLen-9)/16 {
-		return nil, ErrInvalidJSONB
-	}
-	payloadStart := 9 + numPairs*16
 
 	// Binary search across the sorted key directory.
 	lo, hi := 0, numPairs
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
 		dirPos := 9 + mid*16
-		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-		keyLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-		if keyOff < payloadStart || keyLen < 0 || keyOff+keyLen > totalLen {
+		keyOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
+		keyLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
+		if uint64(keyOff) < uint64(payloadStart) || uint64(keyOff)+uint64(keyLen) > uint64(len(bin)) {
 			return nil, ErrInvalidJSONB
 		}
-		c := compareBytesString(bin[keyOff:keyOff+keyLen], targetKey)
+		kStart := int(keyOff)
+		kEnd := kStart + int(keyLen)
+		c := compareBytesString(bin[kStart:kEnd], targetKey)
 		if c < 0 {
 			lo = mid + 1
 		} else if c > 0 {
 			hi = mid
 		} else {
-			valOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-			valLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-			if valOff < payloadStart || valLen < 0 || valOff+valLen > totalLen {
+			valOff := binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12])
+			valLen := binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16])
+			if valLen == 0 || uint64(valOff) < uint64(payloadStart) ||
+				uint64(valOff)+uint64(valLen) > uint64(len(bin)) {
 				return nil, ErrInvalidJSONB
 			}
-			return bin[valOff : valOff+valLen], nil
+			vStart := int(valOff)
+			return bin[vStart : vStart+int(valLen)], nil
 		}
 	}
 
@@ -647,19 +650,34 @@ func DecodeScalar(bin []byte) (any, error) {
 	}
 	switch Type(bin[0]) {
 	case TypeNull:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return nil, nil
 	case TypeTrue:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return true, nil
 	case TypeFalse:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return false, nil
 	case TypeInt64:
 		if len(bin) < 9 {
 			return nil, ErrBufferTooSmall
 		}
+		if len(bin) != 9 {
+			return nil, ErrInvalidJSONB
+		}
 		return int64(binary.LittleEndian.Uint64(bin[1:9])), nil
 	case TypeNumber:
 		if len(bin) < 9 {
 			return nil, ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return nil, ErrInvalidJSONB
 		}
 		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -667,14 +685,11 @@ func DecodeScalar(bin []byte) (any, error) {
 		}
 		return f, nil
 	case TypeString:
-		if len(bin) < 5 {
-			return nil, ErrBufferTooSmall
+		raw, err := StringBytes(bin)
+		if err != nil {
+			return nil, err
 		}
-		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-		if strLen < 0 || len(bin) < 5+strLen {
-			return nil, ErrBufferTooSmall
-		}
-		return string(bin[5 : 5+strLen]), nil
+		return string(raw), nil
 	case TypeObject, TypeArray:
 		return ToJSONString(bin)
 	default:
@@ -692,28 +707,24 @@ func GetIndex(bin []byte, index int) ([]byte, error) {
 		return nil, ErrNotAnArray
 	}
 
-	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-	if totalLen < 9 || len(bin) < totalLen {
-		return nil, ErrBufferTooSmall
+	elemCount, payloadStart, err := containerHeader(bin, 8)
+	if err != nil {
+		return nil, err
 	}
-
-	elemCount := int(binary.LittleEndian.Uint32(bin[5:9]))
-	if elemCount < 0 || elemCount > (totalLen-9)/8 {
-		return nil, ErrInvalidJSONB
-	}
-	payloadStart := 9 + elemCount*8
 	if index < 0 || index >= elemCount {
 		return nil, ErrIndexOutOfBounds
 	}
 
 	dirPos := 9 + index*8
-	elemOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-	elemLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-	if elemOff < payloadStart || elemLen < 0 || elemOff+elemLen > totalLen {
+	elemOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
+	elemLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
+	if elemLen == 0 || uint64(elemOff) < uint64(payloadStart) ||
+		uint64(elemOff)+uint64(elemLen) > uint64(len(bin)) {
 		return nil, ErrInvalidJSONB
 	}
 
-	return bin[elemOff : elemOff+elemLen], nil
+	eStart := int(elemOff)
+	return bin[eStart : eStart+int(elemLen)], nil
 }
 
 // AppendJSON appends canonical formatted JSON text for the binary JSONB
@@ -749,11 +760,6 @@ func ToJSON(bin []byte) ([]byte, error) {
 	return out, nil
 }
 
-// maxRenderDepth bounds container recursion in appendJSONB. Legitimate
-// payloads cannot exceed this (each nesting level costs >= 5 payload bytes of
-// a 65535-byte container), so exceeding it implies a self-referential cycle.
-const maxRenderDepth = 1024
-
 var jsonSafeByte [256]bool
 
 func init() {
@@ -777,7 +783,7 @@ func estimateJSONSize(bin []byte) int {
 
 // appendJSONB recursively appends formatted JSON into dst.
 func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
-	if depth > maxRenderDepth {
+	if depth > MaxDepth {
 		return nil, ErrInvalidJSONB
 	}
 	if len(bin) == 0 {
@@ -787,17 +793,29 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 	tag := Type(bin[0])
 	switch tag {
 	case TypeNull:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return append(dst, "null"...), nil
 
 	case TypeTrue:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return append(dst, "true"...), nil
 
 	case TypeFalse:
+		if len(bin) != 1 {
+			return nil, ErrInvalidJSONB
+		}
 		return append(dst, "false"...), nil
 
 	case TypeNumber:
 		if len(bin) < 9 {
 			return nil, ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return nil, ErrInvalidJSONB
 		}
 		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -813,18 +831,18 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 		if len(bin) < 9 {
 			return nil, ErrBufferTooSmall
 		}
+		if len(bin) != 9 {
+			return nil, ErrInvalidJSONB
+		}
 		v := int64(binary.LittleEndian.Uint64(bin[1:9]))
 		return strconv.AppendInt(dst, v, 10), nil
 
 	case TypeString:
-		if len(bin) < 5 {
-			return nil, ErrBufferTooSmall
+		s, err := StringBytes(bin)
+		if err != nil {
+			return nil, err
 		}
-		strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-		if strLen < 0 || len(bin) < 5+strLen {
-			return nil, ErrBufferTooSmall
-		}
-		return appendJSONBytes(dst, bin[5:5+strLen])
+		return appendJSONBytes(dst, s)
 
 	case TypeArray:
 		return appendArray(dst, bin, depth)
@@ -838,40 +856,16 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 }
 
 func appendArray(dst, bin []byte, depth int) ([]byte, error) {
-	if len(bin) < 9 {
-		return nil, ErrBufferTooSmall
+	elemCount, err := ValidateArrayDir(bin)
+	if err != nil {
+		return nil, err
 	}
-	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-	if totalLen < 9 || len(bin) < totalLen {
-		return nil, ErrBufferTooSmall
-	}
-	elemCount := int(binary.LittleEndian.Uint32(bin[5:9]))
-	if elemCount < 0 || elemCount > (totalLen-9)/8 {
-		return nil, ErrInvalidJSONB
-	}
-	payloadStart := 9 + elemCount*8
-
 	dst = append(dst, '[')
-	usedBytes := 0
-	payloadBudget := totalLen - payloadStart
 	for i := range elemCount {
 		if i > 0 {
 			dst = append(dst, ", "...)
 		}
-		dirPos := 9 + i*8
-		elemOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-		elemLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-		// Elements must live entirely within the payload region and must not
-		// overlap (preventing DAG amplification / "billion laughs" DoS).
-		if elemLen < 0 || elemOff < payloadStart || elemOff+elemLen > totalLen {
-			return nil, ErrInvalidJSONB
-		}
-		usedBytes += elemLen
-		if usedBytes > payloadBudget {
-			return nil, ErrInvalidJSONB
-		}
-		var err error
-		dst, err = appendJSONB(dst, bin[elemOff:elemOff+elemLen], depth+1)
+		dst, err = appendJSONB(dst, ArrayElem(bin, i), depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -934,55 +928,363 @@ func appendJSONBytes(dst, s []byte) ([]byte, error) {
 }
 
 func appendObject(dst, bin []byte, depth int) ([]byte, error) {
-	if len(bin) < 9 {
-		return nil, ErrBufferTooSmall
+	numPairs, err := ValidateObjectDir(bin)
+	if err != nil {
+		return nil, err
 	}
-	totalLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-	if totalLen < 9 || len(bin) < totalLen {
-		return nil, ErrBufferTooSmall
-	}
-	numPairs := int(binary.LittleEndian.Uint32(bin[5:9]))
-	if numPairs < 0 || numPairs > (totalLen-9)/16 {
-		return nil, ErrInvalidJSONB
-	}
-	payloadStart := 9 + numPairs*16
-
 	dst = append(dst, '{')
-	usedBytes := 0
-	payloadBudget := totalLen - payloadStart
 	for i := range numPairs {
 		if i > 0 {
 			dst = append(dst, ", "...)
 		}
-		dirPos := 9 + i*16
-		keyOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-		keyLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-		valOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-		valLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-
-		// Keys and values must live entirely within the payload region and
-		// stay within the payload byte budget to prevent DAG amplification.
-		if keyLen < 0 || valLen < 0 ||
-			keyOff < payloadStart || keyOff+keyLen > totalLen ||
-			valOff < payloadStart || valOff+valLen > totalLen {
-			return nil, ErrInvalidJSONB
-		}
-		usedBytes += keyLen + valLen
-		if usedBytes > payloadBudget {
-			return nil, ErrInvalidJSONB
-		}
-
-		var err error
-		dst, err = appendJSONBytes(dst, bin[keyOff:keyOff+keyLen])
+		k, v := ObjectPair(bin, i)
+		dst, err = appendJSONBytes(dst, k)
 		if err != nil {
 			return nil, err
 		}
 		dst = append(dst, ": "...)
-		dst, err = appendJSONB(dst, bin[valOff:valOff+valLen], depth+1)
+		dst, err = appendJSONB(dst, v, depth+1)
 		if err != nil {
 			return nil, err
 		}
 	}
 	dst = append(dst, '}')
 	return dst, nil
+}
+
+// StringBytes validates and returns the UTF-8 payload slice of a TypeString JSONB value.
+func StringBytes(bin []byte) ([]byte, error) {
+	if len(bin) < 5 {
+		return nil, ErrBufferTooSmall
+	}
+	if Type(bin[0]) != TypeString {
+		return nil, ErrInvalidJSONB
+	}
+	strLen := binary.LittleEndian.Uint32(bin[1:5])
+	if strLen > MaxVarLength {
+		return nil, ErrVarLengthTooLarge
+	}
+	need := 5 + int(strLen)
+	if len(bin) < need {
+		return nil, ErrBufferTooSmall
+	}
+	if len(bin) != need {
+		return nil, ErrInvalidJSONB
+	}
+	raw := bin[5:need]
+	if !utf8.Valid(raw) {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrInvalidUTF8)
+	}
+	return raw, nil
+}
+
+type byteSpan struct {
+	start int
+	end   int
+}
+
+func checkDisjointSpans(spans []byteSpan) bool {
+	if len(spans) <= 1 {
+		return true
+	}
+	slices.SortFunc(spans, func(a, b byteSpan) int {
+		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
+	})
+	for i := 1; i < len(spans); i++ {
+		if spans[i].start < spans[i-1].end {
+			return false
+		}
+	}
+	return true
+}
+
+func containerHeader(bin []byte, entryBytes int) (count, payloadStart int, err error) {
+	if len(bin) < 9 {
+		return 0, 0, ErrBufferTooSmall
+	}
+	totalLen := binary.LittleEndian.Uint32(bin[1:5])
+	if totalLen > MaxVarLength {
+		return 0, 0, ErrVarLengthTooLarge
+	}
+	if len(bin) < int(totalLen) {
+		return 0, 0, ErrBufferTooSmall
+	}
+	if totalLen < 9 || len(bin) != int(totalLen) {
+		return 0, 0, ErrInvalidJSONB
+	}
+	cnt := binary.LittleEndian.Uint32(bin[5:9])
+	if uint64(cnt)*uint64(entryBytes) > uint64(totalLen-9) {
+		return 0, 0, ErrInvalidJSONB
+	}
+	return int(cnt), 9 + int(cnt)*entryBytes, nil
+}
+
+// ValidateArrayDir validates a JSONB array header, directory bounds, payload
+// budget, and span disjointness (zero-alloc when entries are stored in order).
+func ValidateArrayDir(bin []byte) (int, error) {
+	if len(bin) == 0 {
+		return 0, ErrBufferTooSmall
+	}
+	if Type(bin[0]) != TypeArray {
+		return 0, ErrInvalidJSONB
+	}
+	count, payloadStart, err := containerHeader(bin, 8)
+	if err != nil {
+		return 0, err
+	}
+	payloadBudget := uint64(len(bin) - payloadStart)
+	var usedBytes uint64
+	prevEnd := payloadStart
+	ordered := true
+	for i := range count {
+		pos := 9 + i*8
+		off := binary.LittleEndian.Uint32(bin[pos : pos+4])
+		length := binary.LittleEndian.Uint32(bin[pos+4 : pos+8])
+		if length == 0 || uint64(off) < uint64(payloadStart) || uint64(off)+uint64(length) > uint64(len(bin)) {
+			return 0, ErrInvalidJSONB
+		}
+		usedBytes += uint64(length)
+		if usedBytes > payloadBudget {
+			return 0, ErrInvalidJSONB
+		}
+		start := int(off)
+		end := start + int(length)
+		if start < prevEnd {
+			ordered = false
+		} else {
+			prevEnd = end
+		}
+	}
+	if !ordered {
+		spans := make([]byteSpan, count)
+		for i := range count {
+			pos := 9 + i*8
+			off := int(binary.LittleEndian.Uint32(bin[pos : pos+4]))
+			l := int(binary.LittleEndian.Uint32(bin[pos+4 : pos+8]))
+			spans[i] = byteSpan{start: off, end: off + l}
+		}
+		if !checkDisjointSpans(spans) {
+			return 0, ErrInvalidJSONB
+		}
+	}
+	return count, nil
+}
+
+// ValidateObjectDir validates a JSONB object header, directory bounds, UTF-8
+// strictly sorted unique keys, payload budget, and span disjointness
+// (zero-alloc when entries are stored in order).
+func ValidateObjectDir(bin []byte) (int, error) {
+	if len(bin) == 0 {
+		return 0, ErrBufferTooSmall
+	}
+	if Type(bin[0]) != TypeObject {
+		return 0, ErrInvalidJSONB
+	}
+	count, payloadStart, err := containerHeader(bin, 16)
+	if err != nil {
+		return 0, err
+	}
+	payloadBudget := uint64(len(bin) - payloadStart)
+	var usedBytes uint64
+	prevEnd := payloadStart
+	ordered := true
+	var prevKey []byte
+	for i := range count {
+		dirPos := 9 + i*16
+		kOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
+		kLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
+		vOff := binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12])
+		vLen := binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16])
+		if uint64(kOff) < uint64(payloadStart) || uint64(kOff)+uint64(kLen) > uint64(len(bin)) ||
+			vLen == 0 || uint64(vOff) < uint64(payloadStart) || uint64(vOff)+uint64(vLen) > uint64(len(bin)) {
+			return 0, ErrInvalidJSONB
+		}
+		usedBytes += uint64(kLen) + uint64(vLen)
+		if usedBytes > payloadBudget {
+			return 0, ErrInvalidJSONB
+		}
+		kStart := int(kOff)
+		kEnd := kStart + int(kLen)
+		vStart := int(vOff)
+		vEnd := vStart + int(vLen)
+		key := bin[kStart:kEnd]
+		if !utf8.Valid(key) {
+			return 0, fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrInvalidUTF8)
+		}
+		if i > 0 && bytes.Compare(prevKey, key) >= 0 {
+			return 0, ErrInvalidJSONB
+		}
+		prevKey = key
+		if kStart < prevEnd || vStart < kEnd {
+			ordered = false
+		} else {
+			prevEnd = vEnd
+		}
+	}
+	if !ordered {
+		spans := make([]byteSpan, 0, count*2)
+		for i := range count {
+			dirPos := 9 + i*16
+			kOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+			kLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+			vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
+			vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
+			if kLen > 0 {
+				spans = append(spans, byteSpan{start: kOff, end: kOff + kLen})
+			}
+			spans = append(spans, byteSpan{start: vOff, end: vOff + vLen})
+		}
+		if !checkDisjointSpans(spans) {
+			return 0, ErrInvalidJSONB
+		}
+	}
+	return count, nil
+}
+
+// ArrayElem returns the zero-copy element slice at idx. Callers must ensure
+// bin passed ValidateArrayDir and 0 <= idx < count.
+func ArrayElem(bin []byte, idx int) []byte {
+	pos := 9 + idx*8
+	off := int(binary.LittleEndian.Uint32(bin[pos : pos+4]))
+	length := int(binary.LittleEndian.Uint32(bin[pos+4 : pos+8]))
+	return bin[off : off+length]
+}
+
+// ObjectPair returns the zero-copy (key, val) slices at idx. Callers must
+// ensure bin passed ValidateObjectDir and 0 <= idx < count.
+func ObjectPair(bin []byte, idx int) (key, val []byte) {
+	dirPos := 9 + idx*16
+	kOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
+	kLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
+	vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
+	vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
+	return bin[kOff : kOff+kLen], bin[vOff : vOff+vLen]
+}
+
+// Validate performs full recursive wire validation of bin across tags, exact
+// lengths, NaN/Inf, MaxVarLength, UTF-8, sorted keys, disjoint spans, and MaxDepth.
+func Validate(bin []byte) error {
+	return validateDepth(bin, 0)
+}
+
+func validateDepth(bin []byte, depth int) error {
+	if depth > MaxDepth {
+		return fmt.Errorf("%w: container depth exceeds %d", ErrInvalidJSONB, MaxDepth)
+	}
+	if len(bin) == 0 {
+		return ErrBufferTooSmall
+	}
+	switch Type(bin[0]) {
+	case TypeNull, TypeTrue, TypeFalse:
+		if len(bin) != 1 {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeInt64:
+		if len(bin) < 9 {
+			return ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeNumber:
+		if len(bin) < 9 {
+			return ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return ErrInvalidJSONB
+		}
+		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeString:
+		_, err := StringBytes(bin)
+		return err
+	case TypeArray:
+		count, err := ValidateArrayDir(bin)
+		if err != nil {
+			return err
+		}
+		for i := range count {
+			if err := validateDepth(ArrayElem(bin, i), depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	case TypeObject:
+		count, err := ValidateObjectDir(bin)
+		if err != nil {
+			return err
+		}
+		for i := range count {
+			_, val := ObjectPair(bin, i)
+			if err := validateDepth(val, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return ErrInvalidJSONB
+	}
+}
+
+// ValidateRootO1 performs O(1) root-header framing validation across all 8 tags.
+func ValidateRootO1(bin []byte) error {
+	if len(bin) == 0 {
+		return ErrBufferTooSmall
+	}
+	switch Type(bin[0]) {
+	case TypeNull, TypeTrue, TypeFalse:
+		if len(bin) != 1 {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeInt64:
+		if len(bin) < 9 {
+			return ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeNumber:
+		if len(bin) < 9 {
+			return ErrBufferTooSmall
+		}
+		if len(bin) != 9 {
+			return ErrInvalidJSONB
+		}
+		f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeString:
+		if len(bin) < 5 {
+			return ErrBufferTooSmall
+		}
+		strLen := binary.LittleEndian.Uint32(bin[1:5])
+		if strLen > MaxVarLength {
+			return ErrVarLengthTooLarge
+		}
+		need := 5 + int(strLen)
+		if len(bin) < need {
+			return ErrBufferTooSmall
+		}
+		if len(bin) != need {
+			return ErrInvalidJSONB
+		}
+		return nil
+	case TypeArray:
+		_, _, err := containerHeader(bin, 8)
+		return err
+	case TypeObject:
+		_, _, err := containerHeader(bin, 16)
+		return err
+	default:
+		return ErrInvalidJSONB
+	}
 }

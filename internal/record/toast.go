@@ -415,7 +415,7 @@ func inlineColumnLen(col ColumnSpec, v Value, structCache [][]byte, colIdx int) 
 	case TypeEnum:
 		return 2, nil
 	case TypeJSON:
-		if err := validateJSONBFull(v.bytes, 0); err != nil {
+		if err := validateJSONBFull(v.bytes); err != nil {
 			return 0, err
 		}
 		if uint64(len(v.bytes)) > uint64(DefaultMaxValueBytes) {

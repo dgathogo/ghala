@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"math"
 
+	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
 )
 
@@ -19,7 +20,7 @@ const (
 	MaxColumns               int    = 2048
 	MaxStructBytes           int    = 65535
 	MaxStructDepth           int    = 32
-	MaxJSONBDepth            int    = 1024
+	MaxJSONBDepth            int    = jsonb.MaxDepth
 	ToastPointerSize         int    = 20
 	MinUsableSize            int    = page.PageSize - page.MaxEncryptedReserve
 	MaxOverflowChunkBytes    int    = page.PageSize - page.EnvelopeSize

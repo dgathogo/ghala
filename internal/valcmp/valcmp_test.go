@@ -865,4 +865,63 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 	if _, err := valcmp.HashValue(1, deepVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
 		t.Fatalf("HashValue(deep) = %v, want ErrInvalidJSONB", err)
 	}
+
+	// Invalid UTF-8 string (inside container) and object key must fail Compare3VL and HashValue with ErrInvalidJSONB.
+	badStrArr := make([]byte, 9+8+6)
+	badStrArr[0] = 0x05
+	binary.LittleEndian.PutUint32(badStrArr[1:5], uint32(len(badStrArr)))
+	binary.LittleEndian.PutUint32(badStrArr[5:9], 1)
+	binary.LittleEndian.PutUint32(badStrArr[9:13], 17)
+	binary.LittleEndian.PutUint32(badStrArr[13:17], 6)
+	copy(badStrArr[17:], []byte{0x04, 1, 0, 0, 0, 0xff})
+	rowBadStr := make([]byte, 7+len(badStrArr))
+	rowBadStr[0] = 1
+	binary.LittleEndian.PutUint16(rowBadStr[2:4], 1)
+	binary.LittleEndian.PutUint16(rowBadStr[5:7], uint16(len(badStrArr)))
+	copy(rowBadStr[7:], badStrArr)
+	badStrVals, err := record.DecodeRow(tornBuf(rowBadStr), schema, nil)
+	if err != nil {
+		t.Fatalf("DecodeRow badStr err: %v", err)
+	}
+	validStrArr, _ := record.JSONTextValue([]byte(`["a"]`))
+	if _, _, err := valcmp.Compare3VL(
+		badStrVals[0],
+		validStrArr,
+		valcmp.CompareOptions{},
+	); !errors.Is(err, record.ErrInvalidJSONB) {
+		t.Fatalf("Compare3VL(invalid utf8 string) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := valcmp.HashValue(1, badStrVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
+		t.Fatalf("HashValue(invalid utf8 string) = %v, want ErrInvalidJSONB", err)
+	}
+
+	badKeyObj := make([]byte, 9+16+2)
+	badKeyObj[0] = 0x06
+	binary.LittleEndian.PutUint32(badKeyObj[1:5], uint32(len(badKeyObj)))
+	binary.LittleEndian.PutUint32(badKeyObj[5:9], 1)
+	binary.LittleEndian.PutUint32(badKeyObj[9:13], 25)
+	binary.LittleEndian.PutUint32(badKeyObj[13:17], 1)
+	binary.LittleEndian.PutUint32(badKeyObj[17:21], 26)
+	binary.LittleEndian.PutUint32(badKeyObj[21:25], 1)
+	badKeyObj[25] = 0xff
+	badKeyObj[26] = 0x00
+	rowBadKey := make([]byte, 7+len(badKeyObj))
+	rowBadKey[0] = 1
+	binary.LittleEndian.PutUint16(rowBadKey[2:4], 1)
+	binary.LittleEndian.PutUint16(rowBadKey[5:7], uint16(len(badKeyObj)))
+	copy(rowBadKey[7:], badKeyObj)
+	badKeyVals, err := record.DecodeRow(tornBuf(rowBadKey), schema, nil)
+	if err != nil {
+		t.Fatalf("DecodeRow badKey err: %v", err)
+	}
+	if _, _, err := valcmp.Compare3VL(
+		badKeyVals[0],
+		validObj,
+		valcmp.CompareOptions{},
+	); !errors.Is(err, record.ErrInvalidJSONB) {
+		t.Fatalf("Compare3VL(invalid utf8 key) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := valcmp.HashValue(1, badKeyVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
+		t.Fatalf("HashValue(invalid utf8 key) = %v, want ErrInvalidJSONB", err)
+	}
 }

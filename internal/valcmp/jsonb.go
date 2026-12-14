@@ -6,57 +6,33 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"slices"
 
+	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/record"
 )
 
-const (
-	jsonbTagNull   byte = 0x00
-	jsonbTagTrue   byte = 0x01
-	jsonbTagFalse  byte = 0x02
-	jsonbTagNumber byte = 0x03
-	jsonbTagString byte = 0x04
-	jsonbTagArray  byte = 0x05
-	jsonbTagObject byte = 0x06
-	jsonbTagInt64  byte = 0x07
-)
-
-type jsonbSpan struct {
-	start int
-	end   int
+func mapJSONBErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", record.ErrInvalidJSONB, err)
 }
 
-func checkJSONBDisjointSpans(spans []jsonbSpan) bool {
-	if len(spans) <= 1 {
-		return true
-	}
-	slices.SortFunc(spans, func(a, b jsonbSpan) int {
-		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
-	})
-	for i := 1; i < len(spans); i++ {
-		if spans[i].start < spans[i-1].end {
-			return false
-		}
-	}
-	return true
-}
-
-func jsonbKindRank(tag byte) (int, error) {
+func jsonbKindRank(tag jsonb.Type) (int, error) {
 	switch tag {
-	case jsonbTagNull:
+	case jsonb.TypeNull:
 		return 0, nil
-	case jsonbTagFalse:
+	case jsonb.TypeFalse:
 		return 1, nil
-	case jsonbTagTrue:
+	case jsonb.TypeTrue:
 		return 2, nil
-	case jsonbTagNumber, jsonbTagInt64:
+	case jsonb.TypeNumber, jsonb.TypeInt64:
 		return 3, nil
-	case jsonbTagString:
+	case jsonb.TypeString:
 		return 4, nil
-	case jsonbTagArray:
+	case jsonb.TypeArray:
 		return 5, nil
-	case jsonbTagObject:
+	case jsonb.TypeObject:
 		return 6, nil
 	default:
 		return 0, record.ErrInvalidJSONB
@@ -64,17 +40,17 @@ func jsonbKindRank(tag byte) (int, error) {
 }
 
 func compareJSONB(a, b []byte, depth int) (int, error) {
-	if depth > record.MaxJSONBDepth {
-		return 0, fmt.Errorf("%w: container depth exceeds %d", record.ErrInvalidJSONB, record.MaxJSONBDepth)
+	if depth > jsonb.MaxDepth {
+		return 0, fmt.Errorf("%w: container depth exceeds %d", record.ErrInvalidJSONB, jsonb.MaxDepth)
 	}
 	if len(a) == 0 || len(b) == 0 {
 		return 0, record.ErrInvalidJSONB
 	}
-	ra, err := jsonbKindRank(a[0])
+	ra, err := jsonbKindRank(jsonb.Type(a[0]))
 	if err != nil {
 		return 0, err
 	}
-	rb, err := jsonbKindRank(b[0])
+	rb, err := jsonbKindRank(jsonb.Type(b[0]))
 	if err != nil {
 		return 0, err
 	}
@@ -82,27 +58,27 @@ func compareJSONB(a, b []byte, depth int) (int, error) {
 		return cmp.Compare(ra, rb), nil
 	}
 
-	switch a[0] {
-	case jsonbTagNull, jsonbTagFalse, jsonbTagTrue:
+	switch jsonb.Type(a[0]) {
+	case jsonb.TypeNull, jsonb.TypeFalse, jsonb.TypeTrue:
 		if len(a) != 1 || len(b) != 1 {
 			return 0, record.ErrInvalidJSONB
 		}
 		return 0, nil
-	case jsonbTagInt64, jsonbTagNumber:
+	case jsonb.TypeInt64, jsonb.TypeNumber:
 		return compareJSONBNumbers(a, b)
-	case jsonbTagString:
-		sa, err := jsonbStringBytes(a)
+	case jsonb.TypeString:
+		sa, err := jsonb.StringBytes(a)
 		if err != nil {
-			return 0, err
+			return 0, mapJSONBErr(err)
 		}
-		sb, err := jsonbStringBytes(b)
+		sb, err := jsonb.StringBytes(b)
 		if err != nil {
-			return 0, err
+			return 0, mapJSONBErr(err)
 		}
 		return bytes.Compare(sa, sb), nil
-	case jsonbTagArray:
+	case jsonb.TypeArray:
 		return compareJSONBArrays(a, b, depth)
-	case jsonbTagObject:
+	case jsonb.TypeObject:
 		return compareJSONBObjects(a, b, depth)
 	default:
 		return 0, record.ErrInvalidJSONB
@@ -113,12 +89,13 @@ func compareJSONBNumbers(a, b []byte) (int, error) {
 	if len(a) != 9 || len(b) != 9 {
 		return 0, record.ErrInvalidJSONB
 	}
-	if a[0] == jsonbTagInt64 && b[0] == jsonbTagInt64 {
+	ta, tb := jsonb.Type(a[0]), jsonb.Type(b[0])
+	if ta == jsonb.TypeInt64 && tb == jsonb.TypeInt64 {
 		ia := int64(binary.LittleEndian.Uint64(a[1:9]))
 		ib := int64(binary.LittleEndian.Uint64(b[1:9]))
 		return cmp.Compare(ia, ib), nil
 	}
-	if a[0] == jsonbTagNumber && b[0] == jsonbTagNumber {
+	if ta == jsonb.TypeNumber && tb == jsonb.TypeNumber {
 		fa := math.Float64frombits(binary.LittleEndian.Uint64(a[1:9]))
 		fb := math.Float64frombits(binary.LittleEndian.Uint64(b[1:9]))
 		if math.IsNaN(fa) || math.IsInf(fa, 0) || math.IsNaN(fb) || math.IsInf(fb, 0) {
@@ -126,7 +103,7 @@ func compareJSONBNumbers(a, b []byte) (int, error) {
 		}
 		return CompareFloat64(fa, fb), nil
 	}
-	if a[0] == jsonbTagInt64 {
+	if ta == jsonb.TypeInt64 {
 		ia := int64(binary.LittleEndian.Uint64(a[1:9]))
 		fb := math.Float64frombits(binary.LittleEndian.Uint64(b[1:9]))
 		if math.IsNaN(fb) || math.IsInf(fb, 0) {
@@ -142,166 +119,18 @@ func compareJSONBNumbers(a, b []byte) (int, error) {
 	return -compareIntFloat(ib, fa), nil
 }
 
-func jsonbStringBytes(bin []byte) ([]byte, error) {
-	if len(bin) < 5 {
-		return nil, record.ErrInvalidJSONB
-	}
-	strLen := binary.LittleEndian.Uint32(bin[1:5])
-	if uint64(5)+uint64(strLen) != uint64(len(bin)) {
-		return nil, record.ErrInvalidJSONB
-	}
-	return bin[5:], nil
-}
-
-func jsonbContainerHeader(bin []byte, entryBytes int) (elemCount, payloadStart int, err error) {
-	if len(bin) < 9 {
-		return 0, 0, record.ErrInvalidJSONB
-	}
-	totalLen := binary.LittleEndian.Uint32(bin[1:5])
-	if totalLen < 9 || uint64(totalLen) != uint64(len(bin)) {
-		return 0, 0, record.ErrInvalidJSONB
-	}
-	count := binary.LittleEndian.Uint32(bin[5:9])
-	if uint64(count)*uint64(entryBytes) > uint64(totalLen-9) {
-		return 0, 0, record.ErrInvalidJSONB
-	}
-	return int(count), 9 + int(count)*entryBytes, nil
-}
-
-// validateJSONBArrayDir verifies array directory spans are in-bounds, disjoint,
-// and fit within the container payload budget to prevent DAG amplification.
-func validateJSONBArrayDir(bin []byte) (int, error) {
-	count, payloadStart, err := jsonbContainerHeader(bin, 8)
-	if err != nil {
-		return 0, err
-	}
-	payloadBudget := uint64(len(bin) - payloadStart)
-	var usedBytes uint64
-	prevEnd := payloadStart
-	ordered := true
-	for i := range count {
-		pos := 9 + i*8
-		off := binary.LittleEndian.Uint32(bin[pos : pos+4])
-		length := binary.LittleEndian.Uint32(bin[pos+4 : pos+8])
-		if length == 0 || uint64(off) < uint64(payloadStart) || uint64(off)+uint64(length) > uint64(len(bin)) {
-			return 0, record.ErrInvalidJSONB
-		}
-		usedBytes += uint64(length)
-		if usedBytes > payloadBudget {
-			return 0, record.ErrInvalidJSONB
-		}
-		start := int(off)
-		end := start + int(length)
-		if start < prevEnd {
-			ordered = false
-		} else {
-			prevEnd = end
-		}
-	}
-	if !ordered {
-		spans := make([]jsonbSpan, count)
-		for i := range count {
-			pos := 9 + i*8
-			off := int(binary.LittleEndian.Uint32(bin[pos : pos+4]))
-			l := int(binary.LittleEndian.Uint32(bin[pos+4 : pos+8]))
-			spans[i] = jsonbSpan{start: off, end: off + l}
-		}
-		if !checkJSONBDisjointSpans(spans) {
-			return 0, record.ErrInvalidJSONB
-		}
-	}
-	return count, nil
-}
-
-// validateJSONBObjectDir verifies object key ordering, disjoint key/value spans,
-// and cumulative payload budget to prevent DAG amplification.
-func validateJSONBObjectDir(bin []byte) (int, error) {
-	count, payloadStart, err := jsonbContainerHeader(bin, 16)
-	if err != nil {
-		return 0, err
-	}
-	payloadBudget := uint64(len(bin) - payloadStart)
-	var usedBytes uint64
-	prevEnd := payloadStart
-	ordered := true
-	var prevKey []byte
-	for i := range count {
-		dirPos := 9 + i*16
-		kOff := binary.LittleEndian.Uint32(bin[dirPos : dirPos+4])
-		kLen := binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8])
-		vOff := binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12])
-		vLen := binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16])
-		if uint64(kOff) < uint64(payloadStart) || uint64(kOff)+uint64(kLen) > uint64(len(bin)) ||
-			vLen == 0 || uint64(vOff) < uint64(payloadStart) || uint64(vOff)+uint64(vLen) > uint64(len(bin)) {
-			return 0, record.ErrInvalidJSONB
-		}
-		usedBytes += uint64(kLen) + uint64(vLen)
-		if usedBytes > payloadBudget {
-			return 0, record.ErrInvalidJSONB
-		}
-		kStart := int(kOff)
-		kEnd := kStart + int(kLen)
-		vStart := int(vOff)
-		vEnd := vStart + int(vLen)
-		key := bin[kStart:kEnd]
-		if i > 0 && bytes.Compare(prevKey, key) >= 0 {
-			return 0, record.ErrInvalidJSONB
-		}
-		prevKey = key
-		if kStart < prevEnd || vStart < kEnd {
-			ordered = false
-		} else {
-			prevEnd = vEnd
-		}
-	}
-	if !ordered {
-		spans := make([]jsonbSpan, 0, count*2)
-		for i := range count {
-			dirPos := 9 + i*16
-			kOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-			kLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-			vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-			vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-			if kLen > 0 {
-				spans = append(spans, jsonbSpan{start: kOff, end: kOff + kLen})
-			}
-			spans = append(spans, jsonbSpan{start: vOff, end: vOff + vLen})
-		}
-		if !checkJSONBDisjointSpans(spans) {
-			return 0, record.ErrInvalidJSONB
-		}
-	}
-	return count, nil
-}
-
-func jsonbArrayElem(bin []byte, idx int) []byte {
-	pos := 9 + idx*8
-	off := int(binary.LittleEndian.Uint32(bin[pos : pos+4]))
-	length := int(binary.LittleEndian.Uint32(bin[pos+4 : pos+8]))
-	return bin[off : off+length]
-}
-
-func jsonbObjectPair(bin []byte, idx int) (key, val []byte) {
-	dirPos := 9 + idx*16
-	kOff := int(binary.LittleEndian.Uint32(bin[dirPos : dirPos+4]))
-	kLen := int(binary.LittleEndian.Uint32(bin[dirPos+4 : dirPos+8]))
-	vOff := int(binary.LittleEndian.Uint32(bin[dirPos+8 : dirPos+12]))
-	vLen := int(binary.LittleEndian.Uint32(bin[dirPos+12 : dirPos+16]))
-	return bin[kOff : kOff+kLen], bin[vOff : vOff+vLen]
-}
-
 func compareJSONBArrays(a, b []byte, depth int) (int, error) {
-	countA, err := validateJSONBArrayDir(a)
+	countA, err := jsonb.ValidateArrayDir(a)
 	if err != nil {
-		return 0, err
+		return 0, mapJSONBErr(err)
 	}
-	countB, err := validateJSONBArrayDir(b)
+	countB, err := jsonb.ValidateArrayDir(b)
 	if err != nil {
-		return 0, err
+		return 0, mapJSONBErr(err)
 	}
 	n := min(countA, countB)
 	for i := range n {
-		c, err := compareJSONB(jsonbArrayElem(a, i), jsonbArrayElem(b, i), depth+1)
+		c, err := compareJSONB(jsonb.ArrayElem(a, i), jsonb.ArrayElem(b, i), depth+1)
 		if err != nil {
 			return 0, err
 		}
@@ -313,18 +142,18 @@ func compareJSONBArrays(a, b []byte, depth int) (int, error) {
 }
 
 func compareJSONBObjects(a, b []byte, depth int) (int, error) {
-	countA, err := validateJSONBObjectDir(a)
+	countA, err := jsonb.ValidateObjectDir(a)
 	if err != nil {
-		return 0, err
+		return 0, mapJSONBErr(err)
 	}
-	countB, err := validateJSONBObjectDir(b)
+	countB, err := jsonb.ValidateObjectDir(b)
 	if err != nil {
-		return 0, err
+		return 0, mapJSONBErr(err)
 	}
 	n := min(countA, countB)
 	for i := range n {
-		kA, vA := jsonbObjectPair(a, i)
-		kB, vB := jsonbObjectPair(b, i)
+		kA, vA := jsonb.ObjectPair(a, i)
+		kB, vB := jsonb.ObjectPair(b, i)
 		if c := bytes.Compare(kA, kB); c != 0 {
 			return c, nil
 		}
@@ -340,25 +169,25 @@ func compareJSONBObjects(a, b []byte, depth int) (int, error) {
 }
 
 func hashJSONB(h uint64, bin []byte, depth int) (uint64, error) {
-	if depth > record.MaxJSONBDepth {
-		return 0, fmt.Errorf("%w: container depth exceeds %d", record.ErrInvalidJSONB, record.MaxJSONBDepth)
+	if depth > jsonb.MaxDepth {
+		return 0, fmt.Errorf("%w: container depth exceeds %d", record.ErrInvalidJSONB, jsonb.MaxDepth)
 	}
 	if len(bin) == 0 {
 		return 0, record.ErrInvalidJSONB
 	}
-	switch bin[0] {
-	case jsonbTagNull, jsonbTagFalse, jsonbTagTrue:
+	switch jsonb.Type(bin[0]) {
+	case jsonb.TypeNull, jsonb.TypeFalse, jsonb.TypeTrue:
 		if len(bin) != 1 {
 			return 0, record.ErrInvalidJSONB
 		}
 		return hashStep(h, uint64(bin[0])+100), nil
-	case jsonbTagInt64:
+	case jsonb.TypeInt64:
 		if len(bin) != 9 {
 			return 0, record.ErrInvalidJSONB
 		}
 		iv := int64(binary.LittleEndian.Uint64(bin[1:9]))
 		return hashStep(hashStep(h, hashTagNumInt), uint64(iv)), nil
-	case jsonbTagNumber:
+	case jsonb.TypeNumber:
 		if len(bin) != 9 {
 			return 0, record.ErrInvalidJSONB
 		}
@@ -367,33 +196,33 @@ func hashJSONB(h uint64, bin []byte, depth int) (uint64, error) {
 			return 0, record.ErrInvalidJSONB
 		}
 		return hashFloatCanonical(h, f), nil
-	case jsonbTagString:
-		s, err := jsonbStringBytes(bin)
+	case jsonb.TypeString:
+		s, err := jsonb.StringBytes(bin)
 		if err != nil {
-			return 0, err
+			return 0, mapJSONBErr(err)
 		}
 		return hashBytes(hashStep(h, 104), s), nil
-	case jsonbTagArray:
-		count, err := validateJSONBArrayDir(bin)
+	case jsonb.TypeArray:
+		count, err := jsonb.ValidateArrayDir(bin)
 		if err != nil {
-			return 0, err
+			return 0, mapJSONBErr(err)
 		}
 		h = hashStep(hashStep(h, 105), uint64(count))
 		for i := range count {
-			h, err = hashJSONB(h, jsonbArrayElem(bin, i), depth+1)
+			h, err = hashJSONB(h, jsonb.ArrayElem(bin, i), depth+1)
 			if err != nil {
 				return 0, err
 			}
 		}
 		return h, nil
-	case jsonbTagObject:
-		count, err := validateJSONBObjectDir(bin)
+	case jsonb.TypeObject:
+		count, err := jsonb.ValidateObjectDir(bin)
 		if err != nil {
-			return 0, err
+			return 0, mapJSONBErr(err)
 		}
 		h = hashStep(hashStep(h, 106), uint64(count))
 		for i := range count {
-			k, v := jsonbObjectPair(bin, i)
+			k, v := jsonb.ObjectPair(bin, i)
 			h = hashBytes(h, k)
 			h, err = hashJSONB(h, v, depth+1)
 			if err != nil {

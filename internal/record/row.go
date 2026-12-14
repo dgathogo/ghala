@@ -143,7 +143,7 @@ func validateValueAgainstColumn(col ColumnSpec, v Value, depth int) error {
 			return ErrValueOutOfRange
 		}
 	case TypeJSON:
-		return validateJSONBFull(v.bytes, 0)
+		return validateJSONBFull(v.bytes)
 	case TypeStruct:
 		if depth+1 > MaxStructDepth {
 			return ErrStructDepthExceeded
@@ -340,7 +340,7 @@ func encodeScalarOrComposite(dst []byte, col ColumnSpec, v Value, depth int) ([]
 	case TypeEnum:
 		return binary.LittleEndian.AppendUint16(dst, uint16(v.Enum())), nil
 	case TypeJSON:
-		if err := validateJSONBFull(v.bytes, 0); err != nil {
+		if err := validateJSONBFull(v.bytes); err != nil {
 			return dst, err
 		}
 		return append(dst, v.bytes...), nil

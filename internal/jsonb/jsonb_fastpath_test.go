@@ -187,8 +187,8 @@ func TestJSONB_EncodeAndLargeContainerAllocs(t *testing.T) {
 		}
 	}
 
-	// Depth limit parity with maxRenderDepth.
-	tooDeep := strings.Repeat("[", maxRenderDepth+2) + strings.Repeat("]", maxRenderDepth+2)
+	// Depth limit parity with MaxDepth.
+	tooDeep := strings.Repeat("[", MaxDepth+2) + strings.Repeat("]", MaxDepth+2)
 	if _, err := Encode([]byte(tooDeep)); !errors.Is(err, ErrInvalidJSON) {
 		t.Fatalf("tooDeep Encode err = %v, want ErrInvalidJSON", err)
 	}

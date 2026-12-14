@@ -2,6 +2,7 @@ package jsonb
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -704,5 +705,101 @@ func TestJSONPath_UnifiedParserParityOverflowAndAllocs(t *testing.T) {
 	}
 	if !bytes.Equal(sink, []byte{byte(TypeInt64), 20, 0, 0, 0, 0, 0, 0, 0}) {
 		t.Fatalf("unexpected decoded scalar raw bytes: %x", sink)
+	}
+}
+
+func TestJSONB_WireValidationUnification(t *testing.T) {
+	// 1. Trailing bytes rejected on scalars and containers across Get, GetIndex, DecodeScalar, ToJSON.
+	nullWithTrailing := []byte{byte(TypeNull), 0xff}
+	if _, err := DecodeScalar(nullWithTrailing); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("DecodeScalar(null+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := ToJSON(nullWithTrailing); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(null+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+
+	validArr, err := Encode([]byte(`[1, 2]`))
+	if err != nil {
+		t.Fatalf("Encode array: %v", err)
+	}
+	arrTrailing := append(append([]byte(nil), validArr...), 0x00)
+	if _, err := GetIndex(arrTrailing, 0); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("GetIndex(arr+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := ToJSON(arrTrailing); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(arr+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+
+	validObj, err := Encode([]byte(`{"a": 1}`))
+	if err != nil {
+		t.Fatalf("Encode object: %v", err)
+	}
+	objTrailing := append(append([]byte(nil), validObj...), 0x00)
+	if _, err := Get(objTrailing, "a"); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("Get(obj+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := ToJSON(objTrailing); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(obj+trailing) = %v, want ErrInvalidJSONB", err)
+	}
+
+	// 2. MaxVarLength enforced on DecodeScalar, ToJSON, and Validate paths.
+	bigStr := make([]byte, 5+MaxVarLength+1)
+	bigStr[0] = byte(TypeString)
+	binary.LittleEndian.PutUint32(bigStr[1:5], MaxVarLength+1)
+	if _, err := DecodeScalar(bigStr); !errors.Is(err, ErrVarLengthTooLarge) {
+		t.Fatalf("DecodeScalar(oversized string) = %v, want ErrVarLengthTooLarge", err)
+	}
+	if _, err := ToJSON(bigStr); !errors.Is(err, ErrVarLengthTooLarge) {
+		t.Fatalf("ToJSON(oversized string) = %v, want ErrVarLengthTooLarge", err)
+	}
+
+	// 3. Invalid UTF-8 string rejected by DecodeScalar as ErrInvalidJSONB + ErrInvalidUTF8.
+	badUTF8Str := []byte{byte(TypeString), 1, 0, 0, 0, 0xff}
+	if _, err := DecodeScalar(badUTF8Str); !errors.Is(err, ErrInvalidJSONB) || !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("DecodeScalar(invalid utf8) = %v, want ErrInvalidJSONB + ErrInvalidUTF8", err)
+	}
+	if _, err := ToJSON(badUTF8Str); !errors.Is(err, ErrInvalidJSONB) || !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("ToJSON(invalid utf8) = %v, want ErrInvalidJSONB + ErrInvalidUTF8", err)
+	}
+
+	// 4. Overlapping spans even when usedBytes <= payloadBudget must fail ToJSON.
+	overlapArr := make([]byte, 9+16+4)
+	overlapArr[0] = byte(TypeArray)
+	binary.LittleEndian.PutUint32(overlapArr[1:5], uint32(len(overlapArr)))
+	binary.LittleEndian.PutUint32(overlapArr[5:9], 2)
+	binary.LittleEndian.PutUint32(overlapArr[9:13], 25)
+	binary.LittleEndian.PutUint32(overlapArr[13:17], 1)
+	binary.LittleEndian.PutUint32(overlapArr[17:21], 25)
+	binary.LittleEndian.PutUint32(overlapArr[21:25], 1)
+	overlapArr[25] = byte(TypeNull)
+	if _, err := ToJSON(overlapArr); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(overlapping array) = %v, want ErrInvalidJSONB", err)
+	}
+
+	// 5. Unsorted and duplicate object keys must fail ToJSON.
+	unsortedObj := make([]byte, 9+32+4)
+	unsortedObj[0] = byte(TypeObject)
+	binary.LittleEndian.PutUint32(unsortedObj[1:5], uint32(len(unsortedObj)))
+	binary.LittleEndian.PutUint32(unsortedObj[5:9], 2)
+	binary.LittleEndian.PutUint32(unsortedObj[9:13], 41)
+	binary.LittleEndian.PutUint32(unsortedObj[13:17], 1)
+	binary.LittleEndian.PutUint32(unsortedObj[17:21], 42)
+	binary.LittleEndian.PutUint32(unsortedObj[21:25], 1)
+	binary.LittleEndian.PutUint32(unsortedObj[25:29], 43)
+	binary.LittleEndian.PutUint32(unsortedObj[29:33], 1)
+	binary.LittleEndian.PutUint32(unsortedObj[33:37], 44)
+	binary.LittleEndian.PutUint32(unsortedObj[37:41], 1)
+	unsortedObj[41] = 'b'
+	unsortedObj[42] = byte(TypeNull)
+	unsortedObj[43] = 'a'
+	unsortedObj[44] = byte(TypeNull)
+	if _, err := ToJSON(unsortedObj); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(unsorted keys) = %v, want ErrInvalidJSONB", err)
+	}
+
+	dupObj := append([]byte(nil), unsortedObj...)
+	dupObj[41] = 'a'
+	if _, err := ToJSON(dupObj); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(duplicate keys) = %v, want ErrInvalidJSONB", err)
 	}
 }
