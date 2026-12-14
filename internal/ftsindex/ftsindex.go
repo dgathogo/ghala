@@ -262,6 +262,36 @@ func Drop(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID) erro
 	})
 }
 
+// CountPages returns the manifest plus segment page count from manifest metadata
+// without reading or verifying individual segment pages.
+func CountPages(ctx context.Context, r pager.PageReader, manifestID page.ID) (int, error) {
+	payloadLen, err := validateReader(ctx, r, manifestID)
+	if err != nil {
+		return 0, err
+	}
+	m, contIDs, err := loadManifest(ctx, r, manifestID, payloadLen)
+	if err != nil {
+		return 0, err
+	}
+
+	totalPages := uint64(r.TotalPages())
+	total := 1 + uint64(len(contIDs))
+	if total >= totalPages || total > uint64(math.MaxInt) {
+		return 0, ErrCorruptIndex
+	}
+	for _, seg := range m.Segments {
+		segPages := uint64(seg.PageCount)
+		if segPages > uint64(math.MaxInt)-total {
+			return 0, ErrCorruptIndex
+		}
+		total += segPages
+		if total >= totalPages {
+			return 0, ErrCorruptIndex
+		}
+	}
+	return int(total), nil
+}
+
 // Verify structurally validates the manifest, all segments, postings, exact block bounds,
 // and corpus statistics, returning all visited page IDs and verification statistics.
 func Verify(ctx context.Context, r pager.PageReader, manifestID page.ID) ([]page.ID, VerifyStats, error) {

@@ -167,7 +167,7 @@ func CollectStorageStats(
 			return cmp.Compare(a.Name, b.Name)
 		})
 		for _, tidx := range tidxs {
-			ids, _, err := ftsindex.Verify(ctx, r, tidx.RootPageID)
+			pageCount, err := ftsindex.CountPages(ctx, r, tidx.RootPageID)
 			if err != nil {
 				return nil, NormalizeError(err)
 			}
@@ -176,9 +176,9 @@ func CollectStorageStats(
 				TableName:      tbl.Name,
 				Kind:           "fts",
 				RootPageID:     tidx.RootPageID,
-				PageCount:      len(ids),
+				PageCount:      pageCount,
 				HasTreeMetrics: false,
-				Bytes:          int64(len(ids)) * int64(page.PageSize),
+				Bytes:          int64(pageCount) * int64(page.PageSize),
 			})
 		}
 

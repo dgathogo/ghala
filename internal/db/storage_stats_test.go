@@ -150,3 +150,63 @@ func TestStorageStats_ObjectsNullsMVCCWriteTxAndMinPool(t *testing.T) {
 	_ = wr.Close()
 	_ = wtx.Rollback()
 }
+
+func TestStorageStats_FTSCountPagesReadsManifestOnly(t *testing.T) {
+	ctx := t.Context()
+	e, err := db.Open(ctx, "storage_fts.db", db.Options{
+		FS:             vfs.NewMemFS(),
+		CacheSizeBytes: int64(pager.MinCacheFrames) * int64(page.PageSize),
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = e.Close() }()
+
+	if _, err := e.Exec(ctx, `
+		create table docs {
+			id = int primary_key,
+			body = text not_null
+		};
+		create text index ft_docs_body on docs { body } tokenizer:words;
+	`); err != nil {
+		t.Fatalf("DDL: %v", err)
+	}
+
+	// Flush 15 separate FTS segments so FTS has far more segment pages than table pages.
+	for i := range 15 {
+		body := fmt.Sprintf("term_%d payload", i)
+		if _, err := e.Exec(ctx, `insert docs [{ id = $1, body = $2 }]`, i+1, body); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+
+	before := e.Stats().Pager
+	stats, err := e.StorageStats(ctx, db.StorageStatsOptions{IncludeToast: false})
+	if err != nil {
+		t.Fatalf("StorageStats: %v", err)
+	}
+	after := e.Stats().Pager
+
+	var ftsStat db.StorageObjectStats
+	var found bool
+	for _, st := range stats {
+		if st.Kind == "fts" {
+			ftsStat = st
+			found = true
+		}
+	}
+	if !found || ftsStat.PageCount < 6 {
+		t.Fatalf("unexpected FTS StorageStats: found=%v stat=%+v", found, ftsStat)
+	}
+
+	reads := (after.CacheHits - before.CacheHits) + (after.CacheMisses - before.CacheMisses)
+	// Reading 1 table leaf + 1 manifest page (instead of Verify reading all segment pages)
+	// stays strictly below ftsStat.PageCount.
+	if reads >= uint64(ftsStat.PageCount) {
+		t.Fatalf(
+			"StorageStats triggered %d buffer-pool page reads >= FTS PageCount (%d); expected manifest-only count",
+			reads,
+			ftsStat.PageCount,
+		)
+	}
+}

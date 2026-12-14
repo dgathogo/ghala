@@ -1202,3 +1202,109 @@ func TestHostileDecodeDictionaryInvertedOffsets(t *testing.T) {
 		t.Fatalf("decodeDictionary preallocated %d bytes on inverted offsets", after.TotalAlloc-before.TotalAlloc)
 	}
 }
+
+type countingPageReader struct {
+	pager.PageReader
+	reads int
+}
+
+func (c *countingPageReader) ReadPage(ctx context.Context, id page.ID) (pager.PageView, error) {
+	c.reads++
+	return c.PageReader.ReadPage(ctx, id)
+}
+
+func TestCountPagesReadsManifestOnlyAndMatchesVerify(t *testing.T) {
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	ctx := t.Context()
+
+	var manifestID page.ID
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		var err error
+		manifestID, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerWords, FieldCount: 1})
+		return err
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for i := range 5 {
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			return FlushSegment(ctx, rw, manifestID, []Document{
+				{RowKey: int64(i + 1), Fields: []string{fmt.Sprintf("alpha beta_%d", i)}},
+			}, nil)
+		}); err != nil {
+			t.Fatalf("FlushSegment %d: %v", i, err)
+		}
+	}
+
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		verifiedIDs, vstats, err := Verify(ctx, rtx, manifestID)
+		if err != nil {
+			return err
+		}
+		if len(verifiedIDs) <= vstats.ManifestPages {
+			return fmt.Errorf(
+				"expected segment pages > 0, got total=%d manifest=%d",
+				len(verifiedIDs),
+				vstats.ManifestPages,
+			)
+		}
+
+		cr := &countingPageReader{PageReader: rtx}
+		got, err := CountPages(ctx, cr, manifestID)
+		if err != nil {
+			return fmt.Errorf("CountPages: %w", err)
+		}
+		if got != len(verifiedIDs) {
+			return fmt.Errorf("CountPages = %d, want %d (Verify)", got, len(verifiedIDs))
+		}
+		if cr.reads != vstats.ManifestPages {
+			return fmt.Errorf("CountPages read %d pages, want %d manifest pages only", cr.reads, vstats.ManifestPages)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hostile/invalid inputs and summed PageCount exceeding TotalPages.
+	if _, err := CountPages(ctx, nil, manifestID); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("nil reader got %v, want ErrInvalidArgument", err)
+	}
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		if _, err := CountPages(ctx, rtx, 0); !errors.Is(err, ErrInvalidArgument) {
+			return fmt.Errorf("zero manifestID got %w, want ErrInvalidArgument", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Craft a valid-CRC manifest where each individual seg.PageCount < TotalPages (so decodeManifest
+	// accepts every entry), while the summed page count exceeds TotalPages and is caught by CountPages.
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		payloadLen := rw.UsableSize() - page.EnvelopeSize
+		m, contIDs, err := loadManifest(ctx, rw, manifestID, payloadLen)
+		if err != nil {
+			return err
+		}
+		totalPages := rw.TotalPages()
+		if len(m.Segments) < 2 || totalPages < 4 {
+			return fmt.Errorf("unexpected test layout: segs=%d totalPages=%d", len(m.Segments), totalPages)
+		}
+		m.Segments[0].PageCount = totalPages - 1
+		m.Segments[1].PageCount = totalPages - 1
+		mBytes, err := encodeManifest(m)
+		if err != nil {
+			return err
+		}
+		return rewriteManifestChain(ctx, rw, manifestID, contIDs, mBytes, payloadLen)
+	}); err != nil {
+		t.Fatalf("craft manifest: %v", err)
+	}
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		if _, err := CountPages(ctx, rtx, manifestID); !errors.Is(err, ErrCorruptIndex) {
+			return fmt.Errorf("summed PageCount >= TotalPages got %w, want ErrCorruptIndex", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
