@@ -81,15 +81,6 @@ func ParseStatementsWithLimit(input string, maxBytes int) ([]ast.Statement, erro
 	)
 	for {
 		p.skipSeparators()
-		if len(stmts) == 0 && !pendingExplain &&
-			p.cur().Type == token.TokenIdentifier && p.cur().Literal == "prql" {
-			saved := p.pos
-			p.skipPrqlHeader()
-			p.skipSeparators()
-			if p.cur().Type == token.TokenEOF {
-				p.pos = saved
-			}
-		}
 		if p.cur().Type == token.TokenEOF {
 			break
 		}
@@ -147,8 +138,6 @@ func (p *Parser) explainPrefixedDecl() bool {
 func (p *Parser) ParseStatement() (ast.Statement, error) {
 	p.resetParams()
 	p.skipSeparators()
-	p.skipPrqlHeader()
-	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty statement"}
 	}
@@ -164,15 +153,6 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 			return p.parseInsert()
 		case "let":
 			return p.parseLet()
-		case "type", "enum":
-			return nil, &ParseError{
-				Pos: tok.Pos,
-				Msg: fmt.Sprintf(
-					"bare %q declaration is not supported in PRQL v1.0; use 'create %s'",
-					tok.Literal,
-					tok.Literal,
-				),
-			}
 		case "case", "func":
 			// Expression keywords: a bare `case`/`func` is a pipeline expression.
 			return p.parseFromStatement()
@@ -200,16 +180,6 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 		}
 	}
 
-	if tok.Type == token.TokenIdentifier {
-		switch tok.Literal {
-		case "module", "import", "internal", "flush", "into":
-			return nil, &ParseError{
-				Pos: tok.Pos,
-				Msg: fmt.Sprintf("%q is not supported in PRQL v1.0", tok.Literal),
-			}
-		}
-	}
-
 	// Anything else is a pipeline: a query, or a pipeline-driven DML statement.
 	return p.parseFromStatement()
 }
@@ -217,8 +187,6 @@ func (p *Parser) ParseStatement() (ast.Statement, error) {
 // ParseDML parses an insert, update, or delete statement.
 func (p *Parser) ParseDML() (ast.Statement, error) {
 	p.resetParams()
-	p.skipSeparators()
-	p.skipPrqlHeader()
 	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty DML statement"}
@@ -316,10 +284,7 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 	}
 	p.advance() // consume 'conflict'
 
-	var (
-		target  string
-		targets [][]ast.Ident
-	)
+	var targets [][]ast.Ident
 	if p.cur().Type == token.TokenLBrace {
 		p.advance() // consume '{'
 		for {
@@ -330,16 +295,11 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 			if p.cur().Type == token.TokenEOF {
 				return nil, &ParseError{Pos: p.cur().Pos, Msg: "unclosed '{' in on conflict target"}
 			}
-			segs, name, err := p.parseDottedIdent()
+			segs, _, err := p.parseDottedIdent()
 			if err != nil {
 				return nil, err
 			}
 			targets = append(targets, segs)
-			if len(targets) == 1 {
-				target = name
-			} else {
-				target = ""
-			}
 			if p.cur().Type == token.TokenComma {
 				p.advance()
 				continue
@@ -360,11 +320,10 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 			}
 		}
 	} else if isIdentLike(p.cur()) && !isUnquotedWord(p.cur(), "do") {
-		segs, name, err := p.parseDottedIdent()
+		segs, _, err := p.parseDottedIdent()
 		if err != nil {
 			return nil, err
 		}
-		target = name
 		targets = [][]ast.Ident{segs}
 	}
 
@@ -380,7 +339,6 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 	case "nothing":
 		p.advance() // consume 'nothing'
 		return &ast.ConflictClause{
-			Target:   target,
 			Targets:  targets,
 			Action:   "nothing",
 			Position: pos,
@@ -406,7 +364,6 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 			}
 		}
 		return &ast.ConflictClause{
-			Target:      target,
 			Targets:     targets,
 			Action:      "update",
 			Assignments: assignments,
@@ -423,7 +380,7 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 
 // parsePipedReturningClause parses an optional `| returning { … }` clause
 // after a DML statement, peeking across line breaks (never `;`) so multi-line
-// DML pipelines attach cleanly. Legacy unpiped `returning` is rejected by the
+// DML pipelines attach cleanly. Unpiped `returning` is rejected by the
 // caller's trailing-token check.
 func (p *Parser) parsePipedReturningClause() ([]ast.Assignment, error) {
 	idx := p.pos
@@ -468,7 +425,6 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 	}
 	p.advance() // consume '{'
 
-	fields := make(map[string]ast.Expr)
 	var ordered []ast.Assignment
 	for {
 		if p.cur().Type == token.TokenRBrace {
@@ -496,7 +452,6 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 		if err != nil {
 			return ast.RowValue{}, err
 		}
-		fields[fieldName] = val
 		ordered = append(ordered, ast.Assignment{
 			Name:       fieldName,
 			NameQuoted: len(segs) == 1 && segs[0].Quoted,
@@ -518,7 +473,7 @@ func (p *Parser) parseRowValue() (ast.RowValue, error) {
 		}
 	}
 
-	return ast.RowValue{Fields: fields, OrderedFields: ordered}, nil
+	return ast.RowValue{OrderedFields: ordered}, nil
 }
 
 // parseExplainStatement parses `explain [analyze] <pipeline>`.

@@ -216,7 +216,8 @@ func TestV1ParserEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("on conflict `do` err = %v", err)
 	}
-	if ins := s3.(*ast.InsertStmt); ins.Conflict == nil || ins.Conflict.Target != "do" ||
+	if ins := s3.(*ast.InsertStmt); ins.Conflict == nil || len(ins.Conflict.Targets) != 1 ||
+		len(ins.Conflict.Targets[0]) != 1 || ins.Conflict.Targets[0][0].Name != "do" ||
 		!ins.Conflict.Targets[0][0].Quoted {
 		t.Fatalf("conflict = %#v, want quoted target 'do'", ins.Conflict)
 	}

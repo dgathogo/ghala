@@ -694,7 +694,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		t.Fatalf("lower tidx: %v", err)
 	}
 	tidx := tidxIR.(*ir.CreateIndexStmt)
-	if tidx.Name == "" || !tidx.IsText || tidx.Tokenizer != "trigram" || len(tidx.Columns) != 2 {
+	if tidx.Name == "" || !tidx.IsText || tidx.Tokenizer != "trigram" || len(tidx.Keys) != 2 {
 		t.Errorf("tidx = %+v", tidx)
 	}
 

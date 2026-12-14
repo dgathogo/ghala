@@ -227,12 +227,6 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 			child(n.Annotation)
 		}
 		child(n.Value)
-	case *ast.FuncStmt:
-		line("FuncStmt name=%s", n.Name)
-		for _, p := range n.Params {
-			child(p)
-		}
-		child(n.Body)
 	case *ast.CreateTypeStmt:
 		line("CreateTypeStmt name=%s", n.Name)
 		child(n.Type)
@@ -266,8 +260,14 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		line("ImportTableStmt name=%s if_not_exists=%t", n.Name, n.IfNotExists)
 		child(n.Source)
 	case *ast.CreateIndexStmt:
+		colNames := make([]string, 0, len(n.Keys))
+		for _, k := range n.Keys {
+			if k.Column != "" {
+				colNames = append(colNames, k.Column)
+			}
+		}
 		line("CreateIndexStmt name=%s table=%s unique=%t text=%t columns=%s if_not_exists=%t",
-			n.Name, n.Table, n.Unique, n.Text, strings.Join(n.Columns, ","), n.IfNotExists)
+			n.Name, n.Table, n.Unique, n.Text, strings.Join(colNames, ","), n.IfNotExists)
 		for _, k := range n.Keys {
 			if k.Expr != nil {
 				line("IndexKeyExpr text=%q", k.ExprText)
@@ -297,7 +297,15 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 	case *ast.InsertStmt:
 		line("InsertStmt table=%s", n.Table)
 		if n.Conflict != nil {
-			line("Conflict target=%s action=%s", n.Conflict.Target, n.Conflict.Action)
+			target := ""
+			if len(n.Conflict.Targets) > 0 {
+				segs := make([]string, len(n.Conflict.Targets[0]))
+				for i, id := range n.Conflict.Targets[0] {
+					segs[i] = id.Name
+				}
+				target = strings.Join(segs, ".")
+			}
+			line("Conflict target=%s action=%s", target, n.Conflict.Action)
 			for _, a := range n.Conflict.Assignments {
 				child(a)
 			}
@@ -317,16 +325,15 @@ func dumpNode(b *strings.Builder, depth int, node any) {
 		}
 	case ast.RowValue:
 		line("RowValue")
-		keys := make([]string, 0, len(n.Fields))
-		for k := range n.Fields {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		fields := append([]ast.Assignment(nil), n.OrderedFields...)
+		sort.Slice(fields, func(i, j int) bool {
+			return fields[i].Name < fields[j].Name
+		})
+		for _, f := range fields {
 			b.WriteString(pad)
 			b.WriteString("  ")
-			fmt.Fprintf(b, "Field name=%s\n", k)
-			dumpNode(b, depth+2, n.Fields[k])
+			fmt.Fprintf(b, "Field name=%s\n", f.Name)
+			dumpNode(b, depth+2, f.Value)
 		}
 	case *ast.UpdateStmt:
 		line("UpdateStmt")

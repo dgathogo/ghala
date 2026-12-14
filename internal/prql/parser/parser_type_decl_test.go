@@ -54,8 +54,8 @@ func TestParseTypeDeclErrors(t *testing.T) {
 		input string
 		ddl   bool
 	}{
-		{"bare type rejected", "type Address = { street = text }", false},
-		{"bare enum rejected", "enum UserRole { admin = 0 }", false},
+		{"bare type rejected", "type Address = { street = text }", true},
+		{"bare enum rejected", "enum UserRole { admin = 0 }", true},
 		{"create type missing equals", "create type Address { street = text }", true},
 		{"create type missing body", "create type Address =", true},
 		{"create type non-struct body", "create type Address = int", true},

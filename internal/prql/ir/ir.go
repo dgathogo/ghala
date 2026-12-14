@@ -195,8 +195,7 @@ type Join struct {
 type Aggregate struct{ Assignments []Assignment }
 
 // Group partitions the input rows by Keys and applies Body to each partition.
-// Keys are named so the output schema can carry the key columns. This slice
-// supports only an *Aggregate body; any other body is gated as unimplemented.
+// Keys are named so the output schema can carry the key columns.
 type Group struct {
 	Keys []Assignment
 	Body Transform
@@ -680,7 +679,6 @@ type CreateIndexStmt struct {
 	Name            string
 	Table           string
 	TableSegments   []string
-	Columns         []string
 	Keys            []IndexKey
 	Include         []string
 	IncludeSegments [][]string
@@ -725,15 +723,13 @@ type InsertStmt struct {
 	Returning []Assignment
 }
 
-// ConflictClause is a resolved `on conflict …` clause. Target is the
-// single-column conflict-target string, Targets preserves discrete segment
-// paths for single or composite targets, and empty Targets means a bare `on
+// ConflictClause is a resolved `on conflict …` clause. Targets preserves discrete
+// segment paths for single or composite targets, and empty Targets means a bare `on
 // conflict`. DoNothing is true for `do nothing`; otherwise the clause is `do
 // update` and Assignments holds its body. Filter, when non-nil, is the optional
 // guard: the update is applied only when it evaluates true over the existing
 // row (with `excluded.<col>` referencing the proposed row).
 type ConflictClause struct {
-	Target      string
 	Targets     [][]string
 	DoNothing   bool
 	Assignments []Assignment

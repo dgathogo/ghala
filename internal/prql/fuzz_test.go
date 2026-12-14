@@ -38,11 +38,9 @@ func FuzzFacade(f *testing.F) {
 		"from users | remove other",
 		"from users | intersect other",
 		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
-		`from users | filter (text.search "abc")`,
 		`backup to "snap.ghala"`,
 		"explain analyze from users",
 		"a == 1",
-		"prql target:sql.postgres\nfrom t",
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))

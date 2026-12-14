@@ -283,10 +283,9 @@ func (s *scope) resolveWindowExpr(e ast.Expr) (ir.Expr, error) {
 	return s.resolveExpr(e)
 }
 
-// lowerWindowCall lowers a window function call. The whole-relation aggregates
-// reuse the aggregate lowering; `row_number`, `first`, `last`, `lag`, and `lead`
-// are order-sensitive. `rank`, `rank_dense`, `all`, `any`, and `concat_array`
-// (and any partition/frame form) are gated as unimplemented.
+// lowerWindowCall lowers a window function call (`count`, `sum`, `min`, `max`,
+// `average`, `count_distinct`, `stddev`, `row_number`, `rank`, `rank_dense`,
+// `first`, `last`, `lag`, and `lead`).
 func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 	switch fn.Name {
 	case "std.count", "std.sum", "std.min", "std.max", "std.average",

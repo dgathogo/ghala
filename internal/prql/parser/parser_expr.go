@@ -639,18 +639,12 @@ func (p *Parser) parseRangePrefix() (ast.Expr, error) {
 // call or a bare function name.
 func applyPipe(left, right ast.Expr, pos token.Pos) (ast.Expr, error) {
 	if call, ok := right.(*ast.CallExpr); ok {
-		if call.Func == "into" {
-			return nil, &ParseError{Pos: pos, Msg: "'into' is not supported in PRQL v1.0"}
-		}
 		call.Args = append(call.Args, ast.CallArg{Value: left})
 		return call, nil
 	}
 	name, segs, ok := callName(right)
 	if !ok {
 		return nil, &ParseError{Pos: pos, Msg: "the right side of a pipe must be a function call"}
-	}
-	if name == "into" && len(segs) == 1 && !segs[0].Quoted {
-		return nil, &ParseError{Pos: pos, Msg: "'into' is not supported in PRQL v1.0"}
 	}
 	return &ast.CallExpr{
 		Func:         name,
@@ -667,9 +661,6 @@ func applyPipe(left, right ast.Expr, pos token.Pos) (ast.Expr, error) {
 func (p *Parser) parseCall(name string, segs []ast.Ident, pos token.Pos) (ast.Expr, error) {
 	var args []ast.CallArg
 	for startsExpr(p.cur()) {
-		if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "into" && len(args) > 0 {
-			return nil, &ParseError{Pos: p.cur().Pos, Msg: "'into' is not supported in PRQL v1.0"}
-		}
 		if (p.cur().Type == token.TokenIdentifier || p.cur().Type == token.TokenQuotedIdent) &&
 			p.peek().Type == token.TokenColon {
 			tok := p.advance()

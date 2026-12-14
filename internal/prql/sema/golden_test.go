@@ -170,8 +170,16 @@ func dumpIRNode(b *strings.Builder, depth int, node any) {
 				n.References.Table, n.References.Column, n.References.OnDelete)
 		}
 	case *ir.CreateIndexStmt:
+		colNames := make([]string, 0, len(n.Keys))
+		for _, k := range n.Keys {
+			if k.Column != "" {
+				colNames = append(colNames, k.Column)
+			} else if len(k.Segments) > 0 {
+				colNames = append(colNames, strings.Join(k.Segments, "."))
+			}
+		}
 		line("CreateIndexStmt name=%s table=%s unique=%t columns=%s if_not_exists=%t",
-			n.Name, n.Table, n.Unique, strings.Join(n.Columns, ","), n.IfNotExists)
+			n.Name, n.Table, n.Unique, strings.Join(colNames, ","), n.IfNotExists)
 	case *ir.DropStmt:
 		line("DropStmt kind=%s name=%s", n.Kind, n.Name)
 	case *ir.InsertStmt:

@@ -131,7 +131,7 @@ func TestASTNodes(t *testing.T) {
 	cIndex := &CreateIndexStmt{
 		Name:     "idx_role",
 		Table:    "users",
-		Columns:  []string{"role"},
+		Keys:     []IndexKey{{Column: "role"}},
 		Position: pos,
 	}
 	cIndex.statementNode()
@@ -165,7 +165,7 @@ func TestASTNodes(t *testing.T) {
 
 	ins := &InsertStmt{
 		Table:    "users",
-		Rows:     []RowValue{{Fields: map[string]Expr{"id": lit}}},
+		Rows:     []RowValue{{OrderedFields: []Assignment{{Name: "id", Value: lit}}}},
 		Position: pos,
 	}
 	ins.statementNode()

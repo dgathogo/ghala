@@ -22,16 +22,11 @@ var ErrNotDDL = errors.New("format: statement is not a canonical DDL declaration
 // in parser identifier positions and therefore require backtick quoting to
 // round-trip unambiguously as identifiers.
 var contextualKeywords = map[string]bool{
-	"analyze":  true,
-	"column":   true,
-	"do":       true,
-	"flush":    true,
-	"import":   true,
-	"internal": true,
-	"into":     true,
-	"module":   true,
-	"on":       true,
-	"to":       true,
+	"analyze": true,
+	"column":  true,
+	"do":      true,
+	"on":      true,
+	"to":      true,
 }
 
 // FormatIdent formats an identifier preserving declared case, backtick-quoting
@@ -402,52 +397,39 @@ func formatCreateIndex(b *strings.Builder, st *ir.CreateIndexStmt) error {
 }
 
 func formatIndexKeys(b *strings.Builder, st *ir.CreateIndexStmt) error {
-	if len(st.Keys) > 0 {
-		for i, k := range st.Keys {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			switch {
-			case k.ExprText != "":
-				b.WriteByte('(')
-				b.WriteString(k.ExprText)
-				b.WriteByte(')')
-			case k.Expr != nil:
-				b.WriteByte('(')
-				if err := formatExpr(b, k.Expr, precLowest, 0); err != nil {
-					return err
-				}
-				b.WriteByte(')')
-			case len(k.Segments) > 0:
-				kStr, err := formatSegmentsChecked(k.Segments, false)
-				if err != nil {
-					return err
-				}
-				b.WriteString(kStr)
-			case k.Column != "":
-				kStr, err := formatIdentChecked(k.Column)
-				if err != nil {
-					return err
-				}
-				b.WriteString(kStr)
-			default:
-				return errors.New("format: empty index key")
-			}
-		}
-		return nil
-	}
-	if len(st.Columns) == 0 {
+	if len(st.Keys) == 0 {
 		return errors.New("format: create index requires at least one key")
 	}
-	for i, col := range st.Columns {
+	for i, k := range st.Keys {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		kStr, err := formatIdentChecked(col)
-		if err != nil {
-			return err
+		switch {
+		case k.ExprText != "":
+			b.WriteByte('(')
+			b.WriteString(k.ExprText)
+			b.WriteByte(')')
+		case k.Expr != nil:
+			b.WriteByte('(')
+			if err := formatExpr(b, k.Expr, precLowest, 0); err != nil {
+				return err
+			}
+			b.WriteByte(')')
+		case len(k.Segments) > 0:
+			kStr, err := formatSegmentsChecked(k.Segments, false)
+			if err != nil {
+				return err
+			}
+			b.WriteString(kStr)
+		case k.Column != "":
+			kStr, err := formatIdentChecked(k.Column)
+			if err != nil {
+				return err
+			}
+			b.WriteString(kStr)
+		default:
+			return errors.New("format: empty index key")
 		}
-		b.WriteString(kStr)
 	}
 	return nil
 }

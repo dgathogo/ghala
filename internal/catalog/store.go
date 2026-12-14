@@ -1006,11 +1006,19 @@ func replayTextIndexes(
 			!strings.EqualFold(ci.Table, tbl.Name) || ci.Tokenizer != r.tokenizer {
 			return ErrCorruptCatalog
 		}
+		cols := make([]string, len(ci.Keys))
+		for i, k := range ci.Keys {
+			if k.Column != "" {
+				cols[i] = k.Column
+			} else {
+				cols[i] = strings.Join(k.Segments, ".")
+			}
+		}
 		if err := b.AddTextIndex(TextIndexDef{
 			Name:       ci.Name,
 			TableName:  tbl.Name,
 			RootPageID: r.rootPageID,
-			Columns:    slices.Clone(ci.Columns),
+			Columns:    cols,
 			Tokenizer:  ci.Tokenizer,
 		}); err != nil {
 			return fmt.Errorf("%w: %w", ErrCorruptCatalog, err)
@@ -1245,11 +1253,15 @@ func FormatTextIndexDDL(tidx *TextIndexDef) (string, error) {
 	if tidx == nil {
 		return "", nil
 	}
+	keys := make([]prql.IndexKey, len(tidx.Columns))
+	for i, c := range tidx.Columns {
+		keys[i] = prql.IndexKey{Column: c, Segments: []string{c}}
+	}
 	return prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
 		Name:          tidx.Name,
 		Table:         tidx.TableName,
 		TableSegments: []string{tidx.TableName},
-		Columns:       slices.Clone(tidx.Columns),
+		Keys:          keys,
 		IsText:        true,
 		Tokenizer:     tidx.Tokenizer,
 	})

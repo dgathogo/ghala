@@ -2,6 +2,7 @@ package sema
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
@@ -162,8 +163,12 @@ func TestLowerInsert_OnConflict(t *testing.T) {
 			if ins.Conflict == nil || !ins.Conflict.DoNothing {
 				t.Errorf("Conflict = %#v, want do nothing", ins.Conflict)
 			}
-			if ins.Conflict.Target != tt.wantTarget {
-				t.Errorf("Conflict.Target = %q, want %q", ins.Conflict.Target, tt.wantTarget)
+			gotTarget := ""
+			if len(ins.Conflict.Targets) > 0 {
+				gotTarget = strings.Join(ins.Conflict.Targets[0], ".")
+			}
+			if gotTarget != tt.wantTarget {
+				t.Errorf("Conflict target = %q, want %q", gotTarget, tt.wantTarget)
 			}
 		})
 	}

@@ -142,12 +142,7 @@ func LowerStatementEnv(
 
 // describeStmt names a statement node for an unimplemented error.
 func describeStmt(stmt ast.Statement) string {
-	switch stmt.(type) {
-	case *ast.FuncStmt:
-		return "func declarations"
-	default:
-		return fmt.Sprintf("statement %T", stmt)
-	}
+	return fmt.Sprintf("statement %T", stmt)
 }
 
 // lowerLet lowers a `let` binding into the compilation environment and returns a
@@ -710,9 +705,6 @@ func lowerCreateIndex(
 ) (ir.Statement, error) {
 	keyCount := len(st.Keys)
 	if keyCount == 0 {
-		keyCount = len(st.Columns)
-	}
-	if keyCount == 0 {
 		return nil, fmt.Errorf("%w: index requires at least one key", ErrInvalidArgument)
 	}
 	if keyCount > MaxIndexKeys {
@@ -783,21 +775,9 @@ func lowerCreateIndex(
 		}
 	}
 
-	rawKeys := st.Keys
-	if len(rawKeys) == 0 {
-		rawKeys = make([]ast.IndexKey, len(st.Columns))
-		for i, colName := range st.Columns {
-			rawKeys[i] = ast.IndexKey{
-				Column:   colName,
-				Segments: []ast.Ident{{Name: colName}},
-			}
-		}
-	}
-
 	keys := make([]ir.IndexKey, 0, keyCount)
-	cols := make([]string, 0, len(rawKeys))
-	seenKeys := make(map[string]struct{}, len(rawKeys))
-	for _, k := range rawKeys {
+	seenKeys := make(map[string]struct{}, len(st.Keys))
+	for _, k := range st.Keys {
 		if k.Expr != nil {
 			if st.Text {
 				return nil, fmt.Errorf("%w: text index cannot use expression keys", ErrInvalidArgument)
@@ -872,7 +852,6 @@ func lowerCreateIndex(
 			Column:   k.Column,
 			Segments: segs,
 		})
-		cols = append(cols, k.Column)
 	}
 
 	name := st.Name
@@ -888,7 +867,6 @@ func lowerCreateIndex(
 		Name:            name,
 		Table:           st.Table,
 		TableSegments:   tblSegs,
-		Columns:         cols,
 		Keys:            keys,
 		Include:         include,
 		IncludeSegments: includeSegs,
@@ -1107,15 +1085,8 @@ func lowerInsert(
 	colMetas := make([]colMeta, 0, 8)
 
 	for i, row := range st.Rows {
-		fields := make(map[string]ir.Expr, len(row.Fields)+len(row.OrderedFields))
-		ordered := row.OrderedFields
-		if len(ordered) == 0 && len(row.Fields) > 0 {
-			ordered = make([]ast.Assignment, 0, len(row.Fields))
-			for name, e := range row.Fields {
-				ordered = append(ordered, ast.Assignment{Name: name, Value: e})
-			}
-		}
-		for _, f := range ordered {
+		fields := make(map[string]ir.Expr, len(row.OrderedFields))
+		for _, f := range row.OrderedFields {
 			segs := identsToStrings(f.Segments)
 			if len(segs) == 0 && f.Name != "" {
 				segs = []string{f.Name}
@@ -1205,15 +1176,11 @@ func lowerInsertConflict(
 	for _, segs := range st.Conflict.Targets {
 		targets = append(targets, identsToStrings(segs))
 	}
-	if len(targets) == 0 && st.Conflict.Target != "" {
-		targets = [][]string{{st.Conflict.Target}}
-	}
 
 	if err := validateConflictTargets(targets, tableCols, st.Table, s.provider); err != nil {
 		return err
 	}
 	clause := &ir.ConflictClause{
-		Target:  st.Conflict.Target,
 		Targets: targets,
 	}
 	switch st.Conflict.Action {

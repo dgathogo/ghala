@@ -1721,7 +1721,7 @@ alter table drop_toast_col drop column drop_big;
 					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
 				},
 			},
-			Conflict: &prql.ConflictClause{Target: "nonexistent_col", DoNothing: true},
+			Conflict: &prql.ConflictClause{Targets: [][]string{{"nonexistent_col"}}, DoNothing: true},
 		}
 		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, badTarget); err == nil {
 			return errors.New("expected error for unknown conflict target")

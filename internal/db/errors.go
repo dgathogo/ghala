@@ -517,7 +517,7 @@ var lexerErrorMessages = []string{
 	"identifier exceeds maximum length of 128 bytes",
 	"empty quoted identifier",
 	"invalid hex blob literal",
-	"removed v0.3 syntax is not supported in v1.0",
+	"s-string SQL literals are not supported",
 	"invalid UTF-8 in statement stream",
 	"unclosed '",
 	"unexpected closing '",

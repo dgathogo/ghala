@@ -28,7 +28,6 @@ func TestResolveTextFunctions(t *testing.T) {
 		{`from users | derive { x = text.ends_with "a" name }`, "std.text.ends_with", ir.TypeBool},
 		{`from users | derive { x = text.replace "a" "b" name }`, "std.text.replace", ir.TypeText},
 		{`from users | derive { x = text.extract 1 2 name }`, "std.text.extract", ir.TypeText},
-		{`from users | derive { x = text.search "a" }`, "std.text.search", ir.TypeBool},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fn, func(t *testing.T) {
@@ -52,23 +51,25 @@ func TestResolveTextFunctions(t *testing.T) {
 }
 
 func TestResolveTextFunctionsArgCount(t *testing.T) {
-	cases := []string{
-		`from users | derive { x = text.lower name name }`,
-		`from users | derive { x = text.length name name }`,
-		`from users | derive { x = text.trim name name }`,
-		`from users | derive { x = text.contains "a" }`,
-		`from users | derive { x = text.starts_with "a" name "b" }`,
-		`from users | derive { x = text.replace "a" name }`,
-		`from users | derive { x = text.extract 1 name }`,
-		`from users | derive { x = text.search "a" "b" }`,
-	}
-	for _, q := range cases {
-		stmt, err := parser.ParsePipeline(q)
+	for _, tc := range []struct {
+		query   string
+		wantErr error
+	}{
+		{`from users | derive { x = text.lower name name }`, ErrInvalidArgument},
+		{`from users | derive { x = text.length name name }`, ErrInvalidArgument},
+		{`from users | derive { x = text.trim name name }`, ErrInvalidArgument},
+		{`from users | derive { x = text.contains "a" }`, ErrInvalidArgument},
+		{`from users | derive { x = text.starts_with "a" name "b" }`, ErrInvalidArgument},
+		{`from users | derive { x = text.replace "a" name }`, ErrInvalidArgument},
+		{`from users | derive { x = text.extract 1 name }`, ErrInvalidArgument},
+		{`from users | derive { x = text.search "a" }`, ErrUnknownFunction},
+	} {
+		stmt, err := parser.ParsePipeline(tc.query)
 		if err != nil {
-			t.Fatalf("parse %q: %v", q, err)
+			t.Fatalf("parse %q: %v", tc.query, err)
 		}
-		if _, err := Resolve(stmt, usersProvider()); !errors.Is(err, ErrInvalidArgument) {
-			t.Errorf("%q: err = %v, want ErrInvalidArgument", q, err)
+		if _, err := Resolve(stmt, usersProvider()); !errors.Is(err, tc.wantErr) {
+			t.Errorf("%q: err = %v, want %v", tc.query, err, tc.wantErr)
 		}
 	}
 }

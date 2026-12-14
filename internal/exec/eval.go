@@ -1037,7 +1037,7 @@ func evalCallScalar(
 	case "std.math.abs", "std.math.floor", "std.math.ceil",
 		"std.math.round", "std.math.pow", "std.math.log":
 		return evalMathSpecialCall(node, ex.Func, ectx, rc)
-	case "std.text.length", "std.text.extract", "std.text.replace", "std.text.search":
+	case "std.text.length", "std.text.extract", "std.text.replace":
 		return evalTextSpecialCall(node, ex.Func, ectx, rc)
 	case "std.date.trunc", "std.date.diff", "std.date.to_text":
 		return evalDateCall(node, ex.Func, ectx, rc)
@@ -1499,11 +1499,6 @@ func evalTextSpecialCall(node *evalNode, fnName string, ectx *EvalContext, rc *r
 			return record.Value{}, record.ErrInvalidUTF8
 		}
 		return record.TextValue(strings.ReplaceAll(sVal.Text(), beforeVal.Text(), afterVal.Text())), nil
-	case "std.text.search":
-		return record.Value{}, fmt.Errorf(
-			"%w: text.search is only valid inside a full-text `search` transform",
-			ErrUnimplemented,
-		)
 	default:
 		return record.Value{}, fmt.Errorf("%w: %s", ErrUnimplemented, fnName)
 	}

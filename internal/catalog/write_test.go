@@ -784,7 +784,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	if _, err := w.CreateIndex(ctx, &prql.CreateIndexStmt{
 		Name:        "idx_child_ptag",
 		Table:       "child",
-		Columns:     []string{"ptag"},
+		Keys:        []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IfNotExists: true,
 	}); err != nil {
 		t.Fatalf("CreateIndex IfNotExists: %v", err)
@@ -792,7 +792,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	if _, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
 		Name:      "tidx_bad_col",
 		Table:     "child",
-		Columns:   []string{"id"},
+		Keys:      []prql.IndexKey{{Column: "id", Segments: []string{"id"}}},
 		IsText:    true,
 		Tokenizer: "words",
 	}, 0); !errors.Is(err, ErrInvalidSchema) {
@@ -801,7 +801,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	if _, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
 		Name:      "tidx_bad_tok",
 		Table:     "child",
-		Columns:   []string{"ptag"},
+		Keys:      []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IsText:    true,
 		Tokenizer: "invalid_tok",
 	}, 0); !errors.Is(err, ErrInvalidSchema) {
@@ -810,7 +810,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	tidxDef, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
 		Name:      "tidx_child_ptag",
 		Table:     "child",
-		Columns:   []string{"ptag"},
+		Keys:      []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IsText:    true,
 		Tokenizer: "trigram",
 	}, 0)

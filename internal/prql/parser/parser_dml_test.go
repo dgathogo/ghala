@@ -28,7 +28,10 @@ func TestParseInsertSingleRow(t *testing.T) {
 		t.Fatalf("expected 1 row, got %d", len(ins.Rows))
 	}
 
-	fields := ins.Rows[0].Fields
+	fields := make(map[string]ast.Expr, len(ins.Rows[0].OrderedFields))
+	for _, f := range ins.Rows[0].OrderedFields {
+		fields[f.Name] = f.Value
+	}
 	if len(fields) != 3 {
 		t.Fatalf("expected 3 fields, got %d", len(fields))
 	}
@@ -61,11 +64,11 @@ insert users [
 	if len(ins.Rows) != 2 {
 		t.Fatalf("expected 2 rows, got %d", len(ins.Rows))
 	}
-	if ins.Rows[0].Fields["name"].(*ast.LiteralExpr).Value != "Alice" {
-		t.Errorf("row 0 name mismatch: %v", ins.Rows[0].Fields["name"])
+	if ins.Rows[0].OrderedFields[1].Value.(*ast.LiteralExpr).Value != "Alice" {
+		t.Errorf("row 0 name mismatch: %v", ins.Rows[0].OrderedFields[1].Value)
 	}
-	if ins.Rows[1].Fields["name"].(*ast.LiteralExpr).Value != "Bob" {
-		t.Errorf("row 1 name mismatch: %v", ins.Rows[1].Fields["name"])
+	if ins.Rows[1].OrderedFields[1].Value.(*ast.LiteralExpr).Value != "Bob" {
+		t.Errorf("row 1 name mismatch: %v", ins.Rows[1].OrderedFields[1].Value)
 	}
 }
 
@@ -86,7 +89,7 @@ func TestParseInsertTakesRelationLiteral(t *testing.T) {
 	if ins.Table != "users" || len(ins.Rows) != 2 {
 		t.Fatalf("got %#v, want two rows into users", ins)
 	}
-	if got := ins.Rows[1].Fields["name"].(*ast.LiteralExpr).Value; got != "Bob" {
+	if got := ins.Rows[1].OrderedFields[1].Value.(*ast.LiteralExpr).Value; got != "Bob" {
 		t.Errorf("row 1 name = %q, want Bob", got)
 	}
 
@@ -159,8 +162,12 @@ func TestParseInsertOnConflictDoNothing(t *testing.T) {
 			if ins.Conflict == nil {
 				t.Fatal("expected a conflict clause, got nil")
 			}
-			if ins.Conflict.Target != tt.wantTarget {
-				t.Errorf("target = %q, want %q", ins.Conflict.Target, tt.wantTarget)
+			target := ""
+			if len(ins.Conflict.Targets) > 0 && len(ins.Conflict.Targets[0]) > 0 {
+				target = ins.Conflict.Targets[0][0].Name
+			}
+			if target != tt.wantTarget {
+				t.Errorf("target = %q, want %q", target, tt.wantTarget)
 			}
 		})
 	}
@@ -194,8 +201,8 @@ func TestParseInsertOnConflictDoUpdate(t *testing.T) {
 	if ins.Conflict.Action != "update" {
 		t.Errorf("action = %q, want update", ins.Conflict.Action)
 	}
-	if ins.Conflict.Target != "key" {
-		t.Errorf("target = %q, want key", ins.Conflict.Target)
+	if len(ins.Conflict.Targets) != 1 || len(ins.Conflict.Targets[0]) != 1 || ins.Conflict.Targets[0][0].Name != "key" {
+		t.Errorf("targets = %#v, want [[key]]", ins.Conflict.Targets)
 	}
 	if len(ins.Conflict.Assignments) != 1 || ins.Conflict.Assignments[0].Name != "value" {
 		t.Fatalf("assignments = %#v, want one assignment to value", ins.Conflict.Assignments)

@@ -29,18 +29,6 @@ func TestASTDeclarationNodes(t *testing.T) {
 	if let.Pos() != pos {
 		t.Errorf("let pos mismatch: %v", let.Pos())
 	}
-
-	// func name params -> body (named function declaration).
-	fn := &FuncStmt{
-		Name:     "interp",
-		Params:   []FuncParam{{Name: "high"}, {Name: "x"}, {Name: "low", Default: body}},
-		Body:     body,
-		Position: pos,
-	}
-	fn.statementNode()
-	if fn.Pos() != pos {
-		t.Errorf("func stmt pos mismatch: %v", fn.Pos())
-	}
 }
 
 func TestASTExpressionNodes(t *testing.T) {

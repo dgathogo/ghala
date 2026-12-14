@@ -35,7 +35,6 @@ func FuzzParsePipeline(f *testing.F) {
 		"from users | remove other",
 		"from users | intersect other",
 		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
-		`from users | filter (text.search "abc")`,
 		"from t | select { }",
 		"from t | take -5",
 		"from t | take 999999999999999999999",
@@ -135,7 +134,6 @@ func FuzzParseStatement(f *testing.F) {
 		"rollback to s1",
 		`backup to "snap.ghala"`,
 		"explain analyze from users",
-		"prql target:sql.postgres\nfrom t",
 		"bogus",
 		"from",
 	}

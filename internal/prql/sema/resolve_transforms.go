@@ -733,10 +733,9 @@ func mergeColumns(left, right []ir.Column) []ir.Column {
 	return merged
 }
 
-// resolveAggregateExpr lowers an expression in aggregate position. Only an
-// aggregate function call is supported in this slice; anything else is gated as
-// unimplemented. A bare aggregate name (`count`) parses as an identifier and is
-// treated as a zero-argument call.
+// resolveAggregateExpr lowers an expression in aggregate position, supporting
+// aggregate calls (and bare zero-arg names such as `count`) and composite
+// arithmetic/case expressions containing nested aggregate calls.
 func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
 	case *ast.CallExpr:
@@ -760,9 +759,8 @@ func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
 	return nil, unimplemented("non-aggregate expression in `aggregate`")
 }
 
-// lowerAggregateCall lowers a recognized aggregate function call. `count`,
-// `sum`, `min`, `max`, and `average` are implemented; the rest are gated as
-// unimplemented.
+// lowerAggregateCall lowers a recognized aggregate function call (`count`,
+// `count_distinct`, `stddev`, `sum`, `min`, `max`, and `average`).
 func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 	switch fn.Name {
 	case "std.count":

@@ -8,8 +8,8 @@ import (
 )
 
 // Contract: the date.* scalar functions resolve with the right canonical name
-// and result type, `date.diff` lowers its bare-keyword unit to a text literal,
-// and the wrong argument count is rejected.
+// and result type, `date.diff` validates its string-literal unit, and the wrong
+// argument count is rejected.
 
 func TestResolveDateFunctions(t *testing.T) {
 	cases := []struct {
@@ -18,7 +18,7 @@ func TestResolveDateFunctions(t *testing.T) {
 		typ   ir.Type
 	}{
 		{`from users | derive { x = date.trunc "day" date.now }`, "std.date.trunc", ir.TypeTimestamp},
-		{`from users | derive { x = date.diff day date.now date.now }`, "std.date.diff", ir.TypeInt},
+		{`from users | derive { x = date.diff "day" date.now date.now }`, "std.date.diff", ir.TypeInt},
 		{`from users | derive { x = date.to_text "%Y" date.now }`, "std.date.to_text", ir.TypeText},
 		{`from users | derive { x = prql.version }`, "std.prql.version", ir.TypeText},
 	}
@@ -42,8 +42,8 @@ func TestResolveDateFunctions(t *testing.T) {
 }
 
 func TestResolveDateDiffUnit(t *testing.T) {
-	// The unit is lowered to a text literal, not resolved as a column.
-	p := resolve(t, `from users | derive { x = date.diff day date.now date.now }`)
+	// The unit must be a quoted string literal matching date.trunc.
+	p := resolve(t, `from users | derive { x = date.diff "day" date.now date.now }`)
 	d := p.Transforms[0].(*ir.Derive)
 	call := d.Assignments[0].Value.(*ir.Call)
 	lit, ok := call.Args[0].Value.(*ir.Literal)
@@ -58,7 +58,8 @@ func TestResolveDateDiffUnit(t *testing.T) {
 func TestResolveDateFunctionsArgCount(t *testing.T) {
 	for _, query := range []string{
 		`from users | derive { x = date.trunc "day" }`,
-		`from users | derive { x = date.diff day date.now }`,
+		`from users | derive { x = date.diff "day" date.now }`,
+		`from users | derive { x = date.diff day date.now date.now }`,
 		`from users | derive { x = date.to_text "%Y" date.now date.now }`,
 		`from users | derive { x = prql.version date.now }`,
 		`from users | derive { x = date.diff 1 date.now date.now }`,

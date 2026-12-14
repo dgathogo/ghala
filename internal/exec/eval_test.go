@@ -539,7 +539,7 @@ func TestEvalScalar_AllStdlibFunctions(t *testing.T) {
 			return v
 		}()},
 		{`from t | derive { x = date.to_text "%Y-%m-%d %H:%M" date.now }`, record.TextValue("2026-09-15 14:30")},
-		{`from t | derive { x = date.diff day ts date.now }`, record.IntValue(5)},
+		{`from t | derive { x = date.diff "day" ts date.now }`, record.IntValue(5)},
 		{`from t | derive { x = date.trunc "day" date.now }`, func() record.Value {
 			v, _ := record.TimestampValue(time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC).Unix(), 0)
 			return v
@@ -1194,20 +1194,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 		}
 	}
 
-	// text.search diagnostic & FoldConstant error propagation
-	if _, err := exec.EvalScalar(
-		&prql.Call{
-			Func: "std.text.search",
-			Args: []prql.CallArg{{Value: &prql.Literal{Type: prql.TypeText, Value: "q"}}},
-		},
-		nil,
-		nil,
-	); !errors.Is(
-		err,
-		exec.ErrUnimplemented,
-	) {
-		t.Fatalf("text.search err = %v, want ErrUnimplemented", err)
-	}
+	// FoldConstant error propagation
 	if _, ok, err := exec.FoldConstant(
 		&prql.Binary{
 			Op:    token.TokenIntDiv,

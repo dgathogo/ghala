@@ -862,10 +862,7 @@ func (p *Parser) parseCreateIndex(pos token.Pos, unique, text bool) (*ast.Create
 	}
 	p.advance() // consume '{'
 
-	var (
-		cols []string
-		keys []ast.IndexKey
-	)
+	var keys []ast.IndexKey
 	for {
 		if p.cur().Type == token.TokenRBrace {
 			p.advance()
@@ -897,14 +894,12 @@ func (p *Parser) parseCreateIndex(pos token.Pos, unique, text bool) (*ast.Create
 			if err != nil {
 				return nil, err
 			}
-			cols = append(cols, colID.Name)
 			keys = append(keys, ast.IndexKey{Column: colID.Name, Segments: []ast.Ident{colID}})
 		} else {
 			colSegs, colName, err := p.parseDottedIdent()
 			if err != nil {
 				return nil, err
 			}
-			cols = append(cols, colName)
 			keys = append(keys, ast.IndexKey{Column: colName, Segments: colSegs})
 		}
 
@@ -990,7 +985,6 @@ func (p *Parser) parseCreateIndex(pos token.Pos, unique, text bool) (*ast.Create
 		NameQuoted:    indexID.Quoted,
 		Table:         tableName,
 		TableSegments: tableSegs,
-		Columns:       cols,
 		Keys:          keys,
 		Include:       include,
 		Unique:        unique,

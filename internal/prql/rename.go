@@ -243,11 +243,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		return r.walk(e.Right, false, shadowed)
 
 	case *ast.CallExpr:
-		isDateDiff := strings.EqualFold(e.Func, "date.diff") || strings.EqualFold(e.Func, "std.date.diff")
-		for i, a := range e.Args {
-			if isDateDiff && i == 0 && a.Name == "" {
-				continue
-			}
+		for _, a := range e.Args {
 			if err := r.walk(a.Value, false, shadowed); err != nil {
 				return err
 			}

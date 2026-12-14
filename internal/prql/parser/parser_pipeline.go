@@ -23,8 +23,6 @@ func ParsePipeline(input string) (*ast.PipelineStmt, error) {
 func (p *Parser) ParsePipeline() (*ast.PipelineStmt, error) {
 	p.resetParams()
 	p.skipSeparators()
-	p.skipPrqlHeader()
-	p.skipSeparators()
 	explain, analyze := p.consumeExplain()
 	stmt, err := p.parsePipeline(token.TokenEOF, false)
 	if err != nil {
@@ -87,9 +85,6 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 		if err != nil {
 			return nil, err
 		}
-		if isRemovedIntoStep(elem) {
-			return nil, &ParseError{Pos: elem.Pos(), Msg: "'into' is not supported in PRQL v1.0"}
-		}
 		stmt.Calls = append(stmt.Calls, elem)
 
 		hasSep, sawPipe := p.skipPipelineSeparators()
@@ -118,16 +113,6 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*ast.PipelineStmt
 	}
 
 	return stmt, nil
-}
-
-func isRemovedIntoStep(e ast.Expr) bool {
-	switch ex := e.(type) {
-	case *ast.IdentExpr:
-		return !ex.Quoted && ex.Name == "into"
-	case *ast.CallExpr:
-		return len(ex.FuncSegments) == 1 && !ex.FuncSegments[0].Quoted && ex.Func == "into"
-	}
-	return false
 }
 
 // startsStatement reports whether tok begins a new top-level statement, so a
@@ -210,20 +195,6 @@ func (p *Parser) peekN(offset int) token.Token {
 func isUnquotedWord(tok token.Token, lit string) bool {
 	return (tok.Type == token.TokenIdentifier || tok.Type == token.TokenKeyword) &&
 		tok.Literal == lit
-}
-
-// skipPrqlHeader consumes a leading `prql target:…` header, which PRQL uses to
-// select a SQL dialect. Ghala has no dialect, so the header is accepted and
-// ignored. It must appear at the start of a statement and ends at the line break
-// or semicolon.
-func (p *Parser) skipPrqlHeader() {
-	if p.cur().Type != token.TokenIdentifier || p.cur().Literal != "prql" {
-		return
-	}
-	for p.cur().Type != token.TokenNewline && p.cur().Type != token.TokenSemicolon &&
-		p.cur().Type != token.TokenEOF {
-		p.advance()
-	}
 }
 
 // isIdentLike reports whether tok can serve as an identifier: a plain

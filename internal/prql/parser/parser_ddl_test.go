@@ -140,9 +140,9 @@ func TestParseCreateIndex(t *testing.T) {
 	if idxStmt.Table != "users" {
 		t.Errorf("got table %q, want 'users'", idxStmt.Table)
 	}
-	if len(idxStmt.Columns) != 2 || idxStmt.Columns[0] != "location.zip" ||
-		idxStmt.Columns[1] != "created_at" {
-		t.Errorf("columns mismatch: %v", idxStmt.Columns)
+	if len(idxStmt.Keys) != 2 || idxStmt.Keys[0].Column != "location.zip" ||
+		idxStmt.Keys[1].Column != "created_at" {
+		t.Errorf("keys mismatch: %#v", idxStmt.Keys)
 	}
 }
 
@@ -166,8 +166,8 @@ func TestParseCreateTextIndex(t *testing.T) {
 	if !ok || !idx.Text || idx.Unique || idx.Name != "idx_name" || idx.Table != "stations" {
 		t.Fatalf("expected a text index on stations, got %#v", stmt)
 	}
-	if len(idx.Columns) != 1 || idx.Columns[0] != "name" {
-		t.Fatalf("columns = %v, want [name]", idx.Columns)
+	if len(idx.Keys) != 1 || idx.Keys[0].Column != "name" {
+		t.Fatalf("keys = %#v, want [name]", idx.Keys)
 	}
 }
 
@@ -180,8 +180,8 @@ func TestParseCreateTextIndexMultiColumn(t *testing.T) {
 	if !ok || !idx.Text || idx.Unique || idx.Name != "idx_text" || idx.Table != "stations" {
 		t.Fatalf("expected a multi-column text index on stations, got %#v", stmt)
 	}
-	if len(idx.Columns) != 2 || idx.Columns[0] != "name" || idx.Columns[1] != "genre" {
-		t.Fatalf("columns = %v, want [name genre]", idx.Columns)
+	if len(idx.Keys) != 2 || idx.Keys[0].Column != "name" || idx.Keys[1].Column != "genre" {
+		t.Fatalf("keys = %#v, want [name genre]", idx.Keys)
 	}
 }
 
@@ -567,7 +567,7 @@ func TestParseDDLArgumentWordsAreIdentifiers(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	idx, ok := stmt.(*ast.CreateIndexStmt)
-	if !ok || idx.Name != "index" || idx.Table != "table" || len(idx.Columns) != 1 {
+	if !ok || idx.Name != "index" || idx.Table != "table" || len(idx.Keys) != 1 {
 		t.Fatalf("got %#v, want an index named index on table", stmt)
 	}
 }

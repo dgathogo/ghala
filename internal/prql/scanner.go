@@ -310,7 +310,7 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 		}
 		if ok && (nr == '\'' || nr == '"') {
 			if firstRune == 's' {
-				return lexer.ErrRemovedSyntax
+				return lexer.ErrUnsupportedSyntax
 			}
 			if firstRune == 'x' {
 				next, err := s.scanHexBlob(st.cur + firstSize)

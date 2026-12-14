@@ -348,22 +348,19 @@ func resolveTextIndexSpec(
 	if s.Unique || len(s.Include) > 0 {
 		return "", nil, fmt.Errorf("%w: invalid text index options on %q", catalog.ErrInvalidSchema, s.Name)
 	}
-	cols := slices.Clone(s.Columns)
-	if len(cols) == 0 && len(s.Keys) > 0 {
-		cols = make([]string, len(s.Keys))
-		for i, k := range s.Keys {
-			if k.Expr != nil || k.ExprText != "" {
-				return "", nil, fmt.Errorf(
-					"%w: text index %q cannot use expression keys",
-					catalog.ErrInvalidSchema,
-					s.Name,
-				)
-			}
-			if k.Column != "" {
-				cols[i] = k.Column
-			} else {
-				cols[i] = strings.Join(k.Segments, ".")
-			}
+	cols := make([]string, len(s.Keys))
+	for i, k := range s.Keys {
+		if k.Expr != nil || k.ExprText != "" {
+			return "", nil, fmt.Errorf(
+				"%w: text index %q cannot use expression keys",
+				catalog.ErrInvalidSchema,
+				s.Name,
+			)
+		}
+		if k.Column != "" {
+			cols[i] = k.Column
+		} else {
+			cols[i] = strings.Join(k.Segments, ".")
 		}
 	}
 	if len(cols) == 0 {

@@ -40,9 +40,9 @@ var (
 	// ErrInvalidBlob is returned when a hex blob literal x"..." / x'...' contains
 	// non-hex characters or an odd number of hex digits.
 	ErrInvalidBlob = errors.New("invalid hex blob literal")
-	// ErrRemovedSyntax is returned when removed v0.3 lexical syntax (such as s"...")
+	// ErrUnsupportedSyntax is returned when unsupported lexical syntax (such as s"...")
 	// is encountered.
-	ErrRemovedSyntax = errors.New("removed v0.3 syntax is not supported in v1.0")
+	ErrUnsupportedSyntax = errors.New("s-string SQL literals are not supported")
 )
 
 // maxSourceSize is the default source cap enforced by NewLexer and TokenizeAll.
@@ -445,7 +445,7 @@ func (l *Lexer) nextToken() (token.Token, error) {
 	}
 
 	// Prefixed literals: r"…" (raw), f"…" (interpolated), x"…" (hex blob).
-	// s"…" is rejected cleanly as removed v0.3 syntax. The prefix must be
+	// s"…" is rejected cleanly as unsupported syntax. The prefix must be
 	// immediately followed by a quote, so `f "x"` is still a call to `f`.
 	if (l.ch == 'r' || l.ch == 'f' || l.ch == 'x' || l.ch == 's') &&
 		(l.peekRune() == '\'' || l.peekRune() == '"') {
@@ -456,7 +456,7 @@ func (l *Lexer) nextToken() (token.Token, error) {
 				Type:    token.TokenIllegal,
 				Literal: "s",
 				Pos:     startPos,
-			}, fmt.Errorf("%w: s-string SQL escape literals", ErrRemovedSyntax)
+			}, ErrUnsupportedSyntax
 		}
 		if prefix == 'x' {
 			body, err := l.readBlob(l.ch)

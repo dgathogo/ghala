@@ -86,7 +86,6 @@ func FuzzResolve(f *testing.F) {
 		"from users | remove users",
 		"from users | intersect users",
 		`from users | derive { tier = case [ age > 30 => "hi", true => "lo" ] }`,
-		`from users | filter (text.search "Alice")`,
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))

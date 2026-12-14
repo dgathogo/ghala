@@ -89,8 +89,6 @@ func TestLookupKeyword(t *testing.T) {
 		"alter",
 		"explain",
 		"drop",
-		"enum",
-		"type",
 		"insert",
 		"update",
 		"delete",
@@ -115,12 +113,12 @@ func TestLookupKeyword(t *testing.T) {
 		}
 	}
 
-	// Transforms, removed v0.3 keywords, and the other non-keywords are ordinary identifiers.
+	// Transforms, contextual keywords, and other non-keywords are ordinary identifiers.
 	identifiers := []string{
 		"users", "id", "in", "and", "or", "not", "is", "as", "side",
 		"from", "filter", "select", "derive", "sort", "take", "join",
 		"group", "aggregate", "window", "append", "remove", "intersect", "loop", "search",
-		"table", "view", "index", "on", "primary_key", "not_null", "unique",
+		"table", "view", "index", "enum", "type", "on", "primary_key", "not_null", "unique",
 		"into", "module", "import", "internal", "flush",
 	}
 	for _, id := range identifiers {

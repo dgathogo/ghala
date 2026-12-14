@@ -415,7 +415,7 @@ func TestRenameColumnInExprASTSafe(t *testing.T) {
 			"newcol",
 			"case [ (in (1..10) newcol) => [newcol, (oldcol -> oldcol + 1)] ]",
 		},
-		{"date_diff_unit_preserved", "date.diff day oldcol other", "day", "d2", "date.diff day oldcol other"},
+		{`date_diff_unit_preserved`, `date.diff "day" oldcol other`, "day", "d2", `date.diff "day" oldcol other`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

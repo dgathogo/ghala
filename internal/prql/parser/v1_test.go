@@ -154,11 +154,11 @@ func TestV1DDLAndAdmin(t *testing.T) {
 	if _, err := ParseDDL(`create type T { x = int }`); err == nil {
 		t.Error("expected error for legacy create type without '='")
 	}
-	if _, err := ParseStatement(`type T = { x = int }`); err == nil {
-		t.Error("expected error for removed bare type declaration")
+	if _, err := ParseDDL(`type T = { x = int }`); err == nil {
+		t.Error("expected error for bare type declaration")
 	}
-	if _, err := ParseStatement(`enum E { a = 0 }`); err == nil {
-		t.Error("expected error for removed bare enum declaration")
+	if _, err := ParseDDL(`enum E { a = 0 }`); err == nil {
+		t.Error("expected error for bare enum declaration")
 	}
 
 	// create table: primary_key, check (<expr>), newline-separated columns
@@ -200,7 +200,7 @@ func TestV1DDLAndAdmin(t *testing.T) {
 		t.Fatalf("create text index err = %v", err)
 	}
 	tidx := tidxStmt.(*ast.CreateIndexStmt)
-	if !tidx.Text || tidx.Name != "" || tidx.Tokenizer != "trigram" || len(tidx.Columns) != 2 {
+	if !tidx.Text || tidx.Name != "" || tidx.Tokenizer != "trigram" || len(tidx.Keys) != 2 {
 		t.Fatalf("unexpected text CreateIndexStmt: %#v", tidx)
 	}
 	if _, err := ParseDDL(`create text index on docs { title } tokenizer:porter`); err == nil {
@@ -274,26 +274,19 @@ func TestV1DMLAndQueryAndRemovals(t *testing.T) {
 		`from users | join side:anti orders (==user_id)`,
 		`from docs | search "rust" on:{title, body} weights:{title = 2.0, body = 1.0} score:s index:idx mode:forgiving`,
 		`from docs | search "rust" on:title mode:strict`,
+		`from events | filter type == "click" | select { enum, type }`,
 	} {
 		if _, err := ParsePipeline(q); err != nil {
 			t.Errorf("ParsePipeline(%q) err = %v", q, err)
 		}
 	}
 
-	// Removed v0.3 constructs rejected.
-	for _, removed := range []string{
+	// Unsupported s-string SQL literals rejected.
+	for _, rejected := range []string{
 		`from users | select { s"version()" }`,
-		`module m { let x = 1 }`,
-		`module m`,
-		`import foo.bar`,
-		`internal x = 1`,
-		`from users | into y`,
-		`from users | take 1 into y`,
-		`flush`,
-		`flush indexes`,
 	} {
-		if _, err := ParseStatement(removed); err == nil {
-			t.Errorf("ParseStatement(%q) succeeded, want rejection of removed v0.3 syntax", removed)
+		if _, err := ParseStatement(rejected); err == nil {
+			t.Errorf("ParseStatement(%q) succeeded, want rejection", rejected)
 		}
 	}
 }

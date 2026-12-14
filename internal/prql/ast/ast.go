@@ -386,19 +386,6 @@ func (s *LetStmt) Pos() token.Pos    { return s.Position }
 func (s *LetStmt) ReturnsRows() bool { return false }
 func (s *LetStmt) statementNode()    {}
 
-// FuncStmt represents a named function declaration `func name params -> body`.
-type FuncStmt struct {
-	Name     string
-	Quoted   bool
-	Params   []FuncParam
-	Body     Expr
-	Position token.Pos
-}
-
-func (s *FuncStmt) Pos() token.Pos    { return s.Position }
-func (s *FuncStmt) ReturnsRows() bool { return false }
-func (s *FuncStmt) statementNode()    {}
-
 // -------------------------------------------------------------------------
 // Extended DDL Nodes
 // -------------------------------------------------------------------------
@@ -568,7 +555,6 @@ type CreateIndexStmt struct {
 	NameQuoted    bool
 	Table         string
 	TableSegments []Ident
-	Columns       []string
 	Keys          []IndexKey
 	Include       []Ident
 	Unique        bool
@@ -646,10 +632,8 @@ func (s *DropEnumStmt) statementNode()    {}
 // Extended DML Nodes
 // -------------------------------------------------------------------------
 
-// RowValue maps column names to expressions for an inserted row.
-// OrderedFields preserves field order and per-segment quoting provenance.
+// RowValue preserves field assignments and per-segment quoting provenance for an inserted row.
 type RowValue struct {
-	Fields        map[string]Expr
 	OrderedFields []Assignment
 }
 
@@ -669,10 +653,8 @@ type InsertStmt struct {
 }
 
 // ConflictClause describes an `on conflict [<target>] do nothing|update` clause.
-// Target is the single-column conflict-target string (when len(Targets) == 1),
-// while Targets preserves discrete segment paths for single or composite targets.
+// Targets preserves discrete segment paths for single or composite targets.
 type ConflictClause struct {
-	Target      string
 	Targets     [][]Ident
 	Action      string
 	Assignments []Assignment

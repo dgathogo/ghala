@@ -226,9 +226,6 @@ type resolvedConflict struct {
 
 func resolveConflictSpec(tbl *catalog.TableDef, cc *prql.ConflictClause) (*resolvedConflict, error) {
 	targets := cc.Targets
-	if len(targets) == 0 && cc.Target != "" {
-		targets = [][]string{{cc.Target}}
-	}
 	if len(targets) == 0 {
 		if !cc.DoNothing {
 			return nil, fmt.Errorf("%w: on conflict do update requires a conflict target", ErrInvalidArgument)

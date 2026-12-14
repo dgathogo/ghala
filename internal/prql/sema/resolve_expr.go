@@ -840,18 +840,6 @@ func (s *scope) resolveBuiltinCallWith(
 			)
 		}
 		return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
-	case "std.text.search":
-		args, err := s.resolveCallArgsWith(ex, resolveChild)
-		if err != nil {
-			return nil, err
-		}
-		if len(args) != 1 {
-			return nil, fmt.Errorf(
-				"%w: %s takes one argument, got %d",
-				ErrInvalidArgument, fn.Name, len(args),
-			)
-		}
-		return &ir.Call{Func: fn.Name, Args: args, Type: ir.TypeBool}, nil
 	case "std.json.get":
 		args, err := s.resolveCallArgsWith(ex, resolveChild)
 		if err != nil {
@@ -1065,18 +1053,13 @@ func (s *scope) resolveDateDiffArgsWith(
 	return []ir.CallArg{{Value: unit}, {Value: start}, {Value: end}}, nil
 }
 
-// dateDiffUnit lowers the unit argument of `date.diff` to a text literal.
+// dateDiffUnit lowers the unit argument of `date.diff` from a string literal.
 func dateDiffUnit(e ast.Expr) (ir.Expr, error) {
-	switch ex := e.(type) {
-	case *ast.IdentExpr:
-		return &ir.Literal{Value: ex.Name, Type: ir.TypeText}, nil
-	case *ast.LiteralExpr:
-		if ex.Type == token.TokenString {
-			return &ir.Literal{Value: ex.Value, Type: ir.TypeText}, nil
-		}
+	if lit, ok := e.(*ast.LiteralExpr); ok && lit.Type == token.TokenString {
+		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	}
 	return nil, fmt.Errorf(
-		"%w: date.diff unit must be a bare keyword (e.g. `date.diff day start end`)",
+		"%w: date.diff unit must be a string literal (e.g. `date.diff \"day\" start end`)",
 		ErrInvalidArgument,
 	)
 }
@@ -1126,8 +1109,6 @@ func (s *scope) resolveCallArgsWith(
 // describeExprNode names an expression node for an unimplemented error.
 func describeExprNode(e ast.Expr) string {
 	switch e.(type) {
-	case *ast.CaseExpr:
-		return "case expressions"
 	case *ast.FuncExpr:
 		return "function definitions"
 	default:

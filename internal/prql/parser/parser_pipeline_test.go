@@ -529,43 +529,6 @@ func TestParsePipelineRejectsSecondStatement(t *testing.T) {
 	}
 }
 
-func TestParsePipelinePrqlHeader(t *testing.T) {
-	input := "prql target:sql.sqlite\n\nfrom users | take 5"
-	stmt, err := ParsePipeline(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sourceName(t, stmt) != "users" || len(stmt.Calls) != 2 {
-		t.Fatalf("stmt = %#v, want `from users | take 5`", stmt)
-	}
-
-	stmts, err := ParseStatements(input)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(stmts) != 1 {
-		t.Fatalf("statements = %d, want 1", len(stmts))
-	}
-}
-
-// TestParsePrqlHeaderOnlySkippedOnce guards against a double header skip: after a
-// leading `prql` header is consumed, a later `prql` is an ordinary identifier, so
-// ParsePipeline and ParseStatement must agree on the input.
-func TestParsePrqlHeaderOnlySkippedOnce(t *testing.T) {
-	input := "prql\nprql"
-	if _, err := ParsePipeline(input); err != nil {
-		t.Fatalf("ParsePipeline(%q) = %v, want nil", input, err)
-	}
-	stmt, err := ParseStatement(input)
-	if err != nil {
-		t.Fatalf("ParseStatement(%q) = %v, want nil", input, err)
-	}
-	pipe, ok := stmt.(*ast.PipelineStmt)
-	if !ok || len(pipe.Calls) != 1 {
-		t.Fatalf("stmt = %#v, want a one-call pipeline", stmt)
-	}
-}
-
 func TestParsePipelineLineWrap(t *testing.T) {
 	input := "from artists\nselect x =\n\\ a == 1\n\\ || b == 2"
 	stmt, err := ParsePipeline(input)
@@ -726,8 +689,8 @@ func TestParsePipelineErrors(t *testing.T) {
 	}
 }
 
-// TestDeclarationKeywordsParse checks that v1.0 declaration keywords parse
-// and removed v0.3 keywords are rejected.
+// TestDeclarationKeywordsParse checks that declaration keywords parse and
+// backtick-quoted keywords remain ordinary identifiers.
 func TestDeclarationKeywordsParse(t *testing.T) {
 	accepted := []string{
 		"let x = 5",

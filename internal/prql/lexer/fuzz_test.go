@@ -32,7 +32,7 @@ func drainLexer(tb testing.TB, input string) {
 				errors.Is(err, ErrIdentTooLong) ||
 				errors.Is(err, ErrEmptyIdent) ||
 				errors.Is(err, ErrInvalidBlob) ||
-				errors.Is(err, ErrRemovedSyntax)
+				errors.Is(err, ErrUnsupportedSyntax)
 			if !validErr {
 				tb.Fatalf("unexpected error type %T: %v", err, err)
 			}

@@ -203,8 +203,6 @@ var keywords = map[string]bool{
 	"create":  true,
 	"alter":   true,
 	"explain": true,
-	"enum":    true,
-	"type":    true,
 	"drop":    true,
 
 	// DML statements

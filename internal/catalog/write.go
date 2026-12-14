@@ -1613,12 +1613,6 @@ func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *prql.CreateIndexSt
 
 func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStmt) ([]IndexKeyDef, error) {
 	rawKeys := stmt.Keys
-	if len(rawKeys) == 0 && len(stmt.Columns) > 0 {
-		rawKeys = make([]prql.IndexKey, len(stmt.Columns))
-		for i, colName := range stmt.Columns {
-			rawKeys[i] = prql.IndexKey{Column: colName, Segments: []string{colName}}
-		}
-	}
 	if len(rawKeys) == 0 || len(rawKeys) > prql.MaxIndexKeys {
 		return nil, fmt.Errorf("%w: index %q key count %d", ErrInvalidSchema, stmt.Name, len(rawKeys))
 	}
@@ -1710,18 +1704,15 @@ func (w *WriteCatalog) CreateTextIndex(
 		return nil, fmt.Errorf("%w: invalid root page %d for text index %q", ErrInvalidSchema, rootPageID, stmt.Name)
 	}
 
-	cols := slices.Clone(stmt.Columns)
-	if len(cols) == 0 && len(stmt.Keys) > 0 {
-		cols = make([]string, len(stmt.Keys))
-		for i, k := range stmt.Keys {
-			if k.Expr != nil || k.ExprText != "" {
-				return nil, fmt.Errorf("%w: text index %q cannot use expression keys", ErrInvalidSchema, stmt.Name)
-			}
-			if k.Column != "" {
-				cols[i] = k.Column
-			} else {
-				cols[i] = strings.Join(k.Segments, ".")
-			}
+	cols := make([]string, len(stmt.Keys))
+	for i, k := range stmt.Keys {
+		if k.Expr != nil || k.ExprText != "" {
+			return nil, fmt.Errorf("%w: text index %q cannot use expression keys", ErrInvalidSchema, stmt.Name)
+		}
+		if k.Column != "" {
+			cols[i] = k.Column
+		} else {
+			cols[i] = strings.Join(k.Segments, ".")
 		}
 	}
 	if len(cols) == 0 {

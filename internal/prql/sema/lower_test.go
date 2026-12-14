@@ -234,7 +234,7 @@ func TestLowerStatementCreateIndex(t *testing.T) {
 	if !ok {
 		t.Fatalf("got %T, want *ir.CreateIndexStmt", out)
 	}
-	if out.Name != "idx" || out.Table != "users" || !out.Unique || len(out.Columns) != 1 {
+	if out.Name != "idx" || out.Table != "users" || !out.Unique || len(out.Keys) != 1 {
 		t.Fatalf("index = %#v, want unique idx on users(name)", out)
 	}
 }

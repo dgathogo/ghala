@@ -1,10 +1,9 @@
 // Package sema performs semantic analysis on the PRQL AST: it resolves names
 // against a schema and lowers the syntax tree into the resolved, typed IR.
 //
-// It is the single home for the conformance work that is semantic rather than
-// syntactic — name resolution, null normalization, and (later) scoping, the
-// stdlib, and type checking. It depends only on the front-end packages (ast,
-// ir, token) and never on storage.
+// It is the single home for semantic analysis — name resolution, scoping,
+// null normalization, stdlib resolution, and type checking. It depends only on
+// the front-end packages (ast, ir, token) and never on storage.
 package sema
 
 import (

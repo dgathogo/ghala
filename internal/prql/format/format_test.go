@@ -31,7 +31,9 @@ func TestFormatIdentAndRoundTrip(t *testing.T) {
 		{"that", "`that`"},
 		{"on", "`on`"},
 		{"do", "`do`"},
-		{"into", "`into`"},
+		{"type", "type"},
+		{"enum", "enum"},
+		{"into", "into"},
 		{"column", "`column`"},
 		{"to", "`to`"},
 		{"café", "`café`"},
@@ -550,7 +552,7 @@ func TestFormatPipelineAllTransformsAndDepth(t *testing.T) {
 	tidxDDL, err := format.FormatCanonicalDDL(&ir.CreateIndexStmt{
 		Name:      "tidx_docs",
 		Table:     "docs",
-		Columns:   []string{"title"},
+		Keys:      []ir.IndexKey{{Column: "title", Segments: []string{"title"}}},
 		IsText:    true,
 		Tokenizer: "trigram",
 	})
