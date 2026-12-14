@@ -7,10 +7,9 @@ import (
 	"time"
 
 	"ghala.dev/internal/db"
-	"ghala.dev/internal/telemetry"
 )
 
-func metricMapFromSlice(snap []telemetry.Metric) map[string]int64 {
+func metricMapFromSlice(snap []db.Metric) map[string]int64 {
 	out := make(map[string]int64, len(snap))
 	for _, m := range snap {
 		out[m.Name] = m.Value

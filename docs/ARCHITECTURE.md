@@ -7,7 +7,7 @@
 Dependencies are unidirectional: a lower layer never imports a higher one (enforced by `depguard` in `.golangci.yml`):
 
 ```
-cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{stmt,informationschema} → internal/{exec,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
+cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/stmt → internal/{exec,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
 ```
 
 | Package | Responsibility |
@@ -22,12 +22,11 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 | `internal/prql` | PRQL front-end: `token`, `lexer`, `ast`, `parser`, `ir`, `format`, `sema`, and the `prql` facade |
 | `internal/plan` | Logical/physical query planner, constant folding, filter pushdown, index selection, and join ordering |
 | `internal/exec` | Columnar `Chunk` runtime, `WorkMem` accounting, expression evaluator, and Volcano operators |
-| `internal/informationschema` | Vectorized `information_schema.*` virtual tables over `*catalog.Catalog` and `*telemetry.Collector` |
 | `internal/stmt` | Transactional DML, `CHECK`/`UNIQUE`/`FK` enforcement, `ON CONFLICT`, `RETURNING`, CSV import, and index builds |
-| `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, sessions, canonical errors, and `VerifyDatabase` |
+| `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, `information_schema.*` virtual tables, telemetry, sessions, canonical errors, and `VerifyDatabase` |
 | `internal/driver` | Thin `database/sql/driver` connector and DSN parser (`ghala` driver); never imports root `ghala.dev` |
 | `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
-| `internal/jsonb`, `internal/telemetry` | Stdlib-only leaf packages for binary JSONB codecs and atomic engine metrics |
+| `internal/jsonb` | Stdlib-only leaf package for binary JSONB codecs |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
 | `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
 
@@ -62,7 +61,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal package uses strict unidirectional `depguard` allow-lists (`vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `informationschema-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
+- Every internal package uses strict unidirectional `depguard` allow-lists (`vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` (never root `ghala.dev`).
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 

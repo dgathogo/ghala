@@ -1,7 +1,6 @@
-// Package telemetry provides per-database, zero-dependency metric collection
-// for the engine. A Collector is plain atomic counters; the zero-overhead mode
-// is a nil Collector, not a build tag.
-package telemetry
+// Atomic per-database metric collection and snapshot types for Engine.
+// The zero-overhead mode is a nil *Collector, not a build tag.
+package db
 
 import (
 	"math"

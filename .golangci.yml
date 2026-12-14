@@ -69,8 +69,6 @@ linters:
               desc: "the language front-end must not depend on fts/storage"
             - pkg: ghala.dev/internal/ftsindex
               desc: "the language front-end must not depend on fts/storage"
-            - pkg: ghala.dev/internal/telemetry
-              desc: "the language front-end must not depend on backend telemetry"
             - pkg: ghala.dev/internal/plan
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/exec
@@ -78,8 +76,6 @@ linters:
             - pkg: ghala.dev/internal/stmt
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/db
-              desc: "the language front-end must not depend on the backend"
-            - pkg: ghala.dev/internal/informationschema
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/driver
               desc: "the language front-end must not depend on the backend"
@@ -102,11 +98,9 @@ linters:
             - "**/internal/exec/**"
             - "**/internal/stmt/**"
             - "**/internal/db/**"
-            - "**/internal/informationschema/**"
             - "**/internal/driver/**"
             - "**/internal/fts/**"
             - "**/internal/ftsindex/**"
-            - "**/internal/telemetry/**"
             - "**/internal/jsonb/**"
           deny:
             - pkg: ghala.dev/internal/prql/ast
@@ -247,7 +241,6 @@ linters:
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex
-            - ghala.dev/internal/telemetry
         stmt-layering:
           list-mode: strict
           files:
@@ -268,18 +261,6 @@ linters:
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex
-        informationschema-layering:
-          list-mode: strict
-          files:
-            - "**/internal/informationschema/**"
-          allow:
-            - $gostd
-            - ghala.dev/internal/record
-            - ghala.dev/internal/catalog
-            - ghala.dev/internal/exec
-            - ghala.dev/internal/prql
-            - ghala.dev/internal/prql/token
-            - ghala.dev/internal/telemetry
         db-layering:
           list-mode: strict
           files:
@@ -296,13 +277,11 @@ linters:
             - ghala.dev/internal/plan
             - ghala.dev/internal/exec
             - ghala.dev/internal/stmt
-            - ghala.dev/internal/informationschema
             - ghala.dev/internal/prql
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex
-            - ghala.dev/internal/telemetry
         driver-layering:
           list-mode: strict
           files:

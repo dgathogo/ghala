@@ -1,18 +1,19 @@
-// Package informationschema implements exec.VirtualTableProvider over *catalog.Catalog
-// for all information_schema.* virtual tables.
-package informationschema
+// Virtual table provider over *catalog.Catalog and engine state for all
+// information_schema.* virtual tables.
+package db
 
 import (
 	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
-	"ghala.dev/internal/telemetry"
 )
 
 const defaultBatchSize = 64
@@ -21,63 +22,24 @@ const defaultBatchSize = 64
 type SequenceReader func(ctx context.Context, tableName string) (int64, bool, error)
 
 // LiveMetricsReader returns unified telemetry metrics combining storage, plan cache, and tx counters.
-type LiveMetricsReader func() []telemetry.Metric
-
-// StorageObjectStats describes per-object page utilization exposed via information_schema.storage.
-type StorageObjectStats struct {
-	ObjectName     string
-	TableName      string
-	Kind           string
-	RootPageID     uint32
-	PageCount      int
-	LeafPages      int
-	InteriorPages  int
-	TreeHeight     int
-	ApproxFillPct  float64
-	HasTreeMetrics bool
-	Bytes          int64
-}
+type LiveMetricsReader func() []Metric
 
 // StorageStatsReader collects per-object storage stats against cat within the caller's snapshot.
 type StorageStatsReader func(ctx context.Context, cat *catalog.Catalog) ([]StorageObjectStats, error)
 
-// ActiveReaderInfo describes one active ReadTx snapshot exposed via information_schema.active_readers.
-type ActiveReaderInfo struct {
-	ReaderID                 uint64
-	SnapshotLSN              uint64
-	AgeMs                    int64
-	BlockingCheckpointStage1 bool
-	BlockingWALReset         bool
-	IsSelf                   bool
-	Stack                    string
-}
-
 // ActiveReadersGetter returns diagnostic metadata for all currently open snapshot readers.
-type ActiveReadersGetter func() []ActiveReaderInfo
-
-// SlowQueryEntry describes one captured slow or errored statement exposed via information_schema.slow_queries.
-type SlowQueryEntry struct {
-	TimestampUTC     string
-	ActiveDurationMs int64
-	TotalLifetimeMs  int64
-	StmtKind         string
-	PlanCacheHit     bool
-	Rows             int64
-	PagesRead        int64
-	PeakWorkMemBytes int64
-	ErrorCode        string
-	Query            string
-}
+type ActiveReadersGetter func() []pager.ActiveReaderInfo
 
 // SlowQueryReader returns captured slow and errored queries in chronological order.
 type SlowQueryReader func() []SlowQueryEntry
 
-// ProviderConfig configures an informationschema Provider.
+// ProviderConfig configures an information_schema Provider.
 type ProviderConfig struct {
 	ReadSequence        SequenceReader
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
 	ActiveReadersReader ActiveReadersGetter
+	SelfReaderID        uint64
 	SlowQueryReader     SlowQueryReader
 }
 
@@ -87,6 +49,7 @@ type Provider struct {
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
 	ActiveReadersReader ActiveReadersGetter
+	SelfReaderID        uint64
 	SlowQueryReader     SlowQueryReader
 }
 
@@ -99,6 +62,7 @@ func NewProvider(cfg ProviderConfig) *Provider {
 		LiveMetricsReader:   cfg.LiveMetricsReader,
 		StorageStatsReader:  cfg.StorageStatsReader,
 		ActiveReadersReader: cfg.ActiveReadersReader,
+		SelfReaderID:        cfg.SelfReaderID,
 		SlowQueryReader:     cfg.SlowQueryReader,
 	}
 }
@@ -629,12 +593,12 @@ func (p *Provider) buildActiveReadersRows(cols []uint16) [][]record.Value {
 	out := make([][]record.Value, 0, len(readers))
 	var full [7]record.Value
 	for _, r := range readers {
-		full[0] = record.IntValue(telemetry.ClampUint64ToInt64(r.ReaderID))
-		full[1] = record.IntValue(telemetry.ClampUint64ToInt64(r.SnapshotLSN))
-		full[2] = record.IntValue(r.AgeMs)
+		full[0] = record.IntValue(ClampUint64ToInt64(r.ReaderID))
+		full[1] = record.IntValue(ClampUint64ToInt64(r.SnapshotLSN))
+		full[2] = record.IntValue(r.Age.Milliseconds())
 		full[3] = record.BoolValue(r.BlockingCheckpointStage1)
 		full[4] = record.BoolValue(r.BlockingWALReset)
-		full[5] = record.BoolValue(r.IsSelf)
+		full[5] = record.BoolValue(p.SelfReaderID != 0 && r.ReaderID == p.SelfReaderID)
 		full[6] = record.TextValue(r.Stack)
 		out = append(out, projectValues(cols, full[:]))
 	}
@@ -652,9 +616,9 @@ func (p *Provider) buildSlowQueriesRows(cols []uint16) [][]record.Value {
 	out := make([][]record.Value, 0, len(entries))
 	var full [10]record.Value
 	for _, sq := range entries {
-		full[0] = record.TextValue(sq.TimestampUTC)
-		full[1] = record.IntValue(sq.ActiveDurationMs)
-		full[2] = record.IntValue(sq.TotalLifetimeMs)
+		full[0] = record.TextValue(sq.TimestampUTC.UTC().Format(time.RFC3339Nano))
+		full[1] = record.IntValue(sq.ActiveDuration.Milliseconds())
+		full[2] = record.IntValue(sq.TotalLifetime.Milliseconds())
 		full[3] = record.TextValue(sq.StmtKind)
 		full[4] = record.BoolValue(sq.PlanCacheHit)
 		full[5] = record.IntValue(sq.Rows)

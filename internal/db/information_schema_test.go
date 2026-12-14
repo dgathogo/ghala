@@ -1,4 +1,4 @@
-package informationschema_test
+package db_test
 
 import (
 	"context"
@@ -7,15 +7,16 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/db"
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/informationschema"
 	"ghala.dev/internal/page"
+	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
-	"ghala.dev/internal/telemetry"
 )
 
 func buildRichCatalog(t *testing.T) *catalog.Catalog {
@@ -165,16 +166,16 @@ func runVirtualQuery(
 
 func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 	cat := buildRichCatalog(t)
-	prov := informationschema.NewProvider(informationschema.ProviderConfig{
+	prov := db.NewProvider(db.ProviderConfig{
 		ReadSequence: func(_ context.Context, tableName string) (int64, bool, error) {
 			if tableName == "users" {
 				return 99, true, nil
 			}
 			return 0, false, nil
 		},
-		LiveMetricsReader: func() []telemetry.Metric {
-			return []telemetry.Metric{
-				{Name: "tx_committed_total", Value: 1, Kind: telemetry.KindCounter},
+		LiveMetricsReader: func() []db.Metric {
+			return []db.Metric{
+				{Name: "tx_committed_total", Value: 1, Kind: db.KindCounter},
 			}
 		},
 	})
@@ -318,7 +319,7 @@ func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 	nilTelRows := runVirtualQuery(
 		t,
 		cat,
-		informationschema.NewProvider(informationschema.ProviderConfig{}),
+		db.NewProvider(db.ProviderConfig{}),
 		`from information_schema.telemetry | select { metric, value }`,
 	)
 	if len(nilTelRows) != 0 {
@@ -326,10 +327,10 @@ func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 	}
 
 	// Custom LiveMetricsReader.
-	liveProv := informationschema.NewProvider(informationschema.ProviderConfig{
-		LiveMetricsReader: func() []telemetry.Metric {
-			return []telemetry.Metric{
-				{Name: "custom_live_metric", Value: 777, Kind: telemetry.KindGauge},
+	liveProv := db.NewProvider(db.ProviderConfig{
+		LiveMetricsReader: func() []db.Metric {
+			return []db.Metric{
+				{Name: "custom_live_metric", Value: 777, Kind: db.KindGauge},
 			}
 		},
 	})
@@ -363,7 +364,7 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	prov := informationschema.NewProvider(informationschema.ProviderConfig{})
+	prov := db.NewProvider(db.ProviderConfig{})
 
 	// Multi-batch read (> 64 rows).
 	cntRows := runVirtualQuery(t, cat, prov, `from information_schema.tables | aggregate { n = count this }`)
@@ -393,7 +394,7 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 	}
 
 	seqBoom := errors.New("seq boom")
-	badProv := informationschema.NewProvider(informationschema.ProviderConfig{
+	badProv := db.NewProvider(db.ProviderConfig{
 		ReadSequence: func(_ context.Context, _ string) (int64, bool, error) {
 			return 0, false, seqBoom
 		},
@@ -443,12 +444,12 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 
 func TestProvider_StorageStats(t *testing.T) {
 	cat := buildRichCatalog(t)
-	prov := informationschema.NewProvider(informationschema.ProviderConfig{
-		StorageStatsReader: func(_ context.Context, c *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
+	prov := db.NewProvider(db.ProviderConfig{
+		StorageStatsReader: func(_ context.Context, c *catalog.Catalog) ([]db.StorageObjectStats, error) {
 			if c == nil {
 				return nil, errors.New("nil catalog")
 			}
-			return []informationschema.StorageObjectStats{
+			return []db.StorageObjectStats{
 				{
 					ObjectName:     "users",
 					TableName:      "users",
@@ -495,25 +496,24 @@ func TestProvider_StorageStats(t *testing.T) {
 
 func TestProvider_ActiveReaders(t *testing.T) {
 	cat := buildRichCatalog(t)
-	prov := informationschema.NewProvider(informationschema.ProviderConfig{
-		ActiveReadersReader: func() []informationschema.ActiveReaderInfo {
-			return []informationschema.ActiveReaderInfo{
+	prov := db.NewProvider(db.ProviderConfig{
+		SelfReaderID: 8,
+		ActiveReadersReader: func() []pager.ActiveReaderInfo {
+			return []pager.ActiveReaderInfo{
 				{
 					ReaderID:                 7,
 					SnapshotLSN:              42,
-					AgeMs:                    150,
+					Age:                      150 * time.Millisecond,
 					BlockingCheckpointStage1: true,
 					BlockingWALReset:         true,
-					IsSelf:                   false,
 					Stack:                    "main.leak\n\tmain.go:10",
 				},
 				{
 					ReaderID:                 8,
 					SnapshotLSN:              45,
-					AgeMs:                    0,
+					Age:                      0,
 					BlockingCheckpointStage1: false,
 					BlockingWALReset:         true,
-					IsSelf:                   true,
 					Stack:                    "",
 				},
 			}
@@ -540,13 +540,13 @@ func TestProvider_ActiveReaders(t *testing.T) {
 
 func TestProvider_SlowQueries(t *testing.T) {
 	cat := buildRichCatalog(t)
-	prov := informationschema.NewProvider(informationschema.ProviderConfig{
-		SlowQueryReader: func() []informationschema.SlowQueryEntry {
-			return []informationschema.SlowQueryEntry{
+	prov := db.NewProvider(db.ProviderConfig{
+		SlowQueryReader: func() []db.SlowQueryEntry {
+			return []db.SlowQueryEntry{
 				{
-					TimestampUTC:     "2026-06-01T12:00:00Z",
-					ActiveDurationMs: 120,
-					TotalLifetimeMs:  350,
+					TimestampUTC:     time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+					ActiveDuration:   120 * time.Millisecond,
+					TotalLifetime:    350 * time.Millisecond,
 					StmtKind:         "query",
 					PlanCacheHit:     true,
 					Rows:             42,
@@ -556,9 +556,9 @@ func TestProvider_SlowQueries(t *testing.T) {
 					Query:            "from items | filter id == ?",
 				},
 				{
-					TimestampUTC:     "2026-06-01T12:00:01Z",
-					ActiveDurationMs: 5,
-					TotalLifetimeMs:  5,
+					TimestampUTC:     time.Date(2026, 6, 1, 12, 0, 1, 0, time.UTC),
+					ActiveDuration:   5 * time.Millisecond,
+					TotalLifetime:    5 * time.Millisecond,
 					StmtKind:         "exec",
 					PlanCacheHit:     false,
 					Rows:             0,

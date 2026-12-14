@@ -13,12 +13,10 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
-	"ghala.dev/internal/informationschema"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
-	"ghala.dev/internal/telemetry"
 	"ghala.dev/internal/vfs"
 )
 
@@ -47,7 +45,7 @@ type Stats struct {
 	PlanCacheHits    uint64
 	PlanCacheMisses  uint64
 	PlanCacheEntries int
-	Telemetry        []telemetry.Metric
+	Telemetry        []Metric
 }
 
 // Options configures db.Open, db.OpenReaderAt, and db.VerifyFile.
@@ -91,7 +89,7 @@ type activeBatch struct {
 type Engine struct {
 	pager                   *pager.Pager
 	catMgr                  *catalog.Manager
-	telemetry               *telemetry.Collector
+	telemetry               *Collector
 	planCache               *planCache
 	checkCache              stmt.CheckCache
 	ftsCache                *ftsindex.SegmentCache
@@ -381,7 +379,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 	return &Engine{
 		pager:            p,
 		catMgr:           mgr,
-		telemetry:        telemetry.NewCollector(),
+		telemetry:        NewCollector(),
 		planCache:        newPlanCache(opts.PlanCacheSize),
 		ftsCache:         ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
 		extFS:            extFS,
@@ -569,7 +567,7 @@ func (e *Engine) collectQueryStats() bool {
 	return e != nil && ((e.traceHooks != nil && e.traceHooks.OnQueryDone != nil) || e.slowLog != nil)
 }
 
-func (e *Engine) liveTelemetryMetrics() []telemetry.Metric {
+func (e *Engine) liveTelemetryMetrics() []Metric {
 	if e == nil || e.pager == nil {
 		return nil
 	}
@@ -582,100 +580,100 @@ func (e *Engine) buildTelemetrySnapshot(
 	ps pager.Stats,
 	planHits, planMisses uint64,
 	planEntries int,
-) []telemetry.Metric {
+) []Metric {
 	errTotal := ps.BackgroundErrors
 	oldestAgeMs := ps.OldestReaderAge.Milliseconds()
-	return []telemetry.Metric{
-		{Name: "pool_hits_total", Value: telemetry.ClampUint64ToInt64(ps.CacheHits), Kind: telemetry.KindCounter},
-		{Name: "pool_misses_total", Value: telemetry.ClampUint64ToInt64(ps.CacheMisses), Kind: telemetry.KindCounter},
+	return []Metric{
+		{Name: "pool_hits_total", Value: ClampUint64ToInt64(ps.CacheHits), Kind: KindCounter},
+		{Name: "pool_misses_total", Value: ClampUint64ToInt64(ps.CacheMisses), Kind: KindCounter},
 		{
 			Name:  "pages_evicted_total",
-			Value: telemetry.ClampUint64ToInt64(ps.CacheEvictions),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.CacheEvictions),
+			Kind:  KindCounter,
 		},
-		{Name: "pages_flushed_total", Value: telemetry.ClampUint64ToInt64(ps.DirtySpills), Kind: telemetry.KindCounter},
+		{Name: "pages_flushed_total", Value: ClampUint64ToInt64(ps.DirtySpills), Kind: KindCounter},
 		{
 			Name:  "in_place_slot_reuses_total",
-			Value: telemetry.ClampUint64ToInt64(ps.InPlaceSlotReuses),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.InPlaceSlotReuses),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "wal_frames_written_total",
-			Value: telemetry.ClampUint64ToInt64(ps.WALFramesWritten),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.WALFramesWritten),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "wal_frames_committed_total",
-			Value: telemetry.ClampUint64ToInt64(ps.WALFramesCommitted),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.WALFramesCommitted),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "wal_frames_replayed_total",
-			Value: telemetry.ClampUint64ToInt64(ps.WALFramesReplayed),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.WALFramesReplayed),
+			Kind:  KindCounter,
 		},
-		{Name: "wal_size_bytes", Value: ps.WALSizeBytes, Kind: telemetry.KindGauge},
-		{Name: "active_readers", Value: ps.ActiveReaders, Kind: telemetry.KindGauge},
-		{Name: "pinned_frames", Value: ps.PinnedFrames, Kind: telemetry.KindGauge},
-		{Name: "oldest_reader_lsn", Value: telemetry.ClampUint64ToInt64(ps.OldestReaderLSN), Kind: telemetry.KindGauge},
-		{Name: "oldest_reader_age_ms", Value: oldestAgeMs, Kind: telemetry.KindGauge},
+		{Name: "wal_size_bytes", Value: ps.WALSizeBytes, Kind: KindGauge},
+		{Name: "active_readers", Value: ps.ActiveReaders, Kind: KindGauge},
+		{Name: "pinned_frames", Value: ps.PinnedFrames, Kind: KindGauge},
+		{Name: "oldest_reader_lsn", Value: ClampUint64ToInt64(ps.OldestReaderLSN), Kind: KindGauge},
+		{Name: "oldest_reader_age_ms", Value: oldestAgeMs, Kind: KindGauge},
 		{
 			Name:  "checkpoints_completed_total",
-			Value: telemetry.ClampUint64ToInt64(ps.CheckpointsCompleted),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.CheckpointsCompleted),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "encrypted_page_writes_total",
-			Value: telemetry.ClampUint64ToInt64(ps.EncryptedPageWrites),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(ps.EncryptedPageWrites),
+			Kind:  KindCounter,
 		},
-		{Name: "free_pages_available", Value: int64(ps.FreePagesAvailable), Kind: telemetry.KindGauge},
-		{Name: "free_pages_pending", Value: int64(ps.FreePagesPending), Kind: telemetry.KindGauge},
-		{Name: "plan_cache_hits_total", Value: telemetry.ClampUint64ToInt64(planHits), Kind: telemetry.KindCounter},
-		{Name: "plan_cache_misses_total", Value: telemetry.ClampUint64ToInt64(planMisses), Kind: telemetry.KindCounter},
-		{Name: "plan_cache_entries", Value: int64(planEntries), Kind: telemetry.KindGauge},
+		{Name: "free_pages_available", Value: int64(ps.FreePagesAvailable), Kind: KindGauge},
+		{Name: "free_pages_pending", Value: int64(ps.FreePagesPending), Kind: KindGauge},
+		{Name: "plan_cache_hits_total", Value: ClampUint64ToInt64(planHits), Kind: KindCounter},
+		{Name: "plan_cache_misses_total", Value: ClampUint64ToInt64(planMisses), Kind: KindCounter},
+		{Name: "plan_cache_entries", Value: int64(planEntries), Kind: KindGauge},
 		{
 			Name:  "tx_committed_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxCommitted()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.TxCommitted()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "tx_aborted_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxAborted()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.TxAborted()),
+			Kind:  KindCounter,
 		},
-		{Name: "tx_active", Value: e.telemetry.TxActive(), Kind: telemetry.KindGauge},
+		{Name: "tx_active", Value: e.telemetry.TxActive(), Kind: KindGauge},
 		{
 			Name:  "tx_group_commit_batches_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxGroupCommitBatches()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.TxGroupCommitBatches()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "tx_update_calls_committed_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxUpdateCallsCommitted()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.TxUpdateCallsCommitted()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "tx_savepoint_rollbacks_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.TxSavepointRollbacks()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.TxSavepointRollbacks()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "gate_busy_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.GateBusy()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.GateBusy()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "queries_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.Queries()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.Queries()),
+			Kind:  KindCounter,
 		},
 		{
 			Name:  "query_errors_total",
-			Value: telemetry.ClampUint64ToInt64(e.telemetry.QueryErrors()),
-			Kind:  telemetry.KindCounter,
+			Value: ClampUint64ToInt64(e.telemetry.QueryErrors()),
+			Kind:  KindCounter,
 		},
-		{Name: "errors_total", Value: telemetry.ClampUint64ToInt64(errTotal), Kind: telemetry.KindCounter},
+		{Name: "errors_total", Value: ClampUint64ToInt64(errTotal), Kind: KindCounter},
 	}
 }
 
@@ -782,12 +780,13 @@ func (e *Engine) newExecContext(
 		ftsCache = e.ftsCache
 		selfReaderID = rtx.ID()
 	}
-	vt := informationschema.NewProvider(informationschema.ProviderConfig{
+	vt := NewProvider(ProviderConfig{
 		ReadSequence:        sequenceWatermarkReader(txReader, wcat),
 		LiveMetricsReader:   e.liveTelemetryMetrics,
 		StorageStatsReader:  e.newStorageStatsReader(txReader),
-		ActiveReadersReader: e.newActiveReadersReader(selfReaderID),
-		SlowQueryReader:     e.slowQueryReader,
+		ActiveReadersReader: e.ActiveReaders,
+		SelfReaderID:        selfReaderID,
+		SlowQueryReader:     e.SlowQueries,
 	})
 	return &exec.ExecContext{
 		PageReader:    txReader,
@@ -807,12 +806,12 @@ func (e *Engine) newStmtContext(
 	wcat *catalog.WriteCatalog,
 	params exec.Params,
 ) *stmt.StmtContext {
-	vt := informationschema.NewProvider(informationschema.ProviderConfig{
+	vt := NewProvider(ProviderConfig{
 		ReadSequence:        sequenceWatermarkReader(rw, wcat),
 		LiveMetricsReader:   e.liveTelemetryMetrics,
 		StorageStatsReader:  e.newStorageStatsReader(rw),
-		ActiveReadersReader: e.newActiveReadersReader(0),
-		SlowQueryReader:     e.slowQueryReader,
+		ActiveReadersReader: e.ActiveReaders,
+		SlowQueryReader:     e.SlowQueries,
 	})
 	return &stmt.StmtContext{
 		RW:            rw,
@@ -827,76 +826,11 @@ func (e *Engine) newStmtContext(
 	}
 }
 
-func (e *Engine) newStorageStatsReader(r pager.PageReader) informationschema.StorageStatsReader {
-	return func(ctx context.Context, cat *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
-		raw, err := CollectStorageStats(ctx, r, cat, StorageStatsOptions{
+func (e *Engine) newStorageStatsReader(r pager.PageReader) StorageStatsReader {
+	return func(ctx context.Context, cat *catalog.Catalog) ([]StorageObjectStats, error) {
+		return CollectStorageStats(ctx, r, cat, StorageStatsOptions{
 			IncludeToast:  true,
 			MaxValueBytes: e.maxValueBytes,
 		})
-		if err != nil {
-			return nil, err
-		}
-		out := make([]informationschema.StorageObjectStats, len(raw))
-		for i, s := range raw {
-			out[i] = informationschema.StorageObjectStats{
-				ObjectName:     s.ObjectName,
-				TableName:      s.TableName,
-				Kind:           s.Kind,
-				RootPageID:     uint32(s.RootPageID),
-				PageCount:      s.PageCount,
-				LeafPages:      s.LeafPages,
-				InteriorPages:  s.InteriorPages,
-				TreeHeight:     s.TreeHeight,
-				ApproxFillPct:  s.ApproxFillPct,
-				HasTreeMetrics: s.HasTreeMetrics,
-				Bytes:          s.Bytes,
-			}
-		}
-		return out, nil
 	}
-}
-
-func (e *Engine) newActiveReadersReader(selfReaderID uint64) informationschema.ActiveReadersGetter {
-	return func() []informationschema.ActiveReaderInfo {
-		raw := e.ActiveReaders()
-		if len(raw) == 0 {
-			return nil
-		}
-		out := make([]informationschema.ActiveReaderInfo, len(raw))
-		for i, r := range raw {
-			out[i] = informationschema.ActiveReaderInfo{
-				ReaderID:                 r.ReaderID,
-				SnapshotLSN:              r.SnapshotLSN,
-				AgeMs:                    r.Age.Milliseconds(),
-				BlockingCheckpointStage1: r.BlockingCheckpointStage1,
-				BlockingWALReset:         r.BlockingWALReset,
-				IsSelf:                   selfReaderID != 0 && r.ReaderID == selfReaderID,
-				Stack:                    r.Stack,
-			}
-		}
-		return out
-	}
-}
-
-func (e *Engine) slowQueryReader() []informationschema.SlowQueryEntry {
-	raw := e.SlowQueries()
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]informationschema.SlowQueryEntry, len(raw))
-	for i, sq := range raw {
-		out[i] = informationschema.SlowQueryEntry{
-			TimestampUTC:     sq.TimestampUTC.UTC().Format(time.RFC3339Nano),
-			ActiveDurationMs: sq.ActiveDuration.Milliseconds(),
-			TotalLifetimeMs:  sq.TotalLifetime.Milliseconds(),
-			StmtKind:         sq.StmtKind,
-			PlanCacheHit:     sq.PlanCacheHit,
-			Rows:             sq.Rows,
-			PagesRead:        sq.PagesRead,
-			PeakWorkMemBytes: sq.PeakWorkMemBytes,
-			ErrorCode:        sq.ErrorCode,
-			Query:            sq.Query,
-		}
-	}
-	return out
 }
