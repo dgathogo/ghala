@@ -1834,3 +1834,89 @@ func TestDB_StorageStats(t *testing.T) {
 		t.Fatalf("expected ErrClosed after Close, got %v", err)
 	}
 }
+
+func TestDB_ActiveReaders(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	d, err := ghala.Open(":memory:", ghala.WithTrackReaderStacks(true), ghala.WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if _, err := d.Exec(ctx, `create table items { id = int primary_key }`); err != nil {
+		_ = d.Close()
+		t.Fatalf("create: %v", err)
+	}
+	rtx, err := d.BeginRead(ctx)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("BeginRead: %v", err)
+	}
+	now = now.Add(15 * time.Millisecond)
+
+	readers := d.ActiveReaders()
+	if len(readers) != 1 ||
+		readers[0].Age != 15*time.Millisecond ||
+		!strings.Contains(readers[0].Stack, "TestDB_ActiveReaders") {
+		_ = rtx.Close()
+		_ = d.Close()
+		t.Fatalf("unexpected ActiveReaders: %+v", readers)
+	}
+	_ = rtx.Close()
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := d.ActiveReaders(); got != nil {
+		t.Fatalf("expected nil ActiveReaders on closed DB, got %+v", got)
+	}
+}
+
+func TestDB_ActiveReaders_OpenReaderAt(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "src.ghala")
+	src, err := ghala.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open src: %v", err)
+	}
+	if _, err := src.Exec(ctx, `create table items { id = int primary_key }`); err != nil {
+		_ = src.Close()
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := src.Checkpoint(ctx, ghala.CheckpointRestart); err != nil {
+		_ = src.Close()
+		t.Fatalf("CheckpointRestart: %v", err)
+	}
+	if err := src.Close(); err != nil {
+		t.Fatalf("Close src: %v", err)
+	}
+
+	raw, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
+	d, err := ghala.OpenReaderAt(
+		bytes.NewReader(raw),
+		int64(len(raw)),
+		ghala.WithTrackReaderStacks(true),
+		ghala.WithNow(func() time.Time { return now }),
+	)
+	if err != nil {
+		t.Fatalf("OpenReaderAt: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	rtx, err := d.BeginRead(ctx)
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	defer func() { _ = rtx.Close() }()
+	now = now.Add(22 * time.Millisecond)
+
+	readers := d.ActiveReaders()
+	if len(readers) != 1 ||
+		readers[0].Age != 22*time.Millisecond ||
+		!strings.Contains(readers[0].Stack, "TestDB_ActiveReaders_OpenReaderAt") {
+		t.Fatalf("unexpected OpenReaderAt ActiveReaders: %+v", readers)
+	}
+}

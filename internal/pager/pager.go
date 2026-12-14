@@ -11,6 +11,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,8 @@ type Pager struct {
 	readerHead          *ReadTx
 	readerTail          *ReadTx
 	readersZeroCh       chan struct{}
+	nextReaderID        uint64
+	trackReaderStacks   bool
 	nextTxID            uint64
 	nextLSN             uint64
 	walWriteOffset      int64
@@ -447,11 +450,20 @@ func openExclusiveCreate(fsys vfs.FS, filePath string, lock vfs.LockMode, allowC
 
 // OpenReaderAt opens a read-only Pager backed by r with known size and zero WAL.
 func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeBytes int64) (*Pager, error) {
+	return OpenReaderAtWithOptions(r, size, Options{
+		ReadOnly:       true,
+		EncryptionKey:  encryptionKey,
+		CacheSizeBytes: cacheSizeBytes,
+	})
+}
+
+// OpenReaderAtWithOptions opens a read-only Pager backed by r with caller-supplied pager Options.
+func OpenReaderAtWithOptions(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
 	dbFile, err := vfs.NewReaderAtFile(r, size)
 	if err != nil {
 		return nil, err
 	}
-	if len(encryptionKey) != 0 && len(encryptionKey) != 32 {
+	if len(opts.EncryptionKey) != 0 && len(opts.EncryptionKey) != 32 {
 		_ = dbFile.Close()
 		return nil, page.ErrInvalidKey
 	}
@@ -469,7 +481,7 @@ func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeByte
 		return nil, err
 	}
 
-	sb, cipher, err := page.DecodeSuperblock(&page0Buf, encryptionKey, true)
+	sb, cipher, err := page.DecodeSuperblock(&page0Buf, opts.EncryptionKey, true)
 	if err != nil {
 		_ = dbFile.Close()
 		return nil, err
@@ -479,13 +491,16 @@ func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeByte
 		return nil, page.ErrCorruptSuperblock
 	}
 
-	opts := Options{
-		ReadOnly:       true,
-		EncryptionKey:  encryptionKey,
-		CacheSizeBytes: cacheSizeBytes,
+	normOpts := Options{
+		ReadOnly:          true,
+		EncryptionKey:     opts.EncryptionKey,
+		CacheSizeBytes:    opts.CacheSizeBytes,
+		Logger:            opts.Logger,
+		Now:               opts.Now,
+		TrackReaderStacks: opts.TrackReaderStacks,
 	}
 	rec := emptyRecoveredWAL(sb, cipher, 0)
-	p, err := newPagerInstance(nil, "", dbFile, nil, sb, cipher, opts, rec, true)
+	p, err := newPagerInstance(nil, "", dbFile, nil, sb, cipher, normOpts, rec, true)
 	if err != nil {
 		_ = dbFile.Close()
 		return nil, err
@@ -533,6 +548,7 @@ func newPagerInstance(
 		nowFn:               nowFn,
 		logger:              opts.Logger,
 		commitTrace:         opts.CommitTrace,
+		trackReaderStacks:   opts.TrackReaderStacks,
 		autoCkptPages:       autoCkptPages,
 		disableAutoCkpt:     readOnly || opts.DisableAutoCheckpoint,
 		maxWALSizeBytes:     opts.MaxWALSizeBytes,
@@ -729,9 +745,77 @@ func (p *Pager) Stats() Stats {
 	}
 }
 
+type rawActiveReader struct {
+	info     ActiveReaderInfo
+	pcs      [32]uintptr
+	stackLen uint8
+}
+
+// ActiveReadersSnapshot returns diagnostic details for every currently open ReadTx
+// in oldest-to-newest order, or nil if closed or no readers are active.
+func (p *Pager) ActiveReadersSnapshot() []ActiveReaderInfo {
+	if p == nil {
+		return nil
+	}
+	now := p.nowFn()
+	p.stateMu.RLock()
+	if p.closed || p.closing || p.readerHead == nil {
+		p.stateMu.RUnlock()
+		return nil
+	}
+	latestCommitted, _ := p.walIndex.LatestSnapshot()
+	walNeedsReset := p.walSizeBytes.Load() > WALHeaderSize
+	var raw []rawActiveReader
+	for cur := p.readerHead; cur != nil; cur = cur.nextReader {
+		age := max(now.Sub(cur.startedAt), 0)
+		raw = append(raw, rawActiveReader{
+			info: ActiveReaderInfo{
+				ReaderID:                 cur.id,
+				SnapshotLSN:              cur.snapshotLSN,
+				Age:                      age,
+				BlockingCheckpointStage1: cur.snapshotLSN < latestCommitted,
+				BlockingWALReset:         walNeedsReset,
+			},
+			pcs:      cur.stackPCs,
+			stackLen: cur.stackLen,
+		})
+	}
+	p.stateMu.RUnlock()
+
+	out := make([]ActiveReaderInfo, len(raw))
+	for i := range raw {
+		out[i] = raw[i].info
+		if raw[i].stackLen > 0 {
+			out[i].Stack = formatStackFrames(raw[i].pcs[:raw[i].stackLen])
+		}
+	}
+	return out
+}
+
+func formatStackFrames(pcs []uintptr) string {
+	frames := runtime.CallersFrames(pcs)
+	var b strings.Builder
+	for {
+		fr, more := frames.Next()
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "%s\n\t%s:%d", fr.Function, fr.File, fr.Line)
+		if !more {
+			break
+		}
+	}
+	return b.String()
+}
+
 // BeginRead starts a non-blocking snapshot read transaction.
 func (p *Pager) BeginRead() (*ReadTx, error) {
 	startedAt := p.nowFn()
+	var stackPCs [32]uintptr
+	var stackLen uint8
+	if p.trackReaderStacks {
+		stackLen = uint8(runtime.Callers(2, stackPCs[:]))
+	}
 	p.stateMu.Lock()
 	if p.closed || p.closing {
 		p.stateMu.Unlock()
@@ -746,11 +830,15 @@ func (p *Pager) BeginRead() (*ReadTx, error) {
 	if p.readerTail != nil && startedAt.Before(p.readerTail.startedAt) {
 		startedAt = p.readerTail.startedAt
 	}
+	p.nextReaderID++
 	tx := &ReadTx{
 		pager:       p,
+		id:          p.nextReaderID,
 		snapshotLSN: snapLSN,
 		meta:        meta,
 		startedAt:   startedAt,
+		stackPCs:    stackPCs,
+		stackLen:    stackLen,
 	}
 	tx.pins.init(p.pool)
 	if p.readerTail != nil {

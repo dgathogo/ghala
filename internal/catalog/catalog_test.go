@@ -183,6 +183,15 @@ func TestLookupVirtualTable_AllNineTablesAndSchemaProvider(t *testing.T) {
 			"approx_fill_pct",
 			"bytes",
 		},
+		"information_schema.active_readers": {
+			"reader_id",
+			"snapshot_lsn",
+			"age_ms",
+			"blocking_checkpoint_stage1",
+			"blocking_wal_reset",
+			"is_self",
+			"stack",
+		},
 	}
 
 	all := VirtualTables()

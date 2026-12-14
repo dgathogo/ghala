@@ -258,3 +258,12 @@ func WithNow(fn func() time.Time) Option {
 		return nil
 	})
 }
+
+// WithTrackReaderStacks enables capturing caller stack frames on ReadTx creation for ActiveReaders.
+// Disabled by default (0 allocation / stack-unwind overhead when false).
+func WithTrackReaderStacks(enabled bool) Option {
+	return optionFunc(func(cfg *db.Options) error {
+		cfg.TrackReaderStacks = enabled
+		return nil
+	})
+}

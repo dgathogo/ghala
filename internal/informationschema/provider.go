@@ -41,12 +41,27 @@ type StorageObjectStats struct {
 // StorageStatsReader collects per-object storage stats against cat within the caller's snapshot.
 type StorageStatsReader func(ctx context.Context, cat *catalog.Catalog) ([]StorageObjectStats, error)
 
+// ActiveReaderInfo describes one active ReadTx snapshot exposed via information_schema.active_readers.
+type ActiveReaderInfo struct {
+	ReaderID                 uint64
+	SnapshotLSN              uint64
+	AgeMs                    int64
+	BlockingCheckpointStage1 bool
+	BlockingWALReset         bool
+	IsSelf                   bool
+	Stack                    string
+}
+
+// ActiveReadersGetter returns diagnostic metadata for all currently open snapshot readers.
+type ActiveReadersGetter func() []ActiveReaderInfo
+
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
-	Telemetry          *telemetry.Collector
-	ReadSequence       SequenceReader
-	LiveMetricsReader  LiveMetricsReader
-	StorageStatsReader StorageStatsReader
+	Telemetry           *telemetry.Collector
+	ReadSequence        SequenceReader
+	LiveMetricsReader   LiveMetricsReader
+	StorageStatsReader  StorageStatsReader
+	ActiveReadersReader ActiveReadersGetter
 }
 
 var _ exec.VirtualTableProvider = (*Provider)(nil)
@@ -168,6 +183,8 @@ func (p *Provider) materializeRows(
 		return p.buildTelemetryRows(cols), nil
 	case "information_schema.storage":
 		return p.buildStorageRows(ctx, cat, cols)
+	case "information_schema.active_readers":
+		return p.buildActiveReadersRows(cols), nil
 	default:
 		return nil, fmt.Errorf("%w: unknown virtual table %q", catalog.ErrNotFound, tableName)
 	}
@@ -570,4 +587,27 @@ func (p *Provider) buildStorageRows(
 		out = append(out, projectValues(cols, full[:]))
 	}
 	return out, nil
+}
+
+func (p *Provider) buildActiveReadersRows(cols []uint16) [][]record.Value {
+	if p.ActiveReadersReader == nil {
+		return nil
+	}
+	readers := p.ActiveReadersReader()
+	if len(readers) == 0 {
+		return nil
+	}
+	out := make([][]record.Value, 0, len(readers))
+	var full [7]record.Value
+	for _, r := range readers {
+		full[0] = record.IntValue(telemetry.ClampUint64ToInt64(r.ReaderID))
+		full[1] = record.IntValue(telemetry.ClampUint64ToInt64(r.SnapshotLSN))
+		full[2] = record.IntValue(r.AgeMs)
+		full[3] = record.BoolValue(r.BlockingCheckpointStage1)
+		full[4] = record.BoolValue(r.BlockingWALReset)
+		full[5] = record.BoolValue(r.IsSelf)
+		full[6] = record.TextValue(r.Stack)
+		out = append(out, projectValues(cols, full[:]))
+	}
+	return out
 }

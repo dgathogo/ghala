@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"ghala.dev/internal/db"
 	"ghala.dev/internal/driver"
@@ -360,6 +361,40 @@ func (d *DB) Stats() Stats {
 		return Stats{}
 	}
 	return convertStats(d.eng.Stats())
+}
+
+// ActiveReaderInfo describes one currently open ReadTx pinning a WAL snapshot.
+type ActiveReaderInfo struct {
+	ReaderID                 uint64
+	SnapshotLSN              uint64
+	Age                      time.Duration
+	BlockingCheckpointStage1 bool
+	BlockingWALReset         bool
+	Stack                    string
+}
+
+// ActiveReaders returns metadata for every open ReadTx in oldest-to-newest order,
+// or nil if closed or no snapshot readers are active.
+func (d *DB) ActiveReaders() []ActiveReaderInfo {
+	if d == nil || d.eng == nil || d.closed.Load() {
+		return nil
+	}
+	raw := d.eng.ActiveReaders()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]ActiveReaderInfo, len(raw))
+	for i, r := range raw {
+		out[i] = ActiveReaderInfo{
+			ReaderID:                 r.ReaderID,
+			SnapshotLSN:              r.SnapshotLSN,
+			Age:                      r.Age,
+			BlockingCheckpointStage1: r.BlockingCheckpointStage1,
+			BlockingWALReset:         r.BlockingWALReset,
+			Stack:                    r.Stack,
+		}
+	}
+	return out
 }
 
 // StorageObjectStats describes per-object page and fill utilization returned by DB.StorageStats.

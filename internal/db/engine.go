@@ -82,6 +82,7 @@ type Options struct {
 	TraceHooks            *TraceHooks
 	Logger                *slog.Logger
 	Now                   func() time.Time
+	TrackReaderStacks     bool
 	FTSHooks              stmt.FTSHooks
 	TextIndexVerifier     IndexVerifierFunc
 }
@@ -296,6 +297,7 @@ func Open(ctx context.Context, path string, opts Options) (*Engine, error) {
 		Logger:                normOpts.Logger,
 		CommitTrace:           commitTraceFn,
 		Now:                   normOpts.Now,
+		TrackReaderStacks:     normOpts.TrackReaderStacks,
 	})
 	if err != nil {
 		normErr := NormalizeError(err)
@@ -331,7 +333,14 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	if extFS == nil {
 		extFS = vfs.NewOSFS()
 	}
-	p, err := pager.OpenReaderAt(r, size, normOpts.EncryptionKey, normOpts.CacheSizeBytes)
+	p, err := pager.OpenReaderAtWithOptions(r, size, pager.Options{
+		ReadOnly:          true,
+		EncryptionKey:     normOpts.EncryptionKey,
+		CacheSizeBytes:    normOpts.CacheSizeBytes,
+		Logger:            normOpts.Logger,
+		Now:               normOpts.Now,
+		TrackReaderStacks: normOpts.TrackReaderStacks,
+	})
 	if err != nil {
 		normErr := NormalizeError(err)
 		lc.done(LifecycleDoneInfo{Err: normErr})
@@ -553,6 +562,14 @@ func (e *Engine) Stats() Stats {
 	}
 }
 
+// ActiveReaders returns metadata for every currently open snapshot ReadTx in oldest-to-newest order.
+func (e *Engine) ActiveReaders() []pager.ActiveReaderInfo {
+	if e == nil || e.checkOpen() != nil || e.pager == nil {
+		return nil
+	}
+	return e.pager.ActiveReadersSnapshot()
+}
+
 func (e *Engine) liveTelemetryMetrics() []telemetry.Metric {
 	if e == nil || e.pager == nil {
 		return e.telemetry.Snapshot()
@@ -772,12 +789,15 @@ func (e *Engine) newExecContext(
 	params exec.Params,
 ) *exec.ExecContext {
 	var ftsCache *ftsindex.SegmentCache
-	if _, isReadTx := txReader.(*pager.ReadTx); isReadTx {
+	var selfReaderID uint64
+	if rtx, isReadTx := txReader.(*pager.ReadTx); isReadTx {
 		ftsCache = e.ftsCache
+		selfReaderID = rtx.ID()
 	}
 	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat))
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	vt.StorageStatsReader = e.newStorageStatsReader(txReader)
+	vt.ActiveReadersReader = e.newActiveReadersReader(selfReaderID)
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -799,6 +819,7 @@ func (e *Engine) newStmtContext(
 	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat))
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	vt.StorageStatsReader = e.newStorageStatsReader(rw)
+	vt.ActiveReadersReader = e.newActiveReadersReader(0)
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
@@ -839,5 +860,27 @@ func (e *Engine) newStorageStatsReader(r pager.PageReader) informationschema.Sto
 			}
 		}
 		return out, nil
+	}
+}
+
+func (e *Engine) newActiveReadersReader(selfReaderID uint64) informationschema.ActiveReadersGetter {
+	return func() []informationschema.ActiveReaderInfo {
+		raw := e.ActiveReaders()
+		if len(raw) == 0 {
+			return nil
+		}
+		out := make([]informationschema.ActiveReaderInfo, len(raw))
+		for i, r := range raw {
+			out[i] = informationschema.ActiveReaderInfo{
+				ReaderID:                 r.ReaderID,
+				SnapshotLSN:              r.SnapshotLSN,
+				AgeMs:                    r.Age.Milliseconds(),
+				BlockingCheckpointStage1: r.BlockingCheckpointStage1,
+				BlockingWALReset:         r.BlockingWALReset,
+				IsSelf:                   selfReaderID != 0 && r.ReaderID == selfReaderID,
+				Stack:                    r.Stack,
+			}
+		}
+		return out
 	}
 }

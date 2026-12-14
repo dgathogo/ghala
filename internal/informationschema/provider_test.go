@@ -489,3 +489,48 @@ func TestProvider_StorageStats(t *testing.T) {
 		t.Fatalf("expected NULL root_page_id and tree metrics on toast row: %+v", rows[1])
 	}
 }
+
+func TestProvider_ActiveReaders(t *testing.T) {
+	cat := buildRichCatalog(t)
+	tel := telemetry.NewCollector()
+	prov := informationschema.NewProvider(tel, nil)
+	prov.ActiveReadersReader = func() []informationschema.ActiveReaderInfo {
+		return []informationschema.ActiveReaderInfo{
+			{
+				ReaderID:                 7,
+				SnapshotLSN:              42,
+				AgeMs:                    150,
+				BlockingCheckpointStage1: true,
+				BlockingWALReset:         true,
+				IsSelf:                   false,
+				Stack:                    "main.leak\n\tmain.go:10",
+			},
+			{
+				ReaderID:                 8,
+				SnapshotLSN:              45,
+				AgeMs:                    0,
+				BlockingCheckpointStage1: false,
+				BlockingWALReset:         true,
+				IsSelf:                   true,
+				Stack:                    "",
+			},
+		}
+	}
+
+	rows := runVirtualQuery(t, cat, prov, `from information_schema.active_readers | sort { reader_id }`)
+	if len(rows) != 2 {
+		t.Fatalf("active_readers rows = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[0][0].Int64() != 7 ||
+		rows[0][1].Int64() != 42 ||
+		rows[0][2].Int64() != 150 ||
+		!rows[0][3].Bool() ||
+		!rows[0][4].Bool() ||
+		rows[0][5].Bool() ||
+		rows[0][6].Text() != "main.leak\n\tmain.go:10" {
+		t.Fatalf("unexpected row[0]: %+v", rows[0])
+	}
+	if rows[1][0].Int64() != 8 || !rows[1][5].Bool() || rows[1][3].Bool() || rows[1][6].Text() != "" {
+		t.Fatalf("unexpected row[1]: %+v", rows[1])
+	}
+}

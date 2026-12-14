@@ -51,17 +51,28 @@ type savepointRec struct {
 // must be used by at most one goroutine at a time.
 type ReadTx struct {
 	pager       *Pager
+	id          uint64
 	snapshotLSN uint64
 	meta        page.SuperblockMeta
 	startedAt   time.Time
 	prevReader  *ReadTx
 	nextReader  *ReadTx
 	pins        pinTable
+	stackPCs    [32]uintptr
+	stackLen    uint8
 	managed     bool
 	closed      bool
 }
 
 var _ PageReader = (*ReadTx)(nil)
+
+// ID returns the monotonic pager-assigned reader identifier, or 0 if tx is nil.
+func (tx *ReadTx) ID() uint64 {
+	if tx == nil {
+		return 0
+	}
+	return tx.id
+}
 
 // SnapshotLSN returns the committed WAL LSN visible to this snapshot.
 func (tx *ReadTx) SnapshotLSN() uint64 {

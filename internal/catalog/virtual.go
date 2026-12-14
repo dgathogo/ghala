@@ -140,6 +140,18 @@ var virtualTables = []VirtualTableDef{
 			vColSpec{"bytes", prql.TypeInt},
 		),
 	},
+	{
+		Name: "information_schema.active_readers",
+		Columns: makeVirtualCols(
+			vColSpec{"reader_id", prql.TypeInt},
+			vColSpec{"snapshot_lsn", prql.TypeInt},
+			vColSpec{"age_ms", prql.TypeInt},
+			vColSpec{"blocking_checkpoint_stage1", prql.TypeBool},
+			vColSpec{"blocking_wal_reset", prql.TypeBool},
+			vColSpec{"is_self", prql.TypeBool},
+			vColSpec{"stack", prql.TypeText},
+		),
+	},
 }
 
 var virtualTableByName = func() map[string]int {

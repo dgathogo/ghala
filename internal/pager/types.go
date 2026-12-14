@@ -89,6 +89,17 @@ type Options struct {
 	Logger                *slog.Logger
 	CommitTrace           func(CommitTraceInfo)
 	Now                   func() time.Time // optional clock for OldestReaderAge; nil defaults to time.Now
+	TrackReaderStacks     bool
+}
+
+// ActiveReaderInfo describes one live snapshot ReadTx holding a WAL watermark.
+type ActiveReaderInfo struct {
+	ReaderID                 uint64
+	SnapshotLSN              uint64
+	Age                      time.Duration
+	BlockingCheckpointStage1 bool
+	BlockingWALReset         bool
+	Stack                    string
 }
 
 // Stats reports live buffer-pool, WAL, and reader telemetry.
